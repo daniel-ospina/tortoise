@@ -68,8 +68,8 @@ execnet==2.1.2
 falkordb==1.6.2
 falkordblite==0.10.0
 fastapi==0.141.1
-fastmcp==4.2.9
-fastmcp-slim==4.2.9
+fastmcp==4.2.10
+fastmcp-slim==4.2.10
 filelock==4.3.0
 fsspec==2026.7.0
 greenlet==3.5.4

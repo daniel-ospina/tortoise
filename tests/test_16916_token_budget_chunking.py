@@ -152,3 +152,8 @@ def test_chunk_budget_config_access_is_fail_loud(monkeypatch):
         v2._split_document_pieces("", max_chars=50, max_tokens=100)
     with pytest.raises(ValueError):
         v2._split_document_pieces("   ", max_tokens=10)
+
+
+def test_default_chunk_token_budget_is_8000():
+    """#14927: default mechanical chunk budget is 8,000 estimated tokens."""
+    assert v2._chunk_budget_config().chunk_tokens == 8000

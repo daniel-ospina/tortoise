@@ -812,7 +812,7 @@ def test_temporal_sweep_isolates_a_refused_candidate(tmp_path, monkeypatch):
     import tortoise.probabilistic_supersession as ps
     from tortoise.mining import _evaluate_temporal_candidates
 
-    sdk = TortoiseSDK(db_path=str(tmp_path / "sweep.db"), namespace="sweep")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "sweep.db"), namespace="test_sweep")
     try:
         g = sdk._get_proj().g
         dead_target = sdk.create_entity("point", "Already replaced")["node"]["id"]

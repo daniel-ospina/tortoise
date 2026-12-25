@@ -1983,18 +1983,32 @@ def test_r19_key_over_graph_content_snapshot_toctou_partial_dir_reentrant_and_ze
             (n2["id"], "s2"),
         ]
 
-        # Postgres key query uses _scoped_pg_record (tenant GUC set), requires JSON string key type,
-        # and binds the explicit 6-char _KEY_INDEX_TRIM_SET to btrim().
+        # Postgres dedup uses _scoped_pg_record (tenant GUC set) and routes through the
+        # hardened record_point_dedup_hit RPC (#17371); outer 42883 falls back to direct RLS
+        # SQL requiring JSON string key type and binding the 6-char _KEY_INDEX_TRIM_SET.
         from contextlib import nullcontext
 
         from tortoise.sdk import _KEY_INDEX_TRIM_SET
 
-        executed: list[tuple[str, tuple]] = []
+        executed: list[tuple[str, tuple | None]] = []
         scoped_orgs: list[str] = []
 
+        class _FakePgMissing(Exception):
+            def __init__(self, msg: str):
+                super().__init__(msg)
+                self.pgcode = "42883"
+                self.diag = None
+
         class _FakeCur:
-            def execute(self, sql, params):
+            def __init__(self, *, missing_rpc: bool = False):
+                self._missing_rpc = missing_rpc
+
+            def execute(self, sql, params=None):
                 executed.append((sql, params))
+                if self._missing_rpc and "record_point_dedup_hit(" in sql:
+                    raise _FakePgMissing(
+                        "function public.record_point_dedup_hit(text, text, text, text, boolean) does not exist"
+                    )
 
             def fetchone(self):
                 return ("pt_pg_hit",)
@@ -2009,13 +2023,26 @@ def test_r19_key_over_graph_content_snapshot_toctou_partial_dir_reentrant_and_ze
         monkeypatch.setattr(k_sdk, "_pg_record_scope", lambda: ("org1", "g1"))
         monkeypatch.setattr(k_sdk, "_scoped_pg_record", _fake_scoped)
         monkeypatch.setattr("tortoise.record_serve.read_node", lambda conn, **kw: {"id": kw["key"], "content": "pg"})
-        pg_hit = k_sdk._resolve_record_dedup_hit("x", pointKind="statement", key="tabkey", key_only=True)
+        pg_hit = k_sdk._resolve_record_dedup_hit("x", pointKind="statement", key="  tabkey  ", key_only=True)
         assert pg_hit == ("pt_pg_hit", {"id": "pt_pg_hit", "content": "pg"})
         assert scoped_orgs == ["org1"]
-        assert len(executed) == 1
-        assert "jsonb_typeof(props->'key') = 'string'" in executed[0][0]
-        assert "btrim(props->>'key', %s)" in executed[0][0]
-        assert executed[0][1][4] == _KEY_INDEX_TRIM_SET
+        assert [s.split()[0] for s, _ in executed] == ["SAVEPOINT", "SELECT", "RELEASE"]
+        assert "public.record_point_dedup_hit(%s, %s, %s, %s, %s)" in executed[1][0]
+        assert executed[1][1] == ("g1", "statement", None, "tabkey", True)
+
+        executed.clear()
+        scoped_orgs.clear()
+        monkeypatch.setattr(
+            k_sdk,
+            "_scoped_pg_record",
+            lambda org_id: (scoped_orgs.append(org_id), nullcontext((_FakeConn(), _FakeCur(missing_rpc=True))))[1],
+        )
+        pg_fb_hit = k_sdk._resolve_record_dedup_hit("x", pointKind="statement", key="tabkey", key_only=True)
+        assert pg_fb_hit == ("pt_pg_hit", {"id": "pt_pg_hit", "content": "pg"})
+        assert scoped_orgs == ["org1"]
+        assert "jsonb_typeof(props->'key') = 'string'" in executed[-1][0]
+        assert "btrim(props->>'key', %s)" in executed[-1][0]
+        assert executed[-1][1][4] == _KEY_INDEX_TRIM_SET
     finally:
         k_sdk.close()
 
@@ -3719,6 +3746,107 @@ def test_r9_m2_pre_upsert_overwrite_failure_preserves_both_nodes(hook_store, mon
             (graph_rows["Monday"], "Monday", "other"),
             (graph_rows["Friday"], "Friday", "point"),
         ]
+
+
+@pytest.mark.parametrize("hooked", [False, True])
+def test_r10_m2_post_merge_kind_concept_failure_preserves_updated_node(hook_store, monkeypatch, hooked):
+    from tortoise.api import provenance
+
+    sdk, events = hook_store
+    if not hooked:
+        ep.set_ep_write_hook(None)
+    proj = sdk._get_proj()
+    orig_sync = proj._sync_entity_kind_concept_edges
+
+    class Extractor:
+        version = "sample"
+
+        def run(self, transcript, source_id, api):
+            a_id = api.add_point("Monday", provenance(source_id, [0, 6], "Monday"))
+            b_id = api.add_point("Monday", provenance(source_id, [0, 6], "Monday"))
+            assert a_id != b_id
+
+            def fail_after_merge(*args, **kwargs):
+                raise RuntimeError("kind concept sync failed after merge")
+
+            monkeypatch.setattr(proj, "_sync_entity_kind_concept_edges", fail_after_merge)
+            api.add_point("Friday", provenance(source_id, [0, 6], "Friday"), id=b_id)
+
+    try:
+        extracted, meta = _run_m2(sdk, monkeypatch, Extractor())
+    finally:
+        monkeypatch.setattr(proj, "_sync_entity_kind_concept_edges", orig_sync)
+
+    assert "kind concept sync failed after merge" in str(meta["errors"])
+    graph_rows = dict(proj.g.query("MATCH (p:Point) RETURN p.content, p.id").result_set)
+    assert set(graph_rows) == {"Monday", "Friday"}
+    assert [(r["id"], r["text"], r["dedup"]) for r in extracted] == [
+        (graph_rows["Monday"], "Monday", "new"),
+        (graph_rows["Friday"], "Friday", "new"),
+    ]
+    if hooked:
+        assert _reports(events) == [
+            (graph_rows["Monday"], "Monday", "other"),
+            (graph_rows["Friday"], "Friday", "point"),
+        ]
+
+
+@pytest.mark.parametrize("hooked", [False, True])
+def test_r10_skipped_invalid_point_id_emits_no_receipt_or_notification(hook_store, monkeypatch, hooked):
+    from tortoise.api import EventAPI, provenance
+    from tortoise.mining import ConversationMiner
+    from tortoise.sdk import _InMemoryEventLog
+
+    sdk, events = hook_store
+    if not hooked:
+        ep.set_ep_write_hook(None)
+    proj = sdk._get_proj()
+
+    class BadIdExtractor:
+        version = "sample"
+
+        def run(self, transcript, source_id, api):
+            api.add_point("Friday", provenance(source_id, [0, 6], "Friday"), id="bad\x00id")
+
+    extracted, meta = _run_m2(sdk, monkeypatch, BadIdExtractor())
+    assert meta["errors"] == []
+    assert proj.g.query("MATCH (p:Point) RETURN p.id").result_set == []
+    assert extracted == []
+    assert _reports(events) == []
+
+    events.clear()
+    miner = ConversationMiner()
+    monkeypatch.setattr(miner, "_make_extractor", BadIdExtractor)
+    api = EventAPI(_InMemoryEventLog(), initiated_by="extractor", projection=proj)
+    seen = []
+    miner.mine("Friday", "sample", api, extract_entities=False, on_point_written=seen.append)
+    assert proj.g.query("MATCH (p:Point) RETURN p.id").result_set == []
+    assert "bad\x00id" not in seen
+    assert [r for r in _reports(events) if r[0] == "bad\x00id"] == []
+
+
+def test_r10_skipped_falkor_event_recorded_does_not_notify_cache_fold_observer(hook_store):
+    from tortoise import live_write
+    from tortoise.sdk import _InMemoryEventLog
+
+    sdk, _events = hook_store
+    proj = sdk._get_proj()
+    log = _InMemoryEventLog()
+    observed = []
+    ev = {"type": "EventRecorded", "event": {"eventId": "bad\x00ev", "name": "Bad"}}
+    tok = live_write._CACHE_FOLD_OBSERVER.set(observed.append)
+    try:
+        live_write.write(
+            ev,
+            append=lambda: log.append(ev),
+            projection=proj,
+            scope_label="test_r10_skip",
+            durable=False,
+        )
+    finally:
+        live_write._CACHE_FOLD_OBSERVER.reset(tok)
+    assert observed == []
+    assert proj.g.query("MATCH (e:Event) RETURN e.eventId").result_set == []
 
 
 def test_r3_scratch_overwrite_reports_persisted_status_change(hook_store, monkeypatch):

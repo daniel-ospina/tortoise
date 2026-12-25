@@ -3399,6 +3399,11 @@ def _capture_intake_note_tenant(org: dict, graph: str | None, *,
     bumps the generation, so an in-flight drain cannot evict a tenant that just
     gained a row).
     """
+    if graph is None and org.get("graph_id"):
+        # Never poison `_CAPTURE_INTAKE_TENANTS` with an unresolved graph-bound
+        # credential: `_capture_intake_open_sdk` falls through to `_data_sdk`
+        # and loops 403 GRAPH_NOT_FOUND on every sweep (#17372).
+        return ""
     key = f"{org.get('org_id')}:{graph}"
     if keep_existing and key in _CAPTURE_INTAKE_TENANTS:
         existing_org, _existing_graph = _CAPTURE_INTAKE_TENANTS[key]
@@ -30209,7 +30214,9 @@ async def capture_session(body: SessionRequest, request: Request, org: dict = De
     # tenant the process had EVER served. That is the same defect the enabled path
     # fixed; the rollback path must not reintroduce it.
     if _capture_intake_enabled():
-        _capture_intake_note_tenant(org, _data_graph_name(org))
+        _intake_graph = _data_graph_name(org)
+        if _intake_graph is not None:
+            _capture_intake_note_tenant(org, _intake_graph)
     try:
         # #3060: reserve ADMISSION before ANY state is written. Reserving (not
         # merely checking) bounds the queue under a concurrent burst, and a
@@ -52661,9 +52668,43 @@ def resolve_auto_inject_policy(
     return (True, None)
 
 
+def _emit_context_injection_telemetry(
+    org: dict, *, surface: str, result: object, latency_ms: int,
+    session_id: str | None = None, turn_index: int | None = None,
+    strategy: str | None = None,
+) -> None:
+    """Schedule best-effort injection telemetry off the request path (#17224).
+
+    Total and non-blocking: any sanitization/scheduling fault is swallowed so
+    telemetry can never delay or fail a context read.
+    """
+    try:
+        from tortoise import memory_feedback as _mf
+        if surface == "session_digest":
+            ids = _mf.surfaced_ids_from_session_context(result)
+        else:
+            ids = _mf.surfaced_ids_from_volunteer(result)
+        degraded = (result.get("degraded_reason")
+                    if isinstance(result, dict) else None)
+        _mf.emit_injection_event(
+            _mf.resolve_tenant(org),
+            surface=surface,
+            surfaced_ids=ids,
+            session_id=session_id,
+            turn_index=turn_index,
+            strategy=strategy,
+            latency_ms=latency_ms,
+            degraded_reason=degraded,
+        )
+    except Exception:
+        logging.getLogger("tortoise.api").debug(
+            "injection telemetry emit failed", exc_info=True)
+
+
 @app.get("/v1/context")
 async def session_context(
     intent: Literal["auto", "manual"] = Query("auto"),
+    session_id: str | None = Query(None, max_length=256),
     org: dict = Depends(get_current_org_gated),  # noqa: B008
 ):
     """Memory digest for agent session-start hooks (tortoise context CLI).
@@ -52671,12 +52712,21 @@ async def session_context(
     Mirrors TortoiseSDK.session_context() so hosted users get the same
     injection payload as local users.
     """
+    import time as _time
+
     _require_scope(org, "graphs:read", "session_context")
+    t0 = _time.monotonic()
     if intent == "auto":
         allowed, scope = resolve_auto_inject_policy(org)
         if not allowed:
             from tortoise.recall_neighborhood import empty_session_context
-            return empty_session_context(policy_disabled=True, policy_scope=scope)
+            blocked = empty_session_context(policy_disabled=True,
+                                            policy_scope=scope)
+            _emit_context_injection_telemetry(
+                org, surface="session_digest", result=blocked,
+                latency_ms=int((_time.monotonic() - t0) * 1000),
+                session_id=session_id, strategy="policy_disabled")
+            return blocked
     # #3718: BOTH the construction and the round trip were inline here. Building
     # the SDK on the loop froze it on the handler's first statement (embedded
     # `_make_sdk` probes the anchor and may eagerly connect with the socket
@@ -52689,11 +52739,21 @@ async def session_context(
     # `asyncio.to_thread` pattern, so the error mapping below is unchanged.
     sdk = await _data_sdk_offloaded(org)
     try:
-        return await asyncio.to_thread(sdk._session_context)
+        result = await asyncio.to_thread(sdk._session_context)
     except Exception:
+        _emit_context_injection_telemetry(
+            org, surface="session_digest",
+            result={"surfaced_ids": [], "degraded_reason": "assembly_error"},
+            latency_ms=int((_time.monotonic() - t0) * 1000),
+            session_id=session_id, strategy="session_digest")
         # #750.5: never leak internals to the client — log, return generic.
         logging.getLogger("tortoise.api").exception("session_context failed")
         raise HTTPException(status_code=500, detail="Context unavailable")  # noqa: B904
+    _emit_context_injection_telemetry(
+        org, surface="session_digest", result=result,
+        latency_ms=int((_time.monotonic() - t0) * 1000),
+        session_id=session_id, strategy="session_digest")
+    return result
 
 
 def _volunteer_slo_enforced() -> bool:
@@ -52884,6 +52944,7 @@ async def volunteer_context(
     )
 
     _require_scope(org, "graphs:read", "volunteer_context")
+    t0 = _time.monotonic()
     # Request validation FIRST (before any SDK/graph work — 422 on
     # out-of-contract windows; same rules the SDK applies before any call).
     window = [t.model_dump() for t in body.window]
@@ -52905,6 +52966,15 @@ async def volunteer_context(
             detail={"error_code": e.code, "message": e.message},
         ) from e
 
+    def _finish_context(result: dict, *, strategy: str | None = None) -> dict:
+        _emit_context_injection_telemetry(
+            org, surface="turn_recall", result=result,
+            latency_ms=int((_time.monotonic() - t0) * 1000),
+            session_id=body.session_id, turn_index=body.turn_index,
+            strategy=strategy if strategy is not None else body.turn_policy,
+        )
+        return result
+
     # #15816: server-plane Organization -> Graph ceiling check BEFORE any
     # FalkorDB read or SDK open (0 graph reads, degraded_reason=None so hooks
     # never trip circuit breakers or log failures).
@@ -52912,15 +52982,14 @@ async def volunteer_context(
         allowed, scope = resolve_auto_inject_policy(org)
         if not allowed:
             from tortoise.volunteer import empty_response
-            return {
+            return _finish_context({
                 **empty_response(),
                 "policy_disabled": True,
                 "policy_scope": scope,
-            }
+            }, strategy="policy_disabled")
 
     # Metering: the per-key read rate limit is enforced by the shared
     # RateLimitMiddleware (429 + Retry-After) — reads are not charged.
-    t0 = _time.monotonic()
     try:
         sdk = await _data_sdk_offloaded(org)
     except HTTPException as exc:
@@ -52931,7 +53000,7 @@ async def volunteer_context(
         if exc.status_code == 503:
             logging.getLogger("tortoise.api").warning(
                 "volunteer_context SDK open unavailable → degraded timeout")
-            return degraded_response(DEGRADED_TIMEOUT)
+            return _finish_context(degraded_response(DEGRADED_TIMEOUT))
         raise
     # SLO breach semantics (contract §3.2.3 / epic E2E-9 latency spec): the
     # HARD wall-clock p95 SLO lives in the dedicated perf lane; the blocking
@@ -52979,7 +53048,7 @@ async def volunteer_context(
         logging.getLogger("tortoise.api").warning(
             "volunteer_context worker pool saturated → degraded timeout")
         sdk.close()
-        return degraded_response(DEGRADED_TIMEOUT)
+        return _finish_context(degraded_response(DEGRADED_TIMEOUT))
     except TimeoutError:
         # Hard ceiling breached → fail-open degraded timeout (never 503). The
         # worker thread may still be running (wait_for cancels the await, not
@@ -52987,7 +53056,7 @@ async def volunteer_context(
         # request keepalive machinery reuses/evicts it), never close under it.
         logging.getLogger("tortoise.api").warning(
             "volunteer_context hard ceiling breached → degraded timeout")
-        return degraded_response(DEGRADED_TIMEOUT)
+        return _finish_context(degraded_response(DEGRADED_TIMEOUT))
     except VolunteerValidationError as e:
         # SDK-side validation parity (same rules — should not fire after the
         # handler check; kept for the SDK-first contract).
@@ -53004,7 +53073,7 @@ async def volunteer_context(
         logging.getLogger("tortoise.api").exception(
             "volunteer_context degraded (assembly_error)")
         sdk.close()
-        return degraded_response(DEGRADED_ASSEMBLY)
+        return _finish_context(degraded_response(DEGRADED_ASSEMBLY))
     finally:
         if completed:
             sdk.close()
@@ -53015,8 +53084,8 @@ async def volunteer_context(
         logging.getLogger("tortoise.api").warning(
             "volunteer_context SLO breach: %.0f ms > %d ms → degraded timeout",
             elapsed_ms, SLO_MS)
-        return degraded_response(DEGRADED_TIMEOUT)
-    return result
+        return _finish_context(degraded_response(DEGRADED_TIMEOUT))
+    return _finish_context(result)
 
 
 @app.get("/v1/issue-insight")
@@ -68578,7 +68647,7 @@ app.mount("/mcp", mcp_http_app)
 # ── the `list_sessions` MATCH-level WHERE, in ONE place ────────────────────
 #
 # ⛔ DEFINED AT THE END OF THE MODULE ON PURPOSE. `hosted_api.py` is cited by
-# ABSOLUTE line number from 227 tracked files (533 distinct
+# ABSOLUTE line number from 228 tracked files (536 distinct
 # ``hosted_api.py:<line>`` targets), so a definition inserted next to its only
 # caller would shift every cite below it. Python resolves the name at CALL time,
 # so `list_sessions` can call a function defined after it — the same reason

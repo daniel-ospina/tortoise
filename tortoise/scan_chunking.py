@@ -86,6 +86,7 @@ class ScanChunkConfig:
     min_piece_turns: int = MIN_PIECE_TURNS
     outline_window_turns: int = OUTLINE_WINDOW_TURNS
     outline_head_chars: int = OUTLINE_HEAD_CHARS
+    pack_adjacent: bool = False
 
     def __post_init__(self) -> None:
         ceiling = _validated_int(
@@ -310,7 +311,8 @@ def pieces_from_starts(
         starts: Any,
         *,
         min_piece_turns: int = MIN_PIECE_TURNS,
-        piece_token_cap: int = DEFAULT_PIECE_TOKEN_CAP) -> tuple[list[list[dict]], tuple[int, ...]]:
+        piece_token_cap: int = DEFAULT_PIECE_TOKEN_CAP,
+        pack_adjacent: bool = False) -> tuple[list[list[dict]], tuple[int, ...]]:
     """Tile the turn list contiguously, merge tiny tails, cap by tokens.
 
     Zero gaps, zero overlaps, zero discard: every original turn appears in
@@ -350,6 +352,16 @@ def pieces_from_starts(
                 current = candidate
         if current:
             pieces.append(current)
+
+    if pack_adjacent and len(pieces) > 1:
+        packed: list[list[dict]] = []
+        for piece in pieces:
+            if (packed and estimate_tokens(render_edus([*packed[-1], *piece]))
+                    <= piece_token_cap):
+                packed[-1] = [*packed[-1], *piece]
+            else:
+                packed.append(piece)
+        pieces = packed
 
     over_cap_positions: list[int] = []
     cursor = 0
@@ -416,7 +428,8 @@ def plan_scan_chunks(
     pieces, over_cap = pieces_from_starts(
         turns, starts,
         min_piece_turns=cfg.min_piece_turns,
-        piece_token_cap=cfg.piece_token_cap)
+        piece_token_cap=cfg.piece_token_cap,
+        pack_adjacent=cfg.pack_adjacent)
     return ScanPlan(
         pieces=pieces,
         single_call=False,

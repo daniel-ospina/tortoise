@@ -1,0 +1,71 @@
+# memory-feedback-retention — the scheduled 180-day TTL purge for the
+# memory-injection feedback tables (#17224).
+#
+# The owner-decided retention window (#17224#issuecomment-8034968004) is
+# enforced by `public.purge_memory_feedback_expired()`, a cross-tenant
+# SECURITY DEFINER helper granted to `service_role` only — never to the
+# RLS-bound runtime role (`tortoise_record_app`). The hosted API therefore
+# cannot run it in-process on the app DSN, so the scheduled caller is this
+# workflow, driving `tools/memory_feedback.py purge` on the maintenance DSN
+# (`TORTOISE_RECORD_BACKUP_DSN`, a role that bypasses RLS — the same secret the
+# record-backup job uses).
+#
+# A missing secret FAILS the job (exit 2): the purge must not silently no-op,
+# because that is indistinguishable from "nothing expired" and would let rows
+# outlive the documented retention promise.
+#
+# `schedule` / `workflow_dispatch` only: this deletes rows in Postgres, so it
+# must never run on a PR or a push. A red scheduled run is a NON-CODE event and
+# cannot gate a merge.
+name: memory-feedback-retention
+
+on:
+  schedule:
+    # Daily; the TTL is 180 days so the cadence is a hygiene choice, not a
+    # boundary — a missed tick moves nothing across the cutoff by more than a
+    # day.
+    - cron: "41 4 * * *"
+  workflow_dispatch:
+    inputs:
+      retention_days:
+        description: "Delete feedback rows older than this many days (1..3650)."
+        required: false
+        default: "180"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: memory-feedback-retention
+  cancel-in-progress: false
+
+jobs:
+  purge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install record dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[postgres]"
+
+      - name: Purge expired memory-feedback rows (180-day TTL)
+        env:
+          TORTOISE_RECORD_BACKUP_DSN: ${{ secrets.TORTOISE_RECORD_BACKUP_DSN }}
+          RETENTION_DAYS: ${{ inputs.retention_days || '180' }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TORTOISE_RECORD_BACKUP_DSN:-}" ]; then
+            echo "::error::TORTOISE_RECORD_BACKUP_DSN is unset — the service_role purge helper refuses the app role"
+            exit 2
+          fi
+          python tools/memory_feedback.py purge --retention-days "${RETENTION_DAYS}"

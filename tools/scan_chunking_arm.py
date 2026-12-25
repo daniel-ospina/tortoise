@@ -183,6 +183,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="override single-call token ceiling")
     parser.add_argument("--piece-tokens", type=int, default=None,
                         help="override hybrid piece token cap")
+    parser.add_argument("--pack-adjacent", action="store_true",
+                        help="greedily pack adjacent hybrid pieces up to piece token cap")
     parser.add_argument("--session-date", default=None)
     parser.add_argument("--ladder", type=Path, default=None,
                         help="optional #14936 ladder for S1 survival scoring")
@@ -211,6 +213,7 @@ def main(argv: list[str] | None = None) -> int:
         min_piece_turns=base.min_piece_turns,
         outline_window_turns=base.outline_window_turns,
         outline_head_chars=base.outline_head_chars,
+        pack_adjacent=args.pack_adjacent,
     )
 
     edus = _load_edus(args)
@@ -259,6 +262,7 @@ def main(argv: list[str] | None = None) -> int:
         "transcript_tokens": sc.estimate_tokens(sc.render_edus(edus)),
         "single_call_token_ceiling": config.single_call_token_ceiling,
         "piece_token_cap": config.piece_token_cap,
+        "pack_adjacent": config.pack_adjacent,
         "arms": results,
     }
     if args.json_out:

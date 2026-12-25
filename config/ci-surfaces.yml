@@ -4968,6 +4968,14 @@ surfaces:
   - test_14000_postgres_bm25.py
   # #16656: partial targetObjectId index + hardened SECURITY DEFINER batch lifecycle events RPC — static SQL 5-invariant/index-predicate audit, deterministic unit coverage (RPC dispatch, SAVEPOINT 42883 fallback, fail-closed 42501), and live PG16 RLS partial-index test when TEST_RECORD_DB_URI is set.
   - test_16656_lifecycle_events_rls_rpc.py
+  # #17300: bounded md5 entity-name lookup indexes + hardened SECURITY DEFINER Object/Subject
+  # lookup RPCs — static SQL 5-invariant audit, deterministic unit coverage, live PG16 RLS index-usage leg
+  # when TEST_RECORD_DB_URI is set (armed by the test-record-postgres job).
+  - test_17300_entity_name_lookup_indexes.py
+  # #17371: bounded md5 point-dedup lookup indexes + hardened SECURITY DEFINER Point dedup
+  # RPC — static SQL 5-invariant audit, deterministic unit coverage, live PG16 RLS index-usage leg
+  # when TEST_RECORD_DB_URI is set.
+  - test_record_point_dedup_indexes.py
   # #16698: automatic cache replacing — an evicted seed's walk rehydrates the seed + closed
   # 1-hop closure from the record (cache-only write), fan-out truncates, disabled keeps the
   # pre-fix faulted-in answer, and hot fault-in hits promote only after admission. Embedded
@@ -15550,6 +15558,8 @@ durations:
   test_16614_lexical_rls_rpc.py: 2.0  # new in #16614, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_14000_postgres_bm25.py: 2.0  # new in #14000, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_16656_lifecycle_events_rls_rpc.py: 2.0  # new in #16656, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17300_entity_name_lookup_indexes.py: 2.0  # new in #17300, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_record_point_dedup_indexes.py: 2.0  # new in #17371, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_16698_cache_rehydrate.py: 2.0  # new in #16698, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_14186_embedding_coalescer.py: 2.0  # new in #14186 delta; flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_14186_memory_budget.py: 2.0  # new in #14186 delta; flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
