@@ -499,7 +499,14 @@ def _normalize_entity_pin(
     if not isinstance(pin, tuple) or len(pin) not in (2, 3):
         return None
     arm, gid = pin[0], pin[1]
-    if not isinstance(arm, tuple) or len(arm) != 2 or arm not in allowed_arms or gid is None:
+    if (
+        not isinstance(arm, tuple)
+        or len(arm) != 2
+        or gid is None
+        or (arm not in allowed_arms and not (
+            arm[1] == "" and arm[0] in _INDEXED_ENTITY_LAYER_LABELS
+        ))
+    ):
         return None
     lookup = val if len(pin) == 2 else pin[2]
     if not isinstance(lookup, str) or not lookup:
@@ -590,9 +597,14 @@ def _resolve_entity_pins(
         for idx, ((label, prop), pairs) in enumerate(candidate_pins.items()):
             pname = f"vpins_{idx}"
             vparams[pname] = pairs
+            match_head = (
+                f"MATCH (n:{label} {{{prop}: pair.lookup}}) "
+                if prop
+                else f"MATCH (n:{label}) "
+            )
             varms.append(
                 f"UNWIND ${pname} AS pair "
-                f"MATCH (n:{label} {{{prop}: pair.lookup}}) "
+                f"{match_head}"
                 f"WHERE id(n) = pair.gid "
                 f"AND {_NON_OPERATOR_CLAUSE} "
                 "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
@@ -673,9 +685,14 @@ def _pinned_unwind_arms(
             }
             for p in pairs
         ]
+        anchor = (
+            f"MATCH ({var}:{label} {{{prop}: pair.lookup}}) "
+            if prop
+            else f"MATCH ({var}:{label}) "
+        )
         head = (
             f"UNWIND ${pname} AS pair "
-            f"MATCH ({var}:{label} {{{prop}: pair.lookup}}) "
+            f"{anchor}"
             f"WHERE id({var}) = pair.gid "
             f"WITH pair.pid AS {loop_var}, {var} "
         )
@@ -6665,6 +6682,10 @@ def model_kind_instances(
         seen_ids.add(eid)
         if ngid is not None:
             kpin = _pin_for_node(lbl_list, props, int(ngid))
+            if kpin is None:
+                k_layer = _primary_layer(lbl_list)
+                if k_layer in _INDEXED_ENTITY_LAYER_LABELS:
+                    kpin = ((k_layer, ""), int(ngid), eid)
             if kpin is not None:
                 node_pins[eid] = kpin
         all_nodes.append(node)
@@ -6899,6 +6920,10 @@ def entity_neighborhood_projection(
     for oid, (_rk, _wgid, m_node, m_labels, m_props, _m_meta) in winning_neighbor.items():
         neighbors_all[oid] = m_node
         w_pin = _pin_for_node(m_labels, m_props, _wgid)
+        if w_pin is None:
+            w_layer = _primary_layer(m_labels)
+            if w_layer in _INDEXED_ENTITY_LAYER_LABELS:
+                w_pin = ((w_layer, ""), int(_wgid), oid)
         if w_pin is not None:
             node_pins[oid] = w_pin
 

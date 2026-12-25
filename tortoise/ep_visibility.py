@@ -1117,14 +1117,20 @@ def claims_with_hidden_incident_edges(
     unpinned_ids: list[str] = []
     if node_pins:
         for cid in ids:
-            norm = _normalize_pin(cid, node_pins.get(cid))
+            raw_pin = node_pins.get(cid)
+            if raw_pin is None:
+                unpinned_ids.append(cid)
+                continue
+            norm = _normalize_pin(cid, raw_pin)
             if norm is not None:
                 arm, gid, lookup = norm
                 pinned_buckets.setdefault(arm, []).append(
                     {"pid": cid, "lookup": lookup, "gid": gid}
                 )
             else:
-                unpinned_ids.append(cid)
+                # An explicitly supplied invalid pin fails closed instead of
+                # falling back to an unpinned lookup a collider could answer.
+                hidden.add(cid)
     else:
         unpinned_ids = ids
 

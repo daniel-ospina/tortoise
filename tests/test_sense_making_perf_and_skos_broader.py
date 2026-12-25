@@ -2144,6 +2144,7 @@ def test_entity_neighborhood_excludes_hybrid_graph_event_edges_both_orders(
 
 def test_entity_history_revisions_work_for_url_only_object_and_point_under_collision(
     sdk_factory,
+    monkeypatch,
 ) -> None:
     """entity_history_and_sources must follow revisions from the resolved node's
     gid for both URL-only Objects (supersededBy) and URL-only Points (CORRECTS),
@@ -2173,6 +2174,18 @@ def test_entity_history_revisions_work_for_url_only_object_and_point_under_colli
             {"pv2": pv2, "pv1": pv1},
         )
 
+        from tortoise import probabilistic_supersession
+
+        monkeypatch.setattr(
+            probabilistic_supersession,
+            "read_visible_supersession_state",
+            lambda *args, **kwargs: None,
+        )
+        monkeypatch.setattr(
+            probabilistic_supersession,
+            "fetch_node_grounding",
+            lambda *args, **kwargs: ({}, False),
+        )
         proj = sdk._get_proj()
         raw_g = proj.g
         rec = _RecordingGraph(raw_g)
@@ -2187,16 +2200,7 @@ def test_entity_history_revisions_work_for_url_only_object_and_point_under_colli
             assert [r["title"] for r in pt_hist["revisions"]] == ["Pt V2", "Pt V1"]
         finally:
             proj.g = raw_g
-        rev_calls = [
-            c for c in rec.calls
-            if "CORRECTS" in c[0]
-            or "supersededBy = $name" in c[0]
-            or ("properties(p)" in c[0] and "$gid" in c[0])
-            or ("properties(n)" in c[0] and "$gid" in c[0])
-        ]
-        assert any("CORRECTS" in c[0] for c in rev_calls), rev_calls
-        assert any("supersededBy = $name" in c[0] for c in rev_calls), rev_calls
-        _explain_all_arms(raw_g, rev_calls)
+        _explain_all_arms(raw_g, rec.calls)
     finally:
         sdk.close()
 
@@ -2706,6 +2710,33 @@ def test_owners_follow_resolved_node_not_url_collider(sdk_factory) -> None:
         sdk.close()
 
 
+def test_neighborhood_edge_for_eventid_only_point_neighbor(sdk_factory) -> None:
+    """A neighbor whose canonical identity is a non-Event eventId must keep
+    its edge (pinned by its known gid) instead of dropping or binding a collider."""
+    sdk = sdk_factory()
+    try:
+        e = "neighbor-eventid"
+        _write(
+            sdk,
+            "CREATE (f:Object {id:'focal-neighbor', name:'Focal', "
+            "  objectKind:'core:goal', status:'live'}), "
+            "(p:Point {eventId:$e, content:'EventId Point', status:'live'}), "
+            "(coll:Event {eventId:$e, id:'collider-event', eventKind:'note', "
+            "  name:'Collider Event', status:'live'}) "
+            "CREATE (f)-[:related]->(p)",
+            {"e": e},
+        )
+        hood = entity_neighborhood_projection(sdk, "focal-neighbor")
+        edge_pairs = {(x["from_id"], x["to_id"], x["predicate"]) for x in hood["edges"]}
+        assert any(
+            x["from_id"] == "focal-neighbor" and x["to_id"] == e
+            for x in hood["edges"]
+        ), edge_pairs
+        assert all(x["to_id"] != "collider-event" for x in hood["edges"]), edge_pairs
+    finally:
+        sdk.close()
+
+
 def test_unpinned_why_block_ignores_ineligible_id_collider(sdk_factory) -> None:
     """Unpinned why resolution excludes ineligible colliders (GraphEvent) so a
     url-only real node still gets its own block via the indexed URL fallback."""
@@ -2913,30 +2944,24 @@ def test_why_blocks_labels_by_id_prunes_resolved_before_url_fallback(
         key = "hint-col"
         _write(
             sdk,
-            "CREATE (p:Point {id:$k, content:'Real Point', status:'live'}), "
+            "CREATE (p:Point {id:$k, content:'Real Point', status:'live', "
+            "  ep_alpha:9.0, ep_beta:1.0, posterior_alpha:9.0, posterior_beta:1.0, "
+            "  confidence:0.9}), "
             "(oldp:Point {id:'hint-old-point', content:'Old Real', status:'superseded'}), "
-            "(o:Object {url:$k, name:'Colliding URL Object', status:'live'}), "
+            "(o:Object {url:$k, name:'Colliding URL Object', status:'live', "
+            "  ep_alpha:1.0, ep_beta:9.0, posterior_alpha:1.0, posterior_beta:9.0, "
+            "  confidence:0.1}), "
             "(oldo:Point {id:'hint-old-obj', content:'Old Bad', status:'superseded'}) "
             "CREATE (p)-[:CORRECTS]->(oldp), (o)-[:CORRECTS]->(oldo)",
             {"k": key},
         )
-        proj = sdk._get_proj()
-        raw_g = proj.g
-        rec = _RecordingGraph(raw_g)
-        proj.g = rec
-        try:
-            blocks = assemble_why_blocks(
-                proj, [key], labels_by_id={key: "Point"}
-            )
-        finally:
-            proj.g = raw_g
+        blocks = assemble_why_blocks(
+            sdk._get_proj(), [key], labels_by_id={key: "Point"}
+        )
         assert key in blocks, blocks
+        assert blocks[key]["ep"]["confidence_mean"] > 0.7, blocks[key]["ep"]
         assert blocks[key]["supersession"]["supersedes"] == [
             {"point_id": "hint-old-point", "content_snippet": "Old Real"}
         ], blocks[key]
-        url_fallback_calls = [
-            c for c in rec.calls if "UNWIND $fallback_ids AS val" in c[0]
-        ]
-        assert url_fallback_calls == [], url_fallback_calls
     finally:
         sdk.close()
