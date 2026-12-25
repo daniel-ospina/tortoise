@@ -8542,6 +8542,10 @@ def _resolve_fd_feed_target(
             return _resolve_dev_fd_operand(tgt, persist_map)
         if op == "<&":
             if tgt == "-":
+                # A same-segment close can follow a dup that already consumed the
+                # persisted descriptor; fall back to it (fail closed).
+                if fd_num in persist_map:
+                    return _resolve_dev_fd_operand(persist_map[fd_num], persist_map)
                 return None
             if tgt.isdigit():
                 src = int(tgt)
@@ -11767,7 +11771,10 @@ def _has_cwd_shifted_script_or_symlink_exec(
                         dir_stack.pop()
                     else:
                         _p_target, _p_prev, _p_raw = dir_stack.pop()
-                        if _p_raw is not None:
+                        if _p_raw == "-":
+                            # `pushd -n -` resolves OLDPWD at popd time.
+                            _p_target = list(prev_cwds)
+                        elif _p_raw is not None:
                             # A relative `pushd -n DIR` is resolved at popd time
                             # against the cwd *now*, matching bash.
                             _p_target = _resolve_dir_targets(
@@ -11801,11 +11808,9 @@ def _has_cwd_shifted_script_or_symlink_exec(
                     ):
                         dir_stack.append((None, list(cur_cwds), _raw_target))
                     elif _raw_target == "-":
-                        dir_stack.append((
-                            list(prev_cwds),
-                            list(cur_cwds),
-                            None,
-                        ))
+                        # `pushd -n -` pushes OLDPWD lazily: bash resolves it at
+                        # popd time, after any intervening `cd`.
+                        dir_stack.append((None, list(cur_cwds), "-"))
                     else:
                         dir_stack.append((
                             _resolve_dir_targets(_raw_target, cur_cwds, prev_cwds),
@@ -15043,11 +15048,30 @@ def _has_dynamic_shell_script_ref(
                         if _tgt_k == "-":
                             _persist_fd_af.pop(_fd_k, None)
                         elif _tgt_k.isdigit():
-                            _src_res = _resolve_fd_feed_target(
-                                int(_tgt_k), _fd_map_af, _persist_fd_af,
-                            )
-                            if _src_res:
-                                _persist_fd_af[_fd_k] = _src_res
+                            _src_fd = int(_tgt_k)
+                            _src_cands: list[str] = []
+                            if _src_fd in _persist_fd_af:
+                                _pr = _resolve_dev_fd_operand(
+                                    _persist_fd_af[_src_fd], _persist_fd_af,
+                                )
+                                if _pr:
+                                    _src_cands.append(_pr)
+                            if _src_fd in _fd_map_af:
+                                _s_op, _s_tgt = _fd_map_af[_src_fd]
+                                if _s_op in ("<", "<>", "<<<", "<<", "<<-"):
+                                    _sr = _resolve_dev_fd_operand(
+                                        _s_tgt, _persist_fd_af,
+                                    )
+                                    if _sr and _sr not in _src_cands:
+                                        _src_cands.append(_sr)
+                                elif _s_op == "<&" and _s_tgt.isdigit():
+                                    _sr = _resolve_fd_feed_target(
+                                        _src_fd, _fd_map_af, _persist_fd_af,
+                                    )
+                                    if _sr and _sr not in _src_cands:
+                                        _src_cands.append(_sr)
+                            if _src_cands:
+                                _persist_fd_af[_fd_k] = "\n".join(_src_cands)
                             else:
                                 _persist_fd_af.pop(_fd_k, None)
                         elif _persist_fd_af:

@@ -10050,6 +10050,12 @@ def test_grok_companion_17368_shell_classifier_gaps(tmp_path, monkeypatch):
         ("exec 3<<< ~/mywrap; exec 0<&3; sh", None),
         ("exec 3<<< ~/mywrap; exec 0<&3; sh < /dev/stdin", None),
         ("exec 3<<< ~/mywrap; exec 0<&3; . /dev/stdin", None),
+        ("exec 3< ~/mywrap; exec 0<&3-; sh", None),
+        ("exec 3< ~/mywrap; exec 4<&3 3<&-; sh <&4", None),
+        ("exec 3< ~/mywrap; exec 0<&3 3<&-; sh", None),
+        ("exec 3< ~/mywrap; exec 4<&3; exec 0<&4-; sh", None),
+        ("exec 3< ~/mywrap; exec 0<&3 3</dev/null; sh", None),
+        ("cd ~/work; cd ~; pushd -n -; cd /tmp; popd; ./mywrap", None),
         # 4. dynamic operands to wrappers / coproc / tar exec options
         ('P=~/mywrap; coproc "$P"', None),
         ('P=~/mywrap; systemd-run -- "$P"', None),
