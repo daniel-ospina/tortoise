@@ -1318,3 +1318,144 @@ def test_graph_admin_write_all_allows_degraded_default_row(monkeypatch):
         ha._effective_policy_for_org(org),
         read_graphs=(G_A["graph_id"],), read_graphs_present=True)
     asyncio.run(ha._enforce_graph_admin_target_policy(org, ORG, "default"))
+
+
+def test_registry_auth_stamps_default_graph_id_for_rest_policy(
+        monkeypatch, tmp_path):
+    """Registry-lane auth stamps default_graph_id so _require_scope stays I/O-free."""
+    from unittest.mock import MagicMock
+
+    from tortoise import hosted_api as ha
+    from tortoise.sdk import TortoiseSDK
+
+    monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
+    monkeypatch.setenv("TORTOISE_DB_PATH", str(tmp_path / "reg.db"))
+    monkeypatch.setenv("TORTOISE_CONTROL_PLANE", "registry")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "reg.db"), namespace="registry")
+    org = sdk._org_create("reg-default-team")
+    default = next(r for r in sdk.list_memory_graphs(org["id"])
+                   if (r.get("kind") or "") == "default")
+    created = sdk._apikey_create(
+        org["id"], "user-1", scopes=["graphs:read"], delegation_depth=None,
+        read_scope_mode="selected", read_graph_ids=[default["graph_id"]],
+    )
+    monkeypatch.setattr(ha, "_make_sdk", lambda namespace=None: sdk)
+    monkeypatch.setattr(ha, "last_used_due", lambda _kid: False)
+    calls = []
+
+    def _list(org_id):
+        calls.append(org_id)
+        return []
+
+    monkeypatch.setattr(ha, "_registry_graph_list", _list)
+    req = MagicMock()
+    req.url.path = "/v1/team"
+    req.headers = {"Authorization": f"Bearer {created['api_key']}"}
+    req.state = MagicMock()
+    resolved = asyncio.run(
+        ha._get_current_org_registry(req, created["api_key"]))
+    assert resolved["default_graph_id"] == default["graph_id"]
+    ha._require_scope(resolved, "graphs:read", "points")
+    assert calls == [], calls
+
+
+def test_sense_making_visibility_switch_resolves_off_loop():
+    import threading
+
+    from tortoise import ep_visibility as epv
+    from tortoise import sense_making_routes as smr
+
+    prev = epv.get_ep_visibility_resolver()
+    resolver_threads = []
+
+    def _resolver(ctx):
+        resolver_threads.append(threading.get_ident())
+        return (frozenset({"a1"}) if ctx.get("graph_id") == G_A["graph_id"]
+                else frozenset({"d1"}))
+
+    epv.set_ep_visibility_resolver(_resolver)
+    try:
+        pre_ctx = {
+            "surface": "http", "authenticated": True, "org_id": ORG,
+            "graph_id": "g_default", "graph_namespace": f"org_{ORG}",
+        }
+        scoped = {"org_id": ORG, "graph_id": G_A["graph_id"],
+                  "graph_namespace": G_A["namespace"]}
+
+        async def _go():
+            with epv._request_ep_visibility_frame(
+                    pre_ctx, pre_resolved=frozenset({"d1"})):
+                cm = await smr._visibility_scope_for_switch_async(scoped)
+                with cm:
+                    assert epv.current_ep_visibility_scope() == frozenset({"a1"})
+
+        loop_thread = threading.get_ident()
+        asyncio.run(_go())
+        assert resolver_threads
+        assert all(t != loop_thread for t in resolver_threads), resolver_threads
+    finally:
+        epv.set_ep_visibility_resolver(prev)
+
+
+def test_mint_graph_validation_runs_off_loop(monkeypatch):
+    """`_ensure_graph_exists` for mint targets must not run on the event loop."""
+    from fastapi.testclient import TestClient
+
+    from tortoise import hosted_api as ha
+
+    seen = []
+
+    def _ensure(org_id, gid):
+        try:
+            asyncio.get_running_loop()
+            on_loop = True
+        except RuntimeError:
+            on_loop = False
+        seen.append((gid, on_loop))
+
+    monkeypatch.setattr(ha, "_ensure_graph_exists", _ensure)
+    monkeypatch.setattr(ha, "_mint_key", lambda *a, **k: {
+        "id": "kid", "key_plaintext": "tk_" + "a" * 32,
+        "key_prefix": "tk_aaaaaaaa", "created_at": "2026-12-25T00:00:00Z",
+        "expires_at": None, "graph_id": "g_primary",
+        "scopes": ["graphs:read"], "delegation_depth": None,
+        "read_scope_mode": "selected", "read_graph_ids": ["g_extra"],
+    })
+    for name in ("_key_created_analytics", "_abuse_evaluate_keys",
+                 "_async_audit"):
+        async def _noop(*a, **k):
+            return None
+        monkeypatch.setattr(ha, name, _noop)
+    org = {"org_id": ORG, "key_id": None, "legacy_full_access": True,
+           "scopes": [], "graph_id": None, "tier": "pro"}
+    ha.app.dependency_overrides[ha.get_current_org_session] = lambda: org
+    try:
+        tc = TestClient(ha.app)
+        r = tc.post("/v1/team/keys", json={
+            "graph_id": "g_primary",
+            "scopes": ["graphs:read"],
+            "read_scope_mode": "selected", "read_graph_ids": ["g_extra"],
+        })
+        assert r.status_code == 200, r.text
+        assert sorted(g for g, _ in seen) == ["g_extra", "g_primary"], seen
+        assert not any(on_loop for _, on_loop in seen), seen
+    finally:
+        ha.app.dependency_overrides.pop(ha.get_current_org_session, None)
+
+
+def test_project_narrowing_parse_error_fails_closed(monkeypatch):
+    import tortoise.project_routing as pr
+    from tortoise import hosted_api as ha
+
+    def _boom(_headers):
+        raise ValueError("bad header")
+
+    monkeypatch.setattr(pr, "parse_project_narrowing_headers", _boom)
+    org = {
+        "org_id": ORG, "key_id": "k", "legacy_full_access": True,
+        "scopes": [], "graph_id": None,
+    }
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(ha._apply_project_narrowing_to_org(
+            org, _FakeRequest({HEADER_WRITE_GRAPH: WRITE_GRAPH_NONE})))
+    assert excinfo.value.status_code == 400

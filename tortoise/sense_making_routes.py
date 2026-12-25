@@ -855,6 +855,36 @@ def _visibility_scope_for_switch(scoped_org: dict):
         _http_ep_visibility_context(scoped_org))
 
 
+async def _visibility_scope_for_switch_async(scoped_org: dict):
+    """Resolve the switched graph's visible-id set OFF the event loop.
+
+    The visibility resolver is an injected callback that may do blocking
+    control-plane/DB work; resolving it synchronously on the loop (the sync
+    `_visibility_scope_for_switch`) is what the MCP seam fixed in #17013.
+    """
+    from contextlib import nullcontext
+
+    from tortoise import ep_visibility as _epv
+    from tortoise.hosted_api import _http_ep_visibility_context
+    try:
+        frame = _epv._REQUEST_VISIBILITY_FRAME.get()
+    except Exception:
+        frame = None
+    if frame is None:
+        return nullcontext()
+    req_ctx = frame.request_context or {}
+    if (scoped_org.get("graph_id") == req_ctx.get("graph_id")
+            and scoped_org.get("graph_namespace") == req_ctx.get("graph_namespace")):
+        return nullcontext()
+    context = _http_ep_visibility_context(scoped_org)
+    if _epv.get_ep_visibility_resolver() is None:
+        return _epv._switch_graph_ep_visibility(context)
+    from tortoise.hosted_api import _offload_ep_visibility
+    resolved = await _epv._resolve_request_visible_ids_offload(
+        context, _offload_ep_visibility)
+    return _epv._switch_graph_ep_visibility(context, pre_resolved=resolved)
+
+
 async def _run_read_body[T](scoped_org: dict, fn: Callable[[Any], T], *, op: str) -> T:
     ha = _ha()
     # #17072: attribute the SDK attach vs the read work; the stages are shared
@@ -933,7 +963,8 @@ async def _run_read_body[T](scoped_org: dict, fn: Callable[[Any], T], *, op: str
 
 
 async def _run_read[T](scoped_org: dict, fn: Callable[[Any], T], *, op: str) -> T:
-    with _visibility_scope_for_switch(scoped_org):
+    cm = await _visibility_scope_for_switch_async(scoped_org)
+    with cm:
         return await _run_read_body(scoped_org, fn, op=op)
 
 
@@ -946,7 +977,8 @@ async def _run_write[T](
     check_limit: bool = False,
     approved_kinds: list[str] | None = None,
 ) -> T:
-    with _visibility_scope_for_switch(scoped_org):
+    cm = await _visibility_scope_for_switch_async(scoped_org)
+    with cm:
         ha = _ha()
         sdk = await _data_sdk_for_route(scoped_org, op=op)
         try:

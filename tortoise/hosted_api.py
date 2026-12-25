@@ -16528,7 +16528,12 @@ async def _apply_project_narrowing_to_org(org: dict, request: Request) -> dict:
         from tortoise.project_routing import parse_project_narrowing_headers
         narrow = parse_project_narrowing_headers(request.headers)
     except Exception:
-        return org
+        raise HTTPException(
+            status_code=400,
+            detail={"error_code": "INVALID_PROJECT_HEADERS",
+                    "message": ("Project narrowing headers could not be parsed "
+                                "— fail closed.")},
+        ) from None
     org_id = org.get("org_id")
     if narrow.org is not None and narrow.org != (org_id or ""):
         raise HTTPException(
@@ -16546,7 +16551,9 @@ async def _apply_project_narrowing_to_org(org: dict, request: Request) -> dict:
     rows = None
     if _mcp_auth.project_narrowing_needs_graph_rows(request.headers):
         try:
-            rows = await asyncio.to_thread(_registry_graph_list, org_id)
+            rows = await _cp_offload(
+                lambda: _registry_graph_list(org_id),
+                op="project_narrowing.graphs", pool="auth")
         except Exception:
             rows = None
     try:
@@ -28883,14 +28890,19 @@ async def create_api_key(request: Request, response: Response, org: dict = Depen
                 caller_key_id = None
                 final_scopes = requested_scopes
                 prefix = None  # auto: tk_ when scopes/graph, else tt_
-            # Graph-bound mint → the graph must exist (404).
-            if graph_id is not None:
-                _ensure_graph_exists(org["org_id"], graph_id)
-            # #17317: every extra read graph must be an ACTIVE same-org graph
-            # (404 for literal "default"/unknown/deleted/cross-org; the
-            # 422 shape/limit checks already ran in normalize_read_scope_fields).
-            for _rid in read_graph_ids:
-                _ensure_graph_exists(org["org_id"], _rid)
+            # Graph-bound mint → the graph must exist (404). #17317: every
+            # extra read graph must be an ACTIVE same-org graph (404 for literal
+            # "default"/unknown/deleted/cross-org; the 422 shape/limit checks
+            # already ran in normalize_read_scope_fields). Both run OFF the event
+            # loop — each is a blocking control-plane/registry read.
+            if graph_id is not None or read_graph_ids:
+                def _validate_mint_graphs() -> None:
+                    if graph_id is not None:
+                        _ensure_graph_exists(org["org_id"], graph_id)
+                    for _rid in read_graph_ids:
+                        _ensure_graph_exists(org["org_id"], _rid)
+
+                await asyncio.to_thread(_validate_mint_graphs)
             _assert_child_within_issuer(
                 issuer_policy, graph_id=graph_id, scopes=final_scopes,
                 read_scope_mode=read_scope_mode,
