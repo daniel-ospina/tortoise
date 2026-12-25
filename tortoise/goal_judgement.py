@@ -1734,6 +1734,8 @@ def latest_readings(
             "page had been truncated"
         )
     g = sdk._get_proj().g
+    if indicator_anchor is not None and indicator_anchor not in ENTITY_ANCHOR_ARMS:
+        return []
     resolved_gid: int | None
     if indicator_gid is not None:
         resolved_gid = int(indicator_gid)
@@ -1776,6 +1778,8 @@ def latest_readings(
                 f"AND {_INDICATOR_ELIGIBLE_CLAUSE}"
             )
         else:
+            if indicator_anchor is not None:
+                return []
             resolved_gid = None
             anchor = ""
             label_clause = (

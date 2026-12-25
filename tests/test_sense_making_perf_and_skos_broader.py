@@ -1997,3 +1997,231 @@ def test_shared_url_does_not_blend_related_decisions_model_edges_or_work_childre
         assert "badc0" not in item_ids, work.get("items")
     finally:
         sdk.close()
+
+
+def test_url_resolved_object_goal_why_block_is_pinned_and_ignores_colliding_point_judgement(
+    sdk_factory,
+) -> None:
+    """A URL-resolved Object goal must assemble its why-block from its own gid:
+    it must never inherit a colliding Point's derived judgement, and URL-only
+    root and parent Object goals must receive their own derived judgements."""
+    sdk = sdk_factory()
+    try:
+        u_collide = "https://ex.test/why-collide-goal"
+        u_only = "https://ex.test/why-url-only-goal"
+        u_parent = "https://ex.test/why-url-only-parent"
+        u_child = "https://ex.test/why-url-only-child"
+        _write(
+            sdk,
+            "CREATE (g:Object {id:'collide-goal', url:$uc, name:'Obj Goal', "
+            "  objectKind:'core:goal', status:'live'}), "
+            "(pt:Point {id:'collide-goal', content:'Colliding Point', status:'live'}), "
+            "(pj:Point {id:'j-pt', content:'Point Met', claimClass:'derived', "
+            "  judgementState:'met', judgementReason:'point ok', "
+            "  evaluatedAt:'2026-12-20T00:00:00Z', status:'live'}), "
+            "(pop:Point {id:'op-pt', is_operator:true, op_type:'IMPL', status:'live'}) "
+            "CREATE (pj)-[:INPUT {idx:0}]->(pop)-[:IMPL {idx:1}]->(pt)",
+            {"uc": u_collide},
+        )
+        _write(
+            sdk,
+            "CREATE (ug:Object {url:$uo, name:'URL Only Goal', "
+            "  objectKind:'core:goal', status:'live'}), "
+            "(uj:Point {id:'j-uo', content:'URL Goal Met', claimClass:'derived', "
+            "  judgementState:'met', judgementReason:'url ok', "
+            "  evaluatedAt:'2026-12-21T00:00:00Z', status:'live'}), "
+            "(uop:Point {id:'op-uo', is_operator:true, op_type:'IMPL', status:'live'}) "
+            "CREATE (uj)-[:INPUT {idx:0}]->(uop)-[:IMPL {idx:1}]->(ug)",
+            {"uo": u_only},
+        )
+        _write(
+            sdk,
+            "CREATE (pg:Object {url:$up, name:'URL Only Parent', "
+            "  objectKind:'core:goal', status:'live'}), "
+            "(cg:Object {url:$uch, name:'URL Only Child', "
+            "  objectKind:'core:goal', status:'live'}), "
+            "(prj:Point {id:'j-par', content:'Parent Met', claimClass:'derived', "
+            "  judgementState:'met', judgementReason:'parent ok', "
+            "  evaluatedAt:'2026-12-22T00:00:00Z', status:'live'}), "
+            "(prop:Point {id:'op-par', is_operator:true, op_type:'IMPL', status:'live'}) "
+            "CREATE (pg)-[:hasPart]->(cg), "
+            "(prj)-[:INPUT {idx:0}]->(prop)-[:IMPL {idx:1}]->(pg)",
+            {"up": u_parent, "uch": u_child},
+        )
+
+        # Colliding Point's judgement must NOT leak onto the URL-resolved Object goal.
+        col = goal_cascade_projection(sdk, u_collide, depth=1)
+        assert col["root"]["title"] == "Obj Goal"
+        assert col["root"]["why"] is not None
+        assert not (col["root"]["why"].get("assessment") or [])
+        assert col["root"]["measurement_status"] != "met"
+
+        # URL-only root Object goal must get its own derived judgement.
+        uo = goal_cascade_projection(sdk, u_only, depth=1)
+        assert uo["root"]["title"] == "URL Only Goal"
+        assert uo["root"]["why"] is not None
+        assert [a["state"] for a in uo["root"]["why"].get("assessment", [])] == ["met"]
+        assert uo["root"]["measurement_status"] == "met"
+
+        # URL-only parent Object goal in parent_contexts must also get its own judgement.
+        ch = goal_cascade_projection(sdk, u_child, depth=1)
+        parent = next((p for p in ch["parent_contexts"] if p["id"] == u_parent), None)
+        assert parent is not None, ch["parent_contexts"]
+        assert parent["measurement_status"] == "met", parent
+    finally:
+        sdk.close()
+
+
+def test_related_decisions_ignores_colliding_point_and_hybrid_graph_event_hop(
+    sdk_factory,
+) -> None:
+    """Related decisions must follow only the pinned Object goal (not a colliding
+    Point) and must exclude hybrid GraphEvent hop-2 nodes and decision events."""
+    sdk = sdk_factory()
+    try:
+        u = "https://ex.test/rd-goal"
+        _write(
+            sdk,
+            "CREATE (g:Object {id:'collide-rd', url:$u, name:'Real Goal', "
+            "  objectKind:'core:goal', status:'live'}), "
+            "(pt:Point {id:'collide-rd', content:'Colliding Point', status:'live'}), "
+            "(d_bad1:Event {id:'bad-dec-1', eventKind:'decision', title:'Bad Pt Dec', status:'live'}), "
+            "(hyb:Object:GraphEvent {id:'hyb-opt', name:'Hyb Opt', status:'live'}), "
+            "(d_bad2:Event {id:'bad-dec-2', eventKind:'decision', title:'Bad Hyb Dec', status:'live'}), "
+            "(d_bad3:Event:GraphEvent {id:'bad-dec-3', eventKind:'decision', title:'Bad GE Dec', status:'live'}), "
+            "(good:Object {id:'good-opt', name:'Good Opt', status:'live'}), "
+            "(d_good:Event {id:'good-dec', eventKind:'decision', title:'Good Dec', status:'live'}), "
+            "(pt)-[:consideredIn]->(d_bad1), "
+            "(g)-[:addresses]->(hyb), (hyb)-[:consideredIn]->(d_bad2), "
+            "(g)-[:consideredIn]->(d_bad3), "
+            "(g)-[:addresses]->(good), (good)-[:consideredIn]->(d_good)",
+            {"u": u},
+        )
+        cascade = goal_cascade_projection(sdk, u, depth=1)
+        dec_ids = {d["decision_id"] for d in cascade["related_decisions"]}
+        assert "good-dec" in dec_ids, cascade["related_decisions"]
+        assert "bad-dec-1" not in dec_ids, cascade["related_decisions"]
+        assert "bad-dec-2" not in dec_ids, cascade["related_decisions"]
+        assert "bad-dec-3" not in dec_ids, cascade["related_decisions"]
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("hybrid_first", [True, False])
+def test_entity_neighborhood_excludes_hybrid_graph_event_edges_both_orders(
+    sdk_factory,
+    hybrid_first: bool,
+) -> None:
+    """A hybrid Object:GraphEvent sharing a focal URL must not contribute edges
+    to entity_neighborhood_projection regardless of node creation order."""
+    sdk = sdk_factory()
+    try:
+        u = "https://ex.test/hood-hybrid-url"
+        create_hyb = (
+            "CREATE (h:Object:GraphEvent {url:$u, name:'Hyb', objectKind:'core:goal', status:'live'}) "
+            "WITH h MATCH (gp:Object {id:'goodp0'}) "
+            "CREATE (h)-[:produces]->(gp)"
+        )
+        create_good = (
+            "CREATE (g:Object {url:$u, name:'Good', objectKind:'core:goal', status:'live'}) "
+            "WITH g MATCH (gp:Object {id:'goodp0'}) "
+            "CREATE (gp)-[:hasPart]->(g)"
+        )
+        _write(sdk, "CREATE (:Object {id:'goodp0', name:'Good Neighbor', objectKind:'core:goal', status:'live'})")
+        first, second = (create_hyb, create_good) if hybrid_first else (create_good, create_hyb)
+        _write(sdk, first, {"u": u})
+        _write(sdk, second, {"u": u})
+
+        hood = entity_neighborhood_projection(sdk, u)
+        edge_triples = {(e["from_id"], e["to_id"], e["predicate"]) for e in hood["edges"]}
+        assert ("goodp0", u, "hasPart") in edge_triples, edge_triples
+        assert all(p != "produces" for _, _, p in edge_triples), edge_triples
+    finally:
+        sdk.close()
+
+
+def test_entity_history_revisions_work_for_url_only_object_and_point_under_collision(
+    sdk_factory,
+) -> None:
+    """entity_history_and_sources must follow revisions from the resolved node's
+    gid for both URL-only Objects (supersededBy) and URL-only Points (CORRECTS),
+    never drifting onto a colliding GraphEvent node."""
+    from tortoise.sense_making import entity_history_and_sources
+
+    sdk = sdk_factory()
+    try:
+        ov2 = "https://ex.test/rev-obj-v2"
+        ov1 = "https://ex.test/rev-obj-v1"
+        _write(
+            sdk,
+            "CREATE (:Object:GraphEvent {id:$ov2, name:'Bad Obj', status:'live'}), "
+            "(:Object {url:$ov2, name:'Obj V2', objectKind:'core:goal', status:'live'}), "
+            "(:Object {url:$ov1, name:'Obj V1', objectKind:'core:goal', status:'deprecated', "
+            "  supersededBy:'Obj V2', supersededAt:'2026-12-10T00:00:00Z'})",
+            {"ov2": ov2, "ov1": ov1},
+        )
+        pv2 = "https://ex.test/rev-pt-v2"
+        pv1 = "https://ex.test/rev-pt-v1"
+        _write(
+            sdk,
+            "CREATE (:Point:GraphEvent {id:$pv2, content:'Bad Pt', status:'live'}), "
+            "(p2:Point {url:$pv2, content:'Pt V2', status:'live', createdAt:'2026-12-12T00:00:00Z'}), "
+            "(p1:Point {url:$pv1, content:'Pt V1', status:'superseded', createdAt:'2026-12-10T00:00:00Z'}) "
+            "CREATE (p2)-[:CORRECTS]->(p1)",
+            {"pv2": pv2, "pv1": pv1},
+        )
+
+        obj_hist = entity_history_and_sources(sdk, ov2)
+        assert [r["id"] for r in obj_hist["revisions"]] == [ov2, ov1], obj_hist["revisions"]
+        assert [r["title"] for r in obj_hist["revisions"]] == ["Obj V2", "Obj V1"]
+
+        pt_hist = entity_history_and_sources(sdk, pv2)
+        assert [r["id"] for r in pt_hist["revisions"]] == [pv2, pv1], pt_hist["revisions"]
+        assert [r["title"] for r in pt_hist["revisions"]] == ["Pt V2", "Pt V1"]
+    finally:
+        sdk.close()
+
+
+def test_latest_readings_explicit_anchor_miss_fails_closed(sdk_factory) -> None:
+    """When indicator_anchor is explicitly given and does not match (or is
+    unrecognized), latest_readings must fail closed and return []."""
+    from tortoise.goal_judgement import latest_readings
+
+    sdk = sdk_factory()
+    try:
+        _write(
+            sdk,
+            "CREATE (o:Object {id:'anchor-miss-ind', name:'Anchor Ind', "
+            "  objectKind:'core:indicator', status:'live'}), "
+            "(m:Event {id:'m-anchor-miss', eventKind:'measurement', value:42.0, unit:'ms', "
+            "  startedAt:'2026-12-20T00:00:00Z', status:'live'}) "
+            "CREATE (m)-[:aboutObject]->(o)",
+        )
+        assert latest_readings(sdk, "anchor-miss-ind", indicator_anchor=("Object", "url")) == []
+        assert latest_readings(sdk, "anchor-miss-ind", indicator_anchor=("Object", "bogus")) == []
+        assert [
+            r.value
+            for r in latest_readings(sdk, "anchor-miss-ind", indicator_anchor=("Object", "id"))
+        ] == [42.0]
+    finally:
+        sdk.close()
+
+
+def test_business_spine_excludes_hybrid_graph_event_product(sdk_factory) -> None:
+    """business_spine_projection candidate arms must exclude hybrid Object:GraphEvent nodes."""
+    sdk = sdk_factory()
+    try:
+        _write(
+            sdk,
+            "CREATE (:Object:GraphEvent {id:'hyb-prod', name:'Hybrid Prod', "
+            "  objectKind:'product-strategy:product', status:'live'}), "
+            "(:Object {id:'real-prod', name:'Real Prod', "
+            "  objectKind:'product-strategy:product', status:'live'})",
+        )
+        spine = business_spine_projection(sdk, limit=50)
+        item_ids = {it["id"] for it in spine["items"]}
+        assert "real-prod" in item_ids, spine["items"]
+        assert "hyb-prod" not in item_ids, spine["items"]
+    finally:
+        sdk.close()
+

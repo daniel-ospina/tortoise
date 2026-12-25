@@ -494,13 +494,15 @@ def _resolve_entity_pins(
     values: Sequence[str],
     *,
     labels: Sequence[str] = _INDEXED_ENTITY_LAYER_LABELS,
+    pinned_nodes: Mapping[str, tuple[tuple[str, str] | None, int | None]] | None = None,
 ) -> dict[tuple[str, str], list[dict[str, Any]]]:
     """Resolve entity ids to their ONE canonical eligible node, bucketed by arm.
 
     Same arm → secondary → id(n) ordering as ``_resolve_indexed_anchor_node``,
     batched so every traversal door can pin its indexed ``(label, prop)`` match
     with ``id(n) = gid`` — the index arm stays, and a shared url/alias cannot
-    bind whichever node happens to carry it.
+    bind whichever node happens to carry it. Entries already resolved in
+    ``pinned_nodes`` are reused directly without re-querying.
     """
     vals = [v for v in dict.fromkeys(values) if isinstance(v, str) and v]
     if not vals:
@@ -508,6 +510,23 @@ def _resolve_entity_pins(
     ordered_arms = _entity_resolution_arms(labels)
     if not ordered_arms:
         return {}
+    allowed_arms = set(ordered_arms)
+    buckets: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    to_resolve: list[str] = []
+    for val in vals:
+        pin = pinned_nodes.get(val) if pinned_nodes is not None else None
+        if (
+            isinstance(pin, tuple)
+            and len(pin) == 2
+            and isinstance(pin[0], tuple)
+            and pin[0] in allowed_arms
+            and pin[1] is not None
+        ):
+            buckets.setdefault(pin[0], []).append({"pid": val, "gid": int(pin[1])})
+        else:
+            to_resolve.append(val)
+    if not to_resolve:
+        return buckets
     arm_rank = {arm: idx for idx, arm in enumerate(ordered_arms)}
     arms = [
         f"UNWIND $vals AS val MATCH (n:{label} {{{prop}: val}}) "
@@ -517,7 +536,7 @@ def _resolve_entity_pins(
         f"{_anchor_secondary_expr('n', prop)} AS sec"
         for label, prop in ordered_arms
     ]
-    rows = g.ro_query(" UNION ".join(arms), params={"vals": vals}).result_set
+    rows = g.ro_query(" UNION ".join(arms), params={"vals": to_resolve}).result_set
     best: dict[str, tuple[tuple[int, int, int], tuple[str, str, int]]] = {}
     for row in rows or ():
         if not row or len(row) < 5:
@@ -530,7 +549,6 @@ def _resolve_entity_pins(
         prev = best.get(val)
         if prev is None or key < prev[0]:
             best[val] = (key, (cand[0], cand[1], gid))
-    buckets: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for val, (_key, (label, prop, gid)) in best.items():
         buckets.setdefault((label, prop), []).append({"pid": val, "gid": gid})
     return buckets
@@ -3317,7 +3335,14 @@ def _fetch_parent_contexts(
                     goal_anchor=p_anchor,
                     goal_gid=p_gid_int,
                 )
-                why_map = assemble_why_blocks(sdk._get_proj(), [pid])
+                parent_why_pins = (
+                    {pid: (p_anchor, p_gid_int)}
+                    if p_anchor is not None and p_gid_int is not None
+                    else None
+                )
+                why_map = assemble_why_blocks(
+                    sdk._get_proj(), [pid], node_pins=parent_why_pins
+                )
                 filtered_why = _filter_why_block(why_map.get(pid), pid, visibility)
                 m_status, _ = _measurement_status_for_goal(filtered_why, inds, orphans)
                 parents.append({
@@ -3337,17 +3362,18 @@ def _collect_related_decisions(
     node_ids: Sequence[str],
     *,
     visibility: ReadVisibilityPolicy | None = None,
+    pinned_nodes: Mapping[str, tuple[tuple[str, str] | None, int | None]] | None = None,
 ) -> list[dict[str, Any]]:
     if not node_ids:
         return []
     ids = list(dict.fromkeys(node_ids))
-    pins = _resolve_entity_pins(g, ids)
+    pins = _resolve_entity_pins(g, ids, pinned_nodes=pinned_nodes)
     if not pins:
         return []
     decision_bodies = [
         (
             "MATCH (n)-[r:consideredIn|selectedIn]->(e:Event) "
-            f"WHERE ({_DECISION_KIND_PREFILTER}) "
+            f"WHERE ({_DECISION_KIND_PREFILTER}) AND NOT e:GraphEvent "
             "RETURN DISTINCT coalesce(e.id, e.eventId) AS did, "
             "       collect(DISTINCT nid) AS via_ids"
         ),
@@ -3355,12 +3381,12 @@ def _collect_related_decisions(
             "MATCH (n)-[r]-(o) "
             "WHERE type(r) IN ['addresses', 'dependsOn', 'produces', 'causes', "
             "'realises', 'serves'] "
-            "AND coalesce(o.is_operator, false) = false "
-            "AND coalesce(o.id, o.eventId, '') <> '' "
-            "AND NOT o:Concept AND NOT o:ConceptScheme AND NOT o:Tag "
+            "AND coalesce(o.is_operator, false) = false AND o.op_type IS NULL "
+            "AND coalesce(o.id, o.eventId, o.url, '') <> '' "
+            "AND NOT o:Concept AND NOT o:ConceptScheme AND NOT o:Tag AND NOT o:GraphEvent "
             "WITH nid, o "
             "MATCH (o)-[:consideredIn|selectedIn]->(e:Event) "
-            f"WHERE ({_DECISION_KIND_PREFILTER}) "
+            f"WHERE ({_DECISION_KIND_PREFILTER}) AND NOT e:GraphEvent "
             "RETURN DISTINCT coalesce(e.id, e.eventId) AS did, "
             "       collect(DISTINCT nid) AS via_ids"
         ),
@@ -3368,7 +3394,7 @@ def _collect_related_decisions(
             "MATCH (n)-[r]-(e:Event) "
             "WHERE type(r) IN ['addresses', 'dependsOn', 'produces', 'causes', "
             "'realises', 'serves'] "
-            f"AND ({_DECISION_KIND_PREFILTER}) "
+            f"AND ({_DECISION_KIND_PREFILTER}) AND NOT e:GraphEvent "
             "RETURN DISTINCT coalesce(e.id, e.eventId) AS did, "
             "       collect(DISTINCT nid) AS via_ids"
         ),
@@ -3376,12 +3402,13 @@ def _collect_related_decisions(
             "MATCH (n)-[:INPUT]->(op:Point {is_operator:true})-[:IMPL|NAND]->(o) "
             "WHERE coalesce(op.status, 'live') = 'live' "
             "AND coalesce(op.outdated, false) = false "
-            "AND coalesce(o.id, o.eventId, '') <> '' "
+            "AND coalesce(o.is_operator, false) = false AND o.op_type IS NULL "
+            "AND coalesce(o.id, o.eventId, o.url, '') <> '' "
             "AND coalesce(o.id, o.eventId, o.url, '') <> nid "
-            "AND NOT o:Concept AND NOT o:ConceptScheme AND NOT o:Tag "
+            "AND NOT o:Concept AND NOT o:ConceptScheme AND NOT o:Tag AND NOT o:GraphEvent "
             "WITH nid, o "
             "MATCH (o)-[:consideredIn|selectedIn]->(e:Event) "
-            f"WHERE ({_DECISION_KIND_PREFILTER}) "
+            f"WHERE ({_DECISION_KIND_PREFILTER}) AND NOT e:GraphEvent "
             "RETURN DISTINCT coalesce(e.id, e.eventId) AS did, "
             "       collect(DISTINCT nid) AS via_ids"
         ),
@@ -3491,7 +3518,14 @@ def goal_cascade_projection(
         raise SenseMakingNotFoundError(f"Entity not found: {root_id!r}")
 
     root_node = _project_node(root_raw, root_labels, registry=registry)
-    why_blocks = assemble_why_blocks(proj, [canonical_root_id])
+    root_why_pins = (
+        {canonical_root_id: (root_anchor, root_gid)}
+        if root_anchor is not None and root_gid is not None
+        else None
+    )
+    why_blocks = assemble_why_blocks(
+        proj, [canonical_root_id], node_pins=root_why_pins
+    )
     root_why = _filter_why_block(why_blocks.get(canonical_root_id), canonical_root_id, visibility)
     indicators, orphan_targets = _collect_indicator_surface(
         sdk,
@@ -3668,7 +3702,9 @@ def goal_cascade_projection(
         root_gid=root_gid,
     )
     related_decisions = _collect_related_decisions(
-        g, [canonical_root_id, *nodes_by_id.keys()], visibility=visibility
+        g, [canonical_root_id, *nodes_by_id.keys()],
+        visibility=visibility,
+        pinned_nodes=node_anchors,
     )
 
     nodes_list = sorted(nodes_by_id.values(), key=lambda x: (x["tier"], (x.get("title") or "").lower()))
@@ -4556,19 +4592,24 @@ def entity_history_and_sources(
     revisions: list[dict[str, Any]] = []
     if "Point" in labels_list:
         cur: str | None = eid
-        seen_chain: set[str] = set()
+        cur_gid: int | None = entity_gid
+        seen_gids: set[int] = set()
         for _ in range(min(cap, 32)):
-            if not cur or cur in seen_chain or not _admit_node(visibility, cur):
+            if cur_gid is None or cur_gid in seen_gids or not cur or not _admit_node(visibility, cur):
                 break
-            seen_chain.add(cur)
+            seen_gids.add(cur_gid)
             p_rows = g.ro_query(
-                "MATCH (p:Point {id:$id}) RETURN labels(p), properties(p) LIMIT 1",
-                params={"id": cur},
+                "MATCH (p:Point) WHERE id(p) = $gid "
+                "AND coalesce(p.is_operator, false) = false AND p.op_type IS NULL "
+                "AND NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag AND NOT p:GraphEvent "
+                "RETURN labels(p), properties(p) LIMIT 1",
+                params={"gid": cur_gid},
             ).result_set
             if not p_rows:
                 break
             plbls, pprops_raw = p_rows[0]
             pprops = dict(pprops_raw or {})
+            cur_id = _entity_id_of(pprops) or cur
             proj_rev = _project_node(pprops, list(plbls or ["Point"]), registry=registry)
             vf = pprops.get("validFrom")
             vt = pprops.get("validTo")
@@ -4579,7 +4620,7 @@ def entity_history_and_sources(
                 pprops.get("validToPrecision"),
             )
             revisions.append({
-                "id": cur,
+                "id": cur_id,
                 "title": proj_rev["title"],
                 "status": proj_rev["status"],
                 "terminal": proj_rev["is_terminal"],
@@ -4590,31 +4631,51 @@ def entity_history_and_sources(
                 **win,
             })
             older_rows = g.ro_query(
-                "MATCH (p:Point {id:$id})-[:CORRECTS]->(old:Point) "
-                "RETURN old.id ORDER BY old.createdAt DESC LIMIT 1",
-                params={"id": cur},
+                "MATCH (p:Point)-[:CORRECTS]->(old:Point) WHERE id(p) = $gid "
+                "AND coalesce(old.is_operator, false) = false AND old.op_type IS NULL "
+                "AND NOT old:Concept AND NOT old:ConceptScheme AND NOT old:Tag AND NOT old:GraphEvent "
+                "RETURN old.id, old.eventId, old.url, id(old) "
+                "ORDER BY old.createdAt DESC, id(old) ASC LIMIT 1",
+                params={"gid": cur_gid},
             ).result_set
-            cur = older_rows[0][0] if older_rows else None
+            next_cur = (
+                next(
+                    (str(v) for v in older_rows[0][:3] if isinstance(v, str) and v),
+                    None,
+                )
+                if older_rows
+                else None
+            )
+            if next_cur and older_rows[0][3] is not None:
+                cur = next_cur
+                cur_gid = int(older_rows[0][3])
+            else:
+                break
     elif "Object" in labels_list or "Subject" in labels_list:
         # #16672 (Wave 2C.2): surface Object/Subject supersededBy revision lineage
         fam = "Object" if "Object" in labels_list else "Subject"
         cur_ent: str | None = eid
-        seen_ent: set[str] = set()
+        cur_gid = entity_gid
+        seen_gids = set()
         for _ in range(min(cap, 32)):
-            if not cur_ent or cur_ent in seen_ent or not _admit_node(visibility, cur_ent):
+            if cur_gid is None or cur_gid in seen_gids or not cur_ent or not _admit_node(visibility, cur_ent):
                 break
-            seen_ent.add(cur_ent)
+            seen_gids.add(cur_gid)
             erows = g.ro_query(
-                f"MATCH (n:{fam} {{id:$id}}) RETURN labels(n), properties(n) LIMIT 1",
-                params={"id": cur_ent},
+                f"MATCH (n:{fam}) WHERE id(n) = $gid "
+                "AND coalesce(n.is_operator, false) = false AND n.op_type IS NULL "
+                "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
+                "RETURN labels(n), properties(n) LIMIT 1",
+                params={"gid": cur_gid},
             ).result_set
             if not erows:
                 break
             elbls, eprops_raw = erows[0]
             eprops = dict(eprops_raw or {})
+            cur_id = _entity_id_of(eprops) or cur_ent
             proj_ent = _project_node(eprops, list(elbls or [fam]), registry=registry)
             revisions.append({
-                "id": cur_ent,
+                "id": cur_id,
                 "title": proj_ent["title"],
                 "status": proj_ent["status"],
                 "terminal": proj_ent["is_terminal"],
@@ -4628,11 +4689,26 @@ def entity_history_and_sources(
             if not my_name:
                 break
             prev_rows = g.ro_query(
-                f"MATCH (prev:{fam}) WHERE prev.supersededBy = $name "
-                "RETURN prev.id ORDER BY prev.supersededAt DESC LIMIT 1",
-                params={"name": my_name},
+                f"MATCH (prev:{fam}) WHERE prev.supersededBy = $name AND id(prev) <> $gid "
+                "AND coalesce(prev.is_operator, false) = false AND prev.op_type IS NULL "
+                "AND NOT prev:Concept AND NOT prev:ConceptScheme AND NOT prev:Tag AND NOT prev:GraphEvent "
+                "RETURN prev.id, prev.eventId, prev.url, id(prev) "
+                "ORDER BY prev.supersededAt DESC, id(prev) ASC LIMIT 1",
+                params={"name": my_name, "gid": cur_gid},
             ).result_set
-            cur_ent = prev_rows[0][0] if prev_rows else None
+            next_ent = (
+                next(
+                    (str(v) for v in prev_rows[0][:3] if isinstance(v, str) and v),
+                    None,
+                )
+                if prev_rows
+                else None
+            )
+            if next_ent and prev_rows[0][3] is not None:
+                cur_ent = next_ent
+                cur_gid = int(prev_rows[0][3])
+            else:
+                break
 
     # 3. Indicator readings when entity is an indicator (or has linked indicators)
     readings: list[dict[str, Any]] = []
@@ -5656,12 +5732,18 @@ def _collect_model_edges_between(
     meta_cache: dict[tuple[str, str], dict[str, Any]],
     catalog: Mapping[str, Any],
     visibility: ReadVisibilityPolicy | None,
+    pinned_nodes: Mapping[str, tuple[tuple[str, str] | None, int | None]] | None = None,
 ) -> list[dict[str, Any]]:
     ids = list(dict.fromkeys(node_ids))
     if len(ids) < 2:
         return []
-    pins = _resolve_entity_pins(g, ids)
-    gids = [p["gid"] for pairs in pins.values() for p in pairs]
+    pins = _resolve_entity_pins(g, ids, pinned_nodes=pinned_nodes)
+    gid_to_id = {
+        int(p["gid"]): str(p["pid"])
+        for pairs in pins.values()
+        for p in pairs
+    }
+    gids = list(gid_to_id.keys())
     if len(gids) < 2:
         return []
     raw_edges: list[dict[str, Any]] = []
@@ -5671,7 +5753,7 @@ def _collect_model_edges_between(
         "WHERE id(b) IN $gids "
         f"AND type(r) <> 'INPUT' AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
         "AND a <> b "
-        "RETURN coalesce(a.id, a.eventId, a.url) AS aid, coalesce(b.id, b.eventId, b.url) AS bid, "
+        "RETURN fid AS aid, id(b) AS bgid, "
         "       type(r) AS rtype, coalesce(r.label, type(r)) AS pred, null AS qual, r.direction AS dir"
     )
     edge_params: dict[str, Any] = {"gids": gids}
@@ -5684,7 +5766,8 @@ def _collect_model_edges_between(
         ),
         params=edge_params,
     ).result_set
-    for aid, bid, rtype, pred, qual, direction in dir_rows:
+    for aid, bgid, rtype, pred, qual, direction in dir_rows:
+        bid = gid_to_id.get(int(bgid)) if bgid is not None else None
         if not aid or not bid or aid == bid or rtype in _NON_MODEL_EDGE_TYPES or pred in _NON_MODEL_EDGE_TYPES:
             continue
         if not _admit_edge(visibility, aid, bid):
@@ -5706,7 +5789,7 @@ def _collect_model_edges_between(
         "AND type(r) IN ['IMPL', 'NAND', 'coherence', 'hasPart'] "
         "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
         "AND r.idx >= 1 AND a <> b "
-        "RETURN coalesce(a.id, a.eventId, a.url) AS aid, coalesce(b.id, b.eventId, b.url) AS bid, "
+        "RETURN fid AS aid, id(b) AS bgid, "
         "       op.id AS op_id, coalesce(op.op_type, type(r)) AS mech, "
         "       coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
         "       null AS qual, coalesce(op.direction, r.direction) AS dir"
@@ -5720,7 +5803,8 @@ def _collect_model_edges_between(
         ),
         params=edge_params,
     ).result_set
-    for aid, bid, op_id, mech, pred, qual, direction in op_rows:
+    for aid, bgid, op_id, mech, pred, qual, direction in op_rows:
+        bid = gid_to_id.get(int(bgid)) if bgid is not None else None
         if not aid or not bid or aid == bid or pred in _SKOS_EXCLUDED_RELS or pred in _NON_MODEL_EDGE_TYPES:
             continue
         if not _admit_edge(visibility, aid, bid, operator_id=op_id):
@@ -6296,7 +6380,7 @@ def model_kind_instances(
         f"{match_stmt} {where_clause}"
         f"WITH {eid_expr} AS eid, n "
         "WITH eid, collect(n)[0] AS n "
-        "RETURN eid, labels(n), properties(n) "
+        "RETURN eid, labels(n), properties(n), id(n) "
         f"ORDER BY toLower({title_expr}), eid"
     )
     if visibility is None:
@@ -6309,18 +6393,22 @@ def model_kind_instances(
 
     all_nodes: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
-    for eid, lbls, raw_props in combined_rows:
+    node_pins: dict[str, tuple[tuple[str, str] | None, int | None]] = {}
+    for eid, lbls, raw_props, ngid in combined_rows:
         if not eid or eid in seen_ids or not _admit_node(visibility, eid):
             continue
         props = dict(raw_props or {})
         if is_operator_node(props):
             continue
+        lbl_list = list(lbls or [])
         node = _model_project_node(
-            props, list(lbls or []), caches=caches, registry=registry, meta_cache=meta_cache
+            props, lbl_list, caches=caches, registry=registry, meta_cache=meta_cache
         )
         if node["is_terminal"] or (not include_drafts and node["is_draft"]):
             continue
         seen_ids.add(eid)
+        if ngid is not None:
+            node_pins[eid] = (_anchor_for_node(lbl_list, props), int(ngid))
         all_nodes.append(node)
 
     if visibility is None:
@@ -6346,6 +6434,7 @@ def model_kind_instances(
     edges = _collect_model_edges_between(
         g, page_ids, page_by_id, caches=caches, registry=registry, meta_cache=meta_cache,
         catalog=catalog, visibility=visibility,
+        pinned_nodes=node_pins,
     )
     return {
         "kind": kind_info,
@@ -6394,20 +6483,26 @@ def entity_neighborhood_projection(
 
     raw_hops: list[dict[str, Any]] = []
 
+    focal_anchor = _anchor_for_node(root_labels, root_raw)
+    node_pins: dict[str, tuple[tuple[str, str] | None, int | None]] = {
+        canonical_id: (focal_anchor, focal_gid),
+    }
+
     dir_out = g.ro_query(
         "MATCH (n)-[r]->(m) "
         "WHERE id(n) = $focal_gid AND (n.id = $eid OR n.eventId = $eid OR n.url = $eid) "
         f"AND type(r) <> 'INPUT' AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
-        "AND coalesce(m.is_operator, false) = false "
+        "AND coalesce(m.is_operator, false) = false AND m.op_type IS NULL "
         "AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag AND NOT m:GraphEvent AND NOT m:Source AND n <> m "
         "RETURN coalesce(m.id, m.eventId, m.url) AS mid, labels(m), properties(m), "
-        "       type(r) AS rtype, coalesce(r.label, type(r)) AS pred, null AS qual, r.direction AS dir LIMIT 400",
+        "       type(r) AS rtype, coalesce(r.label, type(r)) AS pred, null AS qual, r.direction AS dir, id(m) AS mgid LIMIT 400",
         params={"eid": canonical_id, "focal_gid": focal_gid},
     ).result_set
-    for mid, mlbls, mprops, rtype, pred, qual, direction in dir_out:
+    for mid, mlbls, mprops, rtype, pred, qual, direction, mgid in dir_out:
         if mid:
             raw_hops.append({
-                "other_id": mid, "other_labels": list(mlbls or []), "other_props": dict(mprops or {}),
+                "other_id": mid, "other_gid": int(mgid) if mgid is not None else None,
+                "other_labels": list(mlbls or []), "other_props": dict(mprops or {}),
                 "from_id": canonical_id, "to_id": mid, "operator_id": None, "edge_kind": "direct",
                 "mechanism": rtype if rtype in ("IMPL", "NAND", "coherence") else None,
                 "predicate": pred, "qualifier": qual, "direction": direction,
@@ -6417,16 +6512,17 @@ def entity_neighborhood_projection(
         "MATCH (m)-[r]->(n) "
         "WHERE id(n) = $focal_gid AND (n.id = $eid OR n.eventId = $eid OR n.url = $eid) "
         f"AND type(r) <> 'INPUT' AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
-        "AND coalesce(m.is_operator, false) = false "
+        "AND coalesce(m.is_operator, false) = false AND m.op_type IS NULL "
         "AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag AND NOT m:GraphEvent AND NOT m:Source AND m <> n "
         "RETURN coalesce(m.id, m.eventId, m.url) AS mid, labels(m), properties(m), "
-        "       type(r) AS rtype, coalesce(r.label, type(r)) AS pred, null AS qual, r.direction AS dir LIMIT 400",
+        "       type(r) AS rtype, coalesce(r.label, type(r)) AS pred, null AS qual, r.direction AS dir, id(m) AS mgid LIMIT 400",
         params={"eid": canonical_id, "focal_gid": focal_gid},
     ).result_set
-    for mid, mlbls, mprops, rtype, pred, qual, direction in dir_in:
+    for mid, mlbls, mprops, rtype, pred, qual, direction, mgid in dir_in:
         if mid:
             raw_hops.append({
-                "other_id": mid, "other_labels": list(mlbls or []), "other_props": dict(mprops or {}),
+                "other_id": mid, "other_gid": int(mgid) if mgid is not None else None,
+                "other_labels": list(mlbls or []), "other_props": dict(mprops or {}),
                 "from_id": mid, "to_id": canonical_id, "operator_id": None, "edge_kind": "direct",
                 "mechanism": rtype if rtype in ("IMPL", "NAND", "coherence") else None,
                 "predicate": pred, "qualifier": qual, "direction": direction,
@@ -6437,17 +6533,18 @@ def entity_neighborhood_projection(
         "WHERE id(n) = $focal_gid AND (n.id = $eid OR n.eventId = $eid OR n.url = $eid) "
         "AND type(r) IN ['IMPL', 'NAND', 'coherence', 'hasPart'] "
         "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
-        "AND r.idx >= 1 AND coalesce(m.is_operator, false) = false "
+        "AND r.idx >= 1 AND coalesce(m.is_operator, false) = false AND m.op_type IS NULL "
         "AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag AND NOT m:GraphEvent AND NOT m:Source AND n <> m "
         "RETURN coalesce(m.id, m.eventId, m.url) AS mid, labels(m), properties(m), op.id AS op_id, "
         "       coalesce(op.op_type, type(r)) AS mech, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
-        "       null AS qual, coalesce(op.direction, r.direction) AS dir LIMIT 400",
+        "       null AS qual, coalesce(op.direction, r.direction) AS dir, id(m) AS mgid LIMIT 400",
         params={"eid": canonical_id, "focal_gid": focal_gid},
     ).result_set
-    for mid, mlbls, mprops, op_id, mech, pred, qual, direction in op_out:
+    for mid, mlbls, mprops, op_id, mech, pred, qual, direction, mgid in op_out:
         if mid:
             raw_hops.append({
-                "other_id": mid, "other_labels": list(mlbls or []), "other_props": dict(mprops or {}),
+                "other_id": mid, "other_gid": int(mgid) if mgid is not None else None,
+                "other_labels": list(mlbls or []), "other_props": dict(mprops or {}),
                 "from_id": canonical_id, "to_id": mid, "operator_id": op_id, "edge_kind": "operator",
                 "mechanism": mech, "predicate": pred, "qualifier": qual, "direction": direction,
             })
@@ -6457,17 +6554,18 @@ def entity_neighborhood_projection(
         "WHERE id(n) = $focal_gid AND (n.id = $eid OR n.eventId = $eid OR n.url = $eid) "
         "AND type(r) IN ['IMPL', 'NAND', 'coherence', 'hasPart'] "
         "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
-        "AND r.idx >= 1 AND coalesce(m.is_operator, false) = false "
+        "AND r.idx >= 1 AND coalesce(m.is_operator, false) = false AND m.op_type IS NULL "
         "AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag AND NOT m:GraphEvent AND NOT m:Source AND m <> n "
         "RETURN coalesce(m.id, m.eventId, m.url) AS mid, labels(m), properties(m), op.id AS op_id, "
         "       coalesce(op.op_type, type(r)) AS mech, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
-        "       null AS qual, coalesce(op.direction, r.direction) AS dir LIMIT 400",
+        "       null AS qual, coalesce(op.direction, r.direction) AS dir, id(m) AS mgid LIMIT 400",
         params={"eid": canonical_id, "focal_gid": focal_gid},
     ).result_set
-    for mid, mlbls, mprops, op_id, mech, pred, qual, direction in op_in:
+    for mid, mlbls, mprops, op_id, mech, pred, qual, direction, mgid in op_in:
         if mid:
             raw_hops.append({
-                "other_id": mid, "other_labels": list(mlbls or []), "other_props": dict(mprops or {}),
+                "other_id": mid, "other_gid": int(mgid) if mgid is not None else None,
+                "other_labels": list(mlbls or []), "other_props": dict(mprops or {}),
                 "from_id": mid, "to_id": canonical_id, "operator_id": op_id, "edge_kind": "operator",
                 "mechanism": mech, "predicate": pred, "qualifier": qual, "direction": direction,
             })
@@ -6520,6 +6618,8 @@ def entity_neighborhood_projection(
             registry=registry,
         )
         oid = m_node["id"]
+        if not oid or oid == canonical_id:
+            continue
         role = cls_info["visual_role"]
 
         if m_node["canonical_kind"] == "core:goal" or "core:goal" in m_meta["ancestors"]:
@@ -6555,6 +6655,8 @@ def entity_neighborhood_projection(
             non_stewardship_ids.add(oid)
 
         neighbors_all[oid] = m_node
+        if hop.get("other_gid") is not None:
+            node_pins[oid] = (_anchor_for_node(m_labels, m_props), int(hop["other_gid"]))
         candidate_roles.setdefault(oid, set()).add(role)
         prio = _ROLE_PRIORITY.get(role, 5)
         prev = candidate_priority.get(oid)
@@ -6648,6 +6750,7 @@ def entity_neighborhood_projection(
         g, list(all_visible_map.keys()), all_visible_map,
         caches=caches, registry=registry, meta_cache=meta_cache,
         catalog=catalog, visibility=visibility,
+        pinned_nodes=node_pins,
     )
     edges.sort(key=lambda e: (_ROLE_PRIORITY.get(e["visual_role"], 5), e["display_label"], e["id"]))
 
@@ -6732,6 +6835,7 @@ def _batch_work_children(
     caches: tuple[Any, ...] = (),
     visibility: ReadVisibilityPolicy | None = None,
     parent_groups: Mapping[str, Sequence[str]] | None = None,
+    pinned_nodes: Mapping[str, tuple[tuple[str, str] | None, int | None]] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Batch-fetch 1-level structural children for ``parent_ids`` via ``ro_query``."""
     ids = [pid for pid in dict.fromkeys(parent_ids) if isinstance(pid, str) and pid]
@@ -6781,7 +6885,9 @@ def _batch_work_children(
     # to, so a shared url cannot blend a second node's children into its edges.
     pins: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for label, vals in groups.items():
-        for arm, pairs in _resolve_entity_pins(g, vals, labels=(label,)).items():
+        for arm, pairs in _resolve_entity_pins(
+            g, vals, labels=(label,), pinned_nodes=pinned_nodes
+        ).items():
             pins.setdefault(arm, []).extend(pairs)
     if not pins:
         return by_parent
@@ -7043,10 +7149,10 @@ def work_cascade_projection(
     # Mode 1: Lazy 1-level child expansion for a specific parent_id
     if isinstance(parent_id, str) and parent_id.strip():
         req_pid = parent_id.strip()
-        resolved = _ro_resolve_entity(g, req_pid, caches=caches, registry=registry)
+        resolved = _ro_resolve_entity_with_gid(g, req_pid, caches=caches, registry=registry)
         if resolved is None:
             raise SenseMakingNotFoundError(f"Work parent not found: {req_pid!r}")
-        p_labels, p_props = resolved
+        p_labels, p_props, parent_gid = resolved
         canonical_pid = _entity_id_of(p_props) or req_pid
         if not _admit_node(visibility, canonical_pid) or _is_work_retracted(p_props):
             raise SenseMakingNotFoundError(f"Work parent not found: {req_pid!r}")
@@ -7060,6 +7166,9 @@ def work_cascade_projection(
             caches=caches,
             visibility=visibility,
             parent_groups=_group_ids_by_layer([(canonical_pid, p_labels)]),
+            pinned_nodes={
+                canonical_pid: (_anchor_for_node(p_labels, p_props), parent_gid),
+            },
         ).get(canonical_pid, [])
 
         parent_matches_focus = focus_allowed is None or canonical_pid in focus_allowed
