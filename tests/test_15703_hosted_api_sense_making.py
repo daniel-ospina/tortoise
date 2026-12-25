@@ -2622,6 +2622,8 @@ def test_mitigate_r9_neutral_predicates_legacy_dir_nonstring_and_padded_dir(sens
         op_tx_st = sdk._create_operator("coherence", d, [e], label="transacts", direction="->")["id"]
         # R9-F1: stored operator whose neutral semantics label is a case variant
         op_tx_case = sdk._create_operator("coherence", b, [c], label="transacts", direction="->")["id"]
+        # R9-F1: retired-spelling label identity must stay verbatim (no rewrite to mutuallyExclusive)
+        op_opp = sdk._create_operator("coherence", b, [d], label="opposes", direction="<->")["id"]
         g = sdk._get_proj().g
         g.query(
             "MATCH (op:Point {id:$oid}) SET op.label = 'Transacts'",
@@ -2722,6 +2724,38 @@ def test_mitigate_r9_neutral_predicates_legacy_dir_nonstring_and_padded_dir(sens
     )
     assert r_c_tx_case.status_code == 422, r_c_tx_case.text
     assert "neutral predicate" in r_c_tx_case.text.lower()
+
+    # R9-F1: retired spelling 'opposes' is matched/reused, never rewritten or duplicated
+    r_opp_exp = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": b,
+            "target_id": d,
+            "operator_id": op_opp,
+            "mechanism": "coherence",
+            "label": "opposes",
+            "reason": "Explicit retired-spelling carrier",
+            "charge": "decrease",
+            "magnitude": "moderate",
+        },
+    )
+    assert r_opp_exp.status_code == 200, r_opp_exp.text
+    assert r_opp_exp.json()["operator_id"] == op_opp
+    r_opp_omit = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": b,
+            "target_id": d,
+            "mechanism": "coherence",
+            "label": "opposes",
+            "reason": "Omitted-id retired-spelling carrier",
+            "charge": "decrease",
+            "magnitude": "moderate",
+        },
+    )
+    assert r_opp_omit.status_code == 200, r_opp_omit.text
+    assert r_opp_omit.json()["operator_id"] == op_opp
+    assert r_opp_omit.json()["operator_created"] is False
 
     # R9-F2: legacy 'bidirectional' multi-target coherence preserves (True, True) as '<->'
     r_bidi = client.post(

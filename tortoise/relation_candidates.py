@@ -14,7 +14,7 @@ from typing import Any
 from . import llm_choice, s2_decision_seam
 from .decision_lifecycle import names_a_decision
 from .live import _terminal_excluded, direction_flows
-from .pack_registry import CORE_ALIASED_KINDS, SEMANTICS_DIRECTIONS, bare_edge_refusal
+from .pack_registry import CORE_ALIASED_KINDS, bare_edge_refusal
 from .relation_guards import (
     PLAN_AMBIGUOUS,
     declared_write_plan,
@@ -24,9 +24,8 @@ from .relation_guards import (
 from .relation_write import (
     RELATION_DIRECT,
     RELATION_STRUCTURAL,
-    _canonical_label_for_direction,
-    _declared_direction_for,
     _direction_for,
+    _label_direction,
 )
 from .sense_making import (
     ReadVisibilityPolicy,
@@ -410,15 +409,11 @@ def _edge_mitigation_candidates(
             f"Operator {target_operator_id!r} has neutral direction '-' and does not propagate confidence; it cannot be mitigated."
         )
     op_label_text = str(op_label or "")
-    op_label_canon = _canonical_label_for_direction(op_label_text)
-    if op_label_canon:
-        op_decl_dir = _declared_direction_for(op_label_canon) or SEMANTICS_DIRECTIONS.get(
-            op_label_canon
+    op_decl_dir = _label_direction(op_label_text)
+    if op_decl_dir is not None and not any(direction_flows(op_decl_dir)):
+        raise ValueError(
+            f"Operator {target_operator_id!r} carries neutral predicate {op_label_text!r} and cannot be mitigated."
         )
-        if op_decl_dir is not None and not any(direction_flows(op_decl_dir)):
-            raise ValueError(
-                f"Operator {target_operator_id!r} carries neutral predicate {op_label_text!r} and cannot be mitigated."
-            )
 
     x_title = (
         _project_node(dict(sprops or {}), list(slbls or []), registry=registry)["title"]

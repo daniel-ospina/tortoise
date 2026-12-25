@@ -43,6 +43,7 @@ from .relation_write import (
     _canonical_label_for_direction,
     _declared_direction_for,
     _direction_for,
+    _label_direction,
 )
 from .sense_making import (
     PromotionAuthorityPolicy,
@@ -2762,10 +2763,7 @@ async def post_relations_mitigate(
         from .pack_registry import SEMANTICS_DIRECTIONS, SEMANTICS_MECHANISMS
 
         def _is_neutral_declared_label(raw: Any) -> bool:
-            canon = _canonical_mitigate_label(raw)
-            if not canon:
-                return False
-            decl_dir = _declared_direction_for(canon) or SEMANTICS_DIRECTIONS.get(canon)
+            decl_dir = _label_direction(raw)
             return decl_dir is not None and not any(live.direction_flows(decl_dir))
 
         # 1. Inspect existing direct edge only when the caller is NOT binding to
