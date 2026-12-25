@@ -12542,3 +12542,179 @@ class TestRound5ArchitecturalGuards:
             "Basic includes nothing more than an Audit Log.",
             True, part="Audit Log",
         )
+
+    # ── Round 30 (indefinite/possessive comp that, caps verb guard, recipient them/to-NPs, prepositional to, subject container boundary) ──
+
+    def test_round30_indefinite_comp_that_caps_verb_guard_recipient_them_and_subj_container_boundary(self) -> None:
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import containment_proposal_grounding
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        basic_sso_ents = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "SSO", "kind": "product-strategy:feature"},
+        ]
+        banks_ents = [
+            *basic_sso_ents,
+            {"name": "Banks", "kind": "product-strategy:customerSegment"},
+        ]
+        banks_tags = (["SSO", "Banks"], ["Basic", "Banks"], [])
+
+        def _assert_vetoed(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            container: str = "Basic",
+            part: str = "SSO",
+            check_d1_banks: bool = False,
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": [container, part]}]
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (follow, out_src["decisions"])
+            if len(ents) > 2:
+                assert [p for p in self._choice_prompts(m_src.prompts) if f"Element (potential part): {part}" in p] == [], follow
+            if check_d1_banks:
+                assert all("Banks" not in p for p in self._choice_prompts(m_src.prompts)), follow
+
+            for tags in tag_sets:
+                m_it = self._rec_model()
+                b_it = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (follow, tags, out_it["decisions"])
+                if len(ents) > 2:
+                    assert [p for p in self._choice_prompts(m_it.prompts) if f"Element (potential part): {part}" in p] == [], (follow, tags)
+                if check_d1_banks:
+                    assert all("Banks" not in p for p in self._choice_prompts(m_it.prompts)), (follow, tags)
+                assert containment_proposal_grounding(
+                    b_it, src=container, dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is False, (follow, tags)
+                _gb, receipt = _ground_model_containment_proposals(
+                    {**b_it, "relations": [{"src": container, "dst": part, "predicate": "hasPart"}]},
+                )
+                assert receipt.get("containment_kept", 0) == 0, (follow, tags, receipt)
+                assert receipt.get("containment_refused", 0) >= 1, (follow, tags, receipt)
+
+        def _assert_kept(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": ["Basic", part]}]
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+            )
+            assert _edges(out_src) == {("Basic", part)}, (follow, out_src["decisions"])
+            for tags in tag_sets:
+                b_kp = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                assert containment_proposal_grounding(
+                    b_kp, src="Basic", dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is True, (follow, tags)
+                assert _edges(dispatch_connections(b_kp)) == {("Basic", part)}, (follow, tags)
+                _gb, k_rec = _ground_model_containment_proposals(
+                    {**b_kp, "relations": [{"src": "Basic", "dst": part, "predicate": "hasPart"}]},
+                )
+                assert k_rec.get("containment_kept", 0) == 1, (follow, tags, k_rec)
+
+        def _assert_grounded(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            expected: bool,
+            *,
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": ["Basic", part]}]
+            for tags in (["Basic", part], ["Basic"], []):
+                b = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                assert containment_proposal_grounding(
+                    b, src="Basic", dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is expected, (follow, tags, expected)
+                _gb, rec = _ground_model_containment_proposals(
+                    {**b, "relations": [{"src": "Basic", "dst": part, "predicate": "hasPart"}]},
+                )
+                if expected:
+                    assert rec.get("containment_kept", 0) == 1, (follow, tags, rec)
+                else:
+                    assert rec.get("containment_kept", 0) == 0, (follow, tags, rec)
+                    assert rec.get("containment_refused", 0) >= 1, (follow, tags, rec)
+
+        # 1. R29 P1 #1: indefinite `a` (dropped by tokenizer) and possessive determiners after `that`.
+        for follow in (
+            "Banks discussed that a Basic plan changed and no longer includes this feature.",
+            "Banks discussed that your Basic plan changed and no longer includes this feature.",
+            "Banks discussed that a new Basic plan changed and no longer includes this feature.",
+        ):
+            _assert_vetoed(banks_ents, intro, follow, banks_tags, check_d1_banks=True)
+
+        # 2. R29 P1 #2: ALL-CAPS shouting and short-token verbs inside PP tails.
+        for follow in (
+            "Banks confirmed that BASIC IN THE US IS NEW and excludes this feature.",
+            "Banks confirmed that BASIC IN THE US RAN and excludes this feature.",
+            "Banks confirmed that Basic in the US IS NEW and excludes this feature.",
+        ):
+            _assert_vetoed(banks_ents, intro, follow, banks_tags, check_d1_banks=True)
+
+        # 3. R29 P2 #3 & #4: recipient pronoun/NP PPs and singular-head/acronym `to` recipients.
+        for keep_follow in (
+            "Banks showed that Basic plan to them and excluded it from their report.",
+            "Banks showed that Basic plan to her and excluded it from their report.",
+            "Banks showed that Basic plan to the new board and excluded it from their report.",
+            "Banks showed that Basic plan to senior regulators and excluded it from their report.",
+            "Banks showed that Basic plan to management and excluded it from their report.",
+            "Banks showed that Basic plan to NATO and excluded it from their report.",
+            "Banks discussed that Basic plan with them and excluded it from their report.",
+            "Banks showed that Basic to NATO and excluded it from their report.",
+            "Banks showed that Basic to the new board and excluded it from their report.",
+        ):
+            _assert_kept(banks_ents, intro, keep_follow, banks_tags)
+
+        # 4. R29 P2 #5: prepositional `to` before finite 3sg `-s` verb keeps grounding.
+        _assert_grounded(
+            basic_sso_ents, intro,
+            "Basic as sold to customers includes nothing but SSO.",
+            True,
+        )
+
+        # 5. R29 P2 #6: subject-position `nothing` exception requires clean end-of-sentence container PP.
+        for trap_follow in (
+            "Nothing but SSO belongs to Basic in two weeks.",
+            "Nothing more than SSO is included in Basic by Q3.",
+            "Nothing more than SSO is included in Basic in Europe.",
+            "Nothing more than SSO is included in two weeks.",
+            "Nothing more than SSO is included starting Monday.",
+            "Nothing more than SSO is included next month.",
+        ):
+            _assert_grounded(basic_sso_ents, intro, trap_follow, False)
+
+        for affirm_follow in (
+            "Nothing more than SSO is included in the Basic plan.",
+            "Nothing more than SSO is included.",
+        ):
+            _assert_grounded(basic_sso_ents, intro, affirm_follow, True)

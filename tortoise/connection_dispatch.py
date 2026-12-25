@@ -1866,6 +1866,7 @@ _FOLLOWUP_RETRACTION_WORDS: frozenset[str] = _EVALUATIVE_RETRACTION_WORDS | froz
 })
 _SUBJECT_LEAD_DETS: frozenset[str] = frozenset({
     "the", "a", "an", "our", "their", "its", "this", "that",
+    "my", "your", "his", "her",
 })
 _EMBEDDED_SUBJECT_AUX: frozenset[str] = frozenset({
     "is", "are", "was", "were", "has", "have", "had", "does", "do", "did",
@@ -2395,12 +2396,16 @@ _NOTHING_TEMPORAL_STOPS: frozenset[str] = frozenset({
     "effective", "later", "after", "scheduled",
 })
 _NOTHING_NON_FACTUAL_MODALS: frozenset[str] = frozenset({
-    "must", "can", "ought",
+    "must", "can",
 })
 _NOTHING_SUBJ_PRESENT_VERBS: frozenset[str] = frozenset({
     "comes", "come", "ships", "ship", "belongs", "belong",
     "lives", "live", "sits", "sit",
 })
+_NOTHING_SUBJ_CONT_PREPS: frozenset[str] = frozenset({
+    "in", "within", "inside", "with", "of", "to", "on",
+})
+_DROPPED_A_RE = re.compile(r"(?:^|\W)a(?:\W|$)", re.IGNORECASE)
 _NOTHING_DISQUALIFYING_PUNCT_RE = re.compile(r"[(),;:\uff1a\u2014\u2013]|--")
 _NOTHING_PREP_BUT_RE = re.compile(
     r"\bnothing(?:\s+(?:else|more|further))?$",
@@ -2489,6 +2494,8 @@ def _nothing_exception_affirms_part(
     sd: str,
     stoks_seq: Sequence[str],
     part_name: object,
+    *,
+    cand_norms: Sequence[str] = (),
 ) -> bool:
     """True when a clean present-tense sentence's only ``nothing`` denial is a direct sole exception naming ``part_name``.
 
@@ -2524,6 +2531,26 @@ def _nothing_exception_affirms_part(
     if _has_entitlement_restriction(stoks_seq, sc):
         return False
     part_full_spans = _contiguous_entity_spans(stoks_seq, part_name)
+
+    def _rest_is_clean_container_pp(rest: Sequence[str]) -> bool:
+        if not rest:
+            return True
+        if rest[0] not in _NOTHING_SUBJ_CONT_PREPS:
+            return False
+        ri = 2 if (len(rest) > 1 and rest[1] == "the") else 1
+        if ri >= len(rest) or not cand_norms:
+            return False
+        for cn in cand_norms:
+            for cs, ce in _contiguous_entity_spans(rest[ri:], cn):
+                if cs != 0:
+                    continue
+                end_i = ri + ce
+                if end_i == len(rest) or (
+                    end_i + 1 == len(rest) and rest[end_i] in _DELIVERY_CONTAINER_NOUNS
+                ):
+                    return True
+        return False
+
     exc_marker_idxs: set[int] = set()
     found_exc = False
     for ti, tok in enumerate(stoks_seq):
@@ -2542,19 +2569,21 @@ def _nothing_exception_affirms_part(
                 if pe >= len(comp):
                     continue
                 nxt = comp[pe]
+                after_pred: int | None = None
                 if nxt in _NOTHING_SUBJ_PRESENT_VERBS:
-                    affirms_here = True
-                    break
-                if nxt in ("is", "are"):
+                    after_pred = pe + 1
+                elif nxt in ("is", "are"):
                     k = pe + 1
                     if k < len(comp) and comp[k] in _NOTHING_PRESENT_PASSIVE_ADVS:
                         k += 1
-                    if k < len(comp) and comp[k] in _NOTHING_PASSIVE_PARTICIPLES:
-                        affirms_here = True
-                        break
-                    if k < len(comp) and comp[k] in ("part", "member"):
-                        affirms_here = True
-                        break
+                    if k < len(comp) and (
+                        comp[k] in _NOTHING_PASSIVE_PARTICIPLES
+                        or comp[k] in ("part", "member")
+                    ):
+                        after_pred = k + 1
+                if after_pred is not None and _rest_is_clean_container_pp(comp[after_pred:]):
+                    affirms_here = True
+                    break
             else:
                 if pe != len(comp):
                     continue
@@ -2566,7 +2595,7 @@ def _nothing_exception_affirms_part(
                 if (
                     gov_i >= 0
                     and stoks_seq[gov_i] in _NOTHING_PRESENT_ACTIVE_VERBS
-                    and "to" not in stoks_seq[:gov_i]
+                    and not (not stoks_seq[gov_i].endswith("s") and "to" in stoks_seq[:gov_i])
                     and not any(
                         vtok in _NOTHING_PASSIVE_PARTICIPLES
                         and not any(s0 <= vi < e0 for s0, e0 in part_full_spans)
@@ -3066,12 +3095,24 @@ def _unowned_followup_clauses(
         toks: Sequence[str],
         ep_np_spans: Sequence[tuple[int, int, int]],
         before_idx: int | None,
+        *,
+        has_other_subj: bool = False,
     ) -> bool:
-        return any(
-            (np_s == 0 or toks[np_s - 1] not in _ENDPOINT_COMPLEMENT_PREPS)
-            and (before_idx is None or ee <= before_idx)
-            for np_s, _bs, ee in ep_np_spans
-        )
+        for np_s, _bs, ee in ep_np_spans:
+            if np_s > 0 and toks[np_s - 1] in _ENDPOINT_COMPLEMENT_PREPS:
+                continue
+            if before_idx is not None and ee > before_idx:
+                continue
+            if has_other_subj and np_s > 0 and before_idx is not None:
+                pred_i = ee + 1 if ee < len(toks) and toks[ee] in entity_head_nouns else ee
+                if pred_i >= before_idx or (
+                    pred_i + 1 == before_idx
+                    and pred_i < len(toks)
+                    and toks[pred_i] in _ENDPOINT_COMPLEMENT_PREPS
+                ):
+                    continue
+            return True
+        return False
 
     anaph_subj_followers = (
         subj_followers | _ENTITLEMENT_COST_VERBS | _ENTITLEMENT_REQUIRE_VERBS
@@ -3147,42 +3188,64 @@ def _unowned_followup_clauses(
     obj_pronouns = frozenset({"us", "me", "them", "him", "her", "you"})
     plural_head_nouns = frozenset({n for n in entity_head_nouns if n.endswith("s")})
 
+    def _has_dropped_a_after(
+        tok_idx: int,
+        toks: Sequence[str],
+        raw: str,
+        starts: Sequence[int],
+    ) -> bool:
+        if tok_idx + 1 >= len(toks):
+            return False
+        seg_start = starts[tok_idx] + len(toks[tok_idx])
+        seg_end = starts[tok_idx + 1]
+        if seg_start >= seg_end or seg_end > len(raw):
+            return False
+        return bool(_DROPPED_A_RE.search(raw[seg_start:seg_end]))
+
     def _is_bare_pp_tail(
         toks: Sequence[str],
         pred_i: int,
         raw: str,
         starts: Sequence[int],
+        *,
+        has_singular_head: bool = False,
     ) -> bool:
         """True when ``toks[pred_i:]`` can only be a single modifier/recipient PP with no room for a verb."""
         if pred_i >= len(toks) or toks[pred_i] not in _ENDPOINT_COMPLEMENT_PREPS:
             return False
-        has_lower_ctx = any(ch.islower() for ch in raw)
+        prep_is_lower = starts[pred_i] < len(raw) and raw[starts[pred_i]].islower()
 
-        def _is_proper_tok(idx: int) -> bool:
-            if not has_lower_ctx or starts[idx] >= len(raw):
+        def _is_proper_tok(idx: int, *, allow_long_upper: bool = False) -> bool:
+            if not prep_is_lower or starts[idx] >= len(raw):
                 return False
             raw_tok = raw[starts[idx] : starts[idx] + len(toks[idx])]
             return bool(raw_tok) and raw_tok[0].isupper() and (
-                any(ch.islower() for ch in raw_tok) or len(raw_tok) <= 3
+                any(ch.islower() for ch in raw_tok)
+                or len(raw_tok) <= 3
+                or allow_long_upper
             )
 
         is_to = toks[pred_i] == "to"
         np_start = pred_i + 1
-        has_det = np_start < len(toks) and toks[np_start] in _SUBJECT_LEAD_DETS
+        has_det = np_start + 1 < len(toks) and toks[np_start] in _SUBJECT_LEAD_DETS
         if has_det:
             np_start += 1
+        if any(t in embedded_pred_starters for t in toks[np_start:]):
+            return False
         np_len = len(toks) - np_start
         if np_len == 0:
             return not is_to
         if np_len == 1:
-            if not is_to or has_det:
+            if not is_to or has_det or has_singular_head:
                 return True
             w = toks[np_start]
             return (
                 w in obj_pronouns
-                or _is_proper_tok(np_start)
+                or _is_proper_tok(np_start, allow_long_upper=True)
                 or (len(w) > 2 and w.endswith("s") and not w.endswith(("ss", "us")))
             )
+        if is_to and (has_det or has_singular_head):
+            return True
         return all(
             (toks[k] == "of" and np_start < k < len(toks) - 1) or _is_proper_tok(k)
             for k in range(np_start, len(toks))
@@ -3216,6 +3279,7 @@ def _unowned_followup_clauses(
                 and (
                     toks[np_s - 1] not in non_comp_prev
                     or (np_s + 1 < len(toks) and toks[np_s + 1] in _SUBJECT_LEAD_DETS)
+                    or _has_dropped_a_after(np_s, toks, raw, starts)
                 )
             )
             if not has_comp_that:
@@ -3227,7 +3291,13 @@ def _unowned_followup_clauses(
             tail = toks[eff_pred_i:]
             if (
                 tail
-                and not _is_bare_pp_tail(toks, eff_pred_i, raw, starts)
+                and not _is_bare_pp_tail(
+                    toks,
+                    eff_pred_i,
+                    raw,
+                    starts,
+                    has_singular_head=eff_pred_i > ee and not head_is_plural,
+                )
                 and not _is_adjunct_only_tail(tail)
             ):
                 return bare_s
@@ -3264,6 +3334,7 @@ def _unowned_followup_clauses(
                 first_anaph = embedded_anaph if embedded_anaph is not None else anaph_idxs[0]
                 ep_governs = has_endpoint and _endpoint_governs_clause(
                     cl_toks, ep_np_spans, first_anaph,
+                    has_other_subj=bool(other_subj_spans),
                 )
                 same_clause_other_owns = (
                     bool(other_subj_spans)
@@ -3830,7 +3901,9 @@ def _item_contests_part_containment(
                 and _is_other_container_exclusion(stoks_seq, part_name, container_for_other_excl)
             ):
                 continue
-            if _nothing_exception_affirms_part(sc, sd, stoks_seq, part_name):
+            if _nothing_exception_affirms_part(
+                sc, sd, stoks_seq, part_name, cand_norms=cand_norms,
+            ):
                 continue
             is_contested = _sentence_is_contested(sc, sd, stoks_seq=stoks_seq)
             is_qual_or_tense = (not is_contested) and _sentence_qualifies_or_past_tense(
