@@ -57,6 +57,7 @@ from .goal_judgement import (
 from .live import (
     EPISTEMIC_LABELS,
     _terminal_excluded,
+    canonical_direction,
     direction_flows,
     is_terminal_status,
     status_as_reported,
@@ -7568,6 +7569,14 @@ def _clean_temporal_str(val: object) -> str | None:
     return s or None
 
 
+_SORT_MAX_DT = datetime.max.replace(tzinfo=UTC)
+
+
+def _temporal_sort_key(val: object, *, is_end: bool) -> datetime:
+    parsed = _parse_temporal_bound(val, is_end=is_end)
+    return parsed if parsed is not None else _SORT_MAX_DT
+
+
 def _parse_temporal_bound(val: object, *, is_end: bool) -> datetime | None:
     s = _clean_temporal_str(val)
     if s is None:
@@ -7815,8 +7824,8 @@ def _collect_planning_cycles_for_entities(
     for eid, items in candidates.items():
         items.sort(
             key=lambda c: (
-                c["valid_from"] or "9999",
-                c["valid_to"] or "9999",
+                _temporal_sort_key(c["valid_from"], is_end=False),
+                _temporal_sort_key(c["valid_to"], is_end=True),
                 str(c["id"]),
             )
         )
@@ -7862,7 +7871,7 @@ def _collect_work_dependencies(
         *,
         entity_is_source: bool,
     ) -> None:
-        if pred not in _DEPENDENCY_PREDS or direction == "-":
+        if pred not in _DEPENDENCY_PREDS:
             return
         op_props = dict(oprops or {})
         if is_operator_node(op_props) or _is_work_retracted(op_props):
@@ -7873,25 +7882,38 @@ def _collect_work_dependencies(
         a_id, b_id = (eid, oid_eff) if entity_is_source else (oid_eff, eid)
         if not _admit_edge(visibility, a_id, b_id, operator_id=op_id):
             return
-        if pred == "blocks":
-            blocker_id, blocked_id, display_label = a_id, b_id, "Blocks"
-        else:
-            blocker_id, blocked_id, display_label = b_id, a_id, "Depends on"
-        if within_ids is not None and (blocker_id not in within_ids or blocked_id not in within_ids):
+        # Coherence direction is the sole flow axis: `->` makes input 0 the
+        # prerequisite, `<-` makes input 1 the prerequisite (ONTOLOGY §8).
+        canon = canonical_direction(direction) if direction is not None else None
+        if canon is None:
+            canon = "<-"  # blocks/dependsOn both declare semantics=dependsOn, direction=<-
+        fwd, bwd = direction_flows(canon)
+        if not (fwd or bwd):
             return
-        key = (blocker_id, blocked_id, pred)
-        if key in seen:
-            return
-        seen.add(key)
-        out_edges.append({
-            "from_id": a_id,
-            "to_id": b_id,
-            "blocker_id": blocker_id,
-            "blocked_id": blocked_id,
-            "predicate": pred,
-            "display_label": display_label,
-            "operator_id": op_id,
-        })
+        display_label = "Blocks" if pred == "blocks" else "Depends on"
+        pairs = []
+        if fwd:
+            pairs.append((a_id, b_id))
+        if bwd:
+            pairs.append((b_id, a_id))
+        for blocker_id, blocked_id in pairs:
+            if within_ids is not None and (
+                blocker_id not in within_ids or blocked_id not in within_ids
+            ):
+                continue
+            key = (blocker_id, blocked_id, pred)
+            if key in seen:
+                continue
+            seen.add(key)
+            out_edges.append({
+                "from_id": a_id,
+                "to_id": b_id,
+                "blocker_id": blocker_id,
+                "blocked_id": blocked_id,
+                "predicate": pred,
+                "display_label": display_label,
+                "operator_id": op_id,
+            })
 
     o_filter = (
         "coalesce(o.is_operator, false) = false AND o.op_type IS NULL "
@@ -7936,7 +7958,7 @@ def _collect_work_dependencies(
             "AND coalesce(op.label, r.label, op.op_type, type(r)) IN $dep_preds "
             "RETURN eid AS eid, coalesce(o.id, o.eventId, o.url) AS oid, "
             f"{peer_props} AS oprops, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
-            "coalesce(op.direction, r.direction, '->') AS dir, op.id AS op_id",
+            "coalesce(op.direction, r.direction) AS dir, op.id AS op_id",
             "depoo",
         ),
         params=params,
@@ -7954,7 +7976,7 @@ def _collect_work_dependencies(
             "AND coalesce(op.label, r.label, op.op_type, type(r)) IN $dep_preds "
             "RETURN eid AS eid, coalesce(o.id, o.eventId, o.url) AS oid, "
             f"{peer_props} AS oprops, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
-            "coalesce(op.direction, r.direction, '->') AS dir, op.id AS op_id",
+            "coalesce(op.direction, r.direction) AS dir, op.id AS op_id",
             "depoi",
         ),
         params=params,
@@ -8201,13 +8223,19 @@ def _dedupe_same_owner_nested(
     *,
     include_drafts: bool,
     include_completed: bool,
+    allowed_ids: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Hide a work item directly under an owner only when another *visible* work item
-    owned by the same owner already contains it structurally."""
+    owned by the same owner already contains it structurally.
+
+    ``allowed_ids`` is the active focus filter: a container parent outside the
+    focus must not suppress a focus-matching nested child."""
     owned_ids = {rec["child_id"] for rec in raw_children}
     nested_ids: set[str] = set()
     for rec in raw_children:
         pid = rec["child_id"]
+        if allowed_ids is not None and pid not in allowed_ids:
+            continue
         if not _child_passes_lifecycle(
             rec["child_props"], include_drafts=include_drafts, include_completed=include_completed
         ):
@@ -8273,7 +8301,14 @@ def _collect_planning_cycles_summary(
             "status": c_node.get("status"),
             "is_done": _is_work_done(props_dict),
         })
-    out.sort(key=lambda c: (c["valid_from"] or "9999", c["valid_to"] or "9999", c["title"].lower(), c["id"]))
+    out.sort(
+        key=lambda c: (
+            _temporal_sort_key(c["valid_from"], is_end=False),
+            _temporal_sort_key(c["valid_to"], is_end=True),
+            c["title"].lower(),
+            c["id"],
+        )
+    )
     return out
 
 
@@ -8457,6 +8492,7 @@ def work_cascade_projection(
 
         parent_pin = _pin_for_node(p_labels, p_props, parent_gid)
         is_owner_parent = clean_group == "owner" and "Subject" in p_labels
+        parent_matches_focus = focus_allowed is None or canonical_pid in focus_allowed
         if parent_pin is None and _is_valid_gid(parent_gid):
             raw_children: list[dict[str, Any]] = []
         elif is_owner_parent:
@@ -8498,6 +8534,7 @@ def work_cascade_projection(
                 owned_grand,
                 include_drafts=eff_drafts,
                 include_completed=eff_completed,
+                allowed_ids=(None if parent_matches_focus else focus_allowed),
             )
         else:
             raw_children = _batch_work_children(
@@ -8512,7 +8549,6 @@ def work_cascade_projection(
                 pinned_nodes={canonical_pid: parent_pin} if parent_pin is not None else None,
             ).get(canonical_pid, [])
 
-        parent_matches_focus = focus_allowed is None or canonical_pid in focus_allowed
         filtered_children: list[dict[str, Any]] = []
         for rec in raw_children:
             cid = rec["child_id"]
@@ -8843,7 +8879,13 @@ def work_cascade_projection(
             _nested_work_ids,
         ) = _load_work_candidates()
         vis_candidates: list[tuple[str, list[Any], dict[str, Any]]] = []
+        planning_cycle_kinds = _planning_cycle_kinds_for_registry(registry)
         for wid, wlbls, wprops in work_candidates:
+            if (
+                wprops.get("objectKind") in planning_cycle_kinds
+                or any(str(lbl) in planning_cycle_kinds for lbl in wlbls)
+            ):
+                continue
             if not _child_passes_lifecycle(
                 wprops, include_drafts=eff_drafts, include_completed=eff_completed
             ):
@@ -8942,8 +8984,10 @@ def work_cascade_projection(
 
         scheduled_all.sort(
             key=lambda item: (
-                item[3]["valid_from"] or item[3]["valid_to"] or "9999",
-                item[3]["valid_to"] or "9999",
+                _temporal_sort_key(
+                    item[3]["valid_from"] or item[3]["valid_to"], is_end=False
+                ),
+                _temporal_sort_key(item[3]["valid_to"], is_end=True),
                 str(item[2].get("name") or item[0]).lower(),
                 item[0],
             )
@@ -9060,15 +9104,7 @@ def work_cascade_projection(
             ]),
             pinned_nodes=root_pins or None,
         )
-        root_children_map = {
-            oid: _dedupe_same_owner_nested(
-                children,
-                work_children_map,
-                include_drafts=eff_drafts,
-                include_completed=eff_completed,
-            )
-            for oid, children in raw_owner_children.items()
-        }
+        root_children_map = raw_owner_children
     else:
         root_children_map = _batch_work_children(
             g,
@@ -9088,6 +9124,15 @@ def work_cascade_projection(
     linked_to_root_ids: set[str] = set()
     for rid, rlbls, rprops in admitted_roots:
         all_children = root_children_map.get(rid, [])
+        if clean_group == "owner":
+            root_in_focus = focus_allowed is None or rid in focus_allowed
+            all_children = _dedupe_same_owner_nested(
+                all_children,
+                work_children_map,
+                include_drafts=eff_drafts,
+                include_completed=eff_completed,
+                allowed_ids=(None if root_in_focus else focus_allowed),
+            )
         vis_children = [
             c
             for c in all_children

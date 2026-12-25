@@ -183,6 +183,7 @@ def test_owner_grouping_agents_nesting_parity_and_visibility(sdk_factory):
         sdk.link_entities("reportsTo", agent_qa, alice)
 
         prod_a = sdk.create_entity("object", "Product Alpha", objectKind="product-strategy:product")["node"]["id"]
+        prod_child = sdk.create_entity("object", "Product Child", objectKind="product-strategy:product")["node"]["id"]
         epic_alice = sdk.create_entity("object", "Onboarding Overhaul", objectKind="dev:epic")["node"]["id"]
         sub_same_owner = sdk.create_entity("object", "Copy Polish", objectKind="dev:issue")["node"]["id"]
         sub_cross_owner = sdk.create_entity("object", "API Validation", objectKind="dev:issue")["node"]["id"]
@@ -206,6 +207,7 @@ def test_owner_grouping_agents_nesting_parity_and_visibility(sdk_factory):
         sdk.link_entities("hasPart", epic_alice, sub_unowned)
         sdk.link_entities("hasPart", done_parent, active_under_done)
         sdk.link_entities("related", epic_alice, prod_a)
+        sdk.link_entities("related", sub_same_owner, prod_child)
 
         sdk._get_proj().g = _NoWriteDoorGraph(orig_g)
         try:
@@ -260,6 +262,16 @@ def test_owner_grouping_agents_nesting_parity_and_visibility(sdk_factory):
             by_prod = work_cascade_projection(sdk, group_by="owner", product=prod_a)
             assert [g["id"] for g in by_prod["groups"]] == [alice]
             assert by_prod["groups"][0]["child_count"] == 1
+
+            # Focus matching a nested child must not be hidden by its same-owner parent
+            by_child_prod = work_cascade_projection(sdk, group_by="owner", product=prod_child)
+            assert [g["id"] for g in by_child_prod["groups"]] == [alice]
+            assert by_child_prod["groups"][0]["child_count"] == 1
+            child_mode = work_cascade_projection(
+                sdk, group_by="owner", parent_id=alice, product=prod_child
+            )
+            assert [i["id"] for i in child_mode["items"]] == [sub_same_owner]
+            assert child_mode["parent"]["child_count"] == 1
 
             # Visibility fail-closed: hide Bob, QA Agent, and active_under_done
             hidden = work_cascade_projection(
@@ -358,6 +370,10 @@ def test_timeline_planning_cycles_drift_dependencies_and_visibility(sdk_factory)
             assert w_inherited in sched_by_id
             assert w_drift in sched_by_id
             assert w_sprint in sched_by_id
+            # Planning-cycle containers live only in planning_cycles, never as work bars
+            assert sprint_1 not in sched_by_id
+            assert sprint_1 not in unsched_by_id
+            assert tl["total_scheduled"] == 4
             assert w_unsched in unsched_by_id
             assert unsched_by_id[w_unsched]["schedule"]["source"] == "unscheduled"
             assert unsched_by_id[w_unsched]["schedule"]["planning_cycle"] is None
@@ -379,13 +395,14 @@ def test_timeline_planning_cycles_drift_dependencies_and_visibility(sdk_factory)
             cyc_ids = {c["id"] for c in tl["planning_cycles"]}
             assert cycle_q1 in cyc_ids and sprint_1 in cyc_ids
 
-            # Dependency normalization: blocks (w_inherited -> w_drift, op blocks w_inherited -> w_sprint),
-            # dependsOn (w_sprint dependsOn w_drift => blocker w_drift)
+            # Dependency direction follows the stored coherence direction:
+            # blocks edges here carry `<-` (second input is prerequisite);
+            # the hand-written dependsOn op carries `->` (first input is prerequisite).
             dep_keys = {(d["blocker_id"], d["blocked_id"], d["predicate"]) for d in tl["dependencies"]}
-            assert (w_inherited, w_drift, "blocks") in dep_keys
-            assert (w_inherited, w_sprint, "blocks") in dep_keys
-            assert (w_drift, w_sprint, "dependsOn") in dep_keys
-            assert (w_hidden_blocker, w_sprint, "blocks") in dep_keys
+            assert (w_drift, w_inherited, "blocks") in dep_keys
+            assert (w_sprint, w_inherited, "blocks") in dep_keys
+            assert (w_sprint, w_drift, "dependsOn") in dep_keys
+            assert (w_sprint, w_hidden_blocker, "blocks") in dep_keys
 
             # Visibility fail-closed: hide w_hidden_blocker and operator op_dep
             tl_vis = work_cascade_projection(
@@ -395,10 +412,10 @@ def test_timeline_planning_cycles_drift_dependencies_and_visibility(sdk_factory)
                 visibility=_DenySetPolicy({w_hidden_blocker, op_dep}),
             )
             vis_dep_keys = {(d["blocker_id"], d["blocked_id"], d["predicate"]) for d in tl_vis["dependencies"]}
-            assert (w_inherited, w_drift, "blocks") in vis_dep_keys
-            assert (w_drift, w_sprint, "dependsOn") in vis_dep_keys
-            assert (w_hidden_blocker, w_sprint, "blocks") not in vis_dep_keys
-            assert (w_inherited, w_sprint, "blocks") not in vis_dep_keys
+            assert (w_drift, w_inherited, "blocks") in vis_dep_keys
+            assert (w_sprint, w_drift, "dependsOn") in vis_dep_keys
+            assert (w_sprint, w_hidden_blocker, "blocks") not in vis_dep_keys
+            assert (w_sprint, w_inherited, "blocks") not in vis_dep_keys
 
             # Pagination on scheduled items and unscheduled tray
             paged = work_cascade_projection(
