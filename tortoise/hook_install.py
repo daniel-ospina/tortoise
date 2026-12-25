@@ -8285,6 +8285,60 @@ def _approx_sub_output(sub: str, *, _depth: int = 0) -> str:
     return " ".join(p for p in parts if p)
 
 
+def _pipeline_raw_producers(text: str) -> list[str]:
+    """Return raw producer substrings before top-level ``|`` (quotes respected)."""
+    out: list[str] = []
+    buf: list[str] = []
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_single:
+            buf.append(ch)
+            if ch == "'":
+                in_single = False
+            i += 1
+            continue
+        if in_double:
+            buf.append(ch)
+            if ch == "\\" and i + 1 < n:
+                buf.append(text[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_double = False
+            i += 1
+            continue
+        if ch == "'":
+            in_single = True
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == '"':
+            in_double = True
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            buf.append(text[i:i + 2])
+            i += 2
+            continue
+        if ch == "|":
+            if i + 1 < n and text[i + 1] == "|":
+                buf.append("||")
+                i += 2
+                continue
+            out.append("".join(buf))
+            buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    return out
+
+
 def _reconstruct_command_substitutions(
     text: str,
     *,
@@ -8949,6 +9003,14 @@ def _has_dynamic_shell_script_ref(
             decoded_all = _decode_ansi_c_all(stdin_src)
             if decoded_all != stdin_src and _ansic_has_script_evidence(decoded_all):
                 return True
+        if _stdin_shell_ansi_c_texts(text):
+            for _raw_prod in _pipeline_raw_producers(text):
+                _approx = _approx_sub_output(_raw_prod)
+                if _ansic_has_script_evidence(_approx):
+                    return True
+                for _aw in _shell_split_fragments(_approx):
+                    if _alias_path_matches(_aw):
+                        return True
     # Piped producers feeding an executing `xargs` stage can pass alias paths
     # without naming the managed script (e.g. `echo ~/mywrap | xargs sh`).
     if our_lstat is not None and stat.S_ISREG(our_lstat.st_mode):

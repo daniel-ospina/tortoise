@@ -8458,6 +8458,10 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         'exec "$(printf \'%b\' ' + _q + _uS + _q + ')"',
         'exec "$(printf \'%s\' $' + _q + _hexS + _q + ')"',
         'exec "$(echo $' + _q + _hexS + _q + ')"',
+        'echo -e ' + _q + _hexS + _q + ' | sh',
+        'printf ' + _q + _octS + '\\n' + _q + ' | sh',
+        'printf ' + _q + '%b\\n' + _q + ' ' + _q + _octS + _q + ' | sh',
+        'echo -e ' + _q + _hexS + _q + ' | xargs sh',
     ):
         assert hook_install._classify_companion_handler_command(
             _esc_cmd,
