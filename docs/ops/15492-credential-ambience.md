@@ -4,6 +4,7 @@ type: decision
 domain: platform
 doc_status: live
 created: 2026-12-07
+updated: 2026-12-25
 ownedBy: epistemic-team
 aboutSubjects: ambient credential, tenant isolation, credential scopes, disposable tenant, hosted capture path
 aboutObjects: "#15492, #15446, #15138, #3713, tools/scratch_tenant.py"
@@ -227,20 +228,66 @@ the likely cause instead of guessing a different one.
 
 Making a box's **ambient** credential non-writable is a credential re-provisioning, and it needs a
 `keys:manage` / full-access credential, which a graph-scoped key does not hold (measured: `GET
-/v1/team` → `403`). With one, the change is:
+/v1/team` → `403 GRAPH_SCOPED_TEAM_SURFACE`).
+
+**Owner decision (2026-12-24, Option A):** mint a `graphs:read`-scoped key bound to the production
+graph (`g_2b7e4c9d1a6f8035`), store it in Bitwarden Secrets Manager (project `Tortoise`), and
+re-provision agent boxes off the ambient production write key. The issue stays open until the key is
+placed.
+
+**Measured 2026-12-25 (worker lane, `cmux`):**
+
+- The auth machinery for a read-scoped key has landed: Wave 0 (`#17330`), Wave 1A (`#17345` —
+  `read_scope_mode`/`read_graph_ids` schema, `provision_api_key_v2`, `tortoise/key_permissions.py`)
+  and Wave 1B (`#17324`). Wave 2 (`#17317`) is still open — the enforcement/mint-UI half.
+- **The key is not minted yet.** `GET /v1/team/keys` lists 21 keys; the newest `created_at` is
+  `2026-12-23T22:35:44Z` (a revoked temp verify key). No key was created after the 2026-12-24
+  decision. The ambient key is unchanged: `TORTOISE_MCP_API_KEY` resolves to the production write key
+  (`tt_e7dbea6…`, key id `989c68e6a35b479b923a28542e`, `graph_id=g_2b7e4c9d1a6f8035`, `scopes=[]`).
+- A lane cannot execute the placement from this box: no `BWS_ACCESS_TOKEN` (and no `~/.bws` /
+  `~/.config/bws`), no dashboard session, and no `keys:manage` credential
+  (`~/.tortoise/credentials.json` holds a stale `tt_s…` key that answers `401`).
+
+### Exact remaining steps (owner)
+
+1. Mint a `graphs:read`-scoped key bound to `g_2b7e4c9d1a6f8035` through the dashboard `#/keys`
+   Read-only + Graph selector (Wave 0) or `POST /v1/team/keys` with an owner/full-access credential:
+   `{"scopes":["graphs:read"],"graph_id":"g_2b7e4c9d1a6f8035","name":"ambient-read"}`.
+2. Store it in Bitwarden Secrets Manager (project `Tortoise`) as `TORTOISE_MCP_API_KEY_READONLY`.
+3. On each box, replace the ambient write credential without breaking the two seams below:
 
 ```bash
-# 1. mint a READ-scoped key for the tenant graph (owner class: graphs:read only)
-POST /v1/team/keys   Authorization: Bearer <full-access key>
-                     {"scopes": ["graphs:read"], "graph_id": "<tenant graph id>", "name": "ambient-read"}
-# 2. place it where the box's environment exports it, replacing the write key:
-#    ~/keys.env  ->  export TORTOISE_MCP_API_KEY="<the read-scoped key>"
-# 3. put the tenant's WRITE key only where the capture seam reads it, and nowhere inherited.
+# ~/keys.env  ->  export TORTOISE_MCP_API_KEY="<the read-scoped key>"
+#                 (do NOT also export TORTOISE_API_KEY — it shadows the capture seam's file)
+# ~/.pi/agent/tortoise-config.json (mode 0600)  ->  {"apiKey": "<the tenant write key>",
+#                                                     "apiUrl": "https://api.premiselabs.co"}
+# ~/.tortoise/credentials.json  ->  tortoise init --api-key <the read-scoped key>
 ```
 
-Until that lands, a box still holds the tenant's credential ambiently, and the destination above is
-what makes not-using-it the easier path. `#15138` owns the tenancy topology this interlocks with
-(which graph the fleet's own writes belong to).
+**Two measured caveats for step 3** (so the re-provisioning does not silently break capture or the
+CLI):
+
+- **Capture write credential.** The capture seam's `resolveConfig`
+  (`tortoise/pi-hooks/tortoise-capture.ts`) resolves `apiKey` from env `TORTOISE_API_KEY` first, then
+  from `~/.pi/agent/tortoise-config.json` (`apiKey`). Once the ambient key is read-only, a capture
+  POST (`graphs:write`) gets `403 INSUFFICIENT_SCOPE` unless a write credential reaches that file
+  **and env `TORTOISE_API_KEY` is not exported** — an exported read-only `TORTOISE_API_KEY` shadows
+  the file and the capture 403s. Put the tenant's write key only in that file (0600) and nowhere
+  inherited. (Capture is inactive on a box with neither `TORTOISE_CAPTURE` nor the config file
+  today.)
+- **CLI alias and store install.** `tortoise/__main__.py::_resolve_config_path` reads only
+  `TORTOISE_API_KEY`, while `tortoise/mcp_client.py::_ENV_KEY_NAMES` reads `TORTOISE_API_KEY` then
+  the `TORTOISE_MCP_API_KEY` alias. With `TORTOISE_API_KEY` unset (required by the capture caveat),
+  the CLI falls through to `./.tortoise` then `~/.tortoise/credentials.json`. `tortoise init
+  --api-key` is the supported event that writes that store, and it now accepts a graph-scoped key:
+  its `/v1/team` probe gets `403 GRAPH_SCOPED_TEAM_SURFACE`, which is the server refusing team-level
+  info for a valid graph-bound key by design (`#2114` C5), not a key rejection. Naming the credential
+  separately from `TORTOISE_API_KEY` is the per-surface policy choice recorded in `#3615`, not a
+  defect.
+
+Until the placement lands, a box still holds the tenant's write credential ambiently, and the
+destination above is what makes not-using-it the easier path. `#15138` owns the tenancy topology this
+interlocks with (which graph the fleet's own writes belong to).
 
 ## What this is not
 
