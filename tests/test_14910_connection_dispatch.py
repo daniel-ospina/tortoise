@@ -12718,3 +12718,149 @@ class TestRound5ArchitecturalGuards:
             "Nothing more than SSO is included.",
         ):
             _assert_grounded(basic_sso_ents, intro, affirm_follow, True)
+
+    # ── Round 31 (explicit comp that tail, recipient predicate, fullwidth a, final ALL-CAPS, possessives) ──
+
+    def test_round31_explicit_comp_that_tail_recipient_predicate_fullwidth_a_and_final_caps(self) -> None:
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import containment_proposal_grounding
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        basic_sso_ents = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "SSO", "kind": "product-strategy:feature"},
+        ]
+        banks_ents = [
+            *basic_sso_ents,
+            {"name": "Banks", "kind": "product-strategy:customerSegment"},
+        ]
+        banks_tags = (["SSO", "Banks"], ["Basic", "Banks"], [])
+
+        def _assert_vetoed(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            container: str = "Basic",
+            part: str = "SSO",
+            check_d1_banks: bool = False,
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": [container, part]}]
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (follow, out_src["decisions"])
+            if len(ents) > 2:
+                assert [p for p in self._choice_prompts(m_src.prompts) if f"Element (potential part): {part}" in p] == [], follow
+            if check_d1_banks:
+                assert all("Banks" not in p for p in self._choice_prompts(m_src.prompts)), follow
+
+            for tags in tag_sets:
+                m_it = self._rec_model()
+                b_it = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (follow, tags, out_it["decisions"])
+                if len(ents) > 2:
+                    assert [p for p in self._choice_prompts(m_it.prompts) if f"Element (potential part): {part}" in p] == [], (follow, tags)
+                if check_d1_banks:
+                    assert all("Banks" not in p for p in self._choice_prompts(m_it.prompts)), (follow, tags)
+                assert containment_proposal_grounding(
+                    b_it, src=container, dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is False, (follow, tags)
+                _gb, receipt = _ground_model_containment_proposals(
+                    {**b_it, "relations": [{"src": container, "dst": part, "predicate": "hasPart"}]},
+                )
+                assert receipt.get("containment_kept", 0) == 0, (follow, tags, receipt)
+                assert receipt.get("containment_refused", 0) >= 1, (follow, tags, receipt)
+
+        def _assert_kept(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": ["Basic", part]}]
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+            )
+            assert _edges(out_src) == {("Basic", part)}, (follow, out_src["decisions"])
+            for tags in tag_sets:
+                b_kp = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                assert containment_proposal_grounding(
+                    b_kp, src="Basic", dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is True, (follow, tags)
+                assert _edges(dispatch_connections(b_kp)) == {("Basic", part)}, (follow, tags)
+                _gb, k_rec = _ground_model_containment_proposals(
+                    {**b_kp, "relations": [{"src": "Basic", "dst": part, "predicate": "hasPart"}]},
+                )
+                assert k_rec.get("containment_kept", 0) == 1, (follow, tags, k_rec)
+
+        # 1. R30 P1 #1: recipient guard must not absorb relative clauses or finite predicates.
+        for follow in (
+            "Banks confirmed that the Basic plan to which customers subscribed changed and no longer includes this feature.",
+            "Banks confirmed that Basic plan to which customers subscribed changed and no longer includes this feature.",
+            "Banks confirmed that Basic plan to the board changed and no longer includes this feature.",
+            "Banks confirmed that Basic plan to the US RAN and no longer includes this feature.",
+            "Banks confirmed that Basic plan to her changed and no longer includes this feature.",
+            "Banks confirmed that Basic plans to EXPAND but it is not included by default.",
+        ):
+            _assert_vetoed(banks_ents, intro, follow, banks_tags, check_d1_banks=True)
+
+        # 2. R30 P1 #2: recipient pronoun must not suppress subsequent predicates.
+        for follow in (
+            "Banks confirmed that the Basic plan with them changed and no longer includes this feature.",
+            "Banks confirmed that Basic plan with them changed and no longer includes this feature.",
+            "Banks confirmed that the Basic plan with them excludes this feature.",
+            "Banks confirmed that Basic plan with them in Canada changed and no longer includes this feature.",
+        ):
+            _assert_vetoed(banks_ents, intro, follow, banks_tags, check_d1_banks=True)
+
+        for keep_follow in (
+            "Banks showed that Basic plan to them in Canada and excluded it from their report.",
+            "Banks showed that Basic plan to them yesterday and excluded it from their report.",
+            "Banks showed that Basic plan to the Bank of England and excluded it from their report.",
+            "Banks confirmed that Basic plan in the US and excluded it from their report.",
+        ):
+            _assert_kept(banks_ents, intro, keep_follow, banks_tags)
+
+        # 3. R30 P2 #3: fullwidth indefinite article and complementizer after width folding.
+        for follow in (
+            "Banks discussed that \uff41 Basic plan changed and no longer includes this feature.",
+            "Banks discussed that \uff21 Basic plan changed and no longer includes this feature.",
+            "Banks discussed \uff54\uff48\uff41\uff54 \uff41 Basic plan changed and no longer includes this feature.",
+        ):
+            _assert_vetoed(banks_ents, intro, follow, banks_tags, check_d1_banks=True)
+
+        # 4. R30 P2 #4: mixed-case final or consecutive ALL-CAPS tokens mistaken for proper nouns.
+        for follow in (
+            "Banks confirmed that Basic in the US RAN and no longer includes this feature.",
+            "Banks confirmed that Basic in New York RAN and no longer includes this feature.",
+            "Banks confirmed that Basic in the US RAN West and no longer includes this feature.",
+        ):
+            _assert_vetoed(banks_ents, intro, follow, banks_tags, check_d1_banks=True)
+
+        # 5. R30 mutation survivor: individual possessive determiners after `that`.
+        for follow in (
+            "Banks discussed that my Basic plan changed and no longer includes this feature.",
+            "Banks discussed that his Basic plan changed and no longer includes this feature.",
+            "Banks discussed that her Basic plan changed and no longer includes this feature.",
+        ):
+            _assert_vetoed(banks_ents, intro, follow, banks_tags, check_d1_banks=True)

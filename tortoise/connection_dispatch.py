@@ -2977,7 +2977,7 @@ def _unowned_followup_clauses(
         | _SUBJECT_LEAD_DETS
         | _GENERIC_PART_NOUNS
         | frozenset({
-            "we", "i", "you", "they", "he", "she", "who", "which", "what",
+            "we", "i", "you", "they", "he", "she", "who", "whom", "whose", "which", "what",
             "when", "where", "why", "how", "if", "unless", "until",
             "before", "after", "while", "since", "than", "as", "about", "like",
         })
@@ -3091,12 +3091,147 @@ def _unowned_followup_clauses(
             idxs.append(i)
         return idxs
 
+    obj_pronouns = frozenset({"us", "me", "them", "him", "her", "you"})
+    plural_head_nouns = frozenset({n for n in entity_head_nouns if n.endswith("s")})
+
+    def _has_dropped_a_after(
+        tok_idx: int,
+        toks: Sequence[str],
+        raw: str,
+        starts: Sequence[int],
+    ) -> bool:
+        if tok_idx + 1 >= len(toks):
+            return False
+        seg_start = starts[tok_idx]
+        seg_end = starts[tok_idx + 1]
+        if seg_start >= seg_end or seg_end > len(raw):
+            return False
+        raw_seg = raw[seg_start:seg_end]
+        norm_seg = raw_seg.casefold() if raw_seg.isascii() else _normalize_width_and_fold(raw_seg)
+        if norm_seg.startswith(toks[tok_idx]):
+            norm_seg = norm_seg[len(toks[tok_idx]):]
+        return bool(_DROPPED_A_RE.search(norm_seg))
+
+    def _is_explicit_comp_that(
+        np_s: int,
+        toks: Sequence[str],
+        raw: str,
+        starts: Sequence[int],
+    ) -> bool:
+        return (
+            np_s > 0
+            and toks[np_s] == "that"
+            and (
+                (np_s + 1 < len(toks) and toks[np_s + 1] in _SUBJECT_LEAD_DETS)
+                or _has_dropped_a_after(np_s, toks, raw, starts)
+            )
+        )
+
+    def _is_bare_pp_tail(
+        toks: Sequence[str],
+        pred_i: int,
+        raw: str,
+        starts: Sequence[int],
+        *,
+        has_singular_head: bool = False,
+        head_is_plural: bool = False,
+    ) -> bool:
+        """True when ``toks[pred_i:]`` can only be a single modifier/recipient PP with no room for a verb."""
+        if pred_i >= len(toks) or toks[pred_i] not in _ENDPOINT_COMPLEMENT_PREPS:
+            return False
+        prep_is_lower = starts[pred_i] < len(raw) and raw[starts[pred_i]].islower()
+
+        def _raw_tok(idx: int) -> str:
+            if starts[idx] >= len(raw):
+                return ""
+            return raw[starts[idx] : starts[idx] + len(toks[idx])]
+
+        def _is_all_caps(rt: str) -> bool:
+            return bool(rt) and any(ch.isupper() for ch in rt) and not any(ch.islower() for ch in rt)
+
+        def _is_proper_tok(
+            idx: int,
+            *,
+            allow_upper: bool = False,
+            allow_long_upper: bool = False,
+        ) -> bool:
+            if not prep_is_lower:
+                return False
+            rt = _raw_tok(idx)
+            if not rt or not rt[0].isupper():
+                return False
+            if any(ch.islower() for ch in rt):
+                return True
+            return allow_upper and (allow_long_upper or len(rt) <= 3)
+
+        is_to = toks[pred_i] == "to"
+        np_start = pred_i + 1
+        has_det = np_start + 1 < len(toks) and toks[np_start] in _SUBJECT_LEAD_DETS
+        if has_det:
+            np_start += 1
+        if any(t in embedded_pred_starters for t in toks[np_start:]):
+            return False
+        np_len = len(toks) - np_start
+        if np_len == 0:
+            return not is_to
+        if np_len == 1:
+            w = toks[np_start]
+            if w in non_np_mod and not (not has_det and w in obj_pronouns):
+                return False
+            if has_det and len(w) > 3 and w.endswith("ed"):
+                return False
+            if has_det and toks[pred_i + 1] == "her" and _is_all_caps(_raw_tok(np_start)):
+                return False
+            if not is_to or has_det or has_singular_head:
+                return True
+            return (
+                w in obj_pronouns
+                or _is_proper_tok(
+                    np_start,
+                    allow_upper=not head_is_plural,
+                    allow_long_upper=not head_is_plural,
+                )
+                or (len(w) > 2 and w.endswith("s") and not w.endswith(("ss", "us")))
+            )
+        if (
+            is_to
+            and (has_det or has_singular_head)
+            and np_len == 2
+            and prep_is_lower
+            and not any(t in non_np_mod for t in toks[np_start:])
+            and not (len(toks[-1]) > 3 and toks[-1].endswith("ed"))
+            and not _is_all_caps(_raw_tok(len(toks) - 1))
+        ):
+            return True
+        upper_count = 0
+        for k in range(np_start, len(toks)):
+            if toks[k] == "of" and np_start < k < len(toks) - 1:
+                continue
+            is_final = k == len(toks) - 1
+            if not _is_proper_tok(k, allow_upper=not is_final):
+                return False
+            if _is_all_caps(_raw_tok(k)):
+                upper_count += 1
+                if upper_count > 1:
+                    return False
+        return True
+
+    def _is_adjunct_only_tail(tail: Sequence[str]) -> bool:
+        """True when ``tail`` consists solely of temporal/frequency adjuncts with no predicate verb."""
+        return (
+            bool(tail)
+            and any(t in _TEMPORAL_FREQ_CORE for t in tail)
+            and all(t in _TEMPORAL_FREQ_ALL or t.endswith("ly") for t in tail)
+        )
+
     def _endpoint_governs_clause(
         toks: Sequence[str],
         ep_np_spans: Sequence[tuple[int, int, int]],
         before_idx: int | None,
         *,
         has_other_subj: bool = False,
+        raw: str = "",
+        starts: Sequence[int] = (),
     ) -> bool:
         for np_s, _bs, ee in ep_np_spans:
             if np_s > 0 and toks[np_s - 1] in _ENDPOINT_COMPLEMENT_PREPS:
@@ -3105,12 +3240,21 @@ def _unowned_followup_clauses(
                 continue
             if has_other_subj and np_s > 0 and before_idx is not None:
                 pred_i = ee + 1 if ee < len(toks) and toks[ee] in entity_head_nouns else ee
-                if pred_i >= before_idx or (
-                    pred_i + 1 == before_idx
-                    and pred_i < len(toks)
-                    and toks[pred_i] in _ENDPOINT_COMPLEMENT_PREPS
-                ):
-                    continue
+                if (
+                    pred_i >= before_idx
+                    or (
+                        pred_i + 1 == before_idx
+                        and pred_i < len(toks)
+                        and toks[pred_i] in _ENDPOINT_COMPLEMENT_PREPS
+                    )
+                ) and not _is_explicit_comp_that(np_s, toks, raw, starts):
+                    after_anaph = toks[before_idx + 1:]
+                    if (
+                        not after_anaph
+                        or _is_adjunct_only_tail(after_anaph)
+                        or _is_bare_pp_tail(toks, before_idx + 1, raw, starts)
+                    ):
+                        continue
             return True
         return False
 
@@ -3185,80 +3329,6 @@ def _unowned_followup_clauses(
                 has_denial = True
         return has_denial, has_subjless_present_vp
 
-    obj_pronouns = frozenset({"us", "me", "them", "him", "her", "you"})
-    plural_head_nouns = frozenset({n for n in entity_head_nouns if n.endswith("s")})
-
-    def _has_dropped_a_after(
-        tok_idx: int,
-        toks: Sequence[str],
-        raw: str,
-        starts: Sequence[int],
-    ) -> bool:
-        if tok_idx + 1 >= len(toks):
-            return False
-        seg_start = starts[tok_idx] + len(toks[tok_idx])
-        seg_end = starts[tok_idx + 1]
-        if seg_start >= seg_end or seg_end > len(raw):
-            return False
-        return bool(_DROPPED_A_RE.search(raw[seg_start:seg_end]))
-
-    def _is_bare_pp_tail(
-        toks: Sequence[str],
-        pred_i: int,
-        raw: str,
-        starts: Sequence[int],
-        *,
-        has_singular_head: bool = False,
-    ) -> bool:
-        """True when ``toks[pred_i:]`` can only be a single modifier/recipient PP with no room for a verb."""
-        if pred_i >= len(toks) or toks[pred_i] not in _ENDPOINT_COMPLEMENT_PREPS:
-            return False
-        prep_is_lower = starts[pred_i] < len(raw) and raw[starts[pred_i]].islower()
-
-        def _is_proper_tok(idx: int, *, allow_long_upper: bool = False) -> bool:
-            if not prep_is_lower or starts[idx] >= len(raw):
-                return False
-            raw_tok = raw[starts[idx] : starts[idx] + len(toks[idx])]
-            return bool(raw_tok) and raw_tok[0].isupper() and (
-                any(ch.islower() for ch in raw_tok)
-                or len(raw_tok) <= 3
-                or allow_long_upper
-            )
-
-        is_to = toks[pred_i] == "to"
-        np_start = pred_i + 1
-        has_det = np_start + 1 < len(toks) and toks[np_start] in _SUBJECT_LEAD_DETS
-        if has_det:
-            np_start += 1
-        if any(t in embedded_pred_starters for t in toks[np_start:]):
-            return False
-        np_len = len(toks) - np_start
-        if np_len == 0:
-            return not is_to
-        if np_len == 1:
-            if not is_to or has_det or has_singular_head:
-                return True
-            w = toks[np_start]
-            return (
-                w in obj_pronouns
-                or _is_proper_tok(np_start, allow_long_upper=True)
-                or (len(w) > 2 and w.endswith("s") and not w.endswith(("ss", "us")))
-            )
-        if is_to and (has_det or has_singular_head):
-            return True
-        return all(
-            (toks[k] == "of" and np_start < k < len(toks) - 1) or _is_proper_tok(k)
-            for k in range(np_start, len(toks))
-        )
-
-    def _is_adjunct_only_tail(tail: Sequence[str]) -> bool:
-        """True when ``tail`` consists solely of temporal/frequency adjuncts with no predicate verb."""
-        return (
-            bool(tail)
-            and any(t in _TEMPORAL_FREQ_CORE for t in tail)
-            and all(t in _TEMPORAL_FREQ_ALL or t.endswith("ly") for t in tail)
-        )
-
     def _embedded_endpoint_subject_start(
         toks: Sequence[str],
         ep_np_spans: Sequence[tuple[int, int, int]],
@@ -3273,14 +3343,11 @@ def _unowned_followup_clauses(
             pred_i = ee + 1 if ee < len(toks) and toks[ee] in entity_head_nouns else ee
             if _has_pred_starter_after(toks, pred_i):
                 return bare_s
-            has_comp_that = (
+            explicit_comp_that = _is_explicit_comp_that(np_s, toks, raw, starts)
+            has_comp_that = explicit_comp_that or (
                 np_s > 0
                 and toks[np_s] == "that"
-                and (
-                    toks[np_s - 1] not in non_comp_prev
-                    or (np_s + 1 < len(toks) and toks[np_s + 1] in _SUBJECT_LEAD_DETS)
-                    or _has_dropped_a_after(np_s, toks, raw, starts)
-                )
+                and toks[np_s - 1] not in non_comp_prev
             )
             if not has_comp_that:
                 continue
@@ -3289,16 +3356,19 @@ def _unowned_followup_clauses(
                 continue
             eff_pred_i = ee if (head_is_plural and has_subjless_present_vp) else pred_i
             tail = toks[eff_pred_i:]
-            if (
-                tail
-                and not _is_bare_pp_tail(
-                    toks,
-                    eff_pred_i,
-                    raw,
-                    starts,
-                    has_singular_head=eff_pred_i > ee and not head_is_plural,
+            if tail and (
+                explicit_comp_that
+                or (
+                    not _is_bare_pp_tail(
+                        toks,
+                        eff_pred_i,
+                        raw,
+                        starts,
+                        has_singular_head=eff_pred_i > ee and not head_is_plural,
+                        head_is_plural=head_is_plural,
+                    )
+                    and not _is_adjunct_only_tail(tail)
                 )
-                and not _is_adjunct_only_tail(tail)
             ):
                 return bare_s
         return None
@@ -3335,6 +3405,8 @@ def _unowned_followup_clauses(
                 ep_governs = has_endpoint and _endpoint_governs_clause(
                     cl_toks, ep_np_spans, first_anaph,
                     has_other_subj=bool(other_subj_spans),
+                    raw=cl_raw,
+                    starts=cl_starts,
                 )
                 same_clause_other_owns = (
                     bool(other_subj_spans)
