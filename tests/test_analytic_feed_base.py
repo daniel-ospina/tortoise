@@ -8272,7 +8272,126 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
             assert feed._event_props_by_id(_go_u_id).get("lastVerifiedSourceRevision") == 15
             assert (events_dir / "events.jsonl").read_text(encoding="utf-8").count("FencedWriteAborted") == _j_before_lost_ok
 
-            # (b) Peer retracted to rev 12 and timeout fired WITHOUT executing rev 11 -> journal rolled back.
+            # (b1) R9 Code P1 #1: Orphan compensation (status='retracted' -> canonical 'deprecated') + lost response -> committed.
+            _r_go_comp = _make_reading(
+                conn["id"], metric_key="m_r10_go_comp", indicator_slug="m_r10_go_comp",
+                value_props=quantity_props(7, unit="people", quantity_exponent=0),
+                payload_hash="hgoc7", logical_source_key="synthetic_feed:r8_sdk",
+            )
+            _go_u_comp_id = _r_go_comp.snapshot_key.event_id(7)
+            with mock.patch.object(rw, "record_dsn", return_value=None), mock.patch.object(sdk, "_pg_record_scope", return_value=None):
+                sdk._fenced_create_event(
+                    "go comp base", "measurement", _server_id=_go_u_comp_id, aboutObject=ret_ind,
+                    fencing_coordinate=_r_go_comp.snapshot_key.coordinate(), fencing_revision=7,
+                    snapshotCoordinate=_r_go_comp.snapshot_key.coordinate(), sourceRevision=7, snapshotRunId="gc|sr=7",
+                    payloadHash="hgoc7", definitionVersion="v1", admissionScope="org:default",
+                    revision=7, observedAt="2026-12-20T15:00:00Z",
+                    quantityMinor=7, quantityExponent=0, unit="people",
+                )
+            _lost_comp_fired = {"done": False}
+            _reconcile_outcomes: list[str] = []
+            _orig_rec_amb = sdk._reconcile_ambiguous_graph_fenced_update
+
+            def _spy_rec_amb(*a, **kw):
+                _out = _orig_rec_amb(*a, **kw)
+                _reconcile_outcomes.append(_out)
+                return _out
+
+            def _inject_lost_comp(cypher, *a, **kw):
+                _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                if (
+                    not _lost_comp_fired["done"]
+                    and "WHERE " in cypher
+                    and isinstance(_pa, dict)
+                    and _pa.get("id") == _go_u_comp_id
+                    and _pa.get("__frev") == 7
+                ):
+                    _lost_comp_fired["done"] = True
+                    orig_gq(cypher, *a, **kw)
+                    raise TimeoutError("lost_comp_response")
+                return orig_gq(cypher, *a, **kw)
+
+            _j_before_lost_comp = (events_dir / "events.jsonl").read_text(encoding="utf-8").count("FencedWriteAborted")
+            with (
+                mock.patch.object(rw, "record_dsn", return_value=None),
+                mock.patch.object(sdk, "_pg_record_scope", return_value=None),
+                mock.patch.object(raw_g, "query", side_effect=_inject_lost_comp),
+                mock.patch.object(sdk, "_reconcile_ambiguous_graph_fenced_update", side_effect=_spy_rec_amb),
+                pytest.raises(TimeoutError, match="lost_comp_response"),
+            ):
+                sdk._fenced_update_event(
+                    _go_u_comp_id,
+                    fencing_coordinate=_r_go_comp.snapshot_key.coordinate(),
+                    fencing_revision=7,
+                    fencing_mode="compensate_orphan",
+                    expected_snapshot_run_id="gc|sr=7",
+                    status="retracted",
+                    retractedReason="orphan_r10",
+                    retractedObservedAt="2026-12-20T21:00:00Z",
+                )
+            assert _lost_comp_fired["done"] is True
+            assert feed._event_props_by_id(_go_u_comp_id).get("status") == "deprecated"
+            assert _reconcile_outcomes == ["committed"]
+            assert (events_dir / "events.jsonl").read_text(encoding="utf-8").count("FencedWriteAborted") == _j_before_lost_comp
+
+            # (b2) R9 Code P1 #2a: Committed rev-11 verification followed by peer supersession -> committed.
+            _r_go_sup = _make_reading(
+                conn["id"], metric_key="m_r10_go_sup", indicator_slug="m_r10_go_sup",
+                value_props=quantity_props(7, unit="people", quantity_exponent=0),
+                payload_hash="hgos7", logical_source_key="synthetic_feed:r8_sdk",
+            )
+            _go_u_sup_id = _r_go_sup.snapshot_key.event_id(7)
+            with mock.patch.object(rw, "record_dsn", return_value=None), mock.patch.object(sdk, "_pg_record_scope", return_value=None):
+                sdk._fenced_create_event(
+                    "go sup base", "measurement", _server_id=_go_u_sup_id, aboutObject=ret_ind,
+                    fencing_coordinate=_r_go_sup.snapshot_key.coordinate(), fencing_revision=7,
+                    snapshotCoordinate=_r_go_sup.snapshot_key.coordinate(), sourceRevision=7, snapshotRunId="gs|sr=7",
+                    payloadHash="hgos7", definitionVersion="v1", admissionScope="org:default",
+                    revision=7, observedAt="2026-12-20T15:00:00Z",
+                    quantityMinor=7, quantityExponent=0, unit="people",
+                )
+            _lost_sup_fired = {"done": False}
+            _reconcile_outcomes.clear()
+
+            def _inject_lost_then_sup(cypher, *a, **kw):
+                _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                if (
+                    not _lost_sup_fired["done"]
+                    and "WHERE " in cypher
+                    and isinstance(_pa, dict)
+                    and _pa.get("id") == _go_u_sup_id
+                    and _pa.get("__frev") == 11
+                ):
+                    _lost_sup_fired["done"] = True
+                    orig_gq(cypher, *a, **kw)
+                    orig_gq(
+                        "MATCH (e:Event {id: $eid}) SET e.status = 'deprecated', e.supersededBy = 'evt_peer_sup_r10'",
+                        params={"eid": _go_u_sup_id},
+                    )
+                    raise TimeoutError("lost_then_superseded")
+                return orig_gq(cypher, *a, **kw)
+
+            _j_before_lost_sup = (events_dir / "events.jsonl").read_text(encoding="utf-8").count("FencedWriteAborted")
+            with (
+                mock.patch.object(rw, "record_dsn", return_value=None),
+                mock.patch.object(sdk, "_pg_record_scope", return_value=None),
+                mock.patch.object(raw_g, "query", side_effect=_inject_lost_then_sup),
+                mock.patch.object(sdk, "_reconcile_ambiguous_graph_fenced_update", side_effect=_spy_rec_amb),
+                pytest.raises(TimeoutError, match="lost_then_superseded"),
+            ):
+                sdk._fenced_update_event(
+                    _go_u_sup_id,
+                    fencing_coordinate=_r_go_sup.snapshot_key.coordinate(),
+                    fencing_revision=11,
+                    fencing_mode="strict_lt",
+                    lastVerifiedSourceRevision=11,
+                    lastVerifiedObservedAt="2026-12-20T21:30:00Z",
+                )
+            assert _lost_sup_fired["done"] is True
+            assert _reconcile_outcomes == ["committed"]
+            assert (events_dir / "events.jsonl").read_text(encoding="utf-8").count("FencedWriteAborted") == _j_before_lost_sup
+
+            # (b3) R9 Code P1 #2b: Peer retracted to rev 12 + ambiguous TimeoutError -> uncertain (journal preserved).
             _r_go_peer = _make_reading(
                 conn["id"], metric_key="m_r9_go_peer", indicator_slug="m_r9_go_peer",
                 value_props=quantity_props(7, unit="people", quantity_exponent=0),
@@ -8289,6 +8408,7 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                     quantityMinor=7, quantityExponent=0, unit="people",
                 )
             _lost_peer_fired = {"done": False}
+            _reconcile_outcomes.clear()
 
             def _inject_lost_peer(cypher, *a, **kw):
                 _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
@@ -8312,6 +8432,7 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                 mock.patch.object(rw, "record_dsn", return_value=None),
                 mock.patch.object(sdk, "_pg_record_scope", return_value=None),
                 mock.patch.object(raw_g, "query", side_effect=_inject_lost_peer),
+                mock.patch.object(sdk, "_reconcile_ambiguous_graph_fenced_update", side_effect=_spy_rec_amb),
                 pytest.raises(TimeoutError, match="lost_after_peer"),
             ):
                 sdk._fenced_update_event(
@@ -8325,7 +8446,44 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
             assert _lost_peer_fired["done"] is True
             assert feed._event_props_by_id(_go_u_peer_id).get("status") == "retracted"
             assert feed._event_props_by_id(_go_u_peer_id).get("lastVerifiedSourceRevision") == 12
-            assert (events_dir / "events.jsonl").read_text(encoding="utf-8").count("FencedWriteAborted") >= _j_before_lost_peer + 1
+            assert _reconcile_outcomes == ["uncertain"]
+            assert (events_dir / "events.jsonl").read_text(encoding="utf-8").count("FencedWriteAborted") == _j_before_lost_peer
+
+            # (b4) Pre-write failure BEFORE proj.g.query (graph_write_attempted == False) -> journal rolled back.
+            _orig_exec_ro = raw_g.ro_query
+            _pre_ro_state = {"armed": False, "fired": False}
+            _orig_exec_fgu = sdk._exec_fenced_event_graph_update
+
+            def _arm_pre_ro(*a, **kw):
+                _pre_ro_state["armed"] = True
+                try:
+                    return _orig_exec_fgu(*a, **kw)
+                finally:
+                    _pre_ro_state["armed"] = False
+
+            def _fail_pre_ro(cypher, *a, **kw):
+                if _pre_ro_state["armed"] and not _pre_ro_state["fired"]:
+                    _pre_ro_state["fired"] = True
+                    raise RuntimeError("pre_query_ro_failed")
+                return _orig_exec_ro(cypher, *a, **kw)
+
+            _j_before_pre_ro = (events_dir / "events.jsonl").read_text(encoding="utf-8").count("FencedWriteAborted")
+            with (
+                mock.patch.object(rw, "record_dsn", return_value=None),
+                mock.patch.object(sdk, "_pg_record_scope", return_value=None),
+                mock.patch.object(sdk, "_exec_fenced_event_graph_update", side_effect=_arm_pre_ro),
+                mock.patch.object(raw_g, "ro_query", side_effect=_fail_pre_ro),
+                pytest.raises(RuntimeError, match="pre_query_ro_failed"),
+            ):
+                sdk._fenced_update_event(
+                    _go_u_id,
+                    fencing_coordinate=_r_go_u.snapshot_key.coordinate(),
+                    fencing_revision=16,
+                    fencing_mode="strict_lt",
+                    lastVerifiedSourceRevision=16,
+                )
+            assert _pre_ro_state["fired"] is True
+            assert (events_dir / "events.jsonl").read_text(encoding="utf-8").count("FencedWriteAborted") >= _j_before_pre_ro + 1
 
             # (c) Lost response + readback unreachable -> uncertain outcome preserves journal entries.
             _r_go_unc = _make_reading(
@@ -8384,6 +8542,152 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
             assert _lost_unc_fired["done"] is True
             assert (events_dir / "events.jsonl").read_text(encoding="utf-8").count("FencedWriteAborted") == _j_before_lost_unc
             assert feed._event_props_by_id(_go_u_unc_id).get("lastVerifiedSourceRevision") == 11
+
+            # R9 Code P1 #3: Rejected repair whose _get_entity readback raises STILL propagates rejection & rolls back journal.
+            _r_rej_exc = _make_reading(
+                conn["id"], metric_key="m_r10_rej_exc", indicator_slug="m_r10_rej_exc",
+                value_props=quantity_props(18, unit="people", quantity_exponent=0),
+                payload_hash="hrx18", logical_source_key="synthetic_feed:r8_sdk",
+            )
+            _rej_exc_id = _r_rej_exc.snapshot_key.event_id(7)
+            with mock.patch.object(rw, "record_dsn", return_value=None), mock.patch.object(sdk, "_pg_record_scope", return_value=None):
+                sdk._fenced_create_event(
+                    "rej exc base", "measurement", _server_id=_rej_exc_id,
+                    fencing_coordinate=_r_rej_exc.snapshot_key.coordinate(), fencing_revision=7,
+                    snapshotCoordinate=_r_rej_exc.snapshot_key.coordinate(), sourceRevision=7, snapshotRunId="rexc|sr=7",
+                    payloadHash="hrx18", definitionVersion="v1", admissionScope="org:default",
+                    revision=7, observedAt="2026-12-20T15:00:00Z",
+                    quantityMinor=18, quantityExponent=0, unit="people",
+                )
+            _rej_exc_fired = {"done": False}
+
+            def _inject_rej_exc_race(cypher, *a, **kw):
+                _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                if (
+                    not _rej_exc_fired["done"]
+                    and "RETURN count(e)" in cypher
+                    and isinstance(_pa, dict)
+                    and _pa.get("eid") == _rej_exc_id
+                ):
+                    _rej_exc_fired["done"] = True
+                    orig_gq(
+                        "MATCH (e:Event {id: $eid}) SET e.status = 'retracted', e.lastVerifiedSourceRevision = 12",
+                        params={"eid": _rej_exc_id},
+                    )
+                return orig_gq(cypher, *a, **kw)
+
+            _j_before_rej_exc = (events_dir / "events.jsonl").read_text(encoding="utf-8").count("FencedWriteAborted")
+            with (
+                mock.patch.object(rw, "record_dsn", return_value=None),
+                mock.patch.object(sdk, "_pg_record_scope", return_value=None),
+                mock.patch.object(raw_g, "query", side_effect=_inject_rej_exc_race),
+                mock.patch.object(sdk, "_get_entity", side_effect=RuntimeError("readback_boom_r10")),
+                pytest.raises(RuntimeError, match="readback_boom_r10"),
+            ):
+                sdk._fenced_create_event(
+                    "rej exc stale", "measurement", _server_id=_rej_exc_id, aboutObject=ret_ind,
+                    fencing_coordinate=_r_rej_exc.snapshot_key.coordinate(), fencing_revision=9,
+                    allow_same_id_repair=True,
+                    snapshotCoordinate=_r_rej_exc.snapshot_key.coordinate(), sourceRevision=9, snapshotRunId="rexc|sr=9",
+                    payloadHash="hrx18", definitionVersion="v1", admissionScope="org:default",
+                    revision=9, observedAt="2026-12-20T14:00:00Z",
+                    quantityMinor=18, quantityExponent=0, unit="people",
+                )
+            assert _rej_exc_fired["done"] is True
+            assert (events_dir / "events.jsonl").read_text(encoding="utf-8").count("FencedWriteAborted") >= _j_before_rej_exc + 2
+            _reb_exc_sdk = sdk_factory()
+            try:
+                _reb_exc_sdk._get_proj().rebuild(sdk._get_event_log(), confirm_destructive=True)
+                _reb_exc_row = _reb_exc_sdk._get_proj().g.ro_query(
+                    "MATCH (e:Event {id: $eid}) RETURN properties(e)",
+                    params={"eid": _rej_exc_id},
+                ).result_set
+                assert _reb_exc_row and _reb_exc_row[0][0].get("sourceRevision") == 7
+                assert _reb_exc_sdk._get_proj().g.ro_query(
+                    "MATCH (e:Event {id: $eid})-[:aboutObject]->() RETURN count(*)",
+                    params={"eid": _rej_exc_id},
+                ).result_set[0][0] == 0
+            finally:
+                _reb_exc_sdk.close()
+
+            # R9 Code P1 #4: Graph-only fresh create enforces atomic claim exclusivity via _createClaimToken.
+            _r_excl = _make_reading(
+                conn["id"], metric_key="m_r10_excl", indicator_slug="m_r10_excl",
+                value_props=quantity_props(111, unit="people", quantity_exponent=0),
+                payload_hash="h_winner", logical_source_key="synthetic_feed:r8_sdk",
+            )
+            _excl_id = _r_excl.snapshot_key.event_id(1)
+            _excl_race_fired = {"done": False}
+
+            def _inject_fresh_create_winner(cypher, *a, **kw):
+                _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                if (
+                    not _excl_race_fired["done"]
+                    and "MERGE (e:Event {id: $eid})" in cypher
+                    and isinstance(_pa, dict)
+                    and _pa.get("eid") == _excl_id
+                ):
+                    _excl_race_fired["done"] = True
+                    orig_gq(
+                        "MERGE (e:Event {id: $eid}) SET e.sourceRevision = 1, e.quantityMinor = 111, "
+                        "e.payloadHash = 'h_winner', e.snapshotRunId = 'winner|sr=1', e.status = 'live'",
+                        params={"eid": _excl_id},
+                    )
+                return orig_gq(cypher, *a, **kw)
+
+            _j_before_excl = (events_dir / "events.jsonl").read_text(encoding="utf-8").count("FencedWriteAborted")
+            with (
+                mock.patch.object(rw, "record_dsn", return_value=None),
+                mock.patch.object(sdk, "_pg_record_scope", return_value=None),
+                mock.patch.object(raw_g, "query", side_effect=_inject_fresh_create_winner),
+                pytest.raises(StaleSourceRevisionError, match="stale_graph_fenced_create"),
+            ):
+                sdk._fenced_create_event(
+                    "excl loser", "measurement", _server_id=_excl_id, aboutObject=ret_ind,
+                    fencing_coordinate=_r_excl.snapshot_key.coordinate(), fencing_revision=1,
+                    allow_same_id_repair=False,
+                    snapshotCoordinate=_r_excl.snapshot_key.coordinate(), sourceRevision=1, snapshotRunId="loser|sr=1",
+                    payloadHash="h_loser", definitionVersion="v1", admissionScope="org:default",
+                    revision=1, observedAt="2026-12-20T15:00:00Z",
+                    quantityMinor=999, quantityExponent=0, unit="people",
+                )
+            assert _excl_race_fired["done"] is True
+            _win_props = feed._event_props_by_id(_excl_id)
+            assert _win_props.get("quantityMinor") == 111
+            assert _win_props.get("payloadHash") == "h_winner"
+            assert "_createClaimToken" not in _win_props
+            assert proj_g.ro_query(
+                "MATCH (e:Event {id: $eid})-[:aboutObject]->() RETURN count(*)",
+                params={"eid": _excl_id},
+            ).result_set[0][0] == 0
+            assert (events_dir / "events.jsonl").read_text(encoding="utf-8").count("FencedWriteAborted") >= _j_before_excl + 2
+
+            # Positive control: winning fresh graph-only create persists extra props, removes claim token, and wires aboutObject.
+            _r_excl_ok = _make_reading(
+                conn["id"], metric_key="m_r10_excl_ok", indicator_slug="m_r10_excl_ok",
+                value_props=quantity_props(222, unit="people", quantity_exponent=0),
+                payload_hash="h_win_ok", logical_source_key="synthetic_feed:r8_sdk",
+            )
+            _excl_ok_id = _r_excl_ok.snapshot_key.event_id(1)
+            with mock.patch.object(rw, "record_dsn", return_value=None), mock.patch.object(sdk, "_pg_record_scope", return_value=None):
+                sdk._fenced_create_event(
+                    "excl winner ok", "measurement", _server_id=_excl_ok_id, aboutObject=ret_ind,
+                    fencing_coordinate=_r_excl_ok.snapshot_key.coordinate(), fencing_revision=1,
+                    allow_same_id_repair=False,
+                    snapshotCoordinate=_r_excl_ok.snapshot_key.coordinate(), sourceRevision=1, snapshotRunId="winok|sr=1",
+                    payloadHash="h_win_ok", definitionVersion="v1", admissionScope="org:default",
+                    revision=1, observedAt="2026-12-20T15:00:00Z",
+                    quantityMinor=222, quantityExponent=0, unit="people",
+                )
+            _win_ok_props = feed._event_props_by_id(_excl_ok_id)
+            assert _win_ok_props.get("quantityMinor") == 222
+            assert _win_ok_props.get("payloadHash") == "h_win_ok"
+            assert _win_ok_props.get("sourceRevision") == 1
+            assert "_createClaimToken" not in _win_ok_props
+            assert proj_g.ro_query(
+                "MATCH (e:Event {id: $eid})-[:aboutObject]->() RETURN count(*)",
+                params={"eid": _excl_ok_id},
+            ).result_set[0][0] == 1
     finally:
         sdk._pg_record_scope = orig_pg_scope  # type: ignore[method-assign]
         sdk._scoped_pg_record = orig_scoped_pg  # type: ignore[method-assign]

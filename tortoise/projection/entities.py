@@ -8590,7 +8590,13 @@ class _EntityHandlers:
             and _repair_fence.get("allow_same_id_repair")
             and _repair_fence.get("event_id") in ("", eid)
         )
-        if not _is_guarded_repair:
+        _is_exclusive_create = bool(
+            isinstance(_repair_fence, dict)
+            and _repair_fence.get("exclusive_create")
+            and not _is_guarded_repair
+            and _repair_fence.get("event_id") in ("", eid)
+        )
+        if not _is_guarded_repair and not _is_exclusive_create:
             clear_embedding(self.g, "(e:Event {eventId: $eid})", "e", {"eid": eid}, embedding)
         # ── #13451: the STALE-vector guard ──
         # The `ON MATCH` clause below hands `set_embedding_clause` a NULL vector inside a
@@ -8624,7 +8630,7 @@ class _EntityHandlers:
         # below writes "" over the stored parts — so a partial re-emit that WIPES
         # subject/eventKind/object still keeps the old vector. Measured, and #15945 (not
         # covered here) is that arm; do not read this guard as closing the whole class.
-        if encode_attempted and not _is_guarded_repair:
+        if encode_attempted and not _is_guarded_repair and not _is_exclusive_create:
             clear_stale_embedding(
                 self.g, "(e:Event {eventId: $eid})", "e",
                 {"eid": eid, "subj": props.get("subject"),
@@ -8668,6 +8674,26 @@ class _EntityHandlers:
             if not _m_res.result_set or int(_m_res.result_set[0][0] or 0) == 0:
                 if isinstance(_repair_fence, dict):
                     _repair_fence["repair_rejected"] = True
+                return False
+        elif _is_exclusive_create:
+            import uuid as _uuid_create
+
+            _create_claim_tok = _uuid_create.uuid4().hex
+            _c_res = self.g.query(
+                "MERGE (e:Event {id: $eid}) "
+                "ON CREATE SET e += $props, e._createClaimToken = $__ctok, "
+                + set_embedding_clause("e", preserve_on_null=False)
+                + " RETURN e._createClaimToken",
+                params={"eid": eid, "props": props, "embedding": embedding, "__ctok": _create_claim_tok},
+            )
+            _winner_tok = (
+                _c_res.result_set[0][0]
+                if _c_res.result_set and _c_res.result_set[0]
+                else None
+            )
+            if _winner_tok != _create_claim_tok:
+                if isinstance(_repair_fence, dict):
+                    _repair_fence["create_rejected"] = True
                 return False
         else:
             self.g.query(
@@ -9115,6 +9141,31 @@ class _EntityHandlers:
                     if isinstance(_repair_fence, dict):
                         _repair_fence["repair_rejected"] = True
                     return False
+        elif _is_exclusive_create:
+            _skip_ext = self._META_KEYS | self._EVENT_HANDLED
+            _extra_create = {
+                _k: _v
+                for _k, _v in inner.items()
+                if (_k not in _skip_ext and str(_k) not in _skip_ext)
+                and _v is not None
+                and _is_persistable_prop_value(_v)
+            }
+            if _extra_create:
+                _ext_c_res = self.g.query(
+                    "MATCH (n:Event {id: $eid}) WHERE n._createClaimToken = $__ctok "
+                    "SET n += $extra REMOVE n._createClaimToken RETURN count(n)",
+                    params={"eid": eid, "__ctok": _create_claim_tok, "extra": _extra_create},
+                )
+                if not _ext_c_res.result_set or int(_ext_c_res.result_set[0][0] or 0) == 0:
+                    if isinstance(_repair_fence, dict):
+                        _repair_fence["create_rejected"] = True
+                    return False
+            else:
+                self.g.query(
+                    "MATCH (n:Event {id: $eid}) WHERE n._createClaimToken = $__ctok "
+                    "REMOVE n._createClaimToken",
+                    params={"eid": eid, "__ctok": _create_claim_tok},
+                )
         else:
             self._persist_extra_props(
                 "MATCH (n:Event {eventId: $eid})", {"eid": eid},

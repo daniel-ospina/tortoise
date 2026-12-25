@@ -76046,7 +76046,7 @@ class TortoiseSDK:
                 if (
                     label == "Event"
                     and isinstance(_ce_ap_fence, dict)
-                    and _ce_ap_fence.get("repair_rejected")
+                    and (_ce_ap_fence.get("repair_rejected") or _ce_ap_fence.get("create_rejected"))
                 ):
                     entity = self._get_entity(canonical_id)
                     if _return_apply_result:
@@ -82300,17 +82300,22 @@ class TortoiseSDK:
                                     return _pg_pre
                         _ce_tok = None
                         _active_ce_fence = None
-                        if _is_fenced_ev and _cf.get("allow_same_id_repair"):
-                            _active_ce_fence = {**_cf, "repair_rejected": False}
+                        if _is_fenced_ev and (_cf.get("allow_same_id_repair") or _cf.get("exclusive_create")):
+                            _active_ce_fence = {**_cf, "repair_rejected": False, "create_rejected": False}
                             _ce_tok = _analytic_cache_apply_fence.set(_active_ce_fence)
                         try:
                             _applied_node = _apply_fn() if callable(_apply_fn) else None
                         finally:
+                            if _active_ce_fence is not None and isinstance(_lf, dict):
+                                if _active_ce_fence.get("repair_rejected"):
+                                    _lf["repair_rejected"] = True
+                                if _active_ce_fence.get("create_rejected"):
+                                    _lf["create_rejected"] = True
                             if _ce_tok is not None:
                                 _analytic_cache_apply_fence.reset(_ce_tok)
-                        if _active_ce_fence is not None and _active_ce_fence.get("repair_rejected"):
-                            if isinstance(_lf, dict):
-                                _lf["repair_rejected"] = True
+                        if _active_ce_fence is not None and (
+                            _active_ce_fence.get("repair_rejected") or _active_ce_fence.get("create_rejected")
+                        ):
                             return _applied_node if isinstance(_applied_node, dict) else {}
                         if _is_fenced_ev and _f_rev_c > 0:
                             _pg_avail_post, _pg_post = self._pg_event_row_for_cache_apply(_eid)
@@ -82373,7 +82378,9 @@ class TortoiseSDK:
                 if _entity_report is not None and eid:
                     _entity_report(eid)
                 _else_fence = _analytic_cache_apply_fence.get()
-                _else_repair_rejected = isinstance(_else_fence, dict) and bool(_else_fence.get("repair_rejected"))
+                _else_repair_rejected = isinstance(_else_fence, dict) and bool(
+                    _else_fence.get("repair_rejected") or _else_fence.get("create_rejected")
+                )
                 if _scope_denial is None and not _else_repair_rejected:
                     for _rel_or_link, _val in _about_writes:
                         if isinstance(_rel_or_link, dict):
@@ -83949,6 +83956,7 @@ class TortoiseSDK:
             _set_stmt = ("SET " + ", ".join(_set_clauses) + " ") if _set_clauses else ""
             if isinstance(fence, dict):
                 fence["pre_write_props"] = dict(_ex_props) if isinstance(_ex_props, dict) else None
+                fence["submitted_props"] = dict(label_props)
                 fence["graph_write_attempted"] = True
             _wres = proj.g.query(
                 f"MATCH (n:{label} {{{match_prop}:$id}}) "
@@ -83967,17 +83975,11 @@ class TortoiseSDK:
         self,
         event_id: str,
         *,
-        fencing_revision: int,
-        fencing_mode: str,
-        expected_snapshot_run_id: str | None,
         expected_props: Mapping[str, Any],
         pre_write_props: Mapping[str, Any] | None,
     ) -> str:
         """Reconcile an ambiguous non-PG fenced Event graph update before journal rollback."""
-        from .connectors.analytic_base import (
-            _effective_event_source_revision,
-            _iso_utc_us,
-        )
+        from .connectors.analytic_base import _iso_utc_us
 
         def _norm_val(val: Any) -> Any:
             if isinstance(val, tuple):
@@ -84013,7 +84015,7 @@ class TortoiseSDK:
             return "uncertain"
 
         if _cur_props is None:
-            return "uncommitted"
+            return "uncertain"
 
         checked_keys = 0
         all_match = True
@@ -84051,32 +84053,8 @@ class TortoiseSDK:
                     all_match = False
                     break
 
-        if (
-            all_match
-            and fencing_mode == "strict_lt"
-            and not self._is_event_terminal_or_superseded(expected_props)
-            and self._is_event_terminal_or_superseded(_cur_props)
-        ):
-            all_match = False
-
         if checked_keys > 0 and all_match:
             return "committed"
-
-        _cur_eff = _effective_event_source_revision(_cur_props)
-        _cur_term = self._is_event_terminal_or_superseded(_cur_props)
-        if fencing_mode == "strict_lt" and (_cur_eff >= fencing_revision or _cur_term):
-            return "uncommitted"
-        if fencing_mode == "retire_predecessor" and _cur_eff >= fencing_revision:
-            return "uncommitted"
-        if fencing_mode == "compensate_orphan" and (
-            _cur_eff > fencing_revision
-            or _cur_term
-            or (
-                expected_snapshot_run_id is not None
-                and str(_cur_props.get("snapshotRunId") or "") != str(expected_snapshot_run_id)
-            )
-        ):
-            return "uncommitted"
         return "uncertain"
 
     def _reconcile_pg_event_to_graph(
@@ -84941,7 +84919,9 @@ class TortoiseSDK:
                 "event_id": str(server_id or ""),
                 "fencing_revision": fencing_revision,
                 "allow_same_id_repair": allow_same_id_repair,
+                "exclusive_create": not allow_same_id_repair,
                 "repair_rejected": False,
+                "create_rejected": False,
             }
             strict_tok = _strict_durable_write_mode.set(True)
             fence_tok = _analytic_cache_apply_fence.set(_ng_ce_fence)
@@ -84953,6 +84933,10 @@ class TortoiseSDK:
                     _rw._use_analytic_pre_replay_guard(_pre_replay_create),
                 ):
                     res = self._create_event(name, eventKind, **kwargs)
+                if _ng_ce_fence.get("create_rejected"):
+                    raise StaleSourceRevisionError(
+                        f"stale_graph_fenced_create:{fencing_revision}:{server_id or ''}"
+                    )
                 if _ng_ce_fence.get("repair_rejected"):
                     self._rollback_journal_entries_strict(
                         appended_journal_entries_ng_c,
@@ -84960,12 +84944,17 @@ class TortoiseSDK:
                         already_rolled_back=already_rolled_back_ng_c,
                     )
                 return res
-            except StaleSourceRevisionError as stale_exc:
-                self._rollback_journal_entries_strict(
-                    appended_journal_entries_ng_c,
-                    stale_exc,
-                    already_rolled_back=already_rolled_back_ng_c,
-                )
+            except BaseException as exc:
+                if (
+                    isinstance(exc, StaleSourceRevisionError)
+                    or _ng_ce_fence.get("repair_rejected")
+                    or _ng_ce_fence.get("create_rejected")
+                ):
+                    self._rollback_journal_entries_strict(
+                        appended_journal_entries_ng_c,
+                        exc,
+                        already_rolled_back=already_rolled_back_ng_c,
+                    )
                 raise
             finally:
                 _lw._JOURNAL_ROLLED_BACK_OBSERVER.reset(rb_obs_tok_c)
@@ -85300,6 +85289,7 @@ class TortoiseSDK:
                 "graph_mutation_landed": False,
                 "graph_write_attempted": False,
                 "pre_write_props": None,
+                "submitted_props": None,
             }
             fence_tok = _analytic_cache_apply_fence.set(_ng_fence)
             obs_tok = _lw._JOURNAL_APPEND_OBSERVER.set(_track_append_update_ng)
@@ -85318,10 +85308,7 @@ class TortoiseSDK:
                 else:
                     _graph_outcome = self._reconcile_ambiguous_graph_fenced_update(
                         str(id),
-                        fencing_revision=fencing_revision,
-                        fencing_mode=fencing_mode,
-                        expected_snapshot_run_id=expected_snapshot_run_id,
-                        expected_props=effective_props,
+                        expected_props=_ng_fence.get("submitted_props") or effective_props,
                         pre_write_props=_ng_fence.get("pre_write_props"),
                     )
                 if _graph_outcome == "uncommitted":
