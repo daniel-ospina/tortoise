@@ -2377,12 +2377,29 @@ _NOTHING_ADDITIVE_MODS: frozenset[str] = frozenset({
 _NOTHING_EXC_PREPS: frozenset[str] = frozenset({
     "than", "except", "but", "besides", "beyond",
 })
-_NOTHING_AFFIRM_VERBS: frozenset[str] = (
-    _FAST_VERB_CUES
+_NOTHING_PRESENT_ACTIVE_VERBS: frozenset[str] = (
+    _FAST_VERB_CUES | frozenset({"has", "have", "comes", "come"})
+)
+_NOTHING_PASSIVE_PARTICIPLES: frozenset[str] = frozenset({
+    "included", "contained", "bundled", "shipped",
+    "offered", "provided", "delivered", "embedded",
+})
+_NOTHING_PRESENT_PASSIVE_ADVS: frozenset[str] = frozenset({
+    "currently", "now", "also", "still",
+})
+_NOTHING_TEMPORAL_STOPS: frozenset[str] = frozenset({
+    "previously", "once", "formerly", "historically", "originally",
+    "earlier", "before", "initially", "temporarily", "briefly",
+    "lately", "soon", "eventually", "tomorrow", "yesterday", "came",
+})
+_COMPLEMENT_MOD_PREPS: frozenset[str] = (
+    _ENDPOINT_COMPLEMENT_PREPS
     | frozenset({
-        "included", "contained", "bundled", "shipped", "offered",
-        "provided", "delivered", "embedded", "part", "member",
-        "comes", "come",
+        "about", "around", "over", "like", "as", "regarding", "concerning",
+        "toward", "towards", "against", "between", "through", "during",
+        "behind", "below", "above", "onto", "upon", "via", "versus", "vs",
+        "beyond", "besides", "per", "that", "which", "who", "whose",
+        "where", "when",
     })
 )
 _NOTHING_AFFIRM_RIGHT_OK: frozenset[str] = frozenset({
@@ -2399,56 +2416,36 @@ _CLAUSE_INTRO_WORDS: frozenset[str] = frozenset({
     "before", "after", "although", "though", "whereas", "that",
     "where", "whenever", "whether", "and", "but", "or", "so", "nor",
 })
-_REPORTING_THAT_VERBS: frozenset[str] = frozenset({
-    "confirm", "confirms", "confirmed",
-    "say", "says", "said",
-    "state", "states", "stated",
-    "report", "reports", "reported",
-    "note", "notes", "noted",
-    "claim", "claims", "claimed",
-    "explain", "explains", "explained",
-    "clarify", "clarifies", "clarified",
-    "warn", "warns", "warned",
-    "announce", "announces", "announced",
-    "verify", "verifies", "verified",
-    "indicate", "indicates", "indicated",
-    "add", "adds", "added",
-    "write", "writes", "wrote",
-    "tell", "tells", "told",
-    "inform", "informs", "informed",
-    "remind", "reminds", "reminded",
-    "assure", "assures", "assured",
-    "admit", "admits", "admitted",
-    "argue", "argues", "argued",
-    "assert", "asserts", "asserted",
-    "acknowledge", "acknowledges", "acknowledged",
-    "conclude", "concludes", "concluded",
-    "insist", "insists", "insisted",
-    "reveal", "reveals", "revealed",
-    "disclose", "discloses", "disclosed",
-    "reply", "replies", "replied",
-    "answer", "answers", "answered",
-    "suggest", "suggests", "suggested",
-    "believe", "believes", "believed",
-    "know", "knows", "knew",
-    "think", "thinks", "thought",
-    "notice", "notices", "noticed",
-    "observe", "observes", "observed",
-    "realize", "realizes", "realized",
-    "learn", "learns", "learned",
-    "hear", "hears", "heard",
-    "discover", "discovers", "discovered",
-    "prove", "proves", "proved",
-    "agree", "agrees", "agreed",
-    "declare", "declares", "declared",
-    "promise", "promises", "promised",
-    "stress", "stresses", "stressed",
-    "emphasize", "emphasizes", "emphasized",
-    "reiterate", "reiterates", "reiterated",
-    "expect", "expects", "expected",
-    "assume", "assumes", "assumed",
-    "suspect", "suspects", "suspected",
-    "understand", "understands", "understood",
+_NP_OBJECT_ONLY_VERBS: frozenset[str] = frozenset({
+    "review", "reviews", "reviewed",
+    "audit", "audits", "audited",
+    "inspect", "inspects", "inspected",
+    "examine", "examines", "examined",
+    "evaluate", "evaluates", "evaluated",
+    "assess", "assesses", "assessed",
+    "compare", "compares", "compared",
+    "test", "tests", "tested",
+    "cite", "cites", "cited",
+    "list", "lists", "listed",
+    "track", "tracks", "tracked",
+    "use", "uses", "used",
+    "buy", "buys", "bought",
+    "purchase", "purchases", "purchased",
+    "adopt", "adopts", "adopted",
+    "select", "selects", "selected",
+    "pick", "picks", "picked",
+    "choose", "chooses", "chose",
+    "prefer", "prefers", "preferred",
+})
+_TEMPORAL_FREQ_CORE: frozenset[str] = frozenset({
+    "once", "twice", "today", "yesterday", "tomorrow", "ago",
+    "time", "times", "day", "days", "week", "weeks",
+    "month", "months", "year", "years", "quarter", "quarters",
+})
+_TEMPORAL_FREQ_ALL: frozenset[str] = _TEMPORAL_FREQ_CORE | frozenset({
+    "every", "each", "last", "this", "next", "past",
+    "several", "many", "few", "multiple",
+    "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
 })
 
 
@@ -2486,7 +2483,7 @@ def _nothing_exception_affirms_part(
     stoks_seq: Sequence[str],
     part_name: object,
 ) -> bool:
-    """True when a clean sentence's only ``nothing`` denial is an exclusive exception naming ``part_name``."""
+    """True when a clean present-tense sentence's only ``nothing`` denial is an exclusive exception naming ``part_name``."""
     if "nothing" not in stoks_seq or not _raw_token_seq(part_name):
         return False
     if _has_framed_quote(sc) or _is_question_text(sd) or _is_question_text(sc):
@@ -2500,15 +2497,47 @@ def _nothing_exception_affirms_part(
     ):
         return False
     stoks = frozenset(stoks_seq)
-    if not (stoks & _NOTHING_AFFIRM_VERBS):
+    if stoks & (_NOTHING_TEMPORAL_STOPS | _POSSESSIVE_NON_PRESENT_AUX | {"used", "did"}):
         return False
     if _has_entitlement_restriction(stoks_seq, sc):
         return False
-    if (
-        (stoks & (_POSSESSIVE_NON_PRESENT_AUX | {"used", "did"}))
-        and (stoks & (_FOLLOWUP_CONTEST_CUES | _FAST_VERB_CUES))
+    part_full_spans = _contiguous_entity_spans(stoks_seq, part_name)
+    has_present_passive = False
+    for vi, vtok in enumerate(stoks_seq):
+        if vtok not in _NOTHING_PASSIVE_PARTICIPLES:
+            continue
+        if any(ps <= vi < pe for ps, pe in part_full_spans):
+            continue
+        is_passive = vi >= 1 and (
+            stoks_seq[vi - 1] in ("is", "are")
+            or (
+                vi >= 2
+                and stoks_seq[vi - 2] in ("is", "are")
+                and stoks_seq[vi - 1] in _NOTHING_PRESENT_PASSIVE_ADVS
+            )
+        )
+        if not is_passive:
+            return False
+        has_present_passive = True
+    has_present_copular_part = (
+        bool(stoks & {"is", "are"}) and bool(stoks & {"part", "member"})
+    )
+    if not (
+        (stoks & _NOTHING_PRESENT_ACTIVE_VERBS)
+        or has_present_passive
+        or has_present_copular_part
     ):
         return False
+
+    def _flat_coord_prefix(prefix_toks: Sequence[str]) -> bool:
+        if not prefix_toks or any(t in _COMPLEMENT_MOD_PREPS for t in prefix_toks):
+            return False
+        return not any(
+            prefix_toks[pi - 1] not in _SUBJECT_LEAD_DETS
+            and prefix_toks[pi].endswith(("ing", "ed"))
+            for pi in range(1, len(prefix_toks) - 1)
+        )
+
     exc_marker_idxs: set[int] = set()
     found_exc = False
     for ti, tok in enumerate(stoks_seq):
@@ -2519,25 +2548,24 @@ def _nothing_exception_affirms_part(
             return False
         comp = stoks_seq[comp_start:]
         p_spans = _contiguous_entity_spans(comp, part_name)
-        affirms_here = any(
-            (
-                ps == 0
-                or (ps == 1 and comp[0] in ("a", "an", "the"))
-                or (
-                    not any(t in _ENDPOINT_COMPLEMENT_PREPS for t in comp[:ps])
-                    and (
-                        comp[ps - 1] == "and"
-                        or (
-                            ps >= 2
-                            and comp[ps - 1] in ("a", "an", "the")
-                            and comp[ps - 2] == "and"
-                        )
-                    )
-                )
-            )
-            and (pe == len(comp) or comp[pe] in _NOTHING_AFFIRM_RIGHT_OK)
-            for ps, pe in p_spans
-        )
+        affirms_here = False
+        for ps, pe in p_spans:
+            if pe != len(comp) and comp[pe] not in _NOTHING_AFFIRM_RIGHT_OK:
+                continue
+            if ps == 0 or (ps == 1 and comp[0] in ("a", "an", "the")):
+                affirms_here = True
+                break
+            if comp[ps - 1] == "and" and _flat_coord_prefix(comp[: ps - 1]):
+                affirms_here = True
+                break
+            if (
+                ps >= 2
+                and comp[ps - 1] in ("a", "an", "the")
+                and comp[ps - 2] == "and"
+                and _flat_coord_prefix(comp[: ps - 2])
+            ):
+                affirms_here = True
+                break
         if not affirms_here:
             return False
         for mk in range(ti + 1, comp_start):
@@ -2893,6 +2921,7 @@ def _unowned_followup_clauses(
         _TRANSITIVE_CONTEST_VERBS
         | _FAST_VERB_CUES
         | _ENDPOINT_COMPLEMENT_PREPS
+        | _NP_OBJECT_ONLY_VERBS
     )
 
     pure_aux_modals = frozenset({
@@ -3075,6 +3104,22 @@ def _unowned_followup_clauses(
                 return True
         return False
 
+    def _is_bare_pp_tail(tail: Sequence[str]) -> bool:
+        """True when ``tail`` can only be a single preposition + NP object with no room for a verb."""
+        if not tail or tail[0] not in _ENDPOINT_COMPLEMENT_PREPS:
+            return False
+        if len(tail) <= 2:
+            return True
+        return len(tail) == 3 and tail[1] in _SUBJECT_LEAD_DETS
+
+    def _is_adjunct_only_tail(tail: Sequence[str]) -> bool:
+        """True when ``tail`` consists solely of temporal/frequency adjuncts with no predicate verb."""
+        return (
+            bool(tail)
+            and any(t in _TEMPORAL_FREQ_CORE for t in tail)
+            and all(t in _TEMPORAL_FREQ_ALL or t.endswith("ly") for t in tail)
+        )
+
     def _embedded_endpoint_subject_start(
         toks: Sequence[str],
         ep_np_spans: Sequence[tuple[int, int, int]],
@@ -3086,22 +3131,17 @@ def _unowned_followup_clauses(
             pred_i = ee + 1 if ee < len(toks) and toks[ee] in entity_head_nouns else ee
             if _has_pred_starter_after(toks, pred_i):
                 return bare_s
-            has_reporting_that = (
+            has_comp_that = (
                 np_s > 0
                 and toks[np_s] == "that"
-                and (
-                    toks[np_s - 1] in _REPORTING_THAT_VERBS
-                    or (
-                        np_s >= 2
-                        and toks[np_s - 1] in ("us", "me", "them", "him", "her", "you")
-                        and toks[np_s - 2] in _REPORTING_THAT_VERBS
-                    )
-                )
+                and toks[np_s - 1] not in non_comp_prev
             )
+            tail = toks[pred_i:]
             if (
-                has_reporting_that
-                and pred_i < len(toks)
-                and toks[pred_i] not in _ENDPOINT_COMPLEMENT_PREPS
+                has_comp_that
+                and tail
+                and not _is_bare_pp_tail(tail)
+                and not _is_adjunct_only_tail(tail)
                 and _has_following_coordinated_denial(ci)
             ):
                 return bare_s
