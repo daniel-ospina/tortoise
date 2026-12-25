@@ -1,5 +1,5 @@
 -- ============================================================================
--- Migration 20261225010000: Bounded entity-name lookup indexes + hardened
+-- Migration 20261225030000: Bounded entity-name lookup indexes + hardened
 -- SECURITY DEFINER Object/Subject lookup RPCs (#17300)
 -- ----------------------------------------------------------------------------
 -- WHY THIS MIGRATION EXISTS
@@ -48,8 +48,8 @@
 -- Re-apply safe (`CREATE INDEX IF NOT EXISTS`, `CREATE OR REPLACE FUNCTION`,
 -- `REVOKE`/`GRANT`).
 -- ============================================================================
-SET LOCAL lock_timeout = '2s';
-SET LOCAL statement_timeout = '60s';
+SET LOCAL lock_timeout = '15s';
+SET LOCAL statement_timeout = '10min';
 
 DO $$
 BEGIN
