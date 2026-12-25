@@ -17642,6 +17642,17 @@ def _record_write_op(org: dict, nodes_written: int = 0) -> None:
         _alert_unmetered("write_op", org_id, e)
 
 
+async def _async_record_write_op(org: dict, nodes_written: int = 0) -> None:
+    """Off-loop wrapper for :func:`_record_write_op` (#4451).
+
+    Calls ``_record_write_op`` by module global name inside
+    ``asyncio.to_thread`` so synchronous registry/Supabase control-plane HTTP
+    bookkeeping never blocks the single uvicorn event loop, while preserving
+    monkeypatching on ``hosted_api._record_write_op``.
+    """
+    await asyncio.to_thread(_record_write_op, org, nodes_written)
+
+
 async def _emit_capture_ledger(org_id: str, session_id: str, meta: dict,
                                harness: str | None = None) -> None:
     """Write a capture's MEASURED cost onto the durable per-period ledger.
@@ -20644,7 +20655,7 @@ async def create_object(body: CreateObjectRequest, request: Request,
     # #1643 (review P2-4): mirror the points handler's bookkeeping — object
     # writes must count toward metering + leave an audit trail.
     try:
-        _record_write_op(org, nodes_written=1)
+        await _async_record_write_op(org, nodes_written=1)
     except Exception as e:  # noqa: BLE001, RUF100
         # #3981: this outer guard exists so metering can never fail the write.
         # ``_record_write_op`` already absorbs its own failures and alerts the
@@ -20735,7 +20746,7 @@ async def create_subject(body: CreateSubjectRequest, request: Request,
         logging.getLogger("tortoise.api").exception("create_subject failed")
         raise HTTPException(status_code=500, detail="Internal server error")  # noqa: B904
     try:
-        _record_write_op(org, nodes_written=1)
+        await _async_record_write_op(org, nodes_written=1)
     except Exception as e:  # noqa: BLE001, RUF100
         # #3981: same second-line guard as create_object above.
         _alert_unmetered("subject_write_op", org.get("org_id"), e)
@@ -21259,7 +21270,7 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
         resource_type="point", resource_id=result.get("id"),
     )
     # Metering (#681): best-effort write-op count for overage billing.
-    _record_write_op(org)
+    await _async_record_write_op(org)
     # #3670: an AGENT-credentialed graph write is a server-observed agent
     # connection — file the onboarding completion signal so a REST-first /
     # build-fork org (whose only in-flow write is this REST route) reaches
@@ -32461,7 +32472,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             # #2335 WI-2b: a retry writes new extracted points (not a zero-node
             # replay) — metering + abuse records fire for the re-attempt. A keyless
             # retry is metered too: see the #3892 lead-in above.
-            _record_write_op(org)
+            await _async_record_write_op(org)
             # #3359/#3665: one measured-cost ledger + analytics row per capture
             # ATTEMPT that ran an extraction (successful or errored — a failed
             # extraction that made provider calls has real spend, and the
@@ -43412,7 +43423,7 @@ async def ingest_graph_bundle(graph_id: str, request: Request,
     created = (result or {}).get("created") or {}
     points_created = int(created.get("points") or 0)
     try:
-        _record_write_op(org, nodes_written=points_created)
+        await _async_record_write_op(org, nodes_written=points_created)
     except Exception as e:  # noqa: BLE001, RUF100 — never fail a committed write
         _alert_unmetered("ingest_write_op", org_id, e)
     # #308 (R1): the door this route replaces recorded a WEIGHTED point_create
@@ -56750,7 +56761,7 @@ async def public_demo(org: dict = Depends(get_current_org_gated)):  # noqa: B008
     # the OTHER request already recorded the op (guard on status so the
     # idempotent re-call never 500s on the missing key).
     if created.get("status") == "demo_created":
-        _record_write_op(org, nodes_written=created.get("points", 0) + 1)
+        await _async_record_write_op(org, nodes_written=created.get("points", 0) + 1)
 
     await asyncio.to_thread(
         _update_onboarding_state, org["org_id"], demo_created=True)
@@ -68578,7 +68589,7 @@ app.mount("/mcp", mcp_http_app)
 # ── the `list_sessions` MATCH-level WHERE, in ONE place ────────────────────
 #
 # ⛔ DEFINED AT THE END OF THE MODULE ON PURPOSE. `hosted_api.py` is cited by
-# ABSOLUTE line number from 227 tracked files (533 distinct
+# ABSOLUTE line number from 228 tracked files (536 distinct
 # ``hosted_api.py:<line>`` targets), so a definition inserted next to its only
 # caller would shift every cite below it. Python resolves the name at CALL time,
 # so `list_sessions` can call a function defined after it — the same reason
