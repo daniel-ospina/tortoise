@@ -65171,6 +65171,7 @@ class TortoiseSDK:
         # sentinels (so a budget-declined encode refuses every leg once).
         _query_vec_cache: dict[str, list[float] | _QueryVecDeclined] | None = None,
         _disable_structural: bool = False,
+        _score_fts_dense: bool = False,
         pool_size: int | None = None,
         leg_trace: list[dict] | None = None,
         # B6 (#3892): the read-path status sink — one of the four recorded terms
@@ -70150,6 +70151,28 @@ class TortoiseSDK:
                 if data.get("residency") == "faulted-in":
                     point_state[pid] = cold_state(pid)
 
+        # 7.7. Exact dense cosine backfill for embedded FTS-only survivors (#17346)
+        _fts_dense_scores: dict[str, float] = {}
+        if (
+            _score_fts_dense
+            and not _lexical_only
+            and entity_type in ("point", "object", "event")
+            and query_vec is not None
+            and result_ids
+        ):
+            _vec_seen = {vid for vid, _ in raw_results.get("vector", ())}
+            _fts_only_ids = [pid for pid in result_ids if pid not in _vec_seen]
+            if _fts_only_ids:
+                from .search_engine import score_fts_only_dense_similarity
+
+                _fts_dense_scores = score_fts_only_dense_similarity(
+                    graph,
+                    entity_type,
+                    _fts_only_ids,
+                    query_vec,
+                    timeout_ms=entity_timeout.get("timeout"),
+                )
+
         # 8. Build SearchResult objects, filter, and order
         results = []
         for pid in result_ids:
@@ -70220,6 +70243,8 @@ class TortoiseSDK:
                     if vid == pid:
                         scores.vector = vscore
                         break
+            if scores.vector is None and pid in _fts_dense_scores:
+                scores.vector = _fts_dense_scores[pid]
             if "structural" in raw_results:
                 for sid, sscore in raw_results["structural"]:
                     if sid == pid:

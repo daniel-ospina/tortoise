@@ -515,4 +515,172 @@ def test_17309_hybrid_semantic_entity_scoring_and_title_coverage() -> None:
     # All three legs share the exact same dict instance for single-encode vector reuse.
     assert by_etype["point"]["_query_vec_cache"] is by_etype["object"]["_query_vec_cache"]
     assert by_etype["point"]["_query_vec_cache"] is by_etype["event"]["_query_vec_cache"]
+    assert by_etype["point"].get("_score_fts_dense") is True
+    assert by_etype["object"].get("_score_fts_dense") is True
+    assert by_etype["event"].get("_score_fts_dense") is True
+
+
+def test_17346_fts_only_dense_corroboration_monotonicity_and_helper():
+    """#17346: embedded FTS-only hybrid hits that miss vector top-K must be
+    scored against the cached query vector so dense corroboration is monotone
+    (low-cosine FTS-only rejected; high-cosine & un-embedded preserved)."""
+    from types import SimpleNamespace
+
+    from tortoise.search_engine import score_fts_only_dense_similarity
+    from tortoise.volunteer import (
+        _entity_matches_window,
+        _explicit_dense_cosine,
+        _point_matches_window,
+        _significant_tokens,
+    )
+
+    # 1. score_fts_only_dense_similarity helper: converts FalkorDB cosine distance
+    #    (1 - cosine) into [0, 1] similarity, omits un-embedded rows, and fails open.
+    captured_queries: list[tuple[str, dict]] = []
+
+    class _FakeGraph:
+        def __init__(self, rows=None, *, fail=False):
+            self._rows = rows or []
+            self._fail = fail
+
+        def query(self, cypher, params=None, **_kw):
+            captured_queries.append((cypher, dict(params or {})))
+            if self._fail:
+                raise RuntimeError("engine without vec.cosineDistance")
+            return SimpleNamespace(result_set=self._rows)
+
+    g_ev = _FakeGraph(rows=[
+        ["ev_csv_unrelated", 0.88],   # cosine = 0.12
+        ["ev_relevant", 0.35],        # cosine = 0.65
+        ["ev_nan", float("nan")],
+        ["ev_clamp_hi", -0.05],       # clamps to 1.0
+        ["ev_clamp_lo", 1.5],         # clamps to 0.0
+    ])
+    scores = score_fts_only_dense_similarity(
+        g_ev,
+        "event",
+        ["ev_csv_unrelated", "ev_relevant", "ev_unembedded"],
+        [0.1, 0.2, 0.3],
+        timeout_ms=500,
+    )
+    assert abs(scores["ev_csv_unrelated"] - 0.12) < 1e-6
+    assert abs(scores["ev_relevant"] - 0.65) < 1e-6
+    assert scores["ev_clamp_hi"] == 1.0
+    assert scores["ev_clamp_lo"] == 0.0
+    assert "ev_nan" not in scores
+    assert "ev_unembedded" not in scores
+    assert len(captured_queries) == 1
+    assert "MATCH (n:Event)" in captured_queries[0][0]
+    assert "n.embedding IS NOT NULL" in captured_queries[0][0]
+    assert "vec.cosineDistance" in captured_queries[0][0]
+
+    # Point & Object labels + fail-open on query exception or unsupported entity_type
+    g_pt = _FakeGraph(rows=[["pt_1", 0.70]])
+    assert abs(score_fts_only_dense_similarity(g_pt, "point", ["pt_1"], [1.0])["pt_1"] - 0.30) < 1e-6
+    assert "MATCH (n:Point)" in captured_queries[-1][0]
+    g_obj = _FakeGraph(rows=[["obj_1", 0.25]])
+    assert abs(score_fts_only_dense_similarity(g_obj, "object", ["obj_1"], [1.0])["obj_1"] - 0.75) < 1e-6
+    assert "MATCH (n:Object)" in captured_queries[-1][0]
+    assert score_fts_only_dense_similarity(_FakeGraph(fail=True), "event", ["ev_1"], [1.0]) == {}
+    assert score_fts_only_dense_similarity(g_pt, "document", ["doc_1"], [1.0]) == {}
+    assert score_fts_only_dense_similarity(g_pt, "point", [], [1.0]) == {}
+
+    # 2. _explicit_dense_cosine reads backfilled scores["vector"] on match_source="fts",
+    #    ignores missing vector (un-embedded), and never reads tfidf or top-level similarity.
+    assert _explicit_dense_cosine({"match_source": "fts", "scores": {"fts": 14.0, "vector": 0.14}}) == 0.14
+    assert _explicit_dense_cosine({"match_source": "fts", "scores": {"fts": 14.0, "vector": None}, "similarity": 0.14}) is None
+    assert _explicit_dense_cosine({"match_source": "tfidf", "scores": {"fts": 0.9, "vector": 0.14}}) is None
+
+    # 3. Monotonic rejection on embedded FTS-only hard near-misses across domains
+    q_csv = "Write a Python helper to merge two sorted CSV files by timestamp."
+    ev_fixture = (
+        "The hardcoded-fixture-timestamp class was retired with a clock helper "
+        "and a repo-wide guard rather than patching one instance at a time."
+    )
+    matched_low_fts, _, _ = _entity_matches_window(
+        {"id": "ev_fix", "match_source": "fts", "scores": {"fts": 13.0, "vector": 0.14}},
+        window_tokens=_significant_tokens(q_csv),
+        entity_tokens=_significant_tokens(ev_fixture),
+        window_lower=q_csv.lower(),
+        content_text=ev_fixture,
+        entity_type="event",
+    )
+    assert matched_low_fts is False
+
+    # Same FTS-only hit WITHOUT a vector score (truly un-embedded) is NOT dropped
+    matched_unembedded_fts, _, _ = _entity_matches_window(
+        {"id": "ev_fix", "match_source": "fts", "scores": {"fts": 13.0, "vector": None}},
+        window_tokens=_significant_tokens(q_csv),
+        entity_tokens=_significant_tokens(ev_fixture),
+        window_lower=q_csv.lower(),
+        content_text=ev_fixture,
+        entity_type="event",
+    )
+    assert matched_unembedded_fts is True
+
+    # Same FTS-only hit WITH strong backfilled cosine (>= 0.42) IS admitted
+    matched_high_fts, _, _ = _entity_matches_window(
+        {"id": "ev_fix", "match_source": "fts", "scores": {"fts": 13.0, "vector": 0.56}},
+        window_tokens=_significant_tokens(q_csv),
+        entity_tokens=_significant_tokens(ev_fixture),
+        window_lower=q_csv.lower(),
+        content_text=ev_fixture,
+        entity_type="event",
+    )
+    assert matched_high_fts is True
+
+    # Embedded FTS-only :Point near-miss (2 generic tokens: timestamp + helper) is rejected
+    p_csv_unrelated = "Fixture timestamp normalisation helper runs only on CI replay"
+    assert _point_matches_window(
+        {"id": "pt_ts", "match_source": "fts", "scores": {"fts": 9.5, "vector": 0.21}},
+        window_tokens=_significant_tokens(q_csv),
+        content_tokens=_significant_tokens(p_csv_unrelated),
+        nand_tokens=set(),
+        window_lower=q_csv.lower(),
+        content_text=p_csv_unrelated,
+        is_dispute=False,
+    ) is False
+
+    # Same :Point with >= 3 specific overlapping subject tokens still bypasses the low-cosine guard
+    q_hmac = "Verify an Express webhook HMAC-SHA256 signature header with timingSafeEqual."
+    p_webhook = "Webhook secret signature verification failed when header encoding differed"
+    assert _point_matches_window(
+        {"id": "pt_hmac", "match_source": "fts", "scores": {"fts": 9.5, "vector": 0.21}},
+        window_tokens=_significant_tokens(q_hmac),
+        content_tokens=_significant_tokens(p_webhook),
+        nand_tokens=set(),
+        window_lower=q_hmac.lower(),
+        content_text=p_webhook,
+        is_dispute=False,
+    ) is True
+
+
+def test_17346_fts_dense_backfill_real_falkordb(tmp_path):
+    """#17346: score_fts_only_dense_similarity executes cleanly against a real
+    FalkorDB engine across Vectorf32, plain List, and NULL embeddings."""
+    from tortoise.embeddings import EmbeddingModel
+    from tortoise.search_engine import score_fts_only_dense_similarity
+
+    sdk, orig = _open_sdk(tmp_path)
+    try:
+        g = sdk._get_proj().g
+        g.query("CREATE (:Event {eventId: 'ev_17346_near', embedding: vecf32([1.0, 0.0, 0.0, 0.0])})")
+        g.query("CREATE (:Event {eventId: 'ev_17346_orth', embedding: vecf32([0.0, 1.0, 0.0, 0.0])})")
+        g.query("CREATE (:Event {eventId: 'ev_17346_list', embedding: [0.6, 0.8, 0.0, 0.0]})")
+        g.query("CREATE (:Event {eventId: 'ev_17346_null'})")
+        res = score_fts_only_dense_similarity(
+            g,
+            "event",
+            ["ev_17346_near", "ev_17346_orth", "ev_17346_list", "ev_17346_null"],
+            [1.0, 0.0, 0.0, 0.0],
+        )
+        assert abs(res["ev_17346_near"] - 1.0) < 1e-4
+        assert abs(res["ev_17346_orth"] - 0.0) < 1e-4
+        assert abs(res["ev_17346_list"] - 0.6) < 1e-4
+        assert "ev_17346_null" not in res
+    finally:
+        sdk.close()
+        EmbeddingModel.get = orig
+
+
 
