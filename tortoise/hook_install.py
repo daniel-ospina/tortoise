@@ -5506,6 +5506,12 @@ def _split_shell_statements_with_spans(cmd: str) -> list[tuple[int, int]]:
             i += 1
             continue
         if not in_backtick:
+            if ch == "#" and (
+                i == 0 or cmd[i - 1] in " \t\n;&|()"
+            ):
+                while i < n and cmd[i] != "\n":
+                    i += 1
+                continue
             if ch == "'":
                 in_single = True
                 i += 1
@@ -5986,6 +5992,14 @@ def _strip_line_continuations(text: str) -> str:
             if ch == '"':
                 in_d = False
             i += 1
+            continue
+        if ch == "#" and (i == 0 or text[i - 1] in " \t\n;&|()"):
+            _nl = text.find("\n", i)
+            if _nl == -1:
+                out.append(text[i:])
+                break
+            out.append(text[i:_nl + 1])
+            i = _nl + 1
             continue
         if ch == "\\" and i + 1 < n:
             if text[i + 1] != "\n":
@@ -8007,6 +8021,15 @@ def _shell_simple_segments_ex(
             else:
                 buf.append(ch)
             i += 1
+            continue
+        if (
+            ch == "#"
+            and not buf
+            and not buf_had_quote
+            and (i == 0 or text[i - 1] in " \t\r\n;|&()")
+        ):
+            while i < n and text[i] != "\n":
+                i += 1
             continue
         if ch == "\\" and i + 1 < n:
             if text[i + 1] == "\n":
