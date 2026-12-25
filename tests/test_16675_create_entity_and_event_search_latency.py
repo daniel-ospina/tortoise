@@ -18,7 +18,8 @@ Behavior-level regressions for the three root causes that caused >10s 504s on
 3. ``metering.get_graph_storage_reading`` caches usable answers (measured or
    ``absent``) for 60s (#13105), invalidates on ``record_graph_storage_reading``,
    and never caches fault readings; ``_lookup_entity_ids_by_name_in_record``
-   queries only the targeted table and checks ``public.object.canonical_name``.
+   calls the targeted hardened entity-name lookup RPC (``record_object_ids_by_name``
+   or ``record_subject_ids_by_name``) and never a cross-table scan.
 """
 from __future__ import annotations
 

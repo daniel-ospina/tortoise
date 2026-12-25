@@ -17239,9 +17239,6 @@ _ENTITY_NAME_RPCS: dict[str, tuple[str, str, str]] = {
         "tortoise_subject_name_rpc",
     ),
 }
-_SUBJECT_NAME_RPC_NAME, _SUBJECT_NAME_RPC_SQL, _SUBJECT_NAME_RPC_SAVEPOINT = (
-    _ENTITY_NAME_RPCS["Subject"]
-)
 
 
 def _is_entity_name_rpc_missing_error(exc: BaseException, rpc_name: str) -> bool:
@@ -17259,11 +17256,6 @@ def _is_entity_name_rpc_missing_error(exc: BaseException, rpc_name: str) -> bool
     if "CONTEXT:" in text or "PL/pgSQL function" in text:
         return False
     return bool(missing_re.search(text)) and "does not exist" in text
-
-
-def _is_subject_name_rpc_missing_error(exc: BaseException) -> bool:
-    """True ONLY for outer PostgreSQL UndefinedFunction (42883) on the Subject RPC."""
-    return _is_entity_name_rpc_missing_error(exc, _SUBJECT_NAME_RPC_NAME)
 
 
 def _query_entity_rows_by_name(
@@ -17328,22 +17320,6 @@ def _query_entity_rows_by_name(
     if use_savepoint:
         cur.execute(f"RELEASE SAVEPOINT {savepoint}")
     return rows
-
-
-def _query_subject_rows_by_name(
-    conn: Any,
-    cur: Any,
-    *,
-    graph_id: str,
-    name: str,
-    folded: str,
-    org_id: str,
-) -> list[tuple]:
-    """Query Subject rows via the hardened #17300 RPC with 42883-only fallback."""
-    return _query_entity_rows_by_name(
-        conn, cur, label="Subject", graph_id=graph_id, name=name,
-        folded=folded, org_id=org_id,
-    )
 
 
 class TortoiseSDK:
