@@ -5944,7 +5944,7 @@ def _expand_local_shell_assignments_variants(
                     prev_end = _stmt_spans[_si - 1][1]
                     if prev_end < len(cmd):
                         psep = cmd[prev_end]
-                        if psep in "|&" and cmd[prev_end:prev_end + 2] not in ("||", "&&"):
+                        if psep == "|" and cmd[prev_end:prev_end + 2] != "||":
                             return "subshell"
                 break
         return None
@@ -5997,12 +5997,6 @@ def _expand_local_shell_assignments_variants(
                     base_env=base_env,
                     empty_glob_replaces=empty_glob_replaces,
                 )
-                _fm = re.match(
-                    r"^\s*(?:for|select)\s+[A-Za-z_][A-Za-z0-9_]*\s+in\s+(.*)$",
-                    _hdr,
-                    re.DOTALL,
-                )
-                _fwords = _shell_split_fragments(_fm.group(1)) if _fm else []
                 _prev_val = cur.get(name)
                 if _prev_val is None and base_env and name in base_env:
                     _prev_val = base_env[name]
@@ -6011,12 +6005,6 @@ def _expand_local_shell_assignments_variants(
                     if _prev_val not in _hist_f and len(_hist_f) < 8:
                         _hist_f.append(_prev_val)
                 cur.pop(name, None)
-                if _fwords:
-                    cur[name] = _fwords[-1]
-                    loop_alt_names.add(name)
-                    _hist_f = history.setdefault(name, [])
-                    if _fwords[-1] not in _hist_f and len(_hist_f) < 8:
-                        _hist_f.append(_fwords[-1])
                 seq_parts.append(_hdr)
                 continue
             if kind == "printf_v":
@@ -8752,6 +8740,10 @@ def _expand_shell_bindings(
                 _ci += 1
             if _ci >= len(_ctoks) or os.path.basename(_ctoks[_ci]) != "read":
                 continue
+            _ifs_val: str | None = None
+            for _ct in _ctoks[:_ci]:
+                if _ct.startswith("IFS="):
+                    _ifs_val = _unquote_shell_word(_ct.split("=", 1)[1])
             _ropts = _ctoks[_ci + 1:]
             _rj = 0
             _saw_a = False
@@ -8794,11 +8786,17 @@ def _expand_shell_bindings(
             if not _wbody:
                 continue
             if _saw_a and _arr_name and _arr_name.isidentifier():
-                _arr_elems = [
-                    _ln.strip() for _ln in _feed_exp.splitlines() if _ln.strip()
-                ] or [_feed_exp.strip()]
+                _arr_elems: list[str] = []
+                for _ln in (_feed_exp.splitlines()[:8] or [""]):
+                    if _ifs_val == "":
+                        _arr_elems.append(_ln)
+                    elif _ifs_val:
+                        _arr_elems.extend(_p for _p in _ln.split(_ifs_val) if _p)
+                    else:
+                        _arr_elems.extend(_ln.split())
                 _add(_subst_array_refs(
-                    _wbody, {_arr_name: _arr_elems}, ifs_sep=" ",
+                    _wbody, {_arr_name: _arr_elems},
+                    ifs_sep=(" " if _ifs_val is None else _ifs_val),
                 ))
                 continue
             _lines = _feed_exp.splitlines()[:8] or [""]
@@ -8828,12 +8826,22 @@ def _expand_shell_bindings(
             if do_m is None:
                 continue
             words_str = rest[:do_m.start()].rstrip(" \t\r\n;")
-            body = rest[do_m.end():]
-            body = re.sub(r"[;\s]+done\b.*$", "", body, flags=re.DOTALL).strip()
-            if not body:
-                continue
-            for fw in _shell_split_fragments(words_str)[:16]:
-                _add(_subst_local_shell_vars(body, {fvar: fw}, base_env=base_env))
+            _body_raw = rest[do_m.end():]
+            _done_m = re.search(r"[;\s]+done\b", _body_raw, flags=re.DOTALL)
+            if _done_m is not None:
+                body = _body_raw[:_done_m.start()].strip()
+                _post_done = _body_raw[_done_m.end():]
+            else:
+                body = _body_raw.strip()
+                _post_done = ""
+            _fw_list = _shell_split_fragments(words_str)[:16]
+            if body:
+                for fw in _fw_list:
+                    _add(_subst_local_shell_vars(body, {fvar: fw}, base_env=base_env))
+            if _post_done and "$" in _post_done and _fw_list:
+                _add(_subst_local_shell_vars(
+                    _post_done, {fvar: _fw_list[-1]}, base_env=base_env,
+                ))
 
         # Left-to-right Bash array literals (A=..., A+=...), element assigns, read -a/mapfile, and IFS=
         arr_events: list[tuple[str, int, int, str, bool, object]] = []
@@ -9022,18 +9030,35 @@ def _exported_env_from_command(
 ) -> dict[str, str]:
     """Collect env bindings an outer shell command exports to child shells."""
     env: dict[str, str] = {}
+    local: dict[str, str] = {}
+
+    def _assign_val(raw_rhs: str) -> str:
+        return _eval_local_assign_rhs(raw_rhs, {**base_env, **local, **env})
+
     for s_start, s_end in _split_shell_statements_with_spans(cmd):
         stmt = cmd[s_start:s_end]
         parsed = _shell_simple_segments_ex(stmt)
         if not parsed:
             continue
         seg, _redirs, _sep = parsed[0]
-        idx = _advance_shell_exec_index(seg, 0)
-        if idx >= len(seg):
+        k = 0
+        while k < len(seg) and seg[k] in _SHELL_PREFIX_KEYWORDS:
+            k += 1
+        leading: list[str] = []
+        while k < len(seg) and _is_env_assignment_word(seg[k]):
+            tok = seg[k]
+            name, rhs = tok.split("=", 1)
+            if name.endswith("+"):
+                name = name[:-1]
+            if name.isidentifier():
+                local[name] = _assign_val(rhs)
+                leading.append(name)
+            k += 1
+        if k >= len(seg):
             continue
-        base = os.path.basename(seg[idx])
+        base = os.path.basename(seg[k])
         if base in ("export", "declare", "typeset", "readonly"):
-            for tok in seg[idx + 1:]:
+            for tok in seg[k + 1:]:
                 if tok.startswith("-"):
                     continue
                 if "=" in tok:
@@ -9041,24 +9066,14 @@ def _exported_env_from_command(
                     if name.endswith("+"):
                         name = name[:-1]
                     if name.isidentifier():
-                        env[name] = _eval_local_assign_rhs(
-                            rhs, {**base_env, **env},
-                        )
-                elif tok.isidentifier() and tok in base_env:
-                    env[tok] = base_env[tok]
+                        env[name] = _assign_val(rhs)
+                elif tok.isidentifier():
+                    if tok in local:
+                        env[tok] = local[tok]
+                    elif tok in base_env:
+                        env[tok] = base_env[tok]
             continue
-        k = 0
-        while k < len(seg) and seg[k] in _SHELL_PREFIX_KEYWORDS:
-            k += 1
-        while k < len(seg) and _is_env_assignment_word(seg[k]):
-            tok = seg[k]
-            name, rhs = tok.split("=", 1)
-            if name.endswith("+"):
-                name = name[:-1]
-            if name.isidentifier():
-                env[name] = _eval_local_assign_rhs(rhs, {**base_env, **env})
-            k += 1
-        if k < len(seg) and os.path.basename(seg[k]) == "env":
+        if base == "env":
             j = k + 1
             while j < len(seg):
                 tok = seg[j]
@@ -9069,13 +9084,15 @@ def _exported_env_from_command(
                     if name.endswith("+"):
                         name = name[:-1]
                     if name.isidentifier():
-                        env[name] = _eval_local_assign_rhs(rhs, {**base_env, **env})
+                        env[name] = _assign_val(rhs)
                     j += 1
                     continue
                 if tok.startswith("-") and tok != "-":
                     j += 1
                     continue
                 break
+        for name in leading:
+            env[name] = local[name]
     return env
 
 
