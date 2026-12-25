@@ -2214,8 +2214,7 @@ def _focus_match_ids_for_value(
         op_bodies = [
             (
                 "MATCH (t)<-[r]-(op:Point {is_operator:true})<-[:INPUT {idx:0}]-(e) "
-                "WHERE coalesce(op.status, 'live') = 'live' "
-                "AND coalesce(op.outdated, false) = false "
+                f"WHERE {_live_coherence_op_pred('op')} "
                 "AND r.idx >= 1 AND coalesce(e.is_operator, false) = false "
                 "AND NOT op:GraphEvent AND NOT op:Concept AND NOT op:ConceptScheme AND NOT op:Tag "
                 "AND NOT e:Concept AND NOT e:ConceptScheme AND NOT e:Tag AND NOT e:GraphEvent "
@@ -2224,8 +2223,7 @@ def _focus_match_ids_for_value(
             ),
             (
                 "MATCH (t)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(e) "
-                "WHERE coalesce(op.status, 'live') = 'live' "
-                "AND coalesce(op.outdated, false) = false "
+                f"WHERE {_live_coherence_op_pred('op')} "
                 "AND r.idx >= 1 AND coalesce(e.is_operator, false) = false "
                 "AND NOT op:GraphEvent AND NOT op:Concept AND NOT op:ConceptScheme AND NOT op:Tag "
                 "AND NOT e:Concept AND NOT e:ConceptScheme AND NOT e:Tag AND NOT e:GraphEvent "
@@ -6111,8 +6109,7 @@ def _collect_owners_for_entities(
     op_arms = _pinned_unwind_arms(
         "n", pins, "eid", [
             "MATCH (n)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(s:Subject) "
-            "WHERE coalesce(op.status, 'live') = 'live' "
-            "AND coalesce(op.outdated, false) = false "
+            f"WHERE {_live_coherence_op_pred('op')} "
             "AND r.idx >= 1 AND coalesce(s.is_operator, false) = false "
             "AND NOT s:Concept AND NOT s:ConceptScheme AND NOT s:Tag AND NOT s:GraphEvent "
             "RETURN eid AS eid, coalesce(s.id, s.eventId, s.url) AS sid, "
@@ -7818,8 +7815,6 @@ def _cycle_operator_pred(
     """
     if entity_is_source:
         # entity --partOf/partOfSprint--> cycle
-        if not (isinstance(op_label, str) and op_label in ("partOf", "partOfSprint")):
-            return None
         if not operator_semantics_matches(
             op_sem,
             wanted="hasPart",
@@ -7827,7 +7822,9 @@ def _cycle_operator_pred(
             fallback_labels=("partOf", "partOfSprint"),
         ):
             return None
-        return op_label
+        if isinstance(op_label, str) and op_label in ("partOf", "partOfSprint"):
+            return op_label
+        return "partOf"
     # cycle --hasPart/decomposesInto--> entity
     if not operator_semantics_matches(
         op_sem,
@@ -8649,8 +8646,11 @@ def _collect_owner_roots_from_work(
             return
         seen_pairs.add((sid_eff, wid))
         slbl_list = list(slbls or ["Subject"])
-        owner_visible = _child_passes_lifecycle(
-            sprops_dict, include_drafts=include_drafts, include_completed=include_completed
+        s_node = _model_project_node(
+            sprops_dict, slbl_list, caches=caches, registry=registry, meta_cache=meta_cache
+        )
+        owner_visible = not (
+            s_node["is_terminal"] or (not include_drafts and s_node["is_draft"])
         )
         if owner_visible and sid_eff not in seen_roots:
             seen_roots.add(sid_eff)
@@ -9219,10 +9219,12 @@ def work_cascade_projection(
 
         parent_pin = _pin_for_node(p_labels, p_props, parent_gid)
         is_owner_parent = clean_group == "owner" and "Subject" in p_labels
-        if is_owner_parent and not _child_passes_lifecycle(
-            p_props, include_drafts=eff_drafts, include_completed=eff_completed
-        ):
-            raise SenseMakingNotFoundError(f"Work parent not found: {req_pid!r}")
+        if is_owner_parent:
+            owner_node = _model_project_node(
+                p_props, p_labels, caches=caches, registry=registry, meta_cache=meta_cache
+            )
+            if owner_node["is_terminal"] or (not eff_drafts and owner_node["is_draft"]):
+                raise SenseMakingNotFoundError(f"Work parent not found: {req_pid!r}")
         progress_children: list[dict[str, Any]]
         filtered_children: list[dict[str, Any]]
         if parent_pin is None and _is_valid_gid(parent_gid):
@@ -9473,9 +9475,20 @@ def work_cascade_projection(
                 pinned_nodes={canonical_pid: parent_pin} if parent_pin is not None else None,
             ).get(canonical_pid, [])
         items: list[dict[str, Any]] = []
+        mode1_cycle_kinds = (
+            _planning_cycle_kinds_for_registry(registry) if clean_view == "timeline" else None
+        )
         for rec in page_raw:
             cid = rec["child_id"]
             gchildren = grand_map.get(cid, [])
+            if mode1_cycle_kinds is not None:
+                gchildren = [
+                    gc
+                    for gc in gchildren
+                    if not _is_planning_cycle_node(
+                        gc["child_props"], gc["child_labels"], mode1_cycle_kinds
+                    )
+                ]
             vis_gchildren = _visible_work_children(
                 cid,
                 gchildren,

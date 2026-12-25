@@ -739,6 +739,62 @@ def test_owner_subject_lifecycle_consistent_and_no_unassigned_leak(sdk_factory):
 
         with pytest.raises(SenseMakingNotFoundError):
             work_cascade_projection(sdk, group_by="owner", parent_id=closed)
+
+        # Terminal owners stay hidden even when completed work is included
+        top_completed = work_cascade_projection(
+            sdk, group_by="owner", lifecycle="include_completed"
+        )
+        assert [g["id"] for g in top_completed["groups"]] == [active]
+
+        # A closed ownership operator grants nothing on any surface (consistent unowned)
+        ghost = sdk.create_entity("subject", "Ghost Owner", subjectKind="role")["node"]["id"]
+        w_ghost = sdk.create_entity("object", "Ghost Owned", objectKind="dev:issue")["node"]["id"]
+        _write_cypher(
+            sdk,
+            "MATCH (w:Object {id: $w}), (s:Subject {id: $s}) "
+            "CREATE (op:Point {id: 'op_closed_owner', is_operator: true, op_type: 'coherence', "
+            "label: 'ownedBy', direction: '->', status: 'live', isClosed: true}) "
+            "CREATE (w)-[:INPUT {idx: 0}]->(op)-[:INPUT {idx: 1, label: 'ownedBy', direction: '->'}]->(s)",
+            {"w": w_ghost, "s": ghost},
+        )
+        top_closed_op = work_cascade_projection(sdk, group_by="owner")
+        assert ghost not in [g["id"] for g in top_closed_op["groups"]]
+        assert w_ghost in {u["id"] for u in top_closed_op["unlinked"]["items"]}
+        tl_closed_op = work_cascade_projection(sdk, group_by="owner", view="timeline")
+        ghost_item = next(
+            item
+            for item in [*tl_closed_op["items"], *tl_closed_op["unscheduled"]["items"]]
+            if item["id"] == w_ghost
+        )
+        assert ghost_item["owners"] == []
+        assert ghost_item["parent_groups"] == []
+    finally:
+        sdk.close()
+
+
+def test_custom_semantics_cycle_containment_entity_to_cycle(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        cycle = sdk.create_entity(
+            "object",
+            "Custom Cycle",
+            objectKind="product-strategy:planningCycle",
+            validFrom="2027-02-01",
+            validTo="2027-03-31",
+        )["node"]["id"]
+        work = sdk.create_entity("object", "Custom Linked Work", objectKind="dev:issue")["node"]["id"]
+        _write_cypher(
+            sdk,
+            "MATCH (w:Object {id: $w}), (c:Object {id: $c}) "
+            "CREATE (op:Point {id: 'op_custom_partof', is_operator: true, op_type: 'coherence', "
+            "label: 'includesGoal', semantics: 'hasPart', direction: '<-', status: 'live'}) "
+            "CREATE (w)-[:INPUT {idx: 0}]->(op)-[:INPUT {idx: 1, label: 'includesGoal', direction: '<-', semantics: 'hasPart'}]->(c)",
+            {"w": work, "c": cycle},
+        )
+        tl = work_cascade_projection(sdk, group_by="owner", view="timeline")
+        item = next(i for i in tl["items"] if i["id"] == work)
+        assert item["schedule"]["source"] == "cycle_inherited"
+        assert item["schedule"]["valid_from"] == "2027-02-01"
     finally:
         sdk.close()
 
