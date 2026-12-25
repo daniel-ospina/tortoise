@@ -581,6 +581,13 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     (REPO_ROOT / "supabase" / "migrations"
      / "20261224010000_record_vector_coverage.sql",
      "public.record_vector_coverage"),
+    # #17300 — bounded md5 entity-name lookup indexes on `public.object` /
+    # `public.subject` + hardened SECURITY DEFINER `record_object_ids_by_name`
+    # and `record_subject_ids_by_name` RPCs. Re-apply safe
+    # (`CREATE INDEX IF NOT EXISTS` + `CREATE OR REPLACE FUNCTION` +
+    # `REVOKE`/`GRANT`), creates no table (`creates=None`).
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261224030000_record_entity_name_lookup_indexes.sql", None),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in
