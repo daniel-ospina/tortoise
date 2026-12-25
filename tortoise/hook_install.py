@@ -3239,6 +3239,7 @@ def _known_companion_hooks_sources(
     home: Path | None,
     *,
     extra_roots: Iterable[Path] = (),
+    recorded_roots: Iterable[Path] | None = None,
 ) -> tuple[list[Path], list[Path], list[str]]:
     """Return ``(hook_dirs, hook_files, unreadable_sources)`` across Grok roots.
 
@@ -3264,8 +3265,11 @@ def _known_companion_hooks_sources(
             with contextlib.suppress(OSError, RuntimeError):
                 default_home = default_home.resolve(strict=True)
             roots.append(default_home / companion.root_home_default)
-        recorded_roots, _ledger_err = _read_recorded_companion_roots(base_home)
-        roots.extend(recorded_roots)
+        if recorded_roots is not None:
+            roots.extend(recorded_roots)
+        else:
+            _recorded_roots, _ledger_err = _read_recorded_companion_roots(base_home)
+            roots.extend(_recorded_roots)
     roots.extend(extra_roots)
     dedup_roots: list[Path] = []
     seen_roots: set[Path] = set()
@@ -3591,6 +3595,7 @@ def _companion_discoverable_referencing_files(
     extra_roots: Iterable[Path] = (),
     covered_entries: Iterable[tuple[int, int, str]] = (),
     require_unreadable: bool = False,
+    recorded_roots: Iterable[Path] | None = None,
 ) -> list[str]:
     """Return sorted discoverable Grok hook files still referencing ``capture_specs``.
 
@@ -3610,6 +3615,7 @@ def _companion_discoverable_referencing_files(
     report_unreadable = any_script_present or require_unreadable
     extra_dirs, extra_files, unreadable_sources = _known_companion_hooks_sources(
         layout, root, home, extra_roots=extra_roots,
+        recorded_roots=recorded_roots,
     )
     covered = set(covered_entries)
     referencing: set[str] = set()
@@ -6420,7 +6426,7 @@ _FIND_EXPLICIT_ACTIONS = (
 _SHELL_NO_ARG_WRAPPERS = frozenset({"nohup", "time", "setsid", "builtin"})
 _SHELL_WRAPPER_NAMES = _SHELL_NO_ARG_WRAPPERS | frozenset({
     "exec", "command", "env", "timeout", "nice", "stdbuf", "xargs", "sudo",
-    "flock", "ionice",
+    "flock", "ionice", "runuser", "taskset", "chrt", "watch", "firejail",
 })
 
 
@@ -6775,19 +6781,99 @@ def _advance_one_shell_wrapper(seg: list[str], i: int) -> int:
             if opt in ("-w", "-E", "--timeout", "--conflict-exit-code") and i + 1 < n:
                 i += 2
                 continue
+            if opt in ("-c", "--command") and i + 1 < n:
+                i += 2
+                continue
             if opt.startswith("-") and opt != "-":
                 i += 1
                 continue
             break
-        if i < n:
+        if i < n and base == "flock":
             i += 1  # skip the lock-file operand
+        if base == "flock":
+            while i < n:
+                opt = seg[i]
+                if opt in ("-c", "--command") and i + 1 < n:
+                    i += 2
+                    continue
+                if opt.startswith("-") and opt != "-":
+                    i += 1
+                    continue
+                break
     elif base == "ionice":
         while i < n:
             opt = seg[i]
             if opt == "--":
                 i += 1
                 break
-            if opt in ("-c", "-n", "-p", "-P", "-u") and i + 1 < n:
+            if opt in (
+                "-c", "-n", "-p", "-P", "-u",
+                "--class", "--classdata", "--pid", "--pgid", "--uid",
+            ) and i + 1 < n:
+                i += 2
+                continue
+            if opt.startswith("-") and opt != "-":
+                i += 1
+                continue
+            break
+    elif base == "runuser":
+        while i < n:
+            opt = seg[i]
+            if opt == "--":
+                i += 1
+                break
+            if opt in (
+                "-u", "--user", "-g", "--group", "-G", "--supp-group",
+                "-s", "--shell", "-w", "--whitelist-environment",
+                "--session-command",
+            ) and i + 1 < n:
+                i += 2
+                continue
+            if opt in ("-c", "--command") and i + 1 < n:
+                return n
+            if opt.startswith("-") and opt != "-":
+                i += 1
+                continue
+            break
+    elif base in ("taskset", "chrt"):
+        while i < n:
+            opt = seg[i]
+            if opt == "--":
+                i += 1
+                break
+            if opt in ("-p", "--pid") and base == "taskset":
+                i += 1
+                continue
+            if opt.startswith("-") and opt != "-":
+                if opt in ("-c", "-m", "-f", "-o", "-n", "--cpu-list", "--sched-runtime",
+                           "--sched-period", "--sched-deadline") and i + 1 < n:
+                    i += 2
+                    continue
+                i += 1
+                continue
+            break
+        if i < n:
+            i += 1  # mask/cpu-list or priority operand
+    elif base == "watch":
+        while i < n:
+            opt = seg[i]
+            if opt == "--":
+                i += 1
+                break
+            if opt in ("-n", "--interval", "-d", "--differences") and i + 1 < n and opt != "-d":
+                i += 2
+                continue
+            if opt.startswith("-") and opt != "-":
+                i += 1
+                continue
+            break
+    elif base == "firejail":
+        while i < n:
+            opt = seg[i]
+            if opt == "--":
+                i += 1
+                break
+            if opt.startswith("--") and "=" not in opt and i + 1 < n:
                 i += 2
                 continue
             if opt.startswith("-") and opt != "-":
@@ -6880,7 +6966,12 @@ def _advance_one_shell_wrapper(seg: list[str], i: int) -> int:
             if opt == "--":
                 i += 1
                 break
-            if opt in ("-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U"):
+            if opt in (
+                "-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U",
+                "--user", "--group", "--chdir", "--host", "--prompt",
+                "--close-from", "--role", "--type", "--other-user",
+                "--command-timeout",
+            ):
                 i += 2
                 continue
             if opt.startswith("-") and opt != "-":
@@ -7098,10 +7189,19 @@ def _collect_nested_shell_commands(
                 out.append(payload)
                 queue.append((payload, depth + 1))
             for seg in _shell_simple_segments(scan_src):
+                raw_base = os.path.basename(seg[0]) if seg else ""
                 idx = _advance_shell_exec_index(seg, 0)
                 if idx >= len(seg):
-                    continue
-                base = os.path.basename(seg[idx])
+                    if raw_base in ("flock", "env"):
+                        base = raw_base
+                        idx = 0
+                    else:
+                        continue
+                else:
+                    base = os.path.basename(seg[idx])
+                    if raw_base in ("flock", "env"):
+                        base = raw_base
+                        idx = 0
                 extracted: list[str] = []
                 if base in _SHELL_BIN_NAMES:
                     saw_c, _saw_s, j = _parse_shell_bin_invocation(seg, idx)
@@ -7118,6 +7218,23 @@ def _collect_nested_shell_commands(
                 elif base == "eval":
                     if idx + 1 < len(seg):
                         extracted.append(" ".join(seg[idx + 1:]))
+                elif base == "flock":
+                    k = idx + 1
+                    while k < len(seg):
+                        if seg[k] in ("-c", "--command") and k + 1 < len(seg):
+                            extracted.append(seg[k + 1])
+                            break
+                        k += 1
+                elif base == "env":
+                    k = idx + 1
+                    while k < len(seg):
+                        if seg[k] in ("-S", "--split-string") and k + 1 < len(seg):
+                            extracted.append(seg[k + 1])
+                            break
+                        if seg[k].startswith("--split-string="):
+                            extracted.append(seg[k].split("=", 1)[1])
+                            break
+                        k += 1
                 elif base in ("su", "runuser"):
                     k = idx + 1
                     while k < len(seg):
@@ -9610,7 +9727,33 @@ def _has_dynamic_shell_script_ref(
                                     break
                     if found_alias:
                         break
+    if our_lstat is not None and stat.S_ISREG(our_lstat.st_mode):
+        for cand in expanded_cmds:
+            for _ef in _shell_executable_fragments(cand):
+                if _alias_path_matches(_ef):
+                    return True
     if needle not in hay and not mentions_hooks_dir and not mentions_script_leaf:
+        _shell_ctx = any(
+            os.path.basename(t) in _SHELL_BIN_NAMES
+            or t in ("eval", "su", "runuser", "trap")
+            for cand in expanded_cmds
+            for t in _shell_split_fragments(cand)
+        )
+        if _shell_ctx and our_lstat is not None and stat.S_ISREG(our_lstat.st_mode):
+            for cand in expanded_cmds:
+                _subs_af, _recon_af = _reconstruct_command_substitutions(cand)
+                _feeds: list[str] = list(_subs_af)
+                for _seg_af, _redirs_af, _sep_af in _shell_simple_segments_ex(cand):
+                    for _op_af, _tgt_af in _redirs_af:
+                        if _op_af in ("<", "<>"):
+                            _feeds.append(_tgt_af)
+                    for _tok_af in _seg_af:
+                        if _tok_af.startswith(("BASH_ENV=", "ENV=")):
+                            _feeds.append(_tok_af.split("=", 1)[1])
+                for _feed in _feeds:
+                    for _fw in _shell_split_fragments(_feed):
+                        if _alias_path_matches(_fw):
+                            return True
         binding_ctx = any(
             _SHELL_BINDING_RE.search(t)
             or re.search(r"[A-Za-z_][A-Za-z0-9_]*=\(", t)
@@ -11774,6 +11917,7 @@ def _secondary_companion_findings(
         )
     findings: list[Finding] = []
     secondary_roots: list[Path] = []
+    recorded_roots: list[Path] = []
     if overlap_home is not None:
         try:
             dh: Path | None = Path(overlap_home).expanduser()
@@ -11889,6 +12033,7 @@ def _secondary_companion_findings(
         extra_roots=[r for r in cand_roots],
         covered_entries=covered_keys,
         require_unreadable=True,
+        recorded_roots=recorded_roots,
     )
     if ref_files:
         findings.append(Finding(
