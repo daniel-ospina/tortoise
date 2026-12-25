@@ -13286,3 +13286,171 @@ class TestRound5ArchitecturalGuards:
             "Banks sent the Basic plan whose price was high to them and excluded it from their report.",
             banks_tags,
         )
+
+    # ── Round 35 (relative denials, action exclusions, leading clauses, report PP, mutation killers) ──
+
+    def test_round35_relative_denials_action_exclusions_leading_clauses_and_report_pp(self) -> None:
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import containment_proposal_grounding
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        basic_sso_ents = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "SSO", "kind": "product-strategy:feature"},
+        ]
+        banks_ents = [
+            *basic_sso_ents,
+            {"name": "Banks", "kind": "product-strategy:customerSegment"},
+        ]
+        banks_payroll_ents = [
+            *banks_ents,
+            {"name": "Payroll", "kind": "product-strategy:feature"},
+        ]
+        banks_tags = (["SSO", "Banks"], ["Basic", "Banks"], [])
+
+        def _assert_vetoed(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            container: str = "Basic",
+            part: str = "SSO",
+            check_d1_banks: bool = False,
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": [container, part]}]
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (follow, out_src["decisions"])
+            if len(ents) > 2:
+                assert [p for p in self._choice_prompts(m_src.prompts) if f"Element (potential part): {part}" in p] == [], follow
+            if check_d1_banks:
+                assert all("Banks" not in p for p in self._choice_prompts(m_src.prompts)), follow
+
+            for tags in tag_sets:
+                m_it = self._rec_model()
+                b_it = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (follow, tags, out_it["decisions"])
+                if len(ents) > 2:
+                    assert [p for p in self._choice_prompts(m_it.prompts) if f"Element (potential part): {part}" in p] == [], (follow, tags)
+                if check_d1_banks:
+                    assert all("Banks" not in p for p in self._choice_prompts(m_it.prompts)), (follow, tags)
+                assert containment_proposal_grounding(
+                    b_it, src=container, dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is False, (follow, tags)
+                _gb, receipt = _ground_model_containment_proposals(
+                    {**b_it, "relations": [{"src": container, "dst": part, "predicate": "hasPart"}]},
+                )
+                assert receipt.get("containment_kept", 0) == 0, (follow, tags, receipt)
+                assert receipt.get("containment_refused", 0) >= 1, (follow, tags, receipt)
+
+        def _assert_kept(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": ["Basic", part]}]
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+            )
+            assert _edges(out_src) == {("Basic", part)}, (follow, out_src["decisions"])
+            for tags in tag_sets:
+                b_kp = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                assert containment_proposal_grounding(
+                    b_kp, src="Basic", dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is True, (follow, tags)
+                assert _edges(dispatch_connections(b_kp)) == {("Basic", part)}, (follow, tags)
+                _gb, k_rec = _ground_model_containment_proposals(
+                    {**b_kp, "relations": [{"src": "Basic", "dst": part, "predicate": "hasPart"}]},
+                )
+                assert k_rec.get("containment_kept", 0) == 1, (follow, tags, k_rec)
+
+        # 1. R34 P1 #1: relative-clause denials and coordinated subjectless denials.
+        for follow in (
+            "Banks reviewed the Basic plan which is missing this feature.",
+            "Banks reviewed the Basic plan which ships separately from this feature.",
+            "Banks reviewed the Basic plan which does not come with it.",
+            "Banks reviewed the Basic plan which is available to them but does not include this feature.",
+            "Banks reviewed the Basic plan which is available to them but is missing this feature.",
+            "Banks reviewed the Basic plan which is available to them but does not come with it.",
+            "Banks reviewed the Basic plan which is available to them but lacks it.",
+        ):
+            _assert_vetoed(banks_ents, intro, follow, banks_tags, check_d1_banks=True)
+
+        _assert_kept(
+            banks_ents, intro,
+            "Banks reviewed the Basic plan which is available to them and excluded it from their report.",
+            banks_tags,
+        )
+
+        # 2. R34 P1 #2: action-verb ownership followed by explicit containment denials.
+        for follow in (
+            "Banks removed that Basic plan from sale because it lacks it.",
+            "Banks removed that Basic plan from sale because it excludes it.",
+            "Banks removed that Basic plan from sale because it does not come with it.",
+            "Banks removed that Basic plan from sale because it doesn't come with it.",
+            "Banks removed that Basic plan from sale because it does not have it.",
+            "Banks removed that Basic plan from sale because it costs extra.",
+        ):
+            _assert_vetoed(banks_ents, intro, follow, banks_tags, check_d1_banks=True)
+
+        # 3. R34 P1 #3: leading clauses and intervening parentheticals vs intervening third-party subjects.
+        for follow in (
+            "Yesterday, Banks sent Basic to them, but this feature is not included.",
+            "Yesterday, Banks sent Basic to them, but it does not come with it.",
+            "Basic launched yesterday, according to Banks, but it does not include this feature.",
+        ):
+            _assert_vetoed(banks_ents, intro, follow, banks_tags, check_d1_banks=True)
+
+        _assert_kept(
+            banks_payroll_ents, intro,
+            "Yesterday, Banks sent Basic to them, and Payroll is separate, and it does not include this feature.",
+            (["SSO", "Banks", "Payroll"], ["Basic", "Banks", "Payroll"], []),
+        )
+
+        # 4. R34 P2 #1: fail-closed third-party report exclusions vs real scope/entitlement/evidential denials.
+        for keep_follow in (
+            "Banks sent Basic to them, but this feature was excluded from their report.",
+            "Banks sent Basic to them, but this feature is not included in their report.",
+            "Banks sent Basic to them, but this feature was omitted from their summary.",
+            "Banks sent Basic to them, but this feature was left out of their notes.",
+        ):
+            _assert_kept(banks_ents, intro, keep_follow, banks_tags)
+
+        for follow in (
+            "Banks sent Basic to them, but this feature is not included in their region.",
+            "Banks sent Basic to them, but this feature is not included in their account.",
+            "Banks sent Basic to them, but this feature is not included in their deployment.",
+            "Banks sent Basic to them, but this feature is not included in their plan.",
+            "Banks sent Basic to them, but this feature is not included in their contract.",
+            "Banks sent Basic to them, but this feature is not included based on their report.",
+            "Banks sent Basic to them, but this feature is not included according to their report.",
+        ):
+            _assert_vetoed(banks_ents, intro, follow, banks_tags, check_d1_banks=True)
+
+        # 5. R34 mutation-survivor killers.
+        for keep_follow in (
+            "Banks removed Basic for them and excluded it from their report.",
+            "Banks confirmed that Basic plans and auto-reply omits it from their report.",
+        ):
+            _assert_kept(banks_ents, intro, keep_follow, banks_tags)

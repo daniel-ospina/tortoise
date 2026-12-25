@@ -3203,16 +3203,16 @@ def _unowned_followup_clauses(
                 and not _is_explicit_comp_that(np_s, toks, raw, starts)
             ):
                 pred_i = ee + 1 if ee < len(toks) and toks[ee] in entity_head_nouns else ee
-                scan_i = (
-                    before_idx + 1
+                if pred_i < len(toks) and toks[pred_i] in rel_pronouns:
                     if (
-                        before_idx is not None
-                        and pred_i < len(toks)
-                        and toks[pred_i] in rel_pronouns
-                        and not any(t in rel_contest_toks for t in toks[pred_i:before_idx])
-                    )
-                    else pred_i
-                )
+                        (starts and _followup_has_contest_signal(raw[starts[pred_i]:]))
+                        or any(t in rel_contest_toks for t in toks[pred_i:])
+                        or _has_negative_nothing(toks[pred_i:])
+                    ):
+                        return True
+                    scan_i = before_idx + 1 if before_idx is not None else len(toks)
+                else:
+                    scan_i = pred_i
                 if not any(t in embedded_pred_starters for t in toks[scan_i:]):
                     continue
             return True
@@ -3321,6 +3321,42 @@ def _unowned_followup_clauses(
                 return bare_s
         return None
 
+    containment_denial_verbs = _NOTHING_PRESENT_ACTIVE_VERBS | _NOTHING_SUBJ_PRESENT_VERBS
+    third_party_poss = frozenset({"their", "his", "her"})
+    third_party_report_nouns = frozenset({
+        "report", "reports", "summary", "summaries", "memo", "memos",
+        "review", "reviews", "notes", "audit", "audits",
+        "document", "documents", "deck", "slides",
+        "email", "emails", "brief", "briefs",
+        "writeup", "writeups", "presentation", "presentations",
+        "comparison", "comparisons", "spreadsheet", "spreadsheets",
+    })
+    report_pp_blocked_mods = (
+        entity_head_nouns
+        | _ENTITLEMENT_OBJECT_NOUNS
+        | _CLAUSE_INTRO_WORDS
+        | _ENDPOINT_COMPLEMENT_PREPS
+        | _FOLLOWUP_NEGATIONS
+    )
+
+    def _has_third_party_report_pp(toks: Sequence[str]) -> bool:
+        """True for fail-closed third-party report/document exclusion PPs (e.g. ``from/in their report``)."""
+        for idx in range(len(toks) - 2):
+            if not (
+                toks[idx] in ("from", "in")
+                or (toks[idx] == "of" and idx > 0 and toks[idx - 1] == "out")
+            ):
+                continue
+            if toks[idx + 1] not in third_party_poss:
+                continue
+            for j in range(idx + 2, min(len(toks), idx + 5)):
+                tok = toks[j]
+                if tok in third_party_report_nouns:
+                    return True
+                if tok in report_pp_blocked_mods:
+                    break
+        return False
+
     def _is_explicit_endpoint_denial(cl_text: str, cl_toks: Sequence[str]) -> bool:
         """True when a subsequent clause explicitly denies containment of a prior endpoint."""
         subj = (
@@ -3328,22 +3364,55 @@ def _unowned_followup_clauses(
             if _starts_with_opener(_normalize_width_and_fold(cl_text), _DISCOURSE_OPENERS)
             else cl_toks
         )
-        if len(subj) < 2 or not _followup_has_contest_signal(cl_text):
+        if len(subj) < 2 or _has_third_party_report_pp(subj):
             return False
-        if subj[0] in ("this", "that") and subj[1] in _GENERIC_PART_NOUNS:
+        has_contest = _followup_has_contest_signal(cl_text)
+        if has_contest and subj[0] in ("this", "that") and subj[1] in _GENERIC_PART_NOUNS:
             return True
-        if subj[0] not in _PART_REF_ANAPHORA:
+        if subj[0] in _PART_REF_ANAPHORA:
+            if subj[0] in ("this", "that") and subj[1] not in anaph_subj_followers:
+                return False
+            tail = subj[1:]
+            if has_contest and any(t in _GENERIC_PART_NOUNS for t in tail):
+                return True
+            if subj[0] == "it":
+                tail_set = frozenset(tail)
+                if _has_object_anaphor(tail) and (
+                    (
+                        (bool(tail_set & _FOLLOWUP_NEGATIONS) or _has_negative_nothing(tail))
+                        and bool(tail_set & containment_denial_verbs)
+                    )
+                    or (has_contest and bool(tail_set & _NEG_EXCLUSION_VERBS))
+                ):
+                    return True
+                if has_contest and _has_entitlement_restriction(tail, cl_text):
+                    return True
             return False
-        if subj[0] in ("this", "that") and subj[1] not in anaph_subj_followers:
+        vp_i = 0
+        while vp_i < len(subj) and (
+            subj[vp_i] in pre_verb_advs or _is_ly_adverb(subj[vp_i])
+        ):
+            vp_i += 1
+        if vp_i >= len(subj) or subj[vp_i] not in embedded_pred_starters:
             return False
-        tail = subj[1:]
-        if any(t in _GENERIC_PART_NOUNS for t in tail):
+        vp_head = subj[vp_i]
+        if (
+            vp_head.endswith("ed")
+            or vp_head in _POSSESSIVE_NON_PRESENT_AUX
+            or vp_head == "did"
+        ):
+            return False
+        vp_slice = subj[vp_i:]
+        vp_tail = subj[vp_i + 1:]
+        vp_set = frozenset(vp_slice)
+        if has_contest and any(t in _GENERIC_PART_NOUNS for t in vp_tail):
             return True
-        return (
-            subj[0] == "it"
-            and bool(frozenset(tail) & _FOLLOWUP_NEGATIONS)
-            and bool(frozenset(tail) & _FAST_VERB_CUES)
-            and _has_object_anaphor(tail)
+        return _has_object_anaphor(vp_slice) and (
+            (
+                (bool(vp_set & _FOLLOWUP_NEGATIONS) or _has_negative_nothing(vp_slice))
+                and bool(vp_set & containment_denial_verbs)
+            )
+            or vp_head in ("lack", "lacks")
         )
 
     eligible: list[tuple[int, str]] = []
@@ -3621,14 +3690,27 @@ def _sentences_match_candidate_clause(
         eligible, total = _unowned_followup_clauses(sc, other_norms, endpoint_norms=cand_norms)
         if not eligible:
             continue
-        prior_clauses = _scoped_followup_clauses(sc)[0][: eligible[0][0]] if eligible[0][0] > 0 else ()
+        all_clauses = _scoped_followup_clauses(sc)[0] if len(eligible) < total else ()
         saw_cand_header = False
-        saw_cand_clause = any(
-            _contains_anchor_precomputed(_norm_ws_fold(pc), cn)
-            for pc in prior_clauses
-            for cn in cand_norms
-        )
+        saw_cand_clause = False
+        prev_ci = -1
         for ci, cl in eligible:
+            if all_clauses and ci > prev_ci + 1:
+                for skipped_cl in all_clauses[prev_ci + 1 : ci]:
+                    sk_norm = _norm_ws_fold(skipped_cl)
+                    if any(_contains_anchor_precomputed(sk_norm, cn) for cn in cand_norms):
+                        saw_cand_header = False
+                        saw_cand_clause = True
+                    elif other_norms:
+                        sk_toks = _raw_token_seq(skipped_cl)
+                        if sk_toks and any(
+                            s == 0 or (s == 1 and sk_toks[0] in _SUBJECT_LEAD_DETS)
+                            for on in other_norms
+                            for s, _ in _contiguous_entity_spans(sk_toks, on)
+                        ):
+                            saw_cand_header = False
+                            saw_cand_clause = False
+            prev_ci = ci
             cl_norm = _norm_ws_fold(cl)
             eff_sd = sd if ci == total - 1 else ""
             if cl_norm.strip(_SENT_STRIP_CHARS) in cand_norm_set:
