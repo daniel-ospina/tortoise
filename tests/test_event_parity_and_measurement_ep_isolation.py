@@ -802,6 +802,49 @@ def test_batch_grounding_keeps_neighbour_sharing_a_lookup_key(sdk):
     assert kinds == grounding["distinct_neighbor_kinds"] == 1
 
 
+def test_sup_prefixed_id_source_grounding_and_corroborate_guard(sdk):
+    from tortoise.probabilistic_supersession import resolve_transition_target
+
+    proj = sdk._get_proj()
+    # A canonical id that looks like a transition id resolves as the node itself.
+    _graph_query(
+        proj.g,
+        "CREATE (s:Object {id:'sup__alpha-node__beta-node', name:'Sup Prefixed', "
+        "objectKind:'core:goal', status:'live', supersessionCandidateId:'beta-node'})",
+    )
+    _graph_query(
+        proj.g,
+        "CREATE (b:Object {id:'beta-node', name:'Beta', objectKind:'core:goal', status:'live'})",
+    )
+    resolved = resolve_transition_target(proj, "sup__alpha-node__beta-node")
+    assert resolved.old_id == "sup__alpha-node__beta-node"
+    assert resolved.new_id == "beta-node"
+
+    # A :Source document still resolves its grounding (parity with batch).
+    _graph_query(
+        proj.g,
+        "CREATE (s:Source {id:'doc-1', url:'https://docs.example.test/doc-1', "
+        "credibilityTier:'T1', sourceKind:'document'})",
+    )
+    _graph_query(
+        proj.g,
+        "MATCH (s:Source {id:'doc-1'}) "
+        "CREATE (p:Point {id:'doc-claim-1', content:'claim', status:'live'}) "
+        "CREATE (p)-[:references]->(s)",
+    )
+    source_grounding, _ = fetch_node_grounding(proj, "doc-1")
+    assert source_grounding["distinct_neighbor_kinds"] >= 1
+
+    # A superseded predecessor's recorded successor lineage cannot be rewritten.
+    a = sdk.create_entity("object", "Corrob A", objectKind="core:goal")["node"]["id"]
+    b = sdk.create_entity("object", "Corrob B", objectKind="core:goal")["node"]["id"]
+    c = sdk.create_entity("object", "Corrob C", objectKind="core:goal")["node"]["id"]
+    approve_and_lock_in_supersession(sdk, a, new_id=b, actor_id="u1")
+    with pytest.raises(ValueError, match="already terminal"):
+        corroborate_supersession(sdk, a, c, verifications=1)
+    assert _node_row(sdk, a)["props"].get("supersessionCandidateId") == b
+
+
 def test_cache_keeps_direct_messages_from_points_with_measurement_display_labels(sdk):
     source = sdk.create_entity("point", "Ordinary source")["node"]["id"]
     target = sdk.create_entity("point", "Ordinary target")["node"]["id"]

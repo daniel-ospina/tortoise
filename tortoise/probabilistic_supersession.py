@@ -346,7 +346,7 @@ def fetch_node_sources(
 ) -> list[dict[str, Any]]:
     """Fetch distinct ``:Source`` provenance records linked to ``node_id``."""
     if _node_gid is None:
-        res = _resolve_node(proj, node_id)
+        res = _resolve_node(proj, node_id, include_source=True)
         if res is None:
             return []
         _node_gid = res[0]
@@ -411,7 +411,7 @@ def fetch_node_grounding(
                 False,
             )
     else:
-        resolved = _resolve_node(proj, node_id)
+        resolved = _resolve_node(proj, node_id, include_source=True)
         if resolved is None:
             return (
                 compute_structural_grounding(
@@ -545,17 +545,22 @@ def _serialize_sources(sources: list[dict[str, Any]]) -> str:
 def _resolve_node(
     proj: Any,
     node_id: str,
+    *,
+    include_source: bool = False,
 ) -> tuple[int, list[str], dict[str, Any], str] | None:
     """Resolve one supersession-eligible node deterministically by canonical priority.
 
     Returns ``(graph_node_id, labels, props, canonical_id)`` or ``None``.
     Prefers exact canonical ``id``, then primary ``eventId`` (when ``id`` is absent),
     then alias ``eventId``, then primary ``url`` (when ``id`` and ``eventId`` are absent),
-    then alias ``url``.
+    then alias ``url``. ``include_source`` admits ``:Source`` for grounding reads.
     """
+    layers = "n:Point OR n:Object OR n:Subject OR n:Event" + (
+        " OR n:Source" if include_source else ""
+    )
     rows = proj.g.ro_query(
         "MATCH (n) WHERE (n.id = $nid OR n.eventId = $nid OR n.url = $nid) "
-        "AND (n:Point OR n:Object OR n:Subject OR n:Event) "
+        f"AND ({layers}) "
         "WITH n, CASE "
         "  WHEN n.id = $nid THEN 0 "
         "  WHEN n.id IS NULL AND n.eventId = $nid THEN 1 "
@@ -823,6 +828,13 @@ def evaluate_and_record_supersession(
     if label == "Event":
         _event_predecessor_guard(old_id, old_props)
         _event_successor_guard(proj, old_id, new_id, old_props=old_props, old_gid=old_gid)
+    elif str(old_props.get("status") or "").strip().lower() == "superseded":
+        # Terminalization is one-way: a superseded predecessor's recorded
+        # successor lineage must not be rewritten by a later challenge.
+        raise ValueError(
+            f"Supersession: {old_id!r} is already terminal (superseded) — "
+            "restore it instead of challenging it again"
+        )
     old_id = old_res[3] if old_res is not None else str(old_id)
     new_id = new_res[3] if new_res is not None else str(new_id)
     existing_cand = old_props.get("supersessionCandidateId")
@@ -1203,6 +1215,21 @@ def resolve_transition_target(
     transition_or_old_id: str,
 ) -> ResolvedTransitionEndpoints:
     """Resolve structured endpoints from a ``transition_id`` or ``old_id``."""
+    # An exact node identity wins over transition-id parsing: a canonical id may
+    # itself contain the transition delimiter (e.g. a node named `sup__a__b`).
+    direct = _resolve_node(proj, transition_or_old_id)
+    if direct is not None:
+        old_gid, labels, props, canonical_id = direct
+        cand = props.get("supersessionCandidateId")
+        raw_new = str(cand) if cand else None
+        return ResolvedTransitionEndpoints(
+            old_id=canonical_id,
+            new_id=_canonical_node_id(proj, raw_new) if raw_new else None,
+            label=_supersession_label(labels),
+            explicit_new=False,
+            old_gid=old_gid,
+            old_props=props,
+        )
     parsed = parse_transition_id(transition_or_old_id)
     if parsed is not None:
         raw_old, raw_new = parsed
