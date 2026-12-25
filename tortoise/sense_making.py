@@ -6113,6 +6113,8 @@ def _collect_owners_for_entities(
             "MATCH (n)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(s:Subject) "
             "WHERE coalesce(op.status, 'live') = 'live' "
             "AND coalesce(op.outdated, false) = false "
+            "AND coalesce(op.isClosed, false) = false "
+            "AND coalesce(op.op_type, '') <> 'NAND' "
             "AND r.idx >= 1 AND coalesce(s.is_operator, false) = false "
             "AND NOT s:Concept AND NOT s:ConceptScheme AND NOT s:Tag AND NOT s:GraphEvent "
             "RETURN eid AS eid, coalesce(s.id, s.eventId, s.url) AS sid, "
@@ -7809,6 +7811,15 @@ def _live_coherence_op_pred(alias: str = "op") -> str:
     )
 
 
+def _live_stewardship_op_pred(alias: str = "op") -> str:
+    """Live non-contradiction operator filter for ownership/delegation arms (`coherence` or `IMPL`)."""
+    return (
+        f"{alias}.op_type IN ['coherence', 'IMPL'] AND {_live_only(f'{alias}.status')} "
+        f"AND coalesce({alias}.outdated, false) = false "
+        f"AND coalesce({alias}.isClosed, false) = false"
+    )
+
+
 def _cycle_operator_pred(
     op_label: object, op_sem: object, *, entity_is_source: bool
 ) -> str | None:
@@ -8378,7 +8389,7 @@ def _collect_delegated_agents_for_owners(
         _arms(
             "MATCH (a:Subject)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(s) "
             f"WHERE {a_where} AND r.idx >= 1 "
-            f"AND {_live_coherence_op_pred()} "
+            f"AND {_live_stewardship_op_pred()} "
             "AND coalesce(op.direction, r.direction, '->') <> '-' "
             "AND NOT op:GraphEvent AND NOT op:Concept AND NOT op:ConceptScheme AND NOT op:Tag "
             "AND coalesce(op.label, r.label, op.op_type, type(r)) IN $del_preds "
@@ -8528,7 +8539,7 @@ def _batch_owner_work_children(
         _arms(
             "MATCH (w:Object)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(s) "
             f"WHERE {w_where} AND r.idx >= 1 "
-            f"AND {_live_coherence_op_pred()} "
+            f"AND {_live_stewardship_op_pred()} "
             "AND NOT op:GraphEvent AND NOT op:Concept AND NOT op:ConceptScheme AND NOT op:Tag "
             "RETURN sid AS sid, coalesce(w.id, w.eventId, w.url) AS wid, labels(w) AS wlbls, "
             f"{work_map} AS wprops, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
@@ -8567,7 +8578,6 @@ def _collect_owner_roots_from_work(
     catalog: Mapping[str, Any],
     visibility: ReadVisibilityPolicy | None,
     include_drafts: bool,
-    include_completed: bool,
 ) -> tuple[
     list[tuple[str, list[Any], dict[str, Any]]],
     dict[str, tuple],
@@ -8649,8 +8659,11 @@ def _collect_owner_roots_from_work(
             return
         seen_pairs.add((sid_eff, wid))
         slbl_list = list(slbls or ["Subject"])
-        owner_visible = _child_passes_lifecycle(
-            sprops_dict, include_drafts=include_drafts, include_completed=include_completed
+        s_node = _model_project_node(
+            sprops_dict, slbl_list, caches=caches, registry=registry, meta_cache=meta_cache
+        )
+        owner_visible = not s_node["is_terminal"] and (
+            include_drafts or not s_node["is_draft"]
         )
         if owner_visible and sid_eff not in seen_roots:
             seen_roots.add(sid_eff)
@@ -8698,7 +8711,7 @@ def _collect_owner_roots_from_work(
         _arms(
             "MATCH (w)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(s:Subject) "
             f"WHERE {s_where} AND r.idx >= 1 "
-            f"AND {_live_coherence_op_pred()} "
+            f"AND {_live_stewardship_op_pred()} "
             "AND NOT op:GraphEvent AND NOT op:Concept AND NOT op:ConceptScheme AND NOT op:Tag "
             "RETURN wid AS wid, coalesce(s.id, s.eventId, s.url) AS sid, labels(s) AS slbls, "
             f"{subject_map} AS sprops, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
@@ -9219,10 +9232,12 @@ def work_cascade_projection(
 
         parent_pin = _pin_for_node(p_labels, p_props, parent_gid)
         is_owner_parent = clean_group == "owner" and "Subject" in p_labels
-        if is_owner_parent and not _child_passes_lifecycle(
-            p_props, include_drafts=eff_drafts, include_completed=eff_completed
-        ):
-            raise SenseMakingNotFoundError(f"Work parent not found: {req_pid!r}")
+        if is_owner_parent:
+            p_owner_node = _model_project_node(
+                p_props, p_labels, caches=caches, registry=registry, meta_cache=meta_cache
+            )
+            if p_owner_node["is_terminal"] or (not eff_drafts and p_owner_node["is_draft"]):
+                raise SenseMakingNotFoundError(f"Work parent not found: {req_pid!r}")
         progress_children: list[dict[str, Any]]
         filtered_children: list[dict[str, Any]]
         if parent_pin is None and _is_valid_gid(parent_gid):
@@ -9294,8 +9309,12 @@ def work_cascade_projection(
                 include_completed=eff_completed,
             )
 
+        _cyc_kinds = (
+            _planning_cycle_kinds_for_registry(registry)
+            if clean_view == "timeline"
+            else set()
+        )
         if clean_view == "timeline":
-            _cyc_kinds = _planning_cycle_kinds_for_registry(registry)
             progress_children = [
                 rec
                 for rec in progress_children
@@ -9476,6 +9495,14 @@ def work_cascade_projection(
         for rec in page_raw:
             cid = rec["child_id"]
             gchildren = grand_map.get(cid, [])
+            if clean_view == "timeline":
+                gchildren = [
+                    c
+                    for c in gchildren
+                    if not _is_planning_cycle_node(
+                        c["child_props"], c["child_labels"], _cyc_kinds
+                    )
+                ]
             vis_gchildren = _visible_work_children(
                 cid,
                 gchildren,
@@ -9929,7 +9956,6 @@ def work_cascade_projection(
             catalog=catalog,
             visibility=visibility,
             include_drafts=eff_drafts,
-            include_completed=eff_completed,
         )
         # Owned work must never fall into "Unassigned / No owner" even if its owner is filtered out.
         linked_to_root_ids.update(
@@ -10056,7 +10082,13 @@ def work_cascade_projection(
     for pid in unlinked_pool:
         targets = [
             rec["child_id"]
-            for rec in work_children_map.get(pid, ())
+            for rec in _visible_work_children(
+                pid,
+                work_children_map.get(pid, ()),
+                focus_allowed=focus_allowed,
+                include_drafts=eff_drafts,
+                include_completed=eff_completed,
+            )
             if rec["child_id"] in unlinked_pool and rec["child_id"] != pid
         ]
         if targets:
