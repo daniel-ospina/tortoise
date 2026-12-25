@@ -7635,3 +7635,76 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
     assert install_capture("cursor", home=h_dq).ok
     assert hook_install.upgrade_install(h_dq / ".cursor", "cursor", home=h_dq).ok
     assert remove_capture("cursor", home=h_dq, include_inject=True).ok
+
+    # Workspace-cwd parity (`runner_command.rs:218`): shell hooks (`sh -c`) run
+    # with cwd = ctx.workspace_root (unknown at static-check time), not
+    # source_dir. Direct non-shell hooks continue resolving against source_dir.
+    h_wscwd = tmp_path / "r8-workspace-cwd"
+    h_wscwd.mkdir()
+    monkeypatch.setenv("HOME", str(h_wscwd))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_wscwd).ok
+    r_wscwd = h_wscwd / ".cursor"
+    exp_wscwd = hook_install._companion_spec_command(layout, end_spec, r_wscwd)
+    src_wscwd = h_wscwd / ".grok" / "hooks"
+    for cwd_amb_cmd, cwd_amb_env in (
+        ("exec tortoise-session-end.sh", {"PATH": ".cursor/hooks"}),
+        ("exec tortoise-session-end.sh", {"PATH": ":/usr/bin"}),
+        ("exec tortoise-session-{end,other}.sh", {"PATH": ".cursor/hooks"}),
+        ("exec tortoise-session-{end,other}.sh", {"PATH": ":/usr/bin"}),
+        ("exec ~/.cursor/hooks/tortoise-session-end.sh", {"HOME": "."}),
+        ("exec $HOME/.cursor/hooks/tortoise-session-end.sh", {"HOME": "."}),
+        ("exec ~/hooks/tortoise-session-end.sh", {"HOME": ".cursor"}),
+        ("exec .cursor/hooks/tortoise-session-end.sh", None),
+        ("exec ./tortoise-session-end.sh", None),
+        ("exec .cursor/hooks/tortoise-session-{end,other}.sh", None),
+        ("exec .cursor/hooks/tortoise-session-en?.sh", None),
+        ("exec .cursor/hooks/*.sh", None),
+        ("exec .cursor/hoo[[:alpha:]]s/tortoise-session-end.sh", None),
+    ):
+        assert hook_install._classify_companion_handler_command(
+            cwd_amb_cmd,
+            exp_wscwd,
+            end_spec,
+            layout,
+            r_wscwd,
+            handler_env=cwd_amb_env,
+            source_dir=src_wscwd,
+        ) == "ambiguous", (cwd_amb_cmd, cwd_amb_env)
+    gp_wscwd = src_wscwd / "tortoise.json"
+    wscwd_doc = json.loads(gp_wscwd.read_text(encoding="utf-8"))
+    wscwd_doc["hooks"]["Stop"] = [{
+        "hooks": [{
+            "type": "command",
+            "command": "exec tortoise-session-end.sh",
+            "env": {"PATH": ":/usr/bin"},
+        }],
+    }]
+    gp_wscwd.write_text(json.dumps(wscwd_doc), encoding="utf-8")
+    assert not remove_capture("cursor", home=h_wscwd, include_inject=True).ok
+    assert (r_wscwd / "hooks" / "tortoise-session-end.sh").is_file()
+    for cwd_for_cmd, cwd_for_env in (
+        ("exec audit.sh", {"PATH": ".:/usr/bin"}),
+        ("exec audit-{1..3}.sh", {"PATH": ".:/usr/bin"}),
+        ("echo *.sh", {"PATH": ".:/usr/bin"}),
+        ("find /tmp -name '*.log' -delete", {"PATH": ".:/usr/bin"}),
+        ("echo ~/notes.txt", {"HOME": "."}),
+        ("exec ~/.cursor/hooks/audit.sh", {"HOME": "."}),
+        ("ls ./scripts/*.sh", None),
+        ("ls ./*.sh", None),
+        ("exec ./scripts/audit.sh", None),
+        ("exec .cursor/hooks/audit-{1..3}.sh", None),
+        ("exec *ursor/hooks/tortoise-session-end.sh", None),
+        ("exec .cursor/hoo[[:digit:]]s/tortoise-session-end.sh", None),
+        ("hooks/tortoise-session-end.sh", None),
+        ("$S", {"S": "tortoise-session-end.sh", "PATH": ":/usr/bin"}),
+    ):
+        assert hook_install._classify_companion_handler_command(
+            cwd_for_cmd,
+            exp_wscwd,
+            end_spec,
+            layout,
+            r_wscwd,
+            handler_env=cwd_for_env,
+            source_dir=src_wscwd,
+        ) == "foreign", (cwd_for_cmd, cwd_for_env)

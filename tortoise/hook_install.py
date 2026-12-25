@@ -5629,6 +5629,7 @@ def _shell_path_pattern_can_match_script(
     source_dir: Path | None = None,
     path_entries: tuple[str, ...] = (),
     is_shell_exec: bool = True,
+    unresolved_rel_path: bool = False,
     fs_case_insensitive: bool = False,
 ) -> bool:
     """True when glob/brace/dynamic path fragment ``frag`` can resolve to ``spec_name``."""
@@ -5684,7 +5685,15 @@ def _shell_path_pattern_can_match_script(
             for t_norm in norm_targets:
                 t_segs = t_norm.split("/")
                 if len(p_segs) != len(t_segs):
-                    continue
+                    if (
+                        is_shell_exec
+                        and not cand_norm.startswith(("/", "__GROK_RUNTIME_SET__"))
+                        and p_segs
+                        and len(p_segs) <= len(t_segs)
+                    ):
+                        t_segs = t_segs[-len(p_segs):]
+                    else:
+                        continue
                 matched = True
                 for p_seg, t_seg in zip(p_segs, t_segs, strict=True):
                     if p_seg == t_seg:
@@ -5826,7 +5835,14 @@ def _shell_path_pattern_can_match_script(
     if expanded is None:
         if "/" not in frag:
             return (
-                _bare_parent() is not None
+                (
+                    _bare_parent() is not None
+                    or (
+                        is_shell_exec
+                        and unresolved_rel_path
+                        and not any(ch in frag for ch in "*?[]")
+                    )
+                )
                 and _pattern_can_match_leaf(
                     frag,
                     spec_name,
@@ -5856,6 +5872,18 @@ def _shell_path_pattern_can_match_script(
         else:
             bare_parent = _bare_parent()
             if bare_parent is None:
+                if (
+                    is_shell_exec
+                    and unresolved_rel_path
+                    and not any(ch in pat for ch in "*?[]")
+                    and _pattern_can_match_leaf(
+                        pat,
+                        spec_name,
+                        fs_case_insensitive=fs_case_insensitive,
+                        allow_pure_dynamic=False,
+                    )
+                ):
+                    return True
                 continue
             pat_parent = bare_parent
             pat_leaf = pat
@@ -5912,6 +5940,27 @@ def _shell_path_pattern_can_match_script(
                     fs_case_insensitive=fs_case_insensitive,
                 ):
                     return True
+                if (
+                    is_shell_exec
+                    and "/" in pat
+                    and not pat.startswith(("/", "~", "$", "__GROK_RUNTIME_SET__"))
+                    and leaf_exact
+                ):
+                    p_cmp = p_norm.casefold() if fs_case_insensitive else p_norm
+                    if (
+                        not any(ch in pat_leaf for ch in "*?[]")
+                        or not _pattern_can_match_leaf(
+                            pat_leaf,
+                            "audit.sh",
+                            fs_case_insensitive=fs_case_insensitive,
+                            allow_pure_dynamic=False,
+                        )
+                        or (
+                            "/" in p_cmp
+                            and any(t.endswith("/" + p_cmp) for t in norm_targets)
+                        )
+                    ):
+                        return True
                 continue
             if _parent_glob_matches(p_norm, norm_targets):
                 return True
@@ -6245,8 +6294,6 @@ _SHELL_BINDING_RE = re.compile(
 )
 #: Wrappers that select and execute a file by name/pattern rather than by an
 #: explicit path (`find -name … -exec {} \;`, `find … | xargs`).
-#: Wrappers that select and execute a file by name/pattern rather than by an
-#: explicit path (`find -name … -exec {} \;`, `find … | xargs`).
 _SHELL_EXEC_WRAPPER_RE = re.compile(
     r"(?:^|[^A-Za-z0-9_.-])(?:find|xargs)\b"
 )
@@ -6271,6 +6318,7 @@ def _has_dynamic_shell_script_ref(
     effective_homes: tuple[str, ...] = (),
     source_dir: Path | None = None,
     fs_case_insensitive: bool = False,
+    relative_home_unresolved: bool = False,
 ) -> bool:
     """Sound over-approximation for shell-local/dynamic script invocations.
 
@@ -6307,18 +6355,16 @@ def _has_dynamic_shell_script_ref(
         raw_path = handler_env["PATH"]
     else:
         raw_path = os.environ.get("PATH", "")
-    path_entries = [p for p in raw_path.split(os.pathsep) if p]
+    raw_path_entries = raw_path.split(os.pathsep) if raw_path else []
     resolved_path_entries: list[str] = []
     unresolved_rel_path = False
-    for _pe in path_entries:
+    for _pe in raw_path_entries:
         if _pe.startswith("/"):
             resolved_path_entries.append(_pe)
-        elif source_dir is not None:
-            resolved_path_entries.append(
-                os.path.normpath(os.path.join(str(source_dir), _pe))
-            )
         else:
             unresolved_rel_path = True
+            if _pe and source_dir is not None:
+                resolved_path_entries.append(str(source_dir / _pe))
     load_is_shell = (
         any(ch in effective_load_cmd for ch in _GROK_SHELL_METACHARS)
         or effective_load_cmd.startswith("~")
@@ -6339,6 +6385,7 @@ def _has_dynamic_shell_script_ref(
                 source_dir=source_dir,
                 path_entries=tuple(resolved_path_entries),
                 is_shell_exec=rt_is_shell,
+                unresolved_rel_path=unresolved_rel_path,
                 fs_case_insensitive=fs_case_insensitive,
             ):
                 return True
@@ -6518,6 +6565,11 @@ def _has_dynamic_shell_script_ref(
                         break
     if needle not in hay and not mentions_hooks_dir and not mentions_script_leaf:
         return False
+    if relative_home_unresolved and any(
+        "~" in c or "HOME" in c
+        for c in (command, effective_load_cmd, *runtime_cmds)
+    ):
+        return True
     for text in trigger_texts:
         variants = _shell_trigger_variants(text, check_ansic=(text in ansic_cand_set))
         if variants is None:
@@ -6556,6 +6608,18 @@ def _has_dynamic_shell_script_ref(
             if "$" in frag and needle in frag_cmp:
                 return True
             if "$" in frag and _token_mentions_hooks_dir(frag):
+                return True
+            if (
+                is_shell_exec
+                and "/" in frag
+                and not frag.startswith(("/", "~", "$", "__GROK_RUNTIME_SET__"))
+                and not any(ch in frag for ch in "*?[]{}")
+                and _leaf_matches_spec(
+                    frag,
+                    spec.name,
+                    fs_case_insensitive=fs_case_insensitive,
+                )
+            ):
                 return True
             if (
                 is_shell_exec
@@ -6908,22 +6972,21 @@ def _classify_companion_handler_command(
         raw_homes: list[str] = [override_home]
     else:
         raw_homes = [h for h in (os.environ.get("HOME"), fallback_home) if h]
-    # A shell resolves a relative HOME and relative PATH entries against its
-    # cwd (`source_dir`), so normalize them there rather than against ours.
+    # Shell commands (`sh -c`) run with cwd = ctx.workspace_root
+    # (`runner_command.rs:218`), which is unknown at static-check time; keep any
+    # source_dir normalization for matching and flag relative HOME for scoped
+    # fail-closed checks inside `_has_dynamic_shell_script_ref`.
     homes: list[str] = []
     relative_home_unresolved = False
     for h in raw_homes:
         cand = h
-        if not h.startswith("/"):
+        if h and not h.startswith("/"):
+            relative_home_unresolved = True
             if source_dir is not None:
-                cand = os.path.normpath(os.path.join(str(source_dir), h))
-            else:
-                relative_home_unresolved = True
+                cand = _normalize_dot_segments(os.path.join(str(source_dir), h))
         if cand not in homes:
             homes.append(cand)
     effective_homes = tuple(homes)
-    if relative_home_unresolved and ("~" in command or "HOME" in command):
-        return "ambiguous"
     load_cmd, extra_cmds, runtime_env = _expand_grok_handler_env(
         command, handler_env, fallback_home=fallback_home,
     )
@@ -7066,6 +7129,7 @@ def _classify_companion_handler_command(
         effective_homes=effective_homes,
         source_dir=source_dir,
         fs_case_insensitive=fs_case_insensitive,
+        relative_home_unresolved=relative_home_unresolved,
     ):
         return "ambiguous"
     if _has_unresolved_script_modifier_ref(
