@@ -766,10 +766,27 @@ def test_17363_coherence_operator_hop1_hop2_goal_climb_and_guards(tmp_path):
         unlabeled_op = sdk.link_entities("coherence", epic["id"], goal["id"])
         assert unlabeled_op.get("id")
 
-        # 4. Excluded coherence operators on `epic`: retracted status and inert direction '-'
+        # 4. Excluded coherence operators on a DEDICATED isolated anchor (no live
+        #    neighbors, so deleting ANY guard immediately leaks into the result):
+        #    retracted status, outdated=true, isClosed=true, inert direction '-'.
+        isolated_feat = sdk._create_object(
+            "Isolated feature with only excluded coherence operators",
+            "product-strategy:feature",
+            status="live",
+        )
+        goal_outdated = sdk._create_object(
+            "Goal behind outdated coherence op",
+            "core:goal",
+            status="live",
+        )
+        goal_closed = sdk._create_object(
+            "Goal behind closed coherence op",
+            "core:goal",
+            status="live",
+        )
         retracted_op = sdk._create_operator(
             "coherence",
-            epic["id"],
+            isolated_feat["id"],
             [goal_retracted["id"]],
             direction="->",
         )
@@ -777,9 +794,29 @@ def test_17363_coherence_operator_hop1_hop2_goal_climb_and_guards(tmp_path):
             "MATCH (op:Point {id: $oid}) SET op.label = 'serves', op.status = 'retracted'",
             params={"oid": retracted_op["id"]},
         )
+        outdated_op = sdk._create_operator(
+            "coherence",
+            isolated_feat["id"],
+            [goal_outdated["id"]],
+            direction="->",
+        )
+        proj.g.query(
+            "MATCH (op:Point {id: $oid}) SET op.label = 'serves', op.outdated = true",
+            params={"oid": outdated_op["id"]},
+        )
+        closed_op = sdk._create_operator(
+            "coherence",
+            isolated_feat["id"],
+            [goal_closed["id"]],
+            direction="->",
+        )
+        proj.g.query(
+            "MATCH (op:Point {id: $oid}) SET op.label = 'serves', op.isClosed = true",
+            params={"oid": closed_op["id"]},
+        )
         inert_op = sdk._create_operator(
             "coherence",
-            epic["id"],
+            isolated_feat["id"],
             [goal_inert["id"]],
             direction="->",
         )
@@ -787,6 +824,37 @@ def test_17363_coherence_operator_hop1_hop2_goal_climb_and_guards(tmp_path):
             "MATCH (op:Point {id: $oid}) SET op.label = 'serves', op.direction = '-'",
             params={"oid": inert_op["id"]},
         )
+
+        # 5. Reversed direction '<-' and semantics fallback (when op.label is empty)
+        rev_feat = sdk._create_object(
+            "Reversed direction coherence feature",
+            "product-strategy:feature",
+            status="live",
+        )
+        rev_op = sdk._create_operator(
+            "coherence",
+            rev_feat["id"],
+            [goal["id"]],
+            direction="<-",
+        )
+        proj.g.query(
+            "MATCH (op:Point {id: $oid}) SET op.label = '', op.semantics = 'dependsOn'",
+            params={"oid": rev_op["id"]},
+        )
+
+        # Hop-1 from isolated_feat: EVERY excluded op is dropped -> empty result!
+        assert _fetch_ontology_links(
+            proj, [{"id": isolated_feat["id"], "entity_type": "object"}]
+        ) == {}
+
+        # Hop-1 reversed direction '<-' + op.semantics fallback when op.label == ''
+        rev_links = _fetch_ontology_links(
+            proj, [{"id": rev_feat["id"], "entity_type": "object"}]
+        )
+        rev_targets = {e["id"]: e for e in rev_links.get(rev_feat["id"], [])}
+        assert goal["id"] in rev_targets
+        assert rev_targets[goal["id"]]["edge"] == "dependsOn"
+        assert rev_targets[goal["id"]]["direction"] == "incoming"
 
         # Hop-1 from feat: surfaces top-level goal via `serves` coherence operator
         feat_links = _fetch_ontology_links(
@@ -800,7 +868,7 @@ def test_17363_coherence_operator_hop1_hop2_goal_climb_and_guards(tmp_path):
         assert picked_goal["role"] == "goal"
 
         # Star non-sibling invariant: goal (idx=1) connects to feat/epic (idx=0) as incoming,
-        # and MUST NOT connect to sibling goal_sibling (idx=2)!
+        # and MUST NOT connect to sibling goal_sibling (idx=2) on hop-1 or via hop-2 bounce!
         goal_links = _fetch_ontology_links(
             proj, [{"id": goal["id"], "entity_type": "object"}]
         )
@@ -808,16 +876,13 @@ def test_17363_coherence_operator_hop1_hop2_goal_climb_and_guards(tmp_path):
         assert goal_sibling["id"] not in goal_target_ids
         assert feat["id"] in goal_target_ids or epic["id"] in goal_target_ids
 
-        # Hop-1 unlabeled coherence operator falls back to 'coherence' and excludes
-        # retracted + inert-direction operators.
+        # Hop-1 unlabeled coherence operator falls back to 'coherence'
         epic_links = _fetch_ontology_links(
             proj, [{"id": epic["id"], "entity_type": "object"}]
         )
         epic_targets = {e["id"]: e for e in epic_links.get(epic["id"], [])}
         assert goal["id"] in epic_targets
         assert epic_targets[goal["id"]]["edge"] == "coherence"
-        assert goal_retracted["id"] not in epic_targets
-        assert goal_inert["id"] not in epic_targets
 
         # Visibility guard on hop-1 operator node: hiding `unlabeled_op` hides the edge
         # even when both `epic` and `goal` remain visible.

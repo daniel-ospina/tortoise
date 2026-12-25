@@ -1067,7 +1067,7 @@ def _fetch_ontology_links(
         if visible_ids is not None:
             if not is_id_visible(nid, visible_ids):
                 continue
-            if op_id and not is_id_visible(op_id, visible_ids):
+            if via_coherence and (not op_id or not is_id_visible(op_id, visible_ids)):
                 continue
         if _is_mitigation_point(text):
             continue
@@ -1245,18 +1245,18 @@ def _fetch_ontology_links(
                 logger.debug("volunteer 2-hop coherence goal climb skipped: %s", e)
                 return []
 
-        grows: list = []
+        grows: list[tuple[bool, list]] = []
         if getattr(proj, "_is_embedded", True) is False:
             with ThreadPoolExecutor(max_workers=2) as _pool:
                 f_bare = _pool.submit(contextvars.copy_context().run, _run_hop2_bare)
                 f_coh = _pool.submit(contextvars.copy_context().run, _run_hop2_coherence)
-                grows.extend(f_bare.result())
-                grows.extend(f_coh.result())
+                grows.extend((False, r) for r in f_bare.result())
+                grows.extend((True, r) for r in f_coh.result())
         else:
-            grows.extend(_run_hop2_bare())
-            grows.extend(_run_hop2_coherence())
+            grows.extend((False, r) for r in _run_hop2_bare())
+            grows.extend((True, r) for r in _run_hop2_coherence())
 
-        for grow in grows or ():
+        for g_via_coherence, grow in grows:
             if not grow or len(grow) < 6:
                 continue
             mid, gedge, gdir, gid, graw_kind, gtext = grow[:6]
@@ -1266,7 +1266,7 @@ def _fetch_ontology_links(
             if visible_ids is not None:
                 if not is_id_visible(gid, visible_ids):
                     continue
-                if gop_id and not is_id_visible(gop_id, visible_ids):
+                if g_via_coherence and (not gop_id or not is_id_visible(gop_id, visible_ids)):
                     continue
             glk = _kind_local_name(graw_kind).lower()
             if glk not in ("goal", "objective", "valueproposition"):
@@ -2388,6 +2388,7 @@ def run_volunteer_pipeline(
             cand = {
                 "id": pid,
                 "entity_type": etype,
+                "kind": pkind,
                 "content": content_text,
                 "status": status,
                 "superseded": status in CURRENT_VIEW_EXCLUDED_STATUS,
