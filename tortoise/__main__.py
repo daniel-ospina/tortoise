@@ -11484,6 +11484,19 @@ def _resolve_destination_credential(destination, *, default_api_key: str | None 
     cfg_org = _config_org_id(config)
     endpoint_matches = bool(default_api_url) and _same_endpoint(
         endpoint, default_api_url) is True
+    inferred_org = (isinstance(destination, dict)
+                    and destination.get("org_asserted") is False)
+    frozen_fp = (destination.get("_credential_fingerprint")
+                 if isinstance(destination, dict) else None)
+
+    def _fingerprint_allows(candidate: str) -> bool:
+        if not inferred_org:
+            return True
+        if not isinstance(frozen_fp, str) or not frozen_fp:
+            return False
+        from tortoise.capture_spool import key_fingerprint
+        return key_fingerprint(candidate) == frozen_fp
+
     if org_id:
         try:
             from tortoise import credential_store
@@ -11492,13 +11505,16 @@ def _resolve_destination_credential(destination, *, default_api_key: str | None 
             if isinstance(token, str) and token.strip():
                 expires_at = (record.get("expires_at")
                               if isinstance(record, dict) else None)
+                fresh = False
                 if expires_at is None:
+                    fresh = True
+                else:
+                    try:
+                        fresh = float(expires_at) > time.time() + 60.0
+                    except (TypeError, ValueError):
+                        fresh = False
+                if fresh and _fingerprint_allows(token.strip()):
                     return token.strip()
-                try:
-                    if float(expires_at) > time.time() + 60.0:
-                        return token.strip()
-                except (TypeError, ValueError):
-                    pass
         except Exception:
             pass
         # The credential-command config carries no endpoint of its own: trust
@@ -11514,11 +11530,14 @@ def _resolve_destination_credential(destination, *, default_api_key: str | None 
                 org_entry = orgs.get(org_id) if isinstance(orgs, dict) else None
                 if isinstance(org_entry, list) or org_id in (cfg_org, current_org):
                     secret = credential_store.resolve_credential_command(org_id)
-                    if isinstance(secret, str) and secret.strip():
+                    if (isinstance(secret, str) and secret.strip()
+                            and _fingerprint_allows(secret.strip())):
                         return secret.strip()
             except Exception:
                 pass
     if default_api_key and endpoint_matches:
+        if not _fingerprint_allows(default_api_key):
+            return None
         if org_id is None:
             # An org-unbound destination has no org proof: a credential-bound
             # one replays only under the SAME credential; a fingerprint-less
@@ -12669,7 +12688,9 @@ def _cmd_session_drain(api_key: str | None, api_url: str | None,
             base_key = destination_key(destination)
             fp = (destination.get("_credential_fingerprint")
                   if isinstance(destination, dict) else None)
-            key = (base_key, fp) if base_key is not None else None
+            asserted = (destination.get("org_asserted") is not False
+                        if isinstance(destination, dict) else True)
+            key = (base_key, asserted, fp) if base_key is not None else None
         except Exception:
             key = None
         if key is not None and key in _dest_cache:
@@ -14804,6 +14825,27 @@ def _session_extraction_display(val) -> str:
     return status
 
 
+def _session_read_headers(api_key: str) -> dict[str, str]:
+    """Headers for session READ routes: project org + write-graph target."""
+    headers = {"Authorization": f"Bearer {api_key}"}
+    try:
+        routing = _project_routing_for_capture()
+    except Exception:
+        routing = None
+    if routing is None:
+        return headers
+    try:
+        from tortoise.project_routing import project_routing_headers
+        route_headers = project_routing_headers(routing)
+    except Exception:
+        route_headers = {}
+    route_headers.pop("X-Tortoise-Read-Graphs", None)
+    if getattr(routing, "read_only", False):
+        route_headers.pop("X-Tortoise-Write-Graph", None)
+    headers.update(route_headers)
+    return headers
+
+
 def _cmd_session_list(api_key: str, api_url: str) -> int:
     """GET /v1/sessions — list all sessions."""
     import json as _json, sys as _sys  # noqa: E401, I001
@@ -14813,7 +14855,7 @@ def _cmd_session_list(api_key: str, api_url: str) -> int:
     try:
         req = Request(
             f"{api_url}/v1/sessions",
-            headers={"Authorization": f"Bearer {api_key}"},
+            headers=_session_read_headers(api_key),
         )
         with urlopen(req, timeout=10) as resp:
             data = _json.loads(resp.read())
@@ -14851,7 +14893,7 @@ def _cmd_session_view(args, api_key: str, api_url: str) -> int:
     try:
         req = Request(
             f"{api_url}/v1/sessions/{session_id}",
-            headers={"Authorization": f"Bearer {api_key}"},
+            headers=_session_read_headers(api_key),
         )
         with urlopen(req, timeout=10) as resp:
             data = _json.loads(resp.read())

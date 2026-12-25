@@ -6559,16 +6559,17 @@ def _flush_claimed(
             fp = (meta.get("credential_fingerprint")
                   if isinstance(meta.get("credential_fingerprint"), str)
                   else None)
+            asserted = dest.get("org_asserted") is not False
             group_key = (
                 key,
-                fp if (dest.get("org_id") is None
-                       or dest.get("org_asserted") is False) else None,
+                asserted,
+                fp if (dest.get("org_id") is None or not asserted) else None,
             )
             if group_key not in groups:
                 groups[group_key] = []
                 dest_for_resolver = dict(dest)
-                if group_key[1]:
-                    dest_for_resolver["_credential_fingerprint"] = group_key[1]
+                if group_key[2]:
+                    dest_for_resolver["_credential_fingerprint"] = group_key[2]
                 group_dest[group_key] = dest_for_resolver
             groups[group_key].append(meta)
             plan.append((meta, group_key))

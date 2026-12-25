@@ -604,6 +604,57 @@ def test_destination_credentials_are_scoped_per_endpoint_and_org(monkeypatch):
         dest_a, config={"org_id": ORG_A}) is None
 
 
+def test_inferred_org_destination_requires_matching_credential_fingerprint(monkeypatch):
+    import tortoise.__main__ as cli
+    from tortoise import credential_store
+    from tortoise.capture_spool import key_fingerprint
+
+    fp = key_fingerprint("key-K1")
+    dest = normalize_destination({
+        "endpoint": "https://api.example.test", "org_id": ORG_A,
+        "graph_id": G_A, "org_asserted": False,
+    })
+    dest["_credential_fingerprint"] = fp
+    assert cli._resolve_destination_credential(
+        dest, default_api_key="key-K1", default_api_url="https://api.example.test",
+        config={"org_id": ORG_A}) == "key-K1"
+    # A different credential for the same org must not replay the entry.
+    assert cli._resolve_destination_credential(
+        dest, default_api_key="key-K2", default_api_url="https://api.example.test",
+        config={"org_id": ORG_A}) is None
+    # Nor an OAuth token for the same org.
+    monkeypatch.setattr(credential_store, "load_oauth_token",
+                        lambda endpoint, org_id, **kw: {"access_token": "tok-K2"})
+    assert cli._resolve_destination_credential(
+        dest, config={"org_id": ORG_A}) is None
+    # A missing fingerprint holds rather than adopting any credential.
+    no_fp = {k: v for k, v in dest.items() if k != "_credential_fingerprint"}
+    assert cli._resolve_destination_credential(
+        no_fp, default_api_key="key-K1", default_api_url="https://api.example.test",
+        config={"org_id": ORG_A}) is None
+
+
+def test_session_view_and_list_send_project_routing_headers(
+        tmp_path, monkeypatch):
+    import tortoise.__main__ as cli
+
+    _isolate_cli(monkeypatch, tmp_path)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / ".tortoise.json").write_text(
+        json.dumps({"org": ORG_A, "write_graph": G_A}), encoding="utf-8")
+    monkeypatch.chdir(repo)
+    seen = []
+    monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen_capture(seen, []))
+    assert cli._cmd_session_view(SimpleNamespace(id="s-routed"),
+                                 "key", "https://api.example.test") == 0
+    assert cli._cmd_session_list("key", "https://api.example.test") == 0
+    assert len(seen) == 2
+    for req in seen:
+        assert req["headers"]["x-tortoise-org"] == ORG_A
+        assert req["headers"]["x-tortoise-write-graph"] == G_A
+
+
 def test_drain_skips_cleanly_on_write_graph_null(tmp_path, monkeypatch, capsys):
     import tortoise.__main__ as cli
 

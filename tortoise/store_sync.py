@@ -365,7 +365,9 @@ def run_sweep(
                             base_key = destination_key(destination)
                             fp = (destination.get("_credential_fingerprint")
                                   if isinstance(destination, dict) else None)
-                            key = (base_key, fp) if base_key is not None else None
+                            asserted = (destination.get("org_asserted") is not False
+                                        if isinstance(destination, dict) else True)
+                            key = (base_key, asserted, fp) if base_key is not None else None
                         except Exception:
                             key = None
                         if key is not None and key in _dest_cache:
