@@ -9159,6 +9159,8 @@ def fetch_point_epistemic_state(
     snapshots: dict[str, tuple] | None = None,
     visible_ids: set[str] | frozenset[str] | None = None,
     outcome: dict | None = None,
+    gid_pins: list[tuple[str, int]] | None = None,
+    gid_anchor: tuple[str, str] | None = None,
 ) -> dict[str, dict]:
     """Fetch promoted epistemic state for a batch of Points (#1353 D8/D10).
 
@@ -9203,24 +9205,55 @@ def fetch_point_epistemic_state(
     raised, so the answer is NOT authoritative). An empty map alone cannot tell
     "no applicable rows" apart from "the read failed", which is why this
     distinction is explicit rather than inferred.
+
+    ``gid_pins`` (``[(pid, gid), ...]`` with ``gid_anchor=(label, prop)``) reads
+    pinned nodes by their indexed ``(label, prop)`` anchor plus ``id(n) = gid``
+    and keys the result by the requested ``pid``, so a URL-only Point or a
+    colliding node sharing its canonical string never reads the wrong row.
     """
     if outcome is not None:
         outcome["executed"] = False
         outcome["failed"] = False
-    if not point_ids:
+    pins = [
+        (str(pid), int(gid))
+        for pid, gid in (gid_pins or ())
+        if isinstance(pid, str) and pid and gid is not None
+    ]
+    if not point_ids and not pins:
         return {}
 
     vis = resolve_visible_ids(visible_ids)
     if vis is not None:
         point_ids = [pid for pid in point_ids if is_id_visible(pid, vis)]
-        if not point_ids:
+        pins = [(pid, gid) for pid, gid in pins if is_id_visible(pid, vis)]
+        if not point_ids and not pins:
             return {}
 
     out: dict[str, dict] = {}
     try:
+        if pins:
+            if snapshots is not None:
+                raise ValueError("gid_pins cannot be combined with snapshots")
+            if gid_anchor is None:
+                raise ValueError("gid_pins requires gid_anchor=(label, prop)")
+            anchor_label, anchor_prop = gid_anchor
+            seed = (
+                "UNWIND $gid_pins AS pin "
+                f"MATCH (n:{anchor_label} {{{anchor_prop}: pin.pid}}) "
+                "WHERE id(n) = pin.gid AND n:Point "
+                "WITH pin.pid AS pid, n "
+            )
+            id_column = "pid"
+            params: dict[str, object] = {
+                "gid_pins": [{"pid": pid, "gid": gid} for pid, gid in pins],
+            }
+        else:
+            seed = "MATCH (n:Point) WHERE n.id IN $ids "
+            id_column = "n.id"
+            params = {"ids": point_ids}
         match = (
-            "MATCH (n:Point) WHERE n.id IN $ids "
-            "OPTIONAL MATCH (n)-[:aboutSubject]->(s:Subject) "
+            seed
+            + "OPTIONAL MATCH (n)-[:aboutSubject]->(s:Subject) "
             # #1417: provenance hop via the point's eventId property (the
             # provenance surface) — NOT an aboutEvent edge, which is reserved
             # for content-aboutness (ONTOLOGY §3.4). Legacy aboutEvent-only
@@ -9232,7 +9265,7 @@ def fetch_point_epistemic_state(
             "OPTIONAL MATCH (new:Point)-[r2:CORRECTS]->(n) "
         )
         columns = (
-            "n.id, n.status, "
+            f"{id_column}, n.status, "
             "  n.validFrom, n.validTo, n.expiredAt, "
             "  old.id, old.content, old.createdAt, "
             "  new.id, new.status, new.content, new.createdAt, "
@@ -9283,7 +9316,7 @@ def fetch_point_epistemic_state(
         )
         rows = graph.ro_query(
             match + _decoration_return(columns, snapshots),
-            params={"ids": point_ids},
+            params=params,
             timeout=_DECORATION_TIMEOUT_MS,
         ).result_set
 

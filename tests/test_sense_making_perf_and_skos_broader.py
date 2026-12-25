@@ -2203,6 +2203,115 @@ def test_latest_readings_explicit_anchor_miss_fails_closed(sdk_factory) -> None:
             r.value
             for r in latest_readings(sdk, "anchor-miss-ind", indicator_anchor=("Object", "id"))
         ] == [42.0]
+        # An explicit gid still resolves even when the anchor spelling is unrecognized.
+        ind_gid = sdk._get_proj().g.ro_query(
+            "MATCH (o:Object {id:'anchor-miss-ind'}) RETURN id(o)"
+        ).result_set[0][0]
+        assert [
+            r.value
+            for r in latest_readings(
+                sdk, "anchor-miss-ind",
+                indicator_anchor=("Object", "bogus"), indicator_gid=ind_gid,
+            )
+        ] == [42.0]
+    finally:
+        sdk.close()
+
+
+def test_pinned_why_block_supersession_uses_resolved_gid(sdk_factory) -> None:
+    """Pinned why-block supersession must read the resolved node by gid: a
+    URL-only Point and a hybrid :Point:Object both get their own supersession,
+    never a colliding Point's."""
+    from tortoise.why import assemble_why_blocks
+
+    sdk = sdk_factory()
+    try:
+        u = "https://ex.test/why-ss-url-point"
+        _write(
+            sdk,
+            "CREATE (good:Point {url:$u, content:'URL Point', status:'live', "
+            "  createdAt:'2026-12-10T00:00:00Z'}), "
+            "(oldgood:Point {id:'old-good', content:'Older Good', status:'superseded', "
+            "  createdAt:'2026-12-01T00:00:00Z'}), "
+            "(bad:Point {id:$u, content:'Collider', status:'retracted'}), "
+            "(oldbad:Point {id:'old-bad', content:'Older Bad', status:'superseded'}) "
+            "CREATE (good)-[:CORRECTS]->(oldgood), (bad)-[:CORRECTS]->(oldbad)",
+            {"u": u},
+        )
+        g = sdk._get_proj().g
+        gid = g.ro_query(
+            "MATCH (n:Point {url:$u}) WHERE coalesce(n.id, '') = '' RETURN id(n)",
+            params={"u": u},
+        ).result_set[0][0]
+        blocks = assemble_why_blocks(
+            sdk._get_proj(), [u], node_pins={u: (("Point", "url"), int(gid))},
+        )
+        ss = blocks[u]["supersession"]
+        assert ss["status"] == "live", ss
+        assert ss["supersedes"] == [{"point_id": "old-good", "content_snippet": "Older Good"}], ss
+
+        hyb = "hyb-why-ss"
+        _write(
+            sdk,
+            "CREATE (h:Point:Object {id:$h, objectKind:'core:goal', content:'Hybrid', "
+            "  status:'superseded', createdAt:'2026-12-11T00:00:00Z'}), "
+            "(hold:Point {id:'hyb-old', content:'Hybrid Older', status:'superseded'}) "
+            "CREATE (h)-[:CORRECTS]->(hold)",
+            {"h": hyb},
+        )
+        hgid = g.ro_query(
+            "MATCH (n:Point:Object {id:$h}) RETURN id(n)", params={"h": hyb},
+        ).result_set[0][0]
+        hblocks = assemble_why_blocks(
+            sdk._get_proj(), [hyb], node_pins={hyb: (("Object", "id"), int(hgid))},
+        )
+        hss = hblocks[hyb]["supersession"]
+        assert hss["supersedes"] == [{"point_id": "hyb-old", "content_snippet": "Hybrid Older"}], hss
+    finally:
+        sdk.close()
+
+
+def test_work_children_pin_one_parent_per_id_and_grandchildren_by_gid(sdk_factory) -> None:
+    """_batch_work_children must resolve a parent to ONE canonical node across
+    labels, and work-cascade grandchild expansion must follow the resolved
+    child's gid rather than a colliding id-bearing node."""
+    sdk = sdk_factory()
+    try:
+        u = "https://ex.test/work-cross-label-url"
+        u2 = "https://ex.test/work-grand-url"
+        c_url = "https://ex.test/work-grand-child"
+        _write(
+            sdk,
+            "CREATE (p:Object {url:$u, name:'Parent', objectKind:'core:goal', status:'live'}), "
+            "(pt:Point {url:$u, content:'Colliding Point', status:'live'}), "
+            "(goodc:Object {id:'goodc-only', name:'Good Child', objectKind:'dev:epic', status:'live'}), "
+            "(badc:Object {id:'badc-only', name:'Bad Child', objectKind:'dev:epic', status:'live'}) "
+            "CREATE (p)-[:hasPart]->(goodc), (pt)-[:hasPart]->(badc)",
+            {"u": u},
+        )
+        children = _batch_work_children(
+            sdk._get_proj().g,
+            [u],
+            structural_out={"hasPart"},
+            structural_in=set(),
+        )
+        assert [c["child_id"] for c in children.get(u, [])] == ["goodc-only"]
+
+        _write(
+            sdk,
+            "CREATE (p:Object {url:$u2, name:'Parent2', objectKind:'core:goal', status:'live'}), "
+            "(c:Object {url:$cu, name:'Child Epic', objectKind:'dev:epic', status:'active'}), "
+            "(gc:Object {id:'gc-good', name:'Good Grandchild', objectKind:'dev:epic', status:'active'}), "
+            "(x:Object {id:$cu, name:'Collider Epic', objectKind:'dev:epic', status:'active'}), "
+            "(bad:Object {id:'gc-bad', name:'Bad Grandchild', objectKind:'dev:epic', status:'done'}) "
+            "CREATE (p)-[:hasPart]->(c), (c)-[:hasPart]->(gc), (x)-[:hasPart]->(bad)",
+            {"u2": u2, "cu": c_url},
+        )
+        work = work_cascade_projection(sdk, parent_id=u2, include_drafts=True)
+        items = work.get("items", [])
+        assert len(items) == 1, items
+        progress = items[0]["work_progress"]
+        assert progress["total"] == 1 and progress["done"] == 0, progress
     finally:
         sdk.close()
 

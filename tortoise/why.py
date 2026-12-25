@@ -1547,15 +1547,27 @@ def assemble_why_blocks(
         def _fetch_pin_query(cypher: str, q_pairs: list[dict[str, object]]):
             return g.ro_query(cypher, params={"pairs": q_pairs}).result_set
 
-        _resolved_point_ids = list(dict.fromkeys([
-            *resolved.get("Point", ()),
-            *(
-                str(p["pid"])
-                for (_plabel, _pprop), _pairs in resolved_pins.items()
-                if _plabel == "Point"
-                for p in _pairs
-            ),
-        ]))
+        _unpinned_ss_ids = list(dict.fromkeys(resolved.get("Point", ())))
+        _pinned_ss_buckets = [
+            ((_plabel, _pprop), [
+                (str(p["pid"]), int(p["gid"])) for p in _pairs
+            ])
+            for (_plabel, _pprop), _pairs in resolved_pins.items()
+            if _pairs
+        ]
+
+        def _fetch_supersession_state() -> dict[str, dict]:
+            state: dict[str, dict] = {}
+            if _unpinned_ss_ids:
+                state.update(fetch_point_epistemic_state(
+                    g, _unpinned_ss_ids, visible_ids=vis,
+                ))
+            for _anchor, _pairs in _pinned_ss_buckets:
+                state.update(fetch_point_epistemic_state(
+                    g, [], visible_ids=vis, gid_pins=_pairs, gid_anchor=_anchor,
+                ))
+            return state
+
         _resolved_labels = tuple(dict.fromkeys([
             *resolved.keys(),
             *(_plabel for (_plabel, _pprop) in resolved_pins),
@@ -1591,9 +1603,9 @@ def assemble_why_blocks(
                     if not (compact_non_point and _label not in ("Point", "Object")):
                         _dim_tasks[("assess", _skey)] = _wpool.submit(
                             _fn, _inst(_ASSESSMENTS_CYPHER), _arg)
-                if _resolved_point_ids:
+                if _unpinned_ss_ids or _pinned_ss_buckets:
                     _dim_tasks[("ss", "Point")] = _wpool.submit(
-                        fetch_point_epistemic_state, g, _resolved_point_ids, visible_ids=vis)
+                        _fetch_supersession_state)
 
                 def _resolve_task(key, fallback_fn):
                     fut = _dim_tasks.get(key)
@@ -1641,11 +1653,11 @@ def assemble_why_blocks(
                         )
                     except Exception as e:  # noqa: BLE001, RUF100
                         logger.warning("W4 conflict read failed for %s: %s", _label, e)
-                if _resolved_point_ids:
+                if _unpinned_ss_ids or _pinned_ss_buckets:
                     try:
                         _assemble_supersession(
                             blocks,
-                            _resolve_task(("ss", "Point"), lambda: fetch_point_epistemic_state(g, _resolved_point_ids, visible_ids=vis)),
+                            _resolve_task(("ss", "Point"), _fetch_supersession_state),
                             visible_ids=vis,
                         )
                     except Exception as e:  # noqa: BLE001, RUF100
@@ -1736,13 +1748,11 @@ def assemble_why_blocks(
                 except Exception as e:  # noqa: BLE001, RUF100 — fail-open per label
                     logger.warning("W4 conflict read failed for %s: %s", _label, e)
             # 4. Supersession view — persisted flat state projection.
-            if _resolved_point_ids:
+            if _unpinned_ss_ids or _pinned_ss_buckets:
                 try:
                     _assemble_supersession(
                         blocks,
-                        fetch_point_epistemic_state(
-                            g, _resolved_point_ids, visible_ids=vis,
-                        ),
+                        _fetch_supersession_state(),
                         visible_ids=vis,
                     )
                 except Exception as e:  # noqa: BLE001, RUF100

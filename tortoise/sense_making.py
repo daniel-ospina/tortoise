@@ -6845,7 +6845,15 @@ def _batch_work_children(
     seen_pairs: set[tuple[str, str]] = set()
     work_kinds = _work_kinds_for_registry(registry)
 
-    def _record(pid: str, cid: str, clbls: Sequence[Any], cprops: Mapping[str, Any], pred: str, direction: str | None) -> None:
+    def _record(
+        pid: str,
+        cid: str,
+        clbls: Sequence[Any],
+        cprops: Mapping[str, Any],
+        pred: str,
+        direction: str | None,
+        cgid: Any = None,
+    ) -> None:
         if not pid or not cid or pid == cid:
             return
         if (pid, cid) in seen_pairs:
@@ -6861,6 +6869,7 @@ def _batch_work_children(
         seen_pairs.add((pid, cid))
         by_parent.setdefault(pid, []).append({
             "child_id": cid,
+            "child_gid": int(cgid) if cgid is not None else None,
             "child_labels": list(clbls or []),
             "child_props": props_dict,
             "predicate": pred,
@@ -6871,6 +6880,9 @@ def _batch_work_children(
     child_props_map = _entity_scalar_map(
         "c", extra_fields=_skos_value_fields(caches=caches, registry=registry)
     )
+    # Pin every requested parent to the one canonical eligible node it resolves
+    # to, so a shared url cannot blend a second node's children into its edges.
+    pins: dict[tuple[str, str], list[dict[str, Any]]] = {}
     groups: dict[str, list[str]] = {}
     if parent_groups is not None:
         for label, vals in parent_groups.items():
@@ -6879,16 +6891,24 @@ def _batch_work_children(
             clean = [str(v) for v in vals if isinstance(v, str) and v]
             if clean:
                 groups[label] = clean
-    if not groups:
-        groups = {label: ids for label in _INDEXED_ENTITY_LAYER_LABELS}
-    # Pin every requested parent to the one canonical eligible node it resolves
-    # to, so a shared url cannot blend a second node's children into its edges.
-    pins: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    for label, vals in groups.items():
-        for arm, pairs in _resolve_entity_pins(
-            g, vals, labels=(label,), pinned_nodes=pinned_nodes
-        ).items():
-            pins.setdefault(arm, []).extend(pairs)
+    if groups:
+        # Scope resolution to each id's own label group, but keep at most ONE
+        # pin per pid so a cross-label collision cannot blend two parents.
+        seen_pids: set[str] = set()
+        for label in _INDEXED_ENTITY_LAYER_LABELS:
+            vals = groups.get(label)
+            if not vals:
+                continue
+            for arm, pairs in _resolve_entity_pins(
+                g, vals, labels=(label,), pinned_nodes=pinned_nodes
+            ).items():
+                kept = [p for p in pairs if p["pid"] not in seen_pids]
+                for p in kept:
+                    seen_pids.add(str(p["pid"]))
+                if kept:
+                    pins.setdefault(arm, []).extend(kept)
+    else:
+        pins = _resolve_entity_pins(g, ids, pinned_nodes=pinned_nodes)
     if not pins:
         return by_parent
     work_params: dict[str, Any] = {}
@@ -6908,18 +6928,19 @@ def _batch_work_children(
             "AND coalesce(c.is_operator, false) = false "
             "AND NOT c:Concept AND NOT c:ConceptScheme AND NOT c:Tag AND NOT c:GraphEvent "
             "RETURN pid AS pid, coalesce(c.id, c.eventId, c.url) AS cid, labels(c) AS clbls, "
-            f"{child_props_map} AS cprops, coalesce(r.label, type(r)) AS pred, r.direction AS dir",
+            f"{child_props_map} AS cprops, coalesce(r.label, type(r)) AS pred, r.direction AS dir, "
+            "id(c) AS cgid",
         ),
         params=work_params,
     ).result_set
-    for pid, cid, clbls, cprops, pred, direction in in_rows or ():
+    for pid, cid, clbls, cprops, pred, direction, cgid in in_rows or ():
         if not pid or not cid or direction == "-":
             continue
         if pred not in structural_in:
             continue
         if not _admit_edge(visibility, cid, pid):
             continue
-        _record(str(pid), str(cid), clbls, cprops, str(pred), direction)
+        _record(str(pid), str(cid), clbls, cprops, str(pred), direction, cgid)
 
     # 2. Direct outgoing: (parent)-[r]->(child) for hasPart / decomposesInto / contains / dependsOn
     out_rows = g.ro_query(
@@ -6929,18 +6950,19 @@ def _batch_work_children(
             "AND coalesce(c.is_operator, false) = false "
             "AND NOT c:Concept AND NOT c:ConceptScheme AND NOT c:Tag AND NOT c:GraphEvent "
             "RETURN pid AS pid, coalesce(c.id, c.eventId, c.url) AS cid, labels(c) AS clbls, "
-            f"{child_props_map} AS cprops, coalesce(r.label, type(r)) AS pred, r.direction AS dir",
+            f"{child_props_map} AS cprops, coalesce(r.label, type(r)) AS pred, r.direction AS dir, "
+            "id(c) AS cgid",
         ),
         params=work_params,
     ).result_set
-    for pid, cid, clbls, cprops, pred, direction in out_rows or ():
+    for pid, cid, clbls, cprops, pred, direction, cgid in out_rows or ():
         if not pid or not cid or direction == "-":
             continue
         if pred not in structural_out:
             continue
         if not _admit_edge(visibility, pid, cid):
             continue
-        _record(str(pid), str(cid), clbls, cprops, str(pred), direction)
+        _record(str(pid), str(cid), clbls, cprops, str(pred), direction, cgid)
 
     # 3. Operator-mediated incoming: (child)-[:INPUT {idx:0}]->(op)-[r]->(parent)
     op_in_rows = g.ro_query(
@@ -6953,18 +6975,18 @@ def _batch_work_children(
             "AND NOT c:Concept AND NOT c:ConceptScheme AND NOT c:Tag AND NOT c:GraphEvent "
             "RETURN pid AS pid, coalesce(c.id, c.eventId, c.url) AS cid, labels(c) AS clbls, "
             f"{child_props_map} AS cprops, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
-            "coalesce(op.direction, r.direction, '->') AS dir, op.id AS op_id",
+            "coalesce(op.direction, r.direction, '->') AS dir, op.id AS op_id, id(c) AS cgid",
         ),
         params=work_params,
     ).result_set
-    for pid, cid, clbls, cprops, pred, direction, op_id in op_in_rows or ():
+    for pid, cid, clbls, cprops, pred, direction, op_id, cgid in op_in_rows or ():
         if not pid or not cid or direction == "-":
             continue
         if pred not in structural_in:
             continue
         if not _admit_edge(visibility, cid, pid, operator_id=op_id):
             continue
-        _record(str(pid), str(cid), clbls, cprops, str(pred), direction)
+        _record(str(pid), str(cid), clbls, cprops, str(pred), direction, cgid)
 
     # 4. Operator-mediated outgoing: (parent)-[:INPUT {idx:0}]->(op)-[r]->(child)
     op_out_rows = g.ro_query(
@@ -6977,18 +6999,18 @@ def _batch_work_children(
             "AND NOT c:Concept AND NOT c:ConceptScheme AND NOT c:Tag AND NOT c:GraphEvent "
             "RETURN pid AS pid, coalesce(c.id, c.eventId, c.url) AS cid, labels(c) AS clbls, "
             f"{child_props_map} AS cprops, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
-            "coalesce(op.direction, r.direction, '->') AS dir, op.id AS op_id",
+            "coalesce(op.direction, r.direction, '->') AS dir, op.id AS op_id, id(c) AS cgid",
         ),
         params=work_params,
     ).result_set
-    for pid, cid, clbls, cprops, pred, direction, op_id in op_out_rows or ():
+    for pid, cid, clbls, cprops, pred, direction, op_id, cgid in op_out_rows or ():
         if not pid or not cid or direction == "-":
             continue
         if pred not in structural_out:
             continue
         if not _admit_edge(visibility, pid, cid, operator_id=op_id):
             continue
-        _record(str(pid), str(cid), clbls, cprops, str(pred), direction)
+        _record(str(pid), str(cid), clbls, cprops, str(pred), direction, cgid)
 
     return by_parent
 
@@ -7191,6 +7213,14 @@ def work_cascade_projection(
         )
         page_raw = filtered_children[off : off + cap]
         page_cids = [r["child_id"] for r in page_raw]
+        grand_pins = {
+            rec["child_id"]: (
+                _anchor_for_node(rec["child_labels"], rec["child_props"]),
+                int(rec["child_gid"]),
+            )
+            for rec in page_raw
+            if rec.get("child_gid") is not None
+        }
         grand_map = _batch_work_children(
             g,
             page_cids,
@@ -7202,6 +7232,7 @@ def work_cascade_projection(
             parent_groups=_group_ids_by_layer([
                 (rec["child_id"], rec["child_labels"]) for rec in page_raw
             ]),
+            pinned_nodes=grand_pins or None,
         )
         owners_map = _collect_owners_for_entities(
             g,
