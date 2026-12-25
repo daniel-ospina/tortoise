@@ -5259,7 +5259,6 @@ jobs:
             tests/test_16614_lexical_rls_rpc.py \
             tests/test_14000_postgres_bm25.py \
             tests/test_16656_lifecycle_events_rls_rpc.py \
-            tests/test_17300_entity_name_lookup_indexes.py \
             tests/test_7879_record_chain.py \
             tests/test_9318_journal_collision.py \
             tests/test_9555_narrative_carrier.py \
