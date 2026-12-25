@@ -776,6 +776,25 @@ def _plan_explicit_default(policy: object, *, writes: bool) -> dict | None:
     """Plan an explicit `graph="default"` reference (#9340 + #17317)."""
     bound = _current_graph_id.get()
     org_id = _current_org_id.get()
+    if not bool(getattr(policy, "is_restricted", False)):
+        # #9340: an unrestricted unbound credential's explicit `default` is
+        # the untouched path — no workspace check and no control-plane read.
+        if not bound or bound == _DEFAULT_GRAPH_ID:
+            return None
+        # A bound custom credential still checks whether its bound row IS the
+        # default row (degraded control plane keeps the old fail-closed path).
+        try:
+            rows = reachable_graph_rows(org_id) if org_id and org_id != SELFHOST_ORG_ID else []
+        except Exception:
+            rows = []
+        bound_ns = _current_graph_namespace.get()
+        if any(
+            (r.get("kind") or "") == _DEFAULT_GRAPH_ID
+            and _row_matches_bound_graph(r, bound, bound_ns)
+            for r in rows
+        ):
+            return None
+        raise _retarget_refusal("the workspace default graph")
     rows = _rows_for_target(policy, org_id)
     default_row, default_id = _default_row_and_id(rows, org_id)
     bound_ns = _current_graph_namespace.get()

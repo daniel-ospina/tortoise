@@ -921,3 +921,137 @@ def test_sense_making_visibility_switch_replaces_disjoint_graph_ids():
             assert epv.current_ep_visibility_scope() == frozenset({"d1"})
     finally:
         epv.set_ep_visibility_resolver(prev)
+
+
+# ── Second review follow-ups ──────────────────────────────────────────────
+
+
+def test_plan_explicit_default_unrestricted_skips_control_plane(monkeypatch):
+    policy = normalize_credential_policy({
+        "key_id": "k", "legacy_full_access": True, "scopes": [],
+        "graph_id": None, "read_scope_mode": "legacy", "read_graph_ids": [],
+    })
+
+    def _boom(_org_id):
+        raise RuntimeError("control plane degraded")
+
+    monkeypatch.setattr(mcp_auth, "reachable_graph_rows", _boom)
+    with _policy_context(cred_policy=policy, effective_policy=policy,
+                         graph_id=None):
+        assert mcp_auth.plan_graph_target("default", writes=False) is None
+        assert mcp_auth.plan_graph_target("default", writes=True) is None
+
+
+def test_rest_graph_admin_policy_blocks_bound_manager_sibling_and_packs_put(
+        monkeypatch):
+    from tortoise import hosted_api as ha
+
+    monkeypatch.setattr(ha, "_registry_graph_list", lambda _org: ROWS)
+    bound_manager = {
+        "org_id": ORG, "key_id": "k", "legacy_full_access": False,
+        "scopes": ["team:manage", "graphs:write"], "graph_id": G_A["graph_id"],
+        "read_scope_mode": "legacy", "read_graph_ids": [],
+    }
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(ha._enforce_graph_admin_target_policy(
+            bound_manager, ORG, G_B["graph_id"]))
+    assert excinfo.value.status_code == 403
+    # C6 capture-recovery exception: the workspace default remains reachable.
+    asyncio.run(ha._enforce_graph_admin_target_policy(
+        bound_manager, ORG, "default"))
+
+    async def _org_node(_org_id):
+        return {"org_id": ORG, "status": "active"}
+
+    async def _membership(_user, _org):
+        return {"role": "owner"}
+
+    async def _ns(_org_id, _gid):
+        return G_A["namespace"]
+
+    monkeypatch.setattr(ha, "_org_node", _org_node)
+    monkeypatch.setattr(ha, "_ensure_not_suspended", lambda _o: None)
+    monkeypatch.setattr(ha, "_membership_org", _membership)
+    monkeypatch.setattr(ha, "_resolve_graph_data_namespace", _ns)
+    narrowed = {
+        "org_id": ORG, "key_id": None, "session_user_id": "user-1",
+        "legacy_full_access": True, "scopes": [], "graph_id": None,
+    }
+    from tortoise.key_permissions import intersect_project_narrowing
+    narrowed["_effective_policy"] = intersect_project_narrowing(
+        ha._effective_policy_for_org(narrowed), write_graph=None,
+        write_graph_present=True)
+    with pytest.raises(HTTPException) as excinfo2:
+        asyncio.run(ha._apply_graph_packs_put(
+            G_A["graph_id"], ha.GraphPacksPut(packs=[], expected_revision=0),
+            ORG, narrowed, object()))
+    assert excinfo2.value.status_code == 403
+
+
+def test_graph_packs_read_allows_unrestricted_default_row_without_real_id(
+        monkeypatch):
+    from tortoise import hosted_api as ha
+
+    async def _org_node(_org_id):
+        return {"org_id": ORG, "status": "active"}
+
+    monkeypatch.setattr(ha, "_org_node", _org_node)
+    monkeypatch.setattr(ha, "_ensure_not_suspended", lambda _o: None)
+    monkeypatch.setattr(ha, "_registry_graph_list", lambda _org: ROWS)
+
+    async def _degraded_target(_org_id, _gid):
+        return (f"org_{ORG}", None)
+
+    monkeypatch.setattr(ha, "_resolve_graph_data_target", _degraded_target)
+    monkeypatch.setattr(ha, "_graph_packs_view_for", lambda ns: (
+        {"revision": 0, "configured": False, "namespaces": None}, []))
+    unrestricted = {
+        "org_id": ORG, "key_id": None, "legacy_full_access": True,
+        "scopes": [], "graph_id": None,
+    }
+    payload = asyncio.run(ha._graph_packs_read("default", ORG, unrestricted))
+    assert payload["graph_id"] == "default"
+
+
+def test_provision_graph_rolls_back_on_post_insert_http_refusal(monkeypatch):
+    from tortoise import hosted_api as ha
+    from tortoise import supabase_control as sc
+
+    monkeypatch.setattr(sc, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(sc, "get_control_plane", lambda: object())
+    monkeypatch.setattr(sc, "insert_graph", lambda cp, row: None)
+    monkeypatch.setattr(ha, "_make_sdk", lambda **_kw: object())
+    monkeypatch.setattr(
+        ha, "_org_limits_from_node",
+        lambda org: {"org_id": org["id"], "tier": "pro", "max_graphs": None})
+
+    def _mint_refusal(*_a, **_kw):
+        raise HTTPException(status_code=403, detail="child exceeds issuer")
+
+    monkeypatch.setattr(ha, "_mint_graph_key", _mint_refusal)
+    rolled = []
+    revoked = []
+    monkeypatch.setattr(ha, "_rollback_graph",
+                        lambda org_id, graph: rolled.append((org_id, graph)))
+    monkeypatch.setattr(ha, "_revoke_graph_keys",
+                        lambda org_id, gid: revoked.append((org_id, gid)))
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(ha._provision_graph(
+            {"id": ORG, "tier": "pro", "max_graphs": None},
+            "graph-fail", None, None))
+    assert excinfo.value.status_code == 403
+    assert len(rolled) == 1, rolled
+    assert revoked and revoked[0][0] == ORG, revoked
+
+
+def test_mcp_recording_bound_manager_sibling_graph_denied(tmp_path, monkeypatch):
+    tc, reg, team, gs = _mcp_test_client(tmp_path, monkeypatch, "bound-mgr-mcp")
+    key = reg._apikey_create(
+        team["id"], "bound-mgr", scopes=["team:manage", "graphs:write"],
+        graph_id=gs["a"]["graph_id"])["api_key"]
+    with tc:
+        r, body = _mcp_call(tc, key, "tortoise_graph_set_recording", {
+            "recording": True, "graph_id": gs["b"]["graph_id"]})
+        assert r.status_code == 200, r.text
+        result = (body or {}).get("result") or {}
+        assert result.get("isError") is True, body

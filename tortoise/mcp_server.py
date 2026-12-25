@@ -13394,12 +13394,16 @@ def tortoise_graph_set_recording(recording: bool | None,
         return _SafeError({"error": "Missing team:manage scope — per-graph recording "
                                       "is a team-management setting (mirror of "
                                       "PATCH /v1/graphs/{graph_id})", "status": 403})
-    # #17317 audit: an asymmetric / project-narrowed credential must not flip
-    # recording on a graph outside its write grant via this own-selector tool.
-    # (Legacy graph-bound manager keys keep their documented any-graph rule.)
+    # #17317 audit: an asymmetric / project-narrowed / graph-bound credential
+    # must not flip recording on a graph outside its write grant via this
+    # own-selector tool. The legacy graph-bound manager keeps its documented
+    # default-graph recovery exception (C6 #2302) but not sibling custom graphs.
     _policy = _mcp_auth.current_effective_policy()
     _cred_policy = _mcp_auth.current_credential_policy()
-    if _mcp_auth._current_read_scope_asymmetric.get() or _policy != _cred_policy:
+    _bound_id = (_mcp_auth._current_cred_bound_graph_id.get()
+                 or _current_graph_id.get())
+    _is_asym = _mcp_auth._current_read_scope_asymmetric.get()
+    if _is_asym or _policy != _cred_policy or _bound_id:
         from tortoise.key_permissions import can_write_graph
         _target_real = gid
         if gid == "default" or not (isinstance(gid, str) and gid.startswith("g_")):
@@ -13417,7 +13421,12 @@ def tortoise_graph_set_recording(recording: bool | None,
                              if r.get("graph_id") == gid
                              or r.get("stable_id") == gid), None)
                 _target_real = _mcp_auth._row_real_id(_row) if _row else gid
-        if not can_write_graph(_policy, _target_real):
+        _allowed = can_write_graph(_policy, _target_real)
+        if (not _allowed and gid == "default" and not _is_asym
+                and _bound_id and "team:manage" in set(scopes or [])
+                and "graphs:write" in set(scopes or [])):
+            _allowed = True
+        if not _allowed:
             return _SafeError({
                 "error": ("This credential cannot change recording for that "
                           "graph — it is outside the key's write grant."),

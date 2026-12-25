@@ -41229,6 +41229,16 @@ async def _provision_graph(org: dict, name: str,
             detail=with_limit_contact("API key limit reached. Delete a key or upgrade your plan " "to create more graph keys."),
         ) from None
     except HTTPException:
+        # A refusal raised after the graph row/node landed (e.g. the #17317
+        # child-within-issuer containment check) must still roll back — the
+        # no-orphan invariant applies to every post-insert refusal.
+        if graph is not None:
+            try:  # noqa: SIM105
+                _revoke_graph_keys(org["id"], graph.get("id"))
+            except Exception:
+                pass
+            _rollback_graph(org["id"], graph)
+            graph = None
         raise
     except Exception as e:
         # C4 (#2113) code-review: an AclLayerError (server reachable, real
@@ -41808,10 +41818,26 @@ def _graph_admin_policy_required(key_ctx: dict) -> bool:
     if (key_ctx.get("read_scope_mode", "legacy") != "legacy"
             or bool(key_ctx.get("read_graph_ids") or [])):
         return True
+    return key_ctx.get("graph_id") is not None
+
+
+def _legacy_bound_manager_default_target(
+        key_ctx: dict, graph_id: str) -> bool:
+    """The documented C6 exception: a legacy graph-bound manager key may
+    still target the workspace default graph (capture recovery), but not a
+    sibling custom graph outside its write grant."""
+    if graph_id != "default":
+        return False
     scopes = set(key_ctx.get("scopes") or [])
-    return (key_ctx.get("graph_id") is not None
-            and not key_ctx.get("legacy_full_access")
-            and "graphs:write" not in scopes)
+    return (
+        key_ctx.get("key_id") is not None
+        and key_ctx.get("graph_id") is not None
+        and not key_ctx.get("legacy_full_access")
+        and key_ctx.get("read_scope_mode", "legacy") == "legacy"
+        and not (key_ctx.get("read_graph_ids") or [])
+        and "team:manage" in scopes
+        and "graphs:write" in scopes
+    )
 
 
 async def _enforce_graph_admin_target_policy(
@@ -41831,12 +41857,15 @@ async def _enforce_graph_admin_target_policy(
             target_real_id = resolved
         elif graph_id != "default":
             target_real_id = graph_id
-    if not can_write_graph(policy, target_real_id):
-        raise HTTPException(
-            status_code=403,
-            detail={"error_code": "GRAPH_SCOPE_DENIED",
-                    "message": ("This credential's graph policy does not "
-                                "grant write access to this graph.")})
+    if can_write_graph(policy, target_real_id):
+        return
+    if _legacy_bound_manager_default_target(key_ctx, graph_id):
+        return
+    raise HTTPException(
+        status_code=403,
+        detail={"error_code": "GRAPH_SCOPE_DENIED",
+                "message": ("This credential's graph policy does not "
+                            "grant write access to this graph.")})
 
 
 async def _apply_graph_recording_override(
@@ -42449,7 +42478,8 @@ async def _graph_packs_read(graph_id: str, org_id: str, key_ctx: dict) -> dict:
         raise _scope_denied("graph packs", "graphs:read",
                             "Key lacks graphs:read scope for graph packs.")
     policy = _effective_policy_for_org(key_ctx)
-    if not can_read_graph(policy, real_graph_id):
+    if (getattr(policy, "read_mode", "none") != "all"
+            and not can_read_graph(policy, real_graph_id)):
         raise HTTPException(
             status_code=403,
             detail={"error_code": "GRAPH_SCOPE_DENIED",
@@ -42523,6 +42553,7 @@ async def _apply_graph_packs_put(graph_id: str, body: GraphPacksPut,
             raise HTTPException(
                 status_code=403,
                 detail="Requires owner or admin role in team")
+    await _enforce_graph_admin_target_policy(key_ctx, org_id, graph_id)
 
     namespace = await _resolve_graph_data_namespace(org_id, graph_id)
     if namespace is None:
@@ -43177,6 +43208,7 @@ async def promote_graph(graph_id: str, request: Request, org_id: str,
         if membership is None or membership.get("role") not in ("owner", "admin"):
             raise HTTPException(status_code=403,
                                 detail="Requires owner or admin role in team")
+    await _enforce_graph_admin_target_policy(key_ctx, org_id, graph_id)
     from tortoise.supabase_control import (
         PromoteDefaultGraphError,
         default_graph_id_for,
@@ -43329,6 +43361,7 @@ async def delete_graph(graph_id: str, org_id: str,
         if membership is None or membership.get("role") not in ("owner", "admin"):
             raise HTTPException(status_code=403,
                                 detail="Requires owner or admin role in team")
+    await _enforce_graph_admin_target_policy(key_ctx, org_id, graph_id)
     sdk = _make_sdk(namespace="registry")
     from tortoise.supabase_control import (
         get_control_plane,
