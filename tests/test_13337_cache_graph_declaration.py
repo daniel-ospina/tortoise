@@ -203,9 +203,9 @@ def test_the_control_plane_read_uses_the_SAME_filters_the_ownership_check_does()
     """Two readers of one fact must not disagree about it.
 
     ``hosted_api._assert_graph_owned`` is the shipped ownership read; this pins
-    that the declaration asks the same table with the same two filters, so a
-    namespace can never be resolved for a ``(id, org)`` pair the ownership check
-    would refuse.
+    that the declaration asks the same table with the same filters (id, org,
+    active status), so a namespace can never be resolved for a ``(id, org)`` pair
+    the ownership check would refuse.
 
     ⛔ AGREEMENT ALONE IS NOT ENOUGH — the row needs BOTH halves, and it carries
     both: an EQUIVALENCE (both readers are EXECUTED against one spy and their
@@ -276,7 +276,8 @@ def test_the_control_plane_read_uses_the_SAME_filters_the_ownership_check_does()
     # is named for — is stated independently. Dropping `org_id` from BOTH readers
     # leaves every equality above green; this line is what goes RED.
     assert ownership["filters"] == [("id", "eq", "g_1"),
-                                    ("org_id", "eq", "orgA")]
+                                    ("org_id", "eq", "orgA"),
+                                    ("status", "eq", "active")]
     # …and the TABLE half of the same claim ("the same table") needs its own
     # anchor for the same reason: `"graphs"` → `"graph"` in BOTH readers leaves
     # the equality above green, so only a literal catches that joint edit.

@@ -188,9 +188,15 @@ _RELATED_WORK_KINDS = frozenset({
     "pullrequest", "issue", "workitem", "feature", "component", "plan", "epic", "project",
 })
 
-#: Dense vector similarity floor that can satisfy `:Point` query relevance even
-#: when surface lexical overlap is sparse (paraphrase recall on live hybrid search).
+#: Dense vector similarity floor that can satisfy query relevance even when
+#: surface lexical overlap is sparse (paraphrase recall on live hybrid search).
 _DENSE_RELEVANCE_FLOOR = 0.58
+#: Dense vector similarity corroboration floor (#17309): when hybrid search has
+#: positively measured a dense cosine score on a candidate, lexical coincidence
+#: below this floor (e.g. 'Linux file permissions chmod 600' vs org permissions)
+#: is rejected unless the turn names the entity directly or hits >= 3 specific
+#: subject tokens. Un-embedded rows (`scores.vector is None`) are unaffected.
+_DENSE_CORROBORATION_FLOOR = 0.42
 _LABEL_FOR_ENTITY_TYPE = {
     "point": "Point",
     "object": "Object",
@@ -678,14 +684,34 @@ def _entity_match_details(
     )
     if exact_name:
         return True, total_hits, max(specific_hits, 1), max(lead_specific_hits, 1), max(topic_score, 4)
+
+    # #17309: hybrid dense semantic admission (paraphrase recall) & low-cosine
+    # contradiction guard (hard-negative rejection) on real vector scores.
+    src = hit.get("match_source") or ""
+    vec_sim = _dense_cosine_similarity(hit) if src in ("vector", "rrf", "hybrid") else None
+    if vec_sim is not None and vec_sim >= _DENSE_RELEVANCE_FLOOR:
+        return True, total_hits, max(specific_hits, 1), max(lead_specific_hits, 1), max(topic_score, 4)
+    explicit_vec = _explicit_dense_cosine(hit)
+    if explicit_vec is not None and explicit_vec < _DENSE_CORROBORATION_FLOOR and specific_hits < 3:
+        return False, total_hits, specific_hits, lead_specific_hits, topic_score
+
     if has_specific:
         min_req = 1 if len(specific_window) == 1 else 2
         matched = specific_hits >= 1 and total_hits >= min_req
         if not matched and entity_type == "object" and specific_hits == 1:
             # Evaluate strictly on `content_text` tokens (never `kind_tok`) so an
             # ontological kind name can never masquerade as the sole subject token.
-            title_specific = _significant_tokens(content_text) - _GENERIC_TOPIC_META_TOKENS
-            if len(title_specific) == 1:
+            # Require >= 50% title token coverage (`total_hits * 2 >= len(title_tokens)`)
+            # so concise 2-word standards ('privacy model' -> 1/2) match while
+            # multi-word meta-titled objects ('the storage architecture decision
+            # record' -> 1/4, 'first Goal prompt' -> 1/3) never hijack unrelated turns.
+            title_tokens = _significant_tokens(content_text)
+            title_specific = title_tokens - _GENERIC_TOPIC_META_TOKENS
+            if (
+                len(title_specific) == 1
+                and title_tokens
+                and (total_hits * 2) >= len(title_tokens)
+            ):
                 only_tok = next(iter(title_specific))
                 if only_tok in specific_window and len(only_tok) >= 4:
                     matched = True
@@ -757,6 +783,29 @@ def _kind_local_name(raw_kind: object) -> str:
     return k.split(":", 1)[1] if ":" in k else k
 
 
+def _explicit_dense_cosine(hit: dict) -> float | None:
+    """Return dense cosine similarity ONLY when explicitly present in
+    ``hit["scores"]["vector"]`` on a real search hit (#17309, #17346).
+
+    Accepts ``"fts"`` hits as well when hybrid search backfilled their exact
+    dense cosine similarity against the cached query vector (``n.embedding IS
+    NOT NULL``), restoring monotonicity for embedded FTS-only survivors that
+    missed vector top-K. Unlike ``_dense_cosine_similarity``, never falls back
+    to top-level ``hit["similarity"]`` (which may be a fused RRF score or test
+    stub score) and never reads ``tfidf``, so un-embedded rows (``scores.vector
+    is None``) are unaffected.
+    """
+    src = hit.get("match_source") or ""
+    if src not in ("vector", "rrf", "hybrid", "fts"):
+        return None
+    scores = hit.get("scores")
+    if isinstance(scores, dict):
+        vec = scores.get("vector")
+        if isinstance(vec, (int, float)) and not isinstance(vec, bool):
+            return float(vec)
+    return None
+
+
 def _dense_cosine_similarity(hit: dict) -> float | None:
     """Return real dense cosine similarity when present on a search hit.
 
@@ -808,6 +857,18 @@ def _point_matches_window(
     total_hits, specific_hits, _topic_score, has_specific = _topic_match_stats(
         window_tokens, cand_tokens
     )
+    # Allow strong dense vector semantic matches (real embeddings, never tfidf fallback).
+    src = hit.get("match_source") or ""
+    if src in ("vector", "rrf", "hybrid"):
+        vec_sim = _dense_cosine_similarity(hit)
+        if vec_sim is not None and vec_sim >= _DENSE_RELEVANCE_FLOOR:
+            return True
+    # #17309: reject weak lexical coincidences when hybrid search positively
+    # measured low dense cosine similarity (un-embedded rows have None and pass).
+    if not is_dispute:
+        explicit_vec = _explicit_dense_cosine(hit)
+        if explicit_vec is not None and explicit_vec < _DENSE_CORROBORATION_FLOOR and specific_hits < 3:
+            return False
     if has_specific:
         specific_window = window_tokens - _GENERIC_TOPIC_META_TOKENS
         min_req = 1 if len(specific_window) == 1 else 2
@@ -816,12 +877,6 @@ def _point_matches_window(
     else:
         min_req = 1 if len(window_tokens) <= 2 else 2
         if total_hits >= min_req:
-            return True
-    # Allow strong dense vector semantic matches (real embeddings, never tfidf fallback).
-    src = hit.get("match_source") or ""
-    if src in ("vector", "rrf", "hybrid"):
-        vec_sim = _dense_cosine_similarity(hit)
-        if vec_sim is not None and vec_sim >= _DENSE_RELEVANCE_FLOOR:
             return True
     return False
 
@@ -1568,11 +1623,69 @@ def run_volunteer_pipeline(
                 stage_slot=slot,
             )
 
+        _is_sdk_hybrid = (
+            _search_fn is None
+            or getattr(_search_fn, "__name__", None) == "_tortoise_fts_query"
+        )
+        shared_query_vec_cache: dict = {}
+        if _is_sdk_hybrid:
+            kwargs.setdefault("_query_vec_cache", shared_query_vec_cache)
+            kwargs.setdefault("_score_fts_dense", True)
+            shared_query_vec_cache = kwargs["_query_vec_cache"]
+
+        def _preencode_shared_query_vec() -> None:
+            """Encode the turn query ONCE before parallel Point/Object/Event
+            hybrid legs run (#17309 + #16532) so all three legs share one dense
+            vector with zero duplicate encode latency."""
+            q = stage["query_text"]
+            if not q or not q.strip() or q in shared_query_vec_cache:
+                return
+            try:
+                from . import embed_seam as _embed_seam
+                from .embeddings import EmbeddingModel
+                backing = _embed_seam.resolve_backing()
+                if backing != _embed_seam.BACKING_INPROCESS:
+                    with _embed_seam.query_encode_budget(
+                        _embed_seam.resolve_query_embed_budget_s()
+                    ):
+                        qvec = _embed_seam.encode_query(q)
+                    if qvec is not None:
+                        shared_query_vec_cache[q] = qvec
+                    return
+                skip_cold = bool(kwargs.get("_skip_cold_embed_warmup"))
+                if skip_cold and not EmbeddingModel.loaded():
+                    return
+                if not EmbeddingModel.loaded():
+                    return
+                with _embed_seam.query_encode_budget(
+                    _embed_seam.resolve_query_embed_budget_s()
+                ):
+                    qvec = _embed_seam.encode_query(q)
+                if qvec is not None:
+                    shared_query_vec_cache[q] = qvec
+            except Exception as _pe:  # noqa: BLE001, RUF100 — fail-open; legs encode or degrade normally
+                if type(_pe).__name__ == "QueryEmbedBudgetExceeded":
+                    try:
+                        from .sdk import QUERY_EMBED_BUDGET_EXCEEDED, _QueryVecDeclined
+                        shared_query_vec_cache[q] = _QueryVecDeclined(
+                            QUERY_EMBED_BUDGET_EXCEEDED
+                        )
+                    except Exception:  # noqa: BLE001, RUF100
+                        pass
+                elif type(_pe).__name__ == "_QueryOmitted":
+                    raise
+
         def _run_struct_leg(_etype: str, _kinds_arg: tuple[str, ...], _lim: int) -> list[dict]:
             struct_trace: list[dict] = []
             struct_kwargs = dict(kwargs)
             struct_kwargs["leg_trace"] = struct_trace
-            struct_kwargs["_lexical_only"] = True
+            if _is_sdk_hybrid:
+                # #17309: run hybrid FTS + dense vector on :Object/:Event reusing
+                # the shared query vector; disable only unfiltered structural scans.
+                struct_kwargs["_disable_structural"] = True
+                struct_kwargs["_query_vec_cache"] = shared_query_vec_cache
+            else:
+                struct_kwargs["_lexical_only"] = True
             struct_kwargs["_include_internal_meta"] = True
             struct_kwargs["_kinds"] = _kinds_arg
             try:
@@ -1617,9 +1730,10 @@ def run_volunteer_pipeline(
 
         _remote_parallel = (
             getattr(proj, "_is_embedded", True) is False
-            and (_search_fn is None or getattr(_search_fn, "__name__", None) == "_tortoise_fts_query")
+            and _is_sdk_hybrid
         )
         if _remote_parallel:
+            _preencode_shared_query_vec()
             with ThreadPoolExecutor(max_workers=3) as _pool:
                 def _run_point_leg() -> list[dict]:
                     return [

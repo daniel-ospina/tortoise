@@ -697,3 +697,144 @@ def test_supersede_carries_no_dead_source_version_key(sdk):
     assert "source_version" not in rows[0][0], (
         "the dead `source_version` whitelist entry is carrying again: "
         f"{rows[0][0]}")
+
+
+def test_supersession_never_collapses_two_sided_relations(sdk):
+    """#14894 — a supersede must not collapse a two-sided relation into a
+    self-relation, and must keep independent refutations alive.
+
+    Covers the full relation-shape class in one matrix: operator NAND/IMPL/
+    coherence with new on the opposite side (both directions of which endpoint
+    is old), direct operator-less NAND between old and new both ways, and
+    independent third-party refutations (operator + direct) that must still
+    transfer to the successor. Also asserts the readback the defect was found
+    through — the successor never names itself as its own counterargument, the
+    old point keeps the motivating refutation as provenance, and the successor
+    is not self-penalised by EP.
+    """
+    from tortoise.why import assemble_why_blocks
+
+    proj = sdk._get_proj()
+
+    def gq(cypher, params=None):
+        return proj.g.query(cypher, params=params or {}).result_set
+
+    def setp(pid, alpha, beta):
+        gq("MATCH (n:Point {id:$id}) SET n.confidence=$c, "
+           "n.posterior_alpha=$a, n.posterior_beta=$b",
+           {"id": pid, "a": alpha, "b": beta,
+            "c": round(alpha / (alpha + beta), 4)})
+
+    # Motivating correction: new is the INPUT source refuting old.
+    old = _make_point(sdk, content="Zephyr retention is 30 days")["id"]
+    new = _make_point(sdk, content="Zephyr retention is 90 days, not 30 days")["id"]
+    op_nand = sdk._create_operator("NAND", new, [old], direction="<->")["id"]
+    setp(old, 1.5, 2.5)
+    setp(new, 1.5, 2.5)
+
+    # Operator IMPL where new is the target side and old is the source side.
+    old_src = _make_point(sdk, content="Old implication source")["id"]
+    new_tgt = _make_point(sdk, content="New implication target")["id"]
+    op_impl = sdk._create_operator("IMPL", old_src, [new_tgt],
+                                  direction="->")["id"]
+
+    # Coherence where new is the condition and old the dependent.
+    old_coh = _make_point(sdk, content="Old coherence dependent")["id"]
+    new_coh = _make_point(sdk, content="New coherence condition")["id"]
+    op_coh = sdk._create_operator("coherence", new_coh, [old_coh])["id"]
+
+    # Direct operator-less NAND between old and new, both directions.
+    old_d1 = _make_point(sdk, content="Old direct out")["id"]
+    new_d1 = _make_point(sdk, content="New direct out")["id"]
+    sdk._create_direct_edge("NAND", old_d1, new_d1, direction="->")
+    old_d2 = _make_point(sdk, content="Old direct in")["id"]
+    new_d2 = _make_point(sdk, content="New direct in")["id"]
+    sdk._create_direct_edge("NAND", new_d2, old_d2, direction="->")
+
+    # Independent third-party refutations (C != new) still apply to new.
+    third = _make_point(sdk, kind="evidence",
+                        content="Independent third-party contradiction")["id"]
+    old_ind = _make_point(sdk, content="Old independently refuted")["id"]
+    new_ind = _make_point(sdk, content="New independently refuted")["id"]
+    op_ind = sdk._create_operator("NAND", third, [old_ind],
+                                 direction="->")["id"]
+    old_ind_dir = _make_point(sdk, content="Old direct independently refuted")["id"]
+    new_ind_dir = _make_point(sdk, content="New direct independently refuted")["id"]
+    sdk._create_direct_edge("NAND", third, old_ind_dir, direction="->")
+
+    for _old, _new in (
+        (old, new), (old_src, new_tgt), (old_coh, new_coh),
+        (old_d1, new_d1), (old_d2, new_d2),
+        (old_ind, new_ind), (old_ind_dir, new_ind_dir),
+    ):
+        sdk._supersede_point(_old, _new)
+
+    # Structural invariant: no operator has one logical point in two slots.
+    slot_rows = gq(
+        "MATCH (op:Point) "
+        "WHERE (op.is_operator = true OR op.op_type IS NOT NULL) "
+        "MATCH (op)-[r]-(p) "
+        "WHERE type(r) IN ['IMPL','NAND','hasPart','coherence','INPUT'] "
+        "RETURN op.id, p.id, r.idx")
+    slots = {}
+    for op_id, pid, idx in slot_rows:
+        slots.setdefault(op_id, {}).setdefault(pid, set()).add(idx)
+    for op_id, by_point in slots.items():
+        assert all(len(idxs) == 1 for idxs in by_point.values()), (
+            f"operator {op_id} collapsed two slots onto one point: {by_point}")
+
+    # Motivating correction: old keeps its provenance (typed edge + INPUT);
+    # new is untouched on its slot and has no self-counterargument.
+    assert gq(
+        "MATCH (op:Point {id:$op})-[r]-(p:Point {id:$old}) RETURN count(r)",
+        {"op": op_nand, "old": old})[0][0] == 2
+    block_new = assemble_why_blocks(proj, [new])[new]
+    assert not ((block_new.get("conflicts") or {}).get("nands") or []), (
+        f"successor names itself as a counterargument: {block_new.get('conflicts')}")
+    block_old = assemble_why_blocks(proj, [old])[old]
+    peers_old = {n["point_id"]
+                 for n in (block_old.get("conflicts") or {}).get("nands") or []}
+    assert new in peers_old, (
+        "motivating refutation was not kept as provenance on the prior: "
+        f"{block_old.get('conflicts')}")
+
+    # EP: the successor is not self-penalised — it matches an unrefuted
+    # control claim with the same posterior instead of being pulled down by a
+    # degenerate self-factor.
+    control = _make_point(sdk, content="Unrefuted control claim")["id"]
+    setp(control, 1.5, 2.5)
+    sdk._compute_confidence(anchors=[new, control], max_hops=1,
+                            require_calibration=False)
+    assert sdk._get_point(new).get("confidence") == \
+        sdk._get_point(control).get("confidence"), (
+            "successor confidence was self-penalised: "
+            f"{sdk._get_point(new).get('confidence')} != "
+            f"{sdk._get_point(control).get('confidence')}")
+
+    # IMPL (old as source) and coherence (old as target) also keep old's edges.
+    assert gq(
+        "MATCH (op:Point {id:$op})-[r]-(p:Point {id:$old}) RETURN count(r)",
+        {"op": op_impl, "old": old_src})[0][0] == 2
+    assert gq(
+        "MATCH (op:Point {id:$op})-[r]-(p:Point {id:$old}) RETURN count(r)",
+        {"op": op_coh, "old": old_coh})[0][0] == 2
+
+    # Direct old↔new NAND edges are gone (delete-only, never a self-edge).
+    for _a, _b in ((old_d1, new_d1), (new_d2, old_d2)):
+        assert gq(
+            "MATCH (a:Point {id:$a})-[r:NAND]-(b:Point {id:$b}) "
+            "RETURN count(r)", {"a": _a, "b": _b})[0][0] == 0
+
+    # Independent third-party refutations transferred onto the successors.
+    assert gq(
+        "MATCH (op:Point {id:$op})-[r:NAND]->(p:Point {id:$new}) "
+        "RETURN count(r)", {"op": op_ind, "new": new_ind})[0][0] == 1
+    assert gq(
+        "MATCH (op:Point {id:$op})-[r]-(p:Point {id:$old}) RETURN count(r)",
+        {"op": op_ind, "old": old_ind})[0][0] == 0
+    assert gq(
+        "MATCH (a:Point {id:$a})-[r:NAND]->(b:Point {id:$b}) "
+        "RETURN count(r)", {"a": third, "b": new_ind_dir})[0][0] == 1
+    assert gq(
+        "MATCH (a:Point {id:$a})-[r:NAND]->(b:Point {id:$b}) "
+        "RETURN count(r)", {"a": third, "b": old_ind_dir})[0][0] == 0

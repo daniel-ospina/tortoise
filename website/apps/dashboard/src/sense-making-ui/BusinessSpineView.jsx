@@ -192,6 +192,18 @@ export function BusinessSpineView({
     return set
   }, [traceSourceCard])
 
+  // Hover must not change layout: only a selection may reveal a card hidden
+  // past the column cap or open a collapsed strip (#17262).
+  const selectedTraceIds = useMemo(() => {
+    const card = selectedId ? cardById.get(selectedId) : null
+    if (!card) return null
+    const set = new Set([card.id])
+    for (const nid of card.neighbors || []) {
+      set.add(nid)
+    }
+    return set
+  }, [selectedId, cardById])
+
   const toggleStrip = (stripId) => {
     setExpandedStrips((prev) => ({ ...prev, [stripId]: !prev[stripId] }))
   }
@@ -247,6 +259,9 @@ export function BusinessSpineView({
   const selectedSup = selectedCard?.supersession || null
   const selectedSupBadge = supersessionBadgeForState(selectedSup)
   const selectedCanPromote = Boolean(selectedCard?.capabilities?.can_promote)
+  const selectedRetiredOtherWay = ['archived', 'retracted', 'deprecated', 'outdated'].includes(
+    String(selectedCard?.status || '').toLowerCase(),
+  )
   const selectedNeighbors = useMemo(() => {
     if (!selectedCard || !Array.isArray(selectedCard.neighbors)) return []
     return selectedCard.neighbors
@@ -290,25 +305,27 @@ export function BusinessSpineView({
           </div>
         </div>
 
-        {traceSourceCard && (
-          <div className="sm-spine-trace-bar" role="status" aria-live="polite">
-            <span>
-              Highlighting <strong>{traceSourceCard.name || traceSourceCard.title}</strong>
-              {tracedSpineNeighborCount > 0
-                ? ` and ${tracedSpineNeighborCount} connected ${tracedSpineNeighborCount === 1 ? 'item' : 'items'}`
-                : ' (no direct cross-column links yet)'}
-            </span>
-            {selectedId && (
-              <button
-                type="button"
-                className="sm-chip-btn sm-btn-xs"
-                onClick={() => onSelectCard?.(null)}
-              >
-                Clear selection
-              </button>
+        <div className="sm-spine-trace-bar" data-active={Boolean(traceSourceCard)}>
+          <span role="status">
+            {traceSourceCard && (
+              <>
+                Highlighting <strong>{traceSourceCard.name || traceSourceCard.title}</strong>
+                {tracedSpineNeighborCount > 0
+                  ? ` and ${tracedSpineNeighborCount} connected ${tracedSpineNeighborCount === 1 ? 'item' : 'items'}`
+                  : ' (no direct cross-column links yet)'}
+              </>
             )}
-          </div>
-        )}
+          </span>
+          {traceSourceCard && selectedId && (
+            <button
+              type="button"
+              className="sm-chip-btn sm-btn-xs"
+              onClick={() => onSelectCard?.(null)}
+            >
+              Clear selection
+            </button>
+          )}
+        </div>
 
         {websiteStatus === 'loading' && (
           <div className="sm-card sm-loading-card" role="status">
@@ -393,7 +410,7 @@ export function BusinessSpineView({
                       (card, idx) =>
                         idx < DEFAULT_COLUMN_LIMIT ||
                         card.id === selectedId ||
-                        Boolean(tracedIds && tracedIds.has(card.id)),
+                        Boolean(selectedTraceIds && selectedTraceIds.has(card.id)),
                     )
                 const hiddenCount = Math.max(0, colItems.length - visibleColItems.length)
                 const canCollapse = isExpanded && colItems.length > DEFAULT_COLUMN_LIMIT
@@ -460,7 +477,7 @@ export function BusinessSpineView({
               {strips.map((strip) => {
                 const stripItems = Array.isArray(strip.items) ? strip.items : []
                 const hasTracedItem = Boolean(
-                  tracedIds && stripItems.some((c) => tracedIds.has(c.id)),
+                  selectedTraceIds && stripItems.some((c) => selectedTraceIds.has(c.id)),
                 )
                 const isOpen = Boolean(expandedStrips[strip.id] || hasTracedItem)
                 return (
@@ -638,7 +655,7 @@ export function BusinessSpineView({
                         Replaced by{' '}
                         <strong>{selectedSup.new_title || selectedSup.new_id}</strong>.
                       </p>
-                      {selectedCanPromote && typeof onRestoreSupersession === 'function' && (
+                      {selectedCanPromote && !selectedRetiredOtherWay && typeof onRestoreSupersession === 'function' && (
                         <div className="sm-pill-group">
                           <button
                             type="button"

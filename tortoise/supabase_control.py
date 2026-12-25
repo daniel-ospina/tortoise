@@ -1182,6 +1182,10 @@ def resolve_api_key(cp, token: str) -> dict | None:
     created_by_key_id = None
     legacy_full_access = True
     graph_namespace = None
+    graph_is_default = False
+    tenancy_unreadable = False
+    read_scope_mode = "legacy"
+    read_graph_ids: list[str] = []
 
     # api_keys read (step 1): "enabled" is an additive column
     # (20260813000005, #1148 — dashboard key-login toggle). A schema one
@@ -1206,40 +1210,62 @@ def resolve_api_key(cp, token: str) -> dict | None:
     _API_KEY_ADDITIVE_C1_TIER = [
         "graph_id", "scopes", "delegation_depth", "created_by_key_id",
     ]
+    _API_KEY_READ_SCOPE_TIER = ["read_scope_mode", "read_graph_ids"]
     _API_KEY_BASE_SELECT = ["id", "org_id", "key_prefix", "created_via",
                             "created_by", "expires_at", "revoked_at"]
     try:
         rows = cp.query(
             "api_keys",
-            select=_API_KEY_BASE_SELECT + ["enabled"] + _API_KEY_ADDITIVE_C1_TIER,  # noqa: RUF005
+            select=_API_KEY_BASE_SELECT + ["enabled"] + _API_KEY_ADDITIVE_C1_TIER  # noqa: RUF005
+            + _API_KEY_READ_SCOPE_TIER,
             filters=[("lookup_hash", "eq", h)],
         )
     except Exception as e:
+        if not _is_schema_drift_error(e):
+            raise
         _logger.warning(
-            "api_keys read failed — retrying without additive C1 columns; is "
-            "migration 20260901000001 applied? (%s)", e)
+            "api_keys read failed — retrying without asymmetric read-scope "
+            "columns; is migration 20261225000000 applied? (%s)", e)
         try:
-            # Rung 2: pre-C1 schema (C1 columns absent) — drop only the C1
-            # tier; enabled stays enforced (#1148 gate survives the drift
-            # window).
             rows = cp.query(
-                "api_keys", select=_API_KEY_BASE_SELECT + ["enabled"],  # noqa: RUF005
+                "api_keys",
+                select=_API_KEY_BASE_SELECT + ["enabled"] + _API_KEY_ADDITIVE_C1_TIER,  # noqa: RUF005
                 filters=[("lookup_hash", "eq", h)],
             )
         except Exception as e2:
+            if not _is_schema_drift_error(e2):
+                raise
             _logger.warning(
-                "api_keys read failed — retrying without additive 'enabled'; is "
-                "migration 20260813000005 applied? (%s)", e2)
+                "api_keys read failed — retrying without additive C1 columns; "
+                "is migration 20260901000001 applied? (%s)", e2)
             try:
+                # Rung 3: pre-C1 schema (C1 columns absent) — drop only the
+                # C1 tier; enabled stays enforced (#1148 gate survives the
+                # drift window). Tenancy fields could not be read on this rung,
+                # so mark it: a login exchange must not trust the legacy
+                # defaults during a pre-C1 drift window (#17314).
+                tenancy_unreadable = True
                 rows = cp.query(
-                    "api_keys", select=_API_KEY_BASE_SELECT,
+                    "api_keys", select=_API_KEY_BASE_SELECT + ["enabled"],  # noqa: RUF005
                     filters=[("lookup_hash", "eq", h)],
                 )
             except Exception as e3:
+                if not _is_schema_drift_error(e3):
+                    raise
                 _logger.warning(
-                    "api_keys base-only read failed — fail-closed (missing base "
-                    "column or control-plane outage): %s", e3)
-                raise
+                    "api_keys read failed — retrying without additive 'enabled'; "
+                    "is migration 20260813000005 applied? (%s)", e3)
+                try:
+                    tenancy_unreadable = True
+                    rows = cp.query(
+                        "api_keys", select=_API_KEY_BASE_SELECT,
+                        filters=[("lookup_hash", "eq", h)],
+                    )
+                except Exception as e4:
+                    _logger.warning(
+                        "api_keys base-only read failed — fail-closed (missing base "
+                        "column or control-plane outage): %s", e4)
+                    raise
     if rows:
         row = rows[0]
         if row.get("revoked_at") is not None:
@@ -1266,6 +1292,19 @@ def resolve_api_key(cp, token: str) -> dict | None:
         scopes = row.get("scopes") or []
         delegation_depth = row.get("delegation_depth")
         created_by_key_id = row.get("created_by_key_id")
+        _raw_mode = row.get("read_scope_mode")
+        _raw_ids = row.get("read_graph_ids")
+        if _raw_mode is None:
+            _raw_mode = "legacy"
+        if _raw_ids is None:
+            _raw_ids = []
+        from tortoise.key_permissions import normalize_read_scope_fields
+        try:
+            read_scope_mode, read_graph_ids = normalize_read_scope_fields(
+                _raw_mode, _raw_ids)
+        except ValueError as e_scope:
+            raise RuntimeError(
+                f"api_keys read scope malformed — fail-closed: {e_scope}") from e_scope
         # #8694: a DELEGATED key is authorized by inheritance, so an ancestor
         # that is revoked (or attests nothing) takes this branch down WITH it
         # — at RESOLUTION, not merely out of a listing. This is the gate that
@@ -1338,7 +1377,9 @@ def resolve_api_key(cp, token: str) -> dict | None:
     _dkl = org_row.get("dashboard_key_login")
     _org_ai = org_row.get("auto_inject")
     if graph_id:
-        graph_namespace, graph_auto_inject = _graph_binding_for(cp, org_id, graph_id)
+        graph_namespace, graph_auto_inject, graph_kind = _graph_binding_for(
+            cp, org_id, graph_id)
+        graph_is_default = graph_kind == "default"
         default_graph_id = None
     else:
         _dg_res = default_graph_for_credential(
@@ -1415,6 +1456,15 @@ def resolve_api_key(cp, token: str) -> dict | None:
         "legacy_full_access": legacy_full_access,
         "delegation_depth": delegation_depth,
         "created_by_key_id": created_by_key_id,
+        # #17316 Wave 1A: explicit asymmetric read scope, validated fail-closed.
+        "read_scope_mode": read_scope_mode,
+        "read_graph_ids": read_graph_ids,
+        # #17295/#10084: whether a bound graph is the workspace default, read
+        # from the same graphs row as graph_namespace (no extra I/O).
+        "graph_is_default": graph_is_default,
+        # #17314: True when the C1 additive read rung degraded — tenancy
+        # fields fell back to legacy defaults and must not authorize login.
+        "tenancy_unreadable": tenancy_unreadable,
     }
     # #16700: carry the resolved allowance dimension here, on the auth row read
     # that already selected the tier/entitlement columns. Without it every MCP
@@ -1437,41 +1487,48 @@ def resolve_api_key(cp, token: str) -> dict | None:
     return _limits
 
 
-def _graph_binding_for(cp, org_id: str, graph_id: str | None) -> tuple[str | None, object]:
-    """Resolve ``(namespace, auto_inject)`` for a graph-bound key in ONE read.
+def _graph_binding_for(
+        cp, org_id: str, graph_id: str | None,
+) -> tuple[str | None, object, str | None]:
+    """Resolve ``(namespace, auto_inject, kind)`` for a graph-bound key in ONE read.
 
     On a missing-column schema drift (``20261210000001`` not yet applied),
-    retries once with ``["namespace"]`` only and returns ``(ns, None)``. On
+    retries once without ``auto_inject`` and returns ``(ns, None, kind)``. On
     any non-drift failure (5xx/timeout/connection), returns
-    ``(None, AUTO_INJECT_UNREADABLE)`` so both graph binding and ceiling
+    ``(None, AUTO_INJECT_UNREADABLE, None)`` so both graph binding and ceiling
     enforcement fail closed.
     """
     if not graph_id:
-        return (None, None)
+        return (None, None, None)
     try:
         rows = cp.query(
-            "graphs", select=["namespace", "auto_inject"],
-            filters=[("id", "eq", graph_id), ("org_id", "eq", org_id)],
+            "graphs", select=["namespace", "auto_inject", "kind"],
+            filters=[("id", "eq", graph_id), ("org_id", "eq", org_id),
+                     ("status", "eq", "active")],
         )
     except Exception as e:
         if _is_schema_drift_error(e):
             try:
                 rows = cp.query(
-                    "graphs", select=["namespace"],
-                    filters=[("id", "eq", graph_id), ("org_id", "eq", org_id)],
+                    "graphs", select=["namespace", "kind"],
+                    filters=[("id", "eq", graph_id), ("org_id", "eq", org_id),
+                             ("status", "eq", "active")],
                 )
-                return (rows[0]["namespace"] if rows else None, None)
+                if not rows:
+                    return (None, None, None)
+                return (rows[0]["namespace"], None, rows[0].get("kind"))
             except Exception as e2:
                 _logger.warning(
                     "graphs namespace drift-retry failed — fail-closed: %s", e2)
-                return (None, AUTO_INJECT_UNREADABLE)
+                return (None, AUTO_INJECT_UNREADABLE, None)
         _logger.warning(
             "graphs binding read failed — graph-bound key resolves None "
             "(fail-closed): %s", e)
-        return (None, AUTO_INJECT_UNREADABLE)
+        return (None, AUTO_INJECT_UNREADABLE, None)
     if not rows:
-        return (None, None)
-    return (rows[0]["namespace"], rows[0].get("auto_inject"))
+        return (None, None, None)
+    return (rows[0]["namespace"], rows[0].get("auto_inject"),
+            rows[0].get("kind"))
 
 
 def _graph_namespace_for(cp, org_id: str, graph_id: str | None,
@@ -1479,7 +1536,7 @@ def _graph_namespace_for(cp, org_id: str, graph_id: str | None,
     """Resolve a GRAPH-BOUND key's namespace (C1 #2110)."""
     if not graph_id:
         return default_namespace
-    ns, _ai = _graph_binding_for(cp, org_id, graph_id)
+    ns, _ai, _kind = _graph_binding_for(cp, org_id, graph_id)
     return ns
 
 
@@ -2135,6 +2192,10 @@ class KeyCapRefusal(RuntimeError):
     """
 
 
+class KeyMintValidationError(ValueError, RuntimeError):
+    """Invalid scope/graph input on a ``provision_api_key_v2`` mint (#17316)."""
+
+
 #: RAISE-message substrings → refusal code. The RAISE text is load-bearing
 #: contract (``rpc()`` carries PostgREST's error body `message`), same pattern
 #: as `_RECOVER_ERROR_CODES`.
@@ -2241,6 +2302,55 @@ def mint_provisioned_key(cp, row: dict, *, max_keys: int | None,
     except RuntimeError as e:
         if "provision_api_key: key cap reached" in str(e):
             raise KeyCapRefusal(str(e)) from e
+        raise
+
+
+def mint_provisioned_key_v2(cp, row: dict, *, max_keys: int | None,
+                            cap_slot_credit: int = 0) -> None:
+    """Atomic asymmetric provisioned/rotate mint (``provision_api_key_v2``).
+
+    Mirrors :func:`mint_provisioned_key` but carries and validates the
+    read_scope_mode/read_graph_ids fields in the same transaction/RPC.
+    Raises :class:`KeyCapRefusal` on the serialized cap refusal and
+    :class:`KeyMintValidationError` on invalid scope/graph input.
+    """
+    from tortoise.key_permissions import normalize_read_scope_fields
+
+    raw_mode = row.get("read_scope_mode", "legacy")
+    raw_ids = row.get("read_graph_ids", [])
+    try:
+        mode, ids = normalize_read_scope_fields(raw_mode, raw_ids)
+    except ValueError as e:
+        raise KeyMintValidationError(str(e)) from e
+    try:
+        cp.rpc("provision_api_key_v2", {
+            "p_org_id": row["org_id"],
+            "p_key_id": row["id"],
+            "p_lookup_hash": row["lookup_hash"],
+            "p_key_prefix": row["key_prefix"],
+            "p_created_via": row["created_via"],
+            "p_created_by": row.get("created_by"),
+            "p_created_at": row["created_at"],
+            "p_expires_at": row.get("expires_at"),
+            "p_name": row.get("name"),
+            "p_graph_id": row.get("graph_id"),
+            "p_scopes": row.get("scopes") or [],
+            "p_created_by_key_id": row.get("created_by_key_id"),
+            "p_delegation_depth": row.get("delegation_depth"),
+            "p_max_api_keys": max_keys,
+            "p_cap_slot_credit": cap_slot_credit,
+            "p_read_scope_mode": mode,
+            "p_read_graph_ids": ids,
+        })
+    except RuntimeError as e:
+        msg = str(e)
+        if "provision_api_key_v2: key cap reached" in msg:
+            raise KeyCapRefusal(msg) from e
+        if any(marker in msg for marker in (
+            "invalid read_scope_mode", "read_graph_ids",
+            "graph not found or not active", "read graph not found or not active",
+        )):
+            raise KeyMintValidationError(msg) from e
         raise
 
 
@@ -4977,6 +5087,24 @@ def owned_org_replay_by_name(cp, user_id: str, name: str) -> dict | None:
     return None
 
 
+def _api_keys_query_with_read_scope(cp, cp_select: list[str],
+                                    filters: list[tuple]) -> list[dict]:
+    """api_keys read with the #17316 columns, drift-safe only (never outage-safe)."""
+    full_select = [*cp_select, "read_scope_mode", "read_graph_ids"]
+    try:
+        rows = cp.query("api_keys", select=full_select, filters=filters)
+    except Exception as e:
+        if not _is_schema_drift_error(e):
+            raise
+        rows = cp.query("api_keys", select=list(cp_select), filters=filters)
+    for row in rows:
+        if row.get("read_scope_mode") is None:
+            row["read_scope_mode"] = "legacy"
+        if row.get("read_graph_ids") is None:
+            row["read_graph_ids"] = []
+    return rows
+
+
 def org_api_keys(cp, org_id: str,
                   graph_id: str | None = None) -> list[dict]:
     """ALL api_keys rows for an org (revoked included — the dashboard lists
@@ -4997,11 +5125,7 @@ def org_api_keys(cp, org_id: str,
     filters = [("org_id", "eq", org_id)]
     if graph_id is not None:
         filters.append(("graph_id", "eq", graph_id))
-    rows = cp.query(
-        "api_keys",
-        select=select,
-        filters=filters,
-    )
+    rows = _api_keys_query_with_read_scope(cp, select, filters)
     rows.sort(key=lambda r: r.get("created_at") or "", reverse=True)
     return rows
 
@@ -5019,12 +5143,12 @@ def api_key_by_id(cp, key_id: str) -> dict | None:
     (rotate / revoke / PATCH / replace-own); omitting it would make every row
     look org-owned and silently 403 the whole member lane.
     """
-    rows = cp.query(
-        "api_keys",
-        select=["org_id", "revoked_at", "created_via", "enabled", "name",
-                "scopes", "graph_id", "delegation_depth", "created_by_key_id",
-                "expires_at", "created_by"],
-        filters=[("id", "eq", key_id)],
+    rows = _api_keys_query_with_read_scope(
+        cp,
+        ["org_id", "revoked_at", "created_via", "enabled", "name",
+         "scopes", "graph_id", "delegation_depth", "created_by_key_id",
+         "expires_at", "created_by"],
+        [("id", "eq", key_id)],
     )
     return rows[0] if rows else None
 
@@ -6465,18 +6589,12 @@ def count_graph_keys(cp, org_id: str, graph_id: str) -> int:
     """Active (non-revoked) api_keys bound to a graph — the key_count
     source for GET /v1/graphs (surface 5).
 
-    #2306: only ever called with a CUSTOM graph's row id, so this seam can
-    never match a default-row count and the list short-circuits kind='default'
-    rows to 0 before reaching it. The REASON that short-circuit is still
-    correct after #10025 — when the default row gained a real `graphs.id`
-    instead of the old DERIVED literal 'default' — is not the FK alone: keys
-    are REFUSED a binding to the default graph at admission
-    (`_ensure_graph_exists` refuses `kind == 'default'`), so `api_keys.graph_id`
-    can never hold that row's id and no key row can be counted against it.
-    Org-wide rows (graph_id NULL) are the keys that RESOLVE to the default
-    graph; they are counted nowhere on a graph row (managed on the API-Keys
-    tab) — do NOT special-case it here to count them. #2481: revoked tombstones are
-    excluded — they never consume the org's max_api_keys budget."""
+    #2306 (revised #17295): called with a graph's real ``g_<hex>`` id
+    (``stable_id || graph_id``), including a ``kind='default'`` row. A key
+    bound by real id to the default graph counts on that row; org-wide rows
+    (graph_id NULL) are never counted here; the literal sentinel ``"default"``
+    matches no real row and stays 0. #2481: revoked tombstones are excluded —
+    they never consume the org's max_api_keys budget."""
     rows = cp.query(
         "api_keys", select=["id"],
         filters=[("graph_id", "eq", graph_id), ("org_id", "eq", org_id),

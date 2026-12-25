@@ -363,6 +363,26 @@ class TestResolveApiKey:
         team = resolve_api_key(fake, TOKEN)
         assert team["graph_namespace"] == (
             "team_team-free-001_g_g_abc123def4567890")
+        assert team["graph_is_default"] is False
+
+    def test_c1_graph_bound_default_graph_flag(self, fake):
+        """#17295: a key bound to a kind='default' graphs row resolves
+        graph_is_default True from the same binding read."""
+        fake.tables["organizations"] = [dict(FREE_TEAM)]
+        fake.seed("api_keys", [_key_row(
+            graph_id="g_defrow0000001",
+            scopes=["graphs:read"],
+            delegation_depth=None,
+        )])
+        fake.seed("graphs", [{
+            "id": "g_defrow0000001", "org_id": "team-free-001",
+            "name": "default", "kind": "default",
+            "namespace": "team_team-free-001",
+            "status": "active",
+        }])
+        team = resolve_api_key(fake, TOKEN)
+        assert team["graph_id"] == "g_defrow0000001"
+        assert team["graph_is_default"] is True
 
     def test_c1_drift_safe_pre_c1_schema(self, fake):
         """D3 (#1096): a schema one migration behind (no C1 columns) fails
@@ -380,6 +400,7 @@ class TestResolveApiKey:
         assert team["scopes"] == []
         assert team["delegation_depth"] is None
         assert team["legacy_full_access"] is True
+        assert team["tenancy_unreadable"] is True
 
     def test_c1_drift_preserves_enabled_gate(self):
         """P1 fix: a pre-C1 schema (C1 columns missing, enabled present) must
@@ -3370,25 +3391,11 @@ class TestGraphLifecycleSeam:
                              "g_c2test00000004") == ["k1", "k2"]  # cascade all
 
     def test_count_graph_keys_literal_default_never_matches(self, fake):
-        """#2306 (supabase half of the lane-consistency pin): the default row's
-        key_count is 0 BY CONSTRUCTION — the keys that resolve to the default
-        graph are the TEAM-WIDE rows (graph_id NULL, managed on the API-Keys
-        tab). The pin holds for a stronger reason than it used to: before
-        #10025 the supabase default had no `graphs` row at all (its id was the
-        derived literal 'default', never a graphs.id), so
-        `api_keys.graph_id REFERENCES graphs(id)` refused any binding; #10025
-        mints a `kind='default'` row with a REAL `g_<16hex>` id, so the FK now
-        accepts one and the schema no longer refuses anything. What refuses it
-        is ADMISSION — `_ensure_graph_exists`'s `kind != 'default'` guard
-        (`hosted_api.py`, the `ok = ... and row.get("kind") != "default"` arm)
-        — so no key reaches the default row through any route. ⛔ Do not relax
-        that guard on the strength of the FK: after #10025 it is the only thing
-        refusing the binding. count_graph_keys for 'default' stays 0 with
-        team-wide keys present; even a real kind='default' graphs row
-        (recording-override upsert — its own g_ id) with a raw-bound key is
-        invisible to the literal 'default' count. The list seam (#2306)
-        additionally short-circuits default-kind rows to 0 before any lane
-        count runs."""
+        """#2306 (revised #17295; supabase half of the lane-consistency pin):
+        keys bind by real graph id (`stable_id`), never the literal sentinel
+        'default', so `count_graph_keys(..., 'default')` stays 0 while a
+        kind='default' graphs row's REAL g_<hex> id is counted (and org-wide
+        graph_id-NULL keys remain separate)."""
         self._seed_team(fake)
         fake.seed("api_keys", [
             {"id": "tw1", "org_id": "team-c2-001", "lookup_hash": "h1",

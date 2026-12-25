@@ -805,3 +805,44 @@ class TestMiningJournalOrdering:
         assert proj.g.query(
             "MATCH (e:Event {eventId:'meeting-7951'}) RETURN count(e)"
         ).result_set[0][0] == 1, "mining Event did not survive replay (#7951)"
+
+
+def test_temporal_sweep_isolates_a_refused_candidate(tmp_path, monkeypatch):
+    """One refused temporal candidate must not abort the rest of the sweep."""
+    import tortoise.probabilistic_supersession as ps
+    from tortoise.mining import _evaluate_temporal_candidates
+
+    sdk = TortoiseSDK(db_path=str(tmp_path / "sweep.db"), namespace="sweep")
+    try:
+        g = sdk._get_proj().g
+        dead_target = sdk.create_entity("point", "Already replaced")["node"]["id"]
+        approved_new = sdk.create_entity("point", "Approved replacement")["node"]["id"]
+        ps.approve_and_lock_in_supersession(
+            sdk, dead_target, new_id=approved_new, actor_id="u1"
+        )
+        live_target = sdk.create_entity("point", "Still live")["node"]["id"]
+        dead_cand = sdk.create_entity("point", "Challenger of dead target")["node"]["id"]
+        live_cand = sdk.create_entity("point", "Challenger of live target")["node"]["id"]
+        for cand, target in ((dead_cand, dead_target), (live_cand, live_target)):
+            g.query(
+                "MATCH (n:Point) WHERE n.id = $c SET n.batch_id = 'sweep-batch', "
+                "n.temporal_candidate = true, n.temporal_target_id = $t",
+                params={"c": cand, "t": target},
+            )
+        attempted = []
+        real_eval = ps.evaluate_and_record_supersession
+
+        def _spy(*args, **kwargs):
+            attempted.append((args[1], args[2]))
+            return real_eval(*args, **kwargs)
+
+        monkeypatch.setattr(ps, "evaluate_and_record_supersession", _spy)
+
+        _evaluate_temporal_candidates(g, sdk, "sweep-batch")
+
+        assert (dead_target, dead_cand) in attempted
+        assert (live_target, live_cand) in attempted, (
+            "the candidate after a refused one was never evaluated"
+        )
+    finally:
+        sdk.close()

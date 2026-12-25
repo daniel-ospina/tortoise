@@ -36276,6 +36276,60 @@ class TortoiseSDK:
         for row in edges_result.result_set:
             validate_rel_type(row[1])  # raises ValueError before any mutation
 
+        # #14894: structural supersession invariant — never let a transfer
+        # collapse a two-sided epistemic relation into a degenerate
+        # self-relation. For an operator, a node may occupy only one slot after
+        # supersession: when new_id already sits in another slot (the
+        # motivating-correction shape ``(new)-[:INPUT]->(op)-[:NAND]->(old)``),
+        # or old_id itself spans multiple slots, re-pointing would leave
+        # new_id on both sides (or duplicated) — skip it and leave old's edges
+        # on the superseded prior as provenance (§3.1). Direct operator-less
+        # IMPL/NAND keep their delete-only guard in 2a-DIRECT.
+        def _operator_would_collapse() -> set[str]:
+            _cand_rows = proj.g.query(
+                "MATCH (op:Point)-[r]-(old:Point {id:$old_id}) "
+                "WHERE (op.is_operator = true OR op.op_type IS NOT NULL) "
+                "RETURN DISTINCT op.id",
+                params={"old_id": old_id},
+            ).result_set
+            _cand = {row[0] for row in _cand_rows if isinstance(row[0], str)}
+            if not _cand:
+                return set()
+            _slot_rows = proj.g.query(
+                "MATCH (op:Point) WHERE op.id IN $op_ids "
+                "AND (op.is_operator = true OR op.op_type IS NOT NULL) "
+                "WITH op "
+                "MATCH (op)-[r]-(p) "
+                "WHERE (p.id = $old_id OR p.id = $new_id) "
+                "AND type(r) IN ['IMPL','NAND','hasPart','coherence','INPUT'] "
+                "RETURN op.id, p.id, r.idx, type(r)",
+                params={"op_ids": sorted(_cand), "old_id": old_id,
+                        "new_id": new_id},
+            ).result_set
+            _slots: dict[str, dict[str, set]] = {}
+            _typed_pairs: set[tuple[str, str]] = set()
+            for _op_id, _pid, _idx, _rtype in _slot_rows:
+                _slots.setdefault(_op_id, {}).setdefault(_pid, set()).add(_idx)
+                if _rtype != "INPUT":
+                    _typed_pairs.add((_op_id, _pid))
+
+            def _would_collapse(_op_id: str,
+                                _by_node: dict[str, set]) -> bool:
+                _new_idxs = _by_node.get(new_id, set())
+                if not _new_idxs:
+                    return False
+                if ((_op_id, old_id) not in _typed_pairs
+                        and (_op_id, new_id) not in _typed_pairs):
+                    return False
+                _union = _by_node.get(old_id, set()) | _new_idxs
+                return (0 in _union
+                        and any(_i is not None and _i != 0 for _i in _union))
+            return {
+                _op_id for _op_id, _by_node in _slots.items()
+                if _would_collapse(_op_id, _by_node)
+            }
+        _collapsed_ops = _operator_would_collapse()
+
         # ── #10195: the 2a OPERATOR re-point's override pre-flight (#2351) ──
         # The 2a arm below re-points every canonically-operator
         # ``(op:Point)-[IMPL|NAND {idx}]->(old)`` edge onto the successor with
@@ -36326,7 +36380,8 @@ class TortoiseSDK:
         # judged; a set makes the collection order-independent by construction.
         _repoint_rels: dict[str, set[str]] = {}
         for row in edges_result.result_set:
-            if row[1] in ("IMPL", "NAND") and row[3] != "alreadyDecided":
+            if (row[1] in ("IMPL", "NAND") and row[3] != "alreadyDecided"
+                    and row[0] not in _collapsed_ops):
                 _repoint_rels.setdefault(row[0], set()).add(row[1])
         if _repoint_rels:
             # ONE statement for every affected operator's slots. ``op.op_type``
@@ -37083,7 +37138,8 @@ class TortoiseSDK:
             _sup_transferred = 0
             for _row in edges_result.result_set:
                 _op_lbl = _row[3] if len(_row) > 3 else None
-                if _op_lbl != "alreadyDecided":
+                if (_op_lbl != "alreadyDecided"
+                        and _row[0] not in _collapsed_ops):
                     _sup_transferred += 1
             for _dir_name in ("out", "in"):
                 for _drow in _direct_rows.get(_dir_name, ()):
@@ -37236,6 +37292,16 @@ class TortoiseSDK:
                     op_id, old_id,
                 )
                 continue
+            if op_id in _collapsed_ops:
+                # #14894: re-pointing would give the successor two slots of
+                # this operator (a collapsed two-sided relation). Keep the
+                # provenance edge on the superseded prior instead.
+                _logger.info(
+                    "supersede_point: keeping operator %s edge on superseded "
+                    "point %s — re-pointing to %s would collapse the relation",
+                    op_id, old_id, new_id,
+                )
+                continue
             # Create new edge: operator → new point (same idx preserves
             # source/target position). #6180: MERGE, not CREATE — a caller
             # that pre-wired the shared edge onto the successor (the
@@ -37288,6 +37354,10 @@ class TortoiseSDK:
             rid = row[2]
             op_label = row[3] if len(row) > 3 else None
             if op_label == "alreadyDecided":
+                continue
+            if op_id in _collapsed_ops:
+                # #14894: the mirror rides with its typed edge — both stay on
+                # the superseded prior (see 2a).
                 continue
             # #6180 null-idx leg: the mirror may carry no idx (see 2a) — merge
             # on the bare pattern then, because `{idx:null}` is refused by
@@ -65101,6 +65171,7 @@ class TortoiseSDK:
         # sentinels (so a budget-declined encode refuses every leg once).
         _query_vec_cache: dict[str, list[float] | _QueryVecDeclined] | None = None,
         _disable_structural: bool = False,
+        _score_fts_dense: bool = False,
         pool_size: int | None = None,
         leg_trace: list[dict] | None = None,
         # B6 (#3892): the read-path status sink — one of the four recorded terms
@@ -70080,6 +70151,28 @@ class TortoiseSDK:
                 if data.get("residency") == "faulted-in":
                     point_state[pid] = cold_state(pid)
 
+        # 7.7. Exact dense cosine backfill for embedded FTS-only survivors (#17346)
+        _fts_dense_scores: dict[str, float] = {}
+        if (
+            _score_fts_dense
+            and not _lexical_only
+            and entity_type in ("point", "object", "event")
+            and query_vec is not None
+            and result_ids
+        ):
+            _vec_seen = {vid for vid, _ in raw_results.get("vector", ())}
+            _fts_only_ids = [pid for pid in result_ids if pid not in _vec_seen]
+            if _fts_only_ids:
+                from .search_engine import score_fts_only_dense_similarity
+
+                _fts_dense_scores = score_fts_only_dense_similarity(
+                    graph,
+                    entity_type,
+                    _fts_only_ids,
+                    query_vec,
+                    timeout_ms=entity_timeout.get("timeout"),
+                )
+
         # 8. Build SearchResult objects, filter, and order
         results = []
         for pid in result_ids:
@@ -70150,6 +70243,8 @@ class TortoiseSDK:
                     if vid == pid:
                         scores.vector = vscore
                         break
+            if scores.vector is None and pid in _fts_dense_scores:
+                scores.vector = _fts_dense_scores[pid]
             if "structural" in raw_results:
                 for sid, sscore in raw_results["structural"]:
                     if sid == pid:
@@ -73528,14 +73623,10 @@ class TortoiseSDK:
         and must NOT be reused for the meter — after C3's standalone
         revoke, counting all keys would overcount vs Supabase).
 
-        #2306: only ever call this with a CUSTOM graph's id. The default
-        graph is not key-bindable (no per-graph keys exist — supabase
-        enforces this structurally, and _ensure_graph_exists 404s
-        default-kind mints) — the list seam short-circuits kind='default'
-        rows to 0 BEFORE this meter, so legacy bound-default APIKey nodes
-        (pre-guard mints / raw control-plane writes, graph_id = the
-        default node's real gid) never resurface as a Graphs-tab count;
-        they stay listable + revocable via the unfiltered key list."""
+        #2306 (revised #17295): called with a graph's real g_<hex> id,
+        # including a kind='default' node. Org-wide keys (graph_id absent)
+        # are not counted on any graph row; the literal sentinel "default"
+        # is not a node id and stays 0."""
         reg = self._get_registry()
         rows = reg.query(
             "MATCH (k:APIKey {org_id:$tid, graph_id:$gid}) "
@@ -74197,7 +74288,9 @@ class TortoiseSDK:
                       prefix: str = "tt_",
                       name: str | None = None,
                       created_via: str | None = None,
-                      expires_at: str | None = None) -> dict:
+                      expires_at: str | None = None,
+                      read_scope_mode: str = "legacy",
+                      read_graph_ids: list[str] | None = None) -> dict:
         """Generate an API key for an org.
 
         Stores SHA-256 hash (never plaintext). Plaintext returned once.
@@ -74243,9 +74336,25 @@ class TortoiseSDK:
                     _ESCALATION_SCOPES & set(scopes))) + ".",
             )
 
+        from tortoise.key_permissions import normalize_read_scope_fields
+
+        try:
+            read_scope_mode, read_ids = normalize_read_scope_fields(
+                read_scope_mode,
+                [] if read_graph_ids is None else read_graph_ids,
+            )
+        except ValueError as e:
+            raise ControlPlaneError(str(e)) from e
+        if graph_id == "default":
+            raise ControlPlaneError("graph_id must be a real graph id, not 'default'")
+
         from .supabase_control import is_supabase_enabled
 
         if is_supabase_enabled():
+            if read_scope_mode != "legacy" or read_ids:
+                raise ControlPlaneError(
+                    "asymmetric read_scope fields are not supported on the hosted "
+                    "mint until Wave 2 (#17317)")
             # The hosted control plane's keys live in ``api_keys``, not in the registry:
             # a registry node there is a credential nothing authenticates with, and
             # ``_org_get``'s ``Team`` read would refuse an org that exists. The hosted
@@ -74294,6 +74403,10 @@ class TortoiseSDK:
             extra += ", created_via:$cv"; params["cv"] = created_via  # noqa: E702 (baseline #1503)
         if expires_at is not None:
             extra += ", expires_at:$ea"; params["ea"] = expires_at  # noqa: E702 (baseline #1503)
+        if read_scope_mode != "legacy":
+            extra += ", read_scope_mode:$rsm"; params["rsm"] = read_scope_mode  # noqa: E702 (baseline #1503)
+        if read_ids:
+            extra += ", read_graph_ids:$rgi"; params["rgi"] = read_ids  # noqa: E702 (baseline #1503)
         reg.query(
             "CREATE (k:APIKey {id:$id, org_id:$tid, key_hash:$kh, "
             "key_prefix:$kp, created_by:$cb, created_at:$now"
@@ -74492,19 +74605,35 @@ class TortoiseSDK:
             # lane, which resolves None without failing the hash auth).
             graph_namespace = None
             graph_id = m.get("graph_id")
+            graph_is_default = False
             if graph_id:
                 g_rows = self._get_registry().query(
                     "MATCH (g:Graph {id:$gid, org_id:$tid}) "
-                    "RETURN g.namespace",
+                    "WHERE coalesce(g.status, 'active') = 'active' "
+                    "RETURN g.namespace, g.kind",
                     params={"gid": graph_id, "tid": m["org_id"]},
                 ).result_set
                 graph_namespace = (
                     g_rows[0][0] if (g_rows and g_rows[0][0]) else None)
+                graph_is_default = bool(g_rows and g_rows[0][1] == "default")
+            from tortoise.key_permissions import normalize_read_scope_fields
+            raw_mode = m.get("read_scope_mode", "legacy")
+            raw_ids = m.get("read_graph_ids", [])
+            try:
+                read_scope_mode, read_graph_ids = normalize_read_scope_fields(
+                    raw_mode, raw_ids)
+            except ValueError:
+                # Fail closed: a malformed stored policy rejects the credential,
+                # never degrades to legacy/full.
+                return None
             return {"org_id": m["org_id"], "key_id": m["id"],
                     "graph_id": graph_id,
                     "graph_namespace": graph_namespace,
+                    "graph_is_default": graph_is_default,
                     "delegation_depth": delegation_depth,
                     "scopes": scopes,
+                    "read_scope_mode": read_scope_mode,
+                    "read_graph_ids": read_graph_ids,
                     "legacy_full_access": (delegation_depth is None)
                     and (scopes == []),
                     # #2600: RAW key creator rides the resolved dict (the MCP

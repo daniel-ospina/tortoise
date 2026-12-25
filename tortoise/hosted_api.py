@@ -14818,7 +14818,8 @@ async def _get_current_org_registry(request: Request, token: str) -> dict:
             "AND k.revoked_at IS NULL "
             "AND (k.expires_at IS NULL OR k.expires_at > $now) "
             "RETURN k.org_id, k.id, k.key_hash, k.created_by, "
-            "k.graph_id, k.scopes, k.delegation_depth, k.created_by_key_id",
+            "k.graph_id, k.scopes, k.delegation_depth, k.created_by_key_id, "
+            "k.read_scope_mode, k.read_graph_ids",
             params={"prefix": token[:10], "now": now_iso},
         ).result_set
         if not key_result:
@@ -14826,7 +14827,8 @@ async def _get_current_org_registry(request: Request, token: str) -> dict:
                 "MATCH (k:APIKey) WHERE k.revoked_at IS NULL "
                 "AND (k.expires_at IS NULL OR k.expires_at > $now) "
                 "RETURN k.org_id, k.id, k.key_hash, k.created_by, "
-                "k.graph_id, k.scopes, k.delegation_depth, k.created_by_key_id",
+                "k.graph_id, k.scopes, k.delegation_depth, k.created_by_key_id, "
+                "k.read_scope_mode, k.read_graph_ids",
                 params={"now": now_iso},
             ).result_set
         from tortoise.auth import verify_api_key
@@ -14838,14 +14840,18 @@ async def _get_current_org_registry(request: Request, token: str) -> dict:
         scopes = []
         delegation_depth = None
         created_by_key_id = None
+        raw_read_scope_mode = None
+        raw_read_graph_ids = None
         # key_result already holds the prefix-filtered (+ expiry-filtered, #742)
         # candidate keys from the lookup above — verify each against the token.
-        for k_org_id, k_id, stored_hash, k_created_by, k_gid, k_sc, k_dd, k_cbk in key_result:
+        for (k_org_id, k_id, stored_hash, k_created_by, k_gid, k_sc, k_dd,
+             k_cbk, k_rsm, k_rgi) in key_result:
             if verify_api_key(token, stored_hash):
                 org_id, key_id = k_org_id, k_id
                 created_by = k_created_by
                 graph_id, scopes, delegation_depth, created_by_key_id = (
                     k_gid, k_sc or [], k_dd, k_cbk)
+                raw_read_scope_mode, raw_read_graph_ids = k_rsm, k_rgi
                 break
         # Fallback: legacy provision_tenant keys (key_prefix=org_id[:8])
         # won't match the token[:10] prefix. In that case scan all keys.
@@ -14859,19 +14865,31 @@ async def _get_current_org_registry(request: Request, token: str) -> dict:
                 "MATCH (k:APIKey) WHERE k.revoked_at IS NULL "
                 "AND (k.expires_at IS NULL OR k.expires_at > $now) "
                 "RETURN k.org_id, k.id, k.key_hash, k.created_by, "
-                "k.graph_id, k.scopes, k.delegation_depth, k.created_by_key_id",
+                "k.graph_id, k.scopes, k.delegation_depth, k.created_by_key_id, "
+                "k.read_scope_mode, k.read_graph_ids",
                 params={"now": now_iso},
             ).result_set
-            for k_org_id, k_id, stored_hash, k_created_by, k_gid, k_sc, k_dd, k_cbk in key_result:
+            for (k_org_id, k_id, stored_hash, k_created_by, k_gid, k_sc, k_dd,
+                 k_cbk, k_rsm, k_rgi) in key_result:
                 if verify_api_key(token, stored_hash):
                     org_id, key_id = k_org_id, k_id
                     created_by = k_created_by
                     graph_id, scopes, delegation_depth, created_by_key_id = (
                         k_gid, k_sc or [], k_dd, k_cbk)
+                    raw_read_scope_mode, raw_read_graph_ids = k_rsm, k_rgi
                     break
         if org_id is None:
             await _audit_auth_failure(request, "invalid_key")
             raise HTTPException(status_code=401, detail="Invalid API key")
+        from tortoise.key_permissions import normalize_read_scope_fields
+        try:
+            read_scope_mode, read_graph_ids = normalize_read_scope_fields(
+                raw_read_scope_mode if raw_read_scope_mode is not None else "legacy",
+                raw_read_graph_ids if raw_read_graph_ids is not None else [],
+            )
+        except ValueError:
+            await _audit_auth_failure(request, "invalid_key")
+            raise HTTPException(status_code=401, detail="Invalid API key") from None
         # #8694: a DELEGATED (deleg=0) key holds INHERITED authority, so it is
         # only as live as the key it was minted from — a revoked parent takes
         # the child down with it, AT RESOLUTION (never merely out of a list).
@@ -14974,6 +14992,7 @@ async def _get_current_org_registry(request: Request, token: str) -> dict:
         if graph_id:
             g_rows = sdk._get_registry().query(
                 "MATCH (g:Graph {id:$gid, org_id:$tid}) "
+                "WHERE coalesce(g.status, 'active') = 'active' "
                 "RETURN g.namespace, g.auto_inject",
                 params={"gid": graph_id, "tid": org_id},
             ).result_set
@@ -15065,6 +15084,8 @@ async def _get_current_org_registry(request: Request, token: str) -> dict:
                 "graph_id": graph_id,
                 "graph_namespace": graph_namespace,
                 "scopes": scopes,
+                "read_scope_mode": read_scope_mode,
+                "read_graph_ids": read_graph_ids,
                 "legacy_full_access": legacy_full_access,
                 "delegation_depth": delegation_depth,
                 "created_by_key_id": created_by_key_id}
@@ -15661,6 +15682,41 @@ def _reject_minted_delegated_key(org: dict, surface: str) -> None:
         )
 
 
+def _require_legacy_login_credential(org: dict) -> None:
+    """#17314: only a legacy full-access, unscoped, unbound key may be
+    exchanged for a human session.
+
+    A scoped or graph-bound ``tk_`` key carries less authority than its
+    creator's session; exchanging it would hand a least-privilege credential
+    the creator's full account (delete graphs, mint keys, read other graphs,
+    manage billing). Key login is a legacy/bootstrap path only (ADR-010).
+    A pre-C1 additive-read degrade leaves the tenancy defaults looking legacy,
+    so it is refused too instead of failing open.
+    """
+    if org.get("tenancy_unreadable"):
+        raise HTTPException(
+            status_code=403,
+            detail={"error_code": "KEY_NOT_USER_MINTED",
+                    "message": ("This key's tenancy could not be verified — "
+                                "try again later.")},
+        )
+    if (org.get("delegation_depth") == 0
+            or not org.get("legacy_full_access")
+            or org.get("graph_id") is not None
+            or bool(org.get("scopes"))
+            or org.get("read_scope_mode", "legacy") != "legacy"
+            or bool(org.get("read_graph_ids") or [])):
+        message = (
+            "Minted keys cannot be used to sign in."
+            if org.get("delegation_depth") == 0
+            else "Scoped or graph-bound keys cannot be used to sign in."
+        )
+        raise HTTPException(
+            status_code=403,
+            detail={"error_code": "KEY_NOT_USER_MINTED", "message": message},
+        )
+
+
 def _assert_graph_owned(org: dict, graph_id: str,
                         graph_namespace: str) -> None:
     """C5 #2114 (D-C5-2): the spine's ownership pre-check — a graph-bound
@@ -15682,7 +15738,8 @@ def _assert_graph_owned(org: dict, graph_id: str,
             rows = get_control_plane().query(
                 "graphs", select=["id", "namespace"],
                 filters=[("id", "eq", graph_id),
-                         ("org_id", "eq", org["org_id"])])
+                         ("org_id", "eq", org["org_id"]),
+                         ("status", "eq", "active")])
             if not rows:
                 raise HTTPException(
                     status_code=404,
@@ -15701,6 +15758,7 @@ def _assert_graph_owned(org: dict, graph_id: str,
         # carry the resolved namespace (fail-closed on any drift).
         rows = _make_sdk(namespace="registry")._get_registry().query(
             "MATCH (g:Graph {id:$gid, org_id:$tid}) "
+            "WHERE coalesce(g.status, 'active') = 'active' "
             "RETURN g.namespace",
             params={"gid": graph_id, "tid": org["org_id"]},
         ).result_set
@@ -24318,22 +24376,12 @@ async def _session_login_exchange(
     org_id = org["org_id"]
     created_by = org.get("created_by")
 
-    # C2 (#2111) child-policy guard: a MINTED (deleg=0) key — per-graph or
-    # org-wide — NEVER carries login identity. The /v1/session/login
-    # exchange was designed when the only keys were owner-minted
-    # (holder == creator — exchanging was a no-op privilege); C2's minted
-    # keys exist to be handed to THIRD PARTIES (contractor/agent/customer)
-    # whose access is strictly less than the creator's — allowing the
-    # exchange would let any holder of a dashboard-minted per-graph key
-    # sign in as the OWNER (delete graphs, mint keys, read other graphs,
-    # manage billing). Reject deleg=0 here (KEY_NOT_USER_MINTED class) —
-    # consistent with the create_org_graph deleg=0 → 403 gate.
-    if org.get("delegation_depth") == 0:
-        raise HTTPException(
-            status_code=403,
-            detail={"error_code": "KEY_NOT_USER_MINTED",
-                    "message": "Minted keys cannot be used to sign in."},
-        )
+    # #17314: only an explicitly eligible legacy full-access credential may be
+    # exchanged for a human session. Scoped (deleg NULL + scopes) and
+    # graph-bound keys are rejected too, not just deleg=0 minted children —
+    # exchanging either would widen a least-privilege credential into the
+    # creator's full session.
+    _require_legacy_login_credential(org)
 
     # created_by decision tree: UUID → mint the CREATOR's session; anon/
     # identity (owner-less org) → claim funnel; "api"/NULL/unknown →
@@ -27816,16 +27864,15 @@ def _mint_graph_key(org_id: str, graph_id: str,
 
 
 def _ensure_graph_exists(org_id: str, graph_id: str) -> None:
-    """C3 (#2112): a graph-bound mint references an existing CUSTOM graph.
+    """A graph-bound mint references an existing ACTIVE graph row/node.
 
-    The default graph is bound via an org-wide key (graph_id ABSENT —
-    resolution maps it to the default namespace); there is no per-graph key
-    for the default graph. The literal "default" and the registry default
-    node (kind='default', real gid g_<hex>) are not key-bindable, so both 404
-    here (mirrors delete_graph's kind pre-lookup: a custom graph must be a
-    non-deleted row/node). Since #10025 the supabase default graph DOES have a
-    `kind='default'` `graphs` row with a real id — what refuses a mint against
-    it is the `kind != 'default'` guard below, not the absence of a row."""
+    #10180/#17295: keys bind by the physical graph's real ``g_<hex>`` id
+    (``stable_id`` for a Supabase default row), INCLUDING the
+    ``kind='default'`` graph. The literal ``"default"`` sentinel is not a
+    graph id and stays refused (404); a deleted or non-active row/node is
+    refused too."""
+    if graph_id == "default":
+        raise HTTPException(status_code=404, detail="Unknown graph")
     from tortoise.supabase_control import (
         get_control_plane,
         is_supabase_enabled,
@@ -27836,8 +27883,7 @@ def _ensure_graph_exists(org_id: str, graph_id: str) -> None:
             filters=[("id", "eq", graph_id), ("org_id", "eq", org_id)],
         )
         row = rows[0] if rows else None
-        ok = row is not None and row.get("status") != "deleted" \
-            and row.get("kind") != "default"
+        ok = row is not None and (row.get("status") or "active") == "active"
     else:
         sdk = _make_sdk(namespace="registry")
         rows = sdk._get_registry().query(
@@ -27845,7 +27891,7 @@ def _ensure_graph_exists(org_id: str, graph_id: str) -> None:
             "RETURN g.kind, g.status",
             params={"gid": graph_id, "tid": org_id},
         ).result_set
-        ok = bool(rows) and rows[0][1] != "deleted" and rows[0][0] != "default"
+        ok = bool(rows) and (rows[0][1] or "active") == "active"
     if not ok:
         raise HTTPException(status_code=404, detail="Unknown graph")
 
@@ -28080,7 +28126,8 @@ def _rotatable_key_row(org_id: str, key_id: str) -> dict | None:
     rows = sdk._get_registry().query(
         "MATCH (k:APIKey {id: $id}) RETURN k.org_id, k.name, k.graph_id, "
         "k.scopes, k.delegation_depth, k.created_by_key_id, k.created_via, "
-        "k.expires_at, k.revoked_at, k.created_by",
+        "k.expires_at, k.revoked_at, k.created_by, k.read_scope_mode, "
+        "k.read_graph_ids",
         params={"id": key_id},
     ).result_set
     if not rows:
@@ -28091,6 +28138,8 @@ def _rotatable_key_row(org_id: str, key_id: str) -> dict | None:
         "created_by_key_id": rows[0][5], "created_via": rows[0][6],
         "expires_at": rows[0][7], "revoked_at": rows[0][8],
         "created_by": rows[0][9],
+        "read_scope_mode": rows[0][10] or "legacy",
+        "read_graph_ids": rows[0][11] or [],
     }
 
 
@@ -28255,32 +28304,42 @@ async def create_api_key(request: Request, response: Response, org: dict = Depen
     graph_id = None
     requested_scopes = None
     expires_at = None
+    raw = None
     try:
         raw = await _read_capped_body(request, _BODY_MAX_BYTES, _BODY_413_DETAIL)
-        payload = _json.loads(raw)
-        if isinstance(payload, dict):
-            name = _clean_key_label(payload.get("name"))
-            graph_id = payload.get("graph_id")
-            requested_scopes = payload.get("scopes")
-            expires_at = _validate_mint_expiry(payload)
+        # Truly empty body stays backward-compatible (legacy {} callers); any
+        # non-empty body must be a JSON object — malformed input never
+        # silently degrades to a legacy full-access tt_ mint (#17314).
+        payload = {} if not raw.strip() else _json.loads(raw)
+        if not isinstance(payload, dict):
+            raise HTTPException(
+                status_code=422,
+                detail="Request body must be a JSON object",
+            )
+        name = _clean_key_label(payload.get("name"))
+        graph_id = payload.get("graph_id")
+        requested_scopes = payload.get("scopes")
+        expires_at = _validate_mint_expiry(payload)
     except HTTPException:
         raise
     except Exception:
-        # Legacy-tolerant default: mint bodies are usually `{}` (dashboard/
-        # CLI), so a parse failure of the EMPTY path degrades to the legacy
-        # owner mint, never a failure mode. #2426 code-review P2: a body that
-        # REQUESTED expiry must never silently degrade to a Never key
-        # (fail-open on a security property) — if the raw body hints at the
-        # expiry keys and parsing/validation failed (e.g. a >4300-digit
-        # expires_in trips the json int guard, or malformed JSON), raise 422
-        # instead of minting unbounded.
-        if raw and (b"expires_in" in raw or b"expires_at" in raw):
+        # #2426/#17314: a non-empty malformed body is a 422, never a legacy
+        # full-access mint. Keep the expiry-specific wording when the raw body
+        # requested an expiry (e.g. a >4300-digit int trips the json guard).
+        if raw is None:
+            raise
+        if raw.strip():
+            if b"expires_in" in raw or b"expires_at" in raw:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        "expires_in/expires_at could not be read — send expires_in "
+                        "(1-366 days) or an ISO-8601 expires_at"
+                    ),
+                ) from None
             raise HTTPException(
                 status_code=422,
-                detail=(
-                    "expires_in/expires_at could not be read — send expires_in "
-                    "(1-366 days) or an ISO-8601 expires_at"
-                ),
+                detail="Request body must be a valid JSON object",
             ) from None
         name = None
 
@@ -28658,6 +28717,15 @@ async def rotate_api_key(key_id: str, request: Request, response: Response,
     if row is None:
         raise HTTPException(status_code=404, detail="API key not found")
     _ensure_key_in_pinned_org(org["org_id"], row.get("org_id"), required=True)
+    if (row.get("read_scope_mode", "legacy") != "legacy"
+            or bool(row.get("read_graph_ids") or [])):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Asymmetric read-scope keys cannot be rotated until Wave 2 "
+                "(#17317) ships verbatim read-scope inheritance."
+            ),
+        )
     occupies = await asyncio.to_thread(
         api_key_occupies_slot, org["org_id"], key_id)
     if not occupies:
@@ -28946,6 +29014,8 @@ async def list_api_keys(graph_id: str | None = None,
                     "scopes": row.get("scopes") or [],
                     "delegation_depth": row.get("delegation_depth"),
                     "created_by_key_id": row.get("created_by_key_id"),
+                    "read_scope_mode": row.get("read_scope_mode") or "legacy",
+                    "read_graph_ids": row.get("read_graph_ids") or [],
                     # #2380 (P2): the minting USER (created_by, additive)
                     # rides the rows so owners can identify + revoke legacy
                     # member-minted owner-class keys. created_by_key_id
@@ -28969,7 +29039,7 @@ async def list_api_keys(graph_id: str | None = None,
                     "RETURN k.id, k.key_prefix, k.created_at, k.last_used_at, "
                     "k.revoked_at, k.name, k.created_via, k.expires_at, "
                     "k.graph_id, k.scopes, k.delegation_depth, k.created_by_key_id, "
-                    "k.created_by "
+                    "k.created_by, k.read_scope_mode, k.read_graph_ids "
                     "ORDER BY k.created_at DESC",
                     params={"tid": org["org_id"], "gid": graph_id},
                 ))
@@ -28980,7 +29050,7 @@ async def list_api_keys(graph_id: str | None = None,
                     "RETURN k.id, k.key_prefix, k.created_at, k.last_used_at, k.revoked_at, "
                     "k.name, k.created_via, k.expires_at, "
                     "k.graph_id, k.scopes, k.delegation_depth, k.created_by_key_id, "
-                    "k.created_by "
+                    "k.created_by, k.read_scope_mode, k.read_graph_ids "
                     "ORDER BY k.created_at DESC",
                     params={"tid": org["org_id"]},
                 ))
@@ -29016,6 +29086,8 @@ async def list_api_keys(graph_id: str | None = None,
                 # minted before created_by existed lack the prop → JSON
                 # null, no error.
                 "created_by": row[12],
+                "read_scope_mode": row[13] or "legacy",
+                "read_graph_ids": row[14] or [],
             }
             for row in keys.result_set
         ]
@@ -43842,10 +43914,10 @@ async def list_graphs(org_id: str, user: dict = Depends(get_current_user_graph_l
     status + key_count; point_count dropped (no consumer; a per-row
     data-plane count on every list). Default-first via the seam.
 
-    #2306: the DEFAULT row's key_count is ALWAYS 0 (the default graph has
-    NO per-graph keys — invariant below). The count is only computed for
-    custom rows; the dashboard suppresses the default row's cell and
-    points at the API-Keys tab instead."""
+    #2306 (revised #17295): count active keys bound by each graph's real
+    ``g_<hex>`` id (``stable_id || graph_id``), INCLUDING ``kind='default'``.
+    A row with no real id (the derived literal ``"default"``) stays 0, and
+    org-wide (``graph_id IS NULL``) keys are never counted on a graph row."""
     membership = await _membership_org(user["user_id"], org_id)
     if membership is None:
         raise HTTPException(status_code=403, detail="No membership in team")
@@ -43864,31 +43936,22 @@ async def list_graphs(org_id: str, user: dict = Depends(get_current_user_graph_l
     for g in graphs:
         if g.get("status") == "deleted":
             continue  # tombstones not listed (C2 D5; C7 may add with_deleted)
-        # #2306: the DEFAULT graph has no per-graph keys — its key_count is
-        # ALWAYS 0, in BOTH lanes, so the two lanes can never disagree about
-        # the default row again. Supabase enforces this structurally
-        # (api_keys.graph_id REFERENCES graphs(id): the default row's id is
-        # the DERIVED literal 'default', never a graphs.id, so no api_keys
-        # row can reference it — org-wide rows are graph_id NULL and the
-        # keys that RESOLVE to the default graph are exactly those rows,
-        # managed on the API-Keys tab, never counted on a graph row). The
-        # registry kind='default' node is equally not key-bindable
-        # (_ensure_graph_exists 404s default-kind mints) — counting APIKey
-        # nodes whose graph_id equals its real gid would resurface legacy
-        # bound-default keys (pre-guard mints / raw control-plane writes)
-        # as a number the Graphs tab cannot act on (no per-graph key
-        # surface; canManageGraphKeys is kind-gated). Such legacy rows stay
-        # LISTABLE + REVOCABLE via the unfiltered GET /v1/team/keys (the
-        # API-Keys tab) — that is their management path, not this row.
-        if g.get("kind") == "default":
+        # #2306 (revised #17295): count active keys bound to this graph's
+        # real id (stable_id for a Supabase default row, graph_id otherwise)
+        # in BOTH lanes, including kind='default'. The literal sentinel
+        # "default" is not a bindable id, so a row publishing only that
+        # stays 0; org-wide (graph_id IS NULL) keys remain separate and are
+        # never counted on a graph row.
+        real_id = g.get("stable_id") or g.get("graph_id")
+        if not real_id or real_id == "default":
             key_count = 0
         elif is_supabase_enabled():
             key_count = await _cp_offload(
-                lambda g=g: count_graph_keys(
-                    get_control_plane(), org_id, g["graph_id"]),
+                lambda real_id=real_id: count_graph_keys(
+                    get_control_plane(), org_id, real_id),
                 op="count_graph_keys")
         else:
-            key_count = sdk._graph_active_key_count(org_id, g["graph_id"])
+            key_count = sdk._graph_active_key_count(org_id, real_id)
         out.append({
             "graph_id": g["graph_id"], "name": g["name"],
             # #17260: the second id spelling — a Supabase default row keeps
@@ -50814,6 +50877,7 @@ async def claim_org(request: Request):
     # anon orgs cannot silently turn the claim funnel into a
     # deleg=0-reachable identity-escalation lane.
     _reject_minted_delegated_key(org, "claim")
+    _require_legacy_login_credential(org)
 
     # 5. fail-closed: the resolved org must still be anon (an unclaimed
     #    owner row). First-claim-wins; a claimed org is a 409 even when the
@@ -50950,6 +51014,7 @@ async def claim_email(request: Request, body: ClaimEmailRequest):
     # claim_email resolves outside every deleg gate; safe by the anon-org
     # invariant today, reject minted keys anyway for symmetry.
     _reject_minted_delegated_key(org, "claim")
+    _require_legacy_login_credential(org)
     try:
         anon = await _cp_offload(
             lambda: is_anon_org(cp, org_id), op="is_anon_org")
@@ -51879,6 +51944,15 @@ async def _resolve_replace_target(org_id: str, key_id: str,
             status_code=409,
             detail=("API key is no longer active — replace requires a live, "
                     "unexpired session key; mint a new one instead"),
+        )
+    if (row.get("read_scope_mode", "legacy") != "legacy"
+            or bool(row.get("read_graph_ids") or [])):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Asymmetric read-scope keys cannot be replaced until Wave 2 "
+                "(#17317) ships verbatim read-scope inheritance."
+            ),
         )
     return row
 

@@ -2700,6 +2700,21 @@ def _cursor_home_isolation(monkeypatch):
     yield
 
 
+# ── #17287: ambient GROK_HOME isolation ───────────────────────────────────
+# `hook_install.grok_home()` honors `$GROK_HOME` for the Cursor companion
+# registration (`$GROK_HOME/hooks/tortoise.json`), so a developer/CI/operator
+# machine that exports it would send every direct `install_capture("cursor",
+# home=...)` — and every cursor test in the suite — into the REAL `$GROK_HOME`.
+# Cleared per test so no cursor test can mutate the machine it runs on; the
+# sentinel is what the guard test in test_cursor_capture_hook.py reads to prove
+# the scrub ran.
+@pytest.fixture(autouse=True)
+def _grok_home_isolation(monkeypatch):
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    monkeypatch.setenv("TORTOISE_TEST_GROK_HOME_SCRUBBED", "1")
+    yield
+
+
 @pytest.fixture(autouse=True)
 def _disable_embedder_autowarmup(monkeypatch):
     """#2952: keep the engine-init embedder warm-up out of the test suite.

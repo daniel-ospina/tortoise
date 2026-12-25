@@ -4,26 +4,21 @@
 // expressed as a pure function lives HERE so it is testable.
 //
 // Contract notes (server, verified on 0fa70742):
-// - GET /v1/graphs rows: {graph_id, name, kind: 'default'|'custom',
-//   status, key_count, recording}. The DEFAULT graph is the team's
-//   original namespace — it has NO per-graph keys: `_ensure_graph_exists`
-//   hard-404s default-kind nodes ("there is no per-graph key for the
-//   default graph") and its keys are the TEAM-WIDE rows (graph_id NULL,
-//   managed on the API Keys tab). So the [Keys] panel applies to CUSTOM
-//   graphs only — mirror the [Delete] lock on kind==='default' rows.
-//   #2306: the default row's key_count is 0 in BOTH lanes (the server
-//   short-circuits default-kind rows before any lane count — the supabase
-//   FK makes a bound-default row structurally impossible and the registry
-//   lane must not count legacy bound-default APIKey nodes against the
-//   default node's real gid). The Graphs tab therefore SUPPRESSES the
-//   numeric cell on default rows and points at the API Keys tab instead of
-//   showing a number it cannot act on (canManageGraphKeys is kind-gated).
-//   Legacy bound-default keys (registry pre-guard mints / raw writes) stay
-//   listable + revocable on the API Keys tab's unfiltered list.
+// - GET /v1/graphs rows: {graph_id, stable_id, name, kind:
+//   'default'|'custom', status, key_count, recording}. #17295: a graph-bound
+//   key uses the row's real g_<hex> id (stable_id || graph_id), INCLUDING the
+//   kind='default' row; the literal "default" sentinel is still not bindable.
+//   #2306 (revised #17295): the default row's key_count counts active keys
+//   bound to its real g_<hex> id (stable_id), in BOTH lanes. The numeric cell
+//   is suppressed only for a row with no bindable real id (the derived
+//   literal 'default' sentinel) — its keys live on the API Keys tab. Real-ID
+//   bindings, including on a kind='default' row, are listable + manageable
+//   through the per-graph [Keys] panel using stable_id || graph_id.
 // - POST /v1/team/keys {graph_id, scopes, name?} session mint: owner-class
-//   scoped mint for an EXISTING custom graph; per-graph keys require >=1
-//   explicit scope (422 otherwise); unknown/default graph 404s. Dashboard
-//   sends the data-plane pair ['graphs:read','graphs:write'].
+//   scoped mint for an EXISTING active graph (including the default graph
+//   by its real g_<hex> id); per-graph keys require >=1 explicit scope (422
+//   otherwise); unknown graph or literal "default" 404s. Dashboard sends
+//   the data-plane pair ['graphs:read','graphs:write'].
 // - GET /v1/team/keys?graph_id=… server-side filter (per-graph panel).
 // - DELETE /v1/graphs/{graph_id}: the default graph 403s (delete locked);
 //   tier caps (product/pricing.json): free=1 / solo=2 / pro+team null (∞)
@@ -317,24 +312,26 @@ export function graphsMeter(rows, cap) {
   return { used, cap, label: `${used}/${cap} graphs used` }
 }
 
-// The [Keys] panel applies to CUSTOM graphs only — the default graph's
-// keys are the team-wide rows (graph_id NULL) managed on the API Keys tab;
-// `_ensure_graph_exists` 404s default-kind nodes (P1-1 review fix).
-export function canManageGraphKeys(g) {
-  if (!g) return false
-  return g.kind !== 'default'
+// The real id an API call must use for a graph row: stable_id when present
+// (a Supabase default row publishes graph_id="default"), else graph_id.
+// The literal "default" sentinel is not bindable and returns null here.
+export function graphKeyApiId(g) {
+  if (!g) return null
+  const id = g.stable_id || g.graph_id
+  return id && id !== 'default' ? id : null
 }
 
-// #2306: the default row's Keys cell NEVER renders a numeric count. The
-// server reports key_count 0 for it in both lanes (no per-graph keys exist
-// for the default graph) — and the supabase lane's old always-0 cell and the
-// registry lane's bound-default "1" both communicated nothing actionable.
-// Suppress the number on default rows and render the API-Keys-tab
-// affordance instead (its keys — the team-wide graph_id-NULL rows — are
-// managed there). Any legacy bound-default count the server might still
-// send must never render on a row the UI cannot act on.
+// Per-graph key management applies to every graph with a real bindable id
+// (including the default graph's real g_<hex> row since #17295).
+export function canManageGraphKeys(g) {
+  return !!graphKeyApiId(g)
+}
+
+// #2306 (revised #17295): only a row with no real bindable id (the derived
+// literal 'default' sentinel) suppresses its Keys cell; every real graph row
+// — default included — reports its active real-ID-bound key count.
 export function graphKeysSuppressed(g) {
-  return !g || isDefaultGraph(g)
+  return !graphKeyApiId(g)
 }
 
 // Per-graph key mint body (session scoped mint). Scopes ride the body so a

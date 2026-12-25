@@ -416,6 +416,34 @@ class _GuardedExtraction:
                 self.report(pid)
 
 
+def _evaluate_temporal_candidates(graph: Any, sdk: Any, batch_id: str) -> None:
+    """Evaluate probabilistic supersession for this batch's temporal candidates.
+
+    One refused candidate (e.g. a target that is already superseded) must not
+    abort the rest of the sweep.
+    """
+    from .probabilistic_supersession import evaluate_and_record_supersession
+
+    rows = graph.ro_query(
+        "MATCH (n:Point) WHERE n.batch_id = $bid "
+        "AND n.temporal_candidate = true AND n.temporal_target_id IS NOT NULL "
+        "RETURN n.id, n.temporal_target_id",
+        params={"bid": batch_id},
+    ).result_set
+    for cand_id, target_id in rows:
+        if not (cand_id and target_id):
+            continue
+        try:
+            evaluate_and_record_supersession(
+                sdk, str(target_id), str(cand_id), label="Point",
+            )
+        except ValueError:
+            logger.warning(
+                "skipping temporal candidate %s -> %s",
+                target_id, cand_id, exc_info=True,
+            )
+
+
 class ConversationMiner:
     """Mine conversation transcripts → Points + Operators + EventRecorded events.
 
@@ -732,22 +760,11 @@ class ConversationMiner:
         verdict_sweep_error = None
         if api.projection is not None and point_ids and sdk is not None:
             try:
-                from .probabilistic_supersession import evaluate_and_record_supersession
                 from .review_verdicts import VerdictLayer
                 verdict_sweep = VerdictLayer(sdk).sweep(batch_id=batch_id)
                 # #16672 (Wave 2C.2): evaluate probabilistic 3-band supersession
                 # for temporal replacement candidates in this batch.
-                _tc_rows = api.projection.g.ro_query(
-                    "MATCH (n:Point) WHERE n.batch_id = $bid "
-                    "AND n.temporal_candidate = true AND n.temporal_target_id IS NOT NULL "
-                    "RETURN n.id, n.temporal_target_id",
-                    params={"bid": batch_id},
-                ).result_set
-                for _cand_id, _target_id in _tc_rows:
-                    if _cand_id and _target_id:
-                        evaluate_and_record_supersession(
-                            sdk, str(_target_id), str(_cand_id), label="Point",
-                        )
+                _evaluate_temporal_candidates(api.projection.g, sdk, batch_id)
             except Exception as exc:
                 # Surface it like the W-2 dedup block does (:337): a sweep that
                 # never ran must not be indistinguishable from "queued nothing".

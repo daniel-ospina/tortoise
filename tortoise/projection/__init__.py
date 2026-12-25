@@ -20060,13 +20060,6 @@ class FalkorProjection(
                         "MATCH (n:Point {id:$id}) SET n.status = 'live'",
                         params={"id": _ujm_id})
 
-        # fold_seq[old_id] = journal seq of the id's surviving supersede fold
-        # (pass-2b re-point discriminator; bound to the supersede-kind
-        # survivor so a mixed invalidate→supersede never binds the invalidate
-        # seq — invalidate transfers no edges).
-        fold_seq: dict[str, int] = {
-            ev["id"]: s for s, ev in supersede_last.values()}
-
         # Pass 1b tail: restore :Batch marker nodes AND the Point.batch_id
         # enforcement links from the pre-wipe snapshot (#990) — quarantine
         # locks survive rebuilds, and promote_point still sees them.
@@ -20977,13 +20970,12 @@ class FalkorProjection(
         # (shared _upsert_point_edges — single source of truth with apply, #330).
         # Journal-order maps for the pass-2b re-point (order-faithful
         # trailing sweep): operator_created_seq[op_id] = index of the
-        # operator's OperatorAdded event in the journal; fold_seq[old_id] =
-        # index of the surviving PointSuperseded event (built by the pass-1b
-        # sweep above — the raw enumerate-time fold_seq was deleted in #2488:
-        # pass-2b must bind to the pre-filtered supersede-kind SURVIVOR, or a
-        # pre-recreate supersede dropped by the survivor filter leaves a raw
-        # entry whose .get(oid) fold_seq=None — the `op_seq > fseq` guard
-        # would silently disable → ghost re-point of the fresh incarnation).
+        # operator's OperatorAdded event in the journal. pass-2b's re-point
+        # discriminator binds to the pre-filtered supersede-kind SURVIVOR
+        # (supersede_last); a pre-recreate supersede dropped by the survivor
+        # filter must not leave a raw entry whose fold seq is absent — the
+        # `op_seq > fseq` guard would silently disable → ghost re-point of
+        # the fresh incarnation.
         # An operator whose creation PREDATES the supersede is the
         # live-transferred set; one created AFTER it legitimately keeps its
         # terminal link (create_operator has no terminal guard) — the
@@ -21816,7 +21808,7 @@ class FalkorProjection(
         # direct edges lost on rebuild. #8722 replays both in ONE seq-ordered
         # stream, so neither leg has a fixed position relative to the other
         # (see ``direct_edge_replay`` and the note at the stream itself).
-        # #2488: succ/repoint/fold_seq bind to the supersede-kind SURVIVOR
+        # #2488: succ/repoint bind to the supersede-kind SURVIVOR
         # subset (supersede_last — post-recreate, last-per-id) of the one
         # pre-filtered deferred list. A PointInvalidated survivor is NOT a
         # re-point source (invalidate transfers no edges); binding a mixed
@@ -21938,7 +21930,7 @@ class FalkorProjection(
             # ``succ`` is built from the #2488 SURVIVOR-filtered supersede set,
             # so a supersede whose id is later RE-CREATED is dropped from it
             # while its ``DirectEdgeRepoint`` descriptor is not gated on the
-            # same fold_seq — so for an id-REUSING producer this fold and the
+            # same fold set — so for an id-REUSING producer this fold and the
             # repoint leg could both fire and leave two edges where live has
             # one. It is not closed here because no public API can construct
             # the trigger (nothing in ``create_point``/``ingest`` accepts a
@@ -22139,145 +22131,167 @@ class FalkorProjection(
                         params={"a": src, "b": tgt, "attrs": attrs},
                     )
             if supersede_last:
-                # Collect per-fold operator-edge rows + validate rel types
-                # BEFORE any mutation (#329 collect-then-mutate pattern).
-                # Order-faithful discriminator: an operator whose
-                # OperatorAdded seq PREDATES the PointSuperseded seq is the
-                # live-transferred set (its edge existed at supersede time);
-                # an operator created AFTER the supersede (seq > fold_seq)
-                # legitimately keeps its terminal link (create_operator has
-                # no terminal guard) — skip. Re-point targets the FINAL
-                # live successor (transitive chain resolution), so folds
-                # stay order-independent (#2249).
-                repoints: list[tuple] = []  # (op_id, rel_type, idx, rid, old_id, new_id, op_label)
-                # #6180: the reverse INPUT mirrors re-point too, one row per
-                # `(old)-[:INPUT]->(op)` edge, same discriminator/carve-outs as
-                # the typed leg. Driven by the INPUT edges themselves so the
-                # replay mirrors live `supersede_point`'s 2a-INPUT loop exactly.
-                input_repoints: list[tuple] = []  # (op_id, idx, rid, old_id, new_id, op_label)
-                for _, ev in supersede_last.values():
-                    oid = ev.get("id")
-                    if not isinstance(oid, str):
+                def _op_would_collapse(
+                        _op_id: str, _oid: str, _nid: str,
+                        _by_node: dict[str, set],
+                        _typed_pairs: set[tuple[str, str]]) -> bool:
+                    _new_idxs = _by_node.get(_nid, set())
+                    if not _new_idxs:
+                        return False
+                    if ((_op_id, _oid) not in _typed_pairs
+                            and (_op_id, _nid) not in _typed_pairs):
+                        return False
+                    _union = _by_node.get(_oid, set()) | _new_idxs
+                    return (0 in _union
+                            and any(_i is not None and _i != 0
+                                    for _i in _union))
+
+                # #2423 + #14894: replay operator edges HOP-BY-HOP in journal
+                # order with the SAME collapse guard as live's 2a / 2a-INPUT.
+                # When moving old→new would leave new_id occupying more than
+                # one slot of the operator (the motivating-correction shape),
+                # keep old's edges on the superseded prior as provenance
+                # instead of re-pointing them (§3.1). Hop-by-hop — not
+                # _final — is load-bearing: a fold skipped at one hop leaves
+                # the edge on the intermediate prior where a later hop sees
+                # only the other slot; resolving every fold to _final would
+                # re-point it anyway and diverge from live.
+                for _hseq, _hev in sorted(
+                        supersede_last.values(), key=lambda _item: _item[0]):
+                    oid = _hev.get("id")
+                    nid = _hev.get("new_id")
+                    if not isinstance(oid, str) or not isinstance(nid, str):
                         continue
-                    final_id = _final(oid)
-                    if final_id == oid:
+                    if oid == nid:
                         continue
-                    fseq = fold_seq.get(oid)
                     # ⛔ The CANONICAL operator population, not ``is_operator``
                     # alone — the same disjunction the live 2a leg reads (#10418
-                    # review P3). A narrow ``{is_operator:true}`` here mirrored
-                    # the predicate live used BEFORE #10418, so a node that lost
-                    # the boolean flag (legacy / migrated — the shape
-                    # ``graph-scripts/backfill_is_operator.py`` exists for) was
-                    # re-pointed by the live supersede and then left stranded at
-                    # the dead prior by the replay, which moved it back.
-                    rows = self.g.query(
+                    # review P3).
+                    typed_rows = self.g.query(
                         "MATCH (op:Point)-[r]->(old:Point {id:$id}) "
                         "WHERE (op.is_operator = true OR op.op_type IS NOT NULL) "
                         "RETURN op.id, type(r), r.idx, ID(r), op.label",
                         params={"id": oid},
                     ).result_set
-                    for row in rows:
-                        # r.idx may be null (e.g. mitigate_operator's
-                        # idx-less edges) — a null idx canNOT ride an `{idx}`
-                        # pattern (`MERGE {idx:null}` is refused, and
-                        # `MATCH {idx:null}` never matches), so the legs below
-                        # merge on the bare pattern and delete by ID.
-                        # Validate ONLY the rel type here.
-                        validate_rel_type(row[1])
-                        op_seq = operator_created_seq.get(row[0])
-                        if op_seq is not None and fseq is not None \
-                                and op_seq > fseq:
-                            continue  # operator postdates the supersede
-                        repoints.append(
-                            (row[0], row[1], row[2], row[3], oid, final_id,
-                             row[4]))
-                    # Same canonical population as the typed leg above (and as
-                    # live's 2a-INPUT), so the #6180 INPUT mirror cannot
-                    # re-materialise on the superseded prior for an operator the
-                    # typed leg re-points (#10418 review P3).
-                    for row in self.g.query(
+                    input_rows = self.g.query(
                         "MATCH (old:Point {id:$id})-[ri:INPUT]->(op:Point) "
                         "WHERE (op.is_operator = true OR op.op_type IS NOT NULL) "
                         "RETURN op.id, ri.idx, ID(ri), op.label",
                         params={"id": oid},
-                    ).result_set:
-                        op_seq = operator_created_seq.get(row[0])
-                        if op_seq is not None and fseq is not None \
-                                and op_seq > fseq:
+                    ).result_set
+                    if not typed_rows and not input_rows:
+                        continue
+                    _cand_ops = {
+                        row[0] for row in typed_rows
+                        if isinstance(row[0], str)}
+                    _cand_ops |= {
+                        row[0] for row in input_rows
+                        if isinstance(row[0], str)}
+                    _slot_rows = self.g.query(
+                        "MATCH (op:Point) WHERE op.id IN $op_ids "
+                        "AND (op.is_operator = true OR op.op_type IS NOT NULL) "
+                        "WITH op "
+                        "MATCH (op)-[r]-(p) "
+                        "WHERE (p.id = $old_id OR p.id = $new_id) "
+                        "AND type(r) IN ['IMPL','NAND','hasPart','coherence','INPUT'] "
+                        "RETURN op.id, p.id, r.idx, type(r)",
+                        params={"op_ids": sorted(_cand_ops), "old_id": oid,
+                                "new_id": nid},
+                    ).result_set
+                    _slots: dict[str, dict[str, set]] = {}
+                    _typed_pairs: set[tuple[str, str]] = set()
+                    for _op_id, _pid, _idx, _rtype in _slot_rows:
+                        _slots.setdefault(_op_id, {}).setdefault(
+                            _pid, set()).add(_idx)
+                        if _rtype != "INPUT":
+                            _typed_pairs.add((_op_id, _pid))
+
+                    collapsed_ops = {
+                        _op_id for _op_id, _by_node in _slots.items()
+                        if _op_would_collapse(
+                            _op_id, oid, nid, _by_node, _typed_pairs)
+                    }
+                    repointed_seen: set[tuple] = set()
+                    for row in typed_rows:
+                        op_id, rtype, idx, rid = (
+                            row[0], row[1], row[2], row[3])
+                        op_label = row[4] if len(row) > 4 else None
+                        # Validate ONLY the rel type here.
+                        validate_rel_type(rtype)
+                        if op_label == "alreadyDecided":
+                            continue
+                        op_seq = operator_created_seq.get(op_id)
+                        if op_seq is not None and op_seq > _hseq:
                             continue  # operator postdates the supersede
-                        input_repoints.append(
-                            (row[0], row[1], row[2], oid, final_id, row[3]))
-                repointed_seen: set[tuple] = set()
-                for (op_id, rtype, idx, rid, oid, nid, op_label) in repoints:
-                    # alreadyDecided ops keep their dedup-context edge on the
-                    # superseded prior (#1080) — mirror live's 2a skip.
-                    if op_label == "alreadyDecided":
-                        continue
-                    # #2423 review P2-3 (id-reuse double-supersede): the same
-                    # pass-2 (op)-[type{idx}]->(old) edge can be collected by
-                    # TWO folds when a raw producer deletes + re-creates a
-                    # point with the SAME id between supersedes (both folds
-                    # resolve old→the same final successor). CREATE would mint
-                    # a parallel duplicate edge (double EP weight) — dedupe on
-                    # the exact (op, type, idx, final) key.
-                    key = (op_id, rtype, idx, nid)
-                    if key in repointed_seen:
-                        continue
-                    repointed_seen.add(key)
-                    # #6180: MERGE, not CREATE — mirror live's 2a exactly, so a
-                    # successor that already carries the shared edge collapses
-                    # onto it instead of doubling (idx rides the pattern, so
-                    # parallel same-type legs at different idx stay distinct).
-                    # #6180 null-idx leg: an idx-less edge (mitigate_operator)
-                    # cannot ride an `{idx:null}` pattern — MERGE refuses a null
-                    # property and MATCH never matches it — so merge on the
-                    # bare pattern, exactly as live's 2a does.
-                    if idx is None:
+                        if op_id in collapsed_ops:
+                            continue
+                        # #2423 review P2-3 (id-reuse double-supersede):
+                        # dedupe on the exact (op, type, idx, new) key.
+                        key = (op_id, rtype, idx, nid)
+                        if key in repointed_seen:
+                            continue
+                        repointed_seen.add(key)
+                        # #6180: MERGE, not CREATE — mirror live's 2a exactly.
+                        # null-idx merges on the bare pattern.
+                        if idx is None:
+                            self.g.query(
+                                f"MATCH (op:Point {{id:$op_id}}), "
+                                f"(new:Point {{id:$nid}}) "
+                                f"MERGE (op)-[:{rtype}]->(new)",
+                                params={"op_id": op_id, "nid": nid},
+                            )
+                        else:
+                            self.g.query(
+                                f"MATCH (op:Point {{id:$op_id}}), "
+                                f"(new:Point {{id:$nid}}) "
+                                f"MERGE (op)-[:{rtype} {{idx:$idx}}]->(new)",
+                                params={"op_id": op_id, "nid": nid,
+                                        "idx": idx},
+                            )
                         self.g.query(
-                            f"MATCH (op:Point {{id:$op_id}}), (new:Point {{id:$nid}}) "
-                            f"MERGE (op)-[:{rtype}]->(new)",
-                            params={"op_id": op_id, "nid": nid},
+                            f"MATCH (op:Point {{id:$op_id}})-[r:{rtype}]->"
+                            f"(old:Point {{id:$oid}}) WHERE ID(r)=$rid DELETE r",
+                            params={"op_id": op_id, "oid": oid,
+                                    "rid": rid},
                         )
-                    else:
+                    input_seen: set[tuple] = set()
+                    for row in input_rows:
+                        op_id, idx, rid = row[0], row[1], row[2]
+                        op_label = row[3] if len(row) > 3 else None
+                        if op_label == "alreadyDecided":
+                            continue
+                        op_seq = operator_created_seq.get(op_id)
+                        if op_seq is not None and op_seq > _hseq:
+                            continue  # operator postdates the supersede
+                        if op_id in collapsed_ops:
+                            continue
+                        key = (op_id, idx, nid)
+                        if key in input_seen:
+                            continue
+                        input_seen.add(key)
+                        # #6180 null-idx leg (mirror live's 2a-INPUT).
+                        if idx is None:
+                            self.g.query(
+                                "MATCH (new:Point {id:$nid}), "
+                                "(op:Point {id:$op_id}) "
+                                "MERGE (new)-[:INPUT]->(op)",
+                                params={"nid": nid, "op_id": op_id},
+                            )
+                        else:
+                            self.g.query(
+                                "MATCH (new:Point {id:$nid}), "
+                                "(op:Point {id:$op_id}) "
+                                "MERGE (new)-[:INPUT {idx:$idx}]->(op)",
+                                params={"nid": nid, "op_id": op_id,
+                                        "idx": idx},
+                            )
                         self.g.query(
-                            f"MATCH (op:Point {{id:$op_id}}), (new:Point {{id:$nid}}) "
-                            f"MERGE (op)-[:{rtype} {{idx:$idx}}]->(new)",
-                            params={"op_id": op_id, "nid": nid, "idx": idx},
+                            "MATCH (old:Point {id:$oid})-[ri:INPUT]->"
+                            "(op:Point {id:$op_id}) "
+                            "WHERE ID(ri) = $rid DELETE ri",
+                            params={"oid": oid, "op_id": op_id,
+                                    "rid": rid},
                         )
-                    self.g.query(
-                        f"MATCH (op:Point {{id:$op_id}})-[r:{rtype}]->"
-                        f"(old:Point {{id:$oid}}) WHERE ID(r)=$rid DELETE r",
-                        params={"op_id": op_id, "oid": oid, "rid": rid},
-                    )
-                input_seen: set[tuple] = set()
-                for (op_id, idx, rid, oid, nid, op_label) in input_repoints:
-                    if op_label == "alreadyDecided":
-                        continue
-                    key = (op_id, idx, nid)
-                    if key in input_seen:
-                        continue
-                    input_seen.add(key)
-                    # #6180 null-idx leg (mirror live's 2a-INPUT): merge on the
-                    # bare pattern when the mirror carries no idx.
-                    if idx is None:
-                        self.g.query(
-                            "MATCH (new:Point {id:$nid}), (op:Point {id:$op_id}) "
-                            "MERGE (new)-[:INPUT]->(op)",
-                            params={"nid": nid, "op_id": op_id},
-                        )
-                    else:
-                        self.g.query(
-                            "MATCH (new:Point {id:$nid}), (op:Point {id:$op_id}) "
-                            "MERGE (new)-[:INPUT {idx:$idx}]->(op)",
-                            params={"nid": nid, "op_id": op_id, "idx": idx},
-                        )
-                    self.g.query(
-                        "MATCH (old:Point {id:$oid})-[ri:INPUT]->"
-                        "(op:Point {id:$op_id}) "
-                        "WHERE ID(ri) = $rid DELETE ri",
-                        params={"oid": oid, "op_id": op_id, "rid": rid},
-                    )
 
             # #2489: per-rebuild seen-set for STRUCTURAL descriptor dedupe
             # (below) — keyed on (src, edge_type, RESOLVED target node

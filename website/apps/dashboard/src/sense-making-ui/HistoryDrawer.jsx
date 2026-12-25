@@ -62,9 +62,15 @@ export function HistoryDrawer({
   const isSettledOrSuperseded = Boolean(
     supersession?.band === 'settled' ||
       supersession?.locked_in ||
-      entity?.status === 'superseded' ||
-      entity?.is_terminal,
+      entity?.status === 'superseded',
   )
+  // A node retired another way (archived/retracted/deprecated) is refused by
+  // the restore endpoint, so do not offer the control for it.
+  const canRestore = canPromote &&
+    typeof onRestoreSupersession === 'function' &&
+    !['archived', 'retracted', 'deprecated', 'outdated'].includes(
+      String(entity?.status || '').toLowerCase(),
+    )
 
   return (
     <aside className="sm-card sm-history-drawer" aria-label="Sources and History">
@@ -159,7 +165,7 @@ export function HistoryDrawer({
                       ? `Replaced by ${supersession.new_title}.`
                       : 'This item has been replaced and archived.'}
                   </p>
-                  {canPromote && typeof onRestoreSupersession === 'function' && (
+                  {canRestore && (
                     <div className="sm-pill-group">
                       <button
                         type="button"

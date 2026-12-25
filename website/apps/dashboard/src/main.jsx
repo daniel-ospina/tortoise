@@ -163,6 +163,7 @@ import {
   graphBackupCellState,
   graphBackupSummary,
   graphCanDelete,
+  graphKeyApiId,
   graphKeyPanelEmptyLine,
   graphKeysSuppressed,
   graphMintBody,
@@ -179,6 +180,16 @@ import {
   trashDaysLeft,
   trashEraseLabel,
 } from './graphs.js'
+// #17295 (Wave 0): key access/graph scope derivations (pure, node --test).
+import {
+  KEY_ACCESS_READWRITE,
+  KEY_ACCESS_READONLY,
+  KEY_GRAPH_ALL,
+  keyAccessLabel,
+  keyGraphLabel,
+  keyGraphOptions,
+  keyScopePayload,
+} from './keyScope.js'
 // #2728: per-graph pack selection — the Configured-packs home + modal. Every
 // decision the surface makes that can be a pure function lives in packs.js
 // (node --test unit-tested — packs.test.js); the server contract it renders is
@@ -1916,6 +1927,9 @@ function claimIntentInFlight() {
   // sends NO expiry param (absent = never, legacy mint shape preserved).
   const [newKeyExpiryPreset, setNewKeyExpiryPreset] = React.useState('30')
   const [newKeyExpiryDate, setNewKeyExpiryDate] = React.useState('')
+  // #17295 (Wave 0): access + graph scope for the next minted key.
+  const [newKeyAccess, setNewKeyAccess] = React.useState(KEY_ACCESS_READWRITE)
+  const [newKeyGraphId, setNewKeyGraphId] = React.useState(KEY_GRAPH_ALL)
   // #2426: the show-once card's authoritative server echo of the minted
   // key's expiry (ISO string, or null = Never). Cleared wherever newKey is.
   const [newKeyExpiresAt, setNewKeyExpiresAt] = React.useState(null)
@@ -3030,7 +3044,7 @@ function claimIntentInFlight() {
   // Returns the full response OBJECT {id, key, key_prefix, created_at, name,
   // expires_at?} — callers read .key for the shown-once plaintext and
   // .expires_at (when present) for the expiry echo.
-  async function mintKey(activeKey, name, expiresInDays) {
+  async function mintKey(activeKey, name, expiresInDays, access, graphId) {
     // #2167 rule 4: session-mode durable-key CREATE (shared by createKey +
     // #2211's wizardMintDurableKey — #4355 moved rotate OFF this path, onto
     // the cap-neutral POST /v1/team/keys/{id}/rotate) rides the
@@ -3045,6 +3059,7 @@ function claimIntentInFlight() {
     const payload = {}
     if (name) payload.name = name
     if (expiresInDays != null && !Number.isNaN(expiresInDays)) payload.expires_in = expiresInDays
+    Object.assign(payload, keyScopePayload(access, graphId))
     const k = await api(`/v1/team/keys${q}`, {
       method: 'POST',
       // #3501/#4054: session-only. The proxy resolves the `__Host-session`
@@ -7930,7 +7945,7 @@ function claimIntentInFlight() {
         // list/mint/revoke targeting a deleted graph. deleteGraphRow's
         // synchronous same-row close (below) covers the delete path; this
         // catches every other list-drop path that would strand the panel.
-        if (panelGraphId && !list.some((x) => x.graph_id === panelGraphId)) closeGraphPanel()
+        if (panelGraphId && !list.some((x) => x.graph_id === panelGraphId || x.stable_id === panelGraphId)) closeGraphPanel()
       }
     } catch {
       // #1842 P2-1: transport/parse failure → terminal 'error', never eternal shimmer
@@ -8127,7 +8142,7 @@ function claimIntentInFlight() {
   }
 
   function graphNameFor(gid) {
-    const g = (graphs || []).find((x) => x.graph_id === gid)
+    const g = (graphs || []).find((x) => x.graph_id === gid || x.stable_id === gid)
     return g ? g.name : ''
   }
 
@@ -8965,7 +8980,7 @@ function claimIntentInFlight() {
       const days = newKeyExpiryPreset === 'never' ? null
         : (newKeyExpiryPreset === 'custom' ? expiryDaysFromDate(newKeyExpiryDate)
           : Number(newKeyExpiryPreset))
-      const mk = await mintKey('', newKeyName.trim() || undefined, days)
+      const mk = await mintKey('', newKeyName.trim() || undefined, days, newKeyAccess, newKeyGraphId)
       // Identity guard BEFORE any UI write: a team switch during the POST must
       // not render this team's plaintext key card or key table under the new
       // team's header (switchTeam's setNewKey(null) already ran for the new team).
@@ -12822,6 +12837,39 @@ function claimIntentInFlight() {
                     />
                   )}
                 </div>
+                <div className="key-create-options">
+                  <label className="key-create-option">
+                    <span>Access</span>
+                    <select
+                      aria-label="Access"
+                      value={newKeyAccess}
+                      onChange={(e) => setNewKeyAccess(e.target.value)}
+                    >
+                      <option value={KEY_ACCESS_READWRITE}>Read + Write</option>
+                      <option value={KEY_ACCESS_READONLY}>Read-only</option>
+                    </select>
+                  </label>
+                  <label className="key-create-option">
+                    <span>Graph</span>
+                    <select
+                      aria-label="Graph"
+                      value={newKeyGraphId}
+                      onChange={(e) => setNewKeyGraphId(e.target.value)}
+                    >
+                      <option value={KEY_GRAPH_ALL}>All graphs</option>
+                      {keyGraphOptions(graphs).map((g) => (
+                        <option key={g.id} value={g.id}>{g.name}</option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                <p className="dim small" data-key-scope-hint>
+                  {newKeyAccess === KEY_ACCESS_READONLY
+                    ? 'Read-only: can read the selected scope but cannot write or manage the team.'
+                    : newKeyGraphId === KEY_GRAPH_ALL
+                      ? 'Read + Write on All graphs creates a full-access key: it can read and write every graph and manage team settings.'
+                      : 'Read + Write on one graph: can read and write only that graph.'}
+                </p>
                 <div className="new-key-actions">
                   {/* #4330 (review cycle 2, P2): Cancel routes through the same
                       guarded dismiss as the backdrop/Done, so it clears the
@@ -13670,7 +13718,7 @@ function claimIntentInFlight() {
                   intact. Without this a reopened dialog rendered the previous
                   attempt's notice with no mint attempted. */}
               {isOwnerAdmin && (
-                <button className="ghost" onClick={() => { rememberFocusedTrigger(keyModalRestoreRef); setKeyModalCapNotice(''); setKeyModalOpen(true); setKeyModalStage('form'); setError(''); setNewKeyName(''); setNewKeyExpiryPreset('30'); setNewKeyExpiryDate('') }}>+ New key</button>
+                <button className="ghost" onClick={() => { rememberFocusedTrigger(keyModalRestoreRef); setKeyModalStage('form'); setError(''); setNewKeyName(''); setNewKeyExpiryPreset('30'); setNewKeyExpiryDate(''); setNewKeyAccess(KEY_ACCESS_READWRITE); setNewKeyGraphId(KEY_GRAPH_ALL); setKeyModalCapNotice(''); setKeyModalOpen(true) }}>+ New key</button>
               )}
             </div>
             {/* #3874: the allowance stated BEFORE the cap — the same
@@ -13755,13 +13803,15 @@ function claimIntentInFlight() {
             )}
             <div className="keys-table-wrap">
             <table>
-              <thead><tr><th scope="col">Name</th><th scope="col">Prefix</th><th scope="col">Created</th><th scope="col">Last used</th><th scope="col">Expires</th><th scope="col">Status</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
+              <thead><tr><th scope="col">Name</th><th scope="col">Prefix</th><th scope="col">Created</th><th scope="col">Last used</th><th scope="col">Expires</th><th scope="col">Status</th><th scope="col">Access</th><th scope="col">Graph</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
               <tbody>
                 {visibleManagedKeys.length === 0 && (
-                  <tr><td colSpan="7" className="dim">{managedKeys.length === 0 ? 'No keys yet.' : 'No active keys.'}</td></tr>
+                  <tr><td colSpan="9" className="dim">{managedKeys.length === 0 ? 'No keys yet.' : 'No active keys.'}</td></tr>
                 )}
                 {visibleManagedKeys.map((k) => {
                   const keyStatus = apiKeyStatus(k)
+                  const accessLabel = keyAccessLabel(k)
+                  const graphLabel = keyGraphLabel(k, graphs)
                   return (
                   <tr key={k.id}>
                     <td>
@@ -13838,6 +13888,8 @@ function claimIntentInFlight() {
                         : keyStatus === 'disabled' ? <span className="dim">disabled</span>
                         : <span className="live">active</span>}
                     </td>
+                    <td><span className="key-access-badge" data-key-access={accessLabel}>{accessLabel}</span></td>
+                    <td><span className="key-graph-badge" title={k.graph_id || undefined}>{graphLabel}</span></td>
                     <td>{!k.revoked_at && isOwnerAdmin && (
                       <span className="key-actions">
                         {/* #2246 (uniform rows): Rotate is available on EVERY
@@ -14000,20 +14052,18 @@ function claimIntentInFlight() {
                     <td>{g.status === 'active' ? 'active' : <span className="revoked">{g.status}</span>}</td>
                     <td>
                       {graphKeysSuppressed(g) ? (
-                        /* #2306: the default graph has NO per-graph keys —
-                        its key_count is 0 in both lanes and its keys (the
-                        team-wide graph_id-NULL rows) are managed on the
-                        API Keys tab, never through a per-graph panel. Suppress
-                        the numeric cell on default rows and offer the tab
-                        affordance instead of a dead 0 (supabase) or an
-                        unmanageable bound-default count (registry capstone). */
-                        <span className="default-keys-cell" title="The default graph has no per-graph keys — its Organization-wide keys are managed on the API Keys tab.">
+                        /* #2306 (revised #17295): only a row with no bindable
+                        real id (the derived literal 'default' sentinel)
+                        suppresses the Keys cell and points at the API Keys
+                        tab. A real-ID default row reports its bound count and
+                        opens its per-graph panel like any custom row. */
+                        <span className="default-keys-cell" title="This graph has no bindable id yet — Organization-wide keys are managed on the API Keys tab.">
                           <span className="dim" aria-hidden="true">—</span>{' '}
                           <button
                             type="button"
                             className="ghost small"
                             onClick={() => setTab('keys')}
-                            aria-label="The default graph has no per-graph keys — manage its Organization-wide keys on the API Keys tab"
+                            aria-label="This graph has no bindable id yet — manage Organization-wide keys on the API Keys tab"
                           >
                             API Keys tab
                           </button>
@@ -14103,11 +14153,11 @@ function claimIntentInFlight() {
                       {canManageGraphKeys(g) && (
                         <button
                           className="ghost small"
-                          onClick={() => openGraphPanel(g.graph_id)}
-                          aria-expanded={panelGraphId === g.graph_id}
+                          onClick={() => openGraphPanel(graphKeyApiId(g))}
+                          aria-expanded={panelGraphId === graphKeyApiId(g)}
                           aria-label={`Manage keys for graph ${g.name}`}
                         >
-                          {panelGraphId === g.graph_id ? 'Close' : 'Keys'}
+                          {panelGraphId === graphKeyApiId(g) ? 'Close' : 'Keys'}
                         </button>
                       )}
                       {/* #2701: trash = delete with a TYPE-TO-CONFIRM modal.

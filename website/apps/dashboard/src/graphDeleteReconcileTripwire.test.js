@@ -39,7 +39,9 @@ const loadGraphsBody = fnBody('loadGraphs')
 const deleteGraphRowBody = fnBody('deleteGraphRow')
 
 // The canonical reconciliation guard — must live in loadGraphs' commit block.
-const GUARD_RE = /if \(panelGraphId && !list\.some\(\(x\) => x\.graph_id === panelGraphId\)\) closeGraphPanel\(\)/
+// #17295: a key panel is keyed by the graph's real id (stable_id || graph_id),
+// so a default row's panel must reconcile by stable_id too.
+const GUARD_RE = /if \(panelGraphId && !list\.some\(\(x\) => x\.graph_id === panelGraphId \|\| x\.stable_id === panelGraphId\)\) closeGraphPanel\(\)/
 const guardLine = loadGraphsBody.match(GUARD_RE)
 
 test('#2303: loadGraphs reconciles a panelGraphId dropped from the reloaded list', () => {
@@ -79,6 +81,12 @@ test('#2303: DOM-less semantics — the guard expression closes ONLY a dangling 
   const gone = { graph_id: 'g-b', name: 'b', kind: 'custom' }
   // Panel open on a graph still present → keep (no close).
   assert.equal(evalGuard('g-a', [live, gone]), false, 'live panel target must survive the reload')
+  // A default row's panel is keyed by its real stable_id — still present → keep.
+  const defaultRow = { graph_id: 'default', stable_id: 'g-real', name: 'default', kind: 'default' }
+  assert.equal(evalGuard('g-real', [defaultRow, live]), false,
+    'live panel target matched by stable_id must survive the reload')
+  assert.equal(evalGuard('g-real', [live]), true,
+    'a disappeared stable_id-backed panel target must be dropped')
   // Panel open on the graph that disappeared (deleted) → drop (close).
   assert.equal(evalGuard('g-b', [live]), true, 'panel targeting a deleted graph must be dropped')
   // No panel open → never close (a vacuous close would kill unrelated panels).

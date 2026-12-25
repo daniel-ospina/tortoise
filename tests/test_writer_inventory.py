@@ -292,6 +292,36 @@ class TestCreateApiKey:
         r = tc.post("/v1/team/keys")
         assert r.status_code == 402, r.text
 
+    def test_graph_bound_mint_accepts_real_default_id_rejects_literal_and_inactive(
+            self, team_client):
+        """#17295 (supabase lane): a graph-bound mint accepts an ACTIVE
+        kind='default' row's real g_<hex> id, rejects the literal 'default'
+        sentinel, and rejects a non-active graph row."""
+        tc, fake, _ = team_client
+        fake.seed("graphs", [
+            {"id": "g_defrow0000001", "org_id": "team-free-001",
+             "name": "default", "kind": "default",
+             "namespace": "team_team-free-001", "status": "active"},
+            {"id": "g_paused00000001", "org_id": "team-free-001",
+             "name": "paused", "kind": "custom",
+             "namespace": "team_team-free-001_g_paused00000001",
+             "status": "suspended"},
+        ])
+        r = tc.post("/v1/team/keys", json={
+            "graph_id": "g_defrow0000001", "scopes": ["graphs:read"],
+        })
+        assert r.status_code == 200, r.text
+        assert r.json()["graph_id"] == "g_defrow0000001"
+        assert r.json()["key"].startswith("tk_")
+        r = tc.post("/v1/team/keys", json={
+            "graph_id": "default", "scopes": ["graphs:read"],
+        })
+        assert r.status_code == 404, r.text
+        r = tc.post("/v1/team/keys", json={
+            "graph_id": "g_paused00000001", "scopes": ["graphs:read"],
+        })
+        assert r.status_code == 404, r.text
+
 
 class TestCreateApiKeyExpiry2426:
     """#2426: configurable API-key expiration on mint — SUPABASE lane.
@@ -1219,6 +1249,8 @@ class TestGraphSurface:
         fake.seed("api_keys", [
             {"id": "tw-a", "org_id": "team-free-001", "lookup_hash": "h1",
              "graph_id": None, "revoked_at": None},
+            {"id": "lit-a", "org_id": "team-free-001", "lookup_hash": "h0",
+             "graph_id": "default", "revoked_at": None},
             {"id": "gb-a", "org_id": "team-free-001", "lookup_hash": "h2",
              "graph_id": "g_custom000001", "revoked_at": None},
             {"id": "gb-r", "org_id": "team-free-001", "lookup_hash": "h3",
@@ -1238,6 +1270,39 @@ class TestGraphSurface:
         assert default_row["key_count"] == 0  # team-wide keys never counted
         custom_row = next(x for x in rows if x["kind"] == "custom")
         assert custom_row["key_count"] == 1  # active bound keys only
+
+    def test_list_graphs_counts_default_real_id_binding(self, user_client):
+        """#2306 (revised #17295, supabase lane): a kind='default' row with a
+        real stable_id counts active keys bound by that real id; org-wide
+        (graph_id NULL) keys and the literal 'default' sentinel stay
+        uncounted."""
+        tc, fake, _ = user_client
+        self._seed_default_graph(fake)
+        fake.seed("org_memberships", [_owner_membership()])
+        fake.seed("graphs", [{
+            "id": "g_defrow0000001", "org_id": "team-free-001",
+            "name": "Default Prod", "kind": "default",
+            "namespace": "team_team-free-001",
+            "status": "active", "created_at": "2026-09-01T00:00:00Z",
+        }])
+        fake.seed("api_keys", [
+            {"id": "tw", "org_id": "team-free-001", "lookup_hash": "h1",
+             "graph_id": None, "revoked_at": None},
+            {"id": "bd", "org_id": "team-free-001", "lookup_hash": "h2",
+             "graph_id": "g_defrow0000001", "revoked_at": None},
+            {"id": "bd-rev", "org_id": "team-free-001", "lookup_hash": "h3",
+             "graph_id": "g_defrow0000001",
+             "revoked_at": "2026-09-01T00:00:00Z"},
+            {"id": "lit", "org_id": "team-free-001", "lookup_hash": "h4",
+             "graph_id": "default", "revoked_at": None},
+        ])
+        r = require_answered(tc.get("/v1/graphs?org_id=team-free-001"),
+                             what="GET /v1/graphs answered")
+        assert r.status_code == 200, r.text
+        rows = r.json()
+        default_row = next(x for x in rows if x["kind"] == "default")
+        assert default_row["stable_id"] == "g_defrow0000001"
+        assert default_row["key_count"] == 1, rows
 
     def test_list_my_teams_uses_derived_graphs(self, user_client):
         """E6: team switcher — graph_count/default_graph_id come from the
