@@ -1511,3 +1511,126 @@ def test_relation_link_serves_and_pack_coherence_operators(sense_making_client, 
         assert data["operator_id"], data
         assert data["result"]["is_operator"] is True, data
         assert recorded == [1], recorded
+
+
+def test_mitigate_coherence_operator_reuses_and_preserves_direction(sense_making_client):
+    """#17362: /v1/relations/mitigate accepts mechanism='coherence' without bare edge lookup or IMPL twins."""
+    client, org_state, seed_sdk = sense_making_client
+    org_state["org"] = _base_org(membership_role="owner")
+
+    sdk = seed_sdk()
+    try:
+        prov = sdk.create_entity("object", "Auth Service", objectKind="product-strategy:component")["node"]["id"]
+        cons = sdk.create_entity("object", "Checkout API", objectKind="product-strategy:component")["node"]["id"]
+        epic = sdk.create_entity("object", "Payments Epic", objectKind="dev:epic")["node"]["id"]
+        issue = sdk.create_entity("object", "Refund Worker", objectKind="dev:issue")["node"]["id"]
+        fresh_a = sdk.create_entity("object", "Search Index", objectKind="product-strategy:component")["node"]["id"]
+        fresh_b = sdk.create_entity("object", "Catalog API", objectKind="product-strategy:component")["node"]["id"]
+
+        serves_op = sdk.link_entities("serves", prov, cons)
+        serves_op_id = serves_op["id"]
+        decomp_op = sdk.link_entities("decomposesInto", epic, issue, operator=True)
+        decomp_op_id = decomp_op["id"]
+    finally:
+        sdk.close()
+
+    # 1. Existing `serves` coherence operator: label omitted reuses it, preserves `->`, note is None.
+    r1 = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": prov,
+            "target_id": cons,
+            "mechanism": "coherence",
+            "reason": "Regional failover bypasses Auth Service cache",
+            "charge": "decrease",
+            "magnitude": "moderate",
+        },
+    )
+    assert r1.status_code == 200, r1.text
+    d1 = r1.json()
+    assert d1["operator_id"] == serves_op_id
+    assert d1["operator_created"] is False
+    assert d1["note"] is None
+    assert d1["mitigation"] and d1["mitigation"].get("id")
+
+    # 2. Existing `<-` coherence operator (`decomposesInto`): both omitted and explicit label reuse it.
+    r2 = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": epic,
+            "target_id": issue,
+            "mechanism": "coherence",
+            "reason": "Optional batch job",
+            "charge": "decrease",
+            "magnitude": "slight",
+        },
+    )
+    assert r2.status_code == 200, r2.text
+    d2 = r2.json()
+    assert d2["operator_id"] == decomp_op_id
+    assert d2["operator_created"] is False
+    assert d2["note"] is None
+
+    r3 = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": epic,
+            "target_id": issue,
+            "mechanism": "coherence",
+            "label": "decomposesInto",
+            "reason": "Updated optional scope",
+            "charge": "decrease",
+            "magnitude": "moderate",
+        },
+    )
+    assert r3.status_code == 200, r3.text
+    d3 = r3.json()
+    assert d3["operator_id"] == decomp_op_id
+    assert d3["operator_created"] is False
+    assert d3["note"] is None
+
+    # 3. Fresh pair with `mechanism='coherence', label='serves'` creates one `->` coherence operator + mitigation.
+    r4 = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": fresh_a,
+            "target_id": fresh_b,
+            "mechanism": "coherence",
+            "label": "serves",
+            "reason": "Fallback SQL search covers outages",
+            "charge": "decrease",
+            "magnitude": "strong",
+        },
+    )
+    assert r4.status_code == 200, r4.text
+    d4 = r4.json()
+    assert d4["operator_created"] is True
+    fresh_op_id = d4["operator_id"]
+    assert fresh_op_id
+
+    sdk_chk = seed_sdk()
+    try:
+        g = sdk_chk._get_proj().g
+        # No IMPL operator minted on any coherence pair; directions preserved.
+        rows = g.ro_query(
+            "MATCH (op:Point {is_operator: true}) WHERE op.id IN $ids "
+            "RETURN op.id, op.op_type, op.direction, op.label",
+            params={"ids": [serves_op_id, decomp_op_id, fresh_op_id]},
+        ).result_set
+        by_id = {r[0]: (r[1], r[2], r[3]) for r in rows}
+        assert by_id[serves_op_id] == ("coherence", "->", "serves")
+        assert by_id[decomp_op_id] == ("coherence", "<-", "decomposesInto")
+        assert by_id[fresh_op_id] == ("coherence", "->", "serves")
+        impl_twins = g.ro_query(
+            "MATCH (s)-[:INPUT]->(op:Point {is_operator: true, op_type: 'IMPL'})-[:IMPL]->(t) "
+            "WHERE s.id IN $sids AND t.id IN $tids RETURN count(op)",
+            params={"sids": [prov, epic, fresh_a], "tids": [cons, issue, fresh_b]},
+        ).result_set
+        assert impl_twins[0][0] == 0
+        bare_coh = g.ro_query(
+            "MATCH ()-[r:coherence]->() RETURN count(r)"
+        ).result_set
+        assert bare_coh[0][0] == 0
+    finally:
+        sdk_chk.close()
+

@@ -470,15 +470,16 @@ describe('DecisionArgumentGraph', () => {
 })
 
 describe('SpatialEdges', () => {
-  test('offers Adjust relevance only on mechanisms /v1/relations/mitigate can carry (IMPL/NAND), never coherence', () => {
+  test('offers Adjust relevance on IMPL, NAND, and coherence mechanisms, never unsupported ones', () => {
     const onMitigateEdge = vi.fn()
     render(
       <SpatialEdges
         edges={[
           { id: 'e-impl', from_id: 'a', to_id: 'b', mechanism: 'IMPL', display_label: 'Supports', mitigations: [] },
           { id: 'e-coh', from_id: 'a', to_id: 'c', mechanism: 'coherence', display_label: 'Coheres with', mitigations: [] },
+          { id: 'e-rel', from_id: 'a', to_id: 'd', mechanism: 'related', display_label: 'Related', mitigations: [] },
         ]}
-        positions={{ a: { x: 10, y: 10 }, b: { x: 200, y: 10 }, c: { x: 200, y: 90 } }}
+        positions={{ a: { x: 10, y: 10 }, b: { x: 200, y: 10 }, c: { x: 200, y: 90 }, d: { x: 200, y: 170 } }}
         canWrite={true}
         onMitigateEdge={onMitigateEdge}
       />,
@@ -486,9 +487,11 @@ describe('SpatialEdges', () => {
 
     expect(screen.getByText('Coheres with')).toBeTruthy()
     const buttons = screen.getAllByRole('button', { name: /Adjust relevance/i })
-    expect(buttons).toHaveLength(1)
+    expect(buttons).toHaveLength(2)
     fireEvent.click(buttons[0])
     expect(onMitigateEdge).toHaveBeenCalledWith(expect.objectContaining({ mechanism: 'IMPL' }))
+    fireEvent.click(buttons[1])
+    expect(onMitigateEdge).toHaveBeenCalledWith(expect.objectContaining({ mechanism: 'coherence' }))
   })
 })
 
@@ -596,9 +599,10 @@ describe('ConnectComposer', () => {
     )
   })
 
-  test('refuses a relevance adjustment on a coherence edge instead of posting mechanism IMPL', async () => {
+  test('submits mechanism coherence (and predicate label when distinct) on a coherence edge, and refuses unsupported mechanisms', async () => {
     const onMitigate = vi.fn().mockResolvedValue({ ok: true })
-    render(
+    const onClose = vi.fn()
+    const { rerender } = render(
       <ConnectComposer
         targetEdge={{
           operator_id: 'op-coh-1',
@@ -607,6 +611,51 @@ describe('ConnectComposer', () => {
           to_id: 'opt-1',
           to_title: 'Argo Rollouts',
           mechanism: 'coherence',
+          predicate: 'serves',
+        }}
+        onFetchCandidates={vi.fn().mockResolvedValue({
+          mode: 'edge_mitigation',
+          prompt: 'Add claim to mitigate / boost relevance of Rollback playbook on Argo Rollouts',
+          suggested_id: 'decrease:moderate',
+          primary: [
+            { id: 'decrease:moderate', charge: 'decrease', magnitude: 'moderate', display_label: 'Mitigates relevance · moderate (0.65×)', write_path: 'mitigation' },
+          ],
+          more: [],
+          candidates: [
+            { id: 'decrease:moderate', charge: 'decrease', magnitude: 'moderate', display_label: 'Mitigates relevance · moderate (0.65×)', write_path: 'mitigation' },
+          ],
+        })}
+        onMitigate={onMitigate}
+        onClose={onClose}
+      />,
+    )
+
+    const reason = await screen.findByPlaceholderText(/Regional DNS TTL/i)
+    fireEvent.change(reason, { target: { value: 'Playbook applies only to blue/green deploys' } })
+    fireEvent.click(screen.getByRole('button', { name: /Save relevance adjustment/i }))
+
+    await waitFor(() => expect(onMitigate).toHaveBeenCalledWith({
+      source_id: 'claim-coh',
+      target_id: 'opt-1',
+      mechanism: 'coherence',
+      label: 'serves',
+      reason: 'Playbook applies only to blue/green deploys',
+      charge: 'decrease',
+      magnitude: 'moderate',
+      credibility: undefined,
+    }))
+    expect(onClose).toHaveBeenCalledTimes(1)
+
+    onMitigate.mockClear()
+    rerender(
+      <ConnectComposer
+        targetEdge={{
+          operator_id: 'op-rel-1',
+          from_id: 'claim-coh',
+          from_title: 'Rollback playbook',
+          to_id: 'opt-1',
+          to_title: 'Argo Rollouts',
+          mechanism: 'related',
         }}
         onFetchCandidates={vi.fn().mockResolvedValue({
           mode: 'edge_mitigation',
@@ -624,8 +673,8 @@ describe('ConnectComposer', () => {
       />,
     )
 
-    const reason = await screen.findByPlaceholderText(/Regional DNS TTL/i)
-    fireEvent.change(reason, { target: { value: 'Coherence is not a mitigable carrier' } })
+    const reason2 = await screen.findByPlaceholderText(/Regional DNS TTL/i)
+    fireEvent.change(reason2, { target: { value: 'Unsupported carrier' } })
     fireEvent.click(screen.getByRole('button', { name: /Save relevance adjustment/i }))
 
     await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/does not support a relevance adjustment/i))

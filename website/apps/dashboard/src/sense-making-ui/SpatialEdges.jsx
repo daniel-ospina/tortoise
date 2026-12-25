@@ -22,14 +22,11 @@ export function isEpistemicEdge(edge) {
   )
 }
 
-// `/v1/relations/mitigate` accepts mechanism Literal["IMPL", "NAND"] only. A
-// coherence edge has no mitigable carrier, so offering the adjustment on it would
-// post mechanism "IMPL" and mint/reuse an IMPL operator on the pair instead of
-// touching the coherence bridge (wrong edge). An absent mechanism defaults to
-// IMPL, matching the request model's default.
+// `/v1/relations/mitigate` accepts mechanism Literal["IMPL", "NAND", "coherence"]
+// only. An absent mechanism defaults to IMPL, matching the request model's default.
 export function isMitigableEdge(edge) {
   const mechanism = edge?.mechanism
-  return mechanism == null || mechanism === 'IMPL' || mechanism === 'NAND'
+  return mechanism == null || mechanism === 'IMPL' || mechanism === 'NAND' || mechanism === 'coherence'
 }
 
 function edgeKeyOf(edge, idx = 0) {

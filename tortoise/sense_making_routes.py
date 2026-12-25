@@ -963,7 +963,7 @@ class OperatorAdjustRequest(BaseModel):
 class MitigateRelationRequest(BaseModel):
     source_id: str
     target_id: str
-    mechanism: Literal["IMPL", "NAND"] = "IMPL"
+    mechanism: Literal["IMPL", "NAND", "coherence"] = "IMPL"
     label: str | None = None
     reason: str
     charge: str | None = None
@@ -2744,19 +2744,19 @@ async def post_relations_mitigate(
         source_id, _ = _resolve_admitted_entity(g, visibility, req.source_id, label="Source entity")
         target_id, _ = _resolve_admitted_entity(g, visibility, req.target_id, label="Target entity")
 
-        # 1. Inspect existing direct edge first so we never conjure a phantom `direction='-'` edge
-        active_direct_rows = g.ro_query(
-            f"MATCH (s)-[r:{req.mechanism}]->(t) "
-            "WHERE coalesce(s.id, s.eventId) = $sid AND coalesce(t.id, t.eventId) = $tid "
-            "AND coalesce(s.is_operator, false) = false AND coalesce(t.is_operator, false) = false "
-            "AND coalesce(r.direction, '->') <> '-' "
-            "RETURN r.direction, r.label LIMIT 1",
-            params={"sid": source_id, "tid": target_id},
-        ).result_set
-        if active_direct_rows:
-            orig_dir = sdk._canonical_direction(req.mechanism, active_direct_rows[0][0])
+        # 1. Inspect existing direct edge first so we never conjure a phantom `direction='-'` edge.
+        #    `coherence` has no bare edge type — it is always carried by an operator Point.
+        if req.mechanism in ("IMPL", "NAND"):
+            active_direct_rows = g.ro_query(
+                f"MATCH (s)-[r:{req.mechanism}]->(t) "
+                "WHERE coalesce(s.id, s.eventId) = $sid AND coalesce(t.id, t.eventId) = $tid "
+                "AND coalesce(s.is_operator, false) = false AND coalesce(t.is_operator, false) = false "
+                "AND coalesce(r.direction, '->') <> '-' "
+                "RETURN r.direction, r.label LIMIT 1",
+                params={"sid": source_id, "tid": target_id},
+            ).result_set
         else:
-            orig_dir = sdk._canonical_direction(req.mechanism, None)
+            active_direct_rows = []
         # The direct edge's own predicate label IS what the read projections key
         # on (`coalesce(op.label, r.label, op.op_type, type(r))`): promoting it
         # without that label turns an `addresses` link into a bare `IMPL`, which
@@ -2766,6 +2766,31 @@ async def post_relations_mitigate(
         op_label = req.label if req.label is not None else (str(existing_label) if existing_label else None)
 
         # 2. Resolve or mint the carrying operator preserving direction via create_kwargs.
+        #    Never pass `sdk._canonical_direction("coherence", None)` (`"bidirectional"`):
+        #    it breaks `serves` pinning (`->`) and emits spurious direction warnings on
+        #    existing `->` / `<-` coherence operators.
+        if req.mechanism == "coherence":
+            if op_label is not None:
+                from .pack_registry import SEMANTICS_DIRECTIONS, SEMANTICS_MECHANISMS
+
+                coh_sem = op_label if SEMANTICS_MECHANISMS.get(op_label) == "coherence" else None
+                coh_dir = _declared_direction_for(op_label) or (
+                    SEMANTICS_DIRECTIONS.get(coh_sem) if coh_sem else None
+                )
+                create_kwargs: dict[str, Any] = {}
+                if coh_dir:
+                    create_kwargs["direction"] = coh_dir
+                if coh_sem:
+                    create_kwargs["semantics"] = coh_sem
+            else:
+                create_kwargs = {}
+        else:
+            orig_dir = sdk._canonical_direction(
+                req.mechanism,
+                active_direct_rows[0][0] if active_direct_rows else None,
+            )
+            create_kwargs = {"direction": orig_dir}
+
         # With no explicit label, reuse an existing single-pair operator on the
         # triple regardless of the label it was filed under (never mint a twin).
         op_id, reused, err = decide_wiring.resolve_or_create_operator(
@@ -2777,7 +2802,7 @@ async def post_relations_mitigate(
             op_label,
             {},
             any_label=op_label is None,
-            create_kwargs={"direction": orig_dir},
+            create_kwargs=create_kwargs,
             admit_node=_visibility_admitter(visibility),
         )
         if not op_id:
