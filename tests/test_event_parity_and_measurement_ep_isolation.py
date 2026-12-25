@@ -736,17 +736,6 @@ def test_restore_admits_only_a_superseded_predecessor_under_any_key(sdk):
             sdk, make_transition_id(stale_old, stale_other), actor_id="u1"
         )
 
-    # An already-superseded predecessor must also refuse a mismatched successor.
-    approve_and_lock_in_supersession(
-        sdk, stale_old, new_id=stale_cand, actor_id="u1"
-    )
-    with pytest.raises(ValueError, match="does not match the current candidate"):
-        approve_and_lock_in_supersession(
-            sdk, stale_old, new_id=stale_other, actor_id="u1"
-        )
-    assert _node_row(sdk, stale_old)["props"]["supersessionCandidateId"] == stale_cand
-    assert _node_row(sdk, stale_other)["props"].get("supersessionTargetId") is None
-
 
 def test_approve_refuses_already_superseded_and_invalidated_targets(sdk):
     a = sdk.create_entity("object", "Approve A", objectKind="core:goal")["node"]["id"]
@@ -756,6 +745,9 @@ def test_approve_refuses_already_superseded_and_invalidated_targets(sdk):
     with pytest.raises(ValueError, match="already terminal"):
         approve_and_lock_in_supersession(sdk, a, new_id=c, actor_id="u1")
     assert _node_row(sdk, a)["props"].get("supersededBy") == "Approve B"
+    other_props = _node_row(sdk, c)["props"]
+    assert other_props.get("supersessionTargetId") is None
+    assert not other_props.get("supersessionLockedIn")
 
     # A Point's `outdated` marker (invalidation) is not supersession state.
     p = sdk.create_entity("point", "Invalidated target")["node"]["id"]
