@@ -303,13 +303,13 @@ def test_oauth_token_org_metadata_and_whoami_have_no_secret_echo(oauth_api):
         "resource": None,
     }, headers={"Authorization": "Bearer session"})
     assert consent2.status_code == 200, consent2.text
-    original_org_name = oauth._org_name
+    original_org_usable = oauth._assert_org_usable
     before_rows = len(_cp.tables.get("oauth_access_tokens", []))
 
-    def _boom_org_name(cp, org_id):
+    def _boom_org_usable(cp, org_id):
         raise RuntimeError("control plane blip")
 
-    oauth._org_name = _boom_org_name
+    oauth._assert_org_usable = _boom_org_usable
     try:
         failed = tc.post("/oauth/token", data={
             "grant_type": "authorization_code",
@@ -320,7 +320,7 @@ def test_oauth_token_org_metadata_and_whoami_have_no_secret_echo(oauth_api):
             "resource": base + "/mcp",
         })
     finally:
-        oauth._org_name = original_org_name
+        oauth._assert_org_usable = original_org_usable
     assert failed.status_code == 503, failed.text
     assert failed.json()["error"] == "temporarily_unavailable"
     assert len(_cp.tables.get("oauth_access_tokens", [])) == before_rows
@@ -871,6 +871,40 @@ def test_keychain_index_enables_discovery_and_bare_logout(isolated, monkeypatch,
         assert hints == {"access_token", "refresh_token"}
     finally:
         _stop(server)
+
+
+def test_keychain_logout_read_failure_is_not_reported_as_success(
+    isolated, monkeypatch, capsys,
+):
+    class FakeKeyring:
+        def __init__(self):
+            self.values = {}
+
+        def get_password(self, service, account):
+            return self.values.get((service, account))
+
+        def set_password(self, service, account, secret):
+            self.values[(service, account)] = secret
+
+        def delete_password(self, service, account):
+            self.values.pop((service, account))
+
+    fake = FakeKeyring()
+    monkeypatch.setattr(cs, "detect_keychain_backend", lambda: "keyring")
+    monkeypatch.setattr(cs, "_keyring_module", lambda: fake)
+    base = "https://api.premiselabs.co"
+    cs.save_oauth_token(
+        base, "org-a", "oat_kc", "ort_kc",
+        org_name="Org A", client_id="ct", expires_at=time.time() + 3600,
+    )
+    fake.values.clear()  # simulate a locked/unreadable keychain entry
+    from tortoise.__main__ import main
+    rc = main(["logout", "--org", "org-a", "--url", base])
+    out = capsys.readouterr()
+    assert rc == 1
+    assert "could not be read" in out.err
+    # The discovery index entry must survive a transient read failure.
+    assert [item["org_id"] for item in cs.list_oauth_orgs()] == ["org-a"]
 
 
 def test_client_build_wheel_ships_oauth_cli(tmp_path):

@@ -1580,11 +1580,12 @@ def _refuse_observed_code(cp, observed: dict) -> NoReturn:
     raise OAuthError(400, "invalid_grant", "Invalid authorization code.")
 
 
-def _assert_org_usable(cp, org_id: str) -> None:
+def _assert_org_usable(cp, org_id: str) -> str | None:
     """D5: a suspended org cannot mint/refresh tokens. The durable
     suspended_at check is the single rejection authority (mirrors the tt_
-    path's #308 semantics)."""
-    rows = cp.query("organizations", select=["suspended_at", "tier"],
+    path's #308 semantics). Returns the org name from the SAME row so callers
+    need no second serial query (#17318)."""
+    rows = cp.query("organizations", select=["suspended_at", "tier", "name"],
                     filters=[("id", "eq", org_id)])
     if not rows:
         raise OAuthError(403, "invalid_grant", "Team not found.")
@@ -1592,6 +1593,8 @@ def _assert_org_usable(cp, org_id: str) -> None:
         raise OAuthError(403, "invalid_grant",
                          "Team is suspended — OAuth tokens revoked. "
                          "Contact support to appeal.")
+    name = rows[0].get("name")
+    return name if isinstance(name, str) and name.strip() else None
 
 
 # ── Token issuance / exchange (P2 + P4 + D5) ────────────────────────────────
@@ -1905,9 +1908,10 @@ def exchange_auth_code(cp, body: dict, base: str) -> dict:
                         refusal = ("resource-mismatch", OAuthError(
                             400, "invalid_grant",
                             "Resource indicator does not match the authorized team."))
+        org_name: str | None = None
         if refusal is None:
             try:
-                _assert_org_usable(cp, observed["org_id"])
+                org_name = _assert_org_usable(cp, observed["org_id"])
             except OAuthError as exc:                  # 403 team missing/suspended
                 refusal = ("org-unusable", exc)
 
@@ -1934,7 +1938,6 @@ def exchange_auth_code(cp, body: dict, base: str) -> dict:
                     logger.warning("oauth: refused-code burn failed: %s", exc)
             raise refusal[1]
 
-        org_name = _org_name(cp, observed["org_id"])
         attempted = True
         for attempt in (1, 2):
             outcome = _redeem_code_rpc(cp, observed=observed, code=code, scope=scope)
@@ -2083,8 +2086,9 @@ def refresh_grant(cp, body: dict, base: str) -> dict:
                 raise OAuthError(400, "invalid_grant",
                                  "Resource indicator does not match the token's team.")
         # D5: suspension → revoke the whole (user, org) family, then reject.
+        org_name: str | None = None
         try:
-            _assert_org_usable(cp, row["org_id"])
+            org_name = _assert_org_usable(cp, row["org_id"])
         except OAuthTemporarilyUnavailable:
             raise        # a transient signal must NEVER trigger family revocation
         except OAuthError:
@@ -2105,7 +2109,6 @@ def refresh_grant(cp, body: dict, base: str) -> dict:
             _invalidate_mcp_auth_cache(org_id=row["org_id"], user_id=row["user_id"])
             raise OAuthError(403, "invalid_grant",
                              "Membership in the team has ended — the grant was revoked.")
-        org_name = _org_name(cp, row["org_id"])
     except OAuthError:
         raise
     except Exception as exc:

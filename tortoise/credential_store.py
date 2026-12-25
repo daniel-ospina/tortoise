@@ -1003,7 +1003,8 @@ def delete_oauth_token(
             _save_plaintext_entries(entries)
         return True
     if _keychain_get_secret(resolved, norm, org) is None:
-        _forget_oauth_index(norm, org)
+        # A failed/locked keychain lookup also returns None — never drop the
+        # discovery index entry on a transient read failure.
         return False
     deleted = _keychain_delete_secret(resolved, norm, org)
     if deleted:

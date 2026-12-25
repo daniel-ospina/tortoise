@@ -494,12 +494,23 @@ def _cmd_logout(args) -> int:
         return 0
     revoked: list[dict[str, Any]] = []
     failures: list[str] = []
+    backend = None
+    with contextlib.suppress(Exception):
+        backend = credential_store.detect_keychain_backend()
+    indexed: set[tuple[str, str]] = set()
+    with contextlib.suppress(Exception):
+        indexed = {(item["api_url"], item["org_id"])
+                   for item in credential_store.list_oauth_orgs()}
     for base, org_id in targets:
         try:
             record = credential_store.load_oauth_token(base, org_id)
         except Exception:
             record = None
         if not record:
+            if backend is not None or (base, org_id) in indexed:
+                failures.append(
+                    f"{org_id} at {base}: stored credential could not be read; "
+                    "not logged out.")
             continue
         access = record.get("access_token") or ""
         refresh = record.get("refresh_token") or ""
@@ -512,8 +523,15 @@ def _cmd_logout(args) -> int:
             ) if part)
             failures.append(_redact(f"{org_id} at {base}: {detail}", access, refresh))
             continue
-        with contextlib.suppress(Exception):
-            credential_store.delete_oauth_token(base, org_id)
+        try:
+            deleted = credential_store.delete_oauth_token(base, org_id)
+        except Exception:
+            deleted = False
+        if not deleted:
+            failures.append(
+                f"{org_id} at {base}: tokens revoked but the local credential "
+                "could not be cleared.")
+            continue
         revoked.append({"org_id": org_id, "api_url": base, "access": True, "refresh": bool(refresh)})
     if failures:
         _warn("Logout failed to revoke stored credentials: " + " | ".join(failures))
