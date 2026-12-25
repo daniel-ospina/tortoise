@@ -2282,6 +2282,16 @@ def test_mitigate_padded_custom_labels_and_multi_target_candidates(sense_making_
         op_mt = sdk._create_operator(
             "coherence", alpha, [beta, gamma], label="dependsOn", semantics="dependsOn"
         )["id"]
+
+        # Self-support shapes: [a] -> a->a and [a, b] -> a->b with mitigations
+        op_self = sdk._create_operator(
+            "coherence", alpha, [alpha], label="A", direction="->"
+        )["id"]
+        sdk._mitigate_operator(op_self, "Self modifier", charge="decrease", magnitude="moderate")
+        op_self_and_b = sdk._create_operator(
+            "coherence", alpha, [alpha, beta], label="A", direction="->"
+        )["id"]
+        sdk._mitigate_operator(op_self_and_b, "Shared self modifier", charge="decrease", magnitude="moderate")
     finally:
         sdk.close()
 
@@ -2405,6 +2415,29 @@ def test_mitigate_padded_custom_labels_and_multi_target_candidates(sense_making_
         json={"from_id": alpha, "to_id": unrelated, "target_operator_id": op_mt},
     )
     assert r_cand_bad.status_code == 422, r_cand_bad.text
+
+    # Self-support shapes: single-target [a] reports active_mitigation; [a, b] suppresses shared mitigation
+    r_cand_self = client.post(
+        "/v1/relations/candidates",
+        json={"from_id": alpha, "to_id": alpha, "target_operator_id": op_self},
+    )
+    assert r_cand_self.status_code == 200, r_cand_self.text
+    js = r_cand_self.json()
+    assert js["x"]["id"] == alpha
+    assert js["y"]["id"] == alpha
+    assert js["active_mitigation"] is not None
+    assert js["prompt"] == "Update relevance modifier"
+
+    r_cand_self_b = client.post(
+        "/v1/relations/candidates",
+        json={"from_id": alpha, "to_id": beta, "target_operator_id": op_self_and_b},
+    )
+    assert r_cand_self_b.status_code == 200, r_cand_self_b.text
+    jsb = r_cand_self_b.json()
+    assert jsb["x"]["id"] == alpha
+    assert jsb["y"]["id"] == beta
+    assert jsb["active_mitigation"] is None
+    assert jsb["prompt"] == "Add relevance modifier for Alpha on Beta"
 
 
 

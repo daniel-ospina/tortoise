@@ -437,5 +437,27 @@ def test_edge_mitigation_multi_target_selects_requested_pair_and_fails_closed(sd
             raise AssertionError("denied sibling endpoint was admitted")
         except SenseMakingNotFoundError:
             pass
+
+        # Self-support shapes: [a] -> a->a (single-pair, shows active_mitigation) and
+        # [a, b] -> a->b (multi-target, suppresses shared active_mitigation)
+        op_self = sdk._create_operator(
+            "coherence", alpha, [alpha], label="A", direction="->"
+        )["id"]
+        sdk._mitigate_operator(op_self, "Self note", charge="decrease", magnitude="moderate")
+        res_self = legal_relation_candidates(sdk, alpha, alpha, target_operator_id=op_self)
+        assert res_self["x"]["id"] == alpha
+        assert res_self["y"]["id"] == alpha
+        assert res_self["active_mitigation"] is not None
+        assert res_self["prompt"] == "Update relevance modifier"
+
+        op_self_and_b = sdk._create_operator(
+            "coherence", alpha, [alpha, beta], label="A", direction="->"
+        )["id"]
+        sdk._mitigate_operator(op_self_and_b, "Shared self note", charge="decrease", magnitude="moderate")
+        res_self_b = legal_relation_candidates(sdk, alpha, beta, target_operator_id=op_self_and_b)
+        assert res_self_b["x"]["id"] == alpha
+        assert res_self_b["y"]["id"] == beta
+        assert res_self_b["active_mitigation"] is None
+        assert res_self_b["prompt"] == "Add relevance modifier for Alpha on Beta"
     finally:
         sdk.close()

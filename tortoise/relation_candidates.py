@@ -364,7 +364,7 @@ def _edge_mitigation_candidates(
         "MATCH (op:Point {id: $opid}) "
         "WHERE coalesce(op.is_operator, false) = true "
         "OPTIONAL MATCH (src)-[:INPUT {idx:0}]->(op)-[r]->(dst) "
-        "WHERE r.idx >= 1 AND src <> dst "
+        "WHERE r.idx >= 1 "
         "RETURN op.id, op.op_type, coalesce(src.id, src.eventId, src.url) AS sid, labels(src), properties(src), "
         "       coalesce(dst.id, dst.eventId, dst.url) AS did, labels(dst), properties(dst)",
         params={"opid": target_operator_id},
@@ -411,12 +411,12 @@ def _edge_mitigation_candidates(
         else str(to_id or "target")
     )
 
-    distinct_pairs = {(r[2], r[5]) for r in connected_rows}
+    # Match sense_making_routes.py `count(ro) == 1` across self-support and duplicate targets.
     mits = (
         _mitigations_for_operators(g, [target_operator_id], visibility=visibility).get(
             target_operator_id, []
         )
-        if len(distinct_pairs) <= 1
+        if len(op_rows) <= 1
         else []
     )
     active_mit = mits[0] if mits else None
