@@ -28448,12 +28448,24 @@ class FalkorProjection(
                                     is_closed=_cur_props.get("isClosed"),
                                     stage_slot=_cur_props.get("pipelineSlot"),
                                 )
+                                or is_terminal_status(
+                                    _cur_props.get("eventStatus"),
+                                    False,
+                                    is_closed=_cur_props.get("isClosed"),
+                                    stage_slot=_cur_props.get("pipelineSlot"),
+                                )
                                 or _cur_props.get("supersededBy")
                             )
                             _in_term = bool(
                                 is_terminal_status(
                                     state.get("status"),
                                     bool(state.get("outdated")),
+                                    is_closed=state.get("isClosed"),
+                                    stage_slot=state.get("pipelineSlot"),
+                                )
+                                or is_terminal_status(
+                                    state.get("eventStatus"),
+                                    False,
                                     is_closed=state.get("isClosed"),
                                     stage_slot=state.get("pipelineSlot"),
                                 )
@@ -28480,6 +28492,18 @@ class FalkorProjection(
                                     _isr = _parse_run_source_revision(_eff_state[_run_k])
                                     if _csr > 0 and _isr < _csr:
                                         _eff_state.pop(_run_k, None)
+                            if (
+                                _cur_term
+                                and "status" in _eff_state
+                                and not is_terminal_status(_eff_state.get("status"), False, is_closed=None, stage_slot=None)
+                            ):
+                                _eff_state.pop("status", None)
+                            if (
+                                is_terminal_status(_cur_props.get("eventStatus"), False, is_closed=None, stage_slot=None)
+                                and "eventStatus" in _eff_state
+                                and not is_terminal_status(_eff_state.get("eventStatus"), False, is_closed=None, stage_slot=None)
+                            ):
+                                _eff_state.pop("eventStatus", None)
                             _is_resurrection = _cur_term and not _in_term
                             _is_stale = _cur_eff > 0 and _in_eff > 0 and _in_eff < _cur_eff
                             if _is_resurrection or _is_stale:

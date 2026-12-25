@@ -83853,7 +83853,7 @@ class TortoiseSDK:
         if (
             rstatus is not None
             and str(rstatus).strip()
-            and ("status" not in merged or is_terminal_status(rstatus, False))
+            and ("status" not in merged or is_terminal_status(rstatus, False, is_closed=None, stage_slot=None))
         ):
             merged["status"] = rstatus
         return merged
@@ -83921,9 +83921,9 @@ class TortoiseSDK:
         """Atomically execute a revision-, lifecycle-, and timestamp-guarded Event update."""
         from .connectors.analytic_base import (
             _cypher_effective_event_source_revision,
+            _cypher_event_not_terminal,
             _effective_event_source_revision,
         )
-        from .live import _terminal_excluded
 
         with reading_event_lock_for(str(id_val)):
             _f_mode = str(fence.get("fencing_mode") or "strict_lt")
@@ -83971,8 +83971,11 @@ class TortoiseSDK:
             _base_lp, _obs_set_parts = self._build_monotonic_obs_set_parts(
                 "n", label_props, _ex_props, _q_params,
             )
+            _base_lp, _rev_set_parts = self._build_monotonic_rev_set_parts(
+                "n", _base_lp, _ex_props, _q_params,
+            )
             _eff_rev_expr = _cypher_effective_event_source_revision("n")
-            _live_expr = _terminal_excluded("n.status")
+            _live_expr = _cypher_event_not_terminal("n")
             if _enforce_coord:
                 if _f_mode == "strict_lt":
                     _other_rev_expr = _cypher_effective_event_source_revision("other")
@@ -83986,7 +83989,7 @@ class TortoiseSDK:
                         "WHERE conflict_cnt = 0 "
                     )
                 elif _f_mode == "retire_predecessor":
-                    _succ_live_expr = _terminal_excluded("succ.status")
+                    _succ_live_expr = _cypher_event_not_terminal("succ")
                     _succ_rev_expr = _cypher_effective_event_source_revision("succ")
                     _other_rev_expr = _cypher_effective_event_source_revision("other")
                     _match_and_guard = (
@@ -84006,7 +84009,7 @@ class TortoiseSDK:
                         "WHERE succ_live_cnt > 0 AND rev_conflict_cnt = 0 "
                     )
                 else:
-                    _pred_live_expr = _terminal_excluded("pred.status")
+                    _pred_live_expr = _cypher_event_not_terminal("pred")
                     _newer_rev_expr = _cypher_effective_event_source_revision("newer")
                     _owner_clause = ""
                     if _exp_run_id is not None:
@@ -84048,6 +84051,7 @@ class TortoiseSDK:
                 _q_params["props"] = _base_lp
                 _set_clauses.append("n += $props")
             _set_clauses.extend(_obs_set_parts)
+            _set_clauses.extend(_rev_set_parts)
             _set_stmt = ("SET " + ", ".join(_set_clauses) + " ") if _set_clauses else ""
             if isinstance(fence, dict):
                 fence["pre_write_props"] = dict(_ex_props) if isinstance(_ex_props, dict) else None
@@ -84233,6 +84237,15 @@ class TortoiseSDK:
                 )
             elif rv is None:
                 base_props.pop(rev_key, None)
+            else:
+                base_props.pop(rev_key, None)
+                pk = f"__rev_raw_{rev_key}"
+                q_params[pk] = rv
+                ex_int_expr = _cypher_pos_int_expr(f"{alias}.{rev_key}")
+                rev_set_parts.append(
+                    f"{alias}.{rev_key} = CASE WHEN ({ex_int_expr}) = 0 "
+                    f"THEN ${pk} ELSE {alias}.{rev_key} END"
+                )
         for run_key in ("snapshotRunId", "retractedByRunId"):
             if run_key not in base_props:
                 continue
@@ -84268,9 +84281,9 @@ class TortoiseSDK:
         """
         from .connectors.analytic_base import (
             _cypher_effective_event_source_revision,
+            _cypher_event_not_terminal,
             _effective_event_source_revision,
         )
-        from .live import _terminal_excluded
 
         _eff_rev_expr = _cypher_effective_event_source_revision("e")
         _f_rev = max(0, int(fencing_revision))
@@ -84396,7 +84409,7 @@ class TortoiseSDK:
             _set_clauses.append("e += $props")
         _set_clauses.extend(_obs_parts)
         _set_clauses.extend(_rev_parts)
-        _live_expr = _terminal_excluded("e.status")
+        _live_expr = _cypher_event_not_terminal("e")
         _set_stmt = ("SET " + ", ".join(_set_clauses) + " ") if _set_clauses else ""
         _rec_res = proj.g.query(
             "MATCH (e:Event {id: $eid}) "
@@ -84558,8 +84571,10 @@ class TortoiseSDK:
                         sorted(set(graph_orig.get("_store_supersedes_event_ids") or ()) | ({p_sup_ev} if p_sup_ev else set()))
                     )
                     # Preserve terminal state from EITHER store (canonical lifecycle predicate).
-                    if is_terminal_status(merged.get("status"), False) and not is_terminal_status(
-                        combined.get("status"), False
+                    if is_terminal_status(
+                        merged.get("status"), False, is_closed=None, stage_slot=None
+                    ) and not is_terminal_status(
+                        combined.get("status"), False, is_closed=None, stage_slot=None
                     ):
                         combined["status"] = merged["status"]
                     if merged.get("outdated"):
@@ -84629,6 +84644,12 @@ class TortoiseSDK:
             is_terminal_status(
                 props.get("status"),
                 bool(props.get("outdated")),
+                is_closed=props.get("isClosed"),
+                stage_slot=props.get("pipelineSlot"),
+            )
+            or is_terminal_status(
+                props.get("eventStatus"),
+                False,
                 is_closed=props.get("isClosed"),
                 stage_slot=props.get("pipelineSlot"),
             )
@@ -84945,6 +84966,8 @@ class TortoiseSDK:
                     else f"fenced_create_coordinate_mismatch:{server_id or ''}:{fencing_coordinate}"
                 )
             kwargs["snapshotCoordinate"] = req_coord_clean
+        else:
+            kwargs["snapshotCoordinate"] = fencing_coordinate
         raw_sup = kwargs.get("supersedesEventId")
         supersedes_id = str(raw_sup).strip() if isinstance(raw_sup, str) and raw_sup.strip() else None
         extra_ids = tuple(

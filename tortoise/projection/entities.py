@@ -8637,12 +8637,24 @@ class _EntityHandlers:
                             is_closed=_cur_ev_props.get("isClosed"),
                             stage_slot=_cur_ev_props.get("pipelineSlot"),
                         )
+                        or is_terminal_status(
+                            _cur_ev_props.get("eventStatus"),
+                            False,
+                            is_closed=_cur_ev_props.get("isClosed"),
+                            stage_slot=_cur_ev_props.get("pipelineSlot"),
+                        )
                         or _cur_ev_props.get("supersededBy")
                     )
                     _in_term = bool(
                         is_terminal_status(
                             inner.get("status"),
                             bool(inner.get("outdated")),
+                            is_closed=inner.get("isClosed"),
+                            stage_slot=inner.get("pipelineSlot"),
+                        )
+                        or is_terminal_status(
+                            inner.get("eventStatus"),
+                            False,
                             is_closed=inner.get("isClosed"),
                             stage_slot=inner.get("pipelineSlot"),
                         )
@@ -8664,6 +8676,18 @@ class _EntityHandlers:
                             )
                         return False
                     _eff_inner = dict(inner)
+                    if (
+                        _cur_term
+                        and "status" in _eff_inner
+                        and not is_terminal_status(_eff_inner.get("status"), False, is_closed=None, stage_slot=None)
+                    ):
+                        _eff_inner.pop("status", None)
+                    if (
+                        is_terminal_status(_cur_ev_props.get("eventStatus"), False, is_closed=None, stage_slot=None)
+                        and "eventStatus" in _eff_inner
+                        and not is_terminal_status(_eff_inner.get("eventStatus"), False, is_closed=None, stage_slot=None)
+                    ):
+                        _eff_inner.pop("eventStatus", None)
                     for _ok in _mono_obs_keys:
                         if _ok in _eff_inner:
                             _cur_dt = AnalyticFeedConnector._parse_iso_utc_opt(_cur_ev_props.get(_ok))
@@ -8736,10 +8760,13 @@ class _EntityHandlers:
         if _is_guarded_repair:
             from tortoise.connectors.analytic_base import (
                 _cypher_effective_event_source_revision,
+                _cypher_event_not_terminal,
                 _cypher_iso_utc_us_expr,
+                _cypher_pos_int_expr,
+                _cypher_run_sr_expr,
                 _iso_utc_us,
+                _parse_run_source_revision,
             )
-            from tortoise.live import _terminal_excluded
 
             _rf_rev = int(_repair_fence.get("fencing_revision") or 0)
             _rf_coord = str(_repair_fence.get("fencing_coordinate") or "").strip()
@@ -8752,7 +8779,7 @@ class _EntityHandlers:
             _rf_create_props = {**props, "snapshotCoordinate": _rf_coord} if _rf_coord else props
             _rf_where_e = (
                 f"WHERE {_cypher_effective_event_source_revision('e')} <= $__frev "
-                f"AND {_terminal_excluded('e.status')} "
+                f"AND {_cypher_event_not_terminal('e')} "
                 "AND coalesce(e.supersededBy, '') = '' "
                 "AND ($__coord = '' OR coalesce(e.snapshotCoordinate, '') = $__coord) "
             )
@@ -8777,8 +8804,10 @@ class _EntityHandlers:
             if isinstance(_repair_fence, dict):
                 _repair_fence["graph_mutation_landed"] = True
         elif _is_exclusive_create:
-            from tortoise.connectors.analytic_base import _cypher_effective_event_source_revision
-            from tortoise.live import _terminal_excluded
+            from tortoise.connectors.analytic_base import (
+                _cypher_effective_event_source_revision,
+                _cypher_event_not_terminal,
+            )
 
             _ec_coord = str(_repair_fence.get("fencing_coordinate") or "").strip()
             _ec_rev = int(_repair_fence.get("fencing_revision") or 0)
@@ -8800,8 +8829,8 @@ class _EntityHandlers:
                     return False
                 _extra_create["snapshotCoordinate"] = _ec_coord or _ec_v_coord
             _create_props = {**props, **_extra_create}
-            _pred_live_expr = _terminal_excluded("pred.status")
-            _other_live_expr = _terminal_excluded("other.status")
+            _pred_live_expr = _cypher_event_not_terminal("pred")
+            _other_live_expr = _cypher_event_not_terminal("other")
             _other_rev_expr = _cypher_effective_event_source_revision("other")
             if isinstance(_repair_fence, dict):
                 _repair_fence["resolved_event_id"] = eid
@@ -9263,11 +9292,31 @@ class _EntityHandlers:
                             f"n.{_k} = CASE WHEN n.{_k} IS NULL OR ({_ex_us_expr}) IS NULL "
                             f"OR ${_pk_us} > ({_ex_us_expr}) THEN ${_pk} ELSE n.{_k} END"
                         )
-                elif _k == "lastVerifiedSourceRevision" and isinstance(_v, int) and not isinstance(_v, bool):
-                    _ext_params["__lvsr"] = _v
+                elif _k in ("sourceRevision", "lastVerifiedSourceRevision"):
+                    _ex_int_expr = _cypher_pos_int_expr(f"n.{_k}")
+                    if isinstance(_v, int) and not isinstance(_v, bool) and _v > 0:
+                        _pk = f"__rev_{_k}"
+                        _ext_params[_pk] = _v
+                        _obs_ext_parts.append(
+                            f"n.{_k} = CASE WHEN ({_ex_int_expr}) = 0 "
+                            f"OR ${_pk} > ({_ex_int_expr}) THEN ${_pk} ELSE n.{_k} END"
+                        )
+                    else:
+                        _pk = f"__rev_raw_{_k}"
+                        _ext_params[_pk] = _v
+                        _obs_ext_parts.append(
+                            f"n.{_k} = CASE WHEN ({_ex_int_expr}) = 0 THEN ${_pk} ELSE n.{_k} END"
+                        )
+                elif _k in ("snapshotRunId", "retractedByRunId"):
+                    _in_sr = _parse_run_source_revision(_v)
+                    _pk = f"__run_{_k}"
+                    _pk_sr = f"__run_sr_{_k}"
+                    _ext_params[_pk] = _v
+                    _ext_params[_pk_sr] = _in_sr
+                    _ex_sr_expr = _cypher_run_sr_expr(f"n.{_k}")
                     _obs_ext_parts.append(
-                        "n.lastVerifiedSourceRevision = CASE WHEN n.lastVerifiedSourceRevision IS NULL "
-                        "OR $__lvsr > n.lastVerifiedSourceRevision THEN $__lvsr ELSE n.lastVerifiedSourceRevision END"
+                        f"n.{_k} = CASE WHEN ({_ex_sr_expr}) > 0 "
+                        f"AND ${_pk_sr} < ({_ex_sr_expr}) THEN n.{_k} ELSE ${_pk} END"
                     )
                 elif _k == "snapshotCoordinate":
                     _v_coord = str(_v).strip()
@@ -9286,7 +9335,7 @@ class _EntityHandlers:
             if _ext_clauses:
                 _rf_where_n = (
                     f"WHERE {_cypher_effective_event_source_revision('n')} <= $__frev "
-                    f"AND {_terminal_excluded('n.status')} "
+                    f"AND {_cypher_event_not_terminal('n')} "
                     "AND coalesce(n.supersededBy, '') = '' "
                     "AND ($__coord = '' OR coalesce(n.snapshotCoordinate, '') = $__coord) "
                 )

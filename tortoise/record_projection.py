@@ -5199,7 +5199,7 @@ def _pg_analytic_event_sql(
     from tortoise.live import TERMINAL_EXCLUDED_STATUSES, TERMINAL_STAGE_SLOT
 
     term_statuses_sql = ", ".join(
-        f"'{s.strip().lower()}'" for s in sorted(TERMINAL_EXCLUDED_STATUSES)
+        f"'{s}'" for s in sorted(TERMINAL_EXCLUDED_STATUSES)
     )
 
     def _pos_int(p: str, key: str) -> str:
@@ -5231,13 +5231,13 @@ def _pg_analytic_event_sql(
         ev_status_const: bool = False,
     ) -> str:
         if ev_status_sql is not None:
-            col_term = f"lower(btrim(coalesce({ev_status_sql}, ''))) IN ({term_statuses_sql})"
+            col_term = f"coalesce({ev_status_sql}, '') IN ({term_statuses_sql})"
         elif ev_status_const:
             col_term = "TRUE"
         else:
             col_term = "FALSE"
         return (
-            f"coalesce((lower(btrim(coalesce({p}->>'status', ''))) IN ({term_statuses_sql}) "
+            f"coalesce((coalesce({p}->>'status', '') IN ({term_statuses_sql}) "
             f"OR ({col_term}) "
             f"OR (coalesce(jsonb_typeof({p}->'outdated'), '') = 'boolean' AND ({p}->>'outdated')::boolean) "
             f"OR (coalesce(jsonb_typeof({p}->'isClosed'), '') = 'boolean' AND ({p}->>'isClosed')::boolean) "
@@ -5367,8 +5367,13 @@ def _pg_analytic_event_sql(
             f"'{run_k}', CASE WHEN {c_sr} > 0 AND {i_sr} < {c_sr} THEN {cur_p}->'{run_k}' ELSE NULL END"
         )
     obs_advance_only = f"({cur_p} || jsonb_strip_nulls(jsonb_build_object({', '.join(obs_adv_parts)})))"
+    eff_inc_p = (
+        f"(CASE WHEN {cur_term} AND ({inc_p} ? 'status') "
+        f"AND coalesce({inc_p}->>'status', '') NOT IN ({term_statuses_sql}) "
+        f"THEN ({inc_p} - 'status') ELSE {inc_p} END)"
+    )
     mono_preserve = (
-        f"(({cur_p} || {inc_p}) || jsonb_strip_nulls(jsonb_build_object("
+        f"(({cur_p} || {eff_inc_p}) || jsonb_strip_nulls(jsonb_build_object("
         f"{', '.join([*rev_keep_parts, *run_keep_parts, *obs_keep_parts])})))"
     )
     merged_props_sql = (
@@ -5467,7 +5472,7 @@ def _upsert_statement(
         from tortoise.live import TERMINAL_EXCLUDED_STATUSES
 
         _ev_term_statuses_sql = ", ".join(
-            f"'{s.strip().lower()}'" for s in sorted(TERMINAL_EXCLUDED_STATUSES)
+            f"'{s}'" for s in sorted(TERMINAL_EXCLUDED_STATUSES)
         )
         _ev_stale_sql, _ev_merged_props, _ev_is_analytic = _pg_analytic_event_sql(
             "event.props",
@@ -5482,8 +5487,8 @@ def _upsert_statement(
             if column == "event_status" and _ev_is_analytic is not None:
                 return (
                     f"event_status = CASE WHEN {_ev_stale_sql} OR ({_ev_is_analytic} "
-                    f"AND lower(btrim(coalesce(event.event_status, ''))) IN ({_ev_term_statuses_sql}) "
-                    f"AND lower(btrim(coalesce(EXCLUDED.event_status, ''))) NOT IN ({_ev_term_statuses_sql})) "
+                    f"AND coalesce(event.event_status, '') IN ({_ev_term_statuses_sql}) "
+                    f"AND coalesce(EXCLUDED.event_status, '') NOT IN ({_ev_term_statuses_sql})) "
                     "THEN event.event_status ELSE EXCLUDED.event_status END"
                 )
             return f"{column} = CASE WHEN {_ev_stale_sql} THEN event.{column} ELSE EXCLUDED.{column} END"
@@ -6329,15 +6334,15 @@ def _patch_statement(
     _ev_patch_term_statuses_sql = ""
     _ev_patch_inc_ev_term = False
     if node.table == "event" and (col_values or tail):
-        from tortoise.live import TERMINAL_EXCLUDED_STATUSES
+        from tortoise.live import TERMINAL_EXCLUDED_STATUSES, is_terminal_status
 
         _inc_ev_st_val = col_values.get("event_status")
         _ev_patch_inc_ev_term = (
             isinstance(_inc_ev_st_val, str)
-            and _inc_ev_st_val.strip().lower() in TERMINAL_EXCLUDED_STATUSES
+            and is_terminal_status(_inc_ev_st_val, False, is_closed=None, stage_slot=None)
         )
         _ev_patch_term_statuses_sql = ", ".join(
-            f"'{s.strip().lower()}'" for s in sorted(TERMINAL_EXCLUDED_STATUSES)
+            f"'{s}'" for s in sorted(TERMINAL_EXCLUDED_STATUSES)
         )
         _ev_patch_stale_sql, _ev_patch_merged_props, _ev_patch_is_analytic = _pg_analytic_event_sql(
             "event.props",
@@ -6360,7 +6365,7 @@ def _patch_statement(
             ):
                 sets.append(
                     f"{col_sql} = CASE WHEN {_ev_patch_stale_sql} OR ({_ev_patch_is_analytic} "
-                    f"AND lower(btrim(coalesce(event.event_status, ''))) IN ({_ev_patch_term_statuses_sql})) "
+                    f"AND coalesce(event.event_status, '') IN ({_ev_patch_term_statuses_sql})) "
                     f"THEN event.{col_sql} ELSE {fragment} END"
                 )
             else:
@@ -8014,12 +8019,12 @@ def _op_dispatch_statements(
         if len(match) > 1:
             predicate = f"({predicate})"
         if node.table == "event" and (col_values or tail):
-            from tortoise.live import TERMINAL_EXCLUDED_STATUSES
+            from tortoise.live import is_terminal_status
 
             _ev_mut_inc_ev_st = col_values.get("event_status")
             _ev_mut_inc_term = (
                 isinstance(_ev_mut_inc_ev_st, str)
-                and _ev_mut_inc_ev_st.strip().lower() in TERMINAL_EXCLUDED_STATUSES
+                and is_terminal_status(_ev_mut_inc_ev_st, False, is_closed=None, stage_slot=None)
             )
             _ev_mut_rel_stale, _, _ = _pg_analytic_event_sql(
                 "event.props",
@@ -10987,12 +10992,12 @@ def _declared_mutations(
                 org_id, graph_id, *resolved_key.params,
             )
         elif node.table == "event":
-            from tortoise.live import TERMINAL_EXCLUDED_STATUSES
+            from tortoise.live import is_terminal_status
 
             _ev_rel_inc_ev_st = col_values.get("event_status")
             _ev_rel_inc_term = (
                 isinstance(_ev_rel_inc_ev_st, str)
-                and _ev_rel_inc_ev_st.strip().lower() in TERMINAL_EXCLUDED_STATUSES
+                and is_terminal_status(_ev_rel_inc_ev_st, False, is_closed=None, stage_slot=None)
             )
             _ev_rel_stale, _, _ = _pg_analytic_event_sql(
                 "event.props",

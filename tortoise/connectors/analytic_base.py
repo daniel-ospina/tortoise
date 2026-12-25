@@ -233,7 +233,7 @@ def _parse_strict_iso_utc(raw: object) -> datetime | None:
     """Parse ISO-8601 timestamps strictly, matching :func:`_cypher_iso_utc_us_expr`."""
     if not isinstance(raw, str):
         return None
-    s = raw.strip()
+    s = raw.strip(" \t\n\r\x0b\x0c")
     if not s:
         return None
     m = _STRICT_ISO_UTC_RE.match(s)
@@ -320,6 +320,16 @@ def _cypher_effective_event_source_revision(alias: str = "n") -> str:
     r3 = _cypher_run_sr_expr(f"{alias}.snapshotRunId")
     r4 = _cypher_run_sr_expr(f"{alias}.retractedByRunId")
     return f"reduce(_mx = 0, _rv IN [{r1}, {r2}, {r3}, {r4}] | CASE WHEN _rv > _mx THEN _rv ELSE _mx END)"
+
+
+def _cypher_event_not_terminal(alias: str) -> str:
+    """OpenCypher predicate: Event is non-terminal on both ``status`` and ``eventStatus``."""
+    from tortoise.live import TERMINAL_EXCLUDED_STATUSES, _terminal_excluded
+
+    ev_st_chain = " AND ".join(
+        f"{alias}.eventStatus <> '{s}'" for s in sorted(TERMINAL_EXCLUDED_STATUSES)
+    )
+    return f"({_terminal_excluded(f'{alias}.status')} AND ({alias}.eventStatus IS NULL OR ({ev_st_chain})))"
 
 
 def _cypher_iso_utc_us_expr(prop: str) -> str:
@@ -467,7 +477,25 @@ def _cypher_iso_utc_us_expr(prop: str) -> str:
             ),
         ),
     )
-    return _cypher_let("_s", f"CASE WHEN {prop} IS NULL THEN '' ELSE trim(toString({prop})) END", body)
+    _ascii_ws = "[' ', '\\t', '\\n', '\\r', '\x0b', '\x0c']"
+    _stripped = _cypher_let(
+        "_raw",
+        f"CASE WHEN {prop} IS NULL THEN '' ELSE toString({prop}) END",
+        _cypher_let(
+            "_nzi",
+            f"CASE WHEN size(_raw) = 0 THEN [] ELSE [_i IN range(0, size(_raw) - 1) WHERE NOT (substring(_raw, _i, 1) IN {_ascii_ws})] END",
+            _cypher_let(
+                "_st",
+                "coalesce(_nzi[0], 0)",
+                _cypher_let(
+                    "_en",
+                    "coalesce(_nzi[size(_nzi) - 1], -1)",
+                    "CASE WHEN size(_nzi) = 0 THEN '' ELSE substring(_raw, _st, _en - _st + 1) END",
+                ),
+            ),
+        ),
+    )
+    return _cypher_let("_s", _stripped, body)
 
 
 class PiiInSnapshotError(ValueError):
