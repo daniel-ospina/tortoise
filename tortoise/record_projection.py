@@ -4741,7 +4741,7 @@ def _split_properties(
     REACH: `patch=True` is passed by the whole `NodePatch` feed and by the
     `EntityMutated` patch arm, so EIGHT record types reach it — `PointRevised`,
     `EntityMutated`, `OperatorAnnotated`, `BatchIdStamped`, `PointRetracted`,
-    `PointSuperseded`, `PointInvalidated`, `ObjectSuperseded`. Only THREE can
+    `PointSuperseded`, `PointInvalidated`, `ObjectSuperseded`. Only TWO can
     carry a MAPPING-valued flatten key: `PointRevised` (`from_payload=None`,
     so the caller's props ride verbatim) and `EntityMutated` (the whole
     applied `state` map). `OperatorAnnotated` is allowlisted to the four

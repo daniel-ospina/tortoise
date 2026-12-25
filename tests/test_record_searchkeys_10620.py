@@ -1313,8 +1313,10 @@ def test_only_the_verbatim_patch_feeds_can_carry_a_mapping_flatten_key():
     the docstring names EIGHT record types; the load-bearing claim is narrower —
     a Mapping-valued ``_POINT_FLATTEN_COLUMNS`` key can only ARRIVE on the
     feeds that copy arbitrary caller props verbatim (`from_payload is None`:
-    `PointRevised`, `OperatorAnnotated`) or on the `EntityMutated` arm, whose
-    `state` map is written as it stands. The other five NodePatch records
+    `PointRevised`) or on the `EntityMutated` arm, whose
+    `state` map is written as it stands. The other six NodePatch records
+    (`OperatorAnnotated` is allowlisted via `from_payload`/`renames` to the
+    four canonical `annotator_*` dims)
     declare their keys — `from_payload`, `renames` **and `literals`**, the three
     the `patch=True` docstring names — and if one ever declared a flatten column
     as ANY of those this leg, not the prose, is what should redden. (A first
@@ -1338,12 +1340,12 @@ def test_only_the_verbatim_patch_feeds_can_carry_a_mapping_flatten_key():
             "Mapping can reach the split from a DECLARED feed — the docstring's "
             "'only the verbatim feeds' scope is now false for it; either widen "
             "the rule or drop the key")
-    assert set(verbatim) == {"PointRevised", "OperatorAnnotated"}, (
+    assert set(verbatim) == {"PointRevised"}, (
         "the verbatim (`from_payload is None`) NodePatch feeds moved: "
         f"{sorted(verbatim)} — the `patch=True` docstring in "
-        "`record_projection._split_properties` names this set, and "
-        "`OperatorAnnotated` is the member whose fold writes annotator dims "
-        "only (so there the record CLEARS what the node keeps)")
+        "`record_projection._split_properties` names `PointRevised` as the sole "
+        "verbatim feed (`OperatorAnnotated` is allowlisted to the four canonical "
+        "`annotator_*` dims via `from_payload`/`renames`)")
 
 
 class _FakeConn:

@@ -1712,10 +1712,11 @@ def test_a_STRUCTURAL_verb_declaring_coherence_KEEPS_its_edge():
 
     index = {"A": [("id-a", "subject")], "B": [("id-b", "subject")]}
 
-    # With operator-minting carriage (#12067 / #16956), non-structural
-    # `coherence` pack verbs (`gatedBy`) plan onto `RELATION_OPERATOR` carrying
-    # `coherence` and the original verb as `label`, while bare structural
-    # `dependsOn` and `hasPart` keep their structural edges (`mechanism=None`).
+    # With operator-minting carriage (#12067 / #16956) and Decision D1-A
+    # (#17125), non-structural `coherence` pack verbs (`gatedBy`) and eager
+    # `dependsOn` plan onto `RELATION_OPERATOR` carrying `coherence` and the
+    # original verb as `label`, while `hasPart` stays lazy structural
+    # (`mechanism=None`).
     edges, drops = plan_relation_edges(
         [{"src": "A", "dst": "B", "predicate": "gatedBy"}],
         index, registry=_OneRelationRegistry())
@@ -1725,15 +1726,35 @@ def test_a_STRUCTURAL_verb_declaring_coherence_KEEPS_its_edge():
         "coherence", RELATION_OPERATOR, "coherence", "gatedBy"
     ), edges[0]
 
-    for predicate in ("dependsOn", "hasPart"):
-        edges, drops = plan_relation_edges(
-            [{"src": "A", "dst": "B", "predicate": predicate}],
-            index, registry=_OneRelationRegistry())
-        assert not drops, (predicate, drops)
-        assert len(edges) == 1, (predicate, edges)
-        assert (edges[0].predicate, edges[0].write_path, edges[0].mechanism) == (
-            predicate, "structural", None
-        ), (predicate, edges[0])
+    edges, drops = plan_relation_edges(
+        [{"src": "A", "dst": "B", "predicate": "hasPart"}],
+        index, registry=_OneRelationRegistry())
+    assert not drops, ("hasPart", drops)
+    assert len(edges) == 1, ("hasPart", edges)
+    assert (edges[0].predicate, edges[0].write_path, edges[0].mechanism) == (
+        "hasPart", "structural", None
+    ), ("hasPart", edges[0])
+
+    edges, drops = plan_relation_edges(
+        [{"src": "A", "dst": "B", "predicate": "dependsOn"}],
+        index, registry=_OneRelationRegistry())
+    assert not drops, ("dependsOn", drops)
+    assert len(edges) == 1, ("dependsOn", edges)
+    assert (
+        edges[0].predicate,
+        edges[0].write_path,
+        edges[0].mechanism,
+        edges[0].label,
+        edges[0].direction,
+        edges[0].semantics,
+    ) == (
+        "coherence",
+        RELATION_OPERATOR,
+        "coherence",
+        "dependsOn",
+        "<-",
+        "dependsOn",
+    ), ("dependsOn", edges[0])
 
 
 def test_the_disclosure_is_TRUE_for_the_NEUTRAL_direction(sdk):
