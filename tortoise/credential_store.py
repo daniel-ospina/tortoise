@@ -489,20 +489,28 @@ def _save_plaintext_entries(entries: dict[str, dict[str, Any]]) -> None:
     _atomic_write_private(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
 
 
-def _load_oauth_index() -> dict[str, dict[str, Any]]:
-    """Non-secret metadata index for keychain-backed OAuth records."""
+def _read_oauth_index() -> tuple[str, dict[str, dict[str, Any]]]:
+    """Return (status, entries) for the keychain metadata index.
+
+    status is 'absent' | 'ok' | 'unsafe' | 'invalid' — the same fail-closed
+    split `_read_trust_store` uses, so a corrupt index is never silently wiped.
+    """
     path = oauth_index_path()
     if path is None:
-        return {}
-    if _check_store_safety(path, "OAuth index") != "ok":
-        return {}
+        _warn_no_home("the OAuth index")
+        return "unsafe", {}
+    safety = _check_store_safety(path, "OAuth index")
+    if safety == "absent":
+        return "absent", {}
+    if safety == "unsafe":
+        return "unsafe", {}
     try:
         st = path.stat()
         if st.st_size > _MAX_STORE_BYTES:
-            return {}
+            raise ValueError("oversized")
         raw = path.read_bytes()
         if len(raw) > _MAX_STORE_BYTES:
-            return {}
+            raise ValueError("oversized")
         data = json.loads(raw.decode("utf-8"))
     except (OSError, UnicodeDecodeError, ValueError, RecursionError):
         _warn_once(
@@ -510,16 +518,26 @@ def _load_oauth_index() -> dict[str, dict[str, Any]]:
             f"oauth-index:{path}",
             f"⚠️  {path}: corrupt OAuth index — ignoring it.",
         )
-        return {}
+        return "invalid", {}
     if (not isinstance(data, dict)
             or data.get("version") != _OAUTH_INDEX_VERSION
             or not isinstance(data.get("entries"), dict)):
-        return {}
-    return {
+        _warn_once(
+            _WARNED_STORE_ISSUES,
+            f"oauth-index-version:{path}",
+            f"⚠️  {path}: unsupported OAuth index — ignoring it.",
+        )
+        return "invalid", {}
+    return "ok", {
         key: value
         for key, value in data["entries"].items()
         if isinstance(key, str) and isinstance(value, dict)
     }
+
+
+def _load_oauth_index() -> dict[str, dict[str, Any]]:
+    status, entries = _read_oauth_index()
+    return entries if status in ("ok", "absent") else {}
 
 
 def _update_oauth_index(record: Mapping[str, Any], *, remove: bool = False) -> None:
@@ -531,7 +549,12 @@ def _update_oauth_index(record: Mapping[str, Any], *, remove: bool = False) -> N
     org = _validate_org_id(str(record["org_id"]))
     key = _oauth_entry_key(norm, org)
     with _refresh_file_lock(lock_path):
-        entries = _load_oauth_index()
+        status, entries = _read_oauth_index()
+        if status == "unsafe":
+            raise CredentialStoreError(f"refusing unsafe OAuth index: {path}")
+        if status == "invalid":
+            raise CredentialStoreError(
+                f"refusing to overwrite corrupt OAuth index: {path}")
         if remove:
             entries.pop(key, None)
         else:
@@ -1056,6 +1079,60 @@ def delete_oauth_token(
     if deleted:
         _forget_oauth_index(norm, org)
     return deleted
+
+
+def keychain_entry_status(
+    api_url: str,
+    org_id: str,
+    *,
+    backend: str | None = None,
+) -> str:
+    """Non-mutating keychain probe: 'present' | 'absent' | 'error' | 'unsupported'."""
+    resolved = _resolve_backend(backend, None)
+    if resolved in (None, "plaintext"):
+        return "unsupported"
+    norm = normalize_api_url(api_url)
+    org = _validate_org_id(org_id)
+    account = _keychain_account(norm, org)
+    if resolved == "macos-security":
+        program = _resolve_keychain_program("security")
+        if program is None:
+            return "error"
+        completed = _run_backend_command(
+            [program, "find-generic-password", "-s", _OAUTH_SERVICE,
+             "-a", account, "-w"]
+        )
+        if completed is None:
+            return "error"
+        if completed.returncode == 0:
+            return "present"
+        if completed.returncode == 44:
+            return "absent"
+        return "error"
+    if resolved == "secret-tool":
+        program = _resolve_keychain_program("secret-tool")
+        if program is None:
+            return "error"
+        completed = _run_backend_command(
+            [program, "lookup", "service", _OAUTH_SERVICE, "account", account]
+        )
+        if completed is None:
+            return "error"
+        if completed.returncode == 0:
+            return "present"
+        if completed.returncode == 1:
+            return "absent"
+        return "error"
+    if resolved == "keyring":
+        keyring = _keyring_module()
+        if keyring is None:
+            return "error"
+        try:
+            value = keyring.get_password(_OAUTH_SERVICE, account)
+        except Exception:
+            return "error"
+        return "present" if value is not None else "absent"
+    return "error"
 
 
 def oauth_plaintext_store_unreadable() -> bool:

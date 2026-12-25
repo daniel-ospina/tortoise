@@ -869,6 +869,10 @@ def test_whoami_invalid_dir_and_missing_cwd_fail_cleanly(isolated, capsys):
     out = capsys.readouterr()
     assert rc == 1
     assert json.loads(out.out)["error"]
+    # Other malformed URLs / tilde paths must fail cleanly, not traceback.
+    assert main(["login", "--url", "http://[::1"]) == 2
+    assert main(["logout", "--url", "http://[::1"]) == 2
+    assert main(["trust", "--dir", "~nosuchuser", "--org", "x", "--yes"]) == 1
     # Removed cwd must not traceback.
     gone = isolated.tmp / "gone"
     gone.mkdir()
@@ -994,16 +998,44 @@ def test_keychain_index_enables_discovery_and_bare_logout(isolated, monkeypatch,
         _stop(server)
 
 
+def test_corrupt_oauth_index_is_preserved_not_wiped(isolated, monkeypatch):
+    class FakeKeyring:
+        def __init__(self):
+            self.values = {}
+
+        def get_password(self, service, account):
+            return self.values.get((service, account))
+
+        def set_password(self, service, account, secret):
+            self.values[(service, account)] = secret
+
+        def delete_password(self, service, account):
+            self.values.pop((service, account), None)
+
+    fake = FakeKeyring()
+    monkeypatch.setattr(cs, "detect_keychain_backend", lambda: "keyring")
+    monkeypatch.setattr(cs, "_keyring_module", lambda: fake)
+    index = cs.oauth_index_path()
+    index.parent.mkdir(parents=True, exist_ok=True)
+    index.write_text("{corrupt index", encoding="utf-8")
+    index.chmod(0o600)
+    cs.save_oauth_token(
+        "https://api.premiselabs.co", "org-b", "oat-b", "ort-b", backend="keyring")
+    assert index.read_text(encoding="utf-8") == "{corrupt index"
+    assert fake.values, "token should still be saved to keychain"
+
+
 def test_keychain_logout_read_failure_is_not_reported_as_success(
     isolated, monkeypatch, capsys,
 ):
     class FakeKeyring:
         def __init__(self):
             self.values = {}
-            self.fail = False
+            self.fail_read = False
+            self.fail_delete = False
 
         def get_password(self, service, account):
-            if self.fail:
+            if self.fail_read:
                 raise RuntimeError("keychain locked")
             return self.values.get((service, account))
 
@@ -1011,7 +1043,7 @@ def test_keychain_logout_read_failure_is_not_reported_as_success(
             self.values[(service, account)] = secret
 
         def delete_password(self, service, account):
-            if self.fail:
+            if self.fail_delete:
                 raise RuntimeError("keychain locked")
             self.values.pop((service, account), None)
 
@@ -1023,7 +1055,8 @@ def test_keychain_logout_read_failure_is_not_reported_as_success(
         base, "org-a", "oat_kc", "ort_kc",
         org_name="Org A", client_id="ct", expires_at=time.time() + 3600,
     )
-    fake.fail = True  # simulate a locked/unreadable keychain backend
+    fake.fail_read = True
+    fake.fail_delete = True
     from tortoise.__main__ import main
     rc = main(["logout", "--org", "org-a", "--url", base])
     out = capsys.readouterr()
@@ -1032,9 +1065,19 @@ def test_keychain_logout_read_failure_is_not_reported_as_success(
     # The discovery index entry must survive a transient read failure.
     assert [item["org_id"] for item in cs.list_oauth_orgs()] == ["org-a"]
 
+    # A transient READ failure must never delete a still-live keychain entry
+    # without revoking it, even when delete would succeed.
+    fake.fail_read = True
+    fake.fail_delete = False
+    rc = main(["logout", "--org", "org-a", "--url", base])
+    out = capsys.readouterr()
+    assert rc == 1
+    assert any(k[1].endswith("|org-a") for k in fake.values), fake.values
+    assert [item["org_id"] for item in cs.list_oauth_orgs()] == ["org-a"]
+
     # If the keychain entry was removed out-of-band, logout clears the stale
     # index entry instead of failing forever.
-    fake.fail = False
+    fake.fail_read = False
     fake.values.clear()
     rc = main(["logout", "--org", "org-a", "--url", base])
     out = capsys.readouterr()

@@ -64,7 +64,11 @@ def normalize_base_url(url: str) -> str:
     if not isinstance(url, str) or not url.strip():
         raise OAuthCliError("URL must be a non-empty string")
     value = url.strip().rstrip("/")
-    parsed = _urlparse.urlsplit(value)
+    try:
+        parsed = _urlparse.urlsplit(value)
+    except ValueError:
+        raise OAuthCliError(
+            f"URL must be an absolute http(s) URL: {_printable(value)}") from None
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise OAuthCliError(
             f"URL must be an absolute http(s) URL: {_printable(value)}")
@@ -518,36 +522,42 @@ def _cmd_logout(args) -> int:
         return 0
     revoked: list[dict[str, Any]] = []
     failures: list[str] = []
-    indexed: set[tuple[str, str]] = set()
-    with contextlib.suppress(Exception):
-        indexed = {(item["api_url"], item["org_id"])
-                   for item in credential_store.list_oauth_orgs()}
     for base, org_id in targets:
         try:
             record = credential_store.load_oauth_token(base, org_id)
         except Exception:
             record = None
         if not record:
-            # Attempt cleanup so a stale index entry (keychain entry removed
-            # out-of-band) is cleared; a transient backend failure keeps it.
-            with contextlib.suppress(Exception):
-                credential_store.delete_oauth_token(base, org_id)
-            still_indexed = False
-            with contextlib.suppress(Exception):
-                still_indexed = any(
-                    item["api_url"] == base and item["org_id"] == org_id
-                    for item in credential_store.list_oauth_orgs())
-            if store_unreadable or still_indexed:
+            if store_unreadable:
                 failures.append(
                     f"{org_id} at {base}: stored credential could not be read; "
                     "not logged out.")
-            elif backend is not None and (base, org_id) in indexed:
-                # Confirmed absent from keychain (stale index cleaned above).
                 continue
-            elif backend is not None and (base, org_id) not in indexed:
+            if backend is not None:
+                probe = "error"
+                with contextlib.suppress(Exception):
+                    probe = credential_store.keychain_entry_status(
+                        base, org_id, backend=backend)
+                if probe == "absent":
+                    # Confirmed absent without deleting any live entry; now safe
+                    # to prune a stale index entry.
+                    with contextlib.suppress(Exception):
+                        credential_store.delete_oauth_token(
+                            base, org_id, backend=backend)
+                    still_indexed = False
+                    with contextlib.suppress(Exception):
+                        still_indexed = any(
+                            item["api_url"] == base and item["org_id"] == org_id
+                            for item in credential_store.list_oauth_orgs())
+                    if still_indexed:
+                        failures.append(
+                            f"{org_id} at {base}: stale OAuth index entry could "
+                            "not be cleared.")
+                    continue
                 failures.append(
                     f"{org_id} at {base}: stored credential could not be read; "
                     "not logged out.")
+                continue
             continue
         access = record.get("access_token") or ""
         refresh = record.get("refresh_token") or ""
@@ -816,10 +826,10 @@ def _cmd_whoami(args) -> int:
 
 def _cmd_trust(args) -> int:
     json_mode = bool(getattr(args, "json", False))
-    target_dir = Path(getattr(args, "dir", None) or ".").expanduser()
     try:
+        target_dir = Path(getattr(args, "dir", None) or ".").expanduser()
         target_dir = target_dir.resolve(strict=False)
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, ValueError, TypeError):
         _warn("Trust failed: cannot resolve the target directory.")
         return 1
     org_id = (getattr(args, "org", None) or "").strip() or None
