@@ -1,7 +1,7 @@
 """#17300 — Bounded entity-name lookup indexes + hardened SECURITY DEFINER RPCs.
 
 Covers:
-1. Migration `20261225010000_record_entity_name_lookup_indexes.sql` is
+1. Migration `20261225030000_record_entity_name_lookup_indexes.sql` is
    registered in `record_projection.RECORD_MIGRATIONS`, creates three bounded
    `pg_catalog.md5(...)` partial B-tree indexes (preventing PostgreSQL 54000 on
    >2,704-byte caller-supplied `canonical_name`), and defines symmetrical
@@ -35,7 +35,7 @@ from tortoise import record_projection as rp
 from tortoise.sdk import TortoiseSDK
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-MIGRATION_NAME = "20261225010000_record_entity_name_lookup_indexes.sql"
+MIGRATION_NAME = "20261225030000_record_entity_name_lookup_indexes.sql"
 MIGRATION_PATH = REPO_ROOT / "supabase" / "migrations" / MIGRATION_NAME
 
 _EXPECTED_NEW_INDEXES = (

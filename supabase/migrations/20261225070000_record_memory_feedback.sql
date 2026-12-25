@@ -1,5 +1,5 @@
 -- ============================================================================
--- Migration 20261225030000: memory injection feedback loop (Phase 1 MVP, #17224)
+-- Migration 20261225070000: memory injection feedback loop (Phase 1 MVP, #17224)
 -- ----------------------------------------------------------------------------
 -- WHY THIS MIGRATION EXISTS
 -- =========================

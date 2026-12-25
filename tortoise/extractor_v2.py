@@ -2470,7 +2470,12 @@ def _chunk_token_estimate(text: str) -> int:
     return _estimate_from_counts(*_token_estimate_counts(text))
 
 
-_CHUNK_TOKEN_BUDGET_DEFAULT = 4000
+# Raised from 4000 → 8000 (#14927) after 2026-12-20 and 2026-12-25 live #14936
+# S1/S3 benchmarks on deepseek-v4-flash (served deepseek-flash): 8k cuts S1
+# LLM calls by 40%–50%, keeps 100% gated survival (25/25 S1, 26/26 S3), and
+# stays safely below the 12k→16k output-collapse cliff (16k dropped S1
+# narrative by 79% and lost 2 gated facts).
+_CHUNK_TOKEN_BUDGET_DEFAULT = 8000
 _CHUNK_MIN_TURNS_DEFAULT = 3
 _CHUNK_MAX_TURNS_DEFAULT = 50
 _DOCUMENT_PIECE_TOKENS_DEFAULT = 1500
@@ -2670,7 +2675,7 @@ def chunk_transcript(edus: list[dict], target: int | None = None, *,
     """Split the EDU stream into token-budgeted contiguous segments.
 
     The primary bound is ``token_budget`` (default: the fail-loud config,
-    4,000 estimated tokens). ``min_turns`` / ``max_turns`` are turn
+    8,000 estimated tokens). ``min_turns`` / ``max_turns`` are turn
     guardrails: a tiny tail is rebalanced or merged when the budget allows,
     and no chunk exceeds ``max_turns`` except a min-turn merge that still fits
     the token budget. ``target`` is the legacy alias for ``max_turns``.
@@ -22673,7 +22678,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     raises ``ValueError``, so a caller cannot silently get the wrong front.
 
     #16916: both fronts size by TOKEN budget, not fixed counts. Session S1
-    chunks use ``chunk_tokens`` (default from the fail-loud config, 4,000
+    chunks use ``chunk_tokens`` (default from the fail-loud config, 8,000
     estimated tokens) with ``min_turns``/``max_turns`` guardrails; legacy
     ``chunk_size`` is accepted as a ``max_turns`` override. Document pieces
     use ``piece_tokens`` (default 1,500). Config access is fail-loud: an

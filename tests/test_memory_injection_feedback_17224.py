@@ -394,7 +394,7 @@ def test_purge_validates_retention_window_and_migration_declares_180_day_ttl():
 
     root = Path(__file__).resolve().parent.parent
     sql = (root / "supabase" / "migrations"
-           / "20261225030000_record_memory_feedback.sql").read_text()
+           / "20261225070000_record_memory_feedback.sql").read_text()
     assert "p_retention_days integer DEFAULT 180" in sql
     assert "make_interval(days => v_days)" in sql
     assert "ON DELETE CASCADE" in sql
