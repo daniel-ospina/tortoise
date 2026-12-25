@@ -62,7 +62,7 @@ export const SEPARATE_KEY_GUIDANCE =
 // ── #16016 (owner decisions 2026-12-13 & 2026-12-18): OAuth-FIRST leaves ───
 //
 // Antigravity, Codex CLI, Codex Desktop, Claude Code, Cursor, and Hermes all
-// connect their hosted MCP server over OAuth 2.1 and install the three Tortoise
+// connect their hosted MCP server over OAuth 2.1 and install the two Tortoise
 // skills keyless in Tier 1 (Decision 1A: skills are static markdown files with
 // zero secrets; only CLI + capture hooks + API key live in Tier 2).
 export const ANTIGRAVITY_CONFIG_PATH = '~/.gemini/config/mcp_config.json'
@@ -245,7 +245,7 @@ export function wizardPromptText(harness, step, key, mode, orgId) {
 
   if (harness === 'codex') {
     if (step === 1) {
-      return `Connect Tortoise to Codex over OAuth and install the three Tortoise skills. This needs no API key.\n`
+      return `Connect Tortoise to Codex over OAuth and install the two Tortoise skills. This needs no API key.\n`
         + `Add the remote Tortoise MCP server with no API key header:\n`
         + `codex mcp add tortoise --url ${CANONICAL_MCP_URL}\n`
         + `(Or add [mcp_servers.tortoise] with url = "${CANONICAL_MCP_URL}" to ~/.codex/config.toml. Remove any bearer_token_env_var or Authorization header on mcp_servers.tortoise so Codex uses OAuth.)\n`
@@ -261,7 +261,7 @@ export function wizardPromptText(harness, step, key, mode, orgId) {
 
   if (harness === 'codexDesktop') {
     if (step === 1) {
-      return `Connect Tortoise to Codex Desktop over OAuth and install the three Tortoise skills. This needs no API key and no terminal.\n`
+      return `Connect Tortoise to Codex Desktop over OAuth and install the two Tortoise skills. This needs no API key and no terminal.\n`
         + `Inspect ~/.codex/config.toml (create it if missing and preserve all other entries). Add or update [mcp_servers.tortoise] so it contains only:\n`
         + `[mcp_servers.tortoise]\nurl = "${CANONICAL_MCP_URL}"\n`
         + `Remove any bearer_token_env_var or Authorization header on mcp_servers.tortoise so Codex Desktop uses OAuth sign-in.\n`
@@ -280,7 +280,7 @@ export function wizardPromptText(harness, step, key, mode, orgId) {
       return `${CLAUDE_PLUGIN_ROUTE}\n`
         + `If your Claude Code cannot install plugins, connect manually instead (still OAuth, no API key needed):\n`
         + `Run: claude mcp add --transport http tortoise ${CANONICAL_MCP_URL}\n`
-        + `Only on that manual path (the plugin already bundles the three skills):\n`
+        + `Only on that manual path (the plugin already bundles the two skills):\n`
         + `${osNeutralSkillsBlock('~/.claude/skills', 'claude')}\n`
         + `Skip API-key setup and session-capture activation for now; I choose local capture separately in the dashboard.\n`
         + `${onboardingInstructions}\n`
@@ -294,7 +294,7 @@ export function wizardPromptText(harness, step, key, mode, orgId) {
   if (harness === 'cursor') {
     if (step === 1) {
       const entry = `{\n  "mcpServers": {\n    "tortoise": {\n      "url": "${CANONICAL_MCP_URL}"\n    }\n  }\n}`
-      return `Connect Tortoise to Grok Build (Cursor) over OAuth and install the three Tortoise skills. This needs no API key.\n`
+      return `Connect Tortoise to Grok Build (Cursor) over OAuth and install the two Tortoise skills. This needs no API key.\n`
         + `If you use the Grok Build CLI (grok), install the portable Tortoise plugin in one step (bundles the keyless OAuth MCP server and skills):\n`
         + `grok plugin marketplace add ${CLAUDE_PLUGIN_SOURCE}\n`
         + `grok plugin install ${CLAUDE_PLUGIN_ID}\n`
@@ -312,7 +312,7 @@ export function wizardPromptText(harness, step, key, mode, orgId) {
 
   if (harness === 'hermes') {
     if (step === 1) {
-      return `Connect Tortoise to Hermes over OAuth and install the three Tortoise skills. This needs no API key.\n`
+      return `Connect Tortoise to Hermes over OAuth and install the two Tortoise skills. This needs no API key.\n`
         + `Configure mcp_servers.tortoise in $HERMES_HOME/config.yaml with url ${CANONICAL_MCP_URL} and auth: oauth (no static API key header).\n`
         + `${osNeutralSkillsBlock('$HERMES_HOME/skills', 'hermes')}\n`
         + `Skip the API-key and session-capture sections in the onboarding instructions; I choose local capture separately in the dashboard.\n`
@@ -330,7 +330,7 @@ export function wizardPromptText(harness, step, key, mode, orgId) {
     // or capture hooks on this step).
     const entry = `{\n  "mcpServers": {\n    "tortoise": {\n      "url": "${CANONICAL_MCP_URL}"\n    }\n  }\n}`
     if (step === 1) {
-      return `Connect Tortoise to Antigravity over OAuth and install the three Tortoise skills. This needs no API key.\n`
+      return `Connect Tortoise to Antigravity over OAuth and install the two Tortoise skills. This needs no API key.\n`
         + `Before editing, privately inspect the current project’s .agents/mcp_config.json and the global ${ANTIGRAVITY_CONFIG_PATH}. Never display credentials or change the project file. If a project tortoise entry exists or you cannot safely rule out a conflict, stop without editing and ask me. Apply the following only to the global file. If the tortoise entry is absent, add just this server, creating the file if needed and preserving everything else.\n`
         + `${entry}\n`
         + `Leave out headers on purpose: Antigravity runs the OAuth sign-in itself for a remote server that supports CIMD or DCR. If mcpServers.tortoise exists, verify it has exactly one field (url or serverUrl) matching the exact URL above. The only allowed extra field is headers with a single Bearer token in Authorization. Leave a matching key-free entry unchanged. For that exact keyed entry, remove only the Authorization header and its empty headers block. For any other configuration, name collision, duplicate field or unreadable file, stop without editing and ask me how to proceed.\n`

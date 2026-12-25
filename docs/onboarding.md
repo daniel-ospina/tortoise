@@ -62,7 +62,7 @@ Tortoise also publishes machine-readable discovery endpoints on
 ## Claude Code and Codex plugins
 
 For Claude Code and Codex, the Tortoise plugin installs the hosted OAuth MCP
-server and the three core skills in one step (plus optional session capture and
+server and the two core skills in one step (plus optional session capture and
 memory-injection hooks in Claude Code):
 
 - **Claude Code:** run `/plugin marketplace add daniel-ospina/tortoise` followed
@@ -83,9 +83,6 @@ details and capture opt-in instructions.
   - `tortoise-decide` — structured decision workflow (decision Event, option
     entities, `consideredIn` / `selectedIn` edges, and read-only scenario
     ranking via `tortoise_rank_options`).
-  - `tortoise-file-finding` — filing research findings as `statement` Points
-    with source provenance (`extractedFrom`) and surfacing connection
-    candidates.
 - **Onboarding instructions (read during setup, not installed as a skill):**
   `https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md`
 - **Optional skills (available at `https://app.premiselabs.co/skills/<name>/SKILL.md`, not installed by default):**

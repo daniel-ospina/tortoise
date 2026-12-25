@@ -60,8 +60,7 @@ MIRROR_SKILL = PUBLIC_SKILLS / "tortoise-onboarding" / "SKILL.md"
 # ⛔ `tortoise-onboarding` is NOT among them (#4365): onboarding is delivered as
 # instructions the agent READS at its served URL, never installed as a skill, so
 # there is no archive for it. Its served document is MIRROR_SKILL.
-SERVED_SKILL_NAMES = ("how-to-use-tortoise", "tortoise-decide",
-                      "tortoise-file-finding")
+SERVED_SKILL_NAMES = ("how-to-use-tortoise", "tortoise-decide")
 
 # The archived prompt's per-harness headers (variants from epic #529).
 ARCHIVED_HARNESSES = ("claude-code", "codex", "cursor", "pi")
@@ -627,7 +626,7 @@ def test_4365_served_document_sends_chatgpt_to_a_path_that_exists():
     # #15607: ChatGPT is the NINTH harness now (Antigravity joined the table as
     # the sixth config-writing row), so the anchor moves with the document.
     note_at = skill.index("ChatGPT is a 9th harness")
-    note = skill[note_at:skill.index("installing the three reusable skills", note_at)]
+    note = skill[note_at:skill.index("installing the two reusable skills", note_at)]
     assert note.index("pick the Organization") < note.index("**Authorize**"), (
         "the served document's ChatGPT recipe must pick the Organization before "
         "Authorize — an agent reads this list aloud to a user who cannot see "
@@ -992,7 +991,7 @@ def test_m8_installer_ships_the_three_capabilities_not_onboarding():
     skill — the installer ships the three reusable capabilities only. The
     #1998 W2 shape (a 4th basename) must fail here."""
     assert _installer_skills() == [
-        "how-to-use-tortoise", "tortoise-decide", "tortoise-file-finding"
+        "how-to-use-tortoise", "tortoise-decide"
     ], ("the installer must ship the 3 capabilities; onboarding is not a skill")
 
 
@@ -1032,8 +1031,8 @@ def test_m8_installer_still_delivers_the_onboarding_instructions():
         "installer must validate the downloaded SKILL.md frontmatter name")
     # The VERSION must be pinned, not just present: reverting v3 → v2 restored
     # the four-skill era and left every test green (mutation-verified, round 3).
-    assert 'SKILLS_VERSION="v3"' in installer, (
-        "the installer must advertise the v3 (three-capability) skill set")
+    assert 'SKILLS_VERSION="v4"' in installer, (
+        "the installer must advertise the v4 (two-capability) skill set")
     # …and a superseded copy left by a v2 install must be NAMED, not silently
     # ignored — otherwise the user keeps two live onboarding artifacts.
     assert "superseded copy is still at" in installer, (

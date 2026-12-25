@@ -49,7 +49,7 @@ NEW_SKILLS = ("research-domain", "analyse-for-contradictions")
 # capabilities. #1652's own recommendation was to keep it there and treat the
 # two new skills as the optional next set (non-installed), so this is a pin,
 # not an accident: a fourth basename here is a shipped-surface change.
-SHIPPED_CORE = ("how-to-use-tortoise", "tortoise-decide", "tortoise-file-finding")
+SHIPPED_CORE = ("how-to-use-tortoise", "tortoise-decide")
 
 # Pre-existing served-skill names that are NOT advertised tools, pinned EXACTLY
 # so the set can only shrink. All served skills — including the upstream mirrors

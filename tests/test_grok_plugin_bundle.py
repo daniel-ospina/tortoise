@@ -44,13 +44,12 @@ SKILLS_SOURCE = (
 
 #: The three skills the plugin bundles: the served set. Onboarding is a
 #: one-time setup flow, never installed (#4365).
-PLUGIN_SKILLS = ("how-to-use-tortoise", "tortoise-decide", "tortoise-file-finding")
+PLUGIN_SKILLS = ("how-to-use-tortoise", "tortoise-decide")
 
 #: Permitted MD040 fence-tag differences from the served documents (empty).
 SKILL_FENCE_TAG_SITES = {
     "how-to-use-tortoise": (),
     "tortoise-decide": (),
-    "tortoise-file-finding": (),
 }
 
 

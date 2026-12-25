@@ -10721,7 +10721,7 @@ function claimIntentInFlight() {
                               </WizardBlock>
                               <WizardBlock step={nextBlockStep()} title="Install the Tortoise skills">
                                 <p className="wizard-caption">
-                                  One-time — after this they apply to every chat. Download the three files:
+                                  One-time — after this they apply to every chat. Download the two files:
                                 </p>
                                 <ul className="wizard-fields">
                                   {SKILL_ARCHIVE_NAMES.map((name) => (
@@ -12495,7 +12495,7 @@ function claimIntentInFlight() {
                   {wizardStep === 2 && (
                     <div className="skills">
                       <p className="dim" style={{ marginBottom: '0.9rem' }}>
-                        The setup command in the first step installs these three — here's
+                        The setup command in the first step installs these two — here's
                         what they do and when your agent uses them.
                       </p>
                       <div className="skill-row">
@@ -12505,10 +12505,6 @@ function claimIntentInFlight() {
                       <div className="skill-row">
                         <strong>tortoise-decide</strong>
                         <span className="dim small">the invoke skill — run it when you make a decision: it weighs options against the graph\'s state and records the reasoning as Events.</span>
-                      </div>
-                      <div className="skill-row">
-                        <strong>tortoise-file-finding</strong>
-                        <span className="dim small">the invoke skill — run it when you add a research finding: it creates a Point, checks for related claims, and surfaces connections.</span>
                       </div>
                       <div className="wizard-nav">
                         <button type="button" className="ghost" onClick={() => setWizardStep(wizardStep - 1)}>← Back</button>

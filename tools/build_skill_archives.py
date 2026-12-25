@@ -73,7 +73,6 @@ SKILLS_DIR = REPO_ROOT / SKILLS_DIR_REL
 SKILL_NAMES = (
     "how-to-use-tortoise",
     "tortoise-decide",
-    "tortoise-file-finding",
 )
 
 #: The only arguments this tool accepts. Anything else is REJECTED: a tool whose

@@ -54,7 +54,7 @@ INSTALLER = (REPO_ROOT / "website" / "apps" / "dashboard" / "public"
 # #4365: the installer ships the 3 reusable capabilities. Onboarding is
 # DELIVERED AS INSTRUCTIONS (a served document), never installed as a skill —
 # so it is deliberately absent here; re-adding it must red the suite.
-SKILLS = ("how-to-use-tortoise", "tortoise-decide", "tortoise-file-finding")
+SKILLS = ("how-to-use-tortoise", "tortoise-decide")
 
 # The machine-wide conventions agent-infra adds to the skills it installs.
 FOREIGN_KEY = "subjects.team: organisation-design-team"
@@ -77,12 +77,6 @@ NEW_MARKER = "NEW-BODY-MARKER-THAT-MUST-BE-PRESENT"
 ALLOWED_TOOLS = {
     "how-to-use-tortoise": "read write edit bash grep find",
     "tortoise-decide": "read write bash grep",
-    "tortoise-file-finding": (
-        "mcp__tortoise__tortoise_create_entity, "
-        "mcp__tortoise__tortoise_register_source, "
-        "mcp__tortoise__tortoise_link_entities, "
-        "mcp__tortoise__tortoise_search_knowledge, "
-        "mcp__tortoise__tortoise_graph_overview"),
 }
 
 
@@ -274,7 +268,7 @@ def test_uncollided_skill_is_written_verbatim_even_when_a_sibling_collides(
 
     assert _run(installer, home, tmp_path).returncode == 0
 
-    for name in ("how-to-use-tortoise", "tortoise-file-finding"):
+    for name in ("how-to-use-tortoise",):
         assert (skills / name / "SKILL.md").read_bytes() == (
             served / name / "SKILL.md").read_bytes()
 
@@ -533,7 +527,7 @@ def _install_journey(tmp_path: Path) -> dict:
         "esac\n"
         f"skill=\"${{url#{CURL_URL}/}}\"; skill=\"${{skill%/SKILL.md}}\"\n"
         "case \"$skill\" in\n"
-        "  how-to-use-tortoise|tortoise-decide|tortoise-file-finding) ;;\n"
+        "  how-to-use-tortoise|tortoise-decide) ;;\n"
         "  *) exit 22 ;;\n"
         "esac\n"
         "if [ -n \"${STUB_REQUEST_LOG:-}\" ]; then printf '%s\\n' \"$skill\" >> \"$STUB_REQUEST_LOG\"; fi\n"
@@ -1254,7 +1248,7 @@ def test_access_consent_binds_to_unchanged_update_and_fresh_after_restriction(tm
 def test_failed_preparation_and_malformed_payloads_leave_set_unchanged(tmp_path):
     j = _install_journey(tmp_path)
     skills = _skills_dir(j, "pi")
-    bad = _run_piped(j, "pi", extra={"STUB_FAIL_SKILL": SKILLS[2]})
+    bad = _run_piped(j, "pi", extra={"STUB_FAIL_SKILL": SKILLS[1]})
     assert bad.returncode == 1
     assert not list(skills.iterdir())
     assert not (skills / ".tortoise-skills-version").exists()
@@ -1263,7 +1257,7 @@ def test_failed_preparation_and_malformed_payloads_leave_set_unchanged(tmp_path)
     before = _snap(skills)
 
     _serve_version(j["served"], "B")
-    for env in ({"STUB_FAIL_SKILL": SKILLS[1]}, {"STUB_FAIL_SKILL": SKILLS[2]}):
+    for env in ({"STUB_FAIL_SKILL": SKILLS[0]}, {"STUB_FAIL_SKILL": SKILLS[1]}):
         res = _run_piped(j, "pi", extra=env)
         assert res.returncode == 1, res.stdout + res.stderr
         assert _snap(skills) == before
@@ -1326,9 +1320,7 @@ def test_trailer_and_edited_previous_copy_survive_later_updates(tmp_path):
                 "\n---\n> first paragraph line one\n> first paragraph line two\n\n"
                 "> second paragraph line\n")
         elif name == "how-to-use-tortoise":
-            text = text.rstrip("\n") + "\n---\n> single trailer\n"
-        else:
-            text = text.rstrip("\n") + "\n\n> ordinary old body quotation\n"
+            text = text.rstrip("\n") + "\n\n> ordinary old body quotation\n---\n> single trailer\n"
         (d / "SKILL.md").write_text(text, encoding="utf-8")
     # An unrelated file in a skill directory must survive the update untouched.
     unrelated = skills / "tortoise-decide" / "NOTES.txt"
@@ -1345,10 +1337,9 @@ def test_trailer_and_edited_previous_copy_survive_later_updates(tmp_path):
         assert decide.count("> second paragraph line") == 1
         assert "> first paragraph line two\n\n> second paragraph line" in decide
         assert "subjects.team: custom" in decide
-        assert "> single trailer" in (
-            skills / "how-to-use-tortoise" / "SKILL.md").read_text()
-        find = (skills / "tortoise-file-finding" / "SKILL.md").read_text(encoding="utf-8")
-        assert "ordinary old body quotation" not in find
+        how_to = (skills / "how-to-use-tortoise" / "SKILL.md").read_text(encoding="utf-8")
+        assert "> single trailer" in how_to
+        assert "ordinary old body quotation" not in how_to
         _assert_receipt_matches(skills)
         if attempt == 0:
             first = _snap(skills)
@@ -1980,7 +1971,7 @@ def test_closed_stderr_on_advisory_stamp_exits_zero(tmp_path):
     assert "House rules: keep this after." in updated
     assert "tortoise:block v0" not in updated
     assert "stale block body" not in updated
-    assert "<!-- tortoise:block v2 -->" in updated
+    assert "<!-- tortoise:block v3 -->" in updated
     assert updated.index("House rules: keep this before.") < updated.index("<!-- tortoise:start -->")
     assert updated.index("<!-- tortoise:end -->") < updated.index("House rules: keep this after.")
 

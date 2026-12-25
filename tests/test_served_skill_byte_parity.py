@@ -220,7 +220,6 @@ def test_the_step_runs_after_the_bundle_poll_in_the_same_job() -> None:
     [
         "how-to-use-tortoise",
         "tortoise-decide",
-        "tortoise-file-finding",
         "analyse-for-contradictions",
         "research-domain",
     ],

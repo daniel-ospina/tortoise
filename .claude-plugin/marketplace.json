@@ -9,7 +9,7 @@
     {
       "name": "tortoise",
       "source": "./plugins/tortoise",
-      "description": "Persistent, epistemically-weighted memory for Claude: the Tortoise MCP server, the three Tortoise skills, and the session-capture hooks in one installable unit."
+      "description": "Persistent, epistemically-weighted memory for Claude: the Tortoise MCP server, the two Tortoise skills, and the session-capture hooks in one installable unit."
     }
   ]
 }

@@ -86,7 +86,7 @@ export const skillArchiveUrl = (name) => `${DOCS_ORIGIN}/skills/${name}.skill`
 //: which reads BOTH lists and fails on any divergence, and by the archive test,
 //: which fails if an archive is stale or `tortoise-onboarding` reappears here.
 export const SKILL_ARCHIVE_NAMES = Object.freeze([
-  'how-to-use-tortoise', 'tortoise-decide', 'tortoise-file-finding',
+  'how-to-use-tortoise', 'tortoise-decide',
 ])
 
 // #1701: the skills-as-prompt body shared by every filesystem-less harness
@@ -105,9 +105,8 @@ export const SKILL_ARCHIVE_NAMES = Object.freeze([
 export const WORKFLOWS_PROMPT =
   `You have Tortoise connected (the 'tortoise' MCP tools). Follow these workflows — the Tortoise skills, served as documents:\n\n` +
   `- Using Tortoise (read this one first): ${servedSkillUrl('how-to-use-tortoise')}\n` +
-  `- Running a decision: ${servedSkillUrl('tortoise-decide')}\n` +
-  `- Filing a research finding: ${servedSkillUrl('tortoise-file-finding')}\n\n` +
-  `Open and follow each one before you use the tools. They are the source of truth for how to write to the graph, run a decision, and file a research finding — do not improvise those workflows from the tool names. If you cannot open a link, say so and I will paste the document instead.`
+  `- Running a decision: ${servedSkillUrl('tortoise-decide')}\n\n` +
+  `Open and follow each one before you use the tools. They are the source of truth for how to write to the graph and run a decision — do not improvise those workflows from the tool names. If you cannot open a link, say so and I will paste the document instead.`
 
 // #1727 (Task 13): per-harness session-capture support gate — the single
 // source of truth consumed by BOTH the dashboard's per-harness sessions
@@ -320,7 +319,7 @@ export const HARNESS_STEPS = (harness, key) => ({
     { label: 'Server URL — paste this into the dialog', code: CHATGPT_MCP_URL, copy: CHATGPT_MCP_URL },
     'Now tick "I understand and want to continue" and click Create as a plugin.',
     'Open chatgpt.com/settings/plugins-settings → Tortoise → View details → Connect, then confirm Connect Tortoise in the dialog it opens. Sign in to Tortoise, pick the Organization you are onboarding — the page names it, or asks you to choose when your account can use more than one — then click Authorize. That Organization is the one the connector writes to.',
-    'Install the Tortoise skills once — on premiselabs.co/tortoise/docs#chatgpt download the three files (how-to-use-tortoise, tortoise-decide, tortoise-file-finding), then open chatgpt.com/skills → Add → Upload from your computer and pick them together. To update one, upload that file again and choose Replace existing. Rather not install? Paste the document below into one chat instead.',
+    'Install the Tortoise skills once — on premiselabs.co/tortoise/docs#chatgpt download the two files (how-to-use-tortoise, tortoise-decide), then open chatgpt.com/skills → Add → Upload from your computer and pick them together. To update one, upload that file again and choose Replace existing. Rather not install? Paste the document below into one chat instead.',
     'The tortoise_* tools follow that connection — if they do not appear, re-open chatgpt.com/settings/plugins-settings and check Tortoise shows as connected, then ask the chat which tools it can call. Write actions ask for confirmation in chat.',
   ],
   grokbot: [
@@ -328,7 +327,7 @@ export const HARNESS_STEPS = (harness, key) => ({
     'Fill in the dialog: Name = Tortoise, Authentication = OAuth (OAuth 2.1 with PKCE/CIMD — no API key needed).',
     { label: 'Server URL — paste this into the dialog', code: CANONICAL_MCP_URL, copy: CANONICAL_MCP_URL },
     'Sign in to Tortoise, pick the Organization you are onboarding, and click Authorize. Connectors apply account-wide across your Grok Bots.',
-    'Paste the workflows prompt below into a Grok Bot chat — it links the three Tortoise skills and verifies the connection. Grok Bot supports interactive MCP Apps (ui://), so Tortoise decision and goal cards render alongside the tortoise_* tools once authorized.',
+    'Paste the workflows prompt below into a Grok Bot chat — it links the two Tortoise skills and verifies the connection. Grok Bot supports interactive MCP Apps (ui://), so Tortoise decision and goal cards render alongside the tortoise_* tools once authorized.',
   ],
 })[harness]
 
@@ -775,7 +774,7 @@ cp <path-to-tortoise>/tortoise/openclaw-plugin/package.json ~/.openclaw/extensio
 // #1643: the official skill installer — served from the product site. Its
 // source of truth is THIS repo (github.com/daniel-ospina/tortoise): the file
 // website/apps/dashboard/public/install-tortoise-skills.sh, emitted to dist/
-// by the vite build. Installs the 3 core skills into the harness's project-
+// by the vite build. Installs the 2 core skills into the harness's project-
 // scoped skills dir (personal for Pi and Hermes, whose skills live in
 // $HERMES_HOME/skills — the agent's own source of truth). Appended to each
 // harness's copy.
@@ -797,7 +796,7 @@ export const SKILLS_INSTALL_URL =
 // tests/test_onboarding_variants.py::test_4365_served_connect_copy_names_
 // three_skills_plus_the_instructions — the constant is not its own guard.
 export const SKILLS_LIST =
-  'how-to-use-tortoise, tortoise-decide, tortoise-file-finding'
+  'how-to-use-tortoise, tortoise-decide'
 export const SKILLS_CLAIM = `Install the Tortoise skills (${SKILLS_LIST})`
 
 // #4365: onboarding is NOT one of the installed skills — it is a one-time
@@ -1271,7 +1270,7 @@ export const HARNESS_OAUTH = ['claude-desktop', 'claude-web', 'chatgpt', 'grokbo
 // ── #16016 (owner decisions 2026-12-13 & 2026-12-18): OAuth-FIRST hosted MCP ─
 //
 // These leaves connect their hosted MCP server over OAuth 2.1 (and install the
-// three Tortoise skills keyless per Decision 1A), so the CONNECT STEP needs no
+// two Tortoise skills keyless per Decision 1A), so the CONNECT STEP needs no
 // API key. Each entry names the OPTIONAL LOCAL capture lane that still needs a
 // key, so the wizard offers that lane separately behind a toggle and asks for a
 // key (and shows capture status / warnings) only when the user turns it on.

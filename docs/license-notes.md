@@ -165,7 +165,7 @@ so it is served at `https://app.premiselabs.co/skills/LICENSE`.
 
 **Residual — the notice does not travel inside an installed copy (partially closed, see below).**
 `install-tortoise-skills.sh` fetches only `$SKILLS_BASE/<name>/SKILL.md`; it
-never fetches `LICENSE`. A customer who runs the installer gets three skills
+never fetches `LICENSE`. A customer who runs the installer gets two skills
 with no licence notice on disk, so MIT's "included in all copies" condition is
 met for the *served tree* the directory licence covers, but not for the
 installed copy — the artifact most consumers actually receive. The installer
@@ -176,7 +176,7 @@ harness dir (a write-logic change, owned by #4327's lane); add the notice once
 **served output only** (a build-time rewrite of `dist/skills/*/SKILL.md`, which
 leaves the in-tree bytes — and so the
 onboarding byte-identity contract — untouched and reaches every installed copy
-— under #4365 that is the three reusable capabilities: `tortoise-onboarding` is
+— under #4365 (updated by #17419) that is the two reusable capabilities: `tortoise-onboarding` is
 now delivered as INSTRUCTIONS and is not installed by the current
 `SKILLS_VERSION=v3` installer. A copy an earlier v2 installer already put on
 disk is deliberately left in place by v3 (#4327 preservation), so that copy
@@ -266,7 +266,7 @@ surface). Both are mutation-tested in `tests/test_license_surface_consumer.py`.
   The owner's #4366 adoption decision (2026-09-21) rules that the served
   `public/skills/tortoise-onboarding/SKILL.md` is a **consumer artifact** — it
   is what the customer's agent reads — so it is covered by the MIT directory
-  licence like the other three skills. Its source of truth
+  licence like the other two skills. Its source of truth
   (`tortoise/onboarding/SKILL.md`) stays product-BSL: the decision scopes the
   grant to the artifact the consumer receives, not to the product tree. No
   per-file notice is added, because a notice in the served file would have to
@@ -319,7 +319,7 @@ and asserted by `tests/test_served_skills_parity.py`:
 
 | Artifact | Authored in | Enforced by |
 |---|---|---|
-| `how-to-use-tortoise`, `tortoise-decide`, `tortoise-file-finding` | **`daniel-ospina/tortoise-skills-and-integrations`** (MIT, public) | the served copy in `website/apps/dashboard/public/skills/` is DERIVED. Pin: `config/served-skills-upstream.yml`. Gate: `tools/served_skills_parity.py --check` — the offline served↔pin arm in the per-PR suite, and the pin-honesty + pin-currency + scope arm in the `deploy-dashboard` job of `deploy-pages.yml` (before the build stages `public/`) and daily in `skills-parity.yml`. Derive: `--sync` — which also rebuilds the derived `.skill` downloads in `website/skills/` from the copies it just wrote (#10437: they are built from the served byte, so a sync that moved one and left the archive stale handed back a tree both parity arms called green) |
+| `how-to-use-tortoise`, `tortoise-decide` | **`daniel-ospina/tortoise-skills-and-integrations`** (MIT, public) | the served copy in `website/apps/dashboard/public/skills/` is DERIVED. Pin: `config/served-skills-upstream.yml`. Gate: `tools/served_skills_parity.py --check` — the offline served↔pin arm in the per-PR suite, and the pin-honesty + pin-currency + scope arm in the `deploy-dashboard` job of `deploy-pages.yml` (before the build stages `public/`) and daily in `skills-parity.yml`. Derive: `--sync` — which also rebuilds the derived `.skill` downloads in `website/skills/` from the copies it just wrote (#10437: they are built from the served byte, so a sync that moved one and left the archive stale handed back a tree both parity arms called green) |
 | `install-tortoise-skills.sh` | **`daniel-ospina/tortoise`** → `website/apps/dashboard/public/install-tortoise-skills.sh` | #3324 moved its source of truth here deliberately (the MIT repo's copy had gone stale). That copy is **still there**: **#8747** tracks deleting it, `daniel-ospina/tortoise-skills-and-integrations#5` performs the deletion, and it is **open and unmerged** as this row was written (measured 2026-10-19 — that repo's `main` still ships a 2,770-byte v1 installer and its `README.md` still points at #8747). So the v3 write path (#4327's backup-then-merge), the Codex root (#2329) and the v3 skill set (#4365) exist **here only**, and a customer who follows the MIT repo's copy still gets the v1 behaviour that clobbers a same-named foreign skill (#4358). **Authored here only; nothing upstream is gated *from here*:** no offline check can read the MIT repo, it runs no CI of its own, and the parity gate deliberately asserts skill BYTES only (a root-file deletion or addition changes no pinned skill and is not a drift), so the guard is the served installer's own header plus this row — a copy left, re-added, or finally deleted upstream is a review finding, not a red build. Flip this row to the past tense when `daniel-ospina/tortoise-skills-and-integrations#5` merges. |
 | `tortoise-onboarding` | **`daniel-ospina/tortoise`** → `tortoise/onboarding/SKILL.md` | byte-identity with its served mirror by `tests/test_onboarding_variants.py::test_m8_deploy_mirror_matches_canonical` + `cmp` in `deploy-pages.yml` (#3673) |
 

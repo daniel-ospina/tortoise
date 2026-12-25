@@ -52,7 +52,7 @@ const KEY = 'tt_w2_test_key'
 // the set itself, and that the claim is DERIVED from it rather than restated.
 test('#4365: the shipped set is exactly three capabilities, and the claim is derived from it', () => {
   assert.deepEqual(SKILLS_LIST.split(', '),
-    ['how-to-use-tortoise', 'tortoise-decide', 'tortoise-file-finding'])
+    ['how-to-use-tortoise', 'tortoise-decide'])
   assert.equal(SKILLS_CLAIM, `Install the Tortoise skills (${SKILLS_LIST})`,
     'SKILLS_CLAIM must be built from SKILLS_LIST — never a second literal')
   assert.ok(!/onboarding/i.test(SKILLS_LIST),
@@ -929,7 +929,7 @@ test('#9660: WORKFLOWS_PROMPT is a pointer to the served skills, never a second 
   // product across eight reviews. What is demonstrable is the SET and the
   // ORIGIN, so that is all that is asserted.
   const served = SKILLS_LIST.split(', ')
-  assert.equal(served.length, 3, 'precondition: the shipped set is three skills')
+  assert.equal(served.length, 2, 'precondition: the shipped set is two skills')
   for (const name of served) {
     assert.ok(WORKFLOWS_PROMPT.includes(servedSkillUrl(name)),
       `the prompt must point at the served skill '${name}' — the set it names is SKILLS_LIST's`)

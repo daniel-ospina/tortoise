@@ -264,7 +264,7 @@
 }</code></pre>
 
       <h4>Grok Build (Cursor) — <code>.cursor/mcp.json</code> or Grok Build plugin</h4>
-      <p>For the Grok Build CLI (<code>grok</code>), install the portable Tortoise plugin in one step (bundles the keyless OAuth MCP server and the three Tortoise skills):</p>
+      <p>For the Grok Build CLI (<code>grok</code>), install the portable Tortoise plugin in one step (bundles the keyless OAuth MCP server and the two Tortoise skills):</p>
       <pre><code>grok plugin marketplace add daniel-ospina/tortoise
 grok plugin install tortoise</code></pre>
       <p>For Grok Build (Cursor) desktop (which the CLI also reads via compat), omit <code>headers</code> for automatic OAuth 2.1 discovery, or expand <code>${env:TORTOISE_API_KEY}</code> when using a static API key. Omit <code>type</code> because HTTP transport is inferred from <code>url</code>:</p>
@@ -333,9 +333,8 @@ codex mcp add tortoise --url https://api.premiselabs.co/mcp/ --bearer-token-env-
           <ul>
             <li><a href="/skills/how-to-use-tortoise.skill" download>how-to-use-tortoise</a> — how to store claims, link relationships, adjust relevance, and supersede outdated beliefs</li>
             <li><a href="/skills/tortoise-decide.skill" download>tortoise-decide</a> — running a decision end to end</li>
-            <li><a href="/skills/tortoise-file-finding.skill" download>tortoise-file-finding</a> — filing a research finding with source provenance</li>
           </ul>
-          Then open <code>chatgpt.com/skills</code> → <strong>Add</strong> → <strong>Upload from your computer</strong> and select all three files together. The Tortoise setup document is deliberately <em>not</em> one of them: onboarding is a one-time flow you read, not a reusable skill — read it at <a href="https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md">the Tortoise onboarding document</a>. To update a skill later, upload the file again and choose <strong>Replace existing</strong>.
+          Then open <code>chatgpt.com/skills</code> → <strong>Add</strong> → <strong>Upload from your computer</strong> and select both files together. The Tortoise setup document is deliberately <em>not</em> one of them: onboarding is a one-time flow you read, not a reusable skill — read it at <a href="https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md">the Tortoise onboarding document</a>. To update a skill later, upload the file again and choose <strong>Replace existing</strong>.
         </li>
         <li>Start a new chat and ask it to set up Tortoise: it verifies the connection and files your first memory — that first <strong>write</strong> is what the dashboard reads as connected. Once it has landed, ask the same chat to call <code>tortoise_graph_overview(section="graphs")</code> to see which graph the write went into — and check the pack set in the dashboard's <strong>Settings → Configured packs</strong> (or <code>GET /v1/packs</code>), since those packs are the vocabulary its extractions use. Which <code>tortoise_*</code> tools appear can be plan-dependent — if none do, re-open <code>chatgpt.com/settings/plugins-settings</code> and check <strong>Tortoise</strong> shows as connected. A grant of read tools only can read your graph but cannot finish connecting: write tools may not be granted on your OpenAI plan, so if no write tools were granted, connect a keyed harness (Claude Code, Cursor, Pi, or Codex) to the same Organization to complete onboarding.</li>
       </ol>
@@ -350,7 +349,7 @@ codex mcp add tortoise --url https://api.premiselabs.co/mcp/ --bearer-token-env-
         <li>Open <code>grok.com/connectors</code> → <strong>New Connector</strong> → <strong>Custom</strong>.</li>
         <li>Enter Name <code>Tortoise</code>, Server URL <code>https://api.premiselabs.co/mcp</code>, and Authentication <strong>OAuth</strong>.</li>
         <li>Sign in to Tortoise, pick the Organization you are onboarding, and click <strong>Authorize</strong>.</li>
-        <li>Give Grok Bot the Tortoise workflows by pasting the served skill links from the dashboard connect step (<code>how-to-use-tortoise</code>, <code>tortoise-decide</code>, <code>tortoise-file-finding</code>). Grok Bot supports interactive MCP Apps (<code>ui://</code>), so Tortoise decision and goal cards render alongside the <code>tortoise_*</code> tools once authorized.</li>
+        <li>Give Grok Bot the Tortoise workflows by pasting the served skill links from the dashboard connect step (<code>how-to-use-tortoise</code>, <code>tortoise-decide</code>). Grok Bot supports interactive MCP Apps (<code>ui://</code>), so Tortoise decision and goal cards render alongside the <code>tortoise_*</code> tools once authorized.</li>
       </ol>
       <p class="callout">The hosted MCP server runs on Premise Labs infrastructure — no local Python or package install required.</p>
       <p>After editing a config file, restart that client (Claude Code, Cursor, Pi, and Codex). Claude Desktop, Claude Web, and ChatGPT connectors are live immediately.</p>

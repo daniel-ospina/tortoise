@@ -18,8 +18,8 @@ allowed-tools: read write bash
 > served URL (`https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md`),
 > printed by `tortoise init` as `onboarding_prompt_url`, or named by the dashboard's
 > connect command — and is never copied into a harness's skills namespace. The skill
-> installer ships the three reusable capabilities only (`how-to-use-tortoise`,
-> `tortoise-decide`, `tortoise-file-finding`); reach across all nine harnesses comes
+> installer ships the two reusable capabilities only (`how-to-use-tortoise`,
+> `tortoise-decide`); reach across all nine harnesses comes
 > from reading this document, not from a local install.
 
 # Tortoise Onboarding — install and connect your agent
@@ -208,14 +208,14 @@ mode → teach-human fallback).
 > sign in → pick the Organization you are onboarding (the page names it, or
 > asks you to choose when your account can use more than one — that is the one
 > it writes to) → **Authorize**), and then receives the Tortoise workflows by
-> installing the three reusable skills (chatgpt.com/skills → Add → Upload from
+> installing the two reusable skills (chatgpt.com/skills → Add → Upload from
 > your computer) or by pasting them into one chat. This document itself is NOT
 > one of them — read it here, at the served URL above, or paste it into one
 > chat.
 > It has no local filesystem, no shell, and no local skill installer, so it
 > never runs the self-install steps in the install/connect sections below.
 > It also has its own surface in the dashboard's connect step (the ChatGPT
-> family): the same connector recipe, then the three Tortoise `.skill` installs
+> family): the same connector recipe, then the two Tortoise `.skill` installs
 > (one upload, one-time), then a paste-able first job. The public setup docs
 > page at <https://premiselabs.co/docs#chatgpt> carries the reference
 > copy of those steps. It has no row
@@ -239,8 +239,7 @@ mode → teach-human fallback).
 > account-wide across your Grok Bots, and Grok Bot supports interactive MCP Apps
 > (`ui://`) so Tortoise decision and goal cards render alongside the
 > `tortoise_*` tools once authorized. Grok Bot receives workflows from the
-> served skill URLs (`how-to-use-tortoise`, `tortoise-decide`,
-> `tortoise-file-finding`) — never a request header, never an API key, and no
+> served skill URLs (`how-to-use-tortoise`, `tortoise-decide`) — never a request header, never an API key, and no
 > local capture hooks. It has its own surface in the dashboard's connect step
 > (`Grok Bot`), and the reference copy lives at
 > <https://premiselabs.co/docs#grokbot>.
@@ -450,7 +449,7 @@ which stored secret supplies `TORTOISE_API_KEY`.
 ### Claude Code (self-install)
 
 **Preferred (OAuth, no API key):** install the Tortoise plugin, which
-registers the hosted MCP server over OAuth, the three Tortoise skills, and the
+registers the hosted MCP server over OAuth, the two Tortoise skills, and the
 session-capture hooks:
 
 ```bash
@@ -472,8 +471,7 @@ never enables capture, and until then the hooks file nothing.
 claude mcp add --transport http tortoise https://api.premiselabs.co/mcp
 ```
 
-Install the three Tortoise skills (`how-to-use-tortoise`, `tortoise-decide`,
-`tortoise-file-finding`) into `~/.claude/skills/<name>/SKILL.md` by downloading
+Install the two Tortoise skills (`how-to-use-tortoise`, `tortoise-decide`) into `~/.claude/skills/<name>/SKILL.md` by downloading
 each `SKILL.md` directly from
 `https://app.premiselabs.co/skills/<name>/SKILL.md` (works on Windows, macOS,
 and Linux without bash; on macOS/Linux you may also run
@@ -548,7 +546,7 @@ Validate the config was written (`claude mcp list` shows `tortoise`).
 
 **Preferred (OAuth, no API key):**
 
-- **Grok Build CLI (`grok`) plugin route:** install the portable Tortoise plugin in one step (bundles the keyless OAuth MCP server and the three Tortoise skills, with `"hooks": {}` so Claude hooks do not run in Grok Build):
+- **Grok Build CLI (`grok`) plugin route:** install the portable Tortoise plugin in one step (bundles the keyless OAuth MCP server and the two Tortoise skills, with `"hooks": {}` so Claude hooks do not run in Grok Build):
 
 ```bash
 grok plugin marketplace add daniel-ospina/tortoise
@@ -561,7 +559,7 @@ grok plugin install tortoise
 { "mcpServers": { "tortoise": { "url": "https://api.premiselabs.co/mcp" } } }
 ```
 
-Restart Grok Build (Cursor), open **Settings → Tools & MCP**, and click **Connect** / **Needs login** on Tortoise to sign in, pick your Organization, and click **Authorize**. Install the three Tortoise skills (`how-to-use-tortoise`, `tortoise-decide`, `tortoise-file-finding`) into `~/.cursor/skills/<name>/SKILL.md` by downloading each file directly from `https://app.premiselabs.co/skills/<name>/SKILL.md` (works on Windows, macOS, and Linux without bash; on macOS/Linux you may instead run `curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness cursor`, which installs into the installer's project-scope directory and refuses when a user-global copy already exists).
+Restart Grok Build (Cursor), open **Settings → Tools & MCP**, and click **Connect** / **Needs login** on Tortoise to sign in, pick your Organization, and click **Authorize**. Install the two Tortoise skills (`how-to-use-tortoise`, `tortoise-decide`) into `~/.cursor/skills/<name>/SKILL.md` by downloading each file directly from `https://app.premiselabs.co/skills/<name>/SKILL.md` (works on Windows, macOS, and Linux without bash; on macOS/Linux you may instead run `curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness cursor`, which installs into the installer's project-scope directory and refuses when a user-global copy already exists).
 
 **Optional API-key fallback / local capture:** if using a static key instead of OAuth (committable project `.cursor/mcp.json` uses env indirection, never a literal key):
 
@@ -586,7 +584,7 @@ codex mcp login tortoise
 
 Sign in to Tortoise, pick your Organization, and click **Authorize**. On Windows, if credential-store/keyring errors appear, add `mcp_oauth_credentials_store = "file"` to `~/.codex/config.toml` and retry `codex mcp login tortoise`.
 
-**Skills (OS-neutral, user-global):** Codex discovers skills in `$CWD/.agents/skills`, `$REPO_ROOT/.agents/skills`, **user-global `~/.agents/skills`** (recommended so skills stay available across all projects), and `/etc/codex/skills` (machine-wide admin location). Download the three `SKILL.md` files (`how-to-use-tortoise`, `tortoise-decide`, `tortoise-file-finding`) directly from `https://app.premiselabs.co/skills/<name>/SKILL.md` into `~/.agents/skills/<name>/SKILL.md` (works on Windows without bash; on macOS/Linux you may instead run `curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness codex`, which installs into the installer's project-scope directory and refuses when a user-global copy already exists).
+**Skills (OS-neutral, user-global):** Codex discovers skills in `$CWD/.agents/skills`, `$REPO_ROOT/.agents/skills`, **user-global `~/.agents/skills`** (recommended so skills stay available across all projects), and `/etc/codex/skills` (machine-wide admin location). Download the two `SKILL.md` files (`how-to-use-tortoise`, `tortoise-decide`) directly from `https://app.premiselabs.co/skills/<name>/SKILL.md` into `~/.agents/skills/<name>/SKILL.md` (works on Windows without bash; on macOS/Linux you may instead run `curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness codex`, which installs into the installer's project-scope directory and refuses when a user-global copy already exists).
 
 **Optional API-key fallback (older Codex builds only, macOS/Linux):** if OAuth is unavailable on an older Codex build, use `bearer_token_env_var = "TORTOISE_API_KEY"` (never paste literal keys into committed files):
 
@@ -605,7 +603,7 @@ Codex Desktop shares `~/.codex/config.toml` with Codex CLI and natively supports
 url = "https://api.premiselabs.co/mcp"
 ```
 
-Remove any legacy `bearer_token_env_var` or `Authorization` header on `[mcp_servers.tortoise]`. Install the three Tortoise skills (`how-to-use-tortoise`, `tortoise-decide`, `tortoise-file-finding`) into user-global `~/.agents/skills/<name>/SKILL.md` by downloading each `SKILL.md` directly from `https://app.premiselabs.co/skills/<name>/SKILL.md` (works natively on Windows, macOS, and Linux without `curl | bash`). Restart Codex Desktop, open **Settings → MCP Servers → Tortoise → Authenticate** (or type `/mcp login tortoise`), sign in, pick your Organization, and click **Authorize**. On Windows, start a new thread after signing in if tools do not appear immediately, and add `mcp_oauth_credentials_store = "file"` to `~/.codex/config.toml` if keyring errors occur. For optional API-key / local capture setups in separate-key mode, store `TORTOISE_API_KEY` in your password manager (e.g. `op run --env-file=<file>`, mapping `TORTOISE_API_KEY=op://<vault>/<item>/<field>`) and never write it to `~/.zshrc` or `~/.bashrc`. First-time MCP calls may prompt for approval — `tortoise_graph_overview` and the read tools are safe to allow.
+Remove any legacy `bearer_token_env_var` or `Authorization` header on `[mcp_servers.tortoise]`. Install the two Tortoise skills (`how-to-use-tortoise`, `tortoise-decide`) into user-global `~/.agents/skills/<name>/SKILL.md` by downloading each `SKILL.md` directly from `https://app.premiselabs.co/skills/<name>/SKILL.md` (works natively on Windows, macOS, and Linux without `curl | bash`). Restart Codex Desktop, open **Settings → MCP Servers → Tortoise → Authenticate** (or type `/mcp login tortoise`), sign in, pick your Organization, and click **Authorize**. On Windows, start a new thread after signing in if tools do not appear immediately, and add `mcp_oauth_credentials_store = "file"` to `~/.codex/config.toml` if keyring errors occur. For optional API-key / local capture setups in separate-key mode, store `TORTOISE_API_KEY` in your password manager (e.g. `op run --env-file=<file>`, mapping `TORTOISE_API_KEY=op://<vault>/<item>/<field>`) and never write it to `~/.zshrc` or `~/.bashrc`. First-time MCP calls may prompt for approval — `tortoise_graph_overview` and the read tools are safe to allow.
 
 ### Hermes (self-install)
 
@@ -626,7 +624,7 @@ mcp_servers:
     auth: oauth
 ```
 
-Then install the three reusable skills into `$HERMES_HOME/skills` (Hermes' own
+Then install the two reusable skills into `$HERMES_HOME/skills` (Hermes' own
 "primary directory and source of truth" for skills, docs
 `user-guide/features/skills`):
 
@@ -746,7 +744,7 @@ Add Tortoise to `~/.gemini/config/mcp_config.json` (no API key required — Anti
 }
 ```
 
-The dashboard's Antigravity connection starts on this OAuth-first path and includes the three Tortoise skills in Tier 1 (owner Decision 1A — skills are static markdown files needing no secrets): download each `SKILL.md` (`how-to-use-tortoise`, `tortoise-decide`, `tortoise-file-finding`) directly from `https://app.premiselabs.co/skills/<name>/SKILL.md` into `.agents/skills/<name>/SKILL.md` (Antigravity's default workspace skill root) or `~/.gemini/config/skills/<name>/SKILL.md` (global). The CLI and the capture hooks below are an opt-in the user selects separately, so a setup that chose the MCP-only path stops here: do not run the CLI or capture install in §5 unless the user asked for the local lane.
+The dashboard's Antigravity connection starts on this OAuth-first path and includes the two Tortoise skills in Tier 1 (owner Decision 1A — skills are static markdown files needing no secrets): download each `SKILL.md` (`how-to-use-tortoise`, `tortoise-decide`) directly from `https://app.premiselabs.co/skills/<name>/SKILL.md` into `.agents/skills/<name>/SKILL.md` (Antigravity's default workspace skill root) or `~/.gemini/config/skills/<name>/SKILL.md` (global). The CLI and the capture hooks below are an opt-in the user selects separately, so a setup that chose the MCP-only path stops here: do not run the CLI or capture install in §5 unless the user asked for the local lane.
 
 **Full setup with CLI + optional session capture hooks:**
 Both MCP config and hooks can be written by the product's own installer (`TORTOISE_API_KEY` is only needed for the local `tortoise` CLI / capture hooks, not for Antigravity's OAuth MCP connection; when the user keeps their key in a password manager or chose "Key separate from prompt", inject `TORTOISE_API_KEY` into the launch environment via their password manager / secret store — e.g. `op run --env-file=<file> -- ...` with `TORTOISE_API_KEY=op://<vault>/<item>/<field>` in `<file>` — and **never write it to `~/.zshrc` or `~/.bashrc`**):
@@ -763,7 +761,7 @@ tortoise install antigravity --dir .
 tortoise inject verify --harness antigravity
 # Optional: show inline memory badges on turns where context is surfaced:
 tortoise inject set --visibility marker
-# The three reusable capabilities, into .agents/skills (Antigravity's
+# The two reusable capabilities, into .agents/skills (Antigravity's
 # documented default workspace skill root; global skills live in ~/.gemini/config/skills/):
 curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness antigravity
 # Capture on its own. It does not touch the MCP entry:
@@ -1821,8 +1819,6 @@ Contract notes:
 
 - **Graph-write hygiene** (before ANY create/operator/relevance-modifier write):
   the `how-to-use-tortoise` skill — edge semantics, supersession, provenance.
-- **Research-finding ingestion:** the `tortoise-file-finding` skill
-  (ingest → check related claims → surface connections).
 - **Self-hosted:** `docs/quickstart-selfhosted.md` — Docker Compose +
   FalkorDB is the supported path (Option A/B); embedded (Option C) is the
   EVAL-ONLY fallback the CLI/onboard wizard gates loudly. The self-hosted
