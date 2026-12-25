@@ -6321,6 +6321,112 @@ def test_batched_turn_carrier_replays_mixed_shapes_against_postgres(tenant):
     ], relations
 
 
+def test_unchanged_turn_replay_preserves_row_versions_and_applies_edits(tenant):
+    """#17162: measure physical rewrites across committed recaptures."""
+    org, graph = tenant
+    sid = "repeat-turn"
+    with contextlib.closing(_record_db()) as admin:
+        _ensure_record_schema(admin)
+        _seed_tenant(admin, tenant)
+
+    with contextlib.closing(_record_replay_db()) as app, app:
+        def write(turns):
+            record_projection.replay(
+                [{"type": "TurnsRecorded", "id": "batch", "sessionId": sid,
+                  "contains_session": sid, "turns": turns}],
+                app, org_id=org, graph_id=graph, position=False,
+                adaptive_turn_batches=True)
+            app.commit()
+            with record_projection.scope_connection(app, org) as cur:
+                cur.execute(
+                    "SELECT xmin::text, content, embedding, props, cache_tier "
+                    "FROM public.point WHERE org_id=%s AND graph_id=%s ORDER BY node_key",
+                    tenant)
+                return cur.fetchall()
+
+        record_projection.replay(
+            [{"type": "SessionRecorded", "id": sid, "turn_count": 4}],
+            app, org_id=org, graph_id=graph, position=False)
+        turns = [{"id": f"{sid}_t{i}", "content": "original", "pointKind": "event",
+                  "speaker": "user", "is_episodic": True, "status": "draft",
+                  "embedding": [0.2, 0.1], "embeddingText": "enriched",
+                  "priorNote": "keep"} for i in range(4)]
+        before = write(turns)
+        for turn in turns:
+            del turn["priorNote"]  # compare merged props, not the incoming tail
+        assert write(turns) == before
+        turns[1]["content"] = "original!"  # unchanged search vector
+        turns[2]["embedding"] = None
+        turns[3]["embeddingText"] = None
+        edited = write(turns)
+        assert edited[0] == before[0]
+        assert edited[1][1] == "original!"
+        assert edited[2][2] is None and before[2][2] is not None
+        assert edited[3][3]["embeddingText"] is None
+        assert all(row[3]["priorNote"] == "keep" for row in edited)
+        with record_projection.scope_connection(app, org) as cur:
+            cur.execute("UPDATE public.point SET cache_tier='graph' "
+                        "WHERE org_id=%s AND graph_id=%s AND node_key=%s",
+                        (*tenant, turns[0]["id"]))
+            assert cur.rowcount == 1
+        app.commit()
+        assert write(turns)[0][4] == "record_only"
+
+
+def test_unchanged_turn_replay_repairs_derived_state(tenant):
+    """An equal snapshot can still need the kind and text search triggers."""
+    from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
+    org, graph = tenant
+    current = resolve_kind_concept_id("statement", table="point")
+    stale = resolve_kind_concept_id("document", table="source")
+    assert current and stale and current != stale
+    with contextlib.closing(_record_db()) as admin:
+        _ensure_record_schema(admin)
+        _seed_tenant(admin, tenant)
+    with contextlib.closing(_record_replay_db()) as app, app:
+        _seed_source_replay_types(app, tenant)
+        turns = [{"id": tid, "content": "repair", "pointKind": "statement"}
+                 for tid in ("missing", "extra", "remap", "search", "partial")]
+        carrier = {"type": "TurnsRecorded", "id": "repair-batch",
+                   "sessionId": "repair", "contains_session": "repair", "turns": turns}
+        record_projection.replay(
+            [{"type": "SessionRecorded", "id": "repair", "turn_count": len(turns)}, carrier],
+            app, org_id=org, graph_id=graph, position=False)
+        app.commit()
+        with contextlib.closing(_record_db()) as admin, admin.cursor() as cur:
+            cur.execute("DELETE FROM public.relation WHERE org_id=%s AND graph_id=%s "
+                        "AND rel_type='HAS_KIND' AND src_key='missing'", tenant)
+            assert cur.rowcount == 1
+            cur.execute("INSERT INTO public.relation "
+                        "(org_id, graph_id, src_label, src_key, rel_type, tgt_label, tgt_key, idx, props) "
+                        "VALUES (%s,%s,'Point','extra','HAS_KIND','Concept',%s,0,'{}')",
+                        (*tenant, stale))
+            cur.execute("UPDATE public.point SET search_tsv=NULL "
+                        "WHERE org_id=%s AND graph_id=%s AND node_key='search'", tenant)
+            # Simulate stale FTS equal to the incoming INSERT projection.
+            # An UPDATE retains the omitted quote and must index it.
+            cur.execute("UPDATE public.point SET quote='retained' "
+                        "WHERE org_id=%s AND graph_id=%s AND node_key='partial'", tenant)
+            cur.execute("UPDATE public.point SET search_tsv=to_tsvector('simple','repair') "
+                        "WHERE org_id=%s AND graph_id=%s AND node_key='partial'", tenant)
+            # The writer's inferred-ID protocol sets both fields together.
+            # Updating the flag alone would immediately re-resolve the ID.
+            cur.execute("UPDATE public.point SET kind_concept_id=%s, _skos_kind_auto=false "
+                        "WHERE org_id=%s AND graph_id=%s AND node_key='remap' "
+                        "RETURNING kind_concept_id, _skos_kind_auto", (stale, *tenant))
+            assert cur.fetchone() == (stale, True)
+        record_projection.replay([carrier], app, org_id=org, graph_id=graph, position=False)
+        with record_projection.scope_connection(app, org) as cur:
+            cur.execute("SELECT p.node_key, p.kind_concept_id, r.tgt_key, "
+                        "p.search_tsv = to_tsvector('simple', CASE WHEN p.node_key='partial' "
+                        "THEN 'repair retained' ELSE 'repair' END) FROM public.point p "
+                        "LEFT JOIN public.relation r ON r.org_id=p.org_id AND r.graph_id=p.graph_id "
+                        "AND r.src_key=p.node_key AND r.src_label='Point' AND r.rel_type='HAS_KIND' "
+                        "WHERE p.org_id=%s AND p.graph_id=%s ORDER BY p.node_key", tenant)
+            assert cur.fetchall() == sorted((t["id"], current, current, True) for t in turns)
+
+
 def test_a_failing_byte_meter_cannot_roll_back_a_record_write(monkeypatch, tenant):
     """A METERING fault must never destroy the write it measures (#12762/#12764).
 
