@@ -11103,14 +11103,19 @@ class TestC3KeyLifecycle:
                 tid, "owner-test", scopes=["keys:manage", "graphs:read"],
             )["api_key"]
             app.dependency_overrides.pop(get_current_org, None)  # real key auth
+            # #17317: a read-only issuer cannot mint a write child.
+            esc = tc.post("/v1/team/keys",
+                          headers={"Authorization": f"Bearer {owner}"},
+                          json={"scopes": ["graphs:read", "graphs:write"]})
+            assert esc.status_code == 403, esc.text
             r = tc.post("/v1/team/keys",
                         headers={"Authorization": f"Bearer {owner}"},
-                        json={"scopes": ["graphs:read", "graphs:write"]})
+                        json={"scopes": ["graphs:read"]})
             assert r.status_code == 200, r.text
             body = r.json()
             assert body["key"].startswith("tk_")
             assert body["delegation_depth"] == 0  # child
-            assert sorted(body["scopes"]) == ["graphs:read", "graphs:write"]
+            assert sorted(body["scopes"]) == ["graphs:read"]
             # created_by_key_id lineage recorded on the node.
             rows = sdk._get_registry().query(
                 "MATCH (k:APIKey {id:$id}) RETURN k.created_by_key_id, "

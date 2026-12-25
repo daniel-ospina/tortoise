@@ -433,9 +433,10 @@ def test_scoped_keys_manage_caller_rotates_to_a_deleg0_child(client, fake, monke
     # `keys:manage` (mintable only by the owner class), which is exactly why
     # the replacement must NOT inherit it verbatim.
     caller = _mint(client, org["headers"],
-                   {"name": "caller", "graph_id": gid, "scopes": ["keys:manage"]})
+                   {"name": "caller", "graph_id": gid,
+                    "scopes": ["keys:manage", "graphs:read"]})
     assert caller["delegation_depth"] is None, caller
-    assert caller["scopes"] == ["keys:manage"], caller
+    assert sorted(caller["scopes"]) == ["graphs:read", "keys:manage"]
     r = _rotate(client, caller["id"], _auth(caller["key"]))
     assert r.status_code == 200, r.text
     body = r.json()
@@ -1641,7 +1642,7 @@ def test_registry_lane_scoped_caller_self_rotate_leaves_a_LIVE_replacement(
     token = f"tk_selfrot_{suffix}_signin"
     _reg_seed_org(reg, org_id)
     _reg_seed_key(reg, org_id, caller, token=token,
-                  scopes=["keys:manage"], delegation_depth=None)
+                  scopes=["keys:manage", "graphs:read"], delegation_depth=None)
 
     r = reg_client.post(f"/v1/team/keys/{caller}/rotate", headers=_auth(token),
                         json={})
@@ -1811,14 +1812,14 @@ def test_scoped_caller_rotating_a_DIFFERENT_key_keeps_the_caller_as_parent(
     still green.
     """
     org = _claimed_session_org(client, fake, monkeypatch)
-    gid = _seed_graph(fake, org["org_id"], "g_rot4355_sibling")
+    _seed_graph(fake, org["org_id"], "g_rot4355_sibling")
     # The scoped caller: session-minted (no lineage), carrying keys:manage —
     # the only non-owner class that reaches rotate. The org's own session key is
     # then the "different key" it rotates: the free tier's `max_api_keys` is 2,
     # so a third live row would 402 before the arm under test ran.
     caller = _mint(client, org["headers"],
-                   {"name": "caller", "graph_id": gid,
-                    "scopes": ["keys:manage"]})
+                   {"name": "caller",
+                    "scopes": ["keys:manage", "graphs:read"]})
     r = _rotate(client, org["key_id"], _auth(caller["key"]))
     assert r.status_code == 200, r.text
     body = r.json()
@@ -1843,18 +1844,38 @@ def test_scoped_caller_rotating_a_DIFFERENT_key_keeps_the_caller_as_parent(
     )
 
 
-def test_rotate_refuses_asymmetric_key_until_wave2(client, fake):
-    """#17316 Wave 1A: rotation must not silently drop/widen asymmetric read scope.
-
-    Read-scope inheritance lands in Wave 2 (#17317); until then an asymmetric
-    row fails closed at rotate instead of minting a legacy replacement.
-    """
+def test_rotate_inherits_asymmetric_read_scope_verbatim(client, fake):
+    """#17317 Wave 2: rotation inherits read_scope_mode/read_graph_ids verbatim
+    and filters soft-deleted secondary graphs WITHOUT flipping selected -> all."""
     org = _signup_org(client, fake)
+    gid = _seed_graph(fake, org["org_id"], "g_extra")
     row = next(r for r in _rows(fake, org["org_id"])
                if r["id"] == org["key_id"])
     row["read_scope_mode"] = "selected"
-    row["read_graph_ids"] = ["g_extra"]
+    row["read_graph_ids"] = [gid]
     r = _rotate(client, org["key_id"], _auth(org["key"]))
-    assert r.status_code == 409, r.text
-    assert "Wave 2" in r.text
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["read_scope_mode"] == "selected", body
+    assert body["read_graph_ids"] == [gid], body
+    replaced = _row_by_id(fake, body["id"])
+    assert replaced["read_scope_mode"] == "selected"
+    assert replaced["read_graph_ids"] == [gid]
+    assert [x["id"] for x in _live(fake, org["org_id"])] == [body["id"]]
+
+    for g in fake.tables.get("graphs", []):
+        if g.get("id") == gid:
+            g["status"] = "deleted"
+    r2 = _rotate(client, body["id"], _auth(body["key"]))
+    assert r2.status_code == 200, r2.text
+    body2 = r2.json()
+    assert body2["read_scope_mode"] == "selected", body2
+    assert body2["read_graph_ids"] == [], body2
+
+
+def test_rotate_body_read_scope_fields_422(client, fake):
+    org = _signup_org(client, fake)
+    for bad in ({"read_scope_mode": "all"}, {"read_graph_ids": []}):
+        r = _rotate(client, org["key_id"], _auth(org["key"]), bad)
+        assert r.status_code == 422, r.text
     assert [x["id"] for x in _live(fake, org["org_id"])] == [org["key_id"]]

@@ -1132,6 +1132,9 @@ input::placeholder, textarea::placeholder {
   color: var(--text-dim);
   white-space: nowrap;
 }
+.key-graph-badge.exhausted { color: var(--red, #f87171); }
+.key-create-reads { display: flex; flex-wrap: wrap; gap: 8px 14px; margin-top: 8px; }
+.key-create-read-option { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-dim); }
 .key-access-badge[data-key-access="Read-only"] { color: var(--accent, #06b6d4); }
 .key-access-badge[data-key-access="Read + Write"] { color: var(--green, #4ade80); }
 .key-access-badge[data-key-access="Full access"] { color: var(--amber, #fbbf24); }

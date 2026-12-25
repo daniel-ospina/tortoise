@@ -150,7 +150,8 @@ async def _authorize_workspace_access(
     ha = _ha()
     required_scope = "graphs:write" if action == "write" else "graphs:read"
     try:
-        ha._require_scope(org, required_scope, surface)
+        ha._require_scope(org, required_scope, surface,
+                          skip_policy_target=True)
         if stage is not None:
             # After _require_scope's dispatch note so pre_handler_parts stays
             # intact, and before the rest of the access work so a slow graph
@@ -184,6 +185,13 @@ async def _authorize_workspace_access(
 
         req_gid = graph_id.strip() if isinstance(graph_id, str) and graph_id.strip() else None
         bound_gid = org.get("graph_id")
+        # #17317: the target graph a graph-addressed sense-making route resolves
+        # must be permitted by the credential's effective policy (and the
+        # policy is carried onto scoped_org so _data_sdk cannot re-normalize and
+        # widen an unbound selected grant).
+        from tortoise.key_permissions import can_read_graph, can_write_graph
+        policy = ha._effective_policy_for_org(org)
+        target_real_id = None
         if bound_gid:
             if req_gid is not None and req_gid != bound_gid:
                 raise HTTPException(
@@ -194,14 +202,37 @@ async def _authorize_workspace_access(
                     },
                 )
             scoped_org = dict(org)
+            target_real_id = bound_gid
         else:
             if req_gid in (None, "default"):
                 scoped_org = dict(org)
+                target_real_id = ha._policy_data_target_id(org)
             else:
-                resolved_ns = await ha._resolve_graph_data_namespace(org["org_id"], req_gid)
+                resolved_ns, target_real_id = await ha._resolve_graph_data_target(
+                    org["org_id"], req_gid)
                 if not resolved_ns:
                     raise HTTPException(status_code=404, detail=f"Graph {req_gid!r} not found")
-                scoped_org = {**org, "graph_id": req_gid, "graph_namespace": resolved_ns}
+                scoped_org = {**org, "graph_id": target_real_id or req_gid,
+                              "graph_namespace": resolved_ns}
+        _checker = can_write_graph if action == "write" else can_read_graph
+        if target_real_id is not None:
+            if not _checker(policy, target_real_id):
+                raise HTTPException(
+                    status_code=403,
+                    detail={"error_code": "GRAPH_SCOPE_DENIED",
+                            "message": ("This credential's graph policy does "
+                                        "not grant access to the targeted "
+                                        "graph.")},
+                )
+        elif (getattr(policy, "write_mode" if action == "write" else "read_mode", "none")
+              != "all"):
+            raise HTTPException(
+                status_code=403,
+                detail={"error_code": "GRAPH_SCOPE_DENIED",
+                        "message": ("This credential's graph policy has no "
+                                    "resolvable target for this graph.")},
+            )
+        scoped_org["_effective_policy"] = policy
 
         visibility = _resolve_read_visibility(scoped_org)
         return (

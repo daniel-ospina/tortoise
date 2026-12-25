@@ -135,9 +135,11 @@ function createEnv(overrides = {}) {
     newKeyExpiryPreset: '30',
     newKeyExpiryDate: '',
     newKeyName: '',
-    // #17295: createKey passes the modal's access/graph selectors to mintKey.
-    newKeyAccess: 'readwrite',
-    newKeyGraphId: 'all',
+    // #17295/#17317: createKey passes the modal's Writes to / Also reads
+    // selectors to mintKey.
+    newKeyWritesTo: 'all',
+    newKeyReadsMode: 'none',
+    newKeyReadGraphIds: [],
     // The real helper is a pure date→days derivation and is irrelevant to a
     // preset-based mint; a stub keeps this file free of that dependency.
     expiryDaysFromDate: () => 30,
@@ -229,16 +231,17 @@ test('#4330: a successful mint returns the plaintext and writes the reveal', asy
   assert.equal(calls.loadAll, 1, 'a successful mint refreshes the table (the new row appears)')
 })
 
-test('#17295: createKey forwards the selected access and graph to mintKey', async () => {
+test('#17295/#17317: createKey forwards Writes to + Also reads selectors to mintKey', async () => {
   const seen = []
   const { createKey } = createEnv({
-    newKeyAccess: 'readonly',
-    newKeyGraphId: 'g_prod',
+    newKeyWritesTo: 'none',
+    newKeyReadsMode: 'selected',
+    newKeyReadGraphIds: ['g_prod'],
     newKeyName: '  ci  ',
     mintKey: async (...args) => { seen.push(args); return { key: 'tk_ok' } },
   })
   assert.equal(await createKey(), 'tk_ok')
-  assert.deepEqual(seen, [['', 'ci', 30, 'readonly', 'g_prod']])
+  assert.deepEqual(seen, [['', 'ci', 30, 'none', 'selected', ['g_prod']]])
 })
 
 test('#4359: a truthy-but-unrevealable create mint is refused too (number / object / blank)', async () => {

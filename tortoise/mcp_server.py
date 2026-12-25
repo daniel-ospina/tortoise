@@ -922,6 +922,11 @@ def _wait_bound_arrival() -> float | None:
 #: `None` therefore means "the seam never ran" — a direct in-process call (a unit test,
 #: ``_original_call_tool`` reached unwrapped) — the only state where #3143's unclamped allowance is
 #: still the right answer.
+#: #17317: the current dispatch's write classification, set while
+#: `_resolve_graph_argument` plans the target (keeps the helper's 2-arg
+#: signature stable for monkeypatched unit tests).
+_RESOLVE_GRAPH_WRITES: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "_RESOLVE_GRAPH_WRITES", default=False)
 _WAIT_BOUND_DEADLINE: contextvars.ContextVar[float | None] = contextvars.ContextVar(
     "tortoise_wait_bound_deadline", default=None)
 
@@ -1952,15 +1957,21 @@ async def _scoped_dispatch(name: str, arguments, graph_ref: str | None, *,
             _current_graph_id.get(),
             _mcp_auth._current_graph_namespace.get(),
         )
-        await _resolve_graph_argument(graph_ref, stack)
+        _entry = get_tool_by_name().get(name)
+        _writes_tool = bool(getattr(_entry, "writes", False))
+        _rw_tok = _RESOLVE_GRAPH_WRITES.set(_writes_tool)
+        try:
+            await _resolve_graph_argument(graph_ref, stack)
+        finally:
+            _RESOLVE_GRAPH_WRITES.reset(_rw_tok)
+        # #17317: detect the switch from the ACTUAL effective target, not merely
+        # from whether `graph` was passed — an omitted-argument resolution (a
+        # read-only narrowed credential selecting its sole readable graph) can
+        # switch the target too, and a restated bound graph does not.
         _graph_switched = (
-            graph_ref is not None
-            and (
-                _current_graph_id.get(),
-                _mcp_auth._current_graph_namespace.get(),
-            )
-            != _prev_target
-        )
+            _current_graph_id.get(),
+            _mcp_auth._current_graph_namespace.get(),
+        ) != _prev_target
         return await _dispatch_with_ui_enrichment(
             name, arguments, version=version, _graph_switched=_graph_switched)
 
@@ -2080,8 +2091,13 @@ async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
         # #9762: a graph-bearing dispatch is created from `_scoped_dispatch`,
         # so the resolution rides the task that owns the scope. A call that
         # named no graph dispatches directly — the fast path pays nothing.
+        _needs_scope_plan = (
+            graph_ref is not None
+            or bool(getattr(_mcp_auth.current_effective_policy(),
+                            "is_restricted", False))
+        )
         dispatch = (_dispatch_with_ui_enrichment(
-            name, arguments, version=version) if graph_ref is None else
+            name, arguments, version=version) if not _needs_scope_plan else
             _scoped_dispatch(name, arguments, graph_ref, version=version))
         # #10749: bind the DEADLINE THIS seam is about to enforce, so a handler that
         # owns its own bounded phases (tortoise_health) can clamp them under it
@@ -2235,7 +2251,9 @@ def _enforce_mcp_tool_scope(name: str) -> None:
     boundary — the single dispatch point every tenant tool call crosses.
 
     - legacy full-access keys (scopes None OR legacy_full_access) and OAuth/
-      session resolutions (scopes None) pass — existing flows unchanged.
+      session resolutions (scopes None) pass the scope allowlist — but the
+      credential's effective (credential ∩ project-narrowing) policy still
+      gates writes/reads when project routing disabled them (#17317).
     - a SCOPED key is enforced: the tool's registry entry carries `risk`, from
       which the `writes` permission is DERIVED (#4122) — `write` / `destructive` /
       `admin` need graphs:write, `read` AND `maintenance` need only graphs:read
@@ -2250,16 +2268,29 @@ def _enforce_mcp_tool_scope(name: str) -> None:
       middleware rejects them at resolution); deleg=0 children WITH a data
       scope are routed to their own graph by _get_org_sdk and enforced
       here like any scoped key.
+    - an asymmetric read-only credential's effective policy has
+      `read_mode="none"` when the read grant is exhausted — refused here before
+      any dispatch, and a maintenance-tier tool is never allowed to mutate a
+      graph the policy cannot read.
 
     Raises AuthorizationError (mapped to an authz error result + classified
     auth_error by _classify_mcp_call_error) — same failure family as the
     middleware's KEY_NOT_USER_MINTED / SUSPENDED signals."""
 
     scopes = _current_scopes.get()
-    if scopes is None or _current_legacy_full_access.get():
+    legacy = bool(_current_legacy_full_access.get())
+    policy = _mcp_auth.current_effective_policy()
+    entry = get_tool_by_name().get(name)
+    if scopes is None or legacy:
+        if entry is not None:
+            if entry.writes and policy.write_mode == "none":
+                raise AuthorizationError(
+                    f"{_mcp_auth._REFUSAL_AUTHZ_POLICY_WRITE_LEAD}{name}.")
+            if not entry.writes and policy.read_mode == "none":
+                raise AuthorizationError(
+                    f"{_mcp_auth._REFUSAL_AUTHZ_POLICY_READ_LEAD}{name}.")
         return
     have = set(scopes)
-    entry = get_tool_by_name().get(name)
     if entry is None:
         # #4170: an unresolvable name is DENIED, never served as a read. The
         # default used to be "read", so a write missing from the parallel list
@@ -2271,9 +2302,18 @@ def _enforce_mcp_tool_scope(name: str) -> None:
         if "graphs:write" not in have:
             raise AuthorizationError(
                 f"{_mcp_auth._REFUSAL_AUTHZ_WRITE_SCOPE_LEAD}{name}.")
-    elif "graphs:read" not in have and "graphs:write" not in have:
-        raise AuthorizationError(
-            f"{_mcp_auth._REFUSAL_AUTHZ_READ_SCOPE_LEAD}{name}.")
+        if policy.write_mode == "none":
+            raise AuthorizationError(
+                f"{_mcp_auth._REFUSAL_AUTHZ_POLICY_WRITE_LEAD}{name}.")
+    else:
+        if "graphs:read" not in have and "graphs:write" not in have:
+            raise AuthorizationError(
+                f"{_mcp_auth._REFUSAL_AUTHZ_READ_SCOPE_LEAD}{name}.")
+        if policy.read_mode == "none":
+            raise AuthorizationError(
+                f"{_mcp_auth._REFUSAL_AUTHZ_POLICY_READ_LEAD}{name}.")
+
+
 def _reject_graph_bound_mcp_org_surface(surface: str) -> None:
     """C5 #2114 (re-review 3): MCP tools that write ORG-level state (the
     DEFAULT graph's onboarding node / pack installs / session-recording
@@ -2283,7 +2323,11 @@ def _reject_graph_bound_mcp_org_surface(surface: str) -> None:
     org tool (cross-graph write). Org-wide keys / OAuth / selfhost
     (graph_id None) pass."""
 
-    if _current_graph_id.get():
+    policy = _mcp_auth.current_effective_policy()
+    cred_policy = _mcp_auth.current_credential_policy()
+    if (_current_graph_id.get()
+            or _mcp_auth._current_read_scope_asymmetric.get()
+            or policy != cred_policy):
         raise AuthorizationError(
             f"{_mcp_auth._REFUSAL_AUTHZ_GRAPH_SCOPED_LEAD}{surface}.")
 
@@ -3498,7 +3542,8 @@ async def _resolve_graph_argument(ref: str | None,
     to the task that is being scoped — and are closed when that task finishes,
     even if the caller has already stopped waiting.
     """
-    if ref is None:
+    if ref is None and not bool(getattr(
+            _mcp_auth.current_effective_policy(), "is_restricted", False)):
         return
     # The read is BOUNDED by the same transport budget the dispatch itself
     # spends (#3834): a degraded control plane must produce a legible, retryable
@@ -3545,9 +3590,12 @@ async def _resolve_graph_argument(ref: str | None,
         # runs under a copy of the caller's ContextVars (`confine_context`),
         # and the bound above still abandons only the await on expiry.
         async with asyncio.timeout(lookup_budget) as budget:
+            _writes_plan = bool(_RESOLVE_GRAPH_WRITES.get())
             _plan_fut = monitoring.control_plane_worker("auth").submit(
                 monitoring.confine_context(
-                    lambda: _mcp_auth.plan_graph_target(ref)))
+                    (lambda: _mcp_auth.plan_graph_target(ref, writes=True))
+                    if _writes_plan else
+                    (lambda: _mcp_auth.plan_graph_target(ref))))
             plan = await asyncio.wrap_future(_plan_fut)
     except monitoring._WorkerBacklogFull:
         # The bounded auth pool refused the submission (saturated backlog):
@@ -7512,6 +7560,25 @@ def tortoise_list_graphs() -> list[str]:
         # namespace, so both spellings are the calling org's own graph.
         # Same dual probe as hosted_api._graph_has_org_namespace — the sites
         # must agree or a legacy org's graphs become invisible here alone.
+        policy = _mcp_auth.current_effective_policy()
+        restricted = bool(getattr(policy, "is_restricted", False))
+        if restricted:
+            # #17317: restricted credentials discover ONLY graphs their
+            # effective policy can read or write; a control-plane failure
+            # drops the default-graph namespace fallback (fail closed instead
+            # of disclosing/implying a graph the grant may not include).
+            if not org_id:
+                return []
+            try:
+                rows = reachable_graph_rows(org_id)
+            except Exception:
+                return []
+            accessible = {
+                r.get("namespace")
+                for r in _mcp_auth._accessible_rows(rows, policy, writes=False)
+                if r.get("namespace")
+            }
+            return [g for g in graphs if g in accessible]
         own = {f"org_{org_id}", f"team_{org_id}"} if org_id else set()
         if org_id:
             # #9340: a control-plane failure here must not widen the answer.
@@ -13327,6 +13394,34 @@ def tortoise_graph_set_recording(recording: bool | None,
         return _SafeError({"error": "Missing team:manage scope — per-graph recording "
                                       "is a team-management setting (mirror of "
                                       "PATCH /v1/graphs/{graph_id})", "status": 403})
+    # #17317 audit: an asymmetric / project-narrowed credential must not flip
+    # recording on a graph outside its write grant via this own-selector tool.
+    # (Legacy graph-bound manager keys keep their documented any-graph rule.)
+    _policy = _mcp_auth.current_effective_policy()
+    _cred_policy = _mcp_auth.current_credential_policy()
+    if _mcp_auth._current_read_scope_asymmetric.get() or _policy != _cred_policy:
+        from tortoise.key_permissions import can_write_graph
+        _target_real = gid
+        if gid == "default" or not (isinstance(gid, str) and gid.startswith("g_")):
+            try:
+                _rows = _mcp_auth.reachable_graph_rows(org_id)
+            except Exception:
+                _rows = []
+            if gid == "default":
+                _drow = next((r for r in _rows
+                              if (r.get("kind") or "") == "default"), None)
+                _target_real = (_mcp_auth._row_real_id(_drow) if _drow else None) \
+                    or _mcp_auth._current_default_graph_id.get()
+            else:
+                _row = next((r for r in _rows
+                             if r.get("graph_id") == gid
+                             or r.get("stable_id") == gid), None)
+                _target_real = _mcp_auth._row_real_id(_row) if _row else gid
+        if not can_write_graph(_policy, _target_real):
+            return _SafeError({
+                "error": ("This credential cannot change recording for that "
+                          "graph — it is outside the key's write grant."),
+                "status": 403})
     from tortoise.hosted_api import (
         GraphRecordingPatch,
         _apply_graph_recording_override,
@@ -16117,6 +16212,7 @@ async def _dispatch_with_ui_enrichment(
             "user_id": _current_actor_user_id.get(),
             "graph_id": _current_graph_id.get(),
             "graph_namespace": _mcp_auth._current_graph_namespace.get(),
+            "key_id": _mcp_auth._current_key_id.get(),
             "scopes": tuple(_scopes) if _scopes is not None else None,
             "legacy_full_access": _current_legacy_full_access.get(),
             "transport": _transport_mode.get() or "stdio",
