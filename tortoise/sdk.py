@@ -17248,17 +17248,17 @@ def _is_entity_name_rpc_missing_error(exc: BaseException, rpc_name: str) -> bool
     """True ONLY for outer PostgreSQL UndefinedFunction (42883) on *rpc_name*."""
     if getattr(exc, "pgcode", None) != "42883":
         return False
-    missing_name = f"{rpc_name}("
+    missing_re = re.compile(rf"(?<![A-Za-z0-9_$.])(?:public\.)?{re.escape(rpc_name)}\(")
     diag = getattr(exc, "diag", None)
     if diag is not None:
         if getattr(diag, "context", None):
             return False
         primary = getattr(diag, "message_primary", None) or ""
-        return missing_name in primary and "does not exist" in primary
+        return bool(missing_re.search(primary)) and "does not exist" in primary
     text = str(exc)
     if "CONTEXT:" in text or "PL/pgSQL function" in text:
         return False
-    return missing_name in text and "does not exist" in text
+    return bool(missing_re.search(text)) and "does not exist" in text
 
 
 def _is_subject_name_rpc_missing_error(exc: BaseException) -> bool:

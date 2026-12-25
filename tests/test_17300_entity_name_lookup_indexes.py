@@ -312,6 +312,24 @@ def test_17300_rpc_dispatch_savepoints_folded_and_fail_closed(
     assert "canonical_name" not in fb_nf_sql
     assert fb_nf_params == ("org-secret", "g-1", "raw-only")
 
+    # 3b. Positive text-only (diag=None) outer 42883 naming this exact RPC falls back.
+    def _missing_rpc_text_only(sql, _params):
+        if rpc_name in sql:
+            raise _PgError(
+                f"function public.{rpc_name}(text, text, text) does not exist",
+                "42883",
+                diag=None,
+            )
+        return [(f"{entity_id}-text-fb", entity_name, {})]
+
+    conn_to = _Conn(autocommit=False)
+    cur_to = _Cur(_missing_rpc_text_only, conn=conn_to)
+    assert _make_sdk(cur_to, conn_to)._lookup_entity_ids_by_name_in_record(label, "raw-only") == [
+        f"{entity_id}-text-fb"
+    ]
+    assert cur_to.savepoints == []
+    assert any(f"FROM {table_name}" in s for s, _ in cur_to.executed)
+
     # 4. 42501 fails closed — never falls back.
     def _denied_rpc(sql, _params):
         if rpc_name in sql:
@@ -325,8 +343,8 @@ def test_17300_rpc_dispatch_savepoints_folded_and_fail_closed(
     assert exc_info.value.pgcode == "42501"
     assert cur_42501.savepoints == []
 
-    # 5. Inner 42883 (diag.context), text-only CONTEXT:/PL/pgSQL 42883, and
-    #    outer 42883 naming a different function ALL fail closed.
+    # 5. Inner 42883 (diag.context), text-only CONTEXT:/PL/pgSQL 42883,
+    #    prefix/schema collisions, and unrelated 42883 ALL fail closed.
     for bad_exc in (
         _PgError(
             "operator does not exist",
@@ -339,14 +357,39 @@ def test_17300_rpc_dispatch_savepoints_folded_and_fail_closed(
             diag=None,
         ),
         _PgError(
+            f"function public.{rpc_name}(text, text, text) does not exist\nCONTEXT:  SQL statement \"SELECT 1\"",
+            "42883",
+            diag=None,
+        ),
+        _PgError(
             f"function public.{rpc_name}(text, text, text) does not exist\nPL/pgSQL function helper()",
             "42883",
             diag=None,
         ),
         _PgError(
+            f"function public.old_{rpc_name}(text, text, text) does not exist",
+            "42883",
+            diag=_Diag(f"function public.old_{rpc_name}(text, text, text) does not exist"),
+        ),
+        _PgError(
+            f"function public.old_{rpc_name}(text, text, text) does not exist",
+            "42883",
+            diag=None,
+        ),
+        _PgError(
+            f"function other_schema.{rpc_name}(text, text, text) does not exist",
+            "42883",
+            diag=_Diag(f"function other_schema.{rpc_name}(text, text, text) does not exist"),
+        ),
+        _PgError(
             "function public.other_fn(text) does not exist",
             "42883",
             diag=_Diag("function public.other_fn(text) does not exist"),
+        ),
+        _PgError(
+            "function public.other_fn(text) does not exist",
+            "42883",
+            diag=None,
         ),
     ):
         def _bad_rpc(sql, _params, _exc=bad_exc):
