@@ -5712,7 +5712,13 @@ def _shell_path_pattern_can_match_script(
                     if not _segment_has_glob(p_seg):
                         matched = False
                         break
-                    if t_seg.startswith(".") and not p_seg.startswith((".", "'", '"', "\\")):
+                    if (
+                        t_seg.startswith(".")
+                        and not p_seg.startswith((".", "'", '"', "\\"))
+                        # An extglob alternative can explicitly start with a dot
+                        # (`@(.cursor)`); let the extglob-aware matcher decide.
+                        and not _segment_has_extglob(p_seg)
+                    ):
                         matched = False
                         break
                     if _segment_has_extglob(p_seg):
@@ -5768,7 +5774,9 @@ def _shell_path_pattern_can_match_script(
                 if seg_has_glob and not seg_has_extglob
                 else None
             )
-            seg_allows_dot = seg.startswith((".", "'", '"', "\\"))
+            seg_allows_dot = (
+                seg.startswith((".", "'", '"', "\\")) or _segment_has_extglob(seg)
+            )
             for d in cur_dirs:
                 if not seg_has_glob:
                     cand = d / seg
