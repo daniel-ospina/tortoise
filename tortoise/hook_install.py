@@ -3617,6 +3617,17 @@ def _preflight_companion_tx_lock(home: Path) -> tuple[Path | None, str | None]:
     return state_dir, None
 
 
+def _companion_ledger_surface_error(home: Path) -> str | None:
+    """Read-only ledger/lock validation surfaced by detect_install/status."""
+    state_dir, lock_err = _preflight_companion_tx_lock(home)
+    if lock_err is not None or state_dir is None:
+        return lock_err
+    _existing, read_err = _read_recorded_companion_roots_in_dir(state_dir)
+    if read_err is not None:
+        return f"{read_err} — repair it (valid JSON) or delete it, then re-run"
+    return None
+
+
 def _preflight_record_companion_root(
     home: Path,
     companion_root: Path,
@@ -4774,10 +4785,13 @@ def _has_dynamic_shell_script_ref(
             frag_cmp = frag.casefold() if fs_case_insensitive else frag
             if "$" in frag and needle in frag_cmp:
                 return True
-            # Dynamic script path inside our hooks dir: the leaf may be
-            # assembled at runtime (`tortoise-$S.sh`), so the full stem need
-            # not appear literally.
-            if "$" in frag and any(p in frag_cmp for p in parents):
+            # Dynamic or pattern script path inside our hooks dir: the leaf may
+            # be assembled or glob/brace-expanded at runtime (`tortoise-$S.sh`,
+            # `tortoise-session-en?.sh`, `*.sh`), so the full stem need not
+            # appear literally.
+            if any(ch in frag for ch in "$*?[]{}") and any(
+                p in frag_cmp for p in parents
+            ):
                 return True
             if (
                 is_shell_exec
@@ -6534,6 +6548,12 @@ def _companion_settings_findings(
     if overlap:
         findings.append(Finding("not-a-regular-file", overlap, source="companion"))
         return findings
+    if overlap_home is not None:
+        ledger_err = _companion_ledger_surface_error(overlap_home)
+        if ledger_err is not None:
+            findings.append(Finding(
+                "unreadable-settings", ledger_err, blocking=True, source="companion",
+            ))
     state, detail = _companion_path_state(companion_root, comp_path)
     if state == "symlink":
         findings.append(Finding(

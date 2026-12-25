@@ -5554,6 +5554,22 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         f.kind == "not-a-regular-file" and f.blocking for f in wd_findings
     ), wd_findings
 
+    # A corrupt/hard-linked lockfile or ledger is a blocking detect finding,
+    # not a silent PASS while every repair path refuses.
+    h_lkdet = tmp_path / "detect-hardlinked-lock"
+    h_lkdet.mkdir()
+    monkeypatch.setenv("HOME", str(h_lkdet))
+    monkeypatch.setenv("GROK_HOME", str(tmp_path / "custom-lkdet"))
+    assert install_capture("cursor", home=h_lkdet).ok
+    lock_lkdet = h_lkdet / hook_install.COMPANION_ROOTS_LOCK_RELPATH
+    os.link(lock_lkdet, tmp_path / "lock-lkdet-alias")
+    lkdet_findings = hook_install.detect_install(
+        h_lkdet / ".cursor", "cursor", home=h_lkdet)
+    assert any(
+        f.blocking and "hard-link" in f.detail for f in lkdet_findings
+    ), lkdet_findings
+    monkeypatch.delenv("GROK_HOME", raising=False)
+
     # 2. P2 discoverable sibling hard-link alias (backup.json) refuses across
     #    all four ops; non-discoverable temp names stay repairable.
     h_hl = tmp_path / "hl-sibling"
@@ -5676,6 +5692,9 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         ("plus-assign-rel-script",
          'S+=tortoise-session-end; exec "$HOME/.cursor/hooks/$S.sh"', None),
         ("ifs-cd-rel-script", 'cd${IFS}{hooks}; ./tortoise-session-end.sh', None),
+        ("glob-q-rel-script", "exec {hooks}/tortoise-session-en?.sh", None),
+        ("brace-rel-script",
+         "exec {hooks}/{tortoise-session-end,tortoise-session-start}.sh", None),
         ("path-bare-script", "exec tortoise-session-end.sh", lambda end: {"PATH": str(Path(end).parent)}),
         ("path-modifier-bare", "${HOOK:-tortoise-session-end.sh}", lambda end: {"PATH": str(Path(end).parent)}),
         ("octal-substr", "${HOOK:0:010}", lambda end: {"HOOK": end}),
