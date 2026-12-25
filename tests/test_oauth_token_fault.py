@@ -637,12 +637,12 @@ def test_pre_claim_org_read_failure_writes_nothing_and_the_retry_succeeds(fault_
     # `organizations` GET fault is racy: the app's startup boot sweep
     # (`tortoise-boot-sweep`) queries organizations with select=["id","name"]
     # and can consume it before the token exchange's `_assert_org_usable`
-    # (select=["suspended_at","tier"]). Main scoped the `organizations` arm of
+    # (select=["suspended_at","tier","name"]). Main scoped the `organizations` arm of
     # test_exactly_one_capture_per_conversion_path for exactly this reason;
     # this site and the one further down still used the table-wide form, so
     # their assertions flipped 503 -> 200 on CI (#4464).
     cp.fail_query(table="organizations", method="GET",
-                  select=["suspended_at", "tier"], times=1)
+                  select=["suspended_at", "tier", "name"], times=1)
     r1 = _post_code(tc, cp, "c5", v)
     assert r1.status_code == 503 and r1.json()["error"] == "temporarily_unavailable"
     assert cp.tables["oauth_codes"][0]["used_at"] is None
@@ -704,7 +704,7 @@ def test_bad_pkce_burns_the_code_and_mints_nothing(fault_client):
      lambda t, m, sel, f: m == "GET"
      and any(c == "token_hash" for c, _, _ in (f or []))),
     # _assert_org_usable; the boot sweep's org readers use other select shapes.
-    ("organizations", ["suspended_at", "tier"], None),
+    ("organizations", ["suspended_at", "tier", "name"], None),
     ("org_memberships", None, None),     # membership_for_user_org — S4 call site #4
     # NOTE: there is deliberately NO `oauth_access_tokens` arm here. #3025 removed
     # `refresh_grant`'s `prev_access` SELECT — the rotation RPC revokes the previous
@@ -978,11 +978,11 @@ def test_exactly_one_capture_per_conversion_path(monkeypatch, fault_client, tabl
     # `organizations` GET fault is racy: the app's startup boot sweep
     # (`tortoise-boot-sweep`) queries organizations with select=["id","name"]
     # and can consume it before the token exchange's `_assert_org_usable`
-    # (select=["suspended_at","tier"]) — offloading the grant widens that
+    # (select=["suspended_at","tier","name"]) — offloading the grant widens that
     # window. FakeControlPlane recommends a shape predicate for exactly this.
     if table == "organizations":
         cp.fail_query(table=table, method="GET",
-                      select=["suspended_at", "tier"], times=1)
+                      select=["suspended_at", "tier", "name"], times=1)
     else:
         cp.fail_query(table=table, method="GET", times=1)
     if grant == "code":                                        # pre-consume
@@ -1052,7 +1052,7 @@ def test_capture_exception_raising_does_not_break_the_typed_error(monkeypatch, f
     # shape-predicated sites in this file — a table-wide `organizations` GET
     # fault races the startup boot sweep's select=["id","name"] query (#4464).
     cp.fail_query(table="organizations", method="GET",
-                  select=["suspended_at", "tier"], times=1)
+                  select=["suspended_at", "tier", "name"], times=1)
     r = _post_code(tc, cp, "sentry", v)
     assert r.status_code == 503 and r.json()["error"] == "temporarily_unavailable"
 

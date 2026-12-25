@@ -10609,7 +10609,7 @@ _WAIT_BOUND_LONG_ROUTES = (
     # `share 1.0 -> 503` with no other traffic (#12477 review round 9). Its
     # SERVING is already excluded from the denominator, so leaving the refusal in
     # the numerator was one-sided.
-    re.compile(r"^/oauth/(token|authorize|consent|revoke|register)/?.*$"),
+    re.compile(r"^/oauth/(token|authorize|consent|revoke|register|whoami)/?.*$"),
     re.compile(r"^/register/?$"),
     # ⛔ A THIRD PARTY'S ROUTE, AND UNAUTHENTICATED. On the hosted deployment
     # `/v1/invites/info` reads PostgREST (`_hosted_invite`), not the graph, so its
@@ -69311,6 +69311,46 @@ async def oauth_token(request: Request):
         return _oauth_error_response(
             OAuthError(500, "server_error", "Internal error processing the token request."))
     return out
+
+
+@app.get("/oauth/whoami")
+async def oauth_whoami(request: Request):
+    """Verified, non-secret org metadata for a live ``oat_`` token (#17318).
+
+    Accepts only an ``oat_`` Bearer token (ADR-010: ``oat_`` remains MCP-only,
+    never REST ``/v1/*``) and returns ``{org_id, org_name, scopes, expires_at,
+    token_kind}`` after the same membership/expiry/revocation checks the MCP
+    boundary uses. The token itself is never echoed back.
+    """
+    from tortoise.oauth import describe_oauth_access_token
+    try:
+        cp, enabled = _oauth_control_plane()
+    except RuntimeError as exc:
+        return _oauth_unconverted_failure(exc, where="oauth/whoami")
+    if not enabled or cp is None:
+        raise HTTPException(status_code=503, detail="OAuth not configured")
+    auth = request.headers.get("Authorization", "")
+    token = auth[7:].strip() if auth.startswith("Bearer ") else ""
+    try:
+        info = await _oauth_offload(
+            confine_context(functools.partial(
+                describe_oauth_access_token, cp, token)),
+            op="oauth_whoami")
+    except Exception as exc:
+        return _oauth_unconverted_failure(exc, where="oauth/whoami")
+    if info is None:
+        response = JSONResponse(
+            status_code=401,
+            content={"error": "invalid_token",
+                     "error_description":
+                         "The access token is invalid, expired, or revoked."},
+        )
+        response.headers["WWW-Authenticate"] = 'Bearer error="invalid_token"'
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    response = JSONResponse(content=info)
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.post("/oauth/revoke")

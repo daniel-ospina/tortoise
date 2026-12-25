@@ -3448,6 +3448,7 @@ surfaces:
   # length, or a confident 0 for an unstated total), and the on-loop read pin.
   - test_oauth_clients_count_2853.py
   - test_oauth_token_fault.py  # #2863: /oauth/token fault-injection suite (fake CP + local HTTPServer seam)
+  - test_17318_wave3_oauth_cli_bridge.py  # #17318: Wave 3 OAuth whoami/token org metadata + CLI login/logout/whoami/trust + .tortoise.json bridge routing/trust/refresh
   - test_oauth_redemption_state.py  # #3027: durable redemption state machine + reconciler (fake CP, no live DB)
   - test_3036_oauth_retention.py  # #3036: oauth_* retention/GC sweep (fake CP, no live DB)
   - test_3026_oauth_boundaries.py  # #3026: the five OAuth endpoints' transient-failure boundary (fake CP via #2863's harness; asserts no bare 500 detail reaches a consumer)
@@ -4392,6 +4393,7 @@ surfaces:
   - test_16917_llm_trace_metadata.py
   - test_16917_info_log_scrub.py
   - test_16917_webhook_correlation.py
+  - test_17318_wave3_oauth_cli_bridge.py  # #17318: Wave 3 CLI/mcp_client/mcp_bridge routing, trust, OAuth refresh, login/logout/whoami/trust
   - test_13526_health_quota_truth.py
   - test_14936_semantics_decision1.py
   - test_15664_kind_identity.py
@@ -15582,6 +15584,7 @@ durations:
   test_14000_postgres_bm25.py: 2.0  # new in #14000, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_16656_lifecycle_events_rls_rpc.py: 2.0  # new in #16656, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_17300_entity_name_lookup_indexes.py: 2.0  # new in #17300, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17318_wave3_oauth_cli_bridge.py: 12.6  # new in #17318 (measured ~12.6s locally on the embedded carve-out lane, includes one wheel build+import)
   test_record_point_dedup_indexes.py: 2.0  # new in #17371, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_16698_cache_rehydrate.py: 2.0  # new in #16698, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_14186_embedding_coalescer.py: 2.0  # new in #14186 delta; flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it

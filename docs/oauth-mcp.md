@@ -112,6 +112,18 @@ Undeclared resource values are rejected per RFC 8707 §2.
   default `60` s) is lazily reconciled and burned.
 - **Retention sweep:** Expired codes and tokens are automatically pruned after
   their retention grace window.
+- **Verified org discovery (`#17318`):** `/oauth/token` responses include the
+  verified `org_id` and `org_name`. `GET /oauth/whoami` accepts an `oat_` Bearer
+  token and returns `{org_id, org_name, scopes, expires_at, token_kind}` without
+  echoing the token or any secret field. `oat_` remains MCP-only and is still
+  refused on REST `/v1/*` (ADR-010).
+- **CLI and project routing (`#17318`):** `tortoise login` uses RFC 8252 loopback
+  PKCE + DCR and stores tokens via the local OAuth store; `tortoise logout`
+  revokes both access and refresh tokens via `/oauth/revoke`; `tortoise whoami`
+  reports the verified org, endpoint, credential source and active
+  `.tortoise.json` routing/trust state; `tortoise trust` records the explicit
+  checkout→org binding required before a `.tortoise.json` org switch or an
+  org's `credential_command` is honoured.
 
 ### Token and Retention Configuration
 
