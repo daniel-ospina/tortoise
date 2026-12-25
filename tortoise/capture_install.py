@@ -1757,18 +1757,20 @@ def _install_home_scoped(harness: str, home: Path, *,
                     f"registrations into {comp_path}")
             else:
                 comp_path.parent.mkdir(parents=True, exist_ok=True)
-                _atomic_bytes(
-                    comp_path,
-                    (json.dumps(comp_data, indent=2, allow_nan=False) + "\n").encode("utf-8"),
-                    0o644 if not comp_path.exists()
-                    else comp_path.stat().st_mode & 0o777,
-                )
+                # Rename BEFORE writing the merge: the reverse order lets the
+                # rename overwrite the merged bytes on a case-sensitive FS.
                 if comp_wrong_case_name is not None:
                     os.rename(comp_path.parent / comp_wrong_case_name, comp_path)
                     actions.append(
                         f"renamed {comp_path.parent / comp_wrong_case_name} → {comp_path} "
                         "(Grok Build discovery requires lowercase '.json')"
                     )
+                _atomic_bytes(
+                    comp_path,
+                    (json.dumps(comp_data, indent=2, allow_nan=False) + "\n").encode("utf-8"),
+                    0o644 if not comp_path.exists()
+                    else comp_path.stat().st_mode & 0o777,
+                )
                 actions.extend(comp_merge_actions)
                 actions.append(
                     f"merged the {comp_events} Grok Build hook registrations into "

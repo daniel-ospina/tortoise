@@ -7879,17 +7879,19 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
                 result.actions.append(f"wrote {settings_path}")
             if comp_changed and comp_path is not None and comp_data is not None:
                 comp_path.parent.mkdir(parents=True, exist_ok=True)
-                _atomic_write_text(
-                    comp_path,
-                    json.dumps(comp_data, indent=2, allow_nan=False) + "\n",
-                    mode=0o644 if not comp_path.exists() else None,
-                )
+                # Rename BEFORE writing the merge: the reverse order lets the
+                # rename overwrite the merged bytes on a case-sensitive FS.
                 if comp_wrong_case_name is not None:
                     os.rename(comp_path.parent / comp_wrong_case_name, comp_path)
                     result.actions.append(
                         f"settings: renamed {comp_path.parent / comp_wrong_case_name} → "
                         f"{comp_path} (Grok Build discovery requires lowercase '.json')"
                     )
+                _atomic_write_text(
+                    comp_path,
+                    json.dumps(comp_data, indent=2, allow_nan=False) + "\n",
+                    mode=0o644 if not comp_path.exists() else None,
+                )
                 result.actions.append(f"wrote {comp_path}")
         except OSError as e:
             result.refused = (

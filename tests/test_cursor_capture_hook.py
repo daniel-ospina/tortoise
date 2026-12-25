@@ -5569,11 +5569,14 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
             "Stop": [{"hooks": [{"type": "command", "command": "/bin/foreign-stop"}]}],
         }
     })
+    # Canonical file holds the mixed content the loader reads (on
+    # case-insensitive APFS the mixed-case dirent is the same file); the
+    # upper-case dirent gives the rename a real source on a case-sensitive FS.
     gp_wcmo.write_text(mixed_disc, encoding="utf-8")
-    gp_wcmo.rename(gp_wcmo.parent / "TORTOISE.json")
 
     def _wrong_case_if_upper(comp, *, file_present):
-        if "TORTOISE.json" in os.listdir(comp.parent):
+        upper = comp.parent / "TORTOISE.json"
+        if upper.exists():
             return ("wrong_case", "TORTOISE.json")
         return ("ok", None)
 
@@ -5581,12 +5584,20 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         mp.setattr(
             hook_install, "_companion_dir_discoverability", _wrong_case_if_upper,
         )
+        (gp_wcmo.parent / "TORTOISE.json").write_text(mixed_disc, encoding="utf-8")
         wcmo_findings = hook_install.detect_install(r_wcmo, "cursor", home=h_wcm_ok)
         assert any(f.kind == "settings-case-mismatch" for f in wcmo_findings), wcmo_findings
         assert not any(f.kind == "settings-unreadable-entry" for f in wcmo_findings), wcmo_findings
         assert install_capture("cursor", home=h_wcm_ok).ok
+        wcmo_hooks = json.loads(gp_wcmo.read_text(encoding="utf-8"))["hooks"]
+        assert "Stop" in wcmo_hooks
+        assert "SessionEnd" in wcmo_hooks and "SessionStart" in wcmo_hooks
+        (gp_wcmo.parent / "TORTOISE.json").write_text(
+            gp_wcmo.read_text(encoding="utf-8"), encoding="utf-8")
         assert hook_install.upgrade_install(r_wcmo, "cursor", home=h_wcm_ok).ok
-        assert "Stop" in json.loads(gp_wcmo.read_text(encoding="utf-8"))["hooks"]
+        wcmo_hooks = json.loads(gp_wcmo.read_text(encoding="utf-8"))["hooks"]
+        assert "Stop" in wcmo_hooks
+        assert "SessionEnd" in wcmo_hooks and "SessionStart" in wcmo_hooks
 
     # Round-1 #2 (P1): missing os.fchmod (Windows) does not raise AttributeError.
     h_win = tmp_path / "ledger-no-fchmod"
