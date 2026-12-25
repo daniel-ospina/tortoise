@@ -258,6 +258,7 @@ def run_sweep(
     exclude_session_id: str | None = None,
     node: str | None = None,
     post=None,
+    config: dict | None = None,
 ) -> dict[str, Any]:
     """The recovery sweep: drain the SPOOL, then the Pi session LOG.
 
@@ -335,11 +336,18 @@ def run_sweep(
                     from tortoise.__main__ import (
                         _project_routing_for_capture,
                         _resolve_destination_credential,
+                        _resolve_transmit_config,
                         _session_post,
                         _session_post_for_destination,
                     )
 
                     _dest_cache: dict = {}
+                    _cfg = config
+                    if _cfg is None:
+                        try:
+                            _p, _cfg, _k, _u = _resolve_transmit_config()
+                        except Exception:
+                            _cfg = None
 
                     def _destination_resolver(destination: dict):
                         try:
@@ -353,6 +361,7 @@ def run_sweep(
                             destination,
                             default_api_key=api_key,
                             default_api_url=api_url,
+                            config=_cfg,
                             current_org=getattr(_project_routing_for_capture(), "org", None),
                         )
                         post_fn = (None if cred is None
@@ -1278,6 +1287,7 @@ def main(args) -> int:
         max_requests=getattr(args, "max_requests", None),
         dry_run=getattr(args, "dry_run", False),
         exclude_session_id=getattr(args, "exclude_session_id", None),
+        config=getattr(args, "config", None),
     )
     if getattr(args, "json", False):
         print(json.dumps(receipt, indent=1, sort_keys=True))

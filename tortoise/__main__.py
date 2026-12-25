@@ -11211,7 +11211,7 @@ def _cmd_session(args) -> int:
         return 1
 
     if args.session_cmd == "capture":
-        return _cmd_session_capture(args, api_key, api_url)
+        return _cmd_session_capture(args, api_key, api_url, config=_config)
     elif args.session_cmd == "probe":
         return _cmd_session_probe(args, api_key, api_url)
     elif args.session_cmd == "verify":
@@ -11393,12 +11393,26 @@ def _capture_spool_endpoint(api_url: str | None = None) -> str:
     return "https://api.premiselabs.co"
 
 
-def _capture_destination_for(routing, api_url: str | None = None):
+def _capture_destination_for(routing, api_url: str | None = None,
+                            config: dict | None = None):
     try:
         from tortoise.capture_spool import normalize_destination
+        org_id = getattr(routing, "org", None) if routing is not None else None
+        if not org_id:
+            # Fall back to the credential's own org so the destination is
+            # org-bound even when `.tortoise.json` omits `org` (#17320).
+            if config is None:
+                try:
+                    _p, config, _k, _u = _resolve_transmit_config()
+                except Exception:
+                    config = None
+            if isinstance(config, dict):
+                raw_org = config.get("org_id")
+                if isinstance(raw_org, str) and raw_org.strip():
+                    org_id = raw_org.strip()
         return normalize_destination({
             "endpoint": _capture_spool_endpoint(api_url),
-            "org_id": getattr(routing, "org", None) if routing is not None else None,
+            "org_id": org_id,
             "graph_id": ((getattr(routing, "write_graph", None)
                           if getattr(routing, "write_graph_present", False)
                           else None) if routing is not None else None),
@@ -11461,7 +11475,9 @@ def _resolve_destination_credential(destination, *, default_api_key: str | None 
         not default_api_url or _same_endpoint(endpoint, default_api_url) is True
     ):
         if org_id is None:
-            return default_api_key
+            # An org-unbound destination has no proof it belongs to the
+            # current credential's org, so it is held once an org is known.
+            return default_api_key if cfg_org is None and current_org is None else None
         if cfg_org is not None:
             if org_id == cfg_org:
                 return default_api_key
@@ -11689,7 +11705,8 @@ def _local_session_id(transcript_path) -> str:
     return f"{path.stem[:240]}-{digest}"
 
 
-def _spool_transcript(args, api_url: str | None = None) -> dict:
+def _spool_transcript(args, api_url: str | None = None,
+                      config: dict | None = None) -> dict:
     """Parse a transcript and SPOOL it durably — no network (#3963).
 
     Shared by ``session capture`` (spool then file) and ``session spool`` (the
@@ -11714,7 +11731,7 @@ def _spool_transcript(args, api_url: str | None = None) -> dict:
     if _routing is not None and getattr(_routing, "read_only", False):
         print(_capture_skip_message(_routing), file=_sys.stderr)
         return {"rc": 0, "skipped": True}
-    _destination = _capture_destination_for(_routing, api_url)
+    _destination = _capture_destination_for(_routing, api_url, config=config)
     transcript_path = Path(args.file)
     # NO `transcript_path.exists()` pre-check: `Path.exists()` RAISES
     # `PermissionError` when a parent directory lacks traverse permission (the
@@ -11851,7 +11868,8 @@ def _spool_transcript(args, api_url: str | None = None) -> dict:
     }
 
 
-def _cmd_session_capture(args, api_key: str, api_url: str) -> int:
+def _cmd_session_capture(args, api_key: str, api_url: str,
+                         *, config: dict | None = None) -> int:
     """Read a transcript, SPOOL it durably, then attempt the filing (#3963).
 
     The spool write happens BEFORE the network call, so a cancelled SessionEnd
@@ -11905,7 +11923,7 @@ def _cmd_session_capture(args, api_key: str, api_url: str) -> int:
         print(f"capture declined — {CAPTURE_DECLINED_HINT}", file=_sys.stderr)
         return 1
 
-    prep = _spool_transcript(args, api_url)
+    prep = _spool_transcript(args, api_url, config=config)
     if prep.get("skipped"):
         return 0
     if prep["rc"] != 0:
@@ -11947,6 +11965,7 @@ def _cmd_session_capture(args, api_key: str, api_url: str) -> int:
         _dest_current_routing = _project_routing_for_capture()
         _dest_key = _resolve_destination_credential(
             _dest, default_api_key=api_key, default_api_url=api_url,
+            config=config,
             current_org=getattr(_dest_current_routing, "org", None))
         if _dest_key is None:
             print(f"capture deferred: session {session_id} is spooled for "
@@ -14059,7 +14078,6 @@ def _cmd_sessions_import(args) -> int:
     if _routing_import is not None and getattr(_routing_import, "read_only", False):
         print(_capture_skip_message(_routing_import), file=_sys.stderr)
         return 0
-    _destination_import = _capture_destination_for(_routing_import)
 
     file_path = Path(args.file)
     # CLI alias: --harness desktop ⇒ wire harness claude-desktop (canonical
@@ -14187,6 +14205,8 @@ def _cmd_sessions_import(args) -> int:
                               session_id=session_id)
         return 1
 
+    _destination_import = _capture_destination_for(_routing_import, config=_config)
+
     def _spool_if_retryable(status: int | None, detail: str) -> None:
         """Park the turns in the DURABLE SPOOL unless the refusal is TERMINAL.
 
@@ -14270,7 +14290,7 @@ def _cmd_sessions_import(args) -> int:
             # SKIPPED by the next drain, so promising a filing would be false.
             meta = read_spool_meta(root, session_id) or {}
             already_filed = bool(meta.get("filed_key")) and \
-                meta.get("filed_key") == capture_key(session_id, spool_turns)
+                meta.get("filed_key") == meta.get("capture_key")
             if _terminal_marker(meta) is not None:
                 # #7708: a previous permanent refusal is terminal and the entry
                 # is KEPT but never retried, so telling the operator to run a
@@ -21309,12 +21329,14 @@ def _cmd_store_sync(args) -> int:
 
     api_key = None
     api_url = None
+    config = None
     with contextlib.suppress(Exception):
         # A corrupt OR UNREADABLE config must not make the sweep a no-op: the
         # spool leg then reports `no_credential` and the log leg still runs.
-        _cfg_path, _config, api_key, api_url = _resolve_transmit_config()
+        _cfg_path, config, api_key, api_url = _resolve_transmit_config()
     args.api_key = api_key
     args.api_url = api_url
+    args.config = config
     return _store_sync_main(args)
 
 

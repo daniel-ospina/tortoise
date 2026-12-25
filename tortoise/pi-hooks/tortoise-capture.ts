@@ -1362,9 +1362,13 @@ export function resolveConfig(
   const apiUrl = String((envKey ? env.TORTOISE_API_URL : fileUrl) || DEFAULT_API_URL).replace(/\/+$/, "");
   const cfg: CaptureConfig = { apiKey, apiUrl };
   const routing = loadProjectRouting(cwd);
+  // `.tortoise.json` owns the routing org; fall back to the credential's
+  // declared org so a repo that omits `org` still freezes an org-bound
+  // destination (#17320).
+  const org = routing?.org ?? _safeRoutingText(file.org_id);
   if (routing) {
     cfg.routing = true;
-    if (routing.org) cfg.org = routing.org;
+    if (org) cfg.org = org;
     if (routing.writeGraphPresent) {
       cfg.writeGraphPresent = true;
       cfg.writeGraph = routing.writeGraph ?? null;
@@ -1373,7 +1377,7 @@ export function resolveConfig(
   }
   cfg.destination = {
     endpoint: apiUrl,
-    org_id: routing?.org ?? null,
+    org_id: org ?? null,
     graph_id: routing?.writeGraphPresent
       ? (routing.writeGraph ?? null)
       : null,

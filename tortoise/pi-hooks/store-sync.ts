@@ -99,7 +99,7 @@ import {
   resolveConfig,
   sourceName,
 } from "./tortoise-capture.ts";
-import type { CaptureConfig, Turn } from "./tortoise-capture.ts";
+import type { CaptureConfig, Env, Turn } from "./tortoise-capture.ts";
 import {
   type CursorState,
   type DeadLetter,
@@ -492,6 +492,9 @@ export interface SyncOptions {
   excludeSessionId?: string;
   /** #17320: cwd used to discover `.tortoise.json` destination routing. */
   cwd?: string;
+  /** Hermetic seams for `resolveConfig` (defaults: process.env / CONFIG_PATH). */
+  env?: Env;
+  configPath?: string;
 }
 
 export interface FileOutcome {
@@ -608,30 +611,16 @@ export async function runStoreSync(options: SyncOptions): Promise<RunReceipt> {
     apiKey: options.apiKey ?? "",
     apiUrl: options.apiUrl ?? "",
   };
-  if (!dryRun && (!cfg.apiKey || !cfg.apiUrl)) {
-    const resolved = resolveConfig(undefined, undefined, options.cwd);
+  if (!dryRun) {
+    const resolved = resolveConfig(options.env, options.configPath, options.cwd);
     cfg = {
       ...resolved,
       apiKey: options.apiKey ?? resolved.apiKey,
       apiUrl: options.apiUrl ?? resolved.apiUrl,
     };
-  } else if (!dryRun && routing) {
-    cfg = {
-      ...cfg,
-      routing: true,
-      ...(routing.org ? { org: routing.org } : {}),
-      ...(routing.writeGraphPresent
-        ? { writeGraphPresent: true, writeGraph: routing.writeGraph ?? null }
-        : {}),
-      destination: {
-        endpoint: cfg.apiUrl,
-        org_id: routing.org ?? null,
-        graph_id: routing.writeGraphPresent ? (routing.writeGraph ?? null) : null,
-      },
-    };
-  }
-  if (!dryRun && routing && cfg.destination) {
-    cfg = { ...cfg, destination: { ...cfg.destination, endpoint: cfg.apiUrl } };
+    if (cfg.destination) {
+      cfg = { ...cfg, destination: { ...cfg.destination, endpoint: cfg.apiUrl } };
+    }
   }
   const machineId = deriveMachineId();
   if (!dryRun && !cfg.apiKey) {

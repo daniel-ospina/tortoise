@@ -753,3 +753,74 @@ def test_delete_session_resolves_project_destination_target(monkeypatch):
         asyncio.run(ha.delete_session("s-del", _server_org(), req))
     assert captured["org"]["graph_id"] == G_A
     assert captured["org"]["graph_namespace"] == f"org_{ORG_A}_{G_A}"
+
+
+def test_destination_binds_config_org_and_orgless_is_held(tmp_path, monkeypatch):
+    import tortoise.__main__ as cli
+
+    spool_root = _isolate_cli(monkeypatch, tmp_path, key=None)
+    home = tmp_path / "home"
+    (home / ".tortoise").mkdir(parents=True)
+    creds = home / ".tortoise" / "credentials.json"
+    creds.write_text(json.dumps({
+        "api_key": "tt_key_a",
+        "api_url": "https://api.example.test",
+        "org_id": ORG_A,
+    }), encoding="utf-8")
+    os.chmod(creds, 0o600)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / ".tortoise.json").write_text(
+        json.dumps({"write_graph": G_A}), encoding="utf-8")
+    monkeypatch.chdir(repo)
+    transcript = repo / "t.txt"
+    transcript.write_text("User: hi\nAssistant: ok\n")
+    seen = []
+    monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen_capture(seen, []))
+    assert cli.main(["session", "spool", "--file", str(transcript),
+                     "--session-id", "s-org"]) == 0
+    assert _meta_destination(_write_meta(spool_root, "s-org"))["org_id"] == ORG_A
+
+    orgless = normalize_destination({
+        "endpoint": "https://api.example.test", "org_id": None, "graph_id": None})
+    assert cli._resolve_destination_credential(
+        orgless, default_api_key="key-X",
+        default_api_url="https://api.example.test",
+        config={"org_id": ORG_A}) is None
+    assert cli._resolve_destination_credential(
+        orgless, default_api_key="key-X",
+        default_api_url="https://api.example.test",
+        config={"api_key": "key-X"}) == "key-X"
+
+
+def test_capture_defers_when_config_org_mismatches_frozen_destination(
+        tmp_path, monkeypatch, capsys):
+    import tortoise.__main__ as cli
+
+    spool_root = _isolate_cli(monkeypatch, tmp_path, key=None)
+    home = tmp_path / "home"
+    (home / ".tortoise").mkdir(parents=True)
+    creds = home / ".tortoise" / "credentials.json"
+    creds.write_text(json.dumps({
+        "api_key": "tt_key_b",
+        "api_url": "https://api.example.test",
+        "org_id": ORG_B,
+    }), encoding="utf-8")
+    os.chmod(creds, 0o600)
+    repo = tmp_path / "repoA"
+    repo.mkdir()
+    (repo / ".tortoise.json").write_text(
+        json.dumps({"org": ORG_A, "write_graph": G_A}), encoding="utf-8")
+    monkeypatch.chdir(repo)
+    write_spool_entry(spool_root, _snapshot("s-mismatch", destination={
+        "endpoint": "https://api.example.test", "org_id": ORG_A, "graph_id": G_A}))
+    transcript = repo / "t.txt"
+    transcript.write_text("User: hi\nAssistant: ok\n")
+    seen = []
+    monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen_capture(seen, []))
+    rc = cli.main(["session", "capture", "--file", str(transcript),
+                   "--session-id", "s-mismatch"])
+    assert rc == 0
+    assert seen == []
+    assert "capture deferred" in capsys.readouterr().err
+    assert _write_meta(spool_root, "s-mismatch").get("filed_key") is None

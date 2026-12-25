@@ -11922,3 +11922,24 @@ test("#17320 loadProjectRouting searches linked worktree main checkout root", ()
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("#17320 resolveConfig org falls back to credential config when .tortoise.json omits org", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tortoise-routing-orgfallback-"));
+  try {
+    const configPath = join(dir, "tortoise-config.json");
+    writeFileSync(configPath, JSON.stringify({
+      apiKey: "tt_file", apiUrl: "https://api.example", org_id: "orgFallback",
+    }));
+    writeFileSync(join(dir, ".tortoise.json"), JSON.stringify({ write_graph: "gA" }));
+    const cfg = resolveConfig(
+      { TORTOISE_API_KEY: "tt_env", TORTOISE_API_URL: "https://api.example" },
+      configPath,
+      dir,
+    );
+    assert.equal(cfg.org, "orgFallback");
+    assert.equal(cfg.destination?.org_id, "orgFallback");
+    assert.equal(projectRoutingHeaders(cfg)["X-Tortoise-Org"], "orgFallback");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
