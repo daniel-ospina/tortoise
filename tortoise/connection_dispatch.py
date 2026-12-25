@@ -2766,8 +2766,17 @@ _OBJ_MOD_STOP_WORDS: frozenset[str] = (
     | {"without", "who", "whom", "whose", "which", "about"}
 )
 _OBJ_NP_BOUNDARIES: frozenset[str] = _OBJ_MOD_STOP_WORDS | _OBJ_ANAPHOR_TAIL_WORDS
+# Closed-class non-noun prefixes before determiner `that`.
+# Fail-closed boundary (Round 49): `all` is included here because English
+# `all that <word>` is syntactically ambiguous without a POS tagger between
+# predeterminer (`all that hardware`, `all that kind of access`) and
+# substantive-pronoun relative clauses (`all that request access`), so clauses
+# reaching a governed object or `support for`/`access to` past `all that`
+# conservatively escalate to Stage-3 semantic review. Unambiguous noun/pronoun
+# relative antecedents (`customers that`, `users that`, `ally that`, `tier that`,
+# `anyone that`) and unrelated `all that <noun>` phrases remain kept.
 _DET_THAT_PREVS: frozenset[str] = frozenset({
-    "of", "or", "nor", "neither", "either", "even", "just", "only",
+    "of", "or", "nor", "neither", "either", "even", "just", "only", "all",
 })
 _OBJ_COORD_STOP: frozenset[str] = (
     _OBJ_MOD_STOP_WORDS - {"of", "this", "that", "one", "or", "nor"}
@@ -2849,12 +2858,7 @@ def _is_governed_obj_ref(
     if cur + 1 < n and toks[cur] in ("neither", "either") and toks[cur + 1] != "of":
         cur += 1
     while cur < n:
-        if (
-            repeat_prep is None
-            and cur + 1 < n
-            and toks[cur] == "all"
-            and toks[cur + 1] in ("this", "that")
-        ):
+        if cur + 1 < n and toks[cur] == "all" and toks[cur + 1] in ("this", "that"):
             cur += 1
         if _is_single_governed_obj_ref(toks, cur):
             return True
@@ -2880,14 +2884,15 @@ def _is_governed_obj_ref(
 def _governed_support_or_access_obj_ok(toks: Sequence[str], start_i: int) -> bool:
     """True when ``toks[start_i:]`` reaches ``support for``/``access to`` + governed obj without crossing a clause, relative ``that``, or non-``of`` prep boundary.
 
-    Fail-closed structural boundary (Round 43-45): negated/exclusion verbs
+    Fail-closed structural boundary (Round 43-49): negated/exclusion verbs
     followed by ``... support for <obj>`` or ``... access to <obj>`` (without an
     intervening non-``of`` preposition, relative clause, or clause boundary;
     determiners/numerals ``this``/``that``/``one`` and NP coordinators ``or``/``nor``
     stay inside the object phrase, and coordinated targets/phrases keep scanning
-    past an unrelated first target) conservatively route to Stage-3 semantic review.
-    Relative-clause ``that`` after a noun (``customers that already enjoy access to it``),
-    unrelated objects (``dark mode``, ``backups``, ``that warranty``), and non-``of``
+    past an unrelated first target, including across ``all that``) conservatively
+    route to Stage-3 semantic review. Relative-clause ``that`` after an unambiguous
+    noun/pronoun (``customers that``, ``users that``, ``anyone that``), unrelated
+    objects (``dark mode``, ``backups``, ``that warranty``), and non-``of``
     preposition barriers (``with``, ``about``, ``on``, ``for``) remain kept.
     """
     n = len(toks)
@@ -2902,10 +2907,7 @@ def _governed_support_or_access_obj_ok(toks: Sequence[str], start_i: int) -> boo
             phrase_start = k
             continue
         if tk in _OBJ_COORD_STOP or (
-            tk == "that"
-            and k > phrase_start
-            and toks[k - 1] not in _DET_THAT_PREVS
-            and not (phrase_start == start_i and toks[k - 1] == "all")
+            tk == "that" and k > phrase_start and toks[k - 1] not in _DET_THAT_PREVS
         ):
             break
         k += 1

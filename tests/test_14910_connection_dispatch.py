@@ -15463,13 +15463,13 @@ class TestRound5ArchitecturalGuards:
             "It does not include this or any other feature effective immediately.",
             "It does not include this or that authentication method.",
             "It does not include this or that feature starting tomorrow.",
+            "It offers no support for all that already enjoy access to it.",
+            "It offers no support for all that request access to it.",
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
-        # 2. R46 P2 #1 (`all that` relative clause) & non-coordinated controls.
+        # 2. Non-coordinated controls (Round 49 fail-closed `all that` boundary).
         for keep_follow in (
-            "It offers no support for all that already enjoy access to it.",
-            "It offers no support for all that request access to it.",
             "It does not include that warranty.",
             "It offers neither that warranty nor backups.",
             "It does not include one or two warranties.",
@@ -15595,15 +15595,121 @@ class TestRound5ArchitecturalGuards:
             "It does not include all that.",
             "It does not include all this.",
             "It does not include all of it.",
-        ):
-            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
-
-        # 2. Prep-target relative-clause `all that` and unrelated-noun controls.
-        for keep_follow in (
             "It offers no support for all that already enjoy access to it.",
             "It offers no support for all that request access to it.",
             "It offers no support for all that prefer dark mode or it.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        # 2. Unrelated-noun controls (Round 49 fail-closed `all that` boundary).
+        for keep_follow in (
             "It does not include all that hardware.",
             "It does not include all this hardware.",
+        ):
+            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+
+    # ── Round 49 (fail-closed `all that` boundary across direct and prep targets) ──
+
+    def test_round49_fail_closed_all_that_across_prep_targets_and_unambiguous_relatives(self) -> None:
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import containment_proposal_grounding
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        basic_sso_ents = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "SSO", "kind": "product-strategy:feature"},
+        ]
+
+        def _assert_vetoed(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            container: str = "Basic",
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": [container, part]}]
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (follow, out_src["decisions"])
+            src_prompts = self._choice_prompts(m_src.prompts)
+            assert len(src_prompts) == 1 and follow in src_prompts[0], (follow, src_prompts)
+            for tags in tag_sets:
+                m_it = self._rec_model()
+                b_it = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (follow, tags, out_it["decisions"])
+                it_prompts = self._choice_prompts(m_it.prompts)
+                assert len(it_prompts) == 1 and follow in it_prompts[0], (follow, tags, it_prompts)
+                assert containment_proposal_grounding(
+                    b_it, src=container, dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is False, (follow, tags)
+                _gb, receipt = _ground_model_containment_proposals(
+                    {**b_it, "relations": [{"src": container, "dst": part, "predicate": "hasPart"}]},
+                )
+                assert receipt.get("containment_kept", 0) == 0, (follow, tags, receipt)
+                assert receipt.get("containment_refused", 0) >= 1, (follow, tags, receipt)
+
+        def _assert_kept(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": ["Basic", part]}]
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+            )
+            assert _edges(out_src) == {("Basic", part)}, (follow, out_src["decisions"])
+            for tags in tag_sets:
+                b_kp = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                assert containment_proposal_grounding(
+                    b_kp, src="Basic", dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is True, (follow, tags)
+                assert _edges(dispatch_connections(b_kp)) == {("Basic", part)}, (follow, tags)
+                _gb, k_rec = _ground_model_containment_proposals(
+                    {**b_kp, "relations": [{"src": "Basic", "dst": part, "predicate": "hasPart"}]},
+                )
+                assert k_rec.get("containment_kept", 0) == 1, (follow, tags, k_rec)
+
+        # 1. R48 P1 repros and fail-closed `all that`/`all this` boundary across direct and prep targets.
+        for follow in (
+            "It offers no support for all that hardware or for this feature.",
+            "It does not provide support for backups or all that kind of access to it.",
+            "It offers no support for all that hardware or access to it.",
+            "It offers no support for all that.",
+            "It offers no support for all this.",
+            "It offers no support for all that anymore.",
+            "It does not include a list of all that request access to it.",
+            "It does not include all that prefer dark mode or it.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        # 2. Unambiguous noun/pronoun relative clauses and unrelated `all that <noun>` controls.
+        for keep_follow in (
+            "It offers no support for all that hardware.",
+            "It offers no support for all this hardware.",
+            "It offers no support for anyone that already enjoys access to it.",
+            "It offers no support for users that request access to it.",
+            "It does not include a list of users that request access to it.",
         ):
             _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
