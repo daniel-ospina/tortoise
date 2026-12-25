@@ -1484,8 +1484,10 @@ def test_cli_doctor_refuses_bare_graph_id_in_uri_without_probing_falkordb(
 
     bare = "g_2b7e4c9d1a6f8035"
     secret = "s3cr3t-pw-token"
+    probed: list[tuple[tuple, dict]] = []
 
-    def _fail_probe(*_args, **_kwargs):
+    def _fail_probe(*args, **kwargs):
+        probed.append((args, kwargs))
         raise AssertionError("doctor must not dial FalkorDB for a bare graph ID")
 
     monkeypatch.setattr("falkordb.FalkorDB", _fail_probe)
@@ -1504,6 +1506,8 @@ def test_cli_doctor_refuses_bare_graph_id_in_uri_without_probing_falkordb(
             )
         )
         out = capsys.readouterr().out
+        assert probed == [], f"doctor dialed FalkorDB for {uri!r}"
         assert "❌" in out
+        assert "doctor --db" in out
         assert secret not in out
         assert bare in out
