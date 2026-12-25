@@ -601,6 +601,12 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # the already-migrated path because the schema readers parse the FILES).
     (REPO_ROOT / "supabase" / "migrations"
      / "20261225070000_record_memory_feedback.sql", None),
+    # #17224 — bounded md5 parent-session correlation indexes + hardened
+    # SECURITY DEFINER `record_child_sessions_by_parent` RPC. Re-apply safe
+    # (`CREATE INDEX IF NOT EXISTS`, `CREATE OR REPLACE FUNCTION`,
+    # `REVOKE`/`GRANT`), creates no table (`creates=None`).
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261225080000_record_session_parent_correlation.sql", None),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in
