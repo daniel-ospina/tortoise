@@ -572,9 +572,9 @@ def _later_texts(turn_texts: Sequence[tuple[int | None, str, Any]],
     every user + assistant message — so it is mapped to the k-th user turn's
     position, never compared to the message-row index. A turn_recall event
     without a turn index — or whose transcript comes from timestamped child
-    per-turn captures (`idx is None` with timestamps) or has fewer captured
-    turns than `turn_index` — anchors strictly by `event_created_at` (failing
-    closed when no timestamp anchors it).
+    per-turn captures (`idx is None` with timestamps) — anchors strictly by
+    `event_created_at` (failing closed when no timestamp anchors it); an
+    indexed transcript with an out-of-range `turn_index` fails closed too.
 
     Only a per-turn captured transcript (``_TurnTexts.per_turn_captures``) drops
     a leading `[user]` row: there the first child at/after the event is the
@@ -604,18 +604,13 @@ def _later_texts(turn_texts: Sequence[tuple[int | None, str, Any]],
                 if _turn_role(text) in (None, "user")
             ]
             if user_positions:
-                if turn_index < 1:
-                    candidates = []
-                elif turn_index > len(user_positions):
-                    # Only per-turn child captures can be proven to follow an
-                    # indexed injection by timestamp; an ordinary transcript's
-                    # timestamps are capture-time, so fail closed.
-                    candidates = (
-                        _later_by_timestamp(
-                            indexed, event_created_at,
-                            per_turn_captures=True)
-                        if per_turn else []
-                    )
+                if turn_index < 1 or turn_index > len(user_positions):
+                    # Unindexed per-turn captures never reach here (`indexed` is
+                    # empty for them); an out-of-range index on an ordinary
+                    # transcript fails closed rather than timestamp-anchoring
+                    # (record turns share the capture's `created_at`, so every
+                    # turn would look "later").
+                    return []
                 else:
                     # The injection is served at the current user prompt
                     # (turn_index), so that prompt itself is not a follow-up
@@ -902,12 +897,10 @@ def _fetch_parent_child_sessions(
             "WHERE org_id = %s AND graph_id = %s "
             "AND (props->>'source' = ANY(%s) "
             "     OR props->>'parent_session_id' = %s) "
-            "ORDER BY created_at DESC NULLS LAST, id DESC LIMIT %s",
+            "ORDER BY created_at ASC NULLS LAST, id ASC LIMIT %s",
             (org_id, graph_id, sources, session_id, capped),
         )
-        # Newest `capped` children, re-ordered ascending for stitching (same
-        # contract as the RPC).
-        rows = list(reversed(cur.fetchall() or []))
+        rows = cur.fetchall() or []
         return [
             (str(r[0]), r[1] if len(r) > 1 else None)
             for r in rows

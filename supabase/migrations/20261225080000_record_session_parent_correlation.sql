@@ -116,18 +116,11 @@ BEGIN
           AND (s.props ->> 'parent_session_id') IS NOT NULL
           AND pg_catalog.md5(s.props ->> 'parent_session_id') = v_parent_md5
           AND (s.props ->> 'parent_session_id') = p_parent_id
-    ),
-    bounded AS (
-        -- The NEWEST `v_limit` children (a long conversation must not lose its
-        -- recent turns), re-ordered ascending for chronological stitching.
-        SELECT m.id, m.created_at
-        FROM matched AS m
-        ORDER BY m.created_at DESC NULLS LAST, m.id DESC
-        LIMIT v_limit
     )
-    SELECT b.id AS session_id, b.created_at
-    FROM bounded AS b
-    ORDER BY b.created_at ASC NULLS LAST, b.id ASC;
+    SELECT m.id AS session_id, m.created_at
+    FROM matched AS m
+    ORDER BY m.created_at ASC NULLS LAST, m.id ASC
+    LIMIT v_limit;
 END;
 $$;
 

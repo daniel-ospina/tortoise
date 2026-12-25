@@ -1333,19 +1333,24 @@ def test_parent_session_correlation_migration_security_invariants():
     root = Path(__file__).resolve().parent.parent
     raw = (root / "supabase" / "migrations"
            / "20261225080000_record_session_parent_correlation.sql").read_text()
-    # The migration's own header comment repeats every invariant phrase, so
-    # strip `--` comments first or deleting the executable clause would still
-    # pass.
+    # The migration's own header comment AND its COMMENT ON string repeat every
+    # invariant phrase, so strip comments and string literals first or deleting
+    # the executable clause would still pass.
     sql = re.sub(r"--[^\n]*", "", raw)
-    assert "SECURITY DEFINER" in sql
-    assert "STABLE" in sql
-    assert "SET search_path = pg_catalog, public" in sql
-    assert "SET plan_cache_mode = force_custom_plan" in sql
-    assert "ERRCODE = '42501'" in sql
-    assert "pg_catalog.md5(props ->> 'source')" in sql
-    assert "pg_catalog.md5(props ->> 'parent_session_id')" in sql
-    assert "REVOKE ALL ON FUNCTION public.record_child_sessions_by_parent" in sql
-    assert "TO tortoise_record_app;" in sql
+    code = re.sub(r"'(?:[^']|'')*'", "''", sql)
+    squash = lambda text: re.sub(r"\s+", " ", text)  # noqa: E731
+    assert "SECURITY DEFINER" in code
+    assert "STABLE" in code
+    assert "SET search_path = pg_catalog, public" in squash(code)
+    assert "SET plan_cache_mode = force_custom_plan" in squash(code)
+    assert "ERRCODE = '42501'" in squash(sql)
+    assert "pg_catalog.md5(props ->> 'source')" in squash(sql)
+    assert "pg_catalog.md5(props ->> 'parent_session_id')" in squash(sql)
+    assert ("REVOKE ALL ON FUNCTION public.record_child_sessions_by_parent"
+            "(text, text, text[], integer) FROM PUBLIC, anon, authenticated;"
+            ) in squash(sql)
+    assert ("GRANT EXECUTE ON FUNCTION public.record_child_sessions_by_parent"
+            "(text, text, text[], integer) TO tortoise_record_app;") in squash(sql)
     assert "p_org_id" not in sql
 
 
