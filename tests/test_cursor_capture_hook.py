@@ -2321,6 +2321,17 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
             "The user interrupted the previous turn:\n"
             "<user_query>\nresume please\n</user_query>"
         )}], "synthetic_reason": "human"},
+        # A leading reminder on unwrapped text is peeled while text remains.
+        {"type": "user", "content": [{"type": "text", "text": (
+            "<system-reminder>\nGoal\n</system-reminder>\n"
+            "please explain reminder"
+        )}]},
+        # Alternating runtime blocks peel to a fixed point.
+        {"type": "user", "content": [{"type": "text", "text": (
+            "<fork-context>old</fork-context>\n"
+            "<system-reminder>r</system-reminder>\n"
+            "<fork-context>old2</fork-context>\nchained query"
+        )}]},
         # No trailing-block close: the outer (last) close is the envelope end.
         {"type": "user", "content": [{"type": "text", "text": (
             "<user_query>a </user_query> b </user_query> trailing note"
@@ -2400,6 +2411,8 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
         {"role": "user", "content": "fix the parser"},
         {"role": "user", "content": "why does </user_query> break?"},
         {"role": "user", "content": "resume please"},
+        {"role": "user", "content": "please explain reminder"},
+        {"role": "user", "content": "chained query"},
         {"role": "user", "content": "a </user_query> b"},
         {"role": "user", "content": "t1"},
         {"role": "user", "content": "t2"},
