@@ -66,7 +66,6 @@ import hashlib
 import json
 import math
 import os
-import posixpath
 import re
 import shlex
 import shutil
@@ -3664,7 +3663,9 @@ def _companion_ledger_lock(state_dir: Path) -> Iterator[None]:
 
 
 def _is_valid_fs_path_str(entry: str) -> bool:
-    """True when ``entry`` is fs-encodable (allows surrogateescape, rejects lone surrogates)."""
+    """True when ``entry`` is fs-encodable (rejects NUL bytes and lone surrogates)."""
+    if "\x00" in entry:
+        return False
     try:
         os.fsencode(entry)
     except (UnicodeEncodeError, ValueError):
@@ -4946,25 +4947,25 @@ def _expand_grok_handler_env(
                 isinstance(k, str)
                 and isinstance(v, str)
                 and k not in _GROK_RUNNER_ALWAYS_SET_ENV
-                and k not in _GROK_CWD_DYNAMIC_ENV
             ):
                 effective_env[k] = v
                 if k == "HOME":
                     has_handler_home = True
     runtime_env = {**effective_env, **_GROK_RUNTIME_RESERVED_ENV}
+    # PWD belongs to the hook's shell process (overwrite any handler value so
+    # ``${PWD:-default}`` never substitutes a misleading fallback); OLDPWD keeps
+    # explicit handler values when provided.
+    runtime_env["PWD"] = "__GROK_RUNTIME_SET__"
+    runtime_env.setdefault("OLDPWD", "__GROK_RUNTIME_SET__")
     # A shell with IFS unset still splits on the default " \t\n".
     runtime_env.setdefault("IFS", " \t\n")
-    # PWD/OLDPWD come from the hook's own process: model them set-but-unknown
-    # so ``${PWD:-default}`` does not substitute a misleading fallback.
-    for _cwd_key in _GROK_CWD_DYNAMIC_ENV:
-        runtime_env.setdefault(_cwd_key, "__GROK_RUNTIME_SET__")
 
     def _expand_pair(env_map: dict[str, str]) -> tuple[str, list[str]]:
         ld = _expand_grok_env_pass(command, env_map)
         rt_map = {**env_map, **_GROK_RUNTIME_RESERVED_ENV}
+        rt_map["PWD"] = "__GROK_RUNTIME_SET__"
+        rt_map.setdefault("OLDPWD", "__GROK_RUNTIME_SET__")
         rt_map.setdefault("IFS", " \t\n")
-        for _cwd_key in _GROK_CWD_DYNAMIC_ENV:
-            rt_map.setdefault(_cwd_key, "__GROK_RUNTIME_SET__")
         if "$" not in ld or len(ld) > 65536:
             return ld, []
         rt_cands: list[str] = []
@@ -4974,6 +4975,11 @@ def _expand_grok_handler_env(
         rt_bash3 = _expand_grok_shell_env(ld, rt_map, empty_glob_replaces=False)
         if rt_bash3 != ld and rt_bash3 not in rt_cands:
             rt_cands.append(rt_bash3)
+        if (
+            re.search(r"\$(?:\{[!#]?PWD(?![A-Za-z0-9_])|PWD(?![A-Za-z0-9_]))", ld)
+            and ld not in rt_cands
+        ):
+            rt_cands.append(ld)
         return ld, rt_cands
 
     load_cmd, rt_cands = _expand_pair(effective_env)
@@ -5642,6 +5648,7 @@ def _shell_path_pattern_can_match_script(
     path_entries: tuple[str, ...] = (),
     is_shell_exec: bool = True,
     unresolved_rel_path: bool = False,
+    in_exec_pos: bool = False,
     fs_case_insensitive: bool = False,
 ) -> bool:
     """True when glob/brace/dynamic path fragment ``frag`` can resolve to ``spec_name``."""
@@ -5697,15 +5704,7 @@ def _shell_path_pattern_can_match_script(
             for t_norm in norm_targets:
                 t_segs = t_norm.split("/")
                 if len(p_segs) != len(t_segs):
-                    if (
-                        is_shell_exec
-                        and not cand_norm.startswith(("/", "__GROK_RUNTIME_SET__"))
-                        and p_segs
-                        and len(p_segs) <= len(t_segs)
-                    ):
-                        t_segs = t_segs[-len(p_segs):]
-                    else:
-                        continue
+                    continue
                 matched = True
                 for p_seg, t_seg in zip(p_segs, t_segs, strict=True):
                     if p_seg == t_seg:
@@ -5849,11 +5848,7 @@ def _shell_path_pattern_can_match_script(
             return (
                 (
                     _bare_parent() is not None
-                    or (
-                        is_shell_exec
-                        and unresolved_rel_path
-                        and not any(ch in frag for ch in "*?[]")
-                    )
+                    or (is_shell_exec and in_exec_pos and unresolved_rel_path)
                 )
                 and _pattern_can_match_leaf(
                     frag,
@@ -5886,8 +5881,8 @@ def _shell_path_pattern_can_match_script(
             if bare_parent is None:
                 if (
                     is_shell_exec
+                    and in_exec_pos
                     and unresolved_rel_path
-                    and not any(ch in pat for ch in "*?[]")
                     and _pattern_can_match_leaf(
                         pat,
                         spec_name,
@@ -5915,6 +5910,13 @@ def _shell_path_pattern_can_match_script(
             )
         ):
             continue
+        if (
+            is_shell_exec
+            and in_exec_pos
+            and leaf_exact
+            and _is_unanchored_workspace_path(pat)
+        ):
+            return True
         parent_norm_raw = _normalize_dot_segments(pat_parent)
         parent_cands = [parent_norm_raw]
         if parent_norm_raw.startswith("~") and not parent_norm_raw.startswith("~/"):
@@ -5952,27 +5954,6 @@ def _shell_path_pattern_can_match_script(
                     fs_case_insensitive=fs_case_insensitive,
                 ):
                     return True
-                if (
-                    is_shell_exec
-                    and "/" in pat
-                    and not pat.startswith(("/", "~", "$", "__GROK_RUNTIME_SET__"))
-                    and leaf_exact
-                ):
-                    p_cmp = p_norm.casefold() if fs_case_insensitive else p_norm
-                    if (
-                        not any(ch in pat_leaf for ch in "*?[]")
-                        or not _pattern_can_match_leaf(
-                            pat_leaf,
-                            "audit.sh",
-                            fs_case_insensitive=fs_case_insensitive,
-                            allow_pure_dynamic=False,
-                        )
-                        or (
-                            "/" in p_cmp
-                            and any(t.endswith("/" + p_cmp) for t in norm_targets)
-                        )
-                    ):
-                        return True
                 continue
             if _parent_glob_matches(p_norm, norm_targets):
                 return True
@@ -6070,18 +6051,67 @@ def _has_ansic_quoting(text: str) -> bool:
 
 
 _SHELL_BIN_NAMES = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash"})
+_SHELL_PREFIX_KEYWORDS = frozenset({
+    "if", "then", "elif", "else", "fi", "do", "done", "while", "until", "!", "{", "}",
+})
+_SHELL_FIND_EXEC_FLAGS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
+_SHELL_FIND_NAME_FLAGS = frozenset({"-name", "-iname", "-path", "-ipath"})
+_SHELL_NO_ARG_WRAPPERS = frozenset({"nohup", "time", "setsid", "builtin"})
+_SHELL_WRAPPER_NAMES = _SHELL_NO_ARG_WRAPPERS | frozenset({
+    "exec", "command", "env", "timeout", "nice", "stdbuf", "xargs", "sudo",
+})
 
 
-def _nested_shell_commands(text: str) -> list[str]:
-    """Extract ``-c <script>`` payloads from explicit shell invocations."""
-    commands: list[str] = []
+def _is_unanchored_workspace_path(path_str: str) -> bool:
+    """True for workspace-relative paths or sentinel paths outside ``…/hooks``."""
+    if not path_str or "/" not in path_str:
+        return False
+    if path_str.startswith("__GROK_RUNTIME_SET__/"):
+        parent_norm = _normalize_dot_segments(path_str.rsplit("/", 1)[0])
+        tail = parent_norm[len("__GROK_RUNTIME_SET__"):].strip("/")
+        return tail != "hooks"
+    return not path_str.startswith(("/", "~", "$", "__GROK_RUNTIME_SET__"))
+
+
+def _is_generic_wildcard_leaf(leaf: str) -> bool:
+    """True when ``leaf`` has wildcards and zero concrete alphanumeric stem chars."""
+    if not any(ch in leaf for ch in "*?[]"):
+        return False
+    stem = leaf.rsplit(".", 1)[0] if "." in leaf else leaf
+    stripped = re.sub(r"\[[^\]]*\]|[*?]", "", stem)
+    return not any(ch.isalnum() for ch in stripped)
+
+
+def _shell_simple_segments(text: str) -> list[list[str]]:
+    """Split ``text`` into simple-command word lists, skipping unquoted redirections."""
     segments: list[list[str]] = []
     cur_seg: list[str] = []
     buf: list[str] = []
     in_single = False
     in_double = False
+    skip_next_word = False
     i = 0
     n = len(text)
+
+    def _flush_word() -> None:
+        nonlocal skip_next_word
+        if not buf:
+            return
+        word = "".join(buf)
+        buf.clear()
+        if skip_next_word:
+            skip_next_word = False
+            return
+        cur_seg.append(word)
+
+    def _flush_seg() -> None:
+        nonlocal skip_next_word
+        _flush_word()
+        skip_next_word = False
+        if cur_seg:
+            segments.append(list(cur_seg))
+            cur_seg.clear()
+
     while i < n:
         ch = text[i]
         if in_single:
@@ -6116,60 +6146,311 @@ def _nested_shell_commands(text: str) -> list[str]:
             in_double = True
             i += 1
             continue
+        if ch == "`":
+            j = i + 1
+            while j < n:
+                if text[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if text[j] == "`":
+                    j += 1
+                    break
+                j += 1
+            buf.append(text[i:j])
+            i = j
+            continue
+        if ch == "$" and i + 1 < n and text[i + 1] == "(":
+            depth = 1
+            j = i + 2
+            sub_s = False
+            sub_d = False
+            while j < n and depth > 0:
+                cj = text[j]
+                if sub_s:
+                    if cj == "'":
+                        sub_s = False
+                    j += 1
+                    continue
+                if sub_d:
+                    if cj == "\\" and j + 1 < n:
+                        j += 2
+                        continue
+                    if cj == '"':
+                        sub_d = False
+                    j += 1
+                    continue
+                if cj == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if cj == "'":
+                    sub_s = True
+                elif cj == '"':
+                    sub_d = True
+                elif cj == "(":
+                    depth += 1
+                elif cj == ")":
+                    depth -= 1
+                j += 1
+            buf.append(text[i:j])
+            i = j
+            continue
+        if ch == "(" and buf and buf[-1] and buf[-1][-1] in "@+?*!":
+            depth = 1
+            j = i + 1
+            while j < n and depth > 0:
+                cj = text[j]
+                if cj == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if cj == "(":
+                    depth += 1
+                elif cj == ")":
+                    depth -= 1
+                j += 1
+            buf.append(text[i:j])
+            i = j
+            continue
+        if ch in "<>":
+            if buf and "".join(buf).isdigit():
+                buf.clear()
+            else:
+                _flush_word()
+            j = i + 1
+            if ch == "<" and text[j:j + 2] in ("<<", "<-"):
+                j += 2
+            elif j < n and (
+                (ch == "<" and text[j] in "<>&")
+                or (ch == ">" and text[j] in ">&|")
+            ):
+                j += 1
+            if j < n and text[j] not in " \t\r\n;|&()<>":
+                while j < n and text[j] not in " \t\r\n;|&()<>":
+                    if text[j] == "\\" and j + 1 < n:
+                        j += 2
+                        continue
+                    if text[j] in "'\"":
+                        q = text[j]
+                        j += 1
+                        while j < n and text[j] != q:
+                            if q == '"' and text[j] == "\\" and j + 1 < n:
+                                j += 2
+                                continue
+                            j += 1
+                        if j < n:
+                            j += 1
+                        continue
+                    j += 1
+                i = j
+                continue
+            skip_next_word = True
+            i = j
+            continue
         if ch in ";|\n&()":
-            if buf:
-                cur_seg.append("".join(buf))
-                buf = []
-            if cur_seg:
-                segments.append(cur_seg)
-                cur_seg = []
+            _flush_seg()
             i += 1
             continue
         if ch in " \t\r":
-            if buf:
-                cur_seg.append("".join(buf))
-                buf = []
+            _flush_word()
             i += 1
             continue
         buf.append(ch)
         i += 1
-    if buf:
-        cur_seg.append("".join(buf))
-    if cur_seg:
-        segments.append(cur_seg)
-    for seg in segments:
-        idx: int | None = None
-        for _k, tok in enumerate(seg):
-            if os.path.basename(tok) in _SHELL_BIN_NAMES:
-                idx = _k
-                break
-        if idx is None:
+    _flush_seg()
+    return segments
+
+
+def _is_env_assignment_word(tok: str) -> bool:
+    return bool(
+        _SHELL_ASSIGN_RE.fullmatch(tok)
+        or ("=" in tok and tok.split("=", 1)[0].isidentifier())
+    )
+
+
+def _advance_shell_exec_index(seg: list[str], start: int = 0) -> int:
+    """Advance past leading keywords, assignments, and prefix command wrappers."""
+    i = start
+    n = len(seg)
+    while i < n:
+        tok = seg[i]
+        if tok in _SHELL_PREFIX_KEYWORDS or _is_env_assignment_word(tok):
+            i += 1
             continue
-        j = idx + 1
-        while j < len(seg):
-            opt = seg[j]
-            if opt == "--":
-                break
-            if opt in ("-O", "-o", "+O", "+o", "--rcfile", "--init-file"):
-                j += 2
-                continue
-            if opt.startswith(("--rcfile=", "--init-file=")):
-                j += 1
-                continue
-            if opt in ("-c", "+c") or (
-                len(opt) > 1
-                and opt[0] == "-"
-                and opt[1] != "-"
-                and opt[1:].isalpha()
-                and "c" in opt[1:]
-            ):
-                if j + 1 < len(seg):
-                    commands.append(seg[j + 1])
-                break
-            if opt.startswith(("-", "+")):
-                j += 1
-                continue
+        base = os.path.basename(tok)
+        if base not in _SHELL_WRAPPER_NAMES:
             break
+        i += 1
+        if base == "exec":
+            while i < n:
+                opt = seg[i]
+                if opt == "--":
+                    i += 1
+                    break
+                if opt == "-a":
+                    i += 2
+                    continue
+                if opt.startswith("-") and opt != "-":
+                    i += 1
+                    continue
+                break
+        elif base == "command":
+            while i < n:
+                opt = seg[i]
+                if opt == "--":
+                    i += 1
+                    break
+                if opt == "-p":
+                    i += 1
+                    continue
+                break
+        elif base in _SHELL_NO_ARG_WRAPPERS:
+            while i < n:
+                opt = seg[i]
+                if opt == "--":
+                    i += 1
+                    break
+                if opt.startswith("-") and opt != "-":
+                    i += 1
+                    continue
+                break
+        elif base == "env":
+            while i < n:
+                opt = seg[i]
+                if opt == "--":
+                    i += 1
+                    break
+                if opt in ("-u", "-C", "-S", "--unset", "--chdir", "--split-string"):
+                    i += 2
+                    continue
+                if opt.startswith("-") and opt != "-":
+                    i += 1
+                    continue
+                if _is_env_assignment_word(opt):
+                    i += 1
+                    continue
+                break
+        elif base == "timeout":
+            while i < n:
+                opt = seg[i]
+                if opt == "--":
+                    i += 1
+                    break
+                if opt in ("-k", "-s", "--kill-after", "--signal"):
+                    i += 2
+                    continue
+                if opt.startswith("-") and opt != "-":
+                    i += 1
+                    continue
+                break
+            if i < n:
+                i += 1
+        elif base == "nice":
+            while i < n:
+                opt = seg[i]
+                if opt == "--":
+                    i += 1
+                    break
+                if opt in ("-n", "--adjustment"):
+                    i += 2
+                    continue
+                if opt.startswith("-") and opt != "-":
+                    i += 1
+                    continue
+                break
+        elif base == "stdbuf":
+            while i < n:
+                opt = seg[i]
+                if opt == "--":
+                    i += 1
+                    break
+                if opt in ("-i", "-o", "-e", "--input", "--output", "--error"):
+                    i += 2
+                    continue
+                if opt.startswith("-") and opt != "-":
+                    i += 1
+                    continue
+                break
+        elif base == "xargs":
+            while i < n:
+                opt = seg[i]
+                if opt == "--":
+                    i += 1
+                    break
+                if opt in ("-n", "-I", "-J", "-L", "-P", "-d", "-s", "-E", "-a"):
+                    i += 2
+                    continue
+                if opt.startswith("-") and opt != "-":
+                    i += 1
+                    continue
+                break
+        elif base == "sudo":
+            while i < n:
+                opt = seg[i]
+                if opt == "--":
+                    i += 1
+                    break
+                if opt in ("-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U"):
+                    i += 2
+                    continue
+                if opt.startswith("-") and opt != "-":
+                    i += 1
+                    continue
+                if _is_env_assignment_word(opt):
+                    i += 1
+                    continue
+                break
+    return i
+
+
+def _parse_shell_bin_invocation(seg: list[str], idx: int) -> tuple[bool, int]:
+    """Parse options after a shell binary, continuing past ``-c`` until the payload."""
+    saw_c = False
+    j = idx + 1
+    n = len(seg)
+    while j < n:
+        opt = seg[j]
+        if opt in ("--", "-"):
+            j += 1
+            break
+        if opt in ("-O", "-o", "+O", "+o", "--rcfile", "--init-file"):
+            j += 2
+            continue
+        if opt.startswith("--"):
+            j += 1
+            continue
+        if len(opt) >= 2 and opt[0] in ("-", "+"):
+            if opt[0] == "-" and "c" in opt[1:]:
+                saw_c = True
+            j += 2 if opt[-1] in ("o", "O") else 1
+            continue
+        break
+    return saw_c, j
+
+
+def _nested_shell_commands(text: str) -> list[str]:
+    """Extract ``-c <script>`` payloads from explicit shell invocations."""
+    commands: list[str] = []
+    for seg in _shell_simple_segments(text):
+        idx = _advance_shell_exec_index(seg, 0)
+        if idx >= len(seg):
+            continue
+        base = os.path.basename(seg[idx])
+        if base in _SHELL_BIN_NAMES:
+            saw_c, j = _parse_shell_bin_invocation(seg, idx)
+            if saw_c and j < len(seg):
+                commands.append(seg[j])
+        elif base == "find":
+            k = idx + 1
+            while k < len(seg):
+                if seg[k] in _SHELL_FIND_EXEC_FLAGS:
+                    e_idx = _advance_shell_exec_index(seg, k + 1)
+                    if (
+                        e_idx < len(seg)
+                        and os.path.basename(seg[e_idx]) in _SHELL_BIN_NAMES
+                    ):
+                        saw_c, j = _parse_shell_bin_invocation(seg, e_idx)
+                        if saw_c and j < len(seg):
+                            commands.append(seg[j])
+                k += 1
     return commands
 
 
@@ -6184,6 +6465,138 @@ def _decode_ansi_c_all(text: str) -> str:
     outer shell passes the quoted span literally and the inner shell decodes it.
     """
     return _ansic_span_re().sub(lambda m: _decode_ansi_c(m.group(0)), text)
+
+
+def _has_stdin_shell_invocation(text: str) -> bool:
+    """True when ``text`` invokes a shell binary without ``-c`` (reads stdin)."""
+    for seg in _shell_simple_segments(text):
+        idx = _advance_shell_exec_index(seg, 0)
+        if idx < len(seg) and os.path.basename(seg[idx]) in _SHELL_BIN_NAMES:
+            saw_c, _j = _parse_shell_bin_invocation(seg, idx)
+            if not saw_c:
+                return True
+    return False
+
+
+def _shell_executable_fragments(text: str, *, _depth: int = 0) -> set[str]:
+    """Collect words appearing in executable position inside shell command ``text``."""
+    out: set[str] = set()
+    for seg in _shell_simple_segments(text):
+        idx = _advance_shell_exec_index(seg, 0)
+        if idx >= len(seg):
+            continue
+        tok = seg[idx]
+        out.add(tok)
+        base = os.path.basename(tok)
+        if base in (".", "source"):
+            j = idx + 1
+            if j < len(seg) and seg[j] == "--":
+                j += 1
+            if j < len(seg):
+                out.add(seg[j])
+        elif base in _SHELL_BIN_NAMES:
+            saw_c, j = _parse_shell_bin_invocation(seg, idx)
+            if saw_c and j < len(seg) and _depth < 4:
+                out.update(_shell_executable_fragments(seg[j], _depth=_depth + 1))
+            elif not saw_c and j < len(seg):
+                out.add(seg[j])
+        elif base == "eval" and _depth < 4:
+            operands = seg[idx + 1:]
+            out.update(operands)
+            if operands:
+                out.update(
+                    _shell_executable_fragments(" ".join(operands), _depth=_depth + 1)
+                )
+        elif base == "find":
+            k = idx + 1
+            while k < len(seg):
+                if seg[k] in _SHELL_FIND_EXEC_FLAGS:
+                    e_idx = _advance_shell_exec_index(seg, k + 1)
+                    if e_idx < len(seg):
+                        etok = seg[e_idx]
+                        out.add(etok)
+                        if os.path.basename(etok) in _SHELL_BIN_NAMES:
+                            saw_c, j = _parse_shell_bin_invocation(seg, e_idx)
+                            if saw_c and j < len(seg) and _depth < 4:
+                                out.update(
+                                    _shell_executable_fragments(
+                                        seg[j], _depth=_depth + 1,
+                                    )
+                                )
+                            elif not saw_c and j < len(seg):
+                                out.add(seg[j])
+                k += 1
+    return out
+
+
+def _find_executes_workspace_script(
+    text: str,
+    spec_name: str,
+    *,
+    fs_case_insensitive: bool = False,
+) -> bool:
+    """True when ``find`` searches a workspace-relative root and executes matches."""
+    segments = _shell_simple_segments(text)
+    exec_bins = _SHELL_BIN_NAMES | {".", "source", "eval"}
+    for s_idx, seg in enumerate(segments):
+        idx = _advance_shell_exec_index(seg, 0)
+        if idx >= len(seg) or os.path.basename(seg[idx]) != "find":
+            continue
+        roots: list[str] = []
+        k = idx + 1
+        while k < len(seg):
+            tok = seg[k]
+            if tok.startswith("-") or tok in ("!", "(", ","):
+                break
+            roots.append(tok)
+            k += 1
+        root_is_ws = (not roots) or any(
+            r == "."
+            or _is_unanchored_workspace_path(r)
+            or not r.startswith(("/", "~", "$", "__GROK_RUNTIME_SET__"))
+            for r in roots
+        )
+        if not root_is_ws:
+            continue
+        pred_patterns: list[str] = []
+        executes = False
+        while k < len(seg):
+            tok = seg[k]
+            if tok in _SHELL_FIND_NAME_FLAGS and k + 1 < len(seg):
+                pred_patterns.append(seg[k + 1])
+                k += 2
+                continue
+            if tok in _SHELL_FIND_EXEC_FLAGS:
+                e_idx = _advance_shell_exec_index(seg, k + 1)
+                if e_idx < len(seg):
+                    etok = seg[e_idx]
+                    if etok == "{}" or os.path.basename(etok) in exec_bins:
+                        executes = True
+            k += 1
+        if not executes and s_idx + 1 < len(segments):
+            nseg = segments[s_idx + 1]
+            x_pos = next(
+                (p for p, t in enumerate(nseg) if os.path.basename(t) == "xargs"),
+                -1,
+            )
+            if x_pos >= 0:
+                x_idx = _advance_shell_exec_index(nseg, x_pos)
+                if x_idx < len(nseg) and (
+                    nseg[x_idx] == "{}"
+                    or os.path.basename(nseg[x_idx]) in exec_bins
+                ):
+                    executes = True
+        if executes and (
+            not pred_patterns
+            or any(
+                _fragment_leaf_can_match_spec(
+                    p, spec_name, fs_case_insensitive=fs_case_insensitive,
+                )
+                for p in pred_patterns
+            )
+        ):
+            return True
+    return False
 
 
 def _decode_ansi_c(text: str) -> str:
@@ -6406,6 +6819,7 @@ def _has_dynamic_shell_script_ref(
             or any(ch in rt_cand for ch in _GROK_SHELL_METACHARS)
             or rt_cand.startswith("~")
         )
+        rt_exec_frags = _shell_executable_fragments(rt_cand) if rt_is_shell else set()
         for frag in _shell_split_fragments(rt_cand):
             if _shell_path_pattern_can_match_script(
                 frag,
@@ -6417,6 +6831,7 @@ def _has_dynamic_shell_script_ref(
                 path_entries=tuple(resolved_path_entries),
                 is_shell_exec=rt_is_shell,
                 unresolved_rel_path=unresolved_rel_path,
+                in_exec_pos=(frag in rt_exec_frags),
                 fs_case_insensitive=fs_case_insensitive,
             ):
                 return True
@@ -6469,15 +6884,23 @@ def _has_dynamic_shell_script_ref(
         return False
 
     mentions_hooks_dir = any(_token_mentions_hooks_dir(tok) for tok in haystacks)
-    # A dynamic leaf (``./hooks/tortoise-session-en?.sh``) never spells the
-    # full stem or hooks dir, so keep it in scope for the cd/eval checks below.
-    mentions_script_leaf = any(
-        _fragment_leaf_can_match_spec(
+    def _frag_mentions_script_leaf(frag: str, *, in_exec_pos: bool) -> bool:
+        if not _fragment_leaf_can_match_spec(
             frag,
             spec.name,
             fs_case_insensitive=fs_case_insensitive,
-        )
+        ):
+            return False
+        leaf = frag.rsplit("/", 1)[-1]
+        return in_exec_pos or not _is_generic_wildcard_leaf(leaf)
+
+    # A dynamic leaf (``./hooks/tortoise-session-en?.sh``) never spells the
+    # full stem or hooks dir, so keep it in scope for the cd/eval checks below
+    # while ignoring generic non-executable wildcards (``*.sh``, ``*``).
+    mentions_script_leaf = any(
+        _frag_mentions_script_leaf(frag, in_exec_pos=(frag in cand_exec_frags))
         for cand in expanded_cmds
+        for cand_exec_frags in (_shell_executable_fragments(cand),)
         for frag in _shell_split_fragments(cand)
     )
     trigger_texts = [
@@ -6495,13 +6918,12 @@ def _has_dynamic_shell_script_ref(
     # top-level / nested `sh -c` commands instead of dequoted data strings.
     def _ansic_has_script_evidence(decoded: str) -> bool:
         decoded_cmp = decoded.casefold() if fs_case_insensitive else decoded
+        decoded_exec_frags = _shell_executable_fragments(decoded)
         return (
             needle in decoded_cmp
             or _token_mentions_hooks_dir(decoded)
             or any(
-                _fragment_leaf_can_match_spec(
-                    f, spec.name, fs_case_insensitive=fs_case_insensitive,
-                )
+                _frag_mentions_script_leaf(f, in_exec_pos=(f in decoded_exec_frags))
                 for f in _shell_split_fragments(decoded)
             )
         )
@@ -6511,43 +6933,25 @@ def _has_dynamic_shell_script_ref(
             continue
         if _ansic_has_script_evidence(_decode_ansi_c(text)):
             return True
-    # A shell token anywhere in the command parses stdin: `echo "$'…'" | bash`
+    # A shell invoked without ``-c`` reads stdin: ``printf "$'…'" | bash``
     # hands the quoted span to the inner shell, which decodes it.
     for text in ansic_cands:
-        if not any(
-            os.path.basename(tok) in _SHELL_BIN_NAMES
-            for tok in _shell_split_fragments(text)
-        ):
+        if not _has_stdin_shell_invocation(text):
             continue
         decoded_all = _decode_ansi_c_all(text)
         if decoded_all != text and _ansic_has_script_evidence(decoded_all):
             return True
-    # An unknown-root path (``$CLAUDE_PROJECT_DIR/…/<script>`` or
-    # ``${PWD:-…}/…/<script>``) can resolve to our hooks dir when the unknown
-    # root is $HOME. Fail closed for any such fragment whose leaf can name our
-    # script, except the pinned workspace-relative ``…/hooks/<script>`` form.
-    for cmd in expanded_cmds:
-        for frag in (cmd, *_shell_split_fragments(cmd)):
-            if "/" not in frag:
-                continue
-            _parent, _leaf = frag.rsplit("/", 1)
-            _parent_norm = _normalize_dot_segments(_parent)
-            if not _parent_norm.startswith("__GROK_RUNTIME_SET__"):
-                continue
-            if not _fragment_leaf_can_match_spec(
-                frag, spec.name,
-                fs_case_insensitive=fs_case_insensitive,
-            ):
-                continue
-            _tail = _parent_norm[len("__GROK_RUNTIME_SET__"):].strip("/")
-            _tail_norm = posixpath.normpath(_tail) if _tail else ""
-            if _tail_norm == "hooks":
-                continue
-            return True
     if not mentions_hooks_dir and not mentions_script_leaf and needle not in hay:
         has_wrapper = any(_SHELL_EXEC_WRAPPER_RE.search(t) for t in trigger_texts)
         has_cd_eval = any(_SHELL_CD_EVAL_RE.search(t) for t in trigger_texts)
-        if has_wrapper or has_cd_eval:
+        if has_wrapper and any(
+            _find_executes_workspace_script(
+                c, spec.name, fs_case_insensitive=fs_case_insensitive,
+            )
+            for c in expanded_cmds
+        ):
+            mentions_hooks_dir = True
+        if not mentions_hooks_dir and (has_wrapper or has_cd_eval):
             home_norm_set = {
                 os.path.normpath(h) for h in effective_homes if h
             } | {"/"}
@@ -6669,6 +7073,7 @@ def _has_dynamic_shell_script_ref(
             or any(ch in cand_cmd for ch in _GROK_SHELL_METACHARS)
             or cand_cmd.startswith("~")
         )
+        cand_exec_frags = _shell_executable_fragments(cand_cmd) if is_shell_exec else set()
         for frag in _shell_split_fragments(cand_cmd):
             frag_cmp = frag.casefold() if fs_case_insensitive else frag
             if "$" in frag and needle in frag_cmp:
@@ -6677,9 +7082,10 @@ def _has_dynamic_shell_script_ref(
                 return True
             if (
                 is_shell_exec
-                and "/" in frag
-                and not frag.startswith(("/", "~", "$", "__GROK_RUNTIME_SET__"))
-                and not any(ch in frag for ch in "*?[]{}")
+                and frag in cand_exec_frags
+                and _is_unanchored_workspace_path(frag)
+                and not _segment_has_glob(frag)
+                and not any(ch in frag for ch in "{}")
                 and _leaf_matches_spec(
                     frag,
                     spec.name,

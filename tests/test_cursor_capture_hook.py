@@ -7720,8 +7720,6 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         ("ls ./*.sh", None),
         ("exec ./scripts/audit.sh", None),
         ("exec .cursor/hooks/audit-{1..3}.sh", None),
-        ("exec *ursor/hooks/tortoise-session-end.sh", None),
-        ("exec .cursor/hoo[[:digit:]]s/tortoise-session-end.sh", None),
         ("hooks/tortoise-session-end.sh", None),
         ("$S", {"S": "tortoise-session-end.sh", "PATH": ":/usr/bin"}),
     ):
@@ -7734,3 +7732,157 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
             handler_env=cwd_for_env,
             source_dir=src_wscwd,
         ) == "foreign", (cwd_for_cmd, cwd_for_env)
+
+    # Round-8 #1 (P2): preserve explicit handler PWD/OLDPWD during load-time
+    # expansion while keeping dynamic/unexpanded PWD conservative.
+    end_wscwd = str(r_wscwd / "hooks" / "tortoise-session-end.sh")
+    for env_amb_cmd, env_amb_map in (
+        ("$OLDPWD", {"OLDPWD": end_wscwd}),
+        ("$PWD", {"PWD": end_wscwd}),
+        ('exec "${OLDPWD:-/fallback}"', {"OLDPWD": end_wscwd}),
+        ('exec "$PWD/../../.cursor/hooks/tortoise-session-end.sh"', None),
+    ):
+        assert hook_install._classify_companion_handler_command(
+            env_amb_cmd,
+            exp_wscwd,
+            end_spec,
+            layout,
+            r_wscwd,
+            handler_env=env_amb_map,
+            source_dir=src_wscwd,
+        ) == "ambiguous", (env_amb_cmd, env_amb_map)
+        wscwd_doc["hooks"]["Stop"] = [{
+            "hooks": [
+                {"type": "command", "command": env_amb_cmd, **({"env": env_amb_map} if env_amb_map else {})},
+            ],
+        }]
+        gp_wscwd.write_text(json.dumps(wscwd_doc), encoding="utf-8")
+        assert not remove_capture("cursor", home=h_wscwd, include_inject=True).ok, env_amb_cmd
+        assert (r_wscwd / "hooks" / "tortoise-session-end.sh").is_file()
+
+    # Round-8 #2 (P2): options following bash -c still extract the ANSI-C payload.
+    enc_wscwd = "".join(
+        f"\\x{ord(ch):02x}"
+        for ch in end_wscwd
+    )
+    for bash_c_cmd in (
+        f"bash -c -- \"$'{enc_wscwd}'\"",
+        f"bash -c -e \"$'{enc_wscwd}'\"",
+        f"bash -c -o errexit \"$'{enc_wscwd}'\"",
+        f"bash -c -O extglob \"$'{enc_wscwd}'\"",
+        f"bash -c -x \"$'{enc_wscwd}'\"",
+        f"bash -c -u \"$'{enc_wscwd}'\"",
+    ):
+        assert hook_install._classify_companion_handler_command(
+            bash_c_cmd,
+            exp_wscwd,
+            end_spec,
+            layout,
+            r_wscwd,
+            source_dir=src_wscwd,
+        ) == "ambiguous", bash_c_cmd
+        wscwd_doc["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": bash_c_cmd}]}]
+        gp_wscwd.write_text(json.dumps(wscwd_doc), encoding="utf-8")
+        assert not remove_capture("cursor", home=h_wscwd, include_inject=True).ok, bash_c_cmd
+        assert (r_wscwd / "hooks" / "tortoise-session-end.sh").is_file()
+
+    # Round-8 #3 (P2): workspace-relative executable globs and bare globs with
+    # relative PATH entries fail closed.
+    for ws_glob_cmd, ws_glob_env in (
+        ("exec ali*/hooks/tortoise-session-end.sh", None),
+        ("exec ./hooks/*.sh", None),
+        ("exec tortoise-session-en?.sh", {"PATH": ":/usr/bin:/bin"}),
+    ):
+        assert hook_install._classify_companion_handler_command(
+            ws_glob_cmd,
+            exp_wscwd,
+            end_spec,
+            layout,
+            r_wscwd,
+            handler_env=ws_glob_env,
+            source_dir=src_wscwd,
+        ) == "ambiguous", (ws_glob_cmd, ws_glob_env)
+        wscwd_doc["hooks"]["Stop"] = [{
+            "hooks": [
+                {"type": "command", "command": ws_glob_cmd, **({"env": ws_glob_env} if ws_glob_env else {})},
+            ],
+        }]
+        gp_wscwd.write_text(json.dumps(wscwd_doc), encoding="utf-8")
+        assert not remove_capture("cursor", home=h_wscwd, include_inject=True).ok, ws_glob_cmd
+        assert (r_wscwd / "hooks" / "tortoise-session-end.sh").is_file()
+
+    # Round-8 #4 (P2): workspace sentinels escaping via `..` fail closed while
+    # ordinary workspace-local paths and unrelated scripts stay foreign.
+    for esc_cmd in (
+        'exec "$GROK_WORKSPACE_ROOT"/../.cursor/hooks/tortoise-session-end.sh',
+        'exec "$GROK_WORKSPACE_ROOT"/../.cursor/hooks/tortoise-session-en?.sh',
+        'exec "$CLAUDE_PROJECT_DIR"/../.cursor/hooks/tortoise-session-end.sh',
+    ):
+        assert hook_install._classify_companion_handler_command(
+            esc_cmd, exp_wscwd, end_spec, layout, r_wscwd, source_dir=src_wscwd,
+        ) == "ambiguous", esc_cmd
+        wscwd_doc["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": esc_cmd}]}]
+        gp_wscwd.write_text(json.dumps(wscwd_doc), encoding="utf-8")
+        assert not remove_capture("cursor", home=h_wscwd, include_inject=True).ok, esc_cmd
+        assert (r_wscwd / "hooks" / "tortoise-session-end.sh").is_file()
+    for esc_for_cmd in (
+        "$CLAUDE_PROJECT_DIR/hooks/tortoise-session-end.sh",
+        'exec "$GROK_WORKSPACE_ROOT"/../.cursor/hooks/audit.sh',
+    ):
+        assert hook_install._classify_companion_handler_command(
+            esc_for_cmd, exp_wscwd, end_spec, layout, r_wscwd, source_dir=src_wscwd,
+        ) == "foreign", esc_for_cmd
+
+    # Round-8 #5 (P2): unrelated read-only commands and printed `bash -c` data
+    # stay foreign across install, upgrade, and remove; workspace `find -exec sh`
+    # remains ambiguous.
+    assert hook_install._classify_companion_handler_command(
+        r"find . -name '*.sh' -exec sh {} \;",
+        exp_wscwd, end_spec, layout, r_wscwd, source_dir=src_wscwd,
+    ) == "ambiguous"
+    for ro_idx, ro_for_cmd in enumerate((
+        "find /tmp/reports -name '*.sh' -print",
+        r"find /tmp/reports -name '*.sh' -exec /bin/echo {} \;",
+        "find . -name '*.sh' -print",
+        "cd /tmp/reports && ls *",
+        "printf '%s\\n' bash -c \"$'tortoise-session-en\\x64.sh'\"",
+    )):
+        h_ro = tmp_path / f"r8-ro-{ro_idx}"
+        h_ro.mkdir()
+        monkeypatch.setenv("HOME", str(h_ro))
+        monkeypatch.delenv("GROK_HOME", raising=False)
+        assert install_capture("cursor", home=h_ro).ok
+        r_ro = h_ro / ".cursor"
+        gp_ro = h_ro / ".grok" / "hooks" / "tortoise.json"
+        ro_handler = {"type": "command", "command": ro_for_cmd}
+        ro_doc = json.loads(gp_ro.read_text(encoding="utf-8"))
+        ro_doc["hooks"]["Stop"] = [{"hooks": [ro_handler]}]
+        gp_ro.write_text(json.dumps(ro_doc), encoding="utf-8")
+        assert hook_install._classify_companion_handler_command(
+            ro_for_cmd,
+            hook_install._companion_spec_command(layout, end_spec, r_ro),
+            end_spec, layout, r_ro, source_dir=h_ro / ".grok" / "hooks",
+        ) == "foreign", ro_for_cmd
+        assert install_capture("cursor", home=h_ro).ok, ro_for_cmd
+        assert hook_install.upgrade_install(r_ro, "cursor", home=h_ro).ok, ro_for_cmd
+        assert remove_capture("cursor", home=h_ro, include_inject=True).ok, ro_for_cmd
+        assert json.loads(gp_ro.read_text(encoding="utf-8")) == {
+            "hooks": {"Stop": [{"hooks": [ro_handler]}]},
+        }, ro_for_cmd
+
+    # Round-8 #6 (P3): embedded NUL rejects cleanly before filesystem calls.
+    bad_nul_home = tmp_path / "bad\x00"
+    valid_nul_custom = tmp_path / "r8-valid-custom"
+    for fn_r8 in (
+        hook_install._preflight_record_companion_root,
+        hook_install._record_companion_root,
+    ):
+        ok_r8, err_r8 = fn_r8(bad_nul_home, valid_nul_custom, bad_nul_home / ".grok")
+        assert ok_r8 is False and err_r8 is not None, (fn_r8, ok_r8, err_r8)
+    monkeypatch.setenv("GROK_HOME", str(valid_nul_custom))
+    nul_det = hook_install.detect_install(bad_nul_home / ".cursor", "cursor", home=bad_nul_home)
+    assert any(f.blocking for f in nul_det), nul_det
+    assert hook_install.upgrade_install(
+        bad_nul_home / ".cursor", "cursor", home=bad_nul_home,
+    ).refused is not None
+    monkeypatch.delenv("GROK_HOME", raising=False)
