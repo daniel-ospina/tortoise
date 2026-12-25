@@ -11396,20 +11396,16 @@ def _capture_spool_endpoint(api_url: str | None = None) -> str:
 
 
 def _config_org_id(config: dict | None) -> str | None:
-    """The org a destination belongs to when `.tortoise.json` omits `org`.
+    """The org declared by the SAME config record that supplied the key.
 
-    Read from the resolved config, else the user-home credential store (the
-    same file the Pi adapter reads) so both spool writers freeze one identity.
+    Never a separate credential-store hint: that org can drift from the key and
+    must not authorize a credential for a destination it does not own.
     """
     if isinstance(config, dict):
         raw_org = config.get("org_id")
         if isinstance(raw_org, str) and raw_org.strip():
             return raw_org.strip()
-    try:
-        from tortoise import credential_store
-        return credential_store.configured_org_id()
-    except Exception:
-        return None
+    return None
 
 
 def _capture_destination_for(routing, api_url: str | None = None,
@@ -11506,9 +11502,11 @@ def _resolve_destination_credential(destination, *, default_api_key: str | None 
         except Exception:
             pass
         # The credential-command config carries no endpoint of its own: trust
-        # it only for the configured endpoint. An explicit `orgs[org]` entry
-        # is org-scoped; the top-level command only serves cfg_org/current_org.
-        if endpoint_matches:
+        # it only for the configured endpoint (or when a keyless drain has no
+        # configured URL, in which case the frozen destination endpoint is the
+        # only one available). An explicit `orgs[org]` entry is org-scoped; the
+        # top-level command only serves cfg_org/current_org.
+        if endpoint_matches or not default_api_url:
             try:
                 from tortoise import credential_store
                 cmd_cfg = credential_store.load_credential_command_config()
@@ -12041,7 +12039,9 @@ def _cmd_session_capture(args, api_key: str, api_url: str, *,
     _dest = _meta_destination(_frozen_meta) or prep.get("destination")
     if _dest:
         _dest_fp = _frozen_meta.get("credential_fingerprint")
-        if _dest.get("org_id") is None and isinstance(_dest_fp, str) and _dest_fp:
+        if (isinstance(_dest_fp, str) and _dest_fp
+                and (_dest.get("org_id") is None
+                     or _dest.get("org_asserted") is False)):
             _dest = {**_dest, "_credential_fingerprint": _dest_fp}
         _dest_current_routing = _project_routing_for_capture()
         _dest_key = _resolve_destination_credential(

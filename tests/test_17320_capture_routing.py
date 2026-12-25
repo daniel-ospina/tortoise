@@ -586,8 +586,16 @@ def test_destination_credentials_are_scoped_per_endpoint_and_org(monkeypatch):
     assert cli._resolve_destination_credential(
         dest_c, default_api_url="https://api.example.test",
         config={"org_id": ORG_A}) is None
+    # A keyless drain has no configured URL; the explicit org command still
+    # resolves against the frozen destination endpoint.
+    assert cli._resolve_destination_credential(
+        dest_b, default_api_key=None, default_api_url=None,
+        config={"org_id": ORG_B}) == f"secret-{ORG_B}"
 
     # An expired stored OAuth token is not replayed as a resolved credential.
+    monkeypatch.setattr(
+        credential_store, "resolve_credential_command",
+        lambda org_id=None, **kw: None)
     monkeypatch.setattr(
         credential_store, "load_oauth_token",
         lambda endpoint, org_id, **kw: {"access_token": "expired",
@@ -922,14 +930,14 @@ def test_destination_binds_config_org_and_orgless_is_held(tmp_path, monkeypatch)
                      "--session-id", "s-org"]) == 0
     assert _meta_destination(_write_meta(spool_root, "s-org"))["org_id"] == ORG_A
 
-    # With an env-sourced key the config carries no org_id; the user-home
-    # credential store still supplies the same org hint the Pi adapter reads.
+    # With an env-sourced key the config record carries no org_id, so the
+    # destination stays org-unbound (a separate store hint never binds it).
     monkeypatch.setenv("TORTOISE_API_KEY", "tt_env_key")
     transcript2 = repo / "t2.txt"
     transcript2.write_text("User: again\nAssistant: ok\n")
     assert cli.main(["session", "spool", "--file", str(transcript2),
                      "--session-id", "s-org-env"]) == 0
-    assert _meta_destination(_write_meta(spool_root, "s-org-env"))["org_id"] == ORG_A
+    assert _meta_destination(_write_meta(spool_root, "s-org-env"))["org_id"] is None
 
     from tortoise.capture_spool import key_fingerprint
 

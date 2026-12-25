@@ -11816,14 +11816,14 @@ test("#17320 Pi replay honors org_asserted and adopts credential-less unbound en
   const dir = tmpSpool();
   const repo = mkdtempSync(join(tmpdir(), "tortoise-routing-replay-"));
   try {
-    const vault = join(repo, "credentials.json");
-    writeFileSync(vault, JSON.stringify({ api_key: "tt_x", api_url: "https://h", org_id: "orgVault" }));
-    const cfg = resolveConfig(
-      { TORTOISE_API_KEY: "tt_x", TORTOISE_API_URL: "https://h" },
-      NO_CONFIG_PATH, repo, vault);
+    const configPath = join(repo, "tortoise-config.json");
+    writeFileSync(configPath, JSON.stringify({
+      apiKey: "tt_x", apiUrl: "https://h", org_id: "orgVault",
+    }));
+    const cfg = resolveConfig({}, configPath, repo);
     writeSpoolEntry(dir, {
       ...snapshot("sess-asserted", [{ role: "user", content: "hi" }]),
-      credentialFingerprint: undefined,
+      credentialFingerprint: keyFingerprint("tt_x"),
       destination: { endpoint: "https://h", org_id: "orgVault", graph_id: "gA", org_asserted: false },
     });
     writeSpoolEntry(dir, {
@@ -12175,38 +12175,4 @@ test("#17320 resolveConfig binds config-file org even without .tortoise.json", (
   }
 });
 
-test("#17320 resolveConfig reads the credential-store org hint without asserting it", () => {
-  const dir = mkdtempSync(join(tmpdir(), "tortoise-routing-vault-"));
-  try {
-    const vault = join(dir, "credentials.json");
-    writeFileSync(vault, JSON.stringify({ api_key: "tt_x", api_url: "https://h", org_id: "orgVault" }));
-    writeFileSync(join(dir, ".tortoise.json"), JSON.stringify({ write_graph: "gA" }));
-    const cfg = resolveConfig(
-      { TORTOISE_API_KEY: "tt_env", TORTOISE_API_URL: "https://h" },
-      NO_CONFIG_PATH, dir, vault);
-    assert.equal(cfg.org, undefined);
-    assert.deepEqual(cfg.destination, {
-      endpoint: "https://h", org_id: "orgVault", graph_id: "gA", org_asserted: false,
-    });
-    assert.equal(projectRoutingHeaders(cfg)["X-Tortoise-Org"], undefined);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
 
-test("#17320 vault org reader rejects a symlinked credential store", () => {
-  const dir = mkdtempSync(join(tmpdir(), "tortoise-routing-vaultlink-"));
-  try {
-    const real = join(dir, "real.json");
-    writeFileSync(real, JSON.stringify({ api_key: "tt_x", api_url: "https://h", org_id: "orgVault" }));
-    const link = join(dir, "credentials.json");
-    symlinkSync(real, link);
-    writeFileSync(join(dir, ".tortoise.json"), JSON.stringify({ write_graph: "gA" }));
-    const cfg = resolveConfig(
-      { TORTOISE_API_KEY: "tt_env", TORTOISE_API_URL: "https://h" },
-      NO_CONFIG_PATH, dir, link);
-    assert.equal(cfg.destination?.org_id, null);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});

@@ -3844,7 +3844,10 @@ def write_spool_entry(
     else:
         destination = _snap_dest
     _frozen_fp = None
-    if destination is not None and destination.get("org_id") is None:
+    if destination is not None and (
+        destination.get("org_id") is None
+        or destination.get("org_asserted") is False
+    ):
         _frozen_fp = _prior_fp or _snap_fp
     # #12487: `prior is None` has TWO causes and only one of them is safe to
     # treat as a fresh session. When the meta is UNUSABLE the turn log is still
@@ -6556,7 +6559,11 @@ def _flush_claimed(
             fp = (meta.get("credential_fingerprint")
                   if isinstance(meta.get("credential_fingerprint"), str)
                   else None)
-            group_key = (key, fp if dest.get("org_id") is None else None)
+            group_key = (
+                key,
+                fp if (dest.get("org_id") is None
+                       or dest.get("org_asserted") is False) else None,
+            )
             if group_key not in groups:
                 groups[group_key] = []
                 dest_for_resolver = dict(dest)

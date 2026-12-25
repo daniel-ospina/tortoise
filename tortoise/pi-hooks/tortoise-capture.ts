@@ -1200,20 +1200,6 @@ function _safeRoutingText(value: unknown): string | undefined {
   return v;
 }
 
-function _vaultOrgId(vaultPath: string | null): string | undefined {
-  if (!vaultPath) return undefined;
-  try {
-    const st = lstatSync(vaultPath);
-    if (st.isSymbolicLink() || !st.isFile() || st.size > 64 * 1024) return undefined;
-    const parsed: unknown = JSON.parse(readFileSync(vaultPath, "utf-8"));
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return _safeRoutingText((parsed as Record<string, unknown>).org_id);
-    }
-  } catch {
-    // absent / unreadable credential store — no org hint
-  }
-  return undefined;
-}
 
 /** Load the nearest `.tortoise.json` (cwd -> checkout root), strict allowlist. */
 export function loadProjectRouting(cwd: string = process.cwd()): ProjectRoutingFile | undefined {
@@ -1363,7 +1349,6 @@ export function resolveConfig(
   env: Env = typeof process === "undefined" ? {} : process.env,
   configPath: string = CONFIG_PATH,
   cwd: string = typeof process === "undefined" ? "." : process.cwd(),
-  vaultPath?: string | null,
 ): CaptureConfig {
   let file: Record<string, unknown> = {};
   try {
@@ -1387,18 +1372,12 @@ export function resolveConfig(
   const apiUrl = String((envKey ? env.TORTOISE_API_URL : fileUrl) || DEFAULT_API_URL).replace(/\/+$/, "");
   const cfg: CaptureConfig = { apiKey, apiUrl };
   const routing = loadProjectRouting(cwd);
-  // `.tortoise.json` owns the routing org; fall back to the credential's
-  // declared org so a repo that omits `org` still freezes an org-bound
-  // destination (#17320). Read `~/.tortoise/credentials.json` — the same file
-  // the Python resolver reads — so both spool writers freeze one identity.
-  const effectiveVaultPath =
-    vaultPath !== undefined
-      ? vaultPath
-      : typeof process !== "undefined" && process.env?.NODE_TEST_CONTEXT
-        ? null
-        : join(homedir(), ".tortoise", "credentials.json");
+  // `.tortoise.json` owns the routing org; fall back to the SAME config
+  // record's declared org so a repo that omits `org` still freezes an org-bound
+  // destination (#17320). Never a separate store hint: that org can drift from
+  // the key and must not authorize a credential it does not own.
   const routingOrg = routing?.org;
-  const org = routingOrg ?? _vaultOrgId(effectiveVaultPath) ?? _safeRoutingText(file.org_id);
+  const org = routingOrg ?? _safeRoutingText(file.org_id);
   if (routing) {
     cfg.routing = true;
     // Only the project's own `org` is a routing ASSERTION sent as
@@ -3954,7 +3933,9 @@ export function writeSpoolEntry(
   } else {
     destination = snapDest;
   }
-  const frozenFp = destination && (destination.org_id === null || destination.org_id === undefined)
+  const frozenFp = destination
+    && ((destination.org_id === null || destination.org_id === undefined)
+        || destination.org_asserted === false)
     ? (priorFp ?? snapFp) : undefined;
   // ⛔ AN ABSENT META IS NOT AN EMPTY ENTRY (#14347 review, cycle 3, finding 3).
   // This function writes the LOG first and the meta second, and `discardEntry`
@@ -6532,6 +6513,14 @@ async function flushSpoolPass(
           continue;
         }
         if (!cfgFp || metaFp !== cfgFp) {
+          summary.heldUnresolvedCredential = (summary.heldUnresolvedCredential ?? 0) + 1;
+          continue;
+        }
+      }
+      // An inferred org (not from `.tortoise.json`) is identity only; only the
+      // credential that captured the entry may file it.
+      if (!orgUnbound && metaDest.org_asserted === false) {
+        if (!metaFp || !cfgFp || metaFp !== cfgFp) {
           summary.heldUnresolvedCredential = (summary.heldUnresolvedCredential ?? 0) + 1;
           continue;
         }
