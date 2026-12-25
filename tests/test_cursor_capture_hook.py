@@ -5915,6 +5915,9 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         ("tilde-brace-rel-script",
          "exec ~/.cursor/hooks/{tortoise-session-end,tortoise-session-start}.sh",
          None),
+        ("tilde-double-slash", "exec ~//.cursor/hooks/tortoise-session-en?.sh", None),
+        ("home-double-slash",
+         "exec $HOME//.cursor/hooks/tortoise-session-en?.sh", None),
         ("path-bare-script", "exec tortoise-session-end.sh", lambda end: {"PATH": str(Path(end).parent)}),
         ("path-modifier-bare", "${HOOK:-tortoise-session-end.sh}", lambda end: {"PATH": str(Path(end).parent)}),
         ("octal-substr", "${HOOK:0:010}", lambda end: {"HOOK": end}),
@@ -6372,6 +6375,11 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
     nul_inst = install_capture("cursor", home=h_nul)
     nul_up = hook_install.upgrade_install(h_nul / ".cursor", "cursor", home=h_nul)
     nul_rm = remove_capture("cursor", home=h_nul)
+    nul_findings = hook_install.detect_install(h_nul / ".cursor", "cursor", home=h_nul)
+    assert any(
+        f.blocking and "invalid companion root entry" in f.detail
+        for f in nul_findings
+    ), nul_findings
     assert not nul_inst.ok and "invalid companion root entry" in (nul_inst.error or "")
     assert nul_up.refused is not None and "invalid companion root entry" in nul_up.refused
     assert not nul_rm.ok and "invalid companion root entry" in (nul_rm.error or "")

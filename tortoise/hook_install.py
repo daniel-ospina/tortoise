@@ -4867,10 +4867,17 @@ def _has_dynamic_shell_script_ref(
     hay = "\n".join(haystacks)
     if fs_case_insensitive:
         hay = hay.casefold()
+    # Collapse `//` and `/./` so shell-equivalent path spellings compare equal.
+    hay_norm = os.path.normpath(hay) if hay else hay
     parents = [
         p.casefold() if fs_case_insensitive else p for p in target_parents if p
     ]
-    mentions_hooks_dir = any(p in hay for p in parents)
+    parents_norm = [
+        os.path.normpath(p).casefold() if fs_case_insensitive
+        else os.path.normpath(p)
+        for p in parents
+    ]
+    mentions_hooks_dir = any(p in hay_norm for p in parents_norm)
     if needle not in hay and not mentions_hooks_dir:
         return False
     for cand in expanded_cmds:
@@ -4904,6 +4911,10 @@ def _has_dynamic_shell_script_ref(
         )
         for frag in _shell_split_fragments(cand_cmd):
             frag_cmp = frag.casefold() if fs_case_insensitive else frag
+            frag_norm = os.path.normpath(frag) if frag else frag
+            frag_norm_cmp = (
+                frag_norm.casefold() if fs_case_insensitive else frag_norm
+            )
             if "$" in frag and needle in frag_cmp:
                 return True
             # Dynamic or pattern script path inside our hooks dir: the leaf may
@@ -4913,7 +4924,7 @@ def _has_dynamic_shell_script_ref(
             if any(ch in frag for ch in "*?[]{}") and needle in frag_cmp:
                 return True
             if any(ch in frag for ch in "$*?[]{}") and any(
-                p in frag_cmp for p in parents
+                p in frag_norm_cmp for p in parents_norm
             ):
                 return True
             if (
