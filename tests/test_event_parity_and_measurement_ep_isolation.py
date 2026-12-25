@@ -748,6 +748,36 @@ def test_restore_admits_only_a_superseded_predecessor_under_any_key(sdk):
     assert _node_row(sdk, stale_other)["props"].get("supersessionTargetId") is None
 
 
+def test_approve_refuses_already_superseded_and_invalidated_targets(sdk):
+    a = sdk.create_entity("object", "Approve A", objectKind="core:goal")["node"]["id"]
+    b = sdk.create_entity("object", "Approve B", objectKind="core:goal")["node"]["id"]
+    c = sdk.create_entity("object", "Approve C", objectKind="core:goal")["node"]["id"]
+    approve_and_lock_in_supersession(sdk, a, new_id=b, actor_id="u1")
+    with pytest.raises(ValueError, match="already terminal"):
+        approve_and_lock_in_supersession(sdk, a, new_id=c, actor_id="u1")
+    assert _node_row(sdk, a)["props"].get("supersededBy") == "Approve B"
+
+    # A Point's `outdated` marker (invalidation) is not supersession state.
+    p = sdk.create_entity("point", "Invalidated target")["node"]["id"]
+    b2 = sdk.create_entity("point", "Corrector")["node"]["id"]
+    c2 = sdk.create_entity("point", "Challenger")["node"]["id"]
+    sdk.update_knowledge(p, invalid_at="2025-01-01T00:00:00Z", corrected_by_id=b2)
+    for idx in range(1, 4):
+        _attach_source_to_node(
+            sdk, p, f"https://docs.example.test/inv-{idx}", tier="T1"
+        )
+    should_settle, _ = evaluate_and_record_supersession(
+        sdk, p, c2, label="Point",
+        extra_sources=[{"id": "inv-chal-1", "sourceKind": "agentSession"}],
+    )
+    assert should_settle is False
+    with pytest.raises(ValueError, match="already terminal"):
+        approve_and_lock_in_supersession(sdk, p, new_id=c2, actor_id="u1")
+    p_props = _node_row(sdk, p)["props"]
+    assert p_props.get("supersessionBand") != BAND_SETTLED
+    assert not p_props.get("supersessionLockedIn")
+
+
 def test_batch_grounding_keeps_neighbour_sharing_a_lookup_key(sdk):
     from tortoise.sense_making import _batch_compute_spine_grounding
 

@@ -1322,8 +1322,12 @@ def approve_and_lock_in_supersession(
 
     already_superseded = (
         str(old_props.get("status") or "").lower() == "superseded"
-        or bool(old_props.get("outdated"))
     )
+    if already_superseded:
+        raise ValueError(
+            f"Entity {old_id!r} is already terminal (superseded) — restore it "
+            "instead of approving another successor"
+        )
 
     # Preserve terminal-Event error ordering: a dead Event refuses any
     # re-supersession before the candidate mismatch check below.
@@ -1350,12 +1354,9 @@ def approve_and_lock_in_supersession(
         visibility=visibility,
     )
 
-    if not already_superseded:
-        res = _execute_settled_supersession(
-            sdk, label, old_id, target_new_id, visibility=visibility
-        )
-    else:
-        res = {"superseded": True, "id": old_id, "label": label}
+    res = _execute_settled_supersession(
+        sdk, label, old_id, target_new_id, visibility=visibility
+    )
 
     if label == "Event" and "needs_review" not in res:
         review = meta.get("needs_review_details")
