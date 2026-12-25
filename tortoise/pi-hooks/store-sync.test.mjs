@@ -1253,3 +1253,32 @@ test("#17320 store-sync emits .tortoise.json headers and skips write_graph:null"
   assert.equal(skipped.shipped, 0);
   assert.equal(calls, 0);
 });
+
+test("#17320 store-sync from a read-only project still ships other projects' sessions", async () => {
+  const roRepo = tmp("routing-ro-repo-");
+  writeFileSync(join(roRepo, ".tortoise.json"), JSON.stringify({ org: "orgA", write_graph: null }));
+  const other = tmp("routing-other-project-");
+  const root = tmp("sessions-ro-foreign-");
+  sessionFixture(root, "other.jsonl", [
+    HEADER("sid-foreign", other),
+    entry("a", null, "user", "hello"),
+    entry("b", "a", "assistant", "world", { timestamp: "2026-10-23T10:05:00.000Z" }),
+  ]);
+  const seen = [];
+  const fetchImpl = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    seen.push({ body, headers: init.headers });
+    return { ok: true, status: 200, json: async () => ({ session_id: body.session_id }) };
+  };
+  const receipt = await runStoreSync({
+    sessionDir: root,
+    cursorDir: tmp("cursor-ro-foreign-"),
+    fetchImpl,
+    ...FAST,
+    cwd: roRepo,
+  });
+  assert.equal(receipt.shipped, 1);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].body.session_id, "sid-foreign");
+  assert.equal(seen[0].headers["X-Tortoise-Write-Graph"], undefined);
+});

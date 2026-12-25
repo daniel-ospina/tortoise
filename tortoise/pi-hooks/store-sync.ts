@@ -767,6 +767,7 @@ export async function runStoreSync(options: SyncOptions): Promise<RunReceipt> {
     const fileCfg: CaptureConfig = {
       ...cfg,
       routing: fileRouting ? true : undefined,
+      readOnly: false,
       org: fileRouting?.org,
       writeGraphPresent: fileRouting?.writeGraphPresent,
       writeGraph: fileRouting?.writeGraph ?? null,
