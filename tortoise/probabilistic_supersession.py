@@ -1720,13 +1720,19 @@ def reject_supersession_challenge(
                 proj.g.query(
                     "MATCH (nw) WHERE ID(nw) = $nw_gid "
                     f"REMOVE {', '.join(remove_props)} "
-                    "SET nw.supersessionUpdatedAt = $now, "
-                    "    nw.reviewDecision = CASE WHEN nw:Point THEN 'decided' ELSE nw.reviewDecision END, "
-                    "    nw.reviewVerdict = CASE WHEN nw:Point THEN 'reject' ELSE nw.reviewVerdict END, "
-                    "    nw.reviewVerdictAt = CASE WHEN nw:Point THEN $now ELSE nw.reviewVerdictAt END, "
-                    "    nw.reviewVerdictBy = CASE WHEN nw:Point THEN $actor ELSE nw.reviewVerdictBy END",
-                    params={"nw_gid": nw_gid, "now": now, "actor": actor_id},
+                    "SET nw.supersessionUpdatedAt = $now",
+                    params={"nw_gid": nw_gid, "now": now},
                 )
+            # Keep Previous always decides the rejected Point challenger, whether
+            # or not any cleanup ran above.
+            proj.g.query(
+                "MATCH (nw:Point) WHERE ID(nw) = $nw_gid "
+                "SET nw.reviewDecision = 'decided', "
+                "    nw.reviewVerdict = 'reject', "
+                "    nw.reviewVerdictAt = $now, "
+                "    nw.reviewVerdictBy = $actor",
+                params={"nw_gid": nw_gid, "now": now, "actor": actor_id},
+            )
     return {
         "action": "rejected_keep_previous",
         "old_id": old_id,

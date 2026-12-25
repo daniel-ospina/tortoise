@@ -587,6 +587,7 @@ def test_post_approve_supersession_rejects_dual_key_event_self_supersession(
             json={"new_id": "ev-self-legacy"},
         )
         assert resp_body.status_code == 422, resp_body.text
+        assert "resolve to the same node" in resp_body.text, resp_body.text
 
         tid = make_transition_id("ev-self-id", "ev-self-legacy")
         resp_tid = client.post(
@@ -594,6 +595,7 @@ def test_post_approve_supersession_rejects_dual_key_event_self_supersession(
             json={},
         )
         assert resp_tid.status_code == 422, resp_tid.text
+        assert "resolve to the same node" in resp_tid.text, resp_tid.text
 
         rows = graph.ro_query(
             "MATCH (e:Event {id: 'ev-self-id'}) RETURN e.status, e.supersededBy"
@@ -877,12 +879,18 @@ def test_post_reject_preserves_existing_approved_lock_on_predecessor(
         assert should_settle is False
         assert chal["band"] == "unverified_challenge"
 
+        surv_tid = graph.ro_query(
+            "MATCH (a:Object {id:$nid}) RETURN a.supersessionChallengeId",
+            params={"nid": a_id},
+        ).result_set[0][0]
+        assert surv_tid
         r_rej = client.post(f"/v1/sense-making/supersessions/{b_id}/reject", json={})
         assert r_rej.status_code == 200, r_rej.text
         assert graph.ro_query(
-            "MATCH (b:Object {id:$nid}) RETURN b.supersessionLockedIn, b.status",
+            "MATCH (b:Object {id:$nid}) RETURN b.supersessionLockedIn, b.status, "
+            "b.supersessionBand, b.supersessionTargetId, b.supersessionChallengeId",
             params={"nid": b_id},
-        ).result_set == [[True, "live"]]
+        ).result_set == [[True, "live", BAND_SETTLED, a_id, surv_tid]]
 
         should_settle_again, chal_again = evaluate_and_record_supersession(
             sdk, b_id, c_id, label="Object",
@@ -893,6 +901,53 @@ def test_post_reject_preserves_existing_approved_lock_on_predecessor(
         assert graph.ro_query(
             "MATCH (b:Object {id:$nid}) RETURN b.status", params={"nid": b_id}
         ).result_set == [["live"]]
+    finally:
+        orig_close()
+
+
+def test_post_reject_decides_point_challenger_with_surviving_inbound_lock(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Keep Previous must still stamp the rejected Point challenger decided/reject
+    when that challenger already has another approved inbound predecessor."""
+    sdk = TortoiseSDK(db_path=str(tmp_path / "surv_chal.db"), namespace="surv_chal")
+    orig_close = sdk.close
+    try:
+        graph = sdk._get_proj().g
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="surv_chal")
+        d_id = sdk.create_entity("point", "Approved D")["node"]["id"]
+        c_id = sdk.create_entity("point", "Challenger C")["node"]["id"]
+        old_id = sdk.create_entity("point", "Pending Old")["node"]["id"]
+        for idx in range(1, 4):
+            graph.query(
+                "MERGE (s:Source {id: $sid}) "
+                "SET s.url = $url, s.credibilityTier = 'T1', s.sourceKind = 'document' "
+                "WITH s MATCH (n {id: $nid}) MERGE (n)-[:references]->(s)",
+                params={
+                    "sid": f"surv-src-{idx}",
+                    "url": f"https://ex.test/surv-{idx}",
+                    "nid": old_id,
+                },
+            )
+        r_app = client.post(
+            f"/v1/sense-making/supersessions/{d_id}/approve", json={"new_id": c_id}
+        )
+        assert r_app.status_code == 200, r_app.text
+        should_settle, chal = evaluate_and_record_supersession(
+            sdk, old_id, c_id, label="Point",
+            extra_sources=[{"id": "surv-chal", "sourceKind": "agentSession"}],
+        )
+        assert should_settle is False
+        assert chal["band"] == BAND_UNVERIFIED_CHALLENGE
+        r_rej = client.post(
+            f"/v1/sense-making/supersessions/{old_id}/reject", json={}
+        )
+        assert r_rej.status_code == 200, r_rej.text
+        assert graph.ro_query(
+            "MATCH (c:Point {id:$cid}) RETURN c.supersessionTargetId, "
+            "c.supersessionLockedIn, c.reviewDecision, c.reviewVerdict",
+            params={"cid": c_id},
+        ).result_set == [[d_id, True, "decided", "reject"]]
     finally:
         orig_close()
 
@@ -1534,6 +1589,16 @@ def test_post_reject_clears_pending_challenge_on_invalidated_point(
             "MATCH (:Point)-[r:CORRECTS]->(p:Point {id:$i}) RETURN count(r)",
             params={"i": p_id},
         ).result_set == [[1]]
+        # A repeat Keep Previous on the now-decided point is refused (409), not a no-op 200.
+        r_again = client.post(
+            f"/v1/sense-making/supersessions/{p_id}/reject", json={}
+        )
+        assert r_again.status_code == 409, r_again.text
+        assert graph.ro_query(
+            "MATCH (p:Point {id:$pid}) RETURN p.status, p.outdated, "
+            "p.supersessionBand, p.supersessionCandidateId",
+            params={"pid": p_id},
+        ).result_set == [["live", True, None, None]]
     finally:
         orig_close()
 
