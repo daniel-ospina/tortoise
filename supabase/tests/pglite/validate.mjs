@@ -4590,6 +4590,57 @@ try {
     throw new Error(`expected 23505 on duplicate logical_source_key tombstone after reconnect, got ${dupCode}`);
   }
 
+  // Stale-generation fail_connector_snapshot_run marks matching old-gen running run failed without touching bumped connector.
+  const staleRunId = (await db.query(`
+    INSERT INTO public.connector_snapshot_runs
+      (org_id, graph_id, connector_id, config_generation, provider,
+       period_start, period_end, payload_hash, status)
+    VALUES ('16575-org', 'graph-16575', $1, 1, 'synthetic_feed',
+            '2026-12-05T00:00:00Z', '2026-12-06T00:00:00Z', 'hash-stale-fail', 'running')
+    RETURNING run_id
+  `, [conn2])).rows[0].run_id;
+  await db.query(
+    `UPDATE public.connectors SET config_generation = 2, sync_status = 'idle', last_error = NULL WHERE id = $1`,
+    [conn2],
+  );
+  const forgedFail = (await db.query(
+    `SELECT public.fail_connector_snapshot_run('16575-org', $1, $2, 99, 'forged') AS res`,
+    [conn2, staleRunId],
+  )).rows[0].res;
+  if (forgedFail.failed !== false || forgedFail.reason !== 'stale_config_generation') {
+    throw new Error(`expected forged fail_connector_snapshot_run rejected, got ${JSON.stringify(forgedFail)}`);
+  }
+  const staleFailRes = (await db.query(
+    `SELECT public.fail_connector_snapshot_run('16575-org', $1, $2, 1, 'gen-bumped') AS res`,
+    [conn2, staleRunId],
+  )).rows[0].res;
+  if (
+    staleFailRes.failed !== true
+    || staleFailRes.connector_marked_error !== false
+    || staleFailRes.stale_config_generation !== true
+    || staleFailRes.reason !== 'stale_config_generation'
+    || staleFailRes.actual_config_generation !== 2
+  ) {
+    throw new Error(`expected stale-gen cleanup without connector mutation, got ${JSON.stringify(staleFailRes)}`);
+  }
+  const staleRunAfter = (await db.query(
+    `SELECT status, error_summary FROM public.connector_snapshot_runs WHERE run_id = $1`,
+    [staleRunId],
+  )).rows[0];
+  const conn2After = (await db.query(
+    `SELECT config_generation, sync_status, last_error FROM public.connectors WHERE id = $1`,
+    [conn2],
+  )).rows[0];
+  if (
+    staleRunAfter.status !== 'failed'
+    || staleRunAfter.error_summary !== 'gen-bumped'
+    || conn2After.config_generation !== 2
+    || conn2After.sync_status !== 'idle'
+    || conn2After.last_error !== null
+  ) {
+    throw new Error(`stale-gen fail_connector_snapshot_run state mismatch: run=${JSON.stringify(staleRunAfter)} conn=${JSON.stringify(conn2After)}`);
+  }
+
   await db.exec(`
     DELETE FROM public.connector_erasure_tombstones WHERE org_id = '16575-org';
     DELETE FROM public.connectors WHERE org_id = '16575-org';

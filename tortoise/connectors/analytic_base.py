@@ -30,7 +30,7 @@ import math
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -67,6 +67,9 @@ __all__ = [
     "SnapshotRowRecord",
     "SnapshotRunSpec",
     "StaleConfigGenerationError",
+    "StaleSourceRevisionError",
+    "_effective_event_source_revision",
+    "_parse_run_source_revision",
     "assert_coordinate_admitted",
     "erase_customer_pii",
     "get_analytic_provider",
@@ -133,9 +136,15 @@ _RESERVED_READING_KEYS: frozenset[str] = frozenset({
     "periodStart",
     "periodEnd",
     "observedAt",
+    "lastVerifiedObservedAt",
+    "retractedObservedAt",
     "definitionVersion",
     "admissionScope",
     "snapshotRunId",
+    "retractedByRunId",
+    "retractedReason",
+    "sourceRevision",
+    "lastVerifiedSourceRevision",
     "revision",
     "payloadHash",
     "status",
@@ -146,6 +155,7 @@ _RESERVED_READING_KEYS: frozenset[str] = frozenset({
     "aboutEvent",
     "sourceUrl",
     "sourceKind",
+    "props",
 })
 
 _CAMEL_BOUNDARY_1 = re.compile(r"([a-z0-9])([A-Z])")
@@ -169,6 +179,487 @@ _ALLOWED_PII_TREE_TYPES = (
 
 class StaleConfigGenerationError(RuntimeError):
     """A worker acting on an old ``connectors.config_generation`` was refused."""
+
+
+class StaleSourceRevisionError(RuntimeError):
+    """A fenced analytic write was refused because a newer source revision exists."""
+
+
+_RUN_SR_SUFFIX_RE = re.compile(r"\|sr=([1-9][0-9]*)\Z")
+
+
+def _positive_exact_int(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        return 0
+    return value
+
+
+def _parse_run_source_revision(run_id: object) -> int:
+    if not isinstance(run_id, str) or not run_id:
+        return 0
+    match = _RUN_SR_SUFFIX_RE.search(run_id)
+    if not match:
+        return 0
+    try:
+        val = int(match.group(1))
+    except ValueError:
+        return 0
+    return val if val >= 1 else 0
+
+
+def _effective_event_source_revision(props: Mapping[str, Any] | None) -> int:
+    """Return the highest positive source revision carried by an Event property map."""
+    if not isinstance(props, Mapping):
+        return 0
+    return max(
+        _positive_exact_int(props.get("sourceRevision")),
+        _positive_exact_int(props.get("lastVerifiedSourceRevision")),
+        _parse_run_source_revision(props.get("snapshotRunId")),
+        _parse_run_source_revision(props.get("retractedByRunId")),
+    )
+
+
+_UNIX_EPOCH_UTC = datetime(1970, 1, 1, tzinfo=UTC)
+_STRICT_ISO_UTC_RE = re.compile(
+    r"^(?P<y>\d{4})-(?P<m>\d{2})-(?P<d>\d{2})"
+    r"[Tt ](?P<hh>\d{2}):(?P<mi>\d{2})"
+    r"(?::(?P<ss>\d{2})(?:\.(?P<frac>\d+))?)?"
+    r"(?P<tz>[Zz]|[+-](?P<tzh>\d{2})(?::(?P<tzm_c>\d{2})(?::(?P<tzs_c>\d{2}))?|(?P<tzm_p>\d{2})(?P<tzs_p>\d{2})?)?)?$",
+    re.ASCII,
+)
+
+
+def _parse_strict_iso_utc(raw: object) -> datetime | None:
+    """Parse ISO-8601 timestamps strictly, matching :func:`_cypher_iso_utc_us_expr`."""
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip(" \t\n\r\x0b\x0c")
+    if not s:
+        return None
+    m = _STRICT_ISO_UTC_RE.match(s)
+    if m is None:
+        return None
+    y, mo, d = int(m.group("y")), int(m.group("m")), int(m.group("d"))
+    hh, mi = int(m.group("hh")), int(m.group("mi"))
+    ss = int(m.group("ss")) if m.group("ss") is not None else 0
+    frac = m.group("frac")
+    us = int((frac + "000000")[:6]) if frac else 0
+    if not (0 <= hh <= 23 and 0 <= mi <= 59 and 0 <= ss <= 59):
+        return None
+    tz = m.group("tz") or ""
+    offset_s = 0
+    if tz and tz not in ("Z", "z"):
+        tzh = int(m.group("tzh"))
+        tzm_raw = m.group("tzm_c") if m.group("tzm_c") is not None else m.group("tzm_p")
+        tzs_raw = m.group("tzs_c") if m.group("tzs_c") is not None else m.group("tzs_p")
+        tzm = int(tzm_raw) if tzm_raw is not None else 0
+        tzs = int(tzs_raw) if tzs_raw is not None else 0
+        if not (0 <= tzh <= 23 and 0 <= tzm <= 59 and 0 <= tzs <= 59):
+            return None
+        sign = -1 if tz.startswith("-") else 1
+        offset_s = sign * (tzh * 3600 + tzm * 60 + tzs)
+    try:
+        dt = datetime(y, mo, d, hh, mi, ss, us, tzinfo=UTC) - timedelta(seconds=offset_s)
+    except (ValueError, OverflowError):
+        return None
+    return dt
+
+
+def _iso_utc_us(raw: object) -> int | None:
+    """Parse an ISO-8601 timestamp into integer UTC microseconds since Unix epoch."""
+    dt = _parse_strict_iso_utc(raw)
+    if dt is None:
+        return None
+    delta = dt - _UNIX_EPOCH_UTC
+    return (delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds
+
+
+def _cypher_let(var: str, expr: str, body: str) -> str:
+    return f"[{var} IN [{expr}] | {body}][0]"
+
+
+def _cypher_run_sr_expr(prop: str) -> str:
+    return _cypher_let(
+        "_rs",
+        f"CASE WHEN {prop} IS NULL THEN '' ELSE toString({prop}) END",
+        _cypher_let(
+            "_ps",
+            "split(_rs, '|sr=')",
+            _cypher_let(
+                "_ls",
+                "_ps[size(_ps) - 1]",
+                _cypher_let(
+                    "_li",
+                    "toInteger(_ls)",
+                    "CASE WHEN _rs <> '' AND _rs CONTAINS '|sr=' "
+                    "AND size(_ps) >= 2 AND size(_ls) > 0 "
+                    "AND left(_ls, 1) IN ['1','2','3','4','5','6','7','8','9'] "
+                    "AND toString(_li) = _ls AND _li >= 1 "
+                    "THEN _li ELSE 0 END",
+                ),
+            ),
+        ),
+    )
+
+
+def _cypher_pos_int_expr(prop: str) -> str:
+    return _cypher_let(
+        "_pi",
+        f"toInteger({prop})",
+        f"CASE WHEN {prop} IS NOT NULL AND {prop} <> true AND {prop} <> false "
+        f"AND _pi = {prop} AND NOT (toString({prop}) CONTAINS '.') "
+        f"AND NOT (toString({prop}) CONTAINS 'e') AND NOT (toString({prop}) CONTAINS 'E') "
+        "AND _pi >= 1 THEN _pi ELSE 0 END",
+    )
+
+
+def _cypher_effective_event_source_revision(alias: str = "n") -> str:
+    """OpenCypher expression matching :func:`_effective_event_source_revision` (no regex)."""
+    r1 = _cypher_pos_int_expr(f"{alias}.sourceRevision")
+    r2 = _cypher_pos_int_expr(f"{alias}.lastVerifiedSourceRevision")
+    r3 = _cypher_run_sr_expr(f"{alias}.snapshotRunId")
+    r4 = _cypher_run_sr_expr(f"{alias}.retractedByRunId")
+    return f"reduce(_mx = 0, _rv IN [{r1}, {r2}, {r3}, {r4}] | CASE WHEN _rv > _mx THEN _rv ELSE _mx END)"
+
+
+def _cypher_event_not_terminal(alias: str) -> str:
+    """OpenCypher predicate: Event is non-terminal on both ``status`` and ``eventStatus``."""
+    from tortoise.live import TERMINAL_EXCLUDED_STATUSES, _terminal_excluded
+
+    ev_st_chain = " AND ".join(
+        f"{alias}.eventStatus <> '{s}'" for s in sorted(TERMINAL_EXCLUDED_STATUSES)
+    )
+    return f"({_terminal_excluded(f'{alias}.status')} AND ({alias}.eventStatus IS NULL OR ({ev_st_chain})))"
+
+
+def _build_atomic_event_monotonic_cypher(
+    alias: str,
+    props_map: Mapping[str, Any],
+    *,
+    is_replay: bool,
+    allow_zero_in_eff_stale: bool,
+) -> tuple[str, list[str], dict[str, Any]]:
+    """Build single-statement atomic monotonicity WITH/SET clauses and params for an Event node."""
+    from tortoise.live import TERMINAL_EXCLUDED_STATUSES, is_terminal_status
+
+    obs_keys = ("observedAt", "lastVerifiedObservedAt", "retractedObservedAt")
+    rev_keys = ("sourceRevision", "lastVerifiedSourceRevision")
+    run_keys = ("snapshotRunId", "retractedByRunId")
+    in_eff = _effective_event_source_revision(props_map)
+    in_term = bool(
+        is_terminal_status(
+            props_map.get("status"),
+            bool(props_map.get("outdated")),
+            is_closed=props_map.get("isClosed"),
+            stage_slot=props_map.get("pipelineSlot"),
+        )
+        or is_terminal_status(
+            props_map.get("eventStatus"),
+            False,
+            is_closed=props_map.get("isClosed"),
+            stage_slot=props_map.get("pipelineSlot"),
+        )
+        or props_map.get("supersededBy")
+    )
+    in_status_term = bool(
+        "status" in props_map
+        and is_terminal_status(props_map.get("status"), False, is_closed=None, stage_slot=None)
+    )
+    in_ev_status_term = bool(
+        "eventStatus" in props_map
+        and is_terminal_status(props_map.get("eventStatus"), False, is_closed=None, stage_slot=None)
+    )
+    has_mono_key = any(k in props_map for k in (*obs_keys, *rev_keys, *run_keys))
+    in_has_analytic = bool(props_map.get("snapshotCoordinate") or has_mono_key)
+
+    ev_st_chain = " AND ".join(
+        f"{alias}.eventStatus <> '{s}'" for s in sorted(TERMINAL_EXCLUDED_STATUSES)
+    )
+    cur_is_analytic = (
+        f"({alias}.snapshotCoordinate IS NOT NULL "
+        + " ".join(f"OR {alias}.{k} IS NOT NULL" for k in (*obs_keys, *rev_keys, *run_keys))
+        + " OR $__in_has_analytic)"
+    )
+    cur_term_expr = (
+        f"((NOT ({_cypher_event_not_terminal(alias)})) OR coalesce({alias}.supersededBy, '') <> '')"
+    )
+    cur_ev_st_term_expr = f"({alias}.eventStatus IS NOT NULL AND NOT ({ev_st_chain}))"
+    cur_eff_expr = _cypher_effective_event_source_revision(alias)
+    stale_expr = (
+        "(_cur_eff > 0 AND $__in_eff < _cur_eff)"
+        if allow_zero_in_eff_stale
+        else "(_cur_eff > 0 AND $__in_eff > 0 AND $__in_eff < _cur_eff)"
+    )
+    with_clause = (
+        f"WITH {alias}, "
+        f"({cur_is_analytic}) AS _is_analytic, "
+        f"({cur_term_expr}) AS _cur_term, "
+        f"({cur_ev_st_term_expr}) AS _cur_ev_status_term, "
+        f"({cur_eff_expr}) AS _cur_eff "
+        f"WITH {alias}, _cur_term, _cur_ev_status_term, "
+        "(_is_analytic AND ($__is_replay OR $__has_mono_key OR _cur_eff > 0 OR $__in_eff > 0)) AS _guard_active, "
+        f"({stale_expr}) AS _stale_rev "
+        f"WITH {alias}, _cur_term, _cur_ev_status_term, _guard_active, "
+        "((NOT _guard_active) OR ((NOT (_cur_term AND NOT $__in_term)) AND NOT _stale_rev)) AS _allow_full "
+    )
+
+    params: dict[str, Any] = {
+        "__is_replay": bool(is_replay),
+        "__has_mono_key": has_mono_key,
+        "__in_has_analytic": in_has_analytic,
+        "__in_eff": in_eff,
+        "__in_term": in_term,
+        "__in_status_term": in_status_term,
+        "__in_ev_status_term": in_ev_status_term,
+    }
+    plain_props: dict[str, Any] = {}
+    set_clauses: list[str] = []
+
+    for k, v in props_map.items():
+        if k in obs_keys:
+            pk = f"__m_obs_{k}"
+            if v is None:
+                set_clauses.append(
+                    f"{alias}.{k} = CASE WHEN NOT _guard_active THEN NULL ELSE {alias}.{k} END"
+                )
+            else:
+                params[pk] = v
+                in_us = _iso_utc_us(v)
+                if in_us is None:
+                    set_clauses.append(
+                        f"{alias}.{k} = CASE WHEN NOT _guard_active OR {alias}.{k} IS NULL "
+                        f"THEN ${pk} ELSE {alias}.{k} END"
+                    )
+                else:
+                    pk_us = f"__m_obs_us_{k}"
+                    params[pk_us] = in_us
+                    ex_us_expr = _cypher_iso_utc_us_expr(f"{alias}.{k}")
+                    set_clauses.append(
+                        f"{alias}.{k} = CASE WHEN NOT _guard_active OR {alias}.{k} IS NULL "
+                        f"OR ({ex_us_expr}) IS NULL OR ${pk_us} > ({ex_us_expr}) "
+                        f"THEN ${pk} ELSE {alias}.{k} END"
+                    )
+        elif k in rev_keys:
+            pk = f"__m_rev_{k}"
+            params[pk] = v
+            ex_int_expr = _cypher_pos_int_expr(f"{alias}.{k}")
+            if isinstance(v, int) and not isinstance(v, bool) and v > 0:
+                set_clauses.append(
+                    f"{alias}.{k} = CASE WHEN _allow_full AND ((NOT _guard_active) "
+                    f"OR ({ex_int_expr}) = 0 OR ${pk} > ({ex_int_expr})) "
+                    f"THEN ${pk} ELSE {alias}.{k} END"
+                )
+            else:
+                set_clauses.append(
+                    f"{alias}.{k} = CASE WHEN _allow_full AND ((NOT _guard_active) "
+                    f"OR ({ex_int_expr}) = 0) THEN ${pk} ELSE {alias}.{k} END"
+                )
+        elif k in run_keys:
+            pk = f"__m_run_{k}"
+            pk_sr = f"__m_run_sr_{k}"
+            params[pk] = v
+            params[pk_sr] = _parse_run_source_revision(v)
+            ex_sr_expr = _cypher_run_sr_expr(f"{alias}.{k}")
+            set_clauses.append(
+                f"{alias}.{k} = CASE WHEN _allow_full AND ((NOT _guard_active) "
+                f"OR NOT (({ex_sr_expr}) > 0 AND ${pk_sr} < ({ex_sr_expr}))) "
+                f"THEN ${pk} ELSE {alias}.{k} END"
+            )
+        elif k == "status":
+            params["__in_status"] = v
+            set_clauses.append(
+                f"{alias}.status = CASE WHEN _allow_full AND ((NOT _guard_active) "
+                f"OR (NOT _cur_term) OR $__in_status_term) THEN $__in_status ELSE {alias}.status END"
+            )
+        elif k == "eventStatus":
+            params["__in_ev_status"] = v
+            set_clauses.append(
+                f"{alias}.eventStatus = CASE WHEN _allow_full AND ((NOT _guard_active) "
+                f"OR (NOT _cur_ev_status_term) OR $__in_ev_status_term) "
+                f"THEN $__in_ev_status ELSE {alias}.eventStatus END"
+            )
+        else:
+            plain_props[k] = v
+
+    if plain_props:
+        for idx, (k, v) in enumerate(plain_props.items()):
+            pk = f"__m_p_{idx}"
+            params[pk] = v
+            safe_k = (
+                k
+                if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k)
+                else f"`{k.replace('`', '``')}`"
+            )
+            set_clauses.append(
+                f"{alias}.{safe_k} = CASE WHEN _allow_full THEN ${pk} ELSE {alias}.{safe_k} END"
+            )
+    return with_clause, set_clauses, params
+
+
+def _cypher_iso_utc_us_expr(prop: str) -> str:
+    """OpenCypher Howard Hinnant UTC-microsecond parser matching :func:`_iso_utc_us` (no regex/datetime())."""
+    body = _cypher_let(
+        "_y", "coalesce(toInteger(substring(_s, 0, 4)), 0)",
+        _cypher_let(
+            "_m", "coalesce(toInteger(substring(_s, 5, 2)), 0)",
+            _cypher_let(
+                "_d", "coalesce(toInteger(substring(_s, 8, 2)), 0)",
+                _cypher_let(
+                    "_hh", "coalesce(toInteger(substring(_s, 11, 2)), -1)",
+                    _cypher_let(
+                        "_mi", "coalesce(toInteger(substring(_s, 14, 2)), -1)",
+                        _cypher_let(
+                            "_tl", "substring(_s, 16)",
+                            _cypher_let(
+                                "_hs", "left(_tl, 1) = ':'",
+                                _cypher_let(
+                                    "_ss", "CASE WHEN _hs THEN coalesce(toInteger(substring(_tl, 1, 2)), -1) ELSE 0 END",
+                                    _cypher_let(
+                                        "_as", "CASE WHEN _hs THEN substring(_tl, 3) ELSE _tl END",
+                                        _cypher_let(
+                                            "_hd", "left(_as, 1) = '.'",
+                                            _cypher_let(
+                                                "_nd", "substring(_as, 1)",
+                                                _cypher_let(
+                                                    "_fl",
+                                                    "size(split(replace(replace(replace(_nd, 'z', 'Z'), '+', 'Z'), '-', 'Z'), 'Z')[0])",
+                                                    _cypher_let(
+                                                        "_fs", "substring(_nd, 0, _fl)",
+                                                        _cypher_let(
+                                                            "_us",
+                                                            "CASE WHEN _hd THEN (CASE WHEN _hs AND _fl >= 1 AND reduce(_fok = true, _fi IN range(0, _fl - 1) | "
+                                                            "_fok AND substring(_fs, _fi, 1) IN ['0','1','2','3','4','5','6','7','8','9']) "
+                                                            "THEN toInteger(left(_fs + '000000', 6)) ELSE -1 END) ELSE 0 END",
+                                                            _cypher_let(
+                                                                "_tzp", "CASE WHEN _hd THEN substring(_nd, _fl) ELSE _as END",
+                                                                _cypher_let(
+                                                                    "_tzs", "left(_tzp, 1)",
+                                                                    _cypher_let(
+                                                                        "_tzb", "substring(_tzp, 1)",
+                                                                        _cypher_let(
+                                                                            "_tzh", "coalesce(toInteger(substring(_tzb, 0, 2)), -1)",
+                                                                            _cypher_let(
+                                                                                "_tzms",
+                                                                                "CASE WHEN size(_tzb) = 2 THEN '00' "
+                                                                                "WHEN size(_tzb) IN [5, 8] AND substring(_tzb, 2, 1) = ':' "
+                                                                                "THEN substring(_tzb, 3, 2) "
+                                                                                "WHEN size(_tzb) IN [4, 6] THEN substring(_tzb, 2, 2) "
+                                                                                "ELSE '' END",
+                                                                                _cypher_let(
+                                                                                    "_tzm", "coalesce(toInteger(_tzms), -1)",
+                                                                                    _cypher_let(
+                                                                                        "_tzss",
+                                                                                        "CASE WHEN size(_tzb) = 8 AND substring(_tzb, 2, 1) = ':' AND substring(_tzb, 5, 1) = ':' "
+                                                                                        "THEN substring(_tzb, 6, 2) "
+                                                                                        "WHEN size(_tzb) = 6 THEN substring(_tzb, 4, 2) "
+                                                                                        "ELSE '00' END",
+                                                                                        _cypher_let(
+                                                                                            "_tzsec", "coalesce(toInteger(_tzss), -1)",
+                                                                                            _cypher_let(
+                                                                                                "_tzo",
+                                                                                                "CASE WHEN _tzp = '' OR _tzp IN ['Z','z'] THEN 0 "
+                                                                                                "WHEN (_tzs IN ['+','-']) "
+                                                                                                "AND (size(_tzb) = 2 "
+                                                                                                "OR (size(_tzb) = 4) "
+                                                                                                "OR (size(_tzb) = 5 AND substring(_tzb, 2, 1) = ':') "
+                                                                                                "OR (size(_tzb) = 6) "
+                                                                                                "OR (size(_tzb) = 8 AND substring(_tzb, 2, 1) = ':' AND substring(_tzb, 5, 1) = ':')) "
+                                                                                                "AND _tzh >= 0 AND _tzh <= 23 AND _tzm >= 0 AND _tzm <= 59 AND _tzsec >= 0 AND _tzsec <= 59 "
+                                                                                                "AND toString(100 + _tzh) = '1' + substring(_tzb, 0, 2) "
+                                                                                                "AND toString(100 + _tzm) = '1' + _tzms "
+                                                                                                "AND toString(100 + _tzsec) = '1' + _tzss "
+                                                                                                "THEN (CASE WHEN _tzs = '-' THEN -1 ELSE 1 END) * (_tzh * 3600 + _tzm * 60 + _tzsec) "
+                                                                                                "ELSE NULL END",
+                                                                                        _cypher_let(
+                                                                                            "_lp", "((_y % 4 = 0 AND _y % 100 <> 0) OR _y % 400 = 0)",
+                                                                                            _cypher_let(
+                                                                                                "_dok",
+                                                                                                "((_m IN [1,3,5,7,8,10,12] AND _d <= 31) "
+                                                                                                "OR (_m IN [4,6,9,11] AND _d <= 30) "
+                                                                                                "OR (_m = 2 AND _d <= CASE WHEN _lp THEN 29 ELSE 28 END))",
+                                                                                                _cypher_let(
+                                                                                                    "_y2", "CASE WHEN _m <= 2 THEN _y - 1 ELSE _y END",
+                                                                                                    _cypher_let(
+                                                                                                        "_era", "_y2 / 400",
+                                                                                                        _cypher_let(
+                                                                                                            "_yoe", "_y2 - _era * 400",
+                                                                                                            _cypher_let(
+                                                                                                                "_mp", "CASE WHEN _m > 2 THEN _m - 3 ELSE _m + 9 END",
+                                                                                                                _cypher_let(
+                                                                                                                    "_doy", "(153 * _mp + 2) / 5 + _d - 1",
+                                                                                                                    _cypher_let(
+                                                                                                                        "_doe", "_yoe * 365 + _yoe / 4 - _yoe / 100 + _doy",
+                                                                                                                        _cypher_let(
+                                                                                                                            "_days", "_era * 146097 + _doe - 719468",
+                                                                                                                            _cypher_let(
+                                                                                                                                "_ts_us", "((_days * 86400 + _hh * 3600 + _mi * 60 + _ss - _tzo) * 1000000 + _us)",
+                                                                                                                                "CASE WHEN size(_s) >= 16 "
+                                                                                                                                "AND substring(_s, 4, 1) = '-' AND substring(_s, 7, 1) = '-' "
+                                                                                                                                "AND substring(_s, 10, 1) IN ['T','t',' '] AND substring(_s, 13, 1) = ':' "
+                                                                                                                                "AND _y >= 1 AND _y <= 9999 AND _m >= 1 AND _m <= 12 AND _d >= 1 AND _dok "
+                                                                                                                                "AND _hh >= 0 AND _hh <= 23 AND _mi >= 0 AND _mi <= 59 AND _ss >= 0 AND _ss <= 59 "
+                                                                                                                                "AND toString(10000 + _y) = '1' + substring(_s, 0, 4) "
+                                                                                                                                "AND toString(100 + _m) = '1' + substring(_s, 5, 2) "
+                                                                                                                                "AND toString(100 + _d) = '1' + substring(_s, 8, 2) "
+                                                                                                                                "AND toString(100 + _hh) = '1' + substring(_s, 11, 2) "
+                                                                                                                                "AND toString(100 + _mi) = '1' + substring(_s, 14, 2) "
+                                                                                                                                "AND _us >= 0 AND _tzo IS NOT NULL "
+                                                                                                                                "AND (NOT _hs OR (size(_tl) >= 3 AND toString(100 + _ss) = '1' + substring(_tl, 1, 2))) "
+                                                                                                                                "AND _ts_us >= -62135596800000000 AND _ts_us <= 253402300799999999 "
+                                                                                                                                "THEN _ts_us "
+                                                                                                                                "ELSE NULL END",
+                                                                                                                            ),
+                                                                                                                                ),
+                                                                                                                            ),
+                                                                                                                        ),
+                                                                                                                    ),
+                                                                                                                ),
+                                                                                                            ),
+                                                                                                        ),
+                                                                                                    ),
+                                                                                                ),
+                                                                                            ),
+                                                                                        ),
+                                                                                    ),
+                                                                                ),
+                                                                            ),
+                                                                        ),
+                                                                    ),
+                                                                ),
+                                                            ),
+                                                        ),
+                                                    ),
+                                                ),
+                                            ),
+                                        ),
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    )
+    _ascii_ws = "[' ', '\\t', '\\n', '\\r', '\x0b', '\x0c']"
+    _stripped = _cypher_let(
+        "_raw",
+        f"CASE WHEN {prop} IS NULL THEN '' ELSE toString({prop}) END",
+        _cypher_let(
+            "_nzi",
+            f"CASE WHEN size(_raw) = 0 THEN [] ELSE [_i IN range(0, size(_raw) - 1) WHERE NOT (substring(_raw, _i, 1) IN {_ascii_ws})] END",
+            _cypher_let(
+                "_st",
+                "coalesce(_nzi[0], 0)",
+                _cypher_let(
+                    "_en",
+                    "coalesce(_nzi[size(_nzi) - 1], -1)",
+                    "CASE WHEN size(_nzi) = 0 THEN '' ELSE substring(_raw, _st, _en - _st + 1) END",
+                ),
+            ),
+        ),
+    )
+    return _cypher_let("_s", _stripped, body)
 
 
 class PiiInSnapshotError(ValueError):
@@ -205,6 +696,12 @@ class IncompleteFeedProjectionError(WriteNotLandedError):
 
 
 # ── value objects ───────────────────────────────────────────────────────────
+
+def _require_exact_positive_int(value: Any, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"{name} must be a positive exact int, got {value!r}")
+    return value
+
 
 def _validate_reading_value_props(value_props: Mapping[str, Any]) -> None:
     """Enforce a single unambiguous value shape and protect reserved props."""
@@ -287,6 +784,9 @@ class SnapshotRunSpec:
     definition_version: str = "v1"
     watermark_cursor_snapshot: dict | None = None
 
+    def __post_init__(self) -> None:
+        _require_exact_positive_int(self.config_generation, "config_generation")
+
 
 @dataclass(frozen=True)
 class SnapshotRowRecord:
@@ -366,6 +866,10 @@ class SnapshotKey:
     definition_version: str = "v1"
     logical_source_key: str | None = None
     config_generation: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.config_generation is not None:
+            _require_exact_positive_int(self.config_generation, "config_generation")
 
     def logical_binding(self) -> str:
         return self.logical_source_key or self.connector_id
@@ -944,7 +1448,7 @@ class AnalyticFeedStore:
         if row is None:
             return None
         generation = row.get("config_generation")
-        return int(generation) if generation is not None else None
+        return _require_exact_positive_int(generation, "config_generation") if generation is not None else None
 
     def _refuse_stale(self, *, org_id: str, connector_id: str,
                       expected: int | None, actual: int | None) -> None:
@@ -953,12 +1457,15 @@ class AnalyticFeedStore:
                 f"connector {connector_id!r} in org {org_id!r} carries no "
                 "config_generation, so a stale worker cannot be distinguished "
                 "from a current one — refusing the write")
-        if expected is not None and int(expected) != int(actual):
-            raise StaleConfigGenerationError(
-                f"connector {connector_id!r} in org {org_id!r} is at "
-                f"config_generation {actual}, but this worker started at "
-                f"{expected} — refusing the write so a stale pass cannot "
-                "advance the cursor over a newer configuration")
+        actual_int = _require_exact_positive_int(actual, "actual_config_generation")
+        if expected is not None:
+            expected_int = _require_exact_positive_int(expected, "expected_config_generation")
+            if expected_int != actual_int:
+                raise StaleConfigGenerationError(
+                    f"connector {connector_id!r} in org {org_id!r} is at "
+                    f"config_generation {actual_int}, but this worker started at "
+                    f"{expected_int} — refusing the write so a stale pass cannot "
+                    "advance the cursor over a newer configuration")
 
     def begin_run(self, spec: SnapshotRunSpec) -> str:
         """Verify the fence and cursor PII rules, then record a ``running`` run."""
@@ -1093,13 +1600,16 @@ class AnalyticFeedStore:
                 f"refusing to commit run {run_id!r} for connector "
                 f"{connector_id!r} in org {org_id!r} — no config_generation "
                 "was supplied")
+        expected_config_generation = _require_exact_positive_int(
+            expected_config_generation, "expected_config_generation"
+        )
         _refuse_pii_in_cursor(new_cursor)
         result = sc.snapshot_run_complete(
             self.cp,
             run_id=run_id,
             org_id=org_id,
             connector_id=connector_id,
-            expected_config_generation=int(expected_config_generation),
+            expected_config_generation=expected_config_generation,
             new_cursor=dict(new_cursor) if new_cursor is not None else None,
         )
         reason = result.get("reason")
@@ -1127,17 +1637,22 @@ class AnalyticFeedStore:
         if expected_config_generation is None:
             row = self._current_connector(org_id, connector_id)
             if row is not None and row.get("config_generation") is not None:
-                expected_config_generation = int(row["config_generation"])
+                expected_config_generation = _require_exact_positive_int(
+                    row["config_generation"], "config_generation"
+                )
         if expected_config_generation is None:
             raise StaleConfigGenerationError(
                 f"refusing fail_run for {connector_id!r} in org {org_id!r} "
                 "without config_generation")
+        expected_config_generation = _require_exact_positive_int(
+            expected_config_generation, "expected_config_generation"
+        )
         result = sc.snapshot_run_fail(
             self.cp,
             run_id=run_id,
             org_id=org_id,
             connector_id=connector_id,
-            expected_config_generation=int(expected_config_generation),
+            expected_config_generation=expected_config_generation,
             error=error_msg,
         )
         reason = result.get("reason")
@@ -1279,7 +1794,7 @@ def _find_live_event_by_origin_key(sdk: Any, origin_key: str) -> str | None:
     """The newest LIVE ``:Event`` carrying ``originKey == origin_key``, or ``None``."""
     rows = sdk._get_proj().g.ro_query(
         "MATCH (e:Event) WHERE e.originKey = $value "
-        f"AND {_terminal_excluded('e.status')} "
+        f"AND {_cypher_event_not_terminal('e')} "
         "AND (e.supersededBy IS NULL OR e.supersededBy = '') "
         "RETURN e.id ORDER BY id(e) DESC LIMIT 1",
         params={"value": origin_key},
@@ -1680,6 +2195,8 @@ class AnalyticFeedConnector:
         self.sdk = sdk
         self.org_id = org_id
         self.connector_id = connector_id
+        if expected_generation is not None:
+            _require_exact_positive_int(expected_generation, "expected_generation")
         self.expected_generation = expected_generation
         self._logical_source_key = logical_source_key
         self._store = AnalyticFeedStore(cp)
@@ -1705,10 +2222,12 @@ class AnalyticFeedConnector:
 
     def assert_generation_current(self) -> None:
         """Refresh the fence from the control plane and refuse if it moved."""
+        if self.expected_generation is not None:
+            _require_exact_positive_int(self.expected_generation, "expected_generation")
         row = sc.connector_by_id(self.cp, self.org_id, self.connector_id)
         actual = None
         if row is not None and row.get("config_generation") is not None:
-            actual = int(row["config_generation"])
+            actual = _require_exact_positive_int(row["config_generation"], "config_generation")
         self._store._refuse_stale(
             org_id=self.org_id,
             connector_id=self.connector_id,
@@ -1724,7 +2243,7 @@ class AnalyticFeedConnector:
             raise StaleConfigGenerationError(
                 f"connector {self.connector_id!r} in org {self.org_id!r} "
                 "carries no config_generation — refusing to write")
-        return int(self.expected_generation)
+        return _require_exact_positive_int(self.expected_generation, "expected_generation")
 
     def admit_coordinate(self, external_coordinate: str) -> bool:
         """Check coordinate PII shape and durable tombstones at admission."""
@@ -1852,71 +2371,270 @@ class AnalyticFeedConnector:
             },
         }
 
+    def _before_reconcile_chain(self, coordinate: str) -> None:
+        """Hook invoked before mutating live reading chains during reconciliation."""
+        del coordinate
+
+    def _before_create_reading_event(
+        self,
+        *,
+        reading: AnalyticReading,
+        snapshot_run_id: str,
+        revision: int,
+        supersedes_event_id: str | None,
+    ) -> None:
+        """Hook invoked immediately before creating a reading Event (after Source upsert)."""
+        del reading, snapshot_run_id, revision, supersedes_event_id
+
+    def _after_create_reading_event(
+        self,
+        *,
+        event_id: str,
+        reading: AnalyticReading,
+        snapshot_run_id: str,
+        revision: int,
+        supersedes_event_id: str | None,
+    ) -> None:
+        """Hook invoked immediately after creating a reading Event; raise to compensate."""
+        del event_id, reading, snapshot_run_id, revision, supersedes_event_id
+
+    def _fencing_revision_for_run(self, snapshot_run_id: str) -> int:
+        return _parse_run_source_revision(snapshot_run_id)
+
+    def _active_write_fence(self) -> Callable[[], None] | None:
+        return None
+
+    def _retire_stale_orphan_reading(self, orphan_event_id: str, *, reason: str) -> None:
+        ws: list[Any] = []
+        rs: list[Any] = []
+        with _strict_write_scope(ws, rs):
+            self.sdk.update_knowledge(
+                orphan_event_id,
+                status="retracted",
+                retractedReason=reason,
+            )
+        _assert_write_landed(
+            ws,
+            rs,
+            entity_id=orphan_event_id,
+            operation="retire_stale_orphan_reading",
+            require_non_empty=_has_durable_store(self.sdk),
+        )
+
+    def _fenced_update_event(
+        self,
+        event_id: str,
+        *,
+        coordinate: str,
+        fencing_rev: int,
+        fencing_mode: str = "strict_lt",
+        successor_id: str | None = None,
+        expected_snapshot_run_id: str | None = None,
+        use_active_fence: bool = True,
+        operation: str,
+        props: Mapping[str, Any],
+    ) -> None:
+        if not hasattr(self.sdk, "_fenced_update_event"):
+            raise RuntimeError("sdk lacks _fenced_update_event for fenced analytic write")
+        extra_kw: dict[str, Any] = {}
+        if expected_snapshot_run_id is not None:
+            extra_kw["expected_snapshot_run_id"] = expected_snapshot_run_id
+        ws: list[Any] = []
+        rs: list[Any] = []
+        with _strict_write_scope(ws, rs):
+            self.sdk._fenced_update_event(
+                event_id,
+                fencing_coordinate=coordinate,
+                fencing_revision=fencing_rev,
+                fencing_mode=fencing_mode,
+                successor_id=successor_id,
+                fencing_check=self._active_write_fence() if use_active_fence else None,
+                **extra_kw,
+                **dict(props),
+            )
+        _assert_write_landed(
+            ws,
+            rs,
+            entity_id=event_id,
+            operation=operation,
+            require_non_empty=_has_durable_store(self.sdk),
+        )
+
     def _live_reading_props(
         self, coordinate: str, *, reconcile_chain: bool = False,
     ) -> dict | None:
         rows = self.sdk._get_proj().g.ro_query(
             "MATCH (e:Event) WHERE e.snapshotCoordinate = $coord "
-            f"AND {_terminal_excluded('e.status')} "
+            f"AND {_cypher_event_not_terminal('e')} "
             "AND (e.supersededBy IS NULL OR e.supersededBy = '') "
             "RETURN properties(e) ORDER BY id(e) DESC LIMIT 10",
             params={"coord": coordinate},
         ).result_set
         live_list = [dict(r[0]) for r in rows if r and isinstance(r[0], Mapping)]
+        all_by_id: dict[str, dict] = {}
+        if hasattr(self.sdk, "_analytic_coord_events_snapshot"):
+            snap_events = list(self.sdk._analytic_coord_events_snapshot(coordinate))
+            by_id_live = {
+                str(p.get("id") or p.get("eventId") or ""): p
+                for p in live_list
+                if p.get("id") or p.get("eventId")
+            }
+            for ev in snap_events:
+                ev_id = str(ev.get("id") or ev.get("eventId") or "")
+                if not ev_id:
+                    continue
+                d = dict(ev)
+                d.setdefault("id", ev_id)
+                all_by_id[ev_id] = d
+                if not self._is_event_live(ev):
+                    by_id_live.pop(ev_id, None)
+                else:
+                    by_id_live[ev_id] = d
+            live_list = list(by_id_live.values())
         if not live_list:
             return None
         if len(live_list) == 1:
             single = live_list[0]
-            if reconcile_chain and isinstance(single.get("supersedesEventId"), str) and single["supersedesEventId"]:
+            if isinstance(single.get("supersedesEventId"), str) and single["supersedesEventId"]:
                 pred_id = single["supersedesEventId"]
-                pred_props = self._event_props_by_id(pred_id)
-                if pred_props is not None and self._is_event_live(pred_props):
-                    self._retire_predecessor_reading(pred_id, str(single["id"]))
+                pred_props = self._event_props_durable_by_id(pred_id, coordinate=coordinate)
+                if (
+                    pred_props is not None
+                    and str(pred_props.get("snapshotCoordinate") or "") == coordinate
+                    and self._is_event_live(pred_props)
+                ):
+                    pred_sr = _effective_event_source_revision(pred_props)
+                    single_sr = _effective_event_source_revision(single)
+                    if pred_sr > 0 and pred_sr == single_sr:
+                        raise IncompleteFeedProjectionError(
+                            f"ambiguous live readings (tied positive revision {single_sr}) for coordinate {coordinate!r}",
+                            operation="resolve_live_reading",
+                            target_id=coordinate,
+                            reason="ambiguous_live_readings",
+                        )
+                    if reconcile_chain:
+                        self._before_reconcile_chain(coordinate)
+                        if pred_sr > single_sr:
+                            self._fenced_update_event(
+                                str(single["id"]),
+                                coordinate=coordinate,
+                                fencing_rev=pred_sr,
+                                fencing_mode="retire_predecessor",
+                                successor_id=pred_id,
+                                operation="retire_stale_orphan_reading",
+                                props={
+                                    "status": "retracted",
+                                    "retractedReason": "stale_superseded_orphan",
+                                },
+                            )
+                            return pred_props
+                        self._retire_predecessor_reading(pred_id, str(single["id"]))
+                    elif pred_sr > single_sr:
+                        return pred_props
             return single
 
-        by_id = {str(p["id"]): p for p in live_list if p.get("id")}
-        pointed_to = {
-            str(p["supersedesEventId"])
-            for p in live_list
-            if isinstance(p.get("supersedesEventId"), str) and p["supersedesEventId"]
-        }
-        heads = [p for p in live_list if str(p.get("id") or "") not in pointed_to]
-        if len(heads) != 1 or not heads[0].get("id"):
-            raise IncompleteFeedProjectionError(
-                f"ambiguous live readings ({len(live_list)}) for coordinate {coordinate!r}",
-                operation="resolve_live_reading",
-                target_id=coordinate,
-                reason="ambiguous_live_readings",
-            )
-        newest = heads[0]
-        newest_id = str(newest["id"])
-        chain_pairs: list[tuple[str, str]] = []
-        visited_ids: set[str] = {newest_id}
-        cur = newest
-        while cur is not None:
-            cur_id = str(cur.get("id") or "")
-            pred_id = cur.get("supersedesEventId")
-            if not isinstance(pred_id, str) or not pred_id or pred_id in visited_ids:
-                break
-            if pred_id in by_id:
-                visited_ids.add(pred_id)
-                chain_pairs.append((pred_id, cur_id))
-                cur = by_id[pred_id]
-            else:
-                break
+        if not hasattr(self.sdk, "_analytic_coord_events_snapshot"):
+            all_rows = self.sdk._get_proj().g.ro_query(
+                "MATCH (e:Event) WHERE e.snapshotCoordinate = $coord RETURN properties(e)",
+                params={"coord": coordinate},
+            ).result_set
+            for r in all_rows or ():
+                if r and isinstance(r[0], Mapping):
+                    ev = dict(r[0])
+                    ev_id = str(ev.get("id") or ev.get("eventId") or "")
+                    if ev_id:
+                        ev.setdefault("id", ev_id)
+                        all_by_id[ev_id] = ev
 
-        unlinked = [p for p in live_list if str(p.get("id") or "") not in visited_ids]
-        if unlinked:
+        live_by_id = {
+            str(p.get("id") or p.get("eventId") or ""): p
+            for p in live_list
+            if p.get("id") or p.get("eventId")
+        }
+        for lid, lprops in live_by_id.items():
+            all_by_id.setdefault(lid, lprops)
+        live_pred: dict[str, str | None] = {}
+        for lid, lprops in live_by_id.items():
+            seen_walk: set[str] = {lid}
+            cur_walk: Mapping[str, Any] = lprops
+            nearest_live: str | None = None
+            while True:
+                pid_raw = cur_walk.get("supersedesEventId")
+                pid = str(pid_raw) if isinstance(pid_raw, str) and pid_raw else ""
+                if not pid or pid in seen_walk:
+                    break
+                seen_walk.add(pid)
+                if pid in live_by_id:
+                    nearest_live = pid
+                    break
+                inter = all_by_id.get(pid)
+                if inter is None:
+                    fetched = self._event_props_durable_by_id(pid, coordinate=coordinate)
+                    if fetched is not None and str(fetched.get("snapshotCoordinate") or "") == coordinate:
+                        inter = fetched
+                        all_by_id[pid] = fetched
+                if inter is None or str(inter.get("snapshotCoordinate") or "") != coordinate:
+                    break
+                cur_walk = inter
+            live_pred[lid] = nearest_live
+
+        pointed_to = {pid for pid in live_pred.values() if pid is not None}
+        heads = [p for lid, p in live_by_id.items() if lid not in pointed_to]
+        if len(heads) != 1 or not (heads[0].get("id") or heads[0].get("eventId")):
             raise IncompleteFeedProjectionError(
                 f"ambiguous live readings ({len(live_list)}) for coordinate {coordinate!r}",
                 operation="resolve_live_reading",
                 target_id=coordinate,
                 reason="ambiguous_live_readings",
             )
-        if reconcile_chain:
-            for pred_id, succ_id in reversed(chain_pairs):
-                self._retire_predecessor_reading(pred_id, succ_id)
-        return newest
+        newest_id = str(heads[0].get("id") or heads[0].get("eventId"))
+        chain_newest_to_oldest: list[str] = []
+        visited_ids: set[str] = set()
+        cur_id: str | None = newest_id
+        while cur_id is not None and cur_id not in visited_ids:
+            visited_ids.add(cur_id)
+            chain_newest_to_oldest.append(cur_id)
+            cur_id = live_pred.get(cur_id)
+        if len(visited_ids) != len(live_by_id):
+            raise IncompleteFeedProjectionError(
+                f"ambiguous live readings ({len(live_list)}) for coordinate {coordinate!r}",
+                operation="resolve_live_reading",
+                target_id=coordinate,
+                reason="ambiguous_live_readings",
+            )
+        chain_oldest_to_newest = list(reversed(chain_newest_to_oldest))
+        chain_revs = [_effective_event_source_revision(live_by_id[cid]) for cid in chain_oldest_to_newest]
+        winner_sr = max(chain_revs)
+        tied_indices = [idx for idx, sr in enumerate(chain_revs) if sr == winner_sr]
+        if winner_sr > 0 and len(tied_indices) > 1:
+            raise IncompleteFeedProjectionError(
+                f"ambiguous live readings (tied positive revision {winner_sr}) for coordinate {coordinate!r}",
+                operation="resolve_live_reading",
+                target_id=coordinate,
+                reason="ambiguous_live_readings",
+            )
+        winner_idx = tied_indices[-1]
+        winner_id = chain_oldest_to_newest[winner_idx]
+        if not reconcile_chain:
+            return live_by_id[winner_id]
+
+        self._before_reconcile_chain(coordinate)
+        for older_id in chain_oldest_to_newest[:winner_idx]:
+            self._retire_predecessor_reading(older_id, winner_id)
+        for newer_id in reversed(chain_oldest_to_newest[winner_idx + 1:]):
+            self._fenced_update_event(
+                newer_id,
+                coordinate=coordinate,
+                fencing_rev=winner_sr,
+                fencing_mode="retire_predecessor",
+                successor_id=winner_id,
+                operation="retire_stale_orphan_reading",
+                props={
+                    "status": "retracted",
+                    "retractedReason": "stale_superseded_orphan",
+                },
+            )
+        return live_by_id[winner_id]
 
     def _event_props_by_id(self, event_id: str) -> dict[str, Any] | None:
         rows = self.sdk._get_proj().g.ro_query(
@@ -1927,14 +2645,37 @@ class AnalyticFeedConnector:
             return dict(rows[0][0])
         return None
 
+    def _event_props_durable_by_id(
+        self, event_id: str, *, coordinate: str = "",
+    ) -> dict[str, Any] | None:
+        if hasattr(self.sdk, "_analytic_coord_events_snapshot"):
+            for ev in self.sdk._analytic_coord_events_snapshot(
+                coordinate, extra_event_ids=(event_id,),
+            ):
+                ev_id = str(ev.get("id") or ev.get("eventId") or "")
+                if ev_id == str(event_id):
+                    d = dict(ev)
+                    d.setdefault("id", ev_id)
+                    return d
+        return self._event_props_by_id(event_id)
+
     @staticmethod
     def _is_event_live(props: Mapping[str, Any]) -> bool:
         st = props.get("status")
-        ended = is_terminal_status(
-            st if isinstance(st, str) else "",
-            bool(props.get("outdated")),
-            is_closed=props.get("isClosed"),
-            stage_slot=props.get("pipelineSlot"),
+        est = props.get("eventStatus")
+        ended = bool(
+            is_terminal_status(
+                st if isinstance(st, str) else "",
+                bool(props.get("outdated")),
+                is_closed=props.get("isClosed"),
+                stage_slot=props.get("pipelineSlot"),
+            )
+            or is_terminal_status(
+                est if isinstance(est, str) else "",
+                False,
+                is_closed=props.get("isClosed"),
+                stage_slot=props.get("pipelineSlot"),
+            )
         )
         return not (ended or bool(props.get("supersededBy")))
 
@@ -1976,9 +2717,102 @@ class AnalyticFeedConnector:
                 return False
         return True
 
+    @staticmethod
+    def _parse_iso_utc_opt(value: Any) -> datetime | None:
+        return _parse_strict_iso_utc(value)
+
+    def _next_unused_event_revision(
+        self,
+        snapshot_key: SnapshotKey,
+        start_revision: int,
+        *,
+        allow_live_coordinate: bool = False,
+        allowed_live_event_id: str | None = None,
+    ) -> int:
+        """Find the first unused ``:revN`` event ID across graph and Postgres record."""
+        coord = snapshot_key.coordinate()
+        rev = max(1, int(start_revision))
+        used_ids: set[str] = set()
+        if hasattr(self.sdk, "_analytic_coord_events_snapshot"):
+            for ev in self.sdk._analytic_coord_events_snapshot(coord):
+                ev_id = str(ev.get("id") or ev.get("eventId") or "")
+                if not ev_id:
+                    continue
+                if self._is_event_live(ev) and (
+                    not allow_live_coordinate
+                    or (allowed_live_event_id is not None and ev_id != allowed_live_event_id)
+                ):
+                    raise StaleSourceRevisionError(
+                        f"concurrent_live_reading_exists:{ev_id}:{coord}"
+                    )
+                used_ids.add(ev_id)
+        while True:
+            cand_id = snapshot_key.event_id(rev)
+            if cand_id not in used_ids:
+                cand_props = self._event_props_durable_by_id(cand_id)
+                if cand_props is None:
+                    return rev
+                if self._is_event_live(cand_props) and (
+                    not allow_live_coordinate
+                    or cand_id != allowed_live_event_id
+                ):
+                    raise StaleSourceRevisionError(
+                        f"concurrent_live_reading_exists:{cand_id}:{coord}"
+                    )
+            rev += 1
+
     def _retire_predecessor_reading(
         self, old_event_id: str, new_event_id: str,
     ) -> None:
+        new_props = self._event_props_durable_by_id(new_event_id)
+        if new_props is None or not self._is_event_live(new_props):
+            raise StaleSourceRevisionError(
+                f"retire_predecessor_missing_successor:{new_event_id}:{old_event_id}"
+            )
+        coord = str(new_props.get("snapshotCoordinate") or "").strip()
+        old_props = self._event_props_durable_by_id(old_event_id, coordinate=coord)
+        if not coord:
+            coord = str((old_props or {}).get("snapshotCoordinate") or "").strip()
+        if (
+            old_props is not None
+            and coord
+            and str(old_props.get("snapshotCoordinate") or "").strip() not in ("", coord)
+        ):
+            raise StaleSourceRevisionError(
+                f"retire_predecessor_coordinate_mismatch:{old_event_id}:{coord}"
+            )
+        old_sr = _effective_event_source_revision(old_props) if old_props is not None else 0
+        fencing_rev = _effective_event_source_revision(new_props)
+        if old_sr > 0 and fencing_rev <= old_sr:
+            raise StaleSourceRevisionError(
+                f"stale_predecessor_retire:{fencing_rev}<={old_sr}:{old_event_id}"
+            )
+        if hasattr(self.sdk, "_fenced_update_event"):
+            if not coord:
+                raise StaleSourceRevisionError(
+                    f"retire_predecessor_missing_coordinate:{new_event_id}:{old_event_id}"
+                )
+            self._fenced_update_event(
+                old_event_id,
+                coordinate=coord,
+                fencing_rev=fencing_rev,
+                fencing_mode="retire_predecessor",
+                successor_id=new_event_id,
+                operation="retire_predecessor_reading",
+                props={"status": "superseded", "supersededBy": new_event_id},
+            )
+            return
+        if coord and fencing_rev > 0:
+            self._fenced_update_event(
+                old_event_id,
+                coordinate=coord,
+                fencing_rev=fencing_rev,
+                fencing_mode="retire_predecessor",
+                successor_id=new_event_id,
+                operation="retire_predecessor_reading",
+                props={"status": "superseded", "supersededBy": new_event_id},
+            )
+            return
         ws: list[Any] = []
         rs: list[Any] = []
         with _strict_write_scope(ws, rs):
@@ -2026,6 +2860,8 @@ class AnalyticFeedConnector:
         supersedes_event_id: str | None,
         indicator_id: str,
         event_id_override: str | None = None,
+        fencing_revision_override: int | None = None,
+        extra_props: Mapping[str, Any] | None = None,
     ) -> str:
         """Mint the ``:Event`` for one reading revision and verify all writes."""
         _validate_reading_value_props(reading.value_props)
@@ -2040,7 +2876,19 @@ class AnalyticFeedConnector:
             source_kind=reading.source_kind,
         )
 
+        self._before_create_reading_event(
+            reading=reading,
+            snapshot_run_id=snapshot_run_id,
+            revision=revision,
+            supersedes_event_id=supersedes_event_id,
+        )
+
         coord = reading.snapshot_key.coordinate()
+        origin_sr = self._fencing_revision_for_run(snapshot_run_id)
+        if fencing_revision_override is not None and int(fencing_revision_override) > 0:
+            fencing_rev = int(fencing_revision_override)
+        else:
+            fencing_rev = origin_sr
         props: dict[str, Any] = {
             "startedAt": reading.started_at,
             "periodStart": reading.window_start,
@@ -2060,20 +2908,40 @@ class AnalyticFeedConnector:
             "sourceKind": reading.source_kind,
             **_coordinate_prop(reading.external_coordinate),
         }
+        stored_sr = origin_sr if origin_sr > 0 else fencing_rev
+        if stored_sr > 0:
+            props["sourceRevision"] = stored_sr
         if supersedes_event_id:
             props["supersedesEventId"] = supersedes_event_id
-        props = {**props, **dict(reading.value_props)}
+        props = {**dict(reading.value_props), **(dict(extra_props) if extra_props else {}), **props}
 
         ws: list[Any] = []
         rs: list[Any] = []
-        with _strict_write_scope(ws, rs):
-            event = self.sdk._create_event(
-                f"{reading.indicator_slug} reading",
-                "measurement",
-                _server_id=event_id_override or reading.snapshot_key.event_id(revision),
-                aboutObject=indicator_id,
-                **props,
-            )
+        target_event_id = event_id_override or reading.snapshot_key.event_id(revision)
+        if fencing_rev > 0 or hasattr(self.sdk, "_fenced_create_event"):
+            if not hasattr(self.sdk, "_fenced_create_event"):
+                raise RuntimeError("sdk lacks _fenced_create_event for fenced analytic write")
+            with _strict_write_scope(ws, rs):
+                event = self.sdk._fenced_create_event(
+                    f"{reading.indicator_slug} reading",
+                    "measurement",
+                    _server_id=target_event_id,
+                    aboutObject=indicator_id,
+                    fencing_coordinate=coord,
+                    fencing_revision=fencing_rev,
+                    fencing_check=self._active_write_fence(),
+                    allow_same_id_repair=bool(event_id_override),
+                    **props,
+                )
+        else:
+            with _strict_write_scope(ws, rs):
+                event = self.sdk._create_event(
+                    f"{reading.indicator_slug} reading",
+                    "measurement",
+                    _server_id=target_event_id,
+                    aboutObject=indicator_id,
+                    **props,
+                )
         event_id = event.get("id") or event.get("eventId")
         if not event_id:
             raise IncompleteFeedProjectionError(
@@ -2091,6 +2959,34 @@ class AnalyticFeedConnector:
         ):
             _compensate_tombstoned_event(self.sdk, event_id)
             return ""
+        try:
+            self._after_create_reading_event(
+                event_id=event_id,
+                reading=reading,
+                snapshot_run_id=snapshot_run_id,
+                revision=revision,
+                supersedes_event_id=supersedes_event_id,
+            )
+        except BaseException:
+            if not event_id_override:
+                if fencing_rev > 0 or hasattr(self.sdk, "_fenced_update_event"):
+                    with contextlib.suppress(StaleSourceRevisionError):
+                        self._fenced_update_event(
+                            event_id,
+                            coordinate=coord,
+                            fencing_rev=fencing_rev,
+                            fencing_mode="compensate_orphan",
+                            expected_snapshot_run_id=snapshot_run_id,
+                            use_active_fence=False,
+                            operation="compensate_stale_orphan_reading",
+                            props={
+                                "status": "retracted",
+                                "retractedReason": "stale_fence_compensated",
+                            },
+                        )
+                else:
+                    self._retire_stale_orphan_reading(event_id, reason="stale_fence_compensated")
+            raise
         _verify_reading_edges(
             self.sdk,
             source_url=reading.source_uri,
@@ -2128,6 +3024,7 @@ class AnalyticFeedConnector:
                 }
 
         coord = reading.snapshot_key.coordinate()
+        incoming_sr = self._fencing_revision_for_run(snapshot_run_id)
         existing = self._live_reading_props(coord, reconcile_chain=True)
         if existing is not None and existing.get("id"):
             old_event_id = str(existing["id"])
@@ -2149,15 +3046,45 @@ class AnalyticFeedConnector:
                 has_about = _has_about_object_edge(
                     self.sdk, event_id=old_event_id, indicator_id=indicator_id)
                 existing_rev = int(existing.get("revision") or 1)
+                existing_sr = _effective_event_source_revision(existing)
                 if not has_ref:
                     sup_id = existing.get("supersedesEventId")
+                    repair_fencing_rev = (
+                        incoming_sr
+                        if incoming_sr > 0
+                        else (existing_sr if existing_sr > 0 else None)
+                    )
+                    repair_reading = reading
+                    ex_obs_raw = existing.get("observedAt")
+                    ex_obs_dt = self._parse_iso_utc_opt(ex_obs_raw)
+                    inc_obs_dt = self._parse_iso_utc_opt(reading.observed_at)
+                    if ex_obs_dt is not None and (inc_obs_dt is None or ex_obs_dt > inc_obs_dt):
+                        repair_reading = replace(reading, observed_at=str(ex_obs_raw))
+                    repair_extra: dict[str, Any] = {}
+                    origin_run_id = str(existing.get("snapshotRunId") or "")
+                    origin_run_sr = self._fencing_revision_for_run(origin_run_id) if origin_run_id else 0
+                    if incoming_sr > 0 and incoming_sr > existing_sr and origin_run_sr <= 0:
+                        repair_extra["lastVerifiedSourceRevision"] = incoming_sr
+                        _obs_cands: list[tuple[datetime, str]] = []
+                        for _raw_obs in (
+                            existing.get("observedAt"),
+                            existing.get("lastVerifiedObservedAt"),
+                            reading.observed_at,
+                        ):
+                            _dt_obs = self._parse_iso_utc_opt(_raw_obs)
+                            if _dt_obs is not None and isinstance(_raw_obs, str):
+                                _obs_cands.append((_dt_obs, _raw_obs))
+                        if _obs_cands:
+                            repair_extra["lastVerifiedObservedAt"] = max(_obs_cands, key=lambda pair: pair[0])[1]
                     repaired = self._create_reading_event(
-                        reading=reading,
+                        reading=repair_reading,
                         snapshot_run_id=str(existing.get("snapshotRunId") or snapshot_run_id),
                         revision=existing_rev,
                         supersedes_event_id=sup_id if isinstance(sup_id, str) and sup_id else None,
                         indicator_id=indicator_id,
                         event_id_override=old_event_id,
+                        fencing_revision_override=repair_fencing_rev,
+                        extra_props=repair_extra or None,
                     )
                     if not repaired:
                         return {
@@ -2168,6 +3095,8 @@ class AnalyticFeedConnector:
                             "created": False,
                             "tombstoned": True,
                         }
+                    repaired_props = self._event_props_durable_by_id(old_event_id, coordinate=coord)
+                    existing_sr = max(existing_sr, _effective_event_source_revision(repaired_props))
                 elif not has_about:
                     _repair_about_object_edge(
                         self.sdk, event_id=old_event_id, indicator_id=indicator_id)
@@ -2177,6 +3106,30 @@ class AnalyticFeedConnector:
                     event_id=old_event_id,
                     indicator_id=indicator_id,
                 )
+                verify_props: dict[str, Any] = {}
+                if incoming_sr > 0 and incoming_sr > existing_sr:
+                    verify_props["lastVerifiedSourceRevision"] = incoming_sr
+                    incoming_obs_dt = self._parse_iso_utc_opt(reading.observed_at)
+                    if incoming_obs_dt is not None:
+                        existing_obs_dts = [
+                            dt
+                            for dt in (
+                                self._parse_iso_utc_opt(existing.get("observedAt")),
+                                self._parse_iso_utc_opt(existing.get("lastVerifiedObservedAt")),
+                            )
+                            if dt is not None
+                        ]
+                        if not existing_obs_dts or incoming_obs_dt > max(existing_obs_dts):
+                            verify_props["lastVerifiedObservedAt"] = reading.observed_at
+                if verify_props:
+                    self._fenced_update_event(
+                        old_event_id,
+                        coordinate=coord,
+                        fencing_rev=incoming_sr,
+                        fencing_mode="strict_lt",
+                        operation="record_verified_source_revision",
+                        props=verify_props,
+                    )
                 return {
                     "event_id": old_event_id,
                     "indicator_id": indicator_id,
@@ -2190,11 +3143,26 @@ class AnalyticFeedConnector:
                 snapshot_run_id=snapshot_run_id,
             )
 
+        if incoming_sr <= 0 and hasattr(self.sdk, "_analytic_coord_events_snapshot"):
+            max_hist_sr = max(
+                (
+                    _effective_event_source_revision(ev)
+                    for ev in self.sdk._analytic_coord_events_snapshot(coord)
+                ),
+                default=0,
+            )
+            if max_hist_sr > 0:
+                raise StaleSourceRevisionError(
+                    f"stale_create_source_revision:{incoming_sr}<={max_hist_sr}:{coord}"
+                )
         indicator_id = _ensure_indicator(self.sdk, self._reading_to_spec(reading))
+        alloc_rev = self._next_unused_event_revision(
+            reading.snapshot_key, revision, allow_live_coordinate=False,
+        )
         event_id = self._create_reading_event(
             reading=reading,
             snapshot_run_id=snapshot_run_id,
-            revision=revision,
+            revision=alloc_rev,
             supersedes_event_id=None,
             indicator_id=indicator_id,
         )
@@ -2210,7 +3178,7 @@ class AnalyticFeedConnector:
         return {
             "event_id": event_id,
             "indicator_id": indicator_id,
-            "revision": revision,
+            "revision": alloc_rev,
             "created": True,
         }
 
@@ -2243,7 +3211,9 @@ class AnalyticFeedConnector:
                     "tombstoned": True,
                 }
 
-        old_props = self._event_props_by_id(old_event_id)
+        old_props = self._event_props_durable_by_id(
+            old_event_id, coordinate=reading.snapshot_key.coordinate(),
+        )
         if old_props is None:
             raise LookupError(f"reading {old_event_id!r} does not exist")
         if not self._is_event_live(old_props):
@@ -2266,17 +3236,32 @@ class AnalyticFeedConnector:
                 f"reading {old_event_id!r} identity/scope/version does not match "
                 "replacement reading — refusing cross-series supersession")
 
+        old_sr = _effective_event_source_revision(old_props)
+        incoming_sr = self._fencing_revision_for_run(snapshot_run_id)
+        if old_sr > 0 and incoming_sr <= old_sr:
+            raise StaleSourceRevisionError(
+                f"stale_supersede_source_revision:{incoming_sr}<={old_sr}:{coord}"
+            )
+
         indicator_id = self._indicator_of(old_event_id)
+        if indicator_id is None and self._event_props_by_id(old_event_id) is None:
+            indicator_id = _ensure_indicator(self.sdk, self._reading_to_spec(reading))
         if indicator_id is None:
             raise LookupError(
                 f"reading {old_event_id!r} is not wired to an indicator, so it "
                 "cannot be superseded correctly")
 
+        next_rev = self._next_unused_event_revision(
+            reading.snapshot_key,
+            old_revision + 1,
+            allow_live_coordinate=True,
+            allowed_live_event_id=old_event_id,
+        )
         # Mint and verify the successor BEFORE touching the predecessor.
         new_event_id = self._create_reading_event(
             reading=reading,
             snapshot_run_id=snapshot_run_id,
-            revision=old_revision + 1,
+            revision=next_rev,
             supersedes_event_id=old_event_id,
             indicator_id=indicator_id,
         )
@@ -2294,7 +3279,7 @@ class AnalyticFeedConnector:
         return {
             "event_id": new_event_id,
             "indicator_id": indicator_id,
-            "revision": old_revision + 1,
+            "revision": next_rev,
             "created": True,
         }
 

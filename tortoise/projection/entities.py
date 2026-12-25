@@ -7785,7 +7785,8 @@ class _EntityHandlers:
     def _upsert_event(self, event: dict, *, guard: bool = False,
                       guard_source_file: str | None = None,
                       _source_keys: list[str] | None = None,
-                      _wrote: list[bool] | None = None) -> "tuple[str, bool] | None":  # noqa: UP037
+                      _wrote: list[bool] | None = None,
+                      _rejected: list[bool] | None = None) -> "tuple[str, bool] | None":  # noqa: UP037
         """MERGE Event node with all ONTOLOGY §3.1 properties.
 
         Handles both nested ({type:EventRecorded, event:{eventId:...}}) and
@@ -7973,9 +7974,15 @@ class _EntityHandlers:
             # on every line IT writes — so a replay reads the value the live
             # write recorded instead of re-stamping a replay clock (#5024's
             # rule for `updatedAt`, applied to the same slot).
-            self._event_plain_merge(eid, props, embedding, inner,
-                                    record_ts=event.get("ts"),
-                                    encode_attempted=_encode_attempted)
+            _merged = self._event_plain_merge(
+                eid, props, embedding, inner,
+                record_ts=event.get("ts"),
+                encode_attempted=_encode_attempted,
+            )
+            if _merged is False:
+                if _rejected is not None:
+                    _rejected[0] = True
+                return None
             self._sync_entity_kind_concept_edges(
                 "Event", "id", eid, kind_concept_id=_ev_kcid,
                 supplied=inner, inferred=event.get("_skos_inferred"),
@@ -8514,7 +8521,7 @@ class _EntityHandlers:
     def _event_plain_merge(self, eid: str, props: dict, embedding,
                            inner: dict,
                            record_ts: str | None = None,
-                           *, encode_attempted: bool = False) -> None:
+                           *, encode_attempted: bool = False) -> bool:
         """The legacy single-statement Event MERGE (+ edges + extra props).
 
         ``encode_attempted`` is `_upsert_event`'s own record of whether it TRIED to
@@ -8592,7 +8599,28 @@ class _EntityHandlers:
         # property in a separate query first. Emitted ONLY when a new embedding
         # is being written, leaving the ``ELSE e.embedding`` preserve branch
         # untouched.
-        clear_embedding(self.g, "(e:Event {eventId: $eid})", "e", {"eid": eid}, embedding)
+        import sys as _sys_fence
+        _sdk_mod = _sys_fence.modules.get("tortoise.sdk")
+        _repair_fence = (
+            _sdk_mod._analytic_cache_apply_fence.get()
+            if _sdk_mod is not None and hasattr(_sdk_mod, "_analytic_cache_apply_fence")
+            else None
+        )
+        _is_guarded_repair = bool(
+            isinstance(_repair_fence, dict)
+            and _repair_fence.get("allow_same_id_repair")
+            and _repair_fence.get("event_id") in ("", eid)
+        )
+        _is_exclusive_create = bool(
+            isinstance(_repair_fence, dict)
+            and _repair_fence.get("exclusive_create")
+            and not _is_guarded_repair
+            and _repair_fence.get("event_id") in ("", eid)
+        )
+        _eff_inner = inner
+        _clear_stale_atomic = bool(
+            encode_attempted and not _is_guarded_repair and not _is_exclusive_create and embedding is None
+        )
         # ── #13451: the STALE-vector guard ──
         # The `ON MATCH` clause below hands `set_embedding_clause` a NULL vector inside a
         # cold window (the bounded encode declined), and that clause PRESERVES the stored
@@ -8625,15 +8653,7 @@ class _EntityHandlers:
         # below writes "" over the stored parts — so a partial re-emit that WIPES
         # subject/eventKind/object still keeps the old vector. Measured, and #15945 (not
         # covered here) is that arm; do not read this guard as closing the whole class.
-        if encode_attempted:
-            clear_stale_embedding(
-                self.g, "(e:Event {eventId: $eid})", "e",
-                {"eid": eid, "subj": props.get("subject"),
-                 "kind": props.get("eventKind"), "obj": props.get("object")},
-                embedding,
-                moved="coalesce(e.subject, '') <> coalesce($subj, '') "
-                      "OR coalesce(e.eventKind, '') <> coalesce($kind, '') "
-                      "OR coalesce(e.object, '') <> coalesce($obj, '')")
+        # Stale-vector clearing is folded atomically into the guarded Event UPDATE below.
         # ⛔ #15734 — the MERGE KEY is `id`, the Event's CANONICAL identity; the
         # `eventId` in `$props` is the mirrored read alias (`_upsert_event`
         # writes both, and `_heal_event_identity` makes a legacy `eventId`-only
@@ -8641,12 +8661,300 @@ class _EntityHandlers:
         # above stays on `eventId` on purpose: that alias is present on every
         # node of either vintage, so the clear reaches the same node the MERGE
         # will, including across the heal boundary.
-        self.g.query(
-            "MERGE (e:Event {id: $eid}) "
-            "ON CREATE SET e += $props, " + set_embedding_clause("e", preserve_on_null=False) + " "
-            "ON MATCH SET e += $props, " + set_embedding_clause("e"),
-            params={"eid": eid, "props": props, "embedding": embedding},
-        )
+        if _is_guarded_repair:
+            from tortoise.connectors.analytic_base import (
+                _cypher_effective_event_source_revision,
+                _cypher_event_not_terminal,
+                _cypher_iso_utc_us_expr,
+                _cypher_pos_int_expr,
+                _cypher_run_sr_expr,
+                _iso_utc_us,
+                _parse_run_source_revision,
+            )
+
+            _rf_rev = int(_repair_fence.get("fencing_revision") or 0)
+            _rf_coord = str(_repair_fence.get("fencing_coordinate") or "").strip()
+            if "snapshotCoordinate" in inner and inner["snapshotCoordinate"] is not None:
+                _rf_in_coord = str(inner["snapshotCoordinate"]).strip()
+                if _rf_coord and _rf_in_coord != _rf_coord:
+                    if isinstance(_repair_fence, dict):
+                        _repair_fence["repair_rejected"] = True
+                    return False
+            _skip_ext = self._META_KEYS | self._EVENT_HANDLED
+            _obs_names = ("observedAt", "lastVerifiedObservedAt", "retractedObservedAt")
+            _rev_names = ("sourceRevision", "lastVerifiedSourceRevision")
+            _run_names = ("snapshotRunId", "retractedByRunId")
+            _base_ext: dict = {}
+            _raw_mono_create: dict = {}
+            _obs_ext_parts: list[str] = []
+            _ext_params: dict = {}
+            for _k, _v in inner.items():
+                if (_k in _skip_ext or str(_k) in _skip_ext) or _v is None or not _is_persistable_prop_value(_v):
+                    continue
+                if _k in _obs_names:
+                    _raw_mono_create[_k] = _v
+                    _in_us = _iso_utc_us(_v)
+                    _pk = f"__obs_{_k}"
+                    _ext_params[_pk] = _v
+                    if _in_us is None:
+                        _obs_ext_parts.append(
+                            f"e.{_k} = CASE WHEN e.{_k} IS NULL THEN ${_pk} ELSE e.{_k} END"
+                        )
+                    else:
+                        _pk_us = f"__obs_us_{_k}"
+                        _ext_params[_pk_us] = _in_us
+                        _ex_us_expr = _cypher_iso_utc_us_expr(f"e.{_k}")
+                        _obs_ext_parts.append(
+                            f"e.{_k} = CASE WHEN e.{_k} IS NULL OR ({_ex_us_expr}) IS NULL "
+                            f"OR ${_pk_us} > ({_ex_us_expr}) THEN ${_pk} ELSE e.{_k} END"
+                        )
+                elif _k in _rev_names:
+                    _raw_mono_create[_k] = _v
+                    _ex_int_expr = _cypher_pos_int_expr(f"e.{_k}")
+                    if isinstance(_v, int) and not isinstance(_v, bool) and _v > 0:
+                        _pk = f"__rev_{_k}"
+                        _ext_params[_pk] = _v
+                        _obs_ext_parts.append(
+                            f"e.{_k} = CASE WHEN ({_ex_int_expr}) = 0 "
+                            f"OR ${_pk} > ({_ex_int_expr}) THEN ${_pk} ELSE e.{_k} END"
+                        )
+                    else:
+                        _pk = f"__rev_raw_{_k}"
+                        _ext_params[_pk] = _v
+                        _obs_ext_parts.append(
+                            f"e.{_k} = CASE WHEN ({_ex_int_expr}) = 0 THEN ${_pk} ELSE e.{_k} END"
+                        )
+                elif _k in _run_names:
+                    _raw_mono_create[_k] = _v
+                    _in_sr = _parse_run_source_revision(_v)
+                    _pk = f"__run_{_k}"
+                    _pk_sr = f"__run_sr_{_k}"
+                    _ext_params[_pk] = _v
+                    _ext_params[_pk_sr] = _in_sr
+                    _ex_sr_expr = _cypher_run_sr_expr(f"e.{_k}")
+                    _obs_ext_parts.append(
+                        f"e.{_k} = CASE WHEN ({_ex_sr_expr}) > 0 "
+                        f"AND ${_pk_sr} < ({_ex_sr_expr}) THEN e.{_k} ELSE ${_pk} END"
+                    )
+                elif _k == "snapshotCoordinate":
+                    _v_coord = str(_v).strip()
+                    if _rf_coord and _v_coord != _rf_coord:
+                        if isinstance(_repair_fence, dict):
+                            _repair_fence["repair_rejected"] = True
+                        return False
+                    _base_ext[_k] = _rf_coord or _v_coord
+                else:
+                    _base_ext[_k] = _v
+            _rf_create_props = {
+                **props,
+                **_base_ext,
+                **_raw_mono_create,
+                **({"snapshotCoordinate": _rf_coord} if _rf_coord else {}),
+            }
+            _rf_set_props = {**props, **_base_ext}
+            _rf_where_e = (
+                f"WHERE {_cypher_effective_event_source_revision('e')} <= $__frev "
+                f"AND {_cypher_event_not_terminal('e')} "
+                "AND coalesce(e.supersededBy, '') = '' "
+                "AND ($__coord = '' OR coalesce(e.snapshotCoordinate, '') = $__coord) "
+            )
+            _other_live_rf = _cypher_event_not_terminal("other")
+            _other_eff_rf = _cypher_effective_event_source_revision("other")
+            _rf_conflict_opt = (
+                "OPTIONAL MATCH (other:Event) "
+                "WHERE $__coord <> '' AND other.snapshotCoordinate = $__coord "
+                "AND coalesce(other.id, other.eventId, '') <> $eid "
+                f"AND (({_other_live_rf} AND coalesce(other.supersededBy, '') = '') "
+                f"OR ({_other_eff_rf} > $__frev) "
+                f"OR ({_other_eff_rf} = $__frev AND coalesce(other.supersededBy, '') <> $eid)) "
+            )
+            if isinstance(_repair_fence, dict):
+                _repair_fence["resolved_event_id"] = eid
+                _repair_fence["graph_write_attempted"] = True
+            _m_set_clauses = ["e += $props", set_embedding_clause("e"), *_obs_ext_parts]
+            _m_params = {
+                "eid": eid,
+                "props": _rf_set_props,
+                "embedding": embedding,
+                "__frev": _rf_rev,
+                "__coord": _rf_coord,
+                **_ext_params,
+            }
+            _rf_emb_preclear = "SET e.embedding = NULL WITH e " if embedding is not None else ""
+            _m_res = self.g.query(
+                "MATCH (e:Event {id: $eid}) " + _rf_where_e
+                + _rf_conflict_opt
+                + "WITH e, count(other) AS conflict_cnt "
+                + "WHERE conflict_cnt = 0 "
+                + _rf_emb_preclear
+                + "SET " + ", ".join(_m_set_clauses)
+                + " RETURN count(e)",
+                params=_m_params,
+            )
+            if not _m_res.result_set or int(_m_res.result_set[0][0] or 0) == 0:
+                _rc_res = self.g.query(
+                    "OPTIONAL MATCH (same:Event) WHERE same.id = $eid OR same.eventId = $eid "
+                    "WITH count(same) AS same_cnt "
+                    + _rf_conflict_opt
+                    + "WITH same_cnt, count(other) AS conflict_cnt "
+                    + "WHERE same_cnt = 0 AND conflict_cnt = 0 "
+                    + "CREATE (e:Event {id: $eid}) "
+                    + "SET e += $create_props, " + set_embedding_clause("e", preserve_on_null=False)
+                    + " RETURN e.id",
+                    params={
+                        "eid": eid,
+                        "__coord": _rf_coord,
+                        "__frev": _rf_rev,
+                        "create_props": _rf_create_props,
+                        "embedding": embedding,
+                    },
+                )
+                if not _rc_res.result_set or not _rc_res.result_set[0] or not _rc_res.result_set[0][0]:
+                    if isinstance(_repair_fence, dict):
+                        _repair_fence["repair_rejected"] = True
+                    return False
+            if isinstance(_repair_fence, dict):
+                _repair_fence["graph_mutation_landed"] = True
+        elif _is_exclusive_create:
+            from tortoise.connectors.analytic_base import (
+                _cypher_effective_event_source_revision,
+                _cypher_event_not_terminal,
+            )
+
+            _ec_coord = str(_repair_fence.get("fencing_coordinate") or "").strip()
+            _ec_rev = int(_repair_fence.get("fencing_revision") or 0)
+            _ec_rev_min = max(1, _ec_rev)
+            _ec_pred = str(_repair_fence.get("supersedes_id") or "").strip()
+            _skip_ext = self._META_KEYS | self._EVENT_HANDLED
+            _extra_create = {
+                _k: _v
+                for _k, _v in inner.items()
+                if (_k not in _skip_ext and str(_k) not in _skip_ext)
+                and _v is not None
+                and _is_persistable_prop_value(_v)
+            }
+            if "snapshotCoordinate" in _extra_create:
+                _ec_v_coord = str(_extra_create["snapshotCoordinate"]).strip()
+                if _ec_coord and _ec_v_coord != _ec_coord:
+                    if isinstance(_repair_fence, dict):
+                        _repair_fence["create_rejected"] = True
+                    return False
+                _extra_create["snapshotCoordinate"] = _ec_coord or _ec_v_coord
+            _create_props = {**props, **_extra_create}
+            _pred_live_expr = _cypher_event_not_terminal("pred")
+            _other_live_expr = _cypher_event_not_terminal("other")
+            _other_rev_expr = _cypher_effective_event_source_revision("other")
+            if isinstance(_repair_fence, dict):
+                _repair_fence["resolved_event_id"] = eid
+                _repair_fence["graph_write_attempted"] = True
+            _ec_res = self.g.query(
+                "OPTIONAL MATCH (same:Event) WHERE same.id = $eid OR same.eventId = $eid "
+                "WITH count(same) AS same_cnt "
+                "OPTIONAL MATCH (pred:Event) "
+                "WHERE $__pred_id <> '' "
+                "AND (pred.id = $__pred_id OR pred.eventId = $__pred_id) "
+                f"AND {_pred_live_expr} "
+                "AND coalesce(pred.supersededBy, '') = '' "
+                "AND ($__coord = '' OR coalesce(pred.snapshotCoordinate, '') = $__coord) "
+                "WITH same_cnt, count(pred) AS pred_live_cnt "
+                "OPTIONAL MATCH (other:Event) "
+                "WHERE $__coord <> '' AND other.snapshotCoordinate = $__coord "
+                f"AND (({_other_live_expr} AND coalesce(other.supersededBy, '') = '' "
+                "AND coalesce(other.id, other.eventId, '') <> $__pred_id) "
+                f"OR ({_other_rev_expr} >= $__frev_min)) "
+                "WITH same_cnt, pred_live_cnt, count(other) AS conflict_cnt "
+                "WHERE same_cnt = 0 "
+                "AND ($__pred_id = '' OR pred_live_cnt > 0) "
+                "AND conflict_cnt = 0 "
+                "CREATE (e:Event {id: $eid}) "
+                "SET e += $props, " + set_embedding_clause("e", preserve_on_null=False)
+                + " RETURN e.id",
+                params={
+                    "eid": eid,
+                    "__pred_id": _ec_pred,
+                    "__coord": _ec_coord,
+                    "__frev": _ec_rev,
+                    "__frev_min": _ec_rev_min,
+                    "props": _create_props,
+                    "embedding": embedding,
+                },
+            )
+            if not _ec_res.result_set or not _ec_res.result_set[0] or not _ec_res.result_set[0][0]:
+                if isinstance(_repair_fence, dict):
+                    _repair_fence["create_rejected"] = True
+                return False
+            if isinstance(_repair_fence, dict):
+                _repair_fence["graph_mutation_landed"] = True
+        else:
+            from tortoise.connectors.analytic_base import _build_atomic_event_monotonic_cypher
+
+            _skip_ext = self._META_KEYS | self._EVENT_HANDLED
+            _extra_persistable = {
+                _k: _v
+                for _k, _v in _eff_inner.items()
+                if (_k not in _skip_ext and str(_k) not in _skip_ext)
+                and _v is not None
+                and _is_persistable_prop_value(_v)
+            }
+            _full_props = {**props, **_extra_persistable}
+            _with_c, _set_c, _mono_p = _build_atomic_event_monotonic_cypher(
+                "e",
+                _full_props,
+                is_replay=True,
+                allow_zero_in_eff_stale=True,
+            )
+            _text_moved_expr = (
+                "(coalesce(e.subject, '') <> coalesce($__mv_subj, '') "
+                "OR coalesce(e.eventKind, '') <> coalesce($__mv_kind, '') "
+                "OR coalesce(e.object, '') <> coalesce($__mv_obj, ''))"
+            )
+            _emb_atomic_set = (
+                "e.embedding = CASE WHEN _allow_full THEN "
+                "(CASE WHEN $embedding IS NOT NULL THEN vecf32($embedding) "
+                f"WHEN $__clear_stale AND {_text_moved_expr} THEN NULL "
+                "ELSE e.embedding END) ELSE e.embedding END"
+            )
+            _emb_preclear = (
+                "SET e.embedding = CASE WHEN _allow_full THEN NULL ELSE e.embedding END "
+                "WITH e, _cur_term, _cur_ev_status_term, _guard_active, _allow_full "
+                if embedding is not None
+                else ""
+            )
+            for _attempt in range(2):
+                _u_res = self.g.query(
+                    "MATCH (e:Event) WHERE e.id = $eid OR e.eventId = $eid "
+                    + _with_c
+                    + _emb_preclear
+                    + "SET " + ", ".join([*_set_c, _emb_atomic_set])
+                    + " RETURN count(e), sum(CASE WHEN _allow_full THEN 1 ELSE 0 END)",
+                    params={
+                        "eid": eid,
+                        "embedding": embedding,
+                        "__clear_stale": _clear_stale_atomic,
+                        "__mv_subj": props.get("subject"),
+                        "__mv_kind": props.get("eventKind"),
+                        "__mv_obj": props.get("object"),
+                        **_mono_p,
+                    },
+                )
+                _matched_u = int(_u_res.result_set[0][0] or 0) if _u_res.result_set else 0
+                if _matched_u > 0:
+                    if int(_u_res.result_set[0][1] or 0) == 0:
+                        return False
+                    break
+                _cr_res = self.g.query(
+                    "OPTIONAL MATCH (same:Event) WHERE same.id = $eid OR same.eventId = $eid "
+                    "WITH count(same) AS same_cnt "
+                    "WHERE same_cnt = 0 "
+                    "MERGE (e:Event {id: $eid}) "
+                    "ON CREATE SET e += $create_props, " + set_embedding_clause("e", preserve_on_null=False)
+                    + " RETURN count(e)",
+                    params={"eid": eid, "create_props": _full_props, "embedding": embedding},
+                )
+                if _cr_res.result_set and int(_cr_res.result_set[0][0] or 0) > 0:
+                    break
+            else:
+                return False
         # ── Auto-create structural edges (#122) ──
         # Subject -[:performs]-> Event
         subj = inner.get("subject", "")
@@ -9034,10 +9342,8 @@ class _EntityHandlers:
                 "raised and nothing is stored for the key, so a caller that "
                 "reads it back of this Event gets None.",
                 eid, _managed_dropped)
-        self._persist_extra_props(
-            "MATCH (n:Event {eventId: $eid})", {"eid": eid},
-            inner, self._EVENT_HANDLED,
-        )
+        # Extra properties were persisted atomically in all three Event write branches above.
+        return True
 
     def _materialize_provenance_source(
         self,
@@ -9342,10 +9648,42 @@ class _EntityHandlers:
             and not _is_real_source_url(container) and sk in _CONNECTOR_SOURCE_KINDS
             else None
         )
+        import sys as _sys_mcs_fence
+
+        _mcs_sdk = _sys_mcs_fence.modules.get("tortoise.sdk")
+        _mcs_fence = (
+            _mcs_sdk._analytic_cache_apply_fence.get()
+            if _mcs_sdk is not None and hasattr(_mcs_sdk, "_analytic_cache_apply_fence")
+            else None
+        )
+        _mcs_guard_sql = ""
+        _mcs_params: dict = {
+            "id": sid, "eid": eid, "fallback_id": fallback_id,
+            "container": container, "sk": sk,
+        }
+        if (
+            isinstance(_mcs_fence, dict)
+            and _mcs_fence.get("allow_same_id_repair")
+            and _mcs_fence.get("event_id") in ("", eid)
+        ):
+            from tortoise.connectors.analytic_base import (
+                _cypher_effective_event_source_revision,
+                _cypher_event_not_terminal,
+            )
+
+            _mcs_params["__frev"] = int(_mcs_fence.get("fencing_revision") or 0)
+            _mcs_params["__coord"] = str(_mcs_fence.get("fencing_coordinate") or "").strip()
+            _mcs_guard_sql = (
+                f"AND {_cypher_effective_event_source_revision('e')} <= $__frev "
+                f"AND {_cypher_event_not_terminal('e')} "
+                "AND coalesce(e.supersededBy, '') = '' "
+                "AND ($__coord = '' OR coalesce(e.snapshotCoordinate, '') = $__coord) "
+            )
         self.g.query(
             "MATCH (old:Source)-[r:references]->(e:Event {eventId: $eid}) "
             "WHERE (old.id IS NULL OR old.id <> $id) "
-            "MATCH (s:Source {id: $id}) "
+            + _mcs_guard_sql
+            + "MATCH (s:Source {id: $id}) "
             "WITH old, r, s, 'skos:Source:' + coalesce(old.id, old.url) AS pinKey "
             "OPTIONAL MATCH (pin:Meta {key:pinKey}) "
             "WITH old, r, s, pin, size([(old)-[x]-(y) | x]) "
@@ -9368,8 +9706,7 @@ class _EntityHandlers:
             "    s.contentHash = CASE WHEN coalesce(s.contentHash, '') = '' "
             "        THEN coalesce(old.contentHash, '') ELSE s.contentHash END "
             "DELETE old",
-            params={"id": sid, "eid": eid, "fallback_id": fallback_id,
-                    "container": container, "sk": sk},
+            params=_mcs_params,
         )
         # (Source)-[:references]->(Object {id}) — only on explicit
         # sourceObjectId (github entity path; event.object is never an Object

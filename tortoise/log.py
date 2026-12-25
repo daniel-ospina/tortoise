@@ -49,7 +49,7 @@ import stat
 import threading
 import time
 import weakref
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 try:                      # advisory locking is POSIX-only; Windows has none
@@ -197,6 +197,7 @@ TORN_TAIL_HARMLESS_EVENT_TYPES = frozenset({
     # fold it (`_APPLY_WARN_ONLY_TYPES`), so for `rebuild(log)` the no-op
     # claim still holds.
     "BatchIdStamped", "IngestStarted", "CalibrationRecorded",
+    "FencedWriteAborted",
     "DedupeRecorded", "DedupeRejected", "EntityBindingRefused",
     "DirectEdgeCreated",
     # #9555/R7: §9.1's narrative carrier, which is in `_NO_PROJECTION_FOLD`
@@ -1220,6 +1221,33 @@ def _count_records(path: Path) -> int:
     return len(counter.read_all(salvage=True))
 
 
+def resolve_fenced_write_aborts(records: list[dict]) -> list[dict]:
+    """Replace any record shadowed by a later ``FencedWriteAborted`` marker in place."""
+    max_abort_idx: dict[str, int] = {}
+    for idx, rec in enumerate(records):
+        if isinstance(rec, Mapping) and rec.get("type") == "FencedWriteAborted":
+            aid = str(rec.get("aborted_event_id") or "")
+            if aid:
+                max_abort_idx[aid] = idx
+    if not max_abort_idx:
+        return records
+    resolved: list[dict] = []
+    for idx, rec in enumerate(records):
+        if isinstance(rec, Mapping) and rec.get("type") != "FencedWriteAborted":
+            eid = str(rec.get("event_id") or "")
+            if eid and idx < max_abort_idx.get(eid, -1):
+                tombstone: dict = {
+                    "type": "FencedWriteAborted",
+                    "aborted_event_id": eid,
+                }
+                if "seq" in rec:
+                    tombstone["seq"] = rec["seq"]
+                resolved.append(tombstone)
+                continue
+        resolved.append(rec)
+    return resolved
+
+
 def read_for_replay(log) -> list[dict]:
     """``log.read_all(salvage=True)`` — the RECOVERY read (#5612).
 
@@ -1249,8 +1277,8 @@ def read_for_replay(log) -> list[dict]:
         params = {}
     if "salvage" in params or any(
             p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
-        return read_all(salvage=True)
-    return read_all()
+        return resolve_fenced_write_aborts(read_all(salvage=True))
+    return resolve_fenced_write_aborts(read_all())
 
 
 class MentionScan:
@@ -1707,6 +1735,131 @@ class EventLog:
                 # the next writer (this process or another) reads a hit.
                 self._refresh_position_cache(key, position, after, after_mtime)
             return position
+
+    def _rollback_event(self, event_id: object, *, lock_attempts: int = 3) -> bool:
+        """Roll back one uncommitted event using EventLog's own lock and inode."""
+        target_id = str(event_id or "")
+        if not target_id or not self.path.exists():
+            return False
+        key = self._lock_key()
+        with (_append_lock(key), io.FileIO(self.path, mode="r+b") as f):
+            if fcntl is not None:
+                locked = False
+                attempts = max(1, int(lock_attempts))
+                for attempt in range(attempts):
+                    if attempt > 0:
+                        _FLOCK_UNHEALTHY.pop(key, None)
+                    locked = _lock_exclusive(f.fileno(), key)
+                    if locked:
+                        break
+                    if attempt + 1 < attempts:
+                        time.sleep(min(_FLOCK_POLL_S, 0.05))
+                if not locked:
+                    self._position_memo = None
+                    raise RuntimeError(f"journal_rollback_lock_timeout:{target_id}")
+            f.seek(0)
+            data = f.read()
+            spans: list[tuple[int, int, bool]] = []
+            pos = 0
+            total = len(data)
+            while pos < total:
+                nl = data.find(b"\n", pos)
+                if nl == -1:
+                    spans.append((pos, total, False))
+                    break
+                spans.append((pos, nl + 1, True))
+                pos = nl + 1
+            match_idx: int | None = None
+            aborted_indices: list[int] = []
+            has_tail_marker = False
+            for idx, (start, end, has_nl) in enumerate(spans):
+                raw = data[start : end - (1 if has_nl else 0)]
+                if not raw.strip():
+                    continue
+                try:
+                    parsed = json.loads(raw.decode("utf-8"))
+                except Exception:
+                    continue
+                if not isinstance(parsed, dict):
+                    continue
+                if str(parsed.get("event_id") or "") == target_id:
+                    match_idx = idx
+                elif (
+                    parsed.get("type") == "FencedWriteAborted"
+                    and str(parsed.get("aborted_event_id") or "") == target_id
+                ):
+                    aborted_indices.append(idx)
+                    if parsed.get("rollback_tail") is True:
+                        has_tail_marker = True
+            tail_prefix = b"\n" if (spans and not spans[-1][2]) else b""
+            in_place_payload = json.dumps(
+                {"type": "FencedWriteAborted", "aborted_event_id": target_id},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ).encode("utf-8")
+            tail_payload = json.dumps(
+                {"type": "FencedWriteAborted", "aborted_event_id": target_id, "rollback_tail": True},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ).encode("utf-8")
+            tail_bytes = tail_prefix + tail_payload + b"\n"
+            expected_delta = 0
+            if match_idx is not None:
+                start, end, has_nl = spans[match_idx]
+                nl_bytes = b"\n" if has_nl else b""
+                body_budget = (end - start) - len(nl_bytes)
+                neutralized = in_place_payload
+                if len(neutralized) > body_budget:
+                    minimal = b'{"type":"FencedWriteAborted"}'
+                    if len(minimal) <= body_budget:
+                        neutralized = minimal
+                    else:
+                        raise RuntimeError(f"journal_rollback_span_too_small:{target_id}")
+
+                def _write_all(buf: bytes) -> None:
+                    view = memoryview(buf)
+                    written = 0
+                    while written < len(view):
+                        n = f.write(view[written:])
+                        if not n:
+                            raise OSError("short write during journal rollback")
+                        written += n
+
+                replacement = neutralized + b" " * (body_budget - len(neutralized)) + nl_bytes
+                need_tail = not any(i > match_idx for i in aborted_indices)
+                if need_tail:
+                    with io.FileIO(self.path, mode="ab") as af:
+                        _write_record(af.fileno(), tail_bytes)
+                        os.fsync(af.fileno())
+                    expected_delta = len(tail_bytes)
+                f.seek(start)
+                _write_all(replacement)
+                os.fsync(f.fileno())
+            elif len(aborted_indices) == 1 and not has_tail_marker:
+                with io.FileIO(self.path, mode="ab") as af:
+                    _write_record(af.fileno(), tail_bytes)
+                    os.fsync(af.fileno())
+                expected_delta = len(tail_bytes)
+            else:
+                return False
+            for attr in ("_line_count", "_cached_seq"):
+                if hasattr(self, attr):
+                    setattr(self, attr, None)
+            try:
+                after_size, after_mtime, _, _ = _journal_state(f)
+            except _COUNT_MAY_RAISE:
+                self._position_memo = None
+            else:
+                if after_size == total + expected_delta:
+                    try:
+                        new_count = _count_records(self.path)
+                    except _COUNT_MAY_RAISE:
+                        self._position_memo = None
+                    else:
+                        self._refresh_position_cache(key, new_count, after_size, after_mtime)
+                else:
+                    self._position_memo = None
+            return True
 
     def _cache_path(self, key: str) -> Path:
         """The sidecar beside the RESOLVED journal, so one journal has ONE cache.
@@ -2620,7 +2773,7 @@ class EventLog:
             except ValueError:
                 self._tolerate_or_raise(raw_bytes, idx, lines, consumed,
                                         salvage)
-        return out
+        return resolve_fenced_write_aborts(out)
 
     def _tolerate_or_raise(self, raw_bytes: bytes, idx: int,
                            lines: list[bytes],
