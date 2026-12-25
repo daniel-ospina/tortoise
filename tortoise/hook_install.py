@@ -8162,6 +8162,14 @@ def _has_dynamic_shell_script_ref(
         for stdin_src in _stdin_shell_ansi_c_texts(text):
             if _ansic_has_script_evidence(stdin_src):
                 return True
+            # Producer args can be reassembled into the script path
+            # (`printf '%s%s' dir/tortoise- session-end.sh | sh`).
+            _words = _shell_split_fragments(stdin_src)
+            for _joined in (
+                "".join(_words), "/".join(_words), " ".join(_words),
+            ):
+                if _ansic_has_script_evidence(_joined):
+                    return True
             decoded_all = _decode_ansi_c_all(stdin_src)
             if decoded_all != stdin_src and _ansic_has_script_evidence(decoded_all):
                 return True
@@ -11966,13 +11974,16 @@ def _upgrade_install_locked(
     # Secondary-root refusal states must refuse upgrade too (not only detect,
     # install, and removal).
     if layout.companion is not None and companion_root is not None:
-        with contextlib.suppress(OSError, ValueError):
+        try:
             _sec_findings = _secondary_companion_findings(
                 layout, root, companion_root, home=home,
             )
-            if _sec_findings:
-                result.refused = f"Refusing: {_sec_findings[0].detail}"
-                return result
+        except (OSError, ValueError) as e:
+            result.refused = f"Refusing: cannot inspect companion roots ({e})"
+            return result
+        if _sec_findings:
+            result.refused = f"Refusing: {_sec_findings[0].detail}"
+            return result
     # A directory (or other non-regular file) at a script path must be refused
     # BEFORE the loop writes anything, so a crash cannot leave the install
     # half-repaired (the settings-path sibling is refused above).  An
