@@ -2455,7 +2455,7 @@ _TEMPORAL_FREQ_CORE: frozenset[str] = frozenset({
     "month", "months", "year", "years", "quarter", "quarters",
 })
 _TEMPORAL_FREQ_ALL: frozenset[str] = _TEMPORAL_FREQ_CORE | frozenset({
-    "every", "each", "last", "this", "next", "past",
+    "every", "each", "this", "next", "past",
     "several", "many", "few", "multiple",
     "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
 })
@@ -2977,7 +2977,7 @@ def _unowned_followup_clauses(
         | _SUBJECT_LEAD_DETS
         | _GENERIC_PART_NOUNS
         | frozenset({
-            "we", "i", "you", "they", "he", "she", "who", "which", "what",
+            "we", "i", "you", "they", "he", "she", "who", "whom", "whose", "which", "what",
             "when", "where", "why", "how", "if", "unless", "until",
             "before", "after", "while", "since", "than", "as", "about", "like",
         })
@@ -3124,13 +3124,39 @@ def _unowned_followup_clauses(
             )
         )
 
-    def _is_adjunct_only_tail(tail: Sequence[str]) -> bool:
-        """True when ``tail`` consists solely of temporal/frequency adjuncts with no predicate verb."""
-        return (
-            bool(tail)
-            and any(t in _TEMPORAL_FREQ_CORE for t in tail)
-            and all(t in _TEMPORAL_FREQ_ALL or t.endswith("ly") for t in tail)
-        )
+    ly_non_advs = frozenset({
+        "supply", "family", "assembly", "reply", "ally", "rally",
+        "monopoly", "anomaly", "apply", "comply", "rely", "imply", "multiply",
+    })
+
+    singular_time_units = frozenset({
+        "time", "day", "week", "month", "year", "quarter",
+    })
+
+    def _is_adjunct_only_tail(
+        toks: Sequence[str],
+        start_i: int,
+        raw: str,
+        starts: Sequence[int],
+    ) -> bool:
+        """True when ``toks[start_i:]`` consists solely of temporal/frequency adjuncts with no predicate verb."""
+        tail = toks[start_i:]
+        if not tail or not any(t in _TEMPORAL_FREQ_CORE for t in tail):
+            return False
+        for off, t in enumerate(tail):
+            if t in _TEMPORAL_FREQ_ALL or (
+                len(t) > 3 and t.endswith("ly") and t not in ly_non_advs
+            ):
+                continue
+            if (
+                t == "last"
+                and off + 1 < len(tail)
+                and tail[off + 1] in singular_time_units
+                and not _has_dropped_a_after(start_i + off, toks, raw, starts)
+            ):
+                continue
+            return False
+        return True
 
     def _endpoint_governs_clause(
         toks: Sequence[str],
@@ -3149,9 +3175,7 @@ def _unowned_followup_clauses(
             if (
                 has_other_subj
                 and np_s > 0
-                and before_idx is not None
-                and toks[np_s] == "that"
-                and toks[np_s - 1] in non_comp_prev
+                and toks[np_s - 1] in _NP_OBJECT_ONLY_VERBS
                 and not _is_explicit_comp_that(np_s, toks, raw, starts)
             ):
                 pred_i = ee + 1 if ee < len(toks) and toks[ee] in entity_head_nouns else ee
@@ -3168,10 +3192,6 @@ def _unowned_followup_clauses(
         "still", "now", "already", "also", "always", "often", "even",
         "just", "yet", "soon", "again", "instead", "otherwise",
         "furthermore", "moreover", "then", "thus", "therefore",
-    })
-    ly_non_advs = frozenset({
-        "supply", "family", "assembly", "reply", "ally", "rally",
-        "monopoly", "anomaly",
     })
 
     def _has_following_coordinated_denial(ci: int) -> tuple[bool, bool]:
@@ -3243,7 +3263,7 @@ def _unowned_followup_clauses(
         Fail-closed structural boundary: clause-taking matrix verbs followed by any
         non-empty, non-adjunct tail conservatively veto rather than attempting to
         distinguish modifier/recipient PPs from irregular or capitalized finite verbs.
-        Strict NP-object verbs in ``non_comp_prev`` remain skipped unless an explicit
+        Strict NP-object verbs in ``_NP_OBJECT_ONLY_VERBS`` remain skipped unless an explicit
         complementizer (``that <det>`` / ``that a``) appears.
         """
         for np_s, bare_s, ee in ep_np_spans:
@@ -3253,10 +3273,11 @@ def _unowned_followup_clauses(
             pred_i = ee + 1 if ee < len(toks) and toks[ee] in entity_head_nouns else ee
             if _has_pred_starter_after(toks, pred_i):
                 return bare_s
-            has_comp_that = _is_explicit_comp_that(np_s, toks, raw, starts) or (
+            explicit_comp_that = _is_explicit_comp_that(np_s, toks, raw, starts)
+            has_comp_that = explicit_comp_that or (
                 np_s > 0
                 and toks[np_s] == "that"
-                and toks[np_s - 1] not in non_comp_prev
+                and toks[np_s - 1] not in _NP_OBJECT_ONLY_VERBS
             )
             if not has_comp_that:
                 continue
@@ -3264,8 +3285,9 @@ def _unowned_followup_clauses(
             if not has_denial:
                 continue
             eff_pred_i = ee if (head_is_plural and has_subjless_present_vp) else pred_i
-            tail = toks[eff_pred_i:]
-            if tail and not _is_adjunct_only_tail(tail):
+            if eff_pred_i < len(toks) and (
+                explicit_comp_that or not _is_adjunct_only_tail(toks, eff_pred_i, raw, starts)
+            ):
                 return bare_s
         return None
 
