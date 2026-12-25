@@ -344,10 +344,23 @@ def test_index_credential_permission_checked_against_target(env, monkeypatch):
     r = _post(env.tc, "/v1/index/github/re-poll",
               json={"repos": ["repo1"], "graph_id": alpha["graph_id"]})
     assert r.status_code == 403, r.text
-    # project write-narrowing header outside the target is denied
-    env.current["org"] = _org_dict(env.org_id)  # legacy full
+    # project write-narrowing to alpha permits alpha, denies beta
+    from tortoise import hosted_api as ha
+    from tortoise.key_permissions import (
+        can_write_graph, intersect_project_narrowing, normalize_credential_policy,
+    )
+    base = _org_dict(env.org_id)  # legacy full
+    narrowed = intersect_project_narrowing(
+        normalize_credential_policy(base),
+        write_graph=alpha["graph_id"], write_graph_present=True)
+    assert can_write_graph(narrowed, alpha["graph_id"])
+    assert not can_write_graph(narrowed, beta["graph_id"])
+    env.current["org"] = {**base, "_effective_policy": narrowed}
     r = _post(env.tc, "/v1/index/github/re-poll",
               json={"repos": ["repo1"], "graph_id": beta["graph_id"]})
+    assert r.status_code == 403, r.text
+    r = _post(env.tc, "/v1/index/github/re-poll",
+              json={"repos": ["repo1"], "graph_id": alpha["graph_id"]})
     assert r.status_code == 200, r.text
     _poll(env.tc, r.json()["job_id"])
 
@@ -535,6 +548,33 @@ def test_active_job_remap_cannot_redirect_and_selection_conflicts(
     state = _state(env.tc)
     assert f"{beta['graph_id']}::acme/repo1" in state["github_index_cursor"]
     assert f"{alpha['graph_id']}::acme/repo1" not in state["github_index_cursor"]
+
+
+def test_job_snapshot_prevents_enqueue_to_run_remap_redirect(env, monkeypatch):
+    """#17408 review P1: a job created while the map was empty must keep its
+    snapshot (default graph) even if a PUT adds a mapping before the detached
+    _run_indexing task reads state."""
+    import tortoise.hosted_api as ha
+    beta = _make_graph(env.db_path, env.org_id, "Beta")
+    _mock_github(monkeypatch, [gh_issue(1)])
+    job_id, _is_new = ha._start_index_job(
+        env.org_id,
+        selection={"repos": ["acme/repo1"], "graph_id": None,
+                   "pairs": [["acme/repo1", ha._INDEX_DEFAULT_TARGET_REF]]},
+        target_graphs=[{"graph_id": None, "is_default": True}],
+        routing_snapshot={}, explicit_graph_id=None)
+    # a remap lands between enqueue and the detached task's state read
+    r = env.tc.put("/v1/onboarding/github/repo-routing", json={
+        "map": {"repo1": beta["graph_id"]}})
+    assert r.status_code == 200, r.text
+    asyncio.run(ha._run_indexing(job_id, env.org_id, ORG, ["repo1"]))
+    body = _poll(env.tc, job_id)
+    assert body["status"] == "completed", body
+    assert _graph_counts(env.db_path, namespace=env.org_id)[0] >= 1
+    assert _graph_counts(env.db_path, graph_name=beta["namespace"]) == (0, 0)
+    state = _state(env.tc)
+    assert "acme/repo1" in state["github_index_cursor"]
+    assert f"{beta['graph_id']}::acme/repo1" not in state["github_index_cursor"]
 
 
 def test_connection_auto_index_honors_repo_routing_map(env, monkeypatch):

@@ -59997,29 +59997,40 @@ async def github_callback(code: str | None = None, state: str | None = None,
         _cb_state = {}
     _cb_routing = _normalize_repo_graph_map(
         (_cb_state or {}).get("github_repo_graph_map"))
-    if _cb_routing:
-        _cb_selection = _github_selection_for_request(
-            org, None, _cb_routing, None)
-        _cb_targets = [{"graph_id": _ref, "is_default": False}
-                       for _ref in sorted(set(_cb_routing.values()))]
-        _cb_targets.append({"graph_id": None, "is_default": True})
-        try:
-            job_id, is_new = _start_index_job(
-                org_id, selection=_cb_selection,
-                target_graphs=_job_target_graphs(_cb_targets))
-        except IndexJobSelectionConflict:
-            job_id, is_new = None, False
+    _cb_targets: list[dict] = []
+    try:
+        _cb_ctx = await _load_index_routing_context(org_id, with_rows=True)
+    except Exception:
+        _cb_ctx = None
+    if _cb_ctx is not None:
+        _cb_default = _cb_ctx["default_target"]
+        _cb_targets.append(_cb_default)
+        for _ref in sorted(set(_cb_routing.values())):
+            try:
+                _t = await _resolve_index_target_ref(
+                    org_id, _cb_ctx["rows"], _ref, _cb_default)
+            except Exception:
+                _t = {"graph_id": _ref, "is_default": False}
+            if not any(_index_target_identity(_t)
+                       == _index_target_identity(_x) for _x in _cb_targets):
+                _cb_targets.append(_t)
     else:
-        job_id, is_new = _start_index_job(org_id)
+        for _ref in sorted(set(_cb_routing.values())):
+            _cb_targets.append({"graph_id": _ref, "is_default": False})
+        _cb_targets.append({"graph_id": None, "is_default": True})
+    _cb_selection = _github_selection_for_request(
+        org, None, _cb_routing, None)
+    try:
+        job_id, is_new = _start_index_job(
+            org_id, selection=_cb_selection,
+            target_graphs=_job_target_graphs(_cb_targets),
+            routing_snapshot=_cb_routing, explicit_graph_id=None)
+    except IndexJobSelectionConflict:
+        job_id, is_new = None, False
     if is_new:
         import asyncio as _asyncio
-        if _cb_routing:
-            _asyncio.get_event_loop().create_task(
-                _run_indexing(job_id, org_id, org, None,
-                              routing_snapshot=_cb_routing))
-        else:
-            _asyncio.get_event_loop().create_task(
-                _run_indexing(job_id, org_id, org, None))
+        _asyncio.get_event_loop().create_task(
+            _run_indexing(job_id, org_id, org, None))
     await _emit_analytics_off_loop(
         org_id, "question_answered",
         {"question_id": "github_connect", "answer": "yes"})
@@ -61258,6 +61269,7 @@ def _heartbeat_index_job(job_id: str, owner: str | None) -> None:
 #: bindings use the real ``g_<hex>`` id per #10180; this only names the
 #: default partition inside an in-flight job's selection identity).
 _INDEX_DEFAULT_TARGET_REF = "__default_graph__"
+_INDEX_SCOPE_UNSET = object()
 
 
 def _canonical_github_repo_key(gh_org: str, raw_repo: object) -> str:
@@ -61479,16 +61491,8 @@ async def _prepare_github_index_scope(org: dict, gh_org: str,
             if not any(_t.get("is_default") for _t in targets):
                 targets.append(default_target)
     else:
-        if (getattr(policy, "write_mode", "none") != "all"
-                or getattr(policy, "is_restricted", False)):
-            ctx = await _load_index_routing_context(org_id, with_rows=True)
-            default_target = ctx["default_target"]
-        else:
-            default_target = {
-                "is_default": True, "partition_id": None,
-                "graph_id": org.get("default_graph_id"),
-                "namespace": None, "moved": None,
-                "tenant": org.get("default_graph_id")}
+        ctx = await _load_index_routing_context(org_id, with_rows=True)
+        default_target = ctx["default_target"]
         targets = [default_target]
     _authorize_index_targets(org, targets, surface)
     selection = _github_selection_for_request(
@@ -61573,7 +61577,8 @@ def _can_inspect_index_job(org: dict, job: dict) -> bool:
     from tortoise.key_permissions import can_read_graph
     targets = job.get("target_graphs")
     if not targets:
-        return getattr(policy, "read_mode", "none") == "all"
+        targets = [{"graph_id": org.get("default_graph_id"),
+                    "is_default": True}]
     for target in targets:
         if not isinstance(target, dict):
             return False
@@ -61616,7 +61621,9 @@ class IndexJobSelectionConflict(Exception):
 
 def _start_index_job(org_id: str, *, kind: str = "github",
                      selection: dict | None = None,
-                     target_graphs: list[dict] | None = None) -> tuple[str, bool]:
+                     target_graphs: list[dict] | None = None,
+                     routing_snapshot: object = _INDEX_SCOPE_UNSET,
+                     explicit_graph_id: object = _INDEX_SCOPE_UNSET) -> tuple[str, bool]:
     """Per-org single-flight job creation (T2-P2, ordered algorithm).
 
     Returns ``(job_id, is_new)``: ``is_new=False`` means an in-flight
@@ -61691,6 +61698,10 @@ def _start_index_job(org_id: str, *, kind: str = "github",
         entry["scopes"] = selection.get("scopes")
     if target_graphs is not None:
         entry["target_graphs"] = target_graphs
+    if routing_snapshot is not _INDEX_SCOPE_UNSET:
+        entry["routing_snapshot"] = routing_snapshot
+    if explicit_graph_id is not _INDEX_SCOPE_UNSET:
+        entry["explicit_graph_id"] = explicit_graph_id
     _INDEX_JOBS[job_id] = entry
     _INDEX_JOB_OWNERS[job_id] = secrets.token_hex(8)
     return job_id, True
@@ -61868,8 +61879,8 @@ def _is_safe_branch(branch: object) -> bool:
 @_embed_metered
 async def _run_indexing(job_id: str, org_id: str, org: str,
                         repos: list[str] | None, *,
-                        routing_snapshot: dict | None = None,
-                        explicit_graph_id: str | None = None) -> None:
+                        routing_snapshot: object = _INDEX_SCOPE_UNSET,
+                        explicit_graph_id: object = _INDEX_SCOPE_UNSET) -> None:
     """Background indexing job: GitHub issues/PRs → entities/events.
 
     #1725 Slice 0: cursor-correct per-repo composite cursors, ONE-repo bounded
@@ -62356,11 +62367,20 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
 
         indexer = GitHubIndexer(token)
 
-        routing_map = (
-            _normalize_repo_graph_map(routing_snapshot)
-            if routing_snapshot is not None
-            else _normalize_repo_graph_map(state.get("github_repo_graph_map")))
-        explicit_ref = explicit_graph_id
+        _job_entry = _INDEX_JOBS.get(job_id) or {}
+        if routing_snapshot is not _INDEX_SCOPE_UNSET:
+            _snapshot_source = routing_snapshot
+        elif "routing_snapshot" in _job_entry:
+            _snapshot_source = _job_entry.get("routing_snapshot")
+        else:
+            _snapshot_source = state.get("github_repo_graph_map")
+        routing_map = _normalize_repo_graph_map(_snapshot_source)
+        if explicit_graph_id is not _INDEX_SCOPE_UNSET:
+            explicit_ref = explicit_graph_id
+        elif "explicit_graph_id" in _job_entry:
+            explicit_ref = _job_entry.get("explicit_graph_id")
+        else:
+            explicit_ref = None
         has_routing = bool(routing_map) or explicit_ref is not None
         rows: list[dict] = []
         if has_routing:
@@ -63105,7 +63125,9 @@ async def index_github(body: GitHubIndexRequest, org: dict = Depends(get_current
     try:
         job_id, is_new = _start_index_job(
             org["org_id"], selection=_scope["selection"],
-            target_graphs=_scope["target_graphs"])
+            target_graphs=_scope["target_graphs"],
+            routing_snapshot=_scope["routing_map"],
+            explicit_graph_id=_scope["explicit_graph_id"])
     except IndexJobSelectionConflict as e:
         raise HTTPException(
             status_code=409,
@@ -63116,12 +63138,8 @@ async def index_github(body: GitHubIndexRequest, org: dict = Depends(get_current
         ) from e
     if is_new:
         import asyncio as _asyncio
-        _kw = {}
-        if _scope["routing_map"] or _scope["explicit_graph_id"] is not None:
-            _kw = {"routing_snapshot": _scope["routing_map"],
-                   "explicit_graph_id": _scope["explicit_graph_id"]}
         _asyncio.get_event_loop().create_task(
-            _run_indexing(job_id, org["org_id"], gh_org, _repos, **_kw))
+            _run_indexing(job_id, org["org_id"], gh_org, _repos))
     return {"job_id": job_id, "status": "started"}
 
 
@@ -63174,7 +63192,9 @@ async def github_reindex(body: GitHubRepollRequest | None = None,
     try:
         job_id, is_new = _start_index_job(
             _org_id, selection=_scope["selection"],
-            target_graphs=_scope["target_graphs"])
+            target_graphs=_scope["target_graphs"],
+            routing_snapshot=_scope["routing_map"],
+            explicit_graph_id=_scope["explicit_graph_id"])
     except IndexJobSelectionConflict as e:
         raise HTTPException(
             status_code=409,
@@ -63185,12 +63205,8 @@ async def github_reindex(body: GitHubRepollRequest | None = None,
         ) from e
     if is_new:
         import asyncio as _asyncio
-        _kw = {}
-        if _scope["routing_map"] or _scope["explicit_graph_id"] is not None:
-            _kw = {"routing_snapshot": _scope["routing_map"],
-                   "explicit_graph_id": _scope["explicit_graph_id"]}
         _asyncio.get_event_loop().create_task(
-            _run_indexing(job_id, _org_id, gh_org, repos, **_kw))
+            _run_indexing(job_id, _org_id, gh_org, repos))
     return {"job_id": job_id, "status": "started"}
 
 
