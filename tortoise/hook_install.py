@@ -5211,11 +5211,48 @@ def _shell_path_pattern_can_match_script(
                 if matched:
                     return True
     return False
+def _fragment_leaf_can_match_spec(
+    frag: str,
+    spec_name: str,
+    *,
+    fs_case_insensitive: bool = False,
+) -> bool:
+    """True when the path leaf of ``frag`` (glob/brace/dollar-aware) can name ``spec_name``."""
+    if not frag or frag.endswith("/"):
+        return False
+    expanded = _expand_shell_braces(frag)
+    if expanded is None:
+        expanded = [frag]
+        saw_brace = False
+    else:
+        saw_brace = "{" in frag or "}" in frag
+    want = spec_name.casefold() if fs_case_insensitive else spec_name
+    for pat in expanded:
+        if not pat or pat.endswith("/"):
+            continue
+        leaf = pat.rsplit("/", 1)[-1]
+        if not leaf:
+            continue
+        leaf_pat = _DOLLAR_EXPR_RE.sub("*", leaf)
+        if "$" in leaf_pat:
+            leaf_pat = "*"
+        cmp_pat = leaf_pat.casefold() if fs_case_insensitive else leaf_pat
+        leaf_re, _ = _shell_modifier_pattern_regex(cmp_pat, anchored=True)
+        if leaf_re is None:
+            # Unresolvable brace/glob pattern: fail closed.
+            if saw_brace or any(ch in leaf_pat for ch in "*?[]"):
+                return True
+            continue
+        if leaf_re.fullmatch(want) is not None:
+            return True
+    return False
+
+
 _SHELL_CD_EVAL_RE = re.compile(
     r"(?:^|[^A-Za-z0-9_.-])(?:cd|pushd|eval)(?:\s|$|[)'\";&|])"
     r"|(?:^|[^A-Za-z0-9_.-])env\s+(?:.*\s)?(?:-C|--chdir(?:=|\s))"
 )
-_SHELL_SPECIAL_PARAM_RE = re.compile(r"\$(?:[0-9@*#?!$-]|\{[0-9@*#?!$-])")
+_SHELL_SPECIAL_PARAM_RE = re.compile(r"\$(?:[0-9@*#?!$_-]|\{[0-9@*#?!$_-])")
 
 
 def _has_dynamic_shell_script_ref(
@@ -5290,7 +5327,18 @@ def _has_dynamic_shell_script_ref(
         for p in effective_parent_forms if p
     ]
     mentions_hooks_dir = any(p in hay_norm for p in parents_norm)
-    if needle not in hay and not mentions_hooks_dir:
+    # A dynamic leaf (``./hooks/tortoise-session-en?.sh``) never spells the
+    # full stem or hooks dir, so keep it in scope for the cd/eval checks below.
+    mentions_script_leaf = any(
+        _fragment_leaf_can_match_spec(
+            frag,
+            spec.name,
+            fs_case_insensitive=fs_case_insensitive,
+        )
+        for cand in expanded_cmds
+        for frag in _shell_split_fragments(cand)
+    )
+    if needle not in hay and not mentions_hooks_dir and not mentions_script_leaf:
         return False
     for cand in expanded_cmds:
         for text in (cand, *_shell_split_fragments(cand)):
