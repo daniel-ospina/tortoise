@@ -569,6 +569,12 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # and the 180-day retention purge helper. Two non-node record tables, listed
     # for the registry closure and the backup/schema/RLS readers.
     "20261225070000_record_memory_feedback.sql",
+    # #17224 — bounded md5 parent-session correlation indexes on `public.session`
+    # + hardened SECURITY DEFINER `record_child_sessions_by_parent` RPC so
+    # per-turn captured sessions (`props->>'source'`, `props->>'parent_session_id'`)
+    # correlate to conversation-level injection events without Seq Scanning
+    # under `NOBYPASSRLS`. Contributes no column or table; listed for closure.
+    "20261225080000_record_session_parent_correlation.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).

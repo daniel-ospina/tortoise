@@ -960,11 +960,16 @@ def test_r6_timeline_owner_owned_sprint_and_part_of_sprint_cascade_orientation(s
             validTo="2027-04-14",
         )["node"]["id"]
         sdk.link_entities("addresses", addressed_issue, goal_id, direction="->")
-        sdk.link_entities("addresses", sp_scope, goal_id, direction="->")
         sdk.link_entities("partOfSprint", sp_scope, addressed_issue, operator=True)
         sdk.link_entities("partOfSprint", sp_scope, unrelated_card, operator=True)
         gc = goal_cascade_projection(sdk, goal_id, depth=3)
-        assert {n["id"] for n in gc["nodes"]} == {addressed_issue, sp_scope}
+        assert {n["id"] for n in gc["nodes"]} == {addressed_issue}
+
+        # Separate goal directly addressed by the sprint catches outgoing-only partOfSprint leaks
+        goal_sprint = sdk.create_entity("object", "Sprint Direct Goal", objectKind="core:goal")["node"]["id"]
+        sdk.link_entities("addresses", sp_scope, goal_sprint, direction="->")
+        gc_sprint = goal_cascade_projection(sdk, goal_sprint, depth=3)
+        assert {n["id"] for n in gc_sprint["nodes"]} == {sp_scope}
     finally:
         sdk.close()
 
