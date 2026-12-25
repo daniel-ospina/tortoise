@@ -11227,3 +11227,199 @@ class TestRound5ArchitecturalGuards:
                 source_turns=[intro, aff_price],
             )
             assert _edges(out_price) == set(), (aff_price, out_price["decisions"])
+
+    # ── Round 23 (Thai/Lao SARA AM D1, subject nothing, object tails, finite-verb embedded clauses) ──
+
+    def test_round23_thai_lao_d1_subject_nothing_object_tails_and_finite_verb_predicates(self) -> None:
+        import unicodedata
+
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import (
+            _contains_anchor,
+            _has_entitlement_restriction,
+            _has_negative_nothing,
+            _has_object_anaphor,
+            _normalize_width_and_fold,
+            _raw_token_seq,
+            containment_proposal_grounding,
+        )
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        basic_sso_ents = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "SSO", "kind": "product-strategy:feature"},
+        ]
+        banks_ents = [
+            *basic_sso_ents,
+            {"name": "Banks", "kind": "product-strategy:customerSegment"},
+        ]
+        banks_tags = (["SSO", "Banks"], ["Basic", "Banks"], [])
+        sec_intro = "Basic includes a Security Key."
+        sec_ents = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "Security Key", "kind": "product-strategy:feature"},
+        ]
+        sec_tags = ([], ["Basic"], ["Security Key"])
+
+        def _assert_vetoed(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            container: str = "Basic",
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": [container, part]}]
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (follow, out_src["decisions"])
+            if len(ents) > 2:
+                assert [p for p in self._choice_prompts(m_src.prompts) if f"Element (potential part): {part}" in p] == [], follow
+
+            for tags in tag_sets:
+                m_it = self._rec_model()
+                b_it = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (follow, tags, out_it["decisions"])
+                if len(ents) > 2:
+                    assert [p for p in self._choice_prompts(m_it.prompts) if f"Element (potential part): {part}" in p] == [], (follow, tags)
+                assert containment_proposal_grounding(
+                    b_it, src=container, dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is False, (follow, tags)
+                _gb, receipt = _ground_model_containment_proposals(
+                    {**b_it, "relations": [{"src": container, "dst": part, "predicate": "hasPart"}]},
+                )
+                assert receipt.get("containment_kept", 0) == 0, (follow, tags, receipt)
+                assert receipt.get("containment_refused", 0) >= 1, (follow, tags, receipt)
+
+        def _assert_kept(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": ["Basic", part]}]
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+            )
+            assert _edges(out_src) == {("Basic", part)}, (follow, out_src["decisions"])
+            for tags in tag_sets:
+                b_kp = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                assert containment_proposal_grounding(
+                    b_kp, src="Basic", dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is True, (follow, tags)
+                assert _edges(dispatch_connections(b_kp)) == {("Basic", part)}, (follow, tags)
+                _gb, k_rec = _ground_model_containment_proposals(
+                    {**b_kp, "relations": [{"src": "Basic", "dst": part, "predicate": "hasPart"}]},
+                )
+                assert k_rec.get("containment_kept", 0) == 1, (follow, tags, k_rec)
+
+        # 1. R22 P1 #1: Thai/Lao SARA AM compatibility decomposition preserves D1 suppression & symbol distinction.
+        for third_name in ("น้ำ", "ກຳ"):
+            nfkc_name = unicodedata.normalize("NFKC", third_name)
+            for reg_name, body_name in ((third_name, nfkc_name), (nfkc_name, third_name)):
+                d1_ents = [
+                    *basic_sso_ents,
+                    {"name": reg_name, "kind": "product-strategy:customerSegment"},
+                ]
+                m_d1 = self._rec_model()
+                out_d1 = dispatch_connections(
+                    {
+                        "entities": d1_ents,
+                        "points": [{"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]}],
+                        "events": [], "operators": [], "relations": [],
+                    },
+                    source_turns=[intro, "Note:", "Correction:", f"SSO is not included for {body_name}."],
+                    escalate=llm_choice.as_escalate(model=m_d1),
+                )
+                assert _edges(out_d1) == set(), (reg_name, body_name, out_d1["decisions"])
+                assert [p for p in self._choice_prompts(m_d1.prompts) if "Element (potential part): SSO" in p] == [], (reg_name, body_name, m_d1.prompts)
+        assert _normalize_width_and_fold("ⒶⒾ ² ③ \ufb01") == "ⓐⓘ ² ③ fi"
+        assert _normalize_width_and_fold("ⒶⒾ ² ③ \ufb01") != "ai 2 3 fi"
+
+        # 2. R22 P1 #2: universal subject "nothing" denials.
+        for follow in (
+            "Nothing is included in Basic.",
+            "Nothing is bundled with Basic.",
+            "Nothing ships with Basic.",
+            "Basic is available and nothing comes with it.",
+            "Nothing comes with Basic.",
+        ):
+            _assert_vetoed(sec_ents, sec_intro, follow, sec_tags, part="Security Key")
+
+        # 3. R22 P1 #3: multi-word and multi--ly object denial tails vs benign numeral.
+        for follow in (
+            "Basic does not include one right now.",
+            "Basic does not include one free of charge.",
+            "Basic does not include one entirely automatically.",
+            "Basic does not include one completely automatically by default.",
+        ):
+            _assert_vetoed(sec_ents, sec_intro, follow, sec_tags, part="Security Key")
+        _assert_kept(basic_sso_ents, intro, "Basic is available and it does not have one free seat.", (["Basic"], []))
+
+        # 4. R22 P2 #4: benign "nothing else" and "nothing to do with".
+        for benign_nothing in (
+            "Basic includes nothing else.",
+            "Basic has nothing to do with payroll.",
+        ):
+            _assert_kept(sec_ents, sec_intro, benign_nothing, (["Basic"], []), part="Security Key")
+            _assert_kept(basic_sso_ents, intro, benign_nothing, (["Basic"], []))
+
+        # 5. R22 P2 #5: benign multi-word adjuncts vs finite-verb embedded clauses.
+        for keep_follow in (
+            "Banks mention that Basic plan several times and it is not included.",
+            "Banks mention that Basic plan last week and it is not included.",
+            "Banks mention that Basic plan each month and it is not included.",
+            "Banks mention that Basic plan three times and it is not included.",
+        ):
+            _assert_kept(banks_ents, intro, keep_follow, banks_tags)
+
+        for veto_follow in (
+            "Banks confirmed that Basic plan works and excludes it.",
+            "Banks confirmed that Basic plan changed and excludes it.",
+        ):
+            _assert_vetoed(banks_ents, intro, veto_follow, banks_tags)
+
+        # 6. R22 P2 #6: pricing polarity symmetry and R22 cost-negation mutation kills.
+        for benign_price in (
+            "Basic is available and it does not cost anything.",
+            "Basic is available and it never charges anything.",
+        ):
+            _assert_kept(basic_sso_ents, intro, benign_price, (["Basic"], []))
+        assert _has_entitlement_restriction(
+            _raw_token_seq("It not only costs $10 but also takes time."),
+            "It not only costs $10 but also takes time.",
+        ) is True
+        assert _has_entitlement_restriction(
+            _raw_token_seq("It never charges extra."),
+            "It never charges extra.",
+        ) is False
+        assert _has_entitlement_restriction(
+            _raw_token_seq("No extra cost $10"),
+            "No extra cost $10",
+        ) is False
+
+        # 7. Remaining R22 mutation kills.
+        assert _contains_anchor("सुरक्षागार्ड", "गार्ड") is False
+        assert _has_negative_nothing(["where", "nothing", "changes"]) is False
+        assert _has_negative_nothing(["nothing", "changes"]) is False
+        assert _has_object_anaphor(["if", "anything", "changes"]) is False

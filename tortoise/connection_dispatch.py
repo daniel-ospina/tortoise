@@ -1749,9 +1749,12 @@ def _has_entitlement_restriction(
     for idx, tok in enumerate(seq):
         if tok in _ENTITLEMENT_COST_VERBS:
             negated_cost = False
-            for prev in reversed(seq[max(0, idx - 3) : idx]):
+            for p_idx in range(idx - 1, max(-1, idx - 4), -1):
+                prev = seq[p_idx]
                 if prev in _ENTITLEMENT_OBJ_BOUNDARIES:
                     break
+                if prev == "not" and p_idx + 1 < idx and seq[p_idx + 1] == "only":
+                    continue
                 if prev in ("not", "no", "never"):
                     negated_cost = True
                     break
@@ -2357,7 +2360,10 @@ _OBJ_ANAPHOR_TAIL_WORDS: frozenset[str] = frozenset({
     "anymore", "either", "yet", "today", "now", "too", "here", "there",
     "as", "out", "without", "except", "unless", "until",
     "when", "while", "if", "before", "after", "because", "since",
-    "though", "although",
+    "though", "although", "longer", "away", "far",
+})
+_OBJ_ANAPHOR_MOD_PREF: frozenset[str] = frozenset({
+    "right", "any", "so", "very", "too", "all", "straight", "quite",
 })
 _OBJ_ANAPHOR_BARE_NEXT: frozenset[str] = (
     _ENDPOINT_COMPLEMENT_PREPS | _OBJ_ANAPHOR_TAIL_WORDS
@@ -2365,13 +2371,23 @@ _OBJ_ANAPHOR_BARE_NEXT: frozenset[str] = (
 _OBJ_ANAPHOR_ONE_NEXT: frozenset[str] = (
     (_ENDPOINT_COMPLEMENT_PREPS - {"of"}) | _OBJ_ANAPHOR_TAIL_WORDS
 )
-
-
+_NOTHING_ADDITIVE_MODS: frozenset[str] = frozenset({
+    "else", "more", "further", "beyond", "other",
+})
 _CLAUSE_INTRO_WORDS: frozenset[str] = frozenset({
     "when", "while", "if", "unless", "until", "because", "since",
     "before", "after", "although", "though", "whereas", "that",
     "where", "whenever", "whether", "and", "but", "or", "so", "nor",
 })
+
+
+def _nothing_is_benign_object(tok_seq: Sequence[str], ti: int) -> bool:
+    """True when object ``nothing`` is benign pricing, additive exclusion, or idiomatic ``nothing to do``."""
+    if ti > 0 and tok_seq[ti - 1] in _ENTITLEMENT_COST_VERBS:
+        return True
+    if ti + 1 < len(tok_seq) and tok_seq[ti + 1] in _NOTHING_ADDITIVE_MODS:
+        return True
+    return list(tok_seq[ti + 1 : ti + 3]) == ["to", "do"]
 
 
 def _has_negative_nothing(tok_seq: Sequence[str]) -> bool:
@@ -2380,10 +2396,18 @@ def _has_negative_nothing(tok_seq: Sequence[str]) -> bool:
         if tok != "nothing":
             continue
         if ti == 0 or tok_seq[ti - 1] in _CLAUSE_INTRO_WORDS:
-            if any(t in _FOLLOWUP_CONTEST_CUES for t in tok_seq[ti + 1 :]):
+            tail = tok_seq[ti + 1 :]
+            if any(t in _FOLLOWUP_CONTEST_CUES for t in tail):
+                return True
+            if any(
+                tail[j] in ("come", "comes", "came")
+                and j + 1 < len(tail)
+                and tail[j + 1] in ("with", "in", "inside")
+                for j in range(len(tail))
+            ):
                 return True
             continue
-        if tok_seq[ti - 1] in _ENTITLEMENT_COST_VERBS:
+        if _nothing_is_benign_object(tok_seq, ti):
             continue
         return True
     return False
@@ -2405,7 +2429,9 @@ def _has_object_anaphor(tok_seq: Sequence[str]) -> bool:
         if tok in ("anything", "nothing"):
             if prev in _OBJ_ANAPHOR_NEG_PREV or prev in _CLAUSE_INTRO_WORDS:
                 continue
-            if tok == "nothing" and prev in _ENTITLEMENT_COST_VERBS:
+            if prev in _ENTITLEMENT_COST_VERBS:
+                continue
+            if tok == "nothing" and _nothing_is_benign_object(tok_seq, ti):
                 continue
             return True
         if prev in _OBJ_ANAPHOR_NEG_PREV:
@@ -2416,8 +2442,16 @@ def _has_object_anaphor(tok_seq: Sequence[str]) -> bool:
         nxt = tok_seq[ti + 1]
         if nxt in allowed_next:
             return True
-        if nxt.endswith("ly") and (ti + 2 == n or tok_seq[ti + 2] in allowed_next):
+        if nxt == "free" and (ti + 2 == n or tok_seq[ti + 2] in _ENDPOINT_COMPLEMENT_PREPS):
             return True
+        k = ti + 1
+        while k < n and (tok_seq[k].endswith("ly") or tok_seq[k] in _OBJ_ANAPHOR_MOD_PREF):
+            k += 1
+        if k > ti + 1:
+            if k == n and tok_seq[k - 1].endswith("ly"):
+                return True
+            if k < n and tok_seq[k] in allowed_next:
+                return True
     return False
 
 
@@ -2809,13 +2843,13 @@ def _unowned_followup_clauses(
             "if", "unless", "until", "as", "than", "about", "like",
         })
     )
-    post_obj_advs = frozenset({
-        "twice", "once", "thrice", "today", "yesterday", "tomorrow",
-        "here", "there", "too", "again", "only", "every",
-    })
     pre_verb_advs = frozenset({
         "still", "now", "already", "also", "always", "often",
-        "even", "just", "ever", "seldom", "soon",
+        "even", "just", "ever", "seldom", "soon", "sometimes",
+    })
+    non_verb_s_words = frozenset({
+        "yes", "thus", "plus", "less", "perhaps", "besides",
+        "nowadays", "afterwards",
     })
 
     def _embedded_endpoint_subject_start(
@@ -2839,7 +2873,20 @@ def _unowned_followup_clauses(
             k = pred_i
             while k < len(toks) and (toks[k] in pre_verb_advs or toks[k].endswith("ly")):
                 k += 1
-            if k < len(toks) and toks[k] not in comp_non_pred and toks[k] not in post_obj_advs:
+            if k >= len(toks):
+                continue
+            w = toks[k]
+            if w in comp_non_pred:
+                continue
+            if (
+                (
+                    len(w) >= 3
+                    and w.endswith("s")
+                    and not w.endswith(("ss", "us", "is", "as", "ous"))
+                    and w not in non_verb_s_words
+                )
+                or (len(w) >= 4 and w.endswith("ed"))
+            ):
                 return bare_s
         return None
 
@@ -3159,10 +3206,10 @@ def _cand_sentence_relates_to_part(
 ) -> bool:
     """True when a candidate-mentioning sentence anaphorically references/contests the part."""
     seq = stoks_seq if stoks_seq is not None else _raw_token_seq(sc)
-    if not (stoks & _PART_REF_ANAPHORA) and not _has_object_anaphor(seq):
-        return False
     if _has_negative_nothing(seq):
         return True
+    if not (stoks & _PART_REF_ANAPHORA) and not _has_object_anaphor(seq):
+        return False
     if _followup_has_contest_signal(sc, sd, extra_cues):
         return True
     return bool(stoks & (_FOLLOWUP_CONTEST_CUES | _FOLLOWUP_NEGATIONS | _FAST_STOP_WORDS))
@@ -3177,6 +3224,10 @@ _WIDTH_TRANSLATE_TABLE: dict[int, str] = {
     if (_decomp := unicodedata.decomposition(chr(_cp))).startswith(("<wide> ", "<narrow> "))
 }
 _WIDTH_CHAR_RE = re.compile(r"[\u3000\uff01-\uffee]")
+_AM_VOWEL_TRANSLATE: dict[int, str] = {
+    0x0E33: "\u0e4d\u0e32",  # THAI CHARACTER SARA AM
+    0x0EB3: "\u0ecd\u0eb2",  # LAO VOWEL SIGN AM
+}
 _SLOW_SENT_KEY_RE = re.compile(
     r"[\n\u00df\u0149\u017f\u037e\u1e97\u1e9e\ufb01-\ufb06\u3000\uff01-\uffee]"
 )
@@ -3195,6 +3246,8 @@ def _normalize_width_and_fold(text: object) -> str:
         return s.casefold()
     if _WIDTH_CHAR_RE.search(s):
         s = s.translate(_WIDTH_TRANSLATE_TABLE)
+    if "\u0e33" in s or "\u0eb3" in s:
+        s = s.translate(_AM_VOWEL_TRANSLATE)
     return unicodedata.normalize("NFC", s).casefold()
 
 
