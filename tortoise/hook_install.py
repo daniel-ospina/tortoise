@@ -4254,6 +4254,33 @@ def _shell_modifier_pattern_regex(
         return None, has_glob
 
 
+def _bash_glob_replace_all(pat_re: re.Pattern[str], val: str, rep: str) -> str:
+    """Replace all glob matches with bash ``${v//pat/rep}`` semantics.
+
+    Python re.sub also matches an empty string after a match that consumed the
+    whole value (``.*`` on ``abc`` yields two replacements); bash stops once the
+    rest is consumed.
+    """
+    if not val:
+        return rep if pat_re.fullmatch("") is not None else val
+    parts: list[str] = []
+    pos = 0
+    n = len(val)
+    while pos < n:
+        m = pat_re.match(val, pos)
+        if m is None:
+            parts.append(val[pos])
+            pos += 1
+            continue
+        end = m.end()
+        parts.append(rep)
+        if end == pos:
+            parts.append(val[pos:])
+            break
+        pos = end
+    return "".join(parts)
+
+
 def _unquote_shell_word(word: str) -> str:
     """Remove simple POSIX shell quoting from a parameter modifier operand."""
     out: list[str] = []
@@ -4545,10 +4572,10 @@ def _expand_grok_shell_env(
                                         break
                         else:
                             try:
-                                emit = pat_re.sub(
-                                    lambda _m, _rep=rep: _rep,
-                                    val,
-                                    count=0 if replace_all else 1,
+                                emit = (
+                                    _bash_glob_replace_all(pat_re, val, rep)
+                                    if replace_all
+                                    else pat_re.sub(lambda _m, _rep=rep: _rep, val, count=1)
                                 )
                             except re.error:
                                 emit = raw_ref
