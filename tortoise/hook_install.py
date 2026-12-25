@@ -6072,7 +6072,11 @@ _SHELL_WRAPPER_NAMES = _SHELL_NO_ARG_WRAPPERS | frozenset({
 
 def _is_unanchored_workspace_path(path_str: str) -> bool:
     """True for workspace-relative paths or sentinel paths outside ``…/hooks``."""
-    if not path_str or "/" not in path_str:
+    if not path_str:
+        return False
+    if path_str == "__GROK_RUNTIME_SET__":
+        return True
+    if "/" not in path_str:
         return False
     if path_str.startswith("__GROK_RUNTIME_SET__/"):
         parent_norm = _normalize_dot_segments(path_str.rsplit("/", 1)[0])
