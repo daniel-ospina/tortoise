@@ -3037,6 +3037,7 @@ def test_ep_visibility_and_pin_helpers_reject_malformed_gids(sdk_factory) -> Non
 
         from tortoise.goal_judgement import (
             BOUNDARY_UNREADABLE,
+            _resolve_indicator_node,
             definition_boundary,
             latest_readings,
         )
@@ -3059,7 +3060,7 @@ def test_ep_visibility_and_pin_helpers_reject_malformed_gids(sdk_factory) -> Non
             "  value:9.0, unit:'ms', startedAt:'2026-12-20T00:00:00Z', status:'live'}), "
             "(pc:Object {id:'pop-child', name:'Pop Child', objectKind:'dev:epic', status:'live'}), "
             "(pp:Object {id:'pop-parent', name:'Pop Parent', objectKind:'core:goal', status:'live'}) "
-            "CREATE (pm)-[:aboutObject]->(pi), (pc)-[:addresses]->(pp)",
+            "CREATE (pm)-[:aboutObject]->(pi), (pc)-[:addresses]->(pp), (pp)-[:measuredBy]->(pi)",
         )
         pop_ind_gid = int(
             g.ro_query("MATCH (o:Object {id:'pop-ind'}) RETURN id(o)").result_set[0][0]
@@ -3067,7 +3068,11 @@ def test_ep_visibility_and_pin_helpers_reject_malformed_gids(sdk_factory) -> Non
         pop_child_gid = int(
             g.ro_query("MATCH (o:Object {id:'pop-child'}) RETURN id(o)").result_set[0][0]
         )
+        pop_parent_gid = int(
+            g.ro_query("MATCH (o:Object {id:'pop-parent'}) RETURN id(o)").result_set[0][0]
+        )
         # Positive controls ensure invalid/coercion checks below genuinely fail closed.
+        assert _resolve_indicator_node(g, "pop-ind", indicator_anchor=("Object", "id")) is not None
         assert [
             r.value
             for r in latest_readings(
@@ -3090,6 +3095,17 @@ def test_ep_visibility_and_pin_helpers_reject_malformed_gids(sdk_factory) -> Non
                 sdk, g, "pop-child", root_anchor=("Object", "id"), root_gid=pop_child_gid
             )
         )
+        inds_ok, _ = _collect_indicator_surface(
+            sdk, g, "pop-parent", registry=_safe_registry(),
+            goal_anchor=("Object", "id"), goal_gid=pop_parent_gid,
+        )
+        assert any(i.get("id") == "pop-ind" for i in inds_ok), inds_ok
+        children_ok = _cascade_children_step(
+            g, "pop-parent",
+            structural_out={"addresses"}, structural_in={"addresses"},
+            registry=_safe_registry(), parent_anchor=("Object", "id"), parent_gid=pop_parent_gid,
+        )
+        assert any(e.get("child_id") == "pop-child" for e in children_ok), children_ok
 
         # String/float forms of a real populated gid must fail closed (no int() coercion).
         for coerced_gid in (str(pop_ind_gid), pop_ind_gid + 0.5):
@@ -3125,6 +3141,7 @@ def test_ep_visibility_and_pin_helpers_reject_malformed_gids(sdk_factory) -> Non
         # Invalid/unhashable anchors fail closed with or without gid on populated nodes.
         for bad_anchor in (("Source", "eventId"), (["Object"], "id")):
             assert _resolve_indexed_anchor_node(g, "pop-ind", anchor=bad_anchor) is None
+            assert _resolve_indicator_node(g, "pop-ind", indicator_anchor=bad_anchor) is None
             for cand_gid in (None, vis_gid):
                 assert _query_indexed_anchor(
                     g, "n", "nid", "vis-q", ["RETURN n.id"],
@@ -3141,6 +3158,7 @@ def test_ep_visibility_and_pin_helpers_reject_malformed_gids(sdk_factory) -> Non
                 assert definition_boundary(
                     sdk, "pop-ind", indicator_anchor=bad_anchor, indicator_gid=cand_gid,
                 ) is BOUNDARY_UNREADABLE, (bad_anchor, cand_gid)
+            for cand_gid in (None, pop_parent_gid):
                 assert _collect_indicator_surface(
                     sdk, g, "pop-parent", registry=_safe_registry(),
                     goal_anchor=bad_anchor, goal_gid=cand_gid,
