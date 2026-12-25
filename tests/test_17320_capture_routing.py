@@ -5,6 +5,7 @@ import asyncio
 import io
 import json
 import os
+import time
 import urllib.error
 from types import SimpleNamespace
 
@@ -522,6 +523,37 @@ def test_destination_credentials_are_scoped_per_endpoint_and_org(monkeypatch):
         dest_b, default_api_key="key-B", default_api_url="https://api.example.test",
         config={"api_key": "key-B"}, current_org=ORG_B) == "key-B"
 
+    # credential_command is scoped to the configured endpoint and its own org
+    # (explicit org entry, config org, or current org).
+    monkeypatch.setattr(
+        credential_store, "load_credential_command_config",
+        lambda: {"orgs": {ORG_B: ["cmd-b"]}, "credential_command": ["cmd-default"]})
+    monkeypatch.setattr(
+        credential_store, "resolve_credential_command",
+        lambda org_id=None, **kw: f"secret-{org_id}")
+    assert cli._resolve_destination_credential(
+        dest_a, default_api_url="https://api.example.test",
+        config={"org_id": ORG_A}) == f"secret-{ORG_A}"
+    assert cli._resolve_destination_credential(
+        dest_b, default_api_url="https://api.example.test",
+        config={"org_id": ORG_A}) == f"secret-{ORG_B}"
+    assert cli._resolve_destination_credential(
+        dest_b, default_api_url="https://other.example.test",
+        config={"org_id": ORG_B}) is None
+    dest_c = normalize_destination({
+        "endpoint": "https://api.example.test", "org_id": "org_c", "graph_id": None})
+    assert cli._resolve_destination_credential(
+        dest_c, default_api_url="https://api.example.test",
+        config={"org_id": ORG_A}) is None
+
+    # An expired stored OAuth token is not replayed as a resolved credential.
+    monkeypatch.setattr(
+        credential_store, "load_oauth_token",
+        lambda endpoint, org_id, **kw: {"access_token": "expired",
+                                        "expires_at": time.time() - 10})
+    assert cli._resolve_destination_credential(
+        dest_a, config={"org_id": ORG_A}) is None
+
 
 def test_drain_skips_cleanly_on_write_graph_null(tmp_path, monkeypatch, capsys):
     import tortoise.__main__ as cli
@@ -613,6 +645,12 @@ def test_capture_target_resolution_binds_authenticated_visibility_with_target(
             FakeRequest({}, method="GET", path="/v1/sessions/s1")) is True
         assert ha._defer_visibility_bind_for_capture(
             FakeRequest({}, method="POST", path="/v1/sessions/commit")) is False
+        # A session whose id happens to be a POST-only route name still resolves
+        # its routing headers before visibility binding.
+        assert ha._defer_visibility_bind_for_capture(
+            FakeRequest({}, method="GET", path="/v1/sessions/commit")) is True
+        assert ha._defer_visibility_bind_for_capture(
+            FakeRequest({}, method="DELETE", path="/v1/sessions/install-probe")) is True
     finally:
         set_ep_visibility_resolver(prev)
 
@@ -760,6 +798,63 @@ def test_delete_session_resolves_project_destination_target(monkeypatch):
     assert captured["org"]["graph_namespace"] == f"org_{ORG_A}_{G_A}"
 
 
+def test_session_verify_claude_dir_reads_probe_project_routing(tmp_path, monkeypatch):
+    from tortoise import session_verify as sv
+
+    repo = tmp_path / "routed"
+    repo.mkdir()
+    (repo / ".tortoise.json").write_text(
+        json.dumps({"org": ORG_A, "write_graph": G_A}), encoding="utf-8")
+    caller = tmp_path / "elsewhere"
+    caller.mkdir()
+    monkeypatch.chdir(caller)
+    monkeypatch.setattr(sv, "_static_findings", lambda *a, **k: [])
+    monkeypatch.setattr(sv, "_registered_capture_command", lambda *a, **k: "true")
+
+    fired_cwd = {}
+
+    class _Fired:
+        outcome = sv.LaunchOutcome.EXITED
+        succeeded = True
+        returncode = 0
+
+        def as_dict(self):
+            return {"outcome": "exited", "detail": "ok", "returncode": 0}
+
+    def fake_fire(root, command, payload, env, timeout, cwd=None):
+        fired_cwd["cwd"] = cwd
+        return _Fired()
+
+    monkeypatch.setattr(sv, "_fire", fake_fire)
+    monkeypatch.setattr(sv, "_install_link", lambda *a, **k: {"status": "proven"})
+    receipts = iter(["r-before", "r-after"])
+    monkeypatch.setattr(sv, "_read_receipt",
+                        lambda *a, **k: next(receipts, "r-after"))
+    detail_headers = []
+    monkeypatch.setattr(
+        sv, "_session_detail",
+        lambda api_url, api_key, sid, **kw: (
+            detail_headers.append(dict(kw.get("headers") or {})) or {
+                "turn_points": [{"id": "x"}, {"id": "y"}],
+                "source": {"url": f"session:{sid}"},
+                "extracted": 1,
+                "extraction": {"outcome_known": True},
+            }))
+    deletes = []
+    monkeypatch.setattr(
+        sv, "_api",
+        lambda api_url, api_key, path, **kw: (
+            deletes.append(dict(kw.get("headers") or {})) or {"deleted": True}))
+    report = sv.verify_session_capture(
+        "claude", api_key="tt_key", api_url="https://api.example.test",
+        home=tmp_path / "home", install_dir=repo, timeout=1.0, keep=False)
+    assert report["links"]["captured"]["status"] == sv.STATUS_PROVEN
+    expected = {"X-Tortoise-Org": ORG_A, "X-Tortoise-Write-Graph": G_A}
+    assert fired_cwd["cwd"] == repo
+    assert detail_headers and all(h == expected for h in detail_headers)
+    assert deletes and deletes[-1] == expected
+
+
 def test_destination_binds_config_org_and_orgless_is_held(tmp_path, monkeypatch):
     import tortoise.__main__ as cli
 
@@ -786,6 +881,15 @@ def test_destination_binds_config_org_and_orgless_is_held(tmp_path, monkeypatch)
                      "--session-id", "s-org"]) == 0
     assert _meta_destination(_write_meta(spool_root, "s-org"))["org_id"] == ORG_A
 
+    # With an env-sourced key the config carries no org_id; the user-home
+    # credential store still supplies the same org hint the Pi adapter reads.
+    monkeypatch.setenv("TORTOISE_API_KEY", "tt_env_key")
+    transcript2 = repo / "t2.txt"
+    transcript2.write_text("User: again\nAssistant: ok\n")
+    assert cli.main(["session", "spool", "--file", str(transcript2),
+                     "--session-id", "s-org-env"]) == 0
+    assert _meta_destination(_write_meta(spool_root, "s-org-env"))["org_id"] == ORG_A
+
     from tortoise.capture_spool import key_fingerprint
 
     orgless = normalize_destination({
@@ -794,7 +898,16 @@ def test_destination_binds_config_org_and_orgless_is_held(tmp_path, monkeypatch)
         orgless, default_api_key="key-X",
         default_api_url="https://api.example.test",
         config={"org_id": ORG_A}) is None
-    # An org-unbound destination replays only under the SAME credential.
+    # The credential store's org is known, so an org-less destination is held.
+    assert cli._resolve_destination_credential(
+        orgless, default_api_key="key-X",
+        default_api_url="https://api.example.test",
+        config={"api_key": "key-X"}) is None
+    # With no org known anywhere, an org-unbound destination replays only under
+    # the SAME credential (fingerprint).
+    empty_home = tmp_path / "empty-home"
+    empty_home.mkdir()
+    monkeypatch.setenv("HOME", str(empty_home))
     with_fp = {**orgless, "_credential_fingerprint": key_fingerprint("key-X")}
     assert cli._resolve_destination_credential(
         with_fp, default_api_key="key-X",
@@ -804,10 +917,7 @@ def test_destination_binds_config_org_and_orgless_is_held(tmp_path, monkeypatch)
         with_fp, default_api_key="other-key",
         default_api_url="https://api.example.test",
         config={"api_key": "other-key"}) is None
-    assert cli._resolve_destination_credential(
-        orgless, default_api_key="key-X",
-        default_api_url="https://api.example.test",
-        config={"api_key": "key-X"}) is None
+    monkeypatch.setenv("HOME", str(home))
     assert cli._resolve_destination_credential(
         normalize_destination({"endpoint": "https://other.example.test",
                                "org_id": ORG_A, "graph_id": G_A}),

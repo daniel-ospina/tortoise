@@ -5,6 +5,7 @@ import argparse
 import contextlib
 import re
 import sys
+import time
 from pathlib import Path
 
 # The ONE definition of the per-attempt outcome contract and of the recorded
@@ -11394,6 +11395,23 @@ def _capture_spool_endpoint(api_url: str | None = None) -> str:
     return "https://api.premiselabs.co"
 
 
+def _config_org_id(config: dict | None) -> str | None:
+    """The org a destination belongs to when `.tortoise.json` omits `org`.
+
+    Read from the resolved config, else the user-home credential store (the
+    same file the Pi adapter reads) so both spool writers freeze one identity.
+    """
+    if isinstance(config, dict):
+        raw_org = config.get("org_id")
+        if isinstance(raw_org, str) and raw_org.strip():
+            return raw_org.strip()
+    try:
+        from tortoise import credential_store
+        return credential_store.configured_org_id()
+    except Exception:
+        return None
+
+
 def _capture_destination_for(routing, api_url: str | None = None,
                             config: dict | None = None):
     try:
@@ -11410,10 +11428,7 @@ def _capture_destination_for(routing, api_url: str | None = None,
                     _p, config, _k, _u = _resolve_transmit_config()
                 except Exception:
                     config = None
-            if isinstance(config, dict):
-                raw_org = config.get("org_id")
-                if isinstance(raw_org, str) and raw_org.strip():
-                    org_id = raw_org.strip()
+            org_id = _config_org_id(config)
         return normalize_destination({
             "endpoint": _capture_spool_endpoint(api_url),
             "org_id": org_id,
@@ -11470,30 +11485,42 @@ def _resolve_destination_credential(destination, *, default_api_key: str | None 
         return None
     endpoint = dest["endpoint"]
     org_id = dest.get("org_id")
+    cfg_org = _config_org_id(config)
+    endpoint_matches = bool(default_api_url) and _same_endpoint(
+        endpoint, default_api_url) is True
     if org_id:
         try:
             from tortoise import credential_store
             record = credential_store.load_oauth_token(endpoint, org_id)
             token = record.get("access_token") if isinstance(record, dict) else None
             if isinstance(token, str) and token.strip():
-                return token.strip()
+                expires_at = (record.get("expires_at")
+                              if isinstance(record, dict) else None)
+                if expires_at is None:
+                    return token.strip()
+                try:
+                    if float(expires_at) > time.time() + 60.0:
+                        return token.strip()
+                except (TypeError, ValueError):
+                    pass
         except Exception:
             pass
-        try:
-            from tortoise import credential_store
-            secret = credential_store.resolve_credential_command(org_id)
-            if isinstance(secret, str) and secret.strip():
-                return secret.strip()
-        except Exception:
-            pass
-    cfg_org = None
-    if isinstance(config, dict):
-        raw_org = config.get("org_id")
-        if isinstance(raw_org, str) and raw_org.strip():
-            cfg_org = raw_org.strip()
-    if default_api_key and default_api_url and (
-        _same_endpoint(endpoint, default_api_url) is True
-    ):
+        # The credential-command config carries no endpoint of its own: trust
+        # it only for the configured endpoint. An explicit `orgs[org]` entry
+        # is org-scoped; the top-level command only serves cfg_org/current_org.
+        if endpoint_matches:
+            try:
+                from tortoise import credential_store
+                cmd_cfg = credential_store.load_credential_command_config()
+                orgs = cmd_cfg.get("orgs") if isinstance(cmd_cfg, dict) else None
+                org_entry = orgs.get(org_id) if isinstance(orgs, dict) else None
+                if isinstance(org_entry, list) or org_id in (cfg_org, current_org):
+                    secret = credential_store.resolve_credential_command(org_id)
+                    if isinstance(secret, str) and secret.strip():
+                        return secret.strip()
+            except Exception:
+                pass
+    if default_api_key and endpoint_matches:
         if org_id is None:
             # An org-unbound destination has no org proof: it replays only under
             # the SAME capture credential, otherwise it is held.

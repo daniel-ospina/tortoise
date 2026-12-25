@@ -12064,3 +12064,22 @@ test("#17320 resolveConfig binds config-file org even without .tortoise.json", (
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("#17320 resolveConfig reads the credential-store org hint without asserting it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tortoise-routing-vault-"));
+  try {
+    const vault = join(dir, "credentials.json");
+    writeFileSync(vault, JSON.stringify({ api_key: "tt_x", api_url: "https://h", org_id: "orgVault" }));
+    writeFileSync(join(dir, ".tortoise.json"), JSON.stringify({ write_graph: "gA" }));
+    const cfg = resolveConfig(
+      { TORTOISE_API_KEY: "tt_env", TORTOISE_API_URL: "https://h" },
+      NO_CONFIG_PATH, dir, vault);
+    assert.equal(cfg.org, undefined);
+    assert.deepEqual(cfg.destination, {
+      endpoint: "https://h", org_id: "orgVault", graph_id: "gA", org_asserted: false,
+    });
+    assert.equal(projectRoutingHeaders(cfg)["X-Tortoise-Org"], undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

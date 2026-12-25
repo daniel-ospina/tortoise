@@ -857,6 +857,23 @@ def _install_static_result(harness: str,
         f"so this is a static comparison and not a pass.")
 
 
+def _verify_project_cwd(harness: str, root: Path, workdir: Path,
+                        home: str | os.PathLike[str]) -> Path:
+    """The project directory the fired hook resolves `.tortoise.json` from."""
+    if harness == "claude":
+        return root
+    if harness == "antigravity":
+        try:
+            layout = hook_install.get_layout("antigravity")
+            global_root = hook_install.default_root(layout, Path(home))
+            is_global = root.resolve() == global_root.resolve()
+        except Exception:
+            is_global = False
+        if not is_global and root.name == ".agents":
+            return root.parent
+    return workdir
+
+
 def verify_session_capture(harness: str,
                            *,
                            api_key: str,
@@ -880,8 +897,9 @@ def verify_session_capture(harness: str,
     workdir = Path.cwd()
     # The probe hook and the verification HTTP calls must read the SAME
     # project `.tortoise.json`: home-scoped harnesses run from the caller's
-    # project cwd, while project-scoped Claude runs from its install root.
-    run_cwd = workdir if harness in ("codex", "cursor", "pi", "antigravity") else root
+    # project cwd, while project-scoped Claude runs from its install root and
+    # antigravity from its workspace.
+    run_cwd = _verify_project_cwd(harness, root, workdir, home)
     try:
         from tortoise.project_routing import (
             load_project_routing,

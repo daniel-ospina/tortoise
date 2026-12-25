@@ -661,6 +661,8 @@ export interface SpoolDestination {
   endpoint: string;
   org_id?: string | null;
   graph_id?: string | null;
+  /** False when `org_id` came from the credential store, not `.tortoise.json`. */
+  org_asserted?: boolean;
 }
 
 export interface CaptureConfig {
@@ -1197,6 +1199,19 @@ function _safeRoutingText(value: unknown): string | undefined {
   return v;
 }
 
+function _vaultOrgId(vaultPath: string | null): string | undefined {
+  if (!vaultPath) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(vaultPath, "utf-8"));
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return _safeRoutingText((parsed as Record<string, unknown>).org_id);
+    }
+  } catch {
+    // absent / unreadable credential store — no org hint
+  }
+  return undefined;
+}
+
 /** Load the nearest `.tortoise.json` (cwd -> checkout root), strict allowlist. */
 export function loadProjectRouting(cwd: string = process.cwd()): ProjectRoutingFile | undefined {
   let base: string;
@@ -1342,6 +1357,7 @@ export function resolveConfig(
   env: Env = typeof process === "undefined" ? {} : process.env,
   configPath: string = CONFIG_PATH,
   cwd: string = typeof process === "undefined" ? "." : process.cwd(),
+  vaultPath?: string | null,
 ): CaptureConfig {
   let file: Record<string, unknown> = {};
   try {
@@ -1367,15 +1383,23 @@ export function resolveConfig(
   const routing = loadProjectRouting(cwd);
   // `.tortoise.json` owns the routing org; fall back to the credential's
   // declared org so a repo that omits `org` still freezes an org-bound
-  // destination (#17320).
-  const org = routing?.org ?? _safeRoutingText(file.org_id);
+  // destination (#17320). Read `~/.tortoise/credentials.json` — the same file
+  // the Python resolver reads — so both spool writers freeze one identity.
+  const effectiveVaultPath =
+    vaultPath !== undefined
+      ? vaultPath
+      : typeof process !== "undefined" && process.env?.NODE_TEST_CONTEXT
+        ? null
+        : join(homedir(), ".tortoise", "credentials.json");
+  const routingOrg = routing?.org;
+  const org = routingOrg ?? _vaultOrgId(effectiveVaultPath) ?? _safeRoutingText(file.org_id);
   if (routing) {
     cfg.routing = true;
     // Only the project's own `org` is a routing ASSERTION sent as
     // `X-Tortoise-Org`; a credential-store org is frozen into the destination
     // for identity/hold checks but never asserted, because a store org that
     // has drifted from its key makes every capture a permanent 403 (#17410).
-    if (routing.org) cfg.org = routing.org;
+    if (routingOrg) cfg.org = routingOrg;
     if (routing.writeGraphPresent) {
       cfg.writeGraphPresent = true;
       cfg.writeGraph = routing.writeGraph ?? null;
@@ -1388,6 +1412,7 @@ export function resolveConfig(
     graph_id: routing?.writeGraphPresent
       ? (routing.writeGraph ?? null)
       : null,
+    ...(org && !routingOrg ? { org_asserted: false } : {}),
   };
   return cfg;
 }
@@ -2489,6 +2514,7 @@ export function normaliseDestination(value: unknown): SpoolDestination | undefin
     endpoint: trimmed,
     org_id: safeDestinationValue(raw.org_id) ?? null,
     graph_id: safeDestinationValue(raw.graph_id) ?? null,
+    ...(raw.org_asserted === false ? { org_asserted: false } : {}),
   };
 }
 
@@ -2502,6 +2528,7 @@ function metaDestination(meta: unknown): SpoolDestination | undefined {
       endpoint: raw.endpoint,
       org_id: raw.org_id,
       graph_id: raw.graph_id,
+      org_asserted: raw.org_asserted,
     });
   }
   return undefined;

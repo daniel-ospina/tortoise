@@ -15954,7 +15954,7 @@ def _defer_visibility_bind_for_capture(request: Request | None) -> bool:
         return True
     if method in ("GET", "DELETE") and path.startswith("/v1/sessions/"):
         rest = path[len("/v1/sessions/"):].rstrip("/")
-        if rest and "/" not in rest and rest not in ("commit", "install-probe"):
+        if rest and "/" not in rest:
             return True
     return False
 

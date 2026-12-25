@@ -139,6 +139,31 @@ def _warn_no_home(what: str) -> None:
     )
 
 
+def configured_org_id() -> str | None:
+    """Return the org id declared in ``~/.tortoise/credentials.json``, if any.
+
+    Non-secret identity hint shared by spool destination resolution and the Pi
+    adapter (which reads the same file) so unrouted captures freeze one org.
+    """
+    home = _tortoise_home()
+    if home is None:
+        return None
+    path = home / "credentials.json"
+    try:
+        st = path.lstat()
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            return None
+        if st.st_size > _MAX_CONFIG_BYTES:
+            return None
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError, RecursionError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    org = raw.get("org_id")
+    return org.strip() if isinstance(org, str) and org.strip() else None
+
+
 def store_path() -> Path | None:
     home = _tortoise_home()
     return None if home is None else home / "oauth.json"
