@@ -237,6 +237,8 @@ MIGRATIONS = [
     "20261223030000_record_point_search_tsv_and_autovacuum.sql",
     "20261224000000_record_lexical_point_bounded_phase1.sql",
     "20261224010000_record_vector_coverage.sql",
+    "20261225030000_record_entity_name_lookup_indexes.sql",
+    "20261225040000_record_point_dedup_indexes.sql",
 ]
 DSN = "postgresql://postgres:cap@127.0.0.1:15499/capstone"
 

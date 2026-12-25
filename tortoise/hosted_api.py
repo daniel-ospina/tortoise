@@ -3399,6 +3399,11 @@ def _capture_intake_note_tenant(org: dict, graph: str | None, *,
     bumps the generation, so an in-flight drain cannot evict a tenant that just
     gained a row).
     """
+    if graph is None and org.get("graph_id"):
+        # Never poison `_CAPTURE_INTAKE_TENANTS` with an unresolved graph-bound
+        # credential: `_capture_intake_open_sdk` falls through to `_data_sdk`
+        # and loops 403 GRAPH_NOT_FOUND on every sweep (#17372).
+        return ""
     key = f"{org.get('org_id')}:{graph}"
     if keep_existing and key in _CAPTURE_INTAKE_TENANTS:
         existing_org, _existing_graph = _CAPTURE_INTAKE_TENANTS[key]
@@ -30209,7 +30214,9 @@ async def capture_session(body: SessionRequest, request: Request, org: dict = De
     # tenant the process had EVER served. That is the same defect the enabled path
     # fixed; the rollback path must not reintroduce it.
     if _capture_intake_enabled():
-        _capture_intake_note_tenant(org, _data_graph_name(org))
+        _intake_graph = _data_graph_name(org)
+        if _intake_graph is not None:
+            _capture_intake_note_tenant(org, _intake_graph)
     try:
         # #3060: reserve ADMISSION before ANY state is written. Reserving (not
         # merely checking) bounds the queue under a concurrent burst, and a
@@ -68578,7 +68585,7 @@ app.mount("/mcp", mcp_http_app)
 # ── the `list_sessions` MATCH-level WHERE, in ONE place ────────────────────
 #
 # ⛔ DEFINED AT THE END OF THE MODULE ON PURPOSE. `hosted_api.py` is cited by
-# ABSOLUTE line number from 227 tracked files (533 distinct
+# ABSOLUTE line number from 228 tracked files (536 distinct
 # ``hosted_api.py:<line>`` targets), so a definition inserted next to its only
 # caller would shift every cite below it. Python resolves the name at CALL time,
 # so `list_sessions` can call a function defined after it — the same reason

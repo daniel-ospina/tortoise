@@ -266,3 +266,61 @@ def test_harness_arm_short_has_zero_split_calls_and_long_splits():
     # guardrail absorbs the 2-turn tail into the previous chunk.
     assert incumbent["piece_turn_counts"] == [3, 5]
     assert incumbent["outline_calls"] == 0
+
+
+def test_pack_adjacent_merges_small_pieces_within_cap_losslessly():
+    """Opt-in pack_adjacent merges tiny neighboring pieces up to piece_token_cap."""
+    edus = _edus(12, lambda i: f"turn {i} " + "word " * 20)
+    total = sc.estimate_tokens(sc.render_edus(edus))
+    cap = max(64, total - 1)
+    assert total > cap
+    raw_pieces, raw_over = sc.pieces_from_starts(
+        edus, [3, 6, 9], min_piece_turns=3, piece_token_cap=cap)
+    assert len(raw_pieces) == 4
+    assert raw_over == ()
+
+    packed_pieces, packed_over = sc.pieces_from_starts(
+        edus, [3, 6, 9], min_piece_turns=3, piece_token_cap=cap,
+        pack_adjacent=True)
+    assert len(packed_pieces) < len(raw_pieces)
+    assert packed_over == ()
+    assert all(
+        sc.estimate_tokens(sc.render_edus(p)) <= cap for p in packed_pieces)
+    flat = [e for p in packed_pieces for e in p]
+    assert len(flat) == len(edus)
+    assert all(a is b for a, b in zip(flat, edus, strict=True))
+
+    # Through plan_scan_chunks, pack_adjacent defaults False (backward-compatible)
+    # and packs when True.
+    cfg_raw = sc.ScanChunkConfig(
+        single_call_token_ceiling=cap,
+        piece_token_cap=cap)
+    cfg_pack = sc.ScanChunkConfig(
+        single_call_token_ceiling=cap,
+        piece_token_cap=cap,
+        pack_adjacent=True)
+    plan_raw = sc.plan_scan_chunks(
+        edus, ask=lambda _p: sc.Split([3, 6, 9]), config=cfg_raw)
+    plan_pack = sc.plan_scan_chunks(
+        edus, ask=lambda _p: sc.Split([3, 6, 9]), config=cfg_pack)
+    assert len(plan_raw.pieces) == 4
+    assert len(plan_pack.pieces) == len(packed_pieces)
+    assert all(
+        a is b for a, b in zip(
+            [e for p in plan_pack.pieces for e in p], edus, strict=True))
+
+    # Oversized single turn stays whole and unmerged with pack_adjacent=True.
+    mixed = [
+        {"index": 0, "role": "user", "text": "short intro"},
+        {"index": 1, "role": "assistant", "text": "word " * 400},
+        {"index": 2, "role": "user", "text": "short outro"},
+    ]
+    mixed_pieces, over = sc.pieces_from_starts(
+        mixed, [1, 2], min_piece_turns=1, piece_token_cap=100,
+        pack_adjacent=True)
+    assert len(mixed_pieces) == 3
+    assert over == (1,)
+    assert [e for p in mixed_pieces for e in p] == mixed
+    assert all(
+        sc.estimate_tokens(sc.render_edus(mixed_pieces[i])) > 100
+        for i in over)

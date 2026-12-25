@@ -1094,6 +1094,21 @@ def _cmd_record_reconcile(args):
             f"--cache-graph, or run with a reachable control plane.",
             file=sys.stderr)
         return EXIT_UNAVAILABLE
+    from tortoise.graph_identity import (
+        GraphIdentityError,
+        refuse_id_shaped_graph_name,
+    )
+
+    try:
+        refuse_id_shaped_graph_name(
+            cache_graph, where="record-reconcile --cache-graph")
+    except GraphIdentityError as exc:
+        print(
+            f"Error: {exc} Nothing was compared, so divergence is "
+            f"UNKNOWN, not zero.",
+            file=sys.stderr,
+        )
+        return EXIT_UNAVAILABLE
     timeout_ms = args.timeout_ms if args.timeout_ms is not None \
         else CACHE_READ_TIMEOUT_MS
     # A non-positive bound is not a bound: the driver reads 0 as "wait forever",
@@ -1772,6 +1787,21 @@ def _cmd_record_restore(args):
             file=sys.stderr)
         return EXIT_UNAVAILABLE
     args.cache_graph = declared.name
+    from tortoise.graph_identity import (
+        GraphIdentityError,
+        refuse_id_shaped_graph_name,
+    )
+
+    try:
+        refuse_id_shaped_graph_name(
+            args.cache_graph, where="record-restore --cache-graph")
+    except GraphIdentityError as exc:
+        print(
+            f"Restore REFUSED: {exc} Nothing was restored and the "
+            f"cache's state is UNCHANGED.",
+            file=sys.stderr,
+        )
+        return EXIT_REFUSED
     # ⛔ A DESTRUCTIVE VERB STATES ITS COORDINATE BEFORE IT TOUCHES IT (#14068
     # review P2-1). The derived arm refuses above; the fact arms fall through —
     # and before this line the FIRST thing such a run emitted was the
@@ -2262,6 +2292,9 @@ def _cmd_init(args):
 
         # Validate the key against the hosted API BEFORE saving (#707).
         # 401/403 → key rejected → hard fail (never silently write an invalid key);
+        # 403 GRAPH_SCOPED_TEAM_SURFACE → VALID graph-bound key, team info refused
+        # by design (#2114 C5) → save; a graph-scoped key is the key class #15492's
+        # read-only re-provisioning mints and must be installable by this verb;
         # 404 → misconfigured URL → hard fail with distinct message;
         # 5xx/429/408 → transient server error → retry once, then warn + save;
         # non-JSON 200 → unvalidated (captive portal/proxy) → hard fail;
@@ -2287,6 +2320,7 @@ def _cmd_init(args):
         # Validation outcome: (error_kind, message, http_code) or None when the
         # key validated. Hard-fail kinds → config NOT saved; warn kinds → saved.
         org_id = None
+        graph_scoped = False
         fail: tuple[str, str, int | None] | None = None
 
         try:
@@ -2310,6 +2344,16 @@ def _cmd_init(args):
                         sus = _suspended_info(body)
                         if sus is not None:
                             fail = ("org_suspended", f"Team suspended — {sus[0]}", e.code)
+                        elif e.code == 403 and _graph_scoped_team_surface(body):
+                            # A graph-bound key IS valid: /v1/team refuses it by
+                            # design (C5 #2114), so this 403 is not a rejection.
+                            graph_scoped = True
+                            if not json_mode:
+                                print(
+                                    "✅ API key validated against Tortoise Cloud "
+                                    "(graph-scoped — team info is refused by design)"
+                                )
+                            break
                         else:
                             fail = ("key_rejected", f"API rejected the key ({e.code}): {body.strip() or e.reason}", e.code)
                         if not json_mode:
@@ -2394,6 +2438,7 @@ def _cmd_init(args):
             _emit_json({
                 "status": "connected",
                 "org_id": org_id,
+                **({"graph_scoped": True} if graph_scoped else {}),
                 "api_url": base_url,
                 "mcp": {
                     "endpoint": f"{base_url}/mcp/",
@@ -2422,7 +2467,11 @@ def _cmd_init(args):
                                               config_path=config_path)
             return 0
 
-        print("Connected to Tortoise Cloud (team will be resolved from API key)")
+        print(
+            "Connected to Tortoise Cloud (graph-scoped key — team info is refused by design)"
+            if graph_scoped
+            else "Connected to Tortoise Cloud (team will be resolved from API key)"
+        )
         print(f"Config saved to {config_path}")
         print(f"⚠️  {config_path} contains a plaintext API key — keep it private (mode 0600).")
         print()
@@ -5878,6 +5927,20 @@ def _suspended_info(body: str) -> tuple[str, str | None] | None:
     msg = detail.get("message") or "This organization has been suspended due to unusual activity."
     url = detail.get("appeal_url")
     return (f"{msg} Appeal: {url}" if url else msg, url)
+
+
+def _graph_scoped_team_surface(body: str) -> bool:
+    """#15492: parse a 403 body for the C5 #2114 graph-bound-key refusal.
+
+    A graph-scoped key is a valid credential; /v1/team refuses it BY DESIGN
+    with this structured error_code (#2114), unlike the 401 of an invalid key.
+    Callers that validate a key by probing /v1/team must distinguish the two."""
+    try:
+        import json as _j
+        detail = (_j.loads(body) or {}).get("detail")
+    except Exception:
+        return False
+    return isinstance(detail, dict) and detail.get("error_code") == "GRAPH_SCOPED_TEAM_SURFACE"
 
 
 # #5109 — never interpolate the credential into printed output.
@@ -19048,11 +19111,14 @@ def _cmd_doctor(args):
             # "tortoise" (#720 P2 conf 62): a non-default graph name must be
             # probed, and a remote server must not get a stray "tortoise" graph
             # created by the probe.
-            graph_name = parsed.path.lstrip("/") or "tortoise"
+            graph_name = parsed.path.strip("/") or "tortoise"
             # parsed.port raises ValueError on a non-numeric port — keep it
             # inside the guard so `doctor --db docker://host:notaport/...`
             # surfaces as a clean ❌ + rc 1, never a traceback (#720 P2 conf 75).
             probe_port = parsed.port or 16379
+            from tortoise.graph_identity import refuse_id_shaped_graph_name
+
+            refuse_id_shaped_graph_name(graph_name, where="doctor --db")
             from falkordb import FalkorDB
 
             from tortoise.cypher_guard import guarded_client  # #3595: guard seam

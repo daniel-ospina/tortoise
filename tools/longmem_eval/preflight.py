@@ -290,6 +290,49 @@ def check_judge_key(judge: Any) -> dict[str, Any]:
         }
     spec = (getattr(judge, "model_spec", None)
             or f"openai:{getattr(judge, 'model_id', 'gpt-4o-2024-08-06')}")
+    if spec.lower().startswith("decision:"):
+        from tortoise import s2_decision_seam as seam
+
+        rest = spec[len("decision:"):].strip()
+        d_provider, d_model = (
+            (rest.split(":", 1)[0].strip(), rest.split(":", 1)[1].strip() or None)
+            if ":" in rest else (rest, None)
+        )
+        try:
+            d_spec = seam.resolve_provider(d_provider, model=d_model)
+        except ValueError as exc:
+            return {
+                "what": "judge-key",
+                "model_id": spec,
+                "provider": f"decision:{d_provider}",
+                "route": None,
+                "key_env": None,
+                "status": "fatal",
+                "latency_ms": 0.0,
+                "detail": str(exc),
+            }
+        key_env = d_spec.key_envs[0] if d_spec.key_envs else None
+        if d_spec.needs_key and not seam._api_key(d_spec):
+            return {
+                "what": "judge-key",
+                "model_id": f"decision:{d_spec.name}/{d_spec.model}",
+                "provider": f"decision:{d_spec.name}",
+                "route": None,
+                "key_env": key_env,
+                "status": "fatal",
+                "latency_ms": 0.0,
+                "detail": f"judge key missing: {d_spec.key_envs} (judge model {spec})",
+            }
+        return {
+            "what": "judge-key",
+            "model_id": f"decision:{d_spec.name}/{d_spec.model}",
+            "provider": f"decision:{d_spec.name}",
+            "route": None,
+            "key_env": key_env if d_spec.needs_key else None,
+            "status": "ok",
+            "latency_ms": 0.0,
+            "detail": "" if d_spec.needs_key else "local/keyless decision provider",
+        }
     provider, model_id = _parse_model_spec(spec)
     provider = provider or "openai"  # the judge's canonical default provider
     key_env = _PROVIDERS[provider][1] if provider in _PROVIDERS else "OPENAI_API_KEY"

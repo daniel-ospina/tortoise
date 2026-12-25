@@ -3454,6 +3454,8 @@ def test_slice2_over_cap_writes_plan_for_postgres_and_rebuild_cleanly(
             return ("pg-src-s2",) if "public.source" in self._sql else None
 
         def fetchall(self):
+            if "public.record_object_ids_by_name(" in self._sql:
+                return [("pg-obj-s2", "Replay New Obj", {"status": "live"})]
             if "public.object" in self._sql and self._params and self._params[0] == "Object":
                 return [("pg-obj-s2", "Replay New Obj", {"status": "live"})]
             return []

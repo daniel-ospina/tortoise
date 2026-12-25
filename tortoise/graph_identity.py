@@ -97,13 +97,25 @@ def assert_openable_graph_name(name: Any, *, where: str = "graph name") -> str:
         raise GraphIdentityError(
             f"{where}: an empty or non-string graph name cannot be opened "
             f"(got {name!r})")
-    if is_graph_id_shaped(name):
+    if is_graph_id_shaped(name.strip()):
         raise GraphIdentityError(
             f"{where}: {name!r} is a graph ID, not a graph name. An ID is the "
             "durable identity (public.graphs.id / api_keys.graph_id / the record "
             "tenant); the name to open is its NAMESPACE (graphs.namespace, "
             "e.g. org_<org_id>_<graph_id>). Opening an id is how a graph gets "
             "created under a name no resolver can address (#15138).")
+    return name
+
+
+def refuse_id_shaped_graph_name(name: Any, *, where: str = "graph name") -> Any:
+    """Refuse a bare (or whitespace-padded) graph ID used as a graph name (#17344).
+
+    Unlike :func:`assert_openable_graph_name`, permits empty strings so
+    low-level projection/endpoint seams preserve #11113's ``graph_name=""``
+    contract while refusing ``g_<hex>`` and ``"  g_<hex>  "``.
+    """
+    if isinstance(name, str) and is_graph_id_shaped(name.strip()):
+        assert_openable_graph_name(name, where=where)
     return name
 
 
