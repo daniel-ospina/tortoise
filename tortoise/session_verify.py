@@ -890,6 +890,9 @@ def verify_session_capture(harness: str,
         _routing = load_project_routing(run_cwd)
         _route_headers = (project_routing_headers(_routing)
                           if _routing is not None else {})
+        # The capture seam sends org + write_graph only; verify's own reads and
+        # deletes must match that target, not narrow reads separately.
+        _route_headers.pop("X-Tortoise-Read-Graphs", None)
         if _routing is not None and getattr(_routing, "read_only", False):
             # A read-only project disables WRITES; verify's own reads/deletes
             # are not project writes, and the `__none__` sentinel would be

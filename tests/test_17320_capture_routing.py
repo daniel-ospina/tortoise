@@ -684,7 +684,8 @@ def test_session_verify_detail_receipt_and_cleanup_send_project_headers(
     repo = tmp_path / "verify-repo"
     repo.mkdir()
     (repo / ".tortoise.json").write_text(
-        json.dumps({"org": ORG_A, "write_graph": G_A}), encoding="utf-8")
+        json.dumps({"org": ORG_A, "write_graph": G_A,
+                    "read_graphs": ["g_other"]}), encoding="utf-8")
     monkeypatch.chdir(repo)
     monkeypatch.setattr(sv, "resolve_install_root", lambda *a, **k: tmp_path / "home-scoped")
     monkeypatch.setattr(sv, "_static_findings", lambda *a, **k: [])
@@ -1086,3 +1087,22 @@ def test_store_org_is_frozen_for_identity_but_never_asserted_as_header(
     dest = _meta_destination(_write_meta(spool_root, "s-store-org"))
     assert dest["org_id"] == ORG_A
     assert dest["org_asserted"] is False
+
+def test_capture_route_pre_target_guard_blocks_header_materialized_unbound_write(monkeypatch):
+    ha = _patch_graph_rows(monkeypatch)
+    monkeypatch.setattr(
+        ha, "_reserve_capture_slot",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("queue touched")))
+    monkeypatch.setattr(
+        ha, "_capture_session_impl",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("sdk touched")))
+    malformed = _server_org(
+        key_id="k1", legacy_full_access=False,
+        scopes=["graphs:write", "graphs:read"],
+        read_scope_mode="selected", read_graph_ids=[], graph_id=None)
+    body = SimpleNamespace(session_id="s-unbound", harness=None,
+                           conversation=_turns())
+    req = FakeRequest({"X-Tortoise-Write-Graph": G_A})
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(ha.capture_session(body, req, malformed))
+    assert excinfo.value.status_code == 403

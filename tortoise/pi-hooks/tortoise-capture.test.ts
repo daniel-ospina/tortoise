@@ -10134,7 +10134,7 @@ test("#15002 (defect 2): THE CASE THAT WAS BROKEN — a recorded checkout resolv
   const cli = resolveTortoiseCli({ PATH: bin }, { home });
   assert.ok(cli, "a recorded checkout MUST resolve — this is the cli_missing defect");
   assert.equal(cli.kind, "module");
-  assert.deepEqual(cli.argv, [python, "-m", "tortoise"]);
+  assert.deepEqual(cli.argv, [python, "-P", "-m", "tortoise"]);
   assert.equal(cli.cwd, checkout, "`-m` needs the checkout as its working directory");
   assert.equal(cli.source, `module-dir:${checkout}`);
 });
@@ -10255,7 +10255,7 @@ test("#15002 (defect 2): the MODULE rung's `-m tortoise` prefix reaches the swee
   // handler fires into the NEXT row turns one real failure into two, the second
   // blaming a row that is innocent.
   try {
-    assert.deepEqual(argv.slice(0, 4), ["-m", "tortoise", "store-sync", "--no-spool"],
+    assert.deepEqual(argv.slice(0, 5), ["-P", "-m", "tortoise", "store-sync", "--no-spool"],
       `the interpreter's own prefix is preserved: ${argv.join(" ")}`);
     assert.ok(argv.includes(storeDir), `and the store is named: ${argv.join(" ")}`);
   } finally {
@@ -10601,7 +10601,7 @@ test("#15002 (defect 2): $PYTHON_BIN is honoured, and only when it is executable
     { PATH: bin, TORTOISE_SRC_DIR: checkout, PYTHON_BIN: custom },
     { home: join(dir, "home") },
   );
-  assert.deepEqual(honoured?.argv, [custom, "-m", "tortoise"],
+  assert.deepEqual(honoured?.argv, [custom, "-P", "-m", "tortoise"],
     "the documented interpreter remedy must be the one that runs");
 
   const notExec = join(dir, "py-not-exec");
@@ -10610,7 +10610,7 @@ test("#15002 (defect 2): $PYTHON_BIN is honoured, and only when it is executable
     { PATH: bin, TORTOISE_SRC_DIR: checkout, PYTHON_BIN: notExec },
     { home: join(dir, "home") },
   );
-  assert.deepEqual(fellThrough?.argv, [pathPy, "-m", "tortoise"],
+  assert.deepEqual(fellThrough?.argv, [pathPy, "-P", "-m", "tortoise"],
     "an unusable $PYTHON_BIN falls through to PATH, never gets spawned");
 });
 

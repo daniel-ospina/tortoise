@@ -30815,8 +30815,11 @@ async def capture_session(body: SessionRequest, request: Request, org: dict = De
     so no surface may read the per-harness key as proof the server saw that
     harness — only the capture itself is observed.
     """
-    # #17320: resolve the project destination BEFORE scope/visibility/SDK/
-    # recording/queue work; a refusal must not open a graph or touch a queue.
+    # #17320: resolve the project destination BEFORE visibility/SDK/recording/
+    # queue work. The pre-target scope check catches #17317's unbound-write
+    # guard on the ORIGINAL org; resolving a header materializes graph_id, which
+    # would otherwise hide that malformed credential shape from `_require_scope`.
+    _require_scope(org, "graphs:write", "capture_session", skip_policy_target=True)
     org = await _resolve_capture_target_org(org, request, require_write=True)
     _require_scope(org, "graphs:write", "capture_session")
     # #14280: resolve the validated REST ID ONCE after scope and BEFORE the
@@ -37942,6 +37945,7 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
     """
     # #17320: confirmation GETs resolve the IDENTICAL destination target as
     # POST /v1/sessions for the same project headers.
+    _require_scope(org, "graphs:read", "get_session_detail", skip_policy_target=True)
     org = await _resolve_capture_target_org(org, request, require_write=False)
     _require_scope(org, "graphs:read", "get_session_detail")
     # #8290: the demo/sample Session is not readable by id either — the
@@ -39588,6 +39592,7 @@ async def delete_session(session_id: str, org: dict = Depends(get_current_org_se
     mid-delete outage self-heals on the retry.
     """
     # #17320: deletion resolves the same project destination target as capture.
+    _require_scope(org, "graphs:write", "delete_session", skip_policy_target=True)
     org = await _resolve_capture_target_org(org, request, require_write=True)
     _require_scope(org, "graphs:write", "delete_session")
     from tortoise.ep_visibility import is_id_visible, resolve_visible_ids

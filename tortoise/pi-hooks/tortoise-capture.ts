@@ -1117,7 +1117,10 @@ export function resolveTortoiseCli(
           ?? _which("python", pathVar, isExecutable, platform, sep);
     if (python) {
       return {
-        argv: [python, "-m", "tortoise"],
+        // `-P` keeps CPython from prepending the process cwd to sys.path for
+        // `-m` (CWE-427: a planted tortoise/ package in the agent's workspace
+        // would otherwise execute instead of this checkout's).
+        argv: [python, "-P", "-m", "tortoise"],
         cwd: dir,
         kind: "module",
         source: `module-dir:${dir}`,
