@@ -5186,6 +5186,128 @@ def _node_column_sql(column: str) -> str:
     return '"when"' if column == "when" else column
 
 
+def _pg_analytic_event_sql(
+    cur_p: str,
+    inc_p: str,
+    *,
+    is_event_recorded: bool,
+) -> tuple[str, str]:
+    """Build Postgres SQL mirroring graph analytic Event monotonicity and lifecycle rules."""
+    from tortoise.live import TERMINAL_EXCLUDED_STATUSES, TERMINAL_STAGE_SLOT
+
+    term_statuses_sql = ", ".join(f"'{s}'" for s in sorted(TERMINAL_EXCLUDED_STATUSES))
+
+    def _pos_int(p: str, key: str) -> str:
+        return (
+            f"(CASE WHEN coalesce(jsonb_typeof({p}->'{key}'), '') = 'number' "
+            f"AND ({p}->>'{key}') ~ '^[1-9][0-9]{{0,17}}\\Z' "
+            f"THEN ({p}->>'{key}')::bigint ELSE 0 END)"
+        )
+
+    def _run_sr(p: str, key: str) -> str:
+        return (
+            f"(CASE WHEN coalesce(jsonb_typeof({p}->'{key}'), '') = 'string' "
+            f"AND ({p}->>'{key}') ~ '\\|sr=[1-9][0-9]{{0,17}}\\Z' "
+            f"THEN (substring(({p}->>'{key}') FROM '\\|sr=([1-9][0-9]{{0,17}})\\Z'))::bigint ELSE 0 END)"
+        )
+
+    def _eff(p: str) -> str:
+        return (
+            f"GREATEST({_pos_int(p, 'sourceRevision')}, "
+            f"{_pos_int(p, 'lastVerifiedSourceRevision')}, "
+            f"{_run_sr(p, 'snapshotRunId')}, "
+            f"{_run_sr(p, 'retractedByRunId')})"
+        )
+
+    def _term(p: str) -> str:
+        return (
+            f"coalesce((coalesce({p}->>'status', '') IN ({term_statuses_sql}) "
+            f"OR (coalesce(jsonb_typeof({p}->'outdated'), '') = 'boolean' AND ({p}->>'outdated')::boolean) "
+            f"OR (coalesce(jsonb_typeof({p}->'isClosed'), '') = 'boolean' AND ({p}->>'isClosed')::boolean) "
+            f"OR coalesce({p}->>'pipelineSlot', '') = '{TERMINAL_STAGE_SLOT}' "
+            f"OR nullif(coalesce({p}->>'supersededBy', ''), '') IS NOT NULL), false)"
+        )
+
+    def _ts_val(p: str, key: str) -> str:
+        txt = f"({p}->>'{key}')"
+        is_fmt = (
+            f"coalesce(jsonb_typeof({p}->'{key}'), '') = 'string' AND {txt} ~ "
+            "'^[0-9]{4}-((0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])|"
+            "(0[469]|11)-(0[1-9]|[12][0-9]|30)|"
+            "02-(0[1-9]|1[0-9]|2[0-9]))"
+            "[T ]([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,9})?"
+            "(Z|[+-]([01][0-9]|2[0-3]):?[0-5][0-9])\\Z'"
+        )
+        yr = f"substring({txt} FROM 1 FOR 4)::int"
+        md = f"substring({txt} FROM 6 FOR 5)"
+        yr_ok = f"({yr} >= 1 AND ({md} <> '02-29' OR (({yr} % 4 = 0 AND {yr} % 100 <> 0) OR {yr} % 400 = 0)))"
+        return (
+            f"(CASE WHEN {is_fmt} THEN "
+            f"(CASE WHEN {yr_ok} THEN {txt}::timestamptz ELSE NULL END) "
+            "ELSE NULL END)"
+        )
+
+    mono_keys_arr = (
+        "ARRAY['observedAt','lastVerifiedObservedAt','retractedObservedAt',"
+        "'snapshotRunId','retractedByRunId','sourceRevision','lastVerifiedSourceRevision']"
+    )
+    cur_eff = _eff(cur_p)
+    inc_eff = _eff(inc_p)
+    is_analytic = (
+        f"(nullif(coalesce({cur_p}->>'snapshotCoordinate', ''), '') IS NOT NULL "
+        f"OR nullif(coalesce({inc_p}->>'snapshotCoordinate', ''), '') IS NOT NULL "
+        f"OR {cur_eff} > 0 OR {inc_eff} > 0 "
+        f"OR ({cur_p} ?| {mono_keys_arr}) OR ({inc_p} ?| {mono_keys_arr}))"
+    )
+    stale_rev_cond = (
+        f"({cur_eff} > 0 AND {inc_eff} < {cur_eff})"
+        if is_event_recorded
+        else f"({cur_eff} > 0 AND {inc_eff} > 0 AND {inc_eff} < {cur_eff})"
+    )
+    stale_or_resurrect = (
+        f"({is_analytic} AND (({_term(cur_p)} AND NOT {_term(inc_p)}) OR {stale_rev_cond}))"
+    )
+    obs_keys = ("observedAt", "lastVerifiedObservedAt", "retractedObservedAt")
+    obs_adv_parts = []
+    obs_keep_parts = []
+    for ok in obs_keys:
+        c_ts = _ts_val(cur_p, ok)
+        i_ts = _ts_val(inc_p, ok)
+        obs_adv_parts.append(
+            f"'{ok}', CASE WHEN {i_ts} IS NOT NULL AND ({c_ts} IS NULL OR {i_ts} > {c_ts}) "
+            f"THEN {inc_p}->'{ok}' ELSE NULL END"
+        )
+        obs_keep_parts.append(
+            f"'{ok}', CASE WHEN {c_ts} IS NOT NULL AND ({i_ts} IS NULL OR {i_ts} <= {c_ts}) "
+            f"THEN {cur_p}->'{ok}' ELSE NULL END"
+        )
+    rev_keep_parts = []
+    for rk in ("sourceRevision", "lastVerifiedSourceRevision"):
+        c_r = _pos_int(cur_p, rk)
+        i_r = _pos_int(inc_p, rk)
+        rev_keep_parts.append(
+            f"'{rk}', CASE WHEN {c_r} > 0 AND {i_r} <= {c_r} THEN {cur_p}->'{rk}' ELSE NULL END"
+        )
+    run_keep_parts = []
+    for run_k in ("snapshotRunId", "retractedByRunId"):
+        c_sr = _run_sr(cur_p, run_k)
+        i_sr = _run_sr(inc_p, run_k)
+        run_keep_parts.append(
+            f"'{run_k}', CASE WHEN {c_sr} > 0 AND {i_sr} < {c_sr} THEN {cur_p}->'{run_k}' ELSE NULL END"
+        )
+    obs_advance_only = f"({cur_p} || jsonb_strip_nulls(jsonb_build_object({', '.join(obs_adv_parts)})))"
+    mono_preserve = (
+        f"(({cur_p} || {inc_p}) || jsonb_strip_nulls(jsonb_build_object("
+        f"{', '.join([*rev_keep_parts, *run_keep_parts, *obs_keep_parts])})))"
+    )
+    merged_props_sql = (
+        f"CASE WHEN NOT {is_analytic} THEN ({cur_p} || {inc_p}) "
+        f"WHEN {stale_or_resurrect} THEN {obs_advance_only} "
+        f"ELSE {mono_preserve} END"
+    )
+    return (stale_or_resurrect, merged_props_sql)
+
+
 def _upsert_statement(
     org_id: str,
     graph_id: str,
@@ -5264,7 +5386,16 @@ def _upsert_statement(
         "managed_by", "governing_agreement", "domain", "created_at",
     })
 
+    _ev_stale_sql: str | None = None
+    _ev_merged_props: str | None = None
+    if node.table == "event" and not insert_only:
+        _ev_stale_sql, _ev_merged_props = _pg_analytic_event_sql(
+            "event.props", "EXCLUDED.props", is_event_recorded=True,
+        )
+
     def assignment(column: str) -> str:
+        if node.table == "event" and _ev_stale_sql is not None:
+            return f"{column} = CASE WHEN {_ev_stale_sql} THEN event.{column} ELSE EXCLUDED.{column} END"
         if node.table == "session" and column == "actor_user_id":
             # A later commit can update a session without changing who created it.
             return "actor_user_id = COALESCE(session.actor_user_id, EXCLUDED.actor_user_id)"
@@ -5333,7 +5464,11 @@ def _upsert_statement(
     # live and replay would then disagree on the very property the record exists to
     # reproduce. The union lives in the writer (`projection.entities`), which sees
     # the stored array; this layer stores what it was given.
-    merged = _merged_props(node.table, f"{node.table}.props || EXCLUDED.props", col_values, tail)
+    merged = (
+        _ev_merged_props
+        if _ev_merged_props is not None
+        else _merged_props(node.table, f"{node.table}.props || EXCLUDED.props", col_values, tail)
+    )
     updates += f"props = {merged}"
     source = f"VALUES ({placeholders})"
     where: list[str] = []
@@ -6097,24 +6232,43 @@ def _patch_statement(
     match: tuple[str, ...] = ("node_key",),
     *, bound: _SqlExpr | None = None,
 ) -> Statement:
+    _ev_patch_stale_sql: str | None = None
+    _ev_patch_merged_props: str | None = None
+    if node.table == "event" and (col_values or tail):
+        _ev_patch_stale_sql, _ev_patch_merged_props = _pg_analytic_event_sql(
+            "event.props", "_p._inc", is_event_recorded=False,
+        )
     sets: list[str] = []
     params: list[Any] = []
     param_columns: list[str] = []
     for column, value in col_values.items():
         fragment, values = _render_value(_jsonb_or_scalar(column, value))
-        sets.append(f"{_node_column_sql(column)} = {fragment}")
+        col_sql = _node_column_sql(column)
+        if _ev_patch_stale_sql is not None:
+            sets.append(f"{col_sql} = CASE WHEN {_ev_patch_stale_sql} THEN event.{col_sql} ELSE {fragment} END")
+        else:
+            sets.append(f"{col_sql} = {fragment}")
         params.extend(values)
         param_columns.extend([column] * len(values))
-    merged = _merged_props(node.table, "props || %s::jsonb" if tail else "props", col_values, tail)
-    if merged != "props":
-        sets.append(f"props = {merged}")
-    if tail:
-        params.append(json.dumps(tail))
-        param_columns.append("props")
+    if _ev_patch_merged_props is not None:
+        if tail:
+            sets.append(f"props = {_ev_patch_merged_props}")
+            params.append(json.dumps(tail))
+            param_columns.append("props")
+    else:
+        merged = _merged_props(node.table, "props || %s::jsonb" if tail else "props", col_values, tail)
+        if merged != "props":
+            sets.append(f"props = {merged}")
+        if tail:
+            params.append(json.dumps(tail))
+            param_columns.append("props")
     if not sets:
         # A patch with nothing to write is a 0-row no-op by construction; make
         # it a real statement so the caller still sees the record was consumed.
         sets.append("node_key = node_key")
+    from_clause = ""
+    if _ev_patch_stale_sql is not None and (col_values or tail):
+        from_clause = "FROM (SELECT %s::jsonb AS _inc) AS _p " if tail else "FROM (SELECT '{}'::jsonb AS _inc) AS _p "
     written_columns = tuple(param_columns)
     params.extend((org_id, graph_id))
     param_columns.extend(("org_id", "graph_id"))
@@ -6145,6 +6299,7 @@ def _patch_statement(
             predicate = f"({predicate})"
     sql = (
         f"UPDATE public.{node.table} SET {', '.join(sets)} "
+        f"{from_clause}"
         f"WHERE org_id = %s AND graph_id = %s AND {predicate}"
     )
     # Both fields named — see the note in `_upsert_statement`. `param_columns` is

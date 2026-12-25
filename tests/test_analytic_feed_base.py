@@ -10288,12 +10288,13 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                         assert _rf["done"] is True
                         assert feed._is_event_live(feed._event_props_by_id(_rt))
 
-                    # Cypher races for Code #2 (newer_cnt), Code #4 (strict_lt/compensate_orphan coord), and Test 84019 (adopted_cnt without pred retirement).
+                    # Cypher races for Code #2 (newer_cnt), Code #4 (strict_lt/compensate_orphan coord), and Test 84019 (adopted_cnt isolated with equal-rev and cross-coord adopters).
                     for _co_kind, _co_cypher, _co_mode, _co_frev in (
                         ("newer_cnt", "CREATE (x:Event {id:'r13_cn_x', eventId:'r13_cn_x', snapshotCoordinate:$c, sourceRevision:2, status:'retracted'})", "compensate_orphan", 0),
                         ("sl_coord", "MATCH (n:Event {id:$tid}) SET n.snapshotCoordinate = 'coord:r13:drifted'", "strict_lt", 8),
                         ("co_coord", "MATCH (n:Event {id:$tid}) SET n.snapshotCoordinate = 'coord:r13:drifted'", "compensate_orphan", 8),
-                        ("adopter_only", "CREATE (ad:Event {id:'r13_ao_c', eventId:'r13_ao_c', snapshotCoordinate:$c, sourceRevision:9, status:'live', supersedesEventId:$tid})", "compensate_orphan", 8),
+                        ("adopter_only", "CREATE (ad:Event {id:'r13_ao_c', eventId:'r13_ao_c', snapshotCoordinate:$c, sourceRevision:8, status:'live', supersedesEventId:$tid})", "compensate_orphan", 8),
+                        ("adopter_cross_coord", "CREATE (ad:Event {id:'r13_aoc_c', eventId:'r13_aoc_c', snapshotCoordinate:'coord:r13:other_ad', sourceRevision:1, status:'live', supersedesEventId:$tid})", "compensate_orphan", 8),
                     ):
                         _cc = f"coord:r13:cg_{_co_kind}"
                         _ct = f"r13_cgt_{_co_kind}"
@@ -10468,6 +10469,459 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                     {"type": "FencedWriteAborted", "aborted_event_id": "mem_1"},
                     {"type": "FencedWriteAborted", "aborted_event_id": "mem_1"},
                 ]
+
+                # ── R14: Conflicting store coords, hidden adopters, atomic reconcile, repair coord, replay parity, recovery & mutation killers ──
+                # 1) R13 Code P1 #1: conflicting store coordinates (graph=A, PG=B) fail closed on strict_lt, compensate_orphan, retire_predecessor, repair.
+                _c14_a = "coord:r14:A"
+                _c14_b = "coord:r14:B"
+                _id14_cf = "r14_conf_t"
+                orig_gq(
+                    "CREATE (t:Event {id:$tid, eventId:$tid, snapshotCoordinate:$ca, sourceRevision:5, status:'live', payloadHash:'h14'})",
+                    params={"tid": _id14_cf, "ca": _c14_a},
+                )
+                _cur_sn.execute(
+                    "INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) "
+                    "VALUES (%s, %s, 'Event', %s) ON CONFLICT DO NOTHING",
+                    (ORG_A, pg_graph, _id14_cf),
+                )
+                _cur_sn.execute(
+                    "INSERT INTO public.event (org_id, graph_id, node_key, id, event_id, event_status, props) "
+                    "VALUES (%s, %s, %s, %s, %s, 'live', %s::jsonb) ON CONFLICT (org_id, graph_id, node_key) DO NOTHING",
+                    (ORG_A, pg_graph, _id14_cf, _id14_cf, _id14_cf, json.dumps({
+                        "id": _id14_cf, "eventId": _id14_cf, "snapshotCoordinate": _c14_b,
+                        "sourceRevision": 5, "status": "live", "payloadHash": "h14",
+                    })),
+                )
+                pg_tx.commit()
+                with pytest.raises(StaleSourceRevisionError, match="fenced_update_coordinate_mismatch"):
+                    sdk._fenced_update_event(
+                        _id14_cf, fencing_coordinate=_c14_a, fencing_revision=6,
+                        fencing_mode="strict_lt", lastVerifiedSourceRevision=6,
+                    )
+                with pytest.raises(StaleSourceRevisionError, match="compensate_orphan_coordinate_mismatch"):
+                    sdk._fenced_update_event(
+                        _id14_cf, fencing_coordinate=_c14_a, fencing_revision=6,
+                        fencing_mode="compensate_orphan", status="retracted",
+                    )
+                with pytest.raises(StaleSourceRevisionError, match="retire_predecessor_coordinate_mismatch"):
+                    sdk._fenced_update_event(
+                        _id14_cf, fencing_coordinate=_c14_a, fencing_revision=6,
+                        fencing_mode="retire_predecessor", successor_id="r14_unused",
+                        status="superseded", supersededBy="r14_unused",
+                    )
+                with pytest.raises(StaleSourceRevisionError, match="fenced_repair_coordinate_mismatch"):
+                    sdk._fenced_create_event(
+                        "r14 conf repair", "measurement", _server_id=_id14_cf, aboutObject=ret_ind,
+                        fencing_coordinate=_c14_a, fencing_revision=6, allow_same_id_repair=True,
+                        snapshotCoordinate=_c14_a, payloadHash="h14",
+                    )
+                _cur_sn.execute(
+                    "SELECT event_status, props FROM public.event WHERE org_id=%s AND graph_id=%s AND node_key=%s",
+                    (ORG_A, pg_graph, _id14_cf),
+                )
+                _cf_row = _cur_sn.fetchone()
+                _cf_pg_st = _cf_row["event_status"] if isinstance(_cf_row, dict) else _cf_row[0]
+                _cf_pg_p = _cf_row["props"] if isinstance(_cf_row, dict) else _cf_row[1]
+                _cf_pg_d = json.loads(_cf_pg_p) if isinstance(_cf_pg_p, str) else dict(_cf_pg_p)
+                assert _cf_pg_st == "live" and _cf_pg_d["snapshotCoordinate"] == _c14_b and _cf_pg_d["sourceRevision"] == 5
+
+                # 2) R13 Code P1 #2: hidden PG adopter masked by graph row with unrelated value still blocks compensate_orphan.
+                for _ha_dir in ("supersedesEventId", "supersededBy"):
+                    _ha_c = f"coord:r14:ha_{_ha_dir}"
+                    _ha_t = f"r14_ha_t_{_ha_dir}"
+                    _ha_a = f"r14_ha_a_{_ha_dir}"
+                    orig_gq(
+                        f"CREATE (t:Event {{id:$tid, eventId:$tid, snapshotCoordinate:$c, sourceRevision:5, status:'live'}}), "
+                        f"(a:Event {{id:$aid, eventId:$aid, snapshotCoordinate:'coord:r14:ha_other', sourceRevision:1, status:'live', {_ha_dir}:'unrelated'}})",
+                        params={"tid": _ha_t, "aid": _ha_a, "c": _ha_c},
+                    )
+                    for _nk_ha in (_ha_t, _ha_a):
+                        _cur_sn.execute(
+                            "INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) "
+                            "VALUES (%s, %s, 'Event', %s) ON CONFLICT DO NOTHING",
+                            (ORG_A, pg_graph, _nk_ha),
+                        )
+                    _cur_sn.execute(
+                        "INSERT INTO public.event (org_id, graph_id, node_key, id, event_id, event_status, props) "
+                        "VALUES (%s, %s, %s, %s, %s, 'live', %s::jsonb) ON CONFLICT (org_id, graph_id, node_key) DO NOTHING",
+                        (ORG_A, pg_graph, _ha_t, _ha_t, _ha_t, json.dumps({
+                            "id": _ha_t, "eventId": _ha_t, "snapshotCoordinate": _ha_c,
+                            "sourceRevision": 5, "status": "live",
+                        })),
+                    )
+                    _cur_sn.execute(
+                        "INSERT INTO public.event (org_id, graph_id, node_key, id, event_id, event_status, props) "
+                        "VALUES (%s, %s, %s, %s, %s, 'live', %s::jsonb) ON CONFLICT (org_id, graph_id, node_key) DO NOTHING",
+                        (ORG_A, pg_graph, _ha_a, _ha_a, _ha_a, json.dumps({
+                            "id": _ha_a, "eventId": _ha_a, "snapshotCoordinate": "coord:r14:ha_other",
+                            "sourceRevision": 1, "status": "live", _ha_dir: _ha_t,
+                        })),
+                    )
+                    pg_tx.commit()
+                    with pytest.raises(StaleSourceRevisionError, match="compensate_orphan_already_adopted"):
+                        sdk._fenced_update_event(
+                            _ha_t, fencing_coordinate=_ha_c, fencing_revision=5,
+                            fencing_mode="compensate_orphan", status="retracted",
+                        )
+                    assert feed._is_event_live(feed._event_props_durable_by_id(_ha_t, coordinate=_ha_c))
+
+                # 3) R13 Code P1 #4: delayed _reconcile_pg_event_to_graph preserves newer rev-11 node.
+                orig_gq(
+                    "CREATE (e:Event {id:'r14_rec_11', eventId:'r14_rec_11', snapshotCoordinate:'coord:r14:rec', "
+                    "sourceRevision:11, lastVerifiedSourceRevision:11, snapshotRunId:'run_11|sr=11', status:'live'})"
+                )
+                assert sdk._reconcile_pg_event_to_graph(
+                    sdk._get_proj(), "r14_rec_11", 1, None,
+                    fencing_coordinate="coord:r14:rec", expected_snapshot_run_id="run_1|sr=1",
+                ) == (False, {})
+                _rec11_a = dict(proj_g.ro_query("MATCH (e:Event {id:'r14_rec_11'}) RETURN properties(e)").result_set[0][0])
+                assert _rec11_a["status"] == "live" and _rec11_a["sourceRevision"] == 11
+                sdk._reconcile_pg_event_to_graph(
+                    sdk._get_proj(), "r14_rec_11", 1,
+                    {
+                        "id": "r14_rec_11", "eventId": "r14_rec_11", "snapshotCoordinate": "coord:r14:rec",
+                        "sourceRevision": 2, "lastVerifiedSourceRevision": 2,
+                        "snapshotRunId": "run_2|sr=2", "status": "retracted",
+                    },
+                    fencing_coordinate="coord:r14:rec",
+                )
+                _rec11_b = dict(proj_g.ro_query("MATCH (e:Event {id:'r14_rec_11'}) RETURN properties(e)").result_set[0][0])
+                assert _rec11_b["status"] == "live" and _rec11_b["sourceRevision"] == 11 and _rec11_b["snapshotRunId"] == "run_11|sr=11"
+
+                # 4) R13 Code P2 #5: same-ID repair cannot move coordinates (Python & graph-only Cypher drift).
+                orig_gq(
+                    "CREATE (rx:Event {id:'r14_rep_x', eventId:'r14_rep_x', snapshotCoordinate:'coord:r14:repA', "
+                    "sourceRevision:1, status:'live', payloadHash:'hrep'})"
+                )
+                with mock.patch.object(rw, "record_dsn", return_value=None), mock.patch.object(sdk, "_pg_record_scope", return_value=None):
+                    with pytest.raises(StaleSourceRevisionError, match="fenced_repair_coordinate_mismatch"):
+                        sdk._fenced_create_event(
+                            "r14 rep move", "measurement", _server_id="r14_rep_x", aboutObject=ret_ind,
+                            fencing_coordinate="coord:r14:repB", fencing_revision=2,
+                            allow_same_id_repair=True, snapshotCoordinate="coord:r14:repB", payloadHash="hrep",
+                        )
+                    _rx_after = dict(proj_g.ro_query("MATCH (e:Event {id:'r14_rep_x'}) RETURN properties(e)").result_set[0][0])
+                    assert _rx_after["snapshotCoordinate"] == "coord:r14:repA" and _rx_after["sourceRevision"] == 1
+
+                    # Graph-only Cypher _is_guarded_repair drift: test BOTH _rf_where_e (count(e)) and _rf_where_n (count(n)).
+                    orig_gq(
+                        "CREATE (rd:Event {id:'r14_rep_drift', eventId:'r14_rep_drift', snapshotCoordinate:'coord:r14:repB', "
+                        "sourceRevision:1, status:'live', payloadHash:'hrepd'})"
+                    )
+                    orig_gq("MATCH (e:Event {id:'r14_rep_drift'})-[r:aboutObject]->() DELETE r")
+                    _rep_drift = {"done": False}
+                    _rx_d_id = "r14_rep_drift"
+
+                    def _hook_rep_drift(cypher, *a, **kw):
+                        _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                        if (
+                            not _rep_drift["done"]
+                            and "$__coord" in cypher
+                            and "RETURN count(e)" in cypher
+                            and isinstance(_pa, dict)
+                            and _pa.get("eid") == _rx_d_id
+                        ):
+                            _rep_drift["done"] = True
+                            orig_gq("MATCH (e:Event {id:$eid}) SET e.snapshotCoordinate = 'coord:r14:repA'", params={"eid": _rx_d_id})
+                        return orig_gq(cypher, *a, **kw)
+
+                    with mock.patch.object(raw_g, "query", side_effect=_hook_rep_drift):
+                        sdk._fenced_create_event(
+                            "r14 rep drift", "measurement", _server_id=_rx_d_id, aboutObject=ret_ind,
+                            fencing_coordinate="coord:r14:repB", fencing_revision=2,
+                            allow_same_id_repair=True, snapshotCoordinate="coord:r14:repB", sourceRevision=2, payloadHash="hrepd",
+                        )
+                    assert _rep_drift["done"] is True
+                    _rxd_after = dict(proj_g.ro_query("MATCH (e:Event {id:'r14_rep_drift'}) RETURN properties(e)").result_set[0][0])
+                    assert _rxd_after["snapshotCoordinate"] == "coord:r14:repA" and _rxd_after["sourceRevision"] == 1
+                    assert proj_g.ro_query("MATCH (e:Event {id:'r14_rep_drift'})-[:aboutObject]->() RETURN count(*)").result_set[0][0] == 0
+
+                    orig_gq(
+                        "CREATE (rd2:Event {id:'r14_rep_drift2', eventId:'r14_rep_drift2', snapshotCoordinate:'coord:r14:repB', "
+                        "sourceRevision:1, status:'live', payloadHash:'hrepd2'})"
+                    )
+                    orig_gq("MATCH (e:Event {id:'r14_rep_drift2'})-[r:aboutObject]->() DELETE r")
+                    _rep_drift2 = {"done": False}
+                    _rx_d2_id = "r14_rep_drift2"
+
+                    def _hook_rep_drift2(cypher, *a, **kw):
+                        _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                        if (
+                            not _rep_drift2["done"]
+                            and "$__coord" in cypher
+                            and "RETURN count(n)" in cypher
+                            and isinstance(_pa, dict)
+                            and _pa.get("eid") == _rx_d2_id
+                        ):
+                            _rep_drift2["done"] = True
+                            orig_gq("MATCH (e:Event {id:$eid}) SET e.snapshotCoordinate = 'coord:r14:repA'", params={"eid": _rx_d2_id})
+                        return orig_gq(cypher, *a, **kw)
+
+                    with mock.patch.object(raw_g, "query", side_effect=_hook_rep_drift2):
+                        sdk._fenced_create_event(
+                            "r14 rep drift 2", "measurement", _server_id=_rx_d2_id, aboutObject=ret_ind,
+                            fencing_coordinate="coord:r14:repB", fencing_revision=2,
+                            allow_same_id_repair=True, snapshotCoordinate="coord:r14:repB", sourceRevision=2,
+                            payloadHash="hrepd2", note="moved_extra",
+                        )
+                    assert _rep_drift2["done"] is True
+                    _rxd2_after = dict(proj_g.ro_query("MATCH (e:Event {id:'r14_rep_drift2'}) RETURN properties(e)").result_set[0][0])
+                    assert _rxd2_after["snapshotCoordinate"] == "coord:r14:repA" and _rxd2_after.get("note") is None
+                    assert proj_g.ro_query("MATCH (e:Event {id:'r14_rep_drift2'})-[:aboutObject]->() RETURN count(*)").result_set[0][0] == 0
+
+                # 5) R13 Test survivors: analytic_base.py:2567 (non-live successor), 2573 (pred coord fallback), 2576 (pred coord mismatch).
+                orig_gq(
+                    "CREATE (p1:Event {id:'r14_rp_p1', eventId:'r14_rp_p1', snapshotCoordinate:'coord:r14:rpn', sourceRevision:1, status:'live'}), "
+                    "(s1:Event {id:'r14_rp_s1', eventId:'r14_rp_s1', snapshotCoordinate:'coord:r14:rpn', sourceRevision:2, status:'retracted'})"
+                )
+                with pytest.raises(StaleSourceRevisionError, match="retire_predecessor_missing_successor"):
+                    feed._retire_predecessor_reading("r14_rp_p1", "r14_rp_s1")
+                assert feed._is_event_live(feed._event_props_by_id("r14_rp_p1"))
+
+                orig_gq(
+                    "CREATE (p2:Event {id:'r14_rp_p2', eventId:'r14_rp_p2', snapshotCoordinate:'coord:r14:fb', sourceRevision:1, status:'live'}), "
+                    "(s2:Event {id:'r14_rp_s2', eventId:'r14_rp_s2', snapshotCoordinate:'', sourceRevision:2, status:'live'})"
+                )
+                with mock.patch.object(feed, "_fenced_update_event") as _fu_fb:
+                    feed._retire_predecessor_reading("r14_rp_p2", "r14_rp_s2")
+                _fu_fb.assert_called_once()
+                assert _fu_fb.call_args.kwargs["coordinate"] == "coord:r14:fb"
+
+                orig_gq(
+                    "CREATE (p3:Event {id:'r14_rp_p3', eventId:'r14_rp_p3', snapshotCoordinate:'coord:r14:mB', sourceRevision:1, status:'live'}), "
+                    "(s3:Event {id:'r14_rp_s3', eventId:'r14_rp_s3', snapshotCoordinate:'coord:r14:mA', sourceRevision:2, status:'live'})"
+                )
+                with mock.patch.object(feed, "_fenced_update_event") as _fu_mm, pytest.raises(StaleSourceRevisionError, match="retire_predecessor_coordinate_mismatch"):
+                    feed._retire_predecessor_reading("r14_rp_p3", "r14_rp_s3")
+                assert _fu_mm.call_count == 0
+
+                # 6) R13 Test survivors: sdk.py:83943 (pre-read coord reject, 0 write queries) & sdk.py:84039 (_enforce_coord=False Cypher coord guard).
+                orig_gq(
+                    "CREATE (e:Event {id:'r14_ex_c', eventId:'r14_ex_c', snapshotCoordinate:'coord:r14:exA', sourceRevision:2, status:'live'})"
+                )
+                with mock.patch.object(raw_g, "query", side_effect=orig_gq) as _spy_ex:
+                    _ex_status, _ = sdk._exec_fenced_event_graph_update(
+                        sdk._get_proj(), "Event", "id", "r14_ex_c", {"note": "bad"}, ["note"],
+                        {"fencing_coordinate": "coord:r14:exB", "fencing_mode": "strict_lt", "fencing_revision": 9, "enforce_coord_guards": False},
+                    )
+                assert _ex_status == "rejected" and _spy_ex.call_count == 0
+
+                _ec_drift = {"done": False}
+
+                def _hook_ec_drift(cypher, *a, **kw):
+                    _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                    if not _ec_drift["done"] and "$__coord" in cypher and isinstance(_pa, dict) and _pa.get("id") == "r14_ex_c":
+                        _ec_drift["done"] = True
+                        orig_gq("MATCH (e:Event {id:'r14_ex_c'}) SET e.snapshotCoordinate = 'coord:r14:exDrifted'")
+                    return orig_gq(cypher, *a, **kw)
+
+                with mock.patch.object(raw_g, "query", side_effect=_hook_ec_drift):
+                    _ec_status, _ = sdk._exec_fenced_event_graph_update(
+                        sdk._get_proj(), "Event", "id", "r14_ex_c", {"note": "bad_drift"}, ["note"],
+                        {"fencing_coordinate": "coord:r14:exA", "fencing_mode": "strict_lt", "fencing_revision": 9, "enforce_coord_guards": False},
+                    )
+                assert _ec_drift["done"] is True and _ec_status == "missed"
+                _exc_after = dict(proj_g.ro_query("MATCH (e:Event {id:'r14_ex_c'}) RETURN properties(e)").result_set[0][0])
+                assert _exc_after.get("note") is None and _exc_after["snapshotCoordinate"] == "coord:r14:exDrifted"
+
+                # 7) R13 Code P1 #3 + Test P1 + survivors 28473/28479/28480 + PG/graph replay parity.
+                _r14_records = [
+                    {
+                        "type": "EventRecorded", "id": "r14_par_ev", "eventId": "r14_par_ev",
+                        "eventKind": "measurement", "snapshotCoordinate": "coord:r14:par",
+                        "sourceRevision": 1, "snapshotRunId": "run_1|sr=1",
+                        "observedAt": "2026-12-20T10:00:00Z", "status": "live", "note": "v1",
+                    },
+                    {
+                        "type": "EntityMutated", "op": "revise", "label": "Event", "id": "r14_par_ev",
+                        "state": {
+                            "sourceRevision": 9, "lastVerifiedSourceRevision": 9,
+                            "snapshotRunId": "run_9|sr=9", "observedAt": "2026-12-20T18:00:00Z",
+                            "lastVerifiedObservedAt": "2026-12-20T18:00:00Z", "note": "fresh_v9",
+                        },
+                    },
+                    # Isolated stale-state filtering (28480): lower lastVerifiedSourceRevision with extra note.
+                    {
+                        "type": "EntityMutated", "op": "revise", "label": "Event", "id": "r14_par_ev",
+                        "state": {"lastVerifiedSourceRevision": 8, "note": "stale_v8"},
+                    },
+                    # Stale rev-2 retraction must NOT retire rev-9 live reading.
+                    {
+                        "type": "EntityMutated", "op": "restatus", "label": "Event", "id": "r14_par_ev",
+                        "state": {"status": "retracted", "retractedByRunId": "run_2|sr=2", "note": "stale_ret"},
+                    },
+                    # Null revision patch must NOT clear positive revisions.
+                    {
+                        "type": "EntityMutated", "op": "revise", "label": "Event", "id": "r14_par_ev",
+                        "state": {"sourceRevision": None, "lastVerifiedSourceRevision": None},
+                    },
+                    # Isolated run-ID filtering (28479): higher in_eff (10 > 9) with lower snapshotRunId (run_7|sr=7).
+                    {
+                        "type": "EntityMutated", "op": "revise", "label": "Event", "id": "r14_par_ev",
+                        "state": {"lastVerifiedSourceRevision": 10, "snapshotRunId": "run_7|sr=7"},
+                    },
+                    # Isolated rev filtering (28473): terminal in_eff=10 >= 9 with lower sourceRevision=3 and lastVerifiedSourceRevision=4.
+                    {
+                        "type": "EntityMutated", "op": "restatus", "label": "Event", "id": "r14_par_ev",
+                        "state": {
+                            "status": "retracted", "retractedByRunId": "run_10|sr=10",
+                            "retractedObservedAt": "2026-12-20T19:00:00Z",
+                            "sourceRevision": 3, "lastVerifiedSourceRevision": 4,
+                        },
+                    },
+                    # Isolated retractedByRunId filtering (28479): higher in_eff=11 with lower retractedByRunId=run_8|sr=8.
+                    {
+                        "type": "EntityMutated", "op": "restatus", "label": "Event", "id": "r14_par_ev",
+                        "state": {"status": "retracted", "lastVerifiedSourceRevision": 11, "retractedByRunId": "run_8|sr=8"},
+                    },
+                    # Late rev-1 EventRecorded must NOT resurrect or regress.
+                    {
+                        "type": "EventRecorded", "id": "r14_par_ev", "eventId": "r14_par_ev",
+                        "eventKind": "measurement", "snapshotCoordinate": "coord:r14:par",
+                        "sourceRevision": 1, "snapshotRunId": "run_1|sr=1",
+                        "observedAt": "2026-12-20T09:00:00Z", "status": "live", "note": "late_create",
+                    },
+                    # Status-only restatus (no rev/ts/run keys) must NOT resurrect terminal analytic event!
+                    {
+                        "type": "EntityMutated", "op": "restatus", "label": "Event", "id": "r14_par_ev",
+                        "state": {"status": "live"},
+                    },
+                    # Also test rev-0 analytic event status-only replay non-resurrection.
+                    {
+                        "type": "EventRecorded", "id": "r14_r0_ev", "eventId": "r14_r0_ev",
+                        "eventKind": "measurement", "snapshotCoordinate": "coord:r14:r0",
+                        "status": "live",
+                    },
+                    {
+                        "type": "EntityMutated", "op": "restatus", "label": "Event", "id": "r14_r0_ev",
+                        "state": {"status": "retracted"},
+                    },
+                    {
+                        "type": "EntityMutated", "op": "restatus", "label": "Event", "id": "r14_r0_ev",
+                        "state": {"status": "live"},
+                    },
+                    # Unmasked stale rev-2 retraction on live rev-9 event (both graph and PG stay live).
+                    {
+                        "type": "EventRecorded", "id": "r14_stale_ret_ev", "eventId": "r14_stale_ret_ev",
+                        "eventKind": "measurement", "snapshotCoordinate": "coord:r14:sret",
+                        "sourceRevision": 9, "snapshotRunId": "run_9|sr=9", "status": "live",
+                    },
+                    {
+                        "type": "EntityMutated", "op": "restatus", "label": "Event", "id": "r14_stale_ret_ev",
+                        "state": {"status": "retracted", "retractedByRunId": "run_2|sr=2"},
+                    },
+                    # Unmasked lastVerifiedSourceRevision filter (kills projection/__init__.py:28473).
+                    {
+                        "type": "EventRecorded", "id": "r14_lvsr_ev", "eventId": "r14_lvsr_ev",
+                        "eventKind": "measurement", "snapshotCoordinate": "coord:r14:lvsr",
+                        "sourceRevision": 1, "lastVerifiedSourceRevision": 9, "status": "live",
+                    },
+                    {
+                        "type": "EntityMutated", "op": "restatus", "label": "Event", "id": "r14_lvsr_ev",
+                        "state": {"status": "retracted", "retractedByRunId": "run_10|sr=10", "lastVerifiedSourceRevision": 4},
+                    },
+                ]
+                _par_log = EventLog(tmp_path / "r14_parity.jsonl")
+                for _rec in _r14_records:
+                    _par_log.append(_rec)
+                _reb_r14 = sdk_factory()
+                try:
+                    _reb_r14._get_proj().rebuild(_par_log, confirm_destructive=True)
+                    _g_par = dict(_reb_r14._get_proj().g.ro_query("MATCH (e:Event {id:'r14_par_ev'}) RETURN properties(e)").result_set[0][0])
+                    _g_r0 = dict(_reb_r14._get_proj().g.ro_query("MATCH (e:Event {id:'r14_r0_ev'}) RETURN properties(e)").result_set[0][0])
+                    _g_sret = dict(_reb_r14._get_proj().g.ro_query("MATCH (e:Event {id:'r14_stale_ret_ev'}) RETURN properties(e)").result_set[0][0])
+                    _g_lvsr = dict(_reb_r14._get_proj().g.ro_query("MATCH (e:Event {id:'r14_lvsr_ev'}) RETURN properties(e)").result_set[0][0])
+                finally:
+                    _reb_r14.close()
+                for _stmt in rp.replay_plan(_r14_records, org_id=ORG_A, graph_id=pg_graph):
+                    _cur_sn.execute(_stmt.sql, _stmt.params)
+                pg_tx.commit()
+                _cur_sn.execute(
+                    "SELECT id, event_id, event_status, props FROM public.event WHERE org_id=%s AND graph_id=%s AND node_key=%s",
+                    (ORG_A, pg_graph, "r14_par_ev"),
+                )
+                _pg_par = sdk._parse_pg_event_row(_cur_sn.fetchone())
+                _cur_sn.execute(
+                    "SELECT id, event_id, event_status, props FROM public.event WHERE org_id=%s AND graph_id=%s AND node_key=%s",
+                    (ORG_A, pg_graph, "r14_r0_ev"),
+                )
+                _pg_r0 = sdk._parse_pg_event_row(_cur_sn.fetchone())
+                _cur_sn.execute(
+                    "SELECT id, event_id, event_status, props FROM public.event WHERE org_id=%s AND graph_id=%s AND node_key=%s",
+                    (ORG_A, pg_graph, "r14_stale_ret_ev"),
+                )
+                _pg_sret = sdk._parse_pg_event_row(_cur_sn.fetchone())
+                _cur_sn.execute(
+                    "SELECT id, event_id, event_status, props FROM public.event WHERE org_id=%s AND graph_id=%s AND node_key=%s",
+                    (ORG_A, pg_graph, "r14_lvsr_ev"),
+                )
+                _pg_lvsr = sdk._parse_pg_event_row(_cur_sn.fetchone())
+                for _chk_ev in (_g_par, _pg_par):
+                    assert _chk_ev["status"] == "retracted"
+                    assert _chk_ev["sourceRevision"] == 9
+                    assert _chk_ev["lastVerifiedSourceRevision"] == 11
+                    assert _chk_ev["snapshotRunId"] == "run_9|sr=9"
+                    assert _chk_ev["retractedByRunId"] == "run_10|sr=10"
+                    assert _chk_ev["observedAt"] == "2026-12-20T18:00:00Z"
+                    assert _chk_ev["lastVerifiedObservedAt"] == "2026-12-20T18:00:00Z"
+                    assert _chk_ev["retractedObservedAt"] == "2026-12-20T19:00:00Z"
+                    assert _chk_ev["note"] == "fresh_v9"
+                assert _g_r0["status"] == "retracted" and _pg_r0["status"] == "retracted"
+                assert _g_sret["status"] == "live" and _pg_sret["status"] == "live"
+                assert _g_lvsr["status"] == "retracted" and _pg_lvsr["status"] == "retracted"
+                assert _g_lvsr["lastVerifiedSourceRevision"] == 9 and _pg_lvsr["lastVerifiedSourceRevision"] == 9
+
+                # 8) R13 Code P2 #6 + Test log.py:1808: normal cache preservation + interrupted tail/in-place recovery.
+                _r14_rb_path = tmp_path / "r14_rb.jsonl"
+                _r14_log = EventLog(_r14_rb_path)
+                assert _r14_log.append({"type": "EventRecorded", "event_id": "r14_rb_ok", "id": "r14_rb_ev", "label": "Event"}) == 1
+                _rb_cur = _r14_log.cursor_at_end()
+                assert lw._rollback_uncommitted_journal_event(_r14_log, "r14_rb_ok") is True
+                assert _r14_log._position_memo is not None
+                assert _r14_log._position_memo[1] == _r14_rb_path.stat().st_size and _r14_log._position_memo[3] == 2
+                assert _r14_log.read_after(_rb_cur) == [{"type": "FencedWriteAborted", "aborted_event_id": "r14_rb_ok"}]
+                assert lw._rollback_uncommitted_journal_event(_r14_log, "r14_rb_ok") is False
+                assert _r14_log.append({"type": "IngestStarted", "event_id": "r14_rb_next"}) == 3
+
+                # Fault on tail append leaves original intact; retry completes cleanly with single tail tombstone.
+                import io as _io_r14
+                _r14_fail_path = tmp_path / "r14_rb_fail.jsonl"
+                _r14_flog = EventLog(_r14_fail_path)
+                assert _r14_flog.append({"type": "EventRecorded", "event_id": "r14_f1", "id": "r14_f1_ev", "label": "Event"}) == 1
+                _f1_cur = _r14_flog.cursor_at_end()
+                _real_fileio = _io_r14.FileIO
+
+                def _fail_ab(p, mode="r", *a, **kw):
+                    if str(p) == str(_r14_fail_path) and mode == "ab":
+                        raise OSError("injected tail append failure")
+                    return _real_fileio(p, mode, *a, **kw)
+
+                with mock.patch.object(_io_r14, "FileIO", side_effect=_fail_ab), pytest.raises(OSError, match="injected tail append failure"):
+                    lw._rollback_uncommitted_journal_event(_r14_flog, "r14_f1")
+                assert any(r.get("event_id") == "r14_f1" for r in _r14_flog.read_all())
+                assert lw._rollback_uncommitted_journal_event(_r14_flog, "r14_f1") is True
+                assert _r14_flog.read_after(_f1_cur) == [{"type": "FencedWriteAborted", "aborted_event_id": "r14_f1"}]
+                assert all(r.get("event_id") != "r14_f1" for r in _r14_flog.read_all())
+                assert lw._rollback_uncommitted_journal_event(_r14_flog, "r14_f1") is False
+
+                # Pre-neutralized partial file (single in-place FencedWriteAborted, missing tail): EventLog & live_write recover tail idempotently.
+                for _rec_mode in ("eventlog", "fallback"):
+                    _p_part = tmp_path / f"r14_partial_{_rec_mode}.jsonl"
+                    _p_part.write_text('{"type":"FencedWriteAborted","aborted_event_id":"r14_part"}\n', encoding="utf-8")
+                    _plog = EventLog(_p_part) if _rec_mode == "eventlog" else types.SimpleNamespace(path=_p_part)
+                    _pcur = _plog.cursor_at_end() if _rec_mode == "eventlog" else None
+                    assert lw._rollback_uncommitted_journal_event(_plog, "r14_part") is True
+                    if _rec_mode == "eventlog":
+                        assert _plog.read_after(_pcur) == [{"type": "FencedWriteAborted", "aborted_event_id": "r14_part"}]
+                        assert _plog._position_memo is not None
+                    else:
+                        assert _p_part.read_text(encoding="utf-8").count('"aborted_event_id":"r14_part"') == 2
+                    assert lw._rollback_uncommitted_journal_event(_plog, "r14_part") is False
+
+                _mem_r14 = types.SimpleNamespace(_events=[{"type": "FencedWriteAborted", "aborted_event_id": "m_part"}])
+                assert lw._rollback_uncommitted_journal_event(_mem_r14, "m_part") is True
+                assert len(_mem_r14._events) == 2
+                assert lw._rollback_uncommitted_journal_event(_mem_r14, "m_part") is False
     finally:
         sdk._pg_record_scope = orig_pg_scope  # type: ignore[method-assign]
         sdk._scoped_pg_record = orig_scoped_pg  # type: ignore[method-assign]

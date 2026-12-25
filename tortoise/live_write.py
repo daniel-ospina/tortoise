@@ -221,8 +221,8 @@ def _rollback_uncommitted_journal_event(log: Any, event_id: Any) -> bool:
                     spans.append((pos, nl + 1, True))
                     pos = nl + 1
                 match_idx: int | None = None
-                for idx in range(len(spans) - 1, -1, -1):
-                    start, end, has_nl = spans[idx]
+                aborted_indices: list[int] = []
+                for idx, (start, end, has_nl) in enumerate(spans):
                     raw = data[start : end - (1 if has_nl else 0)]
                     if not raw.strip():
                         continue
@@ -230,56 +230,66 @@ def _rollback_uncommitted_journal_event(log: Any, event_id: Any) -> bool:
                         parsed = json.loads(raw.decode("utf-8"))
                     except Exception:
                         continue
-                    if isinstance(parsed, Mapping) and str(parsed.get("event_id") or "") == target_id:
+                    if not isinstance(parsed, Mapping):
+                        continue
+                    if str(parsed.get("event_id") or "") == target_id:
                         match_idx = idx
-                        break
-                if match_idx is None:
-                    return False
-                start, end, has_nl = spans[match_idx]
-                nl_bytes = b"\n" if has_nl else b""
-                body_budget = (end - start) - len(nl_bytes)
-                neutralized = json.dumps(
+                    elif (
+                        parsed.get("type") == "FencedWriteAborted"
+                        and str(parsed.get("aborted_event_id") or "") == target_id
+                    ):
+                        aborted_indices.append(idx)
+                tail_prefix = b"\n" if (spans and not spans[-1][2]) else b""
+                tail_payload = json.dumps(
                     {"type": "FencedWriteAborted", "aborted_event_id": target_id},
                     ensure_ascii=False,
                     separators=(",", ":"),
                 ).encode("utf-8")
-                if len(neutralized) > body_budget:
-                    minimal = b'{"type":"FencedWriteAborted"}'
-                    if len(minimal) <= body_budget:
-                        neutralized = minimal
-                    else:
-                        raise RuntimeError(f"journal_rollback_span_too_small:{target_id}")
+                tail_bytes = tail_prefix + tail_payload + b"\n"
 
-                def _write_all(buf: bytes) -> None:
-                    view = memoryview(buf)
-                    written = 0
-                    while written < len(view):
-                        n = f.write(view[written:])
-                        if not n:
-                            raise OSError("short write during journal rollback")
-                        written += n
+                def _append_tail() -> None:
+                    with io.FileIO(path, mode="ab") as af:
+                        view = memoryview(tail_bytes)
+                        written = 0
+                        while written < len(view):
+                            n = af.write(view[written:])
+                            if not n:
+                                raise OSError("short write during journal rollback tail append")
+                            written += n
+                        os.fsync(af.fileno())
 
-                f.seek(start)
-                _write_all(neutralized + b" " * (body_budget - len(neutralized)) + nl_bytes)
-                tail_prefix = b"\n" if (spans and not spans[-1][2]) else b""
-                tail_bytes = (
-                    tail_prefix
-                    + json.dumps(
-                        {"type": "FencedWriteAborted", "aborted_event_id": target_id},
-                        ensure_ascii=False,
-                        separators=(",", ":"),
-                    ).encode("utf-8")
-                    + b"\n"
-                )
-                with io.FileIO(path, mode="ab") as af:
-                    view = memoryview(tail_bytes)
-                    written = 0
-                    while written < len(view):
-                        n = af.write(view[written:])
-                        if not n:
-                            raise OSError("short write during journal rollback tail append")
-                        written += n
-                os.fsync(f.fileno())
+                if match_idx is not None:
+                    start, end, has_nl = spans[match_idx]
+                    nl_bytes = b"\n" if has_nl else b""
+                    body_budget = (end - start) - len(nl_bytes)
+                    neutralized = tail_payload
+                    if len(neutralized) > body_budget:
+                        minimal = b'{"type":"FencedWriteAborted"}'
+                        if len(minimal) <= body_budget:
+                            neutralized = minimal
+                        else:
+                            raise RuntimeError(f"journal_rollback_span_too_small:{target_id}")
+
+                    def _write_all(buf: bytes) -> None:
+                        view = memoryview(buf)
+                        written = 0
+                        while written < len(view):
+                            n = f.write(view[written:])
+                            if not n:
+                                raise OSError("short write during journal rollback")
+                            written += n
+
+                    replacement = neutralized + b" " * (body_budget - len(neutralized)) + nl_bytes
+                    need_tail = not any(i > match_idx for i in aborted_indices)
+                    if need_tail:
+                        _append_tail()
+                    f.seek(start)
+                    _write_all(replacement)
+                    os.fsync(f.fileno())
+                elif len(aborted_indices) == 1:
+                    _append_tail()
+                else:
+                    return False
                 for attr in ("_line_count", "_cached_seq"):
                     if hasattr(log, attr):
                         setattr(log, attr, None)
@@ -291,13 +301,27 @@ def _rollback_uncommitted_journal_event(log: Any, event_id: Any) -> bool:
     for list_attr in ("_events", "events"):
         items = getattr(log, list_attr, None)
         if isinstance(items, list):
-            for idx in range(len(items) - 1, -1, -1):
-                item = items[idx]
-                if isinstance(item, Mapping) and str(item.get("event_id") or "") == target_id:
-                    tombstone = {"type": "FencedWriteAborted", "aborted_event_id": target_id}
-                    items[idx] = tombstone
+            match_idx = None
+            aborted_indices = []
+            for idx, item in enumerate(items):
+                if not isinstance(item, Mapping):
+                    continue
+                if str(item.get("event_id") or "") == target_id:
+                    match_idx = idx
+                elif (
+                    item.get("type") == "FencedWriteAborted"
+                    and str(item.get("aborted_event_id") or "") == target_id
+                ):
+                    aborted_indices.append(idx)
+            tombstone = {"type": "FencedWriteAborted", "aborted_event_id": target_id}
+            if match_idx is not None:
+                if not any(i > match_idx for i in aborted_indices):
                     items.append(dict(tombstone))
-                    return True
+                items[match_idx] = tombstone
+                return True
+            if len(aborted_indices) == 1:
+                items.append(dict(tombstone))
+                return True
     return False
 _CACHE_FOLD_OBSERVER: ContextVar[Callable[[dict], None] | None] = ContextVar(
     "tortoise_live_write_cache_fold_observer",

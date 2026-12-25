@@ -1743,8 +1743,8 @@ class EventLog:
                 spans.append((pos, nl + 1, True))
                 pos = nl + 1
             match_idx: int | None = None
-            for idx in range(len(spans) - 1, -1, -1):
-                start, end, has_nl = spans[idx]
+            aborted_indices: list[int] = []
+            for idx, (start, end, has_nl) in enumerate(spans):
                 raw = data[start : end - (1 if has_nl else 0)]
                 if not raw.strip():
                     continue
@@ -1752,51 +1752,61 @@ class EventLog:
                     parsed = json.loads(raw.decode("utf-8"))
                 except Exception:
                     continue
-                if isinstance(parsed, dict) and str(parsed.get("event_id") or "") == target_id:
+                if not isinstance(parsed, dict):
+                    continue
+                if str(parsed.get("event_id") or "") == target_id:
                     match_idx = idx
-                    break
-            if match_idx is None:
-                return False
-            start, end, has_nl = spans[match_idx]
-            nl_bytes = b"\n" if has_nl else b""
-            body_budget = (end - start) - len(nl_bytes)
-            neutralized = json.dumps(
+                elif (
+                    parsed.get("type") == "FencedWriteAborted"
+                    and str(parsed.get("aborted_event_id") or "") == target_id
+                ):
+                    aborted_indices.append(idx)
+            tail_prefix = b"\n" if (spans and not spans[-1][2]) else b""
+            tail_payload = json.dumps(
                 {"type": "FencedWriteAborted", "aborted_event_id": target_id},
                 ensure_ascii=False,
                 separators=(",", ":"),
             ).encode("utf-8")
-            if len(neutralized) > body_budget:
-                minimal = b'{"type":"FencedWriteAborted"}'
-                if len(minimal) <= body_budget:
-                    neutralized = minimal
-                else:
-                    raise RuntimeError(f"journal_rollback_span_too_small:{target_id}")
+            tail_bytes = tail_prefix + tail_payload + b"\n"
+            expected_delta = 0
+            if match_idx is not None:
+                start, end, has_nl = spans[match_idx]
+                nl_bytes = b"\n" if has_nl else b""
+                body_budget = (end - start) - len(nl_bytes)
+                neutralized = tail_payload
+                if len(neutralized) > body_budget:
+                    minimal = b'{"type":"FencedWriteAborted"}'
+                    if len(minimal) <= body_budget:
+                        neutralized = minimal
+                    else:
+                        raise RuntimeError(f"journal_rollback_span_too_small:{target_id}")
 
-            def _write_all(buf: bytes) -> None:
-                view = memoryview(buf)
-                written = 0
-                while written < len(view):
-                    n = f.write(view[written:])
-                    if not n:
-                        raise OSError("short write during journal rollback")
-                    written += n
+                def _write_all(buf: bytes) -> None:
+                    view = memoryview(buf)
+                    written = 0
+                    while written < len(view):
+                        n = f.write(view[written:])
+                        if not n:
+                            raise OSError("short write during journal rollback")
+                        written += n
 
-            replacement = neutralized + b" " * (body_budget - len(neutralized)) + nl_bytes
-            f.seek(start)
-            _write_all(replacement)
-            tail_prefix = b"\n" if (spans and not spans[-1][2]) else b""
-            tail_bytes = (
-                tail_prefix
-                + json.dumps(
-                    {"type": "FencedWriteAborted", "aborted_event_id": target_id},
-                    ensure_ascii=False,
-                    separators=(",", ":"),
-                ).encode("utf-8")
-                + b"\n"
-            )
-            with io.FileIO(self.path, mode="ab") as af:
-                _write_record(af.fileno(), tail_bytes)
-            os.fsync(f.fileno())
+                replacement = neutralized + b" " * (body_budget - len(neutralized)) + nl_bytes
+                need_tail = not any(i > match_idx for i in aborted_indices)
+                if need_tail:
+                    with io.FileIO(self.path, mode="ab") as af:
+                        _write_record(af.fileno(), tail_bytes)
+                        os.fsync(af.fileno())
+                    expected_delta = len(tail_bytes)
+                f.seek(start)
+                _write_all(replacement)
+                os.fsync(f.fileno())
+            elif len(aborted_indices) == 1:
+                with io.FileIO(self.path, mode="ab") as af:
+                    _write_record(af.fileno(), tail_bytes)
+                    os.fsync(af.fileno())
+                expected_delta = len(tail_bytes)
+            else:
+                return False
             for attr in ("_line_count", "_cached_seq"):
                 if hasattr(self, attr):
                     setattr(self, attr, None)
@@ -1805,7 +1815,7 @@ class EventLog:
             except _COUNT_MAY_RAISE:
                 self._position_memo = None
             else:
-                if after_size == total + len(tail_bytes):
+                if after_size == total + expected_delta:
                     try:
                         new_count = _count_records(self.path)
                     except _COUNT_MAY_RAISE:

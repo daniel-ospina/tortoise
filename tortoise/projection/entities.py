@@ -8596,7 +8596,94 @@ class _EntityHandlers:
             and not _is_guarded_repair
             and _repair_fence.get("event_id") in ("", eid)
         )
+        _eff_inner = inner
         if not _is_guarded_repair and not _is_exclusive_create:
+            _cur_ev_r = self._ro_query(
+                "MATCH (e:Event) WHERE e.id = $eid OR e.eventId = $eid "
+                "RETURN properties(e) LIMIT 1",
+                params={"eid": eid},
+            ).result_set
+            _cur_ev_props = (
+                dict(_cur_ev_r[0][0])
+                if _cur_ev_r and _cur_ev_r[0] and isinstance(_cur_ev_r[0][0], dict)
+                else None
+            )
+            if _cur_ev_props is not None:
+                _mono_obs_keys = ("observedAt", "lastVerifiedObservedAt", "retractedObservedAt")
+                _mono_rev_keys = ("sourceRevision", "lastVerifiedSourceRevision")
+                _mono_run_keys = ("snapshotRunId", "retractedByRunId")
+                _is_analytic_ev = bool(
+                    _cur_ev_props.get("snapshotCoordinate")
+                    or inner.get("snapshotCoordinate")
+                    or any(
+                        _k in _cur_ev_props or _k in inner
+                        for _k in (*_mono_obs_keys, *_mono_rev_keys, *_mono_run_keys)
+                    )
+                )
+                if _is_analytic_ev:
+                    from tortoise.connectors.analytic_base import (
+                        AnalyticFeedConnector,
+                        _effective_event_source_revision,
+                        _parse_run_source_revision,
+                    )
+                    from tortoise.live import is_terminal_status
+
+                    _cur_eff = _effective_event_source_revision(_cur_ev_props)
+                    _in_eff = _effective_event_source_revision(inner)
+                    _cur_term = bool(
+                        is_terminal_status(
+                            _cur_ev_props.get("status"),
+                            bool(_cur_ev_props.get("outdated")),
+                            is_closed=_cur_ev_props.get("isClosed"),
+                            stage_slot=_cur_ev_props.get("pipelineSlot"),
+                        )
+                        or _cur_ev_props.get("supersededBy")
+                    )
+                    _in_term = bool(
+                        is_terminal_status(
+                            inner.get("status"),
+                            bool(inner.get("outdated")),
+                            is_closed=inner.get("isClosed"),
+                            stage_slot=inner.get("pipelineSlot"),
+                        )
+                        or inner.get("supersededBy")
+                    )
+                    if (_cur_term and not _in_term) or (_cur_eff > 0 and _in_eff < _cur_eff):
+                        _obs_patch: dict = {}
+                        for _ok in _mono_obs_keys:
+                            if _ok in inner and inner[_ok] is not None:
+                                _cur_dt = AnalyticFeedConnector._parse_iso_utc_opt(_cur_ev_props.get(_ok))
+                                _in_dt = AnalyticFeedConnector._parse_iso_utc_opt(inner[_ok])
+                                if _in_dt is not None and (_cur_dt is None or _in_dt > _cur_dt):
+                                    _obs_patch[_ok] = inner[_ok]
+                        if _obs_patch:
+                            self.g.query(
+                                "MATCH (e:Event) WHERE e.id = $eid OR e.eventId = $eid "
+                                "SET e += $obs",
+                                params={"eid": eid, "obs": _obs_patch},
+                            )
+                        return False
+                    _eff_inner = dict(inner)
+                    for _ok in _mono_obs_keys:
+                        if _ok in _eff_inner:
+                            _cur_dt = AnalyticFeedConnector._parse_iso_utc_opt(_cur_ev_props.get(_ok))
+                            _in_dt = AnalyticFeedConnector._parse_iso_utc_opt(_eff_inner[_ok])
+                            if _cur_dt is not None and (_in_dt is None or _cur_dt >= _in_dt):
+                                _eff_inner.pop(_ok, None)
+                    for _rk in _mono_rev_keys:
+                        if _rk in _eff_inner:
+                            _cv = _cur_ev_props.get(_rk)
+                            _iv = _eff_inner[_rk]
+                            _c_pos = isinstance(_cv, int) and not isinstance(_cv, bool) and _cv > 0
+                            _i_pos = isinstance(_iv, int) and not isinstance(_iv, bool) and _iv > 0
+                            if _c_pos and (not _i_pos or _iv <= _cv):
+                                _eff_inner.pop(_rk, None)
+                    for _run_k in _mono_run_keys:
+                        if _run_k in _eff_inner:
+                            _csr = _parse_run_source_revision(_cur_ev_props.get(_run_k))
+                            _isr = _parse_run_source_revision(_eff_inner[_run_k])
+                            if _csr > 0 and _isr < _csr:
+                                _eff_inner.pop(_run_k, None)
             clear_embedding(self.g, "(e:Event {eventId: $eid})", "e", {"eid": eid}, embedding)
         # ── #13451: the STALE-vector guard ──
         # The `ON MATCH` clause below hands `set_embedding_clause` a NULL vector inside a
@@ -8655,24 +8742,27 @@ class _EntityHandlers:
             from tortoise.live import _terminal_excluded
 
             _rf_rev = int(_repair_fence.get("fencing_revision") or 0)
+            _rf_coord = str(_repair_fence.get("fencing_coordinate") or "").strip()
+            _rf_create_props = {**props, "snapshotCoordinate": _rf_coord} if _rf_coord else props
             _rf_where_e = (
                 f"WHERE {_cypher_effective_event_source_revision('e')} <= $__frev "
                 f"AND {_terminal_excluded('e.status')} "
                 "AND coalesce(e.supersededBy, '') = '' "
+                "AND ($__coord = '' OR coalesce(e.snapshotCoordinate, '') = $__coord) "
             )
             if isinstance(_repair_fence, dict):
                 _repair_fence["resolved_event_id"] = eid
                 _repair_fence["graph_write_attempted"] = True
             self.g.query(
                 "MERGE (e:Event {id: $eid}) "
-                "ON CREATE SET e += $props, " + set_embedding_clause("e", preserve_on_null=False),
-                params={"eid": eid, "props": props, "embedding": embedding},
+                "ON CREATE SET e += $create_props, " + set_embedding_clause("e", preserve_on_null=False),
+                params={"eid": eid, "create_props": _rf_create_props, "embedding": embedding},
             )
             _m_res = self.g.query(
                 "MATCH (e:Event {id: $eid}) " + _rf_where_e
                 + "SET e += $props, " + set_embedding_clause("e")
                 + " RETURN count(e)",
-                params={"eid": eid, "props": props, "embedding": embedding, "__frev": _rf_rev},
+                params={"eid": eid, "props": props, "embedding": embedding, "__frev": _rf_rev, "__coord": _rf_coord},
             )
             if not _m_res.result_set or int(_m_res.result_set[0][0] or 0) == 0:
                 if isinstance(_repair_fence, dict):
@@ -9140,7 +9230,7 @@ class _EntityHandlers:
             _obs_names = ("observedAt", "lastVerifiedObservedAt", "retractedObservedAt")
             _base_ext: dict = {}
             _obs_ext_parts: list[str] = []
-            _ext_params: dict = {"eid": eid, "__frev": _rf_rev}
+            _ext_params: dict = {"eid": eid, "__frev": _rf_rev, "__coord": _rf_coord}
             for _k, _v in inner.items():
                 if (_k in _skip_ext or str(_k) in _skip_ext) or _v is None or not _is_persistable_prop_value(_v):
                     continue
@@ -9178,6 +9268,7 @@ class _EntityHandlers:
                     f"WHERE {_cypher_effective_event_source_revision('n')} <= $__frev "
                     f"AND {_terminal_excluded('n.status')} "
                     "AND coalesce(n.supersededBy, '') = '' "
+                    "AND ($__coord = '' OR coalesce(n.snapshotCoordinate, '') = $__coord) "
                 )
                 _ext_res = self.g.query(
                     "MATCH (n:Event {id: $eid}) " + _rf_where_n + "SET " + ", ".join(_ext_clauses) + " RETURN count(n)",
@@ -9193,7 +9284,7 @@ class _EntityHandlers:
         else:
             self._persist_extra_props(
                 "MATCH (n:Event {eventId: $eid})", {"eid": eid},
-                inner, self._EVENT_HANDLED,
+                _eff_inner, self._EVENT_HANDLED,
             )
         return True
 
