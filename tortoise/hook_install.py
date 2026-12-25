@@ -6194,8 +6194,15 @@ _SHELL_BINDING_RE = re.compile(
 )
 #: Wrappers that select and execute a file by name/pattern rather than by an
 #: explicit path (`find -name … -exec {} \;`, `find … | xargs`).
+#: Wrappers that select and execute a file by name/pattern rather than by an
+#: explicit path (`find -name … -exec {} \;`, `find … | xargs`).
 _SHELL_EXEC_WRAPPER_RE = re.compile(
     r"(?:^|[^A-Za-z0-9_.-])(?:find|xargs)\b"
+)
+#: Dynamic tilde forms (`~+`, `~-`, `~N`) resolve against the shell's cwd, not
+#: `$HOME`; we do not model them, so any in-scope use fails closed.
+_SHELL_TILDE_DYNAMIC_RE = re.compile(
+    r"(?:^|[\s;|&('\"=:])~(?:[+-]|\d+(?:/|\b))"
 )
 
 
@@ -6250,6 +6257,17 @@ def _has_dynamic_shell_script_ref(
     else:
         raw_path = os.environ.get("PATH", "")
     path_entries = [p for p in raw_path.split(os.pathsep) if p]
+    resolved_path_entries: list[str] = []
+    unresolved_rel_path = False
+    for _pe in path_entries:
+        if _pe.startswith("/"):
+            resolved_path_entries.append(_pe)
+        elif source_dir is not None:
+            resolved_path_entries.append(
+                os.path.normpath(os.path.join(str(source_dir), _pe))
+            )
+        else:
+            unresolved_rel_path = True
     load_is_shell = (
         any(ch in effective_load_cmd for ch in _GROK_SHELL_METACHARS)
         or effective_load_cmd.startswith("~")
@@ -6268,7 +6286,7 @@ def _has_dynamic_shell_script_ref(
                 target_parent_inode,
                 effective_homes=effective_homes,
                 source_dir=source_dir,
-                path_entries=tuple(path_entries),
+                path_entries=tuple(resolved_path_entries),
                 is_shell_exec=rt_is_shell,
                 fs_case_insensitive=fs_case_insensitive,
             ):
@@ -6470,6 +6488,7 @@ def _has_dynamic_shell_script_ref(
                     or _SHELL_SPECIAL_PARAM_RE.search(probe)
                     or _SHELL_BINDING_RE.search(probe)
                     or _SHELL_EXEC_WRAPPER_RE.search(probe)
+                    or _SHELL_TILDE_DYNAMIC_RE.search(probe)
                 ):
                     return True
     want_spec = spec.name.casefold() if fs_case_insensitive else spec.name
@@ -6489,14 +6508,17 @@ def _has_dynamic_shell_script_ref(
                 is_shell_exec
                 and "/" not in frag
                 and frag_cmp == want_spec
-                and any(
-                    _parent_matches_hooks_dir(
-                        p,
-                        target_parents,
-                        target_parent_inode,
-                        fs_case_insensitive=fs_case_insensitive,
+                and (
+                    unresolved_rel_path
+                    or any(
+                        _parent_matches_hooks_dir(
+                            p,
+                            target_parents,
+                            target_parent_inode,
+                            fs_case_insensitive=fs_case_insensitive,
+                        )
+                        for p in resolved_path_entries
                     )
-                    for p in path_entries
                 )
             ):
                 return True
@@ -6827,13 +6849,25 @@ def _classify_companion_handler_command(
         else None
     )
     if override_home is not None:
-        effective_homes: tuple[str, ...] = (override_home,)
+        raw_homes: list[str] = [override_home]
     else:
-        homes: list[str] = []
-        for h in (os.environ.get("HOME"), fallback_home):
-            if h and h not in homes:
-                homes.append(h)
-        effective_homes = tuple(homes)
+        raw_homes = [h for h in (os.environ.get("HOME"), fallback_home) if h]
+    # A shell resolves a relative HOME and relative PATH entries against its
+    # cwd (`source_dir`), so normalize them there rather than against ours.
+    homes: list[str] = []
+    relative_home_unresolved = False
+    for h in raw_homes:
+        cand = h
+        if not h.startswith("/"):
+            if source_dir is not None:
+                cand = os.path.normpath(os.path.join(str(source_dir), h))
+            else:
+                relative_home_unresolved = True
+        if cand not in homes:
+            homes.append(cand)
+    effective_homes = tuple(homes)
+    if relative_home_unresolved and ("~" in command or "HOME" in command):
+        return "ambiguous"
     load_cmd, extra_cmds, runtime_env = _expand_grok_handler_env(
         command, handler_env, fallback_home=fallback_home,
     )
