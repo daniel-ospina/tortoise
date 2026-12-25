@@ -735,3 +735,189 @@ def test_mint_key_registry_passes_read_scope_fields(monkeypatch):
     assert seen["read_graph_ids"] == ["g_b"], seen
     assert minted["read_scope_mode"] == "selected"
     assert minted["read_graph_ids"] == ["g_b"]
+
+
+# ── Review follow-ups: REST admin policy, ingest target, session packs, Spaces ──
+
+
+def test_rest_graph_admin_patch_enforces_effective_policy():
+    from tortoise import hosted_api as ha
+
+    # Project-narrowed write-none session/key cannot PATCH a graph.
+    narrowed = {
+        "org_id": ORG, "key_id": "k", "legacy_full_access": True,
+        "scopes": [], "graph_id": None,
+        "_effective_policy": normalize_credential_policy({
+            "key_id": "k", "legacy_full_access": True, "scopes": [],
+            "graph_id": None,
+        }),
+    }
+    from tortoise.key_permissions import intersect_project_narrowing
+    narrowed["_effective_policy"] = intersect_project_narrowing(
+        narrowed["_effective_policy"], write_graph=None,
+        write_graph_present=True)
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(ha._enforce_graph_admin_target_policy(
+            narrowed, ORG, G_A["graph_id"]))
+    assert excinfo.value.status_code == 403
+
+    # A graph-bound owner-minted manager with only graphs:read is read-only.
+    readonly = {
+        "org_id": ORG, "key_id": "k", "legacy_full_access": False,
+        "scopes": ["team:manage", "graphs:read"], "graph_id": G_A["graph_id"],
+        "read_scope_mode": "legacy", "read_graph_ids": [],
+    }
+    with pytest.raises(HTTPException) as excinfo2:
+        asyncio.run(ha._enforce_graph_admin_target_policy(
+            readonly, ORG, G_B["graph_id"]))
+    assert excinfo2.value.status_code == 403
+    with pytest.raises(HTTPException):
+        asyncio.run(ha._enforce_graph_admin_target_policy(
+            readonly, ORG, G_A["graph_id"]))
+
+    # An asymmetric write grant is confined to its primary graph.
+    asym = dict(readonly, scopes=["team:manage", "graphs:read", "graphs:write"],
+                read_scope_mode="selected", read_graph_ids=[])
+    asyncio.run(ha._enforce_graph_admin_target_policy(asym, ORG, G_A["graph_id"]))
+    with pytest.raises(HTTPException):
+        asyncio.run(ha._enforce_graph_admin_target_policy(
+            asym, ORG, G_B["graph_id"]))
+
+    # Legacy unbound team:manage retains its C6 org-wide management capability.
+    legacy_mgr = {
+        "org_id": ORG, "key_id": "k", "legacy_full_access": False,
+        "scopes": ["team:manage"], "graph_id": None,
+        "read_scope_mode": "legacy", "read_graph_ids": [],
+    }
+    asyncio.run(ha._enforce_graph_admin_target_policy(
+        legacy_mgr, ORG, G_A["graph_id"]))
+
+
+def test_ingest_route_defers_target_check_until_graph_resolution(monkeypatch):
+    from tortoise import hosted_api as ha
+    from tortoise.key_permissions import intersect_project_narrowing
+
+    org = {
+        "org_id": ORG, "key_id": None, "legacy_full_access": True,
+        "scopes": [], "graph_id": None, "default_graph_id": G_B["graph_id"],
+    }
+    org["_effective_policy"] = intersect_project_narrowing(
+        ha._effective_policy_for_org(org), write_graph=G_A["graph_id"],
+        write_graph_present=True)
+    # Without deferral the default target is denied before the path is read.
+    with pytest.raises(HTTPException):
+        ha._require_scope(org, "graphs:write", "ingest")
+    # The graph-addressed route defers and validates the resolved target.
+    ha._require_scope(org, "graphs:write", "ingest", skip_policy_target=True)
+
+    async def _row(_org_id, graph_id):
+        if graph_id == G_A["graph_id"]:
+            return {"id": G_A["graph_id"], "namespace": G_A["namespace"]}
+        return {"id": G_B["graph_id"], "namespace": G_B["namespace"]}
+
+    monkeypatch.setattr(ha, "_ingest_target_row", _row)
+    real_id, ns = asyncio.run(ha._resolve_ingest_target(
+        ORG, G_A["graph_id"], org))
+    assert real_id == G_A["graph_id"] and ns == G_A["namespace"]
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(ha._resolve_ingest_target(ORG, G_B["graph_id"], org))
+    assert excinfo.value.status_code == 403
+
+
+def test_graph_packs_read_enforces_session_project_narrowing(monkeypatch):
+    from tortoise import hosted_api as ha
+    from tortoise.key_permissions import intersect_project_narrowing
+
+    async def _org_node(_org_id):
+        return {"org_id": ORG, "status": "active"}
+
+    async def _membership(_user, _org):
+        return {"role": "owner"}
+
+    monkeypatch.setattr(ha, "_org_node", _org_node)
+    monkeypatch.setattr(ha, "_ensure_not_suspended", lambda _o: None)
+    monkeypatch.setattr(ha, "_membership_org", _membership)
+    monkeypatch.setattr(ha, "_registry_graph_list", lambda _org: ROWS)
+    monkeypatch.setattr(ha, "_graph_packs_view_for", lambda ns: (
+        {"revision": 0, "configured": False, "namespaces": None}, []))
+
+    base = {
+        "org_id": ORG, "key_id": None, "session_user_id": "user-1",
+        "legacy_full_access": True, "scopes": [], "graph_id": None,
+    }
+    base["_effective_policy"] = intersect_project_narrowing(
+        ha._effective_policy_for_org(base),
+        read_graphs=(G_A["graph_id"],), read_graphs_present=True)
+    assert asyncio.run(ha._graph_packs_read(
+        G_A["graph_id"], ORG, base))["graph_id"] == G_A["graph_id"]
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(ha._graph_packs_read(G_B["graph_id"], ORG, base))
+    assert excinfo.value.status_code == 403
+
+
+def test_sense_making_custom_graph_uses_namespace_seam_and_policy(monkeypatch):
+    from tortoise import hosted_api as ha
+    from tortoise import sense_making_routes as smr
+
+    seen = []
+
+    async def _fake_ns(org_id, graph_id):
+        seen.append(graph_id)
+        namespaces = {G_A["graph_id"]: G_A["namespace"],
+                      G_B["graph_id"]: G_B["namespace"]}
+        return namespaces.get(graph_id)
+
+    monkeypatch.setattr(ha, "_resolve_graph_data_namespace", _fake_ns)
+    monkeypatch.setattr(ha, "_registry_graph_list", lambda _org: ROWS)
+    monkeypatch.setattr(ha, "_ensure_not_suspended", lambda _o: None)
+
+    org = {
+        "org_id": ORG, "key_id": None, "legacy_full_access": True,
+        "scopes": [], "graph_id": None,
+    }
+    scoped, _, _ = asyncio.run(smr._authorize_workspace_access(
+        org, "read", "sense", graph_id=G_A["graph_id"]))
+    assert seen == [G_A["graph_id"]]
+    assert scoped["graph_id"] == G_A["graph_id"]
+    assert scoped["graph_namespace"] == G_A["namespace"]
+
+    # A narrowed readable grant denies an unreadable custom target with no 404 oracle.
+    from tortoise.key_permissions import intersect_project_narrowing
+    narrowed = dict(org)
+    narrowed["_effective_policy"] = intersect_project_narrowing(
+        ha._effective_policy_for_org(org),
+        read_graphs=(G_A["graph_id"],), read_graphs_present=True)
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(smr._authorize_workspace_access(
+            narrowed, "read", "sense", graph_id=G_B["graph_id"]))
+    assert excinfo.value.status_code == 403
+
+
+def test_sense_making_visibility_switch_replaces_disjoint_graph_ids():
+    from tortoise import ep_visibility as epv
+    from tortoise import sense_making_routes as smr
+
+    prev = epv.get_ep_visibility_resolver()
+
+    def _resolver(ctx):
+        return (frozenset({"a1"}) if ctx.get("graph_id") == G_A["graph_id"]
+                else frozenset({"d1"}))
+
+    epv.set_ep_visibility_resolver(_resolver)
+    try:
+        pre_ctx = {
+            "surface": "http", "authenticated": True, "org_id": ORG,
+            "graph_id": "g_default", "graph_namespace": f"org_{ORG}",
+        }
+        with epv._request_ep_visibility_frame(
+                pre_ctx, pre_resolved=frozenset({"d1"})):
+            assert epv.current_ep_visibility_scope() == frozenset({"d1"})
+            scoped = {
+                "org_id": ORG, "graph_id": G_A["graph_id"],
+                "graph_namespace": G_A["namespace"],
+            }
+            with smr._visibility_scope_for_switch(scoped):
+                assert epv.current_ep_visibility_scope() == frozenset({"a1"})
+            assert epv.current_ep_visibility_scope() == frozenset({"d1"})
+    finally:
+        epv.set_ep_visibility_resolver(prev)

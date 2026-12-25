@@ -41792,6 +41792,53 @@ class GraphPatch(BaseModel):
         return self
 
 
+def _graph_admin_policy_required(key_ctx: dict) -> bool:
+    """Whether a PATCH-graph management path must enforce key_permissions.
+
+    The MCP tool checks its credential policy at its own boundary and passes a
+    synthetic key_ctx; REST key/session callers carry the real credential. The
+    existing C6 contract keeps ``team:manage`` org-wide for legacy full/unbound
+    manager keys, while asymmetric grants, project-narrowed requests, and a
+    graph-bound manager lacking graphs:write are narrowed to the write policy.
+    """
+    if not isinstance(key_ctx, dict) or key_ctx.get("key_id") == "mcp":
+        return False
+    if "_effective_policy" in key_ctx:
+        return True
+    if (key_ctx.get("read_scope_mode", "legacy") != "legacy"
+            or bool(key_ctx.get("read_graph_ids") or [])):
+        return True
+    scopes = set(key_ctx.get("scopes") or [])
+    return (key_ctx.get("graph_id") is not None
+            and not key_ctx.get("legacy_full_access")
+            and "graphs:write" not in scopes)
+
+
+async def _enforce_graph_admin_target_policy(
+        key_ctx: dict, org_id: str, graph_id: str) -> None:
+    """Apply the credential's effective write grant to a graph admin target."""
+    if not _graph_admin_policy_required(key_ctx):
+        return
+    from tortoise.key_permissions import can_write_graph
+    policy = _effective_policy_for_org(key_ctx)
+    target_real_id = graph_id if graph_id != "default" else None
+    if graph_id == "default" or not str(graph_id).startswith("g_"):
+        try:
+            _ns, resolved = await _resolve_graph_data_target(org_id, graph_id)
+        except Exception:
+            resolved = None
+        if resolved:
+            target_real_id = resolved
+        elif graph_id != "default":
+            target_real_id = graph_id
+    if not can_write_graph(policy, target_real_id):
+        raise HTTPException(
+            status_code=403,
+            detail={"error_code": "GRAPH_SCOPE_DENIED",
+                    "message": ("This credential's graph policy does not "
+                                "grant write access to this graph.")})
+
+
 async def _apply_graph_recording_override(
         graph_id: str, body: GraphRecordingPatch, org_id: str,
         key_ctx: dict) -> dict:
@@ -41841,6 +41888,7 @@ async def _apply_graph_recording_override(
         if membership is None or membership.get("role") not in ("owner", "admin"):
             raise HTTPException(status_code=403,
                                 detail="Requires owner or admin role in team")
+    await _enforce_graph_admin_target_policy(key_ctx, org_id, graph_id)
     # Resolve the graph (mode-branch kind read like delete_graph; the
     # 'default' literal + real gids both resolve). The default graph is NOT
     # deletable but IS patchable (§6.3) — only unknown graphs 404.
@@ -41920,6 +41968,7 @@ async def _apply_graph_auto_inject_override(
         if membership is None or membership.get("role") not in ("owner", "admin"):
             raise HTTPException(status_code=403,
                                 detail="Requires owner or admin role in team")
+    await _enforce_graph_admin_target_policy(key_ctx, org_id, graph_id)
     from tortoise.supabase_control import (
         get_control_plane,
         is_supabase_enabled,
@@ -42388,23 +42437,24 @@ async def _graph_packs_read(graph_id: str, org_id: str, key_ctx: dict) -> dict:
                 detail={"error_code": "GRAPH_SCOPED_KEY_CROSS_GRAPH",
                         "message": "A graph-scoped key can only read its own "
                                    "graph's packs."})
-    # #17317: a key caller needs the data-plane read scope AND the target graph
-    # must be readable under the credential's effective policy (never the
-    # default-graph shadow when an unbound selected key lacks the grant).
-    if key_ctx.get("key_id") is not None and not key_ctx.get("session_user_id"):
-        from tortoise.key_permissions import can_read_graph
-        if not (key_ctx.get("legacy_full_access")
-                or "graphs:read" in set(key_ctx.get("scopes") or [])
-                or "graphs:write" in set(key_ctx.get("scopes") or [])):
-            raise _scope_denied("graph packs", "graphs:read",
-                                "Key lacks graphs:read scope for graph packs.")
-        policy = _effective_policy_for_org(key_ctx)
-        if not can_read_graph(policy, real_graph_id):
-            raise HTTPException(
-                status_code=403,
-                detail={"error_code": "GRAPH_SCOPE_DENIED",
-                        "message": ("This credential's graph policy does not "
-                                    "grant read access to this graph.")})
+    # #17317: a key caller needs the data-plane read scope; EVERY caller whose
+    # effective policy is narrowed (key, session, OAuth, project header) needs
+    # the target graph to be within its readable grant.
+    from tortoise.key_permissions import can_read_graph
+    if (key_ctx.get("key_id") is not None
+            and not key_ctx.get("session_user_id")
+            and not (key_ctx.get("legacy_full_access")
+                     or "graphs:read" in set(key_ctx.get("scopes") or [])
+                     or "graphs:write" in set(key_ctx.get("scopes") or []))):
+        raise _scope_denied("graph packs", "graphs:read",
+                            "Key lacks graphs:read scope for graph packs.")
+    policy = _effective_policy_for_org(key_ctx)
+    if not can_read_graph(policy, real_graph_id):
+        raise HTTPException(
+            status_code=403,
+            detail={"error_code": "GRAPH_SCOPE_DENIED",
+                    "message": ("This credential's graph policy does not "
+                                "grant read access to this graph.")})
     try:
         resolved, rows = await asyncio.to_thread(
             _graph_packs_view_for, namespace)
@@ -42630,6 +42680,7 @@ async def _apply_graph_rename(
         if membership is None or membership.get("role") not in ("owner", "admin"):
             raise HTTPException(status_code=403,
                                 detail="Requires owner or admin role in team")
+    await _enforce_graph_admin_target_policy(key_ctx, org_id, graph_id)
     sdk = _make_sdk(namespace="registry")
     from tortoise.supabase_control import (
         get_control_plane,
@@ -43754,7 +43805,7 @@ async def ingest_graph_bundle(graph_id: str, request: Request,
     carries `audit_required` rather than a "just re-submit" fix.
     success → 200 with the SDK's own envelope.
     """
-    _require_scope(org, "graphs:write", "ingest")
+    _require_scope(org, "graphs:write", "ingest", skip_policy_target=True)
     org_id = org.get("org_id")
     if not org_id:
         raise HTTPException(status_code=401, detail="Authentication required")
