@@ -2226,15 +2226,30 @@ def test_latest_readings_explicit_anchor_miss_fails_closed(sdk_factory) -> None:
             r.value
             for r in latest_readings(sdk, "anchor-miss-ind", indicator_anchor=("Object", "id"))
         ] == [42.0]
-        # An explicit gid still resolves even when the anchor spelling is unrecognized.
+        # Explicit unrecognized/invalid anchors fail closed even when gid is supplied;
+        # omitted anchor with a valid gid still resolves.
+        from tortoise.goal_judgement import BOUNDARY_UNREADABLE, definition_boundary
+
         ind_gid = sdk._get_proj().g.ro_query(
             "MATCH (o:Object {id:'anchor-miss-ind'}) RETURN id(o)"
         ).result_set[0][0]
+        assert latest_readings(
+            sdk, "anchor-miss-ind",
+            indicator_anchor=("Object", "bogus"), indicator_gid=ind_gid,
+        ) == []
+        assert latest_readings(
+            sdk, "anchor-miss-ind",
+            indicator_anchor=("Source", "eventId"), indicator_gid=ind_gid,
+        ) == []
+        assert definition_boundary(
+            sdk, "anchor-miss-ind",
+            indicator_anchor=("Source", "eventId"), indicator_gid=ind_gid,
+        ) is BOUNDARY_UNREADABLE
         assert [
             r.value
             for r in latest_readings(
                 sdk, "anchor-miss-ind",
-                indicator_anchor=("Object", "bogus"), indicator_gid=ind_gid,
+                indicator_anchor=None, indicator_gid=ind_gid,
             )
         ] == [42.0]
     finally:
@@ -2966,8 +2981,11 @@ def test_ep_visibility_and_pin_helpers_reject_malformed_gids(sdk_factory) -> Non
         _write(
             sdk,
             "CREATE (q:Point {id:'vis-q', content:'Q', status:'live'}), "
-            "(hid:Point {id:'hid-p', content:'H', status:'live'}) "
-            "CREATE (hid)-[:IMPL]->(q)",
+            "(clean:Point {id:'clean-q', content:'Clean Q', status:'live'}), "
+            "(hid:Point {id:'hid-p', content:'H', status:'live'}), "
+            "(rdec:Event {id:'real-dec', eventKind:'decision', name:'Real Dec', status:'live'}), "
+            "(ropt:Object {id:'real-dec-opt', name:'Real Opt', status:'live'}) "
+            "CREATE (hid)-[:IMPL]->(q), (ropt)-[:selectedIn]->(rdec)",
         )
         proj = sdk._get_proj()
         g = proj.g
@@ -2978,6 +2996,10 @@ def test_ep_visibility_and_pin_helpers_reject_malformed_gids(sdk_factory) -> Non
             (("Point", "id"), -1, "vis-q"),
             (("Point", "id"), 1.5, "vis-q"),
             (("Point", "id"), True, "vis-q"),
+            (("Point", "id"), 2**63, "vis-q"),
+            ((["Point"], "id"), 1, "vis-q"),
+            (("Point", ["id"]), 1, "vis-q"),
+            ((["Event"], "id"), 1, "vis-q"),
         ]
         for bad_pin in bad_pins:
             hidden = claims_with_hidden_incident_edges(
@@ -2994,6 +3016,28 @@ def test_ep_visibility_and_pin_helpers_reject_malformed_gids(sdk_factory) -> Non
                 g, ["vis-q"], decision_pins={"vis-q": bad_pin}
             ) == {"vis-q": {"selected_count": 0, "option_count": 0}}, bad_pin
 
+        # Absent pin vs explicit None on clean claim and real decision.
+        assert claims_with_hidden_incident_edges(
+            g, ["clean-q"], frozenset({"clean-q"}), node_pins={}
+        ) == set()
+        assert claims_with_hidden_incident_edges(
+            g, ["clean-q"], frozenset({"clean-q"}), node_pins={"clean-q": None}
+        ) == {"clean-q"}
+        assert decision_participation_counts(g, ["real-dec"]) == {
+            "real-dec": {"selected_count": 1, "option_count": 1}
+        }
+        assert decision_participation_counts(
+            g, ["real-dec"], decision_pins={"real-dec": None}
+        ) == {"real-dec": {"selected_count": 0, "option_count": 0}}
+        assert decision_participation_counts(
+            g, ["real-dec"], decision_pins={"real-dec": (("Event", "id"), 2**63, "real-dec")}
+        ) == {"real-dec": {"selected_count": 0, "option_count": 0}}
+
+        from tortoise.goal_judgement import (
+            BOUNDARY_UNREADABLE,
+            definition_boundary,
+            latest_readings,
+        )
         from tortoise.sense_making import (
             _collect_related_decisions,
             _fetch_parent_contexts,
@@ -3001,7 +3045,10 @@ def test_ep_visibility_and_pin_helpers_reject_malformed_gids(sdk_factory) -> Non
             _supplement_reading_fallbacks,
         )
 
-        for bad_gid in ("bad", -1, 1.5, True):
+        vis_gid = int(
+            g.ro_query("MATCH (q:Point {id:'vis-q'}) RETURN id(q)").result_set[0][0]
+        )
+        for bad_gid in ("bad", "1", -1, 1.5, True, 2**63):
             assert _query_indexed_anchor(
                 g, "n", "nid", "vis-q", ["RETURN n.id"],
                 resolved=("Point", "id"), node_gid=bad_gid,
@@ -3013,6 +3060,33 @@ def test_ep_visibility_and_pin_helpers_reject_malformed_gids(sdk_factory) -> Non
             assert _fetch_parent_contexts(
                 sdk, g, "vis-q", root_anchor=("Point", "id"), root_gid=bad_gid,
             ) == [], bad_gid
+            assert latest_readings(
+                sdk, "vis-q", indicator_anchor=("Point", "id"), indicator_gid=bad_gid,
+            ) == [], bad_gid
+            assert definition_boundary(
+                sdk, "vis-q", indicator_anchor=("Point", "id"), indicator_gid=bad_gid,
+            ) is BOUNDARY_UNREADABLE, bad_gid
+
+        # Invalid/unhashable anchors fail closed with or without gid.
+        for bad_anchor in (("Source", "eventId"), (["Object"], "id")):
+            for cand_gid in (None, vis_gid):
+                assert _query_indexed_anchor(
+                    g, "n", "nid", "vis-q", ["RETURN n.id"],
+                    resolved=bad_anchor, node_gid=cand_gid,
+                ) == [], (bad_anchor, cand_gid)
+                assert _supplement_reading_fallbacks(
+                    g, "vis-q", ["vis-q"],
+                    indicator_anchor=bad_anchor, indicator_gid=cand_gid,
+                ) == {}, (bad_anchor, cand_gid)
+                assert _fetch_parent_contexts(
+                    sdk, g, "vis-q", root_anchor=bad_anchor, root_gid=cand_gid,
+                ) == [], (bad_anchor, cand_gid)
+                assert latest_readings(
+                    sdk, "vis-q", indicator_anchor=bad_anchor, indicator_gid=cand_gid,
+                ) == [], (bad_anchor, cand_gid)
+                assert definition_boundary(
+                    sdk, "vis-q", indicator_anchor=bad_anchor, indicator_gid=cand_gid,
+                ) is BOUNDARY_UNREADABLE, (bad_anchor, cand_gid)
 
         _write(
             sdk,
@@ -3025,15 +3099,18 @@ def test_ep_visibility_and_pin_helpers_reject_malformed_gids(sdk_factory) -> Non
             ["stale-dec-col"],
             pinned_nodes={"stale-dec-col": (("Object", "id"), 9999999, "stale-dec-col")},
         ) == []
-        for unhashable_arm in (
-            (["Point"], "id"),
-            ("Point", ["id"]),
+        for bad_ent_pin in (
+            None,
+            "not-a-tuple",
+            ((["Point"], "id"), 1, "vis-q"),
+            (("Point", ["id"]), 1, "vis-q"),
+            (("Point", "id"), 2**63, "vis-q"),
         ):
             assert _resolve_entity_pins(
                 g,
                 ["vis-q"],
-                pinned_nodes={"vis-q": (unhashable_arm, 1, "vis-q")},
-            ) == {}
+                pinned_nodes={"vis-q": bad_ent_pin},
+            ) == {}, bad_ent_pin
     finally:
         sdk.close()
 
@@ -3339,22 +3416,29 @@ def test_decision_participation_unpinned_filters_match_pinned(sdk_factory) -> No
         _write(
             sdk,
             "CREATE (e:Event {id:$d, eventKind:'decision', name:'Parity Dec', status:'live'}), "
+            "(ge:Event:GraphEvent {id:'dec-par-ge', eventKind:'decision', name:'GraphEvent Dec', status:'live'}), "
             "(good:Object {id:'dec-par-opt', name:'Good Opt', status:'live'}), "
-            "(op:Point {id:'dec-par-op', is_operator:true, status:'live'}) "
-            "CREATE (good)-[:selectedIn]->(e), (op)-[:selectedIn]->(e)",
+            "(empty_id:Object {id:'', url:'https://ex.test/empty-id-opt', name:'URL Opt', status:'live'}), "
+            "(op:Point {id:'dec-par-op', is_operator:true, status:'live'}), "
+            "(geo:Object {id:'dec-par-ge-opt', name:'GE Opt', status:'live'}) "
+            "CREATE (good)-[:selectedIn]->(e), (empty_id)-[:selectedIn]->(e), "
+            "(op)-[:selectedIn]->(e), (geo)-[:selectedIn]->(ge)",
             {"d": did},
         )
         g = sdk._get_proj().g
         gid = g.ro_query(
             "MATCH (e:Event {id:$d}) RETURN id(e)", params={"d": did},
         ).result_set[0][0]
-        unpinned = decision_participation_counts(g, [did])
+        unpinned = decision_participation_counts(g, [did, "dec-par-ge"])
         pinned = decision_participation_counts(
             g, [did], decision_pins={did: (("Event", "id"), int(gid), did)},
         )
-        assert unpinned == pinned == {
-            did: {"selected_count": 1, "option_count": 1}
+        assert unpinned[did] == pinned[did] == {
+            "selected_count": 2, "option_count": 2
         }, (unpinned, pinned)
+        assert unpinned["dec-par-ge"] == {
+            "selected_count": 0, "option_count": 0
+        }, unpinned
     finally:
         sdk.close()
 
@@ -3442,28 +3526,89 @@ def test_why_url_fallback_respects_labels_by_id_and_canonical_visibility(
         alias = "why-alias-u"
         _write(
             sdk,
-            "CREATE (p:Point {url:$u, content:'P', ep_alpha:1.0, ep_beta:9.0, "
+            "CREATE (p:Point {id:'elsewhere-point', url:$u, content:'P', ep_alpha:1.0, ep_beta:9.0, "
             "  posterior_alpha:1.0, posterior_beta:9.0, status:'live'}), "
             "(o:Object {id:'elsewhere-obj', url:$u, name:'O', ep_alpha:9.0, ep_beta:1.0, "
             "  posterior_alpha:9.0, posterior_beta:1.0, status:'live'})",
             {"u": alias},
         )
         proj = sdk._get_proj()
+        # Both canonical nodes are visible, so only labels_by_id keeps Point over Object.
         hinted = assemble_why_blocks(
             proj,
             [alias],
             labels_by_id={alias: "Point"},
-            visible_ids={alias},
+            visible_ids={alias, "elsewhere-point", "elsewhere-obj"},
         )
         assert alias in hinted, hinted
         assert hinted[alias]["ep"]["confidence_mean"] < 0.3, hinted[alias]["ep"]
 
+        # No label hint, so only canonical visibility excludes elsewhere-obj.
         vis_only = assemble_why_blocks(
             proj,
             [alias],
-            visible_ids={alias},
+            visible_ids={alias, "elsewhere-point"},
         )
         assert alias in vis_only, vis_only
         assert vis_only[alias]["ep"]["confidence_mean"] < 0.3, vis_only[alias]["ep"]
+    finally:
+        sdk.close()
+
+
+def test_ro_resolve_batch_preserves_global_arm_order_and_packed_snapshot_contract(
+    sdk_factory,
+) -> None:
+    """Global arm precedence holds across _ro_resolve_batch tiers, and pinned
+    snapshot unpacking validates aggregate cardinality/types and emits 26 cols."""
+    from tortoise.search_engine import (
+        _POINT_IDENTITY,
+        _unpack_pinned_snapshot_rows,
+        fetch_point_epistemic_state,
+    )
+    from tortoise.sense_making import _ro_resolve_batch
+
+    sdk = sdk_factory()
+    try:
+        key = "batch-global-arm-key"
+        _write(
+            sdk,
+            "CREATE (o:Object {url:$k, name:'Obj Url', status:'live'}), "
+            "(p:Point {eventId:$k, content:'Pt EvId', status:'live'}), "
+            "(s:Point {id:'snap-pt', content:'Snap Content', status:'live'})",
+            {"k": key},
+        )
+        g = sdk._get_proj().g
+        resolved = _ro_resolve_batch(g, [key])
+        assert resolved[key]["layer"] == "Object", resolved
+
+        # Snapshot helper: 29-col packed row -> exact 26-col row; malformed packs raise.
+        snap = ((1, "live", False, False, None, None), "Snap Content", None)
+        valid_dec = ["snap-pt"] + [None] * 25 + list(snap)
+        unpacked = _unpack_pinned_snapshot_rows(
+            [(1, [("snap-pt", [valid_dec])])],
+            {"snap-pt": snap},
+        )
+        assert len(unpacked) == 1 and len(unpacked[0]) == 26, unpacked
+        for bad_packed in (
+            [],
+            [(1, [("snap-pt", [valid_dec])]), (1, [("snap-pt", [valid_dec])])],
+            [(2, [("snap-pt", [valid_dec])])],
+            [(1, (("snap-pt", [valid_dec]),))],
+            [(1, [("snap-pt", (valid_dec,))])],
+        ):
+            with pytest.raises(ValueError):
+                _unpack_pinned_snapshot_rows(bad_packed, {"snap-pt": snap})
+
+        row = g.ro_query(
+            f"MATCH (n:Point {{id:'snap-pt'}}) RETURN id(n), {_POINT_IDENTITY}, n.content, n.pointKind"
+        ).result_set[0]
+        live_snap = (row[1], row[2], row[3])
+        state = fetch_point_epistemic_state(
+            g,
+            ["snap-pt"],
+            snapshots={"snap-pt": live_snap},
+            node_pins={"snap-pt": (("Point", "id"), int(row[0]), "snap-pt")},
+        )
+        assert "snap-pt" in state and state["snap-pt"]["status"] == "live", state
     finally:
         sdk.close()

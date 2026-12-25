@@ -189,6 +189,9 @@ _DECISION_PIN_ARMS: frozenset[tuple[str, str]] = frozenset({
 })
 
 
+_MAX_FALKOR_GID: int = (1 << 63) - 1
+
+
 def decision_participation_counts(
     graph,
     decision_ids: Iterable[object],
@@ -230,15 +233,16 @@ def decision_participation_counts(
                 and len(pin) in (2, 3)
                 and isinstance(pin[0], tuple)
                 and len(pin[0]) == 2
-                and (str(pin[0][0]), str(pin[0][1])) in _DECISION_PIN_ARMS
+                and isinstance(pin[0][0], str)
+                and isinstance(pin[0][1], str)
+                and pin[0] in _DECISION_PIN_ARMS
                 and isinstance(pin[1], int)
                 and not isinstance(pin[1], bool)
-                and pin[1] >= 0
+                and 0 <= pin[1] <= _MAX_FALKOR_GID
             ):
                 lookup = did if len(pin) == 2 else pin[2]
                 if isinstance(lookup, str) and lookup:
-                    arm = (str(pin[0][0]), str(pin[0][1]))
-                    pinned_by_arm.setdefault(arm, []).append(
+                    pinned_by_arm.setdefault(pin[0], []).append(
                         {"pid": did, "lookup": lookup, "gid": pin[1]}
                     )
             # Explicitly supplied pins that fail validation stay excluded
@@ -291,16 +295,20 @@ def decision_participation_counts(
             "WHERE coalesce(opt.is_operator, false) = false AND opt.op_type IS NULL "
             "AND NOT opt:Concept AND NOT opt:ConceptScheme AND NOT opt:Tag AND NOT opt:GraphEvent "
             "RETURN e.eventId AS evid, e.id AS eid, type(r) AS rtype, "
-            "       coalesce(opt.id, opt.eventId, opt.url) AS oid",
+            "       opt.id, opt.eventId, opt.url",
             params={"ids": unpinned_ids},
         ).result_set
         unpinned_wanted = set(unpinned_ids)
-        for evid, eid, rtype, oid in rows:
+        for evid, eid, rtype, opt_id, opt_evid, opt_url in rows:
             for did in (evid, eid):
                 if not isinstance(did, str) or did not in unpinned_wanted:
                     continue
                 bucket = buckets.setdefault(did, {"selected": set(), "option": set()})
-                if not isinstance(oid, str) or not oid:
+                oid = next(
+                    (v for v in (opt_id, opt_evid, opt_url) if isinstance(v, str) and v),
+                    None,
+                )
+                if oid is None:
                     continue
                 if admit is not None and not admit(oid):
                     continue

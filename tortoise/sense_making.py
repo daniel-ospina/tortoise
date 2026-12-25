@@ -460,7 +460,9 @@ def _resolve_indexed_anchor_node(
     if not isinstance(value, str) or not value:
         return None
     all_arms = _entity_resolution_arms(labels)
-    if anchor is not None and anchor in all_arms:
+    if anchor is not None:
+        if not _is_valid_anchor(anchor) or anchor not in all_arms:
+            return None
         ordered_arms: tuple[tuple[str, str], ...] = (anchor,)
     else:
         ordered_arms = all_arms
@@ -497,8 +499,21 @@ _PINNED_ENTITY_ARMS: frozenset[tuple[str, str]] = frozenset(
 ) | frozenset((lbl, "eventId") for lbl in _EVENTID_INDEXED_LABELS)
 
 
+_MAX_FALKOR_GID: int = (1 << 63) - 1
+
+
 def _is_valid_gid(gid: object) -> bool:
-    return isinstance(gid, int) and not isinstance(gid, bool) and gid >= 0
+    return isinstance(gid, int) and not isinstance(gid, bool) and 0 <= gid <= _MAX_FALKOR_GID
+
+
+def _is_valid_anchor(anchor: object) -> bool:
+    return (
+        isinstance(anchor, tuple)
+        and len(anchor) == 2
+        and isinstance(anchor[0], str)
+        and isinstance(anchor[1], str)
+        and anchor in _PINNED_ENTITY_ARMS
+    )
 
 
 def _normalize_entity_pin(
@@ -764,7 +779,9 @@ def _query_indexed_anchor(
     node_gid: int | None = None,
     lookup_value: str | None = None,
 ) -> list[Any]:
-    if resolved is not None and resolved in _PINNED_ENTITY_ARMS:
+    if resolved is not None:
+        if not _is_valid_anchor(resolved):
+            return []
         if not _is_valid_gid(node_gid):
             if node_gid is not None:
                 return []
@@ -2695,7 +2712,9 @@ def _supplement_reading_fallbacks(
         return {}
     if indicator_gid is not None and not _is_valid_gid(indicator_gid):
         return {}
-    if indicator_anchor is not None and indicator_anchor in _PINNED_ENTITY_ARMS:
+    if indicator_anchor is not None:
+        if not _is_valid_anchor(indicator_anchor):
+            return {}
         lbl, prop = indicator_anchor
         label_clause = f":{lbl}"
         id_clause = f"o.{prop} = $iid"
@@ -3376,7 +3395,9 @@ def _fetch_parent_contexts(
         next_frontier: list[tuple[str, tuple[str, str] | None, int | None, str | None]] = []
         for nid, n_anchor, n_gid, n_lookup in frontier:
             candidates: list[tuple[Any, Any, Any, Any]] = []
-            if _is_valid_gid(n_gid) and n_anchor is not None and n_anchor in _PINNED_ENTITY_ARMS:
+            if n_anchor is not None and not _is_valid_anchor(n_anchor):
+                continue
+            if _is_valid_gid(n_gid) and n_anchor is not None:
                 n_gid = int(n_gid)
                 n_lookup_val = n_lookup if isinstance(n_lookup, str) and n_lookup else nid
             elif n_gid is not None:

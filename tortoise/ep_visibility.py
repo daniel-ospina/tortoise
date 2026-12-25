@@ -942,8 +942,11 @@ _PIN_ARMS: frozenset[tuple[str, str]] = frozenset({
 })
 
 
+_MAX_FALKOR_GID: int = (1 << 63) - 1
+
+
 def _is_valid_gid(gid: object) -> bool:
-    return isinstance(gid, int) and not isinstance(gid, bool) and gid >= 0
+    return isinstance(gid, int) and not isinstance(gid, bool) and 0 <= gid <= _MAX_FALKOR_GID
 
 
 def _normalize_pin(
@@ -958,14 +961,16 @@ def _normalize_pin(
     if (
         not isinstance(arm, tuple)
         or len(arm) != 2
-        or (str(arm[0]), str(arm[1])) not in _PIN_ARMS
+        or not isinstance(arm[0], str)
+        or not isinstance(arm[1], str)
+        or arm not in _PIN_ARMS
         or not _is_valid_gid(gid)
     ):
         return None
     lookup = cid if len(pin) == 2 else pin[2]
     if not isinstance(lookup, str) or not lookup:
         return None
-    return ((str(arm[0]), str(arm[1])), gid, lookup)
+    return (arm, gid, lookup)
 
 
 def _for_pin(template: str, label: str, prop: str) -> str:

@@ -935,8 +935,11 @@ def _for_label(template: str, label: str) -> str:
     return template.replace("{label}", label)
 
 
+_MAX_FALKOR_GID: int = (1 << 63) - 1
+
+
 def _is_valid_gid(gid: object) -> bool:
-    return isinstance(gid, int) and not isinstance(gid, bool) and gid >= 0
+    return isinstance(gid, int) and not isinstance(gid, bool) and 0 <= gid <= _MAX_FALKOR_GID
 
 
 def _normalize_pin(
@@ -951,6 +954,8 @@ def _normalize_pin(
     if (
         not isinstance(arm, tuple)
         or len(arm) != 2
+        or not isinstance(arm[0], str)
+        or not isinstance(arm[1], str)
         or arm[0] not in EPISTEMIC_LABELS
         or arm not in ENTITY_ANCHOR_ARMS
         or arm == ("Event", "eventId")
@@ -960,7 +965,7 @@ def _normalize_pin(
     lookup = pid if len(pin) == 2 else pin[2]
     if not isinstance(lookup, str) or not lookup:
         return None
-    return ((str(arm[0]), str(arm[1])), gid, lookup)
+    return (arm, gid, lookup)
 
 
 def _for_pin(template: str, label: str, prop: str) -> str:
@@ -1531,37 +1536,45 @@ def assemble_why_blocks(
             _g_query = g.ro_query
             _collision_buckets: dict[tuple[str, str], list[dict[str, object]]] = {}
 
+            _url_rank = {
+                lbl: idx
+                for idx, (lbl, prop) in enumerate(ENTITY_ANCHOR_ARMS)
+                if prop == "url"
+            }
+
             def _split_collision_rows(
                 _rows: list, _label: str,
             ) -> tuple[list, set[str]]:
-                _collisions: dict[str, dict[str, object]] = {}
-                _collision_labels: dict[str, str] = {}
+                _collisions: dict[str, tuple[tuple[int, int], dict[str, object], str]] = {}
                 _keep: list = []
                 for _row in _rows or ():
                     if _row and len(_row) > 18 and _row[17] == "url":
                         _pid = str(_row[0])
                         _gid = int(_row[18])
                         _lbls = set(_row[16]) if len(_row) > 16 and _row[16] else set()
-                        _alabel = next(
-                            (lbl for lbl in EPISTEMIC_LABELS if lbl in _lbls), _label
-                        )
                         _hl = labels_by_id.get(_pid) if labels_by_id else None
-                        if _hl in EPISTEMIC_LABELS and _alabel != _hl:
-                            continue
+                        if _hl in EPISTEMIC_LABELS:
+                            if _hl not in _lbls:
+                                continue
+                            _alabel = _hl
+                        else:
+                            _alabel = next(
+                                (lbl for lbl in EPISTEMIC_LABELS if lbl in _lbls), _label
+                            )
+                        _rank_key = (_url_rank.get(_alabel, len(ENTITY_ANCHOR_ARMS)), _gid)
                         _prev = _collisions.get(_pid)
-                        if _prev is None or _gid < int(_prev["gid"]):
-                            _collisions[_pid] = {
-                                "pid": _pid, "lookup": _pid, "gid": _gid,
-                            }
-                            _collision_labels[_pid] = _alabel
+                        if _prev is None or _rank_key < _prev[0]:
+                            _collisions[_pid] = (
+                                _rank_key,
+                                {"pid": _pid, "lookup": _pid, "gid": _gid},
+                                _alabel,
+                            )
                     else:
                         _keep.append(_row)
                 if _collisions:
                     _keep = [r for r in _keep if not r or str(r[0]) not in _collisions]
-                    for _pid, _entry in _collisions.items():
-                        _collision_buckets.setdefault(
-                            (_collision_labels[_pid], "url"), []
-                        ).append(_entry)
+                    for _pid, (_rk, _entry, _alabel) in _collisions.items():
+                        _collision_buckets.setdefault((_alabel, "url"), []).append(_entry)
                 return _keep, set(_collisions.keys())
 
             def _probe_pins(

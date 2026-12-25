@@ -9152,6 +9152,26 @@ def subject_binding_available(graph) -> bool:
         return True
 
 
+_MAX_FALKOR_GID: int = (1 << 63) - 1
+
+
+def _unpack_pinned_snapshot_rows(
+    packed_rows: list,
+    snapshots: dict[str, tuple],
+) -> list:
+    ((cnt, batch),) = packed_rows
+    if not isinstance(batch, list) or len(batch) != cnt:
+        raise ValueError("Incomplete Point signal lookup")
+    unpacked: list = []
+    for nid, decorations in batch:
+        if not isinstance(decorations, list):
+            raise ValueError("Incomplete Point signal lookup")
+        for dec in decorations:
+            if nid not in snapshots or tuple(dec[-3:]) == snapshots[nid]:
+                unpacked.append(dec[:-3])
+    return unpacked
+
+
 def fetch_point_epistemic_state(
     graph,
     point_ids: list[str],
@@ -9252,14 +9272,16 @@ def fetch_point_epistemic_state(
                     and len(pin) in (2, 3)
                     and isinstance(pin[0], tuple)
                     and len(pin[0]) == 2
-                    and (str(pin[0][0]), str(pin[0][1])) in _PIN_ARMS
+                    and isinstance(pin[0][0], str)
+                    and isinstance(pin[0][1], str)
+                    and pin[0] in _PIN_ARMS
                     and isinstance(pin[1], int)
                     and not isinstance(pin[1], bool)
-                    and pin[1] >= 0
+                    and 0 <= pin[1] <= _MAX_FALKOR_GID
                 ):
                     lookup = pid if len(pin) == 2 else pin[2]
                     if isinstance(lookup, str) and lookup:
-                        pinned_by_arm.setdefault((str(pin[0][0]), str(pin[0][1])), []).append(
+                        pinned_by_arm.setdefault(pin[0], []).append(
                             {"pid": pid, "lookup": lookup, "gid": pin[1]}
                         )
                 # Explicitly supplied invalid pins stay excluded so they cannot
@@ -9330,15 +9352,7 @@ def fetch_point_epistemic_state(
                         params={"pairs": pairs},
                         timeout=_DECORATION_TIMEOUT_MS,
                     ).result_set
-                    ((cnt, batch),) = packed_rows
-                    if not isinstance(batch, list) or len(batch) != cnt:
-                        raise ValueError("Incomplete Point signal lookup")
-                    for nid, decorations in batch:
-                        if not isinstance(decorations, list):
-                            raise ValueError("Incomplete Point signal lookup")
-                        for dec in decorations:
-                            if nid not in snapshots or tuple(dec[-3:]) == snapshots[nid]:
-                                all_rows.append(dec[:-3])
+                    all_rows.extend(_unpack_pinned_snapshot_rows(packed_rows, snapshots))
 
         if unpinned_ids:
             match = (
