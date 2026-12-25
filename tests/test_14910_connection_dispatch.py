@@ -9457,10 +9457,12 @@ class TestRound5ArchitecturalGuards:
             "Banks confirmed it\u2019s included?",
             "Banks didn't confirm it's included?",
             "Banks confirmed that it's not included.",
+            "Banks confirmed that's not included.",
+            "Banks confirmed they're not included.",
         ):
             _assert_vetoed(banks_ents, follow)
 
-        # P1 #3: trailing endpoint complements preserve inherited Payroll subject.
+        # P1 #3: trailing endpoint complements preserve inherited Payroll subject across all 4 modes.
         for keep_follow in (
             "Payroll is separate because it is not included in Basic.",
             "Payroll is optional because it is excluded from Basic.",
@@ -9470,7 +9472,7 @@ class TestRound5ArchitecturalGuards:
             assert _edges(dispatch_connections(
                 payroll_pf, source_turns=[intro, keep_follow],
             )) == {("Basic", "SSO")}, keep_follow
-            for tags in (["Basic", "Payroll"], []):
+            for tags in (["SSO", "Payroll"], ["Basic", "Payroll"], []):
                 b_kp = {
                     **payroll_pf,
                     "points": [
@@ -9483,8 +9485,101 @@ class TestRound5ArchitecturalGuards:
                     src_kind="product-strategy:product", dst_kind="product-strategy:feature",
                 )["grounded"] is True, (keep_follow, tags)
                 assert _edges(dispatch_connections(b_kp)) == {("Basic", "SSO")}, (keep_follow, tags)
+                _gb, k_rec = _ground_model_containment_proposals(
+                    {**b_kp, "relations": [{"src": "Basic", "dst": "SSO", "predicate": "hasPart"}]},
+                )
+                assert k_rec.get("containment_kept", 0) == 1, (keep_follow, tags, k_rec)
         _assert_vetoed(payroll_pf["entities"], "Payroll is separate because Basic excludes it.")
 
         # P2 #4 + surviving mutants N08 & M01.
         _assert_vetoed(payroll_pf["entities"], "This Payroll confirms Basic excludes it.")
         _assert_vetoed(payroll_pf["entities"], "Payroll is separate, but Payroll confirms Basic excludes it.")
+
+    # ── Round 17 (introductory endpoint denials, complement preps, pair_items_ev parity) ──
+
+    def test_round17_introductory_endpoint_denials_and_pair_item_parity(self) -> None:
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import containment_proposal_grounding
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        payroll_pf = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+                {"name": "Payroll", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+
+        # P1: introductory words before an explicit endpoint denial still reset ownership.
+        for follow in (
+            "Payroll is separate, but now Basic excludes it.",
+            "Payroll is separate, but even Basic excludes it.",
+            "Payroll is separate, but we confirmed Basic excludes it.",
+            "Payroll is separate, but according to Payroll Basic excludes it.",
+        ):
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                payroll_pf, source_turns=[intro, follow],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (follow, out_src["decisions"])
+            assert [p for p in self._choice_prompts(m_src.prompts) if "Element (potential part): SSO" in p] == [], follow
+
+            for tags in (["SSO", "Payroll"], ["Basic", "Payroll"], []):
+                m_it = self._rec_model()
+                b_it = {
+                    **payroll_pf,
+                    "points": [
+                        *payroll_pf["points"],
+                        {"content": follow, "quote": follow, "about_entities": tags},
+                    ],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (follow, tags, out_it["decisions"])
+                assert [p for p in self._choice_prompts(m_it.prompts) if "Element (potential part): SSO" in p] == [], (follow, tags)
+                assert containment_proposal_grounding(
+                    b_it, src="Basic", dst="SSO", predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is False, (follow, tags)
+                _gb, receipt = _ground_model_containment_proposals(
+                    {**b_it, "relations": [{"src": "Basic", "dst": "SSO", "predicate": "hasPart"}]},
+                )
+                assert receipt.get("containment_kept", 0) == 0, (follow, tags, receipt)
+                assert receipt.get("containment_refused", 0) >= 1, (follow, tags, receipt)
+
+        # Prepositional-complement guard: fronted "in Basic" does NOT govern the clause.
+        prep_keep = "Payroll is separate because in Basic it is not included."
+        assert _edges(dispatch_connections(
+            payroll_pf, source_turns=[intro, prep_keep],
+        )) == {("Basic", "SSO")}
+        for tags in (["SSO", "Payroll"], ["Basic", "Payroll"], []):
+            b_pk = {
+                **payroll_pf,
+                "points": [
+                    *payroll_pf["points"],
+                    {"content": prep_keep, "quote": prep_keep, "about_entities": tags},
+                ],
+            }
+            assert containment_proposal_grounding(
+                b_pk, src="Basic", dst="SSO", predicate="hasPart",
+                src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+            )["grounded"] is True, tags
+            assert _edges(dispatch_connections(b_pk)) == {("Basic", "SSO")}, tags
+
+        # Protection against genuinely repeated pair items remains intact.
+        b_rep = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [
+                {"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]},
+                {"content": "Basic mentions SSO.", "quote": "Basic mentions SSO.",
+                 "about_entities": ["Basic", "SSO"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        assert _edges(dispatch_connections(b_rep)) == set()

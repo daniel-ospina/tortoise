@@ -746,9 +746,9 @@ def _fold_for_tokenise(text: object) -> str:
 
 
 def _tokenise(text: object) -> list[str]:
-    """THE token producer — every token view in this module comes through here.
+    """Canonical token sequence — shares folding, regex, and contraction expansion with :func:`_tokenise_with_spans`.
 
-    ⛔ One producer, on purpose (#15645): the contraction expansion above is only worth
+    ⛔ One pipeline, on purpose (#15645): the contraction expansion above is only worth
     having if it reaches EVERY cue consumer, and a second tokeniser is how a fix lands
     in one reader and silently not in the other (the ``#14910`` integrate-not-append
     defect). :func:`_content_tokens` filters this for answers and comparisons;
@@ -1802,6 +1802,10 @@ _EMBEDDED_SUBJECT_AUX: frozenset[str] = frozenset({
     "can", "cannot", "could", "will", "would", "shall", "should", "may",
     "might", "remains", "stays", "requires", "require", "costs", "cost",
 })
+_ENDPOINT_COMPLEMENT_PREPS: frozenset[str] = frozenset({
+    "in", "on", "from", "for", "with", "under", "to", "by", "at", "of",
+    "into", "within", "across", "among",
+})
 
 _FRAMED_QUOTE_RE = re.compile(
     r'(?:^|[\s(\[])["\'\u201c\u2018]|["\'\u201d\u2019](?:$|[\s.,;:!?)])'
@@ -2508,6 +2512,16 @@ def _unowned_followup_clauses(
             if all(t in _SUBJECT_LEAD_DETS for t in toks[:s])
         ]
 
+    def _endpoint_governs_clause(
+        toks: Sequence[str], ep_norms: Sequence[str], before_idx: int | None,
+    ) -> bool:
+        return any(
+            (es == 0 or toks[es - 1] not in _ENDPOINT_COMPLEMENT_PREPS)
+            and (before_idx is None or ee <= before_idx)
+            for en in ep_norms
+            for es, ee in _contiguous_entity_spans(toks, en)
+        )
+
     eligible: list[tuple[int, str]] = []
     seen_other_subj = False
     for ci, cl in enumerate(clauses):
@@ -2519,7 +2533,6 @@ def _unowned_followup_clauses(
         has_endpoint = bool(
             endpoint_norms and any(_contains_anchor_precomputed(cl_norm, en) for en in endpoint_norms)
         )
-        ep_subj_spans = _subject_spans(cl_toks, endpoint_norms) if has_endpoint else []
         is_fronted = ci == 0 and fronted_sub
         if cl_other_norms:
             other_subj_spans = _subject_spans(cl_toks, cl_other_norms)
@@ -2537,18 +2550,15 @@ def _unowned_followup_clauses(
                     None,
                 )
                 first_anaph = embedded_anaph if embedded_anaph is not None else anaph_idxs[0]
-                endpoint_between = any(
-                    oe <= es and ee <= first_anaph
-                    for _os, oe in other_subj_spans
-                    for en in endpoint_norms
-                    for es, ee in _contiguous_entity_spans(cl_toks, en)
+                ep_governs = has_endpoint and _endpoint_governs_clause(
+                    cl_toks, endpoint_norms, first_anaph,
                 )
                 same_clause_other_owns = (
                     bool(other_subj_spans)
                     and embedded_anaph is None
-                    and not endpoint_between
+                    and not ep_governs
                 )
-                if not same_clause_other_owns and (ep_subj_spans or endpoint_between):
+                if not same_clause_other_owns and ep_governs:
                     seen_other_subj = False
                 if seen_other_subj or same_clause_other_owns:
                     if same_clause_other_owns and not is_fronted:
@@ -2564,7 +2574,8 @@ def _unowned_followup_clauses(
             if other_subj_spans and not is_fronted:
                 seen_other_subj = True
             continue
-        if ep_subj_spans:
+        first_a = next((i for i, t in enumerate(cl_toks) if t in _PART_REF_ANAPHORA), None)
+        if has_endpoint and _endpoint_governs_clause(cl_toks, endpoint_norms, first_a):
             seen_other_subj = False
         if seen_other_subj:
             continue
@@ -4746,16 +4757,29 @@ def _dispatch_part_of(
             # Message-level isolation: veto-only items/turns or over-budget turns
             # disable disclosure and fast-path; structural other-entity disclosure
             # gating hides Stage-3 prompts without blocking clean offline bindings.
-            pair_items_ev = {
-                idx for idx in part_items_ev
-                if idx in item_texts and any(
-                    _contains_anchor(
-                        f"{item_texts[idx].get('content') or ''} {item_texts[idx].get('quote') or ''}",
-                        cn,
-                    )
-                    for cn in cand_names_list
+            ep_norms_ev = ([part_norm] if part_norm else []) + list(cand_norms)
+
+            def _item_counts_as_pair_ev(idx: int) -> bool:
+                it = item_texts.get(idx)
+                if not it:
+                    return False
+                blob = f"{it.get('content') or ''} {it.get('quote') or ''}"
+                if not any(_contains_anchor(blob, cn) for cn in cand_names_list):
+                    return False
+                if part_norm and _contains_anchor_precomputed(_norm_ws_fold(blob), part_norm):
+                    return True
+                return any(
+                    _contains_anchor_precomputed(_norm_ws_fold(cl), cn)
+                    for fn in ("content", "quote")
+                    for sc, _sd in _split_sentences(str(it.get(fn) or ""))
+                    if sc.strip()
+                    for _ci, cl in _unowned_followup_clauses(
+                        sc, other_norms, endpoint_norms=ep_norms_ev,
+                    )[0]
+                    for cn in cand_norms
                 )
-            }
+
+            pair_items_ev = {idx for idx in part_items_ev if _item_counts_as_pair_ev(idx)}
             has_veto_only = bool(veto_only_items or veto_only_turns)
             turns_fit = True if source_turns is None else _turns_fit_budget(relevant_turns)
             passage_safe = not has_veto_only and turns_fit
