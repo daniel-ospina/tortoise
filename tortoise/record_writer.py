@@ -1210,7 +1210,7 @@ def _default_connect(dsn: str, *,
 #: process. ⛔ This is an UPPER bound on IDLENESS, never on connections — a
 #: cache miss opens a fresh connection and a write is never delayed or refused
 #: for want of a pooled one.
-RECORD_POOL_MAX_CONNECTIONS = 8
+RECORD_POOL_MAX_CONNECTIONS = 16
 
 #: How many DSN BUCKETS may hold idle handles at once. `RECORD_POOL_MAX_CONNECTIONS`
 #: is per bucket, so without this a process that re-arms the DSN (a rotating

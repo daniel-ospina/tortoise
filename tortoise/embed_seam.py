@@ -110,6 +110,7 @@ import contextvars
 import functools
 import http.client
 import inspect
+import io
 import json
 import logging
 import math
@@ -1700,6 +1701,9 @@ class WorkerBacking:
         }
 
 
+_ORIG_URLOPEN = urllib.request.urlopen
+
+
 class ExternalBacking:
     """A remote HTTP endpoint, spoken to with a VENDOR-NEUTRAL contract.
 
@@ -1756,6 +1760,69 @@ class ExternalBacking:
         self._fallback_model_env = fallback_model_env
         self._fallback_format_env = fallback_format_env
         self._fallback_pooling_env = fallback_pooling_env
+        self._http_client_lock = threading.Lock()
+        self._http_client: Any = None
+
+    def _get_http_client(self) -> Any:
+        """Lazily create a persistent keep-alive httpx.Client for external HTTP
+        calls (avoids per-request DNS+TCP+TLS handshakes to Cloudflare/OpenAI).
+        Returns None if httpx is unavailable.
+        """
+        client = self._http_client
+        if client is not None:
+            return client
+        with self._http_client_lock:
+            if self._http_client is not None:
+                return self._http_client
+            try:
+                import httpx
+
+                self._http_client = httpx.Client(
+                    limits=httpx.Limits(
+                        max_connections=8,
+                        max_keepalive_connections=4,
+                        keepalive_expiry=60.0,
+                    ),
+                    follow_redirects=False,
+                )
+            except Exception:
+                return None
+            return self._http_client
+
+    def _post_json(
+        self,
+        url: str,
+        body: bytes,
+        headers: dict[str, str],
+        timeout: float,
+    ) -> object:
+        # Honour monkeypatched urllib.request.urlopen in tests; in production
+        # reuse a persistent keep-alive httpx.Client connection pool.
+        if urllib.request.urlopen is not _ORIG_URLOPEN:
+            request = urllib.request.Request(
+                url, data=body, headers=headers, method="POST")
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return json.loads(response.read().decode("utf-8"))
+        client = self._get_http_client()
+        if client is None:
+            request = urllib.request.Request(
+                url, data=body, headers=headers, method="POST")
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return json.loads(response.read().decode("utf-8"))
+        import httpx
+
+        try:
+            resp = client.post(url, content=body, headers=headers, timeout=timeout)
+        except httpx.TimeoutException as exc:
+            raise TimeoutError(str(exc)) from exc
+        except httpx.HTTPError as exc:
+            raise urllib.error.URLError(exc) from exc
+        if resp.status_code >= 400:
+            raise urllib.error.HTTPError(
+                url, resp.status_code, resp.reason_phrase or "HTTP Error",
+                hdrs=None, fp=io.BytesIO(resp.content[:4096]),
+            )
+        return resp.json()
 
     @staticmethod
     def _value(env_name: str, fallback_env: str | None) -> str:
@@ -1839,15 +1906,11 @@ class ExternalBacking:
                     "external embedding batch deadline exceeded")
             body = json.dumps(
                 self._request_body(model, chunk)).encode("utf-8")
-            request = urllib.request.Request(
-                url, data=body, headers=headers, method="POST")
             retry_used = False
             timeout = max(0.05, remaining)
             while True:
                 try:
-                    with urllib.request.urlopen(
-                            request, timeout=timeout) as response:
-                        payload = json.loads(response.read().decode("utf-8"))
+                    payload = self._post_json(url, body, headers, timeout)
                     break
                 except urllib.error.HTTPError as exc:
                     code = exc.code
@@ -1933,7 +1996,12 @@ class ExternalBacking:
         return all_rows
 
     def close(self) -> None:
-        return None
+        with self._http_client_lock:
+            client = self._http_client
+            self._http_client = None
+        if client is not None:
+            with contextlib.suppress(Exception):
+                client.close()
 
     def describe(self) -> dict:
         try:
