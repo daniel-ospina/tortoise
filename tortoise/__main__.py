@@ -11211,7 +11211,8 @@ def _cmd_session(args) -> int:
         return 1
 
     if args.session_cmd == "capture":
-        return _cmd_session_capture(args, api_key, api_url, config=_config)
+        args._config = _config
+        return _cmd_session_capture(args, api_key, api_url)
     elif args.session_cmd == "probe":
         return _cmd_session_probe(args, api_key, api_url)
     elif args.session_cmd == "verify":
@@ -11868,8 +11869,8 @@ def _spool_transcript(args, api_url: str | None = None,
     }
 
 
-def _cmd_session_capture(args, api_key: str, api_url: str,
-                         *, config: dict | None = None) -> int:
+def _cmd_session_capture(args, api_key: str, api_url: str, *,
+                         config: dict | None = None) -> int:
     """Read a transcript, SPOOL it durably, then attempt the filing (#3963).
 
     The spool write happens BEFORE the network call, so a cancelled SessionEnd
@@ -11923,6 +11924,8 @@ def _cmd_session_capture(args, api_key: str, api_url: str,
         print(f"capture declined — {CAPTURE_DECLINED_HINT}", file=_sys.stderr)
         return 1
 
+    if config is None:
+        config = getattr(args, "_config", None)
     prep = _spool_transcript(args, api_url, config=config)
     if prep.get("skipped"):
         return 0
@@ -12193,6 +12196,9 @@ def _cmd_session_capture(args, api_key: str, api_url: str,
     return 0
 
 
+_PENDING_DRAIN_CONFIG: dict | None = None
+
+
 def _cmd_session_drain_best_effort(args) -> int:
     """Resolve config for the drain and ALWAYS return 0 (#3963).
 
@@ -12209,20 +12215,26 @@ def _cmd_session_drain_best_effort(args) -> int:
     # with a traceback. The drain is backgrounded from SessionStart: whatever
     # goes wrong, its contract is exit 0 with the reason on stderr.
     try:
+        from tortoise.capture_spool import spool_dir
+
         _cfg_path, _config, api_key, api_url = _resolve_transmit_config()
         _drain_routing = _project_routing_for_capture()
         if _drain_routing is not None and getattr(_drain_routing, "read_only", False):
             print(_capture_skip_message(_drain_routing), file=_sys.stderr)
             return 0
-        if api_key is None:
+        if api_key is None and not _spool_has_destination_entries(spool_dir()):
             print("spool drain: no user-global .tortoise config — nothing to file "
                   "(a repo-local ./.tortoise never chooses the upload host, "
                   "#3660)", file=_sys.stderr)
             return 0
-        return _cmd_session_drain(api_key, api_url,
-                                  getattr(args, "exclude_session_id", None),
-                                  getattr(args, "retry_terminal", False),
-                                  config=_config)
+        global _PENDING_DRAIN_CONFIG
+        _PENDING_DRAIN_CONFIG = _config
+        try:
+            return _cmd_session_drain(api_key, api_url,
+                                      getattr(args, "exclude_session_id", None),
+                                      getattr(args, "retry_terminal", False))
+        finally:
+            _PENDING_DRAIN_CONFIG = None
     except Exception as e:
         print(f"spool drain: nothing filed — {e}", file=_sys.stderr)
         return 0
@@ -12501,7 +12513,7 @@ def _record_drain_deferrals(root, summary) -> None:
         return
 
 
-def _cmd_session_drain(api_key: str, api_url: str,
+def _cmd_session_drain(api_key: str | None, api_url: str | None,
                        exclude_session_id: str | None = None,
                        retry_terminal: bool = False,
                        *, config: dict | None = None) -> int:
@@ -12527,6 +12539,9 @@ def _cmd_session_drain(api_key: str, api_url: str,
     supported exit; it is a no-op when no entry is terminal.
     """
     import sys as _sys
+
+    if config is None:
+        config = _PENDING_DRAIN_CONFIG
 
     # #3615: the drain is a TRANSMISSION primitive (it POSTs spooled turns), so
     # it carries the same consent gate as `session capture` / `sessions
@@ -12590,7 +12605,7 @@ def _cmd_session_drain(api_key: str, api_url: str,
         return post_fn
 
     summary = flush_spool(
-        root, _session_post(api_key, api_url),
+        root, _session_post(api_key or "", api_url or ""),
         exclude_session_id=exclude_session_id,
         destination_resolver=_destination_resolver)
     # #14350 (D1): the two states that are NOT a failure of any entry, printed
@@ -21324,7 +21339,6 @@ def _cmd_store_sync(args) -> int:
     if _store_routing is not None and getattr(_store_routing, "read_only", False):
         import sys as _sys
         print(_capture_skip_message(_store_routing), file=_sys.stderr)
-        return 0
 
     api_key = None
     api_url = None

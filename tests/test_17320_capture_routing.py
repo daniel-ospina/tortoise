@@ -682,7 +682,8 @@ def test_session_verify_detail_receipt_and_cleanup_send_project_headers(
     repo.mkdir()
     (repo / ".tortoise.json").write_text(
         json.dumps({"org": ORG_A, "write_graph": G_A}), encoding="utf-8")
-    monkeypatch.setattr(sv, "resolve_install_root", lambda *a, **k: repo)
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(sv, "resolve_install_root", lambda *a, **k: tmp_path / "home-scoped")
     monkeypatch.setattr(sv, "_static_findings", lambda *a, **k: [])
     monkeypatch.setattr(sv, "_registered_capture_command", lambda *a, **k: "true")
 
@@ -858,3 +859,99 @@ def test_unresolved_destination_drain_is_reported_as_waiting(tmp_path, monkeypat
                         node="/nonexistent/node")
     assert receipt["spool"]["held_unresolved_destination"] == 1
     assert _summary_dict(SimpleNamespace(held_unresolved_destination=1))
+
+def test_cli_capture_passes_resolved_config_org_to_destination_resolver(
+        tmp_path, monkeypatch):
+    import tortoise.__main__ as cli
+
+    spool_root = _isolate_cli(monkeypatch, tmp_path, key=None)
+    repo = tmp_path / "repo-cfg"
+    repo.mkdir()
+    (repo / ".tortoise.json").write_text(
+        json.dumps({"org": ORG_A, "write_graph": G_A}), encoding="utf-8")
+    monkeypatch.chdir(repo)
+    dest = {"endpoint": "https://api.example.test", "org_id": ORG_A,
+            "graph_id": G_A}
+    write_spool_entry(spool_root, _snapshot("s-cap-config", text="old",
+                                            destination=dest))
+    transcript = repo / "t.txt"
+    transcript.write_text("User: new\nAssistant: reply\n")
+    monkeypatch.setattr(
+        cli, "_resolve_transmit_config",
+        lambda: (None, {"org_id": ORG_A}, "tt_default",
+                 "https://api.example.test"))
+    calls = []
+
+    def fake_resolver(destination, **kw):
+        calls.append((destination, kw))
+        return None
+
+    monkeypatch.setattr(cli, "_resolve_destination_credential", fake_resolver)
+    rc = cli.main(["session", "capture", "--file", str(transcript),
+                   "--session-id", "s-cap-config"])
+    assert rc == 0
+    assert calls and calls[0][1].get("config") == {"org_id": ORG_A}
+
+
+def test_drain_best_effort_resolves_destination_without_default_key(
+        tmp_path, monkeypatch):
+    import tortoise.__main__ as cli
+
+    spool_root = _isolate_cli(monkeypatch, tmp_path, key=None)
+    write_spool_entry(spool_root, _snapshot(
+        "s-nokey", destination={
+            "endpoint": "https://a.example.test", "org_id": ORG_A,
+            "graph_id": G_A}))
+    monkeypatch.setattr(
+        cli, "_resolve_transmit_config",
+        lambda: (None, {"org_id": ORG_A}, None, None))
+    seen_kw = []
+
+    def fake_resolver(destination, **kw):
+        seen_kw.append(kw)
+        return "oauth-token-A"
+
+    monkeypatch.setattr(cli, "_resolve_destination_credential", fake_resolver)
+    seen = []
+    monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen_capture(seen, []))
+    rc = cli._cmd_session_drain_best_effort(
+        SimpleNamespace(exclude_session_id=None, retry_terminal=False))
+    assert rc == 0
+    assert seen_kw and seen_kw[0].get("config") == {"org_id": ORG_A}
+    assert len(seen) == 1 and seen[0]["url"] == "https://a.example.test/v1/sessions"
+    assert seen[0]["headers"]["authorization"] == "Bearer oauth-token-A"
+
+
+def test_store_sync_uses_oauth_credential_without_default_key(
+        tmp_path, monkeypatch):
+    import tortoise.__main__ as cli
+    from tortoise import store_sync
+
+    spool_root = _isolate_cli(monkeypatch, tmp_path, key=None)
+    write_spool_entry(spool_root, _snapshot("st-oauth", destination={
+        "endpoint": "https://a.example.test", "org_id": ORG_A, "graph_id": G_A}))
+    seen_kw = []
+
+    def fake_resolver(destination, **kw):
+        seen_kw.append(kw)
+        return "oauth-token-A"
+
+    monkeypatch.setattr(cli, "_resolve_destination_credential", fake_resolver)
+    calls = []
+
+    def fake_session_post(cred, endpoint, *, org_id=None, graph_id=None):
+        def post(payload):
+            calls.append((cred, endpoint, org_id, graph_id))
+            return PostOutcome(ok=True, status=200,
+                               body={"session_id": payload["session_id"]})
+        return post
+
+    monkeypatch.setattr(cli, "_session_post", fake_session_post)
+    monkeypatch.setattr(store_sync, "run_worker", lambda **kw: {
+        "ok": True, "errors": [], "files": [], "shipped": 0, "skipped": 0})
+    receipt = store_sync.run_sweep(
+        spool=True, api_key=None, config={"org_id": ORG_A},
+        node="/nonexistent/node", post=None)
+    assert receipt["spool"]["filed"] == 1, receipt["spool"]
+    assert seen_kw and seen_kw[0].get("config") == {"org_id": ORG_A}
+    assert calls == [("oauth-token-A", "https://a.example.test", ORG_A, G_A)]

@@ -6423,7 +6423,6 @@ async function flushSpoolPass(
     }
     const metaDest = metaDestination(meta);
     const cfgDest = normaliseDestination(cfg.destination);
-    const hasRouting = cfg.routing === true;
     let effectiveCfg = cfg;
     if (metaDest) {
       if (!cfgDest || destinationKey(metaDest) !== destinationKey(cfgDest)) {
@@ -6437,7 +6436,9 @@ async function flushSpoolPass(
         writeGraph: metaDest.graph_id ?? undefined,
         destination: metaDest,
       };
-    } else if (hasRouting && cfgDest) {
+    } else if (cfgDest) {
+      // resolveConfig always freezes a destination; a destination-less cfg is
+      // the pre-routing unit-test seam only. Anything real holds legacy entries.
       summary.heldUnresolvedDestination = (summary.heldUnresolvedDestination ?? 0) + 1;
       continue;
     }
@@ -10179,7 +10180,7 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
       // `excludeSessionId` is load-bearing for the same reason the spool drain
       // excludes the live session: filing THIS session now would make the
       // server skip extraction for every turn after this point.
-      sweepStoreSync(current || undefined);
+      if (!cfg.readOnly) sweepStoreSync(current || undefined);
     });
   });
 

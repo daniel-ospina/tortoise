@@ -2561,7 +2561,8 @@ test("the probe ABORTS on its own budget — PROBE_TIMEOUT_MS, not the capture's
 // behaviour (a spool file, a ledger line, a POST count) rather than a constant.
 // ═══════════════════════════════════════════════════════════════════════════
 
-const TEST_CFG = { apiUrl: "https://h", apiKey: "tt_test" };
+const TEST_DEST = { endpoint: "https://h", org_id: null, graph_id: null };
+const TEST_CFG = { apiUrl: "https://h", apiKey: "tt_test", destination: TEST_DEST };
 const SPOOL_TURNS = extractTurns(PI_ENTRIES);
 
 /** Let fire-and-forget flushes (dispatched by handlers) settle. */
@@ -2626,7 +2627,7 @@ function statusFetch(status: number, detail?: string | Record<string, unknown>) 
 }
 
 function snapshot(sessionId: string, turns = SPOOL_TURNS, source = "s.jsonl") {
-  return { sessionId, turns, source, machineId: deriveMachineId() };
+  return { sessionId, turns, source, machineId: deriveMachineId(), destination: TEST_DEST };
 }
 
 // ── (1) Interrupted mid-conversation → filed on the next opportunity ───────
@@ -11351,7 +11352,7 @@ test("only the delivered file identity earns a receipt, including after a retry"
     await flushSpool(TEST_CFG, { dir: root, fetchImpl: respond, now: due + 1 });
     if (status === 422 && corrected) {
       assert.deepEqual(posts, [first, second]);
-      assert.equal(readSpoolEntry(root, sid)!.filed_key, captureKey(sid, second));
+      assert.equal(readSpoolEntry(root, sid)!.filed_key, captureKey(sid, second, TEST_DEST));
     } else {
       assert.equal(later.terminal, 1);
       assert.deepEqual(posts, [first]);
@@ -11458,7 +11459,7 @@ test("a fresh file snapshot repairs a legacy log even with a matching receipt", 
       const stored = readSpoolTurns(dir, sid);
       if (failure === "after-log") assert.deepEqual(stored, turns);
       if (stored[0]?.source_ref === "original") {
-        assert.notEqual(readSpoolEntry(dir, sid)?.filed_key, captureKey(sid, turns));
+        assert.notEqual(readSpoolEntry(dir, sid)?.filed_key, captureKey(sid, turns, TEST_DEST));
       } else {
         assert.deepEqual(stored, [SPOOL_TURNS[0]]);
       }
@@ -11471,7 +11472,7 @@ test("a fresh file snapshot repairs a legacy log even with a matching receipt", 
     writeSpoolEntry(dir, snapshot(sid, turns));
     await flushSpool(TEST_CFG, { dir, fetchImpl: server.fetchImpl, now: 3 });
     assert.equal(server.posts(), 1, prior);
-    assert.equal(readSpoolEntry(dir, sid)!.filed_key, captureKey(sid, turns));
+    assert.equal(readSpoolEntry(dir, sid)!.filed_key, captureKey(sid, turns, TEST_DEST));
   }
 });
 
@@ -11511,7 +11512,7 @@ test("invalid origins cannot replace or partially file a capture", async (t) => 
     const chatSummary = await flushSpool(TEST_CFG, { dir: control, fetchImpl: delivered.fetchImpl, now: 1 });
     assert.equal(chatSummary.filed, 1);
     assert.deepEqual(delivered.sessions.get(sid)?.conversation, chat);
-    assert.equal(readSpoolEntry(control, sid)!.filed_key, captureKey(sid, chat));
+    assert.equal(readSpoolEntry(control, sid)!.filed_key, captureKey(sid, chat, TEST_DEST));
   }
 
   const copies = [
@@ -11548,7 +11549,7 @@ test("invalid origins cannot replace or partially file a capture", async (t) => 
     const retry = await flushSpool(TEST_CFG, { dir: root, fetchImpl: server.fetchImpl, now });
     assert.equal(retry.filed, 1);
     assert.deepEqual(server.sessions.get(sid)?.conversation, committed);
-    assert.equal(readSpoolEntry(root, sid)!.filed_key, captureKey(sid, committed));
+    assert.equal(readSpoolEntry(root, sid)!.filed_key, captureKey(sid, committed, TEST_DEST));
   }
 });
 
@@ -11576,9 +11577,9 @@ test("a labelled crash after the fsync'd append still delivers (#16627 review)",
   // The CAS reconciles the stale prefix meta to the delivered turns.
   const done = readSpoolEntry(spool, sid)!;
   assert.equal(done.content_digest, contentDigest(second));
-  assert.equal(done.capture_key, captureKey(sid, second));
+  assert.equal(done.capture_key, captureKey(sid, second, TEST_DEST));
   assert.equal(done.turns_count, second.length);
-  assert.equal(done.filed_key, captureKey(sid, second));
+  assert.equal(done.filed_key, captureKey(sid, second, TEST_DEST));
 });
 
 test("a plain unfiled replacement survives a crash between log and meta (#16627 review P2)", async (t) => {
@@ -11596,7 +11597,7 @@ test("a plain unfiled replacement survives a crash between log and meta (#16627 
   const second = [{ role: "user" as const, content: "version b" }];
   writeSpoolEntry(dir, snapshot(sid, first));
   const before = readSpoolEntry(dir, sid)!;
-  assert.equal(before.capture_key, captureKey(sid, first));
+  assert.equal(before.capture_key, captureKey(sid, first, TEST_DEST));
   assert.equal(before.filed_key, undefined);
 
   const stem = join(dir, "entries", entryKey(sid));
@@ -11623,9 +11624,9 @@ test("a plain unfiled replacement survives a crash between log and meta (#16627 
   const done = readSpoolEntry(dir, sid)!;
   assert.equal(done.pending_digest, undefined);
   assert.equal(done.content_digest, contentDigest(second));
-  assert.equal(done.capture_key, captureKey(sid, second));
+  assert.equal(done.capture_key, captureKey(sid, second, TEST_DEST));
   assert.equal(done.turns_count, second.length);
-  assert.equal(done.filed_key, captureKey(sid, second));
+  assert.equal(done.filed_key, captureKey(sid, second, TEST_DEST));
   // A later identical snapshot is a no-op, never a second POST.
   writeSpoolEntry(dir, snapshot(sid, second));
   await flushSpool(TEST_CFG, { dir, fetchImpl, now: 10 ** 12 });
@@ -11704,6 +11705,7 @@ test("#16627 review: a torn-log repair keeps the delivered stamp and does not re
     machineId: "m",
     clientCapturedAt: 1700000010,
     clientCapturedAtSource: "cli_observed",
+    destination: TEST_DEST,
   };
   writeSpoolEntry(spool, snap);
   const server = recordingServer();
@@ -11797,7 +11799,10 @@ test("#17320 postCapture emits destination headers and flush holds legacy/mismat
   const dir = tmpSpool();
   const dest = { endpoint: "https://h", org_id: "orgA", graph_id: "gA" };
   writeSpoolEntry(dir, { ...snapshot("sess-match", [{ role: "user", content: "match" }]), destination: dest });
-  writeSpoolEntry(dir, { ...snapshot("sess-legacy", [{ role: "user", content: "legacy" }]) });
+  writeSpoolEntry(dir, {
+    ...snapshot("sess-legacy", [{ role: "user", content: "legacy" }]),
+    destination: undefined,
+  });
   writeSpoolEntry(dir, {
     ...snapshot("sess-other", [{ role: "user", content: "other" }]),
     destination: { endpoint: "https://h", org_id: "orgOther", graph_id: "gOther" },
@@ -11827,7 +11832,25 @@ test("#17320 postCapture emits destination headers and flush holds legacy/mismat
   assert.equal(readSpoolEntry(dir, "sess-other")?.filed_key, undefined);
 });
 
-test("#17320 extension skips capture cleanly when .tortoise.json write_graph is null", () => {
+test("#17320 legacy spool entry is held even for an unrouted destination-bearing cfg", async () => {
+  const dir = tmpSpool();
+  writeSpoolEntry(dir, {
+    ...snapshot("sess-legacy-unrouted", [{ role: "user", content: "legacy" }]),
+    destination: undefined,
+  });
+  const cwd = mkdtempSync(join(tmpdir(), "tortoise-routing-unrouted-"));
+  try {
+    const cfg = resolveConfig(TEST_ENV, NO_CONFIG_PATH, cwd);
+    const server = recordingServer();
+    const summary = await flushSpool(cfg, { dir, fetchImpl: server.fetchImpl, now: 1 });
+    assert.equal(summary.heldUnresolvedDestination, 1);
+    assert.equal(server.posts(), 0);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("#17320 extension skips capture cleanly when .tortoise.json write_graph is null", async () => {
   const repo = mkdtempSync(join(tmpdir(), "tortoise-routing-null-"));
   try {
     writeFileSync(join(repo, ".tortoise.json"), JSON.stringify({ org: "orgA", write_graph: null }));
@@ -11845,6 +11868,16 @@ test("#17320 extension skips capture cleanly when .tortoise.json write_graph is 
       [],
     );
     assert.equal(calls.length, 0);
+    let sweeps = 0;
+    const run = mockPi();
+    tortoiseCapture(run as never, {
+      ...hermeticDeps(fetchImpl, spool),
+      cwd: repo,
+      sweepImpl: () => { sweeps += 1; },
+    });
+    await run.handlers.session_start(undefined, mockCtx({ entries: [] }) as never);
+    await settle();
+    assert.equal(sweeps, 0, "a read-only project must not spawn a store-sync sweep");
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }

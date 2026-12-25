@@ -615,12 +615,31 @@ def _load_project_routing(cwd: str | None = None) -> dict | None:
                 write_graph = _safe_routing_text(raw_write)
                 if write_graph is None:
                     return None
+        read_graphs_present = "read_graphs" in data
+        read_graphs = ()
+        if read_graphs_present:
+            raw_reads = data["read_graphs"]
+            if raw_reads == "*":
+                read_graphs = ("*",)
+            elif isinstance(raw_reads, list):
+                entries = []
+                for item in raw_reads:
+                    value = _safe_routing_text(item)
+                    if value is None:
+                        return None
+                    if value not in entries:
+                        entries.append(value)
+                read_graphs = tuple(entries)
+            else:
+                return None
         return {
             "path": str(path),
             "org": org,
             "write_graph_present": write_graph_present,
             "write_graph": write_graph,
             "read_only": read_only,
+            "read_graphs_present": read_graphs_present,
+            "read_graphs": read_graphs,
         }
     return None
 

@@ -325,7 +325,21 @@ def run_sweep(
                     or "capture is off — the spool half was not drained",
                 }
             elif post is None:
-                if not api_key:
+                from tortoise.__main__ import (
+                    _project_routing_for_capture,
+                    _resolve_destination_credential,
+                    _resolve_transmit_config,
+                    _session_post,
+                    _session_post_for_destination,
+                    _spool_has_destination_entries,
+                )
+
+                # Per-destination credentials may resolve even when the default
+                # key is absent; only a spool with no destination-bound entries
+                # (or no credential anywhere) falls into the legacy no-credential
+                # receipt.
+                _has_dest = _spool_has_destination_entries(spool_dir())
+                if not api_key and not _has_dest:
                     receipt["spool"] = {
                         "status": "no_credential",
                         "detail": "no API key — the spool half was not drained",
@@ -333,15 +347,8 @@ def run_sweep(
                     # A substrate that was NOT drained is not a success.
                     receipt["ok"] = False
                 else:
-                    from tortoise.__main__ import (
-                        _project_routing_for_capture,
-                        _resolve_destination_credential,
-                        _resolve_transmit_config,
-                        _session_post,
-                        _session_post_for_destination,
-                    )
-
                     _dest_cache: dict = {}
+                    _resolved_any = False
                     _cfg = config
                     if _cfg is None:
                         try:
@@ -350,6 +357,7 @@ def run_sweep(
                             _cfg = None
 
                     def _destination_resolver(destination: dict):
+                        nonlocal _resolved_any
                         try:
                             from tortoise.capture_spool import destination_key
                             key = destination_key(destination)
@@ -366,18 +374,28 @@ def run_sweep(
                         )
                         post_fn = (None if cred is None
                                    else _session_post_for_destination(cred, destination))
+                        if post_fn is not None:
+                            _resolved_any = True
                         if key is not None:
                             _dest_cache[key] = post_fn
                         return post_fn
 
+                    base_post = _session_post(api_key or "", api_url or "")
                     summary_obj = flush_spool(
                         spool_dir(),
-                        _session_post(api_key, api_url or ""),
+                        base_post,
                         only_session_id=only_session_id,
                         exclude_session_id=exclude_session_id,
                         destination_resolver=_destination_resolver,
                     )
-                    _record_spool_outcome(receipt, summary_obj)
+                    if not api_key and not _resolved_any:
+                        receipt["spool"] = {
+                            "status": "no_credential",
+                            "detail": "no credential resolves for any spooled destination",
+                        }
+                        receipt["ok"] = False
+                    else:
+                        _record_spool_outcome(receipt, summary_obj)
             else:
                 summary_obj = flush_spool(
                     spool_dir(),

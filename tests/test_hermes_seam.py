@@ -2830,6 +2830,18 @@ def test_capture_skips_cleanly_when_write_graph_is_null(tmp_path, monkeypatch):
     assert posted == []
 
 
+def test_capture_routing_rejects_malformed_read_graphs(tmp_path, monkeypatch):
+    module = _install_and_load(tmp_path, monkeypatch, block=_BLOCK)
+    repo = tmp_path / "repo-bad-reads"
+    repo.mkdir()
+    for bad in ("nope", ["ok", "__none__"], [123], ["ok,comma"]):
+        (repo / ".tortoise.json").write_text(json.dumps({
+            "org": "orgA", "write_graph": "gA", "read_graphs": bad}),
+            encoding="utf-8")
+        monkeypatch.chdir(repo)
+        assert module._project_routing_headers() == {}, bad
+
+
 def test_capture_routing_follows_linked_worktree_to_main_checkout(
         tmp_path, monkeypatch):
     module = _install_and_load(tmp_path, monkeypatch, block=_BLOCK)

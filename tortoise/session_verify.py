@@ -383,20 +383,21 @@ def _registered_capture_command(harness: str,
 
 
 def _probe_payload(harness: str, session_id: str, transcript: Path,
-                   root: Path) -> dict[str, Any]:
+                   root: Path, cwd: Path | None = None) -> dict[str, Any]:
     """The stdin event the harness's seam documents (see each shipped hook)."""
+    project = cwd if cwd is not None else root
     if harness == "claude":
         return {
             "session_id": session_id,
             "transcript_path": str(transcript),
-            "cwd": str(root),
+            "cwd": str(project),
             "hook_event_name": "SessionEnd",
         }
     if harness == "codex":
         return {
             "session_id": session_id,
             "transcript_path": str(transcript),
-            "cwd": str(root),
+            "cwd": str(project),
             "hook_event_name": "SessionEnd",
             "reason": "verify",
         }
@@ -409,8 +410,8 @@ def _probe_payload(harness: str, session_id: str, transcript: Path,
             "conversationId": session_id,
             "transcriptPath": str(transcript),
             "artifactDirectoryPath": str(transcript.parent),
-            "workspacePaths": [str(root)],
-            "cwd": str(root),
+            "workspacePaths": [str(project)],
+            "cwd": str(project),
             "modelName": "verify-probe",
             "fullyIdle": True,
             "terminationReason": "NO_TOOL_CALL",
@@ -423,7 +424,7 @@ def _probe_payload(harness: str, session_id: str, transcript: Path,
         "session_id": session_id,
         "conversation_id": session_id,
         "transcript_path": str(transcript),
-        "cwd": str(root),
+        "cwd": str(project),
         "hook_event_name": "sessionEnd",
         "reason": "window_close",
         "is_background_agent": False,
@@ -632,7 +633,8 @@ def _not_yet_disclosure(launch: LaunchOutcome | None, probe_id: str) -> str:
 
 
 def _fire(root: Path, command: str, payload: dict[str, Any],
-          env: dict[str, str], timeout: float) -> FireResult:
+          env: dict[str, str], timeout: float, *,
+          cwd: Path | None = None) -> FireResult:
     """Execute the REGISTERED command with the harness's event on stdin.
 
     Returns a :class:`FireResult` whose ``outcome`` is the LAUNCH fact — what
@@ -653,7 +655,7 @@ def _fire(root: Path, command: str, payload: dict[str, Any],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            cwd=str(root),
+            cwd=str(cwd if cwd is not None else root),
             env=env,
             text=True,
         )
@@ -875,12 +877,13 @@ def verify_session_capture(harness: str,
         raise ValueError(f"unknown harness {harness!r} — known: {known}")
 
     root = resolve_install_root(harness, home=home, install_dir=install_dir)
+    workdir = Path.cwd()
     try:
         from tortoise.project_routing import (
             load_project_routing,
             project_routing_headers,
         )
-        _routing = load_project_routing(root)
+        _routing = load_project_routing(workdir)
         _route_headers = (project_routing_headers(_routing)
                           if _routing is not None else {})
         if _routing is not None and getattr(_routing, "read_only", False):
@@ -953,7 +956,10 @@ def verify_session_capture(harness: str,
     probe_dir = Path(tempfile.mkdtemp(prefix=f"tortoise-verify-{probe_id}-"))
     atexit.register(shutil.rmtree, probe_dir, ignore_errors=True)
     transcript = _write_probe_transcript(harness, probe_dir)
-    payload = _probe_payload(harness, probe_id, transcript, root)
+    # Home-scoped harnesses run their hook from the project cwd; project-scoped
+    # ones (claude) resolve their relative hook path from the install root.
+    run_cwd = workdir if harness in ("codex", "cursor", "pi", "antigravity") else root
+    payload = _probe_payload(harness, probe_id, transcript, root, cwd=run_cwd)
 
     receipt_before: str | None
     try:
@@ -991,7 +997,7 @@ def verify_session_capture(harness: str,
     # `session verify` reports INERT even after the install is repaired.
     _clear_install_inert_breadcrumb(harness, fire_env)
     try:
-        fired = _fire(root, command, payload, fire_env, timeout)
+        fired = _fire(root, command, payload, fire_env, timeout, cwd=run_cwd)
         launch = fired.outcome
         report["fire"] = fired.as_dict()
         if not fired.succeeded:
