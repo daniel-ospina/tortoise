@@ -1763,3 +1763,140 @@ def test_mitigate_coherence_operator_reuses_and_preserves_direction(sense_making
     finally:
         sdk_chk.close()
 
+
+def test_mitigate_explicit_id_arity_direct_edges_and_ambiguity(sense_making_client):
+    """#17362 R2: explicit IDs leave unrelated direct edges intact, reject multi-target operators, and ambiguity ignores ranking."""
+    client, org_state, seed_sdk = sense_making_client
+    org_state["org"] = _base_org(membership_role="owner")
+
+    sdk = seed_sdk()
+    try:
+        # 1. Explicit operator_id on IMPL and NAND with active direct edge labelled D
+        src_impl = sdk.create_entity("point", "Source IMPL", status="live")["node"]["id"]
+        dst_impl = sdk.create_entity("point", "Target IMPL", status="live")["node"]["id"]
+        op_impl_a = sdk._create_operator("IMPL", src_impl, [dst_impl], label="A", direction="->")["id"]
+        sdk.link_entities("IMPL", src_impl, dst_impl, operator=False, direction="->", label="D")
+
+        src_nand = sdk.create_entity("point", "Source NAND", status="live")["node"]["id"]
+        dst_nand = sdk.create_entity("point", "Target NAND", status="live")["node"]["id"]
+        op_nand_a = sdk._create_operator("NAND", src_nand, [dst_nand], label="A", direction="->")["id"]
+        sdk.link_entities("NAND", src_nand, dst_nand, operator=False, direction="->", label="D")
+
+        # 2. Multi-target coherence operator (A -> [B, C])
+        mt_a = sdk.create_entity("object", "Service A", objectKind="dev:service")["node"]["id"]
+        mt_b = sdk.create_entity("object", "Store B", objectKind="dev:dataStore")["node"]["id"]
+        mt_c = sdk.create_entity("object", "Store C", objectKind="dev:dataStore")["node"]["id"]
+        op_multi_target = sdk._create_operator(
+            "coherence", mt_a, [mt_b, mt_c], label="dependsOn", semantics="dependsOn"
+        )["id"]
+
+        # 3. Live + draft coherence operators with distinct labels on one pair
+        ld_a = sdk.create_entity("object", "App", objectKind="dev:service")["node"]["id"]
+        ld_b = sdk.create_entity("object", "Queue", objectKind="dev:dataStore")["node"]["id"]
+        sdk._create_operator("coherence", ld_a, [ld_b], label="live", direction="->")
+        op_draft_id = sdk._create_operator("coherence", ld_a, [ld_b], label="draft", direction="->")["id"]
+        sdk._get_proj().g.query(
+            "MATCH (op:Point {id:$oid}) SET op.status = 'draft'",
+            params={"oid": op_draft_id},
+        )
+
+        # 4. IMPL pair with operators A and B plus active direct edge D
+        amb_a = sdk.create_entity("point", "Amb Src", status="live")["node"]["id"]
+        amb_b = sdk.create_entity("point", "Amb Dst", status="live")["node"]["id"]
+        sdk._create_operator("IMPL", amb_a, [amb_b], label="A", direction="->")
+        sdk._create_operator("IMPL", amb_a, [amb_b], label="B", direction="->")
+        sdk.link_entities("IMPL", amb_a, amb_b, operator=False, direction="->", label="D")
+    finally:
+        sdk.close()
+
+    # Explicit ID on IMPL and NAND leaves direct edge D untouched (direction == '->')
+    for mech, sid, tid, oid in (
+        ("IMPL", src_impl, dst_impl, op_impl_a),
+        ("NAND", src_nand, dst_nand, op_nand_a),
+    ):
+        resp = client.post(
+            "/v1/relations/mitigate",
+            json={
+                "source_id": sid,
+                "target_id": tid,
+                "mechanism": mech,
+                "operator_id": oid,
+                "reason": "Mitigate explicit operator only",
+                "charge": "decrease",
+                "magnitude": "slight",
+            },
+        )
+        assert resp.status_code == 200, (mech, resp.text)
+        assert resp.json()["operator_id"] == oid
+
+    # Multi-target explicit operator_id is refused (422) with zero mitigations attached
+    r_mt = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": mt_a,
+            "target_id": mt_b,
+            "mechanism": "coherence",
+            "operator_id": op_multi_target,
+            "reason": "Must not mutate shared multi-target operator",
+            "charge": "decrease",
+            "magnitude": "moderate",
+        },
+    )
+    assert r_mt.status_code == 422, r_mt.text
+    assert "single-pair" in r_mt.text.lower()
+
+    # Live + draft coherence operators with distinct labels refuse omitted selectors (422)
+    r_ld = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": ld_a,
+            "target_id": ld_b,
+            "mechanism": "coherence",
+            "reason": "Must not silently pick live over draft",
+            "charge": "decrease",
+            "magnitude": "slight",
+        },
+    )
+    assert r_ld.status_code == 422, r_ld.text
+    assert "disambiguate" in r_ld.text.lower()
+
+    # IMPL pair with operators A, B + direct edge D refuses omitted selectors (422) and keeps D active
+    r_amb_dir = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": amb_a,
+            "target_id": amb_b,
+            "mechanism": "IMPL",
+            "reason": "Must not promote D when A and B also exist",
+            "charge": "decrease",
+            "magnitude": "slight",
+        },
+    )
+    assert r_amb_dir.status_code == 422, r_amb_dir.text
+    assert "disambiguate" in r_amb_dir.text.lower()
+
+    sdk_chk = seed_sdk()
+    try:
+        g = sdk_chk._get_proj().g
+        for rel, sid, tid in (
+            ("IMPL", src_impl, dst_impl),
+            ("NAND", src_nand, dst_nand),
+            ("IMPL", amb_a, amb_b),
+        ):
+            rows = g.ro_query(
+                f"MATCH (s)-[r:{rel}]->(t) "
+                "WHERE coalesce(s.id, s.eventId) = $sid AND coalesce(t.id, t.eventId) = $tid "
+                "AND coalesce(s.is_operator, false) = false AND coalesce(t.is_operator, false) = false "
+                "RETURN r.direction, r.label",
+                params={"sid": sid, "tid": tid},
+            ).result_set
+            assert rows == [["->", "D"]], (rel, rows)
+        mt_mits = g.ro_query(
+            "MATCH (op:Point {id:$oid})-[:mitigated_by]->(m) RETURN count(m)",
+            params={"oid": op_multi_target},
+        ).result_set
+        assert mt_mits[0][0] == 0
+    finally:
+        sdk_chk.close()
+
+

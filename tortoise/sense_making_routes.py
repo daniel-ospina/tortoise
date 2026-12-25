@@ -2745,9 +2745,20 @@ async def post_relations_mitigate(
         source_id, _ = _resolve_admitted_entity(g, visibility, req.source_id, label="Source entity")
         target_id, _ = _resolve_admitted_entity(g, visibility, req.target_id, label="Target entity")
 
-        # 1. Inspect existing direct edge first so we never conjure a phantom `direction='-'` edge.
-        #    `coherence` has no bare edge type — it is always carried by an operator Point.
-        if req.mechanism in ("IMPL", "NAND"):
+        def _canonical_mitigate_label(raw: Any) -> str | None:
+            if raw is None:
+                return None
+            stripped = str(raw).strip()
+            if stripped == "":
+                return ""
+            if sdk._is_serves_operator(stripped, None):
+                return "serves"
+            return canonical_predicate(stripped) or stripped
+
+        # 1. Inspect existing direct edge only when the caller is NOT binding to
+        #    an explicit `operator_id`, so explicit IDs never neutralize an
+        #    unrelated direct edge. `coherence` has no bare edge type.
+        if req.operator_id is None and req.mechanism in ("IMPL", "NAND"):
             active_direct_rows = g.ro_query(
                 f"MATCH (s)-[r:{req.mechanism}]->(t) "
                 "WHERE coalesce(s.id, s.eventId) = $sid AND coalesce(t.id, t.eventId) = $tid "
@@ -2764,21 +2775,23 @@ async def post_relations_mitigate(
         # the goal cascade then skips — the initiative disappears. Keep the
         # caller's label when given, else the superseded edge's own.
         existing_label = active_direct_rows[0][1] if active_direct_rows else None
-        if req.label is not None:
-            stripped_label = req.label.strip()
-            if stripped_label == "":
-                op_label: str | None = ""
-            elif sdk._is_serves_operator(stripped_label, None):
-                op_label = "serves"
-            else:
-                op_label = canonical_predicate(stripped_label) or stripped_label
-        else:
-            op_label = str(existing_label) if existing_label else None
+        existing_label_canon = (
+            _canonical_mitigate_label(existing_label) if existing_label else None
+        )
+        op_label = (
+            _canonical_mitigate_label(req.label)
+            if req.label is not None
+            else existing_label_canon
+        )
+        should_neutralize_direct = bool(active_direct_rows) and (
+            req.label is None or (existing_label_canon or "") == op_label
+        )
 
         # 2. Resolve or mint the carrying operator preserving direction via create_kwargs.
         #    When the caller names `operator_id`, bind directly to that operator after
-        #    verifying visibility, endpoints, mechanism, and (when supplied) label so
-        #    multi-label pairs can never silently mutate the wrong bridge.
+        #    verifying visibility, endpoints, single-pair arity, mechanism, and (when
+        #    supplied) label so multi-label or multi-target bridges can never silently
+        #    mutate the wrong scope.
         if req.operator_id is not None:
             req_op_id = req.operator_id.strip()
             if not req_op_id:
@@ -2804,6 +2817,16 @@ async def post_relations_mitigate(
                 raise ValueError(
                     f"Operator {req_op_id!r} does not link source {source_id!r} to target {target_id!r}."
                 )
+            target_count_rows = g.ro_query(
+                "MATCH (op:Point {id:$oid})-[ro]->() WHERE ro.idx > 0 RETURN count(ro)",
+                params={"oid": req_op_id},
+            ).result_set
+            target_count = int(target_count_rows[0][0]) if target_count_rows else 0
+            if target_count != 1:
+                raise ValueError(
+                    f"Operator {req_op_id!r} connects {target_count} targets; pair-scoped "
+                    "/v1/relations/mitigate requires a single-pair operator."
+                )
             if stored_op_type != req.mechanism:
                 raise ValueError(
                     f"Operator {req_op_id!r} has mechanism {stored_op_type!r}, expected {req.mechanism!r}."
@@ -2814,7 +2837,7 @@ async def post_relations_mitigate(
                 )
             op_id, reused, err = req_op_id, True, None
         else:
-            if op_label is None:
+            if req.label is None:
                 all_matches = decide_wiring.find_operators(
                     sdk._get_proj(), req.mechanism, source_id, target_id, None, any_label=True
                 )
@@ -2823,12 +2846,12 @@ async def post_relations_mitigate(
                 ):
                     raise SenseMakingNotFoundError("Operator not accessible")
                 single_matches = decide_wiring.single_pair(all_matches)
-                cand_matches = [
-                    r for r in single_matches if decide_wiring.is_ranked(r)
-                ] or single_matches
-                if len({r["label"] for r in cand_matches}) > 1:
+                distinct_labels = {r["label"] for r in single_matches}
+                if active_direct_rows:
+                    distinct_labels.add(existing_label_canon or "")
+                if len(distinct_labels) > 1:
                     raise ValueError(
-                        "Multiple operators with distinct labels exist on this pair; "
+                        "Multiple relationships with distinct labels exist on this pair; "
                         "pass operator_id or label to disambiguate."
                     )
 
@@ -2856,7 +2879,7 @@ async def post_relations_mitigate(
             else:
                 orig_dir = sdk._canonical_direction(
                     req.mechanism,
-                    active_direct_rows[0][0] if active_direct_rows else None,
+                    active_direct_rows[0][0] if should_neutralize_direct else None,
                 )
                 create_kwargs = {"direction": orig_dir}
 
@@ -2912,8 +2935,9 @@ async def post_relations_mitigate(
             if not had_mitigation and mit_id:
                 new_node_ids.append(str(mit_id))
             # 3. Only after operator + mitigation succeed neutralize the superseded
-            #    direct edge — a refused mitigation must not destroy the original edge.
-            if active_direct_rows:
+            #    direct edge — a refused mitigation or explicit operator_id /
+            #    mismatched label must not destroy an unrelated direct edge.
+            if should_neutralize_direct:
                 _link_with_visibility(sdk, visibility, req.mechanism, source_id, target_id, operator=False, direction="-")
         except Exception:
             for nid in reversed(new_node_ids):

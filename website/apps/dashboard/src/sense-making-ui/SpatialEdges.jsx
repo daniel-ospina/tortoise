@@ -22,12 +22,18 @@ export function isEpistemicEdge(edge) {
   )
 }
 
+const NON_MITIGABLE_PREDICATES = new Set([
+  'related', 'ownedBy', 'managedBy', 'authoredBy', 'participatesIn', 'realises', 'transacts',
+])
+
 // `/v1/relations/mitigate` accepts mechanism Literal["IMPL", "NAND", "coherence"]
 // only. Coherence operators remain mitigable even when their predicate is
 // classified structural for visualization (`serves`, `decomposesInto`,
-// `dependsOn`, etc.); IMPL/NAND/absent-mechanism edges still require
-// `isEpistemicEdge(edge)`.
+// `dependsOn`, etc.), except for neutral non-epistemic predicates;
+// IMPL/NAND/absent-mechanism edges still require `isEpistemicEdge(edge)`.
 export function isMitigableEdge(edge) {
+  if (edge?.isRelated) return false
+  if (edge?.predicate && NON_MITIGABLE_PREDICATES.has(edge.predicate)) return false
   const mechanism = edge?.mechanism
   if (mechanism === 'coherence') return true
   if (!isEpistemicEdge(edge)) return false

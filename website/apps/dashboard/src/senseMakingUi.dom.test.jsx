@@ -470,7 +470,7 @@ describe('DecisionArgumentGraph', () => {
 })
 
 describe('SpatialEdges', () => {
-  test('offers Adjust relevance on IMPL and structural-predicate coherence operators, never ownedBy or related', () => {
+  test('offers Adjust relevance on IMPL and structural-predicate coherence operators, never neutral predicates even on coherence', () => {
     const onMitigateEdge = vi.fn()
     render(
       <SpatialEdges
@@ -480,6 +480,8 @@ describe('SpatialEdges', () => {
           { id: 'e-decomp', operator_id: 'op-dec', from_id: 'a', to_id: 'd', edge_class: 'structural', predicate: 'decomposesInto', mechanism: 'coherence', display_label: 'Decomposes into', mitigations: [] },
           { id: 'e-dep', operator_id: 'op-dep', from_id: 'a', to_id: 'e', edge_class: 'structural', predicate: 'dependsOn', mechanism: 'coherence', display_label: 'Depends on', mitigations: [] },
           { id: 'e-owned', from_id: 'a', to_id: 'f', edge_class: 'structural', predicate: 'ownedBy', mechanism: null, display_label: 'Owned by', mitigations: [] },
+          { id: 'e-owned-coh', operator_id: 'op-own-coh', from_id: 'a', to_id: 'h', predicate: 'ownedBy', mechanism: 'coherence', display_label: 'Owned by coherence', mitigations: [] },
+          { id: 'e-rel-coh', operator_id: 'op-rel-coh', from_id: 'a', to_id: 'i', predicate: 'related', mechanism: 'coherence', display_label: 'Related coherence', mitigations: [] },
           { id: 'e-rel', from_id: 'a', to_id: 'g', mechanism: 'related', predicate: 'related', display_label: 'Related', mitigations: [] },
         ]}
         positions={{
@@ -490,6 +492,8 @@ describe('SpatialEdges', () => {
           e: { x: 200, y: 160 },
           f: { x: 200, y: 210 },
           g: { x: 200, y: 260 },
+          h: { x: 200, y: 310 },
+          i: { x: 200, y: 360 },
         }}
         canWrite={true}
         onMitigateEdge={onMitigateEdge}
@@ -499,6 +503,8 @@ describe('SpatialEdges', () => {
     expect(screen.getByText('Serves')).toBeTruthy()
     expect(screen.getByText('Decomposes into')).toBeTruthy()
     expect(screen.getByText('Depends on')).toBeTruthy()
+    expect(screen.getByText('Owned by coherence')).toBeTruthy()
+    expect(screen.getByText('Related coherence')).toBeTruthy()
     const buttons = screen.getAllByRole('button', { name: /Adjust relevance/i })
     expect(buttons).toHaveLength(4)
     fireEvent.click(buttons[0])
@@ -662,6 +668,49 @@ describe('ConnectComposer', () => {
       credibility: undefined,
     }))
     expect(onClose).toHaveBeenCalledTimes(1)
+
+    // Explicit targetEdge.label is preserved alongside operator_id.
+    onMitigate.mockClear()
+    rerender(
+      <ConnectComposer
+        targetEdge={{
+          operator_id: 'op-coh-2',
+          from_id: 'claim-coh',
+          from_title: 'Rollback playbook',
+          to_id: 'opt-1',
+          to_title: 'Argo Rollouts',
+          mechanism: 'coherence',
+          label: 'serves',
+        }}
+        onFetchCandidates={vi.fn().mockResolvedValue({
+          mode: 'edge_mitigation',
+          prompt: 'Add claim to mitigate / boost relevance of Rollback playbook on Argo Rollouts',
+          suggested_id: 'decrease:moderate',
+          primary: [
+            { id: 'decrease:moderate', charge: 'decrease', magnitude: 'moderate', display_label: 'Mitigates relevance · moderate (0.65×)', write_path: 'mitigation' },
+          ],
+          more: [],
+          candidates: [
+            { id: 'decrease:moderate', charge: 'decrease', magnitude: 'moderate', display_label: 'Mitigates relevance · moderate (0.65×)', write_path: 'mitigation' },
+          ],
+        })}
+        onMitigate={onMitigate}
+      />,
+    )
+    const reasonExp = await screen.findByPlaceholderText(/Regional DNS TTL/i)
+    fireEvent.change(reasonExp, { target: { value: 'Explicit label preserved with operator_id' } })
+    fireEvent.click(screen.getByRole('button', { name: /Save relevance adjustment/i }))
+    await waitFor(() => expect(onMitigate).toHaveBeenCalledWith({
+      source_id: 'claim-coh',
+      target_id: 'opt-1',
+      operator_id: 'op-coh-2',
+      label: 'serves',
+      mechanism: 'coherence',
+      reason: 'Explicit label preserved with operator_id',
+      charge: 'decrease',
+      magnitude: 'moderate',
+      credibility: undefined,
+    }))
 
     // Without operator_id, distinct coherence predicate forwards as label.
     onMitigate.mockClear()
