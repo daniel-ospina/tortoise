@@ -2940,4 +2940,3 @@ def test_why_blocks_labels_by_id_prunes_resolved_before_url_fallback(
         assert url_fallback_calls == [], url_fallback_calls
     finally:
         sdk.close()
-
