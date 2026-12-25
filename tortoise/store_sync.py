@@ -362,8 +362,10 @@ def run_sweep(
                         _resolver_called = True
                         try:
                             from tortoise.capture_spool import destination_key
-                            key = (destination_key(destination),
-                                   destination.get("_credential_fingerprint"))
+                            base_key = destination_key(destination)
+                            fp = (destination.get("_credential_fingerprint")
+                                  if isinstance(destination, dict) else None)
+                            key = (base_key, fp) if base_key is not None else None
                         except Exception:
                             key = None
                         if key is not None and key in _dest_cache:

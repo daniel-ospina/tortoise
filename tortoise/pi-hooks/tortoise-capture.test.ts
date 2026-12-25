@@ -1863,12 +1863,12 @@ test("resolveConfig: env wins, then file, then hosted default", () => {
   assert.deepEqual(
     resolveConfig({ TORTOISE_API_KEY: " tt_env ", TORTOISE_API_URL: "https://h/" }, "/nope.json"),
     { apiKey: "tt_env", apiUrl: "https://h",
-      destination: { endpoint: "https://h", org_id: null, graph_id: null } },
+      destination: { endpoint: "https://h", org_id: null, org_asserted: false, graph_id: null } },
   );
   assert.deepEqual(resolveConfig({}, "/nope.json"), {
     apiKey: "",
     apiUrl: "https://api.premiselabs.co",
-    destination: { endpoint: "https://api.premiselabs.co", org_id: null, graph_id: null },
+    destination: { endpoint: "https://api.premiselabs.co", org_id: null, org_asserted: false, graph_id: null },
   });
 });
 
@@ -11949,6 +11949,32 @@ test("#17320 Pi drains a frozen entry with another graph in the same org", async
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }
+});
+
+test("#17320 Pi replay honors org_asserted:false and omits X-Tortoise-Org", async () => {
+  const dir = tmpSpool();
+  const dest = { endpoint: "https://h", org_id: "orgA", graph_id: "gA", org_asserted: false };
+  writeSpoolEntry(dir, {
+    ...snapshot("sess-store-org", [{ role: "user", content: "hi" }]),
+    destination: dest,
+  });
+  const meta = readSpoolEntry(dir, "sess-store-org")!;
+  assert.equal(meta.destination?.org_asserted, false);
+  const cfg = {
+    apiUrl: "https://h",
+    apiKey: "tt_test",
+    destination: dest,
+  };
+  const seen: Array<Record<string, unknown>> = [];
+  const fetchImpl = async (_url: string, init?: Record<string, unknown>) => {
+    seen.push(init?.headers as Record<string, unknown>);
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const summary = await flushSpool(cfg as never, { dir, fetchImpl: fetchImpl as never, now: 1 });
+  assert.equal(summary.filed, 1);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0]["X-Tortoise-Org"], undefined);
+  assert.equal(seen[0]["X-Tortoise-Write-Graph"], "gA");
 });
 
 test("#17320 org-only frozen destination never sends the __none__ write sentinel", async () => {

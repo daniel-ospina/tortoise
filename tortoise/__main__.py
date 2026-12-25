@@ -12662,8 +12662,10 @@ def _cmd_session_drain(api_key: str | None, api_url: str | None,
     def _destination_resolver(destination: dict):
         try:
             from tortoise.capture_spool import destination_key
-            key = (destination_key(destination),
-                   destination.get("_credential_fingerprint"))
+            base_key = destination_key(destination)
+            fp = (destination.get("_credential_fingerprint")
+                  if isinstance(destination, dict) else None)
+            key = (base_key, fp) if base_key is not None else None
         except Exception:
             key = None
         if key is not None and key in _dest_cache:
@@ -12851,6 +12853,10 @@ def _cmd_session_drain(api_key: str | None, api_url: str | None,
     # drainer), and bounded (`MAX_RECORDS_PER_RUN`) so a 61,997-record backlog is
     # worked down over passes instead of fired at the API in one go. Never fatal
     # to this command's exit-0 contract.
+    if not api_key:
+        # session-events carries no destination metadata and cannot be routed
+        # per destination; with no default key, leave it for a drain that has one.
+        return 0
     try:
         from tortoise.session_events_drain import (
             drain_session_events,

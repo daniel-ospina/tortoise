@@ -661,7 +661,8 @@ export interface SpoolDestination {
   endpoint: string;
   org_id?: string | null;
   graph_id?: string | null;
-  /** False when `org_id` came from the credential store, not `.tortoise.json`. */
+  /** False when org_id came only from the credential store, not .tortoise.json;
+   *  it stays destination identity but is never asserted as X-Tortoise-Org. */
   org_asserted?: boolean;
 }
 
@@ -1409,10 +1410,10 @@ export function resolveConfig(
   cfg.destination = {
     endpoint: apiUrl,
     org_id: org ?? null,
+    org_asserted: Boolean(routing?.org),
     graph_id: routing?.writeGraphPresent
       ? (routing.writeGraph ?? null)
       : null,
-    ...(org && !routingOrg ? { org_asserted: false } : {}),
   };
   return cfg;
 }
@@ -2514,7 +2515,9 @@ export function normaliseDestination(value: unknown): SpoolDestination | undefin
     endpoint: trimmed,
     org_id: safeDestinationValue(raw.org_id) ?? null,
     graph_id: safeDestinationValue(raw.graph_id) ?? null,
-    ...(raw.org_asserted === false ? { org_asserted: false } : {}),
+    ...(typeof raw.org_asserted === "boolean"
+      ? { org_asserted: raw.org_asserted }
+      : {}),
   };
 }
 
@@ -6521,7 +6524,7 @@ async function flushSpoolPass(
       }
       effectiveCfg = {
         ...cfg,
-        org: metaDest.org_id ?? undefined,
+        org: metaDest.org_asserted === false ? undefined : (metaDest.org_id ?? undefined),
         writeGraphPresent: metaDest.graph_id !== null && metaDest.graph_id !== undefined,
         writeGraph: metaDest.graph_id ?? undefined,
         destination: metaDest,

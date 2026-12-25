@@ -1041,6 +1041,11 @@ def test_drain_best_effort_resolves_destination_without_default_key(
     monkeypatch.setattr(cli, "_resolve_destination_credential", fake_resolver)
     seen = []
     monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen_capture(seen, []))
+    import tortoise.session_events_drain as sed_mod
+    monkeypatch.setattr(
+        sed_mod, "drain_session_events",
+        lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError("session-events drained without a default key")))
     rc = cli._cmd_session_drain_best_effort(
         SimpleNamespace(exclude_session_id=None, retry_terminal=False))
     assert rc == 0
@@ -1300,3 +1305,41 @@ def test_session_verify_skips_cleanly_on_write_graph_null(tmp_path, monkeypatch)
     assert report["exit_code"] == sv.EXIT_OK
     assert "read-only" in report["skip"]
     assert "skipped" in sv.render_report(report)
+
+def test_destination_credential_cache_partitions_by_fingerprint(tmp_path, monkeypatch):
+    import tortoise.__main__ as cli
+    from tortoise.capture_spool import Snapshot, key_fingerprint
+
+    spool_root = _isolate_cli(monkeypatch, tmp_path, key=None)
+    endpoint = "https://api.example.test"
+    fp_a = key_fingerprint("key-A")
+    fp_b = key_fingerprint("key-B")
+    for sid, fp in (("s-fp-b", fp_b), ("s-fp-a", fp_a)):
+        write_spool_entry(spool_root, Snapshot(
+            session_id=sid,
+            turns=_turns(sid),
+            source="t", machine_id="m", harness="claude",
+            destination={"endpoint": endpoint, "org_id": None, "graph_id": None},
+            credential_fingerprint=fp,
+        ))
+    resolved = []
+
+    def fake_resolver(destination, **kw):
+        fp = destination.get("_credential_fingerprint")
+        resolved.append(fp)
+        if fp == fp_a:
+            return "key-A"
+        if fp == fp_b:
+            return "key-B"
+        return None
+
+    monkeypatch.setattr(cli, "_resolve_destination_credential", fake_resolver)
+    seen = []
+    monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen_capture(seen, []))
+    rc = cli._cmd_session_drain(
+        "default-key", endpoint, config={"api_key": "default-key"})
+    assert rc == 0
+    assert sorted(resolved) == sorted([fp_a, fp_b])
+    auths = {r["body"]["session_id"]: r["headers"]["authorization"]
+             for r in seen}
+    assert auths == {"s-fp-a": "Bearer key-A", "s-fp-b": "Bearer key-B"}
