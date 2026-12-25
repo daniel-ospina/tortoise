@@ -2849,6 +2849,13 @@ def _is_governed_obj_ref(
     if cur + 1 < n and toks[cur] in ("neither", "either") and toks[cur + 1] != "of":
         cur += 1
     while cur < n:
+        if (
+            repeat_prep is None
+            and cur + 1 < n
+            and toks[cur] == "all"
+            and toks[cur + 1] in ("this", "that")
+        ):
+            cur += 1
         if _is_single_governed_obj_ref(toks, cur):
             return True
         j = cur
@@ -2895,7 +2902,10 @@ def _governed_support_or_access_obj_ok(toks: Sequence[str], start_i: int) -> boo
             phrase_start = k
             continue
         if tk in _OBJ_COORD_STOP or (
-            tk == "that" and k > phrase_start and toks[k - 1] not in _DET_THAT_PREVS
+            tk == "that"
+            and k > phrase_start
+            and toks[k - 1] not in _DET_THAT_PREVS
+            and not (phrase_start == start_i and toks[k - 1] == "all")
         ):
             break
         k += 1
