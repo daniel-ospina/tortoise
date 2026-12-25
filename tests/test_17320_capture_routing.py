@@ -614,3 +614,124 @@ def test_capture_target_resolution_binds_authenticated_visibility_with_target(
             FakeRequest({}, method="POST", path="/v1/sessions/commit")) is False
     finally:
         set_ep_visibility_resolver(prev)
+
+
+def test_store_sync_spool_leg_honors_frozen_destinations_and_holds_legacy(
+        tmp_path, monkeypatch):
+    from tortoise import store_sync
+    import tortoise.__main__ as cli
+
+    spool_root = _isolate_cli(monkeypatch, tmp_path)
+    write_spool_entry(spool_root, _snapshot(
+        "st-a", destination={
+            "endpoint": "https://a.example.test", "org_id": ORG_A, "graph_id": G_A}))
+    write_spool_entry(spool_root, _snapshot(
+        "st-b", destination={
+            "endpoint": "https://b.example.test", "org_id": ORG_B, "graph_id": G_B}))
+    write_spool_entry(spool_root, _snapshot("st-legacy"))
+    keys = {ORG_A: "key-A", ORG_B: "key-B"}
+    monkeypatch.setattr(
+        cli, "_resolve_destination_credential",
+        lambda dest, **kw: keys.get(dest.get("org_id")))
+    calls = []
+
+    def fake_session_post(cred, endpoint, *, org_id=None, graph_id=None):
+        def post(payload):
+            calls.append((cred, endpoint, org_id, graph_id, payload["session_id"]))
+            return PostOutcome(ok=True, status=200,
+                               body={"session_id": payload["session_id"]})
+        return post
+
+    monkeypatch.setattr(cli, "_session_post", fake_session_post)
+    monkeypatch.setattr(store_sync, "run_worker", lambda **kw: {
+        "ok": True, "errors": [], "files": [], "shipped": 0, "skipped": 0})
+    receipt = store_sync.run_sweep(
+        spool=True, api_key="default", api_url="https://default.example.test",
+        node="/nonexistent/node", post=None)
+    assert receipt["spool"]["filed"] == 2, receipt["spool"]
+    assert sorted(call[4] for call in calls) == ["st-a", "st-b"]
+    by_sid = {call[4]: call for call in calls}
+    assert by_sid["st-a"][:4] == (
+        "key-A", "https://a.example.test", ORG_A, G_A)
+    assert by_sid["st-b"][:4] == (
+        "key-B", "https://b.example.test", ORG_B, G_B)
+    assert _write_meta(spool_root, "st-legacy").get("filed_key") is None
+
+
+def test_store_sync_skips_cleanly_on_write_graph_null(tmp_path, monkeypatch):
+    from tortoise import store_sync
+
+    repo = tmp_path / "readonly-store"
+    repo.mkdir()
+    (repo / ".tortoise.json").write_text(
+        json.dumps({"org": ORG_A, "write_graph": None}), encoding="utf-8")
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(
+        store_sync, "run_worker",
+        lambda **kw: (_ for _ in ()).throw(AssertionError("worker ran")))
+    receipt = store_sync.run_sweep(
+        spool=True, api_key="k", api_url="https://api.example.test",
+        node="/nonexistent/node")
+    assert receipt["ok"] is True
+    assert receipt["spool"]["status"] == "skipped"
+
+
+def test_session_verify_detail_receipt_and_cleanup_send_project_headers(
+        tmp_path, monkeypatch):
+    from tortoise import session_verify as sv
+
+    repo = tmp_path / "verify-repo"
+    repo.mkdir()
+    (repo / ".tortoise.json").write_text(
+        json.dumps({"org": ORG_A, "write_graph": G_A}), encoding="utf-8")
+    monkeypatch.setattr(sv, "resolve_install_root", lambda *a, **k: repo)
+    monkeypatch.setattr(sv, "_static_findings", lambda *a, **k: [])
+    monkeypatch.setattr(sv, "_registered_capture_command", lambda *a, **k: "true")
+
+    class _Fired:
+        outcome = sv.LaunchOutcome.EXITED
+        succeeded = True
+        detail = "ok"
+        returncode = 0
+
+        def as_dict(self):
+            return {"outcome": "exited", "detail": "ok", "returncode": 0}
+
+    monkeypatch.setattr(sv, "_fire", lambda *a, **k: _Fired())
+    monkeypatch.setattr(sv, "_install_link", lambda *a, **k: {"status": "proven"})
+    receipts = iter(["r-before", "r-after"])
+    receipt_headers = []
+
+    def fake_receipt(api_url, api_key, harness, headers=None):
+        receipt_headers.append(dict(headers or {}))
+        return next(receipts, "r-after")
+
+    monkeypatch.setattr(sv, "_read_receipt", fake_receipt)
+    detail_headers = []
+
+    def fake_detail(api_url, api_key, sid, **kw):
+        detail_headers.append(dict(kw.get("headers") or {}))
+        return {
+            "turn_points": [{"id": "x"}, {"id": "y"}],
+            "source": {"url": f"session:{sid}"},
+            "extracted": 1,
+            "extraction": {"outcome_known": True},
+        }
+
+    monkeypatch.setattr(sv, "_session_detail", fake_detail)
+    api_calls = []
+
+    def fake_api(api_url, api_key, path, **kw):
+        api_calls.append((kw.get("method", "GET"), path, dict(kw.get("headers") or {})))
+        return {"deleted": True}
+
+    monkeypatch.setattr(sv, "_api", fake_api)
+    report = sv.verify_session_capture(
+        "claude", api_key="tt_key", api_url="https://api.example.test",
+        home=tmp_path / "home", install_dir=repo, timeout=1.0, keep=False)
+    assert report["links"]["captured"]["status"] == sv.STATUS_PROVEN
+    expected = {"X-Tortoise-Org": ORG_A, "X-Tortoise-Write-Graph": G_A}
+    assert receipt_headers and all(h == expected for h in receipt_headers)
+    assert detail_headers and all(h == expected for h in detail_headers)
+    deletes = [c for c in api_calls if c[0] == "DELETE"]
+    assert deletes and deletes[0][2] == expected

@@ -821,6 +821,7 @@ def _spool_fixture(monkeypatch, tmp_path, session_ids=("sess-live", "sess-dead")
             source=f"{sid}.pi.jsonl",
             machine_id="m" * 64,
             harness="pi",
+            destination={"endpoint": "https://api.example", "org_id": None, "graph_id": None},
         ))
     return root
 

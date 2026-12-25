@@ -114,6 +114,7 @@ def _snapshot(session_id: str = SESSION,
         source="t.pi.jsonl",
         machine_id="m" * 64,
         harness="pi",
+        destination={"endpoint": "https://api.example", "org_id": None, "graph_id": None},
     )
 
 

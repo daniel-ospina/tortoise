@@ -94,11 +94,12 @@ import {
   buildCapturePayload,
   deriveMachineId,
   extractTurns,
+  loadProjectRouting,
   postCapture,
   resolveConfig,
   sourceName,
 } from "./tortoise-capture.ts";
-import type { Turn } from "./tortoise-capture.ts";
+import type { CaptureConfig, Turn } from "./tortoise-capture.ts";
 import {
   type CursorState,
   type DeadLetter,
@@ -489,6 +490,8 @@ export interface SyncOptions {
    *  reason the spool drain excludes it. Matched on the FILENAME (which carries
    *  the same UUID as the header id), so no file has to be read to exclude it. */
   excludeSessionId?: string;
+  /** #17320: cwd used to discover `.tortoise.json` destination routing. */
+  cwd?: string;
 }
 
 export interface FileOutcome {
@@ -595,16 +598,40 @@ export async function runStoreSync(options: SyncOptions): Promise<RunReceipt> {
   }
   const state: CursorState = loaded.state;
 
-  let cfg: { apiKey?: string; apiUrl: string } = {
-    apiKey: options.apiKey,
+  const routing = loadProjectRouting(options.cwd);
+  if (!dryRun && routing?.readOnly) {
+    log("store-sync: skipped — .tortoise.json sets write_graph to null (read-only project)");
+    receipt.deadLetters = readDeadLetters(options.cursorDir);
+    return receipt;
+  }
+  let cfg: CaptureConfig = {
+    apiKey: options.apiKey ?? "",
     apiUrl: options.apiUrl ?? "",
   };
   if (!dryRun && (!cfg.apiKey || !cfg.apiUrl)) {
-    const resolved = resolveConfig();
+    const resolved = resolveConfig(undefined, undefined, options.cwd);
     cfg = {
+      ...resolved,
       apiKey: options.apiKey ?? resolved.apiKey,
       apiUrl: options.apiUrl ?? resolved.apiUrl,
     };
+  } else if (!dryRun && routing) {
+    cfg = {
+      ...cfg,
+      routing: true,
+      ...(routing.org ? { org: routing.org } : {}),
+      ...(routing.writeGraphPresent
+        ? { writeGraphPresent: true, writeGraph: routing.writeGraph ?? null }
+        : {}),
+      destination: {
+        endpoint: cfg.apiUrl,
+        org_id: routing.org ?? null,
+        graph_id: routing.writeGraphPresent ? (routing.writeGraph ?? null) : null,
+      },
+    };
+  }
+  if (!dryRun && routing && cfg.destination) {
+    cfg = { ...cfg, destination: { ...cfg.destination, endpoint: cfg.apiUrl } };
   }
   const machineId = deriveMachineId();
   if (!dryRun && !cfg.apiKey) {

@@ -273,6 +273,16 @@ def run_sweep(
     """
     receipt: dict[str, Any] = {"spool": None, "session_events": None,
                               "log": None, "ok": True}
+    try:
+        from tortoise.project_routing import load_project_routing
+        _routing = load_project_routing(Path.cwd())
+    except Exception:
+        _routing = None
+    if _routing is not None and getattr(_routing, "read_only", False):
+        receipt["spool"] = {"status": "skipped", "detail": "write_graph is null (read-only project)"}
+        receipt["session_events"] = {"status": "skipped", "detail": "write_graph is null (read-only project)"}
+        receipt["log"] = {"ok": True, "status": "skipped", "detail": "write_graph is null (read-only project)", "files": [], "shipped": 0, "skipped": 0}
+        return receipt
     # `--file` names ONE session file for the LOG half; for the spool half the
     # equivalent is that session's spool entry. Both filters are forwarded so
     # neither flag is silently half-applied (#3515 review: `--exclude-session-id`
@@ -322,13 +332,41 @@ def run_sweep(
                     # A substrate that was NOT drained is not a success.
                     receipt["ok"] = False
                 else:
-                    from tortoise.__main__ import _session_post
+                    from tortoise.__main__ import (
+                        _project_routing_for_capture,
+                        _resolve_destination_credential,
+                        _session_post,
+                        _session_post_for_destination,
+                    )
+
+                    _dest_cache: dict = {}
+
+                    def _destination_resolver(destination: dict):
+                        try:
+                            from tortoise.capture_spool import destination_key
+                            key = destination_key(destination)
+                        except Exception:
+                            key = None
+                        if key is not None and key in _dest_cache:
+                            return _dest_cache[key]
+                        cred = _resolve_destination_credential(
+                            destination,
+                            default_api_key=api_key,
+                            default_api_url=api_url,
+                            current_org=getattr(_project_routing_for_capture(), "org", None),
+                        )
+                        post_fn = (None if cred is None
+                                   else _session_post_for_destination(cred, destination))
+                        if key is not None:
+                            _dest_cache[key] = post_fn
+                        return post_fn
 
                     summary_obj = flush_spool(
                         spool_dir(),
                         _session_post(api_key, api_url or ""),
                         only_session_id=only_session_id,
                         exclude_session_id=exclude_session_id,
+                        destination_resolver=_destination_resolver,
                     )
                     _record_spool_outcome(receipt, summary_obj)
             else:

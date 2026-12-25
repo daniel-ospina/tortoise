@@ -1203,3 +1203,47 @@ test("scanSessionFile keeps the header sha stable across re-reads", () => {
   assert.equal(a.headerSha, b.headerSha);
   assert.equal(a.entries.length, 2);
 });
+
+// ── #17320: project routing on the store-sync backstop ────────────────────
+
+test("#17320 store-sync emits .tortoise.json headers and skips write_graph:null", async () => {
+  const repo = tmp("routing-repo-");
+  writeFileSync(join(repo, ".tortoise.json"), JSON.stringify({ org: "orgA", write_graph: "gA" }));
+  const root = tmp("sessions-routing-");
+  const cursorDir = tmp("cursor-routing-");
+  sessionFixture(root, "s.jsonl", [
+    HEADER("sid-routing"),
+    entry("a", null, "user", "hello"),
+    entry("b", "a", "assistant", "world", { timestamp: "2026-10-23T10:05:00.000Z" }),
+  ]);
+  const seen = [];
+  const fetchImpl = async (_url, init) => {
+    seen.push(init.headers);
+    const body = JSON.parse(init.body);
+    return { ok: true, status: 200, json: async () => ({ session_id: body.session_id }) };
+  };
+  const receipt = await runStoreSync({
+    sessionDir: root, cursorDir, fetchImpl, ...FAST, cwd: repo,
+  });
+  assert.equal(receipt.shipped, 1);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0]["X-Tortoise-Org"], "orgA");
+  assert.equal(seen[0]["X-Tortoise-Write-Graph"], "gA");
+
+  // read-only project skips cleanly with no upload.
+  writeFileSync(join(repo, ".tortoise.json"), JSON.stringify({ org: "orgA", write_graph: null }));
+  const root2 = tmp("sessions-routing-null-");
+  const cursor2 = tmp("cursor-routing-null-");
+  sessionFixture(root2, "s.jsonl", [
+    HEADER("sid-routing-null"),
+    entry("a2", null, "user", "hello"),
+    entry("b2", "a2", "assistant", "world", { timestamp: "2026-10-23T10:05:00.000Z" }),
+  ]);
+  let calls = 0;
+  const noFetch = async () => { calls += 1; return { ok: true, status: 200, json: async () => ({}) }; };
+  const skipped = await runStoreSync({
+    sessionDir: root2, cursorDir: cursor2, fetchImpl: noFetch, ...FAST, cwd: repo,
+  });
+  assert.equal(skipped.shipped, 0);
+  assert.equal(calls, 0);
+});

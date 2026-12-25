@@ -735,9 +735,10 @@ def _api(api_url: str, api_key: str, path: str, *,
         raise _ApiError(f"{method} {path} returned non-JSON") from None
 
 
-def _read_receipt(api_url: str, api_key: str, harness: str) -> str | None:
+def _read_receipt(api_url: str, api_key: str, harness: str,
+                  headers: dict[str, str] | None = None) -> str | None:
     """The per-harness capture receipt, or None when never set."""
-    data = _api(api_url, api_key, "/v1/onboarding/state")
+    data = _api(api_url, api_key, "/v1/onboarding/state", headers=headers)
     onboarding = data.get("onboarding") or {}
     value = onboarding.get(capture_receipt_key(harness))
     return value if isinstance(value, str) else None
@@ -874,6 +875,16 @@ def verify_session_capture(harness: str,
         raise ValueError(f"unknown harness {harness!r} — known: {known}")
 
     root = resolve_install_root(harness, home=home, install_dir=install_dir)
+    try:
+        from tortoise.project_routing import (
+            load_project_routing,
+            project_routing_headers,
+        )
+        _routing = load_project_routing(root)
+        _route_headers = (project_routing_headers(_routing)
+                          if _routing is not None else {})
+    except Exception:
+        _route_headers = {}
     report: dict[str, Any] = {
         "harness": harness,
         "root": str(root),
@@ -941,7 +952,8 @@ def verify_session_capture(harness: str,
 
     receipt_before: str | None
     try:
-        receipt_before = _read_receipt(api_url, api_key, harness)
+        receipt_before = _read_receipt(api_url, api_key, harness,
+                                       headers=_route_headers or None)
     except _ApiError as e:
         # Cannot even read the receipt — the chain is unverifiable, not
         # broken (the API is a precondition, not the seam).
@@ -1019,9 +1031,11 @@ def verify_session_capture(harness: str,
         turns_seen = 0
         previous_turns: int | None = None
         while True:
-            detail = _session_detail(api_url, api_key, probe_id)
+            detail = _session_detail(api_url, api_key, probe_id,
+                                     headers=_route_headers or None)
             try:
-                receipt_after = _read_receipt(api_url, api_key, harness)
+                receipt_after = _read_receipt(api_url, api_key, harness,
+                                              headers=_route_headers or None)
             except _ApiError:
                 receipt_after = None
             receipt_advanced = (receipt_after is not None
@@ -1182,7 +1196,7 @@ def verify_session_capture(harness: str,
         # call to drift from this one.
         report["cleanup"] = _cleanup(
             api_url, api_key, probe_id, keep=keep, launch=launch,
-            env=fire_env)
+            env=fire_env, headers=_route_headers or None)
         report["exit_code"] = _exit_code(report)
     return report
 
@@ -1304,21 +1318,24 @@ def _probe_id(harness: str) -> str:
 def _cleanup(api_url: str, api_key: str, probe_id: str, *,
              keep: bool,
              launch: LaunchOutcome | None,
-             env: dict[str, str] | None = None) -> dict[str, Any]:
+             env: dict[str, str] | None = None,
+             headers: dict[str, str] | None = None) -> dict[str, Any]:
     """Delete the probe session, then drop its machine-local residue.
 
     The residue tidy-up is a WRAPPER, not the tail of the DELETE path: it must
     run on every exit, including `--keep` and the 404 arms — `--keep` is the
     one path that can otherwise exit 0 with a probe still queued (#4714).
     """
-    result = _cleanup_probe(api_url, api_key, probe_id, keep=keep, launch=launch)
+    result = _cleanup_probe(api_url, api_key, probe_id, keep=keep, launch=launch,
+                            headers=headers)
     _tidy_local_probe(result, probe_id, env)
     return result
 
 
 def _cleanup_probe(api_url: str, api_key: str, probe_id: str, *,
                    keep: bool,
-                   launch: LaunchOutcome | None) -> dict[str, Any]:
+                   launch: LaunchOutcome | None,
+                   headers: dict[str, str] | None = None) -> dict[str, Any]:
     """Delete the probe session (and its local import receipt).
 
     Deletion is keyed on the LAUNCH OUTCOME — whether the registered command
@@ -1352,7 +1369,7 @@ def _cleanup_probe(api_url: str, api_key: str, probe_id: str, *,
     result["attempted"] = True
     try:
         body = _api(api_url, api_key, f"/v1/sessions/{probe_id}",
-                    method="DELETE")
+                    method="DELETE", headers=headers)
     except _ApiError as e:
         if e.status == 404:
             if _proves_nothing_can_land(launch):

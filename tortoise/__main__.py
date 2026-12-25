@@ -11393,16 +11393,14 @@ def _capture_spool_endpoint(api_url: str | None = None) -> str:
 
 
 def _capture_destination_for(routing, api_url: str | None = None):
-    if routing is None:
-        return None
     try:
         from tortoise.capture_spool import normalize_destination
         return normalize_destination({
             "endpoint": _capture_spool_endpoint(api_url),
-            "org_id": getattr(routing, "org", None),
-            "graph_id": (getattr(routing, "write_graph", None)
-                         if getattr(routing, "write_graph_present", False)
-                         else None),
+            "org_id": getattr(routing, "org", None) if routing is not None else None,
+            "graph_id": ((getattr(routing, "write_graph", None)
+                          if getattr(routing, "write_graph_present", False)
+                          else None) if routing is not None else None),
         })
     except Exception:
         return None
@@ -11477,6 +11475,15 @@ def _spool_has_destination_entries(root) -> bool:
         return any(_meta_destination(m) is not None for m in metas)
     except Exception:
         return False
+
+
+def _session_post_for_destination(credential: str, destination: dict):
+    org_id = destination.get("org_id")
+    graph_id = destination.get("graph_id")
+    if org_id is None and graph_id is None:
+        return _session_post(credential, destination["endpoint"])
+    return _session_post(credential, destination["endpoint"],
+                         org_id=org_id, graph_id=graph_id)
 
 
 def _session_post(api_key: str, api_url: str, *, org_id: str | None = None,
@@ -11680,7 +11687,7 @@ def _local_session_id(transcript_path) -> str:
     return f"{path.stem[:240]}-{digest}"
 
 
-def _spool_transcript(args) -> dict:
+def _spool_transcript(args, api_url: str | None = None) -> dict:
     """Parse a transcript and SPOOL it durably — no network (#3963).
 
     Shared by ``session capture`` (spool then file) and ``session spool`` (the
@@ -11705,7 +11712,7 @@ def _spool_transcript(args) -> dict:
     if _routing is not None and getattr(_routing, "read_only", False):
         print(_capture_skip_message(_routing), file=_sys.stderr)
         return {"rc": 0, "skipped": True}
-    _destination = _capture_destination_for(_routing)
+    _destination = _capture_destination_for(_routing, api_url)
     transcript_path = Path(args.file)
     # NO `transcript_path.exists()` pre-check: `Path.exists()` RAISES
     # `PermissionError` when a parent directory lacks traverse permission (the
@@ -11896,7 +11903,7 @@ def _cmd_session_capture(args, api_key: str, api_url: str) -> int:
         print(f"capture declined — {CAPTURE_DECLINED_HINT}", file=_sys.stderr)
         return 1
 
-    prep = _spool_transcript(args)
+    prep = _spool_transcript(args, api_url)
     if prep.get("skipped"):
         return 0
     if prep["rc"] != 0:
@@ -11946,9 +11953,7 @@ def _cmd_session_capture(args, api_key: str, api_url: str) -> int:
                   "resolves for that destination", file=_sys.stderr)
             print(f"Spooled session: {session_id}")
             return 0
-        _post = _session_post(_dest_key, _dest["endpoint"],
-                              org_id=_dest.get("org_id"),
-                              graph_id=_dest.get("graph_id"))
+        _post = _session_post_for_destination(_dest_key, _dest)
     else:
         _post = _session_post(api_key, api_url)
     summary = flush_spool(root, _post, only_session_id=session_id)
@@ -12542,41 +12547,31 @@ def _cmd_session_drain(api_key: str, api_url: str,
         print(f"spool drain: cleared terminal state on {cleared} "
               f"entr{'y' if cleared == 1 else 'ies'} — retrying",
               file=_sys.stderr)
-    _destination_mode = (
-        _routing is not None or _spool_has_destination_entries(root)
-    )
-    if _destination_mode:
-        _dest_cache: dict = {}
+    _dest_cache: dict = {}
 
-        def _destination_resolver(destination: dict):
-            try:
-                from tortoise.capture_spool import destination_key
-                key = destination_key(destination)
-            except Exception:
-                key = None
-            if key is not None and key in _dest_cache:
-                return _dest_cache[key]
-            cred = _resolve_destination_credential(
-                destination, default_api_key=api_key,
-                default_api_url=api_url, config=config,
-                current_org=getattr(_routing, "org", None))
-            post_fn = None
-            if cred is not None:
-                post_fn = _session_post(
-                    cred, destination["endpoint"],
-                    org_id=destination.get("org_id"),
-                    graph_id=destination.get("graph_id"))
-            if key is not None:
-                _dest_cache[key] = post_fn
-            return post_fn
+    def _destination_resolver(destination: dict):
+        try:
+            from tortoise.capture_spool import destination_key
+            key = destination_key(destination)
+        except Exception:
+            key = None
+        if key is not None and key in _dest_cache:
+            return _dest_cache[key]
+        cred = _resolve_destination_credential(
+            destination, default_api_key=api_key,
+            default_api_url=api_url, config=config,
+            current_org=getattr(_routing, "org", None))
+        post_fn = None
+        if cred is not None:
+            post_fn = _session_post_for_destination(cred, destination)
+        if key is not None:
+            _dest_cache[key] = post_fn
+        return post_fn
 
-        summary = flush_spool(
-            root, _session_post(api_key, api_url),
-            exclude_session_id=exclude_session_id,
-            destination_resolver=_destination_resolver)
-    else:
-        summary = flush_spool(root, _session_post(api_key, api_url),
-                              exclude_session_id=exclude_session_id)
+    summary = flush_spool(
+        root, _session_post(api_key, api_url),
+        exclude_session_id=exclude_session_id,
+        destination_resolver=_destination_resolver)
     # #14350 (D1): the two states that are NOT a failure of any entry, printed
     # even when nothing else happened — a pass that refused to run, and a pass the
     # box's own capacity stopped, are exactly the cases where a silent drain reads
@@ -21303,6 +21298,12 @@ def _cmd_store_sync(args) -> int:
     import contextlib
 
     from tortoise.store_sync import main as _store_sync_main
+
+    _store_routing = _project_routing_for_capture()
+    if _store_routing is not None and getattr(_store_routing, "read_only", False):
+        import sys as _sys
+        print(_capture_skip_message(_store_routing), file=_sys.stderr)
+        return 0
 
     api_key = None
     api_url = None
