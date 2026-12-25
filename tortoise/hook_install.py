@@ -11576,6 +11576,30 @@ def _has_cwd_shifted_script_or_symlink_exec(
                     j += 1
                     continue
                 break
+            if j < n and re.fullmatch(r"[+-]\d+", seg[j]) is not None:
+                # `pushd +N` / `pushd -N` / `popd +N` stack-index forms: the exact
+                # resulting cwd depends on stack rotation, so fail closed by
+                # treating every known directory as a possible cwd.
+                _known_cwds: list[Path] = []
+                _cand_lists: list[list[Path]] = [cur_cwds, prev_cwds]
+                for _entry in dir_stack:
+                    _cand_lists.append(_entry[0] or [])
+                    _cand_lists.append(_entry[1])
+                    if _entry[2]:
+                        _cand_lists.append(
+                            _resolve_dir_targets(_entry[2], cur_cwds, prev_cwds)
+                        )
+                for _h in effective_homes:
+                    if _h.startswith("/"):
+                        _cand_lists.append([Path(_h)])
+                for _lst in _cand_lists:
+                    for _d in _lst:
+                        if _d not in _known_cwds:
+                            _known_cwds.append(_d)
+                if cmd_base == "popd" and dir_stack:
+                    dir_stack.pop()
+                cur_cwds = _known_cwds[:32]
+                continue
             if cmd_base == "popd":
                 if dir_stack:
                     if no_cd:

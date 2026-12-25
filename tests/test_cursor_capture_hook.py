@@ -10068,6 +10068,8 @@ def test_grok_companion_17368_shell_classifier_gaps(tmp_path, monkeypatch):
         ("cd ~; pushd -n work; pushd -n /nonexistent_zz; popd 2>/dev/null; ./mywrap", None),
         ("cd ~/work; pushd -n sub 2>/dev/null; cd ~/other; popd 2>/dev/null; ./innerwrap", None),
         ("cd ~/work; pushd ~; pushd -n; popd; ./innerwrap", None),
+        ("cd ~; pushd /tmp; pushd +1; ./mywrap", None),
+        ("cd ~; pushd -n work; popd +1 2>/dev/null; ./mywrap", None),
         (
             "k=40; "
             + " ".join(f"A[{i}]=a{i};" for i in range(32))
