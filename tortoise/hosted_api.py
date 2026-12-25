@@ -68788,6 +68788,46 @@ async def oauth_token(request: Request):
     return out
 
 
+@app.get("/oauth/whoami")
+async def oauth_whoami(request: Request):
+    """Verified, non-secret org metadata for a live ``oat_`` token (#17318).
+
+    Accepts only an ``oat_`` Bearer token (ADR-010: ``oat_`` remains MCP-only,
+    never REST ``/v1/*``) and returns ``{org_id, org_name, scopes, expires_at,
+    token_kind}`` after the same membership/expiry/revocation checks the MCP
+    boundary uses. The token itself is never echoed back.
+    """
+    from tortoise.oauth import describe_oauth_access_token
+    try:
+        cp, enabled = _oauth_control_plane()
+    except RuntimeError as exc:
+        return _oauth_unconverted_failure(exc, where="oauth/whoami")
+    if not enabled or cp is None:
+        raise HTTPException(status_code=503, detail="OAuth not configured")
+    auth = request.headers.get("Authorization", "")
+    token = auth[7:].strip() if auth.startswith("Bearer ") else ""
+    try:
+        info = await _oauth_offload(
+            confine_context(functools.partial(
+                describe_oauth_access_token, cp, token)),
+            op="oauth_whoami")
+    except Exception as exc:
+        return _oauth_unconverted_failure(exc, where="oauth/whoami")
+    if info is None:
+        response = JSONResponse(
+            status_code=401,
+            content={"error": "invalid_token",
+                     "error_description":
+                         "The access token is invalid, expired, or revoked."},
+        )
+        response.headers["WWW-Authenticate"] = 'Bearer error="invalid_token"'
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    response = JSONResponse(content=info)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @app.post("/oauth/revoke")
 async def oauth_revoke(request: Request):
     """RFC 7009 token revocation (D5 — explicit client-initiated revocation)."""

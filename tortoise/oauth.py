@@ -1685,6 +1685,19 @@ def _new_pair_material() -> dict:
     }
 
 
+def _minted_token_response(out: dict, cp, org_id: str) -> dict:
+    """Public token body plus verified org metadata (#17318).
+
+    `org_id` is the org the code/refresh row was bound to and `org_name` is read
+    back from the same control plane so `tortoise login`/`whoami` can verify the
+    authorized workspace without exposing any token or secret field.
+    """
+    result = {k: v for k, v in out.items() if not k.startswith("_")}
+    result["org_id"] = org_id
+    result["org_name"] = _org_name(cp, org_id)
+    return result
+
+
 def _token_response(material: dict, scope: str) -> dict:
     """The RFC 6749 §5.1 body, plus the underscore-prefixed row ids the caller
     needs and strips before returning."""
@@ -1972,7 +1985,7 @@ def exchange_auth_code(cp, body: dict, base: str) -> dict:
         raise OAuthError(400, "invalid_grant",
                          "The authorization code could not be redeemed — re-run "
                          "authorization.") from None
-    return {k: v for k, v in out.items() if not k.startswith("_")}
+    return _minted_token_response(out, cp, observed["org_id"])
 
 
 def _invalidate_mcp_auth_cache(**kwargs) -> None:
@@ -2137,7 +2150,7 @@ def refresh_grant(cp, body: dict, base: str) -> dict:
         # orphan pair to unwind — the `not_claimable` result IS the whole signal.
         raise OAuthError(400, "invalid_grant",
                          "Refresh token already revoked (rotated or invalidated).")
-    return {k: v for k, v in out.items() if not k.startswith("_")}
+    return _minted_token_response(out, cp, row["org_id"])
 
 
 def revoke_token(cp, body: dict) -> None:
@@ -2246,6 +2259,41 @@ def resolve_oauth_access_token(cp, token: str) -> dict | None:
     org["user_id"] = row.get("user_id")
     org["client_id"] = row.get("client_id")
     return org
+
+
+def describe_oauth_access_token(cp, token: str) -> dict | None:
+    """Verified, non-secret metadata for a live ``oat_`` token (#17318).
+
+    Returns ``{org_id, org_name, scopes, expires_at, token_kind}`` or ``None``
+    when the token is not a valid, non-revoked, non-expired ``oat_`` with an
+    active membership and a usable (non-suspended) org. The raw token is never
+    included, and no secret field is ever read back into the payload.
+    """
+    if not isinstance(token, str) or not token.startswith(ACCESS_TOKEN_PREFIX):
+        return None
+    org = resolve_oauth_access_token(cp, token)
+    if org is None or org.get("suspended_at") is not None:
+        return None
+    rows = cp.query("oauth_access_tokens", select=[
+        "scope", "expires_at", "revoked_at", "org_id",
+    ], filters=[("token_hash", "eq", _sha256(token))])
+    if not rows:
+        return None
+    row = rows[0]
+    if row.get("revoked_at") is not None:
+        return None
+    if row.get("org_id") is not None and row["org_id"] != org.get("org_id"):
+        return None
+    scope_text = row.get("scope") or " ".join(SCOPES_SUPPORTED)
+    scopes = [part for part in str(scope_text).split() if part]
+    org_id = org["org_id"]
+    return {
+        "org_id": org_id,
+        "org_name": _org_name(cp, org_id) or org_id,
+        "scopes": scopes,
+        "expires_at": row.get("expires_at"),
+        "token_kind": "oauth_access",
+    }
 
 
 # ── Metadata (P1 — RFC 9728 PRM + RFC 8414 AS metadata) ────────────────────

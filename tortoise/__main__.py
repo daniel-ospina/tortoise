@@ -16062,6 +16062,26 @@ def _cmd_mcp_status(args) -> int:
     return verdict.exit_code
 
 
+def _cmd_login(args) -> int:
+    from tortoise.oauth_cli import _cmd_login as _impl
+    return _impl(args)
+
+
+def _cmd_logout(args) -> int:
+    from tortoise.oauth_cli import _cmd_logout as _impl
+    return _impl(args)
+
+
+def _cmd_whoami(args) -> int:
+    from tortoise.oauth_cli import _cmd_whoami as _impl
+    return _impl(args)
+
+
+def _cmd_trust(args) -> int:
+    from tortoise.oauth_cli import _cmd_trust as _impl
+    return _impl(args)
+
+
 def _cmd_onboard_harness(args) -> int:
     """`tortoise onboard --harness …` — the AGENT-first install (#14607 part C).
 
@@ -21726,6 +21746,43 @@ def main(argv: list[str] | None = None) -> int:
         "--force", "-f", action="store_true",
         help="Skip the confirmation prompt (revoke is permanent — no undo).",
     )
+    # tortoise login/logout/whoami/trust — Wave 3 OAuth CLI (#17318)
+    login_p = sp.add_parser(
+        "login",
+        help="Sign in with OAuth 2.1 (loopback PKCE + dynamic client registration)")
+    login_p.add_argument(
+        "--url", default=None,
+        help="Tortoise API base URL (default: TORTOISE_API_URL or "
+             "https://api.premiselabs.co)")
+    login_p.add_argument(
+        "--org", default=None,
+        help="Organization id to authorize (org-scoped RFC 8707 resource)")
+    login_p.add_argument(
+        "--timeout", type=float, default=300.0,
+        help="Seconds to wait for the loopback callback (default: 300)")
+    login_p.add_argument(
+        "--no-browser", action="store_true",
+        help="Do not open a browser; print the authorization URL only")
+    login_p.add_argument("--json", action="store_true", help="Machine-readable JSON output")
+    logout_p = sp.add_parser(
+        "logout",
+        help="Revoke stored OAuth access + refresh tokens and clear the local record")
+    logout_p.add_argument("--url", default=None, help="Tortoise API base URL to scope logout")
+    logout_p.add_argument("--org", default=None, help="Organization id to log out of")
+    logout_p.add_argument("--json", action="store_true", help="Machine-readable JSON output")
+    whoami_p = sp.add_parser(
+        "whoami",
+        help="Show verified org, endpoint, credential source, and .tortoise.json routing/trust")
+    whoami_p.add_argument("--dir", default=None, help="Project directory (default: cwd)")
+    whoami_p.add_argument("--json", action="store_true", help="Machine-readable JSON output")
+    trust_p = sp.add_parser(
+        "trust",
+        help="Explicitly trust this local checkout for the organization in .tortoise.json")
+    trust_p.add_argument("--dir", default=".", help="Checkout directory to trust (default: cwd)")
+    trust_p.add_argument("--org", default=None, help="Organization id (default: .tortoise.json org)")
+    trust_p.add_argument("--yes", "-y", action="store_true",
+                         help="Skip the interactive confirmation prompt")
+    trust_p.add_argument("--json", action="store_true", help="Machine-readable JSON output")
     # tortoise index github <url>
     idx = sp.add_parser("index", help="Index content into the graph")
     idx_sp = idx.add_subparsers(dest="index_cmd")
@@ -22452,6 +22509,14 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_recover(args)
     elif args.cmd == "token-revoke":
         return _cmd_token_revoke(args)
+    elif args.cmd == "login":
+        return _cmd_login(args)
+    elif args.cmd == "logout":
+        return _cmd_logout(args)
+    elif args.cmd == "whoami":
+        return _cmd_whoami(args)
+    elif args.cmd == "trust":
+        return _cmd_trust(args)
     elif args.cmd == "team":
         if args.team_cmd == "info":
             return _cmd_org_info(args)

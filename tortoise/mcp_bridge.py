@@ -194,6 +194,8 @@ from typing import Any
 
 import httpx
 
+from tortoise import credential_store as _credential_store
+from tortoise import project_routing as _project_routing
 from tortoise.mcp_client import (
     REFUSAL_CODE,
     Connection,
@@ -1360,6 +1362,8 @@ def _headers(connection: Connection, state: dict, payload: Any) -> dict[str, str
     }
     if connection.key:  # a blank resolution is absent, never `Bearer ` + nothing
         headers["Authorization"] = f"Bearer {connection.key}"
+    for header_name, header_value in connection.routing_headers:
+        headers[header_name] = header_value
     # #8547: the hosted MCP capture door runs SERVER-side, so the host's
     # TORTOISE_CAPTURE must travel with the request as the client-config
     # consent assertion. The bridge is spawned by the harness with the user's
@@ -1380,6 +1384,52 @@ def _headers(connection: Connection, state: dict, payload: Any) -> dict[str, str
     if state.get("protocol_version") and not starting_session:
         headers["MCP-Protocol-Version"] = state["protocol_version"]
     return headers
+
+
+def _inject_graph_argument(payload: Any, graph: str | None) -> Any:
+    """Inject an explicit ``graph`` on eligible ``tools/call`` frames (#17318).
+
+    Only when `.tortoise.json` resolves to a single target, the tool is not in
+    ``GRAPH_ARGUMENT_EXCLUDED`` (#9340), and the caller omitted the argument.
+    Omitted-means-default-with-disclosure (#10084) is untouched when no project
+    graph is set; an explicitly supplied ``graph`` is never overwritten.
+    """
+    if not graph:
+        return payload
+    if isinstance(payload, list):
+        return [_inject_graph_argument(item, graph) for item in payload]
+    if not isinstance(payload, dict) or payload.get("method") != "tools/call":
+        return payload
+    params = payload.get("params")
+    if not isinstance(params, dict):
+        return payload
+    tool_name = params.get("name")
+    if not isinstance(tool_name, str) or not tool_name:
+        return payload
+    if tool_name in _project_routing.GRAPH_ARGUMENT_EXCLUDED:
+        return payload
+    arguments = params.get("arguments")
+    if arguments is None:
+        arguments = {}
+    if not isinstance(arguments, dict) or "graph" in arguments:
+        return payload
+    new_arguments = dict(arguments)
+    new_arguments["graph"] = graph
+    new_params = dict(params)
+    new_params["arguments"] = new_arguments
+    new_payload = dict(payload)
+    new_payload["params"] = new_params
+    return new_payload
+
+
+def _reset_session_on_identity_change(state: dict, connection: Connection) -> None:
+    """Drop session/protocol handles when the endpoint or principal changes."""
+    identity = (connection.url, connection.identity_hash())
+    previous = state.get("_connection_identity")
+    if previous is not None and previous != identity:
+        state["session_id"] = None
+        state["protocol_version"] = None
+    state["_connection_identity"] = identity
 
 
 def _redact_any(text: str, *keys: str | None) -> str:
@@ -1467,9 +1517,13 @@ def forward(
     budget = budgets[kind]
     deadline = time.monotonic() + budget
     expected_ids = _request_ids(payload)
+    auth_retried = False
     connection = resolve_connection()
+    if connection.denial:
+        return _errors_for(payload, -32001, connection.denial)
+    _reset_session_on_identity_change(state, connection)
     url = connection.url
-    body = json.dumps(payload).encode()
+    body = json.dumps(_inject_graph_argument(payload, connection.project_graph)).encode()
     hops = 0
     #: The phase bound handed to httpx for the LAST attempt — `min(remaining, cap)`,
     #: not the cap alone. Tracked so an UNDELIVERED timeout can name the bound that
@@ -1570,6 +1624,21 @@ def forward(
                 if response.status_code in _AUTH_STATUSES:
                     rejected = _read_body(
                         response, deadline).decode("utf-8", "replace")
+                    if (response.status_code == 401 and not auth_retried
+                            and connection.credential_kind == "credential_command"):
+                        auth_retried = True
+                        with contextlib.suppress(Exception):
+                            _credential_store.invalidate_credential_command(
+                                connection.org_id)
+                        connection = resolve_connection()
+                        if connection.denial:
+                            return _errors_for(payload, -32001, connection.denial)
+                        _reset_session_on_identity_change(state, connection)
+                        url = connection.url
+                        body = json.dumps(_inject_graph_argument(
+                            payload, connection.project_graph)).encode()
+                        hops = 0
+                        continue
                     return _errors_for(
                         payload, -32001,
                         _refusal_message(response.status_code, rejected, connection),
@@ -1688,6 +1757,8 @@ def main(argv: list[str] | None = None) -> int:
     state: dict[str, Any] = {"session_id": None, "protocol_version": None}
     budgets = resolve_budgets()
     _log(f"forwarding stdio → {connection.url}")
+    if connection.denial:
+        _log(f"credential/trust refusal: {connection.denial}")
     _log(
         f"credential: {connection.source}" if connection.key else
         f"credential: NONE configured (checked {', '.join(connection.sources)}) — "

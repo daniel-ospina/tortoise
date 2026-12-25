@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -49,11 +50,18 @@ import re
 import stat
 import subprocess
 import sys
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
+from urllib import error as _urlerror
+from urllib import parse as _urlparse
+from urllib import request as _urlrequest
 from urllib.parse import urlsplit
+
+from tortoise import credential_store as _credential_store
+from tortoise import project_routing as _project_routing
 
 #: The httpx fork `_BearerProvider` must subclass — the one the INSTALLED fastmcp
 #: validates `Client(auth=…)` against. MCP SDK v2 / fastmcp 4 moved its transports
@@ -263,6 +271,34 @@ class MCPKeyEmptyError(RuntimeError):
     code = REFUSAL_CODE
 
 
+class MCPConnectionDeniedError(RuntimeError):
+    """Fail-closed refusal produced by credential/routing resolution itself.
+
+    Returned on the `Connection` (never raised by `resolve_connection`, which
+    keeps its never-raise contract) and raised at the send boundary instead of
+    sending a request with the wrong org/host/credential.
+    """
+
+    code = "MCP-CREDENTIAL-DENIED"
+
+    def __init__(self, message: str, code: str | None = None) -> None:
+        super().__init__(message)
+        if code:
+            self.code = code
+
+
+class MCPProjectTrustError(MCPConnectionDeniedError):
+    """A repo `.tortoise.json` selected an org the checkout is not trusted for."""
+
+    code = "MCP-PROJECT-UNTRUSTED"
+
+
+class MCPOAuthError(MCPConnectionDeniedError):
+    """A stored OAuth credential could not be used (expired/refresh failed)."""
+
+    code = "MCP-OAUTH-UNAVAILABLE"
+
+
 @dataclass(frozen=True)
 class Connection:
     """The endpoint and the credential, resolved as ONE identity.
@@ -301,7 +337,55 @@ class Connection:
     #: key's `url` is the built-in FALLBACK, not a host anyone named, so it
     #: follows the client's endpoint instead of being withheld from every
     #: non-default one (#10795).
-    key_source: Literal["env", "store"] | None = None
+    key_source: Literal["env", "store", "credential_command"] | None = None
+    #: Which credential family resolved this connection (#17318): api_key,
+    #: oauth (oat_ stored via credential_store) or credential_command.
+    credential_kind: Literal["api_key", "oauth", "credential_command"] | None = None
+    #: Selected organization (routing org, trusted project binding, or OAuth org).
+    org_id: str | None = None
+    #: Secret-less routing headers from the nearest `.tortoise.json` (order-stable).
+    routing_headers: tuple[tuple[str, str], ...] = ()
+    routing_path: str | None = None
+    #: Single graph the project routing points at (write_graph, else a lone
+    #: read_graphs entry); None when ambiguous/read-only/absent.
+    project_graph: str | None = None
+    #: Normalized API base (without /mcp) for the connection when known.
+    api_url: str | None = None
+    #: OAuth expiry epoch seconds, when the credential is an OAuth access token.
+    expires_at: float | None = None
+    #: Fail-closed denial from resolution (never a credential value).
+    denial: str | None = field(default=None, repr=False)
+    denial_code: str | None = None
+
+    def identity_hash(self) -> str:
+        """Stable non-secret hash of the endpoint + principal identity.
+
+        The bridge resets Mcp-Session-Id / MCP-Protocol-Version whenever this
+        changes so a session handle never crosses endpoints or principals.
+        """
+        digest = hashlib.sha256()
+        fields = (
+            self.url or "",
+            self.source or "",
+            self.key or "",
+            self.org_id or "",
+            self.credential_kind or "",
+            repr(self.routing_headers),
+        )
+        for value in fields:
+            digest.update(value.encode("utf-8", "replace"))
+            digest.update(b"\0")
+        return digest.hexdigest()
+
+    def raise_if_denied(self) -> None:
+        if not self.denial:
+            return
+        code = self.denial_code or "MCP-CREDENTIAL-DENIED"
+        if code == MCPProjectTrustError.code:
+            raise MCPProjectTrustError(self.denial, code)
+        if code.startswith("MCP-OAUTH"):
+            raise MCPOAuthError(self.denial, code)
+        raise MCPConnectionDeniedError(self.denial, code)
 
     def owns_endpoint(self) -> bool:
         """Does this credential's own source claim the host `url` names?
@@ -652,6 +736,269 @@ def trusted_store_paths() -> tuple[Path, ...]:
     return tuple(trusted)
 
 
+def _routing_context() -> tuple[Any, Path | None, tuple[tuple[str, str], ...], str | None]:
+    """Nearest `.tortoise.json` routing, canonical root, serialized headers, org."""
+    try:
+        cwd = Path.cwd()
+    except (OSError, RuntimeError, ValueError):
+        return None, None, (), None
+    try:
+        routing = _project_routing.load_project_routing(cwd)
+    except Exception:
+        routing = None
+    try:
+        root = _project_routing.canonical_project_root(cwd)
+    except Exception:
+        root = None
+    headers: tuple[tuple[str, str], ...] = ()
+    if routing is not None:
+        try:
+            headers = tuple(_project_routing.project_routing_headers(routing).items())
+        except Exception:
+            headers = ()
+    return routing, root, headers, (routing.org if routing is not None else None)
+
+
+def _is_trusted(root: Path | None, org_id: str | None) -> bool:
+    if root is None or not org_id:
+        return False
+    try:
+        return bool(_credential_store.is_project_org_trusted(root, org_id))
+    except Exception:
+        return False
+
+
+def _trust_denial(root: Path | None, org_id: str) -> str:
+    location = str(root) if root is not None else "this checkout"
+    return (
+        f"MCP-PROJECT-UNTRUSTED: this checkout ({location}) configures organization "
+        f"{org_id!r} in .tortoise.json, but it is not trusted for that organization. "
+        f"Run `tortoise trust` in {location} to explicitly trust this checkout "
+        "before switching organizations or running a credential_command."
+    )
+
+
+def _api_base_from_endpoint(url: str) -> str:
+    return _store_base(url)
+
+
+def _denied_connection(
+    message: str, code: str, *, sources: tuple[str, ...] = (),
+    env_url: str | None = None, routing_org: str | None = None,
+    routing_headers: tuple[tuple[str, str], ...] = (),
+    routing_path: str | None = None, project_graph: str | None = None,
+) -> Connection:
+    return Connection(
+        env_url or _DEFAULT_URL, None, None, sources,
+        declared=bool(env_url), org_id=routing_org,
+        routing_headers=routing_headers, routing_path=routing_path,
+        project_graph=project_graph, denial=message, denial_code=code,
+    )
+
+
+def _oauth_refresher(api_url: str, org_id: str, client_id: str | None):
+    """Build the refresher callback `refresh_oauth_token_locked` expects."""
+    resource = api_url.rstrip("/") + "/mcp/organizations/" + org_id
+
+    def refresher(refresh_token: str | None) -> dict[str, Any]:
+        if not refresh_token:
+            raise _credential_store.InvalidGrantError(
+                "no refresh token stored — run `tortoise login`")
+        if not client_id:
+            raise _credential_store.InvalidGrantError(
+                "stored OAuth record has no client_id — run `tortoise login`")
+        data = _urlparse.urlencode({
+            "grant_type": "refresh_token",
+            "refresh_token": refresh_token,
+            "client_id": client_id,
+            "resource": resource,
+        }).encode("utf-8")
+        request = _urlrequest.Request(
+            api_url.rstrip("/") + "/oauth/token",
+            data=data, method="POST",
+            headers={
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Accept": "application/json",
+            },
+        )
+        try:
+            with _urlrequest.urlopen(request, timeout=10) as response:
+                payload = json.loads(response.read().decode("utf-8", "replace"))
+        except _urlerror.HTTPError as exc:
+            body = ""
+            with contextlib.suppress(Exception):
+                body = exc.read().decode("utf-8", "replace") if exc.fp else ""
+            error = ""
+            description = ""
+            with contextlib.suppress(Exception):
+                parsed = json.loads(body)
+                if isinstance(parsed, dict):
+                    error = str(parsed.get("error") or "")
+                    description = str(parsed.get("error_description") or error)
+            if error in ("invalid_grant", "invalid_client", "unauthorized_client"):
+                raise _credential_store.InvalidGrantError(
+                    description or error) from None
+            raise _credential_store.TransientRefreshError(
+                f"OAuth refresh failed (HTTP {exc.code})") from None
+        except (_urlerror.URLError, OSError, TimeoutError, ValueError) as exc:
+            raise _credential_store.TransientRefreshError(
+                f"OAuth refresh transport failure: {type(exc).__name__}") from None
+        if not isinstance(payload, dict):
+            raise _credential_store.TransientRefreshError(
+                "OAuth refresh returned a non-object response")
+        return payload
+
+    return refresher
+
+
+def _select_oauth_record(
+    root: Path | None, selected_org: str | None, env_url: str | None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Pick the stored OAuth record to use, or an ambiguity denial message."""
+    base_hint = _api_base_from_endpoint(env_url) if env_url else None
+    try:
+        if selected_org:
+            bases: list[str] = []
+            if base_hint:
+                bases.append(base_hint)
+            if base_hint is None:
+                bases.append("https://api.premiselabs.co")
+            with contextlib.suppress(Exception):
+                for item in _credential_store.list_oauth_orgs():
+                    if (item.get("org_id") == selected_org
+                            and isinstance(item.get("api_url"), str)
+                            and item["api_url"] not in bases):
+                        bases.append(item["api_url"])
+            for base in bases:
+                with contextlib.suppress(Exception):
+                    record = _credential_store.load_oauth_token(base, selected_org)
+                    if record and record.get("access_token"):
+                        return record, None
+            return None, None
+        entries = _credential_store.list_oauth_orgs(base_hint)
+        if len(entries) == 1:
+            record = _credential_store.load_oauth_token(
+                entries[0]["api_url"], entries[0]["org_id"])
+            if record and record.get("access_token"):
+                return record, None
+            return None, None
+        if len(entries) > 1:
+            orgs = ", ".join(item["org_id"] for item in entries)
+            return None, (
+                "MCP-OAUTH-ORG-AMBIGUOUS: multiple stored OAuth organizations "
+                f"exist for this endpoint ({orgs}). Set \"org\" in "
+                ".tortoise.json (then run `tortoise trust`) or pass --org to "
+                "`tortoise login`."
+            )
+    except Exception:
+        return None, None
+    return None, None
+
+
+def _resolve_new_credential_sources(
+    *, sources: list[str], env_url: str | None, root: Path | None,
+    routing_org: str | None, routing_headers: tuple[tuple[str, str], ...],
+    routing_path: str | None, project_graph: str | None = None,
+) -> Connection | None:
+    """Resolve credential_command and stored OAuth credentials (#17318)."""
+    selected_org = routing_org
+    if selected_org is None and root is not None:
+        with contextlib.suppress(Exception):
+            selected_org = _credential_store.trusted_org_for(root)
+
+    # 1) credential_command from ~/.tortoise/config.json (user home only).
+    try:
+        argv = _credential_store.credential_command_argv(selected_org)
+    except Exception:
+        argv = None
+    if argv:
+        if selected_org and not _is_trusted(root, selected_org):
+            return _denied_connection(
+                _trust_denial(root, selected_org), "MCP-PROJECT-UNTRUSTED",
+                sources=tuple(sources), env_url=env_url, routing_org=routing_org,
+                routing_headers=routing_headers, routing_path=routing_path,
+                project_graph=project_graph)
+        try:
+            secret = _credential_store.resolve_credential_command(selected_org)
+        except _credential_store.CredentialCommandError as exc:
+            return _denied_connection(
+                f"MCP-CREDENTIAL-COMMAND: credential_command for "
+                f"{selected_org or 'default'} failed: {exc}",
+                "MCP-CREDENTIAL-COMMAND", sources=tuple(sources),
+                env_url=env_url, routing_org=routing_org,
+                routing_headers=routing_headers, routing_path=routing_path,
+                project_graph=project_graph)
+        except Exception as exc:
+            return _denied_connection(
+                f"MCP-CREDENTIAL-COMMAND: credential_command for "
+                f"{selected_org or 'default'} failed: {type(exc).__name__}",
+                "MCP-CREDENTIAL-COMMAND", sources=tuple(sources),
+                env_url=env_url, routing_org=routing_org,
+                routing_headers=routing_headers, routing_path=routing_path,
+                project_graph=project_graph)
+        if isinstance(secret, str) and secret.strip():
+            url = env_url or _DEFAULT_URL
+            label = f"credential_command:{selected_org or 'default'}"
+            return Connection(
+                url, secret.strip(), label, (*sources, label),
+                declared=bool(env_url), key_source="credential_command",
+                credential_kind="credential_command", org_id=selected_org,
+                routing_headers=routing_headers, routing_path=routing_path,
+                project_graph=project_graph, api_url=_api_base_from_endpoint(url),
+            )
+
+    # 2) Stored OAuth token (credential_store), refreshed under lock when due.
+    record, ambiguity = _select_oauth_record(root, selected_org, env_url)
+    if ambiguity:
+        return _denied_connection(
+            ambiguity, "MCP-OAUTH-ORG-AMBIGUOUS", sources=tuple(sources),
+            env_url=env_url, routing_org=routing_org,
+            routing_headers=routing_headers, routing_path=routing_path,
+            project_graph=project_graph)
+    if record is not None:
+        api_url = record["api_url"]
+        org_id = record["org_id"]
+        try:
+            expires_at = record.get("expires_at")
+            due = False
+            if expires_at is not None:
+                with contextlib.suppress(TypeError, ValueError):
+                    due = float(expires_at) <= time.time() + 60.0
+            if due:
+                record = _credential_store.refresh_oauth_token_locked(
+                    api_url, org_id,
+                    _oauth_refresher(api_url, org_id, record.get("client_id")),
+                )
+        except _credential_store.InvalidGrantError as exc:
+            return _denied_connection(
+                f"MCP-OAUTH-EXPIRED: stored OAuth credential for {org_id} at "
+                f"{api_url} is no longer valid ({exc}). Run `tortoise login` "
+                "to authorize again.",
+                "MCP-OAUTH-EXPIRED", sources=tuple(sources), env_url=env_url,
+                routing_org=routing_org, routing_headers=routing_headers,
+                routing_path=routing_path, project_graph=project_graph)
+        except (_credential_store.TransientRefreshError, _credential_store.RefreshError,
+                _credential_store.CredentialStoreError) as exc:
+            return _denied_connection(
+                f"MCP-OAUTH-REFRESH: could not refresh the stored OAuth "
+                f"credential for {org_id} at {api_url}: {exc}",
+                "MCP-OAUTH-REFRESH", sources=tuple(sources), env_url=env_url,
+                routing_org=routing_org, routing_headers=routing_headers,
+                routing_path=routing_path, project_graph=project_graph)
+        token = record.get("access_token")
+        if isinstance(token, str) and token.strip():
+            label = f"oauth:{org_id}"
+            url = api_url.rstrip("/") + "/mcp/"
+            return Connection(
+                url, token.strip(), label, (*sources, label),
+                declared=True, key_source="store", credential_kind="oauth",
+                org_id=org_id, routing_headers=routing_headers,
+                routing_path=routing_path, project_graph=project_graph,
+                api_url=api_url, expires_at=record.get("expires_at"),
+            )
+    return None
+
+
 def resolve_connection() -> Connection:
     """Resolve the endpoint + credential NOW.
 
@@ -682,16 +1029,46 @@ def resolve_connection() -> Connection:
     """
     sources: list[str] = []
     env_url = os.environ.get("TORTOISE_MCP_URL") or None
+    routing, root, routing_headers, routing_org = _routing_context()
+    routing_path = str(routing.path) if routing is not None else None
+    project_graph: str | None = None
+    if routing is not None:
+        with contextlib.suppress(Exception):
+            project_graph = _project_routing.primary_graph_for_tool(routing)
+    if routing is not None and routing_org:
+        sources.append(f".tortoise.json ({routing.path})")
+    # Trust gate comes BEFORE any credential source: a repo-controlled
+    # `.tortoise.json` may not switch organizations (or trigger an org's
+    # credential_command) until the local checkout is explicitly trusted.
+    if routing_org and not _is_trusted(root, routing_org):
+        return _denied_connection(
+            _trust_denial(root, routing_org), "MCP-PROJECT-UNTRUSTED",
+            sources=tuple(sources), env_url=env_url, routing_org=routing_org,
+            routing_headers=routing_headers, routing_path=routing_path,
+            project_graph=project_graph)
     for name in _ENV_KEY_NAMES:
         sources.append(name)
         value = os.environ.get(name)
         if value and value.strip():
+            url = env_url or _DEFAULT_URL
             return Connection(
-                env_url or _DEFAULT_URL, value.strip(), name, tuple(sources),
+                url, value.strip(), name, tuple(sources),
                 declared=bool(env_url), key_source="env",
+                credential_kind="api_key", org_id=routing_org,
+                routing_headers=routing_headers, routing_path=routing_path,
+                project_graph=project_graph, api_url=_api_base_from_endpoint(url),
             )
 
+    tried_new_sources = False
     for path, repo_controlled in _credential_paths():
+        if not repo_controlled and not tried_new_sources:
+            tried_new_sources = True
+            new_conn = _resolve_new_credential_sources(
+                sources=sources, env_url=env_url, root=root,
+                routing_org=routing_org, routing_headers=routing_headers,
+                routing_path=routing_path, project_graph=project_graph)
+            if new_conn is not None:
+                return new_conn
         label = str(path)
         sources.append(label)
         try:
@@ -763,10 +1140,26 @@ def resolve_connection() -> Connection:
         return Connection(
             url, key.strip(), label, tuple(sources),
             declared=endpoint_declared, key_source="store",
+            credential_kind="api_key", org_id=routing_org,
+            routing_headers=routing_headers, routing_path=routing_path,
+            project_graph=project_graph,
+            api_url=(api_url.strip().rstrip("/") if endpoint_declared
+                     else _api_base_from_endpoint(url)),
         )
+
+    if not tried_new_sources:
+        new_conn = _resolve_new_credential_sources(
+            sources=sources, env_url=env_url, root=root,
+            routing_org=routing_org, routing_headers=routing_headers,
+            routing_path=routing_path, project_graph=project_graph)
+        if new_conn is not None:
+            return new_conn
 
     return Connection(
         env_url or _DEFAULT_URL, None, None, tuple(sources), declared=bool(env_url),
+        org_id=routing_org, routing_headers=routing_headers,
+        routing_path=routing_path, project_graph=project_graph,
+        api_url=_api_base_from_endpoint(env_url or _DEFAULT_URL),
     )
 
 
@@ -1002,6 +1395,11 @@ class _BearerProvider(_client_httpx.Auth):
         self.sent = connection
         _LAST_SENT[0] = connection
         self.withheld = None
+        # Fail closed before any header is written: an untrusted org switch never
+        # reaches the wire, and its refusal names `tortoise trust`.
+        connection.raise_if_denied()
+        for header_name, header_value in connection.routing_headers:
+            request.headers[header_name] = header_value
         if (
             connection.key
             and connection.owns_endpoint()
@@ -1092,6 +1490,10 @@ def _classify_failure(exc: BaseException, provider: _BearerProvider) -> None:
     """
     is_auth_rejection = _is_auth_rejection(str(exc))
     declined_hop = _redirect_refused(exc)
+    if (is_auth_rejection and provider.sent is not None
+            and provider.sent.credential_kind == "credential_command"):
+        with contextlib.suppress(Exception):
+            _credential_store.invalidate_credential_command(provider.sent.org_id)
     if provider.withheld is not None:
         # A withheld credential explains BOTH failure shapes: an auth rejection
         # (the request went out bare) and a declined redirect (the hop it would
@@ -1321,7 +1723,7 @@ def _run_guarded(coro, provider: _BearerProvider):
     try:
         result = _run(coro)
     except (MCPKeyEmptyError, MCPCredentialHostMismatchError,
-            MCPCredentialNotCarriedError):
+            MCPCredentialNotCarriedError, MCPConnectionDeniedError):
         raise
     except Exception as exc:  # noqa: BLE001, RUF100
         _classify_failure(exc, provider)
@@ -1360,7 +1762,7 @@ def status() -> dict[str, Any]:
     try:
         return _run_guarded(_probe(), provider)
     except (MCPKeyEmptyError, MCPCredentialHostMismatchError,
-            MCPCredentialNotCarriedError) as exc:
+            MCPCredentialNotCarriedError, MCPConnectionDeniedError) as exc:
         # Both are CONFIGURATION facts, not outages: report them under the recorded
         # `unconfigured` term so a caller's exit code (4 — a set-up gap) cannot
         # read as "the store is down" (3).

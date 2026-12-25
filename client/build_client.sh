@@ -51,6 +51,9 @@ cp "$REPO_ROOT/tortoise/env_truthy.py" "$STAGE/tortoise/env_truthy.py"
 # helpers — stdlib-only so the thin client can ship them without engine deps.
 cp "$REPO_ROOT/tortoise/project_routing.py" "$STAGE/tortoise/project_routing.py"
 cp "$REPO_ROOT/tortoise/credential_store.py" "$STAGE/tortoise/credential_store.py"
+# #17318: OAuth CLI commands (login/logout/whoami/trust) — stdlib-only, shared
+# with the thin wheel so its helper surface ships with the client store.
+cp "$REPO_ROOT/tortoise/oauth_cli.py" "$STAGE/tortoise/oauth_cli.py"
 
 # Client-only shim files (checked into client/ — NOT copies of the engine's
 # __init__, which imports redislite).

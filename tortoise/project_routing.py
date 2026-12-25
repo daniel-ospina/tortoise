@@ -33,6 +33,19 @@ READ_GRAPHS_NONE = "__none__"
 
 ALLOWED_KEYS = frozenset({"org", "write_graph", "read_graphs"})
 
+#: Tools that must NOT advertise nor receive the per-call ``graph`` routing
+#: argument (#9340). Canonical here because this module ships in the thin
+#: ``tortoise-client`` wheel (stdlib-only) and the stdio bridge needs the set to
+#: decide graph injection; ``tortoise.tool_registry`` re-exports this same
+#: object as its ``GRAPH_ARGUMENT_EXCLUDED``.
+GRAPH_ARGUMENT_EXCLUDED: frozenset[str] = frozenset({
+    "tortoise_list_graphs",
+    "tortoise_graph_set_recording",
+    "tortoise_manage_sources",
+    "tortoise_onboarding_session_recording",
+    "tortoise_onboarding_github_index",
+})
+
 _MAX_GIT_FILE_BYTES = 8192
 _MAX_ROUTING_FILE_BYTES = 64 * 1024
 
