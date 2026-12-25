@@ -696,3 +696,117 @@ def test_r1_f5_cascade_queries_use_index_scan_not_label_scan(sdk):
         plan_sup,
     )
     assert "Node By Label Scan" not in plan_sup, (q_sup, params_sup, plan_sup)
+
+
+def test_r3_p2_operator_dedup_respects_canonical_semantics_across_backends_and_replay(tmp_path, monkeypatch):
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    inst = TortoiseSDK(
+        db_path=str(tmp_path / "r3p2.db"),
+        namespace="ns-17125-r3p2",
+        event_log_path=str(log_dir / "events.jsonl"),
+    )
+    try:
+        # 1. FalkorDB + replay + idempotent retry
+        a = inst.create_entity("event", "A", eventKind="decision", status="live")["node"]["id"]
+        b = inst.create_entity("event", "B", eventKind="decision", status="live")["node"]["id"]
+        hp_op = inst.link_entities("hasPart", a, b, operator=True, label="dependsOn")["id"]
+
+        idx_ab = {"A": [(a, "decision")], "B": [(b, "decision")]}
+        first = apply_relation_edges(
+            inst, [{"src": "A", "dst": "B", "predicate": "dependsOn"}], idx_ab,
+        )
+        assert first["written"] == 1
+        assert first["edges"][0]["created"] is True
+        dep_op = first["edges"][0]["operator_id"]
+        assert dep_op and dep_op != hp_op
+        assert {r["id"] for r in _decision_downstream_review(inst._get_proj(), b)} == {a}
+
+        retry = apply_relation_edges(
+            inst, [{"src": "A", "dst": "B", "predicate": "dependsOn"}], idx_ab,
+        )
+        assert retry["written"] == 1
+        assert retry["edges"][0]["created"] is False
+        assert retry["edges"][0]["operator_id"] == dep_op
+
+        inst._get_proj()._rebuild_all_replay(str(log_dir), confirm_destructive=True)
+        assert {r["id"] for r in _decision_downstream_review(inst._get_proj(), b)} == {a}
+        after_replay = apply_relation_edges(
+            inst, [{"src": "A", "dst": "B", "predicate": "dependsOn"}], idx_ab,
+        )
+        assert after_replay["edges"][0]["created"] is False
+        assert after_replay["edges"][0]["operator_id"] == dep_op
+
+        # 2. Legacy label fallback (absent semantics)
+        c = inst.create_entity("event", "C", eventKind="decision", status="live")["node"]["id"]
+        d = inst.create_entity("event", "D", eventKind="decision", status="live")["node"]["id"]
+        leg_op = inst._create_operator("coherence", c, [d], label="dependsOn", direction="<-")["id"]
+        assert inst._find_live_binary_operator(
+            "coherence", c, d, label="dependsOn", direction=None, semantics="dependsOn",
+        ) == leg_op
+
+        # 3. JSONL reconciliation (unprojected JSONL writes only)
+        e = inst.create_entity("event", "E", eventKind="decision", status="live")["node"]["id"]
+        f = inst.create_entity("event", "F", eventKind="decision", status="live")["node"]["id"]
+        hp_j = inst.link_entities("hasPart", e, f, operator=True, label="dependsOn")["id"]
+        g = inst._get_proj().g
+        g.query("MATCH (o:Point {id:$oid}) DETACH DELETE o", params={"oid": hp_j})
+        monkeypatch.setattr(inst, "_has_unprojected_jsonl_writes", lambda: True)
+        assert inst._find_live_binary_operator(
+            "coherence", e, f, label="dependsOn", direction=None, semantics="dependsOn",
+        ) is None
+
+        dep_j = inst.link_entities("dependsOn", e, f)["id"]
+        g.query("MATCH (o:Point {id:$oid}) DETACH DELETE o", params={"oid": dep_j})
+        assert inst._find_live_binary_operator(
+            "coherence", e, f, label="dependsOn", direction=None, semantics="dependsOn",
+        ) == dep_j
+
+        g.query("MATCH (o:Point {id:$oid}) DETACH DELETE o", params={"oid": leg_op})
+        assert inst._find_live_binary_operator(
+            "coherence", c, d, label="dependsOn", direction=None, semantics="dependsOn",
+        ) == leg_op
+
+        # 4. PostgreSQL branch (mocked _pg_record_scope / _scoped_pg_record)
+        monkeypatch.setattr(inst, "_pg_record_scope", lambda: ("org-1", "g-1"))
+
+        def _pg_rows(rows):
+            class _FakeCur:
+                def execute(self, *_args, **_kwargs):
+                    return None
+
+                def fetchall(self):
+                    return rows
+
+            @contextlib.contextmanager
+            def _ctx(_org_id):
+                yield None, _FakeCur()
+
+            return _ctx
+
+        both_rows = [
+            ("op_01", "coherence", "<-", "dependsOn", "live", False, {"semantics": "hasPart"}, 0, a),
+            ("op_01", "coherence", "<-", "dependsOn", "live", False, {"semantics": "hasPart"}, 1, b),
+            ("op_02", "coherence", "<-", "dependsOn", "live", False, {"semantics": "dependsOn"}, 0, a),
+            ("op_02", "coherence", "<-", "dependsOn", "live", False, {"semantics": "dependsOn"}, 1, b),
+        ]
+        monkeypatch.setattr(inst, "_scoped_pg_record", _pg_rows(both_rows))
+        assert inst._find_live_binary_operator(
+            "coherence", a, b, label="dependsOn", direction=None, semantics="dependsOn",
+        ) == "op_02"
+
+        monkeypatch.setattr(inst, "_scoped_pg_record", _pg_rows(both_rows[:2]))
+        assert inst._find_live_binary_operator(
+            "coherence", a, b, label="dependsOn", direction=None, semantics="dependsOn",
+        ) is None
+
+        legacy_pg_rows = [
+            ("op_03", "coherence", "<-", "dependsOn", "live", False, {}, 0, a),
+            ("op_03", "coherence", "<-", "dependsOn", "live", False, {}, 1, b),
+        ]
+        monkeypatch.setattr(inst, "_scoped_pg_record", _pg_rows(legacy_pg_rows))
+        assert inst._find_live_binary_operator(
+            "coherence", a, b, label="dependsOn", direction=None, semantics="dependsOn",
+        ) == "op_03"
+    finally:
+        inst.close()

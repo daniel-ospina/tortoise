@@ -52441,6 +52441,7 @@ class TortoiseSDK:
         """
         from tortoise.ep import MECHANISM_REL_TYPES as _MECHANISM_REL_TYPES
         from tortoise.live import _terminal_excluded
+        from tortoise.pack_registry import SEMANTICS_TRANSITION, SEMANTICS_VALUES
 
         if isinstance(op_type, str) and op_type.upper() == "COHERENCE":
             op_type = "coherence"
@@ -52449,6 +52450,28 @@ class TortoiseSDK:
         _canon = self._canonical_relation_spelling(label)
         if _canon:
             label = _canon
+
+        def _canon_semantics(value: Any) -> str | None:
+            if not isinstance(value, str):
+                return None
+            val = value.strip()
+            if not val:
+                return None
+            val = SEMANTICS_TRANSITION.get(val, val)
+            return val if val in SEMANTICS_VALUES else None
+
+        wanted_sem = _canon_semantics(semantics)
+
+        def _semantics_matches(stored_raw: Any) -> bool:
+            stored_str = stored_raw.strip() if isinstance(stored_raw, str) else ""
+            if stored_str:
+                if wanted_sem is None:
+                    return False
+                return _canon_semantics(stored_str) == wanted_sem
+            # Stored semantics absent/empty: preserve legacy label fallback.
+            if wanted_sem is None:
+                return True
+            return label is not None
 
         edge_rel = _MECHANISM_REL_TYPES.get(op_type, "hasPart")
         canonical_dir = self._effective_direction(op_type, direction, semantics, label=label)
@@ -52468,7 +52491,7 @@ class TortoiseSDK:
             import json as _json
 
             org_id, graph_id = pg_scope
-            pg_candidates: dict[str, tuple[str | None, str | None, str | None, list[tuple[int | None, str]]]] = {}
+            pg_candidates: dict[str, tuple[str | None, str | None, str | None, Any, list[tuple[int | None, str]]]] = {}
             with self._scoped_pg_record(org_id) as (_conn, cur):
                 cur.execute(
                     "SELECT p.node_key, p.op_type, p.direction, p.label, "
@@ -52511,15 +52534,19 @@ class TortoiseSDK:
                         stage_slot=props_dict.get("pipelineSlot"),
                     ):
                         continue
-                    rec = pg_candidates.setdefault(str(_oid), (_otype, _odir, _olabel, []))
-                    rec[3].append((_idx, str(_tgt)))
+                    rec = pg_candidates.setdefault(
+                        str(_oid), (_otype, _odir, _olabel, props_dict.get("semantics"), [])
+                    )
+                    rec[4].append((_idx, str(_tgt)))
             for _oid in sorted(pg_candidates):
-                _otype, _odir, _olabel, _slots = pg_candidates[_oid]
+                _otype, _odir, _olabel, _osem, _slots = pg_candidates[_oid]
                 if _otype != op_type or _odir not in allowed_dirs:
                     continue
                 if label is not None and _olabel != label:
                     continue
                 if label is None and _olabel is not None:
+                    continue
+                if not _semantics_matches(_osem):
                     continue
                 if (
                     len(_slots) == 2
@@ -52542,11 +52569,11 @@ class TortoiseSDK:
             f"OPTIONAL MATCH (o)-[all_r:{edge_rel}]->() "
             f"WITH o, count(all_r) AS n_edges "
             f"WHERE n_edges = 2 "
-            f"RETURN o.id "
+            f"RETURN o.id, o.semantics "
             f"ORDER BY o.id",
             params=params,
         ).result_set
-        cached_ids = [str(r[0]) for r in rows if r and r[0]]
+        cached_ids = [str(r[0]) for r in rows if r and r[0] and _semantics_matches(r[1])]
 
         if not (getattr(self, "_event_log_path", None) and self._has_unprojected_jsonl_writes()):
             return cached_ids[0] if cached_ids else None
@@ -52563,7 +52590,7 @@ class TortoiseSDK:
         point_state: dict[str, dict[str, Any]] = {}
         live_cached: set[str] = set(cached_ids)
         _op_fields = (
-            "is_operator", "op_type", "label", "direction",
+            "is_operator", "op_type", "label", "semantics", "direction",
             "status", "outdated", "isClosed", "pipelineSlot",
         )
         for raw_bytes in self._iter_journal_lines():
@@ -52695,6 +52722,8 @@ class TortoiseSDK:
                     state["label"] != label if label is not None else state["label"] is not None
                 ):
                     continue
+                if "semantics" in state and not _semantics_matches(state["semantics"]):
+                    continue
                 cached_edges = (state.get("rel_edges") or {}).get(edge_rel)
                 if cached_edges and not (cached_edges <= wanted_edges):
                     continue
@@ -52715,6 +52744,8 @@ class TortoiseSDK:
             if label is not None and st_label != label:
                 continue
             if label is None and st_label is not None:
+                continue
+            if not _semantics_matches(st.get("semantics")):
                 continue
             if is_terminal_status(
                 st.get("status"), bool(st.get("outdated")),
