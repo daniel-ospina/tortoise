@@ -6,13 +6,29 @@ in bounded, short-lived transactions so production reads/writes are never
 blocked, and optionally runs `VACUUM ANALYZE public.point` to refresh the
 visibility map for `idx_point_vector_coverage` Index-Only Scans.
 
+Operational note: when `idx_point_embedding_vec_hnsw` is attached on a memory-
+constrained Postgres instance, updating `search_tsv` on densely packed heap
+pages forces non-HOT tuple updates that re-insert every updated row into the
+HNSW graph (~500+ ms/row measured on a 256 MB shared_buffers host). Test with
+`--batch-size 10 --max-batches 1` first, and avoid large in-place sweeps while
+HNSW is attached on small instances (the bounded lexical RPCs already fall back
+to the expression GIN index for NULL `search_tsv` rows).
+
 Safe to re-run or interrupt at any time. Never prints DSNs or credentials.
 """
 from __future__ import annotations
 
+import sys
+
+if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard (#5128)
+    raise SystemExit(
+        f"tools/backfill_point_search_tsv.py requires Python >= 3.12 (got "
+        f"{sys.version_info[0]}.{sys.version_info[1]}) — run it as "
+        f"`uv run python tools/backfill_point_search_tsv.py`"
+    )
+
 import argparse
 import os
-import sys
 import time
 
 BACKFILL_BATCH_SQL = """
@@ -58,6 +74,7 @@ def run_backfill(
     max_batches: int = 0,
     sleep_ms: int = 50,
     statement_timeout_s: int = 30,
+    org_id: str | None = None,
     vacuum: bool = False,
     dry_run: bool = False,
 ) -> dict[str, int]:
@@ -69,9 +86,14 @@ def run_backfill(
     batches = 0
     t0 = time.monotonic()
 
+    def _scope_tx(cur) -> None:
+        if org_id:
+            cur.execute("SELECT set_config('app.current_org_id', %s, true)", (org_id,))
+
     with psycopg.connect(dsn, autocommit=False) as conn:
         with conn.cursor() as cur:
             cur.execute("SET LOCAL statement_timeout = '30s'")
+            _scope_tx(cur)
             cur.execute(COUNT_NULL_SQL)
             initial_nulls = int(cur.fetchone()[0])
         conn.commit()
@@ -86,6 +108,7 @@ def run_backfill(
             b_t0 = time.monotonic()
             with conn.cursor() as cur:
                 cur.execute(f"SET LOCAL statement_timeout = '{int(statement_timeout_s)}s'")
+                _scope_tx(cur)
                 cur.execute(BACKFILL_BATCH_SQL, (batch_size,))
                 updated = int(cur.rowcount or 0)
             conn.commit()
@@ -107,6 +130,7 @@ def run_backfill(
 
         with conn.cursor() as cur:
             cur.execute("SET LOCAL statement_timeout = '30s'")
+            _scope_tx(cur)
             cur.execute(COUNT_NULL_SQL)
             remaining = int(cur.fetchone()[0])
         conn.commit()
@@ -142,6 +166,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--sleep-ms", type=int, default=50, help="Pause between batches in ms")
     parser.add_argument("--statement-timeout-s", type=int, default=30, help="Per-batch statement_timeout in seconds")
     parser.add_argument("--dsn-env", default=None, help="Env var holding the Postgres DSN")
+    parser.add_argument("--org-id", default=None, help="Optional org_id for RLS-scoped app-role connections")
     parser.add_argument("--vacuum", action="store_true", help="Run VACUUM ANALYZE public.point after backfill")
     parser.add_argument("--dry-run", action="store_true", help="Only count NULL search_tsv rows")
     args = parser.parse_args(argv)
@@ -152,6 +177,7 @@ def main(argv: list[str] | None = None) -> int:
         max_batches=args.max_batches,
         sleep_ms=args.sleep_ms,
         statement_timeout_s=args.statement_timeout_s,
+        org_id=args.org_id,
         vacuum=args.vacuum,
         dry_run=args.dry_run,
     )

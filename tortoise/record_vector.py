@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import math
 import os
 import threading
 import time
@@ -96,6 +97,7 @@ __all__ = [
     "mirror_required",
     "mirror_verdict",
     "reset_coverage_cache",
+    "score_record_dense_similarity",
     "searcher",
 ]
 
@@ -2352,6 +2354,182 @@ def _folded_terminal_keys(conn: Any, cur: Any, scope: _Scope, entity_type: str,
         if has_vector.get(node.key):
             available += 1
     return keys, available
+
+
+def _folded_props_for_ids(
+    conn: Any,
+    cur: Any,
+    scope: _Scope,
+    entity_type: str,
+    ids: Sequence[str],
+) -> dict[str, dict] | None:
+    """Fold lifecycle properties for a bounded set of ``object``/``subject`` IDs.
+
+    Unlike :func:`_folded_terminal_keys` (which prefetches the entire label up
+    to ``_FOLDED_PREFETCH_ROW_BUDGET`` so it can build a full exclusion list),
+    cold hit hydration already holds the exact candidate IDs (<= page limit).
+    Querying via ``t.node_key = ANY(%s)`` hits ``object_pkey`` / ``subject_pkey``
+    (both tables enforce ``chk_*_node_key_is_contract_key``: ``node_key = id``)
+    and replays lifecycle events only for those targets, avoiding both the
+    full-label prefetch and false ``Lifecycle fold over budget`` declines on
+    large (>10k object) graphs.
+    """
+    from .cache_projection import (
+        LifecycleEventStreamTruncated,
+        apply_event_stream_folds,
+        node_from_row,
+        read_lifecycle_events,
+    )
+
+    wanted = [i for i in dict.fromkeys(ids) if isinstance(i, str) and i]
+    if not wanted:
+        return {}
+    if len(wanted) > _FOLDED_PREFETCH_ROW_BUDGET:
+        return None
+
+    label = entity_type.capitalize()
+    table, id_column = LABEL_SERVED[entity_type][0], LABEL_SERVED[entity_type][1]
+    cur.execute(
+        f"SELECT {_fold_prefetch_select(table)} "
+        f"FROM public.{table} AS t "
+        f"WHERE t.org_id = %s AND t.graph_id = %s "
+        f"  AND t.node_key = ANY(%s) "
+        f"  AND t.{id_column} IS NOT NULL AND t.{id_column} <> ''",
+        (scope.org_id, scope.graph_id, wanted),
+    )
+    rows = _rows_as_dicts(cur)
+    if not rows:
+        return {}
+    wanted_set = set(wanted)
+    rows = [row for row in rows if row.get(id_column) in wanted_set]
+    if not rows:
+        return {}
+    target_ids = [row[id_column] for row in rows if isinstance(row.get(id_column), str) and row[id_column]]
+    targets = ([row.get("name") for row in rows
+                if isinstance(row.get("name"), str) and row.get("name")]
+               if label == "Object" else None)
+    nodes = [node_from_row(label, row) for row in rows]
+    try:
+        events = read_lifecycle_events(
+            conn,
+            org_id=scope.org_id,
+            graph_id=scope.graph_id,
+            targets=targets or None,
+            target_ids=target_ids or None,
+            limit=_FOLDED_PREFETCH_EVENT_BUDGET + 1,
+        )
+    except LifecycleEventStreamTruncated:
+        return None
+    folded = apply_event_stream_folds(nodes, events)
+    return {node.key: node.props for node in folded if node.key in wanted_set}
+
+
+def score_record_dense_similarity(
+    entity_type: str,
+    ids: Sequence[str],
+    query_vec: Sequence[float],
+    *,
+    carried: tuple[str, str] | None = None,
+    record_dsn: str | None = None,
+    timeout_ms: int | None = None,
+) -> dict[str, float]:
+    """Compute exact dense cosine similarity from Postgres ``embedding_vec`` (#17348).
+
+    Backfills FTS-only survivors whose FalkorDB node carries no ``embedding``
+    property (e.g. ``:Event`` rows and retired-mirror ``:Point``/``:Object``
+    rows whose vectors live in Postgres). Queries strictly by the tenant-scoped
+    primary key ``(org_id, graph_id, node_key)`` under RLS and fails open to
+    ``{}`` when the record is unconfigured, unscoped, or unavailable.
+    """
+    if entity_type not in ("point", "object", "event") or not ids or not query_vec:
+        return {}
+    wanted = [str(i) for i in dict.fromkeys(ids) if isinstance(i, str) and i]
+    if not wanted:
+        return {}
+    try:
+        qvec = [float(x) for x in query_vec]
+    except (TypeError, ValueError):
+        return {}
+    if not qvec or not all(math.isfinite(v) for v in qvec):
+        return {}
+
+    from .record_writer import record_dsn as _resolve_record_dsn
+
+    dsn = record_dsn if record_dsn is not None else _resolve_record_dsn()
+    if not dsn:
+        return {}
+    scope = _resolve_scope(carried)
+    if scope is None:
+        return {}
+
+    from .record_projection import scope_connection
+    from .record_serve import open_record
+
+    literal = "[" + ",".join(repr(v) for v in qvec) + "]"
+    bounded_ms = (
+        min(max(int(timeout_ms), 50), 500)
+        if timeout_ms is not None
+        else 400
+    )
+    wanted_set = set(wanted)
+    try:
+        with contextlib.closing(
+            open_record(dsn, statement_timeout_ms=bounded_ms)
+        ) as conn:
+            cur = scope_connection(conn, scope.org_id)
+            if entity_type == "point":
+                cur.execute(
+                    "SELECT t.node_key, (t.embedding_vec <=> %s::public.vector) AS dist "
+                    "FROM public.point AS t "
+                    "WHERE t.org_id = %s AND t.graph_id = %s "
+                    "  AND t.node_key = ANY(%s) AND t.embedding_vec IS NOT NULL",
+                    (literal, scope.org_id, scope.graph_id, wanted),
+                )
+            elif entity_type == "object":
+                cur.execute(
+                    "SELECT coalesce(t.id, t.node_key), "
+                    "       (t.embedding_vec <=> %s::public.vector) AS dist "
+                    "FROM public.object AS t "
+                    "WHERE t.org_id = %s AND t.graph_id = %s "
+                    "  AND t.node_key = ANY(%s) AND t.embedding_vec IS NOT NULL",
+                    (literal, scope.org_id, scope.graph_id, wanted),
+                )
+            else:
+                cur.execute(
+                    "SELECT coalesce(t.event_id, t.node_key), "
+                    "       (t.embedding_vec <=> %s::public.vector) AS dist "
+                    "FROM public.event AS t "
+                    "WHERE t.org_id = %s AND t.graph_id = %s "
+                    "  AND t.node_key = ANY(%s) AND t.embedding_vec IS NOT NULL",
+                    (literal, scope.org_id, scope.graph_id, wanted),
+                )
+            rows = cur.fetchall()
+    except Exception:  # noqa: BLE001, RUF100 — fail open; dense backfill must never break search
+        logging.getLogger(LOG_NAME).debug(
+            "score_record_dense_similarity skipped (%s)",
+            entity_type,
+            exc_info=True,
+        )
+        return {}
+
+    out: dict[str, float] = {}
+    for row in rows or ():
+        if not row or row[0] is None or row[1] is None:
+            continue
+        eid = str(row[0])
+        if eid not in wanted_set:
+            continue
+        try:
+            dist = float(row[1])
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(dist):
+            continue
+        sim = max(0.0, min(1.0, 1.0 - dist))
+        prev = out.get(eid)
+        if prev is None or sim > prev:
+            out[eid] = sim
+    return out
 
 
 class _FoldedArmBudget:
