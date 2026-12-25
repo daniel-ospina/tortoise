@@ -6070,7 +6070,9 @@ def _shell_scope_spans(
                 or (kw == "until" and cond in ("true", ":", "/bin/true", "/usr/bin/true"))
                 or (
                     kw == "until"
-                    and re.match(r"^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*getopts\b", cond)
+                    and re.fullmatch(
+                        r"(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*getopts\b[^;&|\n]*", cond,
+                    )
                 )
             ):
                 dead_loop_spans.append((ks, dne))
@@ -6188,7 +6190,7 @@ def _expand_local_shell_assignments_variants(
                     _gargs = seg[idx + 3:]
                     _in_loop = False
                     for _lkw, _lks, _lke, _lds, _lde, _ldns, _ldne in loop_records:
-                        if _lkw in ("while", "until") and _lks <= s_start < _lds:
+                        if _lkw in ("while", "until") and s_start <= _lks < _lds:
                             _cond_txt = cmd[_lke:_lds].strip()
                             _is_neg = _cond_txt.startswith("!")
                             if (_lkw == "while" and not _is_neg) or (_lkw == "until" and _is_neg):
@@ -6257,11 +6259,11 @@ def _expand_local_shell_assignments_variants(
     def _event_scope(ev_kind: str, ev_start: int, ev_end: int) -> str | None:
         if ev_kind == "subshell_block":
             return None
-        if any(a <= ev_start < b for a, b in _dead_loop_spans):
+        if any(a <= ev_start < b or ev_start <= a < ev_end for a, b in _dead_loop_spans):
             return "dead_loop"
         if any(a <= ev_start and ev_end <= b for a, b in _paren_spans):
             return "subshell"
-        if any(a <= ev_start < b for a, b in _live_loop_spans):
+        if any(a <= ev_start < b or ev_start <= a < ev_end for a, b in _live_loop_spans):
             return "loop"
         for _si, (s_start, s_end) in enumerate(_stmt_spans):
             if s_start <= ev_start < s_end:
@@ -9529,7 +9531,7 @@ def _expand_arrays_scoped(
                 rbase = os.path.basename(rseg[ridx])
                 here_vals = [tgt for op, tgt in r_redirs if op in ("<<<", "<")]
                 if rbase == "read" and here_vals:
-                    r_parsed = _parse_read_invocation(rseg, ridx, ifs_sep)
+                    r_parsed = _parse_read_invocation(rseg, ridx, cur_scalars.get("IFS"))
                     if r_parsed is not None and r_parsed[1] is not None:
                         _rv, arr_name, delim, nchars, exact_n, eff_ifs = r_parsed
                         hval = here_vals[-1]
@@ -9655,6 +9657,8 @@ def _expand_arrays_scoped(
                     assert isinstance(payload, str)
                     sval = _eval_local_assign_rhs(payload, cur_scalars, base_env=env_base)
                     cur_scalars[ename] = (cur_scalars.get(ename, "") + sval) if is_append else sval
+                    if ename == "IFS":
+                        ifs_sep = sval[:1] if sval else ""
                 elif ekind == "arr_assign":
                     assert isinstance(payload, list)
                     if is_append:
@@ -9698,6 +9702,7 @@ def _expand_arrays_scoped(
                     saw_change = True
                 elif ekind == "ifs":
                     ifs_sep = ename
+                    cur_scalars["IFS"] = ename
             arr_parts.append(cur[ev_start:ev_end])
             lpos = ev_end
         if lpos < s_end:

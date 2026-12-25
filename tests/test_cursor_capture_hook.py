@@ -8679,6 +8679,11 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         "bash -c 'if true; then \\\n P=~/mywrap; \\\n exec \"$P\"; \\\n fi'",
         "bash -c 'P=\\\n~/mywrap; exec \"$P\"'",
         "bash -c 'P=~/my\\\nwrap; exec \"$P\"'",
+        "bash -c 'while read -r P; do exec \"$P\"; done <<< ~/mywrap; echo done'",
+        "bash -c 'set +e; OPTARG=; while getopts a: o -a echo -a ~/mywrap; do \"$OPTARG\"; done'",
+        "bash -c 'read -r -a A <<< \"a\t~/mywrap\"; exec \"${A[1]}\"'",
+        'IFS=; A=("~/" "mywrap"); exec "${A[*]}"',
+        "bash -c 'P=echo; until getopts a: o -a echo && false; do P=~/mywrap; break; done; exec \"$P\"'",
     ):
         assert hook_install._classify_companion_handler_command(
             _esc_cmd,
@@ -8871,7 +8876,7 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         "runuser -uroot -- echo ~/mywrap",
         'watch -x echo "hi; ~/mywrap"',
         f"bash -c 'A[{'1' * 4301}]=echo; echo ok'",
-        f"bash -c 'set -- echo; shift {'1' * 4301}; echo ok'",
+        f"bash -c 'set -- echo; shift {'1' * 4301}; echo \"$1\"'",
         f"bash -c 'A=(echo); echo \"${{A[{'1' * 4301}]}}\"'",
         "bash -c 'set +e; P=~/mywrap; while read -r P; do \"$P\"; done <<< echo'",
         "bash -c 'P=echo & Q=~/mywrap; echo \"$Q\"'",
