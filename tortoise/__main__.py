@@ -11511,13 +11511,11 @@ def _resolve_destination_credential(destination, *, default_api_key: str | None 
                 expires_at = (record.get("expires_at")
                               if isinstance(record, dict) else None)
                 fresh = False
-                if expires_at is None:
-                    fresh = True
-                else:
-                    try:
-                        fresh = float(expires_at) > time.time() + 60.0
-                    except (TypeError, ValueError):
-                        fresh = False
+                try:
+                    fresh = (expires_at is not None
+                             and float(expires_at) > time.time() + 60.0)
+                except (TypeError, ValueError):
+                    fresh = False
                 if fresh and _fingerprint_allows(token.strip()):
                     return token.strip()
         except Exception:

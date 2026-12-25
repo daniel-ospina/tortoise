@@ -537,7 +537,8 @@ def test_destination_credentials_are_scoped_per_endpoint_and_org(monkeypatch):
     monkeypatch.setattr(
         credential_store, "load_oauth_token",
         lambda endpoint, org_id, **kw: (
-            {"access_token": tokens[(endpoint, org_id)]}
+            {"access_token": tokens[(endpoint, org_id)],
+             "expires_at": time.time() + 3600}
             if (endpoint, org_id) in tokens else None))
     monkeypatch.setattr(
         credential_store, "resolve_credential_command",
@@ -673,8 +674,10 @@ def test_inferred_org_destination_requires_matching_credential_fingerprint(monke
         dest, default_api_key="key-K2", default_api_url="https://api.example.test",
         config={"org_id": ORG_A}) is None
     # Nor an OAuth token for the same org.
-    monkeypatch.setattr(credential_store, "load_oauth_token",
-                        lambda endpoint, org_id, **kw: {"access_token": "tok-K2"})
+    monkeypatch.setattr(
+        credential_store, "load_oauth_token",
+        lambda endpoint, org_id, **kw: {
+            "access_token": "tok-K2", "expires_at": time.time() + 3600})
     assert cli._resolve_destination_credential(
         dest, config={"org_id": ORG_A}) is None
     # A missing fingerprint holds rather than adopting any credential.

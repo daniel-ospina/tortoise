@@ -3128,7 +3128,9 @@ def test_store_sync_second_sweep_without_default_key_is_not_no_credential(
                      "org_id": "org_a", "graph_id": "g_a"}))
     monkeypatch.setattr(
         credential_store, "load_oauth_token",
-        lambda endpoint, org_id, **kw: {"access_token": "tok-A"})
+        lambda endpoint, org_id, **kw: {
+            "access_token": "tok-A",
+            "expires_at": __import__("time").time() + 3600})
     monkeypatch.setattr(credential_store, "resolve_credential_command",
                         lambda org_id=None, **kw: None)
     monkeypatch.setattr(
