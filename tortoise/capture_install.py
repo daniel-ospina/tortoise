@@ -5246,10 +5246,13 @@ def _remove_layout_seam(harness: str, root: Path, *,
         return found, None
 
     lock_stack = contextlib.ExitStack()
-    if not dry_run and layout.companion is not None:
+    if layout.companion is not None:
+        # Read-only validation: a dry run must refuse on the same bad target
+        # lock (symlink/hardlink/FIFO/dir) the live run refuses on.
         target_locks, tlock_err = _collect_remove_target_locks()
         if tlock_err is not None:
             return InstallResult(harness, error=f"Refusing: {tlock_err}")
+    if not dry_run and layout.companion is not None:
         acquired_target_keys: set[
             tuple[int, int, int, tuple[str, ...]] | tuple[int, str]
         ] = set()

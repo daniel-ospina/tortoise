@@ -7777,6 +7777,71 @@ def _find_command_can_execute_script(
     return False
 
 
+def _command_substitution_texts(text: str) -> list[str]:
+    """Extract inner texts of ``$(...)`` and backtick command substitutions."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch == "`":
+            end = text.find("`", i + 1)
+            if end == -1:
+                out.append(text[i + 1:])
+                break
+            out.append(text[i + 1:end])
+            i = end + 1
+            continue
+        if ch == "$" and i + 1 < n and text[i + 1] == "(":
+            if i + 2 < n and text[i + 2] == "(":
+                j = i + 3
+                depth = 2
+                while j < n and depth > 0:
+                    if text[j] == "(":
+                        depth += 1
+                    elif text[j] == ")":
+                        depth -= 1
+                    j += 1
+                out.append(text[i + 3:max(i + 3, j - 2)])
+                i = j
+                continue
+            j = i + 2
+            depth = 1
+            while j < n and depth > 0:
+                if text[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if text[j] == "(":
+                    depth += 1
+                elif text[j] == ")":
+                    depth -= 1
+                j += 1
+            out.append(text[i + 2:max(i + 2, j - 1)])
+            i = j
+            continue
+        if ch in "<>" and i + 1 < n and text[i + 1] == "(":
+            # Bash process substitution `<(cmd)` / `>(cmd)`.
+            j = i + 2
+            depth = 1
+            while j < n and depth > 0:
+                if text[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if text[j] == "(":
+                    depth += 1
+                elif text[j] == ")":
+                    depth -= 1
+                j += 1
+            out.append(text[i + 2:max(i + 2, j - 1)])
+            i = j
+            continue
+        i += 1
+    return out
+
+
 def _decode_ansi_c(text: str) -> str:
     """Best-effort decode of unquoted shell ``$'...'`` ANSI-C quoted segments."""
     out: list[str] = []
@@ -8173,6 +8238,19 @@ def _has_dynamic_shell_script_ref(
             decoded_all = _decode_ansi_c_all(stdin_src)
             if decoded_all != stdin_src and _ansic_has_script_evidence(decoded_all):
                 return True
+    # Command/process substitution can reassemble the script path across
+    # quoted words (`bash "$(printf '%s%s' "$HOME/.cursor/hooks/tortoise-" session-end.sh)"`).
+    for text in expanded_cmds:
+        for sub_text in _command_substitution_texts(text):
+            _sub_words = _shell_split_fragments(sub_text)
+            for _joined in (
+                sub_text,
+                "".join(_sub_words),
+                "/".join(_sub_words),
+                " ".join(_sub_words),
+            ):
+                if _ansic_has_script_evidence(_joined):
+                    return True
     # External symlink aliases invoked in executable position via PATH
     # (e.g. ``PATH="$HOME:/usr/bin" exec wrapper.sh`` where
     # ``wrapper.sh -> ~/.cursor/hooks/tortoise-session-end.sh``).
@@ -10487,6 +10565,13 @@ def _companion_settings_findings(
     assert companion is not None
     comp_path = companion.registration_path(companion_root)
     findings: list[Finding] = []
+    _tlock_path, _tlock_err = _resolve_companion_target_lock_path(
+        companion_root, create=False,
+    )
+    if _tlock_err is not None:
+        findings.append(Finding(
+            "not-a-regular-file", _tlock_err, blocking=True, source="companion",
+        ))
     overlap_home = (
         home if home is not None else _real_home_for_companion_root(layout, root)
     )

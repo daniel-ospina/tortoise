@@ -5945,6 +5945,12 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
          "printf '%s%s\\\\n' ~/.cursor/hooks/tortoise- session-end.sh | sh", None),
         ("printf-split-leaf-dash",
          "printf '%s-%s\\\\n' ~/.cursor/hooks/tortoise-session end.sh | sh", None),
+        ("cmdsub-reassembly",
+         "bash \"$(printf '%s%s' '$HOME/.cursor/hooks/tortoise-' session-end.sh)\"",
+         None),
+        ("procsub-reassembly",
+         "bash <(printf '%s%s' '$HOME/.cursor/hooks/tortoise-' session-end.sh)",
+         None),
         ("find-pipe-xargs",
          "find ~/.cursor/hooks -type f -name tortoise-session-end.sh | xargs sh",
          None),
@@ -8379,6 +8385,25 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
     monkeypatch.delenv("GROK_HOME", raising=False)
     assert remove_capture("cursor", home=h_sy, include_inject=True).ok
     assert not (outside_sy / ".tortoise-hooks.lock").exists()
+
+    # Round-12: a bad per-companion target lock is reported by detect and
+    # refused by dry-run removal like the live run.
+    h_tl = tmp_path / "r12-target-lock"
+    h_tl.mkdir()
+    monkeypatch.setenv("HOME", str(h_tl))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_tl).ok
+    tlock_tl = h_tl / ".grok" / hook_install.COMPANION_TARGET_LOCK_NAME
+    tlock_tl.unlink(missing_ok=True)
+    tlock_tl.symlink_to(h_tl / "target-file")
+    assert any(
+        f.blocking and f.source == "companion"
+        for f in hook_install.detect_install(h_tl / ".cursor", "cursor", home=h_tl)
+    )
+    dry_tl = remove_capture("cursor", home=h_tl, dry_run=True, include_inject=True)
+    assert not dry_tl.ok, dry_tl
+    assert not remove_capture("cursor", home=h_tl, include_inject=True).ok
+    tlock_tl.unlink()
 
     # Round-10 #1 (P1): case-variant GROK_HOME must deduplicate lock keys
     # instead of self-deadlocking on case-insensitive macOS filesystems.
