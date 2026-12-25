@@ -809,7 +809,7 @@ def test_a_dry_run_never_overwrites_a_real_failure(tmp_path, monkeypatch):
 
 def _spool_fixture(monkeypatch, tmp_path, session_ids=("sess-live", "sess-dead")):
     """A real spool under tmp_path with one entry per session id."""
-    from tortoise.capture_spool import Snapshot, write_spool_entry
+    from tortoise.capture_spool import Snapshot, key_fingerprint, write_spool_entry
 
     root = tmp_path / "spool"
     monkeypatch.setenv("TORTOISE_CAPTURE_SPOOL_DIR", str(root))
@@ -822,6 +822,7 @@ def _spool_fixture(monkeypatch, tmp_path, session_ids=("sess-live", "sess-dead")
             machine_id="m" * 64,
             harness="pi",
             destination={"endpoint": "https://api.example", "org_id": None, "graph_id": None},
+            credential_fingerprint=key_fingerprint("k"),
         ))
     return root
 

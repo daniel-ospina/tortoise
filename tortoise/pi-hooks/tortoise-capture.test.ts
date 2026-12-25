@@ -117,6 +117,7 @@ import {
   writeCaptureStatus,
   readDrainClaim,
   readDiscards,
+  keyFingerprint,
   readSpoolEntry,
   readSpoolTurns,
   resolveConfig,
@@ -2627,7 +2628,10 @@ function statusFetch(status: number, detail?: string | Record<string, unknown>) 
 }
 
 function snapshot(sessionId: string, turns = SPOOL_TURNS, source = "s.jsonl") {
-  return { sessionId, turns, source, machineId: deriveMachineId(), destination: TEST_DEST };
+  return {
+    sessionId, turns, source, machineId: deriveMachineId(), destination: TEST_DEST,
+    credentialFingerprint: keyFingerprint("tt_test"),
+  };
 }
 
 // ── (1) Interrupted mid-conversation → filed on the next opportunity ───────
@@ -11743,6 +11747,7 @@ test("#16627 review: a torn-log repair keeps the delivered stamp and does not re
     clientCapturedAt: 1700000010,
     clientCapturedAtSource: "cli_observed",
     destination: TEST_DEST,
+    credentialFingerprint: keyFingerprint("tt_test"),
   };
   writeSpoolEntry(spool, snap);
   const server = recordingServer();

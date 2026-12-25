@@ -452,6 +452,9 @@ class Snapshot:
     # spool time so a later drain from another repo cannot misroute this capture.
     # Secrets are NEVER part of this metadata.
     destination: dict | None = None
+    #: #17320: SHA-256 fingerprint of the capture credential, stored only for
+    #: org-unbound destinations so a replay under a different key is held.
+    credential_fingerprint: str | None = None
 
 
 @dataclass
@@ -1115,6 +1118,13 @@ def _safe_destination_value(value: object) -> str | None:
     if "," in v:
         return None
     return v
+
+
+def key_fingerprint(api_key: str | None) -> str | None:
+    """One-way fingerprint of a capture credential (never the secret itself)."""
+    if not isinstance(api_key, str) or not api_key.strip():
+        return None
+    return hashlib.sha256(api_key.encode("utf-8")).hexdigest()
 
 
 def normalize_destination(value: object) -> dict | None:
@@ -3781,6 +3791,12 @@ def write_spool_entry(
 
     prior, prior_state = _read_prior_meta(root, snapshot.session_id)
     _prior_dest = _meta_destination(prior) if prior is not None else None
+    _prior_fp = ((prior or {}).get("credential_fingerprint")
+                 if isinstance((prior or {}).get("credential_fingerprint"), str)
+                 else None)
+    _snap_fp = getattr(snapshot, "credential_fingerprint", None)
+    if not isinstance(_snap_fp, str) or not _snap_fp.strip():
+        _snap_fp = None
     if _prior_dest is not None:
         destination = _prior_dest
         if _snap_dest is not None and destination_key(_snap_dest) != destination_key(destination):
@@ -3794,8 +3810,23 @@ def write_spool_entry(
             }))
             return {"written": False, "bytes": _entry_bytes(root, snapshot.session_id),
                     "discards": discards}
+        if (destination.get("org_id") is None and _prior_fp and _snap_fp
+                and _prior_fp != _snap_fp):
+            discards.append(_record_refusal(root, {
+                "session_id": snapshot.session_id,
+                "capture_key": capture_key(snapshot.session_id, snapshot.turns, _snap_dest),
+                "reason": "destination_mismatch",
+                "retained": True,
+                "detail": ("this session is already frozen to a different capture "
+                           "credential; refusing to reassign it"),
+            }))
+            return {"written": False, "bytes": _entry_bytes(root, snapshot.session_id),
+                    "discards": discards}
     else:
         destination = _snap_dest
+    _frozen_fp = None
+    if destination is not None and destination.get("org_id") is None:
+        _frozen_fp = _prior_fp or _snap_fp
     # #12487: `prior is None` has TWO causes and only one of them is safe to
     # treat as a fresh session. When the meta is UNUSABLE the turn log is still
     # addressable — its path comes from the CALLER's session id, not from the
@@ -4100,6 +4131,8 @@ def write_spool_entry(
         "next_attempt_at_ms": _carried_window(prior or {}),
     }
     _write_destination_fields(meta, destination)
+    if _frozen_fp:
+        meta["credential_fingerprint"] = _frozen_fp
     # #12379: the "extraction outcome was never recorded" marker is STICKY.
     # Carried forward across snapshots like the backoff above, because a growing
     # session rewrites this meta on EVERY turn and the state it describes is not
@@ -6501,11 +6534,18 @@ def _flush_claimed(
                 continue
             key = destination_key(dest)
             assert key is not None
-            if key not in groups:
-                groups[key] = []
-                group_dest[key] = dest
-            groups[key].append(meta)
-            plan.append((meta, key))
+            fp = (meta.get("credential_fingerprint")
+                  if isinstance(meta.get("credential_fingerprint"), str)
+                  else None)
+            group_key = (key, fp if dest.get("org_id") is None else None)
+            if group_key not in groups:
+                groups[group_key] = []
+                dest_for_resolver = dict(dest)
+                if group_key[1]:
+                    dest_for_resolver["_credential_fingerprint"] = group_key[1]
+                group_dest[group_key] = dest_for_resolver
+            groups[group_key].append(meta)
+            plan.append((meta, group_key))
         resolved_by_key: dict[tuple, tuple[dict, PostFn] | None] = {}
         for key, group_metas in groups.items():
             dest = group_dest[key]

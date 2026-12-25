@@ -2119,6 +2119,9 @@ export interface SpoolMeta {
   endpoint?: string;
   org_id?: string | null;
   graph_id?: string | null;
+  /** #17320: SHA-256 fingerprint of the capture credential, stored only for
+   *  org-unbound destinations so a replay under another key is held. */
+  credential_fingerprint?: string;
   /** #16006: set during Phase 1 of a non-append replacement before writing the
    *  new turn log; cleared once Phase 3 commits meta.json (or on CAS filing). */
   pending_digest?: string;
@@ -2164,6 +2167,7 @@ export interface SpoolSnapshot {
   clientCapturedAt?: number;
   clientCapturedAtSource?: string;
   destination?: SpoolDestination;
+  credentialFingerprint?: string;
 }
 
 export interface SpoolBounds {
@@ -2505,6 +2509,12 @@ function destinationKey(dest: SpoolDestination | undefined): string | undefined 
  *  of the entry's identity (dedup/headers), not of the credential's scope: a
  *  shared spool drained from another repo in the same org may carry a different
  *  (or absent) graph and still resolve the same credential. */
+/** #17320: one-way fingerprint of a capture credential (never the secret). */
+export function keyFingerprint(apiKey: string | undefined): string | undefined {
+  if (typeof apiKey !== "string" || !apiKey.trim()) return undefined;
+  return createHash("sha256").update(apiKey, "utf8").digest("hex");
+}
+
 function sameCredentialScope(a: SpoolDestination, b: SpoolDestination): boolean {
   return a.endpoint === b.endpoint && (a.org_id ?? null) === (b.org_id ?? null);
 }
@@ -3859,6 +3869,10 @@ export function writeSpoolEntry(
   const prior = priorRead.meta;
   const priorDest = metaDestination(prior);
   let destination: SpoolDestination | undefined;
+  const priorFp = typeof prior?.credential_fingerprint === "string" && prior.credential_fingerprint
+    ? prior.credential_fingerprint : undefined;
+  const snapFp = typeof snapshot.credentialFingerprint === "string" && snapshot.credentialFingerprint
+    ? snapshot.credentialFingerprint : undefined;
   if (priorDest) {
     destination = priorDest;
     if (snapDest && destinationKey(snapDest) !== destinationKey(priorDest)) {
@@ -3873,9 +3887,24 @@ export function writeSpoolEntry(
       );
       return { written: false, bytes: spoolEntryBytes(dir, snapshot.sessionId), discards };
     }
+    if ((priorDest.org_id === null || priorDest.org_id === undefined)
+        && priorFp && snapFp && priorFp !== snapFp) {
+      discards.push(
+        recordRefusal(dir, {
+          session_id: snapshot.sessionId,
+          capture_key: captureKey(snapshot.sessionId, snapshot.turns, snapDest),
+          reason: "destination_mismatch",
+          retained: true,
+          detail: "this session is already frozen to a different capture credential; refusing to reassign it",
+        }),
+      );
+      return { written: false, bytes: spoolEntryBytes(dir, snapshot.sessionId), discards };
+    }
   } else {
     destination = snapDest;
   }
+  const frozenFp = destination && (destination.org_id === null || destination.org_id === undefined)
+    ? (priorFp ?? snapFp) : undefined;
   // ⛔ AN ABSENT META IS NOT AN EMPTY ENTRY (#14347 review, cycle 3, finding 3).
   // This function writes the LOG first and the meta second, and `discardEntry`
   // unlinks the meta first — so an ENOSPC (the normal condition on the box this
@@ -4179,6 +4208,7 @@ export function writeSpoolEntry(
           graph_id: destination.graph_id ?? null,
         }
       : {}),
+    ...(frozenFp ? { credential_fingerprint: frozenFp } : {}),
     created_at: prior?.created_at ?? now,
     updated_at: now,
     turns_count: snapshot.turns.length,
@@ -6436,6 +6466,15 @@ async function flushSpoolPass(
       if (!cfgDest || !sameCredentialScope(metaDest, cfgDest)) {
         summary.heldUnresolvedCredential = (summary.heldUnresolvedCredential ?? 0) + 1;
         continue;
+      }
+      if (metaDest.org_id === null || metaDest.org_id === undefined) {
+        const metaFp = typeof meta.credential_fingerprint === "string" && meta.credential_fingerprint
+          ? meta.credential_fingerprint : undefined;
+        const cfgFp = cfg.apiKey ? keyFingerprint(cfg.apiKey) : undefined;
+        if (!metaFp || !cfgFp || metaFp !== cfgFp) {
+          summary.heldUnresolvedCredential = (summary.heldUnresolvedCredential ?? 0) + 1;
+          continue;
+        }
       }
       effectiveCfg = {
         ...cfg,
@@ -9669,6 +9708,7 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
           // unit the floor compares in (`Date.now()` is ms; do not pass it raw).
           clientCapturedAt: Date.now() / 1000,
           ...(cfg.destination ? { destination: cfg.destination } : {}),
+          ...(cfg.apiKey ? { credentialFingerprint: keyFingerprint(cfg.apiKey) } : {}),
         },
         bounds,
       );

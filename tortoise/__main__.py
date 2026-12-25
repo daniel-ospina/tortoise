@@ -11476,9 +11476,16 @@ def _resolve_destination_credential(destination, *, default_api_key: str | None 
         _same_endpoint(endpoint, default_api_url) is True
     ):
         if org_id is None:
-            # An org-unbound destination has no proof it belongs to the
-            # current credential's org, so it is held once an org is known.
-            return default_api_key if cfg_org is None and current_org is None else None
+            # An org-unbound destination has no org proof: it replays only under
+            # the SAME capture credential, otherwise it is held.
+            if cfg_org is not None or current_org is not None:
+                return None
+            from tortoise.capture_spool import key_fingerprint
+            frozen_fp = (destination.get("_credential_fingerprint")
+                         if isinstance(destination, dict) else None)
+            if frozen_fp and frozen_fp == key_fingerprint(default_api_key):
+                return default_api_key
+            return None
         if cfg_org is not None:
             if org_id == cfg_org:
                 return default_api_key
@@ -11707,7 +11714,8 @@ def _local_session_id(transcript_path) -> str:
 
 
 def _spool_transcript(args, api_url: str | None = None,
-                      config: dict | None = None) -> dict:
+                      config: dict | None = None,
+                      api_key: str | None = None) -> dict:
     """Parse a transcript and SPOOL it durably — no network (#3963).
 
     Shared by ``session capture`` (spool then file) and ``session spool`` (the
@@ -11732,7 +11740,18 @@ def _spool_transcript(args, api_url: str | None = None,
     if _routing is not None and getattr(_routing, "read_only", False):
         print(_capture_skip_message(_routing), file=_sys.stderr)
         return {"rc": 0, "skipped": True}
-    _destination = _capture_destination_for(_routing, api_url, config=config)
+    _cfg = config
+    if _cfg is None:
+        try:
+            _p, _cfg, _k, _u = _resolve_transmit_config()
+        except Exception:
+            _cfg = None
+    _destination = _capture_destination_for(_routing, api_url, config=_cfg)
+    _credential_fp = None
+    if _destination is not None and _destination.get("org_id") is None:
+        from tortoise.capture_spool import key_fingerprint
+        _key = api_key or (_cfg.get("api_key") if isinstance(_cfg, dict) else None)
+        _credential_fp = key_fingerprint(_key if isinstance(_key, str) else None)
     transcript_path = Path(args.file)
     # NO `transcript_path.exists()` pre-check: `Path.exists()` RAISES
     # `PermissionError` when a parent directory lacks traverse permission (the
@@ -11840,6 +11859,7 @@ def _spool_transcript(args, api_url: str | None = None,
         model=model,
         harness=harness,
         destination=_destination,
+        credential_fingerprint=_credential_fp,
         # #3516 §B: BOTH callers of this helper are the HOOK/CLI leg —
         # `session capture` (the SessionEnd hook) and `session spool` (the
         # per-turn hook) — so they claim the 'hook' lane. Backfill/import takes
@@ -11926,7 +11946,7 @@ def _cmd_session_capture(args, api_key: str, api_url: str, *,
 
     if config is None:
         config = getattr(args, "_config", None)
-    prep = _spool_transcript(args, api_url, config=config)
+    prep = _spool_transcript(args, api_url, config=config, api_key=api_key)
     if prep.get("skipped"):
         return 0
     if prep["rc"] != 0:
@@ -11965,6 +11985,9 @@ def _cmd_session_capture(args, api_key: str, api_url: str, *,
     _frozen_meta = read_spool_meta(root, session_id) or {}
     _dest = _meta_destination(_frozen_meta) or prep.get("destination")
     if _dest:
+        _dest_fp = _frozen_meta.get("credential_fingerprint")
+        if _dest.get("org_id") is None and isinstance(_dest_fp, str) and _dest_fp:
+            _dest = {**_dest, "_credential_fingerprint": _dest_fp}
         _dest_current_routing = _project_routing_for_capture()
         _dest_key = _resolve_destination_credential(
             _dest, default_api_key=api_key, default_api_url=api_url,
@@ -14259,6 +14282,7 @@ def _cmd_sessions_import(args) -> int:
                 Snapshot,
                 _backoff_ms,
                 _terminal_marker,
+                key_fingerprint,
                 read_spool_meta,
                 refusal_label,
                 spool_dir,
@@ -14294,6 +14318,10 @@ def _cmd_sessions_import(args) -> int:
                 model=None,
                 harness=harness,
                 destination=_destination_import,
+                credential_fingerprint=(
+                    key_fingerprint(api_key)
+                    if _destination_import is not None
+                    and _destination_import.get("org_id") is None else None),
             ))
             for d in spooled.get("discards", []):
                 print(f"spool discard ({d['reason']}): {d['detail']}",

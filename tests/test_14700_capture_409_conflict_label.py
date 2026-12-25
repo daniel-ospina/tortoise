@@ -54,6 +54,7 @@ from tortoise.capture_spool import (
     capture_health_line,
     conflict_refusal,
     flush_spool,
+    key_fingerprint,
     read_capture_status,
     read_spool_meta,
     refusal_code,
@@ -89,6 +90,7 @@ def _snapshot(session_id: str) -> Snapshot:
         machine_id="m" * 64,
         harness="claude",
         destination={"endpoint": "https://api.example", "org_id": None, "graph_id": None},
+        credential_fingerprint=key_fingerprint("tt_test_key"),
     )
 
 

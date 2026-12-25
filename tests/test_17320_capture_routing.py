@@ -783,16 +783,28 @@ def test_destination_binds_config_org_and_orgless_is_held(tmp_path, monkeypatch)
                      "--session-id", "s-org"]) == 0
     assert _meta_destination(_write_meta(spool_root, "s-org"))["org_id"] == ORG_A
 
+    from tortoise.capture_spool import key_fingerprint
+
     orgless = normalize_destination({
         "endpoint": "https://api.example.test", "org_id": None, "graph_id": None})
     assert cli._resolve_destination_credential(
         orgless, default_api_key="key-X",
         default_api_url="https://api.example.test",
         config={"org_id": ORG_A}) is None
+    # An org-unbound destination replays only under the SAME credential.
+    with_fp = {**orgless, "_credential_fingerprint": key_fingerprint("key-X")}
+    assert cli._resolve_destination_credential(
+        with_fp, default_api_key="key-X",
+        default_api_url="https://api.example.test",
+        config={"api_key": "key-X"}) == "key-X"
+    assert cli._resolve_destination_credential(
+        with_fp, default_api_key="other-key",
+        default_api_url="https://api.example.test",
+        config={"api_key": "other-key"}) is None
     assert cli._resolve_destination_credential(
         orgless, default_api_key="key-X",
         default_api_url="https://api.example.test",
-        config={"api_key": "key-X"}) == "key-X"
+        config={"api_key": "key-X"}) is None
     assert cli._resolve_destination_credential(
         normalize_destination({"endpoint": "https://other.example.test",
                                "org_id": ORG_A, "graph_id": G_A}),
