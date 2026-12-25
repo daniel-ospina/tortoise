@@ -323,6 +323,30 @@ def test_registry_apikey_create_and_verify_carry_read_scope(tmp_path):
         sdk._apikey_create(org["id"], "user-1", graph_id="default")
 
 
+def test_registry_deleted_graph_never_resolves_namespace(monkeypatch, tmp_path):
+    import tortoise.hosted_api as ha
+
+    sdk = TortoiseSDK(db_path=str(tmp_path / "regdel.db"))
+    org = sdk._org_create("regdel-team")
+    sdk._get_registry().query(
+        "CREATE (g:Graph {id:'g_regdel', org_id:$tid, name:'gone', "
+        "kind:'custom', namespace:'ns_del', status:'deleted'})",
+        params={"tid": org["id"]})
+    created = sdk._apikey_create(
+        org["id"], "user-1", graph_id="g_regdel", scopes=["graphs:read"],
+        delegation_depth=None, read_scope_mode="selected",
+        read_graph_ids=[])
+    resolved = sdk._apikey_verify(created["api_key"])
+    assert resolved is not None
+    assert resolved["graph_namespace"] is None
+
+    monkeypatch.setattr(ha, "_make_sdk", lambda namespace=None: sdk)
+    monkeypatch.setattr(ha, "last_used_due", lambda _kid: False)
+    rest = asyncio.run(ha._get_current_org_registry(
+        _registry_request(created["api_key"]), created["api_key"]))
+    assert rest["graph_namespace"] is None
+
+
 def test_registry_apikey_verify_fails_closed_on_malformed_node(tmp_path):
     sdk = TortoiseSDK(db_path=str(tmp_path / "bad.db"))
     org = sdk._org_create("bad-team")

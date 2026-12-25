@@ -74584,6 +74584,7 @@ class TortoiseSDK:
             if graph_id:
                 g_rows = self._get_registry().query(
                     "MATCH (g:Graph {id:$gid, org_id:$tid}) "
+                    "WHERE coalesce(g.status, 'active') = 'active' "
                     "RETURN g.namespace, g.kind",
                     params={"gid": graph_id, "tid": m["org_id"]},
                 ).result_set

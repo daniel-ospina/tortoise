@@ -191,6 +191,8 @@ def test_intersect_project_narrowing_strictly_narrows():
         full, write_graph=None, write_graph_present=True)
     assert no_write.write_mode == "none"
     assert no_write.read_mode == "all"
+    assert no_write.is_restricted is True
+    assert no_write.is_legacy_full is False
 
     no_reads = intersect_project_narrowing(
         full, read_graphs=(), read_graphs_present=True)

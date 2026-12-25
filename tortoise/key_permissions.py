@@ -180,7 +180,12 @@ def normalize_credential_policy(org: Mapping[str, Any]) -> EffectiveKeyPolicy:
         and write_mode == "all"
         and read_mode == "all"
     )
-    is_restricted = bool(scopes) or graph_id is not None or read_mode != "all"
+    is_restricted = (
+        bool(scopes)
+        or graph_id is not None
+        or write_mode != "all"
+        or read_mode != "all"
+    )
 
     return EffectiveKeyPolicy(
         write_mode=write_mode,
@@ -315,7 +320,7 @@ def intersect_project_narrowing(
     )
     is_restricted = (
         policy.is_restricted
-        or write_mode == "single"
+        or write_mode != "all"
         or write_graph_id is not None
         or read_mode != "all"
     )
