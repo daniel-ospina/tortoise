@@ -11379,8 +11379,10 @@ def _capture_skip_message(routing) -> str:
             "(read-only project; no transcript captured or spooled)")
 
 
+_DEFAULT_CAPTURE_API_URL = "https://api.premiselabs.co"
+
+
 def _capture_spool_endpoint(api_url: str | None = None) -> str:
-    import os
     if isinstance(api_url, str) and api_url.strip():
         return api_url.strip().rstrip("/")
     try:
@@ -11389,10 +11391,7 @@ def _capture_spool_endpoint(api_url: str | None = None) -> str:
             return resolved.strip().rstrip("/")
     except Exception:
         pass
-    env_url = os.environ.get("TORTOISE_API_URL", "").strip()
-    if env_url:
-        return env_url.rstrip("/")
-    return "https://api.premiselabs.co"
+    return _DEFAULT_CAPTURE_API_URL
 
 
 def _config_org_id(config: dict | None) -> str | None:
@@ -11484,6 +11483,12 @@ def _resolve_destination_credential(destination, *, default_api_key: str | None 
     cfg_org = _config_org_id(config)
     endpoint_matches = bool(default_api_url) and _same_endpoint(
         endpoint, default_api_url) is True
+    configured_endpoint = (
+        default_api_url.strip()
+        if isinstance(default_api_url, str) and default_api_url.strip()
+        else _DEFAULT_CAPTURE_API_URL
+    )
+    endpoint_trusted = _same_endpoint(endpoint, configured_endpoint) is True
     inferred_org = (isinstance(destination, dict)
                     and destination.get("org_asserted") is False)
     frozen_fp = (destination.get("_credential_fingerprint")
@@ -11497,7 +11502,7 @@ def _resolve_destination_credential(destination, *, default_api_key: str | None 
         from tortoise.capture_spool import key_fingerprint
         return key_fingerprint(candidate) == frozen_fp
 
-    if org_id:
+    if org_id and endpoint_trusted:
         try:
             from tortoise import credential_store
             record = credential_store.load_oauth_token(endpoint, org_id)
@@ -11522,13 +11527,13 @@ def _resolve_destination_credential(destination, *, default_api_key: str | None 
         # configured URL, in which case the frozen destination endpoint is the
         # only one available). An explicit `orgs[org]` entry is org-scoped; the
         # top-level command only serves cfg_org/current_org.
-        if endpoint_matches or not default_api_url:
+        if endpoint_trusted:
             try:
                 from tortoise import credential_store
                 cmd_cfg = credential_store.load_credential_command_config()
                 orgs = cmd_cfg.get("orgs") if isinstance(cmd_cfg, dict) else None
                 org_entry = orgs.get(org_id) if isinstance(orgs, dict) else None
-                if isinstance(org_entry, list) or org_id in (cfg_org, current_org):
+                if isinstance(org_entry, list) or org_id == cfg_org:
                     secret = credential_store.resolve_credential_command(org_id)
                     if (isinstance(secret, str) and secret.strip()
                             and _fingerprint_allows(secret.strip())):

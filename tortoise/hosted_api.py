@@ -15950,7 +15950,7 @@ def _defer_visibility_bind_for_capture(request: Request | None) -> bool:
         method = request.method
     except Exception:
         return False
-    if method == "POST" and path.rstrip("/") == "/v1/sessions":
+    if method in ("POST", "GET") and path.rstrip("/") == "/v1/sessions":
         return True
     if method in ("GET", "DELETE") and path.startswith("/v1/sessions/"):
         rest = path[len("/v1/sessions/"):].rstrip("/")
@@ -37471,6 +37471,8 @@ async def list_sessions(request: Request, org: dict = Depends(get_current_org_se
     filter, plus the RETURN columns appended since (at the END, so the
     positional r[0..3] count mapping is unchanged).
     """
+    _require_scope(org, "graphs:read", "list_sessions", skip_policy_target=True)
+    org = await _resolve_capture_target_org(org, request, require_write=False)
     _require_scope(org, "graphs:read", "list_sessions")
     actor_filter = (request.query_params.get("actor_user_id") or "").strip()
     if actor_filter:

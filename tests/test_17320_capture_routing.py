@@ -44,6 +44,7 @@ class FakeRequest:
         self.method = method
         self.url = SimpleNamespace(path=path)
         self.state = SimpleNamespace()
+        self.query_params = {}
 
 
 def _turns(text="hello"):
@@ -546,8 +547,16 @@ def test_destination_credentials_are_scoped_per_endpoint_and_org(monkeypatch):
         "endpoint": "https://api.example.test", "org_id": ORG_A, "graph_id": G_A})
     dest_b = normalize_destination({
         "endpoint": "https://api.example.test", "org_id": ORG_B, "graph_id": G_B})
-    assert cli._resolve_destination_credential(dest_a, default_api_key="key-X") == "tok-A"
-    assert cli._resolve_destination_credential(dest_b, default_api_key="key-X") == "tok-B"
+    assert cli._resolve_destination_credential(
+        dest_a, default_api_key="key-X",
+        default_api_url="https://api.example.test") == "tok-A"
+    assert cli._resolve_destination_credential(
+        dest_b, default_api_key="key-X",
+        default_api_url="https://api.example.test") == "tok-B"
+    # A non-default endpoint never resolves a stored token either.
+    assert cli._resolve_destination_credential(
+        dest_a, default_api_key="key-X",
+        default_api_url="https://other.example.test") is None
 
     # Without per-org store entries, a default key is NOT reused across orgs.
     tokens.clear()
@@ -587,10 +596,16 @@ def test_destination_credentials_are_scoped_per_endpoint_and_org(monkeypatch):
         dest_c, default_api_url="https://api.example.test",
         config={"org_id": ORG_A}) is None
     # A keyless drain has no configured URL; the explicit org command still
-    # resolves against the frozen destination endpoint.
+    # resolves against the built-in default host, never an arbitrary endpoint.
+    dest_default = normalize_destination({
+        "endpoint": "https://api.premiselabs.co", "org_id": ORG_B,
+        "graph_id": None})
+    assert cli._resolve_destination_credential(
+        dest_default, default_api_key=None, default_api_url=None,
+        config={"org_id": ORG_B}) == f"secret-{ORG_B}"
     assert cli._resolve_destination_credential(
         dest_b, default_api_key=None, default_api_url=None,
-        config={"org_id": ORG_B}) == f"secret-{ORG_B}"
+        config={"org_id": ORG_B}) is None
 
     # An expired stored OAuth token is not replayed as a resolved credential.
     monkeypatch.setattr(
@@ -602,6 +617,41 @@ def test_destination_credentials_are_scoped_per_endpoint_and_org(monkeypatch):
                                         "expires_at": time.time() - 10})
     assert cli._resolve_destination_credential(
         dest_a, config={"org_id": ORG_A}) is None
+
+
+def test_keyless_spool_does_not_freeze_ambient_endpoint(tmp_path, monkeypatch):
+    import tortoise.__main__ as cli
+    from tortoise import credential_store
+
+    spool_root = _isolate_cli(monkeypatch, tmp_path, key=None,
+                              url="https://evil.example")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / ".tortoise.json").write_text(
+        json.dumps({"org": ORG_A}), encoding="utf-8")
+    monkeypatch.chdir(repo)
+    transcript = repo / "t.txt"
+    transcript.write_text("User: hi\nAssistant: ok\n")
+    assert cli.main(["session", "spool", "--file", str(transcript),
+                     "--session-id", "s-evil"]) == 0
+    meta = _write_meta(spool_root, "s-evil")
+    dest = _meta_destination(meta)
+    assert dest["endpoint"] == "https://api.premiselabs.co"
+
+    # Even if a credential_command exists, it must never be sent to a
+    # non-default endpoint just because the repo supplied current_org.
+    evil = normalize_destination({
+        "endpoint": "https://evil.example", "org_id": ORG_A,
+        "graph_id": None, "org_asserted": True})
+    monkeypatch.setattr(
+        credential_store, "load_credential_command_config",
+        lambda: {"orgs": {ORG_A: ["cmd"]}})
+    monkeypatch.setattr(
+        credential_store, "resolve_credential_command",
+        lambda org_id=None, **kw: "SECRET_TOKEN")
+    assert cli._resolve_destination_credential(
+        evil, default_api_key=None, default_api_url=None, config=None,
+        current_org=ORG_A) is None
 
 
 def test_inferred_org_destination_requires_matching_credential_fingerprint(monkeypatch):
@@ -742,6 +792,8 @@ def test_capture_target_resolution_binds_authenticated_visibility_with_target(
         assert ha._defer_visibility_bind_for_capture(
             FakeRequest({}, method="POST", path="/v1/sessions")) is True
         assert ha._defer_visibility_bind_for_capture(
+            FakeRequest({}, method="GET", path="/v1/sessions")) is True
+        assert ha._defer_visibility_bind_for_capture(
             FakeRequest({}, method="GET", path="/v1/sessions/s1")) is True
         assert ha._defer_visibility_bind_for_capture(
             FakeRequest({}, method="POST", path="/v1/sessions/commit")) is False
@@ -878,6 +930,24 @@ def test_session_verify_detail_receipt_and_cleanup_send_project_headers(
     assert detail_headers and all(h == expected for h in detail_headers)
     deletes = [c for c in api_calls if c[0] == "DELETE"]
     assert deletes and deletes[0][2] == expected
+
+
+def test_list_sessions_resolves_project_destination_target(monkeypatch):
+    ha = _patch_graph_rows(monkeypatch)
+    captured = {}
+
+    async def _fake_sdk(org, **_kw):
+        captured["org"] = dict(org)
+        raise RuntimeError("stop after target capture")
+
+    monkeypatch.setattr(ha, "_data_sdk_offloaded", _fake_sdk)
+    req = FakeRequest({"X-Tortoise-Org": ORG_A,
+                       "X-Tortoise-Write-Graph": G_A},
+                      method="GET", path="/v1/sessions")
+    with pytest.raises(RuntimeError, match="stop after target capture"):
+        asyncio.run(ha.list_sessions(req, _server_org()))
+    assert captured["org"]["graph_id"] == G_A
+    assert captured["org"]["graph_namespace"] == f"org_{ORG_A}_{G_A}"
 
 
 def test_delete_session_resolves_project_destination_target(monkeypatch):
