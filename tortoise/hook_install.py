@@ -4786,10 +4786,13 @@ def _expand_grok_handler_env(
                 if k == "HOME":
                     has_handler_home = True
     runtime_env = {**effective_env, **_GROK_RUNTIME_RESERVED_ENV}
+    # A shell with IFS unset still splits on the default " \t\n".
+    runtime_env.setdefault("IFS", " \t\n")
 
     def _expand_pair(env_map: dict[str, str]) -> tuple[str, list[str]]:
         ld = _expand_grok_env_pass(command, env_map)
         rt_map = {**env_map, **_GROK_RUNTIME_RESERVED_ENV}
+        rt_map.setdefault("IFS", " \t\n")
         if "$" not in ld or len(ld) > 65536:
             return ld, []
         rt_cands: list[str] = []
@@ -5263,7 +5266,7 @@ def _fragment_leaf_can_match_spec(
     return False
 
 
-_SHELL_IFS_REF_RE = re.compile(r"\$(?:\{IFS(?::?[-=+?][^}]*)?\}|IFS(?![A-Za-z0-9_]))")
+_SHELL_IFS_REF_RE = re.compile(r"\$(?:\{IFS(?![A-Za-z0-9_])[^}]*\}|IFS(?![A-Za-z0-9_]))")
 
 
 def _shell_trigger_variants(text: str) -> list[str] | None:
