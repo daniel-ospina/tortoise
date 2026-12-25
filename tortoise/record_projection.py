@@ -4685,25 +4685,21 @@ def _point_semantics_storable(value: Any, *, allow_list: bool, _depth: int = 0) 
     return False
 
 
-def _annotator_dim_value_ok(value: Any, _depth: int = 0) -> bool:
-    """Mirror `projection._annotator_value_ok` without graph-stack imports."""
+def _normalize_annotator_dim(value: Any) -> tuple[bool, float | None]:
+    """Validate and normalize a value for `public.point.annotator_*` (`double precision`).
+
+    Accepts ``None`` (SQL NULL clear) or a finite non-boolean numeric value
+    (matching ``_baseline_number``), returning ``(True, float_or_none)``.
+    Rejects booleans, strings, lists/tuples, mappings, non-finite floats, and
+    overflowing integers so one malformed dimension is omitted instead of
+    raising PostgreSQL SQLSTATE 22P02/42804 or discarding valid siblings.
+    """
     if value is None:
-        return _depth == 0
-    if isinstance(value, (bool, int)):
-        return True
-    if isinstance(value, float):
-        return math.isfinite(value)
-    if isinstance(value, str):
-        if "\x00" in value:
-            return False
-        try:
-            value.encode("utf-8")
-        except UnicodeEncodeError:
-            return False
-        return True
-    if _depth < _PERSISTABLE_MAX_DEPTH and isinstance(value, (list, tuple)):
-        return all(_annotator_dim_value_ok(item, _depth + 1) for item in value)
-    return False
+        return True, None
+    number = _baseline_number(value)
+    if number is None:
+        return False, None
+    return True, number
 
 
 def _split_properties(
@@ -10845,11 +10841,18 @@ def _declared_mutations(
         _keys = _record_only_keys_for(node.label)
         props: dict[str, Any] = dict(effect.literals)
         if effect.from_payload:
-            props.update({
-                k: v for k, v in record.items()
-                if k not in _keys and k in effect.from_payload
-                and (record_type != "OperatorAnnotated" or _annotator_dim_value_ok(v))
-            })
+            if record_type == "OperatorAnnotated":
+                for k, v in record.items():
+                    if k in _keys or k not in effect.from_payload:
+                        continue
+                    ok, normalized = _normalize_annotator_dim(v)
+                    if ok:
+                        props[k] = normalized
+            else:
+                props.update({
+                    k: v for k, v in record.items()
+                    if k not in _keys and k in effect.from_payload
+                })
         elif effect.from_payload is None:
             # `PointRevised`: the extras ride the flat payload VERBATIM, so
             # every non-record key is a node property — except a key that is
@@ -10864,11 +10867,15 @@ def _declared_mutations(
                 if (record[source_key] is None
                         and source_key in effect.null_is_absent):
                     continue
-                if record_type == "OperatorAnnotated" and not _annotator_dim_value_ok(record[source_key]):
-                    continue
                 if effect.from_payload and column in props:
                     continue
-                props[column] = record[source_key]
+                if record_type == "OperatorAnnotated":
+                    ok, normalized = _normalize_annotator_dim(record[source_key])
+                    if not ok:
+                        continue
+                    props[column] = normalized
+                else:
+                    props[column] = record[source_key]
         col_values, tail = _split_properties(node.table, props, columns=columns,
                                             refused=refused,
                                             # The UPDATE door: `PointRevised` is

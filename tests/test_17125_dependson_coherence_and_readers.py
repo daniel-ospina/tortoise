@@ -1868,3 +1868,224 @@ def test_r8_p2_2_record_projection_operator_annotated_invalid_canonical_falls_ba
         else:
             assert "SET annotator_bias = %s" in upd.sql, (extra, upd)
             assert upd.params[0] == expected["annotator_bias"], (extra, upd)
+
+
+def test_r9_p2_1_depends_on_alternate_spellings_route_to_coherence_and_classify_operator(tmp_path):
+    for spelling in ("depends_on", "depends-on", "depends on", "DEPENDS_ON", "dependsOn"):
+        assert TortoiseSDK._scalar_relation_creates_operator(spelling) is True, spelling
+    for spelling in ("has_part", "has-part"):
+        assert TortoiseSDK._scalar_relation_creates_operator(spelling) is False, spelling
+
+    inst = TortoiseSDK(
+        db_path=str(tmp_path / "r9p21.db"),
+        namespace="ns-17125-r9p21",
+    )
+    try:
+        api = inst.create_entity("object", "API R9P21", objectKind="dev:api", status="live")["node"]["id"]
+        db = inst.create_entity("object", "DB R9P21", objectKind="dev:database", status="live")["node"]["id"]
+
+        results = [
+            inst.link_entities(spelling, api, db)
+            for spelling in ("depends_on", "depends-on", "dependsOn")
+        ]
+        for spelling, res in zip(("depends_on", "depends-on", "dependsOn"), results, strict=True):
+            assert res["id"], (spelling, res)
+            assert res["is_operator"] is True, (spelling, res)
+            assert res["op_type"] == "coherence", (spelling, res)
+            assert res["direction"] == "<-", (spelling, res)
+            assert res["semantics"] == "dependsOn", (spelling, res)
+            assert res["label"] == "dependsOn", (spelling, res)
+        assert inst._find_live_binary_operator(
+            "coherence", api, db, label="dependsOn", direction=None, semantics="dependsOn",
+        ) in {res["id"] for res in results}
+
+        bare = inst._get_proj().g.ro_query(
+            "MATCH ()-[r:dependsOn]->() RETURN count(r)"
+        ).result_set
+        assert bare == [[0]]
+
+        with pytest.raises(ValueError):
+            inst.link_entities("depends_on", api, db, operator=False)
+
+        g1 = inst.create_entity("object", "Goal 1 R9P21", objectKind="core:goal", status="live")["node"]["id"]
+        g2 = inst.create_entity("object", "Goal 2 R9P21", objectKind="core:goal", status="live")["node"]["id"]
+        hp = inst.link_entities("has_part", g1, g2, operator=True)
+        assert hp["is_operator"] is True, hp
+        assert hp["op_type"] == "coherence", hp
+        assert hp["semantics"] == "hasPart", hp
+        assert hp["label"] == "hasPart", hp
+    finally:
+        inst.close()
+
+
+def test_r9_p2_2_pending_reconciliation_normalizes_nested_point_revisions(tmp_path, monkeypatch):
+    import json
+
+    from tortoise.projection import fold
+
+    # Case 1: trailing nested PointRevised rewrites semantics before rebuild.
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    log_file = log_dir / "events.jsonl"
+    inst = TortoiseSDK(
+        db_path=str(tmp_path / "r9p22.db"),
+        namespace="ns-17125-r9p22",
+        event_log_path=str(log_file),
+    )
+    try:
+        a = inst.create_entity("object", "Goal A R9P22", objectKind="core:goal", status="live")["node"]["id"]
+        b = inst.create_entity("object", "Goal B R9P22", objectKind="core:goal", status="live")["node"]["id"]
+        op_id = inst.link_entities("dependsOn", a, b)["id"]
+
+        with log_file.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({
+                "type": "PointRevised",
+                "point": {"id": op_id, "semantics": "hasPart"},
+            }) + "\n")
+
+        raw_lines = [
+            json.loads(line)
+            for line in log_file.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        assert fold(raw_lines)[op_id]["semantics"] == "hasPart"
+
+        monkeypatch.setattr(inst, "_has_unprojected_jsonl_writes", lambda: True)
+        assert inst._find_live_binary_operator(
+            "coherence", a, b, label="dependsOn", direction=None, semantics="dependsOn",
+        ) is None
+
+        inst._get_proj()._rebuild_all_replay(str(log_dir), confirm_destructive=True)
+        row = inst._get_proj().g.ro_query(
+            "MATCH (o:Point {id:$oid}) RETURN o.semantics",
+            params={"oid": op_id},
+        ).result_set
+        assert row == [["hasPart"]]
+
+        monkeypatch.undo()
+        assert inst._find_live_binary_operator(
+            "coherence", a, b, label="dependsOn", direction=None, semantics="dependsOn",
+        ) is None
+
+        monkeypatch.setattr(inst, "_has_unprojected_jsonl_writes", lambda: True)
+        assert inst._find_live_binary_operator(
+            "coherence", a, b, label="dependsOn", direction=None, semantics="dependsOn",
+        ) is None
+        monkeypatch.undo()
+    finally:
+        inst.close()
+
+    # Case 2: nested forward PointRevised ahead of OperatorAdded is ignored.
+    fwd_dir = tmp_path / "fwd_logs"
+    fwd_dir.mkdir()
+    fwd_file = fwd_dir / "events.jsonl"
+    inst2 = TortoiseSDK(
+        db_path=str(tmp_path / "r9p22_fwd.db"),
+        namespace="ns-17125-r9p22-fwd",
+        event_log_path=str(fwd_file),
+    )
+    try:
+        a2 = inst2.create_entity("object", "Goal A R9P22 FWD", objectKind="core:goal", status="live")["node"]["id"]
+        b2 = inst2.create_entity("object", "Goal B R9P22 FWD", objectKind="core:goal", status="live")["node"]["id"]
+        op_id2 = inst2.link_entities("dependsOn", a2, b2)["id"]
+
+        raw_lines2 = [
+            json.loads(line)
+            for line in fwd_file.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        for ev in raw_lines2:
+            if ev.get("type") == "OperatorAdded" and (ev.get("point") or {}).get("id") == op_id2:
+                ev["point"].pop("semantics", None)
+        fwd_ev = {
+            "type": "PointRevised",
+            "point": {"id": op_id2, "semantics": "hasPart"},
+        }
+        fwd_file.write_text(
+            "".join(json.dumps(ev) + "\n" for ev in [fwd_ev, *raw_lines2]),
+            encoding="utf-8",
+        )
+
+        inst2._get_proj()._rebuild_all_replay(str(fwd_dir), confirm_destructive=True)
+        row2 = inst2._get_proj().g.ro_query(
+            "MATCH (o:Point {id:$oid}) RETURN o.label, o.semantics, o.direction",
+            params={"oid": op_id2},
+        ).result_set
+        assert row2 == [["dependsOn", None, "<-"]]
+
+        assert inst2._find_live_binary_operator(
+            "coherence", a2, b2, label="dependsOn", direction=None, semantics="dependsOn",
+        ) == op_id2
+
+        monkeypatch.setattr(inst2, "_has_unprojected_jsonl_writes", lambda: True)
+        assert inst2._find_live_binary_operator(
+            "coherence", a2, b2, label="dependsOn", direction=None, semantics="dependsOn",
+        ) == op_id2
+        monkeypatch.undo()
+    finally:
+        inst2.close()
+
+
+def test_r9_p2_3_record_projection_operator_annotated_validates_double_precision_independently():
+    from tortoise import record_projection as rp
+
+    def _upd(extra: dict):
+        ev = {
+            "type": "OperatorAnnotated",
+            "id": "op1",
+            "ts": "2026-12-25T00:00:00+00:00",
+            **extra,
+        }
+        stmts = rp.mutations_for(ev, org_id="o", graph_id="g")
+        return next(st for st in stmts if st.sql.startswith("UPDATE public.point "))
+
+    # Exact Codex reproduction: invalid array bias must not abort or drop sibling precision.
+    upd = _upd({"bias": [0.2], "precision": 0.5})
+    assert "annotator_bias" not in upd.sql
+    assert "[0.2]" not in repr(upd.params)
+    assert "SET annotator_precision = %s WHERE" in upd.sql
+    assert upd.params == (0.5, "o", "g", "op1")
+
+    bad_values = (
+        True,
+        False,
+        "bad",
+        "0.2",
+        "NaN",
+        [0.2],
+        {"x": 1},
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+        10**400,
+    )
+    for bad in bad_values:
+        upd_alias = _upd({"bias": bad, "precision": 0.5})
+        assert "annotator_bias" not in upd_alias.sql, (bad, upd_alias)
+        assert "SET annotator_precision = %s WHERE" in upd_alias.sql, (bad, upd_alias)
+        assert upd_alias.params == (0.5, "o", "g", "op1"), (bad, upd_alias)
+
+        upd_canon = _upd({"annotator_bias": bad, "annotator_precision": 0.75})
+        assert "annotator_bias" not in upd_canon.sql, (bad, upd_canon)
+        assert "SET annotator_precision = %s WHERE" in upd_canon.sql, (bad, upd_canon)
+        assert upd_canon.params == (0.75, "o", "g", "op1"), (bad, upd_canon)
+
+    # Canonical invalid falls back to valid alias.
+    upd_fb = _upd({"annotator_bias": [0.2], "bias": 0.4})
+    assert "SET annotator_bias = %s WHERE" in upd_fb.sql
+    assert upd_fb.params == (0.4, "o", "g", "op1")
+
+    # Canonical None explicitly clears and beats valid alias.
+    upd_clear = _upd({"annotator_bias": None, "bias": 0.4})
+    assert "SET annotator_bias = %s WHERE" in upd_clear.sql
+    assert upd_clear.params == (None, "o", "g", "op1")
+
+    # Valid int normalizes to float for double precision column.
+    upd_int = _upd({"bias": 1})
+    assert "SET annotator_bias = %s WHERE" in upd_int.sql
+    assert upd_int.params == (1.0, "o", "g", "op1")
+    assert isinstance(upd_int.params[0], float)
+
+    # All-invalid dims produce a no-op patch.
+    upd_noop = _upd({"bias": [0.2], "annotator_precision": "NaN", "consistency": True})
+    assert "SET node_key = node_key" in upd_noop.sql

@@ -32098,13 +32098,20 @@ class TortoiseSDK:
         rel = str(relation or "").strip()
         if not rel:
             return False
-        upper = rel.upper()
+        canonical = rel
+        try:
+            from tortoise.relation_guards import canonical_predicate
+
+            canonical = canonical_predicate(rel) or rel
+        except Exception:  # noqa: BLE001, RUF100
+            canonical = rel
+        upper = canonical.upper()
         if upper == "COHERENCE" or upper in cls._EPISTEMIC_RELATION_MEANINGS:
             return True
         try:
             from tortoise.relation_guards import PLAN_WRITABLE, declared_write_plan
 
-            plan = declared_write_plan(rel)
+            plan = declared_write_plan(canonical)
         except Exception:  # noqa: BLE001, RUF100
             return False
         if not plan or plan.get("state") != PLAN_WRITABLE:
@@ -32426,7 +32433,8 @@ class TortoiseSDK:
                 "create_derivation",
                 lambda: self._create_derivation(from_id, to_id))
 
-        upper = rel.upper()
+        canonical = self._canonical_relation_spelling(rel) or rel
+        upper = canonical.upper()
         if upper in ("IMPL", "NAND") and operator is not True:
             return _dispatch(
                 "create_direct_edge",
@@ -32591,7 +32599,7 @@ class TortoiseSDK:
             from tortoise.pack_registry import SEMANTICS_MECHANISMS
 
             _meaning_by_fold = {k.lower(): k for k in SEMANTICS_MECHANISMS}
-            _op_meaning = _meaning_by_fold.get(rel.lower())
+            _op_meaning = _meaning_by_fold.get(canonical.lower())
             if _op_meaning is not None:
                 return _dispatch(
                     "create_operator",
@@ -52582,7 +52590,7 @@ class TortoiseSDK:
 
         import json as _json
 
-        from .projection import _store_holds_prop_value, _writable_id
+        from .projection import _norm, _store_holds_prop_value, _writable_id
         from .record_projection import (
             _OPERATOR_REL_TYPES,
             _operator_descriptor,
@@ -52602,10 +52610,13 @@ class TortoiseSDK:
             if not raw_b:
                 continue
             try:
-                ev = _json.loads(raw_b)
+                raw_ev = _json.loads(raw_b)
             except Exception:  # noqa: BLE001, RUF100
                 continue
-            if not isinstance(ev, dict):
+            if not isinstance(raw_ev, dict):
+                continue
+            ev = _norm(raw_ev)
+            if not ev:
                 continue
             etype = ev.get("type")
             if etype in ("OperatorAdded", "PointAdded", "OperatorPromoted", "PointPromoted"):

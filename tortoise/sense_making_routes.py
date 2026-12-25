@@ -1619,7 +1619,7 @@ async def post_relations_link(
     pred = canonical_predicate(raw_pred) or raw_pred
     if pred.strip().lower() in ("impl", "nand"):
         pred = pred.strip().upper()
-    elif pred not in ("IMPL", "NAND", "coherence", "serves", "supports", "refutes", "mutuallySupportive", "mutuallyExclusive"):
+    elif pred not in ("IMPL", "NAND", "coherence", "serves", "dependsOn", "supports", "refutes", "mutuallySupportive", "mutuallyExclusive"):
         pred = {
             "SUPPORTS": "supports",
             "REFUTES": "refutes",
@@ -1627,6 +1627,7 @@ async def post_relations_link(
             "MUTUALLYEXCLUSIVE": "mutuallyExclusive",
             "COHERENCE": "coherence",
             "SERVES": "serves",
+            "DEPENDSON": "dependsOn",
         }.get(raw_pred.upper(), pred)
     refusal = bare_edge_refusal(pred)
     if refusal is not None:
@@ -1756,7 +1757,7 @@ async def post_relations_link(
             "coherence": "coherence",
             "serves": "coherence",
             "dependson": "coherence",
-        }.get(str(req.label).strip().lower())
+        }.get(str(label_canon).strip().lower())
         if expected_mech and label_mech and label_mech != expected_mech:
             raise HTTPException(
                 status_code=422,
