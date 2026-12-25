@@ -5162,6 +5162,7 @@ def _pattern_can_match_leaf(
     spec_name: str,
     *,
     fs_case_insensitive: bool = False,
+    allow_pure_dynamic: bool = True,
 ) -> bool:
     """Sound over-approximation whether shell pattern ``raw_leaf`` can match ``spec_name``.
 
@@ -5175,17 +5176,19 @@ def _pattern_can_match_leaf(
     want_leaf = spec_name.casefold() if fs_case_insensitive else spec_name
     if "{" not in raw_leaf and "}" not in raw_leaf:
         leaf_pat = _DOLLAR_EXPR_RE.sub("*", raw_leaf)
-        if "$" in leaf_pat:
-            leaf_pat = "*"
-        if leaf_pat == "*" and raw_leaf != "*":
-            # A bare variable or command-substitution word (e.g. `$HOME`)
-            # carries no evidence of naming our script.
-            return False
-        cmp_pat = leaf_pat.casefold() if fs_case_insensitive else leaf_pat
-        leaf_re, _ = _shell_modifier_pattern_regex(cmp_pat, anchored=True)
-        if leaf_re is not None:
-            return leaf_re.fullmatch(want_leaf) is not None
+        if "$" not in leaf_pat:
+            if (
+                not allow_pure_dynamic
+                and not leaf_pat.strip("*")
+                and "*" not in raw_leaf
+            ):
+                return False
+            cmp_pat = leaf_pat.casefold() if fs_case_insensitive else leaf_pat
+            leaf_re, _ = _shell_modifier_pattern_regex(cmp_pat, anchored=True)
+            if leaf_re is not None:
+                return leaf_re.fullmatch(want_leaf) is not None
     out: list[str] = ["^"]
+    has_concrete = False
     in_single = False
     in_double = False
     i = 0
@@ -5197,12 +5200,14 @@ def _pattern_can_match_leaf(
                 in_single = False
             else:
                 out.append(re.escape(ch.casefold() if fs_case_insensitive else ch))
+                has_concrete = True
             i += 1
             continue
         if in_double:
             if ch == "\\" and i + 1 < n and raw_leaf[i + 1] in '$`"\\\n':
                 if raw_leaf[i + 1] != "\n":
                     out.append(re.escape(raw_leaf[i + 1].casefold() if fs_case_insensitive else raw_leaf[i + 1]))
+                    has_concrete = True
                 i += 2
                 continue
             if ch == '"':
@@ -5219,11 +5224,13 @@ def _pattern_can_match_leaf(
                     break
                 continue
             out.append(re.escape(ch.casefold() if fs_case_insensitive else ch))
+            has_concrete = True
             i += 1
             continue
         if ch == "\\" and i + 1 < n:
             if raw_leaf[i + 1] != "\n":
                 out.append(re.escape(raw_leaf[i + 1].casefold() if fs_case_insensitive else raw_leaf[i + 1]))
+                has_concrete = True
             i += 2
             continue
         if ch == "'":
@@ -5256,6 +5263,7 @@ def _pattern_can_match_leaf(
                     depth -= 1
                 j += 1
             out.append(".*")
+            has_concrete = True
             if depth != 0:
                 break
             i = j
@@ -5281,6 +5289,7 @@ def _pattern_can_match_leaf(
                     break
                 j += 1
             out.append(".*")
+            has_concrete = True
             if not closed:
                 break
             i = j
@@ -5298,20 +5307,26 @@ def _pattern_can_match_leaf(
                     depth -= 1
                 j += 1
             out.append(".*")
+            has_concrete = True
             if depth != 0:
                 break
             i = j
             continue
         if ch == "*":
             out.append(".*")
+            has_concrete = True
             i += 1
             continue
         if ch == "?":
             out.append(".")
+            has_concrete = True
             i += 1
             continue
         out.append(re.escape(ch.casefold() if fs_case_insensitive else ch))
+        has_concrete = True
         i += 1
+    if not allow_pure_dynamic and not has_concrete:
+        return False
     out.append("$")
     try:
         return re.compile("".join(out), re.DOTALL).fullmatch(want_leaf) is not None
@@ -5429,12 +5444,18 @@ def _shell_path_pattern_can_match_script(
             return (
                 _bare_parent() is not None
                 and _pattern_can_match_leaf(
-                    frag, spec_name, fs_case_insensitive=fs_case_insensitive,
+                    frag,
+                    spec_name,
+                    fs_case_insensitive=fs_case_insensitive,
+                    allow_pure_dynamic=False,
                 )
             )
         leaf_tail = frag.rsplit("/", 1)[-1]
         return leaf_tail.count("{") != leaf_tail.count("}") or _pattern_can_match_leaf(
-            leaf_tail, spec_name, fs_case_insensitive=fs_case_insensitive,
+            leaf_tail,
+            spec_name,
+            fs_case_insensitive=fs_case_insensitive,
+            allow_pure_dynamic=False,
         )
     norm_targets = [
         _normalize_dot_segments(tp).casefold() if fs_case_insensitive
@@ -5454,8 +5475,20 @@ def _shell_path_pattern_can_match_script(
                 continue
             pat_parent = bare_parent
             pat_leaf = pat
-        if not _pattern_can_match_leaf(
-            pat_leaf, spec_name, fs_case_insensitive=fs_case_insensitive,
+        leaf_exact = _pattern_can_match_leaf(
+            pat_leaf,
+            spec_name,
+            fs_case_insensitive=fs_case_insensitive,
+            allow_pure_dynamic=False,
+        )
+        if not leaf_exact and (
+            "/" not in pat
+            or not _pattern_can_match_leaf(
+                pat_leaf,
+                spec_name,
+                fs_case_insensitive=fs_case_insensitive,
+                allow_pure_dynamic=True,
+            )
         ):
             continue
         parent_norm_raw = _normalize_dot_segments(pat_parent)
@@ -5479,7 +5512,9 @@ def _shell_path_pattern_can_match_script(
         for p_cand in parent_cands:
             p_norm = _normalize_dot_segments(p_cand)
             if "$" in p_norm:
-                return True
+                if leaf_exact:
+                    return True
+                continue
             has_pglob = any(ch in p_norm for ch in "*?[]")
             if not has_pglob:
                 check_p: str | Path = p_norm
@@ -5512,17 +5547,26 @@ def _fragment_leaf_can_match_spec(
             if leaf_tail.count("{") != leaf_tail.count("}"):
                 return True
             return _pattern_can_match_leaf(
-                leaf_tail, spec_name, fs_case_insensitive=fs_case_insensitive,
+                leaf_tail,
+                spec_name,
+                fs_case_insensitive=fs_case_insensitive,
+                allow_pure_dynamic=False,
             )
         return _pattern_can_match_leaf(
-            frag, spec_name, fs_case_insensitive=fs_case_insensitive,
+            frag,
+            spec_name,
+            fs_case_insensitive=fs_case_insensitive,
+            allow_pure_dynamic=False,
         )
     for pat in expanded:
         if not pat or pat.endswith("/"):
             continue
         leaf = pat.rsplit("/", 1)[-1]
         if leaf and _pattern_can_match_leaf(
-            leaf, spec_name, fs_case_insensitive=fs_case_insensitive,
+            leaf,
+            spec_name,
+            fs_case_insensitive=fs_case_insensitive,
+            allow_pure_dynamic=False,
         ):
             return True
     return False

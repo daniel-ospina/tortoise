@@ -6063,8 +6063,12 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
     ) == "ambiguous"
     for foreign_cmd in (
         'cd "$HOME" && ls',
+        'cd "${HOME}" && ls',
+        'echo "$FOO/$BAR"',
         'echo "$(date)"',
         'eval "$(ssh-agent -s)"',
+        'exec /opt/foreign/$SCRIPT',
+        'exec /opt/foreign/audit-$(date).sh',
     ):
         assert hook_install._classify_companion_handler_command(
             foreign_cmd,
@@ -6731,7 +6735,7 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         )
         for a in dry_wrm.actions
     ), dry_wrm.actions
-    assert not gp_wrm.exists() and (gp_wrm.parent / "Tortoise.json").is_file()
+    assert "tortoise.json" not in os.listdir(gp_wrm.parent) and "Tortoise.json" in os.listdir(gp_wrm.parent)
 
     h_ref = tmp_path / "refused-no-state-dir"
     h_ref.mkdir()
@@ -6997,6 +7001,22 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         assert hook_install.upgrade_install(r_pgs, "cursor", home=h_pgs).refused is not None, pgs_cmd
         assert not remove_capture("cursor", home=h_pgs, include_inject=True).ok, pgs_cmd
         assert (r_pgs / "hooks" / "tortoise-session-end.sh").is_file()
+    for pgs_dyn_cmd in (
+        "exec ~/alias/hooks/$SCRIPT",
+        "exec ~/alias/hooks/${SCRIPT}",
+        "exec ~/alias/hooks/$(cat /tmp/name)",
+        "exec ~/.cursor/hoo?s/$SCRIPT",
+        "exec $DIR/tortoise-session-end.sh",
+        'cd "$HOME/.cu""rsor/hooks"; ./$SCRIPT',
+    ):
+        assert hook_install._classify_companion_handler_command(
+            pgs_dyn_cmd,
+            hook_install._companion_spec_command(layout, end_spec, r_pgs),
+            end_spec,
+            layout,
+            r_pgs,
+            source_dir=h_pgs / ".grok" / "hooks",
+        ) == "ambiguous", pgs_dyn_cmd
 
     # Round-5 #5 (P2) & #6 (P2): bare brace-expanded commands and local `+=`
     # inheriting exported env vars match via process PATH; unrelated ranges stay foreign.
@@ -7014,6 +7034,7 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
             "exec tortoise-session-{end,other}.sh",
             "exec tortoise-session-{e..g}nd.sh",
             "S+=ionX; exec tortoise-${S%X}-end.sh",
+            'A=tortoise-sessX; B=ion-end.shX; exec "${A%X}${B%X}"',
         ):
             assert hook_install._classify_companion_handler_command(
                 bp_cmd,
@@ -7023,14 +7044,20 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
                 r_bp,
                 source_dir=h_bp / ".grok" / "hooks",
             ) == "ambiguous", bp_cmd
-        assert hook_install._classify_companion_handler_command(
+        for bp_foreign in (
             "exec audit-{1..3}.sh",
-            exp_bp,
-            end_spec,
-            layout,
-            r_bp,
-            source_dir=h_bp / ".grok" / "hooks",
-        ) == "foreign"
+            'echo "$HOME"',
+            'echo "${HOME}"',
+            'echo "$(date)"',
+        ):
+            assert hook_install._classify_companion_handler_command(
+                bp_foreign,
+                exp_bp,
+                end_spec,
+                layout,
+                r_bp,
+                source_dir=h_bp / ".grok" / "hooks",
+            ) == "foreign", bp_foreign
 
     # Round-5 #7 (P2): FIFO hooks-paths never hangs upgrade/remove when
     # st_nlink == 1, and fails closed immediately when st_nlink > 1.
@@ -7123,12 +7150,22 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
     # ledger, while a lone-surrogate root is refused on write (never poisons it).
     h_sur_ok = tmp_path / "r5-ledger-surrogateescape"
     h_sur_ok.mkdir()
-    monkeypatch.setenv("HOME", str(h_sur_ok))
-    monkeypatch.setenv("GROK_HOME", str(h_sur_ok / "grok\udcff"))
-    assert install_capture("cursor", home=h_sur_ok).ok
-    assert hook_install.detect_install(h_sur_ok / ".cursor", "cursor", home=h_sur_ok) == []
-    assert remove_capture("cursor", home=h_sur_ok, include_inject=True).ok
-    monkeypatch.delenv("GROK_HOME", raising=False)
+    sur_dir = h_sur_ok / "grok\udcff"
+    assert hook_install._is_valid_recorded_root_entry(str(sur_dir))
+    sur_fs_ok = False
+    try:
+        sur_dir.mkdir()
+        sur_dir.rmdir()
+        sur_fs_ok = True
+    except OSError:
+        sur_fs_ok = False
+    if sur_fs_ok:
+        monkeypatch.setenv("HOME", str(h_sur_ok))
+        monkeypatch.setenv("GROK_HOME", str(sur_dir))
+        assert install_capture("cursor", home=h_sur_ok).ok
+        assert hook_install.detect_install(h_sur_ok / ".cursor", "cursor", home=h_sur_ok) == []
+        assert remove_capture("cursor", home=h_sur_ok, include_inject=True).ok
+        monkeypatch.delenv("GROK_HOME", raising=False)
     h_lone = tmp_path / "r5-ledger-lone-write"
     h_lone.mkdir()
     monkeypatch.setenv("HOME", str(h_lone))
