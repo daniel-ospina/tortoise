@@ -2279,21 +2279,24 @@ class AnalyticFeedConnector:
             params={"coord": coordinate},
         ).result_set
         live_list = [dict(r[0]) for r in rows if r and isinstance(r[0], Mapping)]
+        all_by_id: dict[str, dict] = {}
         if hasattr(self.sdk, "_analytic_coord_events_snapshot"):
+            snap_events = list(self.sdk._analytic_coord_events_snapshot(coordinate))
             by_id_live = {
                 str(p.get("id") or p.get("eventId") or ""): p
                 for p in live_list
                 if p.get("id") or p.get("eventId")
             }
-            for ev in self.sdk._analytic_coord_events_snapshot(coordinate):
+            for ev in snap_events:
                 ev_id = str(ev.get("id") or ev.get("eventId") or "")
                 if not ev_id:
                     continue
+                d = dict(ev)
+                d.setdefault("id", ev_id)
+                all_by_id[ev_id] = d
                 if not self._is_event_live(ev):
                     by_id_live.pop(ev_id, None)
                 else:
-                    d = dict(ev)
-                    d.setdefault("id", ev_id)
                     by_id_live[ev_id] = d
             live_list = list(by_id_live.values())
         if not live_list:
@@ -2302,7 +2305,7 @@ class AnalyticFeedConnector:
             single = live_list[0]
             if reconcile_chain and isinstance(single.get("supersedesEventId"), str) and single["supersedesEventId"]:
                 pred_id = single["supersedesEventId"]
-                pred_props = self._event_props_by_id(pred_id)
+                pred_props = self._event_props_durable_by_id(pred_id, coordinate=coordinate)
                 if pred_props is not None and self._is_event_live(pred_props):
                     pred_sr = _effective_event_source_revision(pred_props)
                     single_sr = _effective_event_source_revision(single)
@@ -2324,83 +2327,104 @@ class AnalyticFeedConnector:
                     self._retire_predecessor_reading(pred_id, str(single["id"]))
             return single
 
-        by_id = {str(p["id"]): p for p in live_list if p.get("id")}
-        pointed_to = {
-            str(p["supersedesEventId"])
-            for p in live_list
-            if isinstance(p.get("supersedesEventId"), str) and p["supersedesEventId"]
-        }
-        heads = [p for p in live_list if str(p.get("id") or "") not in pointed_to]
-        if len(heads) != 1 or not heads[0].get("id"):
-            raise IncompleteFeedProjectionError(
-                f"ambiguous live readings ({len(live_list)}) for coordinate {coordinate!r}",
-                operation="resolve_live_reading",
-                target_id=coordinate,
-                reason="ambiguous_live_readings",
-            )
-        newest = heads[0]
-        newest_id = str(newest["id"])
-        chain_pairs: list[tuple[str, str]] = []
-        visited_ids: set[str] = {newest_id}
-        cur = newest
-        while cur is not None:
-            cur_id = str(cur.get("id") or "")
-            pred_id = cur.get("supersedesEventId")
-            if not isinstance(pred_id, str) or not pred_id or pred_id in visited_ids:
-                break
-            if pred_id in by_id:
-                visited_ids.add(pred_id)
-                chain_pairs.append((pred_id, cur_id))
-                cur = by_id[pred_id]
-            else:
-                break
+        if not hasattr(self.sdk, "_analytic_coord_events_snapshot"):
+            all_rows = self.sdk._get_proj().g.ro_query(
+                "MATCH (e:Event) WHERE e.snapshotCoordinate = $coord RETURN properties(e)",
+                params={"coord": coordinate},
+            ).result_set
+            for r in all_rows or ():
+                if r and isinstance(r[0], Mapping):
+                    ev = dict(r[0])
+                    ev_id = str(ev.get("id") or ev.get("eventId") or "")
+                    if ev_id:
+                        ev.setdefault("id", ev_id)
+                        all_by_id[ev_id] = ev
 
-        unlinked = [p for p in live_list if str(p.get("id") or "") not in visited_ids]
-        if unlinked:
+        live_by_id = {
+            str(p.get("id") or p.get("eventId") or ""): p
+            for p in live_list
+            if p.get("id") or p.get("eventId")
+        }
+        for lid, lprops in live_by_id.items():
+            all_by_id.setdefault(lid, lprops)
+        live_pred: dict[str, str | None] = {}
+        for lid, lprops in live_by_id.items():
+            seen_walk: set[str] = {lid}
+            cur_walk: Mapping[str, Any] = lprops
+            nearest_live: str | None = None
+            while True:
+                pid_raw = cur_walk.get("supersedesEventId")
+                pid = str(pid_raw) if isinstance(pid_raw, str) and pid_raw else ""
+                if not pid or pid in seen_walk:
+                    break
+                seen_walk.add(pid)
+                if pid in live_by_id:
+                    nearest_live = pid
+                    break
+                inter = all_by_id.get(pid)
+                if inter is None:
+                    fetched = self._event_props_durable_by_id(pid, coordinate=coordinate)
+                    if fetched is not None and str(fetched.get("snapshotCoordinate") or "") == coordinate:
+                        inter = fetched
+                        all_by_id[pid] = fetched
+                if inter is None or str(inter.get("snapshotCoordinate") or "") != coordinate:
+                    break
+                cur_walk = inter
+            live_pred[lid] = nearest_live
+
+        pointed_to = {pid for pid in live_pred.values() if pid is not None}
+        heads = [p for lid, p in live_by_id.items() if lid not in pointed_to]
+        if len(heads) != 1 or not (heads[0].get("id") or heads[0].get("eventId")):
             raise IncompleteFeedProjectionError(
                 f"ambiguous live readings ({len(live_list)}) for coordinate {coordinate!r}",
                 operation="resolve_live_reading",
                 target_id=coordinate,
                 reason="ambiguous_live_readings",
             )
+        newest_id = str(heads[0].get("id") or heads[0].get("eventId"))
+        chain_newest_to_oldest: list[str] = []
+        visited_ids: set[str] = set()
+        cur_id: str | None = newest_id
+        while cur_id is not None and cur_id not in visited_ids:
+            visited_ids.add(cur_id)
+            chain_newest_to_oldest.append(cur_id)
+            cur_id = live_pred.get(cur_id)
+        if len(visited_ids) != len(live_by_id):
+            raise IncompleteFeedProjectionError(
+                f"ambiguous live readings ({len(live_list)}) for coordinate {coordinate!r}",
+                operation="resolve_live_reading",
+                target_id=coordinate,
+                reason="ambiguous_live_readings",
+            )
+        chain_oldest_to_newest = list(reversed(chain_newest_to_oldest))
+        winner_idx = 0
+        winner_sr = _effective_event_source_revision(live_by_id[chain_oldest_to_newest[0]])
+        for idx, cid in enumerate(chain_oldest_to_newest[1:], start=1):
+            cand_sr = _effective_event_source_revision(live_by_id[cid])
+            if cand_sr >= winner_sr:
+                winner_idx = idx
+                winner_sr = cand_sr
+        winner_id = chain_oldest_to_newest[winner_idx]
         if not reconcile_chain:
-            # Read-only: never mutate; return the highest effective source revision node
-            # (breaking ties in favor of the chain head `newest`).
-            best = newest
-            best_sr = _effective_event_source_revision(newest)
-            for _pred_id, _succ_id in chain_pairs:
-                cand = by_id[_pred_id]
-                cand_sr = _effective_event_source_revision(cand)
-                if cand_sr > best_sr:
-                    best = cand
-                    best_sr = cand_sr
-            return best
+            return live_by_id[winner_id]
 
         self._before_reconcile_chain(coordinate)
-        if not chain_pairs:
-            return newest
-        oldest_id = chain_pairs[-1][0]
-        active_head_id = oldest_id
-        for _pred_id, succ_id in reversed(chain_pairs):
-            active_sr = _effective_event_source_revision(by_id[active_head_id])
-            succ_sr = _effective_event_source_revision(by_id[succ_id])
-            if active_sr > succ_sr:
-                self._fenced_update_event(
-                    succ_id,
-                    coordinate=coordinate,
-                    fencing_rev=active_sr,
-                    fencing_mode="retire_predecessor",
-                    successor_id=active_head_id,
-                    operation="retire_stale_orphan_reading",
-                    props={
-                        "status": "retracted",
-                        "retractedReason": "stale_superseded_orphan",
-                    },
-                )
-            else:
-                self._retire_predecessor_reading(active_head_id, succ_id)
-                active_head_id = succ_id
-        return by_id[active_head_id]
+        for older_id in chain_oldest_to_newest[:winner_idx]:
+            self._retire_predecessor_reading(older_id, winner_id)
+        for newer_id in reversed(chain_oldest_to_newest[winner_idx + 1:]):
+            self._fenced_update_event(
+                newer_id,
+                coordinate=coordinate,
+                fencing_rev=winner_sr,
+                fencing_mode="retire_predecessor",
+                successor_id=winner_id,
+                operation="retire_stale_orphan_reading",
+                props={
+                    "status": "retracted",
+                    "retractedReason": "stale_superseded_orphan",
+                },
+            )
+        return live_by_id[winner_id]
 
     def _event_props_by_id(self, event_id: str) -> dict[str, Any] | None:
         rows = self.sdk._get_proj().g.ro_query(
@@ -2414,9 +2438,6 @@ class AnalyticFeedConnector:
     def _event_props_durable_by_id(
         self, event_id: str, *, coordinate: str = "",
     ) -> dict[str, Any] | None:
-        local = self._event_props_by_id(event_id)
-        if local is not None:
-            return local
         if hasattr(self.sdk, "_analytic_coord_events_snapshot"):
             for ev in self.sdk._analytic_coord_events_snapshot(
                 coordinate, extra_event_ids=(event_id,),
@@ -2426,7 +2447,7 @@ class AnalyticFeedConnector:
                     d = dict(ev)
                     d.setdefault("id", ev_id)
                     return d
-        return None
+        return self._event_props_by_id(event_id)
 
     @staticmethod
     def _is_event_live(props: Mapping[str, Any]) -> bool:
@@ -2509,7 +2530,7 @@ class AnalyticFeedConnector:
         while True:
             cand_id = snapshot_key.event_id(rev)
             if cand_id not in used_ids:
-                cand_props = self._event_props_by_id(cand_id)
+                cand_props = self._event_props_durable_by_id(cand_id)
                 if cand_props is None:
                     return rev
                 if self._is_event_live(cand_props) and (
@@ -2874,6 +2895,18 @@ class AnalyticFeedConnector:
                 snapshot_run_id=snapshot_run_id,
             )
 
+        if incoming_sr <= 0 and hasattr(self.sdk, "_analytic_coord_events_snapshot"):
+            max_hist_sr = max(
+                (
+                    _effective_event_source_revision(ev)
+                    for ev in self.sdk._analytic_coord_events_snapshot(coord)
+                ),
+                default=0,
+            )
+            if max_hist_sr > 0:
+                raise StaleSourceRevisionError(
+                    f"stale_create_source_revision:{incoming_sr}<={max_hist_sr}:{coord}"
+                )
         indicator_id = _ensure_indicator(self.sdk, self._reading_to_spec(reading))
         alloc_rev = self._next_unused_event_revision(
             reading.snapshot_key, revision, allow_live_coordinate=False,

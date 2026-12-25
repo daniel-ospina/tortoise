@@ -8676,22 +8676,64 @@ class _EntityHandlers:
                     _repair_fence["repair_rejected"] = True
                 return False
         elif _is_exclusive_create:
-            import uuid as _uuid_create
+            from tortoise.connectors.analytic_base import _cypher_effective_event_source_revision
+            from tortoise.live import _terminal_excluded
 
-            _create_claim_tok = _uuid_create.uuid4().hex
-            _c_res = self.g.query(
-                "MERGE (e:Event {id: $eid}) "
-                "ON CREATE SET e += $props, e._createClaimToken = $__ctok, "
-                + set_embedding_clause("e", preserve_on_null=False)
-                + " RETURN e._createClaimToken",
-                params={"eid": eid, "props": props, "embedding": embedding, "__ctok": _create_claim_tok},
+            _ec_coord = str(
+                _repair_fence.get("fencing_coordinate")
+                or inner.get("snapshotCoordinate")
+                or ""
+            ).strip()
+            _ec_rev = int(_repair_fence.get("fencing_revision") or 0)
+            _ec_pred = str(
+                _repair_fence.get("supersedes_id")
+                or inner.get("supersedesEventId")
+                or ""
+            ).strip()
+            _skip_ext = self._META_KEYS | self._EVENT_HANDLED
+            _extra_create = {
+                _k: _v
+                for _k, _v in inner.items()
+                if (_k not in _skip_ext and str(_k) not in _skip_ext)
+                and _v is not None
+                and _is_persistable_prop_value(_v)
+            }
+            _create_props = {**props, **_extra_create}
+            _pred_live_expr = _terminal_excluded("pred.status")
+            _other_live_expr = _terminal_excluded("other.status")
+            _other_rev_expr = _cypher_effective_event_source_revision("other")
+            _ec_res = self.g.query(
+                "OPTIONAL MATCH (same:Event) WHERE same.id = $eid OR same.eventId = $eid "
+                "WITH count(same) AS same_cnt "
+                "OPTIONAL MATCH (pred:Event) "
+                "WHERE $__pred_id <> '' "
+                "AND (pred.id = $__pred_id OR pred.eventId = $__pred_id) "
+                f"AND {_pred_live_expr} "
+                "AND coalesce(pred.supersededBy, '') = '' "
+                "AND ($__coord = '' OR coalesce(pred.snapshotCoordinate, '') = $__coord) "
+                "WITH same_cnt, count(pred) AS pred_live_cnt "
+                "OPTIONAL MATCH (other:Event) "
+                "WHERE $__coord <> '' AND other.snapshotCoordinate = $__coord "
+                f"AND (({_other_live_expr} AND coalesce(other.supersededBy, '') = '' "
+                "AND coalesce(other.id, other.eventId, '') <> $__pred_id) "
+                f"OR ({_other_rev_expr} >= $__frev)) "
+                "WITH same_cnt, pred_live_cnt, count(other) AS conflict_cnt "
+                "WHERE same_cnt = 0 "
+                "AND ($__pred_id = '' OR pred_live_cnt > 0) "
+                "AND conflict_cnt = 0 "
+                "CREATE (e:Event {id: $eid}) "
+                "SET e += $props, " + set_embedding_clause("e", preserve_on_null=False)
+                + " RETURN e.id",
+                params={
+                    "eid": eid,
+                    "__pred_id": _ec_pred,
+                    "__coord": _ec_coord,
+                    "__frev": _ec_rev,
+                    "props": _create_props,
+                    "embedding": embedding,
+                },
             )
-            _winner_tok = (
-                _c_res.result_set[0][0]
-                if _c_res.result_set and _c_res.result_set[0]
-                else None
-            )
-            if _winner_tok != _create_claim_tok:
+            if not _ec_res.result_set or not _ec_res.result_set[0] or not _ec_res.result_set[0][0]:
                 if isinstance(_repair_fence, dict):
                     _repair_fence["create_rejected"] = True
                 return False
@@ -9142,30 +9184,8 @@ class _EntityHandlers:
                         _repair_fence["repair_rejected"] = True
                     return False
         elif _is_exclusive_create:
-            _skip_ext = self._META_KEYS | self._EVENT_HANDLED
-            _extra_create = {
-                _k: _v
-                for _k, _v in inner.items()
-                if (_k not in _skip_ext and str(_k) not in _skip_ext)
-                and _v is not None
-                and _is_persistable_prop_value(_v)
-            }
-            if _extra_create:
-                _ext_c_res = self.g.query(
-                    "MATCH (n:Event {id: $eid}) WHERE n._createClaimToken = $__ctok "
-                    "SET n += $extra REMOVE n._createClaimToken RETURN count(n)",
-                    params={"eid": eid, "__ctok": _create_claim_tok, "extra": _extra_create},
-                )
-                if not _ext_c_res.result_set or int(_ext_c_res.result_set[0][0] or 0) == 0:
-                    if isinstance(_repair_fence, dict):
-                        _repair_fence["create_rejected"] = True
-                    return False
-            else:
-                self.g.query(
-                    "MATCH (n:Event {id: $eid}) WHERE n._createClaimToken = $__ctok "
-                    "REMOVE n._createClaimToken",
-                    params={"eid": eid, "__ctok": _create_claim_tok},
-                )
+            # Extra properties were persisted atomically in the exclusive CREATE statement above.
+            pass
         else:
             self._persist_extra_props(
                 "MATCH (n:Event {eventId: $eid})", {"eid": eid},

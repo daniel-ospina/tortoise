@@ -84226,14 +84226,22 @@ class TortoiseSDK:
         from .connectors.analytic_base import _parse_run_source_revision
 
         extra_ids = [eid for eid in extra_event_ids if isinstance(eid, str) and eid]
+        if not coordinate and not extra_ids:
+            return []
         by_id: dict[str, dict] = {}
         proj = self._get_proj()
-        if extra_ids:
+        if coordinate and extra_ids:
             cypher = (
                 "MATCH (e:Event) WHERE e.snapshotCoordinate = $coord "
-                "OR e.id IN $eids RETURN properties(e)"
+                "OR e.id IN $eids OR e.eventId IN $eids RETURN properties(e)"
             )
             params: dict = {"coord": coordinate, "eids": extra_ids}
+        elif extra_ids:
+            cypher = (
+                "MATCH (e:Event) WHERE e.id IN $eids OR e.eventId IN $eids "
+                "RETURN properties(e)"
+            )
+            params = {"eids": extra_ids}
         else:
             cypher = "MATCH (e:Event) WHERE e.snapshotCoordinate = $coord RETURN properties(e)"
             params = {"coord": coordinate}
@@ -84253,12 +84261,19 @@ class TortoiseSDK:
             org_id, graph_id = pg_scope
 
             def _fetch_pg_rows(cur) -> list:
-                if extra_ids:
+                if coordinate and extra_ids:
                     cur.execute(
                         "SELECT id, event_id, event_status, props FROM public.event "
                         "WHERE org_id = %s AND graph_id = %s "
                         "AND (props->>'snapshotCoordinate' = %s OR node_key = ANY(%s))",
                         (org_id, graph_id, coordinate, extra_ids),
+                    )
+                elif extra_ids:
+                    cur.execute(
+                        "SELECT id, event_id, event_status, props FROM public.event "
+                        "WHERE org_id = %s AND graph_id = %s "
+                        "AND node_key = ANY(%s)",
+                        (org_id, graph_id, extra_ids),
                     )
                 else:
                     cur.execute(
@@ -84615,6 +84630,8 @@ class TortoiseSDK:
             _effective_event_source_revision,
         )
 
+        if not isinstance(fencing_coordinate, str) or not fencing_coordinate.strip():
+            raise ValueError(f"fencing_coordinate must be a non-empty string, got {fencing_coordinate!r}")
         if isinstance(fencing_revision, bool) or not isinstance(fencing_revision, int) or fencing_revision < 1:
             raise ValueError(f"fencing_revision must be a positive exact int, got {fencing_revision!r}")
         server_id = kwargs.get("_server_id")
@@ -84917,6 +84934,8 @@ class TortoiseSDK:
 
             _ng_ce_fence = {
                 "event_id": str(server_id or ""),
+                "fencing_coordinate": fencing_coordinate,
+                "supersedes_id": supersedes_id or "",
                 "fencing_revision": fencing_revision,
                 "allow_same_id_repair": allow_same_id_repair,
                 "exclusive_create": not allow_same_id_repair,
@@ -84982,6 +85001,8 @@ class TortoiseSDK:
             _effective_event_source_revision,
         )
 
+        if not isinstance(fencing_coordinate, str) or not fencing_coordinate.strip():
+            raise ValueError(f"fencing_coordinate must be a non-empty string, got {fencing_coordinate!r}")
         if isinstance(fencing_revision, bool) or not isinstance(fencing_revision, int) or fencing_revision < 1:
             raise ValueError(f"fencing_revision must be a positive exact int, got {fencing_revision!r}")
         if fencing_mode not in ("strict_lt", "retire_predecessor", "compensate_orphan"):
