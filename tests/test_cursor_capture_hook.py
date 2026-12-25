@@ -5976,8 +5976,6 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         ("path-bare-script", "exec tortoise-session-end.sh", lambda end: {"PATH": str(Path(end).parent)}),
         ("path-param-bare-script",
          "exec tortoise-${UNSET}session-end.sh", lambda end: {"PATH": str(Path(end).parent)}),
-        ("path-shell-var-bare",
-         "$S", lambda end: {"S": Path(end).name, "PATH": str(Path(end).parent)}),
         ("path-brace-bare-script",
          "exec tortoise-session-{end,foo}.sh", lambda end: {"PATH": str(Path(end).parent)}),
         ("path-modifier-bare", "${HOOK:-tortoise-session-end.sh}", lambda end: {"PATH": str(Path(end).parent)}),
@@ -6117,9 +6115,32 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
     assert isinstance(deep_findings, list)
     assert hook_install.upgrade_install(
         h_deep / ".cursor", "cursor", home=h_deep).harness == "cursor"
+    assert hook_install._classify_companion_handler_command(
+        "sh -c \"$'\\x63\\x64' ~/.cursor; ./hooks/tortoise-session-end.sh\"",
+        expected_ws,
+        end_spec,
+        layout,
+        r_ws,
+        source_dir=h_ws / ".grok" / "hooks",
+    ) == "ambiguous"
+    # Round-6 #4 (P2): quoted `$'` is not an ANSI-C quote opener.
+    for ansic_foreign in (
+        "grep 'abc$' /tmp/file",
+        "sh -c \"grep 'abc$' /tmp/file\"",
+        "echo \\$'hi",
+    ):
+        assert hook_install._classify_companion_handler_command(
+            ansic_foreign,
+            expected_ws,
+            end_spec,
+            layout,
+            r_ws,
+            source_dir=h_ws / ".grok" / "hooks",
+        ) == "foreign", ansic_foreign
 
-    # Direct bare command without shell metachars resolves relative to
-    # source_dir (upstream runner_command.rs:141-196), never PATH.
+    # Direct bare command without shell metachars (including `$S` expanding to
+    # a bare command per upstream config.rs:654-659 + runner_command.rs:141-196)
+    # resolves relative to source_dir, never PATH.
     assert hook_install._classify_companion_handler_command(
         "tortoise-session-end.sh",
         expected_ws,
@@ -6127,6 +6148,15 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         layout,
         r_ws,
         handler_env={"PATH": str(r_ws / "hooks")},
+        source_dir=h_ws / ".grok" / "hooks",
+    ) == "foreign"
+    assert hook_install._classify_companion_handler_command(
+        "$S",
+        expected_ws,
+        end_spec,
+        layout,
+        r_ws,
+        handler_env={"S": "tortoise-session-end.sh", "PATH": str(r_ws / "hooks")},
         source_dir=h_ws / ".grok" / "hooks",
     ) == "foreign"
 
@@ -7253,3 +7283,155 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
     assert not install_capture("cursor", home=bad_home).ok
     assert not (h_lone / hook_install.COMPANION_ROOTS_RELPATH).exists()
     assert hook_install.upgrade_install(bad_home / ".cursor", "cursor", home=bad_home).refused is not None
+
+    # Round-6 #1 (P2): two distinct case-variant hard-link directory entries on
+    # a case-sensitive FS must not trick _is_case_insensitive_fs into folding.
+    h_ci_hl = tmp_path / "r6-ci-hardlink-dir"
+    h_ci_hl.mkdir()
+    orig_hl = h_ci_hl / "tortoise.json"
+    orig_hl.write_text("{}", encoding="utf-8")
+    fake_st = os.stat_result((0o100644, 999999, 42, 2, 0, 0, 2, 0, 0, 0))
+    orig_lstat_fn = os.lstat
+    orig_listdir_fn = os.listdir
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            os, "lstat",
+            lambda p, *a, **kw: fake_st if Path(p).parent == h_ci_hl and Path(p).name in ("tortoise.json", "TORTOISE.JSON") else orig_lstat_fn(p, *a, **kw),
+        )
+        mp.setattr(
+            os, "listdir",
+            lambda p, *a, **kw: ["tortoise.json", "TORTOISE.JSON"] if Path(p) == h_ci_hl else orig_listdir_fn(p, *a, **kw),
+        )
+        assert hook_install._is_case_insensitive_fs(orig_hl) is False
+
+    # Round-6 #2 (P2): POSIX character-class parent glob through a symlink.
+    assert hook_install._classify_companion_handler_command(
+        "exec ~/ali*s/hoo[[:alpha:]]s/tortoise-session-end.sh",
+        hook_install._companion_spec_command(layout, end_spec, r_pgs),
+        end_spec,
+        layout,
+        r_pgs,
+        source_dir=h_pgs / ".grok" / "hooks",
+    ) == "ambiguous"
+    assert hook_install._classify_companion_handler_command(
+        "exec ~/ali*s/aud[[:digit:]]t/audit.sh",
+        hook_install._companion_spec_command(layout, end_spec, r_pgs),
+        end_spec,
+        layout,
+        r_pgs,
+        source_dir=h_pgs / ".grok" / "hooks",
+    ) == "foreign"
+    gp_pgs = h_pgs / ".grok" / "hooks" / "tortoise.json"
+    pgs_doc = json.loads(gp_pgs.read_text(encoding="utf-8"))
+    pgs_doc["hooks"]["Stop"] = [{
+        "hooks": [{
+            "type": "command",
+            "command": "exec ~/ali*s/hoo[[:alpha:]]s/tortoise-session-end.sh",
+        }],
+    }]
+    gp_pgs.write_text(json.dumps(pgs_doc), encoding="utf-8")
+    assert not remove_capture("cursor", home=h_pgs, include_inject=True).ok
+    assert (r_pgs / "hooks" / "tortoise-session-end.sh").is_file()
+
+    # Round-6 #3 (P2): unresolvable brace range preserves case-folded and binding checks.
+    assert hook_install._has_dynamic_shell_script_ref(
+        'for p in .cursor/hooks/TORTOISE-SESSION-END.SH; do exec "$HOME/${p:-}"; done; : audit-{1..3}.sh',
+        ['for p in .cursor/hooks/TORTOISE-SESSION-END.SH; do exec "$HOME/${p:-}"; done; : audit-{1..3}.sh'],
+        {"HOME": str(h_pgs)},
+        end_spec,
+        {str(r_pgs / "hooks")},
+        None,
+        source_dir=h_pgs / ".grok" / "hooks",
+        fs_case_insensitive=True,
+    ) is True
+    assert hook_install._classify_companion_handler_command(
+        "cd ~/.cursor/hooks; ./script; : audit-{1..3}.sh",
+        hook_install._companion_spec_command(layout, end_spec, r_pgs),
+        end_spec,
+        layout,
+        r_pgs,
+        source_dir=h_pgs / ".grok" / "hooks",
+    ) == "ambiguous"
+    assert hook_install._classify_companion_handler_command(
+        "exec ~/.cursor/hooks/audit-{1..3}.sh",
+        hook_install._companion_spec_command(layout, end_spec, r_pgs),
+        end_spec,
+        layout,
+        r_pgs,
+        source_dir=h_pgs / ".grok" / "hooks",
+    ) == "foreign"
+
+    # Round-6 #6 (P2): write-side root validation refuses lone surrogates before stat/fs.
+    for fn_r6 in (
+        hook_install._preflight_record_companion_root,
+        hook_install._record_companion_root,
+    ):
+        ok_r6, err_r6 = fn_r6(h_lone, h_lone / "custom\ud800", h_lone / ".grok")
+        assert ok_r6 is False and err_r6 is not None, (fn_r6, ok_r6, err_r6)
+
+    # Round-6 #7 (P2): hooks-paths matches Rust str::lines() (preserves U+2028).
+    h_u2028 = tmp_path / "r6-u2028-registry"
+    h_u2028.mkdir()
+    monkeypatch.setenv("HOME", str(h_u2028))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_u2028).ok
+    r_u2028 = h_u2028 / ".cursor"
+    gp_u2028 = h_u2028 / ".grok" / "hooks" / "tortoise.json"
+    alias_u2028 = h_u2028 / "a\u2028b.cfg"
+    os.link(gp_u2028, alias_u2028)
+    (h_u2028 / ".grok" / "hooks-paths").write_text(f"{alias_u2028}\n", encoding="utf-8")
+    u2028_findings = hook_install.detect_install(r_u2028, "cursor", home=h_u2028)
+    assert any(
+        f.kind == "settings-unreadable-entry" and f.blocking and "\u2028" in f.detail
+        for f in u2028_findings
+    ), u2028_findings
+    assert not install_capture("cursor", home=h_u2028).ok
+    assert hook_install.upgrade_install(r_u2028, "cursor", home=h_u2028).refused is not None
+    assert not remove_capture("cursor", home=h_u2028, include_inject=True).ok
+
+    # Round-6 #8 (P3): partial substitutions with unrelated prefix stay foreign.
+    for psub_foreign in (
+        "exec ~/.cursor/hooks/audit-$(date).sh",
+        "exec ~/.cursor/hooks/audit-${TAG}.sh",
+    ):
+        assert hook_install._classify_companion_handler_command(
+            psub_foreign,
+            hook_install._companion_spec_command(layout, end_spec, r_pgs),
+            end_spec,
+            layout,
+            r_pgs,
+            source_dir=h_pgs / ".grok" / "hooks",
+        ) == "foreign", psub_foreign
+    for psub_amb in (
+        "exec ~/.cursor/hooks/$SCRIPT",
+        "exec ~/.cursor/hooks/tortoise-$(echo session-end).sh",
+    ):
+        assert hook_install._classify_companion_handler_command(
+            psub_amb,
+            hook_install._companion_spec_command(layout, end_spec, r_pgs),
+            end_spec,
+            layout,
+            r_pgs,
+            source_dir=h_pgs / ".grok" / "hooks",
+        ) == "ambiguous", psub_amb
+
+    # Round-6 #9 (P3): dry-run removal previews ledger pruning when the custom
+    # companion will become empty, and omits it when foreign handlers remain.
+    h_dry_pr = tmp_path / "r6-dry-run-prune"
+    h_dry_pr.mkdir()
+    custom_dry_pr = tmp_path / "r6-custom-dry-prune"
+    monkeypatch.setenv("HOME", str(h_dry_pr))
+    monkeypatch.setenv("GROK_HOME", str(custom_dry_pr))
+    assert install_capture("cursor", home=h_dry_pr).ok
+    ledger_dry_pr = h_dry_pr / hook_install.COMPANION_ROOTS_RELPATH
+    assert ledger_dry_pr.is_file()
+    dry_pr = remove_capture("cursor", home=h_dry_pr, include_inject=True, dry_run=True)
+    assert dry_pr.ok and any("would prune" in a for a in dry_pr.actions), dry_pr
+    assert ledger_dry_pr.is_file()
+    gp_dry_pr = layout.companion.registration_path(custom_dry_pr)
+    dry_pr_doc = json.loads(gp_dry_pr.read_text(encoding="utf-8"))
+    dry_pr_doc["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": "/bin/foreign-stop"}]}]
+    gp_dry_pr.write_text(json.dumps(dry_pr_doc), encoding="utf-8")
+    dry_pr_keep = remove_capture("cursor", home=h_dry_pr, include_inject=True, dry_run=True)
+    assert dry_pr_keep.ok and not any("would prune" in a for a in dry_pr_keep.actions), dry_pr_keep
+    monkeypatch.delenv("GROK_HOME", raising=False)

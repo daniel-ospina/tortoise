@@ -3205,6 +3205,16 @@ def _is_grok_discoverable_json_name(name: str) -> bool:
     )
 
 
+def _rust_lines(content: str) -> list[str]:
+    """Match Rust ``str::lines()``: split only on ``\\n`` or ``\\r\\n``."""
+    if not content:
+        return []
+    lines = content.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return [ln[:-1] if ln.endswith("\r") else ln for ln in lines]
+
+
 def _known_companion_hooks_sources(
     layout: HarnessLayout,
     root: Path,
@@ -3314,7 +3324,7 @@ def _known_companion_hooks_sources(
         except (OSError, UnicodeDecodeError) as e:
             _add_unreadable(f"{hp} (unreadable: {e.__class__.__name__})")
             continue
-        for line in content.splitlines():
+        for line in _rust_lines(content):
             trimmed = line.strip()
             if not trimmed or "\x00" in trimmed:
                 continue
@@ -3502,6 +3512,8 @@ def _resolve_companion_ledger_dir(home: Path) -> tuple[Path | None, str | None]:
     ``os.lstat`` ensures non-directory ``.tortoise`` files and symlink loops
     fail closed before any read, lock, record, or prune touches the ledger.
     """
+    if not _is_valid_fs_path_str(str(home)):
+        return None, f"invalid home path {home!r}"
     base = Path(home)
     try:
         base = base.resolve(strict=True)
@@ -3717,7 +3729,7 @@ def _same_dir_path(a: Path, b: Path) -> bool:
     try:
         sa = os.stat(a)
         sb = os.stat(b)
-    except OSError:
+    except (OSError, UnicodeEncodeError, ValueError):
         return False
     return (sa.st_dev, sa.st_ino) == (sb.st_dev, sb.st_ino)
 
@@ -3804,6 +3816,11 @@ def _preflight_record_companion_root(
     ``companion_root`` is the default root so a corrupt ledger is refused
     consistently across install, detect, upgrade, and remove.
     """
+    want = str(companion_root)
+    if not _is_valid_fs_path_str(want):
+        return False, (
+            f"cannot record companion root {companion_root!r} — invalid filesystem path"
+        )
     is_default = _is_same_non_symlink_default_root(companion_root, default_root)
     state_dir, err = _resolve_companion_ledger_dir(home)
     if err is not None or state_dir is None:
@@ -3816,7 +3833,6 @@ def _preflight_record_companion_root(
         return False, f"{err} — repair it (valid JSON) or delete it, then re-run"
     if is_default:
         return False, None
-    want = str(companion_root)
     if not _is_valid_recorded_root_entry(want):
         return False, (
             f"cannot record companion root {companion_root!r} — invalid filesystem path"
@@ -3844,6 +3860,11 @@ def _record_companion_root(
     so concurrent installs with distinct custom ``$GROK_HOME`` roots never lose
     each other's entry.
     """
+    want = str(companion_root)
+    if not _is_valid_fs_path_str(want):
+        return False, (
+            f"cannot record companion root {companion_root!r} — invalid filesystem path"
+        )
     is_default = _is_same_non_symlink_default_root(companion_root, default_root)
     state_dir, err = _resolve_companion_ledger_dir(home)
     if err is not None or state_dir is None:
@@ -3855,7 +3876,6 @@ def _record_companion_root(
                 f"{read_err} — repair it (valid JSON) or delete it, then re-run"
             )
         return False, None
-    want = str(companion_root)
     if not _is_valid_recorded_root_entry(want):
         return False, (
             f"cannot record companion root {companion_root!r} — invalid filesystem path"
@@ -3888,6 +3908,7 @@ def _prune_recorded_companion_roots(
     *,
     only_prune: frozenset[str] | None = None,
     dry_run: bool = False,
+    assume_removed_files: frozenset[Path] = frozenset(),
 ) -> bool:
     """Drop absent recorded custom roots under lock; unlink ledger when empty.
 
@@ -3901,6 +3922,15 @@ def _prune_recorded_companion_roots(
         os.lstat(ledger)
     except OSError:
         return False
+    assumed_removed_keys = (
+        {
+            k
+            for p in assume_removed_files
+            if (k := _companion_hardlink_entry_key(p)) is not None
+        }
+        if dry_run and assume_removed_files
+        else set()
+    )
     try:
         with (contextlib.nullcontext() if dry_run else _companion_ledger_lock(state_dir)):
             existing, read_err = _read_recorded_companion_roots_in_dir(state_dir)
@@ -3914,12 +3944,28 @@ def _prune_recorded_companion_roots(
                     continue
                 comp_path = companion.registration_path(root)
                 state, _detail = _companion_path_state(root, comp_path)
+                if (
+                    dry_run
+                    and assumed_removed_keys
+                    and state == "present"
+                    and _companion_hardlink_entry_key(comp_path) in assumed_removed_keys
+                ):
+                    state = "absent"
                 if state not in ("absent", "non_dir_ancestor"):
                     keep.append(root_str)
                 elif state == "absent":
-                    disc_state, _disc_detail = _companion_dir_discoverability(
+                    disc_state, disc_detail = _companion_dir_discoverability(
                         comp_path, file_present=False,
                     )
+                    if (
+                        dry_run
+                        and assumed_removed_keys
+                        and disc_state == "wrong_case"
+                        and disc_detail is not None
+                        and _companion_hardlink_entry_key(comp_path.parent / disc_detail)
+                        in assumed_removed_keys
+                    ):
+                        disc_state = "ok"
                     if disc_state != "ok":
                         keep.append(root_str)
             if len(keep) == len(existing):
@@ -5374,8 +5420,6 @@ def _shell_path_pattern_can_match_script(
         return None
 
     def _parent_glob_matches(p_norm: str, norm_targets: list[str]) -> bool:
-        import glob
-
         if ".." in Path(p_norm).parts or "**" in p_norm:
             return True
         cands = [p_norm]
@@ -5418,29 +5462,92 @@ def _shell_path_pattern_can_match_script(
                         break
                 if matched:
                     return True
-        # Handle symlinks inside globbed parent segments (e.g. `~/ali*s/hoo?s`).
-        glob_pat = p_norm
+        # Walk symlinks inside globbed parent segments, supporting POSIX classes.
+        if first_glob == -1:
+            return False
         if first_glob > 0:
             prefix = "/".join(p_parts[:first_glob]) or "/"
-            if not prefix.startswith("/") and source_dir is not None:
-                prefix = str(source_dir / prefix)
-            glob_pat = glob.escape(prefix).rstrip("/") + "/" + "/".join(p_parts[first_glob:])
-        elif not p_norm.startswith("/") and source_dir is not None:
-            glob_pat = glob.escape(str(source_dir)).rstrip("/") + "/" + p_norm
-        try:
-            for count, matched_dir in enumerate(glob.iglob(glob_pat)):
-                if count >= 64:
-                    return True
-                if _parent_matches_hooks_dir(
-                    matched_dir,
-                    target_parents,
-                    target_parent_inode,
-                    fs_case_insensitive=fs_case_insensitive,
-                ):
-                    return True
-        except (OSError, re.error):
-            return True
-        return False
+            start_dir = (
+                Path(prefix)
+                if prefix.startswith("/") or source_dir is None
+                else (source_dir / prefix)
+            )
+        else:
+            start_dir = (
+                Path("/")
+                if p_norm.startswith("/")
+                else (source_dir if source_dir is not None else Path("."))
+            )
+        cur_dirs = [start_dir]
+        for seg in p_parts[first_glob:]:
+            next_dirs: list[Path] = []
+            seg_has_glob = any(ch in seg for ch in "*?[]")
+            seg_re = (
+                _shell_modifier_pattern_regex(
+                    seg.casefold() if fs_case_insensitive else seg,
+                    anchored=True,
+                )[0]
+                if seg_has_glob
+                else None
+            )
+            seg_allows_dot = seg.startswith((".", "'", '"', "\\"))
+            for d in cur_dirs:
+                if not seg_has_glob:
+                    cand = d / seg
+                    try:
+                        cand_st = os.stat(cand)
+                    except OSError as e:
+                        if e.errno not in (errno.ENOENT, errno.ENOTDIR):
+                            return True
+                        continue
+                    if stat.S_ISDIR(cand_st.st_mode):
+                        next_dirs.append(cand)
+                    if len(next_dirs) >= 64:
+                        return True
+                    continue
+                try:
+                    entries = os.listdir(d)
+                except OSError as e:
+                    if e.errno not in (errno.ENOENT, errno.ENOTDIR):
+                        return True
+                    continue
+                for entry in entries:
+                    if entry.startswith(".") and not seg_allows_dot:
+                        continue
+                    if seg_re is not None:
+                        cmp_entry = entry.casefold() if fs_case_insensitive else entry
+                        if seg_re.fullmatch(cmp_entry) is None:
+                            continue
+                    elif not _pattern_can_match_leaf(
+                        seg,
+                        entry,
+                        fs_case_insensitive=fs_case_insensitive,
+                        allow_pure_dynamic=True,
+                    ):
+                        continue
+                    cand = d / entry
+                    try:
+                        cand_st = os.stat(cand)
+                    except OSError as e:
+                        if e.errno not in (errno.ENOENT, errno.ENOTDIR):
+                            return True
+                        continue
+                    if stat.S_ISDIR(cand_st.st_mode):
+                        next_dirs.append(cand)
+                        if len(next_dirs) >= 64:
+                            return True
+            cur_dirs = next_dirs
+            if not cur_dirs:
+                return False
+        return any(
+            _parent_matches_hooks_dir(
+                matched_dir,
+                target_parents,
+                target_parent_inode,
+                fs_case_insensitive=fs_case_insensitive,
+            )
+            for matched_dir in cur_dirs
+        )
 
     expanded = _expand_shell_braces(frag)
     if expanded is None:
@@ -5579,13 +5686,51 @@ def _fragment_leaf_can_match_spec(
 _SHELL_IFS_REF_RE = re.compile(r"\$(?:\{IFS(?![A-Za-z0-9_])[^}]*\}|IFS(?![A-Za-z0-9_]))")
 
 
+def _has_ansic_quoting(text: str) -> bool:
+    """True when ``text`` contains an unquoted shell ANSI-C ``$'...'`` opener."""
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_single:
+            if ch == "'":
+                in_single = False
+            i += 1
+            continue
+        if in_double:
+            if ch == "\\" and i + 1 < n and text[i + 1] in '$`"\\\n':
+                i += 2
+                continue
+            if ch == '"':
+                in_double = False
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch == '"':
+            in_double = True
+            i += 1
+            continue
+        if ch == "'":
+            in_single = True
+            i += 1
+            continue
+        if ch == "$" and i + 1 < n and text[i + 1] == "'":
+            return True
+        i += 1
+    return False
+
+
 def _shell_trigger_variants(text: str) -> list[str] | None:
     """Spellings of ``text`` with IFS/brace word-boundary tricks normalized.
 
     Returns ``None`` when a construct (ANSI-C quoting, unresolvable brace) cannot
     be evaluated — the caller must fail closed.
     """
-    if "$'" in text:
+    if _has_ansic_quoting(text):
         return None
     bases = [text]
     if _SHELL_IFS_REF_RE.search(text):
@@ -5674,9 +5819,7 @@ def _has_dynamic_shell_script_ref(
     path_entries = [p for p in raw_path.split(os.pathsep) if p]
     load_is_shell = (
         any(ch in effective_load_cmd for ch in _GROK_SHELL_METACHARS)
-        or any(ch in command for ch in _GROK_SHELL_METACHARS)
         or effective_load_cmd.startswith("~")
-        or command.startswith("~")
     )
     for rt_cand in runtime_expanded_cmds:
         rt_is_shell = (
@@ -5705,14 +5848,47 @@ def _has_dynamic_shell_script_ref(
     hay = "\n".join(haystacks)
     if fs_case_insensitive:
         hay = hay.casefold()
-    hay_norm = "\n".join(_normalize_dot_segments(line) for line in hay.splitlines())
     effective_parent_forms = target_parents if parent_forms is None else parent_forms
     parents_norm = [
         _normalize_dot_segments(p).casefold() if fs_case_insensitive
         else _normalize_dot_segments(p)
         for p in effective_parent_forms if p
     ]
-    mentions_hooks_dir = any(p in hay_norm for p in parents_norm)
+
+    def _token_mentions_hooks_dir(tok: str) -> bool:
+        tok_cmp = tok.casefold() if fs_case_insensitive else tok
+        tok_norm = _normalize_dot_segments(tok_cmp)
+        for p in parents_norm:
+            start = 0
+            while True:
+                idx = tok_norm.find(p, start)
+                if idx == -1:
+                    break
+                end = idx + len(p)
+                after = tok_norm[end:]
+                for stop_i, ch in enumerate(after):
+                    if ch in " \t\r\n;|&()<>":
+                        after = after[:stop_i]
+                        break
+                if not after:
+                    return True
+                if after.startswith("/"):
+                    leaf_after = after[1:]
+                    if not leaf_after or "/" in leaf_after:
+                        return True
+                    if _pattern_can_match_leaf(
+                        leaf_after,
+                        spec.name,
+                        fs_case_insensitive=fs_case_insensitive,
+                        allow_pure_dynamic=True,
+                    ):
+                        return True
+                    start = end
+                    continue
+                return True
+        return False
+
+    mentions_hooks_dir = any(_token_mentions_hooks_dir(tok) for tok in haystacks)
     # A dynamic leaf (``./hooks/tortoise-session-en?.sh``) never spells the
     # full stem or hooks dir, so keep it in scope for the cd/eval checks below.
     mentions_script_leaf = any(
@@ -5731,20 +5907,23 @@ def _has_dynamic_shell_script_ref(
     ]
     # ANSI-C quoting can encode the whole script path; fail closed even when
     # the literal stem/hooks dir never appears.
-    if any("$'" in text for text in trigger_texts):
+    if any(_has_ansic_quoting(text) for text in trigger_texts):
         return True
     if needle not in hay and not mentions_hooks_dir and not mentions_script_leaf:
         return False
     for text in trigger_texts:
         variants = _shell_trigger_variants(text)
         if variants is None:
-            if needle in text or _fragment_leaf_can_match_spec(
+            text_cmp = text.casefold() if fs_case_insensitive else text
+            if needle in text_cmp or _fragment_leaf_can_match_spec(
                 text,
                 spec.name,
                 fs_case_insensitive=fs_case_insensitive,
             ):
                 return True
-            continue
+            variants = [text]
+            if _SHELL_IFS_REF_RE.search(text):
+                variants.append(_SHELL_IFS_REF_RE.sub(" ", text))
         for variant in variants:
             for probe in (variant, _unquote_shell_word(variant)):
                 if (
@@ -5768,14 +5947,8 @@ def _has_dynamic_shell_script_ref(
             frag_cmp = frag.casefold() if fs_case_insensitive else frag
             if "$" in frag and needle in frag_cmp:
                 return True
-            if "$" in frag:
-                frag_norm_cmp = (
-                    _normalize_dot_segments(frag).casefold()
-                    if fs_case_insensitive
-                    else _normalize_dot_segments(frag)
-                )
-                if any(p in frag_norm_cmp for p in parents_norm):
-                    return True
+            if "$" in frag and _token_mentions_hooks_dir(frag):
+                return True
             if (
                 is_shell_exec
                 and "/" not in frag
@@ -5863,7 +6036,18 @@ def _is_case_insensitive_fs(path: Path) -> bool:
                     st_swap = os.lstat(cur.parent / swapped_name)
                 except OSError:
                     return False
-                return (st_orig.st_dev, st_orig.st_ino) == (st_swap.st_dev, st_swap.st_ino)
+                if (st_orig.st_dev, st_orig.st_ino) == (st_swap.st_dev, st_swap.st_ino):
+                    if stat.S_ISDIR(st_orig.st_mode) or st_orig.st_nlink <= 1:
+                        return True
+                    try:
+                        entries = os.listdir(cur.parent)
+                    except OSError:
+                        if cur.parent == cur:
+                            return False
+                        cur = cur.parent
+                        continue
+                    return not (name in entries and swapped_name in entries)
+                return False
         if cur.parent == cur:
             return False
         cur = cur.parent

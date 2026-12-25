@@ -5529,6 +5529,7 @@ def _remove_layout_seam(harness: str, root: Path, *,
 
         actions: list[str] = []
         changed = False
+        planned_removed_comp_files: set[Path] = set()
         try:
             if primary_changed:
                 events = "/".join(removed_events)
@@ -5552,6 +5553,7 @@ def _remove_layout_seam(harness: str, root: Path, *,
                 )
                 if dry_run:
                     if comp_empty:
+                        planned_removed_comp_files.add(comp_src_path)
                         actions.append(f"[dry-run] would remove {comp_src_path}")
                     else:
                         if comp_src_path != comp_path:
@@ -5629,6 +5631,7 @@ def _remove_layout_seam(harness: str, root: Path, *,
                 layout.companion,
                 only_prune=frozenset(str(r) for r in candidate_roots),
                 dry_run=dry_run,
+                assume_removed_files=frozenset(planned_removed_comp_files),
             )
             if pruned:
                 changed = True
