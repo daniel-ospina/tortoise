@@ -3918,7 +3918,7 @@ export function writeSpoolEntry(
       && snapGraph === priorGraph
       && !!priorFp && !!snapFp && priorFp === snapFp;
     const fpConflict = (priorOrgless || priorInferred)
-      && !!priorFp && snapFp !== priorFp;
+      && !!priorFp && snapFp !== undefined && snapFp !== priorFp;
     if (canUpgradeOrg || assertionUpgrade) {
       destination = snapDest;
     } else {
@@ -3936,7 +3936,7 @@ export function writeSpoolEntry(
         return { written: false, bytes: spoolEntryBytes(dir, snapshot.sessionId), discards };
       }
       if (fpConflict
-          || (priorInferred && !!snapDest
+          || (priorInferred && snapFp !== undefined && !!snapDest
               && snapDest.org_asserted !== false && !assertionUpgrade)) {
         discards.push(
           recordRefusal(dir, {

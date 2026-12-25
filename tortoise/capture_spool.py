@@ -3840,6 +3840,7 @@ def write_spool_entry(
         _fp_conflict = (
             (_prior_orgless or _prior_inferred)
             and bool(_prior_fp)
+            and _snap_fp is not None
             and _snap_fp != _prior_fp
         )
         if _can_upgrade_org or _assertion_upgrade:
@@ -3859,6 +3860,7 @@ def write_spool_entry(
                         "discards": discards}
             if _fp_conflict or (
                 _prior_inferred
+                and _snap_fp is not None
                 and _snap_dest is not None
                 and _snap_dest.get("org_asserted") is not False
                 and not _assertion_upgrade

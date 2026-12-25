@@ -11921,6 +11921,28 @@ test("#17320 org upgrade requires matching credential fingerprint", () => {
   assert.equal(upgraded.written, true);
 });
 
+test("#17320 missing credential snapshot preserves frozen inferred destination", () => {
+  const dir = tmpSpool();
+  const inferred = {
+    endpoint: "https://h", org_id: "orgA", graph_id: "gA", org_asserted: false,
+  };
+  const fp = keyFingerprint("tt_test");
+  writeSpoolEntry(dir, {
+    ...snapshot("s-missing-fp", [{ role: "user", content: "one" }]),
+    destination: inferred,
+    credentialFingerprint: fp,
+  });
+  const second = writeSpoolEntry(dir, {
+    ...snapshot("s-missing-fp", [{ role: "user", content: "two" }]),
+    destination: { ...inferred, org_asserted: true },
+    credentialFingerprint: undefined,
+  });
+  assert.equal(second.written, true);
+  const meta = readSpoolEntry(dir, "s-missing-fp")!;
+  assert.equal(meta.destination?.org_asserted, false);
+  assert.equal(meta.credential_fingerprint, fp);
+});
+
 test("#17320 postCapture emits destination headers and flush holds legacy/mismatched entries", async () => {
   const dir = tmpSpool();
   const dest = { endpoint: "https://h", org_id: "orgA", graph_id: "gA" };

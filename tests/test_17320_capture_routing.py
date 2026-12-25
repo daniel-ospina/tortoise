@@ -1681,3 +1681,23 @@ def test_cli_session_verify_skips_readonly_before_credential_gate(
     assert cli.main([
         "session", "verify", "--harness", "claude",
         "--dir", str(writable)]) == 1
+
+def test_missing_credential_snapshot_preserves_frozen_fingerprint(tmp_path):
+    from tortoise.capture_spool import key_fingerprint
+
+    fp = key_fingerprint("key-A")
+    first = write_spool_entry(tmp_path, _snapshot(
+        "s-fp-missing", text="one",
+        destination={"endpoint": "https://h.example.test",
+                     "org_id": ORG_A, "graph_id": G_A, "org_asserted": False},
+        credential_fingerprint=fp))
+    assert first["written"] is True
+    second = write_spool_entry(tmp_path, _snapshot(
+        "s-fp-missing", text="two",
+        destination={"endpoint": "https://h.example.test",
+                     "org_id": ORG_A, "graph_id": G_A, "org_asserted": True},
+        credential_fingerprint=None))
+    assert second["written"] is True
+    meta = _write_meta(tmp_path, "s-fp-missing")
+    assert _meta_destination(meta)["org_asserted"] is False
+    assert meta.get("credential_fingerprint") == fp
