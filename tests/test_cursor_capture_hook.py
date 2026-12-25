@@ -9003,6 +9003,8 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         "bash -c 'true | (P=~/mywrap; echo \"$P\")'",
         "bash -c 'P=~/mywrap\n# c \\\necho \"$P\"'",
         "runuser -l -uroot ~/mywrap",
+        'runuser -c',
+        'runuser -lc',
         'cd "$HOME"; echo "${PWD%/}/mywrap"',
         f"echo ok {'1' * 4301}>/dev/null",
         f"echo ok >&{'1' * 4301}",

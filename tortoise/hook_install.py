@@ -9294,6 +9294,8 @@ def _collect_nested_shell_commands(
                                             ru_cmd = rcluster[rci + 1:]
                                         elif rk + 1 < len(seg):
                                             ru_cmd = seg[rk + 1]
+                                        if ru_cmd is None:
+                                            rk += 1
                                         r_consumed = True
                                         break
                                     if rcch == "s":
@@ -10700,6 +10702,9 @@ _SAFE_ARG_EXES = (
         "getopts", "read", "mapfile", "readarray", "set", "shift",
         "export", "declare", "typeset", "readonly", "local", "unset",
         "return", "break", "continue",
+        "rm", "rmdir", "cp", "mv", "mkdir", "touch", "chmod", "chown",
+        "chgrp", "ln", "tee", "dd", "md5sum", "sha1sum", "sha256sum",
+        "sha512sum", "diff", "cmp", "comm", "base64", "base32",
     }
 )
 
