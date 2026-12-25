@@ -489,6 +489,78 @@ def _resolve_indexed_anchor_node(
     return best[1] if best is not None else None
 
 
+def _resolve_entity_pins(
+    g: Any,
+    values: Sequence[str],
+    *,
+    labels: Sequence[str] = _INDEXED_ENTITY_LAYER_LABELS,
+) -> dict[tuple[str, str], list[dict[str, Any]]]:
+    """Resolve entity ids to their ONE canonical eligible node, bucketed by arm.
+
+    Same arm → secondary → id(n) ordering as ``_resolve_indexed_anchor_node``,
+    batched so every traversal door can pin its indexed ``(label, prop)`` match
+    with ``id(n) = gid`` — the index arm stays, and a shared url/alias cannot
+    bind whichever node happens to carry it.
+    """
+    vals = [v for v in dict.fromkeys(values) if isinstance(v, str) and v]
+    if not vals:
+        return {}
+    ordered_arms = _entity_resolution_arms(labels)
+    if not ordered_arms:
+        return {}
+    arm_rank = {arm: idx for idx, arm in enumerate(ordered_arms)}
+    arms = [
+        f"UNWIND $vals AS val MATCH (n:{label} {{{prop}: val}}) "
+        f"WHERE {_NON_OPERATOR_CLAUSE} "
+        "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
+        f"RETURN val, '{label}' AS label, '{prop}' AS prop, id(n) AS gid, "
+        f"{_anchor_secondary_expr('n', prop)} AS sec"
+        for label, prop in ordered_arms
+    ]
+    rows = g.ro_query(" UNION ".join(arms), params={"vals": vals}).result_set
+    best: dict[str, tuple[tuple[int, int, int], tuple[str, str, int]]] = {}
+    for row in rows or ():
+        if not row or len(row) < 5:
+            continue
+        val = str(row[0])
+        cand = (str(row[1]), str(row[2]))
+        gid = int(row[3])
+        sec = int(row[4])
+        key = (arm_rank.get(cand, len(ordered_arms)), sec, gid)
+        prev = best.get(val)
+        if prev is None or key < prev[0]:
+            best[val] = (key, (cand[0], cand[1], gid))
+    buckets: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for val, (_key, (label, prop, gid)) in best.items():
+        buckets.setdefault((label, prop), []).append({"pid": val, "gid": gid})
+    return buckets
+
+
+def _pinned_unwind_arms(
+    var: str,
+    pins: Mapping[tuple[str, str], Sequence[Mapping[str, Any]]],
+    loop_var: str,
+    bodies: Sequence[str],
+    *,
+    params: dict[str, Any],
+    prefix: str,
+) -> list[str]:
+    """Build ``UNWIND`` arms that keep the indexed ``(label, prop)`` match and
+    pin it to the resolved node with ``id(var) = gid``."""
+    arms: list[str] = []
+    for idx, ((label, prop), pairs) in enumerate(pins.items()):
+        pname = f"{prefix}_{idx}"
+        params[pname] = list(pairs)
+        head = (
+            f"UNWIND ${pname} AS pair "
+            f"MATCH ({var}:{label} {{{prop}: pair.pid}}) "
+            f"WHERE id({var}) = pair.gid "
+            f"WITH pair.pid AS {loop_var}, {var} "
+        )
+        arms.extend(head + body for body in bodies)
+    return arms
+
+
 def _resolve_indexed_anchor(
     g: Any,
     value: str,
@@ -3269,62 +3341,59 @@ def _collect_related_decisions(
     if not node_ids:
         return []
     ids = list(dict.fromkeys(node_ids))
-    params = {_layer_id_param(label): ids for label in _INDEXED_ENTITY_LAYER_LABELS}
-    arms: list[str] = []
-    for label in _INDEXED_ENTITY_LAYER_LABELS:
-        param = _layer_id_param(label)
-        for prop in _layer_prop_arms(label):
-            arms.append(
-                f"UNWIND ${param} AS nid "
-                f"MATCH (n:{label} {{{prop}: nid}}) WITH nid, n "
-                "MATCH (n)-[r:consideredIn|selectedIn]->(e:Event) "
-                f"WHERE ({_DECISION_KIND_PREFILTER}) "
-                "RETURN DISTINCT coalesce(e.id, e.eventId) AS did, "
-                "       collect(DISTINCT nid) AS via_ids"
-            )
-            arms.append(
-                f"UNWIND ${param} AS nid "
-                f"MATCH (n:{label} {{{prop}: nid}}) WITH nid, n "
-                "MATCH (n)-[r]-(o) "
-                "WHERE type(r) IN ['addresses', 'dependsOn', 'produces', 'causes', "
-                "'realises', 'serves'] "
-                "AND coalesce(o.is_operator, false) = false "
-                "AND coalesce(o.id, o.eventId, '') <> '' "
-                "AND NOT o:Concept AND NOT o:ConceptScheme AND NOT o:Tag "
-                "WITH nid, o "
-                "MATCH (o)-[:consideredIn|selectedIn]->(e:Event) "
-                f"WHERE ({_DECISION_KIND_PREFILTER}) "
-                "RETURN DISTINCT coalesce(e.id, e.eventId) AS did, "
-                "       collect(DISTINCT nid) AS via_ids"
-            )
-            arms.append(
-                f"UNWIND ${param} AS nid "
-                f"MATCH (n:{label} {{{prop}: nid}}) WITH nid, n "
-                "MATCH (n)-[r]-(e:Event) "
-                "WHERE type(r) IN ['addresses', 'dependsOn', 'produces', 'causes', "
-                "'realises', 'serves'] "
-                f"AND ({_DECISION_KIND_PREFILTER}) "
-                "RETURN DISTINCT coalesce(e.id, e.eventId) AS did, "
-                "       collect(DISTINCT nid) AS via_ids"
-            )
-            arms.append(
-                f"UNWIND ${param} AS nid "
-                f"MATCH (n:{label} {{{prop}: nid}}) WITH nid, n "
-                "MATCH (n)-[:INPUT]->(op:Point {is_operator:true})-[:IMPL|NAND]->(o) "
-                "WHERE coalesce(op.status, 'live') = 'live' "
-                "AND coalesce(op.outdated, false) = false "
-                "AND coalesce(o.id, o.eventId, '') <> '' "
-                "AND coalesce(o.id, o.eventId, o.url, '') <> nid "
-                "AND NOT o:Concept AND NOT o:ConceptScheme AND NOT o:Tag "
-                "WITH nid, o "
-                "MATCH (o)-[:consideredIn|selectedIn]->(e:Event) "
-                f"WHERE ({_DECISION_KIND_PREFILTER}) "
-                "RETURN DISTINCT coalesce(e.id, e.eventId) AS did, "
-                "       collect(DISTINCT nid) AS via_ids"
-            )
+    pins = _resolve_entity_pins(g, ids)
+    if not pins:
+        return []
+    decision_bodies = [
+        (
+            "MATCH (n)-[r:consideredIn|selectedIn]->(e:Event) "
+            f"WHERE ({_DECISION_KIND_PREFILTER}) "
+            "RETURN DISTINCT coalesce(e.id, e.eventId) AS did, "
+            "       collect(DISTINCT nid) AS via_ids"
+        ),
+        (
+            "MATCH (n)-[r]-(o) "
+            "WHERE type(r) IN ['addresses', 'dependsOn', 'produces', 'causes', "
+            "'realises', 'serves'] "
+            "AND coalesce(o.is_operator, false) = false "
+            "AND coalesce(o.id, o.eventId, '') <> '' "
+            "AND NOT o:Concept AND NOT o:ConceptScheme AND NOT o:Tag "
+            "WITH nid, o "
+            "MATCH (o)-[:consideredIn|selectedIn]->(e:Event) "
+            f"WHERE ({_DECISION_KIND_PREFILTER}) "
+            "RETURN DISTINCT coalesce(e.id, e.eventId) AS did, "
+            "       collect(DISTINCT nid) AS via_ids"
+        ),
+        (
+            "MATCH (n)-[r]-(e:Event) "
+            "WHERE type(r) IN ['addresses', 'dependsOn', 'produces', 'causes', "
+            "'realises', 'serves'] "
+            f"AND ({_DECISION_KIND_PREFILTER}) "
+            "RETURN DISTINCT coalesce(e.id, e.eventId) AS did, "
+            "       collect(DISTINCT nid) AS via_ids"
+        ),
+        (
+            "MATCH (n)-[:INPUT]->(op:Point {is_operator:true})-[:IMPL|NAND]->(o) "
+            "WHERE coalesce(op.status, 'live') = 'live' "
+            "AND coalesce(op.outdated, false) = false "
+            "AND coalesce(o.id, o.eventId, '') <> '' "
+            "AND coalesce(o.id, o.eventId, o.url, '') <> nid "
+            "AND NOT o:Concept AND NOT o:ConceptScheme AND NOT o:Tag "
+            "WITH nid, o "
+            "MATCH (o)-[:consideredIn|selectedIn]->(e:Event) "
+            f"WHERE ({_DECISION_KIND_PREFILTER}) "
+            "RETURN DISTINCT coalesce(e.id, e.eventId) AS did, "
+            "       collect(DISTINCT nid) AS via_ids"
+        ),
+    ]
+    query_params: dict[str, Any] = {}
+    arms = _pinned_unwind_arms(
+        "n", pins, "nid", decision_bodies,
+        params=query_params, prefix="dpins",
+    )
     rows = g.ro_query(
         " UNION ".join(arms),
-        params=params,
+        params=query_params,
     ).result_set
     ordered_ids: list[str] = []
     via_by_id: dict[str, list[str]] = {}
@@ -5591,19 +5660,29 @@ def _collect_model_edges_between(
     ids = list(dict.fromkeys(node_ids))
     if len(ids) < 2:
         return []
+    pins = _resolve_entity_pins(g, ids)
+    gids = [p["gid"] for pairs in pins.values() for p in pairs]
+    if len(gids) < 2:
+        return []
     raw_edges: list[dict[str, Any]] = []
 
     dir_body = (
         "MATCH (a)-[r]->(b) "
-        "WHERE (b.id IN $ids OR b.eventId IN $ids OR b.url IN $ids) "
+        "WHERE id(b) IN $gids "
         f"AND type(r) <> 'INPUT' AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
         "AND a <> b "
         "RETURN coalesce(a.id, a.eventId, a.url) AS aid, coalesce(b.id, b.eventId, b.url) AS bid, "
         "       type(r) AS rtype, coalesce(r.label, type(r)) AS pred, null AS qual, r.direction AS dir"
     )
+    edge_params: dict[str, Any] = {"gids": gids}
     dir_rows = g.ro_query(
-        _indexed_unwind_query("a", "ids", [dir_body], loop_var="fid"),
-        params={"ids": ids},
+        " UNION ".join(
+            _pinned_unwind_arms(
+                "a", pins, "fid", [dir_body],
+                params=edge_params, prefix="epins",
+            )
+        ),
+        params=edge_params,
     ).result_set
     for aid, bid, rtype, pred, qual, direction in dir_rows:
         if not aid or not bid or aid == bid or rtype in _NON_MODEL_EDGE_TYPES or pred in _NON_MODEL_EDGE_TYPES:
@@ -5623,7 +5702,7 @@ def _collect_model_edges_between(
 
     op_body = (
         "MATCH (a)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(b) "
-        "WHERE (b.id IN $ids OR b.eventId IN $ids OR b.url IN $ids) "
+        "WHERE id(b) IN $gids "
         "AND type(r) IN ['IMPL', 'NAND', 'coherence', 'hasPart'] "
         "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
         "AND r.idx >= 1 AND a <> b "
@@ -5633,8 +5712,13 @@ def _collect_model_edges_between(
         "       null AS qual, coalesce(op.direction, r.direction) AS dir"
     )
     op_rows = g.ro_query(
-        _indexed_unwind_query("a", "ids", [op_body], loop_var="fid"),
-        params={"ids": ids},
+        " UNION ".join(
+            _pinned_unwind_arms(
+                "a", pins, "fid", [op_body],
+                params=edge_params, prefix="epins",
+            )
+        ),
+        params=edge_params,
     ).result_set
     for aid, bid, op_id, mech, pred, qual, direction in op_rows:
         if not aid or not bid or aid == bid or pred in _SKOS_EXCLUDED_RELS or pred in _NON_MODEL_EDGE_TYPES:
@@ -6693,27 +6777,33 @@ def _batch_work_children(
                 groups[label] = clean
     if not groups:
         groups = {label: ids for label in _INDEXED_ENTITY_LAYER_LABELS}
-    work_params = {_layer_id_param(label): vals for label, vals in groups.items()}
+    # Pin every requested parent to the one canonical eligible node it resolves
+    # to, so a shared url cannot blend a second node's children into its edges.
+    pins: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for label, vals in groups.items():
+        for arm, pairs in _resolve_entity_pins(g, vals, labels=(label,)).items():
+            pins.setdefault(arm, []).extend(pairs)
+    if not pins:
+        return by_parent
+    work_params: dict[str, Any] = {}
 
-    def _work_arms(build):
-        out: list[str] = []
-        for label, _vals in groups.items():
-            param = _layer_id_param(label)
-            for prop in _layer_prop_arms(label):
-                out.append(build(label, param, prop))
-        return out
+    def _arms(body: str) -> str:
+        return " UNION ".join(
+            _pinned_unwind_arms(
+                "p", pins, "pid", [body], params=work_params, prefix="wpins",
+            )
+        )
 
     # 1. Direct incoming: (child)-[r]->(parent) for addresses / partOf / partOfSprint / realises
     in_rows = g.ro_query(
-        " UNION ".join(_work_arms(lambda label, param, prop: (
-            f"UNWIND ${param} AS pid MATCH (p:{label} {{{prop}: pid}}) WITH pid, p "
+        _arms(
             "MATCH (c)-[r]->(p) "
             f"WHERE type(r) <> 'INPUT' AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
             "AND coalesce(c.is_operator, false) = false "
             "AND NOT c:Concept AND NOT c:ConceptScheme AND NOT c:Tag AND NOT c:GraphEvent "
             "RETURN pid AS pid, coalesce(c.id, c.eventId, c.url) AS cid, labels(c) AS clbls, "
-            f"{child_props_map} AS cprops, coalesce(r.label, type(r)) AS pred, r.direction AS dir"
-        ))),
+            f"{child_props_map} AS cprops, coalesce(r.label, type(r)) AS pred, r.direction AS dir",
+        ),
         params=work_params,
     ).result_set
     for pid, cid, clbls, cprops, pred, direction in in_rows or ():
@@ -6727,15 +6817,14 @@ def _batch_work_children(
 
     # 2. Direct outgoing: (parent)-[r]->(child) for hasPart / decomposesInto / contains / dependsOn
     out_rows = g.ro_query(
-        " UNION ".join(_work_arms(lambda label, param, prop: (
-            f"UNWIND ${param} AS pid MATCH (p:{label} {{{prop}: pid}}) WITH pid, p "
+        _arms(
             "MATCH (p)-[r]->(c) "
             f"WHERE type(r) <> 'INPUT' AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
             "AND coalesce(c.is_operator, false) = false "
             "AND NOT c:Concept AND NOT c:ConceptScheme AND NOT c:Tag AND NOT c:GraphEvent "
             "RETURN pid AS pid, coalesce(c.id, c.eventId, c.url) AS cid, labels(c) AS clbls, "
-            f"{child_props_map} AS cprops, coalesce(r.label, type(r)) AS pred, r.direction AS dir"
-        ))),
+            f"{child_props_map} AS cprops, coalesce(r.label, type(r)) AS pred, r.direction AS dir",
+        ),
         params=work_params,
     ).result_set
     for pid, cid, clbls, cprops, pred, direction in out_rows or ():
@@ -6749,8 +6838,7 @@ def _batch_work_children(
 
     # 3. Operator-mediated incoming: (child)-[:INPUT {idx:0}]->(op)-[r]->(parent)
     op_in_rows = g.ro_query(
-        " UNION ".join(_work_arms(lambda label, param, prop: (
-            f"UNWIND ${param} AS pid MATCH (p:{label} {{{prop}: pid}}) WITH pid, p "
+        _arms(
             "MATCH (c)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(p) "
             "WHERE coalesce(op.status, 'live') = 'live' "
             "AND coalesce(op.outdated, false) = false "
@@ -6759,8 +6847,8 @@ def _batch_work_children(
             "AND NOT c:Concept AND NOT c:ConceptScheme AND NOT c:Tag AND NOT c:GraphEvent "
             "RETURN pid AS pid, coalesce(c.id, c.eventId, c.url) AS cid, labels(c) AS clbls, "
             f"{child_props_map} AS cprops, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
-            "coalesce(op.direction, r.direction, '->') AS dir, op.id AS op_id"
-        ))),
+            "coalesce(op.direction, r.direction, '->') AS dir, op.id AS op_id",
+        ),
         params=work_params,
     ).result_set
     for pid, cid, clbls, cprops, pred, direction, op_id in op_in_rows or ():
@@ -6774,8 +6862,7 @@ def _batch_work_children(
 
     # 4. Operator-mediated outgoing: (parent)-[:INPUT {idx:0}]->(op)-[r]->(child)
     op_out_rows = g.ro_query(
-        " UNION ".join(_work_arms(lambda label, param, prop: (
-            f"UNWIND ${param} AS pid MATCH (p:{label} {{{prop}: pid}}) WITH pid, p "
+        _arms(
             "MATCH (p)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(c) "
             "WHERE coalesce(op.status, 'live') = 'live' "
             "AND coalesce(op.outdated, false) = false "
@@ -6784,8 +6871,8 @@ def _batch_work_children(
             "AND NOT c:Concept AND NOT c:ConceptScheme AND NOT c:Tag AND NOT c:GraphEvent "
             "RETURN pid AS pid, coalesce(c.id, c.eventId, c.url) AS cid, labels(c) AS clbls, "
             f"{child_props_map} AS cprops, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
-            "coalesce(op.direction, r.direction, '->') AS dir, op.id AS op_id"
-        ))),
+            "coalesce(op.direction, r.direction, '->') AS dir, op.id AS op_id",
+        ),
         params=work_params,
     ).result_set
     for pid, cid, clbls, cprops, pred, direction, op_id in op_out_rows or ():
@@ -8199,14 +8286,14 @@ def business_spine_projection(
         spine_arms.append(
             f"MATCH (n:{label}) "
             f"WHERE {_NON_OPERATOR_CLAUSE} "
-            "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag "
+            "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
             f"{kind_filter}"
             f"RETURN labels(n) AS lbls, {spine_map} AS props"
         )
     spine_arms.append(
         "MATCH (n:Source) WHERE n.documentKind IS NOT NULL "
         f"AND {_NON_OPERATOR_CLAUSE} "
-        "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag "
+        "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
         f"{kind_filter}"
         f"RETURN labels(n) AS lbls, {spine_map} AS props"
     )

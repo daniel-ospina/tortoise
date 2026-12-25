@@ -1957,3 +1957,43 @@ def test_indicator_gid_without_anchor_still_checks_indicator_identity(sdk_factor
         assert [r.value for r in latest_readings(sdk, "live-gid-chk", indicator_gid=gid)] == [9.0]
     finally:
         sdk.close()
+
+
+def test_shared_url_does_not_blend_related_decisions_model_edges_or_work_children(
+    sdk_factory,
+) -> None:
+    """A colliding node sharing the root's url must not contribute related
+    decisions, neighborhood edges, or work-cascade children."""
+    from tortoise.sense_making import work_cascade_projection
+
+    sdk = sdk_factory()
+    try:
+        u = "https://ex.test/shared-url-decisions-work"
+        _write(
+            sdk,
+            "CREATE (good:Object {url:$u, name:'good', objectKind:'core:goal', status:'live'}), "
+            "(other:Object {id:'other', url:$u, name:'bad', objectKind:'core:goal', status:'live'}), "
+            "(gp:Object {id:'goodp0', name:'Good Parent', objectKind:'core:goal', status:'live'}), "
+            "(gc:Object {id:'goodc0', name:'Good Child', objectKind:'dev:epic', status:'live'}), "
+            "(bc:Object {id:'badc0', name:'Bad Child', objectKind:'dev:epic', status:'live'}), "
+            "(baddec:Event {id:'dec-bad', eventKind:'decision', title:'Bad Decision', status:'live'}) "
+            "CREATE (gp)-[:hasPart]->(good), (good)-[:hasPart]->(gc), (other)-[:hasPart]->(bc), "
+            "(other)-[:consideredIn]->(baddec), (other)-[:produces]->(gp)",
+            {"u": u},
+        )
+        cascade = goal_cascade_projection(sdk, u, depth=1)
+        assert cascade["root"]["title"] == "good"
+        assert {n["id"] for n in cascade["nodes"]} == {"goodc0"}
+        assert all(d["decision_id"] != "dec-bad" for d in cascade["related_decisions"])
+
+        hood = entity_neighborhood_projection(sdk, u)
+        edge_pairs = {(e["from_id"], e["to_id"], e["predicate"]) for e in hood["edges"]}
+        assert ("goodp0", u, "hasPart") in edge_pairs
+        assert (u, "goodp0", "produces") not in edge_pairs
+
+        work = work_cascade_projection(sdk, parent_id=u, include_drafts=True)
+        item_ids = {it["id"] for it in work.get("items", [])}
+        assert "goodc0" in item_ids, work.get("items")
+        assert "badc0" not in item_ids, work.get("items")
+    finally:
+        sdk.close()
