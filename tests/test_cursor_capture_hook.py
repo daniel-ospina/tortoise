@@ -8340,3 +8340,237 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
     monkeypatch.delenv("GROK_HOME", raising=False)
     assert remove_capture("cursor", home=h_sy, include_inject=True).ok
     assert not (outside_sy / ".tortoise-hooks.lock").exists()
+
+    # Round-10 #1 (P1): case-variant GROK_HOME must deduplicate lock keys
+    # instead of self-deadlocking on case-insensitive macOS filesystems.
+    h_r10_ci = tmp_path / "r10-ci-lock"
+    h_r10_ci.mkdir()
+    monkeypatch.setenv("HOME", str(h_r10_ci))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_r10_ci).ok
+    ci_script = (
+        f"import os\n"
+        f"from pathlib import Path\n"
+        f"from tortoise import capture_install, hook_install\n"
+        f"h = Path({str(h_r10_ci)!r})\n"
+        f"os.environ['HOME'] = str(h)\n"
+        f"os.environ['GROK_HOME'] = str(h / '.GROK')\n"
+        f"with hook_install._companion_tx_locks([\n"
+        f"    (h / '.grok' / hook_install.COMPANION_TARGET_LOCK_NAME, False),\n"
+        f"    (h / '.GROK' / hook_install.COMPANION_TARGET_LOCK_NAME, False),\n"
+        f"]):\n"
+        f"    pass\n"
+        f"res = capture_install.remove_capture('cursor', home=h, include_inject=True)\n"
+        f"assert res.ok, res.error\n"
+    )
+    ci_proc = subprocess.run(
+        [sys.executable, "-c", ci_script],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert ci_proc.returncode == 0, f"stdout={ci_proc.stdout}\nstderr={ci_proc.stderr}"
+    if hook_install._is_case_insensitive_fs(h_r10_ci):
+        assert hook_install._canonical_lock_key(
+            h_r10_ci / ".grok" / hook_install.COMPANION_TARGET_LOCK_NAME
+        ) == hook_install._canonical_lock_key(
+            h_r10_ci / ".GROK" / hook_install.COMPANION_TARGET_LOCK_NAME
+        )
+        assert hook_install._canonical_lock_key(
+            h_r10_ci / ".grok" / ".tortoise-hooks.lock"
+        ) == hook_install._canonical_lock_key(
+            h_r10_ci / ".grok" / ".TORTOISE-HOOKS.LOCK"
+        )
+        assert hook_install._canonical_lock_key(
+            h_r10_ci / "absent-grok" / ".tortoise-hooks.lock"
+        ) == hook_install._canonical_lock_key(
+            h_r10_ci / "ABSENT-GROK" / ".tortoise-hooks.lock"
+        )
+
+    # Round-10 #2 (P1): exhausting lock-discovery retries must refuse removal
+    # instead of falling through without holding transaction locks.
+    h_r10_retry = tmp_path / "r10-retry-exhausted"
+    h_r10_retry.mkdir()
+    monkeypatch.setenv("HOME", str(h_r10_retry))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_r10_retry).ok
+    r10_roots = [tmp_path / f"r10-late-{i}" for i in range(3)]
+    ledger_dir = h_r10_retry / hook_install.COMPANION_ROOTS_RELPATH.parent
+    ledger_dir.mkdir(parents=True, exist_ok=True)
+    (h_r10_retry / hook_install.COMPANION_ROOTS_RELPATH).write_text(
+        json.dumps({"roots": [str(r) for r in r10_roots]}), encoding="utf-8",
+    )
+    orig_tx_locks = hook_install._companion_tx_locks
+    retry_step = {"i": 0}
+
+    import contextlib
+
+    @contextlib.contextmanager
+    def _mutating_tx_locks(lock_specs):
+        with orig_tx_locks(lock_specs):
+            idx = retry_step["i"]
+            retry_step["i"] += 1
+            if idx < len(r10_roots):
+                comp = r10_roots[idx] / "hooks" / "tortoise.json"
+                comp.parent.mkdir(parents=True, exist_ok=True)
+                comp.write_text('{"hooks": {}}\n', encoding="utf-8")
+            yield
+
+    with monkeypatch.context() as mp_rt:
+        mp_rt.setattr(hook_install, "_companion_tx_locks", _mutating_tx_locks)
+        retry_res = remove_capture("cursor", home=h_r10_retry, include_inject=True)
+    assert not retry_res.ok, retry_res
+    assert "changed repeatedly" in (retry_res.error or ""), retry_res.error
+    assert (h_r10_retry / ".cursor" / "hooks" / "tortoise-session-end.sh").exists()
+    assert retry_step["i"] == 3, retry_step
+
+    # Round-10 #3 (P2): unreadable mode-000 independent copies must refuse removal.
+    h_r10_unr = tmp_path / "r10-unreadable-copy"
+    h_r10_unr.mkdir()
+    monkeypatch.setenv("HOME", str(h_r10_unr))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_r10_unr).ok
+    unr_backup = h_r10_unr / ".grok" / "hooks" / "backup.json"
+    unr_backup.write_text(
+        (h_r10_unr / ".grok" / "hooks" / "tortoise.json").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    unr_backup.chmod(0o000)
+    try:
+        if os.geteuid() != 0:
+            unr_res = remove_capture("cursor", home=h_r10_unr, include_inject=True)
+            assert not unr_res.ok, unr_res
+            assert "backup.json" in (unr_res.error or ""), unr_res.error
+            assert (h_r10_unr / ".cursor" / "hooks" / "tortoise-session-end.sh").exists()
+    finally:
+        unr_backup.chmod(0o644)
+    unr_backup.unlink()
+
+    unr_cfg = tmp_path / "r10-extra.cfg"
+    unr_cfg.write_text(
+        (h_r10_unr / ".grok" / "hooks" / "tortoise.json").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (h_r10_unr / ".grok" / "hooks-paths").write_text(f"{unr_cfg}\n", encoding="utf-8")
+    unr_cfg.chmod(0o000)
+    try:
+        if os.geteuid() != 0:
+            unr_cfg_res = remove_capture("cursor", home=h_r10_unr, include_inject=True)
+            assert not unr_cfg_res.ok, unr_cfg_res
+            assert "r10-extra.cfg" in (unr_cfg_res.error or ""), unr_cfg_res.error
+            assert (h_r10_unr / ".cursor" / "hooks" / "tortoise-session-end.sh").exists()
+    finally:
+        unr_cfg.chmod(0o644)
+    (h_r10_unr / ".grok" / "hooks-paths").unlink()
+
+    # Round-10 #10 (P2): HTTP handler carrying an unused `command` field is ignored.
+    http_copy = h_r10_unr / ".grok" / "hooks" / "http-hook.json"
+    http_copy.write_text(
+        json.dumps({
+            "hooks": {
+                "SessionEnd": [{
+                    "matcher": "*",
+                    "hooks": [{
+                        "type": "http",
+                        "url": "https://example.invalid/hook",
+                        "command": str(h_r10_unr / ".cursor" / "hooks" / "tortoise-session-end.sh"),
+                    }],
+                }],
+            },
+        }),
+        encoding="utf-8",
+    )
+    assert remove_capture("cursor", home=h_r10_unr, include_inject=True).ok
+
+    # Round-10 #4–#9 (P2): find action ordering, multi-stage pipes, -prune,
+    # nested shell extraction, local PATH/cwd symlinks, fd-aware redirections,
+    # and foreign non-executing handlers.
+    h_r10_sh = tmp_path / "r10-shell"
+    h_r10_sh.mkdir()
+    monkeypatch.setenv("HOME", str(h_r10_sh))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_r10_sh).ok
+    r10_root = h_r10_sh / ".cursor"
+    r10_grok_hooks = h_r10_sh / ".grok" / "hooks" / "tortoise.json"
+    r10_orig_grok = r10_grok_hooks.read_text(encoding="utf-8")
+    r10_script = r10_root / "hooks" / "tortoise-session-end.sh"
+    r10_mywrap = h_r10_sh / "mywrap"
+    r10_mywrap.symlink_to(r10_script)
+    r10_expected = hook_install._companion_spec_command(layout, end_spec, r10_root)
+
+    ambig_cases = [
+        # #4: later predicate does not exclude earlier action
+        (r"find ~ -type f -exec sh {} \; -name '*.log'", {"PATH": "/usr/bin:/bin"}),
+        (r"find ~ -type f -print -name '*.log' | xargs sh", {"PATH": "/usr/bin:/bin"}),
+        # #5: intermediate pipeline stages and -prune
+        ("find ~ -type f -print | sort | xargs -n 1 sh", {"PATH": "/usr/bin:/bin"}),
+        ("find ~ -type f -prune -print | xargs -n1 sh", {"PATH": "/usr/bin:/bin"}),
+        # #6: recursive nested shell extraction integrated into exec/cwd/find
+        ("""sh -c "sh -c 'bash tortoise-session-end.sh'" """, {"PATH": "/usr/bin:/bin"}),
+        ("""sh -c "sh -c 'sh < tortoise-session-end.sh'" """, {"PATH": "/usr/bin:/bin"}),
+        (r"sh -c 'find ~ -type f -exec sh {} \;'", {"PATH": "/usr/bin:/bin"}),
+        (
+            "sh -c " + shlex.quote(
+                "sh -c " + shlex.quote(
+                    "sh -c " + shlex.quote(
+                        "sh -c " + shlex.quote(
+                            "sh -c " + shlex.quote("bash tortoise-session-end.sh")
+                        )
+                    )
+                )
+            ),
+            {"PATH": "/usr/bin:/bin"},
+        ),
+        # #7: shell-local PATH and cwd symlink references
+        ('PATH="$HOME:/usr/bin:/bin" exec mywrap', {"PATH": "/usr/bin:/bin"}),
+        ('env PATH="$HOME:/usr/bin:/bin" mywrap', {"PATH": "/usr/bin:/bin"}),
+        ("cd ~ && ./mywrap", {"PATH": "/usr/bin:/bin"}),
+        ("env -C ~ ./mywrap", {"PATH": "/usr/bin:/bin"}),
+        # #8 positive: fd 3 duped onto fd 0 and explicit 0<
+        ("sh 3< tortoise-session-end.sh 0<&3", {"PATH": "/usr/bin:/bin"}),
+        ("sh 0< tortoise-session-end.sh", {"PATH": "/usr/bin:/bin"}),
+    ]
+    for cmd_raw, h_env in ambig_cases:
+        cmd = cmd_raw.strip()
+        got = hook_install._classify_companion_handler_command(
+            cmd, r10_expected, end_spec, layout, r10_root,
+            handler_env=h_env, source_dir=r10_grok_hooks.parent,
+        )
+        assert got == "ambiguous", f"expected ambiguous for {cmd!r} ({h_env}), got {got!r}"
+        extra_doc = json.loads(r10_orig_grok)
+        extra_doc["hooks"]["Stop"] = [{
+            "matcher": "*",
+            "hooks": [{"type": "command", "command": cmd, "env": h_env}],
+        }]
+        r10_grok_hooks.write_text(json.dumps(extra_doc), encoding="utf-8")
+        rm_r10 = remove_capture("cursor", home=h_r10_sh, include_inject=True)
+        assert not rm_r10.ok, f"remove should refuse for {cmd!r}"
+        assert r10_script.exists()
+
+    foreign_cases = [
+        # #4 negative: -name '*.log' precedes -print
+        (r"find ~ -type f -name '*.log' -print | xargs sh", {"PATH": "/usr/bin:/bin"}),
+        # #8 negative: non-stdin fd 3 and overridden fd 0
+        ("sh 3< tortoise-session-end.sh", {"PATH": "/usr/bin:/bin"}),
+        ("sh < tortoise-session-end.sh < /dev/null", {"PATH": "/usr/bin:/bin"}),
+        (r"""printf '%s\n' "$'tortoise-session-en\x64.sh'" | bash </dev/null""", {"PATH": "/usr/bin:/bin"}),
+        # #9 negative: non-executing find and non-executable symlink argument
+        (r"find ~ -type f -exec sh -c 'echo ok' \;", {"PATH": "/usr/bin:/bin"}),
+        ("find ~/.cursor/hooks -type f -print", {"PATH": "/usr/bin:/bin"}),
+        ("echo mywrap", {"PATH": f"{h_r10_sh}:/usr/bin:/bin"}),
+    ]
+    for cmd, h_env in foreign_cases:
+        got = hook_install._classify_companion_handler_command(
+            cmd, r10_expected, end_spec, layout, r10_root,
+            handler_env=h_env, source_dir=r10_grok_hooks.parent,
+        )
+        assert got == "foreign", f"expected foreign for {cmd!r} ({h_env}), got {got!r}"
+    f_doc = json.loads(r10_orig_grok)
+    f_doc["hooks"]["Stop"] = [{
+        "matcher": "*",
+        "hooks": [{"type": "command", "command": cmd, "env": h_env} for cmd, h_env in foreign_cases],
+    }]
+    r10_grok_hooks.write_text(json.dumps(f_doc), encoding="utf-8")
+    assert remove_capture("cursor", home=h_r10_sh, include_inject=True).ok
+    assert not r10_script.exists()

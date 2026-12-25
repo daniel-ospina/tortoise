@@ -5190,8 +5190,11 @@ def _remove_layout_seam(harness: str, root: Path, *,
         if pre_rm.error:
             return pre_rm
 
-    def _collect_remove_target_locks() -> tuple[dict[str, Path], str | None]:
-        found: dict[str, Path] = {}
+    def _collect_remove_target_locks() -> tuple[
+        dict[tuple[int, int, int, tuple[str, ...]] | tuple[int, str], Path],
+        str | None,
+    ]:
+        found: dict[tuple[int, int, int, tuple[str, ...]] | tuple[int, str], Path] = {}
         if layout.companion is None:
             return found, None
         cands: list[Path] = []
@@ -5212,9 +5215,9 @@ def _remove_layout_seam(harness: str, root: Path, *,
                 cands.extend(rec_roots)
         for cand_r in cands:
             # A candidate root that cannot hold a registration needs no target
-            # lock: lock only roots where a companion file (or wrong-case
-            # variant) actually exists, so an unrelated ~/.grok file or a
-            # read-only empty recorded root cannot block removal.
+            # lock: lock only roots where a companion file, wrong-case variant,
+            # or existing target lockfile is present, so an unrelated ~/.grok
+            # file or a read-only empty recorded root cannot block removal.
             cand_comp = layout.companion.registration_path(cand_r)
             cand_state, _cand_detail = hook_install._companion_path_state(
                 cand_r, cand_comp,
@@ -5222,7 +5225,10 @@ def _remove_layout_seam(harness: str, root: Path, *,
             if cand_state == "non_dir_ancestor":
                 continue
             has_reg = os.path.lexists(cand_comp)
-            if not has_reg:
+            has_lock = os.path.lexists(
+                cand_r / hook_install.COMPANION_TARGET_LOCK_NAME
+            )
+            if not has_reg and not has_lock:
                 disc_state, _disc_detail = hook_install._companion_dir_discoverability(
                     cand_comp, file_present=False,
                 )
@@ -5232,11 +5238,11 @@ def _remove_layout_seam(harness: str, root: Path, *,
                 cand_r, create=False,
             )
             if terr is not None:
-                if not has_reg:
+                if not has_reg and not has_lock:
                     continue
                 return {}, terr
             if tlock is not None:
-                found[os.path.realpath(str(tlock))] = tlock
+                found[hook_install._canonical_lock_key(tlock)] = tlock
         return found, None
 
     lock_stack = contextlib.ExitStack()
@@ -5244,7 +5250,10 @@ def _remove_layout_seam(harness: str, root: Path, *,
         target_locks, tlock_err = _collect_remove_target_locks()
         if tlock_err is not None:
             return InstallResult(harness, error=f"Refusing: {tlock_err}")
-        acquired_target_keys: set[str] = set()
+        acquired_target_keys: set[
+            tuple[int, int, int, tuple[str, ...]] | tuple[int, str]
+        ] = set()
+        locks_converged = False
         for _attempt in range(3):
             lock_specs: list[tuple[Path, bool]] = []
             if tx_state_dir is not None:
@@ -5254,6 +5263,7 @@ def _remove_layout_seam(harness: str, root: Path, *,
             for tpath in target_locks.values():
                 lock_specs.append((tpath, False))
             if not lock_specs:
+                locks_converged = True
                 break
             try:
                 lock_stack.enter_context(hook_install._companion_tx_locks(lock_specs))
@@ -5269,10 +5279,20 @@ def _remove_layout_seam(harness: str, root: Path, *,
                 return InstallResult(harness, error=f"Refusing: {rerr}")
             missing_keys = set(refreshed_locks) - acquired_target_keys
             if not missing_keys:
+                locks_converged = True
                 break
             lock_stack.close()
             lock_stack = contextlib.ExitStack()
             target_locks.update(refreshed_locks)
+        if not locks_converged:
+            lock_stack.close()
+            return InstallResult(
+                harness,
+                error=(
+                    "Refusing: companion hook roots changed repeatedly while acquiring "
+                    "transaction locks — retry removal once concurrent operations finish"
+                ),
+            )
     try:
         for target in (*[hooks_dir / name
                          for spec in capture_specs
