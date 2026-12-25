@@ -5145,15 +5145,43 @@ def test_r7_atomic_journal_pg_edge_freshness_backfill_and_mutation_killers(sdk_f
             quantityExponent=0,
             unit="people",
         )
-        # Hide pred from snapshotCoordinate lookup so len(live_list) == 1 (only orphan returned).
-        sdk.update_knowledge(m12_pred, snapshotCoordinate="m12_pred_hidden")
-        try:
+        from unittest import mock as _m12_mock
+
+        # Hide pred from initial snapshotCoordinate lookup so len(live_list) == 1 (only orphan returned)
+        # while keeping pred's stored snapshotCoordinate == m12_coord.
+        _m12_raw_g = sdk._get_proj().g._g
+        _orig_m12_ro = _m12_raw_g.ro_query
+        _orig_m12_snap = sdk._analytic_coord_events_snapshot
+
+        def _m12_ro(cypher, *a, **kw):
+            res = _orig_m12_ro(cypher, *a, **kw)
+            params = kw.get("params") if "params" in kw else (a[0] if a else {})
+            if (
+                "ORDER BY id(e) DESC LIMIT 10" in cypher
+                and isinstance(params, dict)
+                and params.get("coord") == m12_coord
+            ):
+                filtered = [
+                    r for r in (res.result_set or [])
+                    if not (r and isinstance(r[0], dict) and r[0].get("id") == m12_pred)
+                ]
+                return type(res)(filtered) if type(res).__name__ != "QueryResult" else _m12_mock.Mock(result_set=filtered)
+            return res
+
+        def _m12_snap(coordinate, *, extra_event_ids=(), **kw):
+            rows = _orig_m12_snap(coordinate, extra_event_ids=extra_event_ids, **kw)
+            if coordinate == m12_coord and not extra_event_ids:
+                return [ev for ev in rows if ev.get("id") != m12_pred]
+            return rows
+
+        with (
+            _m12_mock.patch.object(_m12_raw_g, "ro_query", side_effect=_m12_ro),
+            _m12_mock.patch.object(sdk, "_analytic_coord_events_snapshot", side_effect=_m12_snap),
+        ):
             picked = feed._live_reading_props(m12_coord, reconcile_chain=True)
             assert picked is not None and picked["id"] == m12_pred
             ev_m12_orphan = feed._event_props_by_id(m12_orphan)
             assert ev_m12_orphan is not None and not feed._is_event_live(ev_m12_orphan) and ev_m12_orphan.get("status") == "deprecated"
-        finally:
-            sdk.update_knowledge(m12_pred, snapshotCoordinate=m12_coord)
 
         m13_succ = r_m12.snapshot_key.event_id(12)
         sdk._create_event(
@@ -9177,6 +9205,863 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                 pytest.raises(IncompleteFeedProjectionError, match="ambiguous live readings"),
             ):
                 feed._live_reading_props(_c5d, reconcile_chain=True)
+
+            # ── R12 Tests (Code R11 P1 #1–#4, P2 #5 + all 19 Test R11 surviving mutants) ──
+            import contextlib as _r12_ctxlib
+
+            # 1) Code R11 P1 #1: Revisionless fencing enforced at mutation boundary (PG + graph-only).
+            for _mode_name in ("pg", "graph_only"):
+                _rl_ctx = (
+                    mock.patch.object(rw, "_default_connect", side_effect=lambda *_a, **_kw: _KeepOpenPgConn(pg_tx))
+                    if _mode_name == "pg"
+                    else _r12_ctxlib.ExitStack()
+                )
+                with _rl_ctx as _rl_s:
+                    if _mode_name == "graph_only":
+                        _rl_s.enter_context(mock.patch.object(rw, "record_dsn", return_value=None))
+                        _rl_s.enter_context(mock.patch.object(sdk, "_pg_record_scope", return_value=None))
+
+                    def _inject_sibling_on_create(coord_val, ev_id_val, status_val, sr_val, _m=_mode_name):
+                        if _m == "pg":
+                            _cur_i = pg_tx.cursor()
+                            _props_i = json.dumps({
+                                "id": ev_id_val,
+                                "eventId": ev_id_val,
+                                "snapshotCoordinate": coord_val,
+                                "sourceRevision": sr_val,
+                                "status": status_val,
+                                "revision": 1,
+                            })
+                            _cur_i.execute(
+                                "INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) "
+                                "VALUES (%s, %s, 'Event', %s) ON CONFLICT DO NOTHING",
+                                (ORG_A, pg_graph, ev_id_val),
+                            )
+                            _cur_i.execute(
+                                "INSERT INTO public.event (org_id, graph_id, node_key, id, event_id, event_status, props) "
+                                "VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb) "
+                                "ON CONFLICT (org_id, graph_id, node_key) DO UPDATE SET event_status = EXCLUDED.event_status, props = EXCLUDED.props",
+                                (ORG_A, pg_graph, ev_id_val, ev_id_val, ev_id_val, status_val, _props_i),
+                            )
+                            pg_tx.commit()
+                        orig_gq(
+                            "MERGE (e:Event {id: $eid}) SET e.eventId = $eid, e.snapshotCoordinate = $c, "
+                            "e.sourceRevision = $sr, e.status = $st, e.revision = 1",
+                            params={"eid": ev_id_val, "c": coord_val, "sr": sr_val, "st": status_val},
+                        )
+
+                    # 1a: Revisionless fresh create blocked by live sr=10 sibling injected in _before_create_reading_event.
+                    _r_rl1a = _make_reading(
+                        conn["id"], metric_key=f"m_r12_rl1a_{_mode_name}", indicator_slug=f"m_r12_rl1a_{_mode_name}",
+                        value_props=quantity_props(10, unit="people", quantity_exponent=0),
+                        payload_hash=f"h_rl1a_{_mode_name}", logical_source_key="synthetic_feed:r8_sdk",
+                    )
+                    _c_rl1a = _r_rl1a.snapshot_key.coordinate()
+                    _sib_rl1a = f"sib_rl1a_{_mode_name}"
+                    with (
+                        mock.patch.object(
+                            feed, "_before_create_reading_event",
+                            side_effect=lambda _c=_c_rl1a, _s=_sib_rl1a, _fn=_inject_sibling_on_create, **_kw: _fn(_c, _s, "live", 10),
+                        ),
+                        pytest.raises(StaleSourceRevisionError, match="stale_fenced_create"),
+                    ):
+                        feed.project_reading_event(reading=_r_rl1a, snapshot_run_id=f"rl1a_{_mode_name}", revision=1)
+                    assert feed._event_props_durable_by_id(_r_rl1a.snapshot_key.event_id(1), coordinate=_c_rl1a) is None
+
+                    # 1b: Revisionless fresh create blocked by retired sr=10 sibling injected in _before_create_reading_event.
+                    _r_rl1b = _make_reading(
+                        conn["id"], metric_key=f"m_r12_rl1b_{_mode_name}", indicator_slug=f"m_r12_rl1b_{_mode_name}",
+                        value_props=quantity_props(11, unit="people", quantity_exponent=0),
+                        payload_hash=f"h_rl1b_{_mode_name}", logical_source_key="synthetic_feed:r8_sdk",
+                    )
+                    _c_rl1b = _r_rl1b.snapshot_key.coordinate()
+                    _sib_rl1b = f"sib_rl1b_{_mode_name}"
+                    with (
+                        mock.patch.object(
+                            feed, "_before_create_reading_event",
+                            side_effect=lambda _c=_c_rl1b, _s=_sib_rl1b, _fn=_inject_sibling_on_create, **_kw: _fn(_c, _s, "retracted", 10),
+                        ),
+                        pytest.raises(StaleSourceRevisionError, match="stale_fenced_create:0<=10"),
+                    ):
+                        feed.project_reading_event(reading=_r_rl1b, snapshot_run_id=f"rl1b_{_mode_name}", revision=1)
+                    assert feed._event_props_durable_by_id(_r_rl1b.snapshot_key.event_id(1), coordinate=_c_rl1b) is None
+
+                    # 1c: Revisionless positive create + revisionless supersede positive control + blocked supersede.
+                    _r_rl1c = _make_reading(
+                        conn["id"], metric_key=f"m_r12_rl1c_{_mode_name}", indicator_slug=f"m_r12_rl1c_{_mode_name}",
+                        value_props=quantity_props(12, unit="people", quantity_exponent=0),
+                        payload_hash=f"h_rl1c_1_{_mode_name}", logical_source_key="synthetic_feed:r8_sdk",
+                    )
+                    _c_rl1c = _r_rl1c.snapshot_key.coordinate()
+                    _res_rl1c = feed.project_reading_event(reading=_r_rl1c, snapshot_run_id=f"rl1c_1_{_mode_name}", revision=1)
+                    _rl1c_old = str(_res_rl1c["event_id"])
+                    _r_rl1c_2 = _make_reading(
+                        conn["id"], metric_key=f"m_r12_rl1c_{_mode_name}", indicator_slug=f"m_r12_rl1c_{_mode_name}",
+                        value_props=quantity_props(13, unit="people", quantity_exponent=0),
+                        payload_hash=f"h_rl1c_2_{_mode_name}", logical_source_key="synthetic_feed:r8_sdk",
+                    )
+                    _res_rl1c_2 = feed.supersede_reading_event(
+                        old_event_id=_rl1c_old, old_revision=1, reading=_r_rl1c_2, snapshot_run_id=f"rl1c_2_{_mode_name}",
+                    )
+                    assert _res_rl1c_2["created"] is True
+                    assert not feed._is_event_live(feed._event_props_durable_by_id(_rl1c_old, coordinate=_c_rl1c))
+                    assert feed._is_event_live(feed._event_props_durable_by_id(str(_res_rl1c_2["event_id"]), coordinate=_c_rl1c))
+                    _r_rl1c_3 = _make_reading(
+                        conn["id"], metric_key=f"m_r12_rl1c_{_mode_name}", indicator_slug=f"m_r12_rl1c_{_mode_name}",
+                        value_props=quantity_props(14, unit="people", quantity_exponent=0),
+                        payload_hash=f"h_rl1c_3_{_mode_name}", logical_source_key="synthetic_feed:r8_sdk",
+                    )
+                    _sib_rl1c = f"sib_rl1c_{_mode_name}"
+                    with (
+                        mock.patch.object(
+                            feed, "_before_create_reading_event",
+                            side_effect=lambda _c=_c_rl1c, _s=_sib_rl1c, _fn=_inject_sibling_on_create, **_kw: _fn(_c, _s, "deprecated", 10),
+                        ),
+                        pytest.raises(StaleSourceRevisionError, match="stale_fenced_create:0<=10"),
+                    ):
+                        feed.supersede_reading_event(
+                            old_event_id=str(_res_rl1c_2["event_id"]), old_revision=2, reading=_r_rl1c_3,
+                            snapshot_run_id=f"rl1c_3_{_mode_name}",
+                        )
+                    assert feed._is_event_live(feed._event_props_durable_by_id(str(_res_rl1c_2["event_id"]), coordinate=_c_rl1c))
+                    # Kill reverting analytic_base.py:2572 (_retire_predecessor_reading at fencing_rev == 0).
+                    _rl1c_dummy = f"rl1c_dummy_{_mode_name}"
+                    _inject_sibling_on_create(_c_rl1c, _rl1c_dummy, "live", 0)
+                    with pytest.raises(StaleSourceRevisionError, match="stale_predecessor_retire:0<=10"):
+                        feed._retire_predecessor_reading(str(_res_rl1c_2["event_id"]), _rl1c_dummy)
+                    assert feed._is_event_live(feed._event_props_durable_by_id(str(_res_rl1c_2["event_id"]), coordinate=_c_rl1c))
+
+            # 2) Code R11 P1 #2: compensate_orphan refuses if adopted or predecessor is no longer live (PG + graph-only).
+            for _mode_name in ("pg", "graph_only"):
+                _co_ctx = (
+                    mock.patch.object(rw, "_default_connect", side_effect=lambda *_a, **_kw: _KeepOpenPgConn(pg_tx))
+                    if _mode_name == "pg"
+                    else _r12_ctxlib.ExitStack()
+                )
+                with _co_ctx as _co_s:
+                    if _mode_name == "graph_only":
+                        _co_s.enter_context(mock.patch.object(rw, "record_dsn", return_value=None))
+                        _co_s.enter_context(mock.patch.object(sdk, "_pg_record_scope", return_value=None))
+                    _r_co1 = _make_reading(
+                        conn["id"], metric_key=f"m_r12_co_{_mode_name}", indicator_slug=f"m_r12_co_{_mode_name}",
+                        value_props=quantity_props(20, unit="people", quantity_exponent=0),
+                        payload_hash=f"h_co_1_{_mode_name}", logical_source_key="synthetic_feed:r8_sdk",
+                    )
+                    _c_co = _r_co1.snapshot_key.coordinate()
+                    _res_co1 = feed.project_reading_event(reading=_r_co1, snapshot_run_id=f"co1_{_mode_name}|sr=7", revision=1)
+                    _co_a = str(_res_co1["event_id"])
+                    _r_co2 = _make_reading(
+                        conn["id"], metric_key=f"m_r12_co_{_mode_name}", indicator_slug=f"m_r12_co_{_mode_name}",
+                        value_props=quantity_props(21, unit="people", quantity_exponent=0),
+                        payload_hash=f"h_co_2_{_mode_name}", logical_source_key="synthetic_feed:r8_sdk",
+                    )
+                    _co_b_seen: dict = {}
+
+                    def _adopt_then_fail(*, event_id, _seen=_co_b_seen, _c=_c_co, _m=_mode_name, **_kw):
+                        _seen["id"] = event_id
+                        feed._live_reading_props(_c, reconcile_chain=True)
+                        raise RuntimeError(f"lease_lost_r12_{_m}")
+
+                    with (
+                        mock.patch.object(feed, "_after_create_reading_event", side_effect=_adopt_then_fail),
+                        pytest.raises(RuntimeError, match=f"lease_lost_r12_{_mode_name}"),
+                    ):
+                        feed.supersede_reading_event(
+                            old_event_id=_co_a, old_revision=1, reading=_r_co2, snapshot_run_id=f"co2_{_mode_name}|sr=8",
+                        )
+                    _co_b = _co_b_seen["id"]
+                    assert not feed._is_event_live(feed._event_props_durable_by_id(_co_a, coordinate=_c_co))
+                    assert feed._event_props_durable_by_id(_co_a, coordinate=_c_co).get("supersededBy") == _co_b
+                    assert feed._is_event_live(feed._event_props_durable_by_id(_co_b, coordinate=_c_co))
+
+                    # Also refused when a child C(9) points to B via supersedesEventId.
+                    _co_c = f"co_child_{_mode_name}"
+                    orig_gq(
+                        "CREATE (c:Event {id: $cid, eventId: $cid, snapshotCoordinate: $c, sourceRevision: 9, "
+                        "status: 'live', supersedesEventId: $bid})",
+                        params={"cid": _co_c, "c": _c_co, "bid": _co_b},
+                    )
+                    with pytest.raises(StaleSourceRevisionError, match="compensate_orphan_already_adopted"):
+                        sdk._fenced_update_event(
+                            _co_b, fencing_coordinate=_c_co, fencing_revision=8,
+                            fencing_mode="compensate_orphan", status="retracted",
+                        )
+                    orig_gq("MATCH (c:Event {id: $cid}) DETACH DELETE c", params={"cid": _co_c})
+
+                    # Kill reverting analytic_base.py:2739 (compensate_orphan at fencing_rev == 0).
+                    _r_co0a = _make_reading(
+                        conn["id"], metric_key=f"m_r12_co0_{_mode_name}", indicator_slug=f"m_r12_co0_{_mode_name}",
+                        value_props=quantity_props(25, unit="people", quantity_exponent=0),
+                        payload_hash=f"h_co0a_{_mode_name}", logical_source_key="synthetic_feed:r8_sdk",
+                    )
+                    _c_co0 = _r_co0a.snapshot_key.coordinate()
+                    _res_co0a = feed.project_reading_event(reading=_r_co0a, snapshot_run_id=f"co0a_{_mode_name}", revision=1)
+                    _co0_a = str(_res_co0a["event_id"])
+                    _r_co0b = _make_reading(
+                        conn["id"], metric_key=f"m_r12_co0_{_mode_name}", indicator_slug=f"m_r12_co0_{_mode_name}",
+                        value_props=quantity_props(26, unit="people", quantity_exponent=0),
+                        payload_hash=f"h_co0b_{_mode_name}", logical_source_key="synthetic_feed:r8_sdk",
+                    )
+                    _co0_b_seen: dict = {}
+
+                    def _adopt_rev0_then_fail(*, event_id, _seen=_co0_b_seen, _c=_c_co0, _m=_mode_name, **_kw):
+                        _seen["id"] = event_id
+                        feed._live_reading_props(_c, reconcile_chain=True)
+                        raise RuntimeError(f"lease_lost_rev0_{_m}")
+
+                    with (
+                        mock.patch.object(feed, "_after_create_reading_event", side_effect=_adopt_rev0_then_fail),
+                        pytest.raises(RuntimeError, match=f"lease_lost_rev0_{_mode_name}"),
+                    ):
+                        feed.supersede_reading_event(
+                            old_event_id=_co0_a, old_revision=1, reading=_r_co0b, snapshot_run_id=f"co0b_{_mode_name}",
+                        )
+                    _co0_b = _co0_b_seen["id"]
+                    assert not feed._is_event_live(feed._event_props_durable_by_id(_co0_a, coordinate=_c_co0))
+                    assert feed._event_props_durable_by_id(_co0_a, coordinate=_c_co0).get("supersededBy") == _co0_b
+                    assert feed._is_event_live(feed._event_props_durable_by_id(_co0_b, coordinate=_c_co0))
+
+                    # Positive control: fresh orphan retracted on _after_create_reading_event failure.
+                    _r_cof = _make_reading(
+                        conn["id"], metric_key=f"m_r12_cof_{_mode_name}", indicator_slug=f"m_r12_cof_{_mode_name}",
+                        value_props=quantity_props(22, unit="people", quantity_exponent=0),
+                        payload_hash=f"h_cof_{_mode_name}", logical_source_key="synthetic_feed:r8_sdk",
+                    )
+                    _c_cof = _r_cof.snapshot_key.coordinate()
+                    with (
+                        mock.patch.object(feed, "_after_create_reading_event", side_effect=RuntimeError("fresh_orphan_boom")),
+                        pytest.raises(RuntimeError, match="fresh_orphan_boom"),
+                    ):
+                        feed.project_reading_event(reading=_r_cof, snapshot_run_id=f"cof_{_mode_name}|sr=8", revision=1)
+                    _cof_ev = feed._event_props_durable_by_id(_r_cof.snapshot_key.event_id(1), coordinate=_c_cof)
+                    assert _cof_ev is not None and not feed._is_event_live(_cof_ev)
+
+                    # Positive control: supersede orphan whose predecessor is STILL live IS retracted.
+                    _r_cop1 = _make_reading(
+                        conn["id"], metric_key=f"m_r12_cop_{_mode_name}", indicator_slug=f"m_r12_cop_{_mode_name}",
+                        value_props=quantity_props(23, unit="people", quantity_exponent=0),
+                        payload_hash=f"h_cop1_{_mode_name}", logical_source_key="synthetic_feed:r8_sdk",
+                    )
+                    _c_cop = _r_cop1.snapshot_key.coordinate()
+                    _res_cop1 = feed.project_reading_event(reading=_r_cop1, snapshot_run_id=f"cop1_{_mode_name}|sr=7", revision=1)
+                    _r_cop2 = _make_reading(
+                        conn["id"], metric_key=f"m_r12_cop_{_mode_name}", indicator_slug=f"m_r12_cop_{_mode_name}",
+                        value_props=quantity_props(24, unit="people", quantity_exponent=0),
+                        payload_hash=f"h_cop2_{_mode_name}", logical_source_key="synthetic_feed:r8_sdk",
+                    )
+                    with (
+                        mock.patch.object(feed, "_after_create_reading_event", side_effect=RuntimeError("sup_orphan_boom")),
+                        pytest.raises(RuntimeError, match="sup_orphan_boom"),
+                    ):
+                        feed.supersede_reading_event(
+                            old_event_id=str(_res_cop1["event_id"]), old_revision=1,
+                            reading=_r_cop2, snapshot_run_id=f"cop2_{_mode_name}|sr=8",
+                        )
+                    assert feed._is_event_live(feed._event_props_durable_by_id(str(_res_cop1["event_id"]), coordinate=_c_cop))
+                    assert not feed._is_event_live(feed._event_props_durable_by_id(_r_cop2.snapshot_key.event_id(2), coordinate=_c_cop))
+
+            # 3) Code R11 P1 #3: Graph-only atomic Cypher guards in _exec_fenced_event_graph_update.
+            with mock.patch.object(rw, "record_dsn", return_value=None), mock.patch.object(sdk, "_pg_record_scope", return_value=None):
+                # 3a: strict_lt blocked by concurrent sibling >= fencing_revision injected right before Cypher.
+                _c_g3a = "coord:r12:g3a"
+                orig_gq("CREATE (a:Event {id:'r12_g3a_A', eventId:'r12_g3a_A', snapshotCoordinate:$c, sourceRevision:7, status:'live'})", params={"c": _c_g3a})
+                _g3a_fired = {"done": False}
+                _j_g3a = (events_dir / "events.jsonl").read_text(encoding="utf-8").count("FencedWriteAborted")
+
+                def _hook_g3a(cypher, *a, **kw):
+                    _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                    if not _g3a_fired["done"] and "conflict_cnt" in cypher and isinstance(_pa, dict) and _pa.get("id") == "r12_g3a_A":
+                        _g3a_fired["done"] = True
+                        orig_gq("CREATE (b:Event {id:'r12_g3a_B', eventId:'r12_g3a_B', snapshotCoordinate:$c, sourceRevision:8, status:'live'})", params={"c": _c_g3a})
+                    return orig_gq(cypher, *a, **kw)
+
+                with mock.patch.object(raw_g, "query", side_effect=_hook_g3a), pytest.raises(StaleSourceRevisionError, match="stale_graph_fenced_update"):
+                    sdk._fenced_update_event(
+                        "r12_g3a_A", fencing_coordinate=_c_g3a, fencing_revision=8,
+                        fencing_mode="strict_lt", lastVerifiedSourceRevision=8,
+                    )
+                assert _g3a_fired["done"] is True
+                assert feed._event_props_by_id("r12_g3a_A").get("lastVerifiedSourceRevision") is None
+                assert (events_dir / "events.jsonl").read_text(encoding="utf-8").count("FencedWriteAborted") > _j_g3a
+
+                # 3b: retire_predecessor blocked when successor_id is retracted right before Cypher.
+                _c_g3b = "coord:r12:g3b"
+                orig_gq(
+                    "CREATE (a:Event {id:'r12_g3b_A', eventId:'r12_g3b_A', snapshotCoordinate:$c, sourceRevision:7, status:'live'}), "
+                    "(b:Event {id:'r12_g3b_B', eventId:'r12_g3b_B', snapshotCoordinate:$c, sourceRevision:8, status:'live', supersedesEventId:'r12_g3b_A'})",
+                    params={"c": _c_g3b},
+                )
+                _g3b_fired = {"done": False}
+                _j_g3b = (events_dir / "events.jsonl").read_text(encoding="utf-8").count("FencedWriteAborted")
+
+                def _hook_g3b(cypher, *a, **kw):
+                    _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                    if not _g3b_fired["done"] and "succ_live_cnt" in cypher and isinstance(_pa, dict) and _pa.get("id") == "r12_g3b_A":
+                        _g3b_fired["done"] = True
+                        orig_gq("MATCH (b:Event {id:'r12_g3b_B'}) SET b.status = 'retracted'")
+                    return orig_gq(cypher, *a, **kw)
+
+                with mock.patch.object(raw_g, "query", side_effect=_hook_g3b), pytest.raises(StaleSourceRevisionError, match="stale_graph_fenced_update"):
+                    sdk._fenced_update_event(
+                        "r12_g3b_A", fencing_coordinate=_c_g3b, fencing_revision=8,
+                        fencing_mode="retire_predecessor", successor_id="r12_g3b_B",
+                        status="superseded", supersededBy="r12_g3b_B",
+                    )
+                assert _g3b_fired["done"] is True
+                assert feed._is_event_live(feed._event_props_by_id("r12_g3b_A"))
+                assert (events_dir / "events.jsonl").read_text(encoding="utf-8").count("FencedWriteAborted") > _j_g3b
+
+                # 3b-rev0: revisionless retire_predecessor blocked when a retired sr=1 sibling appears right before Cypher.
+                _c_g3b0 = "coord:r12:g3b0"
+                orig_gq(
+                    "CREATE (a:Event {id:'r12_g3b0_A', eventId:'r12_g3b0_A', snapshotCoordinate:$c, status:'live'}), "
+                    "(b:Event {id:'r12_g3b0_B', eventId:'r12_g3b0_B', snapshotCoordinate:$c, status:'live', supersedesEventId:'r12_g3b0_A'})",
+                    params={"c": _c_g3b0},
+                )
+                _g3b0_fired = {"done": False}
+
+                def _hook_g3b0(cypher, *a, **kw):
+                    _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                    if not _g3b0_fired["done"] and "rev_conflict_cnt" in cypher and isinstance(_pa, dict) and _pa.get("id") == "r12_g3b0_A":
+                        _g3b0_fired["done"] = True
+                        orig_gq("CREATE (x:Event {id:'r12_g3b0_X', eventId:'r12_g3b0_X', snapshotCoordinate:$c, sourceRevision:1, status:'retracted'})", params={"c": _c_g3b0})
+                    return orig_gq(cypher, *a, **kw)
+
+                with mock.patch.object(raw_g, "query", side_effect=_hook_g3b0), pytest.raises(StaleSourceRevisionError, match="stale_graph_fenced_update"):
+                    sdk._fenced_update_event(
+                        "r12_g3b0_A", fencing_coordinate=_c_g3b0, fencing_revision=0,
+                        fencing_mode="retire_predecessor", successor_id="r12_g3b0_B",
+                        status="superseded", supersededBy="r12_g3b0_B",
+                    )
+                assert _g3b0_fired["done"] is True
+                assert feed._is_event_live(feed._event_props_by_id("r12_g3b0_A"))
+
+                # 3c: compensate_orphan blocked when predecessor is retired in favor of orphan right before Cypher.
+                _c_g3c = "coord:r12:g3c"
+                orig_gq(
+                    "CREATE (a:Event {id:'r12_g3c_A', eventId:'r12_g3c_A', snapshotCoordinate:$c, sourceRevision:7, status:'live'}), "
+                    "(b:Event {id:'r12_g3c_B', eventId:'r12_g3c_B', snapshotCoordinate:$c, sourceRevision:8, status:'live', supersedesEventId:'r12_g3c_A'})",
+                    params={"c": _c_g3c},
+                )
+                _g3c_fired = {"done": False}
+                _j_g3c = (events_dir / "events.jsonl").read_text(encoding="utf-8").count("FencedWriteAborted")
+
+                def _hook_g3c(cypher, *a, **kw):
+                    _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                    if not _g3c_fired["done"] and "adopted_cnt" in cypher and isinstance(_pa, dict) and _pa.get("id") == "r12_g3c_B":
+                        _g3c_fired["done"] = True
+                        orig_gq("MATCH (a:Event {id:'r12_g3c_A'}) SET a.status = 'superseded', a.supersededBy = 'r12_g3c_B'")
+                    return orig_gq(cypher, *a, **kw)
+
+                with mock.patch.object(raw_g, "query", side_effect=_hook_g3c), pytest.raises(StaleSourceRevisionError, match="stale_graph_fenced_update"):
+                    sdk._fenced_update_event(
+                        "r12_g3c_B", fencing_coordinate=_c_g3c, fencing_revision=8,
+                        fencing_mode="compensate_orphan", status="retracted",
+                    )
+                assert _g3c_fired["done"] is True
+                assert feed._is_event_live(feed._event_props_by_id("r12_g3c_B"))
+                assert (events_dir / "events.jsonl").read_text(encoding="utf-8").count("FencedWriteAborted") > _j_g3c
+
+                # 3d: Kill removing compensate_orphan_predecessor_not_live in _verify_update and Cypher.
+                _c_pd = "coord:r12:pred_dead"
+                orig_gq(
+                    "CREATE (a:Event {id:'r12_pd_A', eventId:'r12_pd_A', snapshotCoordinate:$c, sourceRevision:7, status:'retracted'}), "
+                    "(b:Event {id:'r12_pd_B', eventId:'r12_pd_B', snapshotCoordinate:$c, sourceRevision:8, status:'live', supersedesEventId:'r12_pd_A'})",
+                    params={"c": _c_pd},
+                )
+                with pytest.raises(StaleSourceRevisionError, match="compensate_orphan_predecessor_not_live"):
+                    sdk._fenced_update_event(
+                        "r12_pd_B", fencing_coordinate=_c_pd, fencing_revision=8,
+                        fencing_mode="compensate_orphan", status="retracted",
+                    )
+                assert feed._is_event_live(feed._event_props_by_id("r12_pd_B"))
+
+                _c_pdr = "coord:r12:pred_dead_race"
+                orig_gq(
+                    "CREATE (a:Event {id:'r12_pdr_A', eventId:'r12_pdr_A', snapshotCoordinate:$c, sourceRevision:7, status:'live'}), "
+                    "(b:Event {id:'r12_pdr_B', eventId:'r12_pdr_B', snapshotCoordinate:$c, sourceRevision:8, status:'live', supersedesEventId:'r12_pdr_A'})",
+                    params={"c": _c_pdr},
+                )
+                _pdr_fired = {"done": False}
+
+                def _hook_pdr(cypher, *a, **kw):
+                    _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                    if not _pdr_fired["done"] and "pred_live_cnt" in cypher and isinstance(_pa, dict) and _pa.get("id") == "r12_pdr_B":
+                        _pdr_fired["done"] = True
+                        orig_gq("MATCH (a:Event {id:'r12_pdr_A'}) SET a.status = 'retracted'")
+                    return orig_gq(cypher, *a, **kw)
+
+                with mock.patch.object(raw_g, "query", side_effect=_hook_pdr), pytest.raises(StaleSourceRevisionError, match="stale_graph_fenced_update"):
+                    sdk._fenced_update_event(
+                        "r12_pdr_B", fencing_coordinate=_c_pdr, fencing_revision=8,
+                        fencing_mode="compensate_orphan", status="retracted",
+                    )
+                assert _pdr_fired["done"] is True
+                assert feed._is_event_live(feed._event_props_by_id("r12_pdr_B"))
+
+                # 3e: Kill removing retire_predecessor coordinate mismatch checks (sdk.py:85200 / 85210).
+                orig_gq(
+                    "CREATE (t1:Event {id:'r12_rp_t', eventId:'r12_rp_t', snapshotCoordinate:'coord:r12:rp_other', sourceRevision:7, status:'live'}), "
+                    "(s1:Event {id:'r12_rp_s', eventId:'r12_rp_s', snapshotCoordinate:'coord:r12:rp_main', sourceRevision:8, status:'live'}), "
+                    "(t2:Event {id:'r12_rp_t2', eventId:'r12_rp_t2', snapshotCoordinate:'coord:r12:rp_main', sourceRevision:7, status:'live'}), "
+                    "(s2:Event {id:'r12_rp_s2', eventId:'r12_rp_s2', snapshotCoordinate:'coord:r12:rp_other', sourceRevision:8, status:'live'})"
+                )
+                with pytest.raises(StaleSourceRevisionError, match="retire_predecessor_coordinate_mismatch"):
+                    sdk._fenced_update_event(
+                        "r12_rp_t", fencing_coordinate="coord:r12:rp_main", fencing_revision=8,
+                        fencing_mode="retire_predecessor", successor_id="r12_rp_s",
+                        status="superseded", supersededBy="r12_rp_s",
+                    )
+                with pytest.raises(StaleSourceRevisionError, match="retire_predecessor_invalid_successor"):
+                    sdk._fenced_update_event(
+                        "r12_rp_t2", fencing_coordinate="coord:r12:rp_main", fencing_revision=8,
+                        fencing_mode="retire_predecessor", successor_id="r12_rp_s2",
+                        status="superseded", supersededBy="r12_rp_s2",
+                    )
+
+                # 4) Code R11 P1 #4: Non-PG _fenced_create_event rollback & ambiguous reconciliation (isolated clean SDK).
+                _c4_events_dir = tmp_path / "events_r12_c4"
+                _c4_events_dir.mkdir()
+                _sdk_c4 = _make_journaled_sdk(sdk_factory, _c4_events_dir / "events.jsonl")
+                try:
+                    with mock.patch.object(_sdk_c4, "_pg_record_scope", return_value=None):
+                        _c4_ind = _sdk_c4._create_object("R12 C4 Indicator", objectKind="indicator", slug="r12_c4_ind")
+                        _c4_proj_g = _sdk_c4._get_proj().g
+                        _c4_raw_g = _c4_proj_g._g
+                        _c4_orig_gq = _c4_raw_g.query
+                        _c4_orig_ro = _c4_raw_g.ro_query
+                        _c4_jpath = _c4_events_dir / "events.jsonl"
+
+                        # 4a: Failure after EventRecorded append and before graph create -> rollback journal.
+                        from tortoise import ep_visibility as _r12_ep
+
+                        _c4a_state = {"appended": False, "raised": False}
+                        _orig_c4a_obs = lw._JOURNAL_APPEND_OBSERVER.get()
+
+                        def _obs_c4a(seq, ev):
+                            if ev.get("type") == "EventRecorded" and ev.get("id") == "r12_c4a_ev":
+                                _c4a_state["appended"] = True
+                            if _orig_c4a_obs is not None:
+                                _orig_c4a_obs(seq, ev)
+
+                        def _boom_pre_graph(eid):
+                            if eid == "r12_c4a_ev" and _c4a_state["appended"]:
+                                _c4a_state["raised"] = True
+                                raise RuntimeError("resolve_boom_r12")
+
+                        _j_c4a = _c4_jpath.read_text(encoding="utf-8").count("FencedWriteAborted")
+                        _tok_c4a = lw._JOURNAL_APPEND_OBSERVER.set(_obs_c4a)
+                        _ep_tok_c4a = _r12_ep._QUESTION_EVIDENCE_WRITER.set(_boom_pre_graph)
+                        try:
+                            with pytest.raises(RuntimeError, match="resolve_boom_r12"):
+                                _sdk_c4._fenced_create_event(
+                                    "r12 c4a", "measurement", _server_id="r12_c4a_ev", aboutObject=_c4_ind,
+                                    fencing_coordinate="coord:r12:c4a", fencing_revision=1,
+                                    snapshotCoordinate="coord:r12:c4a", sourceRevision=1,
+                                    snapshotRunId="c4a|sr=1", payloadHash="hc4a",
+                                )
+                        finally:
+                            _r12_ep._QUESTION_EVIDENCE_WRITER.reset(_ep_tok_c4a)
+                            lw._JOURNAL_APPEND_OBSERVER.reset(_tok_c4a)
+                        assert _c4a_state["appended"] is True and _c4a_state["raised"] is True
+                        assert not _c4_proj_g.ro_query("MATCH (e:Event {id:'r12_c4a_ev'}) RETURN e.id").result_set
+                        assert _c4_jpath.read_text(encoding="utf-8").count("FencedWriteAborted") > _j_c4a
+
+                        # 4b: Ambiguous query failure, node absent -> rollback journal.
+                        _j_c4b = _c4_jpath.read_text(encoding="utf-8").count("FencedWriteAborted")
+
+                        def _hook_c4b(cypher, *a, **kw):
+                            _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                            if "CREATE (e:Event {id: $eid})" in cypher and isinstance(_pa, dict) and _pa.get("eid") == "r12_c4b_ev":
+                                raise RuntimeError("conn_drop_absent_r12")
+                            return _c4_orig_gq(cypher, *a, **kw)
+
+                        with mock.patch.object(_c4_raw_g, "query", side_effect=_hook_c4b), pytest.raises(RuntimeError, match="conn_drop_absent_r12"):
+                            _sdk_c4._fenced_create_event(
+                                "r12 c4b", "measurement", _server_id="r12_c4b_ev", aboutObject=_c4_ind,
+                                fencing_coordinate="coord:r12:c4b", fencing_revision=1,
+                                snapshotCoordinate="coord:r12:c4b", sourceRevision=1,
+                                snapshotRunId="c4b|sr=1", payloadHash="hc4b",
+                            )
+                        assert _c4_jpath.read_text(encoding="utf-8").count("FencedWriteAborted") > _j_c4b
+
+                        # 4c: Ambiguous query failure, node owned by different writer -> rollback journal.
+                        _j_c4c = _c4_jpath.read_text(encoding="utf-8").count("FencedWriteAborted")
+
+                        def _hook_c4c(cypher, *a, **kw):
+                            _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                            if "CREATE (e:Event {id: $eid})" in cypher and isinstance(_pa, dict) and _pa.get("eid") == "r12_c4c_ev":
+                                _c4_orig_gq(
+                                    "CREATE (e:Event {id:'r12_c4c_ev', eventId:'r12_c4c_ev', snapshotRunId:'other|sr=1', payloadHash:'h_other', sourceRevision:1, status:'live'})"
+                                )
+                                raise RuntimeError("conn_drop_other_r12")
+                            return _c4_orig_gq(cypher, *a, **kw)
+
+                        with mock.patch.object(_c4_raw_g, "query", side_effect=_hook_c4c), pytest.raises(RuntimeError, match="conn_drop_other_r12"):
+                            _sdk_c4._fenced_create_event(
+                                "r12 c4c", "measurement", _server_id="r12_c4c_ev", aboutObject=_c4_ind,
+                                fencing_coordinate="coord:r12:c4c", fencing_revision=1,
+                                snapshotCoordinate="coord:r12:c4c", sourceRevision=1,
+                                snapshotRunId="c4c|sr=1", payloadHash="hc4c",
+                            )
+                        assert _c4_jpath.read_text(encoding="utf-8").count("FencedWriteAborted") > _j_c4c
+
+                        # 4d: Ambiguous query failure AFTER node landed with matching discriminators -> preserve journal.
+                        _j_c4d = _c4_jpath.read_text(encoding="utf-8").count("FencedWriteAborted")
+
+                        def _hook_c4d(cypher, *a, **kw):
+                            _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                            if "CREATE (e:Event {id: $eid})" in cypher and isinstance(_pa, dict) and _pa.get("eid") == "r12_c4d_ev":
+                                _c4_orig_gq(cypher, *a, **kw)
+                                raise RuntimeError("conn_drop_landed_r12")
+                            return _c4_orig_gq(cypher, *a, **kw)
+
+                        with mock.patch.object(_c4_raw_g, "query", side_effect=_hook_c4d), pytest.raises(RuntimeError, match="conn_drop_landed_r12"):
+                            _sdk_c4._fenced_create_event(
+                                "r12 c4d", "measurement", _server_id="r12_c4d_ev", aboutObject=_c4_ind,
+                                fencing_coordinate="coord:r12:c4d", fencing_revision=1,
+                                snapshotCoordinate="coord:r12:c4d", sourceRevision=1,
+                                snapshotRunId="c4d|sr=1", payloadHash="hc4d",
+                            )
+                        assert _c4_jpath.read_text(encoding="utf-8").count("FencedWriteAborted") == _j_c4d
+
+                        # 4e: Ambiguous query failure + readback error -> preserve journal (uncertain).
+                        _j_c4e = _c4_jpath.read_text(encoding="utf-8").count("FencedWriteAborted")
+
+                        def _hook_c4e_q(cypher, *a, **kw):
+                            _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                            if "CREATE (e:Event {id: $eid})" in cypher and isinstance(_pa, dict) and _pa.get("eid") == "r12_c4e_ev":
+                                raise RuntimeError("conn_drop_uncertain_r12")
+                            return _c4_orig_gq(cypher, *a, **kw)
+
+                        def _hook_c4e_ro(cypher, *a, **kw):
+                            _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                            if "WHERE n.id = $id OR n.eventId = $id" in cypher and isinstance(_pa, dict) and _pa.get("id") == "r12_c4e_ev":
+                                raise RuntimeError("ro_down_r12")
+                            return _c4_orig_ro(cypher, *a, **kw)
+
+                        with (
+                            mock.patch.object(_c4_raw_g, "query", side_effect=_hook_c4e_q),
+                            mock.patch.object(_c4_raw_g, "ro_query", side_effect=_hook_c4e_ro),
+                            pytest.raises(RuntimeError, match="conn_drop_uncertain_r12"),
+                        ):
+                            _sdk_c4._fenced_create_event(
+                                "r12 c4e", "measurement", _server_id="r12_c4e_ev", aboutObject=_c4_ind,
+                                fencing_coordinate="coord:r12:c4e", fencing_revision=1,
+                                snapshotCoordinate="coord:r12:c4e", sourceRevision=1,
+                                snapshotRunId="c4e|sr=1", payloadHash="hc4e",
+                            )
+                        assert _c4_jpath.read_text(encoding="utf-8").count("FencedWriteAborted") == _j_c4e
+
+                        # 4f: allow_same_id_repair=True ambiguous failure when node exists -> preserve journal (uncertain).
+                        _sdk_c4._fenced_create_event(
+                            "r12 c4f", "measurement", _server_id="r12_c4f_ev", aboutObject=_c4_ind,
+                            fencing_coordinate="coord:r12:c4f", fencing_revision=1,
+                            snapshotCoordinate="coord:r12:c4f", sourceRevision=1,
+                            snapshotRunId="c4f|sr=1", payloadHash="hc4f",
+                        )
+                        _j_c4f = _c4_jpath.read_text(encoding="utf-8").count("FencedWriteAborted")
+
+                        def _hook_c4f(cypher, *a, **kw):
+                            _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                            if "RETURN count(e)" in cypher and isinstance(_pa, dict) and _pa.get("eid") == "r12_c4f_ev":
+                                raise RuntimeError("conn_drop_repair_r12")
+                            return _c4_orig_gq(cypher, *a, **kw)
+
+                        with mock.patch.object(_c4_raw_g, "query", side_effect=_hook_c4f), pytest.raises(RuntimeError, match="conn_drop_repair_r12"):
+                            _sdk_c4._fenced_create_event(
+                                "r12 c4f", "measurement", _server_id="r12_c4f_ev", aboutObject=_c4_ind,
+                                fencing_coordinate="coord:r12:c4f", fencing_revision=2,
+                                allow_same_id_repair=True,
+                                snapshotCoordinate="coord:r12:c4f", sourceRevision=1,
+                                snapshotRunId="c4f|sr=1", payloadHash="hc4f",
+                            )
+                        assert _c4_jpath.read_text(encoding="utf-8").count("FencedWriteAborted") == _j_c4f
+
+                        # 4g: Exclusive create with no discriminators ambiguous failure -> preserve journal (uncertain).
+                        _j_c4g = _c4_jpath.read_text(encoding="utf-8").count("FencedWriteAborted")
+
+                        def _hook_c4g(cypher, *a, **kw):
+                            _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                            if "CREATE (e:Event {id: $eid})" in cypher and isinstance(_pa, dict) and _pa.get("eid") == "r12_c4g_ev":
+                                _c4_orig_gq(cypher, *a, **kw)
+                                raise RuntimeError("conn_drop_nodisc_r12")
+                            return _c4_orig_gq(cypher, *a, **kw)
+
+                        with mock.patch.object(_c4_raw_g, "query", side_effect=_hook_c4g), pytest.raises(RuntimeError, match="conn_drop_nodisc_r12"):
+                            _sdk_c4._fenced_create_event(
+                                "r12 c4g", "measurement", _server_id="r12_c4g_ev", aboutObject=_c4_ind,
+                                fencing_coordinate="coord:r12:c4g", fencing_revision=1,
+                                snapshotCoordinate="coord:r12:c4g",
+                            )
+                        assert _c4_jpath.read_text(encoding="utf-8").count("FencedWriteAborted") == _j_c4g
+
+                        # Verify clean rebuild excludes rolled-back 4a/4b/4c and keeps 4d/4e/4g.
+                        _reb_r12_sdk = sdk_factory()
+                        try:
+                            _reb_r12_sdk._get_proj().rebuild(_sdk_c4._get_event_log(), confirm_destructive=True)
+                            _reb_r12_g = _reb_r12_sdk._get_proj().g
+                            assert not _reb_r12_g.ro_query("MATCH (e:Event {id:'r12_c4a_ev'}) RETURN e.id").result_set
+                            assert not _reb_r12_g.ro_query("MATCH (e:Event {id:'r12_c4b_ev'}) RETURN e.id").result_set
+                            assert not _reb_r12_g.ro_query("MATCH (e:Event {id:'r12_c4c_ev'}) RETURN e.id").result_set
+                            assert _reb_r12_g.ro_query("MATCH (e:Event {id:'r12_c4d_ev'}) RETURN e.id").result_set
+                            assert _reb_r12_g.ro_query("MATCH (e:Event {id:'r12_c4e_ev'}) RETURN e.id").result_set
+                            assert _reb_r12_g.ro_query("MATCH (e:Event {id:'r12_c4g_ev'}) RETURN e.id").result_set
+                        finally:
+                            _reb_r12_sdk.close()
+                finally:
+                    _sdk_c4.close()
+
+                # 5) Code R11 P2 #5: tied positive revisions & cross-coord single-reading guard.
+                _c_tie = "coord:r12:tie"
+                orig_gq(
+                    "CREATE (a:Event {id:'r12_tie_A', eventId:'r12_tie_A', snapshotCoordinate:$c, sourceRevision:7, lastVerifiedSourceRevision:8, status:'live'}), "
+                    "(b:Event {id:'r12_tie_B', eventId:'r12_tie_B', snapshotCoordinate:$c, sourceRevision:8, status:'live', supersedesEventId:'r12_tie_A'})",
+                    params={"c": _c_tie},
+                )
+                for _rec_flag in (False, True):
+                    with pytest.raises(IncompleteFeedProjectionError) as _tie_exc:
+                        feed._live_reading_props(_c_tie, reconcile_chain=_rec_flag)
+                    assert _tie_exc.value.reason == "ambiguous_live_readings"
+
+                # Single B(8) on coord_b pointing to live A(7) on coord_a must NOT retire A.
+                orig_gq(
+                    "CREATE (a:Event {id:'r12_xc_A', eventId:'r12_xc_A', snapshotCoordinate:'coord:r12:xa', sourceRevision:7, status:'live'}), "
+                    "(b:Event {id:'r12_xc_B', eventId:'r12_xc_B', snapshotCoordinate:'coord:r12:xb', sourceRevision:8, status:'live', supersedesEventId:'r12_xc_A'})"
+                )
+                assert feed._live_reading_props("coord:r12:xb", reconcile_chain=True)["id"] == "r12_xc_B"
+                assert feed._is_event_live(feed._event_props_by_id("r12_xc_A"))
+
+                # Single B(8) pointing to tied-rev live A(8) on same coord (hidden from initial scan) raises ambiguous_live_readings.
+                _c_stie = "coord:r12:stie"
+                orig_gq(
+                    "CREATE (a:Event {id:'r12_stie_A', eventId:'r12_stie_A', snapshotCoordinate:$c, sourceRevision:8, status:'live'}), "
+                    "(b:Event {id:'r12_stie_B', eventId:'r12_stie_B', snapshotCoordinate:$c, sourceRevision:8, status:'live', supersedesEventId:'r12_stie_A'})",
+                    params={"c": _c_stie},
+                )
+                _orig_stie_ro = raw_g.ro_query
+                _orig_stie_snap = sdk._analytic_coord_events_snapshot
+
+                def _stie_ro(cypher, *a, **kw):
+                    res = _orig_stie_ro(cypher, *a, **kw)
+                    params = kw.get("params") if "params" in kw else (a[0] if a else {})
+                    if "ORDER BY id(e) DESC LIMIT 10" in cypher and isinstance(params, dict) and params.get("coord") == _c_stie:
+                        filtered = [r for r in (res.result_set or []) if not (r and isinstance(r[0], dict) and r[0].get("id") == "r12_stie_A")]
+                        return mock.Mock(result_set=filtered)
+                    return res
+
+                def _stie_snap(coordinate, *, extra_event_ids=(), **kw):
+                    rows = _orig_stie_snap(coordinate, extra_event_ids=extra_event_ids, **kw)
+                    if coordinate == _c_stie and not extra_event_ids:
+                        return [ev for ev in rows if ev.get("id") != "r12_stie_A"]
+                    return rows
+
+                with (
+                    mock.patch.object(raw_g, "ro_query", side_effect=_stie_ro),
+                    mock.patch.object(sdk, "_analytic_coord_events_snapshot", side_effect=_stie_snap),
+                    pytest.raises(IncompleteFeedProjectionError) as _stie_exc,
+                ):
+                    feed._live_reading_props(_c_stie, reconcile_chain=True)
+                assert _stie_exc.value.reason == "ambiguous_live_readings"
+
+                # 6) Test R11 surviving mutant killers.
+                # 6a (entities.py:8599 & 8633): winner already exists BEFORE _event_plain_merge executes.
+                for _ek_id, _ek_kwargs in (
+                    ("r12_emb_8599", {"embedding": [0.9, 0.8, 0.7]}),
+                    ("r12_emb_8633", {"subject": "loser_s", "object": "loser_o"}),
+                ):
+                    orig_gq(
+                        "MERGE (e:Event {id: $eid}) SET e.eventId = $eid, e.sourceRevision = 1, e.status = 'live', "
+                        "e.subject = 'orig_subj', e.object = 'orig_obj', e.embedding = vecf32([0.25, 0.5, 0.75])",
+                        params={"eid": _ek_id},
+                    )
+                    with (
+                        mock.patch.object(sdk, "_analytic_coord_events_snapshot", return_value=[]),
+                        mock.patch.object(_ent_mod, "_derived_mirror_required", return_value=True),
+                        mock.patch.object(_de_mod, "encode", return_value=None),
+                        pytest.raises(StaleSourceRevisionError, match="stale_graph_fenced_create"),
+                    ):
+                        sdk._fenced_create_event(
+                            "r12 emb loser", "measurement", _server_id=_ek_id, aboutObject=ret_ind,
+                            fencing_coordinate=f"coord:{_ek_id}", fencing_revision=1,
+                            snapshotCoordinate=f"coord:{_ek_id}", sourceRevision=1,
+                            snapshotRunId=f"{_ek_id}|sr=1", payloadHash=f"h_{_ek_id}",
+                            **_ek_kwargs,
+                        )
+                    assert proj_g.ro_query("MATCH (e:Event {id:$eid}) RETURN e.embedding", params={"eid": _ek_id}).result_set[0][0] == pytest.approx([0.25, 0.5, 0.75])
+
+                # 6b (entities.py:8711): predecessor status='retracted' with NO supersededBy rejected.
+                _c_8711 = "coord:r12:8711"
+                orig_gq("CREATE (p:Event {id:'r12_8711_P', eventId:'r12_8711_P', snapshotCoordinate:$c, sourceRevision:1, status:'live'})", params={"c": _c_8711})
+                _f8711 = {"done": False}
+
+                def _hook_8711(cypher, *a, **kw):
+                    _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                    if not _f8711["done"] and "CREATE (e:Event {id: $eid})" in cypher and isinstance(_pa, dict) and _pa.get("eid") == "r12_8711_N":
+                        _f8711["done"] = True
+                        orig_gq("MATCH (p:Event {id:'r12_8711_P'}) SET p.status = 'retracted'")
+                    return orig_gq(cypher, *a, **kw)
+
+                with mock.patch.object(raw_g, "query", side_effect=_hook_8711), pytest.raises(StaleSourceRevisionError, match="stale_graph_fenced_create"):
+                    sdk._fenced_create_event(
+                        "r12 8711", "measurement", _server_id="r12_8711_N", aboutObject=ret_ind,
+                        fencing_coordinate=_c_8711, fencing_revision=2, supersedesEventId="r12_8711_P",
+                        snapshotCoordinate=_c_8711, sourceRevision=2, snapshotRunId="8711|sr=2", payloadHash="h8711",
+                    )
+                assert _f8711["done"] is True
+
+                # 6c (entities.py:8717): positive control — retired lower-rev sibling allows fresh create.
+                _c_8717 = "coord:r12:8717"
+                orig_gq("CREATE (o:Event {id:'r12_8717_O', eventId:'r12_8717_O', snapshotCoordinate:$c, sourceRevision:1, status:'deprecated'})", params={"c": _c_8717})
+                sdk._fenced_create_event(
+                    "r12 8717", "measurement", _server_id="r12_8717_N", aboutObject=ret_ind,
+                    fencing_coordinate=_c_8717, fencing_revision=2,
+                    snapshotCoordinate=_c_8717, sourceRevision=2, snapshotRunId="8717|sr=2", payloadHash="h8717",
+                )
+                assert feed._event_props_by_id("r12_8717_N") is not None
+
+                # 6d (entities.py:8719): equal-rev retired sibling rejects fresh create.
+                _c_8719 = "coord:r12:8719"
+                _f8719 = {"done": False}
+
+                def _hook_8719(cypher, *a, **kw):
+                    _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                    if not _f8719["done"] and "CREATE (e:Event {id: $eid})" in cypher and isinstance(_pa, dict) and _pa.get("eid") == "r12_8719_N":
+                        _f8719["done"] = True
+                        orig_gq("CREATE (o:Event {id:'r12_8719_O', eventId:'r12_8719_O', snapshotCoordinate:$c, sourceRevision:4, status:'deprecated'})", params={"c": _c_8719})
+                    return orig_gq(cypher, *a, **kw)
+
+                with mock.patch.object(raw_g, "query", side_effect=_hook_8719), pytest.raises(StaleSourceRevisionError, match="stale_graph_fenced_create"):
+                    sdk._fenced_create_event(
+                        "r12 8719", "measurement", _server_id="r12_8719_N", aboutObject=ret_ind,
+                        fencing_coordinate=_c_8719, fencing_revision=4,
+                        snapshotCoordinate=_c_8719, sourceRevision=4, snapshotRunId="8719|sr=4", payloadHash="h8719",
+                    )
+                assert _f8719["done"] is True
+
+                # 6e (entities.py:8739, both pass & return True): losing exclusive create adds zero performs/references edges.
+                sdk.create_entity("subject", "R12 Loser Subject")
+                orig_gq("CREATE (w:Event {id:'r12_8739_W', eventId:'r12_8739_W', sourceRevision:1, status:'live'})")
+                with (
+                    mock.patch.object(sdk, "_analytic_coord_events_snapshot", return_value=[]),
+                    pytest.raises(StaleSourceRevisionError, match="stale_graph_fenced_create"),
+                ):
+                    sdk._fenced_create_event(
+                        "r12 8739 loser", "measurement", _server_id="r12_8739_W", aboutObject=ret_ind,
+                        fencing_coordinate="coord:r12:8739", fencing_revision=1,
+                        snapshotCoordinate="coord:r12:8739", sourceRevision=1,
+                        snapshotRunId="8739|sr=1", payloadHash="h8739",
+                        subject="R12 Loser Subject",
+                        sourceUrl="https://example.invalid/r12_loser_src",
+                        sourceKind="analytic_snapshot",
+                    )
+                assert proj_g.ro_query("MATCH (:Subject)-[:performs]->(e:Event {id:'r12_8739_W'}) RETURN count(*)").result_set[0][0] == 0
+                assert proj_g.ro_query("MATCH (:Source {url:'https://example.invalid/r12_loser_src'})-[:references]->(e:Event {id:'r12_8739_W'}) RETURN count(*)").result_set[0][0] == 0
+
+                # 6f (sdk.py:84633 & 85004): empty/whitespace coordinate and negative/bool revision raise ValueError.
+                for _bad_coord in ("", "   "):
+                    with pytest.raises(ValueError, match="fencing_coordinate"):
+                        sdk._fenced_create_event("bad c", "measurement", fencing_coordinate=_bad_coord, fencing_revision=1)
+                    with pytest.raises(ValueError, match="fencing_coordinate"):
+                        sdk._fenced_update_event("r12_8739_W", fencing_coordinate=_bad_coord, fencing_revision=1, status="retracted")
+                for _bad_rev in (-1, True):
+                    with pytest.raises(ValueError, match="fencing_revision"):
+                        sdk._fenced_create_event("bad r", "measurement", fencing_coordinate="coord:bad", fencing_revision=_bad_rev)
+                    with pytest.raises(ValueError, match="fencing_revision"):
+                        sdk._fenced_update_event("r12_8739_W", fencing_coordinate="coord:bad", fencing_revision=_bad_rev, status="retracted")
+
+            # 6g (sdk.py:84229, 84233, 84239, 84264, 84271 + analytic_base.py:2308 & 2533): PG snapshot branches & durable reads.
+            with mock.patch.object(rw, "_default_connect", side_effect=lambda *_a, **_kw: _KeepOpenPgConn(pg_tx)):
+                orig_gq("CREATE (u:Event {id:'r12_empty_g', eventId:'r12_empty_g', snapshotCoordinate:'', status:'live'})")
+                orig_gq("CREATE (g:Event {id:'r12_g_only', eventId:'r12_g_only', snapshotCoordinate:'c_r12_snap', status:'live'})")
+                _cur_sn = pg_tx.cursor()
+                for _nk, _sc in (("r12_empty_pg", ""), ("r12_pg_only", "c_r12_snap")):
+                    _cur_sn.execute(
+                        "INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) "
+                        "VALUES (%s, %s, 'Event', %s) ON CONFLICT DO NOTHING",
+                        (ORG_A, pg_graph, _nk),
+                    )
+                    _cur_sn.execute(
+                        "INSERT INTO public.event (org_id, graph_id, node_key, id, event_id, event_status, props) "
+                        "VALUES (%s, %s, %s, %s, %s, 'live', %s::jsonb) "
+                        "ON CONFLICT (org_id, graph_id, node_key) DO NOTHING",
+                        (ORG_A, pg_graph, _nk, _nk, _nk, json.dumps({"id": _nk, "eventId": _nk, "snapshotCoordinate": _sc, "status": "live"})),
+                    )
+                pg_tx.commit()
+                assert sdk._analytic_coord_events_snapshot("") == []
+                assert [e["id"] for e in sdk._analytic_coord_events_snapshot("", extra_event_ids=("r12_g_only",))] == ["r12_g_only"]
+                assert [e["id"] for e in sdk._analytic_coord_events_snapshot("", extra_event_ids=("r12_pg_only",))] == ["r12_pg_only"]
+                assert {e["id"] for e in sdk._analytic_coord_events_snapshot("c_r12_snap", extra_event_ids=("r12_g_only", "r12_pg_only"))} == {"r12_g_only", "r12_pg_only"}
+
+                # analytic_base.py:2308: pred live in graph, retired in PG -> no _before_reconcile_chain call.
+                _c_2308 = "coord:r12:2308"
+                orig_gq(
+                    "CREATE (p:Event {id:'r12_2308_P', eventId:'r12_2308_P', snapshotCoordinate:$c, sourceRevision:1, status:'live'}), "
+                    "(s:Event {id:'r12_2308_S', eventId:'r12_2308_S', snapshotCoordinate:$c, sourceRevision:2, status:'live', supersedesEventId:'r12_2308_P'})",
+                    params={"c": _c_2308},
+                )
+                for _nk_2308 in ("r12_2308_P", "r12_2308_S"):
+                    _cur_sn.execute(
+                        "INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) "
+                        "VALUES (%s, %s, 'Event', %s) ON CONFLICT DO NOTHING",
+                        (ORG_A, pg_graph, _nk_2308),
+                    )
+                _cur_sn.execute(
+                    "INSERT INTO public.event (org_id, graph_id, node_key, id, event_id, event_status, props) "
+                    "VALUES (%s, %s, 'r12_2308_P', 'r12_2308_P', 'r12_2308_P', 'superseded', %s::jsonb)",
+                    (ORG_A, pg_graph, json.dumps({"id": "r12_2308_P", "eventId": "r12_2308_P", "snapshotCoordinate": _c_2308, "sourceRevision": 1, "status": "superseded", "supersededBy": "r12_2308_S"})),
+                )
+                _cur_sn.execute(
+                    "INSERT INTO public.event (org_id, graph_id, node_key, id, event_id, event_status, props) "
+                    "VALUES (%s, %s, 'r12_2308_S', 'r12_2308_S', 'r12_2308_S', 'live', %s::jsonb)",
+                    (ORG_A, pg_graph, json.dumps({"id": "r12_2308_S", "eventId": "r12_2308_S", "snapshotCoordinate": _c_2308, "sourceRevision": 2, "status": "live", "supersedesEventId": "r12_2308_P"})),
+                )
+                pg_tx.commit()
+                _orig_2308_ro = raw_g.ro_query
+                _orig_2308_snap = sdk._analytic_coord_events_snapshot
+                _brc_calls = {"n": 0}
+
+                def _ro_2308(cypher, *a, **kw):
+                    res = _orig_2308_ro(cypher, *a, **kw)
+                    params = kw.get("params") if "params" in kw else (a[0] if a else {})
+                    if "ORDER BY id(e) DESC LIMIT 10" in cypher and isinstance(params, dict) and params.get("coord") == _c_2308:
+                        filtered = [r for r in (res.result_set or []) if not (r and isinstance(r[0], dict) and r[0].get("id") == "r12_2308_P")]
+                        return mock.Mock(result_set=filtered)
+                    return res
+
+                def _snap_2308(coordinate, *, extra_event_ids=(), **kw):
+                    rows = _orig_2308_snap(coordinate, extra_event_ids=extra_event_ids, **kw)
+                    if coordinate == _c_2308 and not extra_event_ids:
+                        return [ev for ev in rows if ev.get("id") != "r12_2308_P"]
+                    return rows
+
+                with (
+                    mock.patch.object(raw_g, "ro_query", side_effect=_ro_2308),
+                    mock.patch.object(sdk, "_analytic_coord_events_snapshot", side_effect=_snap_2308),
+                    mock.patch.object(feed, "_before_reconcile_chain", side_effect=lambda _c: _brc_calls.__setitem__("n", _brc_calls["n"] + 1)),
+                ):
+                    assert feed._live_reading_props(_c_2308, reconcile_chain=True)["id"] == "r12_2308_S"
+                assert _brc_calls["n"] == 0
+
+                # analytic_base.py:2533: PG-only retired row at event_id(1) without snapshotCoordinate skips rev 1.
+                _r_2533 = _make_reading(
+                    conn["id"], metric_key="m_r12_2533", indicator_slug="m_r12_2533",
+                    value_props=quantity_props(1, unit="people", quantity_exponent=0),
+                    payload_hash="h_2533", logical_source_key="synthetic_feed:r8_sdk",
+                )
+                _id_2533 = _r_2533.snapshot_key.event_id(1)
+                _cur_sn.execute(
+                    "INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) "
+                    "VALUES (%s, %s, 'Event', %s) ON CONFLICT DO NOTHING",
+                    (ORG_A, pg_graph, _id_2533),
+                )
+                _cur_sn.execute(
+                    "INSERT INTO public.event (org_id, graph_id, node_key, id, event_id, event_status, props) "
+                    "VALUES (%s, %s, %s, %s, %s, 'deprecated', %s::jsonb)",
+                    (ORG_A, pg_graph, _id_2533, _id_2533, _id_2533, json.dumps({"id": _id_2533, "eventId": _id_2533, "status": "deprecated"})),
+                )
+                pg_tx.commit()
+                assert feed._next_unused_event_revision(_r_2533.snapshot_key, 1) == 2
     finally:
         sdk._pg_record_scope = orig_pg_scope  # type: ignore[method-assign]
         sdk._scoped_pg_record = orig_scoped_pg  # type: ignore[method-assign]

@@ -8660,6 +8660,9 @@ class _EntityHandlers:
                 f"AND {_terminal_excluded('e.status')} "
                 "AND coalesce(e.supersededBy, '') = '' "
             )
+            if isinstance(_repair_fence, dict):
+                _repair_fence["resolved_event_id"] = eid
+                _repair_fence["graph_write_attempted"] = True
             self.g.query(
                 "MERGE (e:Event {id: $eid}) "
                 "ON CREATE SET e += $props, " + set_embedding_clause("e", preserve_on_null=False),
@@ -8675,21 +8678,16 @@ class _EntityHandlers:
                 if isinstance(_repair_fence, dict):
                     _repair_fence["repair_rejected"] = True
                 return False
+            if isinstance(_repair_fence, dict):
+                _repair_fence["graph_mutation_landed"] = True
         elif _is_exclusive_create:
             from tortoise.connectors.analytic_base import _cypher_effective_event_source_revision
             from tortoise.live import _terminal_excluded
 
-            _ec_coord = str(
-                _repair_fence.get("fencing_coordinate")
-                or inner.get("snapshotCoordinate")
-                or ""
-            ).strip()
+            _ec_coord = str(_repair_fence.get("fencing_coordinate") or "").strip()
             _ec_rev = int(_repair_fence.get("fencing_revision") or 0)
-            _ec_pred = str(
-                _repair_fence.get("supersedes_id")
-                or inner.get("supersedesEventId")
-                or ""
-            ).strip()
+            _ec_rev_min = max(1, _ec_rev)
+            _ec_pred = str(_repair_fence.get("supersedes_id") or "").strip()
             _skip_ext = self._META_KEYS | self._EVENT_HANDLED
             _extra_create = {
                 _k: _v
@@ -8702,6 +8700,9 @@ class _EntityHandlers:
             _pred_live_expr = _terminal_excluded("pred.status")
             _other_live_expr = _terminal_excluded("other.status")
             _other_rev_expr = _cypher_effective_event_source_revision("other")
+            if isinstance(_repair_fence, dict):
+                _repair_fence["resolved_event_id"] = eid
+                _repair_fence["graph_write_attempted"] = True
             _ec_res = self.g.query(
                 "OPTIONAL MATCH (same:Event) WHERE same.id = $eid OR same.eventId = $eid "
                 "WITH count(same) AS same_cnt "
@@ -8716,7 +8717,7 @@ class _EntityHandlers:
                 "WHERE $__coord <> '' AND other.snapshotCoordinate = $__coord "
                 f"AND (({_other_live_expr} AND coalesce(other.supersededBy, '') = '' "
                 "AND coalesce(other.id, other.eventId, '') <> $__pred_id) "
-                f"OR ({_other_rev_expr} >= $__frev)) "
+                f"OR ({_other_rev_expr} >= $__frev_min)) "
                 "WITH same_cnt, pred_live_cnt, count(other) AS conflict_cnt "
                 "WHERE same_cnt = 0 "
                 "AND ($__pred_id = '' OR pred_live_cnt > 0) "
@@ -8729,6 +8730,7 @@ class _EntityHandlers:
                     "__pred_id": _ec_pred,
                     "__coord": _ec_coord,
                     "__frev": _ec_rev,
+                    "__frev_min": _ec_rev_min,
                     "props": _create_props,
                     "embedding": embedding,
                 },
@@ -8737,6 +8739,8 @@ class _EntityHandlers:
                 if isinstance(_repair_fence, dict):
                     _repair_fence["create_rejected"] = True
                 return False
+            if isinstance(_repair_fence, dict):
+                _repair_fence["graph_mutation_landed"] = True
         else:
             self.g.query(
                 "MERGE (e:Event {id: $eid}) "

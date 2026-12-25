@@ -2306,9 +2306,20 @@ class AnalyticFeedConnector:
             if reconcile_chain and isinstance(single.get("supersedesEventId"), str) and single["supersedesEventId"]:
                 pred_id = single["supersedesEventId"]
                 pred_props = self._event_props_durable_by_id(pred_id, coordinate=coordinate)
-                if pred_props is not None and self._is_event_live(pred_props):
+                if (
+                    pred_props is not None
+                    and str(pred_props.get("snapshotCoordinate") or "") == coordinate
+                    and self._is_event_live(pred_props)
+                ):
                     pred_sr = _effective_event_source_revision(pred_props)
                     single_sr = _effective_event_source_revision(single)
+                    if pred_sr > 0 and pred_sr == single_sr:
+                        raise IncompleteFeedProjectionError(
+                            f"ambiguous live readings (tied positive revision {single_sr}) for coordinate {coordinate!r}",
+                            operation="resolve_live_reading",
+                            target_id=coordinate,
+                            reason="ambiguous_live_readings",
+                        )
                     self._before_reconcile_chain(coordinate)
                     if pred_sr > single_sr:
                         self._fenced_update_event(
@@ -2397,13 +2408,17 @@ class AnalyticFeedConnector:
                 reason="ambiguous_live_readings",
             )
         chain_oldest_to_newest = list(reversed(chain_newest_to_oldest))
-        winner_idx = 0
-        winner_sr = _effective_event_source_revision(live_by_id[chain_oldest_to_newest[0]])
-        for idx, cid in enumerate(chain_oldest_to_newest[1:], start=1):
-            cand_sr = _effective_event_source_revision(live_by_id[cid])
-            if cand_sr >= winner_sr:
-                winner_idx = idx
-                winner_sr = cand_sr
+        chain_revs = [_effective_event_source_revision(live_by_id[cid]) for cid in chain_oldest_to_newest]
+        winner_sr = max(chain_revs)
+        tied_indices = [idx for idx, sr in enumerate(chain_revs) if sr == winner_sr]
+        if winner_sr > 0 and len(tied_indices) > 1:
+            raise IncompleteFeedProjectionError(
+                f"ambiguous live readings (tied positive revision {winner_sr}) for coordinate {coordinate!r}",
+                operation="resolve_live_reading",
+                target_id=coordinate,
+                reason="ambiguous_live_readings",
+            )
+        winner_idx = tied_indices[-1]
         winner_id = chain_oldest_to_newest[winner_idx]
         if not reconcile_chain:
             return live_by_id[winner_id]
@@ -2554,7 +2569,7 @@ class AnalyticFeedConnector:
             raise StaleSourceRevisionError(
                 f"stale_predecessor_retire:{fencing_rev}<={old_sr}:{old_event_id}"
             )
-        if fencing_rev > 0 and coord:
+        if coord and (fencing_rev > 0 or hasattr(self.sdk, "_fenced_update_event")):
             self._fenced_update_event(
                 old_event_id,
                 coordinate=coord,
@@ -2670,7 +2685,7 @@ class AnalyticFeedConnector:
         ws: list[Any] = []
         rs: list[Any] = []
         target_event_id = event_id_override or reading.snapshot_key.event_id(revision)
-        if fencing_rev > 0:
+        if fencing_rev > 0 or hasattr(self.sdk, "_fenced_create_event"):
             if not hasattr(self.sdk, "_fenced_create_event"):
                 raise RuntimeError("sdk lacks _fenced_create_event for fenced analytic write")
             with _strict_write_scope(ws, rs):
@@ -2721,7 +2736,7 @@ class AnalyticFeedConnector:
             )
         except BaseException:
             if not event_id_override:
-                if fencing_rev > 0:
+                if fencing_rev > 0 or hasattr(self.sdk, "_fenced_update_event"):
                     with contextlib.suppress(StaleSourceRevisionError):
                         self._fenced_update_event(
                             event_id,

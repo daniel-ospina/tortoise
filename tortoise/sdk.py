@@ -82285,8 +82285,15 @@ class TortoiseSDK:
                 ):
                     with reading_event_lock_for(_eid):
                         _is_fenced_ev = isinstance(_cf, dict) and _cf.get("event_id") in ("", _eid)
-                        _f_rev_c = int(_cf.get("fencing_revision") or 0) if _is_fenced_ev else 0
-                        if _is_fenced_ev and _f_rev_c > 0:
+                        _f_rev_raw = _cf.get("fencing_revision") if _is_fenced_ev else None
+                        _has_f_rev_c = (
+                            _is_fenced_ev
+                            and isinstance(_f_rev_raw, int)
+                            and not isinstance(_f_rev_raw, bool)
+                            and _f_rev_raw >= 0
+                        )
+                        _f_rev_c = _f_rev_raw if _has_f_rev_c else 0
+                        if _has_f_rev_c:
                             from .connectors.analytic_base import _effective_event_source_revision
 
                             _pg_avail_pre, _pg_pre = self._pg_event_row_for_cache_apply(_eid)
@@ -82301,23 +82308,36 @@ class TortoiseSDK:
                         _ce_tok = None
                         _active_ce_fence = None
                         if _is_fenced_ev and (_cf.get("allow_same_id_repair") or _cf.get("exclusive_create")):
-                            _active_ce_fence = {**_cf, "repair_rejected": False, "create_rejected": False}
+                            _active_ce_fence = {
+                                **_cf,
+                                "repair_rejected": False,
+                                "create_rejected": False,
+                                "graph_write_attempted": False,
+                                "graph_mutation_landed": False,
+                                "resolved_event_id": str(_cf.get("resolved_event_id") or _eid),
+                            }
                             _ce_tok = _analytic_cache_apply_fence.set(_active_ce_fence)
                         try:
                             _applied_node = _apply_fn() if callable(_apply_fn) else None
                         finally:
                             if _active_ce_fence is not None and isinstance(_lf, dict):
-                                if _active_ce_fence.get("repair_rejected"):
-                                    _lf["repair_rejected"] = True
-                                if _active_ce_fence.get("create_rejected"):
-                                    _lf["create_rejected"] = True
+                                for _fk in (
+                                    "repair_rejected",
+                                    "create_rejected",
+                                    "graph_write_attempted",
+                                    "graph_mutation_landed",
+                                ):
+                                    if _active_ce_fence.get(_fk):
+                                        _lf[_fk] = True
+                                if _active_ce_fence.get("resolved_event_id"):
+                                    _lf["resolved_event_id"] = str(_active_ce_fence["resolved_event_id"])
                             if _ce_tok is not None:
                                 _analytic_cache_apply_fence.reset(_ce_tok)
                         if _active_ce_fence is not None and (
                             _active_ce_fence.get("repair_rejected") or _active_ce_fence.get("create_rejected")
                         ):
                             return _applied_node if isinstance(_applied_node, dict) else {}
-                        if _is_fenced_ev and _f_rev_c > 0:
+                        if _has_f_rev_c:
                             _pg_avail_post, _pg_post = self._pg_event_row_for_cache_apply(_eid)
                             if _pg_avail_post:
                                 _keep_wiring, _reconciled_node = self._reconcile_pg_event_to_graph(
@@ -83903,6 +83923,10 @@ class TortoiseSDK:
         with reading_event_lock_for(str(id_val)):
             _f_mode = str(fence.get("fencing_mode") or "strict_lt")
             _f_rev = int(fence.get("fencing_revision") or 0)
+            _f_rev_min = max(1, _f_rev)
+            _f_coord = str(fence.get("fencing_coordinate") or "").strip()
+            _f_succ_id = str(fence.get("successor_id") or "").strip()
+            _enforce_coord = bool(fence.get("enforce_coord_guards"))
             _exp_run_id = fence.get("expected_snapshot_run_id")
             _ex_res = proj.g.ro_query(
                 f"MATCH (n:{label} {{{match_prop}:$id}}) RETURN properties(n) LIMIT 1",
@@ -83916,9 +83940,9 @@ class TortoiseSDK:
             if _ex_props is not None:
                 _ex_eff = _effective_event_source_revision(_ex_props)
                 _ex_term = self._is_event_terminal_or_superseded(_ex_props)
-                if _f_mode == "strict_lt" and (_ex_eff >= _f_rev or _ex_term):
+                if _f_mode == "strict_lt" and (_ex_eff >= _f_rev_min or _ex_term):
                     return ("rejected", None)
-                if _f_mode == "retire_predecessor" and _ex_eff >= _f_rev:
+                if _f_mode == "retire_predecessor" and _ex_eff >= _f_rev_min:
                     return ("rejected", None)
                 if _f_mode == "compensate_orphan" and (
                     _ex_eff > _f_rev
@@ -83933,21 +83957,78 @@ class TortoiseSDK:
                 "id": id_val,
                 "keys": keys,
                 "__frev": _f_rev,
+                "__frev_min": _f_rev_min,
+                "__coord": _f_coord,
+                "__succ_id": _f_succ_id,
             }
             _base_lp, _obs_set_parts = self._build_monotonic_obs_set_parts(
                 "n", label_props, _ex_props, _q_params,
             )
             _eff_rev_expr = _cypher_effective_event_source_revision("n")
             _live_expr = _terminal_excluded("n.status")
-            if _f_mode == "strict_lt":
-                _guard_where = f"WHERE {_eff_rev_expr} < $__frev AND {_live_expr} AND coalesce(n.supersededBy, '') = '' "
-            elif _f_mode == "retire_predecessor":
-                _guard_where = f"WHERE {_eff_rev_expr} < $__frev "
+            if _enforce_coord:
+                if _f_mode == "strict_lt":
+                    _other_rev_expr = _cypher_effective_event_source_revision("other")
+                    _match_and_guard = (
+                        f"MATCH (n:{label} {{{match_prop}:$id}}) "
+                        f"WHERE {_eff_rev_expr} < $__frev_min AND {_live_expr} AND coalesce(n.supersededBy, '') = '' "
+                        "OPTIONAL MATCH (other:Event) "
+                        f"WHERE $__coord <> '' AND other.snapshotCoordinate = $__coord AND ({_other_rev_expr} >= $__frev_min) "
+                        "WITH n, count(other) AS conflict_cnt "
+                        "WHERE conflict_cnt = 0 "
+                    )
+                elif _f_mode == "retire_predecessor":
+                    _succ_live_expr = _terminal_excluded("succ.status")
+                    _succ_rev_expr = _cypher_effective_event_source_revision("succ")
+                    _other_rev_expr = _cypher_effective_event_source_revision("other")
+                    _match_and_guard = (
+                        f"MATCH (n:{label} {{{match_prop}:$id}}) "
+                        f"WHERE {_eff_rev_expr} < $__frev_min "
+                        "AND ($__coord = '' OR coalesce(n.snapshotCoordinate, '') = $__coord) "
+                        "OPTIONAL MATCH (succ:Event) "
+                        "WHERE $__succ_id <> '' "
+                        "AND (succ.id = $__succ_id OR succ.eventId = $__succ_id) "
+                        f"AND {_succ_live_expr} AND coalesce(succ.supersededBy, '') = '' "
+                        "AND ($__coord = '' OR coalesce(succ.snapshotCoordinate, '') = $__coord) "
+                        f"AND ({_succ_rev_expr} >= $__frev) "
+                        "WITH n, count(succ) AS succ_live_cnt "
+                        "OPTIONAL MATCH (other:Event) "
+                        f"WHERE $__frev = 0 AND $__coord <> '' AND other.snapshotCoordinate = $__coord AND ({_other_rev_expr} >= 1) "
+                        "WITH n, succ_live_cnt, count(other) AS rev_conflict_cnt "
+                        "WHERE succ_live_cnt > 0 AND rev_conflict_cnt = 0 "
+                    )
+                else:
+                    _pred_live_expr = _terminal_excluded("pred.status")
+                    _owner_clause = ""
+                    if _exp_run_id is not None:
+                        _q_params["__exp_run_id"] = str(_exp_run_id)
+                        _owner_clause = "AND coalesce(n.snapshotRunId, '') = $__exp_run_id "
+                    _match_and_guard = (
+                        f"MATCH (n:{label} {{{match_prop}:$id}}) "
+                        f"WHERE {_eff_rev_expr} <= $__frev AND {_live_expr} AND coalesce(n.supersededBy, '') = '' "
+                        + _owner_clause
+                        + "OPTIONAL MATCH (adopter:Event) "
+                        "WHERE adopter.supersededBy = $id OR adopter.supersedesEventId = $id "
+                        "OR (n.id IS NOT NULL AND (adopter.supersededBy = n.id OR adopter.supersedesEventId = n.id)) "
+                        "WITH n, count(adopter) AS adopted_cnt "
+                        "OPTIONAL MATCH (pred:Event) "
+                        "WHERE coalesce(n.supersedesEventId, '') <> '' "
+                        "AND (pred.id = n.supersedesEventId OR pred.eventId = n.supersedesEventId) "
+                        f"AND {_pred_live_expr} AND coalesce(pred.supersededBy, '') = '' "
+                        "WITH n, adopted_cnt, count(pred) AS pred_live_cnt "
+                        "WHERE adopted_cnt = 0 AND (coalesce(n.supersedesEventId, '') = '' OR pred_live_cnt > 0) "
+                    )
             else:
-                _guard_where = f"WHERE {_eff_rev_expr} <= $__frev AND {_live_expr} AND coalesce(n.supersededBy, '') = '' "
-                if _exp_run_id is not None:
-                    _q_params["__exp_run_id"] = str(_exp_run_id)
-                    _guard_where += "AND coalesce(n.snapshotRunId, '') = $__exp_run_id "
+                if _f_mode == "strict_lt":
+                    _guard_where = f"WHERE {_eff_rev_expr} < $__frev_min AND {_live_expr} AND coalesce(n.supersededBy, '') = '' "
+                elif _f_mode == "retire_predecessor":
+                    _guard_where = f"WHERE {_eff_rev_expr} < $__frev_min "
+                else:
+                    _guard_where = f"WHERE {_eff_rev_expr} <= $__frev AND {_live_expr} AND coalesce(n.supersededBy, '') = '' "
+                    if _exp_run_id is not None:
+                        _q_params["__exp_run_id"] = str(_exp_run_id)
+                        _guard_where += "AND coalesce(n.snapshotRunId, '') = $__exp_run_id "
+                _match_and_guard = f"MATCH (n:{label} {{{match_prop}:$id}}) " + _guard_where
             _set_clauses: list[str] = []
             if _base_lp:
                 _q_params["props"] = _base_lp
@@ -83959,8 +84040,7 @@ class TortoiseSDK:
                 fence["submitted_props"] = dict(label_props)
                 fence["graph_write_attempted"] = True
             _wres = proj.g.query(
-                f"MATCH (n:{label} {{{match_prop}:$id}}) "
-                + _guard_where
+                _match_and_guard
                 + (_SOURCE_URL_WRITE if by_url and keys else "")
                 + _set_stmt
                 + "RETURN [k IN $keys | properties(n)[k]] AS vals"
@@ -84056,6 +84136,57 @@ class TortoiseSDK:
         if checked_keys > 0 and all_match:
             return "committed"
         return "uncertain"
+
+    def _reconcile_ambiguous_graph_fenced_create(
+        self,
+        event_id: str,
+        *,
+        allow_same_id_repair: bool,
+        expected_snapshot_run_id: Any = None,
+        expected_payload_hash: Any = None,
+        expected_source_revision: Any = None,
+    ) -> str:
+        """Reconcile an ambiguous non-PG fenced Event create before journal rollback."""
+        if not event_id:
+            return "uncertain"
+        try:
+            proj = self._get_proj()
+            _cur_res = proj.g.ro_query(
+                "MATCH (n:Event) WHERE n.id = $id OR n.eventId = $id "
+                "RETURN properties(n) LIMIT 1",
+                params={"id": event_id},
+            )
+            _cur_props = (
+                _cur_res.result_set[0][0]
+                if _cur_res.result_set and _cur_res.result_set[0] and isinstance(_cur_res.result_set[0][0], dict)
+                else None
+            )
+        except Exception as _rec_exc:
+            _logger.warning(
+                "ambiguous graph fenced create reconciliation failed for %s: %s",
+                event_id,
+                _rec_exc,
+            )
+            return "uncertain"
+        if _cur_props is None:
+            return "uncommitted"
+        if allow_same_id_repair:
+            return "uncertain"
+        discriminators = [
+            (k, v)
+            for k, v in (
+                ("snapshotRunId", expected_snapshot_run_id),
+                ("payloadHash", expected_payload_hash),
+                ("sourceRevision", expected_source_revision),
+            )
+            if v is not None and v != ""
+        ]
+        if not discriminators:
+            return "uncertain"
+        for k, expected_v in discriminators:
+            if _cur_props.get(k) != expected_v:
+                return "uncommitted"
+        return "committed"
 
     def _reconcile_pg_event_to_graph(
         self,
@@ -84632,8 +84763,8 @@ class TortoiseSDK:
 
         if not isinstance(fencing_coordinate, str) or not fencing_coordinate.strip():
             raise ValueError(f"fencing_coordinate must be a non-empty string, got {fencing_coordinate!r}")
-        if isinstance(fencing_revision, bool) or not isinstance(fencing_revision, int) or fencing_revision < 1:
-            raise ValueError(f"fencing_revision must be a positive exact int, got {fencing_revision!r}")
+        if isinstance(fencing_revision, bool) or not isinstance(fencing_revision, int) or fencing_revision < 0:
+            raise ValueError(f"fencing_revision must be a non-negative exact int, got {fencing_revision!r}")
         server_id = kwargs.get("_server_id")
         raw_sup = kwargs.get("supersedesEventId")
         supersedes_id = str(raw_sup).strip() if isinstance(raw_sup, str) and raw_sup.strip() else None
@@ -84712,10 +84843,11 @@ class TortoiseSDK:
                         f"stale_fenced_create_live_exists:{ev_id}:{fencing_coordinate}"
                     )
                 max_other_rev = max(max_other_rev, _effective_event_source_revision(ev))
+            min_conflict_rev = max(1, fencing_revision)
             if (
                 max_other_rev > fencing_revision
                 if allow_same_id_repair
-                else max_other_rev >= fencing_revision
+                else max_other_rev >= min_conflict_rev
             ):
                 raise StaleSourceRevisionError(
                     f"stale_fenced_create:{fencing_revision}<={max_other_rev}:{fencing_coordinate}"
@@ -84941,6 +85073,9 @@ class TortoiseSDK:
                 "exclusive_create": not allow_same_id_repair,
                 "repair_rejected": False,
                 "create_rejected": False,
+                "graph_write_attempted": False,
+                "graph_mutation_landed": False,
+                "resolved_event_id": str(server_id or ""),
             }
             strict_tok = _strict_durable_write_mode.set(True)
             fence_tok = _analytic_cache_apply_fence.set(_ng_ce_fence)
@@ -84964,15 +85099,31 @@ class TortoiseSDK:
                     )
                 return res
             except BaseException as exc:
-                if (
-                    isinstance(exc, StaleSourceRevisionError)
-                    or _ng_ce_fence.get("repair_rejected")
-                    or _ng_ce_fence.get("create_rejected")
-                ):
+                if _ng_ce_fence.get("repair_rejected") or _ng_ce_fence.get("create_rejected"):
+                    _create_outcome = "uncommitted"
+                elif _ng_ce_fence.get("graph_mutation_landed"):
+                    _create_outcome = "committed"
+                elif isinstance(exc, StaleSourceRevisionError) or not _ng_ce_fence.get("graph_write_attempted"):
+                    _create_outcome = "uncommitted"
+                else:
+                    _create_outcome = self._reconcile_ambiguous_graph_fenced_create(
+                        str(_ng_ce_fence.get("resolved_event_id") or server_id or ""),
+                        allow_same_id_repair=allow_same_id_repair,
+                        expected_snapshot_run_id=kwargs.get("snapshotRunId"),
+                        expected_payload_hash=kwargs.get("payloadHash"),
+                        expected_source_revision=kwargs.get("sourceRevision"),
+                    )
+                if _create_outcome == "uncommitted":
                     self._rollback_journal_entries_strict(
                         appended_journal_entries_ng_c,
                         exc,
                         already_rolled_back=already_rolled_back_ng_c,
+                    )
+                elif _create_outcome != "committed":
+                    _logger.warning(
+                        "preserving journal entries after %s graph fenced create (%s)",
+                        _create_outcome,
+                        exc,
                     )
                 raise
             finally:
@@ -85003,8 +85154,8 @@ class TortoiseSDK:
 
         if not isinstance(fencing_coordinate, str) or not fencing_coordinate.strip():
             raise ValueError(f"fencing_coordinate must be a non-empty string, got {fencing_coordinate!r}")
-        if isinstance(fencing_revision, bool) or not isinstance(fencing_revision, int) or fencing_revision < 1:
-            raise ValueError(f"fencing_revision must be a positive exact int, got {fencing_revision!r}")
+        if isinstance(fencing_revision, bool) or not isinstance(fencing_revision, int) or fencing_revision < 0:
+            raise ValueError(f"fencing_revision must be a non-negative exact int, got {fencing_revision!r}")
         if fencing_mode not in ("strict_lt", "retire_predecessor", "compensate_orphan"):
             raise ValueError(f"unknown fencing_mode: {fencing_mode!r}")
         extra_ids = (id, successor_id) if successor_id else (id,)
@@ -85033,6 +85184,7 @@ class TortoiseSDK:
                 raise StaleSourceRevisionError(
                     f"fenced_update_target_missing:{id}:{fencing_coordinate}"
                 )
+            min_conflict_rev = max(1, fencing_revision)
             if fencing_mode == "strict_lt":
                 if self._is_event_terminal_or_superseded(target):
                     raise StaleSourceRevisionError(
@@ -85042,22 +85194,29 @@ class TortoiseSDK:
                 for ev in events:
                     if str(ev.get("snapshotCoordinate") or "") == fencing_coordinate or str(ev.get("id") or ev.get("eventId") or "") == str(id):
                         coord_max = max(coord_max, _effective_event_source_revision(ev))
-                if coord_max >= fencing_revision:
+                if coord_max >= min_conflict_rev:
                     raise StaleSourceRevisionError(
                         f"stale_fenced_update:{fencing_revision}<={coord_max}:{fencing_coordinate}"
                     )
             elif fencing_mode == "retire_predecessor":
                 target_rev = _effective_event_source_revision(target)
-                if target_rev >= fencing_revision:
+                if target_rev >= min_conflict_rev:
                     raise StaleSourceRevisionError(
                         f"stale_predecessor_retire:{fencing_revision}<={target_rev}:{id}"
+                    )
+                if str(target.get("snapshotCoordinate") or "") != fencing_coordinate:
+                    raise StaleSourceRevisionError(
+                        f"retire_predecessor_coordinate_mismatch:{id}:{fencing_coordinate}"
                     )
                 if not successor_id or str(successor_id) not in by_id:
                     raise StaleSourceRevisionError(
                         f"retire_predecessor_missing_successor:{successor_id}:{id}"
                     )
                 succ = by_id[str(successor_id)]
-                if self._is_event_terminal_or_superseded(succ):
+                if (
+                    self._is_event_terminal_or_superseded(succ)
+                    or str(succ.get("snapshotCoordinate") or "") != fencing_coordinate
+                ):
                     raise StaleSourceRevisionError(
                         f"retire_predecessor_invalid_successor:{successor_id}:{id}"
                     )
@@ -85066,8 +85225,21 @@ class TortoiseSDK:
                     raise StaleSourceRevisionError(
                         f"retire_predecessor_stale_successor:{succ_rev}<{fencing_revision}:{successor_id}"
                     )
+                if fencing_revision == 0:
+                    max_coord_rev = max(
+                        (
+                            _effective_event_source_revision(ev)
+                            for ev in events
+                            if str(ev.get("snapshotCoordinate") or "") == fencing_coordinate
+                        ),
+                        default=0,
+                    )
+                    if max_coord_rev >= 1:
+                        raise StaleSourceRevisionError(
+                            f"stale_predecessor_retire:{fencing_revision}<={max_coord_rev}:{id}"
+                        )
             else:
-                # compensate_orphan: only retract a live orphan owned by this write with no newer rev.
+                # compensate_orphan: only retract a live, unadopted orphan owned by this write with no newer rev.
                 if self._is_event_terminal_or_superseded(target):
                     raise StaleSourceRevisionError(
                         f"compensate_orphan_not_live:{id}:{fencing_coordinate}"
@@ -85081,6 +85253,31 @@ class TortoiseSDK:
                     raise StaleSourceRevisionError(
                         f"compensate_orphan_superseded:{target_rev}>{fencing_revision}:{id}"
                     )
+                for ev in events:
+                    if str(ev.get("supersededBy") or "") == str(id) or str(ev.get("supersedesEventId") or "") == str(id):
+                        raise StaleSourceRevisionError(
+                            f"compensate_orphan_already_adopted:{id}:{fencing_coordinate}"
+                        )
+                raw_pred_id = target.get("supersedesEventId")
+                pred_id = str(raw_pred_id).strip() if isinstance(raw_pred_id, str) and raw_pred_id.strip() else ""
+                if pred_id:
+                    pred = by_id.get(pred_id)
+                    if pred is None:
+                        for _pev in self._analytic_coord_events_snapshot(
+                            "",
+                            extra_event_ids=(pred_id,),
+                            pg_conn=pg_conn,
+                            pg_cur=pg_cur,
+                            pg_org_id=pg_org_id,
+                            pg_graph_id=pg_graph_id,
+                        ):
+                            if str(_pev.get("id") or _pev.get("eventId") or "") == pred_id:
+                                pred = _pev
+                                break
+                    if pred is None or self._is_event_terminal_or_superseded(pred):
+                        raise StaleSourceRevisionError(
+                            f"compensate_orphan_predecessor_not_live:{id}:{pred_id}"
+                        )
             from .connectors.analytic_base import AnalyticFeedConnector
 
             for _obs_k in ("lastVerifiedObservedAt", "retractedObservedAt"):
@@ -85180,8 +85377,11 @@ class TortoiseSDK:
                                 defer_tok = _deferred_graph_cache_applies.set(deferred_applies_u)
                                 fence_tok = _analytic_cache_apply_fence.set({
                                     "event_id": str(id),
+                                    "fencing_coordinate": fencing_coordinate,
                                     "fencing_revision": fencing_revision,
                                     "fencing_mode": fencing_mode,
+                                    "successor_id": str(successor_id or ""),
+                                    "enforce_coord_guards": False,
                                     "expected_snapshot_run_id": expected_snapshot_run_id,
                                 })
                                 obs_tok = _lw._JOURNAL_APPEND_OBSERVER.set(_track_append_update)
@@ -85304,8 +85504,11 @@ class TortoiseSDK:
             strict_tok = _strict_durable_write_mode.set(True)
             _ng_fence = {
                 "event_id": str(id),
+                "fencing_coordinate": fencing_coordinate,
                 "fencing_revision": fencing_revision,
                 "fencing_mode": fencing_mode,
+                "successor_id": str(successor_id or ""),
+                "enforce_coord_guards": True,
                 "expected_snapshot_run_id": expected_snapshot_run_id,
                 "graph_mutation_landed": False,
                 "graph_write_attempted": False,
