@@ -1055,3 +1055,71 @@ def test_mcp_recording_bound_manager_sibling_graph_denied(tmp_path, monkeypatch)
         assert r.status_code == 200, r.text
         result = (body or {}).get("result") or {}
         assert result.get("isError") is True, body
+
+
+# ── Third review follow-ups ──────────────────────────────────────────────
+
+
+def test_rest_bound_manager_default_exception_honors_project_narrowing():
+    from tortoise import hosted_api as ha
+    from tortoise.key_permissions import intersect_project_narrowing
+
+    ctx = {
+        "org_id": ORG, "key_id": "k", "legacy_full_access": False,
+        "scopes": ["team:manage", "graphs:write"], "graph_id": G_A["graph_id"],
+        "read_scope_mode": "legacy", "read_graph_ids": [],
+    }
+    policy = intersect_project_narrowing(
+        ha._effective_policy_for_org(ctx), write_graph=None,
+        write_graph_present=True)
+    narrowed = dict(ctx, _effective_policy=policy)
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(ha._enforce_graph_admin_target_policy(
+            narrowed, ORG, "default"))
+    assert excinfo.value.status_code == 403
+
+
+def test_mcp_unbound_manager_header_write_graph_denies_default_recording(
+        tmp_path, monkeypatch):
+    tc, reg, team, gs = _mcp_test_client(tmp_path, monkeypatch, "hdr-mgr-mcp")
+    key = reg._apikey_create(
+        team["id"], "mgr", scopes=["team:manage", "graphs:write"])["api_key"]
+    with tc:
+        r, body = _mcp_call(
+            tc, key, "tortoise_graph_set_recording",
+            {"recording": True, "graph_id": "default"},
+            {HEADER_WRITE_GRAPH: gs["b"]["graph_id"]})
+        assert r.status_code == 200, r.text
+        result = (body or {}).get("result") or {}
+        assert result.get("isError") is True, body
+
+
+def test_mcp_discovery_lists_multiple_restricted_read_graphs_and_write_only(
+        tmp_path, monkeypatch):
+    tc, reg, team, gs = _mcp_test_client(tmp_path, monkeypatch, "disc-mcp")
+    multi = reg._apikey_create(
+        team["id"], "multi", scopes=["graphs:read"],
+        read_scope_mode="selected",
+        read_graph_ids=[gs["a"]["graph_id"], gs["b"]["graph_id"]])["api_key"]
+    owner = reg._apikey_create(team["id"], "owner")["api_key"]
+    with tc:
+        r, body = _mcp_call(tc, multi, "tortoise_list_graphs", {})
+        assert r.status_code == 200, r.text
+        text = _mcp_result_text(body)
+        assert gs["a"]["namespace"] in text, text
+        assert gs["b"]["namespace"] in text, text
+        assert gs["secret"]["namespace"] not in text, text
+        assert f'"{gs["default"]["namespace"]}"' not in text, text
+
+        r2, body2 = _mcp_call(tc, multi, "tortoise_graph_overview",
+                              {"section": "graphs"})
+        assert r2.status_code == 200, r2.text
+        text2 = _mcp_result_text(body2)
+        assert gs["a"]["namespace"] in text2 and gs["b"]["namespace"] in text2, text2
+        assert gs["secret"]["namespace"] not in text2, text2
+
+        r3, body3 = _mcp_call(tc, owner, "tortoise_list_graphs", {},
+                              {HEADER_READ_GRAPHS: READ_GRAPHS_NONE})
+        assert r3.status_code == 200, r3.text
+        text3 = _mcp_result_text(body3)
+        assert gs["a"]["namespace"] in text3 and gs["secret"]["namespace"] in text3, text3

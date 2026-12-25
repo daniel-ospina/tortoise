@@ -2091,10 +2091,17 @@ async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
         # #9762: a graph-bearing dispatch is created from `_scoped_dispatch`,
         # so the resolution rides the task that owns the scope. A call that
         # named no graph dispatches directly — the fast path pays nothing.
+        _discovery_no_plan = (
+            name == "tortoise_list_graphs"
+            or (name == "tortoise_graph_overview"
+                and isinstance(arguments, dict)
+                and arguments.get("section") == "graphs")
+        )
         _needs_scope_plan = (
             graph_ref is not None
-            or bool(getattr(_mcp_auth.current_effective_policy(),
-                            "is_restricted", False))
+            or (not _discovery_no_plan
+                and bool(getattr(_mcp_auth.current_effective_policy(),
+                                 "is_restricted", False)))
         )
         dispatch = (_dispatch_with_ui_enrichment(
             name, arguments, version=version) if not _needs_scope_plan else
@@ -2287,6 +2294,9 @@ def _enforce_mcp_tool_scope(name: str) -> None:
                 raise AuthorizationError(
                     f"{_mcp_auth._REFUSAL_AUTHZ_POLICY_WRITE_LEAD}{name}.")
             if not entry.writes and policy.read_mode == "none":
+                if (name == "tortoise_list_graphs"
+                        and policy.write_mode != "none"):
+                    return
                 raise AuthorizationError(
                     f"{_mcp_auth._REFUSAL_AUTHZ_POLICY_READ_LEAD}{name}.")
         return
@@ -2310,6 +2320,9 @@ def _enforce_mcp_tool_scope(name: str) -> None:
             raise AuthorizationError(
                 f"{_mcp_auth._REFUSAL_AUTHZ_READ_SCOPE_LEAD}{name}.")
         if policy.read_mode == "none":
+            if (name == "tortoise_list_graphs"
+                    and policy.write_mode != "none"):
+                return
             raise AuthorizationError(
                 f"{_mcp_auth._REFUSAL_AUTHZ_POLICY_READ_LEAD}{name}.")
 
@@ -7573,9 +7586,17 @@ def tortoise_list_graphs() -> list[str]:
                 rows = reachable_graph_rows(org_id)
             except Exception:
                 return []
+            if getattr(policy, "read_mode", "none") != "none":
+                accessible_rows = _mcp_auth._accessible_rows(
+                    rows, policy, writes=False)
+            else:
+                # A write-only grant (e.g. X-Tortoise-Read-Graphs: __none__ on
+                # a write-capable key) still discovers the graphs it can write.
+                accessible_rows = _mcp_auth._accessible_rows(
+                    rows, policy, writes=True)
             accessible = {
                 r.get("namespace")
-                for r in _mcp_auth._accessible_rows(rows, policy, writes=False)
+                for r in accessible_rows
                 if r.get("namespace")
             }
             return [g for g in graphs if g in accessible]
@@ -13400,8 +13421,7 @@ def tortoise_graph_set_recording(recording: bool | None,
     # default-graph recovery exception (C6 #2302) but not sibling custom graphs.
     _policy = _mcp_auth.current_effective_policy()
     _cred_policy = _mcp_auth.current_credential_policy()
-    _bound_id = (_mcp_auth._current_cred_bound_graph_id.get()
-                 or _current_graph_id.get())
+    _bound_id = _mcp_auth._current_cred_bound_graph_id.get()
     _is_asym = _mcp_auth._current_read_scope_asymmetric.get()
     if _is_asym or _policy != _cred_policy or _bound_id:
         from tortoise.key_permissions import can_write_graph
@@ -13423,6 +13443,7 @@ def tortoise_graph_set_recording(recording: bool | None,
                 _target_real = _mcp_auth._row_real_id(_row) if _row else gid
         _allowed = can_write_graph(_policy, _target_real)
         if (not _allowed and gid == "default" and not _is_asym
+                and _policy == _cred_policy
                 and _bound_id and "team:manage" in set(scopes or [])
                 and "graphs:write" in set(scopes or [])):
             _allowed = True

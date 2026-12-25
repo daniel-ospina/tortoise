@@ -41830,7 +41830,8 @@ def _legacy_bound_manager_default_target(
         return False
     scopes = set(key_ctx.get("scopes") or [])
     return (
-        key_ctx.get("key_id") is not None
+        "_effective_policy" not in key_ctx
+        and key_ctx.get("key_id") is not None
         and key_ctx.get("graph_id") is not None
         and not key_ctx.get("legacy_full_access")
         and key_ctx.get("read_scope_mode", "legacy") == "legacy"
