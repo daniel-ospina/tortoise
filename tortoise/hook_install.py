@@ -5471,6 +5471,7 @@ def _split_shell_statements_with_spans(cmd: str) -> list[tuple[int, int]]:
     in_double = False
     in_backtick = False
     paren_depth = 0
+    pattern_depth = 0
     i = 0
     n = len(cmd)
     while i < n:
@@ -5504,22 +5505,52 @@ def _split_shell_statements_with_spans(cmd: str) -> list[tuple[int, int]]:
                 in_double = True
                 i += 1
                 continue
-            if ch == "(":
+            if ch == "(" and paren_depth == 0:
+                # `case pattern (`...`)`: POSIX optional leading parenthesis.
+                _pj = i - 1
+                while _pj >= 0 and cmd[_pj] in " \t":
+                    _pj -= 1
+                _prev_word = ""
+                if _pj >= 0 and cmd[_pj] not in ";|&\n({":
+                    _pk = _pj
+                    while _pk >= 0 and (cmd[_pk].isalnum() or cmd[_pk] == "_"):
+                        _pk -= 1
+                    _prev_word = cmd[_pk + 1:_pj + 1]
+                _pat_open = (_pj >= 0 and cmd[_pj] in "|(") or _prev_word == "in"
+                if _pat_open:
+                    pattern_depth += 1
+                if pattern_depth > 0:
+                    i += 1
+                    continue
                 paren_depth += 1
+                i += 1
+                continue
+            if ch == ")" and pattern_depth > 0:
+                pattern_depth -= 1
+                if pattern_depth == 0:
+                    if i > start:
+                        spans.append((start, i))
+                    i += 1
+                    start = i
+                    continue
                 i += 1
                 continue
             if ch == ")" and paren_depth > 0:
                 paren_depth -= 1
                 i += 1
                 continue
-            if paren_depth == 0 and ch == ")":
+            if paren_depth == 0 and pattern_depth == 0 and ch == ")":
                 # `case pattern)` terminates the pattern; the branch body starts fresh.
                 if i > start:
                     spans.append((start, i))
                 i += 1
                 start = i
                 continue
-            if paren_depth == 0 and ch in ";\n&|":
+            if (
+                paren_depth == 0
+                and pattern_depth == 0
+                and ch in ";\n&|"
+            ):
                 if ch == "&":
                     prev_ch = cmd[i - 1] if i > 0 else ""
                     next_ch = cmd[i + 1] if i + 1 < n else ""
@@ -5919,6 +5950,32 @@ def _leading_statement_assign_matches(
     return out
 
 
+def _strip_line_continuations(text: str) -> str:
+    """Remove unquoted backslash-newline line continuations (shell preprocessing)."""
+    if "\\\n" not in text:
+        return text
+    out: list[str] = []
+    in_s = False
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_s:
+            out.append(ch)
+            if ch == "'":
+                in_s = False
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n and text[i + 1] == "\n":
+            i += 2
+            continue
+        if ch == "'":
+            in_s = True
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _shell_keyword_at_cmd_pos(cmd: str, pos: int) -> bool:
     """True when the keyword at ``pos`` is in shell command position."""
     j = pos - 1
@@ -6038,6 +6095,7 @@ def _expand_local_shell_assignments_variants(
     expansion preserves each use's in-scope value; bounded alternates cover
     earlier/other branch values and macOS Bash 3.2 empty-glob replacement.
     """
+    cmd = _strip_line_continuations(cmd)
     unquoted = _unquoted_char_mask(cmd)
     non_single = _non_single_quoted_mask(cmd)
     loop_records = _extract_balanced_loops(cmd, unquoted)
@@ -7775,7 +7833,7 @@ def _scan_here_string_after_done(cur: str, done_end: int) -> str | None:
                     _wd = True
                     end_w += 1
                     continue
-                if _wc in ";&|)\n":
+                if _wc in ";&|)\n \t\r(<>":
                     break
                 end_w += 1
             raw_w = cur[j:end_w]
