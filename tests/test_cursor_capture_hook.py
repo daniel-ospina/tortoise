@@ -10168,6 +10168,40 @@ def test_grok_companion_17368_shell_classifier_gaps(tmp_path, monkeypatch):
         ("cd ~; echo ./mywrap | xargs -a /dev/fd/3 env 3<&0 </dev/null", None),
         ("sh <<< 'echo ~/mywrap | sh'", None),
         (f'echo echo "$X" {end} | sh', None),
+        # 10. Round-23: static-printer newlines, intermediate pipeline transforms,
+        #     </dev/stdin and >&0 inheritance, scoped exec fd closes/subshells,
+        #     compound array explicit subscripts and 256-cap overflow, exported
+        #     CDPATH propagation, and persisted fd false-refusal fixes.
+        ("printf '%s\\n' : ~/mywrap | sh", None),
+        (f"printf '%s\\n' : {end} | sh", None),
+        ("echo echo ~/mywrap | cut -d' ' -f2 | sh", None),
+        (f"echo echo {end} | cut -d' ' -f2 | sh", None),
+        (f"printf 'echo %s%s\\n' {hooks_dir}/tortoise- session-end.sh | cut -d' ' -f2 | sh", None),
+        ("cd ~; echo echo ./mywrap | cut -d' ' -f2 | sh", None),
+        ("echo ~/mywrap | sh </dev/stdin", None),
+        ("echo ~/mywrap | cat </dev/stdin | sh", None),
+        ("echo ~/mywrap | sh /dev/fd/3 3>&0", None),
+        ("echo ~/mywrap | xargs env </dev/stdin", None),
+        ("echo ~/mywrap | xargs -ra/dev/fd/3 env 3>&0", None),
+        (f"exec 3<{h}/mywrap; (exec 3<&-); bash <&3", None),
+        (f"exec 3<{h}/mywrap; false && exec 3<&-; bash <&3", None),
+        (f"exec 3<{h}/mywrap; if false; then exec 3<&-; fi; bash <&3", None),
+        (f"exec 3<{h}/mywrap; false && exec 3</dev/null; bash <&3", None),
+        ('bash -c \'A=([010]=~/my); "${A[8]}wrap"\'', None),
+        ('bash -c \'A=(x [010]=~/my wrap); "${A[8]}${A[9]}"\'', None),
+        (
+            "bash -c 'A=("
+            + " ".join(f"a{i}" for i in range(256))
+            + ' ~/my); "${A[256]}wrap"\'',
+            None,
+        ),
+        (f"cd /tmp; export CDPATH={h}; sh -c 'cd work && ./innerwrap'", None),
+        (f"cd /tmp; CDPATH={h}; export CDPATH; sh -c 'cd work && ./innerwrap'", None),
+        (f"cd /tmp; CDPATH={h} sh -c 'cd work && ./innerwrap'", None),
+        ("cd /tmp; cd work && ./innerwrap", {"CDPATH": str(h)}),
+        (f"exec 0<{h}/mywrap; cat | sh", None),
+        (f"exec 3<{h}/mywrap; bash -c 'dd if=/dev/fd/3 | sh'", None),
+        (f"exec {{fd}}<{h}/mywrap; bash -c 'sh <&$fd'", None),
     ):
         got = cls(cmd, env)
         assert got == "ambiguous", f"expected ambiguous for {cmd!r} ({env}), got {got!r}"
@@ -10186,6 +10220,8 @@ def test_grok_companion_17368_shell_classifier_gaps(tmp_path, monkeypatch):
         f"echo echo {h}/work/tortoise-session-end.sh | sh",
         f"echo echo {end} | sh",
         "echo echo ~/mywrap | sh",
+        f"printf 'echo %s%s\\n' {hooks_dir}/tortoise- session-end.sh | sh",
+        "echo echo ~/mywrap | cat | sh",
         "echo echo ~/.cursor/hooks/tortoise-session-end.sh | sh",
         "echo echo ~/.cursor/hooks | sh",
         "echo ~/mywrap | xargs -a /dev/null env",
@@ -10200,6 +10236,16 @@ def test_grok_companion_17368_shell_classifier_gaps(tmp_path, monkeypatch):
         f'sh <<< "echo {end}"',
         'sh -c "echo ok" <<< ~/mywrap',
         f"true {end} | sh",
+        # Round-23 valid foreign controls (persisted fds, benign large array, unexported CDPATH).
+        f"exec 3<{h}/mywrap; sh -c 'echo /dev/fd/3'",
+        f"exec 0<{h}/mywrap; echo : | sh",
+        f"exec 0<{h}/mywrap; sh -c 'sh </dev/null'",
+        f"exec 3<{h}/mywrap; eval 'echo /dev/fd/3'",
+        f"exec 3<{h}/mywrap; exec 3<&-; bash <&3",
+        "bash -c 'A=("
+        + " ".join(f"a{i}" for i in range(260))
+        + '); echo "${A[0]}"\'',
+        f"cd /tmp; CDPATH={h}; sh -c 'cd work 2>/dev/null && ./innerwrap'",
     ):
         got = cls(foreign_cmd)
         assert got == "foreign", f"expected foreign for {foreign_cmd!r}, got {got!r}"
