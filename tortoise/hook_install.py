@@ -9604,9 +9604,13 @@ def _eval_arith_expr(raw: str, scalars: dict[str, str] | None = None) -> int | N
         idx += 1
         return tok
 
+    _rec_depth = [0]
+
     def _operand_value(tok: tuple[str, str]) -> int:
         kind, val = tok
         if kind == "num":
+            if len(val) > 1024:
+                raise _Fail
             try:
                 if val.lower().startswith("0x"):
                     return int(val, 16)
@@ -9620,12 +9624,14 @@ def _eval_arith_expr(raw: str, scalars: dict[str, str] | None = None) -> int | N
             rv = rv.strip() if isinstance(rv, str) else "0"
             if not rv:
                 rv = "0"
+            if len(rv) > 1024:
+                raise _Fail
             if re.fullmatch(r"[+-]?(?:0|[1-9]\d*)", rv):
                 return int(rv)
             raise _Fail
         raise _Fail
 
-    def _primary() -> int:
+    def _primary_inner() -> int:
         tok = _peek()
         if tok is None:
             raise _Fail
@@ -9673,6 +9679,16 @@ def _eval_arith_expr(raw: str, scalars: dict[str, str] | None = None) -> int | N
             return v
         raise _Fail
 
+    def _primary() -> int:
+        _rec_depth[0] += 1
+        if _rec_depth[0] > 32:
+            _rec_depth[0] -= 1
+            raise _Fail
+        try:
+            return _primary_inner()
+        finally:
+            _rec_depth[0] -= 1
+
     def parse_mul() -> int:
         v = _primary()
         while True:
@@ -9686,9 +9702,12 @@ def _eval_arith_expr(raw: str, scalars: dict[str, str] | None = None) -> int | N
             elif r == 0:
                 raise _Fail
             elif tok[1] == "/":
-                v = int(v / r)
+                q = abs(v) // abs(r)
+                v = q if (v >= 0) == (r >= 0) else -q
             else:
-                v = v - int(v / r) * r
+                q = abs(v) // abs(r)
+                q = q if (v >= 0) == (r >= 0) else -q
+                v = v - q * r
 
     def parse_add() -> int:
         v = parse_mul()
@@ -11053,7 +11072,14 @@ def _has_cwd_shifted_script_or_symlink_exec(
         return True
     cur_cwds: list[Path] = list(initial_cwds)
     prev_cwds: list[Path] = list(initial_prev_cwds)
-    cwd_stack: list[tuple[list[Path], list[Path], list[tuple[list[Path], list[Path]]]]] = []
+    cwd_stack: list[
+        tuple[
+            list[Path],
+            list[Path],
+            list[tuple[list[Path], list[Path]]],
+            dict[str, list[Path]],
+        ]
+    ] = []
     dir_stack: list[tuple[list[Path], list[Path]]] = []
     local_dir_vals: dict[str, list[Path]] = {}
     prev_sep = ""
@@ -11236,14 +11262,22 @@ def _has_cwd_shifted_script_or_symlink_exec(
         cmd, keep_group_markers=True,
     ):
         if not seg and not in_redirs and sep_after == "(":
-            cwd_stack.append((list(cur_cwds), list(prev_cwds), list(dir_stack)))
+            cwd_stack.append((
+                list(cur_cwds),
+                list(prev_cwds),
+                list(dir_stack),
+                {k: list(v) for k, v in local_dir_vals.items()},
+            ))
             prev_sep = ""
             pipe_words = []
             continue
         if not seg and not in_redirs and sep_after == ")":
             if cwd_stack:
-                cur_cwds, prev_cwds, _saved_dir_stack = cwd_stack.pop()
+                cur_cwds, prev_cwds, _saved_dir_stack, _saved_dir_vals = cwd_stack.pop()
                 dir_stack = list(_saved_dir_stack)
+                local_dir_vals = {
+                    k: list(v) for k, v in _saved_dir_vals.items()
+                }
             prev_sep = ""
             pipe_words = []
             continue
@@ -11252,6 +11286,7 @@ def _has_cwd_shifted_script_or_symlink_exec(
         in_subshell_sep = prev_sep == "|" or sep_after in ("|", "&")
         prev_sep = sep_after
         seg_cwds: list[Path] = list(cur_cwds)
+        pending_dir_vals: dict[str, list[Path]] = {}
         i = 0
         n = len(seg)
         while i < n:
@@ -11266,7 +11301,7 @@ def _has_cwd_shifted_script_or_symlink_exec(
                     if _aname.isidentifier() and _aval:
                         _adirvals = _resolve_dir_targets(_aval, cur_cwds, prev_cwds)
                         if _adirvals:
-                            local_dir_vals[_aname] = _adirvals[:16]
+                            pending_dir_vals[_aname] = _adirvals[:16]
                 i += 1
                 continue
             base = os.path.basename(tok)
@@ -11314,17 +11349,16 @@ def _has_cwd_shifted_script_or_symlink_exec(
                 continue
             break
         if i >= n:
+            if pending_dir_vals and not in_subshell_sep:
+                local_dir_vals.update(pending_dir_vals)
             continue
         cmd_tok = seg[i]
         cmd_base = os.path.basename(cmd_tok)
         if cmd_base in ("cd", "pushd", "popd"):
             if in_subshell_sep:
                 continue
-            if cmd_base == "popd":
-                if dir_stack:
-                    cur_cwds, prev_cwds = dir_stack.pop()
-                continue
             j = i + 1
+            no_cd = False
             while j < n:
                 opt = seg[j]
                 if opt == "--":
@@ -11333,10 +11367,23 @@ def _has_cwd_shifted_script_or_symlink_exec(
                 if opt in ("-L", "-P", "-e", "-@"):
                     j += 1
                     continue
-                if opt.startswith("-") and opt != "-" and all(c in "LPe@" for c in opt[1:]):
+                if opt == "-n":
+                    no_cd = True
+                    j += 1
+                    continue
+                if opt.startswith("-") and opt != "-" and all(c in "LPen@" for c in opt[1:]):
+                    if "n" in opt[1:]:
+                        no_cd = True
                     j += 1
                     continue
                 break
+            if cmd_base == "popd":
+                if dir_stack:
+                    if no_cd:
+                        dir_stack.pop()
+                    else:
+                        cur_cwds, prev_cwds = dir_stack.pop()
+                continue
             if cmd_base == "pushd":
                 if j >= n:
                     if dir_stack:
@@ -11345,6 +11392,10 @@ def _has_cwd_shifted_script_or_symlink_exec(
                         cur_cwds, prev_cwds = _top
                     continue
                 dir_stack.append((list(cur_cwds), list(prev_cwds)))
+                if no_cd:
+                    continue
+            if no_cd:
+                continue
             if j >= n:
                 new_cwds = [Path(h) for h in effective_homes if h.startswith("/")]
                 if new_cwds:
@@ -11354,9 +11405,14 @@ def _has_cwd_shifted_script_or_symlink_exec(
                 prev_cwds, cur_cwds = list(cur_cwds), list(prev_cwds)
             elif seg[j] != "-":
                 new_cwds = _resolve_dir_targets(seg[j], cur_cwds, prev_cwds)
-                if new_cwds:
+                _dyn_t = any(ch in seg[j] for ch in "*?[]$`") or "{" in seg[j]
+                _existing = [p for p in new_cwds if p.is_dir()]
+                if _existing:
                     prev_cwds = list(cur_cwds)
-                    cur_cwds = new_cwds[:16]
+                    cur_cwds = _existing[:16]
+                elif _dyn_t and new_cwds:
+                    prev_cwds = list(cur_cwds)
+                    cur_cwds = list(dict.fromkeys([*cur_cwds, *new_cwds]))[:16]
             continue
         if not seg_cwds:
             if sep_after == "|":
@@ -13079,7 +13135,7 @@ _DYN_EXEC_SKIP_KWS = _SHELL_PREFIX_KEYWORDS | frozenset({
 _DYN_DATA_ONLY_CMDS = frozenset({
     "echo", "printf", ":", "true", "false", "test", "[", "[[",
     "grep", "egrep", "fgrep", "rg", "cat", "head", "tail", "ls",
-    "sed", "awk", "cut", "tr", "wc", "sort", "uniq", "tee", "comm",
+    "cut", "tr", "wc", "sort", "uniq", "tee", "comm",
     "pwd", "dirname", "basename", "realpath", "readlink", "date",
     "mkdir", "rmdir", "rm", "cp", "mv", "touch", "chmod", "chown",
     "ln", "stat", "exit", "return", "set", "unset", "export", "local",
@@ -13754,6 +13810,21 @@ def _has_dynamic_shell_script_ref(
             _approx = _approx_sub_output(_raw_prod)
             if _ansic_has_script_evidence(_approx):
                 return True
+            if (
+                our_lstat is not None
+                and stat.S_ISREG(our_lstat.st_mode)
+                and _has_cwd_shifted_script_or_symlink_exec(
+                    _approx,
+                    spec,
+                    target_parents,
+                    target_parent_inode,
+                    effective_homes,
+                    our_lstat,
+                    fs_case_insensitive=fs_case_insensitive,
+                    harness_root_inodes=harness_root_inodes,
+                )
+            ):
+                return True
             for _aw in (
                 *_shell_split_fragments(_raw_prod),
                 *_shell_split_fragments(_approx),
@@ -13820,6 +13891,22 @@ def _has_dynamic_shell_script_ref(
                                 ):
                                     return True
                         else:
+                            if (
+                                _p_op in ("<<", "<<-")
+                                and our_lstat is not None
+                                and stat.S_ISREG(our_lstat.st_mode)
+                                and _has_cwd_shifted_script_or_symlink_exec(
+                                    _p_tgt,
+                                    spec,
+                                    target_parents,
+                                    target_parent_inode,
+                                    effective_homes,
+                                    our_lstat,
+                                    fs_case_insensitive=fs_case_insensitive,
+                                    harness_root_inodes=harness_root_inodes,
+                                )
+                            ):
+                                return True
                             for _ef in (
                                 *_shell_executable_fragments(_p_tgt),
                                 *_iter_unmodelled_wrapper_operands(_p_tgt),
@@ -14026,19 +14113,28 @@ def _has_dynamic_shell_script_ref(
                     return True
     for cand in expanded_cmds:
         for _w_op in _iter_unmodelled_wrapper_operands(cand):
-            if _alias_path_matches(_w_op) or _fragment_matches_companion_script(
-                _w_op,
-                spec,
-                HARNESS_LAYOUTS["cursor"],
-                target_parents,
-                target_parent_inode,
-                source_dir=source_dir,
-                effective_homes=effective_homes,
-                our_lstat=our_lstat,
-                fs_case_insensitive=fs_case_insensitive,
-                check_symlink=True,
+            _w_subs = [_w_op]
+            _w_parts = _shell_split_fragments(_w_op)
+            if not (
+                _w_parts and os.path.basename(_w_parts[0]) in _SAFE_ARG_EXES
             ):
-                return True
+                _w_subs.extend(_w_parts)
+            for _w_sub in _w_subs:
+                if not _w_sub:
+                    continue
+                if _alias_path_matches(_w_sub) or _fragment_matches_companion_script(
+                    _w_sub,
+                    spec,
+                    HARNESS_LAYOUTS["cursor"],
+                    target_parents,
+                    target_parent_inode,
+                    source_dir=source_dir,
+                    effective_homes=effective_homes,
+                    our_lstat=our_lstat,
+                    fs_case_insensitive=fs_case_insensitive,
+                    check_symlink=True,
+                ):
+                    return True
     def _feed_matches_our_script(_frag: str) -> bool:
         for _fw in _shell_split_fragments(_frag):
             if _alias_path_matches(_fw):
@@ -14863,22 +14959,31 @@ def _classify_companion_handler_command(
             ):
                 return "ambiguous"
         # An alias path passed as an operand to an unmodelled command could be
-        # executed by that command (strace/doas/pkexec/chroot/busybox/...).
+        # executed by that command (strace/doas/pkexec/chroot/busybox/awk/sed/...).
         for _sw in _iter_unmodelled_wrapper_operands(cand_cmd):
-            if _fragment_matches_companion_script(
-                _sw,
-                spec,
-                layout,
-                target_parents,
-                target_parent_inode,
-                source_dir=source_dir,
-                override_home=override_home,
-                effective_homes=effective_homes,
-                our_lstat=our_lstat,
-                fs_case_insensitive=fs_case_insensitive,
-                check_symlink=True,
+            _sw_subs = [_sw]
+            _sw_parts = _shell_split_fragments(_sw)
+            if not (
+                _sw_parts and os.path.basename(_sw_parts[0]) in _SAFE_ARG_EXES
             ):
-                return "ambiguous"
+                _sw_subs.extend(_sw_parts)
+            for _sw_sub in _sw_subs:
+                if not _sw_sub:
+                    continue
+                if _fragment_matches_companion_script(
+                    _sw_sub,
+                    spec,
+                    layout,
+                    target_parents,
+                    target_parent_inode,
+                    source_dir=source_dir,
+                    override_home=override_home,
+                    effective_homes=effective_homes,
+                    our_lstat=our_lstat,
+                    fs_case_insensitive=fs_case_insensitive,
+                    check_symlink=True,
+                ):
+                    return "ambiguous"
     runtime_cmds = extra_cmds if extra_cmds else [load_cmd]
     # Shell `~`/`$HOME` spellings do not appear as the absolute target parent.
     parent_forms = set(target_parents)
