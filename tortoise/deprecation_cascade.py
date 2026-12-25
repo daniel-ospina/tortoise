@@ -257,11 +257,10 @@ def _bare_children_op_query(lbl: str) -> str:
         "WHERE ri.idx = 0 AND ro.idx > 0 "
         "AND op.op_type = 'coherence' "
         "AND coalesce(p.is_operator, false) = false "
-        "AND (op.semantics = 'hasPart' OR (coalesce(op.semantics, '') = '' AND op.label IN ['hasPart', 'decomposesInto'])) "
         f"AND {_live_only('op.status')} "
         "AND coalesce(op.outdated, false) = false "
         "AND coalesce(op.isClosed, false) = false "
-        "RETURN DISTINCT w.id, p.id, op.direction"
+        "RETURN DISTINCT w.id, p.id, op.direction, op.label, op.semantics"
     )
 
 
@@ -276,11 +275,10 @@ def _bare_parents_op_query(lbl: str) -> str:
         "WHERE ri.idx = 0 AND ro.idx > 0 "
         "AND op.op_type = 'coherence' "
         "AND coalesce(w.is_operator, false) = false "
-        "AND (op.semantics = 'hasPart' OR (coalesce(op.semantics, '') = '' AND op.label IN ['hasPart', 'decomposesInto'])) "
         f"AND {_live_only('op.status')} "
         "AND coalesce(op.outdated, false) = false "
         "AND coalesce(op.isClosed, false) = false "
-        "RETURN DISTINCT p.id, w.id, op.direction"
+        "RETURN DISTINCT p.id, w.id, op.direction, op.label, op.semantics"
     )
 
 
@@ -292,7 +290,7 @@ def _bare_children(proj, ids: Iterable[str]) -> list[tuple[str, str]]:
     without this every operator would read as a whole and both its endpoints as
     its parts.
     """
-    from tortoise.live import is_neutral_direction
+    from tortoise.live import is_neutral_direction, operator_semantics_matches
 
     wanted = [i for i in dict.fromkeys(ids) if i]
     if not wanted:
@@ -309,8 +307,18 @@ def _bare_children(proj, ids: Iterable[str]) -> list[tuple[str, str]]:
             _bare_children_op_query(lbl),
             params={"ids": wanted},
         ).result_set
-        for w, p, op_dir in lbl_rows or []:
-            if w and p and not is_neutral_direction(op_dir):
+        for w, p, op_dir, op_label, op_sem in lbl_rows or []:
+            if (
+                w
+                and p
+                and not is_neutral_direction(op_dir)
+                and operator_semantics_matches(
+                    op_sem,
+                    wanted="hasPart",
+                    stored_label=op_label,
+                    fallback_labels=("hasPart", "decomposesInto"),
+                )
+            ):
                 op_pairs.append((str(w), str(p)))
     return list(dict.fromkeys(
         [(str(w), str(p)) for w, p in (rows or []) if w and p] + op_pairs
@@ -319,7 +327,7 @@ def _bare_children(proj, ids: Iterable[str]) -> list[tuple[str, str]]:
 
 def _bare_parents(proj, ids: Iterable[str]) -> list[tuple[str, str]]:
     """``(part, whole)`` from bare `hasPart` edges or live `coherence` operators into ``ids``."""
-    from tortoise.live import is_neutral_direction
+    from tortoise.live import is_neutral_direction, operator_semantics_matches
 
     wanted = [i for i in dict.fromkeys(ids) if i]
     if not wanted:
@@ -336,8 +344,18 @@ def _bare_parents(proj, ids: Iterable[str]) -> list[tuple[str, str]]:
             _bare_parents_op_query(lbl),
             params={"ids": wanted},
         ).result_set
-        for p, w, op_dir in lbl_rows or []:
-            if p and w and not is_neutral_direction(op_dir):
+        for p, w, op_dir, op_label, op_sem in lbl_rows or []:
+            if (
+                p
+                and w
+                and not is_neutral_direction(op_dir)
+                and operator_semantics_matches(
+                    op_sem,
+                    wanted="hasPart",
+                    stored_label=op_label,
+                    fallback_labels=("hasPart", "decomposesInto"),
+                )
+            ):
                 op_pairs.append((str(p), str(w)))
     return list(dict.fromkeys(
         [(str(p), str(w)) for p, w in (rows or []) if w and p] + op_pairs

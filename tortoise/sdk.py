@@ -52440,8 +52440,11 @@ class TortoiseSDK:
         ``outdated=true``) are never reused.
         """
         from tortoise.ep import MECHANISM_REL_TYPES as _MECHANISM_REL_TYPES
-        from tortoise.live import _terminal_excluded
-        from tortoise.pack_registry import SEMANTICS_TRANSITION, SEMANTICS_VALUES
+        from tortoise.live import (
+            _terminal_excluded,
+            canonical_operator_semantics,
+            operator_semantics_matches,
+        )
 
         if isinstance(op_type, str) and op_type.upper() == "COHERENCE":
             op_type = "coherence"
@@ -52451,27 +52454,16 @@ class TortoiseSDK:
         if _canon:
             label = _canon
 
-        def _canon_semantics(value: Any) -> str | None:
-            if not isinstance(value, str):
-                return None
-            val = value.strip()
-            if not val:
-                return None
-            val = SEMANTICS_TRANSITION.get(val, val)
-            return val if val in SEMANTICS_VALUES else None
-
-        wanted_sem = _canon_semantics(semantics)
+        wanted_sem = canonical_operator_semantics(semantics)
+        _fallback_labels = (label,) if isinstance(label, str) else ()
 
         def _semantics_matches(stored_raw: Any) -> bool:
-            stored_str = stored_raw.strip() if isinstance(stored_raw, str) else ""
-            if stored_str:
-                if wanted_sem is None:
-                    return False
-                return _canon_semantics(stored_str) == wanted_sem
-            # Stored semantics absent/empty: preserve legacy label fallback.
-            if wanted_sem is None:
-                return True
-            return label is not None
+            return operator_semantics_matches(
+                stored_raw,
+                wanted=wanted_sem,
+                stored_label=label,
+                fallback_labels=_fallback_labels,
+            )
 
         edge_rel = _MECHANISM_REL_TYPES.get(op_type, "hasPart")
         canonical_dir = self._effective_direction(op_type, direction, semantics, label=label)
@@ -52573,10 +52565,15 @@ class TortoiseSDK:
             f"ORDER BY o.id",
             params=params,
         ).result_set
-        cached_ids = [str(r[0]) for r in rows if r and r[0] and _semantics_matches(r[1])]
+        cached_semantics: dict[str, Any] = {
+            str(r[0]): r[1] for r in rows if r and r[0]
+        }
 
         if not (getattr(self, "_event_log_path", None) and self._has_unprojected_jsonl_writes()):
-            return cached_ids[0] if cached_ids else None
+            for cid, csem in cached_semantics.items():
+                if _semantics_matches(csem):
+                    return cid
+            return None
 
         import json as _json
 
@@ -52588,7 +52585,7 @@ class TortoiseSDK:
         )
 
         point_state: dict[str, dict[str, Any]] = {}
-        live_cached: set[str] = set(cached_ids)
+        live_cached: set[str] = set(cached_semantics)
         _op_fields = (
             "is_operator", "op_type", "label", "semantics", "direction",
             "status", "outdated", "isClosed", "pipelineSlot",
@@ -52722,11 +52719,16 @@ class TortoiseSDK:
                     state["label"] != label if label is not None else state["label"] is not None
                 ):
                     continue
-                if "semantics" in state and not _semantics_matches(state["semantics"]):
-                    continue
                 cached_edges = (state.get("rel_edges") or {}).get(edge_rel)
                 if cached_edges and not (cached_edges <= wanted_edges):
                     continue
+            effective_sem = (
+                state["semantics"]
+                if state and "semantics" in state
+                else cached_semantics[cid]
+            )
+            if not _semantics_matches(effective_sem):
+                continue
             live_matches.add(cid)
 
         for pid, st in point_state.items():
@@ -80548,11 +80550,15 @@ class TortoiseSDK:
                     # `apply_entity_merge` and the forced-merge path emit), and it
                     # is emitted only after the write LANDED.
                     if (res.result_set and res.result_set[0][0]
-                            and "aliases" in point_props):
+                            and ("aliases" in point_props or "semantics" in point_props)):
+                        _pt_mut_state: dict[str, Any] = {}
+                        if "aliases" in point_props:
+                            _pt_mut_state["aliases"] = point_props["aliases"]
+                            _pt_mut_state["_aliasText"] = point_props.get("_aliasText")
+                        if "semantics" in point_props:
+                            _pt_mut_state["semantics"] = point_props["semantics"]
                         self._journal_entity_mutation(
-                            "Point", _journal_id, "revise",
-                            state={"aliases": point_props["aliases"],
-                                   "_aliasText": point_props.get("_aliasText")})
+                            "Point", _journal_id, "revise", state=_pt_mut_state)
                     if _has_tags_prop and res.result_set and res.result_set[0][0]:
                         tag_target_found = True
                         self._sync_entity_tags(

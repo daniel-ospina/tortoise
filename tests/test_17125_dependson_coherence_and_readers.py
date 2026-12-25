@@ -810,3 +810,172 @@ def test_r3_p2_operator_dedup_respects_canonical_semantics_across_backends_and_r
         ) == "op_03"
     finally:
         inst.close()
+
+
+def test_r4_p2_1_padded_and_malformed_semantics_parity_across_dedup_and_readers(sdk):
+    proj = sdk._get_proj()
+    g = proj.g
+
+    # 1. Padded canonical semantics admit in both dedup and all 3 readers.
+    a = sdk.create_entity("event", "A R4P21", eventKind="decision", status="live")["node"]["id"]
+    b = sdk.create_entity("event", "B R4P21", eventKind="decision", status="live")["node"]["id"]
+    dep_op = sdk.link_entities("dependsOn", a, b)["id"]
+    sdk.update_knowledge(dep_op, semantics=" dependsOn ")
+    idx_ab = {"A R4P21": [(a, "decision")], "B R4P21": [(b, "decision")]}
+    retry = apply_relation_edges(
+        sdk, [{"src": "A R4P21", "dst": "B R4P21", "predicate": "dependsOn"}], idx_ab,
+    )
+    assert retry["edges"][0]["created"] is False
+    assert retry["edges"][0]["operator_id"] == dep_op
+    assert {r["id"] for r in _decision_downstream_review(proj, b)} == {a}
+
+    whole = sdk.create_entity("object", "Whole R4P21", objectKind="product-strategy:component")["node"]["id"]
+    child = sdk.create_entity("object", "Child R4P21", objectKind="product-strategy:component")["node"]["id"]
+    hp_op = sdk.link_entities("hasPart", whole, child, operator=True)["id"]
+    sdk.update_knowledge(hp_op, semantics=" hasPart ")
+    assert (whole, child) in set(_bare_children(proj, [whole]))
+    assert (child, whole) in set(_bare_parents(proj, [child]))
+
+    cycle = sdk.create_entity(
+        "object", "Cycle R4P21", objectKind="product-strategy:planningCycle",
+        validFrom="2027-10-01", validTo="2027-12-31",
+    )["node"]["id"]
+    goal = sdk.create_entity("object", "Goal R4P21", objectKind="core:goal")["node"]["id"]
+    cyc_op = sdk.link_entities("hasPart", cycle, goal, operator=True)["id"]
+    sdk.update_knowledge(cyc_op, semantics=" hasPart ")
+    assert effective_window_for_entity(sdk, goal)["cycleId"] == cycle
+
+    # 2. Malformed non-string (42) and whitespace-only ("   ") NEVER fall back to label.
+    for tag, bad_val in (("int", 42), ("ws", "   ")):
+        da = sdk.create_entity("event", f"DA {tag}", eventKind="decision", status="live")["node"]["id"]
+        db = sdk.create_entity("event", f"DB {tag}", eventKind="decision", status="live")["node"]["id"]
+        bad_dep = sdk.link_entities("dependsOn", da, db)["id"]
+        sdk.update_knowledge(bad_dep, semantics=bad_val)
+        assert _decision_downstream_review(proj, db) == [], (tag, bad_val)
+        assert sdk._find_live_binary_operator(
+            "coherence", da, db, label="dependsOn", direction=None, semantics="dependsOn",
+        ) is None
+        applied = apply_relation_edges(
+            sdk,
+            [{"src": f"DA {tag}", "dst": f"DB {tag}", "predicate": "dependsOn"}],
+            {f"DA {tag}": [(da, "decision")], f"DB {tag}": [(db, "decision")]},
+        )
+        assert applied["edges"][0]["created"] is True
+        assert applied["edges"][0]["operator_id"] != bad_dep
+        assert {r["id"] for r in _decision_downstream_review(proj, db)} == {da}
+
+        cw = sdk.create_entity("object", f"CW {tag}", objectKind="product-strategy:component")["node"]["id"]
+        cc = sdk.create_entity("object", f"CC {tag}", objectKind="product-strategy:component")["node"]["id"]
+        bad_hp = sdk.link_entities("hasPart", cw, cc, operator=True)["id"]
+        sdk.update_knowledge(bad_hp, semantics=bad_val)
+        assert _bare_children(proj, [cw]) == [], (tag, bad_val)
+        assert _bare_parents(proj, [cc]) == [], (tag, bad_val)
+
+        cg = sdk.create_entity("object", f"CG {tag}", objectKind="core:goal")["node"]["id"]
+        bad_cyc = sdk.link_entities("hasPart", cycle, cg, operator=True)["id"]
+        sdk.update_knowledge(bad_cyc, semantics=bad_val)
+        assert effective_window_for_entity(sdk, cg)["cycleId"] is None, (tag, bad_val)
+
+        cp = sdk.create_entity("object", f"CP {tag}", objectKind="core:goal")["node"]["id"]
+        bad_po = sdk._create_operator("coherence", cp, [cycle], label="partOf", direction="->")["id"]
+        g.query("MATCH (op:Point {id:$oid}) SET op.semantics = $s", params={"oid": bad_po, "s": bad_val})
+        assert effective_window_for_entity(sdk, cp)["cycleId"] is None, (tag, bad_val)
+
+
+def test_r4_p2_2_update_knowledge_semantics_updates_and_clears_survive_reconciliation_and_replay(tmp_path, monkeypatch):
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    inst = TortoiseSDK(
+        db_path=str(tmp_path / "r4p22.db"),
+        namespace="ns-17125-r4p22",
+        event_log_path=str(log_dir / "events.jsonl"),
+    )
+    try:
+        a = inst.create_entity("event", "A R4P22", eventKind="decision", status="live")["node"]["id"]
+        b = inst.create_entity("event", "B R4P22", eventKind="decision", status="live")["node"]["id"]
+        c = inst.create_entity("event", "C R4P22", eventKind="decision", status="live")["node"]["id"]
+        d = inst.create_entity("event", "D R4P22", eventKind="decision", status="live")["node"]["id"]
+
+        # Update direction: hasPart -> dependsOn
+        hp_op = inst.link_entities("hasPart", a, b, operator=True, label="dependsOn")["id"]
+        inst.update_knowledge(hp_op, semantics="dependsOn")
+        assert {r["id"] for r in _decision_downstream_review(inst._get_proj(), b)} == {a}
+        assert inst._find_live_binary_operator(
+            "coherence", a, b, label="dependsOn", direction=None, semantics="dependsOn",
+        ) == hp_op
+
+        monkeypatch.setattr(inst, "_has_unprojected_jsonl_writes", lambda: True)
+        assert inst._find_live_binary_operator(
+            "coherence", a, b, label="dependsOn", direction=None, semantics="dependsOn",
+        ) == hp_op
+        monkeypatch.undo()
+
+        # Clear direction: dependsOn (labeled hasPart) -> semantics=None falls back to hasPart
+        dep_op = inst.link_entities("dependsOn", c, d, label="hasPart")["id"]
+        inst.update_knowledge(dep_op, semantics=None)
+        assert _decision_downstream_review(inst._get_proj(), d) == []
+        assert set(_bare_children(inst._get_proj(), [c])) == {(c, d)}
+
+        inst._get_proj()._rebuild_all_replay(str(log_dir), confirm_destructive=True)
+        proj = inst._get_proj()
+        g = proj.g
+        assert g.ro_query(
+            "MATCH (op:Point {id:$oid}) RETURN op.semantics", params={"oid": hp_op},
+        ).result_set == [["dependsOn"]]
+        assert {r["id"] for r in _decision_downstream_review(proj, b)} == {a}
+        assert _bare_children(proj, [a]) == []
+
+        assert g.ro_query(
+            "MATCH (op:Point {id:$oid}) RETURN op.semantics", params={"oid": dep_op},
+        ).result_set == [[None]]
+        assert _decision_downstream_review(proj, d) == []
+        assert set(_bare_children(proj, [c])) == {(c, d)}
+    finally:
+        inst.close()
+
+
+def test_r4_p2_3_cached_candidate_with_pending_jsonl_revision_reconciles(tmp_path, monkeypatch):
+    import json
+
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    log_file = log_dir / "events.jsonl"
+    inst = TortoiseSDK(
+        db_path=str(tmp_path / "r4p23.db"),
+        namespace="ns-17125-r4p23",
+        event_log_path=str(log_file),
+    )
+    try:
+        monkeypatch.setattr(inst, "_has_unprojected_jsonl_writes", lambda: True)
+        for idx, rev_kind in enumerate(("EntityMutated", "PointRevised", "OperatorAnnotated")):
+            for trans, new_sem in (("update", "dependsOn"), ("clear", None)):
+                a = inst.create_entity("event", f"A {idx} {trans}", eventKind="decision", status="live")["node"]["id"]
+                b = inst.create_entity("event", f"B {idx} {trans}", eventKind="decision", status="live")["node"]["id"]
+                op_id = inst.link_entities("hasPart", a, b, operator=True, label="dependsOn")["id"]
+
+                # Truncate journal so no creation snapshot is repeated.
+                log_file.write_text("", encoding="utf-8")
+                assert inst._find_live_binary_operator(
+                    "coherence", a, b, label="dependsOn", direction=None, semantics="dependsOn",
+                ) is None, (rev_kind, trans)
+
+                if rev_kind == "EntityMutated":
+                    ev = {
+                        "type": "EntityMutated",
+                        "label": "Point",
+                        "id": op_id,
+                        "op": "revise",
+                        "state": {"semantics": new_sem},
+                    }
+                else:
+                    ev = {
+                        "type": rev_kind,
+                        "id": op_id,
+                        "semantics": new_sem,
+                    }
+                log_file.write_text(json.dumps(ev) + "\n", encoding="utf-8")
+                assert inst._find_live_binary_operator(
+                    "coherence", a, b, label="dependsOn", direction=None, semantics="dependsOn",
+                ) == op_id, (rev_kind, trans)
+    finally:
+        inst.close()
