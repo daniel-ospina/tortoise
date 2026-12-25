@@ -39,9 +39,10 @@ ROWS = [
 
 
 class FakeRequest:
-    def __init__(self, headers):
+    def __init__(self, headers, *, method="POST", path="/v1/sessions"):
         self.headers = headers
-        self.method = "POST"
+        self.method = method
+        self.url = SimpleNamespace(path=path)
         self.state = SimpleNamespace()
 
 
@@ -519,3 +520,97 @@ def test_destination_credentials_are_scoped_per_endpoint_and_org(monkeypatch):
     assert cli._resolve_destination_credential(
         dest_b, default_api_key="key-B", default_api_url="https://api.example.test",
         config={"api_key": "key-B"}, current_org=ORG_B) == "key-B"
+
+
+def test_drain_skips_cleanly_on_write_graph_null(tmp_path, monkeypatch, capsys):
+    import tortoise.__main__ as cli
+
+    spool_root = _isolate_cli(monkeypatch, tmp_path)
+    write_spool_entry(spool_root, _snapshot(
+        "s-drained", destination={
+            "endpoint": "https://api.example.test", "org_id": ORG_A, "graph_id": G_A}))
+    repo = tmp_path / "readonly"
+    repo.mkdir()
+    (repo / ".tortoise.json").write_text(
+        json.dumps({"org": ORG_A, "write_graph": None}), encoding="utf-8")
+    monkeypatch.chdir(repo)
+    seen = []
+    monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen_capture(seen, []))
+    assert cli.main(["session", "drain"]) == 0
+    assert seen == []
+    assert "capture skipped" in capsys.readouterr().err
+    assert _write_meta(spool_root, "s-drained").get("filed_key") is None
+
+
+def test_cli_capture_uses_frozen_destination_not_new_repo_destination(
+        tmp_path, monkeypatch, capsys):
+    import tortoise.__main__ as cli
+
+    spool_root = _isolate_cli(monkeypatch, tmp_path, key="tt_key_a",
+                              url="https://api.example.test")
+    dest_a = {"endpoint": "https://api.example.test", "org_id": ORG_A, "graph_id": G_A}
+    write_spool_entry(spool_root, _snapshot(
+        "s-frozen", text="old", destination=dest_a))
+
+    repo_b = tmp_path / "repoB"
+    repo_b.mkdir()
+    (repo_b / ".tortoise.json").write_text(
+        json.dumps({"org": ORG_A, "write_graph": G_B}), encoding="utf-8")
+    monkeypatch.chdir(repo_b)
+    transcript = repo_b / "t.txt"
+    transcript.write_text("User: new line\nAssistant: reply\n")
+    seen = []
+    monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen_capture(seen, []))
+    rc = cli.main(["session", "capture", "--file", str(transcript),
+                   "--session-id", "s-frozen"])
+    assert rc in (0, 1)
+    assert _meta_destination(_write_meta(spool_root, "s-frozen"))["graph_id"] == G_A
+    # If posted at all, it must target the frozen graph A, never the repo B graph.
+    for req in seen:
+        assert req["headers"]["x-tortoise-write-graph"] == G_A
+        assert req["headers"]["x-tortoise-org"] == ORG_A
+
+
+def test_capture_spool_endpoint_honours_file_key_co_source(tmp_path, monkeypatch):
+    import tortoise.__main__ as cli
+
+    home = tmp_path / "home"
+    (home / ".tortoise").mkdir(parents=True)
+    creds = home / ".tortoise" / "credentials.json"
+    creds.write_text(json.dumps({
+        "api_key": "tt_file_key",
+        "api_url": "https://file-endpoint.example.test",
+    }), encoding="utf-8")
+    os.chmod(creds, 0o600)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("TORTOISE_API_KEY", raising=False)
+    monkeypatch.setenv("TORTOISE_API_URL", "https://ambient-evil.example.test")
+    assert cli._capture_spool_endpoint() == "https://file-endpoint.example.test"
+
+
+def test_capture_target_resolution_binds_authenticated_visibility_with_target(
+        monkeypatch):
+    ha = _patch_graph_rows(monkeypatch)
+    from tortoise.ep_visibility import (
+        get_ep_visibility_resolver,
+        set_ep_visibility_resolver,
+    )
+    captured = []
+    prev = get_ep_visibility_resolver()
+    set_ep_visibility_resolver(lambda ctx: captured.append(ctx) or None)
+    try:
+        out = asyncio.run(ha._resolve_capture_target_org(
+            _server_org(),
+            FakeRequest({"X-Tortoise-Org": ORG_A, "X-Tortoise-Write-Graph": G_A}),
+            require_write=True))
+        assert out["graph_id"] == G_A
+        assert captured and captured[-1]["graph_id"] == G_A
+        assert captured[-1]["graph_namespace"] == f"org_{ORG_A}_{G_A}"
+        assert ha._defer_visibility_bind_for_capture(
+            FakeRequest({}, method="POST", path="/v1/sessions")) is True
+        assert ha._defer_visibility_bind_for_capture(
+            FakeRequest({}, method="GET", path="/v1/sessions/s1")) is True
+        assert ha._defer_visibility_bind_for_capture(
+            FakeRequest({}, method="POST", path="/v1/sessions/commit")) is False
+    finally:
+        set_ep_visibility_resolver(prev)

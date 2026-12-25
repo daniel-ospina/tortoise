@@ -1719,6 +1719,9 @@ async function post(
   timeoutMs: number = REQUEST_TIMEOUT_MS,
 ): Promise<PostResult> {
   if (!cfg.apiKey) return { ok: false, detail: "no TORTOISE_API_KEY configured" };
+  if (cfg.readOnly) {
+    return { ok: false, detail: "capture skipped: write_graph is null (read-only project)" };
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -6397,8 +6400,8 @@ async function flushSpoolPass(
       effectiveCfg = {
         ...cfg,
         org: metaDest.org_id ?? undefined,
-        writeGraphPresent: true,
-        writeGraph: metaDest.graph_id ?? null,
+        writeGraphPresent: metaDest.graph_id !== null && metaDest.graph_id !== undefined,
+        writeGraph: metaDest.graph_id ?? undefined,
         destination: metaDest,
       };
     } else if (cfgDest) {

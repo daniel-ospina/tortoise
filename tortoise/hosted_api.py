@@ -15146,7 +15146,8 @@ async def _get_current_org_registry(request: Request, token: str) -> dict:
         # lives in _data_sdk, not here.
         from tortoise.sdk import _alias_actor_user_id
         aliased = _alias_actor_user_id(org_dict)
-        await _bind_http_ep_visibility_async(aliased, request)
+        if not _defer_visibility_bind_for_capture(request):
+            await _bind_http_ep_visibility_async(aliased, request)
         return aliased
     except HTTPException:
         raise
@@ -15261,7 +15262,8 @@ async def _get_current_org_supabase(request: Request, token: str) -> dict:
         # in _data_sdk, not here.
         from tortoise.sdk import _alias_actor_user_id
         aliased = _alias_actor_user_id(org)
-        await _bind_http_ep_visibility_async(aliased, request)
+        if not _defer_visibility_bind_for_capture(request):
+            await _bind_http_ep_visibility_async(aliased, request)
         return aliased
     except HTTPException:
         raise
@@ -15931,6 +15933,30 @@ async def _bind_http_ep_visibility_async(
         context, _offload_ep_visibility
     )
     _rebind_authenticated_ep_visibility(context, pre_resolved=resolved)
+
+
+def _defer_visibility_bind_for_capture(request: Request | None) -> bool:
+    """#17320: capture routes bind authenticated visibility AFTER target resolution.
+
+    The capture route resolves (org, graph, namespace) from project headers first;
+    binding visibility in the auth dependency would bind the pre-target graph and
+    make the later target re-bind a strict intersection instead of the target's
+    visibility set.
+    """
+    if request is None:
+        return False
+    try:
+        path = request.url.path
+        method = request.method
+    except Exception:
+        return False
+    if method == "POST" and path.rstrip("/") == "/v1/sessions":
+        return True
+    if method == "GET" and path.startswith("/v1/sessions/"):
+        rest = path[len("/v1/sessions/"):].rstrip("/")
+        if rest and "/" not in rest and rest not in ("commit", "install-probe"):
+            return True
+    return False
 
 
 def _bind_dispatch_record_tenant(sdk: TortoiseSDK, org_id: str,
@@ -16832,7 +16858,8 @@ async def get_current_org_gated(request: Request) -> dict:
         if org.get("org_id"):
             request.state.org_id = org["org_id"]
             _publish_default_namespace(org)
-        await _bind_http_ep_visibility_async(org, request)
+        if not _defer_visibility_bind_for_capture(request):
+            await _bind_http_ep_visibility_async(org, request)
         return org
     return await get_current_org(request)
 
@@ -17023,7 +17050,8 @@ async def get_current_org_session(request: Request, gate_key_login: bool = True)
         if org.get("org_id"):
             request.state.org_id = org["org_id"]
             _publish_default_namespace(org)
-        await _bind_http_ep_visibility_async(org, request)
+        if not _defer_visibility_bind_for_capture(request):
+            await _bind_http_ep_visibility_async(org, request)
         return org
     # Session JWT (eyJ...) — verify + resolve the user's org.
     user = await get_current_user(request)
@@ -17061,7 +17089,8 @@ async def get_current_org_session(request: Request, gate_key_login: bool = True)
     from tortoise.sdk import _alias_actor_user_id
     aliased = _alias_actor_user_id(org)
     aliased = await _apply_project_narrowing_to_org(aliased, request)
-    await _bind_http_ep_visibility_async(aliased, request)
+    if not _defer_visibility_bind_for_capture(request):
+        await _bind_http_ep_visibility_async(aliased, request)
     return aliased
 
 
@@ -44056,7 +44085,9 @@ async def _resolve_capture_target_org(org: dict, request: Request | None, *,
             str(org_id or ""), narrow.write_graph, org,
             require_write=require_write,
         )
-        return {**org, "graph_id": real_id, "graph_namespace": namespace}
+        target_org = {**org, "graph_id": real_id, "graph_namespace": namespace}
+        await _bind_http_ep_visibility_async(target_org, request)
+        return target_org
     if require_write:
         policy = _effective_policy_for_org(org)
         if getattr(policy, "write_mode", "none") == "none":
@@ -44066,6 +44097,7 @@ async def _resolve_capture_target_org(org: dict, request: Request | None, *,
                         "message": ("This credential has no write permission "
                                     "for capture.")},
             )
+    await _bind_http_ep_visibility_async(org, request)
     return org
 
 

@@ -11380,15 +11380,15 @@ def _capture_spool_endpoint(api_url: str | None = None) -> str:
     import os
     if isinstance(api_url, str) and api_url.strip():
         return api_url.strip().rstrip("/")
-    env_url = os.environ.get("TORTOISE_API_URL", "").strip()
-    if env_url:
-        return env_url.rstrip("/")
     try:
         _p, _c, _k, resolved = _resolve_transmit_config()
         if isinstance(resolved, str) and resolved.strip():
             return resolved.strip().rstrip("/")
     except Exception:
         pass
+    env_url = os.environ.get("TORTOISE_API_URL", "").strip()
+    if env_url:
+        return env_url.rstrip("/")
     return "https://api.premiselabs.co"
 
 
@@ -11931,7 +11931,9 @@ def _cmd_session_capture(args, api_key: str, api_url: str) -> int:
             return 0
         return 1
 
-    _dest = prep.get("destination")
+    from tortoise.capture_spool import _meta_destination, read_spool_meta
+    _frozen_meta = read_spool_meta(root, session_id) or {}
+    _dest = _meta_destination(_frozen_meta) or prep.get("destination")
     if _dest:
         _dest_current_routing = _project_routing_for_capture()
         _dest_key = _resolve_destination_credential(
@@ -12182,6 +12184,10 @@ def _cmd_session_drain_best_effort(args) -> int:
     # goes wrong, its contract is exit 0 with the reason on stderr.
     try:
         _cfg_path, _config, api_key, api_url = _resolve_transmit_config()
+        _drain_routing = _project_routing_for_capture()
+        if _drain_routing is not None and getattr(_drain_routing, "read_only", False):
+            print(_capture_skip_message(_drain_routing), file=_sys.stderr)
+            return 0
         if api_key is None:
             print("spool drain: no user-global .tortoise config — nothing to file "
                   "(a repo-local ./.tortoise never chooses the upload host, "
@@ -12522,6 +12528,11 @@ def _cmd_session_drain(api_key: str, api_url: str,
               file=_sys.stderr)
         return 0
 
+    _routing = _project_routing_for_capture()
+    if _routing is not None and getattr(_routing, "read_only", False):
+        print(_capture_skip_message(_routing), file=_sys.stderr)
+        return 0
+
     root = spool_dir()
     if retry_terminal:
         # #7708 follow-up: the ONE supported exit from `terminal_failure`. The
@@ -12531,7 +12542,6 @@ def _cmd_session_drain(api_key: str, api_url: str,
         print(f"spool drain: cleared terminal state on {cleared} "
               f"entr{'y' if cleared == 1 else 'ies'} — retrying",
               file=_sys.stderr)
-    _routing = _project_routing_for_capture()
     _destination_mode = (
         _routing is not None or _spool_has_destination_entries(root)
     )

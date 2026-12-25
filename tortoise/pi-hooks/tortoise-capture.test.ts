@@ -11847,3 +11847,32 @@ test("#17320 extension skips capture cleanly when .tortoise.json write_graph is 
     rmSync(repo, { recursive: true, force: true });
   }
 });
+
+test("#17320 org-only frozen destination never sends the __none__ write sentinel", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "tortoise-routing-org-"));
+  try {
+    writeFileSync(join(repo, ".tortoise.json"), JSON.stringify({ org: "orgA" }));
+    const cfg = resolveConfig(
+      { TORTOISE_API_KEY: "tt_test", TORTOISE_API_URL: "https://h" },
+      NO_CONFIG_PATH,
+      repo,
+    );
+    const dir = tmpSpool();
+    writeSpoolEntry(dir, {
+      ...snapshot("sess-orgonly", [{ role: "user", content: "hi" }]),
+      destination: { endpoint: "https://h", org_id: "orgA", graph_id: null },
+    });
+    const seen: Array<Record<string, unknown>> = [];
+    const fetchImpl = async (_url: string, init?: Record<string, unknown>) => {
+      seen.push(init?.headers as Record<string, unknown>);
+      return { ok: true, status: 200, json: async () => ({}) };
+    };
+    const summary = await flushSpool(cfg, { dir, fetchImpl: fetchImpl as never, now: 1 });
+    assert.equal(summary.filed, 1);
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0]["X-Tortoise-Org"], "orgA");
+    assert.equal(seen[0]["X-Tortoise-Write-Graph"], undefined);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
