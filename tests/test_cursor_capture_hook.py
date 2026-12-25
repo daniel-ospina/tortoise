@@ -5505,6 +5505,55 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         assert hook_install.upgrade_install(r_dup, "cursor", home=h_dup).refused is not None
         assert not remove_capture("cursor", home=h_dup, include_inject=True).ok
 
+    # Round-3 #1 (P1): multiple wrong-case companions with canonical tortoise.json
+    # absent must classify as duplicate (never single wrong_case) and refuse across
+    # detect, install, upgrade, and remove without deleting scripts.
+    h_mwc = tmp_path / "wc-multi-wrong"
+    h_mwc.mkdir()
+    monkeypatch.setenv("HOME", str(h_mwc))
+    assert install_capture("cursor", home=h_mwc).ok
+    r_mwc = h_mwc / ".cursor"
+    gp_mwc = h_mwc / ".grok" / "hooks" / "tortoise.json"
+    orig_cps = hook_install._companion_path_state
+    with monkeypatch.context() as mp:
+        if not hook_install._is_case_insensitive_fs(gp_mwc):
+            body_mwc = gp_mwc.read_text(encoding="utf-8")
+            gp_mwc.unlink()
+            (gp_mwc.parent / "Tortoise.json").write_text(body_mwc, encoding="utf-8")
+            (gp_mwc.parent / "TORTOISE.json").write_text(body_mwc, encoding="utf-8")
+        else:
+            mwc_dir = str(gp_mwc.parent)
+            mp.setattr(
+                os,
+                "listdir",
+                lambda p=".": (
+                    ["Tortoise.json", "TORTOISE.json"]
+                    if os.fspath(p) == mwc_dir
+                    else orig_listdir(p)
+                ),
+            )
+            mp.setattr(
+                hook_install,
+                "_companion_path_state",
+                lambda cr, cp: (
+                    ("absent", None)
+                    if cp == gp_mwc
+                    else orig_cps(cr, cp)
+                ),
+            )
+        mwc_findings = hook_install.detect_install(r_mwc, "cursor", home=h_mwc)
+        assert any(
+            f.kind == "settings-unreadable-entry"
+            and "case-variant" in f.detail
+            and f.blocking
+            and hook_install.is_manual_fix(f.kind)
+            for f in mwc_findings
+        ), mwc_findings
+        assert not install_capture("cursor", home=h_mwc).ok
+        assert hook_install.upgrade_install(r_mwc, "cursor", home=h_mwc).refused is not None
+        assert not remove_capture("cursor", home=h_mwc, include_inject=True).ok
+        assert (r_mwc / "hooks" / "tortoise-session-end.sh").is_file()
+
     h_whl = tmp_path / "wc-hardlink"
     h_whl.mkdir()
     monkeypatch.setenv("HOME", str(h_whl))
@@ -5706,6 +5755,125 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
             canon_xr.parent.chmod(0o755)
             ext_xr_hl.unlink()
 
+    # Round-3 #2 (P2): cross-root hard-link checks fail closed when os.stat(extra_dir)
+    # or os.lstat(cand) hits EACCES (0600 parent or 0444 hooks dir).
+    if os.name != "nt" and hasattr(os, "geteuid") and os.geteuid() != 0:
+        h_xr2 = tmp_path / "hl-cross-root-eacces"
+        h_xr2.mkdir()
+        custom_xr2 = tmp_path / "custom-xr2"
+        monkeypatch.setenv("HOME", str(h_xr2))
+        monkeypatch.setenv("GROK_HOME", str(custom_xr2))
+        assert install_capture("cursor", home=h_xr2).ok
+        r_xr2 = h_xr2 / ".cursor"
+        gp_xr2 = custom_xr2 / "hooks" / "tortoise.json"
+        alias_xr2 = h_xr2 / ".grok" / "hooks" / "alias.json"
+        alias_xr2.parent.mkdir(parents=True)
+        os.link(gp_xr2, alias_xr2)
+        h_xr2_grok = h_xr2 / ".grok"
+        h_xr2_grok.chmod(0o600)
+        try:
+            stat_findings = hook_install.detect_install(r_xr2, "cursor", home=h_xr2)
+            assert any(
+                f.kind == "settings-unreadable-entry"
+                and "unreadable" in f.detail
+                and f.blocking
+                for f in stat_findings
+            ), stat_findings
+            assert not install_capture("cursor", home=h_xr2).ok
+            assert hook_install.upgrade_install(r_xr2, "cursor", home=h_xr2).refused is not None
+            monkeypatch.delenv("GROK_HOME", raising=False)
+            assert not remove_capture("cursor", home=h_xr2, include_inject=True).ok
+        finally:
+            h_xr2_grok.chmod(0o755)
+        monkeypatch.setenv("GROK_HOME", str(custom_xr2))
+        alias_xr2.parent.chmod(0o444)
+        try:
+            lstat_findings = hook_install.detect_install(r_xr2, "cursor", home=h_xr2)
+            assert any(
+                f.kind == "settings-unreadable-entry"
+                and "unreadable" in f.detail
+                and f.blocking
+                for f in lstat_findings
+            ), lstat_findings
+            assert not install_capture("cursor", home=h_xr2).ok
+            assert hook_install.upgrade_install(r_xr2, "cursor", home=h_xr2).refused is not None
+            monkeypatch.delenv("GROK_HOME", raising=False)
+            assert not remove_capture("cursor", home=h_xr2, include_inject=True).ok
+        finally:
+            alias_xr2.parent.chmod(0o755)
+
+    # Round-3 #3 (P2): a symlinked hooks directory holding a wrong-case
+    # registration refuses removal instead of deleting scripts.
+    h_shd = tmp_path / "wc-symlink-hooks-dir"
+    h_shd.mkdir()
+    monkeypatch.setenv("HOME", str(h_shd))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_shd).ok
+    r_shd = h_shd / ".cursor"
+    real_hooks_shd = tmp_path / "external-hooks-shd"
+    shutil.move(str(h_shd / ".grok" / "hooks"), str(real_hooks_shd))
+    (real_hooks_shd / "tortoise.json").rename(real_hooks_shd / "Tortoise.json")
+    (h_shd / ".grok" / "hooks").symlink_to(real_hooks_shd)
+    gp_shd_canon = h_shd / ".grok" / "hooks" / "tortoise.json"
+    import errno
+    orig_lstat = os.lstat
+    with monkeypatch.context() as mp:
+        if hook_install._is_case_insensitive_fs(real_hooks_shd):
+            canon_str = str(gp_shd_canon)
+            mp.setattr(
+                os,
+                "lstat",
+                lambda p, *a, **kw: (
+                    (_ for _ in ()).throw(FileNotFoundError(errno.ENOENT, "No such file", canon_str))
+                    if os.fspath(p) == canon_str
+                    else orig_lstat(p, *a, **kw)
+                ),
+            )
+        assert not remove_capture("cursor", home=h_shd, include_inject=True).ok
+        assert (r_shd / "hooks" / "tortoise-session-end.sh").is_file()
+    h_shd_empty = tmp_path / "wc-symlink-hooks-empty"
+    (h_shd_empty / ".grok").mkdir(parents=True)
+    empty_hooks_shd = tmp_path / "empty-hooks-shd"
+    empty_hooks_shd.mkdir()
+    (h_shd_empty / ".grok" / "hooks").symlink_to(empty_hooks_shd)
+    monkeypatch.setenv("HOME", str(h_shd_empty))
+    res_shd_empty = remove_capture("cursor", home=h_shd_empty, include_inject=True)
+    assert res_shd_empty.ok and not res_shd_empty.changed, res_shd_empty
+    assert not (h_shd_empty / ".tortoise").exists()
+
+    # Round-3 #4 (P2): ledger pruning keeps a root with a surviving wrong-case
+    # injection registration after decoupled remove.
+    h_pr = tmp_path / "ledger-prune-wrong-case"
+    h_pr.mkdir()
+    custom_pr = tmp_path / "custom-pr"
+    monkeypatch.setenv("HOME", str(h_pr))
+    monkeypatch.setenv("GROK_HOME", str(custom_pr))
+    assert install_capture("cursor", home=h_pr).ok
+    assert remove_capture("cursor", home=h_pr, include_inject=False).ok
+    gp_pr = custom_pr / "hooks" / "tortoise.json"
+    gp_pr_wc = custom_pr / "hooks" / "Tortoise.json"
+    gp_pr.rename(gp_pr_wc)
+    assert gp_pr_wc.is_file()
+    with monkeypatch.context() as mp:
+        if hook_install._is_case_insensitive_fs(gp_pr_wc):
+            mp.setattr(
+                hook_install,
+                "_companion_path_state",
+                lambda cr, cp: (
+                    ("absent", None)
+                    if cr == custom_pr
+                    else orig_cps(cr, cp)
+                ),
+            )
+        hook_install._prune_recorded_companion_roots(h_pr, layout.companion)
+    ledger_pr = h_pr / hook_install.COMPANION_ROOTS_RELPATH
+    assert ledger_pr.is_file()
+    assert str(custom_pr) in json.loads(ledger_pr.read_text(encoding="utf-8"))["roots"]
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert remove_capture("cursor", home=h_pr, include_inject=True).ok
+    assert not gp_pr_wc.exists()
+    assert not ledger_pr.exists()
+
     # 3. P2 shell-local assignment, quoted glob modifier, cd/eval, PATH lookup,
     #    and octal literal rejection; workspace command with unrelated $TAG stays foreign.
     assert hook_install._expand_grok_shell_env('${HOOK%%"*"}', {"HOOK": "/a/b*"}) == "/a/b"
@@ -5741,10 +5909,18 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         ("var-octal-substr", "${HOOK:OFFSET}", lambda end: {"HOOK": f"12345678{end}", "OFFSET": "010"}),
         ("posix-bracket-class", 'exec "${HOOK%[[:digit:]]}"', lambda end: {"HOOK": f"{end}1"}),
         ("caret-bracket-literal", 'exec "${HOOK%[^x]}"', lambda end: {"HOOK": f"{end}x"}),
+        ("caret-bracket-negated-macos", 'exec "${HOOK%[^x]}"', lambda end: {"HOOK": f"{end}y"}),
         ("local-assign-stem-split",
          'A={hooks}/tortoise-session; $A-end.sh', None),
         ("local-assign-braced-split",
          'B={hooks}/tortoise-session; ${B}-end.sh', None),
+        ("local-assign-reassigned-after",
+         'S=session; "$HOME"/.cursor/hooks/tortoise-$S-end.sh; S=other', None),
+        ("local-assign-reassigned-path",
+         'S=session; exec tortoise-$S-end.sh; S=other', lambda end: {"PATH": str(Path(end).parent)}),
+        ("local-assign-branch-path",
+         'if true; then S=session; else S=other; fi; exec tortoise-$S-end.sh',
+         lambda end: {"PATH": str(Path(end).parent)}),
         ("quoted-cd-word-rel-script",
          'c"d {hooks}; ./tortoise-session-end.sh', None),
     ):
@@ -5808,6 +5984,45 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         layout,
         r_ws,
         handler_env={"PATH": str(r_ws / "hooks")},
+        source_dir=h_ws / ".grok" / "hooks",
+    ) == "foreign"
+
+    # Round-3 #5 (P2): quoted bare script name on process PATH is ambiguous;
+    # unrelated quoted tool, reassigned non-script var, and non-script caret
+    # glob stay foreign.
+    with monkeypatch.context() as mp:
+        mp.setenv("PATH", f"{r_ws / 'hooks'}{os.pathsep}{os.environ.get('PATH', '')}")
+        assert hook_install._classify_companion_handler_command(
+            'exec tortoise-"session"-end.sh',
+            expected_ws,
+            end_spec,
+            layout,
+            r_ws,
+            source_dir=h_ws / ".grok" / "hooks",
+        ) == "ambiguous"
+        assert hook_install._classify_companion_handler_command(
+            'exec other-"tool".sh',
+            expected_ws,
+            end_spec,
+            layout,
+            r_ws,
+            source_dir=h_ws / ".grok" / "hooks",
+        ) == "foreign"
+    assert hook_install._classify_companion_handler_command(
+        "S=foo; echo $S; S=bar",
+        expected_ws,
+        end_spec,
+        layout,
+        r_ws,
+        source_dir=h_ws / ".grok" / "hooks",
+    ) == "foreign"
+    assert hook_install._classify_companion_handler_command(
+        'exec "${OTHER%[^x]}"',
+        expected_ws,
+        end_spec,
+        layout,
+        r_ws,
+        handler_env={"OTHER": "/usr/local/bin/tooly"},
         source_dir=h_ws / ".grok" / "hooks",
     ) == "foreign"
 
@@ -6209,6 +6424,75 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
     noop_res2 = remove_capture("cursor", home=h_missing)
     assert noop_res2.ok and not noop_res2.changed, noop_res2
     assert not h_missing.exists()
+
+    # Round-3 #8 (P3): no-op removal with unrelated or empty .cursor/hooks.json
+    # writes nothing; corrupt .cursor/hooks.json refuses without creating .tortoise.
+    for unrel_label, unrel_body in (
+        ("empty", "{}"),
+        ("foreign", json.dumps({
+            "version": 1,
+            "hooks": {"stop": [{"command": "/usr/local/bin/unrelated"}]},
+        })),
+    ):
+        h_unrel = tmp_path / f"noop-unrel-{unrel_label}"
+        (h_unrel / ".cursor").mkdir(parents=True)
+        (h_unrel / ".cursor" / "hooks.json").write_text(unrel_body, encoding="utf-8")
+        monkeypatch.setenv("HOME", str(h_unrel))
+        monkeypatch.delenv("GROK_HOME", raising=False)
+        for inc in (False, True):
+            ur = remove_capture("cursor", home=h_unrel, include_inject=inc)
+            assert ur.ok and not ur.changed, (unrel_label, inc, ur)
+            assert not (h_unrel / ".tortoise").exists(), (unrel_label, inc)
+    h_corrupt = tmp_path / "noop-corrupt"
+    (h_corrupt / ".cursor").mkdir(parents=True)
+    (h_corrupt / ".cursor" / "hooks.json").write_text("{not-json", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(h_corrupt))
+    cor_res = remove_capture("cursor", home=h_corrupt)
+    assert not cor_res.ok, cor_res
+    assert not (h_corrupt / ".tortoise").exists()
+
+    # Round-3 #7 (P2): install_capture holds the companion transaction lock
+    # across record_hook_src_dir_for_install.
+    if os.name != "nt":
+        h_lock_src = tmp_path / "install-holds-lock-src-dir"
+        h_lock_src.mkdir()
+        monkeypatch.setenv("HOME", str(h_lock_src))
+        monkeypatch.setenv("GROK_HOME", str(tmp_path / "custom-lock-src"))
+        orig_rec_src = hook_install.record_hook_src_dir_for_install
+        lock_src_calls: list[bool] = []
+
+        def checked_rec_src(h_name: str, *, root: Path, home: Path | None = None) -> bool:
+            lock_p = h_lock_src / hook_install.COMPANION_ROOTS_LOCK_RELPATH
+            probe = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    (
+                        "import fcntl, sys\n"
+                        "fd = open(sys.argv[1], 'r+')\n"
+                        "try:\n"
+                        "    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+                        "except BlockingIOError:\n"
+                        "    sys.exit(0)\n"
+                        "sys.exit(1)\n"
+                    ),
+                    str(lock_p),
+                ],
+                capture_output=True, text=True, timeout=10,
+            )
+            assert probe.returncode == 0, (
+                f"companion lock not held during record_hook_src_dir_for_install: "
+                f"rc={probe.returncode} err={probe.stderr}"
+            )
+            lock_src_calls.append(True)
+            return orig_rec_src(h_name, root=root, home=home)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(hook_install, "record_hook_src_dir_for_install", checked_rec_src)
+            assert install_capture("cursor", home=h_lock_src).ok
+        assert lock_src_calls == [True]
+        assert (h_lock_src / ".tortoise" / "hook-src-dir").is_file()
+        monkeypatch.delenv("GROK_HOME", raising=False)
 
     # 7. P2 ledger-only repair reports changed=True and actions, then stays idempotent.
     h_led = tmp_path / "ledger-repair"

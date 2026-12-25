@@ -1410,7 +1410,9 @@ def _install_home_scoped(harness: str, home: Path, *,
                          dry_run: bool,
                          introduce_read_seam: bool = True,
                          enable_capture: bool = True,
-                         target_root: Path | None = None) -> InstallResult:
+                         target_root: Path | None = None,
+                         record_src_dir: bool = False,
+                         record_src_dir_home: Path | None = None) -> InstallResult:
     """Install a HOME-scoped (or workspace-override) hook seam described by its HarnessLayout.
 
     ONE implementation for every layout-based harness (Codex #3818, Cursor
@@ -1461,6 +1463,8 @@ def _install_home_scoped(harness: str, home: Path, *,
             introduce_read_seam=introduce_read_seam,
             enable_capture=enable_capture,
             companion_root=companion_root,
+            record_src_dir=record_src_dir,
+            record_src_dir_home=record_src_dir_home,
         )
 
 
@@ -1476,6 +1480,8 @@ def _install_home_scoped_locked(
     introduce_read_seam: bool,
     enable_capture: bool,
     companion_root: Path | None,
+    record_src_dir: bool = False,
+    record_src_dir_home: Path | None = None,
 ) -> InstallResult:
     """Body of :func:`_install_home_scoped`, executed under the companion ledger lock."""
     # Filter inject-only scripts when introduce_read_seam=False and absent.
@@ -1588,10 +1594,10 @@ def _install_home_scoped_locked(
         if disc_state == "unreadable":
             return InstallResult(harness, error=f"Refusing: {disc_detail}")
         if disc_state == "duplicate":
-            return InstallResult(harness, error=(
-                f"Refusing: {comp_path.parent / str(disc_detail)} is a distinct "
-                f"case-variant of {comp_path} — both files are discoverable by "
-                "Grok Build; merge or remove one manually, then re-run."))
+            return InstallResult(
+                harness,
+                error=f"Refusing: {hook_install._companion_duplicate_message(comp_path, disc_detail)}",
+            )
         if disc_state == "wrong_case":
             comp_wrong_case_name = disc_detail
         comp_load_path = (
@@ -1827,6 +1833,10 @@ def _install_home_scoped_locked(
                 _ins.set_capture_enabled(harness, True, settings_path=sp)
                 actions.append(f"re-enabled {harness} capture in {sp}")
             changed = True
+
+    if record_src_dir and not dry_run:
+        hook_install.record_hook_src_dir_for_install(
+            harness, root=root, home=record_src_dir_home)
 
     return InstallResult(harness, changed=changed, actions=tuple(actions))
 
@@ -4617,7 +4627,9 @@ def install_capture(
                 dry_run=dry_run,
                 introduce_read_seam=introduce_read_seam,
                 enable_capture=enable_capture,
-                target_root=ag_target_root)
+                target_root=ag_target_root,
+                record_src_dir=True,
+                record_src_dir_home=Path(home) if home is not None else None)
         except MemoryError:
             raise
         except Exception as e:
@@ -4679,7 +4691,7 @@ def install_capture(
     # reads it under — so it fixes the Codex/Cursor HOME installs and a Claude
     # project install, while a repo-scoped `--dir` whose `../..` IS a checkout
     # writes nothing (#4110, #4314).
-    if result.ok and not dry_run:
+    if result.ok and not dry_run and harness not in ("codex", "cursor", "antigravity"):
         resolved_home = Path(home) if home is not None else Path.home()
         # A harness with no shell-hook layout (`pi` — a TypeScript extension,
         # not a `session-end.sh`) has no hooks_dir for the `../..` fallback to
@@ -5030,6 +5042,13 @@ def _remove_layout_seam(harness: str, root: Path, *,
     settings_path = layout.settings_path(root)
     assert settings_path is not None
 
+    if include_inject:
+        capture_specs = list(layout.scripts)
+        both_specs = []
+    else:
+        capture_specs = [s for s in layout.scripts if s.capability == "capture"]
+        both_specs = [s for s in layout.scripts if s.capability == "both"]
+
     primary_root: Path | None = None
     tx_state_dir: Path | None = None
     if layout.companion is not None:
@@ -5046,10 +5065,10 @@ def _remove_layout_seam(harness: str, root: Path, *,
         if home is not None:
             state_dir, state_err = hook_install._resolve_companion_ledger_dir(home)
             # Keep zero-write no-op removal when nothing is installed at all
-            # (no settings, scripts, ledger/lockfile, or companion registration).
+            # (no Tortoise settings registrations, scripts, ledger/lockfile, or
+            # companion registration).
             present = (
                 state_err is not None
-                or os.path.lexists(settings_path)
                 or any(
                     os.path.lexists(hooks_dir / name)
                     for spec in layout.scripts
@@ -5082,11 +5101,36 @@ def _remove_layout_seam(harness: str, root: Path, *,
                         present = True
                         break
                     d_state, _d_detail = hook_install._companion_dir_discoverability(
-                        reg_p, file_present=False,
+                        reg_p, file_present=False, follow_dir_symlink=True,
                     )
                     if d_state != "ok":
                         present = True
                         break
+            if not present and os.path.lexists(settings_path):
+                escape = _symlink_escape(root, settings_path, label=f"{harness} config dir")
+                if escape:
+                    return InstallResult(harness, error=f"Refusing: {escape}")
+                probe_data, probe_refusal = _load_settings(settings_path)
+                if probe_refusal:
+                    return InstallResult(harness, error=f"Refusing: {probe_refusal}")
+                if probe_data is None:
+                    return InstallResult(harness, error=(
+                        f"Refusing: {settings_path} could not be read — refusing to touch "
+                        "it. Remove the registrations manually."))
+                for spec in capture_specs:
+                    try:
+                        if _remove_capture_registration(
+                            probe_data, script_name=spec.name, event=spec.event, root=root,
+                            hooks_dir=layout.hooks_dir, flat=layout.flat_entry,
+                            container=layout.hook_container,
+                        ):
+                            present = True
+                            break
+                    except ValueError as e:
+                        return InstallResult(harness, error=(
+                            f"Refusing: {settings_path} has {e} — refusing to touch it, "
+                            "so no registration is left pointing at a deleted script. "
+                            "Merge manually."))
             if not present:
                 return InstallResult(harness, changed=False, actions=())
             tx_state_dir, lock_err = hook_install._preflight_companion_tx_lock(home)
@@ -5103,13 +5147,6 @@ def _remove_layout_seam(harness: str, root: Path, *,
                 f"Refusing: cannot lock companion root ledger in {tx_state_dir} "
                 f"({e.__class__.__name__}: {e})"))
     try:
-        if include_inject:
-            capture_specs = list(layout.scripts)
-            both_specs = []
-        else:
-            capture_specs = [s for s in layout.scripts if s.capability == "capture"]
-            both_specs = [s for s in layout.scripts if s.capability == "both"]
-
         for target in (*[hooks_dir / name
                          for spec in capture_specs
                          for name in ([spec.name] + ([spec.windows_name]
@@ -5226,11 +5263,10 @@ def _remove_layout_seam(harness: str, root: Path, *,
                             f"Refusing: {disc_detail} — refusing to touch it so no "
                             "registration is left pointing at a deleted script."))
                     if disc_state == "duplicate":
-                        return InstallResult(harness, error=(
-                            f"Refusing: {comp_path.parent / str(disc_detail)} is a "
-                            f"distinct case-variant of {comp_path} — both files are "
-                            "discoverable by Grok Build; merge or remove one manually, "
-                            "then re-run."))
+                        return InstallResult(
+                            harness,
+                            error=f"Refusing: {hook_install._companion_duplicate_message(comp_path, disc_detail)}",
+                        )
                     if disc_state != "wrong_case":
                         continue
                     comp_wrong_case_name = disc_detail
@@ -5249,18 +5285,17 @@ def _remove_layout_seam(harness: str, root: Path, *,
                                 f"({e.__class__.__name__}: {e}) — refusing to touch it so "
                                 "no registration is left pointing at a deleted script."))
                         disc_state, disc_detail = hook_install._companion_dir_discoverability(
-                            comp_path, file_present=False,
+                            comp_path, file_present=False, follow_dir_symlink=True,
                         )
                         if disc_state == "unreadable":
                             return InstallResult(harness, error=(
                                 f"Refusing: {disc_detail} — refusing to touch it so no "
                                 "registration is left pointing at a deleted script."))
                         if disc_state == "duplicate":
-                            return InstallResult(harness, error=(
-                                f"Refusing: {comp_path.parent / str(disc_detail)} is "
-                                f"a distinct case-variant of {comp_path} — both "
-                                "files are discoverable by Grok Build; merge or "
-                                "remove one manually, then re-run."))
+                            return InstallResult(
+                                harness,
+                                error=f"Refusing: {hook_install._companion_duplicate_message(comp_path, disc_detail)}",
+                            )
                         if disc_state != "wrong_case":
                             continue
                         symlink_entry_name = str(disc_detail)
@@ -5292,11 +5327,10 @@ def _remove_layout_seam(harness: str, root: Path, *,
                         f"Refusing: {disc_detail} — refusing to touch it so no "
                         "registration is left pointing at a deleted script."))
                 if disc_state == "duplicate":
-                    return InstallResult(harness, error=(
-                        f"Refusing: {comp_path.parent / str(disc_detail)} is a "
-                        f"distinct case-variant of {comp_path} — both files are "
-                        "discoverable by Grok Build; merge or remove one manually, "
-                        "then re-run."))
+                    return InstallResult(
+                        harness,
+                        error=f"Refusing: {hook_install._companion_duplicate_message(comp_path, disc_detail)}",
+                    )
                 if disc_state == "wrong_case":
                     comp_wrong_case_name = disc_detail
                 comp_src_path = (

@@ -3118,6 +3118,7 @@ def _companion_dir_discoverability(
     comp_path: Path,
     *,
     file_present: bool,
+    follow_dir_symlink: bool = False,
 ) -> tuple[Literal["ok", "wrong_case", "duplicate", "unreadable"], str | None]:
     """Verify Grok Build can actually discover ``comp_path`` via ``read_dir``.
 
@@ -3128,9 +3129,9 @@ def _companion_dir_discoverability(
     """
     hooks_dir = comp_path.parent
     try:
-        dir_st = os.lstat(hooks_dir)
+        dir_st = os.stat(hooks_dir) if follow_dir_symlink else os.lstat(hooks_dir)
     except OSError as e:
-        if e.errno == errno.ENOENT:
+        if e.errno in (errno.ENOENT, errno.ENOTDIR):
             return "ok", None
         return (
             "unreadable",
@@ -3148,28 +3149,50 @@ def _companion_dir_discoverability(
             "Grok Build cannot discover hooks without read permission on the hooks directory",
         )
     want_folded = unicodedata.normalize("NFD", comp_path.name).casefold()
-    variants = [
+    variants = sorted(
         name
         for name in entries
         if name != comp_path.name
         and unicodedata.normalize("NFD", name).casefold() == want_folded
-    ]
+    )
     # Only Grok-discoverable siblings (`*.json` lowercase suffix) are live;
-    # a dormant `TORTOISE.JSON` backup must not be reported as a duplicate.
+    # a dormant `TORTOISE.JSON` backup beside canonical `tortoise.json` must
+    # not be reported as a duplicate.
     live_variants = [
         name for name in variants if _is_grok_discoverable_json_name(name)
     ]
     if comp_path.name in entries:
         if live_variants:
-            return "duplicate", live_variants[0]
+            return (
+                "duplicate",
+                live_variants[0] if len(live_variants) == 1 else ", ".join(live_variants),
+            )
         return "ok", None
     if len(live_variants) > 1:
-        return "duplicate", live_variants[0]
+        return "duplicate", ", ".join(live_variants)
     if live_variants:
         return "wrong_case", live_variants[0]
+    if len(variants) > 1:
+        return "duplicate", ", ".join(variants)
     if variants:
         return "wrong_case", variants[0]
     return "ok", None
+
+
+def _companion_duplicate_message(comp_path: Path, disc_detail: str | None) -> str:
+    """Format a refusal/finding message for duplicate case-variant companion files."""
+    names = [n.strip() for n in str(disc_detail or "").split(",") if n.strip()]
+    if len(names) == 1:
+        return (
+            f"{comp_path.parent / names[0]} is a distinct case-variant of "
+            f"{comp_path} — both files are discoverable by Grok Build; "
+            "merge or remove one manually, then re-run"
+        )
+    paths = ", ".join(str(comp_path.parent / name) for name in names)
+    return (
+        f"multiple case-variant companion files exist in {comp_path.parent} "
+        f"({paths}) — merge or remove duplicates manually, then re-run"
+    )
 
 
 def _is_grok_discoverable_json_name(name: str) -> bool:
@@ -3279,11 +3302,19 @@ def _companion_discoverable_hardlink_aliases(
         if comp_parent_key is not None
         else Path(os.path.normpath(str(comp_path.parent)))
     }
+    aliases: list[str] = []
+    seen_norm_dirs: set[Path] = {Path(os.path.normpath(str(comp_path.parent)))}
     for extra_dir in extra_dirs:
+        norm_extra = Path(os.path.normpath(str(extra_dir)))
+        if norm_extra in seen_norm_dirs:
+            continue
         try:
             extra_st = os.stat(extra_dir)
-        except OSError:
+        except OSError as e:
+            if e.errno not in (errno.ENOENT, errno.ENOTDIR):
+                aliases.append(f"{extra_dir} (unreadable: {e.__class__.__name__})")
             continue
+        seen_norm_dirs.add(norm_extra)
         if not stat.S_ISDIR(extra_st.st_mode):
             continue
         dir_key = (extra_st.st_dev, extra_st.st_ino)
@@ -3297,13 +3328,12 @@ def _companion_discoverable_hardlink_aliases(
         if fs_ci
         else None
     )
-    aliases: list[str] = []
     for idx, (scan_dir, dir_key) in enumerate(scan_dirs):
         is_same_dir = idx == 0
         try:
             entries = os.listdir(scan_dir)
         except OSError as e:
-            if not is_same_dir and e.errno not in (errno.ENOENT, errno.ENOTDIR):
+            if e.errno not in (errno.ENOENT, errno.ENOTDIR):
                 aliases.append(f"{scan_dir} (unreadable: {e.__class__.__name__})")
             continue
         dir_ci = (
@@ -3333,7 +3363,10 @@ def _companion_discoverable_hardlink_aliases(
             cand = scan_dir / name
             try:
                 sib_st = os.lstat(cand)
-            except OSError:
+            except OSError as e:
+                if e.errno not in (errno.ENOENT, errno.ENOTDIR):
+                    label = name if is_same_dir else str(cand)
+                    aliases.append(f"{label} (unreadable: {e.__class__.__name__})")
                 continue
             if (
                 stat.S_ISREG(sib_st.st_mode)
@@ -3715,11 +3748,16 @@ def _prune_recorded_companion_roots(
                 if only_prune is not None and root_str not in only_prune:
                     keep.append(root_str)
                     continue
-                state, _detail = _companion_path_state(
-                    root, companion.registration_path(root),
-                )
+                comp_path = companion.registration_path(root)
+                state, _detail = _companion_path_state(root, comp_path)
                 if state not in ("absent", "non_dir_ancestor"):
                     keep.append(root_str)
+                elif state == "absent":
+                    disc_state, _disc_detail = _companion_dir_discoverability(
+                        comp_path, file_present=False,
+                    )
+                    if disc_state != "ok":
+                        keep.append(root_str)
             if len(keep) == len(existing):
                 return
             if not keep:
@@ -4049,42 +4087,6 @@ def _expand_grok_env_pass(
     return "".join(parts)
 
 
-def _shell_glob_to_regex(pat: str) -> re.Pattern[str]:
-    """Translate a basic POSIX shell glob (``*``, ``?``, ``[...]``) to regex."""
-    out: list[str] = []
-    i = 0
-    n = len(pat)
-    while i < n:
-        ch = pat[i]
-        if ch == "\\" and i + 1 < n:
-            out.append(re.escape(pat[i + 1]))
-            i += 2
-        elif ch == "*":
-            out.append(".*")
-            i += 1
-        elif ch == "?":
-            out.append(".")
-            i += 1
-        elif ch == "[":
-            end = pat.find("]", i + 1)
-            if end == -1:
-                out.append(re.escape(ch))
-                i += 1
-            else:
-                body = pat[i + 1:end]
-                if body.startswith("!"):
-                    body = "^" + body[1:]
-                elif body.startswith("^"):
-                    # POSIX: only '!' negates; a leading '^' is literal.
-                    body = "\\^" + body[1:]
-                out.append(f"[{body}]")
-                i = end + 1
-        else:
-            out.append(re.escape(ch))
-            i += 1
-    return re.compile("".join(out), re.DOTALL)
-
-
 def _find_balanced_brace(text: str, start: int) -> int:
     """Return index of the ``}`` matching ``${`` opened at ``start - 2``, or ``-1``."""
     depth = 1
@@ -4228,8 +4230,10 @@ def _shell_modifier_pattern_regex(
             if body.startswith("!"):
                 body = "^" + body[1:]
             elif body.startswith("^"):
-                # POSIX: only '!' negates; a leading '^' is literal.
-                body = "\\^" + body[1:]
+                # Shell-dependent: POSIX/dash treats leading '^' as literal,
+                # while bash/macOS /bin/sh treats '[^...]' as class negation.
+                # Fail closed so both shells classify conservatively.
+                return None, True
             if not body:
                 out.append(re.escape(ch))
                 i += 1
@@ -4663,38 +4667,126 @@ def _expand_grok_handler_env(
 _SHELL_ASSIGN_RE = re.compile(r"(?:^|[^A-Za-z0-9_./-])[A-Za-z_][A-Za-z0-9_]*\+?=")
 _SHELL_LOCAL_ASSIGN_RE = re.compile(
     r"(?:^|[;&|\n(\s])([A-Za-z_][A-Za-z0-9_]*)(\+?)="
-    r"(?:\"([^\"]*)\"|'([^']*)'|([^\s;&|]+))"
+    r"((?:\"[^\"]*\"|'[^']*'|\\.|[^\s;&|\"'()\\])*)"
+)
+_SHELL_VAR_REF_RE = re.compile(
+    r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_])"
 )
 
 
-def _expand_local_shell_assignments(cmd: str) -> str:
-    """Substitute simple shell-local ``VAR=...`` values into later uses.
+def _subst_local_shell_vars(text: str, assigns: dict[str, str]) -> str:
+    """Substitute known shell-local ``$VAR`` / ``${VAR}`` references in one pass."""
+    if not assigns or "$" not in text:
+        return text
+    return _SHELL_VAR_REF_RE.sub(
+        lambda m: assigns[name] if (name := (m.group(1) or m.group(2))) in assigns else m.group(0),
+        text,
+    )
+
+
+def _eval_local_assign_rhs(raw_rhs: str, env: dict[str, str]) -> str:
+    """Evaluate a simple shell assignment RHS left-to-right honoring quoting."""
+    out: list[str] = []
+    i = 0
+    n = len(raw_rhs)
+    while i < n:
+        ch = raw_rhs[i]
+        if ch == "'":
+            end = raw_rhs.find("'", i + 1)
+            if end == -1:
+                out.append(raw_rhs[i + 1:])
+                break
+            out.append(raw_rhs[i + 1:end])
+            i = end + 1
+            continue
+        if ch == '"':
+            buf: list[str] = []
+            i += 1
+            while i < n and raw_rhs[i] != '"':
+                if raw_rhs[i] == "\\" and i + 1 < n and raw_rhs[i + 1] in '$`"\\\n':
+                    if raw_rhs[i + 1] != "\n":
+                        buf.append(raw_rhs[i + 1])
+                    i += 2
+                    continue
+                buf.append(raw_rhs[i])
+                i += 1
+            if i < n and raw_rhs[i] == '"':
+                i += 1
+            out.append(_subst_local_shell_vars("".join(buf), env))
+            continue
+        if ch == "\\" and i + 1 < n:
+            if raw_rhs[i + 1] != "\n":
+                out.append(raw_rhs[i + 1])
+            i += 2
+            continue
+        start = i
+        while i < n and raw_rhs[i] not in "'\"\\":
+            i += 1
+        out.append(_subst_local_shell_vars(raw_rhs[start:i], env))
+    return "".join(out)
+
+
+def _expand_local_shell_assignments_variants(cmd: str) -> list[str]:
+    """Expand shell-local ``VAR=...`` left-to-right plus bounded reassignment variants.
 
     Grok runs handler commands through ``sh -c``; a local variable can split
-    our script stem (``A=.../tortoise-session; $A-end.sh``) and evade the
-    contiguous stem scan, so expand assignments before classifying.
+    our script stem (``A=.../tortoise-session; $A-end.sh``) or be reassigned
+    later (``S=session; ...$S...; S=other``) or inside branches.  Sequential
+    expansion preserves each use's in-scope value; bounded alternates cover
+    earlier/other branch values without losing the assignment syntax itself.
     """
-    assigns: dict[str, str] = {}
+    segments: list[tuple[bool, str, str | None, str | None, str | None]] = []
+    pos = 0
     for m in _SHELL_LOCAL_ASSIGN_RE.finditer(cmd):
-        val = next((g for g in m.groups()[2:] if g is not None), "")
-        if m.group(2):
-            assigns[m.group(1)] = assigns.get(m.group(1), "") + val
-        else:
-            assigns[m.group(1)] = val
-    if not assigns:
-        return cmd
-    out = cmd
-    for _ in range(4):
-        before = out
-        for name, val in assigns.items():
-            out = re.sub(
-                rf"\$\{{{name}\}}|\${name}(?![A-Za-z0-9_])",
-                lambda _m, v=val: v,
-                out,
+        if m.start() > pos:
+            segments.append((False, cmd[pos:m.start()], None, None, None))
+        segments.append((True, m.group(0), m.group(1), m.group(2), m.group(3)))
+        pos = m.end()
+    if not segments:
+        return [cmd]
+    if pos < len(cmd):
+        segments.append((False, cmd[pos:], None, None, None))
+    cur: dict[str, str] = {}
+    history: dict[str, list[str]] = {}
+    seq_parts: list[str] = []
+    saw_assign = False
+    for is_assign, raw, name, plus, rhs in segments:
+        if not is_assign:
+            seq_parts.append(_subst_local_shell_vars(raw, cur))
+            continue
+        saw_assign = True
+        assert name is not None and rhs is not None
+        val = _eval_local_assign_rhs(rhs, cur)
+        new_val = (cur.get(name, "") + val) if plus else val
+        cur[name] = new_val
+        hist = history.setdefault(name, [])
+        if new_val not in hist and len(hist) < 8:
+            hist.append(new_val)
+        seq_parts.append(raw)
+    if not saw_assign:
+        return [cmd]
+    variants: list[str] = ["".join(seq_parts)]
+    seen = {variants[0]}
+    for name, vals in history.items():
+        if len(vals) <= 1:
+            continue
+        for v in vals:
+            if len(variants) >= 16:
+                return variants
+            alt_env = {**cur, name: v}
+            cand = "".join(
+                raw if is_assign else _subst_local_shell_vars(raw, alt_env)
+                for is_assign, raw, _n, _p, _r in segments
             )
-        if out == before:
-            break
-    return out
+            if cand not in seen:
+                seen.add(cand)
+                variants.append(cand)
+    return variants
+
+
+def _expand_local_shell_assignments(cmd: str) -> str:
+    """Substitute simple shell-local ``VAR=...`` values into later uses."""
+    return _expand_local_shell_assignments_variants(cmd)[0]
 _SHELL_CD_EVAL_RE = re.compile(
     r"(?:^|[^A-Za-z0-9_.-])(?:cd|pushd|eval)(?:\s|$|[)'\";&|])"
     r"|(?:^|[^A-Za-z0-9_.-])env\s+(?:.*\s)?(?:-C|--chdir(?:=|\s))"
@@ -4728,11 +4820,16 @@ def _has_dynamic_shell_script_ref(
     effective_load_cmd = command if load_cmd is None else load_cmd
     stem = Path(spec.name).stem
     needle = stem.casefold() if fs_case_insensitive else stem
-    expanded_cmds = [
-        _expand_local_shell_assignments(c)
-        for c in (command, effective_load_cmd, *runtime_cmds)
-    ]
+    expanded_cmds: list[str] = []
+    seen_expanded: set[str] = set()
+    for c in (command, effective_load_cmd, *runtime_cmds):
+        for exp in _expand_local_shell_assignments_variants(c):
+            if exp not in seen_expanded:
+                seen_expanded.add(exp)
+                expanded_cmds.append(exp)
     haystacks = [*expanded_cmds]
+    for cand in expanded_cmds:
+        haystacks.extend(_shell_split_fragments(cand))
     if isinstance(handler_env, dict):
         haystacks.extend(v for v in handler_env.values() if isinstance(v, str))
     hay = "\n".join(haystacks)
@@ -6584,9 +6681,7 @@ def _companion_settings_findings(
     if disc_state == "duplicate":
         findings.append(Finding(
             "settings-unreadable-entry",
-            f"{comp_path.parent / str(disc_detail)} is a distinct case-variant of "
-            f"{comp_path} — both files are discoverable by Grok Build; merge or "
-            "remove one manually, then re-run",
+            _companion_duplicate_message(comp_path, disc_detail),
             source="companion",
         ))
         return findings
@@ -7846,11 +7941,7 @@ def _upgrade_install_locked(
             result.refused = f"Refusing: {disc_detail}"
             return result
         if disc_state == "duplicate":
-            result.refused = (
-                f"Refusing: {comp_path.parent / str(disc_detail)} is a distinct "
-                f"case-variant of {comp_path} — both files are discoverable by "
-                "Grok Build; merge or remove one manually, then re-run"
-            )
+            result.refused = f"Refusing: {_companion_duplicate_message(comp_path, disc_detail)}"
             return result
         if disc_state == "wrong_case":
             comp_wrong_case_name = disc_detail
