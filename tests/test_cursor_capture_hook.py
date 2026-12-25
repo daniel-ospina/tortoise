@@ -8474,7 +8474,14 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         "echo ~/mywrap | sh",
         "echo ~/mywrap | xargs sh",
         "find ~ -maxdepth 1 -name mywrap -exec {} \\;",
+        "find ~ -maxdepth 1 -name mywrap -print | xargs sh",
         "D=$HOME; X=mywrap; exec \"$D/$X\"",
+        'exec "$(echo ~/.cursor/hooks/audit-hard.sh)"',
+        'exec "$(echo "$(printf %s ~/.cursor/hooks/audit-hard.sh)")"',
+        "sh -c 'exec \"$1\"' _ ~/.cursor/hooks/audit-hard.sh",
+        "sh -c 'exec \"$@\"' _ ~/.cursor/hooks/audit-hard.sh",
+        "bash -c 'X=\"$0\"; exec \"$X\"' ~/.cursor/hooks/audit-hard.sh",
+        'exec "$HOME/.cursor/hooks/$(printf \'\\x74ortoise-session-end.sh\')"',
     ):
         assert hook_install._classify_companion_handler_command(
             hl_alias_cmd,
@@ -8485,6 +8492,25 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
             h_hl2 / ".cursor",
             source_dir=h_hl2 / ".grok" / "hooks",
         ) == "ambiguous", hl_alias_cmd
+    for hl_foreign_cmd in (
+        'echo "$USER" ~/.cursor/hooks/audit-hard.sh',
+        'echo ~/.cursor/hooks/audit-hard.sh $(date)',
+        'echo "$(echo ~/.cursor/hooks/audit-hard.sh)"',
+        "bash -c 'echo \"$0\"' ~/.cursor/hooks/audit-hard.sh",
+        "X=~/.cursor/hooks/audit-hard.sh; echo \"$X\"",
+        "echo ~/mywrap | grep foo",
+        "echo ~/mywrap | xargs echo",
+        "find ~ -maxdepth 1 -name mywrap -exec echo {} \\;",
+    ):
+        assert hook_install._classify_companion_handler_command(
+            hl_foreign_cmd,
+            hook_install._companion_spec_command(
+                layout, end_spec, h_hl2 / ".cursor"),
+            end_spec,
+            layout,
+            h_hl2 / ".cursor",
+            source_dir=h_hl2 / ".grok" / "hooks",
+        ) == "foreign", hl_foreign_cmd
 
     # A corrupt target lock in a registration-less secondary root is surfaced
     # by detect like removal refuses it.
@@ -8982,6 +9008,8 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         # #6: globbed symlink aliases
         ("~/mywra?", {"PATH": "/usr/bin:/bin"}),
         ("cd ~ && ./mywra?", {"PATH": "/usr/bin:/bin"}),
+        # Indirect command-substitution exec of symlink alias
+        ('exec "$(echo ~/mywrap)"', {"PATH": "/usr/bin:/bin"}),
     ]
     for cmd, h_env in r11_ambig:
         got = hook_install._classify_companion_handler_command(
@@ -9023,3 +9051,58 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
     )
     assert remove_capture("cursor", home=h_r11_sh, include_inject=True).ok
     assert not r11_script.exists()
+
+    # Round-12 (P2): unrelated command substitutions must stay foreign across
+    # detect/install/upgrade/remove while reconstructed script paths stay ambiguous.
+    h_r12 = tmp_path / "r12-cmdsub-foreign"
+    h_r12.mkdir()
+    monkeypatch.setenv("HOME", str(h_r12))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_r12).ok
+    r12_root = h_r12 / ".cursor"
+    r12_gh = h_r12 / ".grok" / "hooks" / "tortoise.json"
+    r12_orig = r12_gh.read_text(encoding="utf-8")
+    r12_exp = hook_install._companion_spec_command(layout, end_spec, r12_root)
+    r12_foreign = [
+        "echo session-log",
+        "echo audit-log $(date)",
+        "echo session-log $(date)",
+        "echo session-log $((1+2))",
+        "echo 'session-log $(date)'",
+        "echo 'prefix $(printf %s tortoise- session-end.sh)'",
+        'echo "$(date)" >> /tmp/session-events.log',
+    ]
+    for cmd in r12_foreign:
+        got = hook_install._classify_companion_handler_command(
+            cmd, r12_exp, end_spec, layout, r12_root, source_dir=r12_gh.parent,
+        )
+        assert got == "foreign", f"expected foreign for {cmd!r}, got {got!r}"
+    r12_doc = json.loads(r12_orig)
+    r12_doc["hooks"]["Stop"] = [{
+        "matcher": "*",
+        "hooks": [{"type": "command", "command": cmd} for cmd in r12_foreign],
+    }]
+    r12_gh.write_text(json.dumps(r12_doc), encoding="utf-8")
+    assert not any(
+        f.blocking and f.source == "companion"
+        for f in hook_install.detect_install(r12_root, "cursor", home=h_r12)
+    )
+    assert install_capture("cursor", home=h_r12).ok
+    assert hook_install.upgrade_install(r12_root, "cursor", dry_run=True, home=h_r12).ok
+    assert remove_capture("cursor", home=h_r12, include_inject=True).ok
+
+    # Round-12 (P3): primary target-lock directory yields exactly one diagnostic.
+    h_r12_lk = tmp_path / "r12-single-lock-diag"
+    h_r12_lk.mkdir()
+    monkeypatch.setenv("HOME", str(h_r12_lk))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_r12_lk).ok
+    lk12 = h_r12_lk / ".grok" / hook_install.COMPANION_TARGET_LOCK_NAME
+    lk12.unlink(missing_ok=True)
+    lk12.mkdir()
+    lk12_findings = [
+        f for f in hook_install.detect_install(h_r12_lk / ".cursor", "cursor", home=h_r12_lk)
+        if f.blocking and f.source == "companion" and hook_install.COMPANION_TARGET_LOCK_NAME in f.detail
+    ]
+    assert len(lk12_findings) == 1, lk12_findings
+    lk12.rmdir()
