@@ -7458,3 +7458,162 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         ), (ev_key, nul_findings)
         assert hook_install.upgrade_install(
             h_nul / ".cursor", "cursor", home=h_nul).refused is not None, ev_key
+
+    # Round-7 #1 (P2): backtick command substitution in script leaf stays ambiguous.
+    h_r7 = tmp_path / "r7-shell"
+    h_r7.mkdir()
+    monkeypatch.setenv("HOME", str(h_r7))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_r7).ok
+    r_r7 = h_r7 / ".cursor"
+    (h_r7 / "alias").symlink_to(r_r7)
+    exp_r7 = hook_install._companion_spec_command(layout, end_spec, r_r7)
+    for bt_amb in (
+        "exec ~/.cursor/hooks/tortoise-`echo session-end`.sh",
+        "exec ~/alias/hooks/tortoise-`echo session-end`.sh",
+    ):
+        assert hook_install._classify_companion_handler_command(
+            bt_amb, exp_r7, end_spec, layout, r_r7, source_dir=h_r7 / ".grok" / "hooks",
+        ) == "ambiguous", bt_amb
+        gp_r7 = h_r7 / ".grok" / "hooks" / "tortoise.json"
+        r7_doc = json.loads(gp_r7.read_text(encoding="utf-8"))
+        r7_doc["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": bt_amb}]}]
+        gp_r7.write_text(json.dumps(r7_doc), encoding="utf-8")
+        assert not remove_capture("cursor", home=h_r7, include_inject=True).ok, bt_amb
+        assert (r_r7 / "hooks" / "tortoise-session-end.sh").is_file()
+    for bt_for in ("exec ~/.cursor/hooks/audit-`date`.sh", "echo `date`"):
+        assert hook_install._classify_companion_handler_command(
+            bt_for, exp_r7, end_spec, layout, r_r7, source_dir=h_r7 / ".grok" / "hooks",
+        ) == "foreign", bt_for
+
+    # Round-7 #2 (P2): find/xargs through a directory alias stays ambiguous.
+    for fx_amb in (
+        "find ~/alias/hooks -type f -perm -100 | xargs -n1 sh",
+        "find ~/alias -type f -perm -100 | xargs -n1 sh",
+    ):
+        assert hook_install._classify_companion_handler_command(
+            fx_amb, exp_r7, end_spec, layout, r_r7, source_dir=h_r7 / ".grok" / "hooks",
+        ) == "ambiguous", fx_amb
+        gp_r7 = h_r7 / ".grok" / "hooks" / "tortoise.json"
+        r7_doc = json.loads(gp_r7.read_text(encoding="utf-8"))
+        r7_doc["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": fx_amb}]}]
+        gp_r7.write_text(json.dumps(r7_doc), encoding="utf-8")
+        assert not remove_capture("cursor", home=h_r7, include_inject=True).ok, fx_amb
+        assert (r_r7 / "hooks" / "tortoise-session-end.sh").is_file()
+    assert hook_install._classify_companion_handler_command(
+        "find /tmp -name '*.log' | xargs rm",
+        exp_r7, end_spec, layout, r_r7, source_dir=h_r7 / ".grok" / "hooks",
+    ) == "foreign"
+
+    # Round-7 #3 (P2): quoted home directory containing glob metacharacters.
+    h_glob_home = tmp_path / "home[1]6"
+    h_glob_home.mkdir()
+    monkeypatch.setenv("HOME", str(h_glob_home))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_glob_home).ok
+    r_gh = h_glob_home / ".cursor"
+    (h_glob_home / "alias").symlink_to(r_gh)
+    gh_cmd = 'exec "$HOME"/ali*s/hoo[[:alpha:]]s/tortoise-session-end.sh'
+    assert hook_install._classify_companion_handler_command(
+        gh_cmd,
+        hook_install._companion_spec_command(layout, end_spec, r_gh),
+        end_spec, layout, r_gh, source_dir=h_glob_home / ".grok" / "hooks",
+    ) == "ambiguous"
+    gp_gh = h_glob_home / ".grok" / "hooks" / "tortoise.json"
+    gh_doc = json.loads(gp_gh.read_text(encoding="utf-8"))
+    gh_doc["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": gh_cmd}]}]
+    gp_gh.write_text(json.dumps(gh_doc), encoding="utf-8")
+    assert not remove_capture("cursor", home=h_glob_home, include_inject=True).ok
+    assert (r_gh / "hooks" / "tortoise-session-end.sh").is_file()
+
+    # Round-7 #4 (P2): unrelated find command with `{}` placeholder stays foreign.
+    h_find_ok = tmp_path / "r7-find-foreign"
+    h_find_ok.mkdir()
+    monkeypatch.setenv("HOME", str(h_find_ok))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_find_ok).ok
+    r_fok = h_find_ok / ".cursor"
+    find_foreign = r"find /tmp/reports -name audit.sh -exec /bin/echo {} \;"
+    assert hook_install._classify_companion_handler_command(
+        find_foreign,
+        hook_install._companion_spec_command(layout, end_spec, r_fok),
+        end_spec, layout, r_fok, source_dir=h_find_ok / ".grok" / "hooks",
+    ) == "foreign"
+    gp_fok = h_find_ok / ".grok" / "hooks" / "tortoise.json"
+    fok_doc = json.loads(gp_fok.read_text(encoding="utf-8"))
+    fok_doc["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": find_foreign}]}]
+    gp_fok.write_text(json.dumps(fok_doc), encoding="utf-8")
+    assert install_capture("cursor", home=h_find_ok).ok
+    assert hook_install.upgrade_install(r_fok, "cursor", home=h_find_ok).ok
+    assert remove_capture("cursor", home=h_find_ok, include_inject=True).ok
+
+    # Round-7 #5 (P2): lone-surrogate home/default roots return structured refusals.
+    bad_home_r7 = tmp_path / "bad\ud800"
+    valid_custom_r7 = tmp_path / "r7-valid-custom"
+    for fn_r7 in (
+        hook_install._preflight_record_companion_root,
+        hook_install._record_companion_root,
+    ):
+        ok_r7, err_r7 = fn_r7(bad_home_r7, valid_custom_r7, bad_home_r7 / ".grok")
+        assert ok_r7 is False and err_r7 is not None, (fn_r7, ok_r7, err_r7)
+    monkeypatch.setenv("GROK_HOME", str(valid_custom_r7))
+    bad_det = hook_install.detect_install(bad_home_r7 / ".cursor", "cursor", home=bad_home_r7)
+    assert any(f.blocking for f in bad_det), bad_det
+    assert hook_install.upgrade_install(
+        bad_home_r7 / ".cursor", "cursor", home=bad_home_r7,
+    ).refused is not None
+    monkeypatch.delenv("GROK_HOME", raising=False)
+
+    # Round-7 #6 (P2): hooks-paths matches Rust str::trim() (preserves U+001C).
+    h_x1c = tmp_path / "r7-x1c-registry"
+    h_x1c.mkdir()
+    monkeypatch.setenv("HOME", str(h_x1c))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_x1c).ok
+    r_x1c = h_x1c / ".cursor"
+    gp_x1c = h_x1c / ".grok" / "hooks" / "tortoise.json"
+    alias_x1c = h_x1c / "file.cfg\x1c"
+    os.link(gp_x1c, alias_x1c)
+    (h_x1c / ".grok" / "hooks-paths").write_text(f"{alias_x1c}\n", encoding="utf-8")
+    x1c_findings = hook_install.detect_install(r_x1c, "cursor", home=h_x1c)
+    assert any(
+        f.kind == "settings-unreadable-entry" and f.blocking and "\x1c" in f.detail
+        for f in x1c_findings
+    ), x1c_findings
+    assert not install_capture("cursor", home=h_x1c).ok
+    assert hook_install.upgrade_install(r_x1c, "cursor", home=h_x1c).refused is not None
+    assert not remove_capture("cursor", home=h_x1c, include_inject=True).ok
+
+    # Round-7 #7 (P3): leading-dot and POSIX digit class rules in parent globs.
+    monkeypatch.setenv("HOME", str(h_r7))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    for pg_for in (
+        "exec ~/*ursor/hooks/tortoise-session-end.sh",
+        "exec ~/ali*s/hoo[[:digit:]]s/tortoise-session-end.sh",
+        "exec ~/.cursor/hoo[[:digit:]]s/tortoise-session-end.sh",
+    ):
+        assert hook_install._classify_companion_handler_command(
+            pg_for, exp_r7, end_spec, layout, r_r7, source_dir=h_r7 / ".grok" / "hooks",
+        ) == "foreign", pg_for
+
+    # Round-7 #8 (P3): dequoted data strings do not trigger ANSI-C checks.
+    for dq_for in (
+        """echo "abc$'def'" """,
+        """echo "x$'y'" """,
+        "grep 'abc$' /tmp/log",
+    ):
+        assert hook_install._classify_companion_handler_command(
+            dq_for.strip(), exp_r7, end_spec, layout, r_r7, source_dir=h_r7 / ".grok" / "hooks",
+        ) == "foreign", dq_for
+    h_dq = tmp_path / "r7-dq-ansic"
+    h_dq.mkdir()
+    monkeypatch.setenv("HOME", str(h_dq))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_dq).ok
+    gp_dq = h_dq / ".grok" / "hooks" / "tortoise.json"
+    dq_doc = json.loads(gp_dq.read_text(encoding="utf-8"))
+    dq_doc["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": """echo "abc$'def'" """.strip()}]}]
+    gp_dq.write_text(json.dumps(dq_doc), encoding="utf-8")
+    assert install_capture("cursor", home=h_dq).ok
+    assert hook_install.upgrade_install(h_dq / ".cursor", "cursor", home=h_dq).ok
+    assert remove_capture("cursor", home=h_dq, include_inject=True).ok

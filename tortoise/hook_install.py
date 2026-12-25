@@ -3205,6 +3205,13 @@ def _is_grok_discoverable_json_name(name: str) -> bool:
     )
 
 
+_RUST_WHITESPACE = (
+    "\t\n\x0b\x0c\r \x85\xa0\u1680"
+    "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+    "\u2028\u2029\u202f\u205f\u3000"
+)
+
+
 def _rust_lines(content: str) -> list[str]:
     """Match Rust ``str::lines()``: split only on ``\\n`` or ``\\r\\n``."""
     if not content:
@@ -3325,7 +3332,7 @@ def _known_companion_hooks_sources(
             _add_unreadable(f"{hp} (unreadable: {e.__class__.__name__})")
             continue
         for line in _rust_lines(content):
-            trimmed = line.strip()
+            trimmed = line.strip(_RUST_WHITESPACE)
             if not trimmed or "\x00" in trimmed:
                 continue
             cand = Path(trimmed)
@@ -3743,11 +3750,11 @@ def _is_same_non_symlink_default_root(
     A mutable symlink at ``~/.grok -> /tmp/custom`` must not suppress ledger
     recording for an explicit ``GROK_HOME=/tmp/custom`` install.
     """
-    if default_root is None:
+    if default_root is None or not _is_valid_fs_path_str(str(default_root)):
         return False
     try:
         st = os.lstat(default_root)
-    except OSError:
+    except (OSError, UnicodeEncodeError, ValueError):
         st = None
     if st is not None and stat.S_ISLNK(st.st_mode):
         return False
@@ -3816,6 +3823,8 @@ def _preflight_record_companion_root(
     ``companion_root`` is the default root so a corrupt ledger is refused
     consistently across install, detect, upgrade, and remove.
     """
+    if not _is_valid_fs_path_str(str(home)):
+        return False, f"invalid home path {home!r}"
     want = str(companion_root)
     if not _is_valid_fs_path_str(want):
         return False, (
@@ -3860,6 +3869,8 @@ def _record_companion_root(
     so concurrent installs with distinct custom ``$GROK_HOME`` roots never lose
     each other's entry.
     """
+    if not _is_valid_fs_path_str(str(home)):
+        return False, f"invalid home path {home!r}"
     want = str(companion_root)
     if not _is_valid_fs_path_str(want):
         return False, (
@@ -4000,6 +4011,9 @@ def _companion_overlap_refusal(
     companion = layout.companion
     if companion is None:
         return ""
+    for bad_p in (root, companion_root, *((home,) if home is not None else ())):
+        if not _is_valid_fs_path_str(str(bad_p)):
+            return f"invalid filesystem path {bad_p!r}"
     comp_raw = companion.registration_path(companion_root)
     fs_ci = _is_case_insensitive_fs(comp_raw)
 
@@ -4008,7 +4022,7 @@ def _companion_overlap_refusal(
         out = [norm]
         try:
             resolved = path.resolve(strict=False)
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError, UnicodeEncodeError, ValueError):
             resolved = None
         if resolved is not None and resolved != norm:
             out.append(resolved)
@@ -4136,7 +4150,7 @@ def _companion_spec_command(
     return base
 
 
-_SHELL_SPLIT_SEPS = frozenset(" \t\r\n|&;><()`")
+_SHELL_SPLIT_SEPS = frozenset(" \t\r\n|&;><()")
 
 
 def _shell_split_fragments(text: str, *, _depth: int = 0) -> list[str]:
@@ -4144,10 +4158,12 @@ def _shell_split_fragments(text: str, *, _depth: int = 0) -> list[str]:
 
     Handles single quotes, double quotes with POSIX escapes, adjacent mixed
     quotes (such as ``shlex.quote``'s ``Bob'"'"'s Home``), unquoted backslash
-    escapes, redirects glued to commands (``END>/dev/null``), and one level of
-    nested shell strings (``sh -c '...'``) plus ``KEY=VALUE`` RHS extraction.
+    escapes, redirects glued to commands (``END>/dev/null``), inline backtick
+    command substitutions, and one level of nested shell strings
+    (``sh -c '...'``) plus ``KEY=VALUE`` RHS extraction.
     """
     raw_frags: list[str] = []
+    nested_backticks: list[str] = []
     buf: list[str] = []
     in_single = False
     in_double = False
@@ -4195,6 +4211,22 @@ def _shell_split_fragments(text: str, *, _depth: int = 0) -> list[str]:
             in_double = True
             i += 1
             continue
+        if ch == "`":
+            j = i + 1
+            while j < n:
+                if text[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if text[j] == "`":
+                    break
+                j += 1
+            if j < n:
+                buf.append(text[i:j + 1])
+                nested_backticks.append(text[i + 1:j])
+                i = j + 1
+                continue
+            buf.append(text[i:])
+            break
         if ch in _SHELL_SPLIT_SEPS:
             if buf:
                 raw_frags.append("".join(buf))
@@ -4215,6 +4247,9 @@ def _shell_split_fragments(text: str, *, _depth: int = 0) -> list[str]:
                     out.append(rhs)
             if any(c in _SHELL_SPLIT_SEPS or c in "'\"\\" for c in frag):
                 out.extend(_shell_split_fragments(frag, _depth=_depth + 1))
+    if _depth < 1:
+        for nb in nested_backticks:
+            out.extend(_shell_split_fragments(nb, _depth=_depth + 1))
     return out
 
 
@@ -5224,7 +5259,7 @@ def _pattern_can_match_leaf(
     if not raw_leaf:
         return False
     want_leaf = spec_name.casefold() if fs_case_insensitive else spec_name
-    if "{" not in raw_leaf and "}" not in raw_leaf:
+    if "{" not in raw_leaf and "}" not in raw_leaf and "`" not in raw_leaf:
         leaf_pat = _DOLLAR_EXPR_RE.sub("*", raw_leaf)
         if "$" not in leaf_pat:
             if (
@@ -5273,6 +5308,20 @@ def _pattern_can_match_leaf(
                     out.append(".*")
                     break
                 continue
+            if ch == "`":
+                j = i + 1
+                while j < n:
+                    if raw_leaf[j] == "\\" and j + 1 < n:
+                        j += 2
+                        continue
+                    if raw_leaf[j] == "`":
+                        break
+                    j += 1
+                out.append(".*")
+                if j >= n:
+                    break
+                i = j + 1
+                continue
             out.append(re.escape(ch.casefold() if fs_case_insensitive else ch))
             has_concrete = True
             i += 1
@@ -5300,6 +5349,20 @@ def _pattern_can_match_leaf(
                 out.append(".*")
                 break
             continue
+        if ch == "`":
+            j = i + 1
+            while j < n:
+                if raw_leaf[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if raw_leaf[j] == "`":
+                    break
+                j += 1
+            out.append(".*")
+            if j >= n:
+                break
+            i = j + 1
+            continue
         if ch == "{":
             depth = 1
             j = i + 1
@@ -5312,6 +5375,14 @@ def _pattern_can_match_leaf(
                 elif raw_leaf[j] == "}":
                     depth -= 1
                 j += 1
+            if depth == 0:
+                body = raw_leaf[i + 1:j - 1]
+                if "," not in body and ".." not in body:
+                    lit = raw_leaf[i:j]
+                    out.append(re.escape(lit.casefold() if fs_case_insensitive else lit))
+                    has_concrete = True
+                    i = j
+                    continue
             out.append(".*")
             has_concrete = True
             if depth != 0:
@@ -5384,6 +5455,152 @@ def _pattern_can_match_leaf(
         return True
 
 
+_POSIX_CHAR_CLASSES: dict[str, str] = {
+    "alnum": r"A-Za-z0-9",
+    "alpha": r"A-Za-z",
+    "blank": r" \t",
+    "cntrl": r"\x00-\x1f\x7f",
+    "digit": r"0-9",
+    "graph": r"\x21-\x7e",
+    "lower": r"a-z",
+    "print": r"\x20-\x7e",
+    "punct": r"""!"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~""",
+    "space": r" \t\r\n\v\f",
+    "upper": r"A-Z",
+    "xdigit": r"0-9A-Fa-f",
+}
+
+
+def _posix_glob_segment_matches(
+    pattern: str,
+    entry: str,
+    *,
+    fs_case_insensitive: bool = False,
+) -> bool:
+    """Match a single path segment glob supporting POSIX ``[:class:]`` brackets."""
+    out: list[str] = ["^"]
+    i = 0
+    n = len(pattern)
+    in_single = False
+    in_double = False
+    while i < n:
+        ch = pattern[i]
+        if in_single:
+            if ch == "'":
+                in_single = False
+            else:
+                out.append(re.escape(ch.casefold() if fs_case_insensitive else ch))
+            i += 1
+            continue
+        if in_double:
+            if ch == "\\" and i + 1 < n and pattern[i + 1] in '$`"\\\n':
+                if pattern[i + 1] != "\n":
+                    out.append(re.escape(pattern[i + 1].casefold() if fs_case_insensitive else pattern[i + 1]))
+                i += 2
+                continue
+            if ch == '"':
+                in_double = False
+            else:
+                out.append(re.escape(ch.casefold() if fs_case_insensitive else ch))
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            if pattern[i + 1] != "\n":
+                out.append(re.escape(pattern[i + 1].casefold() if fs_case_insensitive else pattern[i + 1]))
+            i += 2
+            continue
+        if ch == "'":
+            in_single = True
+            i += 1
+            continue
+        if ch == '"':
+            in_double = True
+            i += 1
+            continue
+        if ch == "*":
+            out.append("[^/]*")
+            i += 1
+            continue
+        if ch == "?":
+            out.append("[^/]")
+            i += 1
+            continue
+        if ch == "[":
+            j = i + 1
+            negated = False
+            if j < n and pattern[j] == "!":
+                negated = True
+                j += 1
+            elif j < n and pattern[j] == "^":
+                return _pattern_can_match_leaf(
+                    pattern, entry,
+                    fs_case_insensitive=fs_case_insensitive,
+                    allow_pure_dynamic=True,
+                )
+            cls_parts: list[str] = []
+            if j < n and pattern[j] == "]":
+                cls_parts.append(r"\]")
+                j += 1
+            closed = False
+            while j < n:
+                if pattern[j:j + 2] in ("[.", "[="):
+                    return _pattern_can_match_leaf(
+                        pattern, entry,
+                        fs_case_insensitive=fs_case_insensitive,
+                        allow_pure_dynamic=True,
+                    )
+                if pattern[j:j + 2] == "[:":
+                    end_cls = pattern.find(":]", j + 2)
+                    if end_cls == -1:
+                        break
+                    cls_name = pattern[j + 2:end_cls]
+                    mapped = _POSIX_CHAR_CLASSES.get(cls_name)
+                    if mapped is None:
+                        return _pattern_can_match_leaf(
+                            pattern, entry,
+                            fs_case_insensitive=fs_case_insensitive,
+                            allow_pure_dynamic=True,
+                        )
+                    if fs_case_insensitive and cls_name in ("lower", "upper"):
+                        mapped = _POSIX_CHAR_CLASSES["alpha"]
+                    cls_parts.append(mapped)
+                    j = end_cls + 2
+                    continue
+                if pattern[j] == "]":
+                    closed = True
+                    j += 1
+                    break
+                c = pattern[j]
+                if c == "\\" and j + 1 < n:
+                    j += 1
+                    c = pattern[j]
+                cls_c = c.casefold() if fs_case_insensitive else c
+                if c == "-" and cls_parts and j + 1 < n and pattern[j + 1] != "]":
+                    cls_parts.append("-")
+                else:
+                    cls_parts.append(re.escape(cls_c))
+                j += 1
+            if not closed:
+                out.append(re.escape("["))
+                i += 1
+                continue
+            out.append(f"[{'^' if negated else ''}{''.join(cls_parts)}]")
+            i = j
+            continue
+        out.append(re.escape(ch.casefold() if fs_case_insensitive else ch))
+        i += 1
+    out.append("$")
+    cmp_entry = entry.casefold() if fs_case_insensitive else entry
+    try:
+        return re.compile("".join(out), re.DOTALL).fullmatch(cmp_entry) is not None
+    except re.error:
+        return _pattern_can_match_leaf(
+            pattern, entry,
+            fs_case_insensitive=fs_case_insensitive,
+            allow_pure_dynamic=True,
+        )
+
+
 def _shell_path_pattern_can_match_script(
     frag: str,
     spec_name: str,
@@ -5397,7 +5614,7 @@ def _shell_path_pattern_can_match_script(
     fs_case_insensitive: bool = False,
 ) -> bool:
     """True when glob/brace/dynamic path fragment ``frag`` can resolve to ``spec_name``."""
-    if not frag or not any(ch in frag for ch in "$*?[]{}"):
+    if not frag or not any(ch in frag for ch in "$`*?[]{}"):
         return False
 
     def _bare_parent() -> str | None:
@@ -5454,9 +5671,17 @@ def _shell_path_pattern_can_match_script(
                     if not any(ch in p_seg for ch in "*?[]"):
                         matched = False
                         break
+                    if t_seg.startswith(".") and not p_seg.startswith((".", "'", '"', "\\")):
+                        matched = False
+                        break
                     seg_re, _ = _shell_modifier_pattern_regex(p_seg, anchored=True)
                     if seg_re is None:
-                        return True
+                        if not _posix_glob_segment_matches(
+                            p_seg, t_seg, fs_case_insensitive=fs_case_insensitive,
+                        ):
+                            matched = False
+                            break
+                        continue
                     if seg_re.fullmatch(t_seg) is None:
                         matched = False
                         break
@@ -5481,6 +5706,7 @@ def _shell_path_pattern_can_match_script(
         cur_dirs = [start_dir]
         for seg in p_parts[first_glob:]:
             next_dirs: list[Path] = []
+            seen_next: set[Path] = set()
             seg_has_glob = any(ch in seg for ch in "*?[]")
             seg_re = (
                 _shell_modifier_pattern_regex(
@@ -5500,7 +5726,8 @@ def _shell_path_pattern_can_match_script(
                         if e.errno not in (errno.ENOENT, errno.ENOTDIR):
                             return True
                         continue
-                    if stat.S_ISDIR(cand_st.st_mode):
+                    if stat.S_ISDIR(cand_st.st_mode) and cand not in seen_next:
+                        seen_next.add(cand)
                         next_dirs.append(cand)
                     if len(next_dirs) >= 64:
                         return True
@@ -5512,19 +5739,24 @@ def _shell_path_pattern_can_match_script(
                         return True
                     continue
                 for entry in entries:
-                    if entry.startswith(".") and not seg_allows_dot:
-                        continue
-                    if seg_re is not None:
-                        cmp_entry = entry.casefold() if fs_case_insensitive else entry
-                        if seg_re.fullmatch(cmp_entry) is None:
+                    literal_match = (
+                        entry.casefold() == seg.casefold()
+                        if fs_case_insensitive
+                        else entry == seg
+                    )
+                    if not literal_match:
+                        if entry.startswith(".") and not seg_allows_dot:
                             continue
-                    elif not _pattern_can_match_leaf(
-                        seg,
-                        entry,
-                        fs_case_insensitive=fs_case_insensitive,
-                        allow_pure_dynamic=True,
-                    ):
-                        continue
+                        if seg_re is not None:
+                            cmp_entry = entry.casefold() if fs_case_insensitive else entry
+                            if seg_re.fullmatch(cmp_entry) is None:
+                                continue
+                        elif not _posix_glob_segment_matches(
+                            seg,
+                            entry,
+                            fs_case_insensitive=fs_case_insensitive,
+                        ):
+                            continue
                     cand = d / entry
                     try:
                         cand_st = os.stat(cand)
@@ -5532,7 +5764,8 @@ def _shell_path_pattern_can_match_script(
                         if e.errno not in (errno.ENOENT, errno.ENOTDIR):
                             return True
                         continue
-                    if stat.S_ISDIR(cand_st.st_mode):
+                    if stat.S_ISDIR(cand_st.st_mode) and cand not in seen_next:
+                        seen_next.add(cand)
                         next_dirs.append(cand)
                         if len(next_dirs) >= 64:
                             return True
@@ -5724,18 +5957,156 @@ def _has_ansic_quoting(text: str) -> bool:
     return False
 
 
-def _decode_ansi_c(text: str) -> str:
-    """Best-effort decode of shell ``$'...'`` ANSI-C quoted segments."""
-    out: list[str] = []
+_SHELL_BIN_NAMES = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash"})
+
+
+def _nested_shell_commands(text: str) -> list[str]:
+    """Extract ``-c <script>`` payloads from explicit shell invocations."""
+    commands: list[str] = []
+    segments: list[list[str]] = []
+    cur_seg: list[str] = []
+    buf: list[str] = []
+    in_single = False
+    in_double = False
     i = 0
     n = len(text)
     while i < n:
-        if text[i] == "$" and i + 1 < n and text[i + 1] == "'":
+        ch = text[i]
+        if in_single:
+            if ch == "'":
+                in_single = False
+            else:
+                buf.append(ch)
+            i += 1
+            continue
+        if in_double:
+            if ch == "\\" and i + 1 < n and text[i + 1] in '$`"\\\n':
+                if text[i + 1] != "\n":
+                    buf.append(text[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_double = False
+            else:
+                buf.append(ch)
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            if text[i + 1] != "\n":
+                buf.append(text[i + 1])
+            i += 2
+            continue
+        if ch == "'":
+            in_single = True
+            i += 1
+            continue
+        if ch == '"':
+            in_double = True
+            i += 1
+            continue
+        if ch in ";|\n&()":
+            if buf:
+                cur_seg.append("".join(buf))
+                buf = []
+            if cur_seg:
+                segments.append(cur_seg)
+                cur_seg = []
+            i += 1
+            continue
+        if ch in " \t\r":
+            if buf:
+                cur_seg.append("".join(buf))
+                buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    if buf:
+        cur_seg.append("".join(buf))
+    if cur_seg:
+        segments.append(cur_seg)
+    for seg in segments:
+        idx = 0
+        while idx < len(seg):
+            tok = seg[idx]
+            if tok in ("exec", "command", "env") or _SHELL_ASSIGN_RE.fullmatch(tok):
+                idx += 1
+                continue
+            if "=" in tok and tok.split("=", 1)[0].isidentifier():
+                idx += 1
+                continue
+            break
+        if idx >= len(seg):
+            continue
+        if os.path.basename(seg[idx]) not in _SHELL_BIN_NAMES:
+            continue
+        j = idx + 1
+        while j < len(seg):
+            opt = seg[j]
+            if opt == "--":
+                break
+            if opt == "-c" or (
+                len(opt) > 1
+                and opt[0] == "-"
+                and opt[1] != "-"
+                and opt[1:].isalpha()
+                and "c" in opt[1:]
+            ):
+                if j + 1 < len(seg):
+                    commands.append(seg[j + 1])
+                break
+            if opt.startswith("-"):
+                j += 1
+                continue
+            break
+    return commands
+
+
+def _decode_ansi_c(text: str) -> str:
+    """Best-effort decode of unquoted shell ``$'...'`` ANSI-C quoted segments."""
+    out: list[str] = []
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_single:
+            out.append(ch)
+            if ch == "'":
+                in_single = False
+            i += 1
+            continue
+        if in_double:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n and text[i + 1] in '$`"\\\n':
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_double = False
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            out.append(text[i:i + 2])
+            i += 2
+            continue
+        if ch == '"':
+            in_double = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "'":
+            in_single = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "$" and i + 1 < n and text[i + 1] == "'":
             j = i + 2
             decoded: list[str] = []
             while j < n and text[j] != "'":
-                ch = text[j]
-                if ch == "\\" and j + 1 < n:
+                sch = text[j]
+                if sch == "\\" and j + 1 < n:
                     esc = text[j + 1]
                     if esc == "x":
                         hex_digits = text[j + 2:j + 4]
@@ -5773,7 +6144,7 @@ def _decode_ansi_c(text: str) -> str:
                     decoded.append(simple.get(esc, esc))
                     j += 2
                     continue
-                decoded.append(ch)
+                decoded.append(sch)
                 j += 1
             if j >= n:
                 out.append(text[i:])
@@ -5781,18 +6152,18 @@ def _decode_ansi_c(text: str) -> str:
             out.append("".join(decoded))
             i = j + 1
             continue
-        out.append(text[i])
+        out.append(ch)
         i += 1
     return "".join(out)
 
 
-def _shell_trigger_variants(text: str) -> list[str] | None:
+def _shell_trigger_variants(text: str, *, check_ansic: bool = True) -> list[str] | None:
     """Spellings of ``text`` with IFS/brace word-boundary tricks normalized.
 
     Returns ``None`` when a construct (ANSI-C quoting, unresolvable brace) cannot
     be evaluated — the caller must fail closed.
     """
-    if _has_ansic_quoting(text):
+    if check_ansic and _has_ansic_quoting(text):
         return None
     bases = [text]
     if _SHELL_IFS_REF_RE.search(text):
@@ -5967,25 +6338,117 @@ def _has_dynamic_shell_script_ref(
         for cand in expanded_cmds
         for text in (cand, *_shell_split_fragments(cand))
     ]
-    # ANSI-C quoting can encode the whole script path; decode it for evidence
-    # instead of blocking every unrelated `$'...'` handler.
-    if any(_has_ansic_quoting(text) for text in trigger_texts):
-        for text in trigger_texts:
-            if not _has_ansic_quoting(text):
-                continue
-            decoded = _decode_ansi_c(text)
-            decoded_cmp = decoded.casefold() if fs_case_insensitive else decoded
-            decoded_norm = _normalize_dot_segments(decoded)
-            if fs_case_insensitive:
-                decoded_norm = decoded_norm.casefold()
-            if needle in decoded_cmp or any(
-                p in decoded_norm for p in parents_norm
-            ):
-                return True
+    ansic_cands = [
+        src
+        for cand in expanded_cmds
+        for src in (cand, *_nested_shell_commands(cand))
+    ]
+    ansic_cand_set = set(ansic_cands)
+    # ANSI-C quoting can encode the whole script path; decode only actual
+    # top-level / nested `sh -c` commands instead of dequoted data strings.
+    for text in ansic_cands:
+        if not _has_ansic_quoting(text):
+            continue
+        decoded = _decode_ansi_c(text)
+        decoded_cmp = decoded.casefold() if fs_case_insensitive else decoded
+        if (
+            needle in decoded_cmp
+            or _token_mentions_hooks_dir(decoded)
+            or any(
+                _fragment_leaf_can_match_spec(
+                    f, spec.name, fs_case_insensitive=fs_case_insensitive,
+                )
+                for f in _shell_split_fragments(decoded)
+            )
+        ):
+            return True
+    if not mentions_hooks_dir and not mentions_script_leaf and needle not in hay:
+        has_wrapper = any(_SHELL_EXEC_WRAPPER_RE.search(t) for t in trigger_texts)
+        has_cd_eval = any(_SHELL_CD_EVAL_RE.search(t) for t in trigger_texts)
+        if has_wrapper or has_cd_eval:
+            home_norm_set = {
+                os.path.normpath(h) for h in effective_homes if h
+            } | {"/"}
+            harness_root_inodes: set[tuple[int, int]] = set()
+            if has_wrapper:
+                for tp in target_parents:
+                    tp_parent = Path(tp).parent
+                    if (
+                        tp_parent == tp_parent.parent
+                        or os.path.normpath(str(tp_parent)) in home_norm_set
+                    ):
+                        continue
+                    with contextlib.suppress(OSError, UnicodeEncodeError, ValueError):
+                        hp_st = os.stat(tp_parent)
+                        if stat.S_ISDIR(hp_st.st_mode):
+                            harness_root_inodes.add((hp_st.st_dev, hp_st.st_ino))
+            found_alias = False
+            for cand in expanded_cmds:
+                if found_alias:
+                    break
+                for frag in _shell_split_fragments(cand):
+                    if not frag or "\x00" in frag or any(ch in frag for ch in "*?[]"):
+                        continue
+                    cpaths: list[str] = []
+                    if frag.startswith("~") and not frag.startswith("~/"):
+                        with contextlib.suppress(RuntimeError, OSError):
+                            exp_u = os.path.expanduser(frag)
+                            if exp_u.startswith("/"):
+                                cpaths.append(exp_u)
+                    else:
+                        matched_home_prefix = False
+                        for prefix in ("~/", "$HOME/", "${HOME}/"):
+                            if frag == prefix[:-1]:
+                                cpaths.extend(
+                                    h for h in effective_homes if h.startswith("/")
+                                )
+                                matched_home_prefix = True
+                                break
+                            if frag.startswith(prefix):
+                                tail = frag[len(prefix):]
+                                cpaths.extend(
+                                    f"{h.rstrip('/')}/{tail}"
+                                    for h in effective_homes if h.startswith("/")
+                                )
+                                matched_home_prefix = True
+                                break
+                        if not matched_home_prefix:
+                            if "$" in frag:
+                                continue
+                            if frag.startswith("/"):
+                                cpaths.append(frag)
+                            elif source_dir is not None:
+                                cpaths.append(str(source_dir / frag))
+                    for cpath in cpaths:
+                        if "$" in cpath or "\x00" in cpath:
+                            continue
+                        if _parent_matches_hooks_dir(
+                            cpath,
+                            target_parents,
+                            target_parent_inode,
+                            fs_case_insensitive=fs_case_insensitive,
+                        ):
+                            mentions_hooks_dir = True
+                            found_alias = True
+                            break
+                        if has_wrapper and harness_root_inodes:
+                            with contextlib.suppress(
+                                OSError, UnicodeEncodeError, ValueError,
+                            ):
+                                c_st = os.stat(cpath)
+                                if (
+                                    stat.S_ISDIR(c_st.st_mode)
+                                    and (c_st.st_dev, c_st.st_ino) in harness_root_inodes
+                                ):
+                                    mentions_hooks_dir = True
+                                    found_alias = True
+                                    break
+                    if found_alias:
+                        break
     if needle not in hay and not mentions_hooks_dir and not mentions_script_leaf:
         return False
     for text in trigger_texts:
-        variants = _shell_trigger_variants(text)
+        variants = _shell_trigger_variants(text, check_ansic=(text in ansic_cand_set))
         if variants is None:
             text_cmp = text.casefold() if fs_case_insensitive else text
             if needle in text_cmp or _fragment_leaf_can_match_spec(
@@ -6095,6 +6558,8 @@ def _path_leaf_is_spec(raw_path: str, spec_name: str) -> bool:
 
 def _is_case_insensitive_fs(path: Path) -> bool:
     """Write-free probe whether ``path`` sits on a case-insensitive filesystem."""
+    if not _is_valid_fs_path_str(str(path)):
+        return False
     cur = path
     while True:
         name = cur.name
@@ -6102,12 +6567,12 @@ def _is_case_insensitive_fs(path: Path) -> bool:
         if swapped_name and swapped_name != name:
             try:
                 st_orig = os.lstat(cur)
-            except OSError:
+            except (OSError, UnicodeEncodeError, ValueError):
                 st_orig = None
             if st_orig is not None:
                 try:
                     st_swap = os.lstat(cur.parent / swapped_name)
-                except OSError:
+                except (OSError, UnicodeEncodeError, ValueError):
                     return False
                 if (st_orig.st_dev, st_orig.st_ino) == (st_swap.st_dev, st_swap.st_ino):
                     if stat.S_ISDIR(st_orig.st_mode) or st_orig.st_nlink <= 1:
