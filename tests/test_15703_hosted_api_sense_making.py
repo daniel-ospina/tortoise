@@ -1899,4 +1899,118 @@ def test_mitigate_explicit_id_arity_direct_edges_and_ambiguity(sense_making_clie
     finally:
         sdk_chk.close()
 
+    # 5. Single operator A + direct edge D: omitted -> 422 (D stays '->'),
+    #    explicit label='A' -> reuses A (D stays '->'), explicit label='D' -> promotes and neutralizes D.
+    sdk_ad = seed_sdk()
+    try:
+        ad_a = sdk_ad.create_entity("point", "AD Src", status="live")["node"]["id"]
+        ad_b = sdk_ad.create_entity("point", "AD Dst", status="live")["node"]["id"]
+        op_ad_a = sdk_ad._create_operator("IMPL", ad_a, [ad_b], label="A", direction="->")["id"]
+        sdk_ad.link_entities("IMPL", ad_a, ad_b, operator=False, direction="->", label="D")
+
+        unlbl_a = sdk_ad.create_entity("point", "Unlbl Src", status="live")["node"]["id"]
+        unlbl_b = sdk_ad.create_entity("point", "Unlbl Dst", status="live")["node"]["id"]
+        op_unlbl_other = sdk_ad._create_operator("IMPL", unlbl_a, [unlbl_b], label="A", direction="->")["id"]
+        sdk_ad.link_entities("IMPL", unlbl_a, unlbl_b, operator=False, direction="->")
+    finally:
+        sdk_ad.close()
+
+    r_ad_amb = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": ad_a,
+            "target_id": ad_b,
+            "mechanism": "IMPL",
+            "reason": "Ambiguous A + D",
+            "charge": "decrease",
+            "magnitude": "slight",
+        },
+    )
+    assert r_ad_amb.status_code == 422, r_ad_amb.text
+    assert "disambiguate" in r_ad_amb.text.lower()
+
+    r_ad_a = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": ad_a,
+            "target_id": ad_b,
+            "mechanism": "IMPL",
+            "label": "A",
+            "reason": "Explicit A must not neutralize D",
+            "charge": "decrease",
+            "magnitude": "slight",
+        },
+    )
+    assert r_ad_a.status_code == 200, r_ad_a.text
+    assert r_ad_a.json()["operator_id"] == op_ad_a
+    assert r_ad_a.json()["operator_created"] is False
+
+    sdk_chk_ad = seed_sdk()
+    try:
+        rows_ad = sdk_chk_ad._get_proj().g.ro_query(
+            "MATCH (s {id:$sid})-[r:IMPL]->(t {id:$tid}) "
+            "WHERE coalesce(s.is_operator, false) = false AND coalesce(t.is_operator, false) = false "
+            "RETURN r.direction, r.label",
+            params={"sid": ad_a, "tid": ad_b},
+        ).result_set
+        assert rows_ad == [["->", "D"]], rows_ad
+    finally:
+        sdk_chk_ad.close()
+
+    r_ad_d = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": ad_a,
+            "target_id": ad_b,
+            "mechanism": "IMPL",
+            "label": "D",
+            "reason": "Explicit D promotes and neutralizes D",
+            "charge": "decrease",
+            "magnitude": "slight",
+        },
+    )
+    assert r_ad_d.status_code == 200, r_ad_d.text
+    assert r_ad_d.json()["operator_created"] is True
+
+    r_unlbl = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": unlbl_a,
+            "target_id": unlbl_b,
+            "mechanism": "IMPL",
+            "label": "",
+            "reason": "Explicit empty label promotes unlabelled direct edge",
+            "charge": "decrease",
+            "magnitude": "slight",
+        },
+    )
+    assert r_unlbl.status_code == 200, r_unlbl.text
+    assert r_unlbl.json()["operator_id"] != op_unlbl_other
+    assert r_unlbl.json()["operator_created"] is True
+
+    sdk_chk_final = seed_sdk()
+    try:
+        g_fin = sdk_chk_final._get_proj().g
+        rows_ad_after = g_fin.ro_query(
+            "MATCH (s {id:$sid})-[r:IMPL]->(t {id:$tid}) "
+            "WHERE coalesce(s.is_operator, false) = false AND coalesce(t.is_operator, false) = false "
+            "RETURN r.direction",
+            params={"sid": ad_a, "tid": ad_b},
+        ).result_set
+        assert rows_ad_after == [["-"]], rows_ad_after
+        rows_unlbl_after = g_fin.ro_query(
+            "MATCH (s {id:$sid})-[r:IMPL]->(t {id:$tid}) "
+            "WHERE coalesce(s.is_operator, false) = false AND coalesce(t.is_operator, false) = false "
+            "RETURN r.direction",
+            params={"sid": unlbl_a, "tid": unlbl_b},
+        ).result_set
+        assert rows_unlbl_after == [["-"]], rows_unlbl_after
+        unlbl_a_mits = g_fin.ro_query(
+            "MATCH (op:Point {id:$oid})-[:mitigated_by]->(m) RETURN count(m)",
+            params={"oid": op_unlbl_other},
+        ).result_set
+        assert unlbl_a_mits[0][0] == 0
+    finally:
+        sdk_chk_final.close()
+
 

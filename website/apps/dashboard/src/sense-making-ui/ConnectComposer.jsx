@@ -280,11 +280,6 @@ export function ConnectComposer({
       : mechanism === 'coherence'
         ? 'coherence'
         : 'IMPL'
-    const rawLabel = targetEdge?.label || (
-      targetEdge?.predicate && !['IMPL', 'NAND', 'coherence'].includes(targetEdge.predicate)
-        ? targetEdge.predicate
-        : null
-    )
     setSubmitBusy(true)
     setErrorMsg('')
     try {
@@ -302,8 +297,12 @@ export function ConnectComposer({
         if (targetEdge?.label != null) {
           payload.label = targetEdge.label
         }
-      } else if (resolvedMechanism === 'coherence' && rawLabel) {
-        payload.label = rawLabel
+      } else if (targetEdge?.label != null) {
+        payload.label = targetEdge.label
+      } else if (targetEdge?.predicate != null) {
+        payload.label = ['IMPL', 'NAND', 'coherence'].includes(targetEdge.predicate)
+          ? ''
+          : targetEdge.predicate
       }
       await onMitigate(payload)
       onClose?.()

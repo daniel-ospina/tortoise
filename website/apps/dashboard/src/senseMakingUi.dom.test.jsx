@@ -754,6 +754,57 @@ describe('ConnectComposer', () => {
       credibility: undefined,
     }))
 
+    // Direct IMPL/NAND edges without operator_id also forward predicate label (or '' for unlabelled).
+    const directCases = [
+      { mechanism: 'IMPL', predicate: 'D', expectedLabel: 'D' },
+      { mechanism: 'NAND', predicate: 'D', expectedLabel: 'D' },
+      { mechanism: 'IMPL', predicate: 'IMPL', expectedLabel: '' },
+      { mechanism: 'IMPL', label: '', predicate: 'D', expectedLabel: '' },
+    ]
+    for (const tc of directCases) {
+      onMitigate.mockClear()
+      rerender(
+        <ConnectComposer
+          targetEdge={{
+            operator_id: null,
+            from_id: 'goal-a',
+            from_title: 'Goal A',
+            to_id: 'goal-b',
+            to_title: 'Goal B',
+            mechanism: tc.mechanism,
+            predicate: tc.predicate,
+            ...(tc.label !== undefined ? { label: tc.label } : {}),
+          }}
+          onFetchCandidates={vi.fn().mockResolvedValue({
+            mode: 'edge_mitigation',
+            prompt: 'Adjust direct edge',
+            suggested_id: 'decrease:moderate',
+            primary: [
+              { id: 'decrease:moderate', charge: 'decrease', magnitude: 'moderate', display_label: 'Mitigates relevance · moderate (0.65×)', write_path: 'mitigation' },
+            ],
+            more: [],
+            candidates: [
+              { id: 'decrease:moderate', charge: 'decrease', magnitude: 'moderate', display_label: 'Mitigates relevance · moderate (0.65×)', write_path: 'mitigation' },
+            ],
+          })}
+          onMitigate={onMitigate}
+        />,
+      )
+      const reasonDirect = await screen.findByPlaceholderText(/Regional DNS TTL/i)
+      fireEvent.change(reasonDirect, { target: { value: `Direct ${tc.mechanism} ${tc.predicate}` } })
+      fireEvent.click(screen.getByRole('button', { name: /Save relevance adjustment/i }))
+      await waitFor(() => expect(onMitigate).toHaveBeenCalledWith({
+        source_id: 'goal-a',
+        target_id: 'goal-b',
+        mechanism: tc.mechanism,
+        label: tc.expectedLabel,
+        reason: `Direct ${tc.mechanism} ${tc.predicate}`,
+        charge: 'decrease',
+        magnitude: 'moderate',
+        credibility: undefined,
+      }))
+    }
+
     onMitigate.mockClear()
     rerender(
       <ConnectComposer
