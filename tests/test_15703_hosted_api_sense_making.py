@@ -1589,6 +1589,26 @@ def test_mitigate_coherence_operator_reuses_and_preserves_direction(sense_making
     assert d3["operator_created"] is False
     assert d3["note"] is None
 
+    # 2b. Case-variant label canonicalizes: reuses the same operator and
+    # preserves its `<-` direction instead of minting a case-variant twin.
+    r3b = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": epic,
+            "target_id": issue,
+            "mechanism": "coherence",
+            "label": "DecomposesInto",
+            "reason": "Case-variant label",
+            "charge": "decrease",
+            "magnitude": "moderate",
+        },
+    )
+    assert r3b.status_code == 200, r3b.text
+    d3b = r3b.json()
+    assert d3b["operator_id"] == decomp_op_id
+    assert d3b["operator_created"] is False
+    assert d3b["note"] is None
+
     # 3. Fresh pair with `mechanism='coherence', label='serves'` creates one `->` coherence operator + mitigation.
     r4 = client.post(
         "/v1/relations/mitigate",

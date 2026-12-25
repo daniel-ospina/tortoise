@@ -2773,6 +2773,10 @@ async def post_relations_mitigate(
             if op_label is not None:
                 from .pack_registry import SEMANTICS_DIRECTIONS, SEMANTICS_MECHANISMS
 
+                # Match the write path's canonical spelling so the semantics /
+                # direction lookups fire and an existing canonical-labelled
+                # operator is reused instead of minted as a case-variant twin.
+                op_label = canonical_predicate(op_label) or op_label
                 coh_sem = op_label if SEMANTICS_MECHANISMS.get(op_label) == "coherence" else None
                 coh_dir = _declared_direction_for(op_label) or (
                     SEMANTICS_DIRECTIONS.get(coh_sem) if coh_sem else None

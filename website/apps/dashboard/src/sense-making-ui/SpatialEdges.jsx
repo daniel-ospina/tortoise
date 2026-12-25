@@ -13,6 +13,9 @@ const STRUCTURAL_PREDICATES = new Set([
 ])
 
 export function isEpistemicEdge(edge) {
+  // Coherence edges are operator-backed even when their predicate is a
+  // structural business verb (e.g. `serves`), so they stay mitigable.
+  if (edge?.mechanism === 'coherence') return true
   if (edge?.edge_class === 'structural') return false
   if (edge?.predicate && STRUCTURAL_PREDICATES.has(edge.predicate)) return false
   return Boolean(

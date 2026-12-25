@@ -476,7 +476,7 @@ describe('SpatialEdges', () => {
       <SpatialEdges
         edges={[
           { id: 'e-impl', from_id: 'a', to_id: 'b', mechanism: 'IMPL', display_label: 'Supports', mitigations: [] },
-          { id: 'e-coh', from_id: 'a', to_id: 'c', mechanism: 'coherence', display_label: 'Coheres with', mitigations: [] },
+          { id: 'e-coh', from_id: 'a', to_id: 'c', mechanism: 'coherence', predicate: 'serves', operator_id: 'op-coh-1', edge_class: 'structural', display_label: 'Coheres with', mitigations: [] },
           { id: 'e-rel', from_id: 'a', to_id: 'd', mechanism: 'related', display_label: 'Related', mitigations: [] },
         ]}
         positions={{ a: { x: 10, y: 10 }, b: { x: 200, y: 10 }, c: { x: 200, y: 90 }, d: { x: 200, y: 170 } }}
