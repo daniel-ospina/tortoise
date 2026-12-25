@@ -9797,10 +9797,16 @@ def _subst_array_refs(
     ifs_sep: str,
     scalars: dict[str, str] | None = None,
 ) -> str:
-    """Substitute sparse Bash array references (``${A[*]}``, ``${A[@]}``, ``${A[k]}``)."""
+    """Substitute sparse Bash array references (``${A[*]}``, ``${A[@]}``, ``${A[k]}``).
+
+    Alternative candidate values (an undecidable subscript, or an element whose
+    index could not be evaluated statically) are emitted as bounded variants so
+    adjacent references concatenate their candidates combinatorially.
+    """
     if not arrays or "$" not in text:
         return text
     out: list[str] = []
+    cand_lists: list[list[str]] = []
     in_single = False
     in_double = False
     i = 0
@@ -9810,6 +9816,21 @@ def _subst_array_refs(
         if in_double:
             return val.replace("\\", "\\\\").replace('"', '\\"')
         return shlex.quote(val)
+
+    def _tail_after(pos: int) -> str:
+        m2 = re.match(r"[A-Za-z0-9_.\-/]*", text[pos:])
+        return m2.group(0) if m2 else ""
+
+    def _emit_alternatives(cands: list[str]) -> None:
+        cands = [c for c in cands if c]
+        if not cands:
+            return
+        if len(cands) == 1:
+            out.append(_fmt_one(cands[0]))
+            return
+        idx = len(cand_lists)
+        cand_lists.append([_fmt_one(c) for c in cands])
+        out.append(f"\x00P{idx}\x00")
 
     def _slice_sparse(elems: dict[int, str], sl_start: str | None, sl_len: str | None) -> list[str]:
         if not elems:
@@ -9849,10 +9870,6 @@ def _subst_array_refs(
             res = res[: max(0, ln)] if ln is not None else ""
         return res
 
-    def _tail_after(pos: int) -> str:
-        m2 = re.match(r"[A-Za-z0-9_.\-/]*", text[pos:])
-        return m2.group(0) if m2 else ""
-
     while i < n:
         ch = text[i]
         if in_single:
@@ -9888,13 +9905,8 @@ def _subst_array_refs(
                 sl_len = m.group(4)
                 if name in arrays:
                     elems = arrays[name]
-                    _tail = ""
                     if sub == "@":
                         sliced = _slice_sparse(elems, sl_start, sl_len)
-                        if any(_is_unknown_array_key(k) and v for k, v in elems.items()):
-                            _tail = _tail_after(m.end())
-                            if _tail:
-                                sliced = [f"{e}{_tail}" for e in sliced]
                         if in_double:
                             if sliced:
                                 out.append('" "'.join(_fmt_one(e) for e in sliced))
@@ -9912,10 +9924,6 @@ def _subst_array_refs(
                             out.append(" ".join(shlex.quote(e) for e in sliced))
                     elif sub == "*":
                         sliced = _slice_sparse(elems, sl_start, sl_len)
-                        if any(_is_unknown_array_key(k) and v for k, v in elems.items()):
-                            _tail = _tail_after(m.end())
-                            if _tail:
-                                sliced = [f"{e}{_tail}" for e in sliced]
                         out.append(_fmt_one(ifs_sep.join(sliced)))
                     elif sub is not None:
                         k_opt = _eval_array_subscript(sub, scalars)
@@ -9924,15 +9932,10 @@ def _subst_array_refs(
                             v for k, v in elems.items()
                             if _is_unknown_array_key(k) and v
                         ]
-                        multi = False
                         if k_opt is None:
-                            # Undecidable subscript: fail closed by emitting every
-                            # candidate value the array holds.
                             cands = [v for v in elems.values() if v]
-                            multi = True
                         elif not real_keys:
                             cands = list(unknown_vals)
-                            multi = True
                         elif k_opt < 0:
                             eff_k = max(real_keys) + 1 + k_opt
                             cands = [elems.get(eff_k, "")]
@@ -9940,16 +9943,8 @@ def _subst_array_refs(
                             cands = [elems.get(k_opt, "")]
                         if unknown_vals and k_opt is not None and real_keys:
                             cands.extend(v for v in unknown_vals if v not in cands)
-                            multi = True
                         cands = [_slice_str(c, sl_start, sl_len) for c in cands]
-                        cands = [c for c in cands if c]
-                        if multi and cands:
-                            _tail = _tail_after(m.end())
-                            if _tail:
-                                cands = [f"{c}{_tail}" for c in cands]
-                            out.append(_fmt_one(" ".join(cands)))
-                        else:
-                            out.append(_fmt_one(cands[0] if cands else ""))
+                        _emit_alternatives(cands)
                     else:
                         val0 = elems.get(0, "")
                         _unknown_vals = [
@@ -9960,19 +9955,31 @@ def _subst_array_refs(
                             v for v in _unknown_vals if v != val0
                         ]
                         cands = [_slice_str(c, sl_start, sl_len) for c in cands]
-                        cands = [c for c in cands if c]
-                        if (len(cands) > 1 or _unknown_vals) and cands:
-                            _tail = _tail_after(m.end())
-                            if _tail:
-                                cands = [f"{c}{_tail}" for c in cands]
-                            out.append(_fmt_one(" ".join(cands)))
-                        else:
-                            out.append(_fmt_one(cands[0] if cands else ""))
-                    i = m.end() + len(_tail) if _tail else m.end()
+                        _emit_alternatives(cands)
+                    i = m.end()
                     continue
         out.append(ch)
         i += 1
-    return "".join(out)
+    res = "".join(out)
+    if not cand_lists:
+        return res
+    variants = [res]
+    for idx, opts in enumerate(cand_lists):
+        marker = f"\x00P{idx}\x00"
+        nxt: list[str] = []
+        for v in variants:
+            for opt in opts:
+                nv = v.replace(marker, opt) if marker in v else v
+                if nv not in nxt:
+                    nxt.append(nv)
+                if len(nxt) >= 32:
+                    break
+            if len(nxt) >= 32:
+                break
+        variants = nxt
+    if len(variants) <= 1:
+        return variants[0] if variants else res
+    return " ".join(variants)
 
 
 def _expand_arrays_scoped(
@@ -11430,9 +11437,36 @@ def _has_cwd_shifted_script_or_symlink_exec(
                         dir_stack[-1] = (list(cur_cwds), list(prev_cwds))
                         cur_cwds, prev_cwds = _top
                     continue
-                dir_stack.append((list(cur_cwds), list(prev_cwds)))
-                if no_cd:
+                # Resolve the target first: a failed `pushd` leaves cwd and the
+                # directory stack unchanged.
+                if seg[j] == "-" and prev_cwds:
+                    _target_cwds = list(prev_cwds)
+                    _pushd_ok = True
+                elif seg[j] != "-":
+                    _new_cwds = _resolve_dir_targets(seg[j], cur_cwds, prev_cwds)
+                    _dyn_t = any(ch in seg[j] for ch in "*?[]$`") or "{" in seg[j]
+                    _existing = [p for p in _new_cwds if p.is_dir()]
+                    if _existing:
+                        _target_cwds = _existing[:16]
+                        _pushd_ok = True
+                    elif _dyn_t and _new_cwds:
+                        _target_cwds = list(dict.fromkeys([*cur_cwds, *_new_cwds]))[:16]
+                        _pushd_ok = True
+                    else:
+                        _pushd_ok = False
+                else:
+                    _pushd_ok = False
+                if not _pushd_ok:
                     continue
+                if no_cd:
+                    # `pushd -n DIR` puts DIR below the current directory without
+                    # changing cwd, so a later `popd` lands in DIR.
+                    dir_stack.append((list(_target_cwds), list(cur_cwds)))
+                    continue
+                dir_stack.append((list(cur_cwds), list(prev_cwds)))
+                prev_cwds = list(cur_cwds)
+                cur_cwds = list(_target_cwds)
+                continue
             if no_cd:
                 continue
             if j >= n:
@@ -14152,6 +14186,17 @@ def _has_dynamic_shell_script_ref(
                     return True
     for cand in expanded_cmds:
         for _w_op in _iter_unmodelled_wrapper_operands(cand):
+            if _has_cwd_shifted_script_or_symlink_exec(
+                _w_op,
+                spec,
+                target_parents,
+                target_parent_inode,
+                effective_homes,
+                our_lstat,
+                fs_case_insensitive=fs_case_insensitive,
+                harness_root_inodes=harness_root_inodes,
+            ):
+                return True
             _w_subs = [_w_op]
             _w_parts = _shell_split_fragments(_w_op)
             if not (
@@ -15000,6 +15045,16 @@ def _classify_companion_handler_command(
         # An alias path passed as an operand to an unmodelled command could be
         # executed by that command (strace/doas/pkexec/chroot/busybox/awk/sed/...).
         for _sw in _iter_unmodelled_wrapper_operands(cand_cmd):
+            if _has_cwd_shifted_script_or_symlink_exec(
+                _sw,
+                spec,
+                target_parents,
+                target_parent_inode,
+                effective_homes,
+                our_lstat,
+                fs_case_insensitive=fs_case_insensitive,
+            ):
+                return "ambiguous"
             _sw_subs = [_sw]
             _sw_parts = _shell_split_fragments(_sw)
             if not (

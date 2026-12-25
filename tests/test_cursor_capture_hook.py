@@ -10017,6 +10017,7 @@ def test_grok_companion_17368_shell_classifier_gaps(tmp_path, monkeypatch):
         ('k=2; A[k**1]=~/my; A+=(wrap); "${A[3]}wrap"', None),
         ('k=2; A[k**1]=~/my; A+=(wrap); "${A[1]}wrap"', None),
         ('k=2; A[k**1]=~/my; A+=(wrap); "${A}wrap"', None),
+        ('A[k**1]=~/my; A+=(w); "${A[0]}${A[1]}rap"', None),
         # 6. bare `in` word must not corrupt following statement spans
         ('echo in\n(P=~/my; "${P}wrap")', None),
         # 7. `&>` redirection keeps `cd` in the current shell
@@ -10024,6 +10025,10 @@ def test_grok_companion_17368_shell_classifier_gaps(tmp_path, monkeypatch):
         ("cd ~/work &>/dev/null; ./innerwrap", None),
         # 8. popd and shell-local directory snapshots
         ("cd ~; pushd work; popd; ./mywrap", None),
+        ("cd ~; pushd -n work; popd; ./innerwrap", None),
+        ("cd /tmp; pushd -n ~; popd; ./mywrap", None),
+        ("cd ~; pushd /nonexistent_zz; cd work; popd 2>/dev/null; ./innerwrap", None),
+        ("strace sh -c 'cd ~; ./mywrap'", None),
         ('cd ~; launchdir=$PWD; cd work; cd "$launchdir"; ./mywrap', None),
     ):
         got = cls(cmd, env)
