@@ -1784,6 +1784,18 @@ class EventLog:
             replacement = neutralized + b" " * (body_budget - len(neutralized)) + nl_bytes
             f.seek(start)
             _write_all(replacement)
+            tail_prefix = b"\n" if (spans and not spans[-1][2]) else b""
+            tail_bytes = (
+                tail_prefix
+                + json.dumps(
+                    {"type": "FencedWriteAborted", "aborted_event_id": target_id},
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+                + b"\n"
+            )
+            with io.FileIO(self.path, mode="ab") as af:
+                _write_record(af.fileno(), tail_bytes)
             os.fsync(f.fileno())
             for attr in ("_line_count", "_cached_seq"):
                 if hasattr(self, attr):
@@ -1793,7 +1805,7 @@ class EventLog:
             except _COUNT_MAY_RAISE:
                 self._position_memo = None
             else:
-                if after_size == total:
+                if after_size == total + len(tail_bytes):
                     try:
                         new_count = _count_records(self.path)
                     except _COUNT_MAY_RAISE:

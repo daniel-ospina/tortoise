@@ -261,6 +261,24 @@ def _rollback_uncommitted_journal_event(log: Any, event_id: Any) -> bool:
 
                 f.seek(start)
                 _write_all(neutralized + b" " * (body_budget - len(neutralized)) + nl_bytes)
+                tail_prefix = b"\n" if (spans and not spans[-1][2]) else b""
+                tail_bytes = (
+                    tail_prefix
+                    + json.dumps(
+                        {"type": "FencedWriteAborted", "aborted_event_id": target_id},
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    ).encode("utf-8")
+                    + b"\n"
+                )
+                with io.FileIO(path, mode="ab") as af:
+                    view = memoryview(tail_bytes)
+                    written = 0
+                    while written < len(view):
+                        n = af.write(view[written:])
+                        if not n:
+                            raise OSError("short write during journal rollback tail append")
+                        written += n
                 os.fsync(f.fileno())
                 for attr in ("_line_count", "_cached_seq"):
                     if hasattr(log, attr):
@@ -276,7 +294,9 @@ def _rollback_uncommitted_journal_event(log: Any, event_id: Any) -> bool:
             for idx in range(len(items) - 1, -1, -1):
                 item = items[idx]
                 if isinstance(item, Mapping) and str(item.get("event_id") or "") == target_id:
-                    items[idx] = {"type": "FencedWriteAborted", "aborted_event_id": target_id}
+                    tombstone = {"type": "FencedWriteAborted", "aborted_event_id": target_id}
+                    items[idx] = tombstone
+                    items.append(dict(tombstone))
                     return True
     return False
 _CACHE_FOLD_OBSERVER: ContextVar[Callable[[dict], None] | None] = ContextVar(

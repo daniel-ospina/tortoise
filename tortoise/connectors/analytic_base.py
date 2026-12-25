@@ -2303,7 +2303,7 @@ class AnalyticFeedConnector:
             return None
         if len(live_list) == 1:
             single = live_list[0]
-            if reconcile_chain and isinstance(single.get("supersedesEventId"), str) and single["supersedesEventId"]:
+            if isinstance(single.get("supersedesEventId"), str) and single["supersedesEventId"]:
                 pred_id = single["supersedesEventId"]
                 pred_props = self._event_props_durable_by_id(pred_id, coordinate=coordinate)
                 if (
@@ -2320,22 +2320,25 @@ class AnalyticFeedConnector:
                             target_id=coordinate,
                             reason="ambiguous_live_readings",
                         )
-                    self._before_reconcile_chain(coordinate)
-                    if pred_sr > single_sr:
-                        self._fenced_update_event(
-                            str(single["id"]),
-                            coordinate=coordinate,
-                            fencing_rev=pred_sr,
-                            fencing_mode="retire_predecessor",
-                            successor_id=pred_id,
-                            operation="retire_stale_orphan_reading",
-                            props={
-                                "status": "retracted",
-                                "retractedReason": "stale_superseded_orphan",
-                            },
-                        )
+                    if reconcile_chain:
+                        self._before_reconcile_chain(coordinate)
+                        if pred_sr > single_sr:
+                            self._fenced_update_event(
+                                str(single["id"]),
+                                coordinate=coordinate,
+                                fencing_rev=pred_sr,
+                                fencing_mode="retire_predecessor",
+                                successor_id=pred_id,
+                                operation="retire_stale_orphan_reading",
+                                props={
+                                    "status": "retracted",
+                                    "retractedReason": "stale_superseded_orphan",
+                                },
+                            )
+                            return pred_props
+                        self._retire_predecessor_reading(pred_id, str(single["id"]))
+                    elif pred_sr > single_sr:
                         return pred_props
-                    self._retire_predecessor_reading(pred_id, str(single["id"]))
             return single
 
         if not hasattr(self.sdk, "_analytic_coord_events_snapshot"):
@@ -2561,15 +2564,44 @@ class AnalyticFeedConnector:
         self, old_event_id: str, new_event_id: str,
     ) -> None:
         new_props = self._event_props_durable_by_id(new_event_id)
-        coord = str((new_props or {}).get("snapshotCoordinate") or "")
+        if new_props is None or not self._is_event_live(new_props):
+            raise StaleSourceRevisionError(
+                f"retire_predecessor_missing_successor:{new_event_id}:{old_event_id}"
+            )
+        coord = str(new_props.get("snapshotCoordinate") or "").strip()
         old_props = self._event_props_durable_by_id(old_event_id, coordinate=coord)
+        if not coord:
+            coord = str((old_props or {}).get("snapshotCoordinate") or "").strip()
+        if (
+            old_props is not None
+            and coord
+            and str(old_props.get("snapshotCoordinate") or "").strip() not in ("", coord)
+        ):
+            raise StaleSourceRevisionError(
+                f"retire_predecessor_coordinate_mismatch:{old_event_id}:{coord}"
+            )
         old_sr = _effective_event_source_revision(old_props) if old_props is not None else 0
-        fencing_rev = _effective_event_source_revision(new_props) if new_props is not None else 0
+        fencing_rev = _effective_event_source_revision(new_props)
         if old_sr > 0 and fencing_rev <= old_sr:
             raise StaleSourceRevisionError(
                 f"stale_predecessor_retire:{fencing_rev}<={old_sr}:{old_event_id}"
             )
-        if coord and (fencing_rev > 0 or hasattr(self.sdk, "_fenced_update_event")):
+        if hasattr(self.sdk, "_fenced_update_event"):
+            if not coord:
+                raise StaleSourceRevisionError(
+                    f"retire_predecessor_missing_coordinate:{new_event_id}:{old_event_id}"
+                )
+            self._fenced_update_event(
+                old_event_id,
+                coordinate=coord,
+                fencing_rev=fencing_rev,
+                fencing_mode="retire_predecessor",
+                successor_id=new_event_id,
+                operation="retire_predecessor_reading",
+                props={"status": "superseded", "supersededBy": new_event_id},
+            )
+            return
+        if coord and fencing_rev > 0:
             self._fenced_update_event(
                 old_event_id,
                 coordinate=coord,

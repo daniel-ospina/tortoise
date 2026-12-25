@@ -28411,6 +28411,79 @@ class FalkorProjection(
             write = bool(state or not _managed)
             matched = 0
             for match_prop in match_props:
+                if label == "Event" and write:
+                    _cur_r = self.g.ro_query(
+                        f"MATCH (n:Event {{{match_prop}:$id}}) RETURN properties(n) LIMIT 1",
+                        params={"id": rid},
+                    )
+                    if not _cur_r.result_set:
+                        continue
+                    _cur_raw = _cur_r.result_set[0][0] if _cur_r.result_set[0] else None
+                    _cur_props = dict(_cur_raw) if isinstance(_cur_raw, Mapping) else {}
+                    _mono_obs_keys = ("observedAt", "lastVerifiedObservedAt", "retractedObservedAt")
+                    _mono_rev_keys = ("sourceRevision", "lastVerifiedSourceRevision")
+                    _mono_run_keys = ("snapshotRunId", "retractedByRunId")
+                    if any(_k in state for _k in (*_mono_obs_keys, *_mono_rev_keys, *_mono_run_keys)):
+                        from tortoise.connectors.analytic_base import (
+                            AnalyticFeedConnector,
+                            _effective_event_source_revision,
+                            _parse_run_source_revision,
+                        )
+                        from tortoise.live import is_terminal_status
+
+                        _cur_eff = _effective_event_source_revision(_cur_props)
+                        _in_eff = _effective_event_source_revision(state)
+                        _cur_term = bool(
+                            is_terminal_status(
+                                _cur_props.get("status"),
+                                bool(_cur_props.get("outdated")),
+                                is_closed=_cur_props.get("isClosed"),
+                                stage_slot=_cur_props.get("pipelineSlot"),
+                            )
+                            or _cur_props.get("supersededBy")
+                        )
+                        _in_term = bool(
+                            is_terminal_status(
+                                state.get("status"),
+                                bool(state.get("outdated")),
+                                is_closed=state.get("isClosed"),
+                                stage_slot=state.get("pipelineSlot"),
+                            )
+                            or state.get("supersededBy")
+                        )
+                        _eff_state = dict(state)
+                        for _ok in _mono_obs_keys:
+                            if _ok in _eff_state:
+                                _cur_dt = AnalyticFeedConnector._parse_iso_utc_opt(_cur_props.get(_ok))
+                                _in_dt = AnalyticFeedConnector._parse_iso_utc_opt(_eff_state[_ok])
+                                if _cur_dt is not None and (_in_dt is None or _cur_dt >= _in_dt):
+                                    _eff_state.pop(_ok, None)
+                        for _rk in _mono_rev_keys:
+                            if _rk in _eff_state:
+                                _cv = _cur_props.get(_rk)
+                                _iv = _eff_state[_rk]
+                                if (
+                                    isinstance(_cv, int)
+                                    and not isinstance(_cv, bool)
+                                    and isinstance(_iv, int)
+                                    and not isinstance(_iv, bool)
+                                    and _cv > 0
+                                    and _iv <= _cv
+                                ):
+                                    _eff_state.pop(_rk, None)
+                        for _run_k in ("snapshotRunId", "retractedByRunId"):
+                            if _run_k in _eff_state:
+                                _csr = _parse_run_source_revision(_cur_props.get(_run_k))
+                                _isr = _parse_run_source_revision(_eff_state[_run_k])
+                                if _csr > 0 and _isr < _csr:
+                                    _eff_state.pop(_run_k, None)
+                        if not _in_term and (_cur_term or (_cur_eff > 0 and _in_eff > 0 and _in_eff < _cur_eff)):
+                            _eff_state = {k: v for k, v in _eff_state.items() if k in _mono_obs_keys}
+                        state = _eff_state
+                        write = bool(state)
+                        if not write:
+                            matched = 1
+                            break
                 r = self.g.query(
                     f"MATCH (n:{label} {{{match_prop}:$id}}) "
                     + ("SET n += $s " if write else "") + "RETURN count(n)",

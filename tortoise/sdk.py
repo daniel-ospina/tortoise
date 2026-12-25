@@ -83940,6 +83940,8 @@ class TortoiseSDK:
             if _ex_props is not None:
                 _ex_eff = _effective_event_source_revision(_ex_props)
                 _ex_term = self._is_event_terminal_or_superseded(_ex_props)
+                if _f_coord and str(_ex_props.get("snapshotCoordinate") or "") != _f_coord:
+                    return ("rejected", None)
                 if _f_mode == "strict_lt" and (_ex_eff >= _f_rev_min or _ex_term):
                     return ("rejected", None)
                 if _f_mode == "retire_predecessor" and _ex_eff >= _f_rev_min:
@@ -83972,6 +83974,7 @@ class TortoiseSDK:
                     _match_and_guard = (
                         f"MATCH (n:{label} {{{match_prop}:$id}}) "
                         f"WHERE {_eff_rev_expr} < $__frev_min AND {_live_expr} AND coalesce(n.supersededBy, '') = '' "
+                        "AND ($__coord = '' OR coalesce(n.snapshotCoordinate, '') = $__coord) "
                         "OPTIONAL MATCH (other:Event) "
                         f"WHERE $__coord <> '' AND other.snapshotCoordinate = $__coord AND ({_other_rev_expr} >= $__frev_min) "
                         "WITH n, count(other) AS conflict_cnt "
@@ -83999,6 +84002,7 @@ class TortoiseSDK:
                     )
                 else:
                     _pred_live_expr = _terminal_excluded("pred.status")
+                    _newer_rev_expr = _cypher_effective_event_source_revision("newer")
                     _owner_clause = ""
                     if _exp_run_id is not None:
                         _q_params["__exp_run_id"] = str(_exp_run_id)
@@ -84006,6 +84010,7 @@ class TortoiseSDK:
                     _match_and_guard = (
                         f"MATCH (n:{label} {{{match_prop}:$id}}) "
                         f"WHERE {_eff_rev_expr} <= $__frev AND {_live_expr} AND coalesce(n.supersededBy, '') = '' "
+                        "AND ($__coord = '' OR coalesce(n.snapshotCoordinate, '') = $__coord) "
                         + _owner_clause
                         + "OPTIONAL MATCH (adopter:Event) "
                         "WHERE adopter.supersededBy = $id OR adopter.supersedesEventId = $id "
@@ -84016,7 +84021,10 @@ class TortoiseSDK:
                         "AND (pred.id = n.supersedesEventId OR pred.eventId = n.supersedesEventId) "
                         f"AND {_pred_live_expr} AND coalesce(pred.supersededBy, '') = '' "
                         "WITH n, adopted_cnt, count(pred) AS pred_live_cnt "
-                        "WHERE adopted_cnt = 0 AND (coalesce(n.supersedesEventId, '') = '' OR pred_live_cnt > 0) "
+                        "OPTIONAL MATCH (newer:Event) "
+                        f"WHERE $__coord <> '' AND newer.snapshotCoordinate = $__coord AND ({_newer_rev_expr} > $__frev) "
+                        "WITH n, adopted_cnt, pred_live_cnt, count(newer) AS newer_cnt "
+                        "WHERE adopted_cnt = 0 AND newer_cnt = 0 AND (coalesce(n.supersedesEventId, '') = '' OR pred_live_cnt > 0) "
                     )
             else:
                 if _f_mode == "strict_lt":
@@ -84028,6 +84036,7 @@ class TortoiseSDK:
                     if _exp_run_id is not None:
                         _q_params["__exp_run_id"] = str(_exp_run_id)
                         _guard_where += "AND coalesce(n.snapshotRunId, '') = $__exp_run_id "
+                _guard_where += "AND ($__coord = '' OR coalesce(n.snapshotCoordinate, '') = $__coord) "
                 _match_and_guard = f"MATCH (n:{label} {{{match_prop}:$id}}) " + _guard_where
             _set_clauses: list[str] = []
             if _base_lp:
@@ -84346,6 +84355,7 @@ class TortoiseSDK:
         coordinate: str,
         *,
         extra_event_ids: tuple[str, ...] = (),
+        adopter_of_event_id: str | None = None,
         pg_conn=None,
         pg_cur=None,
         pg_org_id: str | None = None,
@@ -84357,25 +84367,23 @@ class TortoiseSDK:
         from .connectors.analytic_base import _parse_run_source_revision
 
         extra_ids = [eid for eid in extra_event_ids if isinstance(eid, str) and eid]
-        if not coordinate and not extra_ids:
+        adopt_id = str(adopter_of_event_id).strip() if isinstance(adopter_of_event_id, str) and adopter_of_event_id.strip() else ""
+        if not coordinate and not extra_ids and not adopt_id:
             return []
         by_id: dict[str, dict] = {}
         proj = self._get_proj()
-        if coordinate and extra_ids:
-            cypher = (
-                "MATCH (e:Event) WHERE e.snapshotCoordinate = $coord "
-                "OR e.id IN $eids OR e.eventId IN $eids RETURN properties(e)"
-            )
-            params: dict = {"coord": coordinate, "eids": extra_ids}
-        elif extra_ids:
-            cypher = (
-                "MATCH (e:Event) WHERE e.id IN $eids OR e.eventId IN $eids "
-                "RETURN properties(e)"
-            )
-            params = {"eids": extra_ids}
-        else:
-            cypher = "MATCH (e:Event) WHERE e.snapshotCoordinate = $coord RETURN properties(e)"
-            params = {"coord": coordinate}
+        c_clauses: list[str] = []
+        params: dict = {}
+        if coordinate:
+            c_clauses.append("e.snapshotCoordinate = $coord")
+            params["coord"] = coordinate
+        if extra_ids:
+            c_clauses.append("(e.id IN $eids OR e.eventId IN $eids)")
+            params["eids"] = extra_ids
+        if adopt_id:
+            c_clauses.append("(e.supersededBy = $adopt_id OR e.supersedesEventId = $adopt_id)")
+            params["adopt_id"] = adopt_id
+        cypher = f"MATCH (e:Event) WHERE {' OR '.join(c_clauses)} RETURN properties(e)"
         rows = proj.g.ro_query(cypher, params=params).result_set
         for row in rows or ():
             if row and isinstance(row[0], Mapping):
@@ -84392,27 +84400,23 @@ class TortoiseSDK:
             org_id, graph_id = pg_scope
 
             def _fetch_pg_rows(cur) -> list:
-                if coordinate and extra_ids:
-                    cur.execute(
-                        "SELECT id, event_id, event_status, props FROM public.event "
-                        "WHERE org_id = %s AND graph_id = %s "
-                        "AND (props->>'snapshotCoordinate' = %s OR node_key = ANY(%s))",
-                        (org_id, graph_id, coordinate, extra_ids),
-                    )
-                elif extra_ids:
-                    cur.execute(
-                        "SELECT id, event_id, event_status, props FROM public.event "
-                        "WHERE org_id = %s AND graph_id = %s "
-                        "AND node_key = ANY(%s)",
-                        (org_id, graph_id, extra_ids),
-                    )
-                else:
-                    cur.execute(
-                        "SELECT id, event_id, event_status, props FROM public.event "
-                        "WHERE org_id = %s AND graph_id = %s "
-                        "AND props->>'snapshotCoordinate' = %s",
-                        (org_id, graph_id, coordinate),
-                    )
+                pg_clauses: list[str] = []
+                pg_params: list = [org_id, graph_id]
+                if coordinate:
+                    pg_clauses.append("props->>'snapshotCoordinate' = %s")
+                    pg_params.append(coordinate)
+                if extra_ids:
+                    pg_clauses.append("node_key = ANY(%s)")
+                    pg_params.append(extra_ids)
+                if adopt_id:
+                    pg_clauses.append("(props->>'supersededBy' = %s OR props->>'supersedesEventId' = %s)")
+                    pg_params.extend([adopt_id, adopt_id])
+                cur.execute(
+                    "SELECT id, event_id, event_status, props FROM public.event "
+                    "WHERE org_id = %s AND graph_id = %s "
+                    f"AND ({' OR '.join(pg_clauses)})",
+                    tuple(pg_params),
+                )
                 return list(cur.fetchall() or ())
 
             if pg_cur is not None:
@@ -85169,6 +85173,7 @@ class TortoiseSDK:
             events = self._analytic_coord_events_snapshot(
                 fencing_coordinate,
                 extra_event_ids=extra_ids,
+                adopter_of_event_id=(str(id) if fencing_mode == "compensate_orphan" else None),
                 pg_conn=pg_conn,
                 pg_cur=pg_cur,
                 pg_org_id=pg_org_id,
@@ -85189,6 +85194,10 @@ class TortoiseSDK:
                 if self._is_event_terminal_or_superseded(target):
                     raise StaleSourceRevisionError(
                         f"fenced_update_target_not_live:{id}:{fencing_coordinate}"
+                    )
+                if str(target.get("snapshotCoordinate") or "") != fencing_coordinate:
+                    raise StaleSourceRevisionError(
+                        f"fenced_update_coordinate_mismatch:{id}:{fencing_coordinate}"
                     )
                 coord_max = 0
                 for ev in events:
@@ -85244,6 +85253,10 @@ class TortoiseSDK:
                     raise StaleSourceRevisionError(
                         f"compensate_orphan_not_live:{id}:{fencing_coordinate}"
                     )
+                if str(target.get("snapshotCoordinate") or "") != fencing_coordinate:
+                    raise StaleSourceRevisionError(
+                        f"compensate_orphan_coordinate_mismatch:{id}:{fencing_coordinate}"
+                    )
                 if expected_snapshot_run_id is not None and str(target.get("snapshotRunId") or "") != str(expected_snapshot_run_id):
                     raise StaleSourceRevisionError(
                         f"compensate_orphan_owner_mismatch:{id}:{fencing_coordinate}"
@@ -85258,6 +85271,18 @@ class TortoiseSDK:
                         raise StaleSourceRevisionError(
                             f"compensate_orphan_already_adopted:{id}:{fencing_coordinate}"
                         )
+                max_coord_rev = max(
+                    (
+                        _effective_event_source_revision(ev)
+                        for ev in events
+                        if str(ev.get("snapshotCoordinate") or "") == fencing_coordinate
+                    ),
+                    default=0,
+                )
+                if max_coord_rev > fencing_revision:
+                    raise StaleSourceRevisionError(
+                        f"compensate_orphan_coord_superseded:{max_coord_rev}>{fencing_revision}:{id}"
+                    )
                 raw_pred_id = target.get("supersedesEventId")
                 pred_id = str(raw_pred_id).strip() if isinstance(raw_pred_id, str) and raw_pred_id.strip() else ""
                 if pred_id:
