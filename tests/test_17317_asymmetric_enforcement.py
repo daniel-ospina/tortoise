@@ -1660,3 +1660,18 @@ def test_remaining_session_graph_routes_respect_project_narrowing(monkeypatch):
     with pytest.raises(HTTPException) as excinfo5:
         asyncio.run(ha.import_org(ORG, req, user={"user_id": "u"}))
     assert excinfo5.value.status_code == 403
+
+
+def test_project_narrowing_seam_tolerates_missing_request():
+    from tortoise import hosted_api as ha
+
+    org = {"org_id": ORG, "key_id": "k", "legacy_full_access": True,
+           "scopes": [], "graph_id": None}
+    assert asyncio.run(ha._apply_project_narrowing_to_org(org, None)) is org
+
+
+def test_data_graph_name_ignores_falsy_graph_id_on_non_credential_dicts():
+    from tortoise import hosted_api as ha
+
+    name = ha._data_graph_name({"org_id": ORG, "graph_id": ""})
+    assert name == ORG

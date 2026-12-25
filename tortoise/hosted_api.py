@@ -2458,19 +2458,29 @@ def _data_graph_name(org: dict) -> str | None:
     """
     # #17317: a restricted credential may only name a graph its effective
     # policy can read or write. Fail closed (None) — every caller already maps
-    # None to a refusal and no caller widens onto the default.
-    from tortoise.key_permissions import can_read_graph, can_write_graph
-    _policy = _effective_policy_for_org(org)
-    if not (getattr(_policy, "read_mode", "none") == "all"
-            and getattr(_policy, "write_mode", "none") == "all"):
-        _target = _policy_data_target_id(org)
-        if _target is not None:
-            if not (can_read_graph(_policy, _target)
-                    or can_write_graph(_policy, _target)):
+    # None to a refusal and no caller widens onto the default. Hand-built /
+    # non-credential dicts (no credential fields at all) keep the pre-PR path.
+    _has_cred = (
+        "_effective_policy" in org
+        or org.get("key_id") is not None
+        or org.get("legacy_full_access") is not None
+        or org.get("scopes") is not None
+        or org.get("read_scope_mode") is not None
+        or org.get("read_graph_ids") is not None
+    )
+    if _has_cred:
+        from tortoise.key_permissions import can_read_graph, can_write_graph
+        _policy = _effective_policy_for_org(org)
+        if not (getattr(_policy, "read_mode", "none") == "all"
+                and getattr(_policy, "write_mode", "none") == "all"):
+            _target = _policy_data_target_id(org)
+            if _target is not None:
+                if not (can_read_graph(_policy, _target)
+                        or can_write_graph(_policy, _target)):
+                    return None
+            elif (getattr(_policy, "read_mode", "none") != "all"
+                  and getattr(_policy, "write_mode", "none") != "all"):
                 return None
-        elif (getattr(_policy, "read_mode", "none") != "all"
-              and getattr(_policy, "write_mode", "none") != "all"):
-            return None
     if org.get("graph_id"):
         name = org.get("graph_namespace") or None
         if name is None:
