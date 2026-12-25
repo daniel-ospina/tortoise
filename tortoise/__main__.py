@@ -11183,6 +11183,31 @@ def _cmd_session(args) -> int:
         # captures are being refused — a health check that refused to run there
         # would hide the state it exists to show.
         return _cmd_session_health()
+    if args.session_cmd == "capture":
+        _routing = _project_routing_for_capture()
+        if _routing is not None and getattr(_routing, "read_only", False):
+            print(_capture_skip_message(_routing), file=sys.stderr)
+            return 0
+    if args.session_cmd == "verify":
+        # A read-only project skips verify before the credential gate so the
+        # documented skipped report (and --json) still renders; resolve the
+        # same project cwd the fired hook would use so --dir is honoured.
+        try:
+            from pathlib import Path as _Path
+
+            from tortoise import session_verify as _sv
+            from tortoise.project_routing import load_project_routing
+            _home = _Path.home()
+            _root = _sv.resolve_install_root(
+                args.harness, home=_home,
+                install_dir=getattr(args, "dir", None))
+            _run_cwd = _sv._verify_project_cwd(
+                args.harness, _root, _Path.cwd(), _home)
+            _vrouting = load_project_routing(_run_cwd)
+        except Exception:
+            _vrouting = None
+        if _vrouting is not None and getattr(_vrouting, "read_only", False):
+            return _cmd_session_verify(args, "", "")
 
     # Transmitting-identity resolver (#2369 D1.2, #3660): this resolver runs
     # BEFORE dispatch, so the uploaders (`capture`) and the read-only
@@ -11206,6 +11231,7 @@ def _cmd_session(args) -> int:
         return 1
 
     if args.session_cmd == "capture":
+        args._config = _config
         return _cmd_session_capture(args, api_key, api_url)
     elif args.session_cmd == "probe":
         return _cmd_session_probe(args, api_key, api_url)
@@ -11355,7 +11381,214 @@ def _bounded_error_body(body: str) -> str:
     return body[:_ERROR_BODY_CHARS]
 
 
-def _session_post(api_key: str, api_url: str):
+def _project_routing_for_capture():
+    """#17320: load `.tortoise.json` for capture routing (secret-less)."""
+    try:
+        from pathlib import Path
+
+        from tortoise.project_routing import load_project_routing
+        return load_project_routing(Path.cwd())
+    except Exception:
+        return None
+
+
+def _capture_skip_message(routing) -> str:
+    path = getattr(routing, "path", ".tortoise.json")
+    return (f"capture skipped: {path} sets write_graph to null "
+            "(read-only project; no transcript captured or spooled)")
+
+
+_DEFAULT_CAPTURE_API_URL = "https://api.premiselabs.co"
+
+
+def _capture_spool_endpoint(api_url: str | None = None) -> str:
+    if isinstance(api_url, str) and api_url.strip():
+        return api_url.strip().rstrip("/")
+    try:
+        _p, _c, _k, resolved = _resolve_transmit_config()
+        if isinstance(resolved, str) and resolved.strip():
+            return resolved.strip().rstrip("/")
+    except Exception:
+        pass
+    import os
+    env_url = os.environ.get("TORTOISE_API_URL", "").strip()
+    if env_url:
+        return env_url.rstrip("/")
+    return _DEFAULT_CAPTURE_API_URL
+
+
+def _config_org_id(config: dict | None) -> str | None:
+    """The org declared by the SAME config record that supplied the key.
+
+    Never a separate credential-store hint: that org can drift from the key and
+    must not authorize a credential for a destination it does not own.
+    """
+    if isinstance(config, dict):
+        raw_org = config.get("org_id")
+        if isinstance(raw_org, str) and raw_org.strip():
+            return raw_org.strip()
+    return None
+
+
+def _capture_destination_for(routing, api_url: str | None = None,
+                            config: dict | None = None):
+    try:
+        from tortoise.capture_spool import normalize_destination
+        routing_org = getattr(routing, "org", None) if routing is not None else None
+        org_id = routing_org
+        if not org_id:
+            # Fall back to the credential's own org so the destination is
+            # org-bound even when `.tortoise.json` omits `org` (#17320). It is
+            # identity only — not asserted to the server as `X-Tortoise-Org`:
+            # the store org can drift from its key (#17410 review).
+            if config is None:
+                try:
+                    _p, config, _k, _u = _resolve_transmit_config()
+                except Exception:
+                    config = None
+            org_id = _config_org_id(config)
+        return normalize_destination({
+            "endpoint": _capture_spool_endpoint(api_url),
+            "org_id": org_id,
+            "org_asserted": bool(routing_org),
+            "graph_id": ((getattr(routing, "write_graph", None)
+                          if getattr(routing, "write_graph_present", False)
+                          else None) if routing is not None else None),
+        })
+    except Exception:
+        return None
+
+
+def _destination_headers(org_id: str | None, graph_id: str | None) -> dict[str, str]:
+    headers: dict[str, str] = {}
+    for name, value in (("X-Tortoise-Org", org_id),
+                        ("X-Tortoise-Write-Graph", graph_id)):
+        if isinstance(value, str) and value.strip():
+            clean = value.strip()
+            if all(0x20 <= ord(ch) <= 0x7E for ch in clean) and "," not in clean:
+                headers[name] = clean
+    return headers
+
+
+def _destination_headers_for(destination) -> dict[str, str]:
+    """Project-routing headers for one frozen destination.
+
+    `X-Tortoise-Org` is a PROJECT assertion (`.tortoise.json`), so a
+    destination whose org was only inferred from the credential store is never
+    sent as one: the server already knows the credential's org, and repeating a
+    drifted store org makes every capture a permanent 403 (#17410 review).
+    """
+    if not isinstance(destination, dict):
+        return {}
+    org_id = (destination.get("org_id")
+              if destination.get("org_asserted") is not False else None)
+    return _destination_headers(org_id, destination.get("graph_id"))
+
+
+def _resolve_destination_credential(destination, *, default_api_key: str | None = None,
+                                    default_api_url: str | None = None,
+                                    config: dict | None = None,
+                                    current_org: str | None = None) -> str | None:
+    """Resolve a credential for ONE frozen spool destination (#17320).
+
+    Never reuses the default key for a different endpoint/org. When the config
+    carries no org, a default key is scoped to the current repo's routing org.
+    """
+    try:
+        from tortoise.capture_spool import normalize_destination
+        dest = normalize_destination(destination)
+    except Exception:
+        dest = None
+    if dest is None:
+        return None
+    endpoint = dest["endpoint"]
+    org_id = dest.get("org_id")
+    cfg_org = _config_org_id(config)
+    endpoint_matches = bool(default_api_url) and _same_endpoint(
+        endpoint, default_api_url) is True
+    configured_endpoint = (
+        default_api_url.strip()
+        if isinstance(default_api_url, str) and default_api_url.strip()
+        else _DEFAULT_CAPTURE_API_URL
+    )
+    endpoint_trusted = _same_endpoint(endpoint, configured_endpoint) is True
+    inferred_org = (isinstance(destination, dict)
+                    and destination.get("org_asserted") is False)
+    frozen_fp = (destination.get("_credential_fingerprint")
+                 if isinstance(destination, dict) else None)
+
+    def _fingerprint_allows(candidate: str) -> bool:
+        if not inferred_org:
+            return True
+        if not isinstance(frozen_fp, str) or not frozen_fp:
+            return False
+        from tortoise.capture_spool import key_fingerprint
+        return key_fingerprint(candidate) == frozen_fp
+
+    if org_id and endpoint_trusted:
+        # The credential-command config carries no endpoint of its own: trust
+        # it only for the configured endpoint. An explicit `orgs[org]` entry is
+        # org-scoped; the top-level command serves only cfg_org (same config
+        # record); a repo-supplied routing org never authorizes it.
+        try:
+            from tortoise import credential_store
+            cmd_cfg = credential_store.load_credential_command_config()
+            orgs = cmd_cfg.get("orgs") if isinstance(cmd_cfg, dict) else None
+            org_entry = orgs.get(org_id) if isinstance(orgs, dict) else None
+            if isinstance(org_entry, list) or org_id == cfg_org:
+                secret = credential_store.resolve_credential_command(org_id)
+                if (isinstance(secret, str) and secret.strip()
+                        and _fingerprint_allows(secret.strip())):
+                    return secret.strip()
+        except Exception:
+            pass
+    if default_api_key and endpoint_matches:
+        if not _fingerprint_allows(default_api_key):
+            return None
+        if org_id is None:
+            # An org-unbound destination has no org proof: a credential-bound
+            # one replays only under the SAME credential; a fingerprint-less
+            # one was captured before any credential and is adopted by the
+            # first credential that resolves for the endpoint.
+            from tortoise.capture_spool import key_fingerprint
+            frozen_fp = (destination.get("_credential_fingerprint")
+                         if isinstance(destination, dict) else None)
+            if not frozen_fp:
+                return default_api_key
+            if cfg_org is not None or current_org is not None:
+                return None
+            if frozen_fp == key_fingerprint(default_api_key):
+                return default_api_key
+            return None
+        if cfg_org is not None:
+            if org_id == cfg_org:
+                return default_api_key
+        elif current_org is not None and org_id == current_org:
+            return default_api_key
+    return None
+
+
+def _spool_has_destination_entries(root) -> bool:
+    try:
+        from tortoise.capture_spool import _meta_destination, list_spool_metas
+        metas, _discards = list_spool_metas(root, repair=False)
+        return any(_meta_destination(m) is not None for m in metas)
+    except Exception:
+        return False
+
+
+def _session_post_for_destination(credential: str, destination: dict):
+    headers = _destination_headers_for(destination)
+    org_id = headers.get("X-Tortoise-Org")
+    graph_id = headers.get("X-Tortoise-Write-Graph")
+    if org_id is None and graph_id is None:
+        return _session_post(credential, destination["endpoint"])
+    return _session_post(credential, destination["endpoint"],
+                         org_id=org_id, graph_id=graph_id)
+
+
+def _session_post(api_key: str, api_url: str, *, org_id: str | None = None,
+                  graph_id: str | None = None):
     """Build the POST callable the capture spool replays through (#3963).
 
     Returns a ``handle(payload) -> PostOutcome`` so the spool never knows the
@@ -11425,9 +11658,11 @@ def _session_post(api_key: str, api_url: str):
             )
             from tortoise.session_verify import session_detail
 
+            _route_headers = _destination_headers(org_id, graph_id)
             verdict = confirm_capture(
                 session_detail, api_url, api_key,
-                str(payload.get("session_id") or ""), turns)
+                str(payload.get("session_id") or ""), turns,
+                headers=_route_headers or None)
             if verdict in (FILED, PENDING, UNEXTRACTED):
                 # The spool's contract is TURN DURABILITY, so a confirmed
                 # capture terminalises on any of these three verdicts —
@@ -11469,13 +11704,15 @@ def _session_post(api_key: str, api_url: str):
 
         try:
             data = _json.dumps(payload).encode("utf-8")
+            _headers = {
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            }
+            _headers.update(_destination_headers(org_id, graph_id))
             req = Request(
                 f"{api_url}/v1/sessions",
                 data=data,
-                headers={
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json",
-                },
+                headers=_headers,
                 method="POST",
             )
             with urlopen(req, timeout=30) as resp:
@@ -11551,7 +11788,9 @@ def _local_session_id(transcript_path) -> str:
     return f"{path.stem[:240]}-{digest}"
 
 
-def _spool_transcript(args) -> dict:
+def _spool_transcript(args, api_url: str | None = None,
+                      config: dict | None = None,
+                      api_key: str | None = None) -> dict:
     """Parse a transcript and SPOOL it durably — no network (#3963).
 
     Shared by ``session capture`` (spool then file) and ``session spool`` (the
@@ -11572,6 +11811,26 @@ def _spool_transcript(args) -> dict:
     from tortoise.ids import session_id_or_absent
     from tortoise.session_attribution import derive_machine_id, sanitize_attribution_field
 
+    _routing = _project_routing_for_capture()
+    if _routing is not None and getattr(_routing, "read_only", False):
+        print(_capture_skip_message(_routing), file=_sys.stderr)
+        return {"rc": 0, "skipped": True}
+    _cfg = config
+    if _cfg is None:
+        try:
+            _p, _cfg, _k, _u = _resolve_transmit_config()
+        except Exception:
+            _cfg = None
+    _destination = _capture_destination_for(_routing, api_url, config=_cfg)
+    _credential_fp = None
+    if _destination is not None:
+        from tortoise.capture_spool import key_fingerprint
+        _key = api_key or (_cfg.get("api_key") if isinstance(_cfg, dict) else None)
+        _credential_fp = key_fingerprint(_key if isinstance(_key, str) else None)
+        if _destination.get("org_id") is None and _credential_fp is None:
+            # Neither org nor credential known: do not freeze an unproven
+            # destination, so a later configured snapshot can bind it.
+            _destination = None
     transcript_path = Path(args.file)
     # NO `transcript_path.exists()` pre-check: `Path.exists()` RAISES
     # `PermissionError` when a parent directory lacks traverse permission (the
@@ -11678,6 +11937,8 @@ def _spool_transcript(args) -> dict:
         machine_id=machine_id,
         model=model,
         harness=harness,
+        destination=_destination,
+        credential_fingerprint=_credential_fp,
         # #3516 §B: BOTH callers of this helper are the HOOK/CLI leg —
         # `session capture` (the SessionEnd hook) and `session spool` (the
         # per-turn hook) — so they claim the 'hook' lane. Backfill/import takes
@@ -11703,10 +11964,12 @@ def _spool_transcript(args) -> dict:
         "harness": harness,
         "source": transcript_path.stem,
         "written": written,
+        "destination": _destination,
     }
 
 
-def _cmd_session_capture(args, api_key: str, api_url: str) -> int:
+def _cmd_session_capture(args, api_key: str, api_url: str, *,
+                         config: dict | None = None) -> int:
     """Read a transcript, SPOOL it durably, then attempt the filing (#3963).
 
     The spool write happens BEFORE the network call, so a cancelled SessionEnd
@@ -11715,6 +11978,11 @@ def _cmd_session_capture(args, api_key: str, api_url: str) -> int:
     ``tortoise session drain`` files them at the next opportunity.
     """
     import sys as _sys
+
+    _routing_direct = _project_routing_for_capture()
+    if _routing_direct is not None and getattr(_routing_direct, "read_only", False):
+        print(_capture_skip_message(_routing_direct), file=_sys.stderr)
+        return 0
 
     # #3615: capture is a DATA-SHARING act, not an authentication act. The
     # Bearer credential (api_key, already resolved by the caller) authenticates
@@ -11755,7 +12023,11 @@ def _cmd_session_capture(args, api_key: str, api_url: str) -> int:
         print(f"capture declined — {CAPTURE_DECLINED_HINT}", file=_sys.stderr)
         return 1
 
-    prep = _spool_transcript(args)
+    if config is None:
+        config = getattr(args, "_config", None)
+    prep = _spool_transcript(args, api_url, config=config, api_key=api_key)
+    if prep.get("skipped"):
+        return 0
     if prep["rc"] != 0:
         return prep["rc"]
     root = prep["root"]
@@ -11788,7 +12060,31 @@ def _cmd_session_capture(args, api_key: str, api_url: str) -> int:
             return 0
         return 1
 
-    summary = flush_spool(root, _session_post(api_key, api_url), only_session_id=session_id)
+    from tortoise.capture_spool import _meta_destination
+    _frozen_meta = read_spool_meta(root, session_id) or {}
+    _dest = _meta_destination(_frozen_meta) or prep.get("destination")
+    if _dest:
+        _dest_fp = _frozen_meta.get("credential_fingerprint")
+        if (isinstance(_dest_fp, str) and _dest_fp
+                and (_dest.get("org_id") is None
+                     or _dest.get("org_asserted") is False)):
+            _dest = {**_dest, "_credential_fingerprint": _dest_fp}
+        _dest_current_routing = _project_routing_for_capture()
+        _dest_key = _resolve_destination_credential(
+            _dest, default_api_key=api_key, default_api_url=api_url,
+            config=config,
+            current_org=getattr(_dest_current_routing, "org", None))
+        if _dest_key is None:
+            print(f"capture deferred: session {session_id} is spooled for "
+                  f"{_dest.get('org_id') or 'its org'} / "
+                  f"{_dest.get('graph_id') or 'default graph'} but no credential "
+                  "resolves for that destination", file=_sys.stderr)
+            print(f"Spooled session: {session_id}")
+            return 0
+        _post = _session_post_for_destination(_dest_key, _dest)
+    else:
+        _post = _session_post(api_key, api_url)
+    summary = flush_spool(root, _post, only_session_id=session_id)
     for d in summary.discarded:
         print(f"capture discarded ({d['reason']}): {d['detail']}", file=_sys.stderr)
     outcome = summary.outcomes.get(session_id)
@@ -12004,6 +12300,9 @@ def _cmd_session_capture(args, api_key: str, api_url: str) -> int:
     return 0
 
 
+_PENDING_DRAIN_CONFIG: dict | None = None
+
+
 def _cmd_session_drain_best_effort(args) -> int:
     """Resolve config for the drain and ALWAYS return 0 (#3963).
 
@@ -12020,15 +12319,26 @@ def _cmd_session_drain_best_effort(args) -> int:
     # with a traceback. The drain is backgrounded from SessionStart: whatever
     # goes wrong, its contract is exit 0 with the reason on stderr.
     try:
+        from tortoise.capture_spool import spool_dir
+
         _cfg_path, _config, api_key, api_url = _resolve_transmit_config()
-        if api_key is None:
+        _drain_routing = _project_routing_for_capture()
+        if _drain_routing is not None and getattr(_drain_routing, "read_only", False):
+            print(_capture_skip_message(_drain_routing), file=_sys.stderr)
+            return 0
+        if api_key is None and not _spool_has_destination_entries(spool_dir()):
             print("spool drain: no user-global .tortoise config — nothing to file "
                   "(a repo-local ./.tortoise never chooses the upload host, "
                   "#3660)", file=_sys.stderr)
             return 0
-        return _cmd_session_drain(api_key, api_url,
-                                  getattr(args, "exclude_session_id", None),
-                                  getattr(args, "retry_terminal", False))
+        global _PENDING_DRAIN_CONFIG
+        _PENDING_DRAIN_CONFIG = _config
+        try:
+            return _cmd_session_drain(api_key, api_url,
+                                      getattr(args, "exclude_session_id", None),
+                                      getattr(args, "retry_terminal", False))
+        finally:
+            _PENDING_DRAIN_CONFIG = None
     except Exception as e:
         print(f"spool drain: nothing filed — {e}", file=_sys.stderr)
         return 0
@@ -12307,9 +12617,10 @@ def _record_drain_deferrals(root, summary) -> None:
         return
 
 
-def _cmd_session_drain(api_key: str, api_url: str,
+def _cmd_session_drain(api_key: str | None, api_url: str | None,
                        exclude_session_id: str | None = None,
-                       retry_terminal: bool = False) -> int:
+                       retry_terminal: bool = False,
+                       *, config: dict | None = None) -> int:
     """Replay every spooled session that has not been filed (#3963).
 
     This is the "next opportunity" the SessionStart hook wires in: an
@@ -12332,6 +12643,9 @@ def _cmd_session_drain(api_key: str, api_url: str,
     supported exit; it is a no-op when no entry is terminal.
     """
     import sys as _sys
+
+    if config is None:
+        config = _PENDING_DRAIN_CONFIG
 
     # #3615: the drain is a TRANSMISSION primitive (it POSTs spooled turns), so
     # it carries the same consent gate as `session capture` / `sessions
@@ -12359,6 +12673,11 @@ def _cmd_session_drain(api_key: str, api_url: str,
               file=_sys.stderr)
         return 0
 
+    _routing = _project_routing_for_capture()
+    if _routing is not None and getattr(_routing, "read_only", False):
+        print(_capture_skip_message(_routing), file=_sys.stderr)
+        return 0
+
     root = spool_dir()
     if retry_terminal:
         # #7708 follow-up: the ONE supported exit from `terminal_failure`. The
@@ -12368,8 +12687,36 @@ def _cmd_session_drain(api_key: str, api_url: str,
         print(f"spool drain: cleared terminal state on {cleared} "
               f"entr{'y' if cleared == 1 else 'ies'} — retrying",
               file=_sys.stderr)
-    summary = flush_spool(root, _session_post(api_key, api_url),
-                          exclude_session_id=exclude_session_id)
+    _dest_cache: dict = {}
+
+    def _destination_resolver(destination: dict):
+        try:
+            from tortoise.capture_spool import destination_key
+            base_key = destination_key(destination)
+            fp = (destination.get("_credential_fingerprint")
+                  if isinstance(destination, dict) else None)
+            asserted = (destination.get("org_asserted") is not False
+                        if isinstance(destination, dict) else True)
+            key = (base_key, asserted, fp) if base_key is not None else None
+        except Exception:
+            key = None
+        if key is not None and key in _dest_cache:
+            return _dest_cache[key]
+        cred = _resolve_destination_credential(
+            destination, default_api_key=api_key,
+            default_api_url=api_url, config=config,
+            current_org=getattr(_routing, "org", None))
+        post_fn = None
+        if cred is not None:
+            post_fn = _session_post_for_destination(cred, destination)
+        if key is not None:
+            _dest_cache[key] = post_fn
+        return post_fn
+
+    summary = flush_spool(
+        root, _session_post(api_key or "", api_url or ""),
+        exclude_session_id=exclude_session_id,
+        destination_resolver=_destination_resolver)
     # #14350 (D1): the two states that are NOT a failure of any entry, printed
     # even when nothing else happened — a pass that refused to run, and a pass the
     # box's own capacity stopped, are exactly the cases where a silent drain reads
@@ -12391,6 +12738,19 @@ def _cmd_session_drain(api_key: str, api_url: str,
         print("spool drain: this pass no longer held the drain claim (a peer took "
               "it over) — stopping rather than draining twice",
               file=_sys.stderr)
+    if summary.held_unresolved_destination:
+        print(f"spool drain: held {summary.held_unresolved_destination} legacy "
+              "spool entr"
+              f"{'y' if summary.held_unresolved_destination == 1 else 'ies'} "
+              "with no frozen destination metadata — NOT replayed to the current "
+              "repo's target (capture will retry once their destination is known)",
+              file=_sys.stderr)
+    if summary.held_unresolved_credential:
+        print(f"spool drain: held {summary.held_unresolved_credential} "
+              "destination-bound spool entr"
+              f"{'y' if summary.held_unresolved_credential == 1 else 'ies'} "
+              "whose destination has no resolvable credential — NOT sent with "
+              "the current repo's credential", file=_sys.stderr)
     if summary.capacity is not None and summary.capacity_stopped:
         # ⛔ `capacity_stopped`, not just `capacity`: a pass that was refused once
         # and then FILED everything has nothing to report — saying "pass ended"
@@ -12476,7 +12836,8 @@ def _cmd_session_drain(api_key: str, api_url: str,
         print(f"spool refusal: {r['session_id']} — {r['detail']}",
               file=_sys.stderr)
     if summary.attempted or summary.discarded or summary.probe_refusals \
-            or summary.held_by_backoff or summary.terminal:
+            or summary.held_by_backoff or summary.terminal \
+            or summary.held_unresolved_destination or summary.held_unresolved_credential:
         print(
             f"spool drain: filed {summary.filed}, deferred {summary.deferred} "
             # #14700: WHICH refusal — `deferred N` alone counted refusals without
@@ -12524,16 +12885,31 @@ def _cmd_session_drain(api_key: str, api_url: str,
     # drainer), and bounded (`MAX_RECORDS_PER_RUN`) so a 61,997-record backlog is
     # worked down over passes instead of fired at the API in one go. Never fatal
     # to this command's exit-0 contract.
+    if not api_key:
+        # session-events carries no destination metadata and cannot be routed
+        # per destination; with no default key, leave it for a drain that has one.
+        return 0
     try:
         from tortoise.session_events_drain import (
             drain_session_events,
             format_progress,
         )
 
-        events = drain_session_events(
-            _session_post(api_key, api_url),
-            exclude_session_id=exclude_session_id,
-        )
+        if _routing is not None and (
+                getattr(_routing, "read_only", False)
+                or getattr(_routing, "org", None)
+                or getattr(_routing, "write_graph_present", False)):
+            # Session-events day-files are global across projects and carry no
+            # per-project destination: hold them on a routed project instead of
+            # filing another project's records under this project's target.
+            events = {"status": "held",
+                      "detail": ("session-events records are destination-less; "
+                                 "held on a project-routed drain")}
+        else:
+            events = drain_session_events(
+                _session_post(api_key, api_url),
+                exclude_session_id=exclude_session_id,
+            )
         # Print whenever ANYTHING is worth saying — including the states that
         # produce no progress at all (an unreadable day, an unwritable
         # dead-letter substrate, a cursor that could not be written, a record
@@ -12566,6 +12942,8 @@ def _cmd_session_spool(args) -> int:
     import sys as _sys
 
     prep = _spool_transcript(args)
+    if prep.get("skipped"):
+        return 0
     if prep["rc"] != 0:
         # Nothing usable in this snapshot — the next turn re-spools the same
         # (growing) conversation, so this is not a loss.
@@ -13835,6 +14213,11 @@ def _cmd_sessions_import(args) -> int:
         print(f"import declined — {CAPTURE_DECLINED_HINT}", file=_sys.stderr)
         return 1
 
+    _routing_import = _project_routing_for_capture()
+    if _routing_import is not None and getattr(_routing_import, "read_only", False):
+        print(_capture_skip_message(_routing_import), file=_sys.stderr)
+        return 0
+
     file_path = Path(args.file)
     # CLI alias: --harness desktop ⇒ wire harness claude-desktop (canonical
     # SessionRequest Literal member — receipt key session_capture_receipt_
@@ -13961,6 +14344,8 @@ def _cmd_sessions_import(args) -> int:
                               session_id=session_id)
         return 1
 
+    _destination_import = _capture_destination_for(_routing_import, config=_config)
+
     def _spool_if_retryable(status: int | None, detail: str) -> None:
         """Park the turns in the DURABLE SPOOL unless the refusal is TERMINAL.
 
@@ -13998,7 +14383,7 @@ def _cmd_sessions_import(args) -> int:
                 Snapshot,
                 _backoff_ms,
                 _terminal_marker,
-                capture_key,
+                key_fingerprint,
                 read_spool_meta,
                 refusal_label,
                 spool_dir,
@@ -14033,6 +14418,9 @@ def _cmd_sessions_import(args) -> int:
                 # attribute; `session capture` derives it from its own arg.
                 model=None,
                 harness=harness,
+                destination=_destination_import,
+                credential_fingerprint=(key_fingerprint(api_key)
+                                        if api_key else None),
             ))
             for d in spooled.get("discards", []):
                 print(f"spool discard ({d['reason']}): {d['detail']}",
@@ -14043,7 +14431,7 @@ def _cmd_sessions_import(args) -> int:
             # SKIPPED by the next drain, so promising a filing would be false.
             meta = read_spool_meta(root, session_id) or {}
             already_filed = bool(meta.get("filed_key")) and \
-                meta.get("filed_key") == capture_key(session_id, spool_turns)
+                meta.get("filed_key") == meta.get("capture_key")
             if _terminal_marker(meta) is not None:
                 # #7708: a previous permanent refusal is terminal and the entry
                 # is KEPT but never retried, so telling the operator to run a
@@ -14138,8 +14526,10 @@ def _cmd_sessions_import(args) -> int:
 
             if not may_mint_local_receipt(status, detail):
                 return False
+            _imp_headers = _destination_headers_for(_destination_import)
             if confirm_capture(session_detail, api_url, api_key,
-                               session_id, turns) != FILED:
+                               session_id, turns,
+                               headers=_imp_headers or None) != FILED:
                 return False
             receipt.parent.mkdir(parents=True, exist_ok=True)
             receipt.write_text(_json.dumps({
@@ -14175,11 +14565,13 @@ def _cmd_sessions_import(args) -> int:
                "source": file_path.stem, "conversation": turns}
     try:
         data = _json.dumps(payload).encode("utf-8")
+        _imp_post_headers = {"Authorization": f"Bearer {api_key}",
+                             "Content-Type": "application/json"}
+        _imp_post_headers.update(_destination_headers_for(_destination_import))
         req = Request(
             f"{api_url}/v1/sessions",
             data=data,
-            headers={"Authorization": f"Bearer {api_key}",
-                     "Content-Type": "application/json"},
+            headers=_imp_post_headers,
             method="POST",
         )
         with urlopen(req, timeout=60) as resp:
@@ -14440,6 +14832,27 @@ def _session_extraction_display(val) -> str:
     return status
 
 
+def _session_read_headers(api_key: str) -> dict[str, str]:
+    """Headers for session READ routes: project org + write-graph target."""
+    headers = {"Authorization": f"Bearer {api_key}"}
+    try:
+        routing = _project_routing_for_capture()
+    except Exception:
+        routing = None
+    if routing is None:
+        return headers
+    try:
+        from tortoise.project_routing import project_routing_headers
+        route_headers = project_routing_headers(routing)
+    except Exception:
+        route_headers = {}
+    route_headers.pop("X-Tortoise-Read-Graphs", None)
+    if getattr(routing, "read_only", False):
+        route_headers.pop("X-Tortoise-Write-Graph", None)
+    headers.update(route_headers)
+    return headers
+
+
 def _cmd_session_list(api_key: str, api_url: str) -> int:
     """GET /v1/sessions — list all sessions."""
     import json as _json, sys as _sys  # noqa: E401, I001
@@ -14449,7 +14862,7 @@ def _cmd_session_list(api_key: str, api_url: str) -> int:
     try:
         req = Request(
             f"{api_url}/v1/sessions",
-            headers={"Authorization": f"Bearer {api_key}"},
+            headers=_session_read_headers(api_key),
         )
         with urlopen(req, timeout=10) as resp:
             data = _json.loads(resp.read())
@@ -14487,7 +14900,7 @@ def _cmd_session_view(args, api_key: str, api_url: str) -> int:
     try:
         req = Request(
             f"{api_url}/v1/sessions/{session_id}",
-            headers={"Authorization": f"Bearer {api_key}"},
+            headers=_session_read_headers(api_key),
         )
         with urlopen(req, timeout=10) as resp:
             data = _json.loads(resp.read())
@@ -21064,14 +21477,21 @@ def _cmd_store_sync(args) -> int:
 
     from tortoise.store_sync import main as _store_sync_main
 
+    _store_routing = _project_routing_for_capture()
+    if _store_routing is not None and getattr(_store_routing, "read_only", False):
+        import sys as _sys
+        print(_capture_skip_message(_store_routing), file=_sys.stderr)
+
     api_key = None
     api_url = None
+    config = None
     with contextlib.suppress(Exception):
         # A corrupt OR UNREADABLE config must not make the sweep a no-op: the
         # spool leg then reports `no_credential` and the log leg still runs.
-        _cfg_path, _config, api_key, api_url = _resolve_transmit_config()
+        _cfg_path, config, api_key, api_url = _resolve_transmit_config()
     args.api_key = api_key
     args.api_url = api_url
+    args.config = config
     return _store_sync_main(args)
 
 

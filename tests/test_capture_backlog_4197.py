@@ -1033,6 +1033,7 @@ def test_a_drain_delivered_store_only_session_is_recorded(places, capsys,
     from tortoise.capture_spool import (
         PostOutcome,
         Snapshot,
+        key_fingerprint,
         spool_dir,
         write_spool_entry,
     )
@@ -1045,7 +1046,8 @@ def test_a_drain_delivered_store_only_session_is_recorded(places, capsys,
              {"role": "assistant", "content": "stored reply"}]
     write_spool_entry(spool_dir(), Snapshot(
         session_id="s_drained", turns=turns, source="t", machine_id="m",
-        harness="claude"))
+        harness="claude", destination={"endpoint": "https://legit.example.com", "org_id": None, "graph_id": None},
+        credential_fingerprint=key_fingerprint("tt_test")))
 
     monkeypatch.setattr(
         main, "_session_post",
@@ -1230,7 +1232,13 @@ def test_a_degraded_drain_is_recorded(places, capsys, tmp_path, monkeypatch):
     MUTATION THAT REDS THIS: narrow `_record_drain_deferrals` back to the two
     store-only modes.
     """
-    from tortoise.capture_spool import PostOutcome, Snapshot, spool_dir, write_spool_entry
+    from tortoise.capture_spool import (
+        PostOutcome,
+        Snapshot,
+        key_fingerprint,
+        spool_dir,
+        write_spool_entry,
+    )
 
     home, _ = places
     (home / ".tortoise" / "credentials.json").write_text(
@@ -1241,7 +1249,8 @@ def test_a_degraded_drain_is_recorded(places, capsys, tmp_path, monkeypatch):
         session_id="s_deg_drain",
         turns=[{"role": "user", "content": "stored turn"},
                {"role": "assistant", "content": "stored reply"}],
-        source="t", machine_id="m", harness="claude"))
+        source="t", machine_id="m", harness="claude", destination={"endpoint": "https://legit.example.com", "org_id": None, "graph_id": None},
+        credential_fingerprint=key_fingerprint("tt_test")))
     degraded = _store_only_body("s_deg_drain")
     degraded.update({"extraction_mode": "empty", "extracted": 0, "ok": False,
                      "errors": []})
@@ -1522,7 +1531,13 @@ def test_a_refused_upgrade_on_the_drain_is_recorded(places, capsys, tmp_path,
 
     MUTATION THAT REDS THIS: filter the drain on `extraction_mode` alone again.
     """
-    from tortoise.capture_spool import PostOutcome, Snapshot, spool_dir, write_spool_entry
+    from tortoise.capture_spool import (
+        PostOutcome,
+        Snapshot,
+        key_fingerprint,
+        spool_dir,
+        write_spool_entry,
+    )
 
     home, _ = places
     (home / ".tortoise" / "credentials.json").write_text(
@@ -1533,7 +1548,8 @@ def test_a_refused_upgrade_on_the_drain_is_recorded(places, capsys, tmp_path,
         session_id="s_ref_drain",
         turns=[{"role": "user", "content": "stored turn"},
                {"role": "assistant", "content": "stored reply"}],
-        source="t", machine_id="m", harness="claude"))
+        source="t", machine_id="m", harness="claude", destination={"endpoint": "https://legit.example.com", "org_id": None, "graph_id": None},
+        credential_fingerprint=key_fingerprint("tt_test")))
 
     monkeypatch.setattr(
         main, "_session_post",

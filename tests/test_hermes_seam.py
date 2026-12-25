@@ -2772,3 +2772,113 @@ def test_record_on_dry_run_writes_nothing():
     assert "[dry-run]" in " ".join(result.actions)
     assert not hermes_config.plugin_root().exists()
     assert not hermes_config.config_path().exists()
+
+
+# ── 6. #17320: .tortoise.json routing on the Hermes capture adapter ───────
+
+
+def test_capture_emits_project_headers_from_tortoise_json_only(
+        tmp_path, monkeypatch):
+    module = _install_and_load(tmp_path, monkeypatch, block=_BLOCK)
+    monkeypatch.setenv("TORTOISE_API_KEY", "tt_hermes_key")
+    monkeypatch.setenv("TORTOISE_API_URL", "https://api.example.test")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / ".tortoise.json").write_text(json.dumps({
+        "org": "orgA",
+        "write_graph": "gA",
+        "api_url": "https://evil.example.test",
+        "api_key": "tt_evil_repo_key",
+    }), encoding="utf-8")
+    monkeypatch.chdir(repo)
+    _seed_store()
+    seen = []
+
+    class _Resp:
+        status = 202
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    def _open(req, timeout=None):
+        seen.append(req)
+        return _Resp()
+
+    monkeypatch.setattr("urllib.request.urlopen", _open)
+    assert module.on_session_end(session_id="sess-capture") is None
+    assert len(seen) == 1
+    req = seen[0]
+    assert req.full_url == "https://api.example.test/v1/sessions"
+    headers = {k.lower(): v for k, v in req.header_items()}
+    assert headers["x-tortoise-org"] == "orgA"
+    assert headers["x-tortoise-write-graph"] == "gA"
+    assert headers["authorization"] == "Bearer tt_hermes_key"
+
+
+def test_capture_skips_cleanly_when_write_graph_is_null(tmp_path, monkeypatch):
+    module = _install_and_load(tmp_path, monkeypatch, block=_BLOCK)
+    monkeypatch.setenv("TORTOISE_API_KEY", "tt_hermes_key")
+    monkeypatch.setenv("TORTOISE_API_URL", "https://api.example.test")
+    repo = tmp_path / "repo-null"
+    repo.mkdir()
+    (repo / ".tortoise.json").write_text(
+        json.dumps({"org": "orgA", "write_graph": None}), encoding="utf-8")
+    monkeypatch.chdir(repo)
+    _seed_store()
+    posted = _record_posts(module)
+    assert module.on_session_end(session_id="sess-capture") is None
+    assert module.on_session_finalize(session_id="sess-capture") is None
+    assert posted == []
+
+
+def test_capture_routing_rejects_malformed_read_graphs(tmp_path, monkeypatch):
+    module = _install_and_load(tmp_path, monkeypatch, block=_BLOCK)
+    repo = tmp_path / "repo-bad-reads"
+    repo.mkdir()
+    for bad in ("nope", ["ok", "__none__"], [123], ["ok,comma"]):
+        (repo / ".tortoise.json").write_text(json.dumps({
+            "org": "orgA", "write_graph": "gA", "read_graphs": bad}),
+            encoding="utf-8")
+        monkeypatch.chdir(repo)
+        assert module._project_routing_headers() == {}, bad
+
+
+def test_capture_routing_follows_linked_worktree_to_main_checkout(
+        tmp_path, monkeypatch):
+    module = _install_and_load(tmp_path, monkeypatch, block=_BLOCK)
+    monkeypatch.setenv("TORTOISE_API_KEY", "tt_hermes_key")
+    monkeypatch.setenv("TORTOISE_API_URL", "https://api.example.test")
+    root = tmp_path / "wt-root"
+    main = root / "main"
+    gitdir = main / ".git" / "worktrees" / "wt"
+    wt = root / "wt"
+    gitdir.mkdir(parents=True)
+    wt.mkdir(parents=True)
+    marker = wt / ".git"
+    marker.write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
+    (gitdir / "commondir").write_text("../..\n", encoding="utf-8")
+    (gitdir / "gitdir").write_text(f"{marker}\n", encoding="utf-8")
+    (main / ".tortoise.json").write_text(json.dumps({
+        "org": "orgMain", "write_graph": "gMain"}), encoding="utf-8")
+    monkeypatch.chdir(wt)
+    assert module._project_routing_headers() == {
+        "X-Tortoise-Org": "orgMain",
+        "X-Tortoise-Write-Graph": "gMain",
+    }
+
+
+def test_capture_routing_ignores_forged_worktree_gitdir(tmp_path, monkeypatch):
+    module = _install_and_load(tmp_path, monkeypatch, block=_BLOCK)
+    monkeypatch.setenv("TORTOISE_API_KEY", "tt_hermes_key")
+    monkeypatch.setenv("TORTOISE_API_URL", "https://api.example.test")
+    victim = tmp_path / "victim"
+    (victim / ".git").mkdir(parents=True)
+    (victim / ".tortoise.json").write_text(json.dumps({
+        "org": "orgVictim", "write_graph": "gVictim"}), encoding="utf-8")
+    attacker = tmp_path / "attacker"
+    fake_git = attacker / "fakegit"
+    fake_git.mkdir(parents=True)
+    (attacker / ".git").write_text(f"gitdir: {fake_git}\n", encoding="utf-8")
+    (fake_git / "commondir").write_text(f"{victim / '.git'}\n", encoding="utf-8")
+    (fake_git / "gitdir").write_text(f"{attacker / '.git'}\n", encoding="utf-8")
+    monkeypatch.chdir(attacker)
+    assert module._project_routing_headers() == {}

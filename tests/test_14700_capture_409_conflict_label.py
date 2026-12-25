@@ -54,6 +54,7 @@ from tortoise.capture_spool import (
     capture_health_line,
     conflict_refusal,
     flush_spool,
+    key_fingerprint,
     read_capture_status,
     read_spool_meta,
     refusal_code,
@@ -88,6 +89,8 @@ def _snapshot(session_id: str) -> Snapshot:
         source="t.claude.jsonl",
         machine_id="m" * 64,
         harness="claude",
+        destination={"endpoint": "https://api.example", "org_id": None, "graph_id": None},
+        credential_fingerprint=key_fingerprint("tt_test_key"),
     )
 
 
@@ -316,7 +319,7 @@ def test_a_conflict_a_concurrent_writer_RESOLVED_is_not_recorded_blocked(tmp_pat
 
     def post(payload):  # the peer files the same content first, then we get a 409
         meta = read_spool_meta(root, "raced")
-        meta["filed_key"] = capture_key("raced", snap.turns)
+        meta["filed_key"] = capture_key("raced", snap.turns, snap.destination)
         from tortoise.capture_spool import _write_meta
 
         _write_meta(root, meta)
@@ -608,7 +611,7 @@ def test_the_conflict_counts_are_conflict_scoped_not_pass_wide(tmp_path):
         sid = payload["session_id"]
         if sid == "raced":
             meta = read_spool_meta(root, "raced")
-            meta["filed_key"] = capture_key("raced", snap.turns)
+            meta["filed_key"] = capture_key("raced", snap.turns, snap.destination)
             _write_meta(root, meta)
             return PostOutcome(ok=False, status=409, detail=POLICY_BODY)
         return PostOutcome(ok=False, status=503, detail="upstream is down")

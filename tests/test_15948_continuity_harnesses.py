@@ -303,9 +303,9 @@ def test_all_eight_harnesses_lockstep_contract_versions():
         "claude": 15,
         "codex": 8,
         "cursor": 13,
-        "pi": 44,
+        "pi": 45,
         "openclaw": 4,
-        "hermes": 4,
+        "hermes": 5,
     }
     for harness, ver in expected.items():
         assert hook_install.contract_version_for(harness) == ver, (harness, ver)

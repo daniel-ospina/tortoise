@@ -4269,8 +4269,11 @@ def test_cli_drain_accepts_exclude_session_id(tmp_path, monkeypatch, capsys):
 
     # #3615: the drain TRANSMITS, so it requires explicit consent.
     monkeypatch.setenv("TORTOISE_CAPTURE", "1")
-    write_spool_entry(tmp_path, _snapshot("live-resumed"))
-    write_spool_entry(tmp_path, _snapshot("interrupted-other"))
+    from tortoise.capture_spool import key_fingerprint
+    _d = {"endpoint": "http://test", "org_id": None, "graph_id": None}
+    _fp = key_fingerprint("test-key")
+    write_spool_entry(tmp_path, _snapshot("live-resumed", destination=_d, credential_fingerprint=_fp))
+    write_spool_entry(tmp_path, _snapshot("interrupted-other", destination=_d, credential_fingerprint=_fp))
     server = _Server()
     monkeypatch.setattr("tortoise.capture_spool.spool_dir", lambda: tmp_path)
     monkeypatch.setattr(cli, "_resolve_config_path",
@@ -4830,9 +4833,12 @@ def test_a_non_utf8_turn_log_is_recorded_not_a_crash(tmp_path, monkeypatch, caps
 
     _isolate(monkeypatch, tmp_path)
     root = tmp_path / "spool"
+    from tortoise.capture_spool import key_fingerprint
+    _d = {"endpoint": "https://api.example.test", "org_id": None, "graph_id": None}
+    _fp = key_fingerprint("tt_test")
     # A healthy entry that must still be filed, and a corrupt one sorted first.
-    write_spool_entry(root, _snapshot("aaa-corrupt"))
-    write_spool_entry(root, _snapshot("zzz-healthy"))
+    write_spool_entry(root, _snapshot("aaa-corrupt", destination=_d, credential_fingerprint=_fp))
+    write_spool_entry(root, _snapshot("zzz-healthy", destination=_d, credential_fingerprint=_fp))
     _log_path(root, "aaa-corrupt").write_bytes(
         b'{"role":"user","content":"\xe4\xb8')  # a torn 3-byte codepoint
 
@@ -5419,7 +5425,10 @@ def test_cli_drain_retry_terminal_is_the_supported_exit(tmp_path, monkeypatch, c
 
     monkeypatch.setenv("TORTOISE_CAPTURE", "1")
     sid = "7708-cli-retry"
-    write_spool_entry(tmp_path, _snapshot(sid))
+    from tortoise.capture_spool import key_fingerprint
+    write_spool_entry(tmp_path, _snapshot(sid, destination={
+        "endpoint": "http://test", "org_id": None, "graph_id": None},
+        credential_fingerprint=key_fingerprint("test-key")))
     flush_spool(tmp_path, lambda p: PostOutcome(ok=False, status=422, detail="bad lane"),
                 only_session_id=sid)
     assert read_spool_meta(tmp_path, sid).get("terminal_failure")

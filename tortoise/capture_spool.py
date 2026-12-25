@@ -448,6 +448,13 @@ class Snapshot:
     # member that no producer sends any more.
     client_captured_at: float | None = None
     client_captured_at_source: str | None = None
+    # #17320: destination-bound spooling. Endpoint + org + graph are frozen at
+    # spool time so a later drain from another repo cannot misroute this capture.
+    # Secrets are NEVER part of this metadata.
+    destination: dict | None = None
+    #: #17320: SHA-256 fingerprint of the capture credential, stored only for
+    #: org-unbound destinations so a replay under a different key is held.
+    credential_fingerprint: str | None = None
 
 
 @dataclass
@@ -836,6 +843,13 @@ class FlushSummary:
     claim_unavailable_reason: str | None = None
     discarded: list[dict] = field(default_factory=list)
     outcomes: dict[str, PostOutcome] = field(default_factory=dict)
+    #: #17320: legacy entries with no frozen destination were held rather than
+    #: replayed blindly to the current repo's target; and destination-bound
+    #: entries whose destination had no resolvable credential were held safely.
+    held_unresolved_destination: int = 0
+    unresolved_destination_sessions: list[str] = field(default_factory=list)
+    held_unresolved_credential: int = 0
+    unresolved_credential_sessions: list[str] = field(default_factory=list)
 
     @property
     def lost(self) -> list[dict]:
@@ -1090,14 +1104,124 @@ def content_digest(turns: list[dict]) -> str:
     return hashlib.sha256(_utf8(blob)).hexdigest()
 
 
-def _key_for_digest(session_id: str, digest: str) -> str:
+_DESTINATION_FIELDS = ("endpoint", "org_id", "graph_id")
+
+
+def _safe_destination_value(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    v = value.strip()
+    if not v:
+        return None
+    if any(ord(ch) < 0x20 or ord(ch) > 0x7E for ch in v):
+        return None
+    if "," in v:
+        return None
+    return v
+
+
+def key_fingerprint(api_key: str | None) -> str | None:
+    """One-way fingerprint of a capture credential (never the secret itself)."""
+    if not isinstance(api_key, str) or not api_key.strip():
+        return None
+    return hashlib.sha256(api_key.encode("utf-8")).hexdigest()
+
+
+def normalize_destination(value: object) -> dict | None:
+    """Validate a frozen spool destination carrying ONLY the allowlisted fields.
+
+    ``org_asserted`` records whether ``org_id`` is a PROJECT assertion (from
+    ``.tortoise.json``) or only a credential-store hint. Only an assertion is
+    sent as ``X-Tortoise-Org``: a store org can drift from its key, and
+    repeating it turns that drift into a permanent 403 PROJECT_ORG_MISMATCH.
+    Absent reads as asserted (the pre-#17320 contract).
+    """
+    if not isinstance(value, dict):
+        return None
+    endpoint = _safe_destination_value(value.get("endpoint"))
+    if endpoint is None:
+        return None
+    endpoint = endpoint.rstrip("/")
+    if not endpoint:
+        return None
+    org_id = _safe_destination_value(value.get("org_id"))
+    graph_id = _safe_destination_value(value.get("graph_id"))
+    return {"endpoint": endpoint, "org_id": org_id, "graph_id": graph_id,
+            "org_asserted": value.get("org_asserted") is not False}
+
+
+def _meta_destination(meta: object) -> dict | None:
+    if not isinstance(meta, dict):
+        return None
+    # Nested canonical form, plus tolerant flat-key reads for hand/older writes.
+    nested = normalize_destination(meta.get("destination"))
+    if nested is not None:
+        return nested
+    flat = {
+        "endpoint": meta.get("endpoint"),
+        "org_id": meta.get("org_id"),
+        "graph_id": meta.get("graph_id"),
+    }
+    if any(k in meta for k in _DESTINATION_FIELDS):
+        return normalize_destination(flat)
+    return None
+
+
+def destination_key(destination: dict | None) -> tuple[str, str | None, str | None] | None:
+    d = normalize_destination(destination)
+    if d is None:
+        return None
+    return (d["endpoint"], d["org_id"], d["graph_id"])
+
+
+def destination_headers(destination: dict | None) -> dict[str, str]:
+    d = normalize_destination(destination)
+    if d is None:
+        return {}
+    headers: dict[str, str] = {}
+    if d.get("org_id"):
+        headers["X-Tortoise-Org"] = d["org_id"]
+    if d.get("graph_id"):
+        headers["X-Tortoise-Write-Graph"] = d["graph_id"]
+    return headers
+
+
+def _write_destination_fields(meta: dict, destination: dict | None) -> None:
+    if destination is None:
+        return
+    meta["destination"] = dict(destination)
+    meta["endpoint"] = destination["endpoint"]
+    meta["org_id"] = destination.get("org_id")
+    meta["graph_id"] = destination.get("graph_id")
+
+
+def _snapshot_destination(snapshot: Snapshot) -> dict | None:
+    raw = getattr(snapshot, "destination", None)
+    if raw is None:
+        raw = {
+            "endpoint": getattr(snapshot, "endpoint", None),
+            "org_id": getattr(snapshot, "org_id", None),
+            "graph_id": getattr(snapshot, "graph_id", None),
+        }
+    return normalize_destination(raw)
+
+
+def _key_for_digest(session_id: str, digest: str,
+                    destination: dict | None = None) -> str:
     seed = f"{session_id}\u0000{digest}"
+    d = normalize_destination(destination)
+    if d is not None:
+        seed += "\u0000dest\u0000" + json.dumps(
+            [d["endpoint"], d["org_id"], d["graph_id"]],
+            separators=(",", ":"), ensure_ascii=False,
+        )
     return hashlib.sha256(_utf8(seed)).hexdigest()
 
 
-def capture_key(session_id: str, turns: list[dict]) -> str:
+def capture_key(session_id: str, turns: list[dict],
+                destination: dict | None = None) -> str:
     """The stable, content-addressed client idempotency key."""
-    return _key_for_digest(session_id, content_digest(turns))
+    return _key_for_digest(session_id, content_digest(turns), destination)
 
 
 def _saved_sha256(value: object) -> str | None:
@@ -1112,13 +1236,14 @@ def _matches_saved_chat(meta: dict, turns: list[dict], digest: str) -> bool:
     sid = meta.get("session_id")
     if not isinstance(sid, str):
         return False
+    dest = _meta_destination(meta)
 
     def agrees(candidate: str) -> bool:
         return (
             meta.get("content_digest", candidate) == candidate
             and (
                 "capture_key" not in meta
-                or meta["capture_key"] == _key_for_digest(sid, candidate)
+                or meta["capture_key"] == _key_for_digest(sid, candidate, dest)
             )
         )
 
@@ -1145,10 +1270,11 @@ def _matches_saved_turns(
     sid = meta.get("session_id")
     if not isinstance(sid, str):
         return False
+    dest = _meta_destination(meta)
     if origin_sensitive:
         if (
             meta.get("content_digest") == digest
-            and meta.get("capture_key") == _key_for_digest(sid, digest)
+            and meta.get("capture_key") == _key_for_digest(sid, digest, dest)
         ):
             return True
     elif _matches_saved_chat(meta, turns, digest):
@@ -1164,7 +1290,7 @@ def _matches_saved_turns(
         if origin_sensitive:
             matched = (
                 meta.get("content_digest") == prefix_digest
-                and meta.get("capture_key") == _key_for_digest(sid, prefix_digest)
+                and meta.get("capture_key") == _key_for_digest(sid, prefix_digest, dest)
             )
         else:
             matched = _matches_saved_chat(meta, prefix, prefix_digest)
@@ -3639,6 +3765,7 @@ def write_spool_entry(
     discards: list[dict] = []
     if not snapshot.turns:
         return {"written": False, "bytes": 0, "discards": discards}
+    _snap_dest = _snapshot_destination(snapshot)
     # #16006: a turn carrying a present-but-NON-string source identity is
     # REFUSED before anything is read or written. Serialising it would silently
     # drop the label and file an unlabelled turn — the exact lost-label shape
@@ -3662,7 +3789,7 @@ def write_spool_entry(
         # A spool directory that cannot be created is a LOSS — record it.
         discards.append(record_discard(root, {
             "session_id": snapshot.session_id,
-            "capture_key": capture_key(snapshot.session_id, snapshot.turns),
+            "capture_key": capture_key(snapshot.session_id, snapshot.turns, _snap_dest),
             "reason": DISCARD_WRITE_FAILED,
             "detail": str(exc),
         }))
@@ -3671,6 +3798,91 @@ def write_spool_entry(
     log_path = _log_path(root, snapshot.session_id)
 
     prior, prior_state = _read_prior_meta(root, snapshot.session_id)
+    _prior_dest = _meta_destination(prior) if prior is not None else None
+    _prior_fp = ((prior or {}).get("credential_fingerprint")
+                 if isinstance((prior or {}).get("credential_fingerprint"), str)
+                 else None)
+    _snap_fp = getattr(snapshot, "credential_fingerprint", None)
+    if not isinstance(_snap_fp, str) or not _snap_fp.strip():
+        _snap_fp = None
+    if _prior_dest is not None:
+        _prior_orgless = _prior_dest.get("org_id") is None
+        _prior_inferred = _prior_dest.get("org_asserted") is False
+        _same_endpoint = (
+            _snap_dest is not None
+            and _snap_dest.get("endpoint") == _prior_dest.get("endpoint")
+        )
+        _prior_graph = _prior_dest.get("graph_id")
+        _snap_graph = (_snap_dest.get("graph_id")
+                       if _snap_dest is not None else None)
+        _graph_preserved = _prior_graph is None or _prior_graph == _snap_graph
+        _fp_ok = (not _prior_fp
+                  or (_snap_fp is not None and _prior_fp == _snap_fp))
+        _can_upgrade_org = (
+            _prior_orgless
+            and _snap_dest is not None
+            and _snap_dest.get("org_id") is not None
+            and _same_endpoint
+            and _graph_preserved
+            and _fp_ok
+        )
+        _assertion_upgrade = (
+            _prior_inferred
+            and not _prior_orgless
+            and _snap_dest is not None
+            and _snap_dest.get("org_asserted") is not False
+            and _same_endpoint
+            and _snap_dest.get("org_id") == _prior_dest.get("org_id")
+            and _snap_graph == _prior_graph
+            and bool(_prior_fp) and bool(_snap_fp)
+            and _prior_fp == _snap_fp
+        )
+        _fp_conflict = (
+            (_prior_orgless or _prior_inferred)
+            and bool(_prior_fp)
+            and _snap_fp is not None
+            and _snap_fp != _prior_fp
+        )
+        if _can_upgrade_org or _assertion_upgrade:
+            destination = _snap_dest
+        else:
+            destination = _prior_dest
+            if _snap_dest is not None and destination_key(_snap_dest) != destination_key(_prior_dest):
+                discards.append(_record_refusal(root, {
+                    "session_id": snapshot.session_id,
+                    "capture_key": capture_key(snapshot.session_id, snapshot.turns, _snap_dest),
+                    "reason": "destination_mismatch",
+                    "retained": True,
+                    "detail": ("this session is already frozen to a different destination; "
+                               "refusing to reassign or overwrite it"),
+                }))
+                return {"written": False, "bytes": _entry_bytes(root, snapshot.session_id),
+                        "discards": discards}
+            if _fp_conflict or (
+                _prior_inferred
+                and _snap_fp is not None
+                and _snap_dest is not None
+                and _snap_dest.get("org_asserted") is not False
+                and not _assertion_upgrade
+            ):
+                discards.append(_record_refusal(root, {
+                    "session_id": snapshot.session_id,
+                    "capture_key": capture_key(snapshot.session_id, snapshot.turns, _snap_dest),
+                    "reason": "destination_mismatch",
+                    "retained": True,
+                    "detail": ("this session is already frozen to a different capture "
+                               "credential; refusing to reassign it"),
+                }))
+                return {"written": False, "bytes": _entry_bytes(root, snapshot.session_id),
+                        "discards": discards}
+    else:
+        destination = _snap_dest
+    _frozen_fp = None
+    if destination is not None and (
+        destination.get("org_id") is None
+        or destination.get("org_asserted") is False
+    ):
+        _frozen_fp = _prior_fp or _snap_fp
     # #12487: `prior is None` has TWO causes and only one of them is safe to
     # treat as a fresh session. When the meta is UNUSABLE the turn log is still
     # addressable — its path comes from the CALLER's session id, not from the
@@ -3753,8 +3965,9 @@ def write_spool_entry(
     if (
         prior
         and stored_matches
+        and destination_key(_meta_destination(prior)) == destination_key(destination)
         and prior.get("content_digest") == new_digest
-        and prior.get("capture_key") == _key_for_digest(snapshot.session_id, new_digest)
+        and prior.get("capture_key") == _key_for_digest(snapshot.session_id, new_digest, destination)
         and (not origin_sensitive or prior.get("origin_sensitive") is True)
         and not prior.get("pending_digest")
         and not lane_upgrade
@@ -3793,7 +4006,7 @@ def write_spool_entry(
         )
         discards.append(_record_refusal(root, {
             "session_id": snapshot.session_id,
-            "capture_key": capture_key(snapshot.session_id, snapshot.turns),
+            "capture_key": capture_key(snapshot.session_id, snapshot.turns, destination),
             "reason": DISCARD_META_UNREADABLE,
             "retained": True,
             "detail": (
@@ -3962,7 +4175,7 @@ def write_spool_entry(
         "updated_at": now,
         "turns_count": len(snapshot.turns),
         "content_digest": new_digest,
-        "capture_key": capture_key(snapshot.session_id, snapshot.turns),
+        "capture_key": capture_key(snapshot.session_id, snapshot.turns, destination),
         # The backoff belongs to the ENTRY, not to one snapshot. A session that
         # keeps growing writes a new meta on EVERY turn; resetting these here
         # re-armed the retry window each time, so a deferred 402 was re-POSTed at
@@ -3973,6 +4186,9 @@ def write_spool_entry(
         "attempts": _attempts(prior or {}),
         "next_attempt_at_ms": _carried_window(prior or {}),
     }
+    _write_destination_fields(meta, destination)
+    if _frozen_fp:
+        meta["credential_fingerprint"] = _frozen_fp
     # #12379: the "extraction outcome was never recorded" marker is STICKY.
     # Carried forward across snapshots like the backoff above, because a growing
     # session rewrites this meta on EVERY turn and the state it describes is not
@@ -6174,6 +6390,7 @@ def flush_spool(
     bounds: Bounds = DEFAULT_BOUNDS,
     claim_ttl_s: float | None = None,
     sleep: Callable[[float], None] | None = None,
+    destination_resolver: Callable[[dict], PostFn | None] | None = None,
 ) -> FlushSummary:
     """One replay opportunity — SERIALIZED against every other drainer (#14350).
 
@@ -6314,7 +6531,8 @@ def flush_spool(
             only_session_id=only_session_id,
             exclude_session_id=exclude_session_id,
             bounds=bounds, claim=claim,
-            sleep=time.sleep if sleep is None else sleep)
+            sleep=time.sleep if sleep is None else sleep,
+            destination_resolver=destination_resolver)
     finally:
         if claim is not None:
             with contextlib.suppress(Exception):
@@ -6332,12 +6550,89 @@ def _flush_claimed(
     bounds: Bounds,
     claim,
     sleep: Callable[[float], None],
+    destination_resolver: Callable[[dict], PostFn | None] | None = None,
 ) -> FlushSummary:
     """`flush_spool`'s loop, under the claim (`flush_spool` owns acquire/release)."""
     summary.targeted = bool(only_session_id)
     metas, discards = list_spool_metas(root)
     summary.discarded.extend(discards)
     queue = sorted(metas, key=_age_key)
+    work: list[tuple[dict, dict | None, PostFn | None]] = []
+    if destination_resolver is not None:
+        def _needs_destination(meta: dict) -> bool:
+            sid = str(meta.get("session_id") or "")
+            if only_session_id and sid != only_session_id:
+                return False
+            if exclude_session_id and sid == exclude_session_id:
+                return False
+            if not only_session_id and is_probe_session_id(sid):
+                return False
+            if _terminal_marker(meta) is not None:
+                return False
+            return not _entry_is_filed(meta)
+
+        # Only entries that would actually be attempted may be counted as held
+        # for a missing destination/credential. Already-filed, terminal, probe,
+        # excluded or out-of-target entries are passed through to `_flush_one`
+        # with no batch destination so their normal counters still advance.
+        groups: dict[tuple, list[dict]] = {}
+        group_dest: dict[tuple, dict] = {}
+        plan: list[tuple[dict, tuple | None]] = []
+        for meta in queue:
+            if not _needs_destination(meta):
+                plan.append((meta, None))
+                continue
+            dest = _meta_destination(meta)
+            if dest is None:
+                summary.held_unresolved_destination += 1
+                summary.unresolved_destination_sessions.append(
+                    str(meta.get("session_id") or ""))
+                continue
+            key = destination_key(dest)
+            assert key is not None
+            fp = (meta.get("credential_fingerprint")
+                  if isinstance(meta.get("credential_fingerprint"), str)
+                  else None)
+            asserted = dest.get("org_asserted") is not False
+            group_key = (
+                key,
+                asserted,
+                fp if (dest.get("org_id") is None or not asserted) else None,
+            )
+            if group_key not in groups:
+                groups[group_key] = []
+                dest_for_resolver = dict(dest)
+                if group_key[2]:
+                    dest_for_resolver["_credential_fingerprint"] = group_key[2]
+                group_dest[group_key] = dest_for_resolver
+            groups[group_key].append(meta)
+            plan.append((meta, group_key))
+        resolved_by_key: dict[tuple, tuple[dict, PostFn] | None] = {}
+        for key, group_metas in groups.items():
+            dest = group_dest[key]
+            try:
+                resolved_post = destination_resolver(dest)
+            except Exception:
+                resolved_post = None
+            if resolved_post is None:
+                resolved_by_key[key] = None
+                for meta in group_metas:
+                    summary.held_unresolved_credential += 1
+                    summary.unresolved_credential_sessions.append(
+                        str(meta.get("session_id") or ""))
+            else:
+                resolved_by_key[key] = (dest, resolved_post)
+        for meta, key in plan:
+            if key is None:
+                work.append((meta, None, post))
+                continue
+            resolved = resolved_by_key.get(key)
+            if resolved is None:
+                continue
+            dest, resolved_post = resolved
+            work.append((meta, dest, resolved_post))
+    else:
+        work = [(meta, None, post) for meta in queue]
     # #14700 review (P2): the entries a POLICY `409` parked, counted ONCE over the
     # whole queue BEFORE the loop.
     #
@@ -6356,8 +6651,8 @@ def _flush_claimed(
     # (the SessionEnd flush) sees the parked set it must re-arm too.
     policy_parked = policy_parked_ids(root, queue)
     index = 0
-    while index < len(queue):
-        meta = queue[index]
+    while index < len(work):
+        meta, batch_destination, batch_post = work[index]
         sid = meta.get("session_id", "")
         # The lease is refreshed BEFORE the attempt, amortised to one write per
         # third of the TTL (`renew_if_due`): a live-but-slow pass must never be
@@ -6379,8 +6674,9 @@ def _flush_claimed(
             summary.lost_claim = True
             break
         try:
-            _flush_one(root, meta, sid, summary, post, now_ms, only_session_id,
-                       exclude_session_id, bounds)
+            _flush_one(root, meta, sid, summary, batch_post or post, now_ms,
+                       only_session_id, exclude_session_id, bounds,
+                       batch_destination=batch_destination)
         except Exception as exc:
             # A per-entry bug must never WEDGE the drain — one bad entry used to
             # make `flush_spool` raise for every later opportunity, forever.
@@ -6553,10 +6849,17 @@ def _clear_breadcrumb_for(harness: str | None, session_id: str | None) -> None:
 
 def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: PostFn,
                now_ms: float, only_session_id: str | None,
-               exclude_session_id: str | None, bounds: Bounds) -> None:
+               exclude_session_id: str | None, bounds: Bounds,
+               *, batch_destination: dict | None = None) -> None:
     """Attempt ONE spool entry. Extracted so `flush_spool` can guard every entry."""
     if only_session_id and sid != only_session_id:
         return
+    if batch_destination is not None:
+        current_dest = _meta_destination(meta)
+        if current_dest is None or destination_key(current_dest) != destination_key(batch_destination):
+            summary.held_unresolved_destination += 1
+            summary.unresolved_destination_sessions.append(sid)
+            return
     if exclude_session_id and sid == exclude_session_id:
         summary.held_back += 1
         return
@@ -6645,7 +6948,8 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
     # digest unchanged, and comparing meta-to-meta would stamp `filed_key`
     # over a turn that was never posted.
     posted_digest = content_digest(turns)
-    posted_key = _key_for_digest(sid, posted_digest)
+    _posted_dest = _meta_destination(meta)
+    posted_key = _key_for_digest(sid, posted_digest, _posted_dest)
     labelled = _has_source_identity(turns)
     origin_sensitive = labelled or meta.get("origin_sensitive") is True
     if not _matches_saved_turns(meta, turns, posted_digest, origin_sensitive):

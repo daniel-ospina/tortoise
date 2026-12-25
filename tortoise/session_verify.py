@@ -383,20 +383,21 @@ def _registered_capture_command(harness: str,
 
 
 def _probe_payload(harness: str, session_id: str, transcript: Path,
-                   root: Path) -> dict[str, Any]:
+                   root: Path, cwd: Path | None = None) -> dict[str, Any]:
     """The stdin event the harness's seam documents (see each shipped hook)."""
+    project = cwd if cwd is not None else root
     if harness == "claude":
         return {
             "session_id": session_id,
             "transcript_path": str(transcript),
-            "cwd": str(root),
+            "cwd": str(project),
             "hook_event_name": "SessionEnd",
         }
     if harness == "codex":
         return {
             "session_id": session_id,
             "transcript_path": str(transcript),
-            "cwd": str(root),
+            "cwd": str(project),
             "hook_event_name": "SessionEnd",
             "reason": "verify",
         }
@@ -409,8 +410,8 @@ def _probe_payload(harness: str, session_id: str, transcript: Path,
             "conversationId": session_id,
             "transcriptPath": str(transcript),
             "artifactDirectoryPath": str(transcript.parent),
-            "workspacePaths": [str(root)],
-            "cwd": str(root),
+            "workspacePaths": [str(project)],
+            "cwd": str(project),
             "modelName": "verify-probe",
             "fullyIdle": True,
             "terminationReason": "NO_TOOL_CALL",
@@ -423,7 +424,7 @@ def _probe_payload(harness: str, session_id: str, transcript: Path,
         "session_id": session_id,
         "conversation_id": session_id,
         "transcript_path": str(transcript),
-        "cwd": str(root),
+        "cwd": str(project),
         "hook_event_name": "sessionEnd",
         "reason": "window_close",
         "is_background_agent": False,
@@ -632,7 +633,8 @@ def _not_yet_disclosure(launch: LaunchOutcome | None, probe_id: str) -> str:
 
 
 def _fire(root: Path, command: str, payload: dict[str, Any],
-          env: dict[str, str], timeout: float) -> FireResult:
+          env: dict[str, str], timeout: float, *,
+          cwd: Path | None = None) -> FireResult:
     """Execute the REGISTERED command with the harness's event on stdin.
 
     Returns a :class:`FireResult` whose ``outcome`` is the LAUNCH fact — what
@@ -653,7 +655,7 @@ def _fire(root: Path, command: str, payload: dict[str, Any],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            cwd=str(root),
+            cwd=str(cwd if cwd is not None else root),
             env=env,
             text=True,
         )
@@ -698,7 +700,8 @@ def _fire(root: Path, command: str, payload: dict[str, Any],
 
 
 def _api(api_url: str, api_key: str, path: str, *,
-         method: str = "GET", timeout: float = 30.0) -> dict[str, Any]:
+         method: str = "GET", timeout: float = 30.0,
+         headers: dict[str, str] | None = None) -> dict[str, Any]:
     # `urlopen` is imported HERE, not at module scope, for the same reason
     # `tortoise.__main__._session_post` does it: the transport must be
     # patchable per-call (`urllib.request.urlopen`) so a capture client's tests
@@ -707,9 +710,12 @@ def _api(api_url: str, api_key: str, path: str, *,
     # that shares this reader — including the post-commit confirmation.
     from urllib.request import Request, urlopen
 
+    request_headers = {"Authorization": f"Bearer {api_key}"}
+    if headers:
+        request_headers.update(headers)
     req = Request(
         f"{api_url.rstrip('/')}{path}",
-        headers={"Authorization": f"Bearer {api_key}"},
+        headers=request_headers,
         method=method,
     )
     try:
@@ -731,9 +737,10 @@ def _api(api_url: str, api_key: str, path: str, *,
         raise _ApiError(f"{method} {path} returned non-JSON") from None
 
 
-def _read_receipt(api_url: str, api_key: str, harness: str) -> str | None:
+def _read_receipt(api_url: str, api_key: str, harness: str,
+                  headers: dict[str, str] | None = None) -> str | None:
     """The per-harness capture receipt, or None when never set."""
-    data = _api(api_url, api_key, "/v1/onboarding/state")
+    data = _api(api_url, api_key, "/v1/onboarding/state", headers=headers)
     onboarding = data.get("onboarding") or {}
     value = onboarding.get(capture_receipt_key(harness))
     return value if isinstance(value, str) else None
@@ -741,11 +748,12 @@ def _read_receipt(api_url: str, api_key: str, harness: str) -> str | None:
 
 def _session_detail(api_url: str, api_key: str, session_id: str,
                     *, timeout: float = 30.0,
+                    headers: dict[str, str] | None = None,
                     ) -> dict[str, Any] | None:
     """GET a session by id; None on 404."""
     try:
         return _api(api_url, api_key, f"/v1/sessions/{session_id}",
-                    timeout=timeout)
+                    timeout=timeout, headers=headers)
     except _ApiError as e:
         if e.status == 404:
             return None
@@ -849,6 +857,23 @@ def _install_static_result(harness: str,
         f"so this is a static comparison and not a pass.")
 
 
+def _verify_project_cwd(harness: str, root: Path, workdir: Path,
+                        home: str | os.PathLike[str]) -> Path:
+    """The project directory the fired hook resolves `.tortoise.json` from."""
+    if harness == "claude":
+        return root
+    if harness == "antigravity":
+        try:
+            layout = hook_install.get_layout("antigravity")
+            global_root = hook_install.default_root(layout, Path(home))
+            is_global = root.resolve() == global_root.resolve()
+        except Exception:
+            is_global = False
+        if not is_global and root.name == ".agents":
+            return root.parent
+    return workdir
+
+
 def verify_session_capture(harness: str,
                            *,
                            api_key: str,
@@ -869,6 +894,31 @@ def verify_session_capture(harness: str,
         raise ValueError(f"unknown harness {harness!r} — known: {known}")
 
     root = resolve_install_root(harness, home=home, install_dir=install_dir)
+    workdir = Path.cwd()
+    # The probe hook and the verification HTTP calls must read the SAME
+    # project `.tortoise.json`: home-scoped harnesses run from the caller's
+    # project cwd, while project-scoped Claude runs from its install root and
+    # antigravity from its workspace.
+    run_cwd = _verify_project_cwd(harness, root, workdir, home)
+    _routing = None
+    try:
+        from tortoise.project_routing import (
+            load_project_routing,
+            project_routing_headers,
+        )
+        _routing = load_project_routing(run_cwd)
+        _route_headers = (project_routing_headers(_routing)
+                          if _routing is not None else {})
+        # The capture seam sends org + write_graph only; verify's own reads and
+        # deletes must match that target, not narrow reads separately.
+        _route_headers.pop("X-Tortoise-Read-Graphs", None)
+        if _routing is not None and getattr(_routing, "read_only", False):
+            # A read-only project disables WRITES; verify's own reads/deletes
+            # are not project writes, and the `__none__` sentinel would be
+            # refused by the capture route.
+            _route_headers.pop("X-Tortoise-Write-Graph", None)
+    except Exception:
+        _route_headers = {}
     report: dict[str, Any] = {
         "harness": harness,
         "root": str(root),
@@ -878,6 +928,12 @@ def verify_session_capture(harness: str,
         "cleanup": {"attempted": False, "deleted": False},
         "keep": keep,
     }
+    if _routing is not None and getattr(_routing, "read_only", False):
+        report["skip"] = (f"capture skipped: {getattr(_routing, 'path', '.tortoise.json')} "
+                          "sets write_graph to null (read-only project)")
+        report["cleanup"]["detail"] = "skipped — read-only project"
+        report["exit_code"] = EXIT_OK
+        return report
 
     # ── link 1: installed ────────────────────────────────────────────────
     findings = _static_findings(
@@ -932,7 +988,7 @@ def verify_session_capture(harness: str,
     probe_dir = Path(tempfile.mkdtemp(prefix=f"tortoise-verify-{probe_id}-"))
     atexit.register(shutil.rmtree, probe_dir, ignore_errors=True)
     transcript = _write_probe_transcript(harness, probe_dir)
-    payload = _probe_payload(harness, probe_id, transcript, root)
+    payload = _probe_payload(harness, probe_id, transcript, root, cwd=run_cwd)
 
     receipt_before: str | None
     try:
@@ -970,7 +1026,7 @@ def verify_session_capture(harness: str,
     # `session verify` reports INERT even after the install is repaired.
     _clear_install_inert_breadcrumb(harness, fire_env)
     try:
-        fired = _fire(root, command, payload, fire_env, timeout)
+        fired = _fire(root, command, payload, fire_env, timeout, cwd=run_cwd)
         launch = fired.outcome
         report["fire"] = fired.as_dict()
         if not fired.succeeded:
@@ -1014,7 +1070,8 @@ def verify_session_capture(harness: str,
         turns_seen = 0
         previous_turns: int | None = None
         while True:
-            detail = _session_detail(api_url, api_key, probe_id)
+            detail = _session_detail(api_url, api_key, probe_id,
+                                     headers=_route_headers or None)
             try:
                 receipt_after = _read_receipt(api_url, api_key, harness)
             except _ApiError:
@@ -1177,7 +1234,7 @@ def verify_session_capture(harness: str,
         # call to drift from this one.
         report["cleanup"] = _cleanup(
             api_url, api_key, probe_id, keep=keep, launch=launch,
-            env=fire_env)
+            env=fire_env, headers=_route_headers or None)
         report["exit_code"] = _exit_code(report)
     return report
 
@@ -1299,21 +1356,24 @@ def _probe_id(harness: str) -> str:
 def _cleanup(api_url: str, api_key: str, probe_id: str, *,
              keep: bool,
              launch: LaunchOutcome | None,
-             env: dict[str, str] | None = None) -> dict[str, Any]:
+             env: dict[str, str] | None = None,
+             headers: dict[str, str] | None = None) -> dict[str, Any]:
     """Delete the probe session, then drop its machine-local residue.
 
     The residue tidy-up is a WRAPPER, not the tail of the DELETE path: it must
     run on every exit, including `--keep` and the 404 arms — `--keep` is the
     one path that can otherwise exit 0 with a probe still queued (#4714).
     """
-    result = _cleanup_probe(api_url, api_key, probe_id, keep=keep, launch=launch)
+    result = _cleanup_probe(api_url, api_key, probe_id, keep=keep, launch=launch,
+                            headers=headers)
     _tidy_local_probe(result, probe_id, env)
     return result
 
 
 def _cleanup_probe(api_url: str, api_key: str, probe_id: str, *,
                    keep: bool,
-                   launch: LaunchOutcome | None) -> dict[str, Any]:
+                   launch: LaunchOutcome | None,
+                   headers: dict[str, str] | None = None) -> dict[str, Any]:
     """Delete the probe session (and its local import receipt).
 
     Deletion is keyed on the LAUNCH OUTCOME — whether the registered command
@@ -1347,7 +1407,7 @@ def _cleanup_probe(api_url: str, api_key: str, probe_id: str, *,
     result["attempted"] = True
     try:
         body = _api(api_url, api_key, f"/v1/sessions/{probe_id}",
-                    method="DELETE")
+                    method="DELETE", headers=headers)
     except _ApiError as e:
         if e.status == 404:
             if _proves_nothing_can_land(launch):
@@ -1461,6 +1521,8 @@ def render_report(report: dict[str, Any]) -> str:
     lines.append(
         f"tortoise session verify — harness={report['harness']} "
         f"root={report['root']}")
+    if report.get("skip"):
+        lines.append(f"  skipped: {report['skip']}")
     if report.get("session_id"):
         lines.append(f"  probe session: {report['session_id']}")
     icons = {
@@ -1492,11 +1554,14 @@ def render_report(report: dict[str, Any]) -> str:
         if cleanup.get("local_spool"):
             lines.append(f"  spool: {cleanup['local_spool']}")
     code = report.get("exit_code", EXIT_BROKEN)
-    verdict = {
-        EXIT_OK: "all links PROVEN",
-        EXIT_BROKEN: "a link is BROKEN",
-        EXIT_UNVERIFIABLE: "nothing provably broken, but a link was NOT "
-                           "VERIFIED — see its line above",
-    }.get(code, "unknown")
+    if report.get("skip"):
+        verdict = "skipped (read-only project)"
+    else:
+        verdict = {
+            EXIT_OK: "all links PROVEN",
+            EXIT_BROKEN: "a link is BROKEN",
+            EXIT_UNVERIFIABLE: "nothing provably broken, but a link was NOT "
+                               "VERIFIED — see its line above",
+        }.get(code, "unknown")
     lines.append(f"  exit {code} — {verdict}")
     return "\n".join(lines)

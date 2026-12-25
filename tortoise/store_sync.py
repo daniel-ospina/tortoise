@@ -258,6 +258,7 @@ def run_sweep(
     exclude_session_id: str | None = None,
     node: str | None = None,
     post=None,
+    config: dict | None = None,
 ) -> dict[str, Any]:
     """The recovery sweep: drain the SPOOL, then the Pi session LOG.
 
@@ -273,6 +274,19 @@ def run_sweep(
     """
     receipt: dict[str, Any] = {"spool": None, "session_events": None,
                               "log": None, "ok": True}
+    try:
+        from tortoise.project_routing import load_project_routing
+        _routing = load_project_routing(Path.cwd())
+    except Exception:
+        _routing = None
+    _routing_read_only = (
+        _routing is not None and getattr(_routing, "read_only", False))
+    if _routing_read_only:
+        # The spool and session-events are destination-less; the Pi session log
+        # is global and routed per file, so its writable-project sessions still
+        # sweep from a read-only checkout.
+        receipt["spool"] = {"status": "skipped",
+                            "detail": "write_graph is null (read-only project)"}
     # `--file` names ONE session file for the LOG half; for the spool half the
     # equivalent is that session's spool entry. Both filters are forwarded so
     # neither flag is silently half-applied (#3515 review: `--exclude-session-id`
@@ -281,7 +295,9 @@ def run_sweep(
     only_session_id: str | None = None
     if files and len(files) == 1:
         only_session_id = _session_id_from_filename(files[0])
-    if spool and dry_run:
+    if spool and _routing_read_only:
+        pass
+    elif spool and dry_run:
         # No transport, no consent read, no spool mutation: a plan-only run must
         # leave the spool byte-identical (`flush_spool` POSTs each entry and then
         # stamps the entry's outcome, so merely "filing nothing on success" is
@@ -314,7 +330,21 @@ def run_sweep(
                     or "capture is off — the spool half was not drained",
                 }
             elif post is None:
-                if not api_key:
+                from tortoise.__main__ import (
+                    _project_routing_for_capture,
+                    _resolve_destination_credential,
+                    _resolve_transmit_config,
+                    _session_post,
+                    _session_post_for_destination,
+                    _spool_has_destination_entries,
+                )
+
+                # Per-destination credentials may resolve even when the default
+                # key is absent; only a spool with no destination-bound entries
+                # (or no credential anywhere) falls into the legacy no-credential
+                # receipt.
+                _has_dest = _spool_has_destination_entries(spool_dir())
+                if not api_key and not _has_dest:
                     receipt["spool"] = {
                         "status": "no_credential",
                         "detail": "no API key — the spool half was not drained",
@@ -322,15 +352,62 @@ def run_sweep(
                     # A substrate that was NOT drained is not a success.
                     receipt["ok"] = False
                 else:
-                    from tortoise.__main__ import _session_post
+                    _dest_cache: dict = {}
+                    _resolved_any = False
+                    _resolver_called = False
+                    _cfg = config
+                    if _cfg is None:
+                        try:
+                            _p, _cfg, _k, _u = _resolve_transmit_config()
+                        except Exception:
+                            _cfg = None
 
+                    def _destination_resolver(destination: dict):
+                        nonlocal _resolved_any, _resolver_called
+                        _resolver_called = True
+                        try:
+                            from tortoise.capture_spool import destination_key
+                            base_key = destination_key(destination)
+                            fp = (destination.get("_credential_fingerprint")
+                                  if isinstance(destination, dict) else None)
+                            asserted = (destination.get("org_asserted") is not False
+                                        if isinstance(destination, dict) else True)
+                            key = (base_key, asserted, fp) if base_key is not None else None
+                        except Exception:
+                            key = None
+                        if key is not None and key in _dest_cache:
+                            return _dest_cache[key]
+                        cred = _resolve_destination_credential(
+                            destination,
+                            default_api_key=api_key,
+                            default_api_url=api_url,
+                            config=_cfg,
+                            current_org=getattr(_project_routing_for_capture(), "org", None),
+                        )
+                        post_fn = (None if cred is None
+                                   else _session_post_for_destination(cred, destination))
+                        if post_fn is not None:
+                            _resolved_any = True
+                        if key is not None:
+                            _dest_cache[key] = post_fn
+                        return post_fn
+
+                    base_post = _session_post(api_key or "", api_url or "")
                     summary_obj = flush_spool(
                         spool_dir(),
-                        _session_post(api_key, api_url or ""),
+                        base_post,
                         only_session_id=only_session_id,
                         exclude_session_id=exclude_session_id,
+                        destination_resolver=_destination_resolver,
                     )
-                    _record_spool_outcome(receipt, summary_obj)
+                    if not api_key and _resolver_called and not _resolved_any:
+                        receipt["spool"] = {
+                            "status": "no_credential",
+                            "detail": "no credential resolves for any spooled destination",
+                        }
+                        receipt["ok"] = False
+                    else:
+                        _record_spool_outcome(receipt, summary_obj)
             else:
                 summary_obj = flush_spool(
                     spool_dir(),
@@ -367,6 +444,15 @@ def run_sweep(
                 lambda _payload: None, dry_run=True,
                 store=cursor_dir if cursor_dir is not None else default_cursor_dir(),
                 only_session_id=only_session_id)
+        elif _routing is not None and (
+                getattr(_routing, "read_only", False)
+                or getattr(_routing, "org", None)
+                or getattr(_routing, "write_graph_present", False)):
+            receipt["session_events"] = {
+                "status": "held",
+                "detail": ("session-events records are destination-less; "
+                           "held on a project-routed sweep"),
+            }
         elif not capture_consent_enabled():
             receipt["session_events"] = {
                 "status": "declined",
@@ -377,14 +463,27 @@ def run_sweep(
             transport = post
             if transport is None:
                 if not api_key:
-                    receipt["session_events"] = {
-                        "status": "no_credential",
-                        "detail": ("no API key — the session-events leg was not "
-                                   "drained"),
-                    }
-                    # A substrate that was NOT drained is not a success — the
-                    # same verdict the spool leg above records.
-                    receipt["ok"] = False
+                    spool_ran_ok = (
+                        spool
+                        and isinstance(receipt.get("spool"), dict)
+                        and receipt["spool"].get("status") not in
+                        ("no_credential", "declined")
+                    )
+                    if spool_ran_ok:
+                        # Per-destination spool credentials resolved; the
+                        # destination-less events leg is held, not a failure.
+                        receipt["session_events"] = {
+                            "status": "held",
+                            "detail": ("no API key — the session-events leg was "
+                                       "held for a drain that has one"),
+                        }
+                    else:
+                        receipt["session_events"] = {
+                            "status": "no_credential",
+                            "detail": ("no API key — the session-events leg was "
+                                       "not drained"),
+                        }
+                        receipt["ok"] = False
                 else:
                     from tortoise.__main__ import _session_post
 
@@ -605,6 +704,12 @@ def _summary_dict(summary) -> dict[str, Any]:
             1 for d in (getattr(summary, "discarded", []) or [])
             if isinstance(d, dict) and d.get("reason") in _SPOOL_UNREADABLE_DISCARDS),
         "capacity_stopped": bool(getattr(summary, "capacity_stopped", False)),
+        # #17320: destination-bound entries held for a missing frozen destination
+        # or an unresolvable per-destination credential are still WAITING work.
+        "held_unresolved_destination": int(
+            getattr(summary, "held_unresolved_destination", 0) or 0),
+        "held_unresolved_credential": int(
+            getattr(summary, "held_unresolved_credential", 0) or 0),
     }
 
 
@@ -1150,7 +1255,9 @@ def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
             # counting them pinned the red for ever).
             waiting = (int(spool_half.get("deferred") or 0)
                        + int(spool_half.get("held_by_backoff") or 0)
-                       + max(int(spool_half.get("held_back") or 0) - probes, 0))
+                       + max(int(spool_half.get("held_back") or 0) - probes, 0)
+                       + int(spool_half.get("held_unresolved_destination") or 0)
+                       + int(spool_half.get("held_unresolved_credential") or 0))
         if no_evidence or waiting > 0:
             prior = _prior_failure(target)
             if (prior is not None
@@ -1240,6 +1347,7 @@ def main(args) -> int:
         max_requests=getattr(args, "max_requests", None),
         dry_run=getattr(args, "dry_run", False),
         exclude_session_id=getattr(args, "exclude_session_id", None),
+        config=getattr(args, "config", None),
     )
     if getattr(args, "json", False):
         print(json.dumps(receipt, indent=1, sort_keys=True))

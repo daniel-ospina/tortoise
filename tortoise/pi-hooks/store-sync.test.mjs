@@ -39,7 +39,7 @@ import {
 
 // ── helpers ───────────────────────────────────────────────────────────────
 
-const HEADER = (id) => JSON.stringify({ type: "session", version: 3, id, timestamp: "2026-10-23T10:00:00.000Z", cwd: "/tmp/x" });
+const HEADER = (id, cwd = "/tmp/x") => JSON.stringify({ type: "session", version: 3, id, timestamp: "2026-10-23T10:00:00.000Z", cwd });
 
 function entry(id, parentId, role, text, extra = {}) {
   return JSON.stringify({
@@ -1202,4 +1202,107 @@ test("scanSessionFile keeps the header sha stable across re-reads", () => {
   assert.equal(a.headerId, "sid-s");
   assert.equal(a.headerSha, b.headerSha);
   assert.equal(a.entries.length, 2);
+});
+
+// ── #17320: project routing on the store-sync backstop ────────────────────
+
+test("#17320 store-sync emits .tortoise.json headers and skips write_graph:null", async () => {
+  const repo = tmp("routing-repo-");
+  writeFileSync(join(repo, ".tortoise.json"), JSON.stringify({ org: "orgA", write_graph: "gA" }));
+  const root = tmp("sessions-routing-");
+  const cursorDir = tmp("cursor-routing-");
+  sessionFixture(root, "s.jsonl", [
+    HEADER("sid-routing", repo),
+    entry("a", null, "user", "hello"),
+    entry("b", "a", "assistant", "world", { timestamp: "2026-10-23T10:05:00.000Z" }),
+  ]);
+  sessionFixture(root, "other.jsonl", [
+    HEADER("sid-other-project"),
+    entry("a", null, "user", "hello"),
+    entry("b", "a", "assistant", "world", { timestamp: "2026-10-23T10:05:00.000Z" }),
+  ]);
+  const seen = {};
+  const fetchImpl = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    seen[body.session_id] = init.headers;
+    return { ok: true, status: 200, json: async () => ({ session_id: body.session_id }) };
+  };
+  const receipt = await runStoreSync({
+    sessionDir: root, cursorDir, fetchImpl, ...FAST, cwd: repo,
+  });
+  assert.equal(receipt.shipped, 2);
+  assert.equal(seen["sid-routing"]["X-Tortoise-Org"], "orgA");
+  assert.equal(seen["sid-routing"]["X-Tortoise-Write-Graph"], "gA");
+  assert.equal(seen["sid-other-project"]["X-Tortoise-Org"], undefined);
+  assert.equal(seen["sid-other-project"]["X-Tortoise-Write-Graph"], undefined);
+
+  // read-only project skips cleanly with no upload.
+  writeFileSync(join(repo, ".tortoise.json"), JSON.stringify({ org: "orgA", write_graph: null }));
+  const root2 = tmp("sessions-routing-null-");
+  const cursor2 = tmp("cursor-routing-null-");
+  sessionFixture(root2, "s.jsonl", [
+    HEADER("sid-routing-null", repo),
+    entry("a2", null, "user", "hello"),
+    entry("b2", "a2", "assistant", "world", { timestamp: "2026-10-23T10:05:00.000Z" }),
+  ]);
+  let calls = 0;
+  const noFetch = async () => { calls += 1; return { ok: true, status: 200, json: async () => ({}) }; };
+  const skipped = await runStoreSync({
+    sessionDir: root2, cursorDir: cursor2, fetchImpl: noFetch, ...FAST, cwd: repo,
+  });
+  assert.equal(skipped.shipped, 0);
+  assert.equal(calls, 0);
+});
+
+test("#17320 store-sync from a read-only project still ships other projects' sessions", async () => {
+  const roRepo = tmp("routing-ro-repo-");
+  writeFileSync(join(roRepo, ".tortoise.json"), JSON.stringify({ org: "orgA", write_graph: null }));
+  const other = tmp("routing-other-project-");
+  const root = tmp("sessions-ro-foreign-");
+  sessionFixture(root, "other.jsonl", [
+    HEADER("sid-foreign", other),
+    entry("a", null, "user", "hello"),
+    entry("b", "a", "assistant", "world", { timestamp: "2026-10-23T10:05:00.000Z" }),
+  ]);
+  const seen = [];
+  const fetchImpl = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    seen.push({ body, headers: init.headers });
+    return { ok: true, status: 200, json: async () => ({ session_id: body.session_id }) };
+  };
+  const receipt = await runStoreSync({
+    sessionDir: root,
+    cursorDir: tmp("cursor-ro-foreign-"),
+    fetchImpl,
+    ...FAST,
+    cwd: roRepo,
+  });
+  assert.equal(receipt.shipped, 1);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].body.session_id, "sid-foreign");
+  assert.equal(seen[0].headers["X-Tortoise-Write-Graph"], undefined);
+});
+
+test("#17320 store-sync dry run reports read-only project files as skipped", async () => {
+  const roRepo = tmp("routing-ro-dry-");
+  writeFileSync(join(roRepo, ".tortoise.json"), JSON.stringify({ org: "orgA", write_graph: null }));
+  const root = tmp("sessions-ro-dry-");
+  sessionFixture(root, "s.jsonl", [
+    HEADER("sid-ro-dry", roRepo),
+    entry("a", null, "user", "hello"),
+  ]);
+  let calls = 0;
+  const noFetch = async () => { calls += 1; return { ok: true, status: 200, json: async () => ({}) }; };
+  const receipt = await runStoreSync({
+    sessionDir: root,
+    cursorDir: tmp("cursor-ro-dry-"),
+    fetchImpl: noFetch,
+    dryRun: true,
+    ...FAST,
+    cwd: roRepo,
+  });
+  assert.equal(receipt.shipped, 0);
+  assert.equal(calls, 0);
+  assert.equal(receipt.files.find((f) => f.sessionId === "sid-ro-dry")?.reason,
+    "read_only_project");
 });
