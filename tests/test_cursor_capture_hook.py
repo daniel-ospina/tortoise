@@ -5431,6 +5431,7 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         assert not any(f.kind == "settings-case-mismatch" for f in wcm_findings), wcm_findings
         assert hook_install.upgrade_install(r_wcm, "cursor", home=h_wcm).refused is not None
         assert not install_capture("cursor", home=h_wcm).ok
+        assert not remove_capture("cursor", home=h_wcm, include_inject=True).ok
         assert gp_wcm.read_text(encoding="utf-8") == foreign_mixed
 
     # 2. P2 discoverable sibling hard-link alias (backup.json) refuses across
@@ -5475,6 +5476,8 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         ("quoted-glob-modifier", '${HOOK%%"*"}', lambda end: {"HOOK": end + "*"}),
         ("eval-script", 'eval "{end}"', None),
         ("cd-rel-script", "cd {hooks}; ./tortoise-session-end.sh", None),
+        ("quoted-cd-rel-script", "sh -c 'cd {hooks} && ./tortoise-session-end.sh'", None),
+        ("paren-eval-rel-script", "(eval ./tortoise-session-end.sh)", None),
         ("path-bare-script", "exec tortoise-session-end.sh", lambda end: {"PATH": str(Path(end).parent)}),
         ("octal-substr", "${HOOK:0:010}", lambda end: {"HOOK": end}),
         ("env-expanded-cd", "$LAUNCH", lambda end: {"LAUNCH": f"cd {Path(end).parent}; ./tortoise-session-end.sh"}),
@@ -5564,10 +5567,16 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         }
     })
     gp_wcmo.write_text(mixed_disc, encoding="utf-8")
+    gp_wcmo.rename(gp_wcmo.parent / "TORTOISE.json")
+
+    def _wrong_case_if_upper(comp, *, file_present):
+        if "TORTOISE.json" in os.listdir(comp.parent):
+            return ("wrong_case", "TORTOISE.json")
+        return ("ok", None)
+
     with monkeypatch.context() as mp:
         mp.setattr(
-            hook_install, "_companion_dir_discoverability",
-            lambda comp, *, file_present: ("wrong_case", "TORTOISE.json"),
+            hook_install, "_companion_dir_discoverability", _wrong_case_if_upper,
         )
         wcmo_findings = hook_install.detect_install(r_wcmo, "cursor", home=h_wcm_ok)
         assert any(f.kind == "settings-case-mismatch" for f in wcmo_findings), wcmo_findings

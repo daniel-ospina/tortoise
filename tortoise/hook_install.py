@@ -4476,8 +4476,8 @@ def _expand_grok_handler_env(
 
 _SHELL_ASSIGN_RE = re.compile(r"(?:^|[;&|\n\s])[A-Za-z_][A-Za-z0-9_]*=")
 _SHELL_CD_EVAL_RE = re.compile(
-    r"(?:^|[;&|\n\s])(?:cd|pushd|eval)(?:\s|$)"
-    r"|(?:^|[;&|\n\s])env\s+(?:.*\s)?(?:-C|--chdir(?:=|\s))"
+    r"(?:^|[^A-Za-z0-9_./-])(?:cd|pushd|eval)(?:\s|$)"
+    r"|(?:^|[^A-Za-z0-9_./-])env\s+(?:.*\s)?(?:-C|--chdir(?:=|\s))"
 )
 _SHELL_SPECIAL_PARAM_RE = re.compile(r"\$(?:[0-9@*#?!$-]|\{[0-9@*#?!$-])")
 

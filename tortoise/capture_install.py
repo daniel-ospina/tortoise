@@ -5102,6 +5102,7 @@ def _remove_layout_seam(harness: str, root: Path, *,
                  ).append(candidate_root)
             seen_comp_entries: set[tuple[int, int, str]] = set()
             for companion_root in (*non_symlink_roots, *symlink_roots):
+                comp_wrong_case_name: str | None = None
                 overlap = hook_install._companion_overlap_refusal(
                     layout, root, companion_root, home=home,
                 )
@@ -5165,6 +5166,8 @@ def _remove_layout_seam(harness: str, root: Path, *,
                 disc_state, disc_detail = hook_install._companion_dir_discoverability(
                     comp_path, file_present=True,
                 )
+                if disc_state == "wrong_case":
+                    comp_wrong_case_name = disc_detail
                 if disc_state == "unreadable":
                     return InstallResult(harness, error=(
                         f"Refusing: {disc_detail} — refusing to touch it so no "
@@ -5194,6 +5197,20 @@ def _remove_layout_seam(harness: str, root: Path, *,
                         f"Refusing: {comp_path} {grok_refusal} — refusing to touch it, "
                         "so no registration is left pointing at a deleted script. "
                         "Fix it manually."))
+                if (
+                    comp_wrong_case_name is not None
+                    and not hook_install._is_grok_discoverable_json_name(
+                        comp_wrong_case_name)
+                    and hook_install._companion_has_foreign_handlers(
+                        layout, comp_data, root, comp_path,
+                    )
+                ):
+                    return InstallResult(harness, error=(
+                        f"Refusing: {comp_path.parent / comp_wrong_case_name} uses "
+                        "non-canonical filename casing and holds handlers Tortoise "
+                        f"did not write — rewriting it as {comp_path.name!r} would "
+                        "make them discoverable by Grok Build. Move the foreign "
+                        "entries to a separate file, then re-run."))
                 comp_hooks = comp_data.get("hooks") or {}
                 spec_commands: list[tuple[hook_install.HookScriptSpec, str, frozenset[str]]] = []
                 for spec in capture_specs:
