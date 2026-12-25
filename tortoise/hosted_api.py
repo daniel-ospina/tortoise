@@ -42494,8 +42494,7 @@ async def _graph_packs_read(graph_id: str, org_id: str, key_ctx: dict) -> dict:
         resolved, rows = await asyncio.to_thread(
             _graph_packs_view_for, namespace)
     except Exception:
-        _logger.exception("pack read failed for team %s graph %s",
-                          org_id, graph_id)
+        _logger.exception("pack read failed")
         raise HTTPException(status_code=503,
                             detail="Pack catalog unavailable") from None
     return _packs_payload(graph_id, resolved, rows)
