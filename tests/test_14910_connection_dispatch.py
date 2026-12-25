@@ -11958,11 +11958,17 @@ class TestRound5ArchitecturalGuards:
             "Banks reviewed that Basic and excludes it.",
             "Banks reviewed that Basic plan sold in Canada and excluded it from their report.",
             "Banks confirmed that Basic plan and excluded it from their report.",
-            "Banks confirmed that Basic plan in Canada and excluded it from their report.",
             "Banks confirmed that Basic launched and this report excluded payroll.",
             "Banks confirmed that Basic launched and it is not free.",
         ):
             _assert_kept(banks_ents, intro, keep_follow, banks_tags)
+
+        # Conservative fail-closed boundary (R32): clause-taking matrix verb + non-empty PP tail vetoes.
+        _assert_vetoed(
+            banks_ents, intro,
+            "Banks confirmed that Basic plan in Canada and excluded it from their report.",
+            banks_tags, check_d1_banks=True,
+        )
 
         _assert_kept(
             banks_payroll_ents, intro,
@@ -12113,13 +12119,19 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(banks_ents, intro, follow, banks_tags, check_d1_banks=True)
 
-        # 2. Kept cases killing Round 27 bare-PP, adjunct-only, and NP-object mutations.
+        # 2. Kept cases killing Round 27 adjunct-only and NP-object mutations.
         for keep_follow in (
-            "Banks confirmed that Basic plan in the EU and excluded it from their report.",
             "Banks confirmed that Basic plan yesterday and it is not included.",
             "Banks audited that Basic plan sold in Canada and excluded it from their report.",
         ):
             _assert_kept(banks_ents, intro, keep_follow, banks_tags)
+
+        # Conservative fail-closed boundary (R32): clause-taking matrix verb + non-empty PP tail vetoes.
+        _assert_vetoed(
+            banks_ents, intro,
+            "Banks confirmed that Basic plan in the EU and excluded it from their report.",
+            banks_tags, check_d1_banks=True,
+        )
 
         # 3. R26 P1 #2: coordinated complement scope traps refused; flat coordinated complements grounded.
         for trap_follow in (
@@ -12302,16 +12314,21 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(banks_ents, intro, follow, banks_tags, check_d1_banks=True)
 
-        # 2. R27 P2 #3 + R27 survivor: multi-word proper-noun PPs, `discussed`, and plural `plans and excluded`.
+        # 2. R27 P2 #3 + R27 survivor: `discussed` NP-object verb and plural `plans and excluded`.
         for keep_follow in (
-            "Banks confirmed that Basic plan in Canada and excluded it from their report.",
-            "Banks confirmed that Basic plan in New York and excluded it from their report.",
-            "Banks confirmed that Basic plan in the United States and excluded it from their report.",
-            "Banks confirmed that Basic plan in the Republic of Ireland and excluded it from their report.",
             "Banks discussed that Basic plan sold in Canada and excluded it from their report.",
             "Banks confirmed that Basic plans and excluded them from their report.",
         ):
             _assert_kept(banks_ents, intro, keep_follow, banks_tags)
+
+        # Conservative fail-closed boundary (R32): clause-taking matrix verb + non-empty PP tails veto.
+        for pp_follow in (
+            "Banks confirmed that Basic plan in Canada and excluded it from their report.",
+            "Banks confirmed that Basic plan in New York and excluded it from their report.",
+            "Banks confirmed that Basic plan in the United States and excluded it from their report.",
+            "Banks confirmed that Basic plan in the Republic of Ireland and excluded it from their report.",
+        ):
+            _assert_vetoed(banks_ents, intro, pp_follow, banks_tags, check_d1_banks=True)
 
         # 3. R27 P1 #2 & P2 #4: nested/parenthetical/coordinated descriptions and prospective/infinitive future traps refused.
         for trap_follow in (
@@ -12499,19 +12516,24 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(banks_ents, intro, follow, banks_tags, check_d1_banks=True)
 
-        # 4. R28 P2 #3 + R28 mutation killers (`to` recipient PPs, lowercase PP, acronym, leading adverb + past `-ed`, intervening `Pro`).
+        # 4. R28 P2 #3 + R28 mutation killers (NP-object transfer verbs, leading adverb + past `-ed`, intervening `Payroll`).
         for keep_follow in (
             "Banks sent that Basic plan to regulators and excluded it from their report.",
             "Banks forwarded that Basic plan to us and excluded it from their report.",
+            "Banks confirmed that Basic plans and still excluded them from their report.",
+        ):
+            _assert_kept(banks_ents, intro, keep_follow, banks_tags)
+
+        # Conservative fail-closed boundary (R32): clause-taking matrix verbs + non-empty PP tails veto.
+        for pp_follow in (
             "Banks showed that Basic plan to the board and excluded it from their report.",
             "Banks showed that Basic plan to regulators and excluded it from their report.",
             "Banks showed that Basic plan to us and excluded it from their report.",
             "Banks showed that Basic plan to Acme and excluded it from their report.",
             "Banks confirmed that Basic plan in canada and excluded it from their report.",
             "Banks confirmed that Basic plan in the US West and excluded it from their report.",
-            "Banks confirmed that Basic plans and still excluded them from their report.",
         ):
-            _assert_kept(banks_ents, intro, keep_follow, banks_tags)
+            _assert_vetoed(banks_ents, intro, pp_follow, banks_tags, check_d1_banks=True)
 
         _assert_kept(
             banks_payroll_ents, intro,
@@ -12681,19 +12703,23 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(banks_ents, intro, follow, banks_tags, check_d1_banks=True)
 
-        # 3. R29 P2 #3 & #4: recipient pronoun/NP PPs and singular-head/acronym `to` recipients.
-        for keep_follow in (
+        # 3. R29 P2 #3 & #4: NP-object verb keeps recipient PP; clause-taking `showed` + non-empty PP vetoes (R32).
+        _assert_kept(
+            banks_ents, intro,
+            "Banks discussed that Basic plan with them and excluded it from their report.",
+            banks_tags,
+        )
+        for pp_follow in (
             "Banks showed that Basic plan to them and excluded it from their report.",
             "Banks showed that Basic plan to her and excluded it from their report.",
             "Banks showed that Basic plan to the new board and excluded it from their report.",
             "Banks showed that Basic plan to senior regulators and excluded it from their report.",
             "Banks showed that Basic plan to management and excluded it from their report.",
             "Banks showed that Basic plan to NATO and excluded it from their report.",
-            "Banks discussed that Basic plan with them and excluded it from their report.",
             "Banks showed that Basic to NATO and excluded it from their report.",
             "Banks showed that Basic to the new board and excluded it from their report.",
         ):
-            _assert_kept(banks_ents, intro, keep_follow, banks_tags)
+            _assert_vetoed(banks_ents, intro, pp_follow, banks_tags, check_d1_banks=True)
 
         # 4. R29 P2 #5: prepositional `to` before finite 3sg `-s` verb keeps grounding.
         _assert_grounded(
@@ -12833,13 +12859,14 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(banks_ents, intro, follow, banks_tags, check_d1_banks=True)
 
-        for keep_follow in (
+        # Conservative fail-closed boundary (R32): clause-taking matrix verbs + non-empty PP tails veto.
+        for pp_follow in (
             "Banks showed that Basic plan to them in Canada and excluded it from their report.",
             "Banks showed that Basic plan to them yesterday and excluded it from their report.",
             "Banks showed that Basic plan to the Bank of England and excluded it from their report.",
             "Banks confirmed that Basic plan in the US and excluded it from their report.",
         ):
-            _assert_kept(banks_ents, intro, keep_follow, banks_tags)
+            _assert_vetoed(banks_ents, intro, pp_follow, banks_tags, check_d1_banks=True)
 
         # 3. R30 P2 #3: fullwidth indefinite article and complementizer after width folding.
         for follow in (
@@ -12864,3 +12891,131 @@ class TestRound5ArchitecturalGuards:
             "Banks discussed that her Basic plan changed and no longer includes this feature.",
         ):
             _assert_vetoed(banks_ents, intro, follow, banks_tags, check_d1_banks=True)
+
+    # ── Round 32 (structural fail-closed boundary: delete _is_bare_pp_tail heuristic) ──
+
+    def test_round32_structural_fail_closed_clause_taking_tails_and_np_object_recipients(self) -> None:
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import containment_proposal_grounding
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        basic_sso_ents = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "SSO", "kind": "product-strategy:feature"},
+        ]
+        banks_ents = [
+            *basic_sso_ents,
+            {"name": "Banks", "kind": "product-strategy:customerSegment"},
+        ]
+        banks_tags = (["SSO", "Banks"], ["Basic", "Banks"], [])
+
+        def _assert_vetoed(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            container: str = "Basic",
+            part: str = "SSO",
+            check_d1_banks: bool = False,
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": [container, part]}]
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (follow, out_src["decisions"])
+            if len(ents) > 2:
+                assert [p for p in self._choice_prompts(m_src.prompts) if f"Element (potential part): {part}" in p] == [], follow
+            if check_d1_banks:
+                assert all("Banks" not in p for p in self._choice_prompts(m_src.prompts)), follow
+
+            for tags in tag_sets:
+                m_it = self._rec_model()
+                b_it = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (follow, tags, out_it["decisions"])
+                if len(ents) > 2:
+                    assert [p for p in self._choice_prompts(m_it.prompts) if f"Element (potential part): {part}" in p] == [], (follow, tags)
+                if check_d1_banks:
+                    assert all("Banks" not in p for p in self._choice_prompts(m_it.prompts)), (follow, tags)
+                assert containment_proposal_grounding(
+                    b_it, src=container, dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is False, (follow, tags)
+                _gb, receipt = _ground_model_containment_proposals(
+                    {**b_it, "relations": [{"src": container, "dst": part, "predicate": "hasPart"}]},
+                )
+                assert receipt.get("containment_kept", 0) == 0, (follow, tags, receipt)
+                assert receipt.get("containment_refused", 0) >= 1, (follow, tags, receipt)
+
+        def _assert_kept(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": ["Basic", part]}]
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+            )
+            assert _edges(out_src) == {("Basic", part)}, (follow, out_src["decisions"])
+            for tags in tag_sets:
+                b_kp = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                assert containment_proposal_grounding(
+                    b_kp, src="Basic", dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is True, (follow, tags)
+                assert _edges(dispatch_connections(b_kp)) == {("Basic", part)}, (follow, tags)
+                _gb, k_rec = _ground_model_containment_proposals(
+                    {**b_kp, "relations": [{"src": "Basic", "dst": part, "predicate": "hasPart"}]},
+                )
+                assert k_rec.get("containment_kept", 0) == 1, (follow, tags, k_rec)
+
+        # 1. R31 P1 #1 irregular finite verbs and conservative clause-taking verb non-empty tails.
+        for follow in (
+            "Banks confirmed that Basic service to Europe shrank and no longer includes this feature.",
+            "Banks confirmed that the Basic service to Europe shrank and no longer includes this feature.",
+            "Banks showed that Basic service to Europe shrank and no longer includes this feature.",
+            "Banks confirmed that Basic plan in the US grew and no longer includes this feature.",
+            "Banks showed that Basic plan to the board of directors and excluded it from their report.",
+            "Banks showed that Basic plan to Acme LLC and excluded it from their report.",
+            "Banks showed that Basic plan to her CEO and excluded it from their report.",
+            "Banks showed that Basic plan to them in Canada yesterday and excluded it from their report.",
+        ):
+            _assert_vetoed(banks_ents, intro, follow, banks_tags, check_d1_banks=True)
+
+        # 2. _endpoint_governs_clause explicit-complementizer and predicate-starter mutation killers.
+        for follow in (
+            "Banks discussed that the Basic plan with them changed and no longer includes this feature.",
+            "Banks discussed that \uff41 Basic plan with them changed and no longer includes this feature.",
+            "Banks discussed that Basic plan with them excludes this feature.",
+        ):
+            _assert_vetoed(banks_ents, intro, follow, banks_tags, check_d1_banks=True)
+
+        # 3. Strict NP-object matrix verbs keep arbitrary recipient/location/time modifiers; empty-tail clause-taking verbs stay kept.
+        for keep_follow in (
+            "Banks sent that Basic plan to the board of directors and excluded it from their report.",
+            "Banks sent that Basic plan to Acme LLC and excluded it from their report.",
+            "Banks sent that Basic plan to her CEO and excluded it from their report.",
+            "Banks sent that Basic plan to them in Canada yesterday and excluded it from their report.",
+            "Banks discussed that Basic plan with them in Canada yesterday and excluded it from their report.",
+            "Banks discussed that Basic plan sold to them in Canada yesterday and excluded it from their report.",
+            "Banks showed that Basic plan and excluded it from their report.",
+            "Banks confirmed that Basic service and excluded it from their report.",
+        ):
+            _assert_kept(banks_ents, intro, keep_follow, banks_tags)
