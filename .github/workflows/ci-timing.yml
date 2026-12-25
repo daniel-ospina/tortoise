@@ -95,7 +95,7 @@ jobs:
         # `python-ci.yml`) and `mergify-guard-recut.yml` keep their own
         # `pyyaml==6.0.2` deliberately, so "one number repo-wide" would be false
         # (#14099 review, P3).
-        run: pip install -e '.[test]' pyyaml==6.0.3
+        run: pip install -e '.[test]' pyyaml==6.0.5
 
       # ⛔ THE PROBE'S RUNNABILITY IS PINNED AS AN OUTCOME, NOT AS A TOKEN.
       # `tests/test_ci_timing.py` can only read this file, so its install-line
