@@ -587,7 +587,7 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # grants, `CREATE OR REPLACE FUNCTION`), so `creates=None` (re-applied on
     # the already-migrated path because the schema readers parse the FILES).
     (REPO_ROOT / "supabase" / "migrations"
-     / "20261225000000_record_memory_feedback.sql", None),
+     / "20261225010000_record_memory_feedback.sql", None),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in

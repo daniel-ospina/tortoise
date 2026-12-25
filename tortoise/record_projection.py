@@ -552,7 +552,7 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # (`memory_injection_events`) + judgements (`memory_feedback_judgements`)
     # and the 180-day retention purge helper. Two non-node record tables, listed
     # for the registry closure and the backup/schema/RLS readers.
-    "20261225000000_record_memory_feedback.sql",
+    "20261225010000_record_memory_feedback.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).

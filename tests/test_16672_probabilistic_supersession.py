@@ -652,7 +652,7 @@ def test_visibility_projection_ignores_inbound_lock_for_pending_outgoing_challen
 
     sdk = TortoiseSDK(
         db_path=str(tmp_path / "inbound_lock_vis.db"),
-        namespace="inbound_lock_vis",
+        namespace="test_inbound_lock_vis",
     )
     try:
         a = sdk.create_entity("object", "Inbound A", objectKind="core:goal", status="live")["node"]["id"]
