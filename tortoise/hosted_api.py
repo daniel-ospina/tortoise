@@ -16551,9 +16551,9 @@ async def _apply_project_narrowing_to_org(org: dict, request: Request) -> dict:
     rows = None
     if _mcp_auth.project_narrowing_needs_graph_rows(request.headers):
         try:
-            rows = await _cp_offload(
+            rows = await _graph_offload(
                 lambda: _registry_graph_list(org_id),
-                op="project_narrowing.graphs", pool="auth")
+                op="project_narrowing.graphs")
         except Exception:
             rows = None
     try:
@@ -16573,6 +16573,33 @@ async def _apply_project_narrowing_to_org(org: dict, request: Request) -> dict:
     # request is project-narrowed and must not regain the legacy exceptions.
     out["_project_narrowed"] = True
     return out
+
+
+async def _session_project_narrowing_org(
+        org_id: str, user_id: str | None, request: Request) -> dict:
+    """A session-auth org dict narrowed by the project routing headers (#17317).
+
+    Routes that resolve a session user directly (not via `get_current_org_session`)
+    build no org credential, so they must apply the same secret-less narrowing
+    seam to their derived org rather than ignoring the headers.
+    """
+    ctx = {"org_id": org_id, "key_id": None, "session_user_id": user_id,
+           "legacy_full_access": True, "scopes": [], "graph_id": None}
+    return await _apply_project_narrowing_to_org(ctx, request)
+
+
+async def _refuse_project_narrowed_session_mint(
+        org_id: str, user_id: str | None, request: Request,
+        what: str) -> None:
+    """Refuse an owner-class/full-access session mint under narrowing headers."""
+    narrowed = await _session_project_narrowing_org(org_id, user_id, request)
+    if narrowed.get("_project_narrowed"):
+        raise HTTPException(
+            status_code=403,
+            detail={"error_code": "PROJECT_NARROWED_MINT_REFUSED",
+                    "message": (f"{what} is not permitted while this request "
+                                "is project-narrowed.")},
+        )
 
 
 def _scope_denied(surface: str, scope: str, message: str) -> HTTPException:
@@ -41134,6 +41161,7 @@ async def _provision_graph(org: dict, name: str,
                     "team=%s ref=%s error=%s", org["id"], ref, e,
                     exc_info=True)
                 _rollback_graph(org["id"], graph)
+                graph = None  # rolled back — the except must not re-delete
                 # ⛔ NOT "Nothing was created": this arm runs AFTER the insert,
                 # and `_rollback_graph` is best-effort by its own contract (a
                 # failed rollback only logs "leak risk"), so the graph CAN
@@ -41698,6 +41726,8 @@ async def create_graph(body: dict, request: Request,
     org = await _org_node(org_id)
     if org is None:
         raise HTTPException(status_code=404, detail="Unknown organization")
+    await _refuse_project_narrowed_session_mint(
+        org_id, user.get("user_id"), request, "Graph creation")
     await _provision_preflight(org)
     async with _provision_lock(org_id):
         existing = _make_sdk(namespace="registry").list_memory_graphs(org_id)
@@ -41835,6 +41865,11 @@ def _graph_admin_policy_required(key_ctx: dict) -> bool:
     return key_ctx.get("graph_id") is not None
 
 
+#: Lifecycle scopes a graph-admin route may require; not data-write grants, so
+#: `EffectiveKeyPolicy` does not model them (see `_enforce_graph_admin_target_policy`).
+_GRAPH_LIFECYCLE_SCOPES = frozenset({"graphs:create", "graphs:delete"})
+
+
 def _legacy_bound_manager_default_target(
         key_ctx: dict, graph_id: str) -> bool:
     """The documented C6 exception: a legacy graph-bound manager key may
@@ -41856,7 +41891,8 @@ def _legacy_bound_manager_default_target(
 
 
 async def _enforce_graph_admin_target_policy(
-        key_ctx: dict, org_id: str, graph_id: str) -> None:
+        key_ctx: dict, org_id: str, graph_id: str, *,
+        required_scope: str | None = None) -> None:
     """Apply the credential's effective write grant to a graph admin target."""
     if not _graph_admin_policy_required(key_ctx):
         return
@@ -41875,6 +41911,18 @@ async def _enforce_graph_admin_target_policy(
         elif graph_id != "default":
             target_real_id = graph_id
     if can_write_graph(policy, target_real_id):
+        return
+    # #17317: lifecycle scopes (`graphs:delete`) are not part of
+    # EffectiveKeyPolicy's data write model, so a graph-bound non-asymmetric
+    # key holding the route's lifecycle scope may still act on its OWN graph
+    # (sibling graphs stay refused).
+    if (required_scope in _GRAPH_LIFECYCLE_SCOPES
+            and required_scope in set(key_ctx.get("scopes") or [])
+            and key_ctx.get("graph_id") is not None
+            and target_real_id == key_ctx.get("graph_id")
+            and "_effective_policy" not in key_ctx
+            and key_ctx.get("read_scope_mode", "legacy") == "legacy"
+            and not (key_ctx.get("read_graph_ids") or [])):
         return
     if _legacy_bound_manager_default_target(key_ctx, graph_id):
         return
@@ -43379,7 +43427,8 @@ async def delete_graph(graph_id: str, org_id: str,
         if membership is None or membership.get("role") not in ("owner", "admin"):
             raise HTTPException(status_code=403,
                                 detail="Requires owner or admin role in team")
-    await _enforce_graph_admin_target_policy(key_ctx, org_id, graph_id)
+    await _enforce_graph_admin_target_policy(
+        key_ctx, org_id, graph_id, required_scope="graphs:delete")
     sdk = _make_sdk(namespace="registry")
     from tortoise.supabase_control import (
         get_control_plane,
@@ -44496,7 +44545,8 @@ async def trash_graph_points(graph_id: str, org_id: str,
 
 
 @app.get("/v1/graphs")
-async def list_graphs(org_id: str, user: dict = Depends(get_current_user_graph_listing)):  # noqa: B008
+async def list_graphs(org_id: str, request: Request,
+                     user: dict = Depends(get_current_user_graph_listing)):  # noqa: B008
     """E7 — list graphs in an org (graph switcher). C2 (#2111): rows gain
     status + key_count; point_count dropped (no consumer; a per-row
     data-plane count on every list). Default-first via the seam.
@@ -44514,6 +44564,15 @@ async def list_graphs(org_id: str, user: dict = Depends(get_current_user_graph_l
     _ensure_not_suspended(org)
     sdk = _make_sdk(namespace="registry")
     graphs = sdk.list_memory_graphs(org_id)
+    _narrowed = await _session_project_narrowing_org(
+        org_id, user.get("user_id"), request)
+    if _narrowed.get("_project_narrowed"):
+        _narrow_policy = _effective_policy_for_org(_narrowed)
+        if getattr(_narrow_policy, "read_mode", "none") != "all":
+            from tortoise.key_permissions import can_read_graph
+            graphs = [g for g in graphs
+                      if can_read_graph(_narrow_policy,
+                                        _mcp_auth._row_real_id(g))]
     from tortoise.supabase_control import (
         count_graph_keys,
         get_control_plane,
@@ -52700,6 +52759,8 @@ async def session_key(body: dict, request: Request, user: dict = Depends(get_cur
     ).result_set
     if not membership:
         raise HTTPException(status_code=403, detail="No membership in team")
+    await _refuse_project_narrowed_session_mint(
+        tid, user_id, request, "Session key mint")
 
     org_row = reg.query(
         "MATCH (t:Team {id:$id}) RETURN t.tier, t.suspended_at, "
@@ -53078,6 +53139,8 @@ async def _session_key_supabase(body: dict, request: Request, user: dict,
         op="membership_for_user_org")
     if not _is_member:
         raise HTTPException(status_code=403, detail="No membership in team")
+    await _refuse_project_narrowed_session_mint(
+        tid, user_id, request, "Session key mint")
 
     org_row = await _cp_offload(
         lambda: org_by_id(cp, tid), op="org_by_id")

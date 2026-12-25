@@ -1459,3 +1459,89 @@ def test_project_narrowing_parse_error_fails_closed(monkeypatch):
         asyncio.run(ha._apply_project_narrowing_to_org(
             org, _FakeRequest({HEADER_WRITE_GRAPH: WRITE_GRAPH_NONE})))
     assert excinfo.value.status_code == 400
+
+
+def test_delete_lifecycle_key_allowed_on_own_bound_graph():
+    from tortoise import hosted_api as ha
+
+    ctx = {"org_id": ORG, "key_id": "k", "legacy_full_access": False,
+           "scopes": ["graphs:delete"], "graph_id": G_A["graph_id"],
+           "read_scope_mode": "legacy", "read_graph_ids": []}
+    asyncio.run(ha._enforce_graph_admin_target_policy(
+        ctx, ORG, G_A["graph_id"], required_scope="graphs:delete"))
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(ha._enforce_graph_admin_target_policy(
+            ctx, ORG, G_B["graph_id"], required_scope="graphs:delete"))
+    assert excinfo.value.status_code == 403
+
+
+def test_session_routes_refuse_project_narrowing_headers(monkeypatch):
+    import tortoise.supabase_control as sc
+    from tortoise import hosted_api as ha
+
+    async def _mem(_user, _org):
+        return {"role": "owner"}
+
+    async def _org(_org_id):
+        return {"id": ORG, "org_id": ORG, "name": "team"}
+
+    monkeypatch.setattr(ha, "_membership_org", _mem)
+    monkeypatch.setattr(ha, "_org_node", _org)
+    monkeypatch.setattr(ha, "_ensure_not_suspended", lambda _o: None)
+    monkeypatch.setattr(sc, "is_supabase_enabled", lambda: False)
+
+    # POST /v1/graphs — a narrowed session request may not create a graph.
+    req = _FakeRequest({HEADER_WRITE_GRAPH: G_A["graph_id"]})
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(ha.create_graph(
+            {"org_id": ORG, "name": "new-graph"}, req, user={"user_id": "u"}))
+    assert excinfo.value.status_code == 403
+
+    # POST /v1/session/key — a narrowed session request may not mint a key.
+    class _Reg:
+        def __init__(self):
+            self.calls = 0
+
+        def query(self, _q, params=None):
+            self.calls += 1
+            rows = [("tid", "owner")] if self.calls == 1 else [("owner",)]
+            result = type("R", (), {"result_set": rows})
+            return result()
+
+    class _Sdk:
+        def _get_registry(self):
+            return _Reg()
+
+    monkeypatch.setattr(ha, "_make_sdk", lambda namespace=None: _Sdk())
+    with pytest.raises(HTTPException) as excinfo2:
+        asyncio.run(ha.session_key(
+            {"purpose": "bootstrap"}, _FakeRequest({HEADER_WRITE_GRAPH: WRITE_GRAPH_NONE}),
+            user={"user_id": "u"}))
+    assert excinfo2.value.status_code == 403
+
+
+def test_list_graphs_filters_under_project_narrowing(monkeypatch):
+    import tortoise.supabase_control as sc
+    from tortoise import hosted_api as ha
+
+    async def _mem(_user, _org):
+        return {"role": "owner"}
+
+    async def _org(_org_id):
+        return {"id": ORG, "org_id": ORG, "name": "team"}
+
+    class _Sdk:
+        def list_memory_graphs(self, _org_id):
+            return [dict(r) for r in ROWS]
+
+        def _graph_active_key_count(self, _org_id, _real_id):
+            return 0
+
+    monkeypatch.setattr(ha, "_membership_org", _mem)
+    monkeypatch.setattr(ha, "_org_node", _org)
+    monkeypatch.setattr(ha, "_ensure_not_suspended", lambda _o: None)
+    monkeypatch.setattr(sc, "is_supabase_enabled", lambda: False)
+    monkeypatch.setattr(ha, "_make_sdk", lambda namespace=None: _Sdk())
+    req = _FakeRequest({HEADER_READ_GRAPHS: G_A["graph_id"]})
+    out = asyncio.run(ha.list_graphs(ORG, req, user={"user_id": "u"}))
+    assert [g["graph_id"] for g in out] == [G_A["graph_id"]]
