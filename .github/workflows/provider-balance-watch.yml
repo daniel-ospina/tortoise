@@ -92,8 +92,7 @@ on:
         type: boolean
 
 # Never overlap: two concurrent runs could both decide to page the same tier,
-# and the loser of the R2 write would re-alert from its stale copy. The two JOBS
-# inside one run may overlap freely — they own different state objects.
+# and the loser of the R2 write would re-alert from its stale copy.
 concurrency:
   group: provider-balance-watch
   cancel-in-progress: false

@@ -1264,15 +1264,20 @@ the operator is paged **before** the cliff. After #16265 migrated hosted
 production off direct DeepSeek to Western ZDR providers (with automatic top-up)
 and removed `DEEPSEEK_API_KEY` from Fly and GitHub secrets, #17389 retired the
 scheduled `deepseek` job from `.github/workflows/provider-balance-watch.yml` so
-the workflow now polls `openrouter` only (`tortoise.provider_balance --provider
-deepseek` remains available in the module for direct-DeepSeek deployments):
+the workflow now polls `openrouter` only. The `--provider deepseek` mode remains
+in the module for direct-DeepSeek deployments and is NOT scheduled — the bullets
+below describe that module path, not a live GitHub Actions job:
 
-- **Venue:** `.github/workflows/provider-balance-watch.yml` (cron `7,37 * * * *`,
-  `workflow_dispatch` with a `dry_run` input). Out-of-band on purpose — a monitor
-  inside the Fly process is blind to a crash-loop, an OOM, or a machine that is
-  not serving at all, which is exactly the outage class this exists for.
-- **Reading:** `GET https://api.deepseek.com/user/balance` with the *hosted* key
-  (the same secret `deploy-hosted.yml` syncs), selecting the row whose `currency`
+- **Venue:** the workflow lives at `.github/workflows/provider-balance-watch.yml`
+  (cron `7,37 * * * *`, `workflow_dispatch` with a `dry_run` input; its scheduled
+  job now polls `openrouter` only). For the module path, run
+  `python3 -m tortoise.provider_balance --provider deepseek` yourself. Out-of-band
+  on purpose — a monitor inside the Fly process is blind to a crash-loop, an OOM,
+  or a machine that is not serving at all, which is exactly the outage class this
+  exists for.
+- **Reading:** `GET https://api.deepseek.com/user/balance` with an
+  operator-supplied `DEEPSEEK_API_KEY` (hosted deploy no longer syncs this secret
+  — #16265), selecting the row whose `currency`
   matches `DEEPSEEK_BALANCE_CURRENCY` (default `USD`). A missing row raises rather
   than coercing — a CNY balance is never read as dollars. `is_available: false`
   is authoritative: it fires the critical tier whatever the rows say.
@@ -1287,9 +1292,10 @@ deepseek` remains available in the module for direct-DeepSeek deployments):
   full-customer outage, one channel is not enough. Each channel is attempted
   independently — a dead Telegram leg never suppresses the email, and vice versa —
   and the run exits non-zero when a configured channel fails.
-- **Dedup and re-arm:** the state lives in the PRIVATE R2 object
-  `ops/provider-balance/deepseek.json` (outside the `backups/` lock prefix, so
-  nothing else writes there). Each tier latches independently and never re-pages
+- **Dedup and re-arm:** when run via `--provider deepseek`, the state lives in
+  the PRIVATE R2 object `ops/provider-balance/deepseek.json` (outside the
+  `backups/` lock prefix, so nothing else writes there). Each tier latches
+  independently and never re-pages
   while the balance stays inside it; it re-arms once the balance is back above
   `threshold + DEEPSEEK_REARM_HYSTERESIS_USD` (default 5; the critical tier needs
   to be strictly above the cushion). A brand-new monitor pages the DEEPEST
@@ -1336,7 +1342,8 @@ was removed in #17389).
 - **Tiers:** `OPENROUTER_THRESHOLD_WARN_USD` = 100,
   `OPENROUTER_THRESHOLD_URGENT_USD` = 50, `OPENROUTER_THRESHOLD_CRITICAL_USD` = 0,
   `OPENROUTER_REARM_HYSTERESIS_USD` = 5. Provider-scoped repository variables, so
-  tuning the backup's line cannot move DeepSeek's.
+  tuning the backup's line cannot move the DeepSeek tiers (no longer bound in
+  the scheduled workflow after #17389).
 - **Unlimited keys — and the PREREQUISITE this monitor depends on:** `limit` and
   `limit_remaining` are BOTH null on a key with no per-key cap. That is healthy
   and reported as `"unlimited": true`; it never pages a low-allowance tier. But it
@@ -1363,8 +1370,9 @@ was removed in #17389).
   cap is 0 stays latched (it is permanently exhausted) rather than paging every
   poll. The first poll of the new window clears the latches, and the next descent
   pages again under a NEW delivery identifier.
-- **State:** `ops/provider-balance/openrouter.json`, private and separate from
-  `deepseek.json`, so neither poll can satisfy, suppress or re-arm the other's tier.
+- **State:** `ops/provider-balance/openrouter.json` (private). The retired
+  `deepseek` job used its own `deepseek.json` object, so the two never shared a
+  tier latch.
 - **Dedup, channels, blindness and the drill** behave exactly as documented above;
   `dry_run: true` disarms the `openrouter` job.
 - **A configuration refusal reaches NO channel.** A bad threshold or a non-USD
