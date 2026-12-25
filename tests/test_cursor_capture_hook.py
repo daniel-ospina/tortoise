@@ -9924,3 +9924,80 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
     monkeypatch.setenv("GROK_HOME", str(alt_grok_ok))
     assert remove_capture("cursor", home=h_r14_sym_ok, include_inject=True).ok
     monkeypatch.delenv("GROK_HOME", raising=False)
+
+
+def test_grok_companion_17368_shell_classifier_gaps(tmp_path, monkeypatch):
+    """PR #17368 round-4 gaps: heredoc pipes, exact-path feeds, xargs -a,
+    dynamic wrapper operands, arithmetic subscripts, `in` spans, `&>`, popd and
+    shell-local cwd variables all fail closed."""
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    h = tmp_path / "home"
+    h.mkdir()
+    monkeypatch.setenv("HOME", str(h))
+    assert install_capture("cursor", home=h).ok
+    root = h / ".cursor"
+    hooks_dir = root / "hooks"
+    end = str(hooks_dir / "tortoise-session-end.sh")
+    layout = hook_install.get_layout("cursor")
+    end_spec = next(s for s in layout.scripts if s.name == "tortoise-session-end.sh")
+    expected = hook_install._companion_spec_command(layout, end_spec, root)
+    src_dir = h / ".grok" / "hooks"
+    (h / "mywrap").symlink_to(hooks_dir / "tortoise-session-end.sh")
+    (h / "work").mkdir()
+    (h / "work" / "innerwrap").symlink_to(hooks_dir / "tortoise-session-end.sh")
+
+    def cls(cmd, env=None):
+        return hook_install._classify_companion_handler_command(
+            cmd, expected, end_spec, layout, root,
+            handler_env=env, source_dir=src_dir,
+        )
+
+    for cmd, env in (
+        # 1. heredoc body piped into a shell
+        ("cat <<EOF | sh\n~/mywrap\nEOF", None),
+        # 2. exact installed path fed via heredoc / xargs stdin
+        (f"sh <<EOF\n{end}\nEOF", None),
+        ('xargs env <<< "$P"', {"P": end}),
+        # 3. xargs -a / --arg-file process substitution
+        ('P=~/mywrap; xargs -a <(printf \'%s\\n\' "$P") env', None),
+        ("xargs -a <(printf '%s\\n' ~/mywrap) env", None),
+        ("xargs --arg-file=<(printf '%s\\n' ~/mywrap) env", None),
+        # 4. dynamic operands to wrappers / coproc
+        ('P=~/mywrap; coproc "$P"', None),
+        ('P=~/mywrap; systemd-run -- "$P"', None),
+        ('P=~/mywrap; chroot / "$P"', None),
+        ('P=~/mywrap; strace "$P"', None),
+        ('P=~/mywrap; script -c "$P"', None),
+        # 5. arithmetic array subscripts beyond +/-
+        ('k=2; A[k*2]=~/my; "${A[k*2]}wrap"', None),
+        ('k=2; A[k/2]=~/my; "${A[k/2]}wrap"', None),
+        ('k=2; A[k%3]=~/my; "${A[k%3]}wrap"', None),
+        ('k=2; A[k<<1]=~/my; "${A[k<<1]}wrap"', None),
+        ('k=2; A[(k+1)]=~/my; "${A[(k+1)]}wrap"', None),
+        ('k=3; A[k++]=~/my; "${A[3]}wrap"', None),
+        # 6. bare `in` word must not corrupt following statement spans
+        ('echo in\n(P=~/my; "${P}wrap")', None),
+        # 7. `&>` redirection keeps `cd` in the current shell
+        ("cd ~; cd work &>/dev/null; ./innerwrap", None),
+        ("cd ~/work &>/dev/null; ./innerwrap", None),
+        # 8. popd and shell-local directory snapshots
+        ("cd ~; pushd work; popd; ./mywrap", None),
+        ('cd ~; launchdir=$PWD; cd work; cd "$launchdir"; ./mywrap', None),
+    ):
+        got = cls(cmd, env)
+        assert got == "ambiguous", f"expected ambiguous for {cmd!r} ({env}), got {got!r}"
+
+    # Controls that must stay foreign.
+    for foreign_cmd in (
+        "echo ~/mywrap",
+        'echo "$FOO/$BAR"',
+        f"printf '%s\\n' {end}",
+    ):
+        got = cls(foreign_cmd)
+        assert got == "foreign", f"expected foreign for {foreign_cmd!r}, got {got!r}"
+
+    # Upstream runner semantics: quotes are NOT shell metacharacters, and the
+    # shell decision is made on the env-expanded command. A quoted exact path
+    # (no spaces) is therefore not executed by Grok.
+    assert cls('"' + end + '"') == "foreign"
+    assert cls('"$P"', {"P": end}) == "foreign"
