@@ -1127,7 +1127,14 @@ def compare(
 # ── graph reads ──────────────────────────────────────────────────────────────
 
 
-def definition_boundary(sdk: Any, indicator_id: str) -> Any:
+def definition_boundary(
+    sdk: Any,
+    indicator_id: str,
+    *,
+    indicator_label: str | None = None,
+    indicator_anchor: tuple[str, str] | None = None,
+    indicator_gid: int | None = None,
+) -> Any:
     """The indicator's declared definition boundary — THREE-WAY, never two.
 
     :data:`BOUNDARY_UNREADABLE` when the indicator could not be read (or does not
@@ -1157,10 +1164,55 @@ def definition_boundary(sdk: Any, indicator_id: str) -> Any:
         node = sdk.get_entity(indicator_id, cache_only=True)
     except Exception:
         return BOUNDARY_UNREADABLE
-    if not node:
-        # A missing node is a read we cannot make, not a boundary that is absent.
+    proj_getter = getattr(sdk, "_get_proj", None)
+    if not callable(proj_getter):
+        if not node:
+            return BOUNDARY_UNREADABLE
+        return node.get(DEFINITION_BOUNDARY_PROP)
+    try:
+        g = proj_getter().g
+        if indicator_gid is not None:
+            if indicator_anchor is not None and indicator_anchor in ENTITY_ANCHOR_ARMS:
+                lbl, prop = indicator_anchor
+                cypher = (
+                    f"MATCH (o:{lbl} {{{prop}: $indicator}}) "
+                    f"WHERE id(o) = $gid AND {_INDICATOR_ELIGIBLE_CLAUSE} "
+                    f"RETURN o.{DEFINITION_BOUNDARY_PROP} LIMIT 1"
+                )
+                params: dict[str, Any] = {
+                    "indicator": indicator_id,
+                    "gid": int(indicator_gid),
+                }
+            else:
+                cypher = (
+                    "MATCH (o) WHERE id(o) = $gid "
+                    "AND (o.id = $indicator OR o.eventId = $indicator OR o.url = $indicator) "
+                    f"AND {_INDICATOR_ELIGIBLE_CLAUSE} "
+                    f"RETURN o.{DEFINITION_BOUNDARY_PROP} LIMIT 1"
+                )
+                params = {"indicator": indicator_id, "gid": int(indicator_gid)}
+            rows = g.ro_query(cypher, params=params).result_set
+            return rows[0][0] if rows else BOUNDARY_UNREADABLE
+        resolved = _resolve_indicator_node(
+            g,
+            indicator_id,
+            indicator_label=indicator_label,
+            indicator_anchor=indicator_anchor,
+        )
+        if resolved is None:
+            return BOUNDARY_UNREADABLE
+        lbl, prop, gid = resolved
+        rows = g.ro_query(
+            f"MATCH (o:{lbl} {{{prop}: $indicator}}) "
+            f"WHERE id(o) = $gid AND {_INDICATOR_ELIGIBLE_CLAUSE} "
+            f"RETURN o.{DEFINITION_BOUNDARY_PROP} LIMIT 1",
+            params={"indicator": indicator_id, "gid": gid},
+        ).result_set
+        if not rows:
+            return BOUNDARY_UNREADABLE
+        return rows[0][0]
+    except Exception:
         return BOUNDARY_UNREADABLE
-    return node.get(DEFINITION_BOUNDARY_PROP)
 
 
 #: Rows per keyset page of the readings read. It must stay under whatever
@@ -1352,28 +1404,100 @@ def _decode_reading_row(row: Sequence[Any]) -> tuple[float | Decimal | None, str
     return None, unit
 
 
-_INDICATOR_ANCHOR_PRECEDENCE: tuple[str, ...] = (
+#: Canonical entity anchor arms — the ONE lookup order shared by
+#: ``sense_making._entity_resolution_arms`` and ``_indicator_anchor``: historical
+#: id/eventId/Source-url precedence first, then the remaining url arms.
+ENTITY_ANCHOR_ARMS: tuple[tuple[str, str], ...] = (
+    ("Point", "id"),
+    ("Object", "id"),
+    ("Subject", "id"),
+    ("Event", "id"),
+    ("Event", "eventId"),
+    ("Source", "id"),
+    ("Source", "url"),
+    ("Object", "url"),
+    ("Point", "url"),
+    ("Subject", "url"),
+    ("Event", "url"),
+)
+_INDICATOR_ANCHOR_LABELS: tuple[str, ...] = (
     "Object", "Point", "Subject", "Event", "Source",
+)
+_INDICATOR_ELIGIBLE_CLAUSE = (
+    "coalesce(o.is_operator, false) = false AND o.op_type IS NULL "
+    "AND NOT o:Concept AND NOT o:ConceptScheme AND NOT o:Tag AND NOT o:GraphEvent"
 )
 
 
-def _indicator_anchor_label(g: Any, indicator_id: str) -> str | None:
-    """Resolve an indicator node's indexed layer label for anchored queries."""
+def _anchor_secondary_expr(prop: str) -> str:
+    if prop == "id":
+        return "0"
+    if prop == "eventId":
+        return "CASE WHEN coalesce(o.id, '') = '' THEN 0 ELSE 1 END"
+    return "CASE WHEN coalesce(o.id, '') = '' AND coalesce(o.eventId, '') = '' THEN 0 ELSE 1 END"
+
+
+def _resolve_indicator_node(
+    g: Any,
+    indicator_id: str,
+    *,
+    indicator_label: str | None = None,
+    indicator_anchor: tuple[str, str] | None = None,
+) -> tuple[str, str, int] | None:
+    """Resolve an eligible indicator node's ``(label, prop, graph_node_id)``.
+
+    Follows ``ENTITY_ANCHOR_ARMS`` order, prefers primary-identity matches over
+    secondary aliases/URLs (e.g. a URL-only Object ahead of an ID-bearing Object
+    carrying the same URL), and tie-breaks deterministically by ``id(o)``.
+    """
     if not indicator_id:
         return None
+    if indicator_anchor is not None and indicator_anchor in ENTITY_ANCHOR_ARMS:
+        ordered_arms: tuple[tuple[str, str], ...] = (indicator_anchor,)
+    else:
+        restricted = bool(indicator_label) and indicator_label in _INDICATOR_ANCHOR_LABELS
+        ordered_arms = tuple(
+            arm
+            for arm in ENTITY_ANCHOR_ARMS
+            if not restricted or arm[0] == indicator_label
+        )
+    arm_rank = {arm: idx for idx, arm in enumerate(ordered_arms)}
     arms = [
-        f"MATCH (o:{label} {{id: $indicator}}) RETURN labels(o) AS labels LIMIT 1"
-        for label in _INDICATOR_ANCHOR_PRECEDENCE
+        f"MATCH (o:{label} {{{prop}: $indicator}}) "
+        f"WHERE {_INDICATOR_ELIGIBLE_CLAUSE} "
+        f"RETURN '{label}' AS label, '{prop}' AS prop, id(o) AS gid, "
+        f"{_anchor_secondary_expr(prop)} AS sec"
+        for label, prop in ordered_arms
     ]
     rows = g.ro_query(" UNION ".join(arms), params={"indicator": indicator_id}).result_set
-    found: set[str] = set()
+    best: tuple[tuple[int, int, int], tuple[str, str, int]] | None = None
     for row in rows or ():
-        if row and row[0]:
-            found |= {str(x) for x in row[0]}
-    for label in _INDICATOR_ANCHOR_PRECEDENCE:
-        if label in found:
-            return label
-    return None
+        if not row or len(row) < 4:
+            continue
+        cand_arm = (str(row[0]), str(row[1]))
+        gid = int(row[2])
+        sec = int(row[3])
+        key = (arm_rank.get(cand_arm, len(ordered_arms)), sec, gid)
+        if best is None or key < best[0]:
+            best = (key, (cand_arm[0], cand_arm[1], gid))
+    return best[1] if best is not None else None
+
+
+def _indicator_anchor(
+    g: Any,
+    indicator_id: str,
+    *,
+    indicator_label: str | None = None,
+) -> tuple[str, str] | None:
+    """Resolve an indicator node's indexed ``(label, prop)`` anchor.
+
+    Arms follow ``ENTITY_ANCHOR_ARMS`` (id/eventId/Source-url precedence first,
+    then the remaining url arms). When ``indicator_label`` is given (e.g. from
+    ``measuredBy``), resolution stays restricted to that layer so an unrelated
+    node sharing the same URL cannot hijack readings or targets.
+    """
+    node = _resolve_indicator_node(g, indicator_id, indicator_label=indicator_label)
+    return (node[0], node[1]) if node is not None else None
 
 
 def latest_readings(
@@ -1384,6 +1508,9 @@ def latest_readings(
     limit: int = 100,
     since: Any = None,
     admit_node: Callable[[object], bool] | None = None,
+    indicator_label: str | None = None,
+    indicator_anchor: tuple[str, str] | None = None,
+    indicator_gid: int | None = None,
 ) -> list[Reading]:
     """Up to ``limit`` readings recorded about ``indicator_id``, newest first.
 
@@ -1432,12 +1559,13 @@ def latest_readings(
     module must not become the thing that decides it.
 
     THE INDICATOR ANCHOR IS LABEL-INDEXED. The reading query resolves the
-    indicator's layer label first (``_indicator_anchor_label``, indexed per
-    label) and then anchors ``(o:Label {id: $indicator}) WITH o MATCH
+    indicator's indexed ``(label, prop)`` anchor first (``_indicator_anchor``,
+    indexed per label and identity prop, covering url and Event.eventId) and then
+    anchors ``(o:Label {prop: $indicator}) WITH o MATCH
     (e:Event)-[:aboutObject]->(o)``, so both the page and count arms traverse
     from an indexed single node instead of scanning the whole ``:Event`` label or
     the entire node set (the #12351 residual on the old unlabelled pattern).
-    An indicator whose label is outside the indexed set keeps the old
+    An indicator whose anchor is outside the indexed set keeps the old
     unlabelled fallback query.
 
     The rows are fetched by KEYSET PAGES on ``id(e)`` (see
@@ -1606,14 +1734,64 @@ def latest_readings(
             "page had been truncated"
         )
     g = sdk._get_proj().g
-    anchor_label = _indicator_anchor_label(g, indicator_id)
-    anchor = (
-        f"MATCH (o:{anchor_label} {{id: $indicator}}) WITH o "
-        if anchor_label else ""
-    )
+    resolved_gid: int | None
+    if indicator_gid is not None:
+        resolved_gid = int(indicator_gid)
+        if indicator_anchor is not None and indicator_anchor in ENTITY_ANCHOR_ARMS:
+            anchor_label, anchor_prop = indicator_anchor
+            anchor = (
+                f"MATCH (o:{anchor_label} {{{anchor_prop}: $indicator}}) "
+                f"WHERE id(o) = $indicator_gid AND {_INDICATOR_ELIGIBLE_CLAUSE} WITH o "
+            )
+            o_pred = (
+                f"id(o) = $indicator_gid AND o.{anchor_prop} = $indicator "
+                f"AND {_INDICATOR_ELIGIBLE_CLAUSE}"
+            )
+        else:
+            anchor = (
+                "MATCH (o) WHERE id(o) = $indicator_gid "
+                "AND (o.id = $indicator OR o.eventId = $indicator OR o.url = $indicator) "
+                f"AND {_INDICATOR_ELIGIBLE_CLAUSE} WITH o "
+            )
+            o_pred = (
+                "id(o) = $indicator_gid "
+                "AND (o.id = $indicator OR o.eventId = $indicator OR o.url = $indicator) "
+                f"AND {_INDICATOR_ELIGIBLE_CLAUSE}"
+            )
+    else:
+        resolved_node = _resolve_indicator_node(
+            g,
+            indicator_id,
+            indicator_label=indicator_label,
+            indicator_anchor=indicator_anchor,
+        )
+        if resolved_node is not None:
+            anchor_label, anchor_prop, resolved_gid = resolved_node
+            anchor = (
+                f"MATCH (o:{anchor_label} {{{anchor_prop}: $indicator}}) "
+                f"WHERE id(o) = $indicator_gid AND {_INDICATOR_ELIGIBLE_CLAUSE} WITH o "
+            )
+            o_pred = (
+                f"id(o) = $indicator_gid AND o.{anchor_prop} = $indicator "
+                f"AND {_INDICATOR_ELIGIBLE_CLAUSE}"
+            )
+        else:
+            resolved_gid = None
+            anchor = ""
+            label_clause = (
+                f"o:{indicator_label} AND "
+                if indicator_label and indicator_label in _INDICATOR_ANCHOR_LABELS
+                else ""
+            )
+            o_pred = (
+                f"{label_clause}(o.id = $indicator OR o.eventId = $indicator OR o.url = $indicator) "
+                f"AND {_INDICATOR_ELIGIBLE_CLAUSE}"
+            )
+    if resolved_gid is not None:
+        params["indicator_gid"] = resolved_gid
     where = (
         f"{anchor}MATCH (e:Event)-[:aboutObject]->(o) "
-        f"WHERE o.id = $indicator{where_clauses}"
+        f"WHERE {o_pred}{where_clauses}"
     )
     cypher = (
         f"{where} AND id(e) >= $cursor "
@@ -1695,20 +1873,23 @@ def latest_readings(
         if len(row) > 12 and isinstance(row[12], str) and row[12]
     }
     if rows:
+        sup_params: dict[str, Any] = {"indicator": indicator_id}
+        if resolved_gid is not None:
+            sup_params["indicator_gid"] = resolved_gid
         expected_sup = int(
             g.ro_query(
                 f"{anchor}MATCH (s:Event)-[:aboutObject]->(o) "
-                "WHERE o.id = $indicator "
+                f"WHERE {o_pred} "
                 "AND s.supersedesEventId IS NOT NULL "
                 "AND s.supersedesEventId <> '' "
                 "RETURN count(s)",
-                params={"indicator": indicator_id},
+                params=sup_params,
             ).result_set[0][0]
         )
         if expected_sup > 0:
             supersedes_cypher = (
                 f"{anchor}MATCH (s:Event)-[:aboutObject]->(o) "
-                "WHERE o.id = $indicator "
+                f"WHERE {o_pred} "
                 "AND s.supersedesEventId IS NOT NULL "
                 "AND s.supersedesEventId <> '' "
                 "AND id(s) >= $cursor "
@@ -1721,7 +1902,7 @@ def latest_readings(
                 s_page = g.ro_query(
                     supersedes_cypher,
                     params={
-                        "indicator": indicator_id,
+                        **sup_params,
                         "cursor": sup_cursor,
                         "sup_batch": batch,
                     },

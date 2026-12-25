@@ -50,6 +50,9 @@ from .goal_judgement import (
     definition_boundary,
     latest_readings,
 )
+from .goal_judgement import (
+    ENTITY_ANCHOR_ARMS as _GOAL_JUDGEMENT_ANCHOR_ARMS,
+)
 from .live import (
     EPISTEMIC_LABELS,
     _terminal_excluded,
@@ -100,6 +103,7 @@ from .weights import (
 from .why import assemble_why_blocks
 
 logger = logging.getLogger(__name__)
+_CANONICAL_DEFINITION_BOUNDARY = definition_boundary
 
 _DEFAULT_HOSTED_DASHBOARD_URL = "https://app.premiselabs.co"
 
@@ -421,6 +425,70 @@ def _group_ids_by_layer(
     return groups
 
 
+def _entity_resolution_arms(
+    labels: Sequence[str] = _INDEXED_ENTITY_LAYER_LABELS,
+) -> tuple[tuple[str, str], ...]:
+    """Canonical entity lookup order shared by ``_ro_resolve_entity``,
+    ``_resolve_indexed_anchor`` and ``goal_judgement._indicator_anchor``.
+
+    Historical ID/eventId/Source-url precedence comes first, followed by the
+    remaining indexed ``(label, prop)`` arms (such as non-Source ``url``).
+    """
+    allowed = set(labels)
+    return tuple(arm for arm in _GOAL_JUDGEMENT_ANCHOR_ARMS if arm[0] in allowed)
+
+
+def _anchor_secondary_expr(var: str, prop: str) -> str:
+    if prop == "id":
+        return "0"
+    if prop == "eventId":
+        return f"CASE WHEN coalesce({var}.id, '') = '' THEN 0 ELSE 1 END"
+    return (
+        f"CASE WHEN coalesce({var}.id, '') = '' "
+        f"AND coalesce({var}.eventId, '') = '' THEN 0 ELSE 1 END"
+    )
+
+
+def _resolve_indexed_anchor_node(
+    g: Any,
+    value: str,
+    *,
+    labels: Sequence[str] = _INDEXED_ENTITY_LAYER_LABELS,
+    anchor: tuple[str, str] | None = None,
+) -> tuple[str, str, int] | None:
+    """Resolve an eligible entity's ``(label, prop, graph_node_id)``."""
+    if not isinstance(value, str) or not value:
+        return None
+    all_arms = _entity_resolution_arms(labels)
+    if anchor is not None and anchor in all_arms:
+        ordered_arms: tuple[tuple[str, str], ...] = (anchor,)
+    else:
+        ordered_arms = all_arms
+    if not ordered_arms:
+        return None
+    arm_rank = {arm: idx for idx, arm in enumerate(ordered_arms)}
+    arms = [
+        f"MATCH (n:{label} {{{prop}: $aid}}) "
+        f"WHERE {_NON_OPERATOR_CLAUSE} "
+        "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
+        f"RETURN '{label}' AS label, '{prop}' AS prop, id(n) AS gid, "
+        f"{_anchor_secondary_expr('n', prop)} AS sec"
+        for label, prop in ordered_arms
+    ]
+    rows = g.ro_query(" UNION ".join(arms), params={"aid": value}).result_set
+    best: tuple[tuple[int, int, int], tuple[str, str, int]] | None = None
+    for row in rows or ():
+        if not row or len(row) < 4:
+            continue
+        cand = (str(row[0]), str(row[1]))
+        gid = int(row[2])
+        sec = int(row[3])
+        key = (arm_rank.get(cand, len(ordered_arms)), sec, gid)
+        if best is None or key < best[0]:
+            best = (key, (cand[0], cand[1], gid))
+    return best[1] if best is not None else None
+
+
 def _resolve_indexed_anchor(
     g: Any,
     value: str,
@@ -428,26 +496,8 @@ def _resolve_indexed_anchor(
     labels: Sequence[str] = _INDEXED_ENTITY_LAYER_LABELS,
 ) -> tuple[str, str] | None:
     """Resolve which indexed ``(label, prop)`` anchors an entity id."""
-    if not isinstance(value, str) or not value:
-        return None
-    arms = [
-        f"MATCH (n:{label} {{{prop}: $aid}}) "
-        f"RETURN '{label}' AS label, '{prop}' AS prop"
-        for label in labels
-        for prop in _layer_prop_arms(label)
-    ]
-    rows = g.ro_query(" UNION ".join(arms), params={"aid": value}).result_set
-    label_rank = {label: idx for idx, label in enumerate(labels)}
-    prop_rank = {"id": 0, "eventId": 1, "url": 2}
-    best: tuple[tuple[int, int], tuple[str, str]] | None = None
-    for row in rows or ():
-        if not row or len(row) < 2:
-            continue
-        cand = (str(row[0]), str(row[1]))
-        key = (label_rank.get(cand[0], 99), prop_rank.get(cand[1], 9))
-        if best is None or key < best[0]:
-            best = (key, cand)
-    return best[1] if best is not None else None
+    node = _resolve_indexed_anchor_node(g, value, labels=labels)
+    return (node[0], node[1]) if node is not None else None
 
 
 def _anchored_bodies(
@@ -455,10 +505,17 @@ def _anchored_bodies(
     param: str,
     bodies: Sequence[str],
     resolved: tuple[str, str],
+    *,
+    gid_param: str | None = None,
 ) -> str:
     label, prop = resolved
+    non_op = f"coalesce({var}.is_operator, false) = false AND {var}.op_type IS NULL"
+    gid_clause = f"AND id({var}) = ${gid_param} " if gid_param else ""
     return " UNION ".join(
-        f"MATCH ({var}:{label} {{{prop}: ${param}}}) WITH {var} {body}"
+        f"MATCH ({var}:{label} {{{prop}: ${param}}}) "
+        f"WHERE {non_op} {gid_clause}"
+        f"AND NOT {var}:Concept AND NOT {var}:ConceptScheme AND NOT {var}:Tag AND NOT {var}:GraphEvent "
+        f"WITH {var} {body}"
         for body in bodies
     )
 
@@ -471,13 +528,23 @@ def _query_indexed_anchor(
     bodies: Sequence[str],
     *,
     labels: Sequence[str] = _INDEXED_ENTITY_LAYER_LABELS,
+    resolved: tuple[str, str] | None = None,
+    node_gid: int | None = None,
 ) -> list[Any]:
-    resolved = _resolve_indexed_anchor(g, value, labels=labels)
-    if resolved is None:
-        return []
+    if resolved is None or resolved not in _entity_resolution_arms(labels):
+        node = _resolve_indexed_anchor_node(g, value, labels=labels)
+        if node is None:
+            return []
+        resolved = (node[0], node[1])
+        node_gid = node[2]
+    elif node_gid is None:
+        node = _resolve_indexed_anchor_node(g, value, labels=labels, anchor=resolved)
+        if node is None:
+            return []
+        node_gid = node[2]
     return g.ro_query(
-        _anchored_bodies(var, param, bodies, resolved),
-        params={param: value},
+        _anchored_bodies(var, param, bodies, resolved, gid_param="_anchor_gid"),
+        params={param: value, "_anchor_gid": int(node_gid)},
     ).result_set
 
 
@@ -737,6 +804,30 @@ def _entity_id_of(props: Mapping[str, Any]) -> str | None:
     return None
 
 
+def _identity_prop_of(props: Mapping[str, Any]) -> str | None:
+    """Return which canonical identity property supplies ``_entity_id_of(props)``."""
+    for key in ("id", "eventId", "url"):
+        val = props.get(key)
+        if isinstance(val, str) and val:
+            return key
+    return None
+
+
+def _anchor_for_node(
+    labels: Sequence[str],
+    props: Mapping[str, Any],
+) -> tuple[str, str] | None:
+    layer = _primary_layer(labels)
+    prop = _identity_prop_of(props)
+    if (
+        layer in _INDEXED_ENTITY_LAYER_LABELS
+        and prop is not None
+        and (layer, prop) in _GOAL_JUDGEMENT_ANCHOR_ARMS
+    ):
+        return (layer, prop)
+    return None
+
+
 def _raw_kind_of(props: Mapping[str, Any], labels: Sequence[str]) -> str | None:
     for key in _KIND_PROP_KEYS:
         val = props.get(key)
@@ -931,6 +1022,42 @@ def _decision_node_role(node: Mapping[str, Any], goal_kinds: set[str]) -> str:
     return "claim"
 
 
+def _ro_resolve_entity_with_gid(
+    g: Any,
+    entity_id: str,
+    *,
+    caches: Sequence[Any] = (),
+    registry: Any = None,
+) -> tuple[list[str], dict[str, Any], int] | None:
+    """Resolve one non-SKOS entity node along with its internal graph ID."""
+    extra_fields = _skos_value_fields(caches=caches, registry=registry)
+    scalar_map = _entity_scalar_map("n", extra_fields=extra_fields)
+    queries = _entity_resolution_arms(_INDEXED_ENTITY_LAYER_LABELS)
+    for label, prop in queries:
+        if not _SAFE_LABEL_RE.match(label):  # pragma: no cover
+            continue
+        if prop not in _HOP_KEYS:
+            continue
+        rows = g.ro_query(
+            f"MATCH (n:{label} {{{prop}: $eid}}) "
+            f"WHERE {_NON_OPERATOR_CLAUSE} "
+            "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
+            f"RETURN id(n) AS gid, labels(n) AS labels, {scalar_map} AS props "
+            f"ORDER BY {_anchor_secondary_expr('n', prop)} ASC, id(n) ASC LIMIT 1",
+            params={"eid": entity_id},
+        ).result_set
+        if rows:
+            gid = int(rows[0][0])
+            lbls = list(rows[0][1] or [])
+            props = dict(rows[0][2] or {})
+            props.pop("embedding", None)
+            props.pop("text", None)
+            if is_operator_node(props):
+                continue
+            return lbls, props, gid
+    return None
+
+
 def _ro_resolve_entity(
     g: Any,
     entity_id: str,
@@ -946,37 +1073,8 @@ def _ro_resolve_entity(
     excluding raw vector ``embedding`` arrays and full ``text`` blobs on the
     database side.
     """
-    extra_fields = _skos_value_fields(caches=caches, registry=registry)
-    scalar_map = _entity_scalar_map("n", extra_fields=extra_fields)
-    queries = (
-        ("Point", "id"),
-        ("Object", "id"),
-        ("Subject", "id"),
-        ("Event", "id"),
-        ("Event", "eventId"),
-        ("Source", "id"),
-        ("Source", "url"),
-    )
-    for label, prop in queries:
-        if not _SAFE_LABEL_RE.match(label):  # pragma: no cover
-            continue
-        if prop not in _HOP_KEYS:
-            continue
-        rows = g.ro_query(
-            f"MATCH (n:{label} {{{prop}: $eid}}) "
-            "WHERE NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
-            f"RETURN labels(n) AS labels, {scalar_map} AS props LIMIT 1",
-            params={"eid": entity_id},
-        ).result_set
-        if rows:
-            lbls = list(rows[0][0] or [])
-            props = dict(rows[0][1] or {})
-            props.pop("embedding", None)
-            props.pop("text", None)
-            if is_operator_node(props):
-                continue
-            return lbls, props
-    return None
+    res = _ro_resolve_entity_with_gid(g, entity_id, caches=caches, registry=registry)
+    return (res[0], res[1]) if res is not None else None
 
 
 def _ro_resolve_batch(
@@ -994,42 +1092,45 @@ def _ro_resolve_batch(
     pending = set(requested)
     extra_fields = _skos_value_fields(caches=caches, registry=registry)
     scalar_map = _entity_scalar_map("n", extra_fields=extra_fields)
-    for label in _INDEXED_ENTITY_LAYER_LABELS:
-        if not pending:
-            break
+    all_arms = _entity_resolution_arms(_INDEXED_ENTITY_LAYER_LABELS)
+    tiers = (
+        tuple(a for a in all_arms if a[1] != "url" or a[0] == "Source"),
+        tuple(a for a in all_arms if a[1] == "url" and a[0] != "Source"),
+    )
+    for tier_arms in tiers:
+        if not pending or not tier_arms:
+            continue
         batch = sorted(pending)
-        arms = []
-        for prop in _layer_prop_arms(label):
-            arms.append(
-                f"UNWIND $ids AS rid MATCH (n:{label} {{{prop}: rid}}) WITH rid, n "
-                "WHERE NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
-                f"RETURN coalesce(n.id, n.eventId, n.url) AS eid, labels(n), {scalar_map} AS props"
-            )
+        arms = [
+            f"UNWIND $ids AS rid MATCH (n:{label} {{{prop}: rid}}) WITH rid, n "
+            f"WHERE {_NON_OPERATOR_CLAUSE} "
+            "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
+            f"RETURN rid, {arm_idx} AS arm_idx, {_anchor_secondary_expr('n', prop)} AS sec, "
+            f"id(n) AS gid, labels(n), {scalar_map} AS props"
+            for arm_idx, (label, prop) in enumerate(tier_arms)
+        ]
         rows = g.ro_query(
             " UNION ".join(arms),
             params={"ids": batch},
         ).result_set
-        for _eid, lbls, raw_props in rows:
+        ranked_rows = sorted(
+            (r for r in (rows or ()) if r and len(r) >= 6),
+            key=lambda r: (int(r[1]), int(r[2]), int(r[3])),
+        )
+        for req, arm_idx, _sec, _gid, lbls, raw_props in ranked_rows:
+            if req not in pending:
+                continue
             props_dict = dict(raw_props or {})
             if is_operator_node(props_dict):
                 continue
             canonical = _entity_id_of(props_dict)
             if not canonical or not _admit_node(visibility, canonical):
                 continue
-            matched = [
-                req
-                for req in batch
-                if props_dict.get("id") == req
-                or props_dict.get("eventId") == req
-                or props_dict.get("url") == req
-            ]
-            if not matched:
-                continue
+            label = tier_arms[int(arm_idx)][0]
             node = _project_node(props_dict, list(lbls or [label]), registry=registry)
-            for key in {canonical, *matched}:
-                out.setdefault(key, node)
-            pending.difference_update(matched)
-            pending.discard(canonical)
+            out[req] = node
+            out.setdefault(canonical, node)
+            pending.discard(req)
     return out
 
 
@@ -2328,20 +2429,46 @@ def _extract_target_payload(raw_props: Mapping[str, Any], labels: Sequence[str],
     }
 
 
-def _supplement_reading_fallbacks(g: Any, indicator_id: str, reading_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
+def _supplement_reading_fallbacks(
+    g: Any,
+    indicator_id: str,
+    reading_ids: Sequence[str],
+    *,
+    indicator_label: str | None = None,
+    indicator_anchor: tuple[str, str] | None = None,
+    indicator_gid: int | None = None,
+) -> dict[str, dict[str, Any]]:
     if not reading_ids:
         return {}
+    if indicator_anchor is not None and indicator_anchor in _GOAL_JUDGEMENT_ANCHOR_ARMS:
+        lbl, prop = indicator_anchor
+        label_clause = f":{lbl}"
+        id_clause = f"o.{prop} = $iid"
+    else:
+        label_clause = (
+            f":{indicator_label}"
+            if indicator_label and indicator_label in _INDEXED_ENTITY_LAYER_LABELS
+            else ""
+        )
+        id_clause = "(o.id = $iid OR o.eventId = $iid OR o.url = $iid)"
+    gid_clause = "AND id(o) = $ind_gid " if indicator_gid is not None else ""
     reading_body = (
-        "MATCH (e)-[:aboutObject]->(o) WHERE (o.id = $iid OR o.eventId = $iid) "
+        f"MATCH (e)-[:aboutObject]->(o{label_clause}) "
+        f"WHERE {id_clause} {gid_clause}"
+        "AND coalesce(o.is_operator, false) = false AND o.op_type IS NULL "
+        "AND NOT o:Concept AND NOT o:ConceptScheme AND NOT o:Tag AND NOT o:GraphEvent "
         "RETURN coalesce(e.id, e.eventId), e.amountMinor, e.currency, e.basisPoints, "
         "e.quantityMinor, e.quantityExponent, e.verbatim, e.name"
     )
+    params: dict[str, Any] = {"iid": indicator_id, "rids": list(reading_ids)}
+    if indicator_gid is not None:
+        params["ind_gid"] = int(indicator_gid)
     rows = g.ro_query(
         _indexed_unwind_query(
             "e", "rids", [reading_body],
             labels=("Event",), loop_var="rid",
         ),
-        params={"iid": indicator_id, "rids": list(reading_ids)},
+        params=params,
     ).result_set
     out: dict[str, dict[str, Any]] = {}
     for r in rows:
@@ -2373,6 +2500,8 @@ def _collect_indicator_surface(
     registry: Any = None,
     visibility: ReadVisibilityPolicy | None = None,
     include_drafts: bool = True,
+    goal_anchor: tuple[str, str] | None = None,
+    goal_gid: int | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     indicator_kinds = (
         set(registry.read_filter_kinds("indicator"))
@@ -2380,57 +2509,71 @@ def _collect_indicator_surface(
         else {"indicator", "core:indicator", "dev:doraMetric"}
     )
 
-    goal_anchor = _resolve_indexed_anchor(g, goal_id)
+    if goal_gid is not None and goal_anchor is not None and goal_anchor in _GOAL_JUDGEMENT_ANCHOR_ARMS:
+        goal_gid = int(goal_gid)
+    else:
+        goal_node = _resolve_indexed_anchor_node(g, goal_id, anchor=goal_anchor)
+        goal_anchor = (goal_node[0], goal_node[1]) if goal_node is not None else None
+        goal_gid = goal_node[2] if goal_node is not None else None
     ind_map = _entity_scalar_map("ind")
     ind_bodies = [
         (
             "MATCH (g)-[r:measuredBy]->(ind) "
-            "WHERE (g.id = $gid OR g.eventId = $gid) "
+            "WHERE (g.id = $gid OR g.eventId = $gid OR g.url = $gid) "
             "AND coalesce(r.direction, '->') <> '-' "
-            "AND NOT ind:Concept AND NOT ind:ConceptScheme AND NOT ind:Tag "
+            "AND NOT ind:Concept AND NOT ind:ConceptScheme AND NOT ind:Tag AND NOT ind:GraphEvent "
             "RETURN coalesce(ind.id, ind.eventId, ind.url) AS iid, labels(ind), "
-            f"{ind_map} AS props, null AS op_id"
+            f"{ind_map} AS props, null AS op_id, id(ind) AS ind_gid"
         ),
         (
             "MATCH (g)-[r:IMPL]->(ind) "
-            "WHERE (g.id = $gid OR g.eventId = $gid) "
+            "WHERE (g.id = $gid OR g.eventId = $gid OR g.url = $gid) "
             "AND r.label = 'measuredBy' AND coalesce(r.direction, '->') <> '-' "
             "AND coalesce(ind.is_operator, false) = false "
-            "AND NOT ind:Concept AND NOT ind:ConceptScheme AND NOT ind:Tag "
+            "AND NOT ind:Concept AND NOT ind:ConceptScheme AND NOT ind:Tag AND NOT ind:GraphEvent "
             "RETURN coalesce(ind.id, ind.eventId, ind.url) AS iid, labels(ind), "
-            f"{ind_map} AS props, null AS op_id"
+            f"{ind_map} AS props, null AS op_id, id(ind) AS ind_gid"
         ),
         (
             "MATCH (g)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(ind) "
-            "WHERE (g.id = $gid OR g.eventId = $gid) "
+            "WHERE (g.id = $gid OR g.eventId = $gid OR g.url = $gid) "
             "AND coalesce(op.label, r.label, '') = 'measuredBy' "
             "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
             "AND coalesce(op.direction, r.direction, '->') <> '-' "
             "AND r.idx >= 1 AND g <> ind "
-            "AND NOT ind:Concept AND NOT ind:ConceptScheme AND NOT ind:Tag "
+            "AND NOT ind:Concept AND NOT ind:ConceptScheme AND NOT ind:Tag AND NOT ind:GraphEvent "
             "RETURN coalesce(ind.id, ind.eventId, ind.url) AS iid, labels(ind), "
-            f"{ind_map} AS props, op.id AS op_id"
+            f"{ind_map} AS props, op.id AS op_id, id(ind) AS ind_gid"
         ),
     ]
     ind_rows = (
         g.ro_query(
-            _anchored_bodies("g", "gid", ind_bodies, goal_anchor),
-            params={"gid": goal_id},
+            _anchored_bodies("g", "gid", ind_bodies, goal_anchor, gid_param="_goal_gid"),
+            params={"gid": goal_id, "_goal_gid": goal_gid},
         ).result_set
-        if goal_anchor is not None
+        if goal_anchor is not None and goal_gid is not None
         else []
     )
 
     indicators: list[dict[str, Any]] = []
     seen_ind: set[str] = set()
 
-    for iid, lbls, raw_props, op_id in ind_rows:
+    for iid, lbls, raw_props, op_id, ind_gid in ind_rows:
         if not iid or iid in seen_ind or not _admit_edge(visibility, goal_id, iid, operator_id=op_id):
             continue
+        ind_gid_int = int(ind_gid) if ind_gid is not None else None
         props = dict(raw_props or {})
         if is_operator_node(props):
             continue
         labels_list = list(lbls or [])
+        ind_layer = _primary_layer(labels_list)
+        ind_anchor_labels = (
+            (ind_layer,)
+            if ind_layer in _INDEXED_ENTITY_LAYER_LABELS
+            else _INDEXED_ENTITY_LAYER_LABELS
+        )
+        ind_label_hint = ind_layer if ind_layer in _INDEXED_ENTITY_LAYER_LABELS else None
+        ind_anchor = _anchor_for_node(labels_list, props)
         node = _project_node(props, labels_list, registry=registry)
         if node["is_terminal"] or (not include_drafts and node["is_draft"]):
             continue
@@ -2442,34 +2585,46 @@ def _collect_indicator_surface(
         tgt_bodies = [
             (
                 "MATCH (src)-[r:hasTarget]->(t) "
-                "WHERE (src.id = $iid OR src.eventId = $iid) "
+                "WHERE (src.id = $iid OR src.eventId = $iid OR src.url = $iid) "
+                "AND coalesce(src.is_operator, false) = false AND src.op_type IS NULL "
                 "AND coalesce(r.direction, '->') <> '-' "
-                "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
-                "RETURN coalesce(t.id, t.eventId) AS tid, labels(t), "
+                "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag AND NOT t:GraphEvent "
+                "RETURN coalesce(t.id, t.eventId, t.url) AS tid, labels(t), "
                 f"{tgt_map} AS props, null AS op_id"
             ),
             (
                 "MATCH (src)-[r:IMPL]->(t) "
-                "WHERE (src.id = $iid OR src.eventId = $iid) "
+                "WHERE (src.id = $iid OR src.eventId = $iid OR src.url = $iid) "
+                "AND coalesce(src.is_operator, false) = false AND src.op_type IS NULL "
                 "AND r.label = 'hasTarget' AND coalesce(r.direction, '->') <> '-' "
                 "AND coalesce(t.is_operator, false) = false "
-                "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
-                "RETURN coalesce(t.id, t.eventId) AS tid, labels(t), "
+                "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag AND NOT t:GraphEvent "
+                "RETURN coalesce(t.id, t.eventId, t.url) AS tid, labels(t), "
                 f"{tgt_map} AS props, null AS op_id"
             ),
             (
                 "MATCH (src)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(t) "
-                "WHERE (src.id = $iid OR src.eventId = $iid) "
+                "WHERE (src.id = $iid OR src.eventId = $iid OR src.url = $iid) "
+                "AND coalesce(src.is_operator, false) = false AND src.op_type IS NULL "
                 "AND coalesce(op.label, r.label, '') = 'hasTarget' "
                 "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
                 "AND coalesce(op.direction, r.direction, '->') <> '-' "
                 "AND r.idx >= 1 AND src <> t "
-                "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
-                "RETURN coalesce(t.id, t.eventId) AS tid, labels(t), "
+                "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag AND NOT t:GraphEvent "
+                "RETURN coalesce(t.id, t.eventId, t.url) AS tid, labels(t), "
                 f"{tgt_map} AS props, op.id AS op_id"
             ),
         ]
-        tgt_rows = _query_indexed_anchor(g, "src", "iid", iid, tgt_bodies)
+        tgt_rows = _query_indexed_anchor(
+            g,
+            "src",
+            "iid",
+            iid,
+            tgt_bodies,
+            labels=ind_anchor_labels,
+            resolved=ind_anchor,
+            node_gid=ind_gid_int,
+        )
         targets: list[dict[str, Any]] = []
         seen_tgt: set[str] = set()
         for tid, tlbls, tprops, op_id in tgt_rows:
@@ -2496,13 +2651,21 @@ def _collect_indicator_surface(
                 raw_readings = latest_readings(
                     sdk, iid, limit=12, since=boundary,
                     admit_node=_visibility_admitter_reader(visibility),
+                    indicator_label=ind_label_hint,
+                    indicator_anchor=ind_anchor,
+                    indicator_gid=ind_gid_int,
                 )
             except Exception as exc:
                 logger.warning("Failed latest_readings for indicator %s: %s", iid, exc)
                 raw_readings = []
                 readings_unavailable = True
             fallbacks = _supplement_reading_fallbacks(
-                g, iid, [r.reading_id for r in raw_readings if r.reading_id and _admit_node(visibility, r.reading_id)]
+                g,
+                iid,
+                [r.reading_id for r in raw_readings if r.reading_id and _admit_node(visibility, r.reading_id)],
+                indicator_label=ind_label_hint,
+                indicator_anchor=ind_anchor,
+                indicator_gid=ind_gid_int,
             )
             for r in raw_readings:
                 if not r.reading_id or not _admit_node(visibility, r.reading_id):
@@ -2527,15 +2690,26 @@ def _collect_indicator_surface(
             (
                 "MATCH (i)-[:extractedFrom|references]->(s:Source) "
                 "WHERE (i.id = $iid OR i.eventId = $iid OR i.url = $iid) "
+                "AND coalesce(i.is_operator, false) = false AND i.op_type IS NULL "
                 f"RETURN DISTINCT coalesce(s.id, s.url) AS sid, {src_map} AS sprops"
             ),
             (
                 "MATCH (s:Source)-[:references]->(i) "
                 "WHERE (i.id = $iid OR i.eventId = $iid OR i.url = $iid) "
+                "AND coalesce(i.is_operator, false) = false AND i.op_type IS NULL "
                 f"RETURN DISTINCT coalesce(s.id, s.url) AS sid, {src_map} AS sprops"
             ),
         ]
-        src_rows = _query_indexed_anchor(g, "i", "iid", iid, src_bodies)
+        src_rows = _query_indexed_anchor(
+            g,
+            "i",
+            "iid",
+            iid,
+            src_bodies,
+            labels=ind_anchor_labels,
+            resolved=ind_anchor,
+            node_gid=ind_gid_int,
+        )
         feed_sources = [
             {
                 "id": s_id,
@@ -2581,36 +2755,36 @@ def _collect_indicator_surface(
     standalone_bodies = [
         (
             "MATCH (g)-[r:hasTarget]->(t) "
-            "WHERE (g.id = $gid OR g.eventId = $gid) AND coalesce(r.direction, '->') <> '-' "
-            "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
-            f"RETURN coalesce(t.id, t.eventId), labels(t), {orphan_map} AS props, null AS op_id"
+            "WHERE (g.id = $gid OR g.eventId = $gid OR g.url = $gid) AND coalesce(r.direction, '->') <> '-' "
+            "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag AND NOT t:GraphEvent "
+            f"RETURN coalesce(t.id, t.eventId, t.url), labels(t), {orphan_map} AS props, null AS op_id"
         ),
         (
             "MATCH (g)-[r:IMPL]->(t) "
-            "WHERE (g.id = $gid OR g.eventId = $gid) "
+            "WHERE (g.id = $gid OR g.eventId = $gid OR g.url = $gid) "
             "AND r.label = 'hasTarget' AND coalesce(r.direction, '->') <> '-' "
             "AND coalesce(t.is_operator, false) = false "
-            "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
-            f"RETURN coalesce(t.id, t.eventId), labels(t), {orphan_map} AS props, null AS op_id"
+            "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag AND NOT t:GraphEvent "
+            f"RETURN coalesce(t.id, t.eventId, t.url), labels(t), {orphan_map} AS props, null AS op_id"
         ),
         (
             "MATCH (g)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(t) "
-            "WHERE (g.id = $gid OR g.eventId = $gid) "
+            "WHERE (g.id = $gid OR g.eventId = $gid OR g.url = $gid) "
             "AND coalesce(op.label, r.label, '') = 'hasTarget' "
             "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
             "AND coalesce(op.direction, r.direction, '->') <> '-' "
             "AND r.idx >= 1 AND g <> t "
             "AND coalesce(t.is_operator, false) = false "
-            "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
-            f"RETURN coalesce(t.id, t.eventId), labels(t), {orphan_map} AS props, op.id AS op_id"
+            "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag AND NOT t:GraphEvent "
+            f"RETURN coalesce(t.id, t.eventId, t.url), labels(t), {orphan_map} AS props, op.id AS op_id"
         ),
     ]
     standalone_rows = (
         g.ro_query(
-            _anchored_bodies("g", "gid", standalone_bodies, goal_anchor),
-            params={"gid": goal_id},
+            _anchored_bodies("g", "gid", standalone_bodies, goal_anchor, gid_param="_goal_gid"),
+            params={"gid": goal_id, "_goal_gid": goal_gid},
         ).result_set
-        if goal_anchor is not None
+        if goal_anchor is not None and goal_gid is not None
         else []
     )
     seen_attached = {t["id"] for ind in indicators for t in ind["targets"]}
@@ -2699,33 +2873,44 @@ def _cascade_children_step(
     structural_in: set[str],
     registry: Any = None,
     visibility: ReadVisibilityPolicy | None = None,
+    parent_anchor: tuple[str, str] | None = None,
+    parent_gid: int | None = None,
 ) -> list[dict[str, Any]]:
     """Return one level of committed child nodes & edges under ``parent_id``."""
     raw_edges: list[dict[str, Any]] = []
 
     # 1. Operator-mediated incoming links: (child)-[:INPUT]->(op)-[:IMPL|NAND|hasPart|coherence]->(parent)
-    parent_anchor = _resolve_indexed_anchor(g, parent_id)
-    if parent_anchor is None:
-        return []
+    if (
+        parent_gid is not None
+        and parent_anchor is not None
+        and parent_anchor in _GOAL_JUDGEMENT_ANCHOR_ARMS
+    ):
+        parent_gid = int(parent_gid)
+    else:
+        p_node = _resolve_indexed_anchor_node(g, parent_id, anchor=parent_anchor)
+        if p_node is None:
+            return []
+        parent_anchor = (p_node[0], p_node[1])
+        parent_gid = p_node[2]
     child_map = _entity_scalar_map("c")
     op_in_body = (
         "MATCH (p)<-[r]-(op:Point {is_operator:true})<-[:INPUT {idx:0}]-(c) "
-        "WHERE (p.id = $pid OR p.eventId = $pid) "
+        "WHERE (p.id = $pid OR p.eventId = $pid OR p.url = $pid) "
         "AND type(r) IN ['IMPL', 'NAND', 'hasPart', 'coherence'] "
         "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
         "AND coalesce(op.direction, r.direction, '->') <> '-' "
         "AND r.idx >= 1 AND c <> p "
-        "AND NOT c:Concept AND NOT c:ConceptScheme AND NOT c:Tag "
+        "AND NOT c:Concept AND NOT c:ConceptScheme AND NOT c:Tag AND NOT c:GraphEvent "
         "RETURN coalesce(c.id, c.eventId, c.url) AS cid, labels(c), "
         f"{child_map} AS props, "
         "       op.id AS op_id, coalesce(op.op_type, type(r)) AS mech, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
-        "       coalesce(op.direction, r.direction, '->') AS dir"
+        "       coalesce(op.direction, r.direction, '->') AS dir, id(c) AS c_gid"
     )
     op_rows = g.ro_query(
-        _anchored_bodies("p", "pid", [op_in_body], parent_anchor),
-        params={"pid": parent_id},
+        _anchored_bodies("p", "pid", [op_in_body], parent_anchor, gid_param="_parent_gid"),
+        params={"pid": parent_id, "_parent_gid": parent_gid},
     ).result_set
-    for cid, clbls, cprops, op_id, mech, pred, direction in op_rows:
+    for cid, clbls, cprops, op_id, mech, pred, direction, c_gid in op_rows:
         if not cid or cid == parent_id or not _admit_edge(visibility, cid, parent_id, operator_id=op_id):
             continue
         if is_operator_node(dict(cprops or {})):
@@ -2738,6 +2923,7 @@ def _cascade_children_step(
             continue
         raw_edges.append({
             "child_id": cid,
+            "child_gid": int(c_gid) if c_gid is not None else None,
             "child_labels": list(clbls or []),
             "child_props": dict(cprops or {}),
             "from_id": cid,
@@ -2753,22 +2939,22 @@ def _cascade_children_step(
     #     (parent)-[:INPUT {idx:0}]->(op)-[r]->(child) for hasPart/decomposesInto/...
     op_out_body = (
         "MATCH (p)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(c) "
-        "WHERE (p.id = $pid OR p.eventId = $pid) "
+        "WHERE (p.id = $pid OR p.eventId = $pid OR p.url = $pid) "
         "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
         "AND coalesce(op.direction, r.direction, '->') <> '-' "
         "AND r.idx >= 1 AND p <> c "
-        "AND NOT c:Concept AND NOT c:ConceptScheme AND NOT c:Tag "
+        "AND NOT c:Concept AND NOT c:ConceptScheme AND NOT c:Tag AND NOT c:GraphEvent "
         "RETURN coalesce(c.id, c.eventId, c.url) AS cid, labels(c), "
         f"{child_map} AS props, "
         "       op.id AS op_id, coalesce(op.op_type, type(r)) AS mech, "
         "       coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
-        "       coalesce(op.direction, r.direction, '->') AS dir"
+        "       coalesce(op.direction, r.direction, '->') AS dir, id(c) AS c_gid"
     )
     op_out_rows = g.ro_query(
-        _anchored_bodies("p", "pid", [op_out_body], parent_anchor),
-        params={"pid": parent_id},
+        _anchored_bodies("p", "pid", [op_out_body], parent_anchor, gid_param="_parent_gid"),
+        params={"pid": parent_id, "_parent_gid": parent_gid},
     ).result_set
-    for cid, clbls, cprops, op_id, mech, pred, direction in op_out_rows:
+    for cid, clbls, cprops, op_id, mech, pred, direction, c_gid in op_out_rows:
         if not cid or cid == parent_id or not _admit_edge(visibility, parent_id, cid, operator_id=op_id):
             continue
         if is_operator_node(dict(cprops or {})):
@@ -2781,6 +2967,7 @@ def _cascade_children_step(
             continue
         raw_edges.append({
             "child_id": cid,
+            "child_gid": int(c_gid) if c_gid is not None else None,
             "child_labels": list(clbls or []),
             "child_props": dict(cprops or {}),
             "from_id": parent_id,
@@ -2795,19 +2982,19 @@ def _cascade_children_step(
     # 2. Direct / structural incoming links: (child)-[r]->(parent) for addresses / partOf
     dir_in_body = (
         "MATCH (p)<-[r]-(c) "
-        "WHERE (p.id = $pid OR p.eventId = $pid) "
+        "WHERE (p.id = $pid OR p.eventId = $pid OR p.url = $pid) "
         f"AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
         "AND coalesce(c.is_operator, false) = false "
-        "AND NOT c:Concept AND NOT c:ConceptScheme AND NOT c:Tag "
+        "AND NOT c:Concept AND NOT c:ConceptScheme AND NOT c:Tag AND NOT c:GraphEvent "
         "RETURN coalesce(c.id, c.eventId, c.url) AS cid, labels(c), "
         f"{child_map} AS props, "
-        "       type(r) AS rtype, coalesce(r.label, type(r)) AS pred, r.direction AS dir"
+        "       type(r) AS rtype, coalesce(r.label, type(r)) AS pred, r.direction AS dir, id(c) AS c_gid"
     )
     dir_in_rows = g.ro_query(
-        _anchored_bodies("p", "pid", [dir_in_body], parent_anchor),
-        params={"pid": parent_id},
+        _anchored_bodies("p", "pid", [dir_in_body], parent_anchor, gid_param="_parent_gid"),
+        params={"pid": parent_id, "_parent_gid": parent_gid},
     ).result_set
-    for cid, clbls, cprops, rtype, pred, direction in dir_in_rows:
+    for cid, clbls, cprops, rtype, pred, direction, c_gid in dir_in_rows:
         if not cid or cid == parent_id or not _admit_node(visibility, cid):
             continue
         if pred in ("measuredBy", "hasTarget", "consideredIn", "selectedIn"):
@@ -2818,6 +3005,7 @@ def _cascade_children_step(
             continue
         raw_edges.append({
             "child_id": cid,
+            "child_gid": int(c_gid) if c_gid is not None else None,
             "child_labels": list(clbls or []),
             "child_props": dict(cprops or {}),
             "from_id": cid,
@@ -2832,19 +3020,19 @@ def _cascade_children_step(
     # 3. Structural outgoing links: (parent)-[r]->(child) for hasPart / decomposesInto / dependsOn
     dir_out_body = (
         "MATCH (p)-[r]->(c) "
-        "WHERE (p.id = $pid OR p.eventId = $pid) "
+        "WHERE (p.id = $pid OR p.eventId = $pid OR p.url = $pid) "
         f"AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
         "AND coalesce(c.is_operator, false) = false "
-        "AND NOT c:Concept AND NOT c:ConceptScheme AND NOT c:Tag "
+        "AND NOT c:Concept AND NOT c:ConceptScheme AND NOT c:Tag AND NOT c:GraphEvent "
         "RETURN coalesce(c.id, c.eventId, c.url) AS cid, labels(c), "
         f"{child_map} AS props, "
-        "       type(r) AS rtype, coalesce(r.label, type(r)) AS pred, r.direction AS dir"
+        "       type(r) AS rtype, coalesce(r.label, type(r)) AS pred, r.direction AS dir, id(c) AS c_gid"
     )
     dir_out_rows = g.ro_query(
-        _anchored_bodies("p", "pid", [dir_out_body], parent_anchor),
-        params={"pid": parent_id},
+        _anchored_bodies("p", "pid", [dir_out_body], parent_anchor, gid_param="_parent_gid"),
+        params={"pid": parent_id, "_parent_gid": parent_gid},
     ).result_set
-    for cid, clbls, cprops, rtype, pred, direction in dir_out_rows:
+    for cid, clbls, cprops, rtype, pred, direction, c_gid in dir_out_rows:
         if not cid or cid == parent_id or not _admit_node(visibility, cid):
             continue
         if rtype == "INPUT":
@@ -2855,6 +3043,7 @@ def _cascade_children_step(
             continue
         raw_edges.append({
             "child_id": cid,
+            "child_gid": int(c_gid) if c_gid is not None else None,
             "child_labels": list(clbls or []),
             "child_props": dict(cprops or {}),
             "from_id": parent_id,
@@ -2889,19 +3078,32 @@ def _fetch_parent_contexts(
     visibility: ReadVisibilityPolicy | None = None,
     exclude_ids: set[str] | None = None,
     include_drafts: bool = True,
+    root_anchor: tuple[str, str] | None = None,
+    root_gid: int | None = None,
 ) -> list[dict[str, Any]]:
     """Walk upward from ``root_id`` so zoom-in pins parent goals + indicators/targets."""
     parents: list[dict[str, Any]] = []
     seen = {root_id} | set(exclude_ids or ())
-    frontier = [root_id]
+    frontier: list[tuple[str, tuple[str, str] | None, int | None]] = [
+        (root_id, root_anchor, root_gid)
+    ]
     structural_out, structural_in = _allowed_cascade_predicates(registry)
     for _depth in range(3):
-        next_frontier: list[str] = []
-        for nid in frontier:
-            candidates: list[tuple[Any, Any, Any]] = []
-            nid_anchor = _resolve_indexed_anchor(g, nid)
-            if nid_anchor is None:
-                continue
+        next_frontier: list[tuple[str, tuple[str, str] | None, int | None]] = []
+        for nid, n_anchor, n_gid in frontier:
+            candidates: list[tuple[Any, Any, Any, Any]] = []
+            if (
+                n_gid is None
+                or n_anchor is None
+                or n_anchor not in _GOAL_JUDGEMENT_ANCHOR_ARMS
+            ):
+                n_node = _resolve_indexed_anchor_node(g, nid, anchor=n_anchor)
+                if n_node is None:
+                    continue
+                n_anchor = (n_node[0], n_node[1])
+                n_gid = n_node[2]
+            else:
+                n_gid = int(n_gid)
             # 1. Mirror ``_cascade_children_step`` step 1 (operator-mediated link
             #    where nid is the input-0 child and the operator points at a parent).
             parent_map = _entity_scalar_map("p")
@@ -2911,28 +3113,29 @@ def _fetch_parent_contexts(
                     [
                         (
                             "MATCH (c)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(p) "
-                            "WHERE (c.id = $nid OR c.eventId = $nid) "
+                            "WHERE (c.id = $nid OR c.eventId = $nid OR c.url = $nid) "
                             "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
                             "AND coalesce(op.direction, r.direction, '->') <> '-' "
                             "AND r.idx >= 1 AND c <> p "
-                            "AND NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag "
-                            "RETURN coalesce(p.id, p.eventId), labels(p), "
+                            "AND NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag AND NOT p:GraphEvent "
+                            "RETURN coalesce(p.id, p.eventId, p.url), labels(p), "
                             f"{parent_map} AS props, "
-                            "       coalesce(op.label, r.label, op.op_type, type(r)) AS pred, op.id AS op_id"
+                            "       coalesce(op.label, r.label, op.op_type, type(r)) AS pred, op.id AS op_id, id(p) AS p_gid"
                         )
                     ],
-                    nid_anchor,
+                    n_anchor,
+                    gid_param="_nid_gid",
                 ),
-                params={"nid": nid},
+                params={"nid": nid, "_nid_gid": n_gid},
             ).result_set
-            for pid, plbls, pprops, pred, op_id in op_rows:
+            for pid, plbls, pprops, pred, op_id, p_gid in op_rows:
                 if pred in ("measuredBy", "hasTarget") or pred in _SKOS_EXCLUDED_RELS:
                     continue
                 if pred not in structural_in and pred != "coherence":
                     continue
                 if not _admit_edge(visibility, nid, pid, operator_id=op_id):
                     continue
-                candidates.append((pid, plbls, pprops))
+                candidates.append((pid, plbls, pprops, p_gid))
             # 1b. Mirror step 1b upward: parent -[:INPUT {idx:0}]-> op -> nid (structural_out).
             op_out_rows = g.ro_query(
                 _anchored_bodies(
@@ -2940,28 +3143,29 @@ def _fetch_parent_contexts(
                     [
                         (
                             "MATCH (c)<-[r]-(op:Point {is_operator:true})<-[:INPUT {idx:0}]-(p) "
-                            "WHERE (c.id = $nid OR c.eventId = $nid) "
+                            "WHERE (c.id = $nid OR c.eventId = $nid OR c.url = $nid) "
                             "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
                             "AND coalesce(op.direction, r.direction, '->') <> '-' "
                             "AND r.idx >= 1 AND p <> c "
-                            "AND NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag "
-                            "RETURN coalesce(p.id, p.eventId), labels(p), "
+                            "AND NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag AND NOT p:GraphEvent "
+                            "RETURN coalesce(p.id, p.eventId, p.url), labels(p), "
                             f"{parent_map} AS props, "
-                            "       coalesce(op.label, r.label, op.op_type, type(r)) AS pred, op.id AS op_id"
+                            "       coalesce(op.label, r.label, op.op_type, type(r)) AS pred, op.id AS op_id, id(p) AS p_gid"
                         )
                     ],
-                    nid_anchor,
+                    n_anchor,
+                    gid_param="_nid_gid",
                 ),
-                params={"nid": nid},
+                params={"nid": nid, "_nid_gid": n_gid},
             ).result_set
-            for pid, plbls, pprops, pred, op_id in op_out_rows:
+            for pid, plbls, pprops, pred, op_id, p_gid in op_out_rows:
                 if pred in ("measuredBy", "hasTarget") or pred in _SKOS_EXCLUDED_RELS:
                     continue
                 if pred not in structural_out:
                     continue
                 if not _admit_edge(visibility, pid, nid, operator_id=op_id):
                     continue
-                candidates.append((pid, plbls, pprops))
+                candidates.append((pid, plbls, pprops, p_gid))
             # 2. Mirror step 2: direct/IMPL incoming child->parent (structural_in).
             in_rows = g.ro_query(
                 _anchored_bodies(
@@ -2969,26 +3173,27 @@ def _fetch_parent_contexts(
                     [
                         (
                             "MATCH (c)-[r]->(p) "
-                            "WHERE (c.id = $nid OR c.eventId = $nid) "
+                            "WHERE (c.id = $nid OR c.eventId = $nid OR c.url = $nid) "
                             "AND coalesce(c.is_operator, false) = false "
                             f"AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
                             "AND coalesce(r.direction, '->') <> '-' "
-                            "AND NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag "
-                            "RETURN coalesce(p.id, p.eventId), labels(p), "
+                            "AND NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag AND NOT p:GraphEvent "
+                            "RETURN coalesce(p.id, p.eventId, p.url), labels(p), "
                             f"{parent_map} AS props, "
-                            "       coalesce(r.label, type(r)) AS pred"
+                            "       coalesce(r.label, type(r)) AS pred, id(p) AS p_gid"
                         )
                     ],
-                    nid_anchor,
+                    n_anchor,
+                    gid_param="_nid_gid",
                 ),
-                params={"nid": nid},
+                params={"nid": nid, "_nid_gid": n_gid},
             ).result_set
-            for pid, plbls, pprops, pred in in_rows:
+            for pid, plbls, pprops, pred, p_gid in in_rows:
                 if pred in ("measuredBy", "hasTarget", "consideredIn", "selectedIn"):
                     continue
                 if pred not in structural_in:
                     continue
-                candidates.append((pid, plbls, pprops))
+                candidates.append((pid, plbls, pprops, p_gid))
             # 3. Mirror step 3 walked upward: parent --structural_out--> child.
             out_rows = g.ro_query(
                 _anchored_bodies(
@@ -2996,36 +3201,40 @@ def _fetch_parent_contexts(
                     [
                         (
                             "MATCH (c)<-[r]-(p) "
-                            "WHERE (c.id = $nid OR c.eventId = $nid) "
+                            "WHERE (c.id = $nid OR c.eventId = $nid OR c.url = $nid) "
                             "AND coalesce(p.is_operator, false) = false "
-                            "AND NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag "
+                            "AND NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag AND NOT p:GraphEvent "
                             "AND coalesce(r.direction, '->') <> '-' "
-                            "RETURN coalesce(p.id, p.eventId), labels(p), "
+                            "RETURN coalesce(p.id, p.eventId, p.url), labels(p), "
                             f"{parent_map} AS props, "
-                            "       type(r) AS rtype, coalesce(r.label, type(r)) AS pred"
+                            "       type(r) AS rtype, coalesce(r.label, type(r)) AS pred, id(p) AS p_gid"
                         )
                     ],
-                    nid_anchor,
+                    n_anchor,
+                    gid_param="_nid_gid",
                 ),
-                params={"nid": nid},
+                params={"nid": nid, "_nid_gid": n_gid},
             ).result_set
-            for pid, plbls, pprops, rtype, pred in out_rows:
+            for pid, plbls, pprops, rtype, pred, p_gid in out_rows:
                 if rtype == "INPUT":
                     continue
                 if pred not in structural_out:
                     continue
-                candidates.append((pid, plbls, pprops))
-            for pid, plbls, pprops in candidates:
+                candidates.append((pid, plbls, pprops, p_gid))
+            for pid, plbls, pprops, p_gid in candidates:
                 if not pid or pid in seen or not _admit_node(visibility, pid):
                     continue
                 props = dict(pprops or {})
                 if is_operator_node(props):
                     continue
-                proj_node = _project_node(props, list(plbls or []), registry=registry)
+                labels_p = list(plbls or [])
+                proj_node = _project_node(props, labels_p, registry=registry)
                 if proj_node["is_terminal"] or (not include_drafts and proj_node["is_draft"]):
                     continue
                 seen.add(pid)
-                next_frontier.append(pid)
+                p_anchor = _anchor_for_node(labels_p, props)
+                p_gid_int = int(p_gid) if p_gid is not None else None
+                next_frontier.append((pid, p_anchor, p_gid_int))
                 inds, orphans = _collect_indicator_surface(
                     sdk,
                     g,
@@ -3033,6 +3242,8 @@ def _fetch_parent_contexts(
                     registry=registry,
                     visibility=visibility,
                     include_drafts=include_drafts,
+                    goal_anchor=p_anchor,
+                    goal_gid=p_gid_int,
                 )
                 why_map = assemble_why_blocks(sdk._get_proj(), [pid])
                 filtered_why = _filter_why_block(why_map.get(pid), pid, visibility)
@@ -3201,11 +3412,12 @@ def goal_cascade_projection(
     registry = _safe_registry()
     depth_clamped = max(1, min(int(depth or 2), 3))
 
-    resolved = _ro_resolve_entity(g, root_id)
+    resolved = _ro_resolve_entity_with_gid(g, root_id)
     if resolved is None:
         raise SenseMakingNotFoundError(f"Entity not found: {root_id!r}")
-    root_labels, root_raw = resolved
+    root_labels, root_raw, root_gid = resolved
     canonical_root_id = _entity_id_of(root_raw) or root_id
+    root_anchor = _anchor_for_node(root_labels, root_raw)
     if not _admit_node(visibility, canonical_root_id):
         raise SenseMakingNotFoundError(f"Entity not found: {root_id!r}")
 
@@ -3219,6 +3431,8 @@ def goal_cascade_projection(
         registry=registry,
         visibility=visibility,
         include_drafts=include_drafts,
+        goal_anchor=root_anchor,
+        goal_gid=root_gid,
     )
     measurement_status, assessments = _measurement_status_for_goal(
         root_why, indicators, orphan_targets
@@ -3226,6 +3440,9 @@ def goal_cascade_projection(
 
     structural_out, structural_in = _allowed_cascade_predicates(registry)
     nodes_by_id: dict[str, dict[str, Any]] = {}
+    node_anchors: dict[str, tuple[tuple[str, str] | None, int | None]] = {
+        canonical_root_id: (root_anchor, root_gid),
+    }
     edges: list[dict[str, Any]] = []
     seen_edge_keys: set[tuple[str, str, str, str | None]] = set()
     visited_tree: set[str] = {canonical_root_id}
@@ -3235,6 +3452,7 @@ def goal_cascade_projection(
         cur_id, cur_depth = frontier.pop(0)
         if cur_depth >= depth_clamped:
             continue
+        p_anc, p_gid = node_anchors.get(cur_id, (None, None))
         steps = _cascade_children_step(
             g,
             cur_id,
@@ -3242,6 +3460,8 @@ def goal_cascade_projection(
             structural_in=structural_in,
             registry=registry,
             visibility=visibility,
+            parent_anchor=p_anc,
+            parent_gid=p_gid,
         )
         parent_belief = (
             root_node["belief"]
@@ -3294,6 +3514,10 @@ def goal_cascade_projection(
                 cnode["child_count"] = 0
                 cnode["has_more_children"] = False
                 nodes_by_id[cid] = cnode
+                node_anchors[cid] = (
+                    _anchor_for_node(step["child_labels"], step["child_props"]),
+                    step.get("child_gid"),
+                )
             if cid not in visited_tree:
                 visited_tree.add(cid)
                 if cur_depth + 1 < depth_clamped:
@@ -3302,6 +3526,7 @@ def goal_cascade_projection(
     # Populate child_count & has_more_children for frontier nodes at max depth
     for nid, nitem in nodes_by_id.items():
         if nitem["tier"] == depth_clamped:
+            n_anc, n_gid = node_anchors.get(nid, (None, None))
             sub_steps = _cascade_children_step(
                 g,
                 nid,
@@ -3309,6 +3534,8 @@ def goal_cascade_projection(
                 structural_in=structural_in,
                 registry=registry,
                 visibility=visibility,
+                parent_anchor=n_anc,
+                parent_gid=n_gid,
             )
             valid_subs = []
             for s in sub_steps:
@@ -3327,14 +3554,15 @@ def goal_cascade_projection(
     if include_related:
         rel_body = (
             "MATCH (r_root)-[r:related]-(m) "
-            "WHERE (r_root.id = $rid OR r_root.eventId = $rid) "
+            "WHERE (r_root.id = $rid OR r_root.eventId = $rid OR r_root.url = $rid) "
             "AND coalesce(m.is_operator, false) = false "
             "AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag AND NOT m:GraphEvent "
             "RETURN DISTINCT coalesce(m.id, m.eventId, m.url) AS mid, labels(m), "
             f"{_entity_scalar_map('m')} AS props"
         )
         rel_rows = _query_indexed_anchor(
-            g, "r_root", "rid", canonical_root_id, [rel_body]
+            g, "r_root", "rid", canonical_root_id, [rel_body],
+            resolved=root_anchor, node_gid=root_gid,
         )
         seen_rel: set[str] = set()
         for mid, mlbls, mprops in rel_rows:
@@ -3348,12 +3576,13 @@ def goal_cascade_projection(
 
     topic_body = (
         "MATCH (r_root)-[:TAGGED|HAS_GENRE]->(c) "
-        "WHERE (r_root.id = $rid OR r_root.eventId = $rid) "
+        "WHERE (r_root.id = $rid OR r_root.eventId = $rid OR r_root.url = $rid) "
         "AND coalesce(c.prefLabel, c.name) IS NOT NULL "
         "RETURN DISTINCT coalesce(c.prefLabel, c.name) AS topic"
     )
     topic_rows = _query_indexed_anchor(
-        g, "r_root", "rid", canonical_root_id, [topic_body]
+        g, "r_root", "rid", canonical_root_id, [topic_body],
+        resolved=root_anchor, node_gid=root_gid,
     )
     topics = [str(r[0]) for r in topic_rows if r and r[0]]
 
@@ -3366,6 +3595,8 @@ def goal_cascade_projection(
         visibility=visibility,
         exclude_ids=tier_1_children,
         include_drafts=include_drafts,
+        root_anchor=root_anchor,
+        root_gid=root_gid,
     )
     related_decisions = _collect_related_decisions(
         g, [canonical_root_id, *nodes_by_id.keys()], visibility=visibility
@@ -4197,11 +4428,12 @@ def entity_history_and_sources(
     registry = _safe_registry()
     cap = max(1, min(int(limit or 25), 100))
 
-    resolved = _ro_resolve_entity(g, entity_id, registry=registry)
+    resolved = _ro_resolve_entity_with_gid(g, entity_id, registry=registry)
     if resolved is None:
         raise SenseMakingNotFoundError(f"Entity not found: {entity_id!r}")
-    labels_list, raw_props = resolved
+    labels_list, raw_props, entity_gid = resolved
     eid = _entity_id_of(raw_props) or entity_id
+    entity_anchor = _anchor_for_node(labels_list, raw_props)
     if not _admit_node(visibility, eid):
         raise SenseMakingNotFoundError(f"Entity not found: {entity_id!r}")
 
@@ -4223,6 +4455,8 @@ def entity_history_and_sources(
                 f"RETURN DISTINCT coalesce(s.id, s.url) AS sid, {entity_src_map} AS sprops"
             ),
         ],
+        resolved=entity_anchor,
+        node_gid=entity_gid,
     )
     sources: list[dict[str, Any]] = []
     seen_sources: set[str] = set()
@@ -4341,7 +4575,21 @@ def entity_history_and_sources(
         else {"indicator", "core:indicator", "dev:doraMetric"}
     )
     if entity["kind"] in ind_kinds or f"core:{entity['kind']}" in ind_kinds:
-        boundary = definition_boundary(sdk, eid)
+        ind_layer_hint = (
+            entity["layer"]
+            if entity.get("layer") in _INDEXED_ENTITY_LAYER_LABELS
+            else None
+        )
+        if definition_boundary is _CANONICAL_DEFINITION_BOUNDARY:
+            boundary = definition_boundary(
+                sdk,
+                eid,
+                indicator_label=ind_layer_hint,
+                indicator_anchor=entity_anchor,
+                indicator_gid=entity_gid,
+            )
+        else:
+            boundary = definition_boundary(sdk, eid)
         if boundary is BOUNDARY_UNREADABLE:
             boundary_unreadable = True
             readings_unavailable = True
@@ -4350,6 +4598,9 @@ def entity_history_and_sources(
                 raw_r = latest_readings(
                     sdk, eid, limit=cap, since=boundary,
                     admit_node=_visibility_admitter_reader(visibility),
+                    indicator_label=ind_layer_hint,
+                    indicator_anchor=entity_anchor,
+                    indicator_gid=entity_gid,
                 )
                 readings = [
                     {
@@ -6042,10 +6293,10 @@ def entity_neighborhood_projection(
     catalog = _build_relation_catalog(registry, caches=caches, meta_cache=meta_cache)
     cap = max(1, min(int(limit or 36), 100))
 
-    resolved = _ro_resolve_entity(g, entity_id, caches=caches, registry=registry)
+    resolved = _ro_resolve_entity_with_gid(g, entity_id, caches=caches, registry=registry)
     if resolved is None:
         raise SenseMakingNotFoundError(f"Entity not found: {entity_id!r}")
-    root_labels, root_raw = resolved
+    root_labels, root_raw, focal_gid = resolved
     canonical_id = _entity_id_of(root_raw) or entity_id
     if not _admit_node(visibility, canonical_id):
         raise SenseMakingNotFoundError(f"Entity not found: {entity_id!r}")
@@ -6061,13 +6312,13 @@ def entity_neighborhood_projection(
 
     dir_out = g.ro_query(
         "MATCH (n)-[r]->(m) "
-        "WHERE (n.id = $eid OR n.eventId = $eid OR n.url = $eid) "
+        "WHERE id(n) = $focal_gid AND (n.id = $eid OR n.eventId = $eid OR n.url = $eid) "
         f"AND type(r) <> 'INPUT' AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
         "AND coalesce(m.is_operator, false) = false "
         "AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag AND NOT m:GraphEvent AND NOT m:Source AND n <> m "
         "RETURN coalesce(m.id, m.eventId, m.url) AS mid, labels(m), properties(m), "
         "       type(r) AS rtype, coalesce(r.label, type(r)) AS pred, null AS qual, r.direction AS dir LIMIT 400",
-        params={"eid": canonical_id},
+        params={"eid": canonical_id, "focal_gid": focal_gid},
     ).result_set
     for mid, mlbls, mprops, rtype, pred, qual, direction in dir_out:
         if mid:
@@ -6080,13 +6331,13 @@ def entity_neighborhood_projection(
 
     dir_in = g.ro_query(
         "MATCH (m)-[r]->(n) "
-        "WHERE (n.id = $eid OR n.eventId = $eid OR n.url = $eid) "
+        "WHERE id(n) = $focal_gid AND (n.id = $eid OR n.eventId = $eid OR n.url = $eid) "
         f"AND type(r) <> 'INPUT' AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
         "AND coalesce(m.is_operator, false) = false "
         "AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag AND NOT m:GraphEvent AND NOT m:Source AND m <> n "
         "RETURN coalesce(m.id, m.eventId, m.url) AS mid, labels(m), properties(m), "
         "       type(r) AS rtype, coalesce(r.label, type(r)) AS pred, null AS qual, r.direction AS dir LIMIT 400",
-        params={"eid": canonical_id},
+        params={"eid": canonical_id, "focal_gid": focal_gid},
     ).result_set
     for mid, mlbls, mprops, rtype, pred, qual, direction in dir_in:
         if mid:
@@ -6099,7 +6350,7 @@ def entity_neighborhood_projection(
 
     op_out = g.ro_query(
         "MATCH (n)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(m) "
-        "WHERE (n.id = $eid OR n.eventId = $eid OR n.url = $eid) "
+        "WHERE id(n) = $focal_gid AND (n.id = $eid OR n.eventId = $eid OR n.url = $eid) "
         "AND type(r) IN ['IMPL', 'NAND', 'coherence', 'hasPart'] "
         "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
         "AND r.idx >= 1 AND coalesce(m.is_operator, false) = false "
@@ -6107,7 +6358,7 @@ def entity_neighborhood_projection(
         "RETURN coalesce(m.id, m.eventId, m.url) AS mid, labels(m), properties(m), op.id AS op_id, "
         "       coalesce(op.op_type, type(r)) AS mech, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
         "       null AS qual, coalesce(op.direction, r.direction) AS dir LIMIT 400",
-        params={"eid": canonical_id},
+        params={"eid": canonical_id, "focal_gid": focal_gid},
     ).result_set
     for mid, mlbls, mprops, op_id, mech, pred, qual, direction in op_out:
         if mid:
@@ -6119,7 +6370,7 @@ def entity_neighborhood_projection(
 
     op_in = g.ro_query(
         "MATCH (m)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(n) "
-        "WHERE (n.id = $eid OR n.eventId = $eid OR n.url = $eid) "
+        "WHERE id(n) = $focal_gid AND (n.id = $eid OR n.eventId = $eid OR n.url = $eid) "
         "AND type(r) IN ['IMPL', 'NAND', 'coherence', 'hasPart'] "
         "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
         "AND r.idx >= 1 AND coalesce(m.is_operator, false) = false "
@@ -6127,7 +6378,7 @@ def entity_neighborhood_projection(
         "RETURN coalesce(m.id, m.eventId, m.url) AS mid, labels(m), properties(m), op.id AS op_id, "
         "       coalesce(op.op_type, type(r)) AS mech, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
         "       null AS qual, coalesce(op.direction, r.direction) AS dir LIMIT 400",
-        params={"eid": canonical_id},
+        params={"eid": canonical_id, "focal_gid": focal_gid},
     ).result_set
     for mid, mlbls, mprops, op_id, mech, pred, qual, direction in op_in:
         if mid:
@@ -7861,7 +8112,9 @@ def business_spine_projection(
             goal_scope_ids = set()
         else:
             goal_scope_ids = {clean_goal_id}
-            goal_anchor = _resolve_indexed_anchor(g, clean_goal_id)
+            goal_node = _resolve_indexed_anchor_node(g, clean_goal_id)
+            goal_anchor = (goal_node[0], goal_node[1]) if goal_node is not None else None
+            goal_gid = goal_node[2] if goal_node is not None else None
             g_rows_1 = (
                 g.ro_query(
                     _anchored_bodies(
@@ -7873,15 +8126,16 @@ def business_spine_projection(
                                 f"AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
                                 f"AND {_NON_OPERATOR_CLAUSE.replace('n.', 'm.')} "
                                 "AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag "
-                                "AND NOT m:Source "
+                                "AND NOT m:Source AND NOT m:GraphEvent "
                                 "RETURN DISTINCT coalesce(m.id, m.eventId, m.url)"
                             )
                         ],
                         goal_anchor,
+                        gid_param="_goal_gid",
                     ),
-                    params={"gid": clean_goal_id},
+                    params={"gid": clean_goal_id, "_goal_gid": goal_gid},
                 ).result_set
-                if goal_anchor is not None
+                if goal_anchor is not None and goal_gid is not None
                 else []
             )
             for (m_id,) in g_rows_1:
@@ -7903,18 +8157,19 @@ def business_spine_projection(
                                 f"AND {_NON_OPERATOR_CLAUSE.replace('n.', 'mid.')} "
                                 f"AND {_NON_OPERATOR_CLAUSE.replace('n.', 'm.')} "
                                 "AND NOT mid:Concept AND NOT mid:ConceptScheme AND NOT mid:Tag "
-                                "AND NOT mid:Source "
+                                "AND NOT mid:Source AND NOT mid:GraphEvent "
                                 "AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag "
-                                "AND NOT m:Source "
+                                "AND NOT m:Source AND NOT m:GraphEvent "
                                 "RETURN DISTINCT coalesce(mid.id, mid.eventId, mid.url), "
                                 "coalesce(m.id, m.eventId, m.url)"
                             )
                         ],
                         goal_anchor,
+                        gid_param="_goal_gid",
                     ),
-                    params={"gid": clean_goal_id},
+                    params={"gid": clean_goal_id, "_goal_gid": goal_gid},
                 ).result_set
-                if goal_anchor is not None
+                if goal_anchor is not None and goal_gid is not None
                 else []
             )
             for mid_id, m_id in g_rows_2:

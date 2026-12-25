@@ -1885,3 +1885,12 @@ def test_about_testimonials_and_customers_headings_exclude_attributions(
         assert "Sam Lee" in people
     finally:
         sdk.close()
+
+
+def test_website_seed_errors_use_business_map_copy():
+    from tortoise.website_seed_routes import _SAFE_ERROR_MESSAGES
+
+    for error_code in ("quota_exceeded", "forbidden"):
+        message = _SAFE_ERROR_MESSAGES[error_code]
+        assert "Business Map" in message
+        assert "Business Spine" not in message
