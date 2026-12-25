@@ -17289,7 +17289,7 @@ def _query_entity_rows_by_name(
             cur.execute(f"RELEASE SAVEPOINT {savepoint}")
         table = "public.object" if label == "Object" else "public.subject"
         _logger.warning(
-            "%s RPC unavailable (migration 20261224030000 not applied); "
+            "%s RPC unavailable (migration 20261225010000 not applied); "
             "falling back to direct RLS %s query",
             rpc_name,
             table,

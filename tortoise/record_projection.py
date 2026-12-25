@@ -555,7 +555,7 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # pre-write entity name lookups stop Seq Scanning under RLS (`NOBYPASSRLS`)
     # without B-tree entry overflow (54000). Contributes no COLUMN or table;
     # listed for registry closure.
-    "20261224030000_record_entity_name_lookup_indexes.sql",
+    "20261225010000_record_entity_name_lookup_indexes.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).
