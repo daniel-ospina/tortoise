@@ -8601,6 +8601,20 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         "bash -c 'x=$(cat <<< ~/mywrap); exec \"$x\"'",
         "bash -c 'while read -r l; do \"$l\"; done < <(printf \"%s\\n\" ~/mywrap)'",
         "bash -c 'A=($(cat <<< ~/mywrap)); exec \"${A[@]}\"'",
+        "bash -c 'while IFS= read -r x; do exec \"$x\"; done <<< ~/mywrap'",
+        "bash -c 'while IFS= read -r x; do exec \"$x\"; done < <(echo ~/mywrap)'",
+        "bash -c 'while read -r -a A; do exec \"${A[@]}\"; done <<< ~/mywrap'",
+        "bash -c 'while read -r x y; do exec \"$y\"; done <<< \"$(echo a ~/mywrap)\"'",
+        "bash -c 'while read -r x; do for i in 1; do :; done; exec \"$x\"; done <<< ~/mywrap'",
+        'P=~/mywrap; if [ -n "$X" ]; then P=echo; fi; for x in "$P"; do exec "$x"; done',
+        "bash -c 'P=~/mywrap; true | P=echo; exec \"$P\"'",
+        'runuser --user=root ~/mywrap',
+        'runuser -uroot ~/mywrap',
+        'runuser -l -uroot ~/mywrap',
+        "export P=~/mywrap; bash -c 'exec \"$P\"'",
+        "P=~/mywrap bash -c 'exec \"$P\"'",
+        "env P=~/mywrap bash -c 'exec \"$P\"'",
+        "bash -c 'for P in ~/mywrap; do :; done; exec \"$P\"'",
     ):
         assert hook_install._classify_companion_handler_command(
             _esc_cmd,
@@ -8768,6 +8782,12 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         "bash -c 'set -e; P=echo; echo P=~/mywrap; \"$P\" ok'",
         "runuser root -c 'echo ~/mywrap'",
         "runuser -u root -- echo -c ~/mywrap",
+        "runuser -u root -- echo ~/mywrap",
+        "bash -c 'P=~/mywrap; true | P=echo; echo \"$P\"'",
+        "bash -c 'if [ -n \"$X\" ]; then P=echo; fi; P=~/mywrap; for x in \"$P\"; do echo \"$x\"; done'",
+        "bash -c 'while IFS= read -r x; do echo \"$x\"; done <<< ~/mywrap'",
+        "bash -c 'while read -r -a A; do echo \"${A[@]}\"; done <<< ~/mywrap'",
+        "bash -c 'for P in ~/mywrap; do :; done; echo \"$P\"'",
     ):
         assert hook_install._classify_companion_handler_command(
             hl_foreign_cmd,
