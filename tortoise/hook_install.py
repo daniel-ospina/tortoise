@@ -6372,6 +6372,7 @@ _FIND_EXPLICIT_ACTIONS = (
 _SHELL_NO_ARG_WRAPPERS = frozenset({"nohup", "time", "setsid", "builtin"})
 _SHELL_WRAPPER_NAMES = _SHELL_NO_ARG_WRAPPERS | frozenset({
     "exec", "command", "env", "timeout", "nice", "stdbuf", "xargs", "sudo",
+    "flock", "ionice",
 })
 
 
@@ -6717,6 +6718,34 @@ def _advance_one_shell_wrapper(seg: list[str], i: int) -> int:
                 i += 1
                 continue
             break
+    elif base == "flock":
+        while i < n:
+            opt = seg[i]
+            if opt == "--":
+                i += 1
+                break
+            if opt in ("-w", "-E", "--timeout", "--conflict-exit-code") and i + 1 < n:
+                i += 2
+                continue
+            if opt.startswith("-") and opt != "-":
+                i += 1
+                continue
+            break
+        if i < n:
+            i += 1  # skip the lock-file operand
+    elif base == "ionice":
+        while i < n:
+            opt = seg[i]
+            if opt == "--":
+                i += 1
+                break
+            if opt in ("-c", "-n", "-p", "-P", "-u") and i + 1 < n:
+                i += 2
+                continue
+            if opt.startswith("-") and opt != "-":
+                i += 1
+                continue
+            break
     elif base in _SHELL_NO_ARG_WRAPPERS:
         while i < n:
             opt = seg[i]
@@ -6999,6 +7028,15 @@ def _collect_nested_shell_commands(
                 elif base == "eval":
                     if idx + 1 < len(seg):
                         extracted.append(" ".join(seg[idx + 1:]))
+                elif base in ("su", "runuser"):
+                    k = idx + 1
+                    while k < len(seg):
+                        if seg[k] in ("-c", "--command") and k + 1 < len(seg):
+                            extracted.append(seg[k + 1])
+                            break
+                        k += 1
+                elif base == "trap" and idx + 1 < len(seg):
+                    extracted.append(seg[idx + 1])
                 elif base == "find":
                     k = idx + 1
                     while k < len(seg):
@@ -8988,8 +9026,13 @@ def _has_dynamic_shell_script_ref(
     for text in ansic_cands:
         if not _has_ansic_quoting(text):
             continue
-        if _ansic_has_script_evidence(_decode_ansi_c(text)):
+        _decoded_top = _decode_ansi_c(text)
+        if _ansic_has_script_evidence(_decoded_top):
             return True
+        if our_lstat is not None and stat.S_ISREG(our_lstat.st_mode):
+            for _dw in _shell_split_fragments(_decoded_top):
+                if _alias_path_matches(_dw):
+                    return True
     # Only decode quoted ANSI-C spans from producers actually piped or
     # here-stringed into a stdin-reading shell invocation.
     for text in ansic_cands:
@@ -9267,7 +9310,12 @@ def _has_dynamic_shell_script_ref(
                     if found_alias:
                         break
     if needle not in hay and not mentions_hooks_dir and not mentions_script_leaf:
-        binding_ctx = any(_SHELL_BINDING_RE.search(t) for t in trigger_texts)
+        binding_ctx = any(
+            _SHELL_BINDING_RE.search(t)
+            or re.search(r"[A-Za-z_][A-Za-z0-9_]*=\(", t)
+            or re.search(r"\$\{[A-Za-z_][A-Za-z0-9_]*\[[*@]\]\}", t)
+            for t in trigger_texts
+        )
         assign_sub_vars: set[str] = set()
         for raw_cand in (command, effective_load_cmd, *runtime_cmds):
             for m in re.finditer(
@@ -9280,10 +9328,21 @@ def _has_dynamic_shell_script_ref(
                     assign_sub_vars.add(m.group(1))
         if binding_ctx:
             for cand in expanded_cmds:
-                if any(
-                    _alias_path_matches(f)
-                    for f in _shell_split_fragments(cand)
-                ):
+                _bfrags = _shell_split_fragments(cand)
+                if any(_alias_path_matches(f) for f in _bfrags):
+                    return True
+                if any(_alias_path_matches(f) for f in (
+                    w for f in _bfrags for w in _shell_split_fragments(
+                        _decode_ansi_c_all(f)
+                    )
+                )):
+                    return True
+                _joined_frags = "".join(_bfrags)
+                _joined_cmp = (
+                    _joined_frags.casefold()
+                    if fs_case_insensitive else _joined_frags
+                )
+                if needle in _joined_cmp:
                     return True
         if assign_sub_vars:
             raw_frags = _shell_split_fragments(command)
