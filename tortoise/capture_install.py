@@ -5040,26 +5040,17 @@ def _remove_layout_seam(harness: str, root: Path, *,
     if not dry_run and home is not None and layout.companion is not None:
         state_dir, state_err = hook_install._resolve_companion_ledger_dir(home)
         if state_err is None and state_dir is not None:
-            has_ledger_or_lock = False
-            for rel_name in (
-                hook_install.COMPANION_ROOTS_RELPATH.name,
-                hook_install.COMPANION_ROOTS_LOCK_RELPATH.name,
-            ):
-                try:
-                    os.lstat(state_dir / rel_name)
-                    has_ledger_or_lock = True
-                    break
-                except OSError as e:
-                    if e.errno not in (errno.ENOENT, errno.ENOTDIR):
-                        has_ledger_or_lock = True
-                        break
-            if has_ledger_or_lock:
-                try:
-                    lock_stack.enter_context(hook_install._companion_ledger_lock(state_dir))
-                except OSError as e:
-                    return InstallResult(harness, error=(
-                        f"Refusing: cannot lock companion root ledger in {state_dir} "
-                        f"({e.__class__.__name__}: {e})"))
+            # Always take the lock: on a first-ever custom-root install the
+            # ledger/lock do not exist yet, so skipping it lets a concurrent
+            # install publish a registration removal would then point at a
+            # deleted script.
+            try:
+                state_dir.mkdir(parents=True, exist_ok=True)
+                lock_stack.enter_context(hook_install._companion_ledger_lock(state_dir))
+            except OSError as e:
+                return InstallResult(harness, error=(
+                    f"Refusing: cannot lock companion root ledger in {state_dir} "
+                    f"({e.__class__.__name__}: {e})"))
     try:
         companion_plans: list[tuple[Path, dict, str, list[str]]] = []
         if layout.companion is not None:

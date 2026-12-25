@@ -5481,6 +5481,8 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         ("env-c-rel-script", "/usr/bin/env -C {hooks} ./tortoise-session-end.sh", None),
         ("paren-assign-rel-script",
          '(S=tortoise-session-end; exec "$HOME/.cursor/hooks/$S.sh")', None),
+        ("special-param-rel-script",
+         'printf %s "$1"; ./tortoise-session-end.sh', None),
         ("path-bare-script", "exec tortoise-session-end.sh", lambda end: {"PATH": str(Path(end).parent)}),
         ("octal-substr", "${HOOK:0:010}", lambda end: {"HOOK": end}),
         ("env-expanded-cd", "$LAUNCH", lambda end: {"LAUNCH": f"cd {Path(end).parent}; ./tortoise-session-end.sh"}),
@@ -5791,6 +5793,7 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         ("hooks-json", ".cursor/hooks.json"),
         ("end-script", ".cursor/hooks/tortoise-session-end.sh"),
         ("tortoise-settings", ".tortoise/settings.json"),
+        ("hook-src-dir", ".tortoise/hook-src-dir"),
     ):
         h_ov = tmp_path / f"ov-{ov_label}"
         h_ov.mkdir()
@@ -5807,6 +5810,37 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         assert not rm_ov.ok and "overlaps" in (rm_ov.error or ""), (ov_label, rm_ov)
         assert any(f.blocking for f in ov_findings), (ov_label, ov_findings)
         assert not (h_ov / ov_rel).exists(), ov_label
+
+    # 6b. Symlinked $GROK_HOME overlapping a primary file is refused too.
+    h_ovs = tmp_path / "ov-symlinked"
+    (h_ovs / ".cursor").mkdir(parents=True)
+    grok_link = h_ovs / "link-to-hooks-json"
+    grok_link.symlink_to(h_ovs / ".cursor" / "hooks.json")
+    monkeypatch.setenv("HOME", str(h_ovs))
+    monkeypatch.setenv("GROK_HOME", str(grok_link))
+    sym_ov = install_capture("cursor", home=h_ovs, dry_run=True)
+    assert not sym_ov.ok and "overlaps" in (sym_ov.error or ""), sym_ov
+    assert not (h_ovs / ".cursor" / "hooks.json").exists()
+    monkeypatch.delenv("GROK_HOME", raising=False)
+
+    # 6c. Fresh home under a symlinked ancestor: the ledger lock key must be
+    # stable before/after mkdir (a lexical/resolved mismatch self-deadlocks).
+    h_sym_real = tmp_path / "sym-real"
+    h_sym_real.mkdir()
+    h_sym_link = tmp_path / "sym-link"
+    h_sym_link.symlink_to(h_sym_real)
+    h_sym = h_sym_link / "fresh-home"
+    monkeypatch.setenv("HOME", str(h_sym))
+    monkeypatch.setenv("GROK_HOME", str(tmp_path / "custom-sym-home"))
+    sym_results: list[object] = []
+    t_sym = threading.Thread(
+        target=lambda: sym_results.append(install_capture("cursor", home=h_sym)))
+    t_sym.start()
+    t_sym.join(timeout=10)
+    assert not t_sym.is_alive(), "ledger lock self-deadlock on symlinked fresh home"
+    assert len(sym_results) == 1 and sym_results[0].ok, sym_results
+    assert (h_sym_real / "fresh-home" / ".tortoise" / "grok-companion-roots.json").is_file()
+    monkeypatch.delenv("GROK_HOME", raising=False)
 
     # 7. P2 ledger-only repair reports changed=True and actions, then stays idempotent.
     h_led = tmp_path / "ledger-repair"

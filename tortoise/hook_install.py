@@ -3603,9 +3603,8 @@ def _companion_overlap_refusal(
             protected.append(hooks_root / spec.windows_name)
     if home is not None:
         home_p = Path(home)
-        protected.append(home_p / ".tortoise" / "settings.json")
-        protected.append(home_p / COMPANION_ROOTS_RELPATH)
-        protected.append(home_p / COMPANION_ROOTS_LOCK_RELPATH)
+        # The whole state dir: settings, ledger, lock, hook-src-dir, credentials.
+        protected.append(home_p / ".tortoise")
 
     comp_norm = Path(os.path.normpath(str(comp_raw)))
     comp_variants = _variants(comp_raw)
