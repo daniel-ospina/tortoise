@@ -1094,6 +1094,21 @@ def _cmd_record_reconcile(args):
             f"--cache-graph, or run with a reachable control plane.",
             file=sys.stderr)
         return EXIT_UNAVAILABLE
+    from tortoise.graph_identity import (
+        GraphIdentityError,
+        refuse_id_shaped_graph_name,
+    )
+
+    try:
+        refuse_id_shaped_graph_name(
+            cache_graph, where="record-reconcile --cache-graph")
+    except GraphIdentityError as exc:
+        print(
+            f"Error: {exc} Nothing was compared, so divergence is "
+            f"UNKNOWN, not zero.",
+            file=sys.stderr,
+        )
+        return EXIT_UNAVAILABLE
     timeout_ms = args.timeout_ms if args.timeout_ms is not None \
         else CACHE_READ_TIMEOUT_MS
     # A non-positive bound is not a bound: the driver reads 0 as "wait forever",
@@ -1772,6 +1787,21 @@ def _cmd_record_restore(args):
             file=sys.stderr)
         return EXIT_UNAVAILABLE
     args.cache_graph = declared.name
+    from tortoise.graph_identity import (
+        GraphIdentityError,
+        refuse_id_shaped_graph_name,
+    )
+
+    try:
+        refuse_id_shaped_graph_name(
+            args.cache_graph, where="record-restore --cache-graph")
+    except GraphIdentityError as exc:
+        print(
+            f"Restore REFUSED: {exc} Nothing was restored and the "
+            f"cache's state is UNCHANGED.",
+            file=sys.stderr,
+        )
+        return EXIT_REFUSED
     # ⛔ A DESTRUCTIVE VERB STATES ITS COORDINATE BEFORE IT TOUCHES IT (#14068
     # review P2-1). The derived arm refuses above; the fact arms fall through —
     # and before this line the FIRST thing such a run emitted was the
@@ -2262,6 +2292,9 @@ def _cmd_init(args):
 
         # Validate the key against the hosted API BEFORE saving (#707).
         # 401/403 → key rejected → hard fail (never silently write an invalid key);
+        # 403 GRAPH_SCOPED_TEAM_SURFACE → VALID graph-bound key, team info refused
+        # by design (#2114 C5) → save; a graph-scoped key is the key class #15492's
+        # read-only re-provisioning mints and must be installable by this verb;
         # 404 → misconfigured URL → hard fail with distinct message;
         # 5xx/429/408 → transient server error → retry once, then warn + save;
         # non-JSON 200 → unvalidated (captive portal/proxy) → hard fail;
@@ -2287,6 +2320,7 @@ def _cmd_init(args):
         # Validation outcome: (error_kind, message, http_code) or None when the
         # key validated. Hard-fail kinds → config NOT saved; warn kinds → saved.
         org_id = None
+        graph_scoped = False
         fail: tuple[str, str, int | None] | None = None
 
         try:
@@ -2310,6 +2344,16 @@ def _cmd_init(args):
                         sus = _suspended_info(body)
                         if sus is not None:
                             fail = ("org_suspended", f"Team suspended — {sus[0]}", e.code)
+                        elif e.code == 403 and _graph_scoped_team_surface(body):
+                            # A graph-bound key IS valid: /v1/team refuses it by
+                            # design (C5 #2114), so this 403 is not a rejection.
+                            graph_scoped = True
+                            if not json_mode:
+                                print(
+                                    "✅ API key validated against Tortoise Cloud "
+                                    "(graph-scoped — team info is refused by design)"
+                                )
+                            break
                         else:
                             fail = ("key_rejected", f"API rejected the key ({e.code}): {body.strip() or e.reason}", e.code)
                         if not json_mode:
@@ -2394,6 +2438,7 @@ def _cmd_init(args):
             _emit_json({
                 "status": "connected",
                 "org_id": org_id,
+                **({"graph_scoped": True} if graph_scoped else {}),
                 "api_url": base_url,
                 "mcp": {
                     "endpoint": f"{base_url}/mcp/",
@@ -2422,7 +2467,11 @@ def _cmd_init(args):
                                               config_path=config_path)
             return 0
 
-        print("Connected to Tortoise Cloud (team will be resolved from API key)")
+        print(
+            "Connected to Tortoise Cloud (graph-scoped key — team info is refused by design)"
+            if graph_scoped
+            else "Connected to Tortoise Cloud (team will be resolved from API key)"
+        )
         print(f"Config saved to {config_path}")
         print(f"⚠️  {config_path} contains a plaintext API key — keep it private (mode 0600).")
         print()
@@ -5880,6 +5929,20 @@ def _suspended_info(body: str) -> tuple[str, str | None] | None:
     return (f"{msg} Appeal: {url}" if url else msg, url)
 
 
+def _graph_scoped_team_surface(body: str) -> bool:
+    """#15492: parse a 403 body for the C5 #2114 graph-bound-key refusal.
+
+    A graph-scoped key is a valid credential; /v1/team refuses it BY DESIGN
+    with this structured error_code (#2114), unlike the 401 of an invalid key.
+    Callers that validate a key by probing /v1/team must distinguish the two."""
+    try:
+        import json as _j
+        detail = (_j.loads(body) or {}).get("detail")
+    except Exception:
+        return False
+    return isinstance(detail, dict) and detail.get("error_code") == "GRAPH_SCOPED_TEAM_SURFACE"
+
+
 # #5109 — never interpolate the credential into printed output.
 #
 # This CLI is run BY AN AGENT in this fleet, so what it prints is a tool result —
@@ -6736,9 +6799,19 @@ def _cmd_context(args) -> int:
         from urllib.request import Request, urlopen  # noqa: I001
         from urllib.error import URLError, HTTPError
         intent = "auto" if auto_mode else "manual"
+        ctx_url = f"{api_url.rstrip('/')}/v1/context?intent={intent}"
+        _ctx_sid_param = getattr(args, "session_id", None)
+        if _ctx_sid_param:
+            from tortoise.inject_continuity import (
+                validate_session_id as _validate_ctx_sid,
+            )
+            _ctx_sid_param = _validate_ctx_sid(_ctx_sid_param)
+        if _ctx_sid_param:
+            from urllib.parse import quote as _quote
+            ctx_url += f"&session_id={_quote(str(_ctx_sid_param), safe='')}"
         try:
             req = Request(
-                f"{api_url.rstrip('/')}/v1/context?intent={intent}",
+                ctx_url,
                 headers={"Authorization": f"Bearer {api_key}"},
             )
             with urlopen(req, timeout=15) as resp:
@@ -7401,7 +7474,7 @@ def _cmd_inject(args) -> int:
                         if _hi.is_installed(ws_root, h_name):
                             root = ws_root
                             installed = True
-                    findings = _hi.detect_install(root, harness=h_name) if installed else []
+                    findings = _hi.detect_install(root, harness=h_name, home=home_dir) if installed else []
                 blocking = [
                     getattr(f, "kind", str(f))
                     for f in findings
@@ -8154,10 +8227,16 @@ def _cmd_install_hooks(args) -> int:
         scripts = " and ".join(f"~/.cursor/hooks/{s.name}"
                                for s in layout.scripts)
         events = "/".join(s.event for s in layout.scripts)
+        grok_reg = (
+            f" and their Grok Build matcher-group entries in "
+            f"$GROK_HOME/{layout.companion.registration_relpath} "
+            f"(default ~/.grok/{layout.companion.registration_relpath})"
+            if layout.companion is not None else ""
+        )
         print("cursor has no shell-hook read seam — nothing for --uninstall to "
               f"remove. The capture/injection seam is left in place: delete "
               f"{scripts} and their {events} entries in "
-              "~/.cursor/hooks.json to uninstall it.")
+              f"~/.cursor/hooks.json{grok_reg} to uninstall it.")
         return 0
     # `openclaw` (#2120) has no shell-hook read seam either: its per-turn
     # injection IS the native plugin, and the capture installer owns the whole
@@ -8642,8 +8721,9 @@ def _install_capture_seam(args, install_capture) -> int:
         # #3819 (owner ruling): the IDE-only limitation is DISCLOSED where the
         # user chooses Cursor — the install surface — not buried. Cursor's own
         # docs: "Cloud agents have no editor-lifetime session boundary."
-        from tortoise.capture_install import cursor_home
+        from tortoise.capture_install import cursor_home, grok_home
         cursor_root = cursor_home(_P.home())
+        grok_reg_path = grok_home(_P.home()) / "hooks" / "tortoise.json"
         # #2122: the same install registers Cursor's sessionStart injection
         # hook. Say WHAT was registered and on which event — the contract the
         # hook emits is `additional_context`; whether Cursor delivers it to the
@@ -8656,7 +8736,9 @@ def _install_capture_seam(args, install_capture) -> int:
                 "injects the cold-context digest as Cursor's "
                 "`additional_context` (sessionStart is Cursor's only context-"
                 "injection seam — its per-turn beforeSubmitPrompt event can "
-                "observe/block a prompt but cannot inject).")
+                "observe/block a prompt but cannot inject). Grok Build CLI "
+                f"matcher-group hooks are registered in {grok_reg_path} "
+                "pointing at the same installed scripts.")
         # #2122: BOTH hooks miss a HOSTED cloud-agent session — not just capture.
         # HOSTED per #11810: a Self-Hosted Machines worker fires project hooks (plus
         # team/enterprise-managed hooks on Enterprise), so the unscoped version of
@@ -9063,6 +9145,7 @@ def _cmd_record(args) -> int:
                     antigravity_workspace_root,
                     codex_home,
                     cursor_home,
+                    grok_home,
                     hermes_plugin_dir,
                     openclaw_home,
                     pi_home,
@@ -9084,8 +9167,13 @@ def _cmd_record(args) -> int:
                 resolver, hint = {
                     "codex": (lambda: codex_home(Path.home()) / "hooks.json",
                               "set $CODEX_HOME to relocate it"),
-                    "cursor": (lambda: cursor_home(Path.home()) / "hooks.json",
-                               "HOME is what relocates it"),
+                    "cursor": (
+                        lambda: (
+                            f"{cursor_home(Path.home()) / 'hooks.json'} / "
+                            f"{grok_home(Path.home()) / 'hooks' / 'tortoise.json'}"
+                        ),
+                        "HOME / $GROK_HOME relocate them",
+                    ),
                     "pi": (lambda: pi_home(Path.home()),
                            "HOME is what relocates it"),
                     # #15545 stage 2: the plugin DIRECTORY, not a hook file —
@@ -10863,7 +10951,7 @@ def _cmd_hooks(args) -> int:
             if layout is None:
                 findings = detect_artifact_install(root, args.harness)
             else:
-                findings = detect_install(root, args.harness)
+                findings = detect_install(root, args.harness, home=resolved_home)
         except MemoryError:
             raise  # resource exhaustion is not a refusal; the handler allocates
         except Exception as e:
@@ -19033,11 +19121,14 @@ def _cmd_doctor(args):
             # "tortoise" (#720 P2 conf 62): a non-default graph name must be
             # probed, and a remote server must not get a stray "tortoise" graph
             # created by the probe.
-            graph_name = parsed.path.lstrip("/") or "tortoise"
+            graph_name = parsed.path.strip("/") or "tortoise"
             # parsed.port raises ValueError on a non-numeric port — keep it
             # inside the guard so `doctor --db docker://host:notaport/...`
             # surfaces as a clean ❌ + rc 1, never a traceback (#720 P2 conf 75).
             probe_port = parsed.port or 16379
+            from tortoise.graph_identity import refuse_id_shaped_graph_name
+
+            refuse_id_shaped_graph_name(graph_name, where="doctor --db")
             from falkordb import FalkorDB
 
             from tortoise.cypher_guard import guarded_client  # #3595: guard seam
@@ -19589,7 +19680,7 @@ def _cmd_doctor(args):
                         _layout, home if home is not None else Path("."))
                     if not is_installed(_root, _harness):
                         continue
-                    findings = detect_install(_root, _harness)
+                    findings = detect_install(_root, _harness, home=home)
                 else:
                     # No home to anchor an artifact install, so there is
                     # nothing to probe (step 6 already warned that home did not

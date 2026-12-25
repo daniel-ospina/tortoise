@@ -117,7 +117,7 @@ class TestClaudeAndCodexDefaultOnAndDecoupling:
         home.mkdir()
         monkeypatch.setattr(Path, "home", lambda: home)
 
-        assert hook_install.contract_version(hook_install.get_layout("cursor")) == 12
+        assert hook_install.contract_version(hook_install.get_layout("cursor")) == 13
         assert capture_install.install_capture("cursor", home=home).ok
         assert capture_install.remove_capture("cursor", home=home).ok
         assert not (home / ".cursor" / "hooks" / "tortoise-session-end.sh").exists()

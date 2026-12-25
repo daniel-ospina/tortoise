@@ -37,17 +37,22 @@ export function buildWebsiteSeedPayload({ url, extraUrl = '', maxPages = 5 } = {
 }
 
 function validateSingleUrl(raw, { label }) {
+  const invalidUrl = `Enter a public ${label} like https://example.com.`
+  // URL silently strips tabs and newlines, which can change the destination.
+  if (raw.length > 2048 || /[\t\r\n]/.test(raw)) return invalidUrl
   let parsed
   try {
     parsed = new URL(raw)
   } catch {
-    return `Enter a public ${label} like https://example.com.`
+    return invalidUrl
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     return `Enter a public ${label} that starts with https://.`
   }
-  if (!parsed.hostname || parsed.username || parsed.password || raw.length > 2048) {
-    return `Enter a public ${label} like https://example.com.`
+  // Chromium can serialize a space as %20 in the hostname. Escapes in paths
+  // and queries are fine, but a parsed HTTP(S) hostname should have none.
+  if (!parsed.hostname || parsed.hostname.includes('%') || parsed.username || parsed.password) {
+    return invalidUrl
   }
   return null
 }

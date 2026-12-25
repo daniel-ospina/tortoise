@@ -3768,6 +3768,23 @@ async def _wrapped_call_tool(name: str, arguments: dict[str, Any] | None = None,
         return await _original_call_tool(name, arguments, version=version,
                                          run_middleware=False)
     org_id = _current_org_id.get() or ""
+    # #17224: capture only the opaque correlation shape (tool + one target id)
+    # before dispatch mutates arguments; the DB correlator runs off this path.
+    _feedback_signal = None
+    _feedback_tenant = None
+    try:
+        from tortoise import memory_feedback as _memory_feedback
+        _feedback_signal = _memory_feedback.sanitize_tool_call_signal(
+            name, arguments)
+        if _feedback_signal is not None:
+            from tortoise.record_writer import (
+                current_record_tenant,
+                record_tenant,
+            )
+            _feedback_tenant = current_record_tenant() or record_tenant()
+    except Exception:
+        _feedback_signal = None
+        _feedback_tenant = None
     # #16894: the hosted MCP request's retrieval tally was armed by
     # RetrievalMeteringMiddleware around /mcp; bind the resolved org at the
     # single tool-dispatch point so EVERY hosted MCP read (including tools that
@@ -3861,6 +3878,12 @@ async def _wrapped_call_tool(name: str, arguments: dict[str, Any] | None = None,
         graph_ref: str | None = None
         try:
             graph_ref = _take_graph_argument(name, arguments)
+            if graph_ref is not None:
+                # #17224: an explicit graph= switches the record tenant inside
+                # the dispatch task; the scope captured here is the credential's
+                # default graph, so skip the signal rather than attribute it to
+                # the wrong graph.
+                _feedback_tenant = None
         except ToolError:
             if not _wait_bound_refused():
                 raise
@@ -4023,6 +4046,15 @@ async def _wrapped_call_tool(name: str, arguments: dict[str, Any] | None = None,
         except Exception:
             # A telemetry bug must never mask or break the tool call itself.
             _log.debug("mcp_tool_call telemetry emit failed", exc_info=True)
+        if _feedback_signal is not None and _feedback_tenant is not None \
+                and status == "ok":
+            try:
+                from tortoise import memory_feedback as _memory_feedback
+                _memory_feedback.record_tool_call_signal_best_effort(
+                    _feedback_tenant, name, signal=_feedback_signal)
+            except Exception:
+                _log.debug("memory feedback tool signal emit failed",
+                           exc_info=True)
 
 
 mcp.call_tool = _wrapped_call_tool  # install at the single dispatch point

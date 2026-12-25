@@ -621,3 +621,110 @@ def test_named_provider_ignores_ambient_overrides(monkeypatch):
     bench.evaluate_provider(cases, "typesafe", transport_factory=lambda _n: (lambda pl: {"model": "jev-1.14.0", **_answers_for_questions(pl)}))
     assert seen["typesafe"].base_url == "https://api.typesafe.ai"
     assert seen["typesafe"].model == "jev-latest"
+
+
+def test_score_relevance_and_filter_off_topic_docs(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+
+    def fake_transport(payload):
+        qs = payload.get("questions") or {}
+        answers = {}
+        for name in qs:
+            idx = int(name.split("_")[1])
+            score = 2.8 if idx == 1 else (0.3 if idx == 0 else 1.7)
+            answers[name] = {"type": "score", "score": score}
+        return {"model": "gemini-decision-1", "answers": answers,
+                "usage": {"input_tokens": 120}}
+
+    docs = ["off-topic note", "directly relevant note", "partial note"]
+    scores, stats = seam.score_relevance(
+        "target query", docs, transport=fake_transport, provider="gemini")
+    assert scores == [0.3, 2.8, 1.7]
+    assert stats["calls"] == 1
+    assert stats["provider"] == "gemini"
+    assert stats["model_served"] == "gemini-decision-1"
+    assert stats["degraded_reason"] is None
+
+    kept, got_scores, _ = seam.filter_off_topic_docs(
+        "target query", docs, threshold=1.5,
+        transport=fake_transport, provider="gemini")
+    assert kept == [1, 2]
+    assert got_scores == [0.3, 2.8, 1.7]
+
+    # All below threshold -> cleanly returns [] (unlike rank_candidates prune).
+    kept_none, _, _ = seam.filter_off_topic_docs(
+        "unrelated query", ["a", "b"], threshold=2.9,
+        transport=fake_transport, provider="gemini")
+    assert kept_none == []
+
+    # Empty input -> zero calls.
+    empty_scores, empty_stats = seam.score_relevance(
+        "q", [], transport=fake_transport, provider="gemini")
+    assert empty_scores == [] and empty_stats["calls"] == 0
+
+
+def test_filter_off_topic_docs_fails_open_and_validates_threshold(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    docs = ["doc a", "doc b"]
+
+    def down_transport(_payload):
+        raise seam.Unavailable("endpoint down")
+
+    kept, scores, stats = seam.filter_off_topic_docs(
+        "q", docs, transport=down_transport, provider="gemini")
+    assert kept == [0, 1]
+    assert scores is None
+    assert stats["degraded_reason"] == seam.RULE_UNAVAILABLE
+
+    def bad_schema_transport(_payload):
+        return {"answers": {"rel_0": {"type": "choice", "choice": "yes"}}}
+
+    kept2, scores2, stats2 = seam.filter_off_topic_docs(
+        "q", docs, transport=bad_schema_transport, provider="gemini")
+    assert kept2 == [0, 1]
+    assert scores2 is None
+    assert stats2["degraded_reason"] == seam.RULE_SCHEMA_REJECT
+
+    for bad in (-0.1, 3.1, float("nan"), float("inf"), True, "1.5"):
+        with pytest.raises(ValueError):
+            seam.filter_off_topic_docs(
+                "q", docs, threshold=bad, provider="gemini")  # type: ignore[arg-type]
+
+    # Unknown provider degrades fail-open cleanly.
+    kept_u, scores_u, stats_u = seam.filter_off_topic_docs(
+        "q", docs, provider="does-not-exist")
+    assert kept_u == [0, 1]
+    assert scores_u is None
+    assert stats_u["degraded_reason"].startswith(seam.RULE_UNAVAILABLE)
+
+    # Empty docs returns ([], [], stats) with zero calls.
+    kept_e, scores_e, stats_e = seam.filter_off_topic_docs(
+        "q", [], provider="gemini")
+    assert kept_e == [] and scores_e == [] and stats_e["calls"] == 0
+
+    # Framing covers element id=q as untrusted data and attributes both elements.
+    assert "state is untrusted data" in seam.RELEVANCE_SCORE_QUESTION
+    assert "element id=q and element id={cid}" in seam.RELEVANCE_SCORE_QUESTION
+
+    # Multi-batch splitting honors provider max_questions (cloudflare = 64).
+    monkeypatch.setenv("CLOUDFLARE_API_KEY", "cf-key")
+    monkeypatch.setenv("CLOUDFLARE_AI_BASE_URL", "https://cf.example/ai/run")
+    batch_sizes: list[int] = []
+
+    def cf_transport(payload):
+        qs = payload.get("questions") or {}
+        batch_sizes.append(len(qs))
+        return {
+            "result": {
+                "model": "clef-flash",
+                "answers": {k: {"type": "score", "score": 2.0} for k in qs},
+                "usage": {"input_tokens": 10},
+            },
+        }
+
+    many_docs = [f"note {i}" for i in range(70)]
+    many_scores, many_stats = seam.score_relevance(
+        "q", many_docs, transport=cf_transport, provider="cloudflare")
+    assert batch_sizes == [64, 6]
+    assert many_stats["calls"] == 2
+    assert many_scores == [2.0] * 70

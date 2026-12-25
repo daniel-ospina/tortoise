@@ -1171,8 +1171,12 @@ def definition_boundary(
         return node.get(DEFINITION_BOUNDARY_PROP)
     try:
         g = proj_getter().g
+        if indicator_anchor is not None and not _is_valid_anchor(indicator_anchor):
+            return BOUNDARY_UNREADABLE
         if indicator_gid is not None:
-            if indicator_anchor is not None and indicator_anchor in ENTITY_ANCHOR_ARMS:
+            if not _is_valid_gid(indicator_gid):
+                return BOUNDARY_UNREADABLE
+            if indicator_anchor is not None:
                 lbl, prop = indicator_anchor
                 cypher = (
                     f"MATCH (o:{lbl} {{{prop}: $indicator}}) "
@@ -1181,7 +1185,7 @@ def definition_boundary(
                 )
                 params: dict[str, Any] = {
                     "indicator": indicator_id,
-                    "gid": int(indicator_gid),
+                    "gid": indicator_gid,
                 }
             else:
                 cypher = (
@@ -1190,7 +1194,7 @@ def definition_boundary(
                     f"AND {_INDICATOR_ELIGIBLE_CLAUSE} "
                     f"RETURN o.{DEFINITION_BOUNDARY_PROP} LIMIT 1"
                 )
-                params = {"indicator": indicator_id, "gid": int(indicator_gid)}
+                params = {"indicator": indicator_id, "gid": indicator_gid}
             rows = g.ro_query(cypher, params=params).result_set
             return rows[0][0] if rows else BOUNDARY_UNREADABLE
         resolved = _resolve_indicator_node(
@@ -1419,7 +1423,27 @@ ENTITY_ANCHOR_ARMS: tuple[tuple[str, str], ...] = (
     ("Point", "url"),
     ("Subject", "url"),
     ("Event", "url"),
+    # Non-Event eventId identities are index-backed secondary arms (why.py still
+    # rejects ("Event", "eventId") per the recorded #11928 pin).
+    ("Point", "eventId"),
+    ("Object", "eventId"),
+    ("Subject", "eventId"),
 )
+_MAX_FALKOR_GID: int = (1 << 63) - 1
+
+
+def _is_valid_gid(gid: object) -> bool:
+    return isinstance(gid, int) and not isinstance(gid, bool) and 0 <= gid <= _MAX_FALKOR_GID
+
+
+def _is_valid_anchor(anchor: object) -> bool:
+    return (
+        isinstance(anchor, tuple)
+        and len(anchor) == 2
+        and isinstance(anchor[0], str)
+        and isinstance(anchor[1], str)
+        and anchor in ENTITY_ANCHOR_ARMS
+    )
 _INDICATOR_ANCHOR_LABELS: tuple[str, ...] = (
     "Object", "Point", "Subject", "Event", "Source",
 )
@@ -1452,7 +1476,9 @@ def _resolve_indicator_node(
     """
     if not indicator_id:
         return None
-    if indicator_anchor is not None and indicator_anchor in ENTITY_ANCHOR_ARMS:
+    if indicator_anchor is not None:
+        if not _is_valid_anchor(indicator_anchor):
+            return None
         ordered_arms: tuple[tuple[str, str], ...] = (indicator_anchor,)
     else:
         restricted = bool(indicator_label) and indicator_label in _INDICATOR_ANCHOR_LABELS
@@ -1734,10 +1760,14 @@ def latest_readings(
             "page had been truncated"
         )
     g = sdk._get_proj().g
+    if indicator_anchor is not None and not _is_valid_anchor(indicator_anchor):
+        return []
     resolved_gid: int | None
     if indicator_gid is not None:
-        resolved_gid = int(indicator_gid)
-        if indicator_anchor is not None and indicator_anchor in ENTITY_ANCHOR_ARMS:
+        if not _is_valid_gid(indicator_gid):
+            return []
+        resolved_gid = indicator_gid
+        if indicator_anchor is not None:
             anchor_label, anchor_prop = indicator_anchor
             anchor = (
                 f"MATCH (o:{anchor_label} {{{anchor_prop}: $indicator}}) "
@@ -1776,6 +1806,8 @@ def latest_readings(
                 f"AND {_INDICATOR_ELIGIBLE_CLAUSE}"
             )
         else:
+            if indicator_anchor is not None:
+                return []
             resolved_gid = None
             anchor = ""
             label_clause = (

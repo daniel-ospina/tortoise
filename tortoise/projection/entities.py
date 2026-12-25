@@ -2636,18 +2636,28 @@ _SOURCE_POSITIONS = (
 
 
 # Set by `live_write.write` around `projection.apply` so callers can tell
-# whether `_upsert_point_props` already persisted the Point node before a
-# post-upsert edge/link write raised (#17210).
-_POINT_PROPS_PERSISTED_OBSERVER: ContextVar[Callable[[], None] | None] = ContextVar(
+# whether the `:Point` `MERGE` query already persisted the node before
+# post-MERGE edge/link writes raised, and whether `apply` returned via `_skip()`.
+_POINT_PROPS_PERSISTED_OBSERVER: ContextVar[Callable[[str], None] | None] = ContextVar(
     "tortoise_projection_point_props_persisted_observer",
+    default=None,
+)
+_FOLD_SKIPPED_OBSERVER: ContextVar[Callable[[object], None] | None] = ContextVar(
+    "tortoise_projection_fold_skipped_observer",
     default=None,
 )
 
 
-def _live_write_note_point_props_persisted() -> None:
+def _live_write_note_point_props_persisted(point_id: str) -> None:
     obs = _POINT_PROPS_PERSISTED_OBSERVER.get()
     if obs is not None:
-        obs()
+        obs(point_id)
+
+
+def _live_write_note_fold_skipped(event: object) -> None:
+    obs = _FOLD_SKIPPED_OBSERVER.get()
+    if obs is not None:
+        obs(event)
 
 
 class _EntityHandlers:
@@ -4205,6 +4215,7 @@ class _EntityHandlers:
             + "SET " + ", ".join(set_clauses) + restore_pin + " RETURN n.kindConceptId",
             params=params,
         )
+        _live_write_note_point_props_persisted(p["id"])
         _pt_rows = getattr(_pt_res, "result_set", None) or ()
         _eff_pk_cid = _pt_rows[0][0] if _pt_rows and _pt_rows[0] else _pk_cid
         self._sync_entity_kind_concept_edges(
@@ -5413,7 +5424,6 @@ class _EntityHandlers:
                 inferred: object = None) -> None:
         """Upsert a Point: node properties via _upsert_point_props, then edges."""
         self._upsert_point_props(p, inferred=inferred)
-        _live_write_note_point_props_persisted()
         self._upsert_point_edges(p, contains_session=contains_session)
 
     def _point_status(self, pid: str):

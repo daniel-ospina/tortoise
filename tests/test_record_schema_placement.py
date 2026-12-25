@@ -2770,7 +2770,8 @@ def test_the_two_schema_readers_agree_on_every_record_table():
         "session_narrative", "record_cursor", "graph_event",
         "concept_scheme", "concept", "source_edit_binding",
         "session_delivery_binding", "capture_intake",
-        "record_vector_coverage",
+        "record_vector_coverage", "memory_injection_events",
+        "memory_feedback_judgements",
     }, (
         sorted(set(real) - set(independent)))
     for table in sorted(independent):

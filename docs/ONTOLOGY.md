@@ -921,14 +921,14 @@ A relation declaration may also carry **`nearMisses`** — the sibling predicate
 ```yaml
 relations:
   - predicate: decomposesInto
-    mechanism: IMPL
+    mechanism: coherence
     semantics: hasPart
     fromKind: dev:epic
     toKind: dev:issue
     nearMisses: [related]
 ```
 
-> **`mechanism` on a pack relation is its CARRIAGE.** A pack relation with `fromKind`/`toKind` must name `IMPL` or `NAND`, because an operator-less direct edge carries its mechanism as its edge type (`IMPL`/`NAND` only). `semantics: hasPart` and `dependsOn` are priced as `coherence` when written as an operator, while the pack declaration still spells the carriable `IMPL`.
+> **`mechanism` on a pack relation is its CARRIAGE.** An epistemic pack relation with `fromKind`/`toKind` names `IMPL`, `NAND`, or `coherence` (`coherence` is carried via a mitigable operator node); epistemically neutral structural relations (`realises`, `ownedBy`, `related`, etc.) omit `mechanism`.
 
 #### The goal-measurement spine (`measuredBy` / `hasTarget`) — declared, never free text
 
@@ -963,7 +963,7 @@ relations:
 
 **A target is linked to BOTH its goal and its indicator**, which is why `hasTarget` carries two rows. One indicator can feed more than one target and some indicators have none (SRE's *"one SLI can feed more than one SLO … two marks on the same ruler"*), so the indicator row is `one_to_many` and nothing requires a target to exist.
 
-**`mechanism: IMPL` is the declaration's CARRIAGE, not a claim that a reading moves a goal's belief.** A pack relation with `fromKind`/`toKind` must name `IMPL` or `NAND`, so the mechanism here is the `op_type` a caller would pass to `create_operator` — exactly the `ownedBy` precedent. What moves a goal's belief is the **derived judgement** (a `statement` Point with `claimClass: 'derived'` wired `IMPL` into the goal), and the reading→indicator edge needs no new predicate: `(Event)-[:aboutObject]->(Object)` already exists. **A reading therefore reaches a goal through the judgement, never through these definitional links.**
+**`mechanism: IMPL` is the declaration's CARRIAGE, not a claim that a reading moves a goal's belief.** An epistemic pack relation with `fromKind`/`toKind` names `IMPL`, `NAND`, or `coherence`, so the mechanism here is the `op_type` a caller would pass to `create_operator` (neutral structural rows omit `mechanism`). What moves a goal's belief is the **derived judgement** (a `statement` Point with `claimClass: 'derived'` wired `IMPL` into the goal), and the reading→indicator edge needs no new predicate: `(Event)-[:aboutObject]->(Object)` already exists. **A reading therefore reaches a goal through the judgement, never through these definitional links.**
 
 **`semantics: addresses`** is §8's weakest IMPL row, which is the honest reading: an indicator or target *existing* is weak evidence that the goal is a real commitment, while a reading carries no belief along the link.
 

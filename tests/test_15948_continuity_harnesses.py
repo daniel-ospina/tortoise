@@ -302,7 +302,7 @@ def test_all_eight_harnesses_lockstep_contract_versions():
     expected = {
         "claude": 15,
         "codex": 8,
-        "cursor": 12,
+        "cursor": 13,
         "pi": 44,
         "openclaw": 4,
         "hermes": 4,

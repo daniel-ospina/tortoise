@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tortoise-hook-version: 12
+# tortoise-hook-version: 13
 # Tortoise session capture for Cursor & Grok Build CLI — sessionEnd hook (#3819).
 #
 # The `tortoise-hook-version` marker above is the install-contract generation
@@ -52,9 +52,10 @@
 # `transcript_path` pointing at `$GROK_HOME/sessions/<encoded-cwd>/<session-id>/updates.jsonl`
 # (alongside `chat_history.jsonl`). When `transcript_path` is null, this hook
 # falls back to `$GROK_HOME/sessions/` after checking `~/.cursor/projects/`.
-# NOTE: Grok's Cursor-compat reader expects matcher-group hooks while Tortoise
-# installs Cursor's flat hooks.json entries, so Grok users need a Grok-native
-# registration (#17287) for this script to be invoked.
+# NOTE: Cursor requires flat entries in `~/.cursor/hooks.json`, while Grok
+# Build CLI requires nested MatcherGroup entries; `tortoise install cursor`
+# also writes the Grok-native registration to `$GROK_HOME/hooks/tortoise.json`
+# pointing at this same script (#17287).
 #
 # ── WHY THIS HOOK DETACHES ─────────────────────────────────────────────────
 # Cursor's `onWillShutdown` JOINS the sessionEnd hook promise, so a hook that

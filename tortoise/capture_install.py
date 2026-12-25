@@ -1079,6 +1079,16 @@ def cursor_home(home: Path) -> Path:
         hook_install.get_layout("cursor"), home)
 
 
+def grok_home(home: Path) -> Path:
+    """Resolve Grok Build CLI's config root: ``$GROK_HOME`` when set, else ``~/.grok``.
+
+    DELEGATES to :func:`tortoise.hook_install.grok_home` — the ONE resolver
+    ``tortoise hooks status|upgrade`` and ``tortoise install cursor`` share
+    (#17287).
+    """
+    return hook_install.grok_home(home)
+
+
 def antigravity_home(home: Path) -> Path:
     """Resolve Antigravity's GLOBAL config root: ``~/.gemini/config``.
 
@@ -1257,7 +1267,8 @@ def _merge_capture_hooks(data: dict, *, script_name: str, event: str,
                          container: str = "hooks",
                          cursor_contract: bool = False,
                          rearm_disabled_hook: bool = True,
-                         windows_command: str | None = None) -> dict:
+                         windows_command: str | None = None,
+                         exact_command: str | None = None) -> dict:
     """Shared merge for a HOME-scoped harness's capture registration.
 
     ONE implementation for Codex, Cursor and Antigravity: only ``flat``, the
@@ -1341,7 +1352,8 @@ def _merge_capture_hooks(data: dict, *, script_name: str, event: str,
     registered: list[dict] = []
     for entry in entries:
         registered.extend(hook_install._entry_command_dicts(
-            entry, script_name, hooks_dir, root_path, flat=flat))
+            entry, script_name, hooks_dir, root_path, flat=flat,
+            exact_command=exact_command))
     if not registered and script_name == "volunteer-turn.sh":
         harness_arg = command.split()[-1] if command.split() else ""
         for entry in entries:
@@ -1501,11 +1513,118 @@ def _install_home_scoped(harness: str, home: Path, *,
                 f"Refusing: {settings_path} has {e} — refusing to touch it. "
                 "Merge manually."))
 
-    unwritable = _preflight_probe([hooks_dir, settings_path.parent])
-    if not unwritable and not dry_run:
-        unwritable = _preflight_writable([hooks_dir, settings_path.parent])
+    try:
+        companion_root = hook_install._companion_root(layout, root, home)
+    except ValueError as e:
+        return InstallResult(harness, error=f"Refusing: {e}")
+    comp_path = (
+        layout.companion.registration_path(companion_root)
+        if layout.companion is not None and companion_root is not None
+        else None
+    )
+    comp_data: dict | None = None
+    comp_before = ""
+    comp_hardlinked = False
+    comp_wrong_case_name: str | None = None
+    if companion_root is not None and comp_path is not None and layout.companion is not None:
+        comp_state, comp_detail = hook_install._companion_path_state(companion_root, comp_path)
+        if comp_state == "symlink":
+            return InstallResult(harness, error=(
+                f"Refusing: {comp_detail} is a symlink — Grok Build rejects "
+                "symlinked hook paths (unlink it first, or point $GROK_HOME "
+                "at the real directory)."))
+        if comp_state == "non_dir_ancestor":
+            return InstallResult(harness, error=(
+                f"Refusing: cannot write {comp_path.parent}: {comp_detail} "
+                "is not a directory."))
+        if comp_state == "error":
+            return InstallResult(harness, error=f"Refusing: {comp_detail}")
+        disc_state, disc_detail = hook_install._companion_dir_discoverability(
+            comp_path, file_present=(comp_state == "present"),
+        )
+        if disc_state == "unreadable":
+            return InstallResult(harness, error=f"Refusing: {disc_detail}")
+        if disc_state == "wrong_case":
+            comp_wrong_case_name = disc_detail
+        if comp_state == "present":
+            escape = _symlink_escape(
+                companion_root, comp_path, label=f"{harness} Grok hooks dir")
+            if escape:
+                return InstallResult(harness, error=f"Refusing: {escape}")
+            non_regular = _refuse_non_regular(comp_path)
+            if non_regular:
+                return InstallResult(harness, error=non_regular)
+        comp_data, comp_refusal, _comp_kind = hook_install._load_grok_settings(comp_path)
+        if comp_refusal:
+            return InstallResult(harness, error=f"Refusing: {comp_refusal}")
+        if comp_data is None:
+            return InstallResult(harness, error=(
+                f"Refusing: {comp_path} could not be read — refusing to touch "
+                "it. Merge manually."))
+        grok_refusal = hook_install._grok_matcher_group_refusal(comp_data)
+        if grok_refusal:
+            return InstallResult(harness, error=(
+                f"Refusing: {comp_path} {grok_refusal} — refusing to touch "
+                "it. Fix it manually."))
+        comp_before = json.dumps(comp_data, sort_keys=True, allow_nan=False)
+        comp_hardlinked = (
+            comp_path.is_file()
+            and not comp_path.is_symlink()
+            and comp_path.stat().st_nlink > 1
+        )
+        skip_missing = frozenset(
+            spec.name for spec in layout.scripts if spec not in active_specs
+        )
+        comp_merge_actions: list[str] = []
+        try:
+            hook_install._merge_companion_settings(
+                layout, comp_data, comp_merge_actions, root, comp_path,
+                skip_missing_specs=skip_missing,
+            )
+        except ValueError as e:
+            return InstallResult(harness, error=f"Refusing: {e}")
+
+    probe_dirs = [hooks_dir, settings_path.parent]
+    if comp_path is not None:
+        probe_dirs.append(comp_path.parent)
+    unwritable = _preflight_probe(probe_dirs)
     if unwritable:
         return InstallResult(harness, error=f"Refusing: {unwritable}")
+
+    # Validate companion-root ledger BEFORE `_preflight_writable` calls mkdir,
+    # so a bad/unwritable ledger refuses with zero directories created.
+    record_default_root: Path | None = None
+    should_record_companion = (
+        layout.companion is not None
+        and companion_root is not None
+        and comp_path is not None
+        and comp_data is not None
+    )
+    if should_record_companion and layout.companion is not None and companion_root is not None:
+        default_home = Path(home).expanduser()
+        with contextlib.suppress(OSError, RuntimeError):
+            default_home = default_home.resolve(strict=True)
+        record_default_root = default_home / layout.companion.root_home_default
+        record_err = hook_install._preflight_record_companion_root(
+            home,
+            companion_root,
+            record_default_root,
+        )
+        if record_err is not None:
+            return InstallResult(harness, error=f"Refusing: {record_err}")
+
+    if not dry_run:
+        unwritable = _preflight_writable(probe_dirs)
+        if unwritable:
+            return InstallResult(harness, error=f"Refusing: {unwritable}")
+        if should_record_companion and companion_root is not None:
+            record_err = hook_install._record_companion_root(
+                home,
+                companion_root,
+                record_default_root,
+            )
+            if record_err is not None:
+                return InstallResult(harness, error=f"Refusing: {record_err}")
 
     actions: list[str] = []
     changed = False
@@ -1545,6 +1664,52 @@ def _install_home_scoped(harness: str, home: Path, *,
                           else settings_path.stat().st_mode & 0o777)
             actions.append(f"{repaired_verb} the {events} hook registrations into "
                            f"{settings_path}")
+        changed = True
+
+    if (
+        layout.companion is not None
+        and comp_data is not None
+        and comp_path is not None
+        and (
+            comp_before != json.dumps(comp_data, sort_keys=True, allow_nan=False)
+            or comp_hardlinked
+            or comp_wrong_case_name is not None
+            or not comp_path.exists()
+        )
+    ):
+        comp_events = "/".join(dict.fromkeys(
+            ev
+            for spec, _n, _p, primary in payloads
+            if primary and (ev := layout.companion.event_for(spec.event)) is not None
+        ))
+        if dry_run:
+            actions.extend(f"[dry-run] {a}" for a in comp_merge_actions)
+            if comp_wrong_case_name is not None:
+                actions.append(
+                    f"[dry-run] would rename {comp_path.parent / comp_wrong_case_name} "
+                    f"→ {comp_path} (Grok Build discovery requires lowercase '.json')"
+                )
+            actions.append(
+                f"[dry-run] would merge the {comp_events} Grok Build hook "
+                f"registrations into {comp_path}")
+        else:
+            comp_path.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_bytes(
+                comp_path,
+                (json.dumps(comp_data, indent=2, allow_nan=False) + "\n").encode("utf-8"),
+                0o644 if not comp_path.exists()
+                else comp_path.stat().st_mode & 0o777,
+            )
+            if comp_wrong_case_name is not None:
+                os.rename(comp_path.parent / comp_wrong_case_name, comp_path)
+                actions.append(
+                    f"renamed {comp_path.parent / comp_wrong_case_name} → {comp_path} "
+                    "(Grok Build discovery requires lowercase '.json')"
+                )
+            actions.extend(comp_merge_actions)
+            actions.append(
+                f"merged the {comp_events} Grok Build hook registrations into "
+                f"{comp_path}")
         changed = True
 
     # #16781: a "both" seam (Cursor sessionStart) survives `record off` with
@@ -4493,7 +4658,8 @@ CONSENT_GATED_SEAMS: frozenset[str] = frozenset({"claude", "codex", "cursor",
 
 def _remove_capture_registration(data: dict, *, script_name: str, event: str,
                                  root: Path, hooks_dir: str,
-                                 flat: bool, container: str = "hooks") -> bool:
+                                 flat: bool, container: str = "hooks",
+                                 exact_command: str | None = None) -> bool:
     """Remove ONLY our handler(s) for ``script_name`` from ``event``.
 
     The merge-inverse of :func:`_merge_capture_hooks` (and, for Claude, of
@@ -4541,7 +4707,8 @@ def _remove_capture_registration(data: dict, *, script_name: str, event: str,
     removed = False
     for entry in entries:
         ours = hook_install._entry_command_dicts(
-            entry, script_name, hooks_dir, root, flat=flat)
+            entry, script_name, hooks_dir, root, flat=flat,
+            exact_command=exact_command)
         if not ours:
             kept.append(entry)
             continue
@@ -4801,21 +4968,267 @@ def _remove_layout_seam(harness: str, root: Path, *,
                 "so no registration is left pointing at a deleted script. "
                 "Merge manually."))
 
+    # A companion registration can sit at more than one root: the resolved one
+    # ($GROK_HOME when set, else <home>/.grok), the default <home>/.grok when
+    # $GROK_HOME changed after an install, and any previously recorded custom
+    # $GROK_HOME roots. Removing the scripts while any file still registers
+    # them leaves Grok Build pointing at a deleted script.
+    companion_plans: list[tuple[Path, dict, str, list[str]]] = []
+    if layout.companion is not None:
+        try:
+            primary_root = hook_install._companion_root(layout, root, home)
+        except ValueError as e:
+            return InstallResult(harness, error=f"Refusing: {e}")
+        candidate_roots: list[Path] = []
+        if primary_root is not None:
+            candidate_roots.append(primary_root)
+        if home is not None:
+            try:
+                default_home: Path | None = Path(home).expanduser()
+            except RuntimeError:
+                default_home = None
+            if default_home is not None and default_home.is_absolute():
+                with contextlib.suppress(OSError, RuntimeError):
+                    default_home = default_home.resolve(strict=True)
+                if ".." in default_home.parts:
+                    return InstallResult(harness, error=(
+                        f"Refusing: cannot resolve companion root from home {home!r} "
+                        "— contains unresolved '..' parent traversal."))
+                candidate_roots.append(default_home / layout.companion.root_home_default)
+            recorded_roots, ledger_err = hook_install._read_recorded_companion_roots(home)
+            if ledger_err is not None:
+                return InstallResult(harness, error=(
+                    f"Refusing: {ledger_err} — repair it (valid JSON) or delete "
+                    "it, then re-run; deleting it forgets any recorded custom "
+                    "$GROK_HOME roots"))
+            candidate_roots.extend(recorded_roots)
+        # Process non-symlinked candidate roots first: a dotfiles symlink
+        # (e.g. `~/.grok -> ~/dotfiles/grok`) can resolve to the SAME companion
+        # file a canonical root already covers, and that already-planned entry
+        # must not be mistaken for a registration left behind a symlink.
+        non_symlink_roots: list[Path] = []
+        symlink_roots: list[Path] = []
+        for candidate_root in candidate_roots:
+            cand_path = layout.companion.registration_path(candidate_root)
+            cand_state, _cand_detail = hook_install._companion_path_state(
+                candidate_root, cand_path)
+            (symlink_roots if cand_state == "symlink" else non_symlink_roots
+             ).append(candidate_root)
+        seen_comp_entries: set[tuple[int, int, str]] = set()
+        for companion_root in (*non_symlink_roots, *symlink_roots):
+            comp_path = layout.companion.registration_path(companion_root)
+            comp_state, comp_detail = hook_install._companion_path_state(
+                companion_root, comp_path,
+            )
+            if comp_state in ("absent", "non_dir_ancestor"):
+                continue
+            if comp_state == "symlink":
+                # A symlinked candidate root with NO registration file under it
+                # (e.g. a dotfiles-managed ~/.grok while the install lives under
+                # another $GROK_HOME) has nothing to clean — only refuse when a
+                # registration could be left behind pointing at deleted scripts.
+                try:
+                    os.lstat(comp_path)
+                except OSError as e:
+                    if e.errno in (errno.ENOENT, errno.ENOTDIR):
+                        continue
+                    return InstallResult(harness, error=(
+                        f"Refusing: cannot inspect {comp_path} "
+                        f"({e.__class__.__name__}: {e}) — refusing to touch it so "
+                        "no registration is left pointing at a deleted script."))
+                try:
+                    linked_parent_st = os.stat(comp_path.parent)
+                except OSError:
+                    linked_parent_st = None
+                if linked_parent_st is not None:
+                    linked_key = (
+                        linked_parent_st.st_dev, linked_parent_st.st_ino,
+                        comp_path.name,
+                    )
+                    if linked_key in seen_comp_entries:
+                        # Same companion file a canonical root already covers.
+                        continue
+                return InstallResult(harness, error=(
+                    f"Refusing: {comp_detail} is a symlink — Grok Build rejects "
+                    "symlinked hook paths, refusing to touch it so no registration "
+                    "is left pointing at a deleted script."))
+            if comp_state == "error":
+                return InstallResult(harness, error=(
+                    f"Refusing: {comp_detail} — refusing to touch it so no "
+                    "registration is left pointing at a deleted script."))
+            escape = _symlink_escape(
+                companion_root, comp_path, label=f"{harness} Grok hooks dir")
+            if escape:
+                return InstallResult(harness, error=f"Refusing: {escape}")
+            non_regular = _refuse_non_regular(comp_path)
+            if non_regular:
+                return InstallResult(harness, error=non_regular)
+            disc_state, disc_detail = hook_install._companion_dir_discoverability(
+                comp_path, file_present=True,
+            )
+            if disc_state == "unreadable":
+                return InstallResult(harness, error=(
+                    f"Refusing: {disc_detail} — refusing to touch it so no "
+                    "registration is left pointing at a deleted script."))
+            try:
+                parent_st = os.stat(comp_path.parent)
+            except OSError as e:
+                return InstallResult(harness, error=(
+                    f"Refusing: cannot inspect {comp_path.parent} "
+                    f"({e.__class__.__name__}: {e}) — refusing to touch it so no "
+                    "registration is left pointing at a deleted script."
+                ))
+            entry_key = (parent_st.st_dev, parent_st.st_ino, comp_path.name)
+            if entry_key in seen_comp_entries:
+                continue
+            seen_comp_entries.add(entry_key)
+            comp_data, comp_refusal, _comp_kind = hook_install._load_grok_settings(comp_path)
+            if comp_refusal:
+                return InstallResult(harness, error=f"Refusing: {comp_refusal}")
+            if comp_data is None:
+                return InstallResult(harness, error=(
+                    f"Refusing: {comp_path} could not be read — refusing to touch "
+                    "it. Remove the registrations manually."))
+            grok_refusal = hook_install._grok_matcher_group_refusal(comp_data)
+            if grok_refusal:
+                return InstallResult(harness, error=(
+                    f"Refusing: {comp_path} {grok_refusal} — refusing to touch it, "
+                    "so no registration is left pointing at a deleted script. "
+                    "Fix it manually."))
+            comp_hooks = comp_data.get("hooks") or {}
+            spec_commands: list[tuple[hook_install.HookScriptSpec, str, frozenset[str]]] = []
+            for spec in capture_specs:
+                try:
+                    comp_command = hook_install._companion_spec_command(layout, spec, root)
+                except ValueError as e:
+                    return InstallResult(harness, error=f"Refusing: {e}")
+                spec_commands.append((
+                    spec,
+                    comp_command,
+                    frozenset(layout.companion.event_aliases_for(spec.event)),
+                ))
+            for ev_key, entries in comp_hooks.items():
+                if ev_key not in hook_install._GROK_KNOWN_EVENT_KEYS or not isinstance(entries, list):
+                    continue
+                for entry in entries:
+                    for spec, comp_command, mapped_aliases in spec_commands:
+                        exclusive, ambiguous = hook_install._companion_entry_handlers(
+                            entry, comp_command, spec, layout, root,
+                            source_dir=comp_path.parent,
+                        )
+                        if ambiguous:
+                            return InstallResult(harness, error=(
+                                f"Refusing: {comp_path} invokes {spec.name} in "
+                                f"{ev_key} inside a compound or wrapped "
+                                "command — refusing to touch it so user-owned "
+                                "behavior is not deleted and no registration is "
+                                "left pointing at a deleted script."
+                            ))
+                        if ev_key not in mapped_aliases and exclusive:
+                            return InstallResult(harness, error=(
+                                f"Refusing: {comp_path} also references {spec.name} "
+                                f"under {ev_key} — refusing to touch it so no "
+                                "registration is left pointing at a deleted script. "
+                                "Remove that entry manually."
+                            ))
+            comp_before = json.dumps(comp_data, sort_keys=True, allow_nan=False)
+            comp_removed_events: list[str] = []
+            for spec, comp_command, _mapped_aliases in spec_commands:
+                for comp_event in layout.companion.event_aliases_for(spec.event):
+                    entries = comp_hooks.get(comp_event)
+                    if not isinstance(entries, list):
+                        continue
+                    kept_entries: list = []
+                    event_removed = False
+                    for entry in entries:
+                        exclusive, _ambiguous = hook_install._companion_entry_handlers(
+                            entry, comp_command, spec, layout, root,
+                            source_dir=comp_path.parent,
+                        )
+                        if not exclusive:
+                            kept_entries.append(entry)
+                            continue
+                        event_removed = True
+                        children = entry.get("hooks")
+                        remaining = (
+                            [child for child in children if not any(child is mine for mine in exclusive)]
+                            if isinstance(children, list)
+                            else []
+                        )
+                        if remaining:
+                            kept_entries.append({**entry, "hooks": remaining})
+                    if event_removed:
+                        comp_removed_events.append(comp_event)
+                        if kept_entries:
+                            comp_hooks[comp_event] = kept_entries
+                        else:
+                            comp_hooks.pop(comp_event, None)
+            companion_plans.append((comp_path, comp_data, comp_before, comp_removed_events))
+
+    primary_changed = before != json.dumps(data, sort_keys=True)
+    companion_changed_plans = [
+        plan for plan in companion_plans
+        if plan[2] != json.dumps(plan[1], sort_keys=True, allow_nan=False)
+    ]
+    reg_write_dirs: list[Path] = []
+    if primary_changed:
+        reg_write_dirs.append(settings_path.parent)
+    for comp_path, _cd, _cb, _ce in companion_changed_plans:
+        reg_write_dirs.append(comp_path.parent)
+    if reg_write_dirs:
+        unwritable = _preflight_probe(reg_write_dirs)
+        if not unwritable and not dry_run:
+            unwritable = _preflight_writable(reg_write_dirs)
+        if unwritable:
+            return InstallResult(harness, error=f"Refusing: {unwritable}")
+
     actions: list[str] = []
     changed = False
-    if before != json.dumps(data, sort_keys=True):
-        events = "/".join(removed_events)
-        if dry_run:
-            actions.append(f"[dry-run] would remove our {events} hook "
-                           f"registrations from {settings_path}")
-        else:
-            _atomic_bytes(settings_path,
-                          (json.dumps(data, indent=2) + "\n").encode("utf-8"),
-                          0o644 if not settings_path.exists()
-                          else settings_path.stat().st_mode & 0o777)
-            actions.append(f"removed our {events} hook registrations from "
-                           f"{settings_path}")
-        changed = True
+    try:
+        if primary_changed:
+            events = "/".join(removed_events)
+            if dry_run:
+                actions.append(f"[dry-run] would remove our {events} hook "
+                               f"registrations from {settings_path}")
+            else:
+                _atomic_bytes(settings_path,
+                              (json.dumps(data, indent=2) + "\n").encode("utf-8"),
+                              0o644 if not settings_path.exists()
+                              else settings_path.stat().st_mode & 0o777)
+                actions.append(f"removed our {events} hook registrations from "
+                               f"{settings_path}")
+            changed = True
+        for comp_path, comp_data, _cb, comp_removed_events in companion_changed_plans:
+            comp_events = "/".join(comp_removed_events)
+            comp_empty = (not comp_data) or (
+                set(comp_data) == {"hooks"} and not comp_data["hooks"]
+            )
+            if comp_empty:
+                if dry_run:
+                    actions.append(f"[dry-run] would remove {comp_path}")
+                else:
+                    comp_path.unlink()
+                    actions.append(
+                        f"removed {comp_path} ({comp_events} registrations cleared)")
+            elif dry_run:
+                actions.append(
+                    f"[dry-run] would remove our {comp_events} Grok Build hook "
+                    f"registrations from {comp_path}")
+            else:
+                _atomic_bytes(
+                    comp_path,
+                    (json.dumps(comp_data, indent=2, allow_nan=False) + "\n").encode("utf-8"),
+                    0o644 if not comp_path.exists()
+                    else comp_path.stat().st_mode & 0o777,
+                )
+                actions.append(
+                    f"removed our {comp_events} Grok Build hook registrations from "
+                    f"{comp_path}")
+            changed = True
+    except MemoryError:
+        raise
+    except Exception as e:
+        return _remove_failed(harness, e, actions=tuple(actions))
 
     removed_names: list[str] = []
     for spec in capture_specs:
@@ -4854,6 +5267,9 @@ def _remove_layout_seam(harness: str, root: Path, *,
                     "(session-start injection left active)"
                 )
             changed = True
+
+    if not dry_run and home is not None and layout.companion is not None:
+        hook_install._prune_recorded_companion_roots(home, layout.companion)
 
     return InstallResult(harness, changed=changed, actions=tuple(actions),
                          changed_artifacts=tuple(removed_names))
@@ -5189,6 +5605,7 @@ __all__ = [
     "assert_seam_target",
     "codex_home",
     "cursor_home",
+    "grok_home",
     "hermes_home",
     "hermes_plugin_dir",
     "install_capture",

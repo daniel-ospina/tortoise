@@ -806,9 +806,19 @@ def test_new_organization_website_and_first_action(page: Page, website: str) -> 
     context.route("**/api/v1/sense-making/spine**", spine)
     _goto_local_dashboard(page)
     page.get_by_label("Organization name", exact=True).fill("Acme")
-    page.get_by_label("Website (optional)").fill(website)
+    site = page.get_by_label("Website (optional)")
+    create = page.get_by_role("button", name="Create Organization")
+    # Chromium can encode a space in a hostname as %20 or silently drop a tab.
+    for invalid in ("bad address", "bad%20address.example", "bad\taddress.example"):
+        site.fill(invalid)
+        expect(site).to_have_attribute("aria-invalid", "false")
+        create.click()
+        expect(site).to_have_attribute("aria-invalid", "true")
+        expect(page.get_by_role("alert").filter(has_text="website URL")).to_be_visible()
+        assert not memberships and not imports
+    site.fill(website)
     expect(page.get_by_label(re.compile("pricing", re.I))).to_have_count(0)
-    page.get_by_role("button", name="Create Organization").click()
+    create.click()
     expect(page.get_by_role("button", name="For my internal setup")).to_be_visible(timeout=10_000)
     if website:
         _wait_until(lambda: bool(imports), page=page, message="website submitted before connecting")

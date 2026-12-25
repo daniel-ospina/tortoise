@@ -2765,10 +2765,14 @@ def test_capture_turn_store_is_one_batched_implementation(client, monkeypatch):
 #
 # The fix is a one-round-trip completeness probe that lets the sweep run only
 # when it has work to do (tortoise/projection/__init__.py::_schema_is_current).
-# The assertion below is deliberately about WHICH statements the loop ran, not
-# a raw count: a count budget is sensitive to unrelated capture-path changes,
-# whereas "the repeated DDL is gone" is the defect itself and is lane-stable
-# (0 repeats after, vs once per on-loop construction before).
+# The assertion below is deliberately about WHICH statements the capture ran,
+# not a raw count: a count budget is sensitive to unrelated capture-path
+# changes, whereas "the repeated DDL is gone" is the defect itself and is
+# lane-stable (0 repeats after, vs once per construction before). It spans ALL
+# threads because #4451 moved the write-op metering off the loop, so a
+# correct Docker/URI-lane capture now issues ZERO graph queries on MainThread
+# — and a per-projection re-bootstrap is the defect on whichever thread it
+# lands.
 _SCHEMA_SWEEP_PREFIXES = (
     "CREATE INDEX FOR",   # range DDL: Point/Document/entity/Session
     "DROP INDEX ON",      # the #3154 boolean purge
@@ -2812,16 +2816,16 @@ def test_capture_does_not_repeat_the_schema_bootstrap_on_the_loop(
         monkeypatch, CAPTURE_TURNS_SMALL, "loop-bootstrap-4465")
     assert resp.status_code == 200, resp.text[:300]
 
-    on_loop = [c for name, c, _ in records if name == "MainThread"]
-    assert on_loop, (
-        "the capture put NO graph work on the event loop — the graph class's "
-        "`query` was not instrumented, so this run proves nothing")
+    all_cyphers = [c for _name, c, _d in records]
+    assert all_cyphers, (
+        "the capture issued NO graph queries — the graph class's `query` was "
+        "not instrumented, so this run proves nothing")
 
-    sweep = [c for c in on_loop if _is_schema_sweep(c)]
+    sweep = [c for c in all_cyphers if _is_schema_sweep(c)]
     repeated = sorted({c for c in sweep
                        if sweep.count(c) > _MAX_GRAPHS_PER_CAPTURE})
     assert repeated == [], (
-        f"the capture re-ran already-satisfied schema DDL on the event loop: "
+        f"the capture re-ran already-satisfied schema DDL: "
         f"{repeated[:4]} (each repeated "
         f"{sweep.count(repeated[0])}x; {len(sweep)} sweep statement(s) in "
         f"total, cap {_MAX_GRAPHS_PER_CAPTURE} = one first bootstrap for the "

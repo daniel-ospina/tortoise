@@ -18,7 +18,8 @@ Behavior-level regressions for the three root causes that caused >10s 504s on
 3. ``metering.get_graph_storage_reading`` caches usable answers (measured or
    ``absent``) for 60s (#13105), invalidates on ``record_graph_storage_reading``,
    and never caches fault readings; ``_lookup_entity_ids_by_name_in_record``
-   queries only the targeted table and checks ``public.object.canonical_name``.
+   calls the targeted hardened entity-name lookup RPC (``record_object_ids_by_name``
+   or ``record_subject_ids_by_name``) and never a cross-table scan.
 """
 from __future__ import annotations
 
@@ -420,20 +421,22 @@ def test_lookup_entity_ids_by_name_in_record_targets_single_table():
     obj_ids = sdk._lookup_entity_ids_by_name_in_record("Object", "Acme Corp")
     assert obj_ids == ["obj-live"]
     assert scoped_orgs == ["org-1"]
-    assert len(executed) == 1
-    obj_sql, obj_params = executed[0]
-    assert "FROM public.object" in obj_sql
+    obj_selects = [(s, p) for s, p in executed if s.startswith("SELECT ")]
+    assert len(obj_selects) == 1
+    obj_sql, obj_params = obj_selects[0]
+    assert "FROM public.record_object_ids_by_name(" in obj_sql
     assert "public.subject" not in obj_sql
     assert "UNION ALL" not in obj_sql
-    assert "canonical_name = %s" in obj_sql
-    assert obj_params[0:2] == ("org-1", "g-1")
+    assert "org-1" not in obj_params
 
     executed.clear()
     scoped_orgs.clear()
     sdk._lookup_entity_ids_by_name_in_record("Subject", "Alice")
     assert scoped_orgs == ["org-1"]
-    assert len(executed) == 1
-    sub_sql, _ = executed[0]
-    assert "FROM public.subject" in sub_sql
+    sub_selects = [(s, p) for s, p in executed if s.startswith("SELECT ")]
+    assert len(sub_selects) == 1
+    sub_sql, sub_params = sub_selects[0]
+    assert "FROM public.record_subject_ids_by_name(" in sub_sql
     assert "public.object" not in sub_sql
     assert "UNION ALL" not in sub_sql
+    assert "org-1" not in sub_params

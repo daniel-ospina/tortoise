@@ -479,6 +479,15 @@ _WEBSITE_SEED_EXECUTOR = ThreadPoolExecutor(
 _AUDIT_EXECUTOR = ThreadPoolExecutor(
     max_workers=2, thread_name_prefix="tortoise-audit")
 
+# #4451: dedicated write-op metering pool. The meter is blocking (a graph MERGE
+# in registry mode, a control-plane HTTP RPC in Supabase mode — a live 5.3 s
+# loop freeze on 2026-12-25) and it runs on the RESPONSE path of every write, so
+# it gets its own bounded pool: on the loop's shared default executor a
+# saturated pool would 504 a write that already committed (#3060/#16804
+# bulkhead discipline).
+_METERING_EXECUTOR = ThreadPoolExecutor(
+    max_workers=2, thread_name_prefix="tortoise-metering")
+
 # #16804 / #16742: interactive MCP write bodies (quota + the SDK write +
 # metering) get their OWN bounded pool. Live traffic on `api.premiselabs.co`
 # showed a single `tortoise_create_entity` passing the quota stage in ~3s and
@@ -547,6 +556,8 @@ def _dispose_capture_executor() -> None:
         _WEBSITE_SEED_EXECUTOR.shutdown(wait=False, cancel_futures=True)
     with contextlib.suppress(Exception):
         _AUDIT_EXECUTOR.shutdown(wait=False, cancel_futures=True)
+    with contextlib.suppress(Exception):
+        _METERING_EXECUTOR.shutdown(wait=False, cancel_futures=True)
     with contextlib.suppress(Exception):
         _INTERACTIVE_WRITE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
     with contextlib.suppress(Exception):
@@ -3424,6 +3435,11 @@ def _capture_intake_note_tenant(org: dict, graph: str | None, *,
     bumps the generation, so an in-flight drain cannot evict a tenant that just
     gained a row).
     """
+    if graph is None and org.get("graph_id"):
+        # Never poison `_CAPTURE_INTAKE_TENANTS` with an unresolved graph-bound
+        # credential: `_capture_intake_open_sdk` falls through to `_data_sdk`
+        # and loops 403 GRAPH_NOT_FOUND on every sweep (#17372).
+        return ""
     key = f"{org.get('org_id')}:{graph}"
     if keep_existing and key in _CAPTURE_INTAKE_TENANTS:
         existing_org, _existing_graph = _CAPTURE_INTAKE_TENANTS[key]
@@ -17904,13 +17920,14 @@ def _record_write_op(org: dict, nodes_written: int = 0) -> None:
     endpoint passes the reconciled net-new delta; hold commits bill 0 and
     skip this entirely).
 
-    ⚠️ CALLER NOTE (#4451): this is SYNCHRONOUS — in registry/embedded mode
-    ``record_write_ops`` runs a blocking ``MERGE (m:MeteringRecord …)`` plus a
-    ``MATCH``, and in Supabase mode a blocking control-plane RPC, on whatever
-    thread calls it. The write handlers call it inline on the event loop (a
-    post-write residual #3773 out-scoped) — with ONE exception since #3718:
-    ``commit_session``'s call now rides inside its off-loaded commit region.
-    Off-loading the rest is tracked by #4451.
+    ⚠️ CALLER NOTE (#4451): this helper itself is SYNCHRONOUS — in
+    registry/embedded mode ``record_write_ops`` runs a blocking
+    ``MERGE (m:MeteringRecord …)`` plus a ``MATCH``, and in Supabase mode a
+    blocking control-plane RPC, on whatever thread calls it. So it must never
+    be called on the event loop: every async write handler calls
+    :func:`_async_record_write_op` (its own ``_METERING_EXECUTOR`` pool), and
+    ``commit_session``'s call rides inside its off-loaded sync ``_commit_region``
+    (the only direct sync caller left — it already runs in a worker thread).
     """
     org_id = org.get("org_id", "")
     try:
@@ -17919,6 +17936,42 @@ def _record_write_op(org: dict, nodes_written: int = 0) -> None:
                          nodes_written=nodes_written)
     except Exception as e:  # noqa: BLE001, RUF100 — never block the write path
         _alert_unmetered("write_op", org_id, e)
+
+
+_NODES_WRITTEN_UNSET = object()
+
+
+async def _async_record_write_op(
+    org: dict, nodes_written: int | object = _NODES_WRITTEN_UNSET
+) -> None:
+    """Off-loop wrapper for :func:`_record_write_op` (#4451).
+
+    Runs the blocking meter on its OWN bounded pool (``_METERING_EXECUTOR``),
+    never the loop's shared default executor — a saturated default pool would
+    turn a committed write into a retryable 504 (#3060/#16804 discipline).
+
+    ``_record_write_op`` is resolved by module-global name at call time so
+    monkeypatching ``hosted_api._record_write_op`` keeps working, and
+    ``nodes_written`` is forwarded ONLY when the caller supplied it: both call
+    shapes (one-arg ``_record_write_op(org)`` vs keyword ``nodes_written=...``)
+    are preserved, so a narrower double keeps working and the default stays
+    ``_record_write_op``'s own.
+
+    Only a DISPATCH failure (pool shut down / broken — a failure mode the inline
+    call could not raise, #14086) is absorbed, through the same
+    ``_alert_unmetered`` lane: it must never fail a committed write (#3981). A
+    raise from the worker propagates unchanged, so the handlers' own
+    second-line guards still see it.
+    """
+    kwargs = ({} if nodes_written is _NODES_WRITTEN_UNSET
+              else {"nodes_written": nodes_written})
+    try:
+        cfut = _submit_off_loop(_METERING_EXECUTOR, _record_write_op, org,
+                                **kwargs)
+    except Exception as e:  # noqa: BLE001, RUF100 — never block the write path
+        _alert_unmetered("write_op", org.get("org_id", ""), e)
+        return
+    await asyncio.wrap_future(cfut)
 
 
 async def _emit_capture_ledger(org_id: str, session_id: str, meta: dict,
@@ -20923,7 +20976,7 @@ async def create_object(body: CreateObjectRequest, request: Request,
     # #1643 (review P2-4): mirror the points handler's bookkeeping — object
     # writes must count toward metering + leave an audit trail.
     try:
-        _record_write_op(org, nodes_written=1)
+        await _async_record_write_op(org, nodes_written=1)
     except Exception as e:  # noqa: BLE001, RUF100
         # #3981: this outer guard exists so metering can never fail the write.
         # ``_record_write_op`` already absorbs its own failures and alerts the
@@ -21014,7 +21067,7 @@ async def create_subject(body: CreateSubjectRequest, request: Request,
         logging.getLogger("tortoise.api").exception("create_subject failed")
         raise HTTPException(status_code=500, detail="Internal server error")  # noqa: B904
     try:
-        _record_write_op(org, nodes_written=1)
+        await _async_record_write_op(org, nodes_written=1)
     except Exception as e:  # noqa: BLE001, RUF100
         # #3981: same second-line guard as create_object above.
         _alert_unmetered("subject_write_op", org.get("org_id"), e)
@@ -21538,7 +21591,7 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
         resource_type="point", resource_id=result.get("id"),
     )
     # Metering (#681): best-effort write-op count for overage billing.
-    _record_write_op(org)
+    await _async_record_write_op(org)
     # #3670: an AGENT-credentialed graph write is a server-observed agent
     # connection — file the onboarding completion signal so a REST-first /
     # build-fork org (whose only in-flow write is this REST route) reaches
@@ -30754,7 +30807,9 @@ async def capture_session(body: SessionRequest, request: Request, org: dict = De
     # tenant the process had EVER served. That is the same defect the enabled path
     # fixed; the rollback path must not reintroduce it.
     if _capture_intake_enabled():
-        _capture_intake_note_tenant(org, _data_graph_name(org))
+        _intake_graph = _data_graph_name(org)
+        if _intake_graph is not None:
+            _capture_intake_note_tenant(org, _intake_graph)
     try:
         # #3060: reserve ADMISSION before ANY state is written. Reserving (not
         # merely checking) bounds the queue under a concurrent burst, and a
@@ -33006,7 +33061,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             # #2335 WI-2b: a retry writes new extracted points (not a zero-node
             # replay) — metering + abuse records fire for the re-attempt. A keyless
             # retry is metered too: see the #3892 lead-in above.
-            _record_write_op(org)
+            await _async_record_write_op(org)
             # #3359/#3665: one measured-cost ledger + analytics row per capture
             # ATTEMPT that ran an extraction (successful or errored — a failed
             # extraction that made provider calls has real spend, and the
@@ -44124,7 +44179,7 @@ async def ingest_graph_bundle(graph_id: str, request: Request,
     created = (result or {}).get("created") or {}
     points_created = int(created.get("points") or 0)
     try:
-        _record_write_op(org, nodes_written=points_created)
+        await _async_record_write_op(org, nodes_written=points_created)
     except Exception as e:  # noqa: BLE001, RUF100 — never fail a committed write
         _alert_unmetered("ingest_write_op", org_id, e)
     # #308 (R1): the door this route replaces recorded a WEIGHTED point_create
@@ -53441,9 +53496,43 @@ def resolve_auto_inject_policy(
     return (True, None)
 
 
+def _emit_context_injection_telemetry(
+    org: dict, *, surface: str, result: object, latency_ms: int,
+    session_id: str | None = None, turn_index: int | None = None,
+    strategy: str | None = None,
+) -> None:
+    """Schedule best-effort injection telemetry off the request path (#17224).
+
+    Total and non-blocking: any sanitization/scheduling fault is swallowed so
+    telemetry can never delay or fail a context read.
+    """
+    try:
+        from tortoise import memory_feedback as _mf
+        if surface == "session_digest":
+            ids = _mf.surfaced_ids_from_session_context(result)
+        else:
+            ids = _mf.surfaced_ids_from_volunteer(result)
+        degraded = (result.get("degraded_reason")
+                    if isinstance(result, dict) else None)
+        _mf.emit_injection_event(
+            _mf.resolve_tenant(org),
+            surface=surface,
+            surfaced_ids=ids,
+            session_id=session_id,
+            turn_index=turn_index,
+            strategy=strategy,
+            latency_ms=latency_ms,
+            degraded_reason=degraded,
+        )
+    except Exception:
+        logging.getLogger("tortoise.api").debug(
+            "injection telemetry emit failed", exc_info=True)
+
+
 @app.get("/v1/context")
 async def session_context(
     intent: Literal["auto", "manual"] = Query("auto"),
+    session_id: str | None = Query(None, max_length=256),
     org: dict = Depends(get_current_org_gated),  # noqa: B008
 ):
     """Memory digest for agent session-start hooks (tortoise context CLI).
@@ -53451,12 +53540,21 @@ async def session_context(
     Mirrors TortoiseSDK.session_context() so hosted users get the same
     injection payload as local users.
     """
+    import time as _time
+
     _require_scope(org, "graphs:read", "session_context")
+    t0 = _time.monotonic()
     if intent == "auto":
         allowed, scope = resolve_auto_inject_policy(org)
         if not allowed:
             from tortoise.recall_neighborhood import empty_session_context
-            return empty_session_context(policy_disabled=True, policy_scope=scope)
+            blocked = empty_session_context(policy_disabled=True,
+                                            policy_scope=scope)
+            _emit_context_injection_telemetry(
+                org, surface="session_digest", result=blocked,
+                latency_ms=int((_time.monotonic() - t0) * 1000),
+                session_id=session_id, strategy="policy_disabled")
+            return blocked
     # #3718: BOTH the construction and the round trip were inline here. Building
     # the SDK on the loop froze it on the handler's first statement (embedded
     # `_make_sdk` probes the anchor and may eagerly connect with the socket
@@ -53469,11 +53567,21 @@ async def session_context(
     # `asyncio.to_thread` pattern, so the error mapping below is unchanged.
     sdk = await _data_sdk_offloaded(org)
     try:
-        return await asyncio.to_thread(sdk._session_context)
+        result = await asyncio.to_thread(sdk._session_context)
     except Exception:
+        _emit_context_injection_telemetry(
+            org, surface="session_digest",
+            result={"surfaced_ids": [], "degraded_reason": "assembly_error"},
+            latency_ms=int((_time.monotonic() - t0) * 1000),
+            session_id=session_id, strategy="session_digest")
         # #750.5: never leak internals to the client — log, return generic.
         logging.getLogger("tortoise.api").exception("session_context failed")
         raise HTTPException(status_code=500, detail="Context unavailable")  # noqa: B904
+    _emit_context_injection_telemetry(
+        org, surface="session_digest", result=result,
+        latency_ms=int((_time.monotonic() - t0) * 1000),
+        session_id=session_id, strategy="session_digest")
+    return result
 
 
 def _volunteer_slo_enforced() -> bool:
@@ -53664,6 +53772,7 @@ async def volunteer_context(
     )
 
     _require_scope(org, "graphs:read", "volunteer_context")
+    t0 = _time.monotonic()
     # Request validation FIRST (before any SDK/graph work — 422 on
     # out-of-contract windows; same rules the SDK applies before any call).
     window = [t.model_dump() for t in body.window]
@@ -53685,6 +53794,15 @@ async def volunteer_context(
             detail={"error_code": e.code, "message": e.message},
         ) from e
 
+    def _finish_context(result: dict, *, strategy: str | None = None) -> dict:
+        _emit_context_injection_telemetry(
+            org, surface="turn_recall", result=result,
+            latency_ms=int((_time.monotonic() - t0) * 1000),
+            session_id=body.session_id, turn_index=body.turn_index,
+            strategy=strategy if strategy is not None else body.turn_policy,
+        )
+        return result
+
     # #15816: server-plane Organization -> Graph ceiling check BEFORE any
     # FalkorDB read or SDK open (0 graph reads, degraded_reason=None so hooks
     # never trip circuit breakers or log failures).
@@ -53692,15 +53810,14 @@ async def volunteer_context(
         allowed, scope = resolve_auto_inject_policy(org)
         if not allowed:
             from tortoise.volunteer import empty_response
-            return {
+            return _finish_context({
                 **empty_response(),
                 "policy_disabled": True,
                 "policy_scope": scope,
-            }
+            }, strategy="policy_disabled")
 
     # Metering: the per-key read rate limit is enforced by the shared
     # RateLimitMiddleware (429 + Retry-After) — reads are not charged.
-    t0 = _time.monotonic()
     try:
         sdk = await _data_sdk_offloaded(org)
     except HTTPException as exc:
@@ -53711,7 +53828,7 @@ async def volunteer_context(
         if exc.status_code == 503:
             logging.getLogger("tortoise.api").warning(
                 "volunteer_context SDK open unavailable → degraded timeout")
-            return degraded_response(DEGRADED_TIMEOUT)
+            return _finish_context(degraded_response(DEGRADED_TIMEOUT))
         raise
     # SLO breach semantics (contract §3.2.3 / epic E2E-9 latency spec): the
     # HARD wall-clock p95 SLO lives in the dedicated perf lane; the blocking
@@ -53759,7 +53876,7 @@ async def volunteer_context(
         logging.getLogger("tortoise.api").warning(
             "volunteer_context worker pool saturated → degraded timeout")
         sdk.close()
-        return degraded_response(DEGRADED_TIMEOUT)
+        return _finish_context(degraded_response(DEGRADED_TIMEOUT))
     except TimeoutError:
         # Hard ceiling breached → fail-open degraded timeout (never 503). The
         # worker thread may still be running (wait_for cancels the await, not
@@ -53767,7 +53884,7 @@ async def volunteer_context(
         # request keepalive machinery reuses/evicts it), never close under it.
         logging.getLogger("tortoise.api").warning(
             "volunteer_context hard ceiling breached → degraded timeout")
-        return degraded_response(DEGRADED_TIMEOUT)
+        return _finish_context(degraded_response(DEGRADED_TIMEOUT))
     except VolunteerValidationError as e:
         # SDK-side validation parity (same rules — should not fire after the
         # handler check; kept for the SDK-first contract).
@@ -53784,7 +53901,7 @@ async def volunteer_context(
         logging.getLogger("tortoise.api").exception(
             "volunteer_context degraded (assembly_error)")
         sdk.close()
-        return degraded_response(DEGRADED_ASSEMBLY)
+        return _finish_context(degraded_response(DEGRADED_ASSEMBLY))
     finally:
         if completed:
             sdk.close()
@@ -53795,8 +53912,8 @@ async def volunteer_context(
         logging.getLogger("tortoise.api").warning(
             "volunteer_context SLO breach: %.0f ms > %d ms → degraded timeout",
             elapsed_ms, SLO_MS)
-        return degraded_response(DEGRADED_TIMEOUT)
-    return result
+        return _finish_context(degraded_response(DEGRADED_TIMEOUT))
+    return _finish_context(result)
 
 
 @app.get("/v1/issue-insight")
@@ -57530,7 +57647,7 @@ async def public_demo(org: dict = Depends(get_current_org_gated)):  # noqa: B008
     # the OTHER request already recorded the op (guard on status so the
     # idempotent re-call never 500s on the missing key).
     if created.get("status") == "demo_created":
-        _record_write_op(org, nodes_written=created.get("points", 0) + 1)
+        await _async_record_write_op(org, nodes_written=created.get("points", 0) + 1)
 
     await asyncio.to_thread(
         _update_onboarding_state, org["org_id"], demo_created=True)
@@ -69358,7 +69475,7 @@ app.mount("/mcp", mcp_http_app)
 # ── the `list_sessions` MATCH-level WHERE, in ONE place ────────────────────
 #
 # ⛔ DEFINED AT THE END OF THE MODULE ON PURPOSE. `hosted_api.py` is cited by
-# ABSOLUTE line number from 227 tracked files (533 distinct
+# ABSOLUTE line number from 228 tracked files (536 distinct
 # ``hosted_api.py:<line>`` targets), so a definition inserted next to its only
 # caller would shift every cite below it. Python resolves the name at CALL time,
 # so `list_sessions` can call a function defined after it — the same reason

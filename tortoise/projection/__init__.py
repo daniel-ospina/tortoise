@@ -4964,6 +4964,9 @@ def guarded_write_handle(proj: FalkorProjection, graph_name: str) -> _GuardedGra
     for exactly that reason; this paragraph is here because a writer taught the
     factory is the reader that has to know it.
     """
+    from tortoise.graph_identity import refuse_id_shaped_graph_name
+
+    refuse_id_shaped_graph_name(graph_name, where="guarded_write_handle")
     return _GuardedGraph(proj.db.select_graph(graph_name), proj)
 
 
@@ -7718,6 +7721,7 @@ _POINT_RANGE_INDEX_LABEL: str = "Point"
 _POINT_RANGE_INDEX_PROPS: tuple[str, ...] = (
     "id",
     "url",
+    "eventId",
     "pointKind",
     "content_hash",
     # #6110/#8400: `key` is the per-kind dedup IDENTITY supplied to
@@ -7755,8 +7759,8 @@ _RANGE_INDEX_LABEL_PROPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     # structural fact is what carries this index; the local spot measurement that
     # first surfaced it was not recorded as an artifact, so no figure is claimed
     # here). One write per merge, so none of the #522 write-amplification concern.
-    ("Subject", ("id", "url", "name", "canonical_name", "resolved_from")),
-    ("Object", ("id", "url", "name", "canonical_name", "resolved_from")),
+    ("Subject", ("id", "url", "eventId", "name", "canonical_name", "resolved_from", "supersededBy")),
+    ("Object", ("id", "url", "eventId", "name", "canonical_name", "resolved_from", "supersededBy")),
     # #7927: ``id`` added to Event. Every epistemic read anchors on ``id``
     # (``live.epistemic_labels_of``, the ranker sweeps, the BFS frontier legs),
     # and Event carried only an ``eventId`` index — so the id-anchored Event
@@ -12194,13 +12198,17 @@ def resolve_db_endpoint(uri: str, graph_name: str | None = None) -> DbEndpoint:
     # rule is applied HERE — otherwise a password needing percent-encoding
     # reaches FalkorDB as a literal %XX and auth fails misleadingly.
     username, password = parse_uri_userinfo(uri)
+    resolved_graph = (graph_name if graph_name is not None
+                      else (parsed.path.strip('/') or "tortoise"))
+    from tortoise.graph_identity import refuse_id_shaped_graph_name
+
+    refuse_id_shaped_graph_name(resolved_graph, where="resolve_db_endpoint")
     return DbEndpoint(
         host=parsed.hostname or "localhost",
         port=parsed.port or 16379,
         username=username,
         password=password,
-        graph_name=(graph_name if graph_name is not None
-                    else (parsed.path.lstrip('/') or "tortoise")),
+        graph_name=resolved_graph,
         ssl=(parsed.scheme == "rediss"),
     )
 
@@ -13400,6 +13408,11 @@ class FalkorProjection(
                  allow_nonstandard_path: bool = False,
                  skip_health_check: bool = False,
                  ensure_indexes: bool = True):
+
+        from tortoise.graph_identity import refuse_id_shaped_graph_name
+
+        refuse_id_shaped_graph_name(
+            graph_name, where="FalkorProjection.__init__")
 
         # Epic #1647 (D-1=A): capture whether the caller passed an explicit
         # path BEFORE the no-arg fallback below resolves it — the redirect
@@ -14826,6 +14839,10 @@ class FalkorProjection(
                 _REPLAY_SEQ.reset(token)
         if wrote[0]:
             note_live_write_target(self)
+        else:
+            from tortoise.projection.entities import _live_write_note_fold_skipped
+
+            _live_write_note_fold_skipped(event)
         return result
 
     def _apply_event(self, event: dict, *, journal_object_surviving=None,
@@ -24964,6 +24981,9 @@ class FalkorProjection(
         ("Meta", "sourceCanonicalUrl", "RANGE"),
         ("Point", "id", "RANGE"),
         ("Point", "url", "RANGE"),
+        # #17340: non-Event eventId identities are addressable on traversal doors
+        # (sense-making pins), so the eventId anchor must be index-backed too.
+        ("Point", "eventId", "RANGE"),
         ("Point", "pointKind", "RANGE"),
         ("Point", "content_hash", "RANGE"),
         # #8400: the #6110 key identity's index must be REQUIRED, not merely
@@ -24992,6 +25012,12 @@ class FalkorProjection(
         # sweep is skipped forever, and that read stays a full label scan.
         ("Object", "resolved_from", "RANGE"),
         ("Subject", "resolved_from", "RANGE"),
+        # #17340: entity_history_and_sources follows predecessor lineage by reverse
+        # supersededBy lookup; unindexed it was a label scan on every revision hop.
+        ("Object", "supersededBy", "RANGE"),
+        ("Subject", "supersededBy", "RANGE"),
+        ("Object", "eventId", "RANGE"),
+        ("Subject", "eventId", "RANGE"),
         ("Event", "eventId", "RANGE"),
         # #7927: ``:Event(id)`` must be REQUIRED, not merely created — the
         # exact #8400 trap three entries above. Every epistemic read anchors a

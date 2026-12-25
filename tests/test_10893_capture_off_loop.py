@@ -162,17 +162,11 @@ _ON_LOOP_BAR_MS = 5.0
 #: capture — none of it can refuse anything, which is why it is the residual and
 #: not the fix.
 _ON_LOOP_RESIDUAL: dict[str, str] = {
-    # `_record_write_op` -> `metering.record_write_ops` (a blocking MERGE +
-    # MATCH in registry mode, a blocking control-plane RPC in Supabase mode).
-    # Its docstring records the off-load as tracked by #4451; this census is
-    # where that promise is visible.
-    # ⛔ NO FIGURE HERE. This table is about OWNERSHIP — which issue removes the
-    # leg — and a millisecond reading copied into it is a SECOND carrier of a
-    # number the docstring already states and nothing re-derives; that is how
-    # this entry came to say "2 calls, 81.5 ms" while the census docstring below
-    # said "4 on-loop calls, 81.5 ms" for the same commits (#14086 cycle-4
-    # review, F2). State a magnitude once, or not at all.
-    "_get_registry": "#4451 (metering registry read inside `record_write_ops`)",
+    # ⛔ THE `_get_registry` ENTRY IS DELETED (#4451): `_record_write_op` is now
+    # off-loaded via `_async_record_write_op`, so `metering.record_write_ops` no
+    # longer calls `TortoiseSDK._get_registry` on the event loop during capture.
+    # Deleting the exemption means any on-loop return of `_get_registry` reds
+    # the census instead of hiding under a stale allow-list entry.
     # ⛔ THE `_graph_write_with_retry` ENTRY IS DELETED, AND THIS NOTE IS WHAT
     # STANDS IN ITS PLACE. It read: "#14112 (the capture's four provenance stamp
     # sites, still inline — the issue lists them)". #13722 IS that off-load: the
@@ -307,8 +301,9 @@ def test_no_sync_sdk_leg_runs_on_the_event_loop_during_a_capture(
     Which entries the census Actually OBSERVES on the path this test drives is
     not restated here as a count. The declared set below is about OWNERSHIP
     (which issue removes the leg); the only membership this file asserts is
-    `_get_registry` — the instrument-liveness row — plus the negative rule that
-    no UNDECLARED leg may appear at all. ⛔ An earlier cut of this paragraph
+    `_get_event_log` — the instrument-liveness row — plus the negative rule that
+    no UNDECLARED leg may appear at all (and `_get_registry` must stay off the
+    loop since #4451). ⛔ An earlier cut of this paragraph
     said "ONE on-loop leg, `_get_registry`", and the table two screens up
     contradicted it in the same file ("measured 2.50 ms + 4.11 ms on the loop"
     for `_graph_write_with_retry`, a row #13722 has since deleted — see the
@@ -323,8 +318,9 @@ def test_no_sync_sdk_leg_runs_on_the_event_loop_during_a_capture(
     same leg where the author's box read 81 ms for it. (An earlier cut of this
     docstring and of `_ON_LOOP_RESIDUAL` stated the same measurement twice with
     different call counts, which is what a duplicated figure does.) What IS
-    pinned is membership: `_get_registry` must appear in `totals` (the
-    instrument-liveness assert below), and no UNDECLARED leg may appear at all.
+    pinned is membership: `_get_event_log` must appear in `totals` (the
+    instrument-liveness assert below), `_get_registry` must not, and no
+    UNDECLARED leg may appear at all.
     """
     rows: list[dict] = []
     depth = threading.local()
@@ -357,8 +353,8 @@ def test_no_sync_sdk_leg_runs_on_the_event_loop_during_a_capture(
     #: shape a first cut shipped and this lane's VGATE reproduced.
     #: ⚠️ WHAT THE CAPTURE THIS TEST DRIVES ACTUALLY REACHES, measured rather
     #: than assumed: nothing on this surface. The record write is not armed here
-    #: (the only SDK legs observed are `_emit_event`, `_graph_write_with_retry`,
-    #: `_get_registry` and `_probe_embedded_busy`), so wrapping the readers alone
+    #: (historically `_emit_event`, `_graph_write_with_retry`, `_get_registry`,
+    #: and `_probe_embedded_busy`), so wrapping the readers alone
     #: would leave a SILENT instrument — which is why the wrap is proven live by
     #: the self-check below instead of by this capture.
     #: ⛔ SO THIS SURFACE IS NOT #4625's FALSIFIER, and must not be read as one.
@@ -574,14 +570,17 @@ def test_no_sync_sdk_leg_runs_on_the_event_loop_during_a_capture(
     # `undeclared == {}`) — so a wrapper that stops INTERCEPTING the capture's
     # SDK path (methods relocated to a base class, generated on a subclass,
     # `vars(TortoiseSDK)` no longer holding them) would read as a clean census,
-    # which is precisely the failure this census exists to detect. `_get_registry`
-    # is the leg the docstring measures on every instrumented run; if #4451
-    # removes it, this assertion moves with it.
-    assert "_get_registry" in totals, (
-        "the census observed no residual leg — the instrumentation did not "
+    # which is precisely the failure this census exists to detect. `_get_event_log`
+    # is a real SDK method still observed on every instrumented run now that
+    # #4451 moved `_get_registry` (inside `_record_write_op`) off the loop.
+    assert "_get_event_log" in totals, (
+        "the census observed no live SDK leg — the instrumentation did not "
         "intercept the capture's SDK path, so this run proves nothing about "
         f"what is left on the loop (methods wrapped: {len(saved)}; "
         f"methods observed: {sorted(totals) or 'none'})")
+    assert "_get_registry" not in totals, (
+        "TortoiseSDK._get_registry returned to the event loop during capture "
+        f"(regressing #4451): {totals}")
 
     # ⛔ AND NO SEPARATE LIVE-BAR FOR THE SECOND SURFACE (#4625 review — a dead
     # assertion was DELETED here). A pin `assert "rp.table_columns" in totals`
@@ -630,8 +629,9 @@ def test_the_census_bar_reports_magnitude_and_not_probe_overhead():
     red the CENSUS row once, because that leg was live on the loop then; #13722
     moved the stamp chain to the capture worker, so `_emit_event` writes no census
     row at all and no bar can flip the census over it. The live non-vacuity proof
-    for the census itself is the instrument-liveness assert (`_get_registry` must
-    appear in `totals`) plus the deleted-entry pin at the bottom of this test.
+    for the census itself is the instrument-liveness assert (`_get_event_log` must
+    appear in `totals`, and `_get_registry` must not) plus the deleted-entry pins
+    at the bottom of this test.
     """
     # The measured overhead band, including the coverage run that flipped the
     # real census in the #10893 reading (that leg has since left the loop,
@@ -645,11 +645,13 @@ def test_the_census_bar_reports_magnitude_and_not_probe_overhead():
         "some_new_sync_write"}
     # …and a DECLARED leg is never reported, whatever it costs: the table is an
     # ownership declaration, not a budget.
-    assert _undeclared_blocking({"_get_registry": 16.29}) == {}
-    # ⛔ AND THE DELETED ENTRY IS REALLY GONE (#13722): the retry wrapper the four
-    # provenance stamps were exempted through is now an UNDECLARED leg, so a stamp
-    # that returns to the loop reds the census above instead of joining an
-    # unowned exemption. Restoring the `_graph_write_with_retry` row is the edit
-    # that reverts this, and it reds HERE.
+    assert _undeclared_blocking({"_get_proj": 16.29}) == {}
+    # ⛔ AND THE DELETED ENTRIES ARE REALLY GONE (#13722, #4451): the retry
+    # wrapper the four provenance stamps were exempted through and
+    # `_get_registry` (inside `_record_write_op`) are now UNDECLARED legs, so
+    # either returning to the loop reds the census above instead of joining an
+    # unowned exemption. Restoring either row reds HERE.
     assert set(_undeclared_blocking({"_graph_write_with_retry": 40.0})) == {
         "_graph_write_with_retry"}
+    assert set(_undeclared_blocking({"_get_registry": 16.29})) == {
+        "_get_registry"}

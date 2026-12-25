@@ -58,7 +58,7 @@ classifiers = [
 # transport library is whatever `fastmcp-slim[client]` ships (`httpx2` on fastmcp 4,
 # `httpx` on fastmcp 3).
 dependencies = [
-    "fastmcp-slim[client]==4.2.9",
+    "fastmcp-slim[client]==4.2.10",
     "httpx>=0.27",
 ]
 
