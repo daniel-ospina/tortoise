@@ -479,6 +479,15 @@ _WEBSITE_SEED_EXECUTOR = ThreadPoolExecutor(
 _AUDIT_EXECUTOR = ThreadPoolExecutor(
     max_workers=2, thread_name_prefix="tortoise-audit")
 
+# #4451: dedicated write-op metering pool. The meter is blocking (a graph MERGE
+# in registry mode, a control-plane HTTP RPC in Supabase mode — a live 5.3 s
+# loop freeze on 2026-12-25) and it runs on the RESPONSE path of every write, so
+# it gets its own bounded pool: on the loop's shared default executor a
+# saturated pool would 504 a write that already committed (#3060/#16804
+# bulkhead discipline).
+_METERING_EXECUTOR = ThreadPoolExecutor(
+    max_workers=2, thread_name_prefix="tortoise-metering")
+
 # #16804 / #16742: interactive MCP write bodies (quota + the SDK write +
 # metering) get their OWN bounded pool. Live traffic on `api.premiselabs.co`
 # showed a single `tortoise_create_entity` passing the quota stage in ~3s and
@@ -547,6 +556,8 @@ def _dispose_capture_executor() -> None:
         _WEBSITE_SEED_EXECUTOR.shutdown(wait=False, cancel_futures=True)
     with contextlib.suppress(Exception):
         _AUDIT_EXECUTOR.shutdown(wait=False, cancel_futures=True)
+    with contextlib.suppress(Exception):
+        _METERING_EXECUTOR.shutdown(wait=False, cancel_futures=True)
     with contextlib.suppress(Exception):
         _INTERACTIVE_WRITE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
     with contextlib.suppress(Exception):
@@ -17628,9 +17639,11 @@ def _record_write_op(org: dict, nodes_written: int = 0) -> None:
     ⚠️ CALLER NOTE (#4451): this helper itself is SYNCHRONOUS — in
     registry/embedded mode ``record_write_ops`` runs a blocking
     ``MERGE (m:MeteringRecord …)`` plus a ``MATCH``, and in Supabase mode a
-    blocking control-plane RPC, on whatever thread calls it. Every async write
-    handler now calls :func:`_async_record_write_op` (and ``commit_session``'s
-    call rides inside its off-loaded sync ``_commit_region``).
+    blocking control-plane RPC, on whatever thread calls it. So it must never
+    be called on the event loop: every async write handler calls
+    :func:`_async_record_write_op` (its own ``_METERING_EXECUTOR`` pool), and
+    ``commit_session``'s call rides inside its off-loaded sync ``_commit_region``
+    (the only direct sync caller left — it already runs in a worker thread).
     """
     org_id = org.get("org_id", "")
     try:
@@ -17649,18 +17662,32 @@ async def _async_record_write_op(
 ) -> None:
     """Off-loop wrapper for :func:`_record_write_op` (#4451).
 
-    Calls ``_record_write_op`` by module global name inside
-    ``asyncio.to_thread`` so synchronous registry/Supabase control-plane HTTP
-    bookkeeping never blocks the single uvicorn event loop, while preserving
-    both call shapes (one-arg ``_record_write_op(org)`` vs keyword
-    ``nodes_written=...``) for existing monkeypatches on
-    ``hosted_api._record_write_op``.
+    Runs the blocking meter on its OWN bounded pool (``_METERING_EXECUTOR``),
+    never the loop's shared default executor — a saturated default pool would
+    turn a committed write into a retryable 504 (#3060/#16804 discipline).
+
+    ``_record_write_op`` is resolved by module-global name at call time so
+    monkeypatching ``hosted_api._record_write_op`` keeps working, and
+    ``nodes_written`` is forwarded ONLY when the caller supplied it: both call
+    shapes (one-arg ``_record_write_op(org)`` vs keyword ``nodes_written=...``)
+    are preserved, so a narrower double keeps working and the default stays
+    ``_record_write_op``'s own.
+
+    Only a DISPATCH failure (pool shut down / broken — a failure mode the inline
+    call could not raise, #14086) is absorbed, through the same
+    ``_alert_unmetered`` lane: it must never fail a committed write (#3981). A
+    raise from the worker propagates unchanged, so the handlers' own
+    second-line guards still see it.
     """
-    if nodes_written is _NODES_WRITTEN_UNSET:
-        await asyncio.to_thread(_record_write_op, org)
-    else:
-        await asyncio.to_thread(
-            _record_write_op, org, nodes_written=nodes_written)
+    kwargs = ({} if nodes_written is _NODES_WRITTEN_UNSET
+              else {"nodes_written": nodes_written})
+    try:
+        cfut = _submit_off_loop(_METERING_EXECUTOR, _record_write_op, org,
+                                **kwargs)
+    except Exception as e:  # noqa: BLE001, RUF100 — never block the write path
+        _alert_unmetered("write_op", org.get("org_id", ""), e)
+        return
+    await asyncio.wrap_future(cfut)
 
 
 async def _emit_capture_ledger(org_id: str, session_id: str, meta: dict,
