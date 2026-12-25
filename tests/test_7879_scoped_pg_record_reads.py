@@ -67,7 +67,7 @@ class _RLSConn:
     def _default_rows_for(sql: str, params: tuple) -> list[tuple]:
         if "FROM public.relation" in sql and "src_key = %s" in sql:
             return [(1,)]
-        if "FROM public.subject" in sql:
+        if "FROM public.subject" in sql or "FROM public.record_subject_ids_by_name" in sql:
             return [
                 ("subj-live", "Alice", {}),
                 ("subj-dead", "Alice", {"status": "archived"}),
