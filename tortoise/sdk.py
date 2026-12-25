@@ -14901,7 +14901,7 @@ def _uri_graph_name(db_uri: str | None) -> str | None:
     if db_uri is None:
         return None
     from urllib.parse import urlparse
-    return urlparse(db_uri).path.lstrip("/") or "tortoise"
+    return urlparse(db_uri).path.strip("/") or "tortoise"
 
 
 def _derive_graph_name(*, namespace: str | None,
@@ -14938,7 +14938,10 @@ def _derive_graph_name(*, namespace: str | None,
         # C5 #2114 (D-C5-1): explicit graph-name override (a custom
         # org_{tid}_{gid} graph). Never a namespace derivation — the name is
         # used verbatim.
-        return graph_name
+        from tortoise.graph_identity import refuse_id_shaped_graph_name
+
+        return refuse_id_shaped_graph_name(
+            graph_name, where="sdk._derive_graph_name")
     if namespace:
         if namespace.startswith(("test_", "tortoise_test")):
             # Test namespace: isolate on a test-prefixed graph so the
@@ -14965,7 +14968,10 @@ def _derive_graph_name(*, namespace: str | None,
     # No namespace: honor the URI's own graph (the conftest session graph for
     # tests). Fixes #7886 regression that hardcoded 'tortoise' and clobbered
     # the test graph.
-    return uri_graph or "tortoise"
+    from tortoise.graph_identity import refuse_id_shaped_graph_name
+
+    return refuse_id_shaped_graph_name(
+        uri_graph or "tortoise", where="sdk._derive_graph_name")
 
 
 class InvertedSupersedeWindow(ValueError):

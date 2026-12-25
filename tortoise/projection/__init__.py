@@ -4964,6 +4964,9 @@ def guarded_write_handle(proj: FalkorProjection, graph_name: str) -> _GuardedGra
     for exactly that reason; this paragraph is here because a writer taught the
     factory is the reader that has to know it.
     """
+    from tortoise.graph_identity import refuse_id_shaped_graph_name
+
+    refuse_id_shaped_graph_name(graph_name, where="guarded_write_handle")
     return _GuardedGraph(proj.db.select_graph(graph_name), proj)
 
 
@@ -12194,13 +12197,17 @@ def resolve_db_endpoint(uri: str, graph_name: str | None = None) -> DbEndpoint:
     # rule is applied HERE — otherwise a password needing percent-encoding
     # reaches FalkorDB as a literal %XX and auth fails misleadingly.
     username, password = parse_uri_userinfo(uri)
+    resolved_graph = (graph_name if graph_name is not None
+                      else (parsed.path.strip('/') or "tortoise"))
+    from tortoise.graph_identity import refuse_id_shaped_graph_name
+
+    refuse_id_shaped_graph_name(resolved_graph, where="resolve_db_endpoint")
     return DbEndpoint(
         host=parsed.hostname or "localhost",
         port=parsed.port or 16379,
         username=username,
         password=password,
-        graph_name=(graph_name if graph_name is not None
-                    else (parsed.path.lstrip('/') or "tortoise")),
+        graph_name=resolved_graph,
         ssl=(parsed.scheme == "rediss"),
     )
 
@@ -13400,6 +13407,11 @@ class FalkorProjection(
                  allow_nonstandard_path: bool = False,
                  skip_health_check: bool = False,
                  ensure_indexes: bool = True):
+
+        from tortoise.graph_identity import refuse_id_shaped_graph_name
+
+        refuse_id_shaped_graph_name(
+            graph_name, where="FalkorProjection.__init__")
 
         # Epic #1647 (D-1=A): capture whether the caller passed an explicit
         # path BEFORE the no-arg fallback below resolves it — the redirect
