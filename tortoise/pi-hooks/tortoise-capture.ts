@@ -3908,31 +3908,40 @@ export function writeSpoolEntry(
   const snapFp = typeof snapshot.credentialFingerprint === "string" && snapshot.credentialFingerprint
     ? snapshot.credentialFingerprint : undefined;
   if (priorDest) {
-    destination = priorDest;
-    if (snapDest && destinationKey(snapDest) !== destinationKey(priorDest)) {
-      discards.push(
-        recordRefusal(dir, {
-          session_id: snapshot.sessionId,
-          capture_key: captureKey(snapshot.sessionId, snapshot.turns, snapDest),
-          reason: "destination_mismatch",
-          retained: true,
-          detail: "this session is already frozen to a different destination; refusing to reassign or overwrite it",
-        }),
-      );
-      return { written: false, bytes: spoolEntryBytes(dir, snapshot.sessionId), discards };
-    }
-    if ((priorDest.org_id === null || priorDest.org_id === undefined)
-        && priorFp && snapFp && priorFp !== snapFp) {
-      discards.push(
-        recordRefusal(dir, {
-          session_id: snapshot.sessionId,
-          capture_key: captureKey(snapshot.sessionId, snapshot.turns, snapDest),
-          reason: "destination_mismatch",
-          retained: true,
-          detail: "this session is already frozen to a different capture credential; refusing to reassign it",
-        }),
-      );
-      return { written: false, bytes: spoolEntryBytes(dir, snapshot.sessionId), discards };
+    const priorOrgless = priorDest.org_id === null || priorDest.org_id === undefined;
+    const canUpgradeOrg = priorOrgless
+      && !!snapDest
+      && snapDest.org_id !== null && snapDest.org_id !== undefined
+      && snapDest.endpoint === priorDest.endpoint
+      && (!priorFp || !snapFp || priorFp === snapFp);
+    if (canUpgradeOrg) {
+      destination = snapDest;
+    } else {
+      destination = priorDest;
+      if (snapDest && destinationKey(snapDest) !== destinationKey(priorDest)) {
+        discards.push(
+          recordRefusal(dir, {
+            session_id: snapshot.sessionId,
+            capture_key: captureKey(snapshot.sessionId, snapshot.turns, snapDest),
+            reason: "destination_mismatch",
+            retained: true,
+            detail: "this session is already frozen to a different destination; refusing to reassign or overwrite it",
+          }),
+        );
+        return { written: false, bytes: spoolEntryBytes(dir, snapshot.sessionId), discards };
+      }
+      if (priorOrgless && priorFp && snapFp && priorFp !== snapFp) {
+        discards.push(
+          recordRefusal(dir, {
+            session_id: snapshot.sessionId,
+            capture_key: captureKey(snapshot.sessionId, snapshot.turns, snapDest),
+            reason: "destination_mismatch",
+            retained: true,
+            detail: "this session is already frozen to a different capture credential; refusing to reassign it",
+          }),
+        );
+        return { written: false, bytes: spoolEntryBytes(dir, snapshot.sessionId), discards };
+      }
     }
   } else {
     destination = snapDest;
@@ -9741,7 +9750,9 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
           // reads "none — the recorder always has a clock". Unix SECONDS, the
           // unit the floor compares in (`Date.now()` is ms; do not pass it raw).
           clientCapturedAt: Date.now() / 1000,
-          ...(cfg.destination ? { destination: cfg.destination } : {}),
+          ...(cfg.destination
+            && ((cfg.destination.org_id ?? null) !== null || cfg.apiKey)
+            ? { destination: cfg.destination } : {}),
           ...(cfg.apiKey ? { credentialFingerprint: keyFingerprint(cfg.apiKey) } : {}),
         },
         bounds,

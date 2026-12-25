@@ -900,6 +900,7 @@ def verify_session_capture(harness: str,
     # project cwd, while project-scoped Claude runs from its install root and
     # antigravity from its workspace.
     run_cwd = _verify_project_cwd(harness, root, workdir, home)
+    _routing = None
     try:
         from tortoise.project_routing import (
             load_project_routing,
@@ -927,6 +928,12 @@ def verify_session_capture(harness: str,
         "cleanup": {"attempted": False, "deleted": False},
         "keep": keep,
     }
+    if _routing is not None and getattr(_routing, "read_only", False):
+        report["skip"] = (f"capture skipped: {getattr(_routing, 'path', '.tortoise.json')} "
+                          "sets write_graph to null (read-only project)")
+        report["cleanup"]["detail"] = "skipped — read-only project"
+        report["exit_code"] = EXIT_OK
+        return report
 
     # ── link 1: installed ────────────────────────────────────────────────
     findings = _static_findings(
@@ -1514,6 +1521,8 @@ def render_report(report: dict[str, Any]) -> str:
     lines.append(
         f"tortoise session verify — harness={report['harness']} "
         f"root={report['root']}")
+    if report.get("skip"):
+        lines.append(f"  skipped: {report['skip']}")
     if report.get("session_id"):
         lines.append(f"  probe session: {report['session_id']}")
     icons = {
@@ -1545,11 +1554,14 @@ def render_report(report: dict[str, Any]) -> str:
         if cleanup.get("local_spool"):
             lines.append(f"  spool: {cleanup['local_spool']}")
     code = report.get("exit_code", EXIT_BROKEN)
-    verdict = {
-        EXIT_OK: "all links PROVEN",
-        EXIT_BROKEN: "a link is BROKEN",
-        EXIT_UNVERIFIABLE: "nothing provably broken, but a link was NOT "
-                           "VERIFIED — see its line above",
-    }.get(code, "unknown")
+    if report.get("skip"):
+        verdict = "skipped (read-only project)"
+    else:
+        verdict = {
+            EXIT_OK: "all links PROVEN",
+            EXIT_BROKEN: "a link is BROKEN",
+            EXIT_UNVERIFIABLE: "nothing provably broken, but a link was NOT "
+                               "VERIFIED — see its line above",
+        }.get(code, "unknown")
     lines.append(f"  exit {code} — {verdict}")
     return "\n".join(lines)

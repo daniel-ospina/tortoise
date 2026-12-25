@@ -53,7 +53,7 @@ def _turns(text="hello"):
     ]
 
 
-def _snapshot(sid, text="hello", destination=None):
+def _snapshot(sid, text="hello", destination=None, credential_fingerprint=None):
     return Snapshot(
         session_id=sid,
         turns=_turns(text),
@@ -61,6 +61,7 @@ def _snapshot(sid, text="hello", destination=None):
         machine_id="m",
         harness="claude",
         destination=destination,
+        credential_fingerprint=credential_fingerprint,
     )
 
 
@@ -1216,3 +1217,86 @@ def test_capture_route_pre_target_guard_blocks_header_materialized_unbound_write
     with pytest.raises(HTTPException) as excinfo:
         asyncio.run(ha.capture_session(body, req, malformed))
     assert excinfo.value.status_code == 403
+
+
+def test_drain_resolver_cache_does_not_collide_across_fingerprints(
+        tmp_path, monkeypatch):
+    import tortoise.__main__ as cli
+    from tortoise.capture_spool import key_fingerprint
+
+    spool_root = _isolate_cli(monkeypatch, tmp_path)
+    dest = {"endpoint": "https://api.example.test", "org_id": None, "graph_id": None}
+    write_spool_entry(spool_root, _snapshot(
+        "s-old", text="old", destination=dest,
+        credential_fingerprint=key_fingerprint("old-key")))
+    write_spool_entry(spool_root, _snapshot(
+        "s-new", text="new", destination=dest,
+        credential_fingerprint=key_fingerprint("new-key")))
+    seen = []
+    monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen_capture(seen, []))
+    rc = cli._cmd_session_drain(
+        "new-key", "https://api.example.test",
+        config={"api_key": "new-key", "api_url": "https://api.example.test"})
+    assert rc == 0
+    filed = {r["body"]["session_id"]: r for r in seen}
+    assert set(filed) == {"s-new"}
+    assert filed["s-new"]["headers"]["authorization"] == "Bearer new-key"
+    assert _write_meta(spool_root, "s-old").get("filed_key") is None
+
+
+def test_org_unbound_session_upgrades_to_org_bound_destination(tmp_path):
+    from tortoise.capture_spool import key_fingerprint
+
+    fp = key_fingerprint("k")
+    first = write_spool_entry(tmp_path, _snapshot(
+        "s-upgrade", text="one",
+        destination={"endpoint": "https://h.example.test", "org_id": None, "graph_id": None},
+        credential_fingerprint=fp))
+    assert first["written"] is True
+    second = write_spool_entry(tmp_path, _snapshot(
+        "s-upgrade", text="two",
+        destination={"endpoint": "https://h.example.test", "org_id": ORG_A, "graph_id": G_A},
+        credential_fingerprint=fp))
+    assert second["written"] is True
+    meta = _write_meta(tmp_path, "s-upgrade")
+    assert _meta_destination(meta) == {
+        "endpoint": "https://h.example.test", "org_id": ORG_A, "graph_id": G_A,
+        "org_asserted": True}
+    assert meta.get("credential_fingerprint") is None
+
+
+def test_spool_without_credential_does_not_freeze_unproven_destination(
+        tmp_path, monkeypatch):
+    import tortoise.__main__ as cli
+
+    spool_root = _isolate_cli(monkeypatch, tmp_path, key=None)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / ".tortoise.json").write_text(
+        json.dumps({"write_graph": G_A}), encoding="utf-8")
+    monkeypatch.chdir(repo)
+    transcript = repo / "t.txt"
+    transcript.write_text("User: hi\nAssistant: ok\n")
+    assert cli.main(["session", "spool", "--file", str(transcript),
+                     "--session-id", "s-nokey"]) == 0
+    assert _meta_destination(_write_meta(spool_root, "s-nokey")) is None
+
+
+def test_session_verify_skips_cleanly_on_write_graph_null(tmp_path, monkeypatch):
+    from tortoise import session_verify as sv
+
+    repo = tmp_path / "ro"
+    repo.mkdir()
+    (repo / ".tortoise.json").write_text(
+        json.dumps({"org": ORG_A, "write_graph": None}), encoding="utf-8")
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(sv, "resolve_install_root", lambda *a, **k: repo)
+    monkeypatch.setattr(
+        sv, "_fire",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("probe fired")))
+    report = sv.verify_session_capture(
+        "claude", api_key="k", api_url="https://api.example.test",
+        home=tmp_path / "home", install_dir=repo, timeout=0.1, keep=True)
+    assert report["exit_code"] == sv.EXIT_OK
+    assert "read-only" in report["skip"]
+    assert "skipped" in sv.render_report(report)

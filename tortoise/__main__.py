@@ -11795,10 +11795,14 @@ def _spool_transcript(args, api_url: str | None = None,
             _cfg = None
     _destination = _capture_destination_for(_routing, api_url, config=_cfg)
     _credential_fp = None
-    if _destination is not None and _destination.get("org_id") is None:
+    if _destination is not None:
         from tortoise.capture_spool import key_fingerprint
         _key = api_key or (_cfg.get("api_key") if isinstance(_cfg, dict) else None)
         _credential_fp = key_fingerprint(_key if isinstance(_key, str) else None)
+        if _destination.get("org_id") is None and _credential_fp is None:
+            # Neither org nor credential known: do not freeze an unproven
+            # destination, so a later configured snapshot can bind it.
+            _destination = None
     transcript_path = Path(args.file)
     # NO `transcript_path.exists()` pre-check: `Path.exists()` RAISES
     # `PermissionError` when a parent directory lacks traverse permission (the
@@ -12658,7 +12662,8 @@ def _cmd_session_drain(api_key: str | None, api_url: str | None,
     def _destination_resolver(destination: dict):
         try:
             from tortoise.capture_spool import destination_key
-            key = destination_key(destination)
+            key = (destination_key(destination),
+                   destination.get("_credential_fingerprint"))
         except Exception:
             key = None
         if key is not None and key in _dest_cache:
@@ -14365,10 +14370,8 @@ def _cmd_sessions_import(args) -> int:
                 model=None,
                 harness=harness,
                 destination=_destination_import,
-                credential_fingerprint=(
-                    key_fingerprint(api_key)
-                    if _destination_import is not None
-                    and _destination_import.get("org_id") is None else None),
+                credential_fingerprint=(key_fingerprint(api_key)
+                                        if api_key else None),
             ))
             for d in spooled.get("discards", []):
                 print(f"spool discard ({d['reason']}): {d['detail']}",

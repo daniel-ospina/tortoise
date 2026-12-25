@@ -349,6 +349,7 @@ def run_sweep(
                 else:
                     _dest_cache: dict = {}
                     _resolved_any = False
+                    _resolver_called = False
                     _cfg = config
                     if _cfg is None:
                         try:
@@ -357,10 +358,12 @@ def run_sweep(
                             _cfg = None
 
                     def _destination_resolver(destination: dict):
-                        nonlocal _resolved_any
+                        nonlocal _resolved_any, _resolver_called
+                        _resolver_called = True
                         try:
                             from tortoise.capture_spool import destination_key
-                            key = destination_key(destination)
+                            key = (destination_key(destination),
+                                   destination.get("_credential_fingerprint"))
                         except Exception:
                             key = None
                         if key is not None and key in _dest_cache:
@@ -388,7 +391,7 @@ def run_sweep(
                         exclude_session_id=exclude_session_id,
                         destination_resolver=_destination_resolver,
                     )
-                    if not api_key and not _resolved_any:
+                    if not api_key and _resolver_called and not _resolved_any:
                         receipt["spool"] = {
                             "status": "no_credential",
                             "detail": "no credential resolves for any spooled destination",

@@ -3806,30 +3806,41 @@ def write_spool_entry(
     if not isinstance(_snap_fp, str) or not _snap_fp.strip():
         _snap_fp = None
     if _prior_dest is not None:
-        destination = _prior_dest
-        if _snap_dest is not None and destination_key(_snap_dest) != destination_key(destination):
-            discards.append(_record_refusal(root, {
-                "session_id": snapshot.session_id,
-                "capture_key": capture_key(snapshot.session_id, snapshot.turns, _snap_dest),
-                "reason": "destination_mismatch",
-                "retained": True,
-                "detail": ("this session is already frozen to a different destination; "
-                           "refusing to reassign or overwrite it"),
-            }))
-            return {"written": False, "bytes": _entry_bytes(root, snapshot.session_id),
-                    "discards": discards}
-        if (destination.get("org_id") is None and _prior_fp and _snap_fp
-                and _prior_fp != _snap_fp):
-            discards.append(_record_refusal(root, {
-                "session_id": snapshot.session_id,
-                "capture_key": capture_key(snapshot.session_id, snapshot.turns, _snap_dest),
-                "reason": "destination_mismatch",
-                "retained": True,
-                "detail": ("this session is already frozen to a different capture "
-                           "credential; refusing to reassign it"),
-            }))
-            return {"written": False, "bytes": _entry_bytes(root, snapshot.session_id),
-                    "discards": discards}
+        _prior_orgless = _prior_dest.get("org_id") is None
+        _can_upgrade_org = (
+            _prior_orgless
+            and _snap_dest is not None
+            and _snap_dest.get("org_id") is not None
+            and _snap_dest.get("endpoint") == _prior_dest.get("endpoint")
+            and (not _prior_fp or not _snap_fp or _prior_fp == _snap_fp)
+        )
+        if _can_upgrade_org:
+            destination = _snap_dest
+        else:
+            destination = _prior_dest
+            if _snap_dest is not None and destination_key(_snap_dest) != destination_key(_prior_dest):
+                discards.append(_record_refusal(root, {
+                    "session_id": snapshot.session_id,
+                    "capture_key": capture_key(snapshot.session_id, snapshot.turns, _snap_dest),
+                    "reason": "destination_mismatch",
+                    "retained": True,
+                    "detail": ("this session is already frozen to a different destination; "
+                               "refusing to reassign or overwrite it"),
+                }))
+                return {"written": False, "bytes": _entry_bytes(root, snapshot.session_id),
+                        "discards": discards}
+            if (_prior_orgless and _prior_fp and _snap_fp
+                    and _prior_fp != _snap_fp):
+                discards.append(_record_refusal(root, {
+                    "session_id": snapshot.session_id,
+                    "capture_key": capture_key(snapshot.session_id, snapshot.turns, _snap_dest),
+                    "reason": "destination_mismatch",
+                    "retained": True,
+                    "detail": ("this session is already frozen to a different capture "
+                               "credential; refusing to reassign it"),
+                }))
+                return {"written": False, "bytes": _entry_bytes(root, snapshot.session_id),
+                        "discards": discards}
     else:
         destination = _snap_dest
     _frozen_fp = None
