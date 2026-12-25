@@ -293,8 +293,9 @@ def _existing_pair_state(
     )
     if not serves_b_to_a:
         _sb_ops = g.ro_query(
-            "MATCH (src)-[:INPUT {idx: 0}]->(op:Point {is_operator: true})-[r:IMPL]->(dst) "
+            "MATCH (src)-[:INPUT {idx: 0}]->(op:Point {is_operator: true})-[r]->(dst) "
             "WHERE (op.label = 'serves' OR op.semantics = 'serves') "
+            "AND type(r) IN ['IMPL', 'coherence'] "
             "AND r.idx > 0 "
             f"AND {_terminal_excluded('op.status')} "
             "AND coalesce(op.direction, '->') <> '-' "
@@ -319,8 +320,9 @@ def _existing_pair_state(
     )
     if not serves_a_to_b:
         _sa_ops = g.ro_query(
-            "MATCH (src)-[:INPUT {idx: 0}]->(op:Point {is_operator: true})-[r:IMPL]->(dst) "
+            "MATCH (src)-[:INPUT {idx: 0}]->(op:Point {is_operator: true})-[r]->(dst) "
             "WHERE (op.label = 'serves' OR op.semantics = 'serves') "
+            "AND type(r) IN ['IMPL', 'coherence'] "
             "AND r.idx > 0 "
             f"AND {_terminal_excluded('op.status')} "
             "AND coalesce(op.direction, '->') <> '-' "
@@ -603,14 +605,14 @@ def legal_relation_candidates(
         _plan_mechs = plan.get("mechanisms") or []
         mech = _plan_mechs[0] if _plan_mechs else meta.get("mechanism")
         paths = plan.get("paths") or meta.get("write_paths") or []
-        if pred == "serves" and mech == "coherence":
+        if pred in ("serves", "dependsOn") and mech == "coherence":
             wpath = "operator"
             dir_val = (
                 _direction_for(
                     None, pred, semantics=sem,
                     declared_direction=meta.get("effective_direction"),
                 )
-                or "->"
+                or ("<-" if pred == "dependsOn" else "->")
             )
         elif pred in _STRUCTURAL_PREDICATES or "structural" in paths:
             wpath = RELATION_STRUCTURAL
@@ -780,9 +782,10 @@ def legal_relation_candidates(
             _candidate_entry(
                 "dependsOn",
                 semantics="dependsOn",
-                mechanism="dependsOn",
-                write_path=RELATION_STRUCTURAL,
-                direction=None,
+                mechanism="coherence",
+                write_path="operator",
+                direction="<-",
+                epistemic=True,
                 from_title=from_title,
                 to_title=to_title,
                 flippable=True,

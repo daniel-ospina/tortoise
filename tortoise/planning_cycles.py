@@ -22,6 +22,8 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
+from .live import _live_only
+
 PLANNING_CYCLE_KIND = "product-strategy:planningCycle"
 PLANNING_CYCLE_BARE_KIND = "planningCycle"
 CONTAINMENT_PREDICATES: tuple[str, ...] = ("hasPart", "partOf")
@@ -329,6 +331,30 @@ def _find_parent_cycle(sdk: Any, entity_id: str) -> tuple[str, dict[str, Any]] |
             "WITH e "
             "MATCH (e)-[:partOf]->(c:Object) "
             "WHERE c.id <> e.id "
+            "AND toLower(trim(coalesce(c.objectKind, c.kind, ''))) IN [$kind_lower, $bare_lower] "
+            "RETURN c.id, properties(c) ORDER BY c.id LIMIT 1",
+            f"MATCH (e:{label}) WHERE e.id = $eid "
+            "WITH e "
+            "MATCH (c:Object)-[ri:INPUT]->(op:Point {is_operator: true})-[ro:IMPL]->(e) "
+            "WHERE c.id <> e.id AND coalesce(c.is_operator, false) = false AND ri.idx = 0 AND ro.idx > 0 "
+            "AND op.op_type = 'coherence' "
+            "AND (op.label IN ['hasPart', 'decomposesInto'] OR op.semantics = 'hasPart') "
+            f"AND {_live_only('op.status')} "
+            "AND coalesce(op.outdated, false) = false "
+            "AND coalesce(op.isClosed, false) = false "
+            "AND coalesce(op.direction, '<-') <> '-' "
+            "AND toLower(trim(coalesce(c.objectKind, c.kind, ''))) IN [$kind_lower, $bare_lower] "
+            "RETURN c.id, properties(c) ORDER BY c.id LIMIT 1",
+            f"MATCH (e:{label}) WHERE e.id = $eid "
+            "WITH e "
+            "MATCH (e)-[ri:INPUT]->(op:Point {is_operator: true})-[ro:IMPL]->(c:Object) "
+            "WHERE c.id <> e.id AND coalesce(c.is_operator, false) = false AND ri.idx = 0 AND ro.idx > 0 "
+            "AND op.op_type = 'coherence' "
+            "AND op.label IN ['partOf', 'partOfSprint'] "
+            f"AND {_live_only('op.status')} "
+            "AND coalesce(op.outdated, false) = false "
+            "AND coalesce(op.isClosed, false) = false "
+            "AND coalesce(op.direction, '<-') <> '-' "
             "AND toLower(trim(coalesce(c.objectKind, c.kind, ''))) IN [$kind_lower, $bare_lower] "
             "RETURN c.id, properties(c) ORDER BY c.id LIMIT 1",
         )

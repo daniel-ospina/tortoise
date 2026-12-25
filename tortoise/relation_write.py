@@ -298,16 +298,13 @@ _OPERATOR_MECHANISMS = ("coherence",)
 _CARRIABLE_MECHANISMS = _DIRECT_MECHANISMS + _OPERATOR_MECHANISMS
 
 #: Structural predicates whose Canonical Ontology v3.50 §8 ruling
-#: (`D3.3b-A`, #16956) requires minting a mitigable `coherence` operator
-#: rather than a bare structural edge (`serves`). Default bare `hasPart` and
-#: `dependsOn` stay on the structural arm until follow-up issue #17125 migrates
-#: the existing bare-edge Cypher readers (`deprecation_cascade.py`,
-#: `planning_cycles.py`, `probabilistic_supersession.py`), `plan_hierarchy_edges`,
-#: and `#14936` Owner Decision 1 membership assertions (`link_entities` with
-#: `operator=True` already mints `coherence` operators for both). Non-structural
-#: `coherence` pack verbs (`gatedBy`, `blocks`, `decomposesInto`, `partOfSprint`,
-#: `constrainedBy`, `boundedBy`, …) reach the operator arm below.
-_OPERATOR_FIRST_PREDICATES = frozenset({"serves"})
+#: (`D3.3b-A`, #16956; Decision `D1-A` / `1a2abe0596d-02bc3a8c764d`, #17125)
+#: requires minting a mitigable `coherence` operator rather than a bare
+#: structural edge (`serves`, `dependsOn`). `hasPart` stays plain structural
+#: by default with lazy `operator=True` promotion to `coherence (<-)`.
+#: Non-structural `coherence` pack verbs (`gatedBy`, `blocks`, `decomposesInto`,
+#: `partOfSprint`, `constrainedBy`, `boundedBy`, …) reach the operator arm below.
+_OPERATOR_FIRST_PREDICATES = frozenset({"serves", "dependsOn"})
 
 #: ⛔ THE DIRECTION FALLBACK FOR A STATED RELATION WHOSE MEANING DECLARES NONE.
 #: ``create_direct_edge`` defaults a direction ABSENT to ``bidirectional`` for

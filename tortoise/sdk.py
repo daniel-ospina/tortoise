@@ -32085,6 +32085,7 @@ class TortoiseSDK:
         "REFUTES": "refutes",
         "MUTUALLYEXCLUSIVE": "mutuallyExclusive",
         "SERVES": "serves",
+        "DEPENDSON": "dependsOn",
     }
 
     @classmethod
@@ -32504,7 +32505,7 @@ class TortoiseSDK:
                 "create_operator",
                 lambda: self._create_operator(
                     SEMANTICS_MECHANISMS[meaning], from_id, [to_id],
-                    label=label,
+                    label=label if (label is not None and str(label).strip()) else ("dependsOn" if meaning == "dependsOn" else label),
                     direction=_UNSET_DIRECTION if direction is None else direction,
                     promote_source=promote_source, semantics=meaning))
 
@@ -40630,9 +40631,11 @@ class TortoiseSDK:
         # operator write that names no `label` has nothing for this leg to
         # judge and pays no graph read. Warn-not-block, exactly as the
         # predicate and mechanism legs are.
+        # Semantics-derived "<-" (e.g. dependsOn) keeps declared forward
+        # endpoint order; explicit caller "<-" still swaps for pair notes.
         _declaration_notes = self._relation_pair_notes(
             predicate=label, source_id=source_id, target_ids=list(target_ids),
-            direction=direction)
+            direction=None if direction_basis == "semantics" else direction)
         if _declaration_notes:
             from tortoise.relation_guards import warning_shape
 

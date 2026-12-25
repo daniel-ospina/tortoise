@@ -1140,12 +1140,12 @@ def test_scalar_abuse_weight_and_serves_label_consistency(sdk_factory):
 
     # R8-F1: static classification via TortoiseSDK._scalar_relation_creates_operator
     for rel in (
-        "coherence", "COHERENCE", " coherence ", "serves",
+        "coherence", "COHERENCE", " coherence ", "serves", "dependsOn",
         "gatedBy", "blocks", "decomposesInto", "partOfSprint",
         "constrainedBy", "boundedBy", "contains",
     ):
         assert ms._link_entities_scalar_abuse_weight({"edge": 1}, (rel, "a", "b"), {}) == 1, rel
-    for rel in ("IMPL", "NAND", "hasPart", "dependsOn", "realises", "performs", "ownedBy"):
+    for rel in ("IMPL", "NAND", "hasPart", "realises", "performs", "ownedBy"):
         assert ms._link_entities_scalar_abuse_weight({"edge": 1}, (rel, "a", "b"), {}) == 0, rel
 
     # R8-F1: result-based detection catches operator writes even without a recognizable relation string

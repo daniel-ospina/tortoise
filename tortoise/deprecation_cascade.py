@@ -244,13 +244,15 @@ def _is_structure(node) -> bool:
 
 
 def _bare_children(proj, ids: Iterable[str]) -> list[tuple[str, str]]:
-    """``(whole, part)`` from bare `hasPart` edges out of ``ids``.
+    """``(whole, part)`` from bare `hasPart` edges or live `coherence` operators out of ``ids``.
 
     ⛔ ``coalesce(w.is_operator, false) = false`` is load-bearing: a legacy
     part/whole OPERATOR writes ``(op)-[:hasPart]->(input)`` for EACH input, so
     without this every operator would read as a whole and both its endpoints as
     its parts.
     """
+    from tortoise.live import _live_only
+
     wanted = [i for i in dict.fromkeys(ids) if i]
     if not wanted:
         return []
@@ -260,11 +262,29 @@ def _bare_children(proj, ids: Iterable[str]) -> list[tuple[str, str]]:
         "RETURN w.id, p.id",
         params={"ids": wanted},
     ).result_set
-    return [(str(w), str(p)) for w, p in rows or [] if w and p]
+    op_rows = proj.g.query(
+        "MATCH (w)-[ri:INPUT]->(op:Point {is_operator: true})-[ro:IMPL]->(p) "
+        "WHERE w.id IN $ids AND ri.idx = 0 AND ro.idx > 0 "
+        "AND op.op_type = 'coherence' "
+        "AND coalesce(w.is_operator, false) = false "
+        "AND coalesce(p.is_operator, false) = false "
+        "AND (op.label IN ['hasPart', 'decomposesInto'] OR op.semantics = 'hasPart') "
+        f"AND {_live_only('op.status')} "
+        "AND coalesce(op.outdated, false) = false "
+        "AND coalesce(op.isClosed, false) = false "
+        "AND coalesce(op.direction, '<-') <> '-' "
+        "RETURN DISTINCT w.id, p.id",
+        params={"ids": wanted},
+    ).result_set
+    return list(dict.fromkeys(
+        (str(w), str(p)) for w, p in (list(rows or []) + list(op_rows or [])) if w and p
+    ))
 
 
 def _bare_parents(proj, ids: Iterable[str]) -> list[tuple[str, str]]:
-    """``(part, whole)`` from bare `hasPart` edges into ``ids`` (same exclusion)."""
+    """``(part, whole)`` from bare `hasPart` edges or live `coherence` operators into ``ids``."""
+    from tortoise.live import _live_only
+
     wanted = [i for i in dict.fromkeys(ids) if i]
     if not wanted:
         return []
@@ -274,7 +294,23 @@ def _bare_parents(proj, ids: Iterable[str]) -> list[tuple[str, str]]:
         "RETURN p.id, w.id",
         params={"ids": wanted},
     ).result_set
-    return [(str(p), str(w)) for p, w in rows or [] if w and p]
+    op_rows = proj.g.query(
+        "MATCH (w)-[ri:INPUT]->(op:Point {is_operator: true})-[ro:IMPL]->(p) "
+        "WHERE p.id IN $ids AND ri.idx = 0 AND ro.idx > 0 "
+        "AND op.op_type = 'coherence' "
+        "AND coalesce(w.is_operator, false) = false "
+        "AND coalesce(p.is_operator, false) = false "
+        "AND (op.label IN ['hasPart', 'decomposesInto'] OR op.semantics = 'hasPart') "
+        f"AND {_live_only('op.status')} "
+        "AND coalesce(op.outdated, false) = false "
+        "AND coalesce(op.isClosed, false) = false "
+        "AND coalesce(op.direction, '<-') <> '-' "
+        "RETURN DISTINCT p.id, w.id",
+        params={"ids": wanted},
+    ).result_set
+    return list(dict.fromkeys(
+        (str(p), str(w)) for p, w in (list(rows or []) + list(op_rows or [])) if w and p
+    ))
 
 
 def _has_part_sets(sets: dict[str, SetState]) -> list[SetState]:
