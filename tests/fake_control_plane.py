@@ -3182,6 +3182,7 @@ class FakeControlPlane:
                             c for c in self.tables.get("connectors", [])
                             if str(c.get("id")) == str(row.get("connector_id"))
                             and c.get("org_id") == row.get("org_id")
+                            and c.get("config_generation") == row.get("config_generation")
                         ),
                         None,
                     )

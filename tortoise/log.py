@@ -1709,17 +1709,27 @@ class EventLog:
                 self._refresh_position_cache(key, position, after, after_mtime)
             return position
 
-    def _rollback_event(self, event_id: object) -> bool:
+    def _rollback_event(self, event_id: object, *, lock_attempts: int = 3) -> bool:
         """Roll back one uncommitted event using EventLog's own lock and inode."""
         target_id = str(event_id or "")
         if not target_id or not self.path.exists():
             return False
         key = self._lock_key()
         with (_append_lock(key), io.FileIO(self.path, mode="r+b") as f):
-            locked = _lock_exclusive(f.fileno(), key)
-            if fcntl is not None and not locked:
-                self._position_memo = None
-                return False
+            if fcntl is not None:
+                locked = False
+                attempts = max(1, int(lock_attempts))
+                for attempt in range(attempts):
+                    if attempt > 0:
+                        _FLOCK_UNHEALTHY.pop(key, None)
+                    locked = _lock_exclusive(f.fileno(), key)
+                    if locked:
+                        break
+                    if attempt + 1 < attempts:
+                        time.sleep(min(_FLOCK_POLL_S, 0.05))
+                if not locked:
+                    self._position_memo = None
+                    raise RuntimeError(f"journal_rollback_lock_timeout:{target_id}")
             f.seek(0)
             data = f.read()
             spans: list[tuple[int, int, bool]] = []

@@ -83773,9 +83773,6 @@ class TortoiseSDK:
                             "retractedReason",
                             "sourceRevision",
                             "lastVerifiedSourceRevision",
-                            "observedAt",
-                            "lastVerifiedObservedAt",
-                            "retractedObservedAt",
                             "payloadHash",
                         ):
                             pv = merged.get(pg_key)
@@ -83799,17 +83796,18 @@ class TortoiseSDK:
                                 combined[run_key] = pv
                             elif g_sr > p_sr:
                                 combined[run_key] = gv
-                        from .connectors.analytic_base import AnalyticFeedConnector
+                    # Preserve UTC timestamp maxima regardless of revision ordering.
+                    from .connectors.analytic_base import AnalyticFeedConnector
 
-                        for obs_key in ("observedAt", "lastVerifiedObservedAt", "retractedObservedAt"):
-                            gv = graph_orig.get(obs_key)
-                            pv = merged.get(obs_key)
-                            g_dt = AnalyticFeedConnector._parse_iso_utc_opt(gv)
-                            p_dt = AnalyticFeedConnector._parse_iso_utc_opt(pv)
-                            if p_dt is not None and (g_dt is None or p_dt > g_dt):
-                                combined[obs_key] = pv
-                            elif g_dt is not None:
-                                combined[obs_key] = gv
+                    for obs_key in ("observedAt", "lastVerifiedObservedAt", "retractedObservedAt"):
+                        gv = graph_orig.get(obs_key)
+                        pv = merged.get(obs_key)
+                        g_dt = AnalyticFeedConnector._parse_iso_utc_opt(gv)
+                        p_dt = AnalyticFeedConnector._parse_iso_utc_opt(pv)
+                        if p_dt is not None and (g_dt is None or p_dt > g_dt):
+                            combined[obs_key] = pv
+                        elif g_dt is not None:
+                            combined[obs_key] = gv
                     by_id[ev_id] = combined
                 else:
                     by_id[ev_id] = merged
@@ -83850,6 +83848,73 @@ class TortoiseSDK:
         finally:
             with contextlib.suppress(Exception):
                 cur.close()
+
+    def _reconcile_ambiguous_pg_commit(
+        self,
+        pg_org_id: str,
+        pg_graph_id: str,
+        entries: list[tuple[int | None, str, dict[str, Any]]],
+    ) -> str:
+        from . import record_projection
+
+        try:
+            with self._scoped_pg_record(pg_org_id) as (_rconn, rcur):
+                for seq, _ev_id, ev_dict in entries:
+                    ev_type = str(ev_dict.get("type") or "")
+                    ev_payload = record_projection.journal_payload(ev_dict)
+                    if isinstance(seq, int) and not isinstance(seq, bool):
+                        rcur.execute(
+                            "SELECT 1 FROM public.journal_event "
+                            "WHERE org_id = %s AND graph_id = %s AND seq = %s "
+                            "AND event_type = %s AND payload = %s::jsonb LIMIT 1",
+                            (pg_org_id, pg_graph_id, seq, ev_type, ev_payload),
+                        )
+                    else:
+                        rcur.execute(
+                            "SELECT 1 FROM public.journal_event "
+                            "WHERE org_id = %s AND graph_id = %s "
+                            "AND event_type = %s AND payload = %s::jsonb LIMIT 1",
+                            (pg_org_id, pg_graph_id, ev_type, ev_payload),
+                        )
+                    if rcur.fetchone() is not None:
+                        return "committed"
+            return "uncommitted"
+        except Exception as _rec_exc:
+            _logger.warning("ambiguous PG commit reconciliation failed: %s", _rec_exc)
+            return "uncertain"
+
+    def _rollback_journal_entries_strict(
+        self,
+        entries: list[tuple[int | None, str, dict[str, Any]]],
+        orig_exc: BaseException,
+        *,
+        already_rolled_back: set[str] | None = None,
+    ) -> None:
+        from . import live_write as _lw
+
+        pending = [
+            entry for entry in entries
+            if already_rolled_back is None or entry[1] not in already_rolled_back
+        ]
+        if not pending:
+            return
+        ev_log = self._get_event_log()
+        if ev_log is None:
+            msg = "missing_event_log"
+            _logger.error("journal rollback failed: %s", msg)
+            raise RuntimeError(f"journal_rollback_failed:{msg}") from orig_exc
+        rollback_errors: list[str] = []
+        for _seq, jid, _ev in reversed(pending):
+            try:
+                rolled_back = _lw._rollback_uncommitted_journal_event(ev_log, jid)
+                if rolled_back is False:
+                    rollback_errors.append(f"not_found:{jid}")
+            except Exception as _rb_exc:
+                rollback_errors.append(f"{jid}:{_rb_exc}")
+        if rollback_errors:
+            detail = ";".join(rollback_errors)
+            _logger.error("journal rollback failed: %s", detail)
+            raise RuntimeError(f"journal_rollback_failed:{detail}") from orig_exc
 
     def _fenced_create_event(
         self,
@@ -83975,23 +84040,32 @@ class TortoiseSDK:
                                 pg_graph_id=gid,
                             )
 
-                    appended_journal_ids: list[str] = []
+                    appended_journal_entries: list[tuple[int | None, str, dict[str, Any]]] = []
+                    already_rolled_back_c: set[str] = set()
                     prev_obs = _lw._JOURNAL_APPEND_OBSERVER.get()
+                    prev_rb_obs = _lw._JOURNAL_ROLLED_BACK_OBSERVER.get()
 
                     def _track_append_create(seq, ev):
                         ev_id = ev.get("event_id")
                         if ev_id:
-                            appended_journal_ids.append(str(ev_id))
+                            appended_journal_entries.append((seq, str(ev_id), dict(ev)))
                         if prev_obs is not None:
                             prev_obs(seq, ev)
 
+                    def _track_rb_create(rb_id: str) -> None:
+                        already_rolled_back_c.add(rb_id)
+                        if prev_rb_obs is not None:
+                            prev_rb_obs(rb_id)
+
                     deferred_applies: list = []
                     post_commit_hooks: list = []
+                    commit_attempted = False
                     try:
                         _verify_create(pg_conn=pg_tx_conn, pg_cur=pg_tx_cur, pg_org_id=pg_org_id, pg_graph_id=pg_graph_id)
                         strict_tok = _strict_durable_write_mode.set(True)
                         defer_tok = _deferred_graph_cache_applies.set(deferred_applies)
                         obs_tok = _lw._JOURNAL_APPEND_OBSERVER.set(_track_append_create)
+                        rb_obs_tok = _lw._JOURNAL_ROLLED_BACK_OBSERVER.set(_track_rb_create)
                         try:
                             with (
                                 _rw._use_analytic_tx_conn(pg_tx_conn, pg_org_id, pg_graph_id) as post_commit_hooks,
@@ -84000,20 +84074,35 @@ class TortoiseSDK:
                             ):
                                 res = self._create_event(name, eventKind, **kwargs)
                         finally:
+                            _lw._JOURNAL_ROLLED_BACK_OBSERVER.reset(rb_obs_tok)
                             _lw._JOURNAL_APPEND_OBSERVER.reset(obs_tok)
                             _deferred_graph_cache_applies.reset(defer_tok)
                             _strict_durable_write_mode.reset(strict_tok)
                         if hasattr(pg_tx_conn, "commit"):
+                            commit_attempted = True
                             pg_tx_conn.commit()
-                    except BaseException:
+                    except BaseException as orig_exc:
                         if hasattr(pg_tx_conn, "rollback"):
                             with contextlib.suppress(Exception):
                                 pg_tx_conn.rollback()
-                        ev_log = self._get_event_log()
-                        if ev_log is not None:
-                            for jid in reversed(appended_journal_ids):
-                                with contextlib.suppress(Exception):
-                                    _lw._rollback_uncommitted_journal_event(ev_log, jid)
+                        if not commit_attempted:
+                            self._rollback_journal_entries_strict(
+                                appended_journal_entries, orig_exc, already_rolled_back=already_rolled_back_c,
+                            )
+                        elif appended_journal_entries:
+                            commit_state = self._reconcile_ambiguous_pg_commit(
+                                pg_org_id, pg_graph_id, appended_journal_entries,
+                            )
+                            if commit_state == "uncommitted":
+                                self._rollback_journal_entries_strict(
+                                    appended_journal_entries, orig_exc, already_rolled_back=already_rolled_back_c,
+                                )
+                            else:
+                                _logger.warning(
+                                    "preserving journal entries after %s PG commit (%s)",
+                                    commit_state,
+                                    orig_exc,
+                                )
                         raise
                     for _hook in post_commit_hooks:
                         try:
@@ -84075,6 +84164,7 @@ class TortoiseSDK:
         if fencing_mode not in ("strict_lt", "retire_predecessor", "compensate_orphan"):
             raise ValueError(f"unknown fencing_mode: {fencing_mode!r}")
         extra_ids = (id, successor_id) if successor_id else (id,)
+        effective_props = dict(props)
 
         def _verify_update(pg_conn=None, pg_org_id: str | None = None, pg_graph_id: str | None = None, pg_cur=None) -> dict:
             if (pg_conn is not None or pg_cur is not None) and pg_org_id and pg_graph_id:
@@ -84147,6 +84237,22 @@ class TortoiseSDK:
                     raise StaleSourceRevisionError(
                         f"compensate_orphan_superseded:{target_rev}>{fencing_revision}:{id}"
                     )
+            from .connectors.analytic_base import AnalyticFeedConnector
+
+            for _obs_k in ("lastVerifiedObservedAt", "retractedObservedAt"):
+                if _obs_k in effective_props:
+                    _best_raw = effective_props[_obs_k]
+                    _best_dt = AnalyticFeedConnector._parse_iso_utc_opt(_best_raw)
+                    for _cand_raw in (
+                        target.get("observedAt"),
+                        target.get("lastVerifiedObservedAt"),
+                        target.get("retractedObservedAt"),
+                    ):
+                        _cand_dt = AnalyticFeedConnector._parse_iso_utc_opt(_cand_raw)
+                        if _cand_dt is not None and (_best_dt is None or _cand_dt > _best_dt):
+                            _best_dt = _cand_dt
+                            _best_raw = _cand_raw
+                    effective_props[_obs_k] = _best_raw
             return target
 
         def _is_target_update_record(rec: Mapping[str, Any]) -> bool:
@@ -84174,45 +84280,69 @@ class TortoiseSDK:
                                 pg_graph_id=gid,
                             )
 
-                    appended_journal_ids_u: list[str] = []
+                    appended_journal_entries_u: list[tuple[int | None, str, dict[str, Any]]] = []
+                    already_rolled_back_u: set[str] = set()
                     prev_obs_u = _lw._JOURNAL_APPEND_OBSERVER.get()
+                    prev_rb_obs_u = _lw._JOURNAL_ROLLED_BACK_OBSERVER.get()
 
                     def _track_append_update(seq, ev):
                         ev_id = ev.get("event_id")
                         if ev_id:
-                            appended_journal_ids_u.append(str(ev_id))
+                            appended_journal_entries_u.append((seq, str(ev_id), dict(ev)))
                         if prev_obs_u is not None:
                             prev_obs_u(seq, ev)
 
+                    def _track_rb_update(rb_id: str) -> None:
+                        already_rolled_back_u.add(rb_id)
+                        if prev_rb_obs_u is not None:
+                            prev_rb_obs_u(rb_id)
+
                     deferred_applies_u: list = []
                     post_commit_hooks_u: list = []
+                    commit_attempted_u = False
                     try:
                         _verify_update(pg_conn=pg_tx_conn, pg_cur=pg_tx_cur, pg_org_id=pg_org_id, pg_graph_id=pg_graph_id)
                         strict_tok = _strict_durable_write_mode.set(True)
                         defer_tok = _deferred_graph_cache_applies.set(deferred_applies_u)
                         obs_tok = _lw._JOURNAL_APPEND_OBSERVER.set(_track_append_update)
+                        rb_obs_tok = _lw._JOURNAL_ROLLED_BACK_OBSERVER.set(_track_rb_update)
                         try:
                             with (
                                 _rw._use_analytic_tx_conn(pg_tx_conn, pg_org_id, pg_graph_id) as post_commit_hooks_u,
                                 _lw._use_analytic_pre_write_guard(_pre_write_update_tx),
                                 _rw._use_analytic_pre_replay_guard(_pre_replay_update_tx),
                             ):
-                                res = self.update_knowledge(id, **props)
+                                res = self.update_knowledge(id, **effective_props)
                         finally:
+                            _lw._JOURNAL_ROLLED_BACK_OBSERVER.reset(rb_obs_tok)
                             _lw._JOURNAL_APPEND_OBSERVER.reset(obs_tok)
                             _deferred_graph_cache_applies.reset(defer_tok)
                             _strict_durable_write_mode.reset(strict_tok)
                         if hasattr(pg_tx_conn, "commit"):
+                            commit_attempted_u = True
                             pg_tx_conn.commit()
-                    except BaseException:
+                    except BaseException as orig_exc:
                         if hasattr(pg_tx_conn, "rollback"):
                             with contextlib.suppress(Exception):
                                 pg_tx_conn.rollback()
-                        ev_log = self._get_event_log()
-                        if ev_log is not None:
-                            for jid in reversed(appended_journal_ids_u):
-                                with contextlib.suppress(Exception):
-                                    _lw._rollback_uncommitted_journal_event(ev_log, jid)
+                        if not commit_attempted_u:
+                            self._rollback_journal_entries_strict(
+                                appended_journal_entries_u, orig_exc, already_rolled_back=already_rolled_back_u,
+                            )
+                        elif appended_journal_entries_u:
+                            commit_state = self._reconcile_ambiguous_pg_commit(
+                                pg_org_id, pg_graph_id, appended_journal_entries_u,
+                            )
+                            if commit_state == "uncommitted":
+                                self._rollback_journal_entries_strict(
+                                    appended_journal_entries_u, orig_exc, already_rolled_back=already_rolled_back_u,
+                                )
+                            else:
+                                _logger.warning(
+                                    "preserving journal entries after %s PG commit (%s)",
+                                    commit_state,
+                                    orig_exc,
+                                )
                         raise
                     for _hook in post_commit_hooks_u:
                         try:
@@ -84241,7 +84371,7 @@ class TortoiseSDK:
                     _lw._use_analytic_pre_write_guard(_pre_write_update),
                     _rw._use_analytic_pre_replay_guard(_pre_replay_update),
                 ):
-                    return self.update_knowledge(id, **props)
+                    return self.update_knowledge(id, **effective_props)
             finally:
                 _strict_durable_write_mode.reset(strict_tok)
 

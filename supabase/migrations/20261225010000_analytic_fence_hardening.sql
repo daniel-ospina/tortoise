@@ -51,7 +51,8 @@ BEGIN
           INTO NEW.logical_source_key
           FROM public.connectors c
          WHERE c.id = NEW.connector_id
-           AND c.org_id = NEW.org_id;
+           AND c.org_id = NEW.org_id
+           AND c.config_generation = NEW.config_generation;
     END IF;
     RETURN NEW;
 END;

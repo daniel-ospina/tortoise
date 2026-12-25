@@ -182,7 +182,7 @@ def _use_analytic_pre_write_guard(guard: Callable[[Mapping[str, Any]], None] | N
         _ANALYTIC_PRE_WRITE_GUARD.reset(token)
 
 
-def _rollback_uncommitted_journal_event(log: Any, event_id: Any) -> None:
+def _rollback_uncommitted_journal_event(log: Any, event_id: Any) -> bool:
     """Remove or neutralize a single just-appended event rejected by the analytic fence."""
     import io
     import json
@@ -190,17 +190,16 @@ def _rollback_uncommitted_journal_event(log: Any, event_id: Any) -> None:
 
     target_id = str(event_id)
     if not target_id:
-        return
+        return False
     rb_method = getattr(log, "_rollback_event", None)
     if callable(rb_method):
-        rb_method(target_id)
-        return
+        return bool(rb_method(target_id))
     if hasattr(log, "path") and log.path is not None:
         from pathlib import Path
 
         path = Path(log.path)
         if not path.exists():
-            return
+            return False
         try:
             import fcntl
         except ImportError:
@@ -235,7 +234,7 @@ def _rollback_uncommitted_journal_event(log: Any, event_id: Any) -> None:
                         match_idx = idx
                         break
                 if match_idx is None:
-                    return
+                    return False
                 has_later_content = False
                 for later_idx in range(match_idx + 1, len(spans)):
                     l_start, l_end, l_has_nl = spans[later_idx]
@@ -279,7 +278,7 @@ def _rollback_uncommitted_journal_event(log: Any, event_id: Any) -> None:
                 if fcntl is not None:
                     with contextlib.suppress(OSError):
                         fcntl.flock(f.fileno(), fcntl.LOCK_UN)
-        return
+        return True
     for list_attr in ("_events", "events"):
         items = getattr(log, list_attr, None)
         if isinstance(items, list):
@@ -290,13 +289,18 @@ def _rollback_uncommitted_journal_event(log: Any, event_id: Any) -> None:
                         del items[idx]
                     else:
                         items[idx] = {"type": "FencedWriteAborted", "aborted_event_id": target_id}
-                    return
+                    return True
+    return False
 _CACHE_FOLD_OBSERVER: ContextVar[Callable[[dict], None] | None] = ContextVar(
     "tortoise_live_write_cache_fold_observer",
     default=None,
 )
 _JOURNAL_APPEND_OBSERVER: ContextVar[Callable[[int | None, Mapping[str, Any]], None] | None] = ContextVar(
     "tortoise_live_write_journal_append_observer",
+    default=None,
+)
+_JOURNAL_ROLLED_BACK_OBSERVER: ContextVar[Callable[[str], None] | None] = ContextVar(
+    "tortoise_live_write_journal_rolled_back_observer",
     default=None,
 )
 
@@ -933,7 +937,13 @@ def write(event: Mapping[str, Any], *,
 
         if isinstance(exc, StaleSourceRevisionError):
             if not journal_skipped and log is not None and event.get("event_id"):
-                _rollback_uncommitted_journal_event(log, event["event_id"])
+                _rb_ev_id = str(event["event_id"])
+                _rb_ok = _rollback_uncommitted_journal_event(log, _rb_ev_id)
+                if not _rb_ok:
+                    raise RuntimeError(f"journal_rollback_failed:not_found:{_rb_ev_id}") from exc
+                _rb_obs = _JOURNAL_ROLLED_BACK_OBSERVER.get()
+                if _rb_obs is not None:
+                    _rb_obs(_rb_ev_id)
             raise
         # ⛔ NEVER RAISE AFTER THE APPEND. The line is committed; a raise would
         # hand the producer an exception for a write that persisted, and would

@@ -136,6 +136,8 @@ _RESERVED_READING_KEYS: frozenset[str] = frozenset({
     "periodStart",
     "periodEnd",
     "observedAt",
+    "lastVerifiedObservedAt",
+    "retractedObservedAt",
     "definitionVersion",
     "admissionScope",
     "snapshotRunId",
@@ -2419,23 +2421,24 @@ class AnalyticFeedConnector:
                 supersedes_event_id=supersedes_event_id,
             )
         except BaseException:
-            if fencing_rev > 0:
-                with contextlib.suppress(StaleSourceRevisionError):
-                    self._fenced_update_event(
-                        event_id,
-                        coordinate=coord,
-                        fencing_rev=fencing_rev,
-                        fencing_mode="compensate_orphan",
-                        expected_snapshot_run_id=snapshot_run_id,
-                        use_active_fence=False,
-                        operation="compensate_stale_orphan_reading",
-                        props={
-                            "status": "retracted",
-                            "retractedReason": "stale_fence_compensated",
-                        },
-                    )
-            else:
-                self._retire_stale_orphan_reading(event_id, reason="stale_fence_compensated")
+            if not event_id_override:
+                if fencing_rev > 0:
+                    with contextlib.suppress(StaleSourceRevisionError):
+                        self._fenced_update_event(
+                            event_id,
+                            coordinate=coord,
+                            fencing_rev=fencing_rev,
+                            fencing_mode="compensate_orphan",
+                            expected_snapshot_run_id=snapshot_run_id,
+                            use_active_fence=False,
+                            operation="compensate_stale_orphan_reading",
+                            props={
+                                "status": "retracted",
+                                "retractedReason": "stale_fence_compensated",
+                            },
+                        )
+                else:
+                    self._retire_stale_orphan_reading(event_id, reason="stale_fence_compensated")
             raise
         _verify_reading_edges(
             self.sdk,
