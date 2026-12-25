@@ -642,6 +642,22 @@ violation or unknown provider is **fail-open**: it returns `(True, stats)`
 with `degraded_reason` set, so the gate can only skip a refresh it is sure
 cannot change the page.
 
+**Off-topic relevance scoring (#16914).** `score_relevance(query, docs, …)` and
+`filter_off_topic_docs(query, docs, threshold=1.5, …)` (module-internal — no
+public MCP tool or `TortoiseSDK` method) score each candidate independently on
+an ordered 0..3 relevance scale so genuinely off-topic search results can
+return empty without exposing raw engine-specific cosine or BM25 score floors.
+This complements `rank_candidates(prune=True)` above, which deliberately keeps
+at least one candidate to avoid false abstentions during ranking. On the
+2026-12-25 30-doc / 24-query benchmark, `bge-small` cosine (`-0.072` overlap)
+and `ms-marco-MiniLM-L6-v2` (`-0.369` overlap) could not cleanly separate hard
+positive paraphrases from lexical-neighbor off-topic queries, whereas
+`gemini-decision-1` achieved a `+1.551` clean gap (`[0.906, 2.457]`, 12/12
+in-topic recall and 12/12 off-topic rejection, F1 = 1.000). On unavailable or
+rejected answers, `filter_off_topic_docs` fails open by returning all indices
+with `scores=None` and `degraded_reason` set. It stays opt-in until any
+read-time inference policy reopen.
+
 **Compose profile and benchmark.** `docker compose --profile hs-decide up -d`
 starts the optional self-hosted `hs-decide-1-flash` service (GPU host
 required; plain `vllm serve` is not supported). `tools/benchmark_decision_seam.py`

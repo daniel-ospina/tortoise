@@ -621,3 +621,71 @@ def test_named_provider_ignores_ambient_overrides(monkeypatch):
     bench.evaluate_provider(cases, "typesafe", transport_factory=lambda _n: (lambda pl: {"model": "jev-1.14.0", **_answers_for_questions(pl)}))
     assert seen["typesafe"].base_url == "https://api.typesafe.ai"
     assert seen["typesafe"].model == "jev-latest"
+
+
+def test_score_relevance_and_filter_off_topic_docs(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+
+    def fake_transport(payload):
+        qs = payload.get("questions") or {}
+        answers = {}
+        for name in qs:
+            idx = int(name.split("_")[1])
+            score = 2.8 if idx == 1 else (0.3 if idx == 0 else 1.7)
+            answers[name] = {"type": "score", "score": score}
+        return {"model": "gemini-decision-1", "answers": answers,
+                "usage": {"input_tokens": 120}}
+
+    docs = ["off-topic note", "directly relevant note", "partial note"]
+    scores, stats = seam.score_relevance(
+        "target query", docs, transport=fake_transport, provider="gemini")
+    assert scores == [0.3, 2.8, 1.7]
+    assert stats["calls"] == 1
+    assert stats["provider"] == "gemini"
+    assert stats["model_served"] == "gemini-decision-1"
+    assert stats["degraded_reason"] is None
+
+    kept, got_scores, _ = seam.filter_off_topic_docs(
+        "target query", docs, threshold=1.5,
+        transport=fake_transport, provider="gemini")
+    assert kept == [1, 2]
+    assert got_scores == [0.3, 2.8, 1.7]
+
+    # All below threshold -> cleanly returns [] (unlike rank_candidates prune).
+    kept_none, _, _ = seam.filter_off_topic_docs(
+        "unrelated query", ["a", "b"], threshold=2.9,
+        transport=fake_transport, provider="gemini")
+    assert kept_none == []
+
+    # Empty input -> zero calls.
+    empty_scores, empty_stats = seam.score_relevance(
+        "q", [], transport=fake_transport, provider="gemini")
+    assert empty_scores == [] and empty_stats["calls"] == 0
+
+
+def test_filter_off_topic_docs_fails_open_and_validates_threshold(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    docs = ["doc a", "doc b"]
+
+    def down_transport(_payload):
+        raise seam.Unavailable("endpoint down")
+
+    kept, scores, stats = seam.filter_off_topic_docs(
+        "q", docs, transport=down_transport, provider="gemini")
+    assert kept == [0, 1]
+    assert scores is None
+    assert stats["degraded_reason"] == seam.RULE_UNAVAILABLE
+
+    def bad_schema_transport(_payload):
+        return {"answers": {"rel_0": {"type": "choice", "choice": "yes"}}}
+
+    kept2, scores2, stats2 = seam.filter_off_topic_docs(
+        "q", docs, transport=bad_schema_transport, provider="gemini")
+    assert kept2 == [0, 1]
+    assert scores2 is None
+    assert stats2["degraded_reason"] == seam.RULE_SCHEMA_REJECT
+
+    for bad in (-0.1, 3.1, float("nan"), float("inf"), True, "1.5"):
+        with pytest.raises(ValueError):
+            seam.filter_off_topic_docs(
+                "q", docs, threshold=bad, provider="gemini")  # type: ignore[arg-type]
