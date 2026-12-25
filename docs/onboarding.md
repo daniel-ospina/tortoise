@@ -76,7 +76,7 @@ details and capture opt-in instructions.
 
 ## Core skills vs. optional skills
 
-- **Core skills (3 skills, installed by default via the plugin or skills installer):**
+- **Core skills (2 skills, installed by default via the plugin or skills installer):**
   - `how-to-use-tortoise` — safe graph writes, signed relevance modifiers,
     operator ratings, the Event/entity decision model, search modes, and
     discovery across the MCP tool surface.

@@ -79,8 +79,8 @@ export const servedSkillUrl = (name) => `${SERVED_SKILLS_ORIGIN}/skills/${name}/
 // own name instead of depending on how the host guesses an unknown extension.
 export const DOCS_ORIGIN = 'https://tortoise.premiselabs.co'
 export const skillArchiveUrl = (name) => `${DOCS_ORIGIN}/skills/${name}.skill`
-//: The three REUSABLE skills the ChatGPT journey installs, in reading order —
-//: the same three the shell installer ships (#4365: onboarding is delivered as
+//: The two REUSABLE skills the ChatGPT journey installs, in reading order —
+//: the same two the shell installer ships (#4365: onboarding is delivered as
 //: instructions, never installed). Kept in step with
 //: `tools/build_skill_archives.py` (SKILL_NAMES) by tests/test_onboarding_variants.py,
 //: which reads BOTH lists and fails on any divergence, and by the archive test,
@@ -94,7 +94,7 @@ export const SKILL_ARCHIVE_NAMES = Object.freeze([
 // (#2827) and ChatGPT. ONE constant so the user-facing prompts can never
 // drift. Composed by wizardWorkflowsText in the dashboard.
 //
-// #9660: this was a hand-maintained PROSE SUMMARY of the three served skills —
+// #9660: this was a hand-maintained PROSE SUMMARY of the two served skills —
 // a second rendering of content that already has a sha256-pinned source
 // (`config/served-skills-upstream.yml`), i.e. the #4643 drift class one layer
 // up: the summary could not be re-derived from the pin, so it could only rot.
@@ -1198,7 +1198,7 @@ export function analyticsHarnessOf(leaf) {
 // chatgpt is key-less/OAuth (HARNESS_OAUTH) and is a live dashboard surface
 // since the #9660 owner ruling (2026-10-23), which reversed the #2698/#2912
 // exclusion: the connect step renders the same verified connector recipe the
-// public setup docs page carries (website/docs.html#chatgpt), then the three
+// public setup docs page carries (website/docs.html#chatgpt), then the two
 // `.skill` installs (#4365: onboarding is read, not installed), then the
 // paste-able first job.
 //

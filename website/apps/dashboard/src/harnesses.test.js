@@ -37,7 +37,7 @@ import {
 
 const KEY = 'tt_w2_test_key'
 
-// #4365: the served installer ships THREE capabilities — onboarding is delivered
+// #4365: the served installer ships TWO capabilities — onboarding is delivered
 // as INSTRUCTIONS (a document the agent reads), never installed into a harness's
 // skills namespace.
 //
@@ -50,7 +50,7 @@ const KEY = 'tt_w2_test_key'
 // silent reads as coverage, which is worse than no net. The completeness classes
 // it was reaching for live in #4885. What remains is what can be demonstrated:
 // the set itself, and that the claim is DERIVED from it rather than restated.
-test('#4365: the shipped set is exactly three capabilities, and the claim is derived from it', () => {
+test('#4365: the shipped set is exactly two capabilities, and the claim is derived from it', () => {
   assert.deepEqual(SKILLS_LIST.split(', '),
     ['how-to-use-tortoise', 'tortoise-decide'])
   assert.equal(SKILLS_CLAIM, `Install the Tortoise skills (${SKILLS_LIST})`,

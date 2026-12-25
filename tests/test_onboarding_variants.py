@@ -53,7 +53,7 @@ MIRROR_SKILL = PUBLIC_SKILLS / "tortoise-onboarding" / "SKILL.md"
 # `/skills/*.skill` to Content-Type octet-stream + Content-Disposition
 # attachment, so it downloads instead of rendering.
 
-# The three sha256-pinned served skills (config/served-skills-upstream.yml) get a
+# The two sha256-pinned served skills (config/served-skills-upstream.yml) get a
 # docs-origin `.skill` archive: the ChatGPT card hands them over as installable
 # skills and a one-click download must be SAME-ORIGIN.
 #
@@ -225,7 +225,7 @@ def test_m8_deploy_mirror_matches_canonical():
     the canonical live skill and the dashboard deploy mirror; #9660 briefly made
     it three (a docs-origin copy, to build an archive that made onboarding an
     installed skill) and removed it with that archive, because #4365 says
-    onboarding is READ, not installed. The `.skill` archives of the three served
+    onboarding is READ, not installed. The `.skill` archives of the two served
     skills are a different hop and are covered by
     test_9660_skill_archive_holds_exactly_its_own_skill (archive payload vs the
     served `SKILL.md`, byte for byte) plus
@@ -380,7 +380,7 @@ def test_9660_onboarding_is_never_installed_as_a_skill():
     contained `tortoise-onboarding`, i.e. it pinned the MECHANISM of that upload.
     This asserts the RULE, against all three lists that decide what is installed —
     the card's JS list, the archives the tool BUILDS, and the served set — and
-    against the artifacts on disk. A fourth entry in any one of them fails here.
+    against the artifacts on disk. A third entry in any one of them fails here.
     """
     assert _js_skill_archive_names() == _build_skill_names() == SERVED_SKILL_NAMES, (
         "the card's install set, the set build_skill_archives.py BUILDS and the "
@@ -391,7 +391,7 @@ def test_9660_onboarding_is_never_installed_as_a_skill():
     # …and against the INSTALLER, which is the authoritative ancestor: an
     # upstream `--sync` that adds a skill updates the installer and the pin, and
     # a hand-kept literal here would not notice, so the card could hand over
-    # three while the installer ships four.
+    # two while the installer ships three.
     assert tuple(_installer_skills()) == _js_skill_archive_names(), (
         "the installer's SKILLS=(…) set and the card's install set must be ONE "
         f"set (installer={_installer_skills()}, "
@@ -410,7 +410,7 @@ def test_9660_onboarding_is_never_installed_as_a_skill():
     stray = (REPO_ROOT / "website" / "skills" / "tortoise-onboarding.skill")
     assert not stray.is_file(), (
         f"{stray.relative_to(REPO_ROOT)} exists — remove it: the card installs "
-        "three skills, and #4365 forbids this fourth")
+        "two skills, and #4365 forbids this extra one")
     assert not (REPO_ROOT / "website" / "skills" / "tortoise-onboarding").exists(), (
         "the docs-origin copy of the onboarding document has no consumer once "
         "onboarding is not archived; it would be an unpinned duplicate")
@@ -986,13 +986,13 @@ def test_the_installer_closing_hint_covers_every_harness_it_installs_for():
         f"restart/verify line: {sorted(accepted - hints)}")
 
 
-def test_m8_installer_ships_the_three_capabilities_not_onboarding():
+def test_m8_installer_ships_the_two_capabilities_not_onboarding():
     """#4365: onboarding is DELIVERED AS INSTRUCTIONS, not installed as a
-    skill — the installer ships the three reusable capabilities only. The
-    #1998 W2 shape (a 4th basename) must fail here."""
+    skill — the installer ships the two reusable capabilities only. The
+    #1998 W2 shape (a 3rd basename) must fail here."""
     assert _installer_skills() == [
         "how-to-use-tortoise", "tortoise-decide"
-    ], ("the installer must ship the 3 capabilities; onboarding is not a skill")
+    ], ("the installer must ship the 2 capabilities; onboarding is not a skill")
 
 
 def test_m8_installer_still_delivers_the_onboarding_instructions():
@@ -1000,7 +1000,7 @@ def test_m8_installer_still_delivers_the_onboarding_instructions():
     writes AGENTS.md into a codex project must still point the agent at the
     served onboarding instructions. (The filesystem-less harnesses never run
     this installer — their reach is asserted via wizardWorkflowsText in
-    `test_4365_served_connect_copy_names_three_skills_plus_the_instructions`.)"""
+    `test_4365_served_connect_copy_names_two_skills_plus_the_instructions`.)"""
     installer = (REPO_ROOT / "website" / "apps" / "dashboard" / "public"
                  / "install-tortoise-skills.sh").read_text(encoding="utf-8")
     # Assert on the block the installer EMITS, not on the whole file: the same
@@ -1060,7 +1060,7 @@ def _rendered_snapshot() -> dict:
     return json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
 
 
-def test_4365_served_connect_copy_names_three_skills_plus_the_instructions():
+def test_4365_served_connect_copy_names_two_skills_plus_the_instructions():
     """#4365: what the dashboard hands the agent must be what the shell
     installer ships — the live defect was harnesses.js claiming FOUR skills
     while the installer installed three — and every live surface must name the

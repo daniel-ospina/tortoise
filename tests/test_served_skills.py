@@ -45,10 +45,10 @@ ONBOARD = os.path.join(REPO_ROOT, "tortoise", "onboarding", "SKILL.md")
 # #1652: the two skills this issue ships.
 NEW_SKILLS = ("research-domain", "analyse-for-contradictions")
 
-# #4365: the installer's SHIPPED core set is exactly three reusable
+# #4365: the installer's SHIPPED core set is exactly two reusable
 # capabilities. #1652's own recommendation was to keep it there and treat the
 # two new skills as the optional next set (non-installed), so this is a pin,
-# not an accident: a fourth basename here is a shipped-surface change.
+# not an accident: a third basename here is a shipped-surface change.
 SHIPPED_CORE = ("how-to-use-tortoise", "tortoise-decide")
 
 # Pre-existing served-skill names that are NOT advertised tools, pinned EXACTLY
@@ -439,9 +439,9 @@ def test_1652_tortoise_decide_names_the_research_domain_loop():
 
 def test_1652_installer_core_set_unchanged_and_new_skills_are_documented():
     """Indicator 3 — the two skills are NOT promoted into the installer's core
-    set (#4365 pins it at three), and the optional set is documented instead."""
+    set (#4365 pins it at two), and the optional set is documented instead."""
     assert _installer_skills() == list(SHIPPED_CORE), (
-        "#1652 keeps the installer's shipped set at three; a promotion is a "
+        "#1652 keeps the installer's shipped set at two; a promotion is a "
         "#4365 surface decision, not a side effect of this issue")
     for name in NEW_SKILLS:
         assert name not in _installer_skills()
