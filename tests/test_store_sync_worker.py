@@ -3126,13 +3126,13 @@ def test_store_sync_second_sweep_without_default_key_is_not_no_credential(
         source="t", machine_id="m", harness="pi",
         destination={"endpoint": "https://api.example.test",
                      "org_id": "org_a", "graph_id": "g_a"}))
+    monkeypatch.setattr(credential_store, "load_oauth_token",
+                        lambda endpoint, org_id, **kw: None)
     monkeypatch.setattr(
-        credential_store, "load_oauth_token",
-        lambda endpoint, org_id, **kw: {
-            "access_token": "tok-A",
-            "expires_at": __import__("time").time() + 3600})
+        credential_store, "load_credential_command_config",
+        lambda: {"orgs": {"org_a": ["cmd-a"]}})
     monkeypatch.setattr(credential_store, "resolve_credential_command",
-                        lambda org_id=None, **kw: None)
+                        lambda org_id=None, **kw: "tok-A")
     monkeypatch.setattr(
         "tortoise.__main__._session_post",
         lambda *a, **k: (lambda payload: PostOutcome(
@@ -3142,11 +3142,11 @@ def test_store_sync_second_sweep_without_default_key_is_not_no_credential(
         lambda **kw: {"ok": True, "errors": [], "files": [], "shipped": 0,
                       "skipped": 0})
     first = run_sweep(spool=True, api_key=None,
-                      api_url=None,
+                      api_url="https://api.example.test",
                       node="/nonexistent/node")
     assert first["spool"]["filed"] == 1
     second = run_sweep(spool=True, api_key=None,
-                       api_url=None,
+                       api_url="https://api.example.test",
                        node="/nonexistent/node")
     assert second["spool"].get("status") != "no_credential"
     assert "attempted" in second["spool"]

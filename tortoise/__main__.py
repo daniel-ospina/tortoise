@@ -5,7 +5,6 @@ import argparse
 import contextlib
 import re
 import sys
-import time
 from pathlib import Path
 
 # The ONE definition of the per-attempt outcome contract and of the recorded
@@ -11188,6 +11187,8 @@ def _cmd_session(args) -> int:
         _routing = _project_routing_for_capture()
         if _routing is not None and getattr(_routing, "read_only", False):
             print(_capture_skip_message(_routing), file=sys.stderr)
+            if args.session_cmd == "verify":
+                return _cmd_session_verify(args, "", "")
             return 0
 
     # Transmitting-identity resolver (#2369 D1.2, #3660): this resolver runs
@@ -11506,24 +11507,6 @@ def _resolve_destination_credential(destination, *, default_api_key: str | None 
         from tortoise.capture_spool import key_fingerprint
         return key_fingerprint(candidate) == frozen_fp
 
-    if org_id:
-        try:
-            from tortoise import credential_store
-            record = credential_store.load_oauth_token(endpoint, org_id)
-            token = record.get("access_token") if isinstance(record, dict) else None
-            if isinstance(token, str) and token.strip():
-                expires_at = (record.get("expires_at")
-                              if isinstance(record, dict) else None)
-                fresh = False
-                try:
-                    fresh = (expires_at is not None
-                             and float(expires_at) > time.time() + 60.0)
-                except (TypeError, ValueError):
-                    fresh = False
-                if fresh and _fingerprint_allows(token.strip()):
-                    return token.strip()
-        except Exception:
-            pass
     if org_id and endpoint_trusted:
         # The credential-command config carries no endpoint of its own: trust
         # it only for the configured endpoint. An explicit `orgs[org]` entry is

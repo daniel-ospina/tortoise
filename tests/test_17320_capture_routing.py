@@ -530,16 +530,13 @@ def test_destination_credentials_are_scoped_per_endpoint_and_org(monkeypatch):
     import tortoise.__main__ as cli
     from tortoise import credential_store
 
-    tokens = {
-        ("https://api.example.test", ORG_A): "tok-A",
-        ("https://api.example.test", ORG_B): "tok-B",
-    }
+    # Stored OAuth access tokens (`oat_`) are MCP-only; the REST capture route
+    # rejects them, so destination resolution must never return one.
     monkeypatch.setattr(
         credential_store, "load_oauth_token",
-        lambda endpoint, org_id, **kw: (
-            {"access_token": tokens[(endpoint, org_id)],
-             "expires_at": time.time() + 3600}
-            if (endpoint, org_id) in tokens else None))
+        lambda endpoint, org_id, **kw: {
+            "access_token": "oat_never_capture",
+            "expires_at": time.time() + 3600})
     monkeypatch.setattr(
         credential_store, "resolve_credential_command",
         lambda org_id=None, **kw: None)
@@ -550,24 +547,12 @@ def test_destination_credentials_are_scoped_per_endpoint_and_org(monkeypatch):
         "endpoint": "https://api.example.test", "org_id": ORG_B, "graph_id": G_B})
     assert cli._resolve_destination_credential(
         dest_a, default_api_key="key-X",
-        default_api_url="https://api.example.test") == "tok-A"
-    assert cli._resolve_destination_credential(
-        dest_b, default_api_key="key-X",
-        default_api_url="https://api.example.test") == "tok-B"
-    # OAuth tokens are keyed by (endpoint, org) in the credential store, so a
-    # destination whose own endpoint has no stored token resolves nothing,
-    # while one whose endpoint does resolves it regardless of default_api_url.
-    dest_other = normalize_destination({
-        "endpoint": "https://other.example.test", "org_id": ORG_A, "graph_id": None})
-    assert cli._resolve_destination_credential(
-        dest_other, default_api_key=None,
         default_api_url="https://api.example.test") is None
     assert cli._resolve_destination_credential(
-        dest_a, default_api_key="key-X",
-        default_api_url="https://other.example.test") == "tok-A"
+        dest_b, default_api_key="key-X",
+        default_api_url="https://api.example.test") is None
 
     # Without per-org store entries, a default key is NOT reused across orgs.
-    tokens.clear()
     assert cli._resolve_destination_credential(
         dest_a, default_api_key="key-A", default_api_url="https://api.example.test",
         config={"org_id": ORG_A}) == "key-A"
@@ -666,18 +651,18 @@ def test_keyless_spool_freezes_configured_endpoint_but_never_trusts_it_for_crede
         evil, default_api_key=None, default_api_url=None, config=None,
         current_org=ORG_A) is None
 
-    # An OAuth token recorded for that endpoint/org still resolves: the
-    # endpoint-bound store is the gate, so a keyless self-hosted user works.
+    # A stored OAuth access token is MCP-only (`oat_` is rejected by the REST
+    # capture route) and must never be returned as a capture credential.
     monkeypatch.setattr(
         credential_store, "load_oauth_token",
         lambda endpoint, org_id, **kw: (
-            {"access_token": "oauth-evil",
+            {"access_token": "oat_never_capture",
              "expires_at": __import__("time").time() + 3600}
             if endpoint == "https://evil.example" and org_id == ORG_A
             else None))
     assert cli._resolve_destination_credential(
         evil, default_api_key=None, default_api_url=None, config=None,
-        current_org=ORG_A) == "oauth-evil"
+        current_org=ORG_A) is None
 
 
 def test_keyless_top_level_credential_command_requires_matching_config_org(
