@@ -39,7 +39,7 @@ import {
 
 // ── helpers ───────────────────────────────────────────────────────────────
 
-const HEADER = (id) => JSON.stringify({ type: "session", version: 3, id, timestamp: "2026-10-23T10:00:00.000Z", cwd: "/tmp/x" });
+const HEADER = (id, cwd = "/tmp/x") => JSON.stringify({ type: "session", version: 3, id, timestamp: "2026-10-23T10:00:00.000Z", cwd });
 
 function entry(id, parentId, role, text, extra = {}) {
   return JSON.stringify({
@@ -1212,30 +1212,36 @@ test("#17320 store-sync emits .tortoise.json headers and skips write_graph:null"
   const root = tmp("sessions-routing-");
   const cursorDir = tmp("cursor-routing-");
   sessionFixture(root, "s.jsonl", [
-    HEADER("sid-routing"),
+    HEADER("sid-routing", repo),
     entry("a", null, "user", "hello"),
     entry("b", "a", "assistant", "world", { timestamp: "2026-10-23T10:05:00.000Z" }),
   ]);
-  const seen = [];
+  sessionFixture(root, "other.jsonl", [
+    HEADER("sid-other-project"),
+    entry("a", null, "user", "hello"),
+    entry("b", "a", "assistant", "world", { timestamp: "2026-10-23T10:05:00.000Z" }),
+  ]);
+  const seen = {};
   const fetchImpl = async (_url, init) => {
-    seen.push(init.headers);
     const body = JSON.parse(init.body);
+    seen[body.session_id] = init.headers;
     return { ok: true, status: 200, json: async () => ({ session_id: body.session_id }) };
   };
   const receipt = await runStoreSync({
     sessionDir: root, cursorDir, fetchImpl, ...FAST, cwd: repo,
   });
-  assert.equal(receipt.shipped, 1);
-  assert.equal(seen.length, 1);
-  assert.equal(seen[0]["X-Tortoise-Org"], "orgA");
-  assert.equal(seen[0]["X-Tortoise-Write-Graph"], "gA");
+  assert.equal(receipt.shipped, 2);
+  assert.equal(seen["sid-routing"]["X-Tortoise-Org"], "orgA");
+  assert.equal(seen["sid-routing"]["X-Tortoise-Write-Graph"], "gA");
+  assert.equal(seen["sid-other-project"]["X-Tortoise-Org"], undefined);
+  assert.equal(seen["sid-other-project"]["X-Tortoise-Write-Graph"], undefined);
 
   // read-only project skips cleanly with no upload.
   writeFileSync(join(repo, ".tortoise.json"), JSON.stringify({ org: "orgA", write_graph: null }));
   const root2 = tmp("sessions-routing-null-");
   const cursor2 = tmp("cursor-routing-null-");
   sessionFixture(root2, "s.jsonl", [
-    HEADER("sid-routing-null"),
+    HEADER("sid-routing-null", repo),
     entry("a2", null, "user", "hello"),
     entry("b2", "a2", "assistant", "world", { timestamp: "2026-10-23T10:05:00.000Z" }),
   ]);

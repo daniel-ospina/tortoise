@@ -601,12 +601,6 @@ export async function runStoreSync(options: SyncOptions): Promise<RunReceipt> {
   }
   const state: CursorState = loaded.state;
 
-  const routing = loadProjectRouting(options.cwd);
-  if (!dryRun && routing?.readOnly) {
-    log("store-sync: skipped — .tortoise.json sets write_graph to null (read-only project)");
-    receipt.deadLetters = readDeadLetters(options.cursorDir);
-    return receipt;
-  }
   let cfg: CaptureConfig = {
     apiKey: options.apiKey ?? "",
     apiUrl: options.apiUrl ?? "",
@@ -752,6 +746,31 @@ export async function runStoreSync(options: SyncOptions): Promise<RunReceipt> {
       });
       continue;
     }
+    // #17320: the Pi session log is global across projects — route each file
+    // by its OWN header cwd, never by the sweep's cwd.
+    const headerEntry = scan.entries[scan.headerIndex] as Record<string, unknown> | undefined;
+    const headerCwd = typeof headerEntry?.cwd === "string" ? headerEntry.cwd : undefined;
+    const fileRouting = headerCwd ? loadProjectRouting(headerCwd) : undefined;
+    if (!dryRun && fileRouting?.readOnly) {
+      receipt.skipped += 1;
+      receipt.files.push({
+        path,
+        sessionId,
+        action: "skip",
+        offset: plan.offset,
+        delivered: prior?.delivered ?? 0,
+        attempts: 0,
+        reason: "read_only_project",
+      });
+      continue;
+    }
+    const fileCfg: CaptureConfig = {
+      ...cfg,
+      routing: fileRouting ? true : undefined,
+      org: fileRouting?.org,
+      writeGraphPresent: fileRouting?.writeGraphPresent,
+      writeGraph: fileRouting?.writeGraph ?? null,
+    };
     const window = activeBranch(scan.entries);
     const turns = windowTurns(window);
     const priorDelivered = prior?.delivered ?? 0;
@@ -953,7 +972,7 @@ export async function runStoreSync(options: SyncOptions): Promise<RunReceipt> {
       if (receipt.requests >= maxRequests) break;
       attempts += 1;
       receipt.requests += 1;
-      const res = await postCapture(cfg, payload, (options.fetchImpl ?? (fetch as unknown)) as never);
+      const res = await postCapture(fileCfg, payload, (options.fetchImpl ?? (fetch as unknown)) as never);
       lastStatus = res.ok ? 200 : res.status;
       lastError = res.ok ? undefined : res.detail;
       decision = classifyStatus(res.ok ? 200 : res.status);

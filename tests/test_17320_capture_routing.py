@@ -1432,7 +1432,8 @@ def test_configured_org_id_refuses_repo_controlled_store(monkeypatch, tmp_path):
     assert credential_store.configured_org_id() is None
 
 
-def test_session_events_drain_leg_honors_project_routing(tmp_path, monkeypatch):
+def test_session_events_drain_leg_holds_destination_less_records_on_routed_project(
+        tmp_path, monkeypatch):
     from tortoise import session_events_drain, store_sync
 
     _isolate_cli(monkeypatch, tmp_path)
@@ -1441,23 +1442,14 @@ def test_session_events_drain_leg_honors_project_routing(tmp_path, monkeypatch):
     (repo / ".tortoise.json").write_text(
         json.dumps({"org": ORG_A, "write_graph": G_A}), encoding="utf-8")
     monkeypatch.chdir(repo)
-    captured = {}
-
-    def fake_drain(transport, **kw):
-        captured["transport"] = transport
-        return {"status": "ok", "posts": 0, "consumed": 0}
-
-    monkeypatch.setattr(session_events_drain, "drain_session_events", fake_drain)
+    called = []
+    monkeypatch.setattr(
+        session_events_drain, "drain_session_events",
+        lambda *a, **k: called.append((a, k)) or {"status": "ok"})
     monkeypatch.setattr(store_sync, "run_worker", lambda **kw: {
         "ok": True, "errors": [], "files": [], "shipped": 0, "skipped": 0})
-    store_sync.run_sweep(spool=True, api_key="k",
-                         api_url="https://api.example.test",
-                         node="/nonexistent/node")
-    seen = []
-    monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen_capture(seen, []))
-    from tortoise.capture_spool import PostOutcome
-    outcome = captured["transport"]({"session_id": "s-evt", "harness": "pi",
-                                     "conversation": _turns("hi")})
-    assert isinstance(outcome, PostOutcome)
-    assert seen and seen[0]["headers"]["x-tortoise-org"] == ORG_A
-    assert seen[0]["headers"]["x-tortoise-write-graph"] == G_A
+    receipt = store_sync.run_sweep(
+        spool=True, api_key="k", api_url="https://api.example.test",
+        node="/nonexistent/node")
+    assert receipt["session_events"]["status"] == "held"
+    assert called == []

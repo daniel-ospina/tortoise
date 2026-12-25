@@ -12867,22 +12867,21 @@ def _cmd_session_drain(api_key: str | None, api_url: str | None,
             format_progress,
         )
 
-        _ev_org = (getattr(_routing, "org", None)
-                   if _routing is not None and not getattr(_routing, "read_only", False)
-                   else None)
-        _ev_graph = (getattr(_routing, "write_graph", None)
-                     if _routing is not None
-                     and not getattr(_routing, "read_only", False)
-                     and getattr(_routing, "write_graph_present", False)
-                     else None)
-        _ev_post = (_session_post(api_key, api_url, org_id=_ev_org,
-                                  graph_id=_ev_graph)
-                    if (_ev_org or _ev_graph)
-                    else _session_post(api_key, api_url))
-        events = drain_session_events(
-            _ev_post,
-            exclude_session_id=exclude_session_id,
-        )
+        if _routing is not None and (
+                getattr(_routing, "read_only", False)
+                or getattr(_routing, "org", None)
+                or getattr(_routing, "write_graph_present", False)):
+            # Session-events day-files are global across projects and carry no
+            # per-project destination: hold them on a routed project instead of
+            # filing another project's records under this project's target.
+            events = {"status": "held",
+                      "detail": ("session-events records are destination-less; "
+                                 "held on a project-routed drain")}
+        else:
+            events = drain_session_events(
+                _session_post(api_key, api_url),
+                exclude_session_id=exclude_session_id,
+            )
         # Print whenever ANYTHING is worth saying — including the states that
         # produce no progress at all (an unreadable day, an unwritable
         # dead-letter substrate, a cursor that could not be written, a record

@@ -437,6 +437,15 @@ def run_sweep(
                 lambda _payload: None, dry_run=True,
                 store=cursor_dir if cursor_dir is not None else default_cursor_dir(),
                 only_session_id=only_session_id)
+        elif _routing is not None and (
+                getattr(_routing, "read_only", False)
+                or getattr(_routing, "org", None)
+                or getattr(_routing, "write_graph_present", False)):
+            receipt["session_events"] = {
+                "status": "held",
+                "detail": ("session-events records are destination-less; "
+                           "held on a project-routed sweep"),
+            }
         elif not capture_consent_enabled():
             receipt["session_events"] = {
                 "status": "declined",
@@ -458,20 +467,7 @@ def run_sweep(
                 else:
                     from tortoise.__main__ import _session_post
 
-                    _ev_org = (getattr(_routing, "org", None)
-                               if _routing is not None
-                               and not getattr(_routing, "read_only", False)
-                               else None)
-                    _ev_graph = (getattr(_routing, "write_graph", None)
-                                 if _routing is not None
-                                 and not getattr(_routing, "read_only", False)
-                                 and getattr(_routing, "write_graph_present", False)
-                                 else None)
-                    transport = (
-                        _session_post(api_key, api_url or "",
-                                      org_id=_ev_org, graph_id=_ev_graph)
-                        if (_ev_org or _ev_graph)
-                        else _session_post(api_key, api_url or ""))
+                    transport = _session_post(api_key, api_url or "")
             if transport is not None:
                 summary_events = drain_session_events(
                     transport,
