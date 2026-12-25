@@ -2961,6 +2961,11 @@ def _unowned_followup_clauses(
         | _ENDPOINT_COMPLEMENT_PREPS
         | _NP_OBJECT_ONLY_VERBS
     )
+    np_obj_verbs = _NP_OBJECT_ONLY_VERBS | (
+        _TRANSITIVE_CONTEST_VERBS - _FOLLOWUP_RETRACTION_WORDS
+    )
+    rel_pronouns = frozenset({"who", "whom", "whose", "which"})
+    rel_contest_toks = _FOLLOWUP_NEGATIONS | _TRANSITIVE_CONTEST_VERBS | _FAST_VERB_CUES
 
     pure_aux_modals = frozenset({
         "is", "are", "was", "were", "be", "been", "being",
@@ -3109,6 +3114,23 @@ def _unowned_followup_clauses(
         norm_seg = raw_seg.casefold() if raw_seg.isascii() else _normalize_width_and_fold(raw_seg)
         return bool(_DROPPED_A_RE.search(norm_seg))
 
+    def _has_no_gap_tokens(
+        tok_idx: int,
+        toks: Sequence[str],
+        raw: str,
+        starts: Sequence[int],
+    ) -> bool:
+        if tok_idx + 1 >= len(toks):
+            return False
+        seg_start = starts[tok_idx]
+        seg_end = starts[tok_idx + 1]
+        if seg_start >= seg_end or seg_end > len(raw):
+            return False
+        raw_seg = raw[seg_start:seg_end]
+        norm_seg = raw_seg.casefold() if raw_seg.isascii() else _normalize_width_and_fold(raw_seg)
+        tok = toks[tok_idx]
+        return norm_seg.startswith(tok) and not norm_seg[len(tok):].strip()
+
     def _is_explicit_comp_that(
         np_s: int,
         toks: Sequence[str],
@@ -3133,6 +3155,10 @@ def _unowned_followup_clauses(
         "time", "day", "week", "month", "year", "quarter",
     })
 
+    def _is_ly_adverb(t: str) -> bool:
+        stem = t.rsplit("-", 1)[-1]
+        return len(stem) > 3 and stem.endswith("ly") and stem not in ly_non_advs
+
     def _is_adjunct_only_tail(
         toks: Sequence[str],
         start_i: int,
@@ -3144,15 +3170,13 @@ def _unowned_followup_clauses(
         if not tail or not any(t in _TEMPORAL_FREQ_CORE for t in tail):
             return False
         for off, t in enumerate(tail):
-            if t in _TEMPORAL_FREQ_ALL or (
-                len(t) > 3 and t.endswith("ly") and t not in ly_non_advs
-            ):
+            if t in _TEMPORAL_FREQ_ALL or _is_ly_adverb(t):
                 continue
             if (
                 t == "last"
                 and off + 1 < len(tail)
                 and tail[off + 1] in singular_time_units
-                and not _has_dropped_a_after(start_i + off, toks, raw, starts)
+                and _has_no_gap_tokens(start_i + off, toks, raw, starts)
             ):
                 continue
             return False
@@ -3175,11 +3199,21 @@ def _unowned_followup_clauses(
             if (
                 has_other_subj
                 and np_s > 0
-                and toks[np_s - 1] in _NP_OBJECT_ONLY_VERBS
+                and toks[np_s - 1] in np_obj_verbs
                 and not _is_explicit_comp_that(np_s, toks, raw, starts)
             ):
                 pred_i = ee + 1 if ee < len(toks) and toks[ee] in entity_head_nouns else ee
-                if not any(t in embedded_pred_starters for t in toks[pred_i:]):
+                scan_i = (
+                    before_idx + 1
+                    if (
+                        before_idx is not None
+                        and pred_i < len(toks)
+                        and toks[pred_i] in rel_pronouns
+                        and not any(t in rel_contest_toks for t in toks[pred_i:before_idx])
+                    )
+                    else pred_i
+                )
+                if not any(t in embedded_pred_starters for t in toks[scan_i:]):
                     continue
             return True
         return False
@@ -3209,11 +3243,7 @@ def _unowned_followup_clauses(
             vp_i = 0
             while vp_i < len(nxt_toks) and (
                 nxt_toks[vp_i] in pre_verb_advs
-                or (
-                    len(nxt_toks[vp_i]) > 3
-                    and nxt_toks[vp_i].endswith("ly")
-                    and nxt_toks[vp_i] not in ly_non_advs
-                )
+                or _is_ly_adverb(nxt_toks[vp_i])
             ):
                 vp_i += 1
             if vp_i < len(nxt_toks) and nxt_toks[vp_i] in embedded_pred_starters:
@@ -3263,7 +3293,7 @@ def _unowned_followup_clauses(
         Fail-closed structural boundary: clause-taking matrix verbs followed by any
         non-empty, non-adjunct tail conservatively veto rather than attempting to
         distinguish modifier/recipient PPs from irregular or capitalized finite verbs.
-        Strict NP-object verbs in ``_NP_OBJECT_ONLY_VERBS`` remain skipped unless an explicit
+        Strict NP-object verbs in ``np_obj_verbs`` remain skipped unless an explicit
         complementizer (``that <det>`` / ``that a``) appears.
         """
         for np_s, bare_s, ee in ep_np_spans:
@@ -3277,7 +3307,7 @@ def _unowned_followup_clauses(
             has_comp_that = explicit_comp_that or (
                 np_s > 0
                 and toks[np_s] == "that"
-                and toks[np_s - 1] not in _NP_OBJECT_ONLY_VERBS
+                and toks[np_s - 1] not in np_obj_verbs
             )
             if not has_comp_that:
                 continue
@@ -3291,8 +3321,34 @@ def _unowned_followup_clauses(
                 return bare_s
         return None
 
+    def _is_explicit_endpoint_denial(cl_text: str, cl_toks: Sequence[str]) -> bool:
+        """True when a subsequent clause explicitly denies containment of a prior endpoint."""
+        subj = (
+            _raw_token_seq(_DISCOURSE_STRIP_RE.sub("", cl_text).strip())
+            if _starts_with_opener(_normalize_width_and_fold(cl_text), _DISCOURSE_OPENERS)
+            else cl_toks
+        )
+        if len(subj) < 2 or not _followup_has_contest_signal(cl_text):
+            return False
+        if subj[0] in ("this", "that") and subj[1] in _GENERIC_PART_NOUNS:
+            return True
+        if subj[0] not in _PART_REF_ANAPHORA:
+            return False
+        if subj[0] in ("this", "that") and subj[1] not in anaph_subj_followers:
+            return False
+        tail = subj[1:]
+        if any(t in _GENERIC_PART_NOUNS for t in tail):
+            return True
+        return (
+            subj[0] == "it"
+            and bool(frozenset(tail) & _FOLLOWUP_NEGATIONS)
+            and bool(frozenset(tail) & _FAST_VERB_CUES)
+            and _has_object_anaphor(tail)
+        )
+
     eligible: list[tuple[int, str]] = []
     seen_other_subj = False
+    seen_other_had_ep = False
     for ci, cl in enumerate(clauses):
         cl_raw, cl_toks, cl_starts = _tokenise_with_spans(cl)
         if not cl_toks:
@@ -3333,9 +3389,11 @@ def _unowned_followup_clauses(
                 )
                 if not same_clause_other_owns and ep_governs:
                     seen_other_subj = False
+                    seen_other_had_ep = False
                 if seen_other_subj or same_clause_other_owns:
                     if same_clause_other_owns and not is_fronted:
                         seen_other_subj = True
+                        seen_other_had_ep = has_endpoint
                     continue
                 out_cl = (
                     cl_raw[cl_starts[embedded_anaph]:]
@@ -3350,15 +3408,20 @@ def _unowned_followup_clauses(
             )
             if ep_emb_start is not None:
                 seen_other_subj = False
+                seen_other_had_ep = False
                 eligible.append((ci, cl_raw[cl_starts[ep_emb_start]:]))
                 continue
             if other_subj_spans and not is_fronted:
                 seen_other_subj = True
+                seen_other_had_ep = has_endpoint
             continue
         anaph_idxs = _clause_anaphor_indices(cl_toks, ep_np_spans)
         first_a = anaph_idxs[0] if anaph_idxs else None
-        if has_endpoint and _endpoint_governs_clause(cl_toks, ep_np_spans, first_a):
+        if (has_endpoint and _endpoint_governs_clause(cl_toks, ep_np_spans, first_a)) or (
+            seen_other_subj and seen_other_had_ep and _is_explicit_endpoint_denial(cl, cl_toks)
+        ):
             seen_other_subj = False
+            seen_other_had_ep = False
         if seen_other_subj:
             continue
         eligible.append((ci, cl))
@@ -3556,8 +3619,15 @@ def _sentences_match_candidate_clause(
     cand_norm_set = frozenset(cand_norms)
     for sc, sd in sentences:
         eligible, total = _unowned_followup_clauses(sc, other_norms, endpoint_norms=cand_norms)
+        if not eligible:
+            continue
+        prior_clauses = _scoped_followup_clauses(sc)[0][: eligible[0][0]] if eligible[0][0] > 0 else ()
         saw_cand_header = False
-        saw_cand_clause = False
+        saw_cand_clause = any(
+            _contains_anchor_precomputed(_norm_ws_fold(pc), cn)
+            for pc in prior_clauses
+            for cn in cand_norms
+        )
         for ci, cl in eligible:
             cl_norm = _norm_ws_fold(cl)
             eff_sd = sd if ci == total - 1 else ""
