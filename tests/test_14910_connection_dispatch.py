@@ -11585,3 +11585,152 @@ class TestRound5ArchitecturalGuards:
             src="Basic", dst="SSO", predicate="hasPart",
             src_kind="product-strategy:product", dst_kind="product-strategy:feature",
         )["grounded"] is True
+
+    # ── Round 25 (structural VP coordination, exclusive more than, terminal too & modified free tails) ──
+
+    def test_round25_exclusive_more_than_coordinated_vp_and_modified_free_tails(self) -> None:
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import containment_proposal_grounding
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        basic_sso_ents = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "SSO", "kind": "product-strategy:feature"},
+        ]
+        banks_ents = [
+            *basic_sso_ents,
+            {"name": "Banks", "kind": "product-strategy:customerSegment"},
+        ]
+        banks_payroll_ents = [
+            *banks_ents,
+            {"name": "Payroll", "kind": "product-strategy:feature"},
+        ]
+        banks_tags = (["SSO", "Banks"], ["Basic", "Banks"], [])
+        sec_intro = "Basic includes a Security Key."
+        sec_ents = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "Security Key", "kind": "product-strategy:feature"},
+        ]
+        sec_tags = ([], ["Basic"], ["Security Key"])
+
+        def _assert_vetoed(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            container: str = "Basic",
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": [container, part]}]
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (follow, out_src["decisions"])
+            if len(ents) > 2:
+                assert [p for p in self._choice_prompts(m_src.prompts) if f"Element (potential part): {part}" in p] == [], follow
+
+            for tags in tag_sets:
+                m_it = self._rec_model()
+                b_it = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (follow, tags, out_it["decisions"])
+                if len(ents) > 2:
+                    assert [p for p in self._choice_prompts(m_it.prompts) if f"Element (potential part): {part}" in p] == [], (follow, tags)
+                assert containment_proposal_grounding(
+                    b_it, src=container, dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is False, (follow, tags)
+                _gb, receipt = _ground_model_containment_proposals(
+                    {**b_it, "relations": [{"src": container, "dst": part, "predicate": "hasPart"}]},
+                )
+                assert receipt.get("containment_kept", 0) == 0, (follow, tags, receipt)
+                assert receipt.get("containment_refused", 0) >= 1, (follow, tags, receipt)
+
+        def _assert_kept(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": ["Basic", part]}]
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+            )
+            assert _edges(out_src) == {("Basic", part)}, (follow, out_src["decisions"])
+            for tags in tag_sets:
+                b_kp = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                assert containment_proposal_grounding(
+                    b_kp, src="Basic", dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is True, (follow, tags)
+                assert _edges(dispatch_connections(b_kp)) == {("Basic", part)}, (follow, tags)
+                _gb, k_rec = _ground_model_containment_proposals(
+                    {**b_kp, "relations": [{"src": "Basic", "dst": part, "predicate": "hasPart"}]},
+                )
+                assert k_rec.get("containment_kept", 0) == 1, (follow, tags, k_rec)
+
+        # 1. R24 P1 #1 + R24 survivor: exclusive "nothing more/else/further than/except".
+        for follow in (
+            "Nothing more than support is included in Basic.",
+            "Basic includes nothing more than support.",
+            "Basic includes nothing else except support.",
+            "Basic includes nothing further than support.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+            _assert_vetoed(sec_ents, sec_intro, follow, sec_tags, part="Security Key")
+
+        _assert_kept(basic_sso_ents, intro, "Nothing further is included in Basic.", (["Basic"], []))
+
+        # 2. R24 P1 #2 & P1 #4 + R24 survivor: structural VP coordination across homographs and irregulars.
+        for follow in (
+            "Banks confirmed that Basic plans ahead and excludes it.",
+            "Banks confirmed that Basic plan hit capacity and excludes it.",
+            "Banks confirmed that Basic plan shut down and excludes it.",
+            "Banks confirmed that Basic plan split and excludes it.",
+            "Banks confirmed that Basic ran and excludes it.",
+            "Banks confirmed that Basic plan hit capacity and it does not come with one.",
+        ):
+            _assert_vetoed(banks_ents, intro, follow, banks_tags)
+
+        # 3. R24 P1 #3 & P1 #5: terminal "too" and modified "free" + temporal/additive tails.
+        for follow in (
+            "Basic does not include one too.",
+            "Basic does not include one completely free either.",
+            "Basic does not include one entirely free anymore.",
+            "Basic does not include one free right now.",
+        ):
+            _assert_vetoed(sec_ents, sec_intro, follow, sec_tags, part="Security Key")
+        _assert_kept(
+            basic_sso_ents, intro,
+            "Basic is available and it does not have one completely free seat.",
+            (["Basic"], []),
+        )
+
+        # 4. R24 P2 #6 + R24 survivor: past-participle modifiers, plural tiers, and intervening third-party isolation.
+        for keep_follow in (
+            "Banks reviewed that Basic plan sold in Canada and it is not included.",
+            "Banks mention that Basic tiers twice and it is not included.",
+        ):
+            _assert_kept(banks_ents, intro, keep_follow, banks_tags)
+
+        _assert_kept(
+            banks_payroll_ents, intro,
+            "Banks reviewed that Basic plan sold in Canada, Payroll is separate and excludes it.",
+            (["SSO", "Banks", "Payroll"], ["Basic", "Banks", "Payroll"], []),
+        )

@@ -2386,7 +2386,7 @@ def _nothing_is_benign(tok_seq: Sequence[str], ti: int) -> bool:
     if ti > 0 and tok_seq[ti - 1] in _ENTITLEMENT_COST_VERBS:
         return True
     if ti + 1 < len(tok_seq) and tok_seq[ti + 1] in _NOTHING_ADDITIVE_MODS:
-        return True
+        return not (ti + 2 < len(tok_seq) and tok_seq[ti + 2] in ("than", "except", "but"))
     return list(tok_seq[ti + 1 : ti + 3]) == ["to", "do"]
 
 
@@ -2443,16 +2443,21 @@ def _has_object_anaphor(tok_seq: Sequence[str]) -> bool:
         while k < n and (tok_seq[k].endswith("ly") or tok_seq[k] in _OBJ_ANAPHOR_MOD_PREF):
             k += 1
         if k == n:
-            if k > ti + 1 and tok_seq[k - 1].endswith("ly"):
+            if k > ti + 1 and (tok_seq[k - 1].endswith("ly") or tok_seq[k - 1] in allowed_next):
                 return True
         else:
             tail_tok = tok_seq[k]
             if tail_tok in allowed_next:
                 return True
-            if tail_tok == "free" and (
-                k + 1 == n or tok_seq[k + 1] in _ENDPOINT_COMPLEMENT_PREPS
-            ):
-                return True
+            if tail_tok == "free":
+                m = k + 1
+                while m < n and (tok_seq[m].endswith("ly") or tok_seq[m] in _OBJ_ANAPHOR_MOD_PREF):
+                    m += 1
+                if m == n:
+                    if m == k + 1 or tok_seq[m - 1].endswith("ly") or tok_seq[m - 1] in _OBJ_ANAPHOR_BARE_NEXT:
+                        return True
+                elif tok_seq[m] in _OBJ_ANAPHOR_BARE_NEXT:
+                    return True
     return False
 
 
@@ -2731,17 +2736,6 @@ def _unowned_followup_clauses(
             "suites", "platforms", "lineups", "stacks", "cores",
         })
     )
-    irregular_past_verbs = frozenset({
-        "went", "grew", "sold", "ran", "came", "became", "kept", "held",
-        "left", "lost", "made", "met", "fell", "broke", "built", "sent",
-        "paid", "gave", "took", "saw", "knew", "told", "wrote", "spoke",
-        "chose", "rose", "began", "spent", "won", "led", "found", "brought",
-        "bought", "caught", "taught", "thought", "meant", "felt", "dealt",
-        "shrank", "sank", "drew", "drove", "flew", "threw", "stood", "sat",
-        "forgave", "forgot", "froze", "stole", "woke", "rode", "blew",
-        "shook", "wore", "tore", "fed", "hid", "slid", "hung", "dug",
-        "stuck", "struck", "swung",
-    })
     det_np_followers = (
         entity_head_nouns
         | _EMBEDDED_SUBJECT_AUX
@@ -2854,33 +2848,35 @@ def _unowned_followup_clauses(
             for np_s, _bs, ee in ep_np_spans
         )
 
-    comp_non_pred = (
-        _ENDPOINT_COMPLEMENT_PREPS
-        | _SUBJECT_LEAD_DETS
-        | _PART_REF_ANAPHORA
-        | frozenset({
-            "before", "after", "when", "while", "because", "since",
-            "if", "unless", "until", "as", "than", "about", "like",
-        })
-    )
-    pre_verb_advs = frozenset({
-        "still", "now", "already", "also", "always", "often",
-        "even", "just", "ever", "seldom", "soon", "sometimes",
-    })
-    non_verb_s_words = frozenset({
-        "yes", "thus", "plus", "less", "perhaps", "besides",
-        "nowadays", "afterwards",
-    })
+    def _has_following_coordinated_denial(ci: int) -> bool:
+        """True when a following clause (before another third-party entity) is a subjectless VP or active object-anaphor denial."""
+        for cj in range(ci + 1, len(clauses)):
+            nxt_cl = clauses[cj]
+            nxt_norm = _norm_ws_fold(nxt_cl)
+            if any(_contains_anchor_precomputed(nxt_norm, on) for on in other_norms):
+                return False
+            nxt_toks = _raw_token_seq(nxt_cl)
+            if not nxt_toks:
+                continue
+            if nxt_toks[0] in embedded_pred_starters:
+                return True
+            if _has_object_anaphor(nxt_toks) and (
+                _followup_has_contest_signal(nxt_cl)
+                or bool(frozenset(nxt_toks) & _FOLLOWUP_NEGATIONS)
+                or _has_negative_nothing(nxt_toks)
+            ):
+                return True
+        return False
 
     def _embedded_endpoint_subject_start(
-        toks: Sequence[str], ep_np_spans: Sequence[tuple[int, int, int]],
+        toks: Sequence[str],
+        ep_np_spans: Sequence[tuple[int, int, int]],
+        ci: int,
     ) -> int | None:
         for np_s, bare_s, ee in ep_np_spans:
             if np_s > 0 and toks[np_s - 1] in _ENDPOINT_COMPLEMENT_PREPS:
                 continue
             pred_i = ee + 1 if ee < len(toks) and toks[ee] in entity_head_nouns else ee
-            if pred_i >= len(toks):
-                continue
             if _has_pred_starter_after(toks, pred_i):
                 return bare_s
             has_comp_that = (
@@ -2888,28 +2884,7 @@ def _unowned_followup_clauses(
                 and toks[np_s] == "that"
                 and toks[np_s - 1] not in non_comp_prev
             )
-            if not has_comp_that:
-                continue
-            k = pred_i
-            while k < len(toks) and (toks[k] in pre_verb_advs or toks[k].endswith("ly")):
-                k += 1
-            if k >= len(toks):
-                continue
-            w = toks[k]
-            if w in comp_non_pred:
-                continue
-            if k + 1 < len(toks) and toks[k + 1] == "ago":
-                continue
-            if (
-                w in irregular_past_verbs
-                or (
-                    len(w) >= 3
-                    and w.endswith("s")
-                    and not w.endswith(("ss", "us", "is", "as", "ous"))
-                    and w not in non_verb_s_words
-                )
-                or (len(w) >= 4 and w.endswith("ed"))
-            ):
+            if has_comp_that and ee < len(toks) and _has_following_coordinated_denial(ci):
                 return bare_s
         return None
 
@@ -2964,7 +2939,7 @@ def _unowned_followup_clauses(
                 eligible.append((ci, out_cl))
                 continue
             ep_emb_start = (
-                _embedded_endpoint_subject_start(cl_toks, ep_np_spans)
+                _embedded_endpoint_subject_start(cl_toks, ep_np_spans, ci)
                 if has_endpoint else None
             )
             if ep_emb_start is not None:
