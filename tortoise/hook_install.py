@@ -5990,9 +5990,10 @@ def _shell_path_pattern_can_match_script(
                     if (
                         t_seg.startswith(".")
                         and not p_seg.startswith((".", "'", '"', "\\"))
-                        # An extglob alternative can explicitly start with a dot
-                        # (`@(.cursor)`); let the extglob-aware matcher decide.
+                        # An extglob alternative (`@(.cursor)`) or bracket
+                        # class (`[.]cursor`) can explicitly start with a dot.
                         and not _segment_has_extglob(p_seg)
+                        and not _segment_explicit_leading_dot(p_seg)
                     ):
                         matched = False
                         break
@@ -6050,7 +6051,9 @@ def _shell_path_pattern_can_match_script(
                 else None
             )
             seg_allows_dot = (
-                seg.startswith((".", "'", '"', "\\")) or _segment_has_extglob(seg)
+                seg.startswith((".", "'", '"', "\\"))
+                or _segment_has_extglob(seg)
+                or _segment_explicit_leading_dot(seg)
             )
             for d in cur_dirs:
                 if not seg_has_glob:
@@ -6243,6 +6246,25 @@ def _shell_path_pattern_can_match_script(
             if _parent_glob_matches(p_norm, norm_targets):
                 return True
     return False
+def _segment_explicit_leading_dot(seg: str) -> bool:
+    """True when ``seg`` can explicitly match a leading dot."""
+    if seg.startswith((".", "'", '"', "\\")) or _segment_has_extglob(seg):
+        return True
+    if seg.startswith("["):
+        i = 1
+        negated = False
+        if i < len(seg) and seg[i] in "!^":
+            negated = True
+            i += 1
+        first = seg[i] if i < len(seg) else ""
+        if first == "]":
+            first = seg[i + 1] if i + 1 < len(seg) else ""
+        if negated:
+            return False
+        return first == "."
+    return False
+
+
 def _segment_has_extglob(seg: str) -> bool:
     """True when a path segment uses an extglob atom (`@(...)`, `+(...)`, …)."""
     return any(op + "(" in seg for op in "@+?!*")
@@ -8521,9 +8543,13 @@ def _has_dynamic_shell_script_ref(
             if decoded_all != stdin_src and _ansic_has_script_evidence(decoded_all):
                 return True
     # Command/process substitution can reassemble the script path across
-    # quoted words (`bash "$(printf '%s%s' "$HOME/.cursor/hooks/tortoise-" session-end.sh)"`).
+    # quoted words and adjacent substitutions. Check both each substitution's
+    # own fragments and the combined command+substitution fragment pool.
     for text in expanded_cmds:
-        for sub_text in _command_substitution_texts(text):
+        subs = _command_substitution_texts(text)
+        if not subs:
+            continue
+        for sub_text in subs:
             _sub_words = _shell_split_fragments(sub_text)
             for _joined in (
                 sub_text,
@@ -8533,6 +8559,19 @@ def _has_dynamic_shell_script_ref(
             ):
                 if _ansic_has_script_evidence(_joined):
                     return True
+        _name_cmp = spec.name.casefold() if fs_case_insensitive else spec.name
+        _name_windows = {
+            _name_cmp[i:i + 8] for i in range(max(0, len(_name_cmp) - 7))
+        }
+        _pool_frags = [
+            *_shell_split_fragments(text),
+            *[w for s in subs for w in _shell_split_fragments(s)],
+            text,
+        ]
+        for _frag in _pool_frags:
+            _frag_cmp = _frag.casefold() if fs_case_insensitive else _frag
+            if any(_w in _frag_cmp for _w in _name_windows):
+                return True
     # External symlink aliases invoked in executable position via PATH
     # (e.g. ``PATH="$HOME:/usr/bin" exec wrapper.sh`` where
     # ``wrapper.sh -> ~/.cursor/hooks/tortoise-session-end.sh``).
@@ -8958,6 +8997,11 @@ def _is_symlink_to_owned_script(
         lst = os.lstat(cand_path)
     except (OSError, UnicodeEncodeError, ValueError):
         return False
+    if our_lstat is not None and (
+        (lst.st_dev, lst.st_ino) == (our_lstat.st_dev, our_lstat.st_ino)
+    ):
+        # Hard link of (or symlink to) the owned script under another basename.
+        return True
     if not stat.S_ISLNK(lst.st_mode):
         return False
     if our_lstat is not None:
@@ -10808,6 +10852,21 @@ def _secondary_companion_findings(
                     "wrong_case", "duplicate", "unreadable",
                 )
             if not has_sec_reg and sec_state != "symlink":
+                # A registration-less root can still carry a corrupt target
+                # lock that removal refuses.
+                if os.path.lexists(
+                    sec_root / COMPANION_TARGET_LOCK_NAME
+                ):
+                    _sec_tlock, _sec_tlock_err = (
+                        _resolve_companion_target_lock_path(
+                            sec_root, create=False,
+                        )
+                    )
+                    if _sec_tlock_err is not None:
+                        findings.append(Finding(
+                            "not-a-regular-file", _sec_tlock_err,
+                            blocking=True, source="companion",
+                        ))
                 continue
         has_sec_lock = os.path.lexists(sec_root / COMPANION_TARGET_LOCK_NAME)
         if has_sec_reg or has_sec_lock:
@@ -10881,13 +10940,16 @@ def _companion_settings_findings(
     assert companion is not None
     comp_path = companion.registration_path(companion_root)
     findings: list[Finding] = []
-    _tlock_path, _tlock_err = _resolve_companion_target_lock_path(
-        companion_root, create=False,
-    )
-    if _tlock_err is not None:
-        findings.append(Finding(
-            "not-a-regular-file", _tlock_err, blocking=True, source="companion",
-        ))
+    if os.path.lexists(
+        companion_root / COMPANION_TARGET_LOCK_NAME
+    ) or os.path.lexists(comp_path):
+        _tlock_path, _tlock_err = _resolve_companion_target_lock_path(
+            companion_root, create=False,
+        )
+        if _tlock_err is not None:
+            findings.append(Finding(
+                "not-a-regular-file", _tlock_err, blocking=True, source="companion",
+            ))
     overlap_home = (
         home if home is not None else _real_home_for_companion_root(layout, root)
     )

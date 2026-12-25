@@ -5951,6 +5951,13 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         ("procsub-reassembly",
          "bash <(printf '%s%s' '$HOME/.cursor/hooks/tortoise-' session-end.sh)",
          None),
+        ("cmdsub-adjacent",
+         "bash -c \"$(printf %s '$HOME/.cursor/hooks/tortoise-')"
+         "$(printf %s session-end.sh)\"", None),
+        ("cmdsub-literal-suffix",
+         "exec \"$(echo '$HOME/.cursor/hooks/tortoise-session-en')d.sh\"", None),
+        ("bracket-dot-parent",
+         "exec ~/[.]cursor/hooks/tortoise-session-end.sh", None),
         ("find-pipe-xargs",
          "find ~/.cursor/hooks -type f -name tortoise-session-end.sh | xargs sh",
          None),
@@ -8404,6 +8411,43 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
     assert not dry_tl.ok, dry_tl
     assert not remove_capture("cursor", home=h_tl, include_inject=True).ok
     tlock_tl.unlink()
+
+    # Hard-link alias of the managed script under another basename is ours.
+    h_hl2 = tmp_path / "r12-hardlink-script-alias"
+    h_hl2.mkdir()
+    monkeypatch.setenv("HOME", str(h_hl2))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_hl2).ok
+    os.link(
+        h_hl2 / ".cursor" / "hooks" / "tortoise-session-end.sh",
+        h_hl2 / ".cursor" / "hooks" / "audit-hard.sh",
+    )
+    assert hook_install._classify_companion_handler_command(
+        "exec ~/.cursor/hooks/audit-hard.sh",
+        hook_install._companion_spec_command(
+            layout, end_spec, h_hl2 / ".cursor"),
+        end_spec,
+        layout,
+        h_hl2 / ".cursor",
+        source_dir=h_hl2 / ".grok" / "hooks",
+    ) == "ambiguous"
+
+    # A corrupt target lock in a registration-less secondary root is surfaced
+    # by detect like removal refuses it.
+    h_tl2 = tmp_path / "r12-secondary-bad-lock"
+    h_tl2.mkdir()
+    monkeypatch.setenv("HOME", str(h_tl2))
+    monkeypatch.setenv("GROK_HOME", str(h_tl2 / "custom"))
+    assert install_capture("cursor", home=h_tl2).ok
+    tlock_tl2 = h_tl2 / ".grok" / hook_install.COMPANION_TARGET_LOCK_NAME
+    tlock_tl2.parent.mkdir(parents=True, exist_ok=True)
+    tlock_tl2.symlink_to(h_tl2 / "nope")
+    assert any(
+        f.blocking and f.source == "companion"
+        for f in hook_install.detect_install(h_tl2 / ".cursor", "cursor", home=h_tl2)
+    )
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    tlock_tl2.unlink()
 
     # Round-10 #1 (P1): case-variant GROK_HOME must deduplicate lock keys
     # instead of self-deadlocking on case-insensitive macOS filesystems.
