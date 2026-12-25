@@ -1,5 +1,5 @@
 -- ============================================================================
--- Migration 20261224030000: Bounded entity-name lookup indexes + hardened
+-- Migration 20261225010000: Bounded entity-name lookup indexes + hardened
 -- SECURITY DEFINER Object/Subject lookup RPCs (#17300)
 -- ----------------------------------------------------------------------------
 -- WHY THIS MIGRATION EXISTS

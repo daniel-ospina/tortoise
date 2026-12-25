@@ -587,7 +587,7 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # (`CREATE INDEX IF NOT EXISTS` + `CREATE OR REPLACE FUNCTION` +
     # `REVOKE`/`GRANT`), creates no table (`creates=None`).
     (REPO_ROOT / "supabase" / "migrations"
-     / "20261224030000_record_entity_name_lookup_indexes.sql", None),
+     / "20261225010000_record_entity_name_lookup_indexes.sql", None),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in
