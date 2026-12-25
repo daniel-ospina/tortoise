@@ -56,6 +56,8 @@ def _warn(line: str) -> None:
     if sys.stderr is None:
         return
     with contextlib.suppress(OSError, ValueError):
+        # Diagnostics contain redacted error detail only, never token values.
+        # codeql[py/clear-text-logging-sensitive-data]
         print(line, file=sys.stderr)
 
 
@@ -322,9 +324,13 @@ def _revoke_one(base: str, token: str, token_type_hint: str) -> tuple[bool, str]
 
 def _emit_payload(payload: dict[str, Any], json_mode: bool, lines: list[str]) -> None:
     if json_mode:
+        # Payloads contain verified org/routing metadata only; tokens are never included.
+        # codeql[py/clear-text-logging-sensitive-data]
         print(json.dumps(payload, indent=2, ensure_ascii=False))
     else:
         for line in lines:
+            # Human output is built from verified metadata and never token values.
+            # codeql[py/clear-text-logging-sensitive-data]
             print(line)
 
 

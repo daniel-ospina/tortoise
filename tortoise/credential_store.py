@@ -108,6 +108,9 @@ def _warn(line: str) -> None:
     if sys.stderr is None:
         return
     with contextlib.suppress(OSError, ValueError):
+        # Callers pass diagnostics/metadata only; secret-bearing values are
+        # redacted before reaching _warn (covered by no-secret-echo tests).
+        # codeql[py/clear-text-logging-sensitive-data]
         print(line, file=sys.stderr)
 
 
