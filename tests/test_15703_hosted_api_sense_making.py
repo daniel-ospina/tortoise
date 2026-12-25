@@ -2620,7 +2620,13 @@ def test_mitigate_r9_neutral_predicates_legacy_dir_nonstring_and_padded_dir(sens
         op_rel_mt = sdk._create_operator("coherence", c, [d, e], label="related", direction="->")["id"]
         # R9-F1: single-pair 'transacts' operator with direction='->' (for omitted-label resolution)
         op_tx_st = sdk._create_operator("coherence", d, [e], label="transacts", direction="->")["id"]
+        # R9-F1: stored operator whose neutral semantics label is a case variant
+        op_tx_case = sdk._create_operator("coherence", b, [c], label="transacts", direction="->")["id"]
         g = sdk._get_proj().g
+        g.query(
+            "MATCH (op:Point {id:$oid}) SET op.label = 'Transacts'",
+            params={"oid": op_tx_case},
+        )
         # R9-F2: multi-target coherence operator with stored legacy 'bidirectional'
         op_bidi_mt = sdk._create_operator(
             "coherence", e, [f, h], direction="bidirectional"
@@ -2648,7 +2654,14 @@ def test_mitigate_r9_neutral_predicates_legacy_dir_nonstring_and_padded_dir(sens
         sdk.close()
 
     # R9-F1: fresh pair with neutral predicates across mechanisms -> 422, zero operators created
-    for mech, lbl in (("coherence", "transacts"), ("IMPL", "transacts"), ("coherence", "funds")):
+    for mech, lbl in (
+        ("coherence", "transacts"),
+        ("IMPL", "transacts"),
+        ("coherence", "funds"),
+        ("coherence", "Transacts"),
+        ("coherence", "TRANSACTS"),
+        ("coherence", " transacts "),
+    ):
         resp = client.post(
             "/v1/relations/mitigate",
             json={
@@ -2701,6 +2714,14 @@ def test_mitigate_r9_neutral_predicates_legacy_dir_nonstring_and_padded_dir(sens
     )
     assert r_tx_omit.status_code == 422, r_tx_omit.text
     assert "neutral" in r_tx_omit.text.lower()
+
+    # R9-F1: stored case-variant neutral predicate on /v1/relations/candidates -> 422
+    r_c_tx_case = client.post(
+        "/v1/relations/candidates",
+        json={"from_id": b, "to_id": c, "target_operator_id": op_tx_case},
+    )
+    assert r_c_tx_case.status_code == 422, r_c_tx_case.text
+    assert "neutral predicate" in r_c_tx_case.text.lower()
 
     # R9-F2: legacy 'bidirectional' multi-target coherence preserves (True, True) as '<->'
     r_bidi = client.post(

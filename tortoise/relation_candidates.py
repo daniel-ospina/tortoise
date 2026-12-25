@@ -17,7 +17,6 @@ from .live import _terminal_excluded, direction_flows
 from .pack_registry import CORE_ALIASED_KINDS, SEMANTICS_DIRECTIONS, bare_edge_refusal
 from .relation_guards import (
     PLAN_AMBIGUOUS,
-    canonical_predicate,
     declared_write_plan,
     orient_declared_pair,
     relation_pair_verdict,
@@ -25,6 +24,7 @@ from .relation_guards import (
 from .relation_write import (
     RELATION_DIRECT,
     RELATION_STRUCTURAL,
+    _canonical_label_for_direction,
     _declared_direction_for,
     _direction_for,
 )
@@ -410,7 +410,7 @@ def _edge_mitigation_candidates(
             f"Operator {target_operator_id!r} has neutral direction '-' and does not propagate confidence; it cannot be mitigated."
         )
     op_label_text = str(op_label or "")
-    op_label_canon = canonical_predicate(op_label_text) or op_label_text
+    op_label_canon = _canonical_label_for_direction(op_label_text)
     if op_label_canon:
         op_decl_dir = _declared_direction_for(op_label_canon) or SEMANTICS_DIRECTIONS.get(
             op_label_canon

@@ -39,7 +39,11 @@ from .read_stages import mark as _mark_read_stage
 from .read_stages import note_exception as _note_read_exception
 from .relation_candidates import legal_relation_candidates, suggest_relation
 from .relation_guards import canonical_predicate, declared_write_plan
-from .relation_write import _declared_direction_for, _direction_for
+from .relation_write import (
+    _canonical_label_for_direction,
+    _declared_direction_for,
+    _direction_for,
+)
 from .sense_making import (
     PromotionAuthorityPolicy,
     ReadVisibilityPolicy,
@@ -2748,12 +2752,12 @@ async def post_relations_mitigate(
         def _canonical_mitigate_label(raw: Any) -> str | None:
             if raw is None:
                 return None
-            text = str(raw)
+            text = _canonical_label_for_direction(raw)
             if text == "":
                 return ""
             if sdk._is_serves_operator(text, None):
                 return "serves"
-            return canonical_predicate(text) or text
+            return text
 
         from .pack_registry import SEMANTICS_DIRECTIONS, SEMANTICS_MECHANISMS
 

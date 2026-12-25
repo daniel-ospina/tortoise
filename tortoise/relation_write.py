@@ -786,6 +786,36 @@ def _declared_meaning_for(predicate: str, registry: object = None) -> str | None
     return None
 
 
+def _canonical_label_for_direction(raw: object) -> str:
+    """Canonical spelling of a label for direction/neutrality lookups.
+
+    Declared pack predicates fold through ``canonical_predicate``; the closed
+    Layer-2 semantics vocabulary (e.g. ``transacts``, which has no pack row)
+    folds case-insensitively against ``SEMANTICS_DIRECTIONS`` and
+    ``SEMANTICS_TRANSITION`` too, so a case/whitespace variant cannot bypass a
+    neutral-direction ruling.
+    """
+    text = str(raw) if raw is not None else ""
+    stripped = text.strip()
+    if not stripped:
+        return text
+    from .relation_guards import canonical_predicate
+
+    canon = canonical_predicate(stripped)
+    if canon is not None:
+        return canon
+    from .pack_registry import SEMANTICS_DIRECTIONS, SEMANTICS_TRANSITION
+
+    folded = stripped.casefold()
+    for key in SEMANTICS_DIRECTIONS:
+        if key.casefold() == folded:
+            return key
+    for key, meaning in SEMANTICS_TRANSITION.items():
+        if key.casefold() == folded:
+            return meaning
+    return text
+
+
 def _declared_direction_for(predicate: str, registry: object = None) -> str | None:
     """The DIRECTION the pack relation for ``predicate`` RECORDS, else ``None``.
 
