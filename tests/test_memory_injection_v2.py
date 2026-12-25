@@ -383,3 +383,136 @@ def test_generic_meta_word_relevance_gate_blocks_offtopic_collisions() -> None:
         content_text="Active product goal decision",
     )
     assert matched_meta is True
+
+
+def test_17309_hybrid_semantic_entity_scoring_and_title_coverage() -> None:
+    """#17309 breadth tests:
+    1. Paraphrased prompts with 0 lexical overlap admit :Event/:Object via dense cosine >= 0.58;
+    2. Hard near-miss negatives with low measured dense cosine (< 0.42) are rejected across
+       :Event, :Object, and :Point while un-embedded rows (`scores.vector is None`) stay eligible;
+    3. Single-specific-token :Object carve-out enforces >= 50% title coverage so concise standards
+       ('privacy model') pass while multi-word meta titles ('the storage architecture decision record',
+       'first Goal prompt') stop leaking onto unrelated prompts;
+    4. `run_volunteer_pipeline` runs hybrid search (`_disable_structural=True`, shared `_query_vec_cache`,
+       NOT `_lexical_only=True`) across Point/Object/Event legs when using `_tortoise_fts_query`."""
+    from types import SimpleNamespace
+
+    from tortoise.volunteer import (
+        _entity_matches_window,
+        _point_matches_window,
+        _significant_tokens,
+        run_volunteer_pipeline,
+    )
+
+    # 1. Paraphrase recall (0 shared tokens) via dense vector cosine >= 0.58
+    q_zdr_para = "Can we send customer text to an LLM endpoint that keeps prompt logs for model training?"
+    e_zdr = "Enforce strict OpenRouter zero-data-retention routing and subprocessor DPA listing"
+    matched_zdr, _, _ = _entity_matches_window(
+        {"id": "ev_zdr", "content": e_zdr, "match_source": "vector", "scores": {"vector": 0.67}},
+        window_tokens=_significant_tokens(q_zdr_para),
+        entity_tokens=_significant_tokens(f"{e_zdr} decision"),
+        window_lower=q_zdr_para.lower(),
+        content_text=e_zdr,
+        entity_type="event",
+    )
+    assert matched_zdr is True
+
+    # 2. Hard near-miss negatives rejected when hybrid search measured low cosine (< 0.42)
+    q_chmod = "How do I set Linux file permissions with chmod 600 on an SSH private key?"
+    e_perm = "Unify permissions and API keys around Data sources, Permissions, and Access presets"
+    matched_chmod_low_vec, _, _ = _entity_matches_window(
+        {"id": "ev_perm", "content": e_perm, "match_source": "rrf", "scores": {"fts": 0.8, "vector": 0.24}},
+        window_tokens=_significant_tokens(q_chmod),
+        entity_tokens=_significant_tokens(f"{e_perm} decision"),
+        window_lower=q_chmod.lower(),
+        content_text=e_perm,
+        entity_type="event",
+    )
+    assert matched_chmod_low_vec is False
+
+    # Same entity on an un-embedded row (`vector: None`) on a genuine permissions turn stays eligible
+    q_perm_real = "How should workspace permissions and API keys be unified?"
+    matched_unembedded, _, _ = _entity_matches_window(
+        {"id": "ev_perm", "content": e_perm, "match_source": "fts", "scores": {"fts": 0.8, "vector": None}},
+        window_tokens=_significant_tokens(q_perm_real),
+        entity_tokens=_significant_tokens(f"{e_perm} decision"),
+        window_lower=q_perm_real.lower(),
+        content_text=e_perm,
+        entity_type="event",
+    )
+    assert matched_unembedded is True
+
+    # Low cosine rejects hard near-miss on :Point too (Postgres pagination vs pgvector)
+    q_pg = "Write a Postgres SQL query and composite index for keyset pagination over an orders table."
+    p_pgv = "Embedding vectors are stored and indexed canonically in Postgres pgvector with FalkorDB cache"
+    assert _point_matches_window(
+        {"id": "pt_pgv", "match_source": "rrf", "scores": {"fts": 0.7, "vector": 0.28}},
+        window_tokens=_significant_tokens(q_pg),
+        content_tokens=_significant_tokens(p_pgv),
+        nand_tokens=set(),
+        window_lower=q_pg.lower(),
+        content_text=p_pgv,
+        is_dispute=False,
+    ) is False
+
+    # 3. Title-coverage invariant on single-specific-token :Object carve-out
+    # 'privacy model' (2 tokens, 1 matched = 50%) MUST still match:
+    q_priv = "What are our privacy and OpenRouter ZDR routing requirements in production?"
+    matched_priv, _, _ = _entity_matches_window(
+        {"id": "obj_priv", "content": "privacy model"},
+        window_tokens=_significant_tokens(q_priv),
+        entity_tokens=_significant_tokens("privacy model standard"),
+        window_lower=q_priv.lower(),
+        content_text="privacy model",
+        entity_type="object",
+    )
+    assert matched_priv is True
+
+    # 'the storage architecture decision record' (4 tokens, only 'storage' matched = 25%) MUST NOT leak
+    # onto a permissions storage prompt:
+    q_perm_store = "I am about to implement per-node ACL edges and organization-scoped permission storage in Tortoise."
+    matched_adr_leak, _, _ = _entity_matches_window(
+        {"id": "obj_storage_adr", "content": "the storage architecture decision record"},
+        window_tokens=_significant_tokens(q_perm_store),
+        entity_tokens=_significant_tokens("the storage architecture decision record decision"),
+        window_lower=q_perm_store.lower(),
+        content_text="the storage architecture decision record",
+        entity_type="object",
+    )
+    assert matched_adr_leak is False
+
+    # 'first Goal prompt' (3 tokens, only 'prompt' matched = 33%) MUST NOT leak onto ZDR prompt-retention turn:
+    matched_noise_prompt, _, _ = _entity_matches_window(
+        {"id": "obj_noise_prompt", "content": "first Goal prompt"},
+        window_tokens=_significant_tokens(q_zdr_para),
+        entity_tokens=_significant_tokens("first Goal prompt goal"),
+        window_lower=q_zdr_para.lower(),
+        content_text="first Goal prompt",
+        entity_type="object",
+    )
+    assert matched_noise_prompt is False
+
+    # 4. Pipeline passes shared `_query_vec_cache` and `_disable_structural=True` (NOT `_lexical_only=True`)
+    # to `:Object` and `:Event` legs when invoked with `_tortoise_fts_query`.
+    seen_calls: list[dict] = []
+
+    def _tortoise_fts_query(query, **kw):
+        seen_calls.append({"query": query, "entity_type": kw.get("entity_type"), "kw": dict(kw)})
+        return []
+
+    fake_proj = SimpleNamespace(_is_embedded=True, g=None)
+    run_volunteer_pipeline(
+        fake_proj,
+        [{"role": "user", "content": "What are our ZDR customer prompt retention requirements?"}],
+        _search_fn=_tortoise_fts_query,
+    )
+    by_etype = {c["entity_type"]: c["kw"] for c in seen_calls}
+    assert {"point", "object", "event"} <= set(by_etype)
+    assert "_lexical_only" not in by_etype["object"]
+    assert "_lexical_only" not in by_etype["event"]
+    assert by_etype["object"].get("_disable_structural") is True
+    assert by_etype["event"].get("_disable_structural") is True
+    # All three legs share the exact same dict instance for single-encode vector reuse.
+    assert by_etype["point"]["_query_vec_cache"] is by_etype["object"]["_query_vec_cache"]
+    assert by_etype["point"]["_query_vec_cache"] is by_etype["event"]["_query_vec_cache"]
+
