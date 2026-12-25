@@ -1202,19 +1202,44 @@ export function loadProjectRouting(cwd: string = process.cwd()): ProjectRoutingF
   } catch {
     return undefined;
   }
-  const dirs: string[] = [];
+  const dirs: string[] = [base];
   let cur = base;
+  let mainRoot: string | undefined;
   for (;;) {
-    dirs.push(cur);
+    const marker = join(cur, ".git");
+    let markerStat;
     try {
-      if (existsSync(join(cur, ".git"))) break;
+      markerStat = lstatSync(marker);
     } catch {
+      markerStat = undefined;
+    }
+    if (markerStat) {
+      if (dirs[dirs.length - 1] !== cur) dirs.push(cur);
+      if (markerStat.isFile()) {
+        try {
+          const raw = readFileSync(marker, "utf8").trim();
+          if (raw.startsWith("gitdir: ")) {
+            const gitdir = resolvePath(cur, raw.slice("gitdir: ".length).trim());
+            const commonFile = join(gitdir, "commondir");
+            const commonRaw = readFileSync(commonFile, "utf8").trim();
+            const commonDir = resolvePath(gitdir, commonRaw);
+            const backlinkRaw = readFileSync(join(gitdir, "gitdir"), "utf8").trim();
+            const backlink = resolvePath(gitdir, backlinkRaw);
+            if (backlink === resolvePath(marker)) {
+              mainRoot = dirname(commonDir);
+            }
+          }
+        } catch {
+          /* malformed worktree metadata: fall back to the worktree root only */
+        }
+      }
       break;
     }
     const parent = dirname(cur);
     if (parent === cur) break;
     cur = parent;
   }
+  if (mainRoot && !dirs.includes(mainRoot)) dirs.push(mainRoot);
   for (const dir of dirs) {
     const path = join(dir, ".tortoise.json");
     let st;
@@ -1345,12 +1370,14 @@ export function resolveConfig(
       cfg.writeGraph = routing.writeGraph ?? null;
       if (routing.readOnly) cfg.readOnly = true;
     }
-    cfg.destination = {
-      endpoint: apiUrl,
-      org_id: routing.org ?? null,
-      graph_id: routing.writeGraphPresent ? (routing.writeGraph ?? null) : null,
-    };
   }
+  cfg.destination = {
+    endpoint: apiUrl,
+    org_id: routing?.org ?? null,
+    graph_id: routing?.writeGraphPresent
+      ? (routing.writeGraph ?? null)
+      : null,
+  };
   return cfg;
 }
 
@@ -1730,7 +1757,7 @@ async function post(
       headers: {
         Authorization: `Bearer ${cfg.apiKey}`,
         "Content-Type": "application/json",
-        ...projectRoutingHeaders(cfg),
+        ...(path === "/v1/sessions/install-probe" ? {} : projectRoutingHeaders(cfg)),
       },
       body: JSON.stringify(body),
       signal: controller.signal,
@@ -6391,6 +6418,7 @@ async function flushSpoolPass(
     }
     const metaDest = metaDestination(meta);
     const cfgDest = normaliseDestination(cfg.destination);
+    const hasRouting = cfg.routing === true;
     let effectiveCfg = cfg;
     if (metaDest) {
       if (!cfgDest || destinationKey(metaDest) !== destinationKey(cfgDest)) {
@@ -6404,7 +6432,7 @@ async function flushSpoolPass(
         writeGraph: metaDest.graph_id ?? undefined,
         destination: metaDest,
       };
-    } else if (cfgDest) {
+    } else if (hasRouting && cfgDest) {
       summary.heldUnresolvedDestination = (summary.heldUnresolvedDestination ?? 0) + 1;
       continue;
     }

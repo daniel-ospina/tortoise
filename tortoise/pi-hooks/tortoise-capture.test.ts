@@ -1861,11 +1861,13 @@ test("deriveMachineId is a 64-char sha256 hex (mirrors session_attribution.py)",
 test("resolveConfig: env wins, then file, then hosted default", () => {
   assert.deepEqual(
     resolveConfig({ TORTOISE_API_KEY: " tt_env ", TORTOISE_API_URL: "https://h/" }, "/nope.json"),
-    { apiKey: "tt_env", apiUrl: "https://h" },
+    { apiKey: "tt_env", apiUrl: "https://h",
+      destination: { endpoint: "https://h", org_id: null, graph_id: null } },
   );
   assert.deepEqual(resolveConfig({}, "/nope.json"), {
     apiKey: "",
     apiUrl: "https://api.premiselabs.co",
+    destination: { endpoint: "https://api.premiselabs.co", org_id: null, graph_id: null },
   });
 });
 
@@ -11874,5 +11876,49 @@ test("#17320 org-only frozen destination never sends the __none__ write sentinel
     assert.equal(seen[0]["X-Tortoise-Write-Graph"], undefined);
   } finally {
     rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+
+test("#17320 install probe omits project routing headers", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "tortoise-routing-probe-"));
+  try {
+    writeFileSync(join(repo, ".tortoise.json"), JSON.stringify({ org: "orgA", write_graph: "gA" }));
+    const cfg = resolveConfig(
+      { TORTOISE_API_KEY: "tt_test", TORTOISE_API_URL: "https://h" },
+      NO_CONFIG_PATH,
+      repo,
+    );
+    let seenHeaders: Record<string, unknown> = {};
+    const fetchImpl = async (_url: string, init?: Record<string, unknown>) => {
+      seenHeaders = (init?.headers ?? {}) as Record<string, unknown>;
+      return { ok: true, status: 200, json: async () => ({}) };
+    };
+    await postInstallProbe(cfg, fetchImpl as never);
+    assert.equal(seenHeaders["X-Tortoise-Org"], undefined);
+    assert.equal(seenHeaders["X-Tortoise-Write-Graph"], undefined);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("#17320 loadProjectRouting searches linked worktree main checkout root", () => {
+  const root = mkdtempSync(join(tmpdir(), "tortoise-routing-wt-"));
+  try {
+    const main = join(root, "main");
+    const gitdir = join(main, ".git", "worktrees", "wt");
+    const wt = join(root, "wt");
+    mkdirSync(gitdir, { recursive: true });
+    mkdirSync(wt, { recursive: true });
+    const marker = join(wt, ".git");
+    writeFileSync(marker, `gitdir: ${gitdir}\n`);
+    writeFileSync(join(gitdir, "commondir"), "../..\n");
+    writeFileSync(join(gitdir, "gitdir"), `${marker}\n`);
+    writeFileSync(join(main, ".tortoise.json"), JSON.stringify({ org: "orgMain", write_graph: "gMain" }));
+    const r = loadProjectRouting(wt);
+    assert.equal(r?.org, "orgMain");
+    assert.equal(r?.writeGraph, "gMain");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

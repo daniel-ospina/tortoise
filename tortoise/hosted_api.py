@@ -15952,7 +15952,7 @@ def _defer_visibility_bind_for_capture(request: Request | None) -> bool:
         return False
     if method == "POST" and path.rstrip("/") == "/v1/sessions":
         return True
-    if method == "GET" and path.startswith("/v1/sessions/"):
+    if method in ("GET", "DELETE") and path.startswith("/v1/sessions/"):
         rest = path[len("/v1/sessions/"):].rstrip("/")
         if rest and "/" not in rest and rest not in ("commit", "install-probe"):
             return True
@@ -39573,7 +39573,7 @@ def _remove_session_evidence(sdk, proj, session_id: str, url: str) -> None:
 
 
 @app.delete("/v1/sessions/{session_id}")
-async def delete_session(session_id: str, org: dict = Depends(get_current_org_session_ungated)):  # noqa: B008
+async def delete_session(session_id: str, org: dict = Depends(get_current_org_session_ungated), request: Request = None):  # type: ignore[assignment]  # noqa: B008
     """Delete a captured session + its receipt (#2002 W6).
 
     Org-member authz (until W10): dual-auth — a session JWT must be a
@@ -39587,6 +39587,8 @@ async def delete_session(session_id: str, org: dict = Depends(get_current_org_se
     failed before its reconcile) still reconciles the receipts, so a
     mid-delete outage self-heals on the retry.
     """
+    # #17320: deletion resolves the same project destination target as capture.
+    org = await _resolve_capture_target_org(org, request, require_write=True)
     _require_scope(org, "graphs:write", "delete_session")
     from tortoise.ep_visibility import is_id_visible, resolve_visible_ids
 

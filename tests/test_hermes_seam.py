@@ -2828,3 +2828,27 @@ def test_capture_skips_cleanly_when_write_graph_is_null(tmp_path, monkeypatch):
     assert module.on_session_end(session_id="sess-capture") is None
     assert module.on_session_finalize(session_id="sess-capture") is None
     assert posted == []
+
+
+def test_capture_routing_follows_linked_worktree_to_main_checkout(
+        tmp_path, monkeypatch):
+    module = _install_and_load(tmp_path, monkeypatch, block=_BLOCK)
+    monkeypatch.setenv("TORTOISE_API_KEY", "tt_hermes_key")
+    monkeypatch.setenv("TORTOISE_API_URL", "https://api.example.test")
+    root = tmp_path / "wt-root"
+    main = root / "main"
+    gitdir = main / ".git" / "worktrees" / "wt"
+    wt = root / "wt"
+    gitdir.mkdir(parents=True)
+    wt.mkdir(parents=True)
+    marker = wt / ".git"
+    marker.write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
+    (gitdir / "commondir").write_text("../..\n", encoding="utf-8")
+    (gitdir / "gitdir").write_text(f"{marker}\n", encoding="utf-8")
+    (main / ".tortoise.json").write_text(json.dumps({
+        "org": "orgMain", "write_graph": "gMain"}), encoding="utf-8")
+    monkeypatch.chdir(wt)
+    assert module._project_routing_headers() == {
+        "X-Tortoise-Org": "orgMain",
+        "X-Tortoise-Write-Graph": "gMain",
+    }

@@ -729,7 +729,27 @@ def test_session_verify_detail_receipt_and_cleanup_send_project_headers(
         home=tmp_path / "home", install_dir=repo, timeout=1.0, keep=False)
     assert report["links"]["captured"]["status"] == sv.STATUS_PROVEN
     expected = {"X-Tortoise-Org": ORG_A, "X-Tortoise-Write-Graph": G_A}
-    assert receipt_headers and all(h == expected for h in receipt_headers)
+    # /v1/onboarding/state is an org-level route: project graph headers would
+    # make it 403 GRAPH_SCOPED_TEAM_SURFACE, so the receipt read stays unstamped.
+    assert receipt_headers and all(h == {} for h in receipt_headers)
     assert detail_headers and all(h == expected for h in detail_headers)
     deletes = [c for c in api_calls if c[0] == "DELETE"]
     assert deletes and deletes[0][2] == expected
+
+
+def test_delete_session_resolves_project_destination_target(monkeypatch):
+    ha = _patch_graph_rows(monkeypatch)
+    captured = {}
+
+    async def _fake_sdk(org, **_kw):
+        captured["org"] = dict(org)
+        raise RuntimeError("stop after target capture")
+
+    monkeypatch.setattr(ha, "_data_sdk_offloaded", _fake_sdk)
+    req = FakeRequest({"X-Tortoise-Org": ORG_A,
+                       "X-Tortoise-Write-Graph": G_A},
+                      method="DELETE", path="/v1/sessions/s-del")
+    with pytest.raises(RuntimeError, match="stop after target capture"):
+        asyncio.run(ha.delete_session("s-del", _server_org(), req))
+    assert captured["org"]["graph_id"] == G_A
+    assert captured["org"]["graph_namespace"] == f"org_{ORG_A}_{G_A}"

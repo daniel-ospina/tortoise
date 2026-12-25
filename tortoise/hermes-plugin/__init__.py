@@ -530,19 +530,42 @@ def _load_project_routing(cwd: str | None = None) -> dict | None:
         base = base.resolve(strict=False)
     except (OSError, RuntimeError, TypeError, ValueError):
         return None
-    dirs: list[Path] = []
+    dirs: list[Path] = [base]
+    main_root: Path | None = None
     cur = base
     for _ in range(64):
-        dirs.append(cur)
+        marker = cur / ".git"
         try:
-            if (cur / ".git").exists():
-                break
+            mode = marker.lstat().st_mode
+        except FileNotFoundError:
+            mode = None
         except OSError:
+            break
+        if mode is not None:
+            if cur not in dirs:
+                dirs.append(cur)
+            if stat.S_ISREG(mode):
+                try:
+                    raw = marker.read_bytes()
+                    if raw.startswith(b"gitdir: "):
+                        gitdir = (cur / raw[len(b"gitdir: "):].decode(
+                            "utf-8", "strict").strip()).resolve(strict=True)
+                        common_raw = (gitdir / "commondir").read_text(
+                            encoding="utf-8").strip()
+                        common_dir = (gitdir / common_raw).resolve(strict=True)
+                        backlink = (gitdir / "gitdir").read_text(
+                            encoding="utf-8").strip()
+                        if (gitdir / backlink).resolve(strict=True) == marker.resolve():
+                            main_root = common_dir.parent
+                except (OSError, UnicodeDecodeError, ValueError):
+                    main_root = None
             break
         parent = cur.parent
         if parent == cur:
             break
         cur = parent
+    if main_root is not None and main_root not in dirs:
+        dirs.append(main_root)
     for directory in dirs:
         path = directory / ".tortoise.json"
         try:

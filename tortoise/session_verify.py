@@ -952,8 +952,7 @@ def verify_session_capture(harness: str,
 
     receipt_before: str | None
     try:
-        receipt_before = _read_receipt(api_url, api_key, harness,
-                                       headers=_route_headers or None)
+        receipt_before = _read_receipt(api_url, api_key, harness)
     except _ApiError as e:
         # Cannot even read the receipt — the chain is unverifiable, not
         # broken (the API is a precondition, not the seam).
@@ -1034,8 +1033,7 @@ def verify_session_capture(harness: str,
             detail = _session_detail(api_url, api_key, probe_id,
                                      headers=_route_headers or None)
             try:
-                receipt_after = _read_receipt(api_url, api_key, harness,
-                                              headers=_route_headers or None)
+                receipt_after = _read_receipt(api_url, api_key, harness)
             except _ApiError:
                 receipt_after = None
             receipt_advanced = (receipt_after is not None
