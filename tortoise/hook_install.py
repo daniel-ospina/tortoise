@@ -5724,6 +5724,68 @@ def _has_ansic_quoting(text: str) -> bool:
     return False
 
 
+def _decode_ansi_c(text: str) -> str:
+    """Best-effort decode of shell ``$'...'`` ANSI-C quoted segments."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        if text[i] == "$" and i + 1 < n and text[i + 1] == "'":
+            j = i + 2
+            decoded: list[str] = []
+            while j < n and text[j] != "'":
+                ch = text[j]
+                if ch == "\\" and j + 1 < n:
+                    esc = text[j + 1]
+                    if esc == "x":
+                        hex_digits = text[j + 2:j + 4]
+                        if len(hex_digits) == 2 and all(c in "0123456789abcdefABCDEF" for c in hex_digits):
+                            decoded.append(chr(int(hex_digits, 16)))
+                            j += 4
+                            continue
+                    elif esc in "uU":
+                        width = 4 if esc == "u" else 8
+                        hex_digits = text[j + 2:j + 2 + width]
+                        if len(hex_digits) == width and all(c in "0123456789abcdefABCDEF" for c in hex_digits):
+                            try:
+                                decoded.append(chr(int(hex_digits, 16)))
+                            except (ValueError, OverflowError):
+                                decoded.append("\\" + esc)
+                            j += 2 + width
+                            continue
+                    elif esc in "01234567":
+                        oct_digits = text[j + 1:j + 4]
+                        end = 0
+                        while end < len(oct_digits) and oct_digits[end] in "01234567":
+                            end += 1
+                        try:
+                            decoded.append(chr(int(oct_digits[:end], 8)))
+                        except (ValueError, OverflowError):
+                            decoded.append("\\" + esc)
+                        j += 1 + end
+                        continue
+                    simple = {
+                        "n": "\n", "t": "\t", "r": "\r", "a": "\a",
+                        "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f",
+                        "v": "\v", "\\": "\\", "'": "'", '"': '"',
+                        "?": "?",
+                    }
+                    decoded.append(simple.get(esc, esc))
+                    j += 2
+                    continue
+                decoded.append(ch)
+                j += 1
+            if j >= n:
+                out.append(text[i:])
+                break
+            out.append("".join(decoded))
+            i = j + 1
+            continue
+        out.append(text[i])
+        i += 1
+    return "".join(out)
+
+
 def _shell_trigger_variants(text: str) -> list[str] | None:
     """Spellings of ``text`` with IFS/brace word-boundary tricks normalized.
 
@@ -5905,10 +5967,21 @@ def _has_dynamic_shell_script_ref(
         for cand in expanded_cmds
         for text in (cand, *_shell_split_fragments(cand))
     ]
-    # ANSI-C quoting can encode the whole script path; fail closed even when
-    # the literal stem/hooks dir never appears.
+    # ANSI-C quoting can encode the whole script path; decode it for evidence
+    # instead of blocking every unrelated `$'...'` handler.
     if any(_has_ansic_quoting(text) for text in trigger_texts):
-        return True
+        for text in trigger_texts:
+            if not _has_ansic_quoting(text):
+                continue
+            decoded = _decode_ansi_c(text)
+            decoded_cmp = decoded.casefold() if fs_case_insensitive else decoded
+            decoded_norm = _normalize_dot_segments(decoded)
+            if fs_case_insensitive:
+                decoded_norm = decoded_norm.casefold()
+            if needle in decoded_cmp or any(
+                p in decoded_norm for p in parents_norm
+            ):
+                return True
     if needle not in hay and not mentions_hooks_dir and not mentions_script_leaf:
         return False
     for text in trigger_texts:

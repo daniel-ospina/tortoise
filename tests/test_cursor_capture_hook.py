@@ -6073,6 +6073,7 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         'eval "$(ssh-agent -s)"',
         'exec /opt/foreign/$SCRIPT',
         'exec /opt/foreign/audit-$(date).sh',
+        "printf $'%s\\n' done",
     ):
         assert hook_install._classify_companion_handler_command(
             foreign_cmd,
