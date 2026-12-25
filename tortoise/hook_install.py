@@ -4541,7 +4541,12 @@ def _expand_grok_shell_env(
                             emit = raw_ref
                         elif not pat_glob:
                             if not pat:
-                                emit = val
+                                if anchor_prefix:
+                                    emit = rep + val
+                                elif anchor_suffix:
+                                    emit = val + rep
+                                else:
+                                    emit = val
                             elif anchor_prefix:
                                 emit = (rep + val[len(pat):]) if val.startswith(pat) else val
                             elif anchor_suffix:

@@ -5879,6 +5879,8 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
     assert hook_install._expand_grok_shell_env('${HOOK%%"*"}', {"HOOK": "/a/b*"}) == "/a/b"
     assert hook_install._expand_grok_shell_env('${HOOK//*/Y}', {"HOOK": "abc"}) == "Y"
     assert hook_install._expand_grok_shell_env('${HOOK//*b/Y}', {"HOOK": "abcabc"}) == "Yc"
+    assert hook_install._expand_grok_shell_env('${HOOK/#/X}', {"HOOK": "abc"}) == "Xabc"
+    assert hook_install._expand_grok_shell_env('${HOOK/%/X}', {"HOOK": "abc"}) == "abcX"
     with pytest.raises(ValueError):
         hook_install._eval_shell_int("010", {})
     monkeypatch.delenv("HOOK", raising=False)
@@ -5886,6 +5888,7 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         ("shell-local-var", 'D={hooks}; exec "$D/tortoise-session-end.sh"', None),
         ("quoted-glob-modifier", '${HOOK%%"*"}', lambda end: {"HOOK": end + "*"}),
         ("glob-replace-all-modifier", '${HOOK//*/{end}}', lambda end: {"HOOK": "anything"}),
+        ("anchor-empty-prefix-modifier", '${HOOK/#//}', lambda end: {"HOOK": end.lstrip("/")}),
         ("eval-script", 'eval "{end}"', None),
         ("cd-rel-script", "cd {hooks}; ./tortoise-session-end.sh", None),
         ("subshell-cd", "(cd {hooks} && ./tortoise-session-end.sh)", None),
