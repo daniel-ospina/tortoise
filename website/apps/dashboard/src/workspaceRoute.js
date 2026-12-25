@@ -1,6 +1,8 @@
 const PENDING_MAP_HASH_KEY = 'tortoise.pendingMapHash'
 const RFC3986_ID_RE = /^[A-Za-z0-9._~:%+-]+$/
 const VALID_DRAWERS = new Set(['clarify', 'drift', 'supersession'])
+const VALID_WORK_VIEWS = new Set(['cascade', 'timeline'])
+const VALID_WORK_GROUP_BYS = new Set(['goal', 'feature', 'owner'])
 
 const KIND_ALIASES = {
   goal: 'goals',
@@ -85,6 +87,8 @@ export function parseMapHash(rawHash) {
   let owner = null
   let lifecycle = null
   let drawer = null
+  let workView = null
+  let workGroupBy = null
   let altitudeRedirectSpine = false
 
   if (queryPart) {
@@ -129,10 +133,28 @@ export function parseMapHash(rawHash) {
         drawer = lowerDrawer
       }
     }
+    if (typeof rawParams.view === 'string' && rawParams.view !== '') {
+      const decoded = safeDecodeQueryParam(rawParams.view)
+      if (!decoded) return null
+      const lowerView = decoded.toLowerCase()
+      if (VALID_WORK_VIEWS.has(lowerView)) {
+        workView = lowerView
+      }
+    }
+    if (typeof rawParams.group_by === 'string' && rawParams.group_by !== '') {
+      const decoded = safeDecodeQueryParam(rawParams.group_by)
+      if (!decoded) return null
+      const lowerGroupBy = decoded.toLowerCase()
+      if (VALID_WORK_GROUP_BYS.has(lowerGroupBy)) {
+        workGroupBy = lowerGroupBy
+      }
+    }
   }
 
   const queryFields = { graphId, product, segment, owner, lifecycle, drawer }
   if (orgId) queryFields.orgId = orgId
+  if (workView) queryFields.view = workView
+  if (workGroupBy) queryFields.groupBy = workGroupBy
 
   if (segments.length === 1) {
     return { kind: altitudeRedirectSpine ? 'spine' : 'index', id: null, ...queryFields }
@@ -166,6 +188,8 @@ export function buildMapHash({
   owner = null,
   lifecycle = null,
   drawer = null,
+  view = null,
+  groupBy = null,
 } = {}) {
   const safeKind = normalizeMapKind(kind) || 'index'
   const cleanId = typeof id === 'string' && id.trim() ? id.trim() : null
@@ -202,6 +226,17 @@ export function buildMapHash({
     const cleanDrawer = drawer.trim().toLowerCase()
     if (VALID_DRAWERS.has(cleanDrawer)) {
       queryParts.push(`drawer=${encodeURIComponent(cleanDrawer)}`)
+    }
+  }
+  if (safeKind === 'work') {
+    if (typeof view === 'string' && view.trim().toLowerCase() === 'timeline') {
+      queryParts.push('view=timeline')
+    }
+    if (typeof groupBy === 'string') {
+      const cleanGroupBy = groupBy.trim().toLowerCase()
+      if (cleanGroupBy === 'feature' || cleanGroupBy === 'owner') {
+        queryParts.push(`group_by=${encodeURIComponent(cleanGroupBy)}`)
+      }
     }
   }
   return queryParts.length > 0 ? `${base}?${queryParts.join('&')}` : base

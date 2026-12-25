@@ -1764,8 +1764,9 @@ describe('MapView', () => {
     fireEvent.change(screen.getByLabelText('Filter by lifecycle'), { target: { value: 'include_completed' } })
     expect(navigated.at(-1)).toBe('#/map?product=prod-core&lifecycle=include_completed')
 
-    // Switch to Work lens -> same Focus Bar params are sent to /sense-making/work
-    fireEvent.click(screen.getByRole('button', { name: 'Work' }))
+    // Switch to Work lens via unified Goals & Work -> Cascade -> same Focus Bar params are sent to /sense-making/work
+    fireEvent.click(screen.getByRole('button', { name: 'Goals & Work' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Cascade' }))
     await waitFor(() =>
       expect(
         fetchMock.mock.calls.some(
@@ -1782,7 +1783,7 @@ describe('MapView', () => {
     expect(navigated.at(-1)).toBe('#/map/work')
 
     // Entering a Goal detail view hides the Focus Bar (it takes no focus params)
-    fireEvent.click(screen.getByRole('button', { name: /Goals \(2\)/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Strategy Map \(2\)/i }))
     await waitFor(() => expect(screen.getByLabelText('Filter by product or area')).not.toBeNull())
     fireEvent.click(await screen.findByRole('article', { name: 'Reliability 2027' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Zoom into Reliability 2027' }))
@@ -2056,20 +2057,20 @@ describe('MapView', () => {
       />,
     )
 
-    await waitFor(() => expect(screen.getByRole('button', { name: /^Goals \(2\)$/i })).toBeTruthy())
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Strategy Map \(2\)$/i })).toBeTruthy())
     await waitFor(() => expect(screen.getByLabelText('Filter by product or area')).toBeTruthy())
 
     // Filtering down to 1 goal must stay on overview with Focus Bar & Clear filters visible,
     // and must not falsely classify a connected goal as unplaced when filtering hides its parent.
     fireEvent.change(screen.getByLabelText('Filter by product or area'), { target: { value: 'prod-core' } })
     expect(navigated.at(-1)).toBe('#/map?product=prod-core')
-    await waitFor(() => expect(screen.getByRole('button', { name: /^Goals \(1\)$/i })).toBeTruthy())
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Strategy Map \(1\)$/i })).toBeTruthy())
     expect(screen.getByRole('button', { name: 'Clear filters' })).toBeTruthy()
     expect(screen.queryByRole('region', { name: 'Focal goal' })).toBeNull()
     expect(screen.queryByText(/Standalone \/ Unplaced Goals/i)).toBeNull()
 
-    // Clicking Goals (1) while filtered stays on overview rather than trapping in detail view.
-    fireEvent.click(screen.getByRole('button', { name: /^Goals \(1\)$/i }))
+    // Clicking Strategy Map (1) while filtered stays on overview rather than trapping in detail view.
+    fireEvent.click(screen.getByRole('button', { name: /^Strategy Map \(1\)$/i }))
     expect(screen.getByRole('button', { name: 'Clear filters' })).toBeTruthy()
 
     // Explicitly zooming into the goal hides irrelevant dropdowns, keeping Clear filters & All goals.
@@ -2082,7 +2083,7 @@ describe('MapView', () => {
 
     // Clear filters removes the query param and restores all goals.
     fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
-    await waitFor(() => expect(screen.getByRole('button', { name: /^Goals \(2\)$/i })).toBeTruthy())
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Strategy Map \(2\)$/i })).toBeTruthy())
     expect(navigated.at(-1)).not.toContain('product=prod-core')
   })
 
@@ -2472,7 +2473,7 @@ describe('MapView', () => {
       />,
     )
     await waitFor(() => expect(screen.getByRole('region', { name: 'Goals empty state' })).toBeTruthy())
-    expect(screen.getByRole('button', { name: 'Goals (0)' }).disabled).toBe(false)
+    expect(screen.getByRole('button', { name: 'Strategy Map (0)' }).disabled).toBe(false)
     expect(screen.getByText('No goals yet')).toBeTruthy()
     expect(screen.getByRole('button', { name: /\+ Add a goal here/i })).toBeTruthy()
     // No dead-end: the switcher and Search stay reachable on the empty Goals view.
@@ -2644,11 +2645,12 @@ describe('MapView', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Adopt Canary' })).toBeTruthy())
     expect(screen.getByRole('button', { name: 'Decisions (1)' }).className).toContain('active')
 
-    // Explicitly clicking Goals (0) shows the Goals empty state instead of bouncing back to Decisions.
-    fireEvent.click(screen.getByRole('button', { name: 'Goals (0)' }))
+    // Explicitly clicking Goals & Work shows the Goals empty state instead of bouncing back to Decisions.
+    fireEvent.click(screen.getByRole('button', { name: 'Goals & Work' }))
     await waitFor(() => expect(screen.getByRole('region', { name: 'Goals empty state' })).toBeTruthy())
     expect(screen.getByText('No goals yet')).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Goals (0)' }).className).toContain('active')
+    expect(screen.getByRole('button', { name: 'Goals & Work' }).className).toContain('active')
+    expect(screen.getByRole('button', { name: 'Strategy Map (0)' }).className).toContain('active')
   })
 
   test('a direct #/map/goals deep link stays on the Goals empty state when structured decisions exist', async () => {
@@ -2805,9 +2807,254 @@ describe('MapView', () => {
         onNavigateHash={(h) => navigated.push(h)}
       />,
     )
-    await waitFor(() => expect(screen.getByRole('button', { name: /^Work$/ })).toBeTruthy())
-    fireEvent.click(screen.getByRole('button', { name: /^Work$/ }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Goals & Work' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'Goals & Work' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Cascade' }))
     await waitFor(() => expect(navigated.at(-1)).toContain('org=org-bound'))
     expect(navigated.at(-1)).toContain('#/map/work')
+  })
+
+  test('unifies Goals & Work into 4 top-level tabs with 3 sub-modes, owner grouping, parent_layer expansion, AI agents, and drift advisories', async () => {
+    const navigated = []
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) {
+        return jsonResponse({ goals: [{ id: 'g-1', title: 'Reliability 2027', kind_label: 'Goal' }], edges: [], capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({ decisions: [], structured_count: 0, logged_notes_count: 0, capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/work?') && s.includes('parent_id=subj-alice')) {
+        return jsonResponse({
+          mode: 'children',
+          view: 'cascade',
+          group_by: 'owner',
+          parent_id: 'subj-alice',
+          parent_layer: 'Subject',
+          items: [
+            {
+              id: 'epic-1',
+              layer: 'Object',
+              title: 'Zero-downtime deploy',
+              kind_label: 'Epic',
+              status: 'live',
+              is_agent: false,
+              delegated_agents: [{ id: 'agent-1', title: 'Release Bot', is_agent: true }],
+              owners: [{ id: 'subj-alice', title: 'Alice Lead' }],
+              schedule: {
+                valid_from: '2027-01-01',
+                valid_to: '2027-04-20',
+                own_valid_from: '2027-01-01',
+                own_valid_to: '2027-04-20',
+                source: 'explicit',
+                is_scheduled: true,
+                planning_cycle: { id: 'cyc-q1', title: 'Q1 2027', valid_from: '2027-01-01', valid_to: '2027-03-31' },
+                drift_advisory: { code: 'outside_planning_cycle', advisory: true, message: "Override window ends after planning cycle 'Q1 2027' (2027-03-31)." },
+              },
+              work_progress: { done: 2, active: 2, draft: 0, total: 4 },
+              child_count: 0,
+              has_children: false,
+            },
+          ],
+          total_count: 1,
+          has_more: false,
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/work?')) {
+        return jsonResponse({
+          mode: 'roots',
+          view: 'cascade',
+          group_by: 'owner',
+          filters: { product: null, segment: null, owner: null, lifecycle: 'active' },
+          groups: [
+            {
+              id: 'subj-alice',
+              layer: 'Subject',
+              title: 'Alice Lead',
+              kind_label: 'Role',
+              status: 'live',
+              is_agent: false,
+              delegated_agents: [{ id: 'agent-1', title: 'Release Bot', is_agent: true }],
+              work_progress: { done: 2, active: 2, draft: 0, total: 4 },
+              child_count: 1,
+              has_children: true,
+            },
+          ],
+          total_groups: 1,
+          has_more: false,
+          unlinked: { label: 'Unassigned / No owner', collapsed_by_default: true, items: [], total_count: 0, has_more: false },
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-unified-17153"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        initialRoute={{ kind: 'work', id: null, graphId: null, groupBy: 'owner' }}
+        fetchImpl={fetchMock}
+        onNavigateHash={(h) => navigated.push(h)}
+      />,
+    )
+
+    // Exactly 4 top-level Map view tabs + 3 Goals & Work sub-modes
+    await waitFor(() => expect(screen.getByText('Alice Lead')).toBeTruthy())
+    const topTabs = Array.from(screen.getByRole('group', { name: 'Map view' }).querySelectorAll('button')).map((b) => b.textContent.trim())
+    expect(topTabs.length).toBe(4)
+    expect(topTabs[1]).toBe('Goals & Work')
+    const subTabs = Array.from(screen.getByRole('group', { name: 'Goals and Work view' }).querySelectorAll('button')).map((b) => b.textContent.trim())
+    expect(subTabs).toEqual(['Strategy Map (1)', 'Cascade', 'Timeline'])
+
+    // Group by Role / Owner active, lazy expand sends parent_layer=Subject
+    expect(screen.getByRole('button', { name: 'Group by Role / Owner' }).getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(screen.getByRole('button', { name: 'Expand Alice Lead' }))
+    await waitFor(() => expect(screen.getByText('Zero-downtime deploy')).toBeTruthy())
+    expect(
+      fetchMock.mock.calls.some(([u]) => String(u).includes('parent_id=subj-alice') && String(u).includes('parent_layer=Subject')),
+    ).toBe(true)
+    expect(screen.getAllByText('AI: Release Bot').length).toBeGreaterThan(0)
+    expect(screen.getByText('Outside cycle')).toBeTruthy()
+    expect(screen.getByText('Jan 1 – Apr 20')).toBeTruthy()
+  })
+
+  test('renders WorkTimelineView with cycle bands, SVG dependency arrows, drift advisory, collapsed unscheduled tray, 1-click Set dates PATCH, and read-only guard', async () => {
+    const patchCalls = []
+    const navigated = []
+    const makeTimelinePayload = (canWrite) => ({
+      mode: 'timeline',
+      view: 'timeline',
+      group_by: 'owner',
+      filters: { product: null, segment: null, owner: null, lifecycle: 'active' },
+      items: [
+        {
+          id: 'epic-a',
+          layer: 'Object',
+          title: 'Canary Pipeline',
+          kind_label: 'Goal',
+          canonical_kind: 'core:goal',
+          status: 'live',
+          measurement_status: 'met',
+          owners: [{ id: 'team-plat', title: 'Platform Team' }],
+          parent_groups: [{ id: 'team-plat', title: 'Platform Team', kind_label: 'Team', is_agent: false }],
+          work_progress: { done: 2, active: 2, draft: 0, total: 4 },
+          schedule: {
+            valid_from: '2027-01-05',
+            valid_to: '2027-02-15',
+            own_valid_from: '2027-01-05',
+            own_valid_to: '2027-02-15',
+            source: 'explicit',
+            is_scheduled: true,
+            planning_cycle: { id: 'cyc-q1', title: 'Q1 2027', valid_from: '2027-01-01', valid_to: '2027-03-31' },
+            drift_advisory: null,
+          },
+        },
+        {
+          id: 'epic-b',
+          layer: 'Object',
+          title: 'Rollout Cutover',
+          kind_label: 'Epic',
+          status: 'live',
+          owners: [{ id: 'team-plat', title: 'Platform Team' }],
+          parent_groups: [{ id: 'team-plat', title: 'Platform Team', kind_label: 'Team', is_agent: false }],
+          work_progress: { done: 0, active: 1, draft: 0, total: 1 },
+          schedule: {
+            valid_from: '2027-02-16',
+            valid_to: '2027-04-20',
+            own_valid_from: '2027-02-16',
+            own_valid_to: '2027-04-20',
+            source: 'explicit',
+            is_scheduled: true,
+            planning_cycle: { id: 'cyc-q1', title: 'Q1 2027', valid_from: '2027-01-01', valid_to: '2027-03-31' },
+            drift_advisory: { code: 'outside_planning_cycle', advisory: true, message: "Override window ends after planning cycle 'Q1 2027' (2027-03-31)." },
+          },
+        },
+      ],
+      total_scheduled: 2,
+      unscheduled: {
+        label: 'Unscheduled / No target date',
+        collapsed_by_default: true,
+        items: [
+          {
+            id: 'wi-unsched',
+            layer: 'Object',
+            title: 'Backfill audit logs',
+            kind_label: 'Work item',
+            status: 'live',
+            owners: [],
+            work_progress: { done: 0, active: 0, draft: 0, total: 0 },
+            schedule: { valid_from: null, valid_to: null, source: 'unscheduled', is_scheduled: false, planning_cycle: null, drift_advisory: null },
+          },
+        ],
+        total_count: 1,
+        has_more: false,
+      },
+      planning_cycles: [{ id: 'cyc-q1', title: 'Q1 2027', valid_from: '2027-01-01', valid_to: '2027-03-31' }],
+      dependencies: [{ from_id: 'epic-a', to_id: 'epic-b', blocker_id: 'epic-a', blocked_id: 'epic-b', predicate: 'blocks', display_label: 'Blocks' }],
+      capabilities: { can_write: canWrite },
+    })
+
+    const makeFetch = (canWrite) => vi.fn(async (url, init = {}) => {
+      const s = String(url)
+      if (init.method === 'PATCH' && s.includes('/sense-making/entities/wi-unsched')) {
+        patchCalls.push(JSON.parse(init.body))
+        return jsonResponse({ entity: { id: 'wi-unsched', title: 'Backfill audit logs' } })
+      }
+      if (s.includes('/sense-making/goals?')) return jsonResponse({ goals: [], edges: [], capabilities: { can_write: canWrite } })
+      if (s.includes('/sense-making/decisions?')) return jsonResponse({ decisions: [], structured_count: 0, logged_notes_count: 0, capabilities: { can_write: canWrite } })
+      if (s.includes('/sense-making/work?') && s.includes('view=timeline')) {
+        return jsonResponse(makeTimelinePayload(canWrite))
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      return jsonResponse({}, 404)
+    })
+
+    const { unmount } = render(
+      <MapView
+        orgId="org-timeline-17153"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        initialRoute={{ kind: 'work', id: null, graphId: null, view: 'timeline', groupBy: 'owner' }}
+        fetchImpl={makeFetch(true)}
+        onNavigateHash={(h) => navigated.push(h)}
+      />,
+    )
+
+    // Cycle band, bars, SVG arrow, drift advisory, #7860 D5 separation, collapsed tray
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Schedule timeline' })).toBeTruthy())
+    expect(screen.getByText(/Q1 2027 · Jan 1 – Mar 31/)).toBeTruthy()
+    expect(document.querySelector('[data-dep-edge="epic-a->epic-b"]')).toBeTruthy()
+    expect(screen.getByText('Outside cycle')).toBeTruthy()
+    expect(screen.getByText('2/4 done')).toBeTruthy()
+    expect(screen.getByText('On target')).toBeTruthy()
+    const trayBtn = screen.getByRole('button', { name: /Unscheduled \/ No target date \(1\)/i })
+    expect(trayBtn.getAttribute('aria-expanded')).toBe('false')
+
+    // Expand tray and assign real dates -> fires PATCH /api/v1/sense-making/entities/wi-unsched
+    fireEvent.click(trayBtn)
+    fireEvent.click(await screen.findByRole('button', { name: 'Set dates' }))
+    fireEvent.change(screen.getByLabelText('Start date'), { target: { value: '2027-02-01' } })
+    fireEvent.change(screen.getByLabelText('Target / end date'), { target: { value: '2027-02-20' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save dates' }))
+    await waitFor(() => expect(patchCalls.length).toBe(1))
+    expect(patchCalls[0]).toEqual({ validFrom: '2027-02-01', validTo: '2027-02-20' })
+
+    // Read-only viewer hides Set dates control
+    unmount()
+    render(
+      <MapView
+        orgId="org-timeline-ro-17153"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        initialRoute={{ kind: 'work', id: null, graphId: null, view: 'timeline', groupBy: 'owner' }}
+        fetchImpl={makeFetch(false)}
+      />,
+    )
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Schedule timeline' })).toBeTruthy())
+    expect(screen.getByText(/Read-only view/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /Unscheduled \/ No target date \(1\)/i }))
+    await waitFor(() => expect(screen.getByText('Backfill audit logs')).toBeTruthy())
+    expect(screen.queryByRole('button', { name: 'Set dates' })).toBeNull()
   })
 })

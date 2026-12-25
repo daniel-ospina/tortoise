@@ -54,6 +54,7 @@ from .sense_making import (
     _entity_id_of,
     _ro_resolve_entity,
     _safe_registry,
+    _valid_temporal_bound,
     build_workspace_url,
     business_model_blueprint,
     business_spine_projection,
@@ -80,7 +81,19 @@ router = APIRouter(prefix="/v1", tags=["sense-making"])
 
 _DATA_WRITE_ROLES = frozenset({"owner", "admin", "member"})
 _PATCH_ALLOWED_FIELDS = frozenset(
-    {"name", "description", "content", "goalState", "comparator", "threshold", "dwell", "sourceType", "feedSlug"}
+    {
+        "name",
+        "description",
+        "content",
+        "goalState",
+        "comparator",
+        "threshold",
+        "dwell",
+        "sourceType",
+        "feedSlug",
+        "validFrom",
+        "validTo",
+    }
 )
 _MANIFEST_PATH = Path(__file__).resolve().parent.parent / "config" / "connector_manifest.yaml"
 
@@ -1105,6 +1118,8 @@ class EntityPatchRequest(BaseModel):
     dwell: int | None = Field(default=None, ge=1)
     sourceType: str | None = None
     feedSlug: str | None = None
+    validFrom: str | None = None
+    validTo: str | None = None
     goal_id: str | None = None
     indicator_id: str | None = None
     graph_id: str | None = None
@@ -2463,13 +2478,32 @@ async def patch_sense_making_entity(
         org, "write", "sense_making.entity_patch", graph_id=req.graph_id or graph_id
     )
     raw = req.model_dump(exclude_unset=True)
-    updates = {k: v for k, v in raw.items() if k in _PATCH_ALLOWED_FIELDS and v is not None}
+    updates = {
+        k: v
+        for k, v in raw.items()
+        if k in _PATCH_ALLOWED_FIELDS and k not in ("validFrom", "validTo") and v is not None
+    }
+    temporal_updates: dict[str, str | None] = {}
+    for field in ("validFrom", "validTo"):
+        if field not in raw:
+            continue
+        val = raw[field]
+        if val is None or (isinstance(val, str) and val.strip() == ""):
+            temporal_updates[field] = None
+        else:
+            clean_val, parsed_dt = _valid_temporal_bound(val, is_end=(field == "validTo"))
+            if clean_val is None or parsed_dt is None:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Invalid ISO-8601 date/timestamp for {field}.",
+                )
+            temporal_updates[field] = clean_val
     if "comparator" in updates:
         try:
             updates["comparator"] = goal_judgement.canonical_comparator(str(updates["comparator"]))
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-    if not updates:
+    if not updates and not temporal_updates:
         raise HTTPException(status_code=422, detail="No allowlisted fields supplied to update.")
 
     def _do(sdk):
@@ -2481,6 +2515,47 @@ async def patch_sense_making_entity(
             updates_for_sdk["content"] = updates_for_sdk.pop("name")
         else:
             updates_for_sdk = dict(updates)
+
+        if temporal_updates:
+            is_event = "Event" in labels_list
+            if "validFrom" in temporal_updates:
+                eff_from_raw: Any = temporal_updates["validFrom"]
+            elif is_event:
+                s_at, _ = _valid_temporal_bound(orig_props.get("startedAt"), is_end=False)
+                eff_from_raw = s_at if s_at is not None else orig_props.get("validFrom")
+            else:
+                eff_from_raw = orig_props.get("validFrom")
+
+            if "validTo" in temporal_updates:
+                eff_to_raw: Any = temporal_updates["validTo"]
+            elif is_event:
+                e_at, _ = _valid_temporal_bound(orig_props.get("endedAt"), is_end=True)
+                eff_to_raw = e_at if e_at is not None else orig_props.get("validTo")
+            else:
+                eff_to_raw = orig_props.get("validTo")
+
+            _, eff_start_dt = _valid_temporal_bound(eff_from_raw, is_end=False)
+            _, eff_end_dt = _valid_temporal_bound(eff_to_raw, is_end=True)
+            if eff_start_dt is not None and eff_end_dt is not None and eff_start_dt > eff_end_dt:
+                raise ValueError("validFrom must be on or before validTo")
+
+            if is_event:
+                if "validFrom" in temporal_updates:
+                    updates_for_sdk["startedAt"] = temporal_updates["validFrom"]
+                    if (
+                        temporal_updates["validFrom"] is None
+                        and orig_props.get("validFrom") is not None
+                    ):
+                        updates_for_sdk["validFrom"] = None
+                if "validTo" in temporal_updates:
+                    updates_for_sdk["endedAt"] = temporal_updates["validTo"]
+                    if (
+                        temporal_updates["validTo"] is None
+                        and orig_props.get("validTo") is not None
+                    ):
+                        updates_for_sdk["validTo"] = None
+            else:
+                updates_for_sdk.update(temporal_updates)
 
         # Resolve explicit parent ids BEFORE mutating, so a 404 cannot happen
         # after the target edit has already landed.

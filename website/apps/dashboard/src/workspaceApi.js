@@ -215,7 +215,9 @@ export function createWorkspaceApi({
       }),
     getWorkCascade: ({
       groupBy = 'goal',
+      view = 'cascade',
       parentId = null,
+      parentLayer = null,
       product = null,
       segment = null,
       owner = null,
@@ -230,7 +232,9 @@ export function createWorkspaceApi({
       requestJson('/sense-making/work', {
         params: {
           group_by: groupBy,
+          view: view && view !== 'cascade' ? view : undefined,
           parent_id: parentId,
+          parent_layer: parentLayer || undefined,
           product,
           segment,
           owner,

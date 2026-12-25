@@ -187,6 +187,32 @@ def e2e_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[dic
     sdk.link_entities("addresses", svc_api, root_goal, direction="->")
     sdk.link_entities("consideredIn", svc_api, arch_dec)
 
+    # Seed planning cycle, dated work with non-blocking drift advisory, dependency arrow & unscheduled item (#17153)
+    planning_cycle = sdk.create_entity(
+        "object",
+        "Q1 2027",
+        objectKind="product-strategy:planningCycle",
+        validFrom="2027-01-01",
+        validTo="2027-03-31",
+    )["node"]["id"]
+    unsched_work = sdk.create_entity("object", "Backfill webhook logs", objectKind="core:WorkItem")["node"]["id"]
+    sdk.link_entities("hasPart", planning_cycle, child_init)
+    sdk.link_entities("hasPart", planning_cycle, grand_task)
+    sdk.update_knowledge(grand_task, validFrom="2027-02-01", validTo="2027-04-20")
+    sdk.link_entities("ownedBy", child_init, team_plat)
+    sdk.link_entities("ownedBy", grand_task, team_plat)
+    dep_blocker = sdk.create_entity(
+        "object", "Verify canary metrics", objectKind="pm:card", validFrom="2027-01-10", validTo="2027-02-05"
+    )["node"]["id"]
+    dep_blocked = sdk.create_entity(
+        "object", "Promote canary to 100%", objectKind="pm:card", validFrom="2027-02-06", validTo="2027-03-10"
+    )["node"]["id"]
+    sdk.link_entities("hasPart", planning_cycle, dep_blocker)
+    sdk.link_entities("hasPart", planning_cycle, dep_blocked)
+    sdk.link_entities("ownedBy", dep_blocker, team_plat)
+    sdk.link_entities("ownedBy", dep_blocked, team_plat)
+    sdk.link_entities("blocks", dep_blocker, dep_blocked, direction="->")
+
     wrapper = FastAPI()
 
     @wrapper.get("/api/session")
@@ -320,6 +346,7 @@ window.addEventListener('message', (ev) => {
             "xss_goal": xss_goal,
             "dec_id": dec_id,
             "zero_opt_dec": zero_opt_dec,
+            "unsched_work": unsched_work,
         }
     finally:
         server.should_exit = True
@@ -486,12 +513,48 @@ def test_sense_making_goal_cascade_decision_graph_readonly_xss_and_strict_csp(br
             page.wait_for_timeout(300)
             page.screenshot(path=str(shot_dir / "verify_entity_neighborhood.png"))
 
-        # Switch to Work tab -> verify collapsible Work Cascade tree-table + Focus Bar
-        page.get_by_role("button", name="Work", exact=True).click()
+        # Switch to unified Goals & Work -> Cascade -> verify tree-table, Role / Owner grouping & Focus Bar
+        page.get_by_role("button", name="Goals & Work", exact=True).click()
+        page.get_by_role("button", name="Cascade", exact=True).click()
         expect(page.get_by_role("table", name="Work cascade")).to_be_visible(timeout=15_000)
+        expect(page.get_by_role("button", name="Group by Role / Owner", exact=True)).to_be_visible()
         expect(page.get_by_label("Filter by product or area")).to_be_visible()
         work_toolbar = page.locator(".sm-map-toolbar").bounding_box()
         assert work_toolbar and work_toolbar["height"] < 68, f"Toolbar wrapped on Work view: {work_toolbar}"
+
+        page.get_by_role("button", name="Group by Role / Owner", exact=True).click()
+        expect(page.get_by_role("table", name="Work cascade").get_by_text("Platform Engineering")).to_be_visible(timeout=15_000)
+
+        # Switch to Timeline -> cycle band, bars, SVG dependency arrow, drift advisory & unscheduled tray (#17153)
+        page.get_by_role("button", name="Timeline", exact=True).click()
+        expect(page).to_have_url(re.compile(r"#/map/work\?.*view=timeline"), timeout=10_000)
+        expect(page.get_by_role("region", name="Schedule timeline")).to_be_visible(timeout=15_000)
+        expect(page.get_by_text(re.compile(r"Q1 2027 · Jan 1 – Mar 31"))).to_be_visible()
+        expect(page.locator("[data-dep-edge]").first).to_be_attached()
+        expect(page.get_by_text("Outside cycle").first).to_be_visible()
+        unsched_tray = page.get_by_role("region", name="Unscheduled / No target date").locator(".sm-tray-header")
+        expect(unsched_tray).to_have_attribute("aria-expanded", "false")
+        unsched_tray.click()
+        unsched_row = page.locator("tr", has_text="Backfill webhook logs")
+        expect(unsched_row).to_be_visible(timeout=10_000)
+        unsched_row.get_by_role("button", name="Set dates").click()
+        page.get_by_label("Start date").fill("2027-02-10")
+        page.get_by_label("Target / end date").fill("2027-02-25")
+        page.get_by_role("button", name="Save dates").click()
+        expect(page.get_by_role("button", name=re.compile(r"Backfill webhook logs \(Feb 10 – Feb 25\)"))).to_be_visible(timeout=15_000)
+
+        # Deep-link compatibility: #/map/goals -> Strategy Map, #/map/work -> Cascade
+        page.goto(f"{base_url}/#/map/goals", wait_until="domcontentloaded", timeout=20_000)
+        expect(page.get_by_role("button", name=re.compile(r"^Strategy Map \(4\)$"))).to_have_attribute("aria-pressed", "true", timeout=15_000)
+        page.goto(f"{base_url}/#/map/work", wait_until="domcontentloaded", timeout=20_000)
+        expect(page.get_by_role("table", name="Work cascade")).to_be_visible(timeout=15_000)
+
+        # Mobile (360px) sanity check: no horizontal document overflow on unified Goals & Work
+        page.set_viewport_size({"width": 360, "height": 780})
+        page.wait_for_timeout(200)
+        overflow = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
+        assert overflow <= 2, f"Unexpected mobile horizontal overflow: {overflow}px"
+        page.set_viewport_size({"width": 1440, "height": 900})
 
         # Switch to Data Model tab -> renders unpopulated conceptual schema map
         page.get_by_role("button", name="Data Model", exact=True).click()
