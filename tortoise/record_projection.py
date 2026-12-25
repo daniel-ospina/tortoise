@@ -556,6 +556,14 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # without B-tree entry overflow (54000). Contributes no COLUMN or table;
     # listed for registry closure.
     "20261225010000_record_entity_name_lookup_indexes.sql",
+    # #17371 — bounded `pg_catalog.md5(...)` partial B-tree indexes on
+    # `public.point` dedup key (`btrim(props->>'key', _KEY_INDEX_TRIM_SET)`)
+    # and `content`, plus hardened SECURITY DEFINER `record_point_dedup_hit`
+    # RPC with exact equality rechecks so `_resolve_record_dedup_hit` stops
+    # Seq Scanning 3.17 GB `public.point` under RLS (`NOBYPASSRLS`) without
+    # B-tree entry overflow (54000). Contributes no COLUMN or table; listed
+    # for registry closure.
+    "20261225020000_record_point_dedup_indexes.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).

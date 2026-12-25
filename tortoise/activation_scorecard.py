@@ -368,9 +368,9 @@ FUNNEL_QUERY = (
 # on every unrelated edit above the site, so the census derives the site from the
 # tree instead. Measured over every
 # ``hosted_api.py:<line>`` cite in the tracked tree: **15** distinct cite
-# targets have a line number LARGER than the execution site (37761 … 99999) and
-# those are the ones that shift; **518** have a number smaller than it (26 … 36679)
-# and cannot move. (533 distinct targets in all — every target is below or
+# targets have a line number LARGER than the execution site (38059 … 99999) and
+# those are the ones that shift; **521** have a number smaller than it (26 … 37761)
+# and cannot move. (536 distinct targets in all — every target is below or
 # above the derived site; this comment no longer cites the site's own line, so a
 # site move only re-splits these counts when it crosses another cite target. NEVER
 # re-take these by hand — that is how

@@ -1379,6 +1379,45 @@ def test_the_rollback_seam_does_not_register_tenants(
         "evict it, so the registry grows with every tenant ever served")
 
 
+def test_unresolved_graph_bound_credential_does_not_poison_intake_tenants(
+    monkeypatch: pytest.MonkeyPatch, intake,
+) -> None:
+    """#17372 — an unresolved graph-bound credential must not register <org>:None."""
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_TENANTS", {})
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_GENERATION", {})
+
+    bound_unresolved = {
+        "org_id": "org_bound",
+        "graph_id": "g_bound",
+        "graph_namespace": None,
+        "tier": "pro",
+        "max_points": 50000,
+    }
+    assert ha._capture_intake_note_tenant(bound_unresolved, None) == ""
+    assert ha._CAPTURE_INTAKE_TENANTS == {}
+    assert ha._CAPTURE_INTAKE_GENERATION == {}
+
+    # Request path: the `intake` fixture stubs `_capture_session_impl` to stop at
+    # entry gates; even when the request enters `capture_session`, it must NOT
+    # insert "org_bound:None" into `_CAPTURE_INTAKE_TENANTS`. The real
+    # `_data_sdk` path fails closed with 403 GRAPH_NOT_FOUND.
+    with pytest.raises(ha._CaptureEntryGatesSatisfied):
+        asyncio.run(ha.capture_session(_body(1), None, bound_unresolved))
+    assert ha._CAPTURE_INTAKE_TENANTS == {}
+    with pytest.raises(ha.HTTPException) as exc_info:
+        ha._data_sdk(bound_unresolved)
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.detail["error_code"] == "GRAPH_NOT_FOUND"
+    assert ha._CAPTURE_INTAKE_TENANTS == {}
+
+    # Legacy org-wide dict (graph_id=None) with graph=None still registers.
+    wide_org = _org()
+    wide_org["org_id"] = "org_wide"
+    wide_key = ha._capture_intake_note_tenant(wide_org, None)
+    assert wide_key == "org_wide:None"
+    assert wide_key in ha._CAPTURE_INTAKE_TENANTS
+
+
 def test_the_recovered_tenant_capture_opens_the_graph_its_row_lives_in(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -1983,18 +1983,32 @@ def test_r19_key_over_graph_content_snapshot_toctou_partial_dir_reentrant_and_ze
             (n2["id"], "s2"),
         ]
 
-        # Postgres key query uses _scoped_pg_record (tenant GUC set), requires JSON string key type,
-        # and binds the explicit 6-char _KEY_INDEX_TRIM_SET to btrim().
+        # Postgres dedup uses _scoped_pg_record (tenant GUC set) and routes through the
+        # hardened record_point_dedup_hit RPC (#17371); outer 42883 falls back to direct RLS
+        # SQL requiring JSON string key type and binding the 6-char _KEY_INDEX_TRIM_SET.
         from contextlib import nullcontext
 
         from tortoise.sdk import _KEY_INDEX_TRIM_SET
 
-        executed: list[tuple[str, tuple]] = []
+        executed: list[tuple[str, tuple | None]] = []
         scoped_orgs: list[str] = []
 
+        class _FakePgMissing(Exception):
+            def __init__(self, msg: str):
+                super().__init__(msg)
+                self.pgcode = "42883"
+                self.diag = None
+
         class _FakeCur:
-            def execute(self, sql, params):
+            def __init__(self, *, missing_rpc: bool = False):
+                self._missing_rpc = missing_rpc
+
+            def execute(self, sql, params=None):
                 executed.append((sql, params))
+                if self._missing_rpc and "record_point_dedup_hit(" in sql:
+                    raise _FakePgMissing(
+                        "function public.record_point_dedup_hit(text, text, text, text, boolean) does not exist"
+                    )
 
             def fetchone(self):
                 return ("pt_pg_hit",)
@@ -2009,13 +2023,26 @@ def test_r19_key_over_graph_content_snapshot_toctou_partial_dir_reentrant_and_ze
         monkeypatch.setattr(k_sdk, "_pg_record_scope", lambda: ("org1", "g1"))
         monkeypatch.setattr(k_sdk, "_scoped_pg_record", _fake_scoped)
         monkeypatch.setattr("tortoise.record_serve.read_node", lambda conn, **kw: {"id": kw["key"], "content": "pg"})
-        pg_hit = k_sdk._resolve_record_dedup_hit("x", pointKind="statement", key="tabkey", key_only=True)
+        pg_hit = k_sdk._resolve_record_dedup_hit("x", pointKind="statement", key="  tabkey  ", key_only=True)
         assert pg_hit == ("pt_pg_hit", {"id": "pt_pg_hit", "content": "pg"})
         assert scoped_orgs == ["org1"]
-        assert len(executed) == 1
-        assert "jsonb_typeof(props->'key') = 'string'" in executed[0][0]
-        assert "btrim(props->>'key', %s)" in executed[0][0]
-        assert executed[0][1][4] == _KEY_INDEX_TRIM_SET
+        assert [s.split()[0] for s, _ in executed] == ["SAVEPOINT", "SELECT", "RELEASE"]
+        assert "public.record_point_dedup_hit(%s, %s, %s, %s, %s)" in executed[1][0]
+        assert executed[1][1] == ("g1", "statement", None, "tabkey", True)
+
+        executed.clear()
+        scoped_orgs.clear()
+        monkeypatch.setattr(
+            k_sdk,
+            "_scoped_pg_record",
+            lambda org_id: (scoped_orgs.append(org_id), nullcontext((_FakeConn(), _FakeCur(missing_rpc=True))))[1],
+        )
+        pg_fb_hit = k_sdk._resolve_record_dedup_hit("x", pointKind="statement", key="tabkey", key_only=True)
+        assert pg_fb_hit == ("pt_pg_hit", {"id": "pt_pg_hit", "content": "pg"})
+        assert scoped_orgs == ["org1"]
+        assert "jsonb_typeof(props->'key') = 'string'" in executed[-1][0]
+        assert "btrim(props->>'key', %s)" in executed[-1][0]
+        assert executed[-1][1][4] == _KEY_INDEX_TRIM_SET
     finally:
         k_sdk.close()
 
