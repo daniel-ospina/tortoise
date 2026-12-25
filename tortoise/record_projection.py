@@ -569,6 +569,10 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # and the 180-day retention purge helper. Two non-node record tables, listed
     # for the registry closure and the backup/schema/RLS readers.
     "20261225070000_record_memory_feedback.sql",
+    # #17402 — bounded 3-phase lexical search RPCs (`record_lexical_search_point`
+    # Phase 1A single-term cap + `300`-row candidate bounds across `point`,
+    # `object`, and `event`). Function-only; listed for registry closure.
+    "20261225090000_record_lexical_bounded_all.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).

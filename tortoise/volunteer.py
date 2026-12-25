@@ -61,7 +61,9 @@ from __future__ import annotations
 
 import contextvars
 import logging
+import os
 import re
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -1696,6 +1698,121 @@ def _default_search(*_args, **_kwargs):
 
 # ── The canonical pipeline ─────────────────────────────────────────────────
 
+_VOLUNTEER_QUERY_VEC_LRU_MAX = 256
+_VOLUNTEER_QUERY_VEC_LRU_TTL_S = 300.0
+_VOLUNTEER_QUERY_VEC_LRU_LOCK = threading.Lock()
+_VOLUNTEER_QUERY_VEC_LRU: dict[tuple[str, str, str], tuple[float, list[float]]] = {}
+
+# Tight interactive query-embed cap for `turn_recall` so a slow external
+# embedder degrades cleanly to lexical instead of consuming the 2.4s route
+# ceiling (#17224, #17402).
+VOLUNTEER_QUERY_EMBED_BUDGET_S = 0.85
+
+# Skip the sequential superseded-point fallback arm when Stage 3 already spent
+# most of the volunteer latency budget, preventing double-timeout cascades.
+VOLUNTEER_SUPERSEDED_ARM_BUDGET_MS = 1200.0
+
+
+def _volunteer_query_vec_cache_get(
+    key: tuple[str, str, str],
+) -> list[float] | None:
+    now = time.monotonic()
+    with _VOLUNTEER_QUERY_VEC_LRU_LOCK:
+        entry = _VOLUNTEER_QUERY_VEC_LRU.get(key)
+        if entry is None:
+            return None
+        expires_at, vec = entry
+        if now >= expires_at:
+            _VOLUNTEER_QUERY_VEC_LRU.pop(key, None)
+            return None
+        # Refresh LRU recency (dict preserves insertion order in Python 3.7+).
+        _VOLUNTEER_QUERY_VEC_LRU.pop(key, None)
+        _VOLUNTEER_QUERY_VEC_LRU[key] = (expires_at, vec)
+        return list(vec)
+
+
+def _volunteer_query_vec_cache_put(
+    key: tuple[str, str, str], vec: list[float],
+) -> None:
+    expires_at = time.monotonic() + _VOLUNTEER_QUERY_VEC_LRU_TTL_S
+    with _VOLUNTEER_QUERY_VEC_LRU_LOCK:
+        _VOLUNTEER_QUERY_VEC_LRU.pop(key, None)
+        _VOLUNTEER_QUERY_VEC_LRU[key] = (expires_at, list(vec))
+        while len(_VOLUNTEER_QUERY_VEC_LRU) > _VOLUNTEER_QUERY_VEC_LRU_MAX:
+            oldest = next(iter(_VOLUNTEER_QUERY_VEC_LRU))
+            _VOLUNTEER_QUERY_VEC_LRU.pop(oldest, None)
+
+
+def clear_volunteer_query_vec_cache() -> None:
+    """Clear the bounded volunteer query-embedding LRU cache (test seam)."""
+    with _VOLUNTEER_QUERY_VEC_LRU_LOCK:
+        _VOLUNTEER_QUERY_VEC_LRU.clear()
+
+
+def _preencode_shared_query_vec_once(
+    q: str,
+    shared_query_vec_cache: dict,
+    *,
+    skip_cold: bool = False,
+) -> None:
+    """Encode the turn query ONCE with bounded budget + short-TTL LRU reuse."""
+    if not q or not q.strip() or q in shared_query_vec_cache:
+        return
+    try:
+        from . import embed_seam as _embed_seam
+        from .embeddings import EMBEDDING_MODEL, EmbeddingModel
+        # Honour any active final-refusal signal BEFORE touching the LRU cache
+        # (#16154: a refused read must still abort cleanly).
+        signal = _embed_seam._current_read_signal()
+        if signal is not None and signal.refused():
+            raise _embed_seam.QueryOmitted()
+        backing = _embed_seam.resolve_backing()
+        model_id = (
+            os.environ.get(_embed_seam.ENV_EXTERNAL_MODEL, "").strip()
+            if backing == _embed_seam.BACKING_EXTERNAL
+            else EMBEDDING_MODEL
+        ) or EMBEDDING_MODEL
+        cache_key = (backing, model_id, q)
+        if backing != _embed_seam.BACKING_INPROCESS:
+            cached = _volunteer_query_vec_cache_get(cache_key)
+            if cached is not None:
+                shared_query_vec_cache[q] = cached
+                return
+            budget_s = min(
+                _embed_seam.resolve_query_embed_budget_s(),
+                VOLUNTEER_QUERY_EMBED_BUDGET_S,
+            )
+            with _embed_seam.query_encode_budget(budget_s):
+                qvec = _embed_seam.encode_query(q)
+            if qvec is not None:
+                _volunteer_query_vec_cache_put(cache_key, qvec)
+                shared_query_vec_cache[q] = qvec
+            return
+        if skip_cold and not EmbeddingModel.loaded():
+            return
+        if not EmbeddingModel.loaded():
+            return
+        budget_s = min(
+            _embed_seam.resolve_query_embed_budget_s(),
+            VOLUNTEER_QUERY_EMBED_BUDGET_S,
+        )
+        with _embed_seam.query_encode_budget(budget_s):
+            qvec = _embed_seam.encode_query(q)
+        if qvec is not None:
+            shared_query_vec_cache[q] = qvec
+    except Exception as _pe:  # noqa: BLE001, RUF100 — fail-open; legs encode or degrade normally
+        if type(_pe).__name__ == "QueryEmbedBudgetExceeded":
+            try:
+                from .sdk import QUERY_EMBED_BUDGET_EXCEEDED, _QueryVecDeclined
+                shared_query_vec_cache[q] = _QueryVecDeclined(
+                    QUERY_EMBED_BUDGET_EXCEEDED
+                )
+            except Exception:  # noqa: BLE001, RUF100
+                pass
+        elif type(_pe).__name__ in ("_QueryOmitted", "QueryOmitted"):
+            raise
+
+
 def run_volunteer_pipeline(
     proj,
     window: list[dict],
@@ -1804,45 +1921,12 @@ def run_volunteer_pipeline(
 
         def _preencode_shared_query_vec() -> None:
             """Encode the turn query ONCE before parallel Point/Object/Event
-            hybrid legs run (#17309 + #16532) so all three legs share one dense
-            vector with zero duplicate encode latency."""
-            q = stage["query_text"]
-            if not q or not q.strip() or q in shared_query_vec_cache:
-                return
-            try:
-                from . import embed_seam as _embed_seam
-                from .embeddings import EmbeddingModel
-                backing = _embed_seam.resolve_backing()
-                if backing != _embed_seam.BACKING_INPROCESS:
-                    with _embed_seam.query_encode_budget(
-                        _embed_seam.resolve_query_embed_budget_s()
-                    ):
-                        qvec = _embed_seam.encode_query(q)
-                    if qvec is not None:
-                        shared_query_vec_cache[q] = qvec
-                    return
-                skip_cold = bool(kwargs.get("_skip_cold_embed_warmup"))
-                if skip_cold and not EmbeddingModel.loaded():
-                    return
-                if not EmbeddingModel.loaded():
-                    return
-                with _embed_seam.query_encode_budget(
-                    _embed_seam.resolve_query_embed_budget_s()
-                ):
-                    qvec = _embed_seam.encode_query(q)
-                if qvec is not None:
-                    shared_query_vec_cache[q] = qvec
-            except Exception as _pe:  # noqa: BLE001, RUF100 — fail-open; legs encode or degrade normally
-                if type(_pe).__name__ == "QueryEmbedBudgetExceeded":
-                    try:
-                        from .sdk import QUERY_EMBED_BUDGET_EXCEEDED, _QueryVecDeclined
-                        shared_query_vec_cache[q] = _QueryVecDeclined(
-                            QUERY_EMBED_BUDGET_EXCEEDED
-                        )
-                    except Exception:  # noqa: BLE001, RUF100
-                        pass
-                elif type(_pe).__name__ == "_QueryOmitted":
-                    raise
+            hybrid legs run (#17309 + #16532) with tight budget + LRU reuse."""
+            _preencode_shared_query_vec_once(
+                stage["query_text"],
+                shared_query_vec_cache,
+                skip_cold=bool(kwargs.get("_skip_cold_embed_warmup")),
+            )
 
         def _run_struct_leg(_etype: str, _kinds_arg: tuple[str, ...], _lim: int) -> list[dict]:
             struct_trace: list[dict] = []
@@ -1940,7 +2024,11 @@ def run_volunteer_pipeline(
             and not _is_mitigation_point(h.get("content") or h.get("name"))
         ]
         superseded_hits: list[dict] = []
-        if len(live_pool) < max_pointers:
+        _stage3_elapsed_ms = (time.monotonic() - t_start) * 1000.0
+        if (
+            len(live_pool) < max_pointers
+            and _stage3_elapsed_ms < VOLUNTEER_SUPERSEDED_ARM_BUDGET_MS
+        ):
             arm_trace: list[dict] = []
             arm_kwargs = dict(kwargs)
             arm_kwargs["leg_trace"] = arm_trace

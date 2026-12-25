@@ -601,6 +601,11 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # the already-migrated path because the schema readers parse the FILES).
     (REPO_ROOT / "supabase" / "migrations"
      / "20261225070000_record_memory_feedback.sql", None),
+    # #17402 — bounded 3-phase lexical search RPCs across `point`, `object`,
+    # and `event`. Function-only (`CREATE OR REPLACE FUNCTION` +
+    # `REVOKE`/`GRANT`), re-apply safe, creates no table (`creates=None`).
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261225090000_record_lexical_bounded_all.sql", None),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in
