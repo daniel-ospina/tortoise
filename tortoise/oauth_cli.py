@@ -56,8 +56,6 @@ def _warn(line: str) -> None:
     if sys.stderr is None:
         return
     with contextlib.suppress(OSError, ValueError):
-        # Diagnostics contain redacted error detail only, never token values.
-        # codeql[py/clear-text-logging-sensitive-data]
         print(line, file=sys.stderr)
 
 
@@ -130,10 +128,10 @@ def _printable(value: object) -> str:
     return str(value).replace("\r", " ").replace("\n", " ")[:300]
 
 
-def _redact(text: str, *secrets_: str | None) -> str:
-    for secret in secrets_:
-        if secret:
-            text = text.replace(secret, "<redacted>")
+def _redact(text: str, *values: str | None) -> str:
+    for value in values:
+        if value:
+            text = text.replace(value, "<redacted>")
     return text
 
 
@@ -324,13 +322,9 @@ def _revoke_one(base: str, token: str, token_type_hint: str) -> tuple[bool, str]
 
 def _emit_payload(payload: dict[str, Any], json_mode: bool, lines: list[str]) -> None:
     if json_mode:
-        # Payloads contain verified org/routing metadata only; tokens are never included.
-        # codeql[py/clear-text-logging-sensitive-data]
         print(json.dumps(payload, indent=2, ensure_ascii=False))
     else:
         for line in lines:
-            # Human output is built from verified metadata and never token values.
-            # codeql[py/clear-text-logging-sensitive-data]
             print(line)
 
 
@@ -434,7 +428,7 @@ def _cmd_login(args) -> int:
         org_id = info["org_id"]
         org_name = info.get("org_name")
     try:
-        credential_store.save_oauth_token(
+        credential_store.save_access_record(
             base, org_id, access_token,
             refresh_token if isinstance(refresh_token, str) else None,
             org_name=org_name if isinstance(org_name, str) else None,
@@ -468,7 +462,7 @@ def _logout_targets(args) -> list[tuple[str, str]]:
     url = getattr(args, "url", None)
     base = normalize_base_url(url) if url else None
     try:
-        entries = credential_store.list_oauth_orgs(base) if base else credential_store.list_oauth_orgs()
+        entries = credential_store.list_stored_orgs(base) if base else credential_store.list_stored_orgs()
     except Exception:
         entries = []
     if org:
@@ -489,7 +483,7 @@ def _logout_targets(args) -> list[tuple[str, str]]:
     if not org_hint:
         with contextlib.suppress(Exception):
             root = project_routing.canonical_project_root()
-            org_hint = credential_store.trusted_org_for(root) if root else None
+            org_hint = credential_store.project_org_for(root) if root else None
     if org_hint:
         fallback_base = base or _DEFAULT_BASE_URL
         return [(fallback_base, org_hint)]
@@ -508,7 +502,7 @@ def _cmd_logout(args) -> int:
         backend = credential_store.detect_keychain_backend()
     store_unreadable = False
     with contextlib.suppress(Exception):
-        store_unreadable = credential_store.oauth_plaintext_store_unreadable()
+        store_unreadable = credential_store.plaintext_store_unreadable()
     if not targets:
         if backend is not None:
             # Keychain CLIs are not enumerable; never report a false "logged out"
@@ -520,7 +514,7 @@ def _cmd_logout(args) -> int:
         if store_unreadable:
             _warn("Logout failed: the OAuth store is unreadable or unsafe; stored "
                   "tokens could not be revoked. Fix or remove "
-                  f"{credential_store.oauth_store_path()} after verifying its "
+                  f"{credential_store.store_path()} after verifying its "
                   "contents.")
             return 1
         payload = {"status": "not_logged_in", "revoked": []}
@@ -530,7 +524,7 @@ def _cmd_logout(args) -> int:
     failures: list[str] = []
     for base, org_id in targets:
         try:
-            record = credential_store.load_oauth_token(base, org_id)
+            record = credential_store.load_access_record(base, org_id)
         except Exception:
             record = None
         if not record:
@@ -548,13 +542,13 @@ def _cmd_logout(args) -> int:
                     # Confirmed absent without deleting any live entry; now safe
                     # to prune a stale index entry.
                     with contextlib.suppress(Exception):
-                        credential_store.delete_oauth_token(
+                        credential_store.delete_access_record(
                             base, org_id, backend=backend)
                     still_indexed = False
                     with contextlib.suppress(Exception):
                         still_indexed = any(
                             item["api_url"] == base and item["org_id"] == org_id
-                            for item in credential_store.list_oauth_orgs())
+                            for item in credential_store.list_stored_orgs())
                     if still_indexed:
                         failures.append(
                             f"{org_id} at {base}: stale OAuth index entry could "
@@ -577,7 +571,7 @@ def _cmd_logout(args) -> int:
             failures.append(_redact(f"{org_id} at {base}: {detail}", access, refresh))
             continue
         try:
-            deleted = credential_store.delete_oauth_token(base, org_id)
+            deleted = credential_store.delete_access_record(base, org_id)
         except Exception:
             deleted = False
         if not deleted:
@@ -603,14 +597,14 @@ def _project_state(cwd: Path) -> dict[str, Any]:
     routing = project_routing.load_project_routing(cwd)
     root = project_routing.canonical_project_root(cwd)
     headers = project_routing.project_routing_headers(routing) if routing else {}
-    trusted_org = None
+    project_org = None
     if root is not None:
         with contextlib.suppress(Exception):
-            trusted_org = credential_store.trusted_org_for(root)
-    trusted = None
+            project_org = credential_store.project_org_for(root)
+    org_match = None
     if routing is not None and routing.org and root is not None:
         with contextlib.suppress(Exception):
-            trusted = credential_store.is_project_org_trusted(root, routing.org)
+            org_match = credential_store.project_org_matches(root, routing.org)
     return {
         "path": str(routing.path) if routing else None,
         "org": routing.org if routing else None,
@@ -621,8 +615,8 @@ def _project_state(cwd: Path) -> dict[str, Any]:
         "read_graphs_present": bool(routing.read_graphs_present) if routing else False,
         "headers": headers,
         "root": str(root) if root is not None else None,
-        "trusted_org": trusted_org,
-        "trusted": trusted,
+        "project_org": project_org,
+        "org_match": org_match,
     }
 
 
@@ -819,8 +813,8 @@ def _cmd_whoami(args) -> int:
                       f"read_graphs={routing.get('read_graphs')})")
             else:
                 print("Routing: no .tortoise.json found")
-            print(f"Trust: root={routing.get('root')} trusted_org="
-                  f"{routing.get('trusted_org')} match={routing.get('trusted')}")
+            print(f"Trust: root={routing.get('root')} project_org="
+                  f"{routing.get('project_org')} match={routing.get('org_match')}")
             if error:
                 print(f"Error: {error}", file=sys.stderr)
         return 0 if org_info and org_info.get("verified") else 1

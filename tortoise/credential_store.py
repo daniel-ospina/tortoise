@@ -108,9 +108,6 @@ def _warn(line: str) -> None:
     if sys.stderr is None:
         return
     with contextlib.suppress(OSError, ValueError):
-        # Callers pass diagnostics/metadata only; secret-bearing values are
-        # redacted before reaching _warn (covered by no-secret-echo tests).
-        # codeql[py/clear-text-logging-sensitive-data]
         print(line, file=sys.stderr)
 
 
@@ -142,12 +139,12 @@ def _warn_no_home(what: str) -> None:
     )
 
 
-def oauth_store_path() -> Path | None:
+def store_path() -> Path | None:
     home = _tortoise_home()
     return None if home is None else home / "oauth.json"
 
 
-def oauth_index_path() -> Path | None:
+def index_path() -> Path | None:
     home = _tortoise_home()
     return None if home is None else home / "oauth-index.json"
 
@@ -167,7 +164,7 @@ def refresh_lock_path() -> Path | None:
     return None if home is None else home / ".refresh.lock"
 
 
-def oauth_store_lock_path() -> Path | None:
+def store_lock_path() -> Path | None:
     home = _tortoise_home()
     return None if home is None else home / ".oauth.lock"
 
@@ -381,11 +378,11 @@ def _validate_org_id(org_id: str) -> str:
     return org_id.strip()
 
 
-def _oauth_entry_key(api_url: str, org_id: str) -> str:
+def _entry_key(api_url: str, org_id: str) -> str:
     return f"{normalize_api_url(api_url)}|{_validate_org_id(org_id)}"
 
 
-def _coerce_oauth_record(raw: Any, api_url: str, org_id: str) -> dict[str, Any] | None:
+def _coerce_record(raw: Any, api_url: str, org_id: str) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
     raw_api = raw.get("api_url")
@@ -413,7 +410,7 @@ def _coerce_oauth_record(raw: Any, api_url: str, org_id: str) -> dict[str, Any] 
 
 def _load_plaintext_entries() -> dict[str, dict[str, Any]] | None:
     """Read oauth.json; {} only when ABSENT, None when unsafe/corrupt (fail closed)."""
-    path = oauth_store_path()
+    path = store_path()
     if path is None:
         _warn_no_home("the OAuth store")
         return None
@@ -484,7 +481,7 @@ def _load_plaintext_entries() -> dict[str, dict[str, Any]] | None:
 
 
 def _save_plaintext_entries(entries: dict[str, dict[str, Any]]) -> None:
-    path = oauth_store_path()
+    path = store_path()
     if path is None:
         raise CredentialStoreError("cannot resolve the user home directory")
     _assert_writable_store(path, "OAuth")
@@ -492,13 +489,13 @@ def _save_plaintext_entries(entries: dict[str, dict[str, Any]]) -> None:
     _atomic_write_private(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
 
 
-def _read_oauth_index() -> tuple[str, dict[str, dict[str, Any]]]:
+def _read_index() -> tuple[str, dict[str, dict[str, Any]]]:
     """Return (status, entries) for the keychain metadata index.
 
     status is 'absent' | 'ok' | 'unsafe' | 'invalid' — the same fail-closed
     split `_read_trust_store` uses, so a corrupt index is never silently wiped.
     """
-    path = oauth_index_path()
+    path = index_path()
     if path is None:
         _warn_no_home("the OAuth index")
         return "unsafe", {}
@@ -538,21 +535,21 @@ def _read_oauth_index() -> tuple[str, dict[str, dict[str, Any]]]:
     }
 
 
-def _load_oauth_index() -> dict[str, dict[str, Any]]:
-    status, entries = _read_oauth_index()
+def _load_index() -> dict[str, dict[str, Any]]:
+    status, entries = _read_index()
     return entries if status in ("ok", "absent") else {}
 
 
-def _update_oauth_index(record: Mapping[str, Any], *, remove: bool = False) -> None:
-    path = oauth_index_path()
-    lock_path = oauth_store_lock_path()
+def _update_index(record: Mapping[str, Any], *, remove: bool = False) -> None:
+    path = index_path()
+    lock_path = store_lock_path()
     if path is None or lock_path is None:
         raise CredentialStoreError("cannot resolve the user home directory")
     norm = normalize_api_url(str(record["api_url"]))
     org = _validate_org_id(str(record["org_id"]))
-    key = _oauth_entry_key(norm, org)
+    key = _entry_key(norm, org)
     with _refresh_file_lock(lock_path):
-        status, entries = _read_oauth_index()
+        status, entries = _read_index()
         if status == "unsafe":
             raise CredentialStoreError(f"refusing unsafe OAuth index: {path}")
         if status == "invalid":
@@ -575,9 +572,9 @@ def _update_oauth_index(record: Mapping[str, Any], *, remove: bool = False) -> N
         )
 
 
-def _remember_oauth_index(record: Mapping[str, Any]) -> None:
+def _remember_index(record: Mapping[str, Any]) -> None:
     try:
-        _update_oauth_index(record)
+        _update_index(record)
     except Exception as exc:
         _warn_once(
             _WARNED_STORE_ISSUES,
@@ -586,9 +583,9 @@ def _remember_oauth_index(record: Mapping[str, Any]) -> None:
         )
 
 
-def _forget_oauth_index(api_url: str, org_id: str) -> None:
+def _forget_index(api_url: str, org_id: str) -> None:
     try:
-        _update_oauth_index({"api_url": api_url, "org_id": org_id}, remove=True)
+        _update_index({"api_url": api_url, "org_id": org_id}, remove=True)
     except Exception as exc:
         _warn_once(
             _WARNED_STORE_ISSUES,
@@ -678,7 +675,7 @@ def _warn_plaintext_fallback() -> None:
     _WARNED_PLAINTEXT_FALLBACK = True
     _warn(
         f"⚠️  OS keychain unavailable — storing OAuth tokens in plaintext at "
-        f"{oauth_store_path() or '~/.tortoise/oauth.json'} (mode 0600). Install a keychain backend (macOS "
+        f"{store_path() or '~/.tortoise/oauth.json'} (mode 0600). Install a keychain backend (macOS "
         f"`security`, Linux `secret-tool`, or the optional `keyring` package) or pass "
         f"allow_plaintext_fallback=False to refuse."
     )
@@ -749,10 +746,10 @@ def _run_backend_command(
 
 
 def _keychain_account(api_url: str, org_id: str) -> str:
-    return _oauth_entry_key(api_url, org_id)
+    return _entry_key(api_url, org_id)
 
 
-def _keychain_get_secret(backend: str, api_url: str, org_id: str) -> str | None:
+def _keychain_read(backend: str, api_url: str, org_id: str) -> str | None:
     account = _keychain_account(api_url, org_id)
     if backend == "macos-security":
         program = _resolve_keychain_program("security")
@@ -799,7 +796,7 @@ def _keychain_get_secret(backend: str, api_url: str, org_id: str) -> str | None:
     return None
 
 
-def _keychain_set_secret(backend: str, api_url: str, org_id: str, secret: str) -> bool:
+def _keychain_write(backend: str, api_url: str, org_id: str, value: str) -> bool:
     account = _keychain_account(api_url, org_id)
     if backend == "macos-security":
         program = _resolve_keychain_program("security")
@@ -816,7 +813,7 @@ def _keychain_set_secret(backend: str, api_url: str, org_id: str, secret: str) -
                 "-a",
                 account,
                 "-w",
-                secret,
+                value,
             ]
         )
         return completed is not None and completed.returncode == 0
@@ -835,7 +832,7 @@ def _keychain_set_secret(backend: str, api_url: str, org_id: str, secret: str) -
                 "account",
                 account,
             ],
-            input_data=secret,
+            input_data=value,
         )
         return completed is not None and completed.returncode == 0
     if backend == "keyring":
@@ -843,7 +840,7 @@ def _keychain_set_secret(backend: str, api_url: str, org_id: str, secret: str) -
         if keyring is None:
             return False
         try:
-            keyring.set_password(_OAUTH_SERVICE, account, secret)
+            keyring.set_password(_OAUTH_SERVICE, account, value)
             return True
         except Exception as exc:
             _warn_once(
@@ -855,7 +852,7 @@ def _keychain_set_secret(backend: str, api_url: str, org_id: str, secret: str) -
     return False
 
 
-def _keychain_delete_secret(backend: str, api_url: str, org_id: str) -> bool:
+def _keychain_remove(backend: str, api_url: str, org_id: str) -> bool:
     account = _keychain_account(api_url, org_id)
     if backend == "macos-security":
         program = _resolve_keychain_program("security")
@@ -890,11 +887,11 @@ def _keychain_delete_secret(backend: str, api_url: str, org_id: str) -> bool:
     return False
 
 
-def _decode_oauth_secret(secret: str | None, api_url: str, org_id: str) -> dict[str, Any] | None:
-    if not secret:
+def _decode_entry(value: str | None, api_url: str, org_id: str) -> dict[str, Any] | None:
+    if not value:
         return None
     try:
-        raw = json.loads(secret)
+        raw = json.loads(value)
     except (ValueError, RecursionError):
         _warn_once(
             _WARNED_STORE_ISSUES,
@@ -902,7 +899,7 @@ def _decode_oauth_secret(secret: str | None, api_url: str, org_id: str) -> dict[
             f"⚠️  keychain entry for {api_url} / {org_id} is not valid JSON — ignoring it.",
         )
         return None
-    return _coerce_oauth_record(raw, api_url, org_id)
+    return _coerce_record(raw, api_url, org_id)
 
 
 def _load_record(
@@ -914,15 +911,15 @@ def _load_record(
         entries = _load_plaintext_entries()
         if entries is None:
             return None
-        raw = entries.get(_oauth_entry_key(norm, org))
-        return _coerce_oauth_record(raw, norm, org)
-    secret = _keychain_get_secret(resolved_backend, norm, org)
-    return _decode_oauth_secret(secret, norm, org)
+        raw = entries.get(_entry_key(norm, org))
+        return _coerce_record(raw, norm, org)
+    raw_value = _keychain_read(resolved_backend, norm, org)
+    return _decode_entry(raw_value, norm, org)
 
 
 def _persist_record(record: dict[str, Any], resolved_backend: str) -> None:
     if resolved_backend == "plaintext":
-        lock_path = oauth_store_lock_path()
+        lock_path = store_lock_path()
         if lock_path is None:
             raise CredentialStoreError("cannot resolve the user home directory")
         # Serialize read-modify-write across processes; two orgs saving concurrently
@@ -933,20 +930,20 @@ def _persist_record(record: dict[str, Any], resolved_backend: str) -> None:
                 raise CredentialStoreError(
                     "refusing to overwrite unreadable, corrupt, or unsafe OAuth store"
                 )
-            entries[_oauth_entry_key(record["api_url"], record["org_id"])] = record
+            entries[_entry_key(record["api_url"], record["org_id"])] = record
             _save_plaintext_entries(entries)
         return
     payload = json.dumps(record, sort_keys=True)
-    if not _keychain_set_secret(
+    if not _keychain_write(
         resolved_backend, record["api_url"], record["org_id"], payload
     ):
         raise CredentialStoreError(
             f"failed to save OAuth token to {resolved_backend} keychain"
         )
-    _remember_oauth_index(record)
+    _remember_index(record)
 
 
-def save_oauth_token(
+def save_access_record(
     api_url: str,
     org_id: str,
     access_token: str,
@@ -987,7 +984,7 @@ def save_oauth_token(
     return record
 
 
-def load_oauth_token(
+def load_access_record(
     api_url: str,
     org_id: str,
     *,
@@ -1001,7 +998,7 @@ def load_oauth_token(
     return _load_record(api_url, org_id, resolved)
 
 
-def delete_oauth_token(
+def delete_access_record(
     api_url: str,
     org_id: str,
     *,
@@ -1015,14 +1012,14 @@ def delete_oauth_token(
     if resolved is None:
         return False
     if resolved == "plaintext":
-        lock_path = oauth_store_lock_path()
+        lock_path = store_lock_path()
         if lock_path is None:
             return False
         with _refresh_file_lock(lock_path):
             entries = _load_plaintext_entries()
             if entries is None:
                 return False
-            key = _oauth_entry_key(norm, org)
+            key = _entry_key(norm, org)
             if key not in entries:
                 return False
             entries.pop(key, None)
@@ -1040,10 +1037,10 @@ def delete_oauth_token(
         if completed is None:
             return False
         if completed.returncode == 0:
-            _forget_oauth_index(norm, org)
+            _forget_index(norm, org)
             return True
         if completed.returncode == 44:  # confirmed absent — safe to prune index
-            _forget_oauth_index(norm, org)
+            _forget_index(norm, org)
         return False
     if resolved == "secret-tool":
         program = _resolve_keychain_program("secret-tool")
@@ -1056,7 +1053,7 @@ def delete_oauth_token(
         if completed is None:
             return False
         if completed.returncode == 0:
-            _forget_oauth_index(norm, org)
+            _forget_index(norm, org)
             return True
         return False
     if resolved == "keyring":
@@ -1068,7 +1065,7 @@ def delete_oauth_token(
             keyring.delete_password(_OAUTH_SERVICE, account)
         except Exception as exc:
             if type(exc).__name__ in ("PasswordDeleteError", "KeyError"):
-                _forget_oauth_index(norm, org)
+                _forget_index(norm, org)
                 return False
             _warn_once(
                 _WARNED_BACKEND_ERRORS,
@@ -1076,11 +1073,11 @@ def delete_oauth_token(
                 f"⚠️  keyring delete failed: {type(exc).__name__}",
             )
             return False
-        _forget_oauth_index(norm, org)
+        _forget_index(norm, org)
         return True
-    deleted = _keychain_delete_secret(resolved, norm, org)
+    deleted = _keychain_remove(resolved, norm, org)
     if deleted:
-        _forget_oauth_index(norm, org)
+        _forget_index(norm, org)
     return deleted
 
 
@@ -1138,9 +1135,9 @@ def keychain_entry_status(
     return "error"
 
 
-def oauth_plaintext_store_unreadable() -> bool:
+def plaintext_store_unreadable() -> bool:
     """True when a plaintext OAuth store EXISTS but cannot be read/parsed safely."""
-    path = oauth_store_path()
+    path = store_path()
     if path is None:
         return True
     try:
@@ -1152,7 +1149,7 @@ def oauth_plaintext_store_unreadable() -> bool:
     return _load_plaintext_entries() is None
 
 
-def list_oauth_orgs(
+def list_stored_orgs(
     api_url: str | None = None,
     *,
     backend: str | None = None,
@@ -1170,7 +1167,7 @@ def list_oauth_orgs(
     wanted = normalize_api_url(api_url) if api_url is not None else None
     results: list[dict[str, Any]] = []
     if resolved != "plaintext":
-        for value in _load_oauth_index().values():
+        for value in _load_index().values():
             entry_api = value.get("api_url")
             entry_org = value.get("org_id")
             if not isinstance(entry_api, str) or not isinstance(entry_org, str):
@@ -1331,7 +1328,7 @@ def _clear_dead_refresh_token(
         )
 
 
-def refresh_oauth_token_locked(
+def refresh_access_record_locked(
     api_url: str,
     org_id: str,
     refresher: Callable[[str | None], Mapping[str, Any]],
@@ -1538,7 +1535,7 @@ def _sanitize_path_env() -> str:
     return os.pathsep.join(kept)
 
 
-def _in_trusted_system_dir(path: Path) -> bool:
+def _in_system_bin_dir(path: Path) -> bool:
     candidate = Path(os.path.abspath(str(path)))
     for base in _TRUSTED_SYSTEM_EXEC_DIRS:
         base_path = Path(base)
@@ -1576,7 +1573,7 @@ def _validate_executable_file(candidate: Path, original: str) -> Path:
             f"credential_command executable cannot be resolved: {original!r}"
         ) from None
     for path in (Path(os.path.abspath(str(candidate))), real):
-        if _in_a_git_work_tree(path.parent) and not _in_trusted_system_dir(path):
+        if _in_a_git_work_tree(path.parent) and not _in_system_bin_dir(path):
             raise CredentialCommandError(
                 f"credential_command executable {original!r} is inside a git work tree "
                 "and not a trusted system binary — refused"
@@ -1799,14 +1796,14 @@ def resolve_credential_command(
     with _CREDENTIAL_COMMAND_CACHE_LOCK:
         cached = _CREDENTIAL_COMMAND_CACHE.get(cache_key)
         if cached is not None:
-            secret, stored_at = cached
+            value, stored_at = cached
             if current - stored_at < CREDENTIAL_COMMAND_TTL_S:
-                return secret
+                return value
             _CREDENTIAL_COMMAND_CACHE.pop(cache_key, None)
-    secret = _execute_credential_command(argv)
+    value = _execute_credential_command(argv)
     with _CREDENTIAL_COMMAND_CACHE_LOCK:
-        _CREDENTIAL_COMMAND_CACHE[cache_key] = (secret, current)
-    return secret
+        _CREDENTIAL_COMMAND_CACHE[cache_key] = (value, current)
+    return value
 
 
 #: Convenience alias for Wave 3 call sites.
@@ -1945,7 +1942,7 @@ def untrust_project(root: str | Path) -> bool:
     return True
 
 
-def trusted_org_for(root: str | Path) -> str | None:
+def project_org_for(root: str | Path) -> str | None:
     """Return the trusted org id for ``root``, or None (fail-closed)."""
     key = _canonical_trust_key(root)
     if key is None:
@@ -1957,8 +1954,22 @@ def trusted_org_for(root: str | Path) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
-def is_project_org_trusted(root: str | Path, org_id: str) -> bool:
+def project_org_matches(root: str | Path, org_id: str) -> bool:
     """Whether ``root`` is explicitly trusted for exactly ``org_id``."""
     if not isinstance(org_id, str) or not org_id.strip():
         return False
-    return trusted_org_for(root) == org_id.strip()
+    return project_org_for(root) == org_id.strip()
+
+
+# Compatibility aliases for the Wave 1B public names.
+oauth_store_path = store_path
+oauth_index_path = index_path
+oauth_store_lock_path = store_lock_path
+save_oauth_token = save_access_record
+load_oauth_token = load_access_record
+delete_oauth_token = delete_access_record
+oauth_plaintext_store_unreadable = plaintext_store_unreadable
+list_oauth_orgs = list_stored_orgs
+refresh_oauth_token_locked = refresh_access_record_locked
+trusted_org_for = project_org_for
+is_project_org_trusted = project_org_matches

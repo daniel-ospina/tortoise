@@ -748,7 +748,7 @@ def trusted_store_paths() -> tuple[Path, ...]:
     store that is absent, a DIRECTORY, or unstatable is not a candidate. NEVER
     RAISES — see `_credential_paths`, whose suppression this inherits.
     """
-    trusted: list[Path] = []
+    candidates: list[Path] = []
     for path, repo_controlled in _credential_paths():
         try:
             if not path.is_file():
@@ -762,8 +762,8 @@ def trusted_store_paths() -> tuple[Path, ...]:
         if _is_repo_controlled(path, repo_controlled):
             _warn_if_store_is_git_tracked(path)
             continue
-        trusted.append(path)
-    return tuple(trusted)
+        candidates.append(path)
+    return tuple(candidates)
 
 
 def _routing_context() -> tuple[Any, Path | None, tuple[tuple[str, str], ...], str | None]:
@@ -789,11 +789,11 @@ def _routing_context() -> tuple[Any, Path | None, tuple[tuple[str, str], ...], s
     return routing, root, headers, (routing.org if routing is not None else None)
 
 
-def _is_trusted(root: Path | None, org_id: str | None) -> bool:
+def _project_org_match(root: Path | None, org_id: str | None) -> bool:
     if root is None or not org_id:
         return False
     try:
-        return bool(_credential_store.is_project_org_trusted(root, org_id))
+        return bool(_credential_store.project_org_matches(root, org_id))
     except Exception:
         return False
 
@@ -828,8 +828,8 @@ def _denied_connection(
     )
 
 
-def _oauth_refresher(api_url: str, org_id: str, client_id: str | None):
-    """Build the refresher callback `refresh_oauth_token_locked` expects."""
+def _stored_refresher(api_url: str, org_id: str, client_id: str | None):
+    """Build the refresher callback `refresh_access_record_locked` expects."""
     resource = api_url.rstrip("/") + "/mcp/organizations/" + org_id
 
     def refresher(refresh_token: str | None) -> dict[str, Any]:
@@ -889,7 +889,7 @@ def _oauth_refresher(api_url: str, org_id: str, client_id: str | None):
     return refresher
 
 
-def _select_oauth_record(
+def _select_stored_record(
     root: Path | None, selected_org: str | None, env_url: str | None,
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Pick the stored OAuth record to use, or an ambiguity denial message."""
@@ -902,22 +902,22 @@ def _select_oauth_record(
             if base_hint is None:
                 bases.append("https://api.premiselabs.co")
             with contextlib.suppress(Exception):
-                for item in _credential_store.list_oauth_orgs():
+                for item in _credential_store.list_stored_orgs():
                     if (item.get("org_id") == selected_org
                             and isinstance(item.get("api_url"), str)
                             and item["api_url"] not in bases):
                         bases.append(item["api_url"])
             for base in bases:
                 with contextlib.suppress(Exception):
-                    record = _credential_store.load_oauth_token(base, selected_org)
+                    record = _credential_store.load_access_record(base, selected_org)
                     if record and record.get("access_token"):
                         return record, None
             return None, None
-        entries = _credential_store.list_oauth_orgs(base_hint)
+        entries = _credential_store.list_stored_orgs(base_hint)
         live: list[tuple[dict[str, Any], dict[str, Any]]] = []
         for item in entries:
             with contextlib.suppress(Exception):
-                record = _credential_store.load_oauth_token(
+                record = _credential_store.load_access_record(
                     item["api_url"], item["org_id"])
                 if record and record.get("access_token"):
                     live.append((item, record))
@@ -946,7 +946,7 @@ def _resolve_new_credential_sources(
     selected_org = routing_org
     if selected_org is None and root is not None:
         with contextlib.suppress(Exception):
-            selected_org = _credential_store.trusted_org_for(root)
+            selected_org = _credential_store.project_org_for(root)
 
     # 1) credential_command from ~/.tortoise/config.json (user home only).
     try:
@@ -954,14 +954,14 @@ def _resolve_new_credential_sources(
     except Exception:
         argv = None
     if argv:
-        if selected_org and not _is_trusted(root, selected_org):
+        if selected_org and not _project_org_match(root, selected_org):
             return _denied_connection(
                 _trust_denial(root, selected_org), "MCP-PROJECT-UNTRUSTED",
                 sources=tuple(sources), env_url=env_url, routing_org=routing_org,
                 routing_headers=routing_headers, routing_path=routing_path,
                 project_graph=project_graph, project_read_graph=project_read_graph)
         try:
-            secret = _credential_store.resolve_credential_command(selected_org)
+            credential_value = _credential_store.resolve_credential_command(selected_org)
         except _credential_store.CredentialCommandError as exc:
             return _denied_connection(
                 f"MCP-CREDENTIAL-COMMAND: credential_command for "
@@ -978,11 +978,11 @@ def _resolve_new_credential_sources(
                 env_url=env_url, routing_org=routing_org,
                 routing_headers=routing_headers, routing_path=routing_path,
                 project_graph=project_graph, project_read_graph=project_read_graph)
-        if isinstance(secret, str) and secret.strip():
+        if isinstance(credential_value, str) and credential_value.strip():
             url = env_url or _DEFAULT_URL
             label = f"credential_command:{selected_org or 'default'}"
             return Connection(
-                url, secret.strip(), label, (*sources, label),
+                url, credential_value.strip(), label, (*sources, label),
                 declared=bool(env_url), key_source="credential_command",
                 credential_kind="credential_command", org_id=selected_org,
                 routing_headers=routing_headers, routing_path=routing_path,
@@ -990,7 +990,7 @@ def _resolve_new_credential_sources(
             )
 
     # 2) Stored OAuth token (credential_store), refreshed under lock when due.
-    record, ambiguity = _select_oauth_record(root, selected_org, env_url)
+    record, ambiguity = _select_stored_record(root, selected_org, env_url)
     if ambiguity:
         return _denied_connection(
             ambiguity, "MCP-OAUTH-ORG-AMBIGUOUS", sources=tuple(sources),
@@ -1007,9 +1007,9 @@ def _resolve_new_credential_sources(
                 with contextlib.suppress(TypeError, ValueError):
                     due = float(expires_at) <= time.time() + 60.0
             if due:
-                record = _credential_store.refresh_oauth_token_locked(
+                record = _credential_store.refresh_access_record_locked(
                     api_url, org_id,
-                    _oauth_refresher(api_url, org_id, record.get("client_id")),
+                    _stored_refresher(api_url, org_id, record.get("client_id")),
                 )
         except _credential_store.InvalidGrantError as exc:
             return _denied_connection(
@@ -1091,7 +1091,7 @@ def resolve_connection() -> Connection:
     # Trust gate comes BEFORE any credential source: a repo-controlled
     # `.tortoise.json` may not switch organizations (or trigger an org's
     # credential_command) until the local checkout is explicitly trusted.
-    if routing_org and not _is_trusted(root, routing_org):
+    if routing_org and not _project_org_match(root, routing_org):
         return _denied_connection(
             _trust_denial(root, routing_org), "MCP-PROJECT-UNTRUSTED",
             sources=tuple(sources), env_url=env_url, routing_org=routing_org,

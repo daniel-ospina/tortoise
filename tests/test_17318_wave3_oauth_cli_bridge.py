@@ -826,7 +826,7 @@ def test_oauth_refresh_truncated_response_denies_without_raising(isolated, monke
 
     # Malformed stored/bad URLs must raise the classified error, not ValueError.
     with pytest.raises(cs.TransientRefreshError):
-        mcp_client._oauth_refresher("not-a-url", "org-a", "ct") ("ort_old")
+        mcp_client._stored_refresher("not-a-url", "org-a", "ct") ("ort_old")
     with pytest.raises(oauth_cli.OAuthCliError):
         oauth_cli._request("GET", "not-a-url")
     with pytest.raises(oauth_cli.OAuthCliError):
