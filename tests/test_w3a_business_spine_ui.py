@@ -450,7 +450,7 @@ def test_focus_bar_includes_marketing_audience_and_spine_places_it_in_markets(
     ("event", "draft"),
 ])
 def test_restore_requires_supersession_state(tmp_path: Path, layer: str, status: str) -> None:
-    sdk = TortoiseSDK(db_path=str(tmp_path / "restore.db"), namespace="restore_guard")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "restore.db"), namespace="test_restore_guard")
     try:
         attrs = {"eventKind": "decision"} if layer == "event" else {}
         node_id = sdk.create_entity(layer, "Restore guard fixture", **attrs)["node"]["id"]
@@ -472,7 +472,7 @@ def test_post_restore_supersession_returns_409_for_non_superseded_entity(
 ) -> None:
     """POST /v1/sense-making/supersessions/{id}/restore returns HTTP 409 without
     reactivating an archived non-superseded entity, and does not mask unrelated ValueErrors."""
-    sdk = TortoiseSDK(db_path=str(tmp_path / "restore_route.db"), namespace="restore_route")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "restore_route.db"), namespace="test_restore_route")
     orig_close = sdk.close
     try:
         node_id = sdk.create_entity(
@@ -507,7 +507,7 @@ def test_post_restore_supersession_returns_409_for_non_superseded_entity(
             "actor_user_id": "user-1",
             "membership_role": "owner",
             "graph_id": None,
-            "graph_namespace": "restore_route",
+            "graph_namespace": "test_restore_route",
         }
 
         client = TestClient(app)
@@ -572,7 +572,7 @@ def test_post_approve_supersession_rejects_dual_key_event_self_supersession(
     tmp_path: Path, monkeypatch
 ) -> None:
     """Dual-key Event passed as both id and eventId must be rejected with HTTP 422."""
-    sdk = TortoiseSDK(db_path=str(tmp_path / "self_sup.db"), namespace="self_sup")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "self_sup.db"), namespace="test_self_sup")
     orig_close = sdk.close
     try:
         graph = sdk._get_proj().g
@@ -580,7 +580,7 @@ def test_post_approve_supersession_rejects_dual_key_event_self_supersession(
             "CREATE (:Event {id: 'ev-self-id', eventId: 'ev-self-legacy', "
             "eventKind: 'decision', status: 'live', name: 'Dual-key Decision'})"
         )
-        client = _make_supersession_test_client(sdk, monkeypatch, namespace="self_sup")
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="test_self_sup")
 
         resp_body = client.post(
             "/v1/sense-making/supersessions/ev-self-id/approve",
@@ -610,11 +610,11 @@ def test_post_restore_supersession_rejects_rejected_pending_and_successor_entiti
 ) -> None:
     """Restore must return HTTP 409 without reactivating deprecated entities that were
     never superseded (rejected challenge, pending challenge, or settled successor)."""
-    sdk = TortoiseSDK(db_path=str(tmp_path / "restore_guards.db"), namespace="restore_guards")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "restore_guards.db"), namespace="test_restore_guards")
     orig_close = sdk.close
     try:
         graph = sdk._get_proj().g
-        client = _make_supersession_test_client(sdk, monkeypatch, namespace="restore_guards")
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="test_restore_guards")
 
         def _seed_pair(tag: str) -> tuple[str, str]:
             old_id = sdk.create_entity(
@@ -701,11 +701,11 @@ def test_post_restore_supersession_rejects_overlapping_challenges_on_successor(
 ) -> None:
     """Overlapping challenges (pending B->C then approve A->B) must not let restore
     treat B as superseded or strip C's pending challenge metadata."""
-    sdk = TortoiseSDK(db_path=str(tmp_path / "overlap.db"), namespace="overlap")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "overlap.db"), namespace="test_overlap")
     orig_close = sdk.close
     try:
         graph = sdk._get_proj().g
-        client = _make_supersession_test_client(sdk, monkeypatch, namespace="overlap")
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="test_overlap")
         a_id = sdk.create_entity("object", "Goal A", objectKind="core:goal", status="live")["node"]["id"]
         b_id = sdk.create_entity("object", "Goal B", objectKind="core:goal", status="live")["node"]["id"]
         c_id = sdk.create_entity("object", "Goal C", objectKind="core:goal", status="live")["node"]["id"]
@@ -772,11 +772,11 @@ def test_post_reject_supersession_rejects_settled_transition_and_preserves_resto
 ) -> None:
     """Late reject on an already-settled open Decision must return HTTP 409 so
     supersessionStampedEndedAt survives and subsequent restore clears synthetic endedAt."""
-    sdk = TortoiseSDK(db_path=str(tmp_path / "late_reject.db"), namespace="late_reject")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "late_reject.db"), namespace="test_late_reject")
     orig_close = sdk.close
     try:
         graph = sdk._get_proj().g
-        client = _make_supersession_test_client(sdk, monkeypatch, namespace="late_reject")
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="test_late_reject")
         old_d = sdk.create_entity("event", "Open Decision Old", eventKind="decision", status="live")["node"]["id"]
         new_d = sdk.create_entity("event", "Open Decision New", eventKind="decision", status="live")["node"]["id"]
         for idx in range(1, 4):
@@ -816,11 +816,11 @@ def test_post_approve_via_legacy_event_id_and_restore_unlocks_successor(
 ) -> None:
     """Approving via dual-key Event secondary eventId canonicalizes both endpoints
     so restoring via canonical id unlocks the successor cleanly."""
-    sdk = TortoiseSDK(db_path=str(tmp_path / "legacy_approve.db"), namespace="legacy_approve")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "legacy_approve.db"), namespace="test_legacy_approve")
     orig_close = sdk.close
     try:
         graph = sdk._get_proj().g
-        client = _make_supersession_test_client(sdk, monkeypatch, namespace="legacy_approve")
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="test_legacy_approve")
         graph.query(
             "CREATE (:Event {id: 'ev-canon-old', eventId: 'ev-legacy-old', "
             "eventKind: 'decision', status: 'live', name: 'Legacy Old Decision'})"
@@ -859,11 +859,11 @@ def test_post_reject_preserves_existing_approved_lock_on_predecessor(
     tmp_path: Path, monkeypatch
 ) -> None:
     """Rejecting a weak challenge B->C must preserve an approved lock on B from A->B."""
-    sdk = TortoiseSDK(db_path=str(tmp_path / "keep_lock.db"), namespace="keep_lock")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "keep_lock.db"), namespace="test_keep_lock")
     orig_close = sdk.close
     try:
         graph = sdk._get_proj().g
-        client = _make_supersession_test_client(sdk, monkeypatch, namespace="keep_lock")
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="test_keep_lock")
         a_id = sdk.create_entity("object", "Goal A", objectKind="core:goal", status="live")["node"]["id"]
         b_id = sdk.create_entity("object", "Goal B", objectKind="core:goal", status="live")["node"]["id"]
         c_id = sdk.create_entity("object", "Goal C", objectKind="core:goal", status="live")["node"]["id"]
@@ -910,11 +910,11 @@ def test_post_reject_decides_point_challenger_with_surviving_inbound_lock(
 ) -> None:
     """Keep Previous must still stamp the rejected Point challenger decided/reject
     when that challenger already has another approved inbound predecessor."""
-    sdk = TortoiseSDK(db_path=str(tmp_path / "surv_chal.db"), namespace="surv_chal")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "surv_chal.db"), namespace="test_surv_chal")
     orig_close = sdk.close
     try:
         graph = sdk._get_proj().g
-        client = _make_supersession_test_client(sdk, monkeypatch, namespace="surv_chal")
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="test_surv_chal")
         d_id = sdk.create_entity("point", "Approved D")["node"]["id"]
         c_id = sdk.create_entity("point", "Challenger C")["node"]["id"]
         old_id = sdk.create_entity("point", "Pending Old")["node"]["id"]
@@ -957,11 +957,11 @@ def test_post_reject_refuses_overlapping_pending_challenge_mismatch(
 ) -> None:
     """A pending A->B marker on B must not overwrite B's own pending B->C challenge:
     rejecting B->C succeeds and keeps the inbound A->B successor marker on B."""
-    sdk = TortoiseSDK(db_path=str(tmp_path / "ov_pend.db"), namespace="ov_pend")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "ov_pend.db"), namespace="test_ov_pend")
     orig_close = sdk.close
     try:
         graph = sdk._get_proj().g
-        client = _make_supersession_test_client(sdk, monkeypatch, namespace="ov_pend")
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="test_ov_pend")
         a_id = sdk.create_entity("object", "Goal A", objectKind="core:goal", status="live")["node"]["id"]
         b_id = sdk.create_entity("object", "Goal B", objectKind="core:goal", status="live")["node"]["id"]
         c_id = sdk.create_entity("object", "Goal C", objectKind="core:goal", status="live")["node"]["id"]
@@ -1004,7 +1004,7 @@ def test_post_approve_legacy_successor_under_canonical_visibility_policy(
 ) -> None:
     """Approving with secondary eventId successor succeeds when canonical IDs are
     admitted and fails with non-leaking 404 when the canonical successor is hidden."""
-    sdk = TortoiseSDK(db_path=str(tmp_path / "vis_legacy.db"), namespace="vis_legacy")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "vis_legacy.db"), namespace="test_vis_legacy")
     orig_close = sdk.close
     try:
         graph = sdk._get_proj().g
@@ -1020,11 +1020,11 @@ def test_post_approve_legacy_successor_under_canonical_visibility_policy(
 
         async def _vis_auth(org, _mode, _op, graph_id=None):
             scoped = dict(org)
-            scoped.setdefault("namespace", "vis_legacy")
+            scoped.setdefault("namespace", "test_vis_legacy")
             return scoped, {"can_write": True, "can_promote": True, "can_writeback": True}, _StaticVisibility(vis_holder["ids"])
 
         monkeypatch.setattr(smr, "_authorize_workspace_access", _vis_auth)
-        client = _make_supersession_test_client(sdk, monkeypatch, namespace="vis_legacy")
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="test_vis_legacy")
 
         r_hidden = client.post(
             "/v1/sense-making/supersessions/ev-legacy-old/approve",
@@ -1047,7 +1047,7 @@ def test_post_approve_legacy_successor_under_canonical_visibility_policy(
 def test_direct_evaluate_and_stamp_canonicalize_dual_key_endpoints(tmp_path: Path) -> None:
     """Direct evaluate_and_record_supersession and stamp_settled_supersession must
     persist canonical IDs even when called with secondary eventId aliases (kills M3)."""
-    sdk = TortoiseSDK(db_path=str(tmp_path / "m3_canon.db"), namespace="m3_canon")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "m3_canon.db"), namespace="test_m3_canon")
     try:
         proj = sdk._get_proj()
         proj.g.query(
@@ -1097,7 +1097,7 @@ def test_direct_evaluate_and_stamp_canonicalize_dual_key_endpoints(tmp_path: Pat
 def test_restore_and_reject_preserve_unrelated_successor_target(tmp_path: Path) -> None:
     """Restore and reject must never clear nw.supersessionTargetId when nw points at
     a different target X (kills M5)."""
-    sdk = TortoiseSDK(db_path=str(tmp_path / "m5_target.db"), namespace="m5_target")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "m5_target.db"), namespace="test_m5_target")
     try:
         proj = sdk._get_proj()
         x_id = sdk.create_entity("object", "Target X", objectKind="core:goal", status="live")["node"]["id"]
@@ -1146,7 +1146,7 @@ def test_post_approve_alias_collision_does_not_stamp_hidden_event(
 ) -> None:
     """Approving, restoring, evaluating, and rejecting dual-key Events must bind
     strictly to the uniquely resolved node and never touch hidden alias collisions."""
-    sdk = TortoiseSDK(db_path=str(tmp_path / "alias_coll.db"), namespace="alias_coll")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "alias_coll.db"), namespace="test_alias_coll")
     orig_close = sdk.close
     try:
         graph = sdk._get_proj().g
@@ -1169,7 +1169,7 @@ def test_post_approve_alias_collision_does_not_stamp_hidden_event(
 
         async def _vis_auth(org, _mode, _op, graph_id=None):
             scoped = dict(org)
-            scoped.setdefault("namespace", "alias_coll")
+            scoped.setdefault("namespace", "test_alias_coll")
             return (
                 scoped,
                 {"can_write": True, "can_promote": True, "can_writeback": True},
@@ -1177,7 +1177,7 @@ def test_post_approve_alias_collision_does_not_stamp_hidden_event(
             )
 
         monkeypatch.setattr(smr, "_authorize_workspace_access", _vis_auth)
-        client = _make_supersession_test_client(sdk, monkeypatch, namespace="alias_coll")
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="test_alias_coll")
 
         r_app = client.post(
             "/v1/sense-making/supersessions/ac-legacy-old/approve",
@@ -1253,11 +1253,11 @@ def test_reverse_order_overlapping_challenges_preserve_outgoing_metadata_on_reje
 ) -> None:
     """Rejecting or restoring an incoming A->B edge must preserve B's outgoing B->C
     challenge metadata (and outgoing settled lock-in) when B owns those shared fields."""
-    sdk = TortoiseSDK(db_path=str(tmp_path / "rev_ov.db"), namespace="rev_ov")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "rev_ov.db"), namespace="test_rev_ov")
     orig_close = sdk.close
     try:
         graph = sdk._get_proj().g
-        client = _make_supersession_test_client(sdk, monkeypatch, namespace="rev_ov")
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="test_rev_ov")
 
         # Sequence 1: propose A->B, propose B->C, reject A->B, then reject B->C.
         a_id = sdk.create_entity("object", "Rev A", objectKind="core:goal", status="live")["node"]["id"]
@@ -1374,7 +1374,7 @@ def test_post_restore_refuses_stale_transition_and_enforces_current_successor_vi
     """Restore and reject routes must admit the actual current canonical successor
     and preserve supplied transition identity so stale requests cannot bypass
     visibility checks or unlock a hidden successor."""
-    sdk = TortoiseSDK(db_path=str(tmp_path / "stale_vis.db"), namespace="stale_vis")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "stale_vis.db"), namespace="test_stale_vis")
     orig_close = sdk.close
     try:
         graph = sdk._get_proj().g
@@ -1387,7 +1387,7 @@ def test_post_restore_refuses_stale_transition_and_enforces_current_successor_vi
 
         async def _vis_auth(org, _mode, _op, graph_id=None):
             scoped = dict(org)
-            scoped.setdefault("namespace", "stale_vis")
+            scoped.setdefault("namespace", "test_stale_vis")
             return (
                 scoped,
                 {"can_write": True, "can_promote": True, "can_writeback": True},
@@ -1395,7 +1395,7 @@ def test_post_restore_refuses_stale_transition_and_enforces_current_successor_vi
             )
 
         monkeypatch.setattr(smr, "_authorize_workspace_access", _vis_auth)
-        client = _make_supersession_test_client(sdk, monkeypatch, namespace="stale_vis")
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="test_stale_vis")
 
         # Hidden actual successor: both /old/restore and /sup__old__stale/restore return 404.
         for path in (
@@ -1494,11 +1494,11 @@ def test_post_restore_refuses_explicit_transition_when_candidate_metadata_absent
     status='superseded'), an explicit restore naming an unrelated object must
     return sanitized 409 before mutating either node, while predecessor-only
     restore still succeeds cleanly."""
-    sdk = TortoiseSDK(db_path=str(tmp_path / "no_cand.db"), namespace="no_cand")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "no_cand.db"), namespace="test_no_cand")
     orig_close = sdk.close
     try:
         graph = sdk._get_proj().g
-        client = _make_supersession_test_client(sdk, monkeypatch, namespace="no_cand")
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="test_no_cand")
         old_id = sdk.create_entity("object", "Legacy Old", objectKind="core:goal", status="live")["node"]["id"]
         other_id = sdk.create_entity("object", "Unrelated Obj", objectKind="core:goal", status="live")["node"]["id"]
         sdk.update_knowledge(old_id, status="superseded", supersededBy="New policy")
@@ -1547,11 +1547,11 @@ def test_post_reject_clears_pending_challenge_on_invalidated_point(
     """A Point invalidated by CORRECTS (outdated=true, status='live') can carry a
     pending contested supersession challenge; Keep Previous must clear it while
     leaving the invalidation (status, outdated, CORRECTS edge) intact."""
-    sdk = TortoiseSDK(db_path=str(tmp_path / "inv_reject.db"), namespace="inv_reject")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "inv_reject.db"), namespace="test_inv_reject")
     orig_close = sdk.close
     try:
         graph = sdk._get_proj().g
-        client = _make_supersession_test_client(sdk, monkeypatch, namespace="inv_reject")
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="test_inv_reject")
         p_id = sdk.create_entity("point", "Invalidated claim")["node"]["id"]
         b_id = sdk.create_entity("point", "Correcting claim")["node"]["id"]
         c_id = sdk.create_entity("point", "Challenger claim")["node"]["id"]
@@ -1608,11 +1608,11 @@ def test_literal_sup2_shaped_node_id_beats_v2_transition_parsing(
 ) -> None:
     """An empty-body restore of a node whose literal id looks like a sup2.
     transition id must restore that node, not the decoded pair."""
-    sdk = TortoiseSDK(db_path=str(tmp_path / "sup2_literal.db"), namespace="sup2_literal")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "sup2_literal.db"), namespace="test_sup2_literal")
     orig_close = sdk.close
     try:
         graph = sdk._get_proj().g
-        client = _make_supersession_test_client(sdk, monkeypatch, namespace="sup2_literal")
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="test_sup2_literal")
         graph.query(
             "CREATE (a:Point {id:'a_', content:'Decoded old', status:'live'}), "
             "(b:Point {id:'b', content:'Decoded new', status:'live'})"
@@ -1644,7 +1644,7 @@ def test_restore_point_with_second_inbound_corrects_keeps_invalidation(
     """Restoring a Point deletes only the successor's CORRECTS edge; an independent
     invalidating CORRECTS edge keeps the restored Point outdated and its windows."""
     sdk = TortoiseSDK(
-        db_path=str(tmp_path / "selective_corrects.db"), namespace="selective_corrects"
+        db_path=str(tmp_path / "selective_corrects.db"), namespace="test_selective_corrects"
     )
     orig_close = sdk.close
     try:
@@ -1695,7 +1695,7 @@ def test_transition_shaped_canonical_id_cannot_redirect_supersession_routes_to_h
 ) -> None:
     """A canonical predecessor ID shaped like ``sup__hidden__other`` must never
     be reparsed through the transition parser after authorization."""
-    sdk = TortoiseSDK(db_path=str(tmp_path / "trans_shaped.db"), namespace="trans_shaped")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "trans_shaped.db"), namespace="test_trans_shaped")
     orig_close = sdk.close
     try:
         graph = sdk._get_proj().g
@@ -1709,7 +1709,7 @@ def test_transition_shaped_canonical_id_cannot_redirect_supersession_routes_to_h
 
         async def _vis_auth(org, _mode, _op, graph_id=None):
             scoped = dict(org)
-            scoped.setdefault("namespace", "trans_shaped")
+            scoped.setdefault("namespace", "test_trans_shaped")
             return (
                 scoped,
                 {"can_write": True, "can_promote": True, "can_writeback": True},
@@ -1717,7 +1717,7 @@ def test_transition_shaped_canonical_id_cannot_redirect_supersession_routes_to_h
             )
 
         monkeypatch.setattr(smr, "_authorize_workspace_access", _vis_auth)
-        client = _make_supersession_test_client(sdk, monkeypatch, namespace="trans_shaped")
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="test_trans_shaped")
 
         # 1. Approve on 'public' must not touch 'hidden' or 'other'.
         r_app = client.post("/v1/sense-making/supersessions/public/approve", json={})
@@ -1786,7 +1786,7 @@ def test_hidden_predecessor_alias_404_never_leaks_canonical_id(
 ) -> None:
     """Hidden predecessor aliases must return the exact same sanitized 404 body
     as an unknown identifier across approve, reject, and restore routes."""
-    sdk = TortoiseSDK(db_path=str(tmp_path / "hidden_alias.db"), namespace="hidden_alias")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "hidden_alias.db"), namespace="test_hidden_alias")
     orig_close = sdk.close
     try:
         graph = sdk._get_proj().g
@@ -1798,7 +1798,7 @@ def test_hidden_predecessor_alias_404_never_leaks_canonical_id(
 
         async def _vis_auth(org, _mode, _op, graph_id=None):
             scoped = dict(org)
-            scoped.setdefault("namespace", "hidden_alias")
+            scoped.setdefault("namespace", "test_hidden_alias")
             return (
                 scoped,
                 {"can_write": True, "can_promote": True, "can_writeback": True},
@@ -1806,7 +1806,7 @@ def test_hidden_predecessor_alias_404_never_leaks_canonical_id(
             )
 
         monkeypatch.setattr(smr, "_authorize_workspace_access", _vis_auth)
-        client = _make_supersession_test_client(sdk, monkeypatch, namespace="hidden_alias")
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="test_hidden_alias")
 
         for ident in ("known-alias", "sup__known-alias__vis"):
             for action in ("approve", "reject", "restore"):
@@ -1839,7 +1839,7 @@ def test_transition_shaped_canonical_id_direct_dashboard_actions_and_v2_transiti
     """Direct dashboard actions on a transition-shaped canonical ID must resolve
     the literal node first (never split into another pair), and generated
     transition IDs must use unambiguous ``sup2.`` encoding."""
-    sdk = TortoiseSDK(db_path=str(tmp_path / "v2_tid.db"), namespace="v2_tid")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "v2_tid.db"), namespace="test_v2_tid")
     orig_close = sdk.close
     try:
         graph = sdk._get_proj().g
@@ -1856,7 +1856,7 @@ def test_transition_shaped_canonical_id_direct_dashboard_actions_and_v2_transiti
 
         async def _vis_auth(org, _mode, _op, graph_id=None):
             scoped = dict(org)
-            scoped.setdefault("namespace", "v2_tid")
+            scoped.setdefault("namespace", "test_v2_tid")
             return (
                 scoped,
                 {"can_write": True, "can_promote": True, "can_writeback": True},
@@ -1864,7 +1864,7 @@ def test_transition_shaped_canonical_id_direct_dashboard_actions_and_v2_transiti
             )
 
         monkeypatch.setattr(smr, "_authorize_workspace_access", _vis_auth)
-        client = _make_supersession_test_client(sdk, monkeypatch, namespace="v2_tid")
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="test_v2_tid")
 
         approve_and_lock_in_supersession(sdk, "hidden", new_id="other", actor_id="u1")
         approve_and_lock_in_supersession(sdk, "public", new_id="vis-succ", actor_id="u1")
@@ -1986,11 +1986,11 @@ def test_approve_route_refuses_settled_object_and_invalidated_point_with_409(
 ) -> None:
     """Route-level approve must return 409 without mutating state for both an
     already-superseded Object and a live invalidated Point (outdated=true)."""
-    sdk = TortoiseSDK(db_path=str(tmp_path / "app_409.db"), namespace="app_409")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "app_409.db"), namespace="test_app_409")
     orig_close = sdk.close
     try:
         graph = sdk._get_proj().g
-        client = _make_supersession_test_client(sdk, monkeypatch, namespace="app_409")
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="test_app_409")
 
         a = sdk.create_entity("object", "Obj A", objectKind="core:goal", status="live")["node"]["id"]
         b = sdk.create_entity("object", "Obj B", objectKind="core:goal", status="live")["node"]["id"]
@@ -2059,11 +2059,11 @@ def test_restoring_second_inbound_transition_preserves_existing_approved_lock(
 ) -> None:
     """When both A->B and D->B are approved, restoring D must keep B locked and
     re-point its inbound target back to A until A itself is restored."""
-    sdk = TortoiseSDK(db_path=str(tmp_path / "multi_in.db"), namespace="multi_in")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "multi_in.db"), namespace="test_multi_in")
     orig_close = sdk.close
     try:
         graph = sdk._get_proj().g
-        client = _make_supersession_test_client(sdk, monkeypatch, namespace="multi_in")
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="test_multi_in")
         a = sdk.create_entity("object", "Multi A", objectKind="core:goal", status="live")["node"]["id"]
         b = sdk.create_entity("object", "Multi B", objectKind="core:goal", status="live")["node"]["id"]
         c = sdk.create_entity("object", "Multi C", objectKind="core:goal", status="live")["node"]["id"]
@@ -2160,11 +2160,11 @@ def test_r9_transition_boundary_collisions_legacy_reject_and_lock_invariants(
     - alias collisions cannot fabricate an unrelated surviving inbound lock;
     - previously stored legacy ``sup__`` challenges remain rejectable;
     - chain restore and auto-settlement preserve an existing approved inbound lock."""
-    sdk = TortoiseSDK(db_path=str(tmp_path / "r9_invar.db"), namespace="r9_invar")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "r9_invar.db"), namespace="test_r9_invar")
     orig_close = sdk.close
     try:
         graph = sdk._get_proj().g
-        client = _make_supersession_test_client(sdk, monkeypatch, namespace="r9_invar")
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="test_r9_invar")
 
         # 1. P1-2: ("a_", "b") vs ("a", "_b") must not collide.
         tid_left = make_transition_id("a_", "b")

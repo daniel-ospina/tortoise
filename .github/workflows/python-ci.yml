@@ -5275,6 +5275,7 @@ jobs:
             tests/test_15094_skos_seed_savepoint.py \
             tests/test_13094_graphevent_record_home.py \
             tests/test_16228_direct_edge_endpoint_types.py \
+            tests/test_memory_injection_feedback_17224.py \
             tests/test_9567_record_capstone.py \
             -v --timeout=300 -p no:cacheprovider -r fEs \
             --junitxml="$SCRATCH/junit.xml" -o junit_family=xunit1 \

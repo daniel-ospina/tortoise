@@ -410,8 +410,8 @@ class _NoJournal:
     """
 
     def _record_tenant_scope(self):
-        # #17336: #17258 made `_event_raw_write_door` enter `self._record_tenant_scope()`
-        # before journalling; this fake receiver supplies the same no-op scope.
+        # #17258 made `_event_raw_write_door` enter `self._record_tenant_scope()`
+        # before journalling; the fake receiver supplies the same no-op scope.
         return contextlib.nullcontext()
 
     def _journal_event_raw_write(self, *args, **kwargs):  # pragma: no cover - asserted not called
