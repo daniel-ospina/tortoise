@@ -365,7 +365,7 @@ def _edge_mitigation_candidates(
         "WHERE coalesce(op.is_operator, false) = true "
         "OPTIONAL MATCH (src)-[:INPUT {idx:0}]->(op)-[r]->(dst) "
         "WHERE r.idx >= 1 "
-        "RETURN op.id, op.op_type, coalesce(src.id, src.eventId, src.url) AS sid, labels(src), properties(src), "
+        "RETURN op.id, op.op_type, op.direction, coalesce(src.id, src.eventId, src.url) AS sid, labels(src), properties(src), "
         "       coalesce(dst.id, dst.eventId, dst.url) AS did, labels(dst), properties(dst)",
         params={"opid": target_operator_id},
     ).result_set
@@ -373,32 +373,36 @@ def _edge_mitigation_candidates(
         raise SenseMakingNotFoundError(f"Operator not found: {target_operator_id!r}")
 
     for row in op_rows:
-        if row and len(row) > 2 and row[2] and not _admit_node(visibility, row[2]):
-            raise SenseMakingNotFoundError(f"Endpoint not accessible: {row[2]!r}")
-        if row and len(row) > 5 and row[5] and not _admit_node(visibility, row[5]):
-            raise SenseMakingNotFoundError(f"Endpoint not accessible: {row[5]!r}")
-    connected_rows = [r for r in op_rows if r and r[2] and r[5]]
+        if row and len(row) > 3 and row[3] and not _admit_node(visibility, row[3]):
+            raise SenseMakingNotFoundError(f"Endpoint not accessible: {row[3]!r}")
+        if row and len(row) > 6 and row[6] and not _admit_node(visibility, row[6]):
+            raise SenseMakingNotFoundError(f"Endpoint not accessible: {row[6]!r}")
+    connected_rows = [r for r in op_rows if r and r[3] and r[6]]
     if resolved_from and resolved_to:
-        matching = [r for r in connected_rows if r[2] == resolved_from and r[5] == resolved_to]
+        matching = [r for r in connected_rows if r[3] == resolved_from and r[6] == resolved_to]
         if not matching:
             raise ValueError(
                 f"Operator {target_operator_id!r} does not link source {resolved_from!r} to target {resolved_to!r}."
             )
     elif resolved_from:
-        matching = [r for r in connected_rows if r[2] == resolved_from]
+        matching = [r for r in connected_rows if r[3] == resolved_from]
         if not matching:
             raise ValueError(
                 f"Operator {target_operator_id!r} does not link source {resolved_from!r}."
             )
     elif resolved_to:
-        matching = [r for r in connected_rows if r[5] == resolved_to]
+        matching = [r for r in connected_rows if r[6] == resolved_to]
         if not matching:
             raise ValueError(
                 f"Operator {target_operator_id!r} does not link target {resolved_to!r}."
             )
     else:
         matching = op_rows
-    _opid, op_type, sid, slbls, sprops, did, dlbls, dprops = matching[0]
+    _opid, op_type, op_dir, sid, slbls, sprops, did, dlbls, dprops = matching[0]
+    if not any(direction_flows(op_dir)):
+        raise ValueError(
+            f"Operator {target_operator_id!r} has neutral direction '-' and does not propagate confidence; it cannot be mitigated."
+        )
 
     x_title = (
         _project_node(dict(sprops or {}), list(slbls or []), registry=registry)["title"]

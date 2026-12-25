@@ -2440,5 +2440,163 @@ def test_mitigate_padded_custom_labels_and_multi_target_candidates(sense_making_
     assert jsb["prompt"] == "Add relevance modifier for Alpha on Beta"
 
 
+def test_mitigate_and_candidates_reject_neutral_carriers(sense_making_client):
+    """#17362 R8: reject neutral ('-') explicit, pre-mint, and resolved carriers."""
+    client, org_state, seed_sdk = sense_making_client
+    org_state["org"] = _base_org(membership_role="owner")
+
+    sdk = seed_sdk()
+    try:
+        a = sdk.create_entity("object", "Neut Alpha", objectKind="dev:service")["node"]["id"]
+        b = sdk.create_entity("object", "Neut Beta", objectKind="dev:service")["node"]["id"]
+        c = sdk.create_entity("object", "Neut Gamma", objectKind="dev:service")["node"]["id"]
+        d = sdk.create_entity("object", "Neut Delta", objectKind="dev:service")["node"]["id"]
+
+        # Neutral single-pair sibling + active multi-target operator on (a, b)
+        neutral = sdk.link_entities("coherence", a, b, direction="-")["id"]
+        active_mt = sdk._create_operator("coherence", a, [b, c], direction="->")["id"]
+        # Neutral multi-target operator on (a, [c, d])
+        neutral_mt = sdk._create_operator("coherence", a, [c, d], direction="-")["id"]
+        # Polluted bridge on (c, d): neutral copy inserted before active copy
+        p_neut = sdk._create_operator("coherence", c, [d], direction="-")["id"]
+        p_act = sdk._create_operator("coherence", c, [d], direction="->")["id"]
+    finally:
+        sdk.close()
+
+    # 1. Active multi-target fallback with neutral single-pair sibling -> 422, no dup, no mitigation
+    r_mt_neut = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": a,
+            "target_id": b,
+            "operator_id": active_mt,
+            "mechanism": "coherence",
+            "reason": "Lower relevance",
+            "charge": "decrease",
+            "magnitude": "moderate",
+        },
+    )
+    assert r_mt_neut.status_code == 422, r_mt_neut.text
+    assert "neutral direction" in r_mt_neut.text.lower()
+
+    # 2. Explicit neutral single-target operator_id -> 422
+    r_exp_neut = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": a,
+            "target_id": b,
+            "operator_id": neutral,
+            "mechanism": "coherence",
+            "reason": "Lower relevance",
+            "charge": "decrease",
+            "magnitude": "moderate",
+        },
+    )
+    assert r_exp_neut.status_code == 422, r_exp_neut.text
+    assert "neutral direction" in r_exp_neut.text.lower()
+
+    # 3. Explicit neutral multi-target operator_id -> 422, no single-pair bridge minted
+    r_exp_mt_neut = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": a,
+            "target_id": c,
+            "operator_id": neutral_mt,
+            "mechanism": "coherence",
+            "reason": "Lower relevance",
+            "charge": "decrease",
+            "magnitude": "moderate",
+        },
+    )
+    assert r_exp_mt_neut.status_code == 422, r_exp_mt_neut.text
+    assert "neutral direction" in r_exp_mt_neut.text.lower()
+
+    # 4. No-operator_id resolution against neutral single-pair sibling -> 422
+    r_no_id_neut = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": a,
+            "target_id": b,
+            "mechanism": "coherence",
+            "reason": "Lower relevance",
+            "charge": "decrease",
+            "magnitude": "moderate",
+        },
+    )
+    assert r_no_id_neut.status_code == 422, r_no_id_neut.text
+    assert "neutral direction" in r_no_id_neut.text.lower()
+
+    # 5. Neutral declared predicate ('related' on coherence) -> 422, no operator minted
+    r_decl_neut = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": b,
+            "target_id": c,
+            "mechanism": "coherence",
+            "label": "related",
+            "reason": "Neutral declared predicate",
+            "charge": "decrease",
+            "magnitude": "moderate",
+        },
+    )
+    assert r_decl_neut.status_code == 422, r_decl_neut.text
+    assert "neutral direction" in r_decl_neut.text.lower()
+
+    # 6. Polluted bridge (neutral + active single-pair on (c, d)) -> prefers active, 200
+    r_polluted = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": c,
+            "target_id": d,
+            "mechanism": "coherence",
+            "reason": "Lower relevance on active sibling",
+            "charge": "decrease",
+            "magnitude": "moderate",
+        },
+    )
+    assert r_polluted.status_code == 200, r_polluted.text
+    assert r_polluted.json()["operator_id"] == p_act
+    assert r_polluted.json()["operator_created"] is False
+
+    # 7. Candidates endpoint rejects neutral target_operator_id -> 422
+    r_cand_neut = client.post(
+        "/v1/relations/candidates",
+        json={"from_id": a, "to_id": b, "target_operator_id": neutral},
+    )
+    assert r_cand_neut.status_code == 422, r_cand_neut.text
+    assert "neutral direction" in r_cand_neut.text.lower()
+
+    sdk_chk = seed_sdk()
+    try:
+        from tortoise import decide_wiring
+
+        proj = sdk_chk._get_proj()
+        g = proj.g
+        for untouched in (neutral, active_mt, neutral_mt, p_neut):
+            mits = g.ro_query(
+                "MATCH (op:Point {id:$oid})-[:mitigated_by]->(m) RETURN count(m)",
+                params={"oid": untouched},
+            ).result_set
+            assert mits == [[0]], (untouched, mits)
+        act_mits = g.ro_query(
+            "MATCH (op:Point {id:$oid})-[:mitigated_by]->(m) RETURN count(m)",
+            params={"oid": p_act},
+        ).result_set
+        assert act_mits == [[1]], act_mits
+        ab_singles = decide_wiring.single_pair(
+            decide_wiring.find_operators(proj, "coherence", a, b, None, any_label=True)
+        )
+        assert [row["id"] for row in ab_singles] == [neutral], ab_singles
+        ac_singles = decide_wiring.single_pair(
+            decide_wiring.find_operators(proj, "coherence", a, c, None, any_label=True)
+        )
+        assert ac_singles == [], ac_singles
+        bc_ops = decide_wiring.find_operators(proj, "coherence", b, c, None, any_label=True)
+        assert bc_ops == [], bc_ops
+    finally:
+        sdk_chk.close()
+
+
+
 
 

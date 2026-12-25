@@ -608,9 +608,13 @@ def resolve_or_create_operator(sdk, proj, op_type: str, source_id: str,
                              any_label=any_label)
     single = single_pair(matches)
     if single:
-        # Prefer the copy EP reads; on a polluted bridge the copies are
-        # identical, so storage order is arbitrary.
-        elected = ([row for row in single if is_ranked(row)] or single)[0]
+        # Prefer the copy EP reads (live and propagating); on a polluted bridge
+        # with identical copies, storage order is arbitrary.
+        from tortoise.live import direction_flows
+
+        ranked = [row for row in single if is_ranked(row)]
+        flowing = [row for row in ranked if any(direction_flows(row.get("direction")))]
+        elected = (flowing or ranked or single)[0]
         cache[key] = elected["id"]
         # BOTH facts, not whichever comes first: a draft bridge whose declared
         # direction was not applied is exactly the one a reader will promote

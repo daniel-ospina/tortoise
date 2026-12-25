@@ -2804,7 +2804,7 @@ async def post_relations_mitigate(
                 raise SenseMakingNotFoundError(f"Operator not found: {req_op_id!r}")
             op_rows = g.ro_query(
                 "MATCH (op:Point {id:$oid}) WHERE coalesce(op.is_operator, false) = true "
-                "RETURN op.op_type, coalesce(op.label, ''), coalesce(op.direction, '') LIMIT 1",
+                "RETURN op.op_type, coalesce(op.label, ''), op.direction LIMIT 1",
                 params={"oid": req_op_id},
             ).result_set
             if not op_rows:
@@ -2829,6 +2829,10 @@ async def post_relations_mitigate(
                 raise ValueError(
                     f"Operator {req_op_id!r} has label {stored_label!r}, expected {op_label!r}."
                 )
+            if not any(live.direction_flows(stored_dir)):
+                raise ValueError(
+                    f"Operator {req_op_id!r} has neutral direction '-' and does not propagate confidence; it cannot be mitigated."
+                )
             target_count_rows = g.ro_query(
                 "MATCH (op:Point {id:$oid})-[ro]->() WHERE ro.idx > 0 RETURN count(ro)",
                 params={"oid": req_op_id},
@@ -2846,7 +2850,9 @@ async def post_relations_mitigate(
                 # fallthrough never hijacks a labelled single-pair sibling.
                 if op_label is None:
                     op_label = _canonical_mitigate_label(stored_label)
-                stored_dir_fallback = (stored_dir or "").strip() or None
+                stored_dir_fallback = (
+                    stored_dir.strip() if isinstance(stored_dir, str) and stored_dir.strip() else None
+                )
         if not explicit_bind:
             if req.operator_id is None and req.label is None:
                 all_matches = decide_wiring.find_operators(
@@ -2901,6 +2907,12 @@ async def post_relations_mitigate(
                 )
                 create_kwargs = {"direction": orig_dir}
 
+            requested_dir = create_kwargs.get("direction")
+            if requested_dir is not None and not any(live.direction_flows(requested_dir)):
+                raise ValueError(
+                    f"Relationship {op_label!r} has neutral direction '-' and does not propagate confidence; it cannot be mitigated."
+                )
+
             # With no explicit label, reuse the unique single-pair operator on the
             # triple regardless of the label it was filed under (never mint a twin).
             op_id, reused, err = decide_wiring.resolve_or_create_operator(
@@ -2921,6 +2933,21 @@ async def post_relations_mitigate(
             raise ValueError(err or "Could not resolve or create carrying operator")
         if reused and not _admit_node(visibility, op_id):
             raise SenseMakingNotFoundError("Operator not accessible")
+        if not explicit_bind:
+            resolved_dir_rows = g.ro_query(
+                "MATCH (op:Point {id:$oid}) RETURN op.direction LIMIT 1",
+                params={"oid": op_id},
+            ).result_set
+            resolved_dir = resolved_dir_rows[0][0] if resolved_dir_rows else None
+            if not any(live.direction_flows(resolved_dir)):
+                if not reused:
+                    try:
+                        sdk.delete_knowledge(op_id)
+                    except Exception:
+                        logger.warning("failed to roll back newly minted neutral operator %s", op_id)
+                raise ValueError(
+                    f"Operator {op_id!r} has neutral direction '-' and does not propagate confidence; it cannot be mitigated."
+                )
         mit_kw: dict[str, Any] = {}
         if req.charge is not None:
             mit_kw["charge"] = req.charge
