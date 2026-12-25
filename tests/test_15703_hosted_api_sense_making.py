@@ -1790,6 +1790,17 @@ def test_mitigate_explicit_id_arity_direct_edges_and_ambiguity(sense_making_clie
             "coherence", mt_a, [mt_b, mt_c], label="dependsOn", semantics="dependsOn"
         )["id"]
 
+        # 2b. Unlabelled multi-target IMPL operator (<->) coexisting with labelled single-pair sibling (A)
+        mt2_a = sdk.create_entity("point", "MT2 Src", status="live")["node"]["id"]
+        mt2_b = sdk.create_entity("point", "MT2 Dst B", status="live")["node"]["id"]
+        mt2_c = sdk.create_entity("point", "MT2 Dst C", status="live")["node"]["id"]
+        op_mt2_unlbl = sdk._create_operator(
+            "IMPL", mt2_a, [mt2_b, mt2_c], direction="<->"
+        )["id"]
+        op_mt2_a = sdk._create_operator(
+            "IMPL", mt2_a, [mt2_b], label="A", direction="->"
+        )["id"]
+
         # 3. Live + draft coherence operators with distinct labels on one pair
         ld_a = sdk.create_entity("object", "App", objectKind="dev:service")["node"]["id"]
         ld_b = sdk.create_entity("object", "Queue", objectKind="dev:dataStore")["node"]["id"]
@@ -1839,7 +1850,6 @@ def test_mitigate_explicit_id_arity_direct_edges_and_ambiguity(sense_making_clie
             "target_id": mt_b,
             "mechanism": "coherence",
             "operator_id": op_multi_target,
-            "label": "dependsOn",
             "reason": "Must not mutate shared multi-target operator",
             "charge": "decrease",
             "magnitude": "moderate",
@@ -1850,6 +1860,25 @@ def test_mitigate_explicit_id_arity_direct_edges_and_ambiguity(sense_making_clie
     assert mt_bridge_id != op_multi_target
     assert r_mt.json()["operator_created"] is True
     assert "single-pair" in (r_mt.json().get("note") or "").lower()
+
+    # Unlabelled multi-target operator_id (no label in payload) must not hijack labelled sibling A
+    r_mt2 = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": mt2_a,
+            "target_id": mt2_b,
+            "mechanism": "IMPL",
+            "operator_id": op_mt2_unlbl,
+            "reason": "Must not hijack labelled sibling or mutate shared operator",
+            "charge": "decrease",
+            "magnitude": "moderate",
+        },
+    )
+    assert r_mt2.status_code == 200, r_mt2.text
+    mt2_bridge_id = r_mt2.json()["operator_id"]
+    assert mt2_bridge_id not in (op_mt2_unlbl, op_mt2_a)
+    assert r_mt2.json()["operator_created"] is True
+    assert "single-pair" in (r_mt2.json().get("note") or "").lower()
 
     # Live + draft coherence operators with distinct labels refuse omitted selectors (422)
     r_ld = client.post(
@@ -1904,15 +1933,32 @@ def test_mitigate_explicit_id_arity_direct_edges_and_ambiguity(sense_making_clie
         assert mt_mits[0][0] == 0
         bridge_rows = g.ro_query(
             "MATCH (op:Point {id:$oid})-[ro]->(t) WHERE ro.idx > 0 "
-            "RETURN op.label, count(ro)",
+            "RETURN op.label, op.direction, count(ro)",
             params={"oid": mt_bridge_id},
         ).result_set
-        assert bridge_rows == [["dependsOn", 1]], bridge_rows
+        assert bridge_rows == [["dependsOn", "<-", 1]], bridge_rows
         bridge_mits = g.ro_query(
             "MATCH (op:Point {id:$oid})-[:mitigated_by]->(m) RETURN count(m)",
             params={"oid": mt_bridge_id},
         ).result_set
         assert bridge_mits[0][0] == 1
+
+        mt2_unlbl_mits = g.ro_query(
+            "MATCH (op:Point {id:$oid})-[:mitigated_by]->(m) RETURN count(m)",
+            params={"oid": op_mt2_unlbl},
+        ).result_set
+        assert mt2_unlbl_mits == [[0]], mt2_unlbl_mits
+        mt2_a_mits = g.ro_query(
+            "MATCH (op:Point {id:$oid})-[:mitigated_by]->(m) RETURN count(m)",
+            params={"oid": op_mt2_a},
+        ).result_set
+        assert mt2_a_mits == [[0]], mt2_a_mits
+        mt2_bridge_rows = g.ro_query(
+            "MATCH (op:Point {id:$oid})-[ro]->(t) WHERE ro.idx > 0 "
+            "RETURN coalesce(op.label, ''), op.direction, count(ro)",
+            params={"oid": mt2_bridge_id},
+        ).result_set
+        assert mt2_bridge_rows == [["", "<->", 1]], mt2_bridge_rows
     finally:
         sdk_chk.close()
 
@@ -2029,5 +2075,177 @@ def test_mitigate_explicit_id_arity_direct_edges_and_ambiguity(sense_making_clie
         assert unlbl_a_mits[0][0] == 0
     finally:
         sdk_chk_final.close()
+
+
+def test_projected_direct_edges_preserve_literal_mechanism_labels_for_mitigation(sense_making_client):
+    """#17362 R4: projected direct edges keep stored `r.label` distinct from absent labels."""
+    client, org_state, seed_sdk = sense_making_client
+    org_state["org"] = _base_org(membership_role="owner")
+
+    groups: dict[str, dict[str, str]] = {}
+    sdk = seed_sdk()
+    try:
+        for mech in ("IMPL", "NAND"):
+            # Pair 1: unlabelled operator + direct edge with literal label=mech
+            g1 = sdk.create_entity("object", f"{mech} literal alpha", objectKind="core:goal")["node"]["id"]
+            g2 = sdk.create_entity("object", f"{mech} literal beta", objectKind="core:goal")["node"]["id"]
+            op_unlbl = sdk._create_operator(mech, g1, [g2], direction="->")["id"]
+            sdk.link_entities(mech, g1, g2, operator=False, direction="->", label=mech)
+
+            # Pair 2: operator with literal label=mech + unlabelled direct edge
+            u1 = sdk.create_entity("object", f"{mech} unlbl alpha", objectKind="core:goal")["node"]["id"]
+            u2 = sdk.create_entity("object", f"{mech} unlbl beta", objectKind="core:goal")["node"]["id"]
+            op_lit = sdk._create_operator(mech, u1, [u2], label=mech, direction="->")["id"]
+            sdk.link_entities(mech, u1, u2, operator=False, direction="->")
+
+            groups[mech] = {
+                "g1": g1, "g2": g2, "op_unlbl": op_unlbl,
+                "u1": u1, "u2": u2, "op_lit": op_lit,
+            }
+
+        # Decision detail and neighborhood fixtures (direct literal "IMPL", unlabelled "IMPL", and operator)
+        dec_id = sdk.create_entity("event", "Literal label decision", eventKind="decision")["node"]["id"]
+        opt_id = sdk.create_entity("object", "Option A", objectKind="dev:service")["node"]["id"]
+        claim_lit = sdk.create_entity("point", "Claim literal IMPL", status="live")["node"]["id"]
+        claim_unlbl = sdk.create_entity("point", "Claim unlabelled IMPL", status="live")["node"]["id"]
+        op_dec = sdk._create_operator("IMPL", claim_lit, [opt_id], direction="->")["id"]
+        sdk.link_entities("consideredIn", opt_id, dec_id)
+        sdk.link_entities("IMPL", claim_lit, opt_id, operator=False, direction="->", label="IMPL")
+        sdk.link_entities("IMPL", claim_unlbl, opt_id, operator=False, direction="->")
+    finally:
+        sdk.close()
+
+    # 1. Goals overview projection preserves literal vs absent direct labels and omits label on operators
+    r_goals = client.get("/v1/sense-making/goals")
+    assert r_goals.status_code == 200, r_goals.text
+    goal_edges = r_goals.json()["edges"]
+
+    for mech, ids in groups.items():
+        lit_dir = [
+            e for e in goal_edges
+            if e["from_id"] == ids["g1"] and e["to_id"] == ids["g2"]
+            and e["edge_kind"] == "direct" and e["mechanism"] == mech
+        ]
+        assert len(lit_dir) == 1, (mech, goal_edges)
+        assert lit_dir[0]["predicate"] == mech
+        assert lit_dir[0]["label"] == mech
+
+        lit_op = [e for e in goal_edges if e["operator_id"] == ids["op_unlbl"]]
+        assert len(lit_op) == 1, (mech, goal_edges)
+        assert "label" not in lit_op[0]
+
+        unlbl_dir = [
+            e for e in goal_edges
+            if e["from_id"] == ids["u1"] and e["to_id"] == ids["u2"]
+            and e["edge_kind"] == "direct" and e["mechanism"] == mech
+        ]
+        assert len(unlbl_dir) == 1, (mech, goal_edges)
+        assert unlbl_dir[0]["predicate"] == mech
+        assert unlbl_dir[0]["label"] == ""
+
+        unlbl_op = [e for e in goal_edges if e["operator_id"] == ids["op_lit"]]
+        assert len(unlbl_op) == 1, (mech, goal_edges)
+        assert "label" not in unlbl_op[0]
+
+        # Mitigating with projected direct-edge label creates a distinct operator and neutralizes the direct edge
+        r_mit_lit = client.post(
+            "/v1/relations/mitigate",
+            json={
+                "source_id": ids["g1"],
+                "target_id": ids["g2"],
+                "mechanism": mech,
+                "label": lit_dir[0]["label"],
+                "reason": f"Promote literal {mech} direct edge",
+                "charge": "decrease",
+                "magnitude": "slight",
+            },
+        )
+        assert r_mit_lit.status_code == 200, r_mit_lit.text
+        lit_new_op = r_mit_lit.json()["operator_id"]
+        assert lit_new_op != ids["op_unlbl"]
+        assert r_mit_lit.json()["operator_created"] is True
+
+        r_mit_unlbl = client.post(
+            "/v1/relations/mitigate",
+            json={
+                "source_id": ids["u1"],
+                "target_id": ids["u2"],
+                "mechanism": mech,
+                "label": unlbl_dir[0]["label"],
+                "reason": f"Promote unlabelled {mech} direct edge",
+                "charge": "decrease",
+                "magnitude": "slight",
+            },
+        )
+        assert r_mit_unlbl.status_code == 200, r_mit_unlbl.text
+        unlbl_new_op = r_mit_unlbl.json()["operator_id"]
+        assert unlbl_new_op != ids["op_lit"]
+        assert r_mit_unlbl.json()["operator_created"] is True
+
+        sdk_chk = seed_sdk()
+        try:
+            g = sdk_chk._get_proj().g
+            lit_op_row = g.ro_query(
+                "MATCH (op:Point {id:$oid}) RETURN op.label",
+                params={"oid": lit_new_op},
+            ).result_set
+            assert lit_op_row == [[mech]], (mech, lit_op_row)
+            lit_dir_rows = g.ro_query(
+                f"MATCH (s {{id:$s}})-[r:{mech}]->(t {{id:$t}}) "
+                "WHERE coalesce(s.is_operator, false) = false AND coalesce(t.is_operator, false) = false "
+                "RETURN r.direction, r.label",
+                params={"s": ids["g1"], "t": ids["g2"]},
+            ).result_set
+            assert lit_dir_rows == [["-", mech]], (mech, lit_dir_rows)
+            unlbl_op_mits = g.ro_query(
+                "MATCH (op:Point {id:$oid})-[:mitigated_by]->(m) RETURN count(m)",
+                params={"oid": ids["op_unlbl"]},
+            ).result_set
+            assert unlbl_op_mits == [[0]], (mech, unlbl_op_mits)
+
+            unlbl_dir_rows = g.ro_query(
+                f"MATCH (s {{id:$s}})-[r:{mech}]->(t {{id:$t}}) "
+                "WHERE coalesce(s.is_operator, false) = false AND coalesce(t.is_operator, false) = false "
+                "RETURN r.direction, r.label",
+                params={"s": ids["u1"], "t": ids["u2"]},
+            ).result_set
+            assert unlbl_dir_rows == [["-", None]], (mech, unlbl_dir_rows)
+            lit_op_mits = g.ro_query(
+                "MATCH (op:Point {id:$oid})-[:mitigated_by]->(m) RETURN count(m)",
+                params={"oid": ids["op_lit"]},
+            ).result_set
+            assert lit_op_mits == [[0]], (mech, lit_op_mits)
+        finally:
+            sdk_chk.close()
+
+    # 2. Decision detail and neighborhood projections preserve direct-edge labels and omit operator labels
+    for endpoint in (
+        f"/v1/sense-making/decisions/{dec_id}",
+        f"/v1/sense-making/entities/{opt_id}/neighborhood",
+    ):
+        resp = client.get(endpoint)
+        assert resp.status_code == 200, (endpoint, resp.text)
+        proj_edges = resp.json()["edges"]
+
+        lit_edges = [
+            e for e in proj_edges
+            if e["from_id"] == claim_lit and e["to_id"] == opt_id
+            and e["edge_kind"] == "direct" and e["mechanism"] == "IMPL"
+        ]
+        assert len(lit_edges) == 1, (endpoint, proj_edges)
+        assert lit_edges[0]["label"] == "IMPL"
+
+        unlbl_edges = [
+            e for e in proj_edges
+            if e["from_id"] == claim_unlbl and e["to_id"] == opt_id
+            and e["edge_kind"] == "direct" and e["mechanism"] == "IMPL"
+        ]
+        assert len(unlbl_edges) == 1, (endpoint, proj_edges)
+        assert unlbl_edges[0]["label"] == ""
+
+        op_edges = [e for e in proj_edges if e["operator_id"] == op_dec]
+        assert len(op_edges) == 1, (endpoint, proj_edges)
+        assert "label" not in op_edges[0]
+
 
 

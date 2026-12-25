@@ -754,12 +754,17 @@ describe('ConnectComposer', () => {
       credibility: undefined,
     }))
 
-    // Direct IMPL/NAND edges without operator_id also forward predicate label (or '' for unlabelled).
+    // Direct IMPL/NAND edges without operator_id also forward predicate label (or '' for unlabelled),
+    // while projected explicit literal mechanism labels or empty labels pass through verbatim.
     const directCases = [
       { mechanism: 'IMPL', predicate: 'D', expectedLabel: 'D' },
       { mechanism: 'NAND', predicate: 'D', expectedLabel: 'D' },
       { mechanism: 'IMPL', predicate: 'IMPL', expectedLabel: '' },
       { mechanism: 'IMPL', label: '', predicate: 'D', expectedLabel: '' },
+      { mechanism: 'IMPL', label: 'IMPL', predicate: 'IMPL', expectedLabel: 'IMPL' },
+      { mechanism: 'NAND', label: 'NAND', predicate: 'NAND', expectedLabel: 'NAND' },
+      { mechanism: 'IMPL', label: '', predicate: 'IMPL', expectedLabel: '' },
+      { mechanism: 'NAND', label: '', predicate: 'NAND', expectedLabel: '' },
     ]
     for (const tc of directCases) {
       onMitigate.mockClear()

@@ -2795,6 +2795,7 @@ async def post_relations_mitigate(
         #    through to the pair-scoped resolve/create path instead of mutating it.
         explicit_bind = False
         shared_scope_note: str | None = None
+        stored_dir_fallback: str | None = None
         if req.operator_id is not None:
             req_op_id = req.operator_id.strip()
             if not req_op_id:
@@ -2809,7 +2810,7 @@ async def post_relations_mitigate(
             if not op_rows:
                 raise SenseMakingNotFoundError(f"Operator not found: {req_op_id!r}")
             _assert_operator_endpoints_visible(g, visibility, req_op_id)
-            stored_op_type, stored_label, _stored_dir = op_rows[0]
+            stored_op_type, stored_label, stored_dir = op_rows[0]
             pair_rows = g.ro_query(
                 "MATCH (s)-[ri:INPUT]->(op:Point {id:$oid})-[ro]->(t) "
                 "WHERE coalesce(s.id, s.eventId) = $sid AND coalesce(t.id, t.eventId) = $tid "
@@ -2841,8 +2842,11 @@ async def post_relations_mitigate(
                     f"Operator {req_op_id!r} connects {target_count} targets and "
                     "also claims other pairs; a single-pair bridge is used instead."
                 )
-                if op_label is None and stored_label:
+                # Always bind op_label (including "" for unlabelled operators) so
+                # fallthrough never hijacks a labelled single-pair sibling.
+                if op_label is None:
                     op_label = _canonical_mitigate_label(stored_label)
+                stored_dir_fallback = (stored_dir or "").strip() or None
         if not explicit_bind:
             if req.operator_id is None and req.label is None:
                 all_matches = decide_wiring.find_operators(
@@ -2875,18 +2879,25 @@ async def post_relations_mitigate(
                         SEMANTICS_DIRECTIONS.get(coh_sem) if coh_sem else None
                     )
                     create_kwargs: dict[str, Any] = {}
-                    if coh_sem:
+                    if coh_sem and (
+                        stored_dir_fallback is None
+                        or stored_dir_fallback == SEMANTICS_DIRECTIONS.get(coh_sem)
+                    ):
                         # Let sdk._create_operator derive direction from semantics so
                         # direction_basis records "semantics" (not "explicit").
                         create_kwargs["semantics"] = coh_sem
+                    elif stored_dir_fallback:
+                        create_kwargs["direction"] = stored_dir_fallback
                     elif coh_dir:
                         create_kwargs["direction"] = coh_dir
                 else:
-                    create_kwargs = {}
+                    create_kwargs = (
+                        {"direction": stored_dir_fallback} if stored_dir_fallback else {}
+                    )
             else:
                 orig_dir = sdk._canonical_direction(
                     req.mechanism,
-                    active_direct_rows[0][0] if should_neutralize_direct else None,
+                    active_direct_rows[0][0] if should_neutralize_direct else stored_dir_fallback,
                 )
                 create_kwargs = {"direction": orig_dir}
 
