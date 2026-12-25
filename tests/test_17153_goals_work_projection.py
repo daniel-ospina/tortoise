@@ -353,13 +353,15 @@ def test_timeline_planning_cycles_drift_dependencies_and_visibility(sdk_factory)
         sdk.link_entities("related", w_related, cycle_q1)
         _write_cypher(
             sdk,
-            "MATCH (w:Object {id: $w}), (c:Object {id: $c}) CREATE (w)-[:hasPart]->(c)",
-            {"w": w_related, "c": cycle_q1},
+            "MATCH (w:Object {id: $w}), (c:Object {id: $c}), (s:Object {id: $s}) "
+            "CREATE (w)-[:hasPart]->(c), (w)-[:hasPart]->(s)",
+            {"w": w_related, "c": cycle_q1, "s": sprint_1},
         )
         sdk.link_entities("hasPart", cycle_q1, w_drift)
         sdk.link_entities("partOfSprint", sprint_1, w_sprint)
         sdk.link_entities("partOfSprint", sprint_1, w_sprint_card)
         sdk.link_entities("hasPart", w_sprint_parent, w_sprint_card)
+        sdk.link_entities("hasPart", w_sprint_parent, w_related)
         sdk.link_entities("blocks", w_unsched, cycle_q1)
 
         # Dependencies: direct blocks + operator-mediated coherence blocks + operator-mediated dependsOn
@@ -433,9 +435,21 @@ def test_timeline_planning_cycles_drift_dependencies_and_visibility(sdk_factory)
             tl_parent_mode1 = work_cascade_projection(
                 sdk, group_by="goal", view="timeline", parent_id=w_sprint_parent
             )
-            assert [i["id"] for i in tl_parent_mode1["items"]] == [w_sprint_card]
-            assert tl_parent_mode1["items"][0]["child_count"] == 0
-            assert tl_parent_mode1["items"][0]["has_children"] is False
+            tl_parent_by_id = {i["id"]: i for i in tl_parent_mode1["items"]}
+            assert set(tl_parent_by_id) == {w_sprint_card, w_related}
+            assert tl_parent_by_id[w_sprint_card]["child_count"] == 0
+            assert tl_parent_by_id[w_sprint_card]["has_children"] is False
+            assert tl_parent_by_id[w_related]["child_count"] == 0
+            assert tl_parent_by_id[w_related]["has_children"] is False
+            tl_related_mode1 = work_cascade_projection(
+                sdk, group_by="goal", view="timeline", parent_id=w_related
+            )
+            assert tl_related_mode1["items"] == []
+            assert tl_related_mode1["parent"]["child_count"] == 0
+            cas_related_mode1 = work_cascade_projection(
+                sdk, group_by="goal", view="cascade", parent_id=w_related
+            )
+            assert [i["id"] for i in cas_related_mode1["items"]] == [sprint_1]
 
             # Planning cycles list contains both Q1 and Sprint 1
             cyc_ids = {c["id"] for c in tl["planning_cycles"]}
@@ -890,6 +904,52 @@ def test_r5_same_owner_focus_dedup_preserves_deep_branch(sdk_factory):
         sdk.close()
 
 
+def test_r6_timeline_owner_owned_sprint_and_part_of_sprint_cascade_orientation(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        owner = sdk.create_entity("subject", "Sprint Owner", subjectKind="role")["node"]["id"]
+        sprint = sdk.create_entity(
+            "object",
+            "A Sprint",
+            objectKind="pm:sprint",
+            validFrom="2027-03-01",
+            validTo="2027-03-14",
+        )["node"]["id"]
+        card = sdk.create_entity("object", "Z Card", objectKind="pm:card")["node"]["id"]
+        sdk.link_entities("ownedBy", sprint, owner)
+        sdk.link_entities("ownedBy", card, owner)
+        sp_op = sdk.link_entities("partOfSprint", sprint, card, operator=True)
+
+        # R6 P1: timeline owner expansion must keep owned card visible after sprint is excluded
+        tl = work_cascade_projection(sdk, group_by="owner", view="timeline")
+        tl_card = next(i for i in tl["items"] if i["id"] == card)
+        assert [g["id"] for g in tl_card["parent_groups"]] == [owner]
+        exp_tl_owner = work_cascade_projection(
+            sdk, group_by="owner", view="timeline", parent_id=owner
+        )
+        assert [i["id"] for i in exp_tl_owner["items"]] == [card]
+        assert exp_tl_owner["parent"]["work_progress"]["total"] == 1
+
+        # R6 P2: partOfSprint resolves sprint -> card only (no synthetic reverse child)
+        exp_sprint = work_cascade_projection(sdk, parent_id=sprint)
+        assert [i["id"] for i in exp_sprint["items"]] == [card]
+        exp_card = work_cascade_projection(sdk, parent_id=card)
+        assert exp_card["items"] == []
+
+        # Legacy absent op.semantics preserves outgoing sprint -> card without reverse traversal
+        _write_cypher(
+            sdk,
+            "MATCH (op:Point {id: $oid}) REMOVE op.semantics",
+            {"oid": sp_op["id"]},
+        )
+        exp_sprint_legacy = work_cascade_projection(sdk, parent_id=sprint)
+        assert [i["id"] for i in exp_sprint_legacy["items"]] == [card]
+        exp_card_legacy = work_cascade_projection(sdk, parent_id=card)
+        assert exp_card_legacy["items"] == []
+    finally:
+        sdk.close()
+
+
 def test_r5_structural_stewardship_delegation_and_focus_operator_gates(sdk_factory):
     sdk = sdk_factory()
     try:
@@ -913,7 +973,7 @@ def test_r5_structural_stewardship_delegation_and_focus_operator_gates(sdk_facto
             "CREATE (p)-[:INPUT {idx: 0}]->(o2)-[:INPUT {idx: 1, label: 'hasPart', direction: '->'}]->(c2) "
             "CREATE (o3:Point {id: 'wc_impl', is_operator: true, op_type: 'IMPL', label: 'hasPart', direction: '->', status: 'live'}) "
             "CREATE (p)-[:INPUT {idx: 0}]->(o3)-[:INPUT {idx: 1, label: 'hasPart', direction: '->'}]->(c3) "
-            "CREATE (o4:Point {id: 'wc_term', is_operator: true, op_type: 'coherence', label: 'hasPart', direction: '->', status: 'live', pipelineSlot: 'terminal'}) "
+            "CREATE (o4:Point {id: 'wc_term', is_operator: true, op_type: 'coherence', label: 'hasPart', direction: '->', status: 'live', pipelineSlot: 'Terminal'}) "
             "CREATE (p)-[:INPUT {idx: 0}]->(o4)-[:INPUT {idx: 1, label: 'hasPart', direction: '->'}]->(c4) "
             "CREATE (o5:Point {id: 'wc_conflict', is_operator: true, op_type: 'coherence', label: 'hasPart', semantics: 'supports', direction: '->', status: 'live'}) "
             "CREATE (p)-[:INPUT {idx: 0}]->(o5)-[:INPUT {idx: 1, label: 'hasPart', direction: '->'}]->(c5)",
@@ -950,7 +1010,7 @@ def test_r5_structural_stewardship_delegation_and_focus_operator_gates(sdk_facto
         _write_cypher(
             sdk,
             "MATCH (s:Subject {id: $s}), (c1:Object {id: $c1}), (c2:Object {id: $c2}), (c3:Object {id: $c3}) "
-            "CREATE (o1:Point {id: 'ow_term', is_operator: true, op_type: 'IMPL', label: 'assignedTo', semantics: 'managedBy', direction: '->', status: 'live', pipelineSlot: 'terminal'}) "
+            "CREATE (o1:Point {id: 'ow_term', is_operator: true, op_type: 'IMPL', label: 'assignedTo', semantics: 'managedBy', direction: '->', status: 'live', pipelineSlot: 'Terminal'}) "
             "CREATE (c1)-[:INPUT {idx: 0}]->(o1)-[:INPUT {idx: 1, label: 'assignedTo', direction: '->'}]->(s) "
             "CREATE (o2:Point {id: 'ow_badtype', is_operator: true, op_type: 'contains', label: 'assignedTo', semantics: 'managedBy', direction: '->', status: 'live'}) "
             "CREATE (c2)-[:INPUT {idx: 0}]->(o2)-[:INPUT {idx: 1, label: 'assignedTo', direction: '->'}]->(s) "
@@ -961,15 +1021,18 @@ def test_r5_structural_stewardship_delegation_and_focus_operator_gates(sdk_facto
 
         # 3. Delegation validates stored semantics and allows custom-labelled managedBy
         bot_bad = sdk.create_entity("subject", "Bad Bot", subjectKind="agent")["node"]["id"]
+        bot_attendee = sdk.create_entity("subject", "Attendee Bot", subjectKind="agent")["node"]["id"]
         bot_good = sdk.create_entity("subject", "Good Bot", subjectKind="agent")["node"]["id"]
         _write_cypher(
             sdk,
-            "MATCH (s:Subject {id: $s}), (bb:Subject {id: $bb}), (bg:Subject {id: $bg}) "
+            "MATCH (s:Subject {id: $s}), (bb:Subject {id: $bb}), (ba:Subject {id: $ba}), (bg:Subject {id: $bg}) "
             "CREATE (od1:Point {id: 'del_bad', is_operator: true, op_type: 'IMPL', label: 'reportsTo', semantics: 'supports', direction: '->', status: 'live'}) "
             "CREATE (bb)-[:INPUT {idx: 0}]->(od1)-[:INPUT {idx: 1, label: 'reportsTo', direction: '->'}]->(s) "
             "CREATE (od2:Point {id: 'del_good', is_operator: true, op_type: 'coherence', label: 'delegatedHelper', semantics: 'managedBy', direction: '->', status: 'live'}) "
-            "CREATE (bg)-[:INPUT {idx: 0}]->(od2)-[:INPUT {idx: 1, label: 'delegatedHelper', direction: '->'}]->(s)",
-            {"s": owner, "bb": bot_bad, "bg": bot_good},
+            "CREATE (bg)-[:INPUT {idx: 0}]->(od2)-[:INPUT {idx: 1, label: 'delegatedHelper', direction: '->'}]->(s) "
+            "CREATE (od3:Point {id: 'del_attendee', is_operator: true, op_type: 'IMPL', label: 'attendee', semantics: 'participatesIn', direction: '->', status: 'live'}) "
+            "CREATE (ba)-[:INPUT {idx: 0}]->(od3)-[:INPUT {idx: 1, label: 'attendee', direction: '->'}]->(s)",
+            {"s": owner, "bb": bot_bad, "ba": bot_attendee, "bg": bot_good},
         )
 
         top = work_cascade_projection(sdk, group_by="owner")
@@ -1260,10 +1323,11 @@ def test_r2_empty_primary_id_fallback_and_canonical_owner_focus(sdk_factory):
         assert "https://example.test/cycle2" in {c["id"] for c in tl["planning_cycles"]}
 
         exp_w2 = work_cascade_projection(sdk, group_by="owner", parent_id="work_for_o2")
-        assert {i["id"] for i in exp_w2["items"]} == {
-            "https://example.test/child2",
-            "https://example.test/cycle2",
-        }
+        assert {i["id"] for i in exp_w2["items"]} == {"https://example.test/child2"}
+        exp_sp = work_cascade_projection(
+            sdk, group_by="owner", parent_id="https://example.test/cycle2"
+        )
+        assert [i["id"] for i in exp_sp["items"]] == ["work_for_o2"]
 
         opts = focus_bar_options(sdk)
         opt_owner_ids = {o["id"] for o in opts["owners"]}

@@ -3216,10 +3216,15 @@ def _allowed_cascade_predicates(registry: Any) -> tuple[set[str], set[str]]:
             continue
         if item.predicate in ("measuredBy", "hasTarget", "consideredIn", "selectedIn"):
             continue
-        if item.predicate in ("addresses", "partOf", "partOfSprint"):
+        if item.predicate in ("addresses", "partOf"):
+            structural_in.add(item.predicate)
+        elif item.predicate == "partOfSprint":
+            structural_out.add(item.predicate)
             structural_in.add(item.predicate)
         else:
             structural_out.add(item.predicate)
+    structural_out.add("partOfSprint")
+    structural_in.add("partOfSprint")
     # Declared relation-catalog predicates carrying the delivery-chain semantics
     # (a pack may declare them under another predicate spelling).
     if registry is not None:
@@ -7468,6 +7473,17 @@ def _batch_work_children(
     if not pins:
         return by_parent
     work_params: dict[str, Any] = {}
+    cycle_kinds = _planning_cycle_kinds_for_registry(registry)
+
+    def _valid_part_of_sprint(
+        pkind: Any,
+        plbls: Sequence[Any],
+        cprops_d: Mapping[str, Any],
+        clbls_s: Sequence[Any],
+    ) -> bool:
+        return _is_planning_cycle_node(
+            {"objectKind": pkind}, plbls, cycle_kinds
+        ) and not _is_planning_cycle_node(cprops_d, clbls_s, cycle_kinds)
 
     def _arms(body: str) -> str:
         return " UNION ".join(
@@ -7484,22 +7500,25 @@ def _batch_work_children(
             "AND coalesce(c.is_operator, false) = false AND c.op_type IS NULL "
             "AND NOT c:Concept AND NOT c:ConceptScheme AND NOT c:Tag AND NOT c:GraphEvent "
             "RETURN pid AS pid, coalesce(c.id, c.eventId, c.url) AS cid, labels(c) AS clbls, "
-            f"{child_props_map} AS cprops, coalesce(r.label, type(r)) AS pred, r.direction AS dir, id(c) AS cgid",
+            f"{child_props_map} AS cprops, coalesce(r.label, type(r)) AS pred, r.direction AS dir, id(c) AS cgid, "
+            "p.objectKind AS pkind, labels(p) AS plbls",
         ),
         params=work_params,
     ).result_set
-    for pid, cid, clbls, cprops, pred, direction, cgid in in_rows or ():
+    for pid, cid, clbls, cprops, pred, direction, cgid, pkind, plbls in in_rows or ():
         cprops_dict = dict(cprops or {})
         cid_eff = _entity_id_of(cprops_dict) or (str(cid) if isinstance(cid, str) and cid else "")
         if not pid or not cid_eff or is_neutral_direction(direction):
             continue
         if pred not in structural_in:
             continue
+        if pred == "partOfSprint" and not _valid_part_of_sprint(pkind, plbls, cprops_dict, clbls):
+            continue
         if not _admit_edge(visibility, cid_eff, pid):
             continue
         _record(str(pid), cid_eff, clbls, cprops_dict, str(pred), direction, int(cgid) if cgid is not None else None)
 
-    # 2. Direct outgoing: (parent)-[r]->(child) for hasPart / decomposesInto / contains / dependsOn
+    # 2. Direct outgoing: (parent)-[r]->(child) for hasPart / decomposesInto / contains / dependsOn / partOfSprint
     out_rows = g.ro_query(
         _arms(
             "MATCH (p)-[r]->(c) "
@@ -7507,16 +7526,19 @@ def _batch_work_children(
             "AND coalesce(c.is_operator, false) = false AND c.op_type IS NULL "
             "AND NOT c:Concept AND NOT c:ConceptScheme AND NOT c:Tag AND NOT c:GraphEvent "
             "RETURN pid AS pid, coalesce(c.id, c.eventId, c.url) AS cid, labels(c) AS clbls, "
-            f"{child_props_map} AS cprops, coalesce(r.label, type(r)) AS pred, r.direction AS dir, id(c) AS cgid",
+            f"{child_props_map} AS cprops, coalesce(r.label, type(r)) AS pred, r.direction AS dir, id(c) AS cgid, "
+            "p.objectKind AS pkind, labels(p) AS plbls",
         ),
         params=work_params,
     ).result_set
-    for pid, cid, clbls, cprops, pred, direction, cgid in out_rows or ():
+    for pid, cid, clbls, cprops, pred, direction, cgid, pkind, plbls in out_rows or ():
         cprops_dict = dict(cprops or {})
         cid_eff = _entity_id_of(cprops_dict) or (str(cid) if isinstance(cid, str) and cid else "")
         if not pid or not cid_eff or is_neutral_direction(direction):
             continue
         if pred not in structural_out:
+            continue
+        if pred == "partOfSprint" and not _valid_part_of_sprint(pkind, plbls, cprops_dict, clbls):
             continue
         if not _admit_edge(visibility, pid, cid_eff):
             continue
@@ -7536,11 +7558,12 @@ def _batch_work_children(
             f"{child_props_map} AS cprops, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
             "coalesce(op.direction, r.direction, '->') AS dir, "
             "{id: op.id, eventId: op.eventId, url: op.url} AS op_keys, id(c) AS cgid, "
-            "op.op_type AS op_type, op.label AS op_label, op.semantics AS op_sem",
+            "op.op_type AS op_type, op.label AS op_label, op.semantics AS op_sem, "
+            "p.objectKind AS pkind, labels(p) AS plbls",
         ),
         params=work_params,
     ).result_set
-    for pid, cid, clbls, cprops, pred, direction, op_keys, cgid, op_type, op_label, op_sem in op_in_rows or ():
+    for pid, cid, clbls, cprops, pred, direction, op_keys, cgid, op_type, op_label, op_sem, pkind, plbls in op_in_rows or ():
         cprops_dict = dict(cprops or {})
         cid_eff = _entity_id_of(cprops_dict) or (str(cid) if isinstance(cid, str) and cid else "")
         if not pid or not cid_eff or is_neutral_direction(direction):
@@ -7554,6 +7577,10 @@ def _batch_work_children(
             allowed_preds=structural_in,
         )
         if sem_pred is None:
+            continue
+        if (sem_pred == "partOfSprint" or op_label == "partOfSprint") and not _valid_part_of_sprint(
+            pkind, plbls, cprops_dict, clbls
+        ):
             continue
         op_id = _entity_id_of(dict(op_keys or {}))
         if not _admit_edge(visibility, cid_eff, pid, operator_id=op_id, require_operator_id=True):
@@ -7574,11 +7601,12 @@ def _batch_work_children(
             f"{child_props_map} AS cprops, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
             "coalesce(op.direction, r.direction, '->') AS dir, "
             "{id: op.id, eventId: op.eventId, url: op.url} AS op_keys, id(c) AS cgid, "
-            "op.op_type AS op_type, op.label AS op_label, op.semantics AS op_sem",
+            "op.op_type AS op_type, op.label AS op_label, op.semantics AS op_sem, "
+            "p.objectKind AS pkind, labels(p) AS plbls",
         ),
         params=work_params,
     ).result_set
-    for pid, cid, clbls, cprops, pred, direction, op_keys, cgid, op_type, op_label, op_sem in op_out_rows or ():
+    for pid, cid, clbls, cprops, pred, direction, op_keys, cgid, op_type, op_label, op_sem, pkind, plbls in op_out_rows or ():
         cprops_dict = dict(cprops or {})
         cid_eff = _entity_id_of(cprops_dict) or (str(cid) if isinstance(cid, str) and cid else "")
         if not pid or not cid_eff or is_neutral_direction(direction):
@@ -7592,6 +7620,10 @@ def _batch_work_children(
             allowed_preds=structural_out,
         )
         if sem_pred is None:
+            continue
+        if (sem_pred == "partOfSprint" or op_label == "partOfSprint") and not _valid_part_of_sprint(
+            pkind, plbls, cprops_dict, clbls
+        ):
             continue
         op_id = _entity_id_of(dict(op_keys or {}))
         if not _admit_edge(visibility, pid, cid_eff, operator_id=op_id, require_operator_id=True):
@@ -7929,7 +7961,7 @@ def _delegation_operator_pred(
     if op_sem is None or op_sem == "":
         lbl = op_label if isinstance(op_label, str) and op_label else raw_pred
         return raw_pred if lbl in _DELEGATION_PREDS else None
-    for wanted in ("managedBy", "ownedBy", "participatesIn"):
+    for wanted in ("managedBy", "ownedBy"):
         if operator_semantics_matches(op_sem, wanted=wanted):
             return raw_pred if raw_pred in _DELEGATION_PREDS else "managedBy"
     return None
@@ -9424,6 +9456,11 @@ def work_cascade_projection(
             )
             if p_owner_node["is_terminal"] or (not eff_drafts and p_owner_node["is_draft"]):
                 raise SenseMakingNotFoundError(f"Work parent not found: {req_pid!r}")
+        _cyc_kinds = (
+            _planning_cycle_kinds_for_registry(registry)
+            if clean_view == "timeline"
+            else set()
+        )
         progress_children: list[dict[str, Any]]
         filtered_children: list[dict[str, Any]]
         if parent_pin is None and _is_valid_gid(parent_gid):
@@ -9444,6 +9481,14 @@ def work_cascade_projection(
                     layer_groups=_group_ids_by_layer([(canonical_pid, p_labels)]),
                     pinned_nodes={canonical_pid: parent_pin} if parent_pin is not None else None,
                 ).get(canonical_pid, [])
+            if clean_view == "timeline":
+                owned_raw = [
+                    rec
+                    for rec in owned_raw
+                    if not _is_planning_cycle_node(
+                        rec["child_props"], rec["child_labels"], _cyc_kinds
+                    )
+                ]
             owned_pins: dict[str, tuple] = {}
             for rec in owned_raw:
                 opin = _pin_for_node(
@@ -9466,6 +9511,17 @@ def work_cascade_projection(
                 ]),
                 pinned_nodes=owned_pins or None,
             )
+            if clean_view == "timeline":
+                owned_grand = {
+                    k: [
+                        c
+                        for c in v
+                        if not _is_planning_cycle_node(
+                            c["child_props"], c["child_labels"], _cyc_kinds
+                        )
+                    ]
+                    for k, v in owned_grand.items()
+                }
             progress_children, filtered_children = _select_owner_children(
                 owned_raw,
                 owned_grand,
@@ -9495,11 +9551,6 @@ def work_cascade_projection(
                 include_completed=eff_completed,
             )
 
-        _cyc_kinds = (
-            _planning_cycle_kinds_for_registry(registry)
-            if clean_view == "timeline"
-            else set()
-        )
         if clean_view == "timeline":
             progress_children = [
                 rec
