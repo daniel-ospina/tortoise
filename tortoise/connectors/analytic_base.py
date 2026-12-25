@@ -153,6 +153,7 @@ _RESERVED_READING_KEYS: frozenset[str] = frozenset({
     "aboutEvent",
     "sourceUrl",
     "sourceKind",
+    "props",
 })
 
 _CAMEL_BOUNDARY_1 = re.compile(r"([a-z0-9])([A-Z])")
@@ -251,6 +252,12 @@ class IncompleteFeedProjectionError(WriteNotLandedError):
 
 # ── value objects ───────────────────────────────────────────────────────────
 
+def _require_exact_positive_int(value: Any, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"{name} must be a positive exact int, got {value!r}")
+    return value
+
+
 def _validate_reading_value_props(value_props: Mapping[str, Any]) -> None:
     """Enforce a single unambiguous value shape and protect reserved props."""
     if not isinstance(value_props, Mapping):
@@ -332,6 +339,9 @@ class SnapshotRunSpec:
     definition_version: str = "v1"
     watermark_cursor_snapshot: dict | None = None
 
+    def __post_init__(self) -> None:
+        _require_exact_positive_int(self.config_generation, "config_generation")
+
 
 @dataclass(frozen=True)
 class SnapshotRowRecord:
@@ -411,6 +421,10 @@ class SnapshotKey:
     definition_version: str = "v1"
     logical_source_key: str | None = None
     config_generation: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.config_generation is not None:
+            _require_exact_positive_int(self.config_generation, "config_generation")
 
     def logical_binding(self) -> str:
         return self.logical_source_key or self.connector_id
@@ -989,7 +1003,7 @@ class AnalyticFeedStore:
         if row is None:
             return None
         generation = row.get("config_generation")
-        return int(generation) if generation is not None else None
+        return _require_exact_positive_int(generation, "config_generation") if generation is not None else None
 
     def _refuse_stale(self, *, org_id: str, connector_id: str,
                       expected: int | None, actual: int | None) -> None:
@@ -998,12 +1012,15 @@ class AnalyticFeedStore:
                 f"connector {connector_id!r} in org {org_id!r} carries no "
                 "config_generation, so a stale worker cannot be distinguished "
                 "from a current one — refusing the write")
-        if expected is not None and int(expected) != int(actual):
-            raise StaleConfigGenerationError(
-                f"connector {connector_id!r} in org {org_id!r} is at "
-                f"config_generation {actual}, but this worker started at "
-                f"{expected} — refusing the write so a stale pass cannot "
-                "advance the cursor over a newer configuration")
+        actual_int = _require_exact_positive_int(actual, "actual_config_generation")
+        if expected is not None:
+            expected_int = _require_exact_positive_int(expected, "expected_config_generation")
+            if expected_int != actual_int:
+                raise StaleConfigGenerationError(
+                    f"connector {connector_id!r} in org {org_id!r} is at "
+                    f"config_generation {actual_int}, but this worker started at "
+                    f"{expected_int} — refusing the write so a stale pass cannot "
+                    "advance the cursor over a newer configuration")
 
     def begin_run(self, spec: SnapshotRunSpec) -> str:
         """Verify the fence and cursor PII rules, then record a ``running`` run."""
@@ -1138,15 +1155,9 @@ class AnalyticFeedStore:
                 f"refusing to commit run {run_id!r} for connector "
                 f"{connector_id!r} in org {org_id!r} — no config_generation "
                 "was supplied")
-        if (
-            isinstance(expected_config_generation, bool)
-            or not isinstance(expected_config_generation, int)
-            or expected_config_generation < 1
-        ):
-            raise ValueError(
-                "expected_config_generation must be a positive exact int, "
-                f"got {expected_config_generation!r}"
-            )
+        expected_config_generation = _require_exact_positive_int(
+            expected_config_generation, "expected_config_generation"
+        )
         _refuse_pii_in_cursor(new_cursor)
         result = sc.snapshot_run_complete(
             self.cp,
@@ -1181,20 +1192,16 @@ class AnalyticFeedStore:
         if expected_config_generation is None:
             row = self._current_connector(org_id, connector_id)
             if row is not None and row.get("config_generation") is not None:
-                expected_config_generation = int(row["config_generation"])
+                expected_config_generation = _require_exact_positive_int(
+                    row["config_generation"], "config_generation"
+                )
         if expected_config_generation is None:
             raise StaleConfigGenerationError(
                 f"refusing fail_run for {connector_id!r} in org {org_id!r} "
                 "without config_generation")
-        if (
-            isinstance(expected_config_generation, bool)
-            or not isinstance(expected_config_generation, int)
-            or expected_config_generation < 1
-        ):
-            raise ValueError(
-                "expected_config_generation must be a positive exact int, "
-                f"got {expected_config_generation!r}"
-            )
+        expected_config_generation = _require_exact_positive_int(
+            expected_config_generation, "expected_config_generation"
+        )
         result = sc.snapshot_run_fail(
             self.cp,
             run_id=run_id,
@@ -1743,6 +1750,8 @@ class AnalyticFeedConnector:
         self.sdk = sdk
         self.org_id = org_id
         self.connector_id = connector_id
+        if expected_generation is not None:
+            _require_exact_positive_int(expected_generation, "expected_generation")
         self.expected_generation = expected_generation
         self._logical_source_key = logical_source_key
         self._store = AnalyticFeedStore(cp)
@@ -1768,10 +1777,12 @@ class AnalyticFeedConnector:
 
     def assert_generation_current(self) -> None:
         """Refresh the fence from the control plane and refuse if it moved."""
+        if self.expected_generation is not None:
+            _require_exact_positive_int(self.expected_generation, "expected_generation")
         row = sc.connector_by_id(self.cp, self.org_id, self.connector_id)
         actual = None
         if row is not None and row.get("config_generation") is not None:
-            actual = int(row["config_generation"])
+            actual = _require_exact_positive_int(row["config_generation"], "config_generation")
         self._store._refuse_stale(
             org_id=self.org_id,
             connector_id=self.connector_id,
@@ -1787,7 +1798,7 @@ class AnalyticFeedConnector:
             raise StaleConfigGenerationError(
                 f"connector {self.connector_id!r} in org {self.org_id!r} "
                 "carries no config_generation — refusing to write")
-        return int(self.expected_generation)
+        return _require_exact_positive_int(self.expected_generation, "expected_generation")
 
     def admit_coordinate(self, external_coordinate: str) -> bool:
         """Check coordinate PII shape and durable tombstones at admission."""
@@ -2179,11 +2190,34 @@ class AnalyticFeedConnector:
                 return False
         return True
 
+    def _next_unused_event_revision(
+        self, snapshot_key: SnapshotKey, start_revision: int,
+    ) -> int:
+        """Find the first unused ``:revN`` event ID across graph and Postgres record."""
+        rev = max(1, int(start_revision))
+        used_ids: set[str] = set()
+        if hasattr(self.sdk, "_analytic_coord_events_snapshot"):
+            for ev in self.sdk._analytic_coord_events_snapshot(snapshot_key.coordinate()):
+                ev_id = str(ev.get("id") or ev.get("eventId") or "")
+                if ev_id:
+                    used_ids.add(ev_id)
+        while True:
+            cand_id = snapshot_key.event_id(rev)
+            if cand_id not in used_ids and self._event_props_by_id(cand_id) is None:
+                return rev
+            rev += 1
+
     def _retire_predecessor_reading(
         self, old_event_id: str, new_event_id: str,
     ) -> None:
+        old_props = self._event_props_by_id(old_event_id)
+        old_sr = _effective_event_source_revision(old_props) if old_props is not None else 0
         new_props = self._event_props_by_id(new_event_id)
         fencing_rev = _effective_event_source_revision(new_props) if new_props is not None else 0
+        if old_sr > 0 and fencing_rev <= old_sr:
+            raise StaleSourceRevisionError(
+                f"stale_predecessor_retire:{fencing_rev}<={old_sr}:{old_event_id}"
+            )
         coord = str((new_props or {}).get("snapshotCoordinate") or "")
         if fencing_rev > 0 and coord:
             self._fenced_update_event(
@@ -2399,6 +2433,7 @@ class AnalyticFeedConnector:
                 }
 
         coord = reading.snapshot_key.coordinate()
+        incoming_sr = self._fencing_revision_for_run(snapshot_run_id)
         existing = self._live_reading_props(coord, reconcile_chain=True)
         if existing is not None and existing.get("id"):
             old_event_id = str(existing["id"])
@@ -2448,6 +2483,16 @@ class AnalyticFeedConnector:
                     event_id=old_event_id,
                     indicator_id=indicator_id,
                 )
+                existing_sr = _effective_event_source_revision(existing)
+                if incoming_sr > 0 and incoming_sr > existing_sr:
+                    self._fenced_update_event(
+                        old_event_id,
+                        coordinate=coord,
+                        fencing_rev=incoming_sr,
+                        fencing_mode="strict_lt",
+                        operation="record_verified_source_revision",
+                        props={"lastVerifiedSourceRevision": incoming_sr},
+                    )
                 return {
                     "event_id": old_event_id,
                     "indicator_id": indicator_id,
@@ -2462,10 +2507,11 @@ class AnalyticFeedConnector:
             )
 
         indicator_id = _ensure_indicator(self.sdk, self._reading_to_spec(reading))
+        alloc_rev = self._next_unused_event_revision(reading.snapshot_key, revision)
         event_id = self._create_reading_event(
             reading=reading,
             snapshot_run_id=snapshot_run_id,
-            revision=revision,
+            revision=alloc_rev,
             supersedes_event_id=None,
             indicator_id=indicator_id,
         )
@@ -2481,7 +2527,7 @@ class AnalyticFeedConnector:
         return {
             "event_id": event_id,
             "indicator_id": indicator_id,
-            "revision": revision,
+            "revision": alloc_rev,
             "created": True,
         }
 
@@ -2537,17 +2583,25 @@ class AnalyticFeedConnector:
                 f"reading {old_event_id!r} identity/scope/version does not match "
                 "replacement reading — refusing cross-series supersession")
 
+        old_sr = _effective_event_source_revision(old_props)
+        incoming_sr = self._fencing_revision_for_run(snapshot_run_id)
+        if old_sr > 0 and incoming_sr <= old_sr:
+            raise StaleSourceRevisionError(
+                f"stale_supersede_source_revision:{incoming_sr}<={old_sr}:{coord}"
+            )
+
         indicator_id = self._indicator_of(old_event_id)
         if indicator_id is None:
             raise LookupError(
                 f"reading {old_event_id!r} is not wired to an indicator, so it "
                 "cannot be superseded correctly")
 
+        next_rev = self._next_unused_event_revision(reading.snapshot_key, old_revision + 1)
         # Mint and verify the successor BEFORE touching the predecessor.
         new_event_id = self._create_reading_event(
             reading=reading,
             snapshot_run_id=snapshot_run_id,
-            revision=old_revision + 1,
+            revision=next_rev,
             supersedes_event_id=old_event_id,
             indicator_id=indicator_id,
         )
@@ -2565,7 +2619,7 @@ class AnalyticFeedConnector:
         return {
             "event_id": new_event_id,
             "indicator_id": indicator_id,
-            "revision": old_revision + 1,
+            "revision": next_rev,
             "created": True,
         }
 

@@ -219,19 +219,31 @@ from .env_truthy import env_flag
 
 _logger = logging.getLogger(__name__)
 _ANALYTIC_PRE_REPLAY_GUARD: contextvars.ContextVar[
-    Callable[[Any, str, str], None] | None
+    Callable[[Any, str, str, Sequence[Mapping[str, Any]]], None] | None
 ] = contextvars.ContextVar("tortoise_analytic_pre_replay_guard", default=None)
+_ANALYTIC_TX_CONN: contextvars.ContextVar[tuple[Any, str, str] | None] = (
+    contextvars.ContextVar("tortoise_analytic_tx_conn", default=None)
+)
 
 
 @contextlib.contextmanager
 def _use_analytic_pre_replay_guard(
-    guard: Callable[[Any, str, str], None] | None,
+    guard: Callable[[Any, str, str, Sequence[Mapping[str, Any]]], None] | None,
 ):
     token = _ANALYTIC_PRE_REPLAY_GUARD.set(guard)
     try:
         yield
     finally:
         _ANALYTIC_PRE_REPLAY_GUARD.reset(token)
+
+
+@contextlib.contextmanager
+def _use_analytic_tx_conn(conn: Any, org_id: str, graph_id: str):
+    token = _ANALYTIC_TX_CONN.set((conn, org_id, graph_id))
+    try:
+        yield
+    finally:
+        _ANALYTIC_TX_CONN.reset(token)
 
 
 def _record_write_substage(stage: str, started: float, *,
@@ -2400,6 +2412,10 @@ class RecordWriter:
         opened: Any | None = None
         target = conn
         if target is None:
+            active_tx = _ANALYTIC_TX_CONN.get()
+            if active_tx is not None and active_tx[1] == org_id and active_tx[2] == graph_id:
+                target = active_tx[0]
+        if target is None:
             opener = self.connect or _default_connect
             _connect_t0 = time.perf_counter()
             _connect_outcome = "ok"
@@ -2602,7 +2618,7 @@ class RecordWriter:
                     replay_kwargs["adaptive_turn_batches"] = True
                 _pre_replay_guard = _ANALYTIC_PRE_REPLAY_GUARD.get()
                 if _pre_replay_guard is not None:
-                    _pre_replay_guard(target, org_id, graph_id)
+                    _pre_replay_guard(target, org_id, graph_id, records)
                 report = record_projection.replay(
                     records, target, org_id=org_id, graph_id=graph_id,
                     start_seq=first_seq, position=position, allocate=allocate,
@@ -5560,7 +5576,14 @@ def write_live_record(record: Mapping[str, Any], *,
                     _record_identity(record),
                 )
                 return _refused("write_failed", seq)
-        if connection is not None:
+        _active_tx = _ANALYTIC_TX_CONN.get()
+        _tx_owned = (
+            _active_tx is not None
+            and _active_tx[1] == org_id
+            and _active_tx[2] == graph_id
+            and connection is _active_tx[0]
+        )
+        if connection is not None and not _tx_owned:
             _commit_t0 = time.perf_counter()
             _commit_outcome = "ok"
             try:
@@ -6077,7 +6100,14 @@ def write_live_record(record: Mapping[str, Any], *,
         )
         return _refused("write_failed", seq, cause=write_cause)
     finally:
-        if connection is not None:
+        _active_tx = _ANALYTIC_TX_CONN.get()
+        _tx_owned = (
+            _active_tx is not None
+            and _active_tx[1] == org_id
+            and _active_tx[2] == graph_id
+            and connection is _active_tx[0]
+        )
+        if connection is not None and not _tx_owned:
             # Close AFTER the commit so an armed deployment does not leak one
             # backend slot per journal record; a close failure must not mask a
             # write failure that is already being reported above.

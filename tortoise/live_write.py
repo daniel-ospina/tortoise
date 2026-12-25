@@ -167,19 +167,101 @@ from dataclasses import dataclass
 from typing import Any
 
 LOGGER = logging.getLogger(__name__)
-_ANALYTIC_PRE_WRITE_GUARD: ContextVar[Callable[[], None] | None] = ContextVar(
+_ANALYTIC_PRE_WRITE_GUARD: ContextVar[Callable[[Mapping[str, Any]], None] | None] = ContextVar(
     "tortoise_analytic_pre_write_guard",
     default=None,
 )
 
 
 @contextlib.contextmanager
-def _use_analytic_pre_write_guard(guard: Callable[[], None] | None):
+def _use_analytic_pre_write_guard(guard: Callable[[Mapping[str, Any]], None] | None):
     token = _ANALYTIC_PRE_WRITE_GUARD.set(guard)
     try:
         yield
     finally:
         _ANALYTIC_PRE_WRITE_GUARD.reset(token)
+
+
+def _rollback_uncommitted_journal_event(log: Any, event_id: Any) -> None:
+    """Remove a single just-appended event rejected by the analytic Postgres fence."""
+    import json
+    import os
+    import tempfile
+
+    target_id = str(event_id)
+    if not target_id:
+        return
+    if hasattr(log, "path") and log.path is not None:
+        from pathlib import Path
+
+        path = Path(log.path)
+        if not path.exists():
+            return
+        try:
+            import fcntl
+        except ImportError:
+            fcntl = None  # type: ignore[assignment]
+        lock_fd: int | None = None
+        lock_path: Path | None = None
+        try:
+            if fcntl is not None:
+                lock_path = path.with_suffix(path.suffix + ".rollback.lock")
+                lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+                fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            raw_lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+            kept: list[str] = []
+            removed = False
+            for idx in range(len(raw_lines) - 1, -1, -1):
+                line = raw_lines[idx]
+                if not removed:
+                    try:
+                        parsed = json.loads(line)
+                    except Exception:
+                        parsed = None
+                    if isinstance(parsed, Mapping) and str(parsed.get("event_id") or "") == target_id:
+                        removed = True
+                        continue
+                kept.append(line)
+            if removed:
+                kept.reverse()
+                fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.rb.")
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as tmp_fh:
+                        tmp_fh.writelines(kept)
+                        tmp_fh.flush()
+                        os.fsync(tmp_fh.fileno())
+                    os.replace(tmp_name, path)
+                except BaseException:
+                    with contextlib.suppress(OSError):
+                        os.unlink(tmp_name)
+                    raise
+                for attr in ("_line_count", "_cached_seq"):
+                    if hasattr(log, attr):
+                        setattr(log, attr, None)
+                if hasattr(log, "_cache_path") and hasattr(log, "_lock_key"):
+                    with contextlib.suppress(Exception):
+                        cache_path = log._cache_path(log._lock_key())
+                        if cache_path is not None and cache_path.exists():
+                            cache_path.unlink()
+        finally:
+            if lock_fd is not None:
+                if fcntl is not None:
+                    with contextlib.suppress(OSError):
+                        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                with contextlib.suppress(OSError):
+                    os.close(lock_fd)
+                if lock_path is not None:
+                    with contextlib.suppress(OSError):
+                        lock_path.unlink()
+        return
+    for list_attr in ("_events", "events"):
+        items = getattr(log, list_attr, None)
+        if isinstance(items, list):
+            for idx in range(len(items) - 1, -1, -1):
+                item = items[idx]
+                if isinstance(item, Mapping) and str(item.get("event_id") or "") == target_id:
+                    del items[idx]
+                    return
 _CACHE_FOLD_OBSERVER: ContextVar[Callable[[dict], None] | None] = ContextVar(
     "tortoise_live_write_cache_fold_observer",
     default=None,
@@ -708,7 +790,7 @@ def write(event: Mapping[str, Any], *,
     journal_skipped = _record_owns_position(durable=durable, tenant=tenant)
     _pre_guard = _ANALYTIC_PRE_WRITE_GUARD.get()
     if _pre_guard is not None:
-        _pre_guard()
+        _pre_guard(event)
 
     # ── 1. THE TRUTH. The append is the commit point (#7951) — unless the
     #      record owns the ordinal, in which case the counter is (#14002).
@@ -821,6 +903,8 @@ def write(event: Mapping[str, Any], *,
         from .connectors.analytic_base import StaleSourceRevisionError
 
         if isinstance(exc, StaleSourceRevisionError):
+            if not journal_skipped and log is not None and event.get("event_id"):
+                _rollback_uncommitted_journal_event(log, event["event_id"])
             raise
         # ⛔ NEVER RAISE AFTER THE APPEND. The line is committed; a raise would
         # hand the producer an exception for a write that persisted, and would

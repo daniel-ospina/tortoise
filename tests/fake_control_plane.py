@@ -883,7 +883,7 @@ class FakeControlPlane:
                     c for c in self.tables.get("connectors", [])
                     if c.get("org_id") == org_id and _lsk_of(c) == logical_key
                 ]
-                sibling_cids = {str(c.get("id")) for c in sibling_conns}
+                sibling_conns_by_id = {str(c.get("id")): c for c in sibling_conns}
 
                 max_committed_rev = int((source_state or {}).get("max_committed_revision") or 0)
                 for c_row in sibling_conns:
@@ -892,8 +892,10 @@ class FakeControlPlane:
                     if r.get("org_id") != org_id or r.get("status") != "committed":
                         continue
                     r_lsk = r.get("logical_source_key")
-                    if not r_lsk and str(r.get("connector_id")) in sibling_cids:
-                        r_lsk = logical_key
+                    if not r_lsk:
+                        owner_conn = sibling_conns_by_id.get(str(r.get("connector_id")))
+                        if owner_conn is not None and r.get("config_generation") == owner_conn.get("config_generation"):
+                            r_lsk = logical_key
                     if r_lsk == logical_key:
                         max_committed_rev = max(
                             max_committed_rev,
@@ -1232,7 +1234,7 @@ class FakeControlPlane:
                     if c.get("org_id") == org_id
                     and (c.get("logical_source_key") or f"{c.get('source_type') or 'connector'}:{c.get('id')}") == lsk
                 ]
-                sibling_cids = {str(c.get("id")) for c in sibling_conns}
+                sibling_conns_by_id = {str(c.get("id")): c for c in sibling_conns}
                 committed_floor = int(st.get("max_committed_revision") or 0)
                 for c_row in sibling_conns:
                     committed_floor = max(committed_floor, _rev_of(c_row.get("sync_cursor")))
@@ -1240,8 +1242,10 @@ class FakeControlPlane:
                     if r.get("org_id") != org_id or r.get("status") != "committed":
                         continue
                     r_lsk = r.get("logical_source_key")
-                    if not r_lsk and str(r.get("connector_id")) in sibling_cids:
-                        r_lsk = lsk
+                    if not r_lsk:
+                        owner_conn = sibling_conns_by_id.get(str(r.get("connector_id")))
+                        if owner_conn is not None and r.get("config_generation") == owner_conn.get("config_generation"):
+                            r_lsk = lsk
                     if r_lsk == lsk:
                         committed_floor = max(committed_floor, _rev_of(r.get("watermark_cursor_snapshot")))
                 reported_alloc = max(int(st.get("max_allocated_revision") or 0), committed_floor)

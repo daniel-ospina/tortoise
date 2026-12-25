@@ -64,6 +64,7 @@ UPDATE public.connector_snapshot_runs r
   FROM public.connectors c
  WHERE c.id = r.connector_id
    AND c.org_id = r.org_id
+   AND r.config_generation = c.config_generation
    AND (r.logical_source_key IS NULL OR r.logical_source_key = '');
 
 CREATE INDEX IF NOT EXISTS idx_snapshot_runs_org_lsk
@@ -111,7 +112,14 @@ SELECT org_id, logical_source_key, MAX(rev) AS max_rev, MAX(rev) AS max_alloc, c
          AND (c.sync_cursor->>'source_revision') ~ '^[1-9][0-9]{0,17}$'
       UNION ALL
       SELECT r.org_id,
-             COALESCE(NULLIF(r.logical_source_key, ''), COALESCE(NULLIF(c.logical_source_key, ''), c.source_type || ':' || c.id::text)) AS logical_source_key,
+             COALESCE(
+                 NULLIF(r.logical_source_key, ''),
+                 CASE
+                     WHEN c.id IS NOT NULL AND r.config_generation = c.config_generation
+                     THEN COALESCE(NULLIF(c.logical_source_key, ''), c.source_type || ':' || c.id::text)
+                     ELSE NULL
+                 END
+             ) AS logical_source_key,
              (r.watermark_cursor_snapshot->>'source_revision')::BIGINT AS rev
         FROM public.connector_snapshot_runs r
         LEFT JOIN public.connectors c
@@ -260,7 +268,14 @@ BEGIN
               ON c.id = r.connector_id
              AND c.org_id = r.org_id
            WHERE r.org_id = p_org_id
-             AND COALESCE(NULLIF(r.logical_source_key, ''), COALESCE(NULLIF(c.logical_source_key, ''), c.source_type || ':' || c.id::text)) = v_logical_key
+             AND COALESCE(
+                 NULLIF(r.logical_source_key, ''),
+                 CASE
+                     WHEN c.id IS NOT NULL AND r.config_generation = c.config_generation
+                     THEN COALESCE(NULLIF(c.logical_source_key, ''), c.source_type || ':' || c.id::text)
+                     ELSE NULL
+                 END
+             ) = v_logical_key
              AND r.status = 'committed'
              AND r.watermark_cursor_snapshot IS NOT NULL
              AND jsonb_typeof(r.watermark_cursor_snapshot) = 'object'
@@ -571,7 +586,14 @@ BEGIN
               ON c.id = r.connector_id
              AND c.org_id = r.org_id
            WHERE r.org_id = p_org_id
-             AND COALESCE(NULLIF(r.logical_source_key, ''), COALESCE(NULLIF(c.logical_source_key, ''), c.source_type || ':' || c.id::text)) = v_logical_key
+             AND COALESCE(
+                 NULLIF(r.logical_source_key, ''),
+                 CASE
+                     WHEN c.id IS NOT NULL AND r.config_generation = c.config_generation
+                     THEN COALESCE(NULLIF(c.logical_source_key, ''), c.source_type || ':' || c.id::text)
+                     ELSE NULL
+                 END
+             ) = v_logical_key
              AND r.status = 'committed'
              AND r.watermark_cursor_snapshot IS NOT NULL
              AND jsonb_typeof(r.watermark_cursor_snapshot) = 'object'

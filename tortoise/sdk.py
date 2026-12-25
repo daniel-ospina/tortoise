@@ -24010,6 +24010,10 @@ class TortoiseSDK:
                 project=self._write_record_projection,
                 scope_label="sdk._emit_event")
         except Exception as exc:
+            from .connectors.analytic_base import StaleSourceRevisionError
+
+            if isinstance(exc, StaleSourceRevisionError):
+                raise
             # The graph mutation already succeeded — a log-write failure must
             # not crash the caller or pretend the write failed. Rebuild parity
             # is best-effort here: rebuild_all's graph snapshot catches any
@@ -83312,6 +83316,7 @@ class TortoiseSDK:
         *,
         extra_event_ids: tuple[str, ...] = (),
         pg_conn=None,
+        pg_cur=None,
         pg_org_id: str | None = None,
         pg_graph_id: str | None = None,
     ) -> list[dict]:
@@ -83364,7 +83369,9 @@ class TortoiseSDK:
                     )
                 return list(cur.fetchall() or ())
 
-            if pg_conn is not None:
+            if pg_cur is not None:
+                pg_rows = _fetch_pg_rows(pg_cur)
+            elif pg_conn is not None:
                 from . import record_projection
 
                 _cur = record_projection.scope_connection(pg_conn, org_id)
@@ -83399,7 +83406,12 @@ class TortoiseSDK:
                 if not ev_id:
                     continue
                 if ev_id in by_id:
-                    combined = dict(by_id[ev_id])
+                    from .connectors.analytic_base import _effective_event_source_revision
+
+                    graph_orig = by_id[ev_id]
+                    pg_eff = _effective_event_source_revision(merged)
+                    graph_eff = _effective_event_source_revision(graph_orig)
+                    combined = dict(graph_orig)
                     for k, v in merged.items():
                         if k not in combined or combined[k] is None:
                             combined[k] = v
@@ -83416,23 +83428,37 @@ class TortoiseSDK:
                         combined["pipelineSlot"] = merged["pipelineSlot"]
                     if merged.get("supersededBy"):
                         combined["supersededBy"] = merged["supersededBy"]
-                    # Preserve highest revision markers across both stores.
-                    for rev_key in ("sourceRevision", "lastVerifiedSourceRevision"):
-                        gv = by_id[ev_id].get(rev_key)
-                        pv = merged.get(rev_key)
-                        g_int = gv if isinstance(gv, int) and not isinstance(gv, bool) else 0
-                        p_int = pv if isinstance(pv, int) and not isinstance(pv, bool) else 0
-                        if max(g_int, p_int) > 0:
-                            combined[rev_key] = max(g_int, p_int)
-                    for run_key in ("snapshotRunId", "retractedByRunId"):
-                        gv = by_id[ev_id].get(run_key)
-                        pv = merged.get(run_key)
-                        g_sr = _parse_run_source_revision(gv)
-                        p_sr = _parse_run_source_revision(pv)
-                        if p_sr > g_sr:
-                            combined[run_key] = pv
-                        elif g_sr > p_sr:
-                            combined[run_key] = gv
+                    if pg_eff >= graph_eff:
+                        # Postgres is record of truth on equal or higher effective revision.
+                        for pg_key in (
+                            "snapshotRunId",
+                            "retractedByRunId",
+                            "retractedReason",
+                            "sourceRevision",
+                            "lastVerifiedSourceRevision",
+                            "payloadHash",
+                        ):
+                            pv = merged.get(pg_key)
+                            if pv is not None:
+                                combined[pg_key] = pv
+                    else:
+                        # Keep higher graph revision markers when Postgres lags behind.
+                        for rev_key in ("sourceRevision", "lastVerifiedSourceRevision"):
+                            gv = graph_orig.get(rev_key)
+                            pv = merged.get(rev_key)
+                            g_int = gv if isinstance(gv, int) and not isinstance(gv, bool) else 0
+                            p_int = pv if isinstance(pv, int) and not isinstance(pv, bool) else 0
+                            if max(g_int, p_int) > 0:
+                                combined[rev_key] = max(g_int, p_int)
+                        for run_key in ("snapshotRunId", "retractedByRunId"):
+                            gv = graph_orig.get(run_key)
+                            pv = merged.get(run_key)
+                            g_sr = _parse_run_source_revision(gv)
+                            p_sr = _parse_run_source_revision(pv)
+                            if p_sr > g_sr:
+                                combined[run_key] = pv
+                            elif g_sr > p_sr:
+                                combined[run_key] = gv
                     by_id[ev_id] = combined
                 else:
                     by_id[ev_id] = merged
@@ -83453,7 +83479,15 @@ class TortoiseSDK:
         )
 
     @staticmethod
-    def _acquire_pg_analytic_fence_lock(pg_conn, pg_org_id: str, pg_graph_id: str, coordinate: str) -> None:
+    def _acquire_pg_analytic_fence_lock(
+        pg_conn, pg_org_id: str, pg_graph_id: str, coordinate: str, *, pg_cur=None,
+    ) -> None:
+        if pg_cur is not None:
+            pg_cur.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended('analytic-fence:' || %s || ':' || %s || ':' || %s, 0))",
+                (pg_org_id, pg_graph_id, coordinate),
+            )
+            return
         from . import record_projection
 
         cur = record_projection.scope_connection(pg_conn, pg_org_id)
@@ -83490,15 +83524,16 @@ class TortoiseSDK:
         server_id = kwargs.get("_server_id")
         extra_ids = (str(server_id),) if server_id else ()
 
-        def _verify_create(pg_conn=None, pg_org_id: str | None = None, pg_graph_id: str | None = None) -> None:
-            if pg_conn is not None and pg_org_id and pg_graph_id:
-                self._acquire_pg_analytic_fence_lock(pg_conn, pg_org_id, pg_graph_id, fencing_coordinate)
+        def _verify_create(pg_conn=None, pg_org_id: str | None = None, pg_graph_id: str | None = None, pg_cur=None) -> None:
+            if (pg_conn is not None or pg_cur is not None) and pg_org_id and pg_graph_id:
+                self._acquire_pg_analytic_fence_lock(pg_conn, pg_org_id, pg_graph_id, fencing_coordinate, pg_cur=pg_cur)
             if fencing_check is not None:
                 fencing_check()
             events = self._analytic_coord_events_snapshot(
                 fencing_coordinate,
                 extra_event_ids=extra_ids,
                 pg_conn=pg_conn,
+                pg_cur=pg_cur,
                 pg_org_id=pg_org_id,
                 pg_graph_id=pg_graph_id,
             )
@@ -83512,10 +83547,9 @@ class TortoiseSDK:
                             f"stale_fenced_create_target_terminal:{ev_id}:{fencing_coordinate}"
                         )
                     if not allow_same_id_repair:
-                        if existing_rev >= fencing_revision:
-                            raise StaleSourceRevisionError(
-                                f"stale_fenced_create_target_exists:{fencing_revision}<={existing_rev}:{ev_id}"
-                            )
+                        raise StaleSourceRevisionError(
+                            f"stale_fenced_create_target_exists:{fencing_revision}:{existing_rev}:{ev_id}"
+                        )
                     else:
                         if existing_rev > fencing_revision:
                             raise StaleSourceRevisionError(
@@ -83539,15 +83573,64 @@ class TortoiseSDK:
                     f"stale_fenced_create:{fencing_revision}<={max_other_rev}:{fencing_coordinate}"
                 )
 
+        def _is_target_create_record(rec: Mapping[str, Any]) -> bool:
+            if rec.get("type") != "EventRecorded":
+                return False
+            return not server_id or str(rec.get("id") or "") == str(server_id)
+
         with _analytic_fencing_lock(self._analytic_fencing_graph_key(), fencing_coordinate):
+            pg_scope = self._pg_record_scope()
+            if pg_scope is not None:
+                pg_org_id, pg_graph_id = pg_scope
+                with self._scoped_pg_record(pg_org_id) as (pg_tx_conn, pg_tx_cur):
+                    def _pre_write_create_tx(ev: Mapping[str, Any]) -> None:
+                        if _is_target_create_record(ev):
+                            _verify_create(pg_conn=pg_tx_conn, pg_cur=pg_tx_cur, pg_org_id=pg_org_id, pg_graph_id=pg_graph_id)
+
+                    def _pre_replay_create_tx(conn, oid: str, gid: str, recs) -> None:
+                        if any(_is_target_create_record(r) for r in recs):
+                            _verify_create(
+                                pg_conn=conn,
+                                pg_cur=(pg_tx_cur if conn is pg_tx_conn else None),
+                                pg_org_id=oid,
+                                pg_graph_id=gid,
+                            )
+
+                    try:
+                        _verify_create(pg_conn=pg_tx_conn, pg_cur=pg_tx_cur, pg_org_id=pg_org_id, pg_graph_id=pg_graph_id)
+                        strict_tok = _strict_durable_write_mode.set(True)
+                        try:
+                            with (
+                                _rw._use_analytic_tx_conn(pg_tx_conn, pg_org_id, pg_graph_id),
+                                _lw._use_analytic_pre_write_guard(_pre_write_create_tx),
+                                _rw._use_analytic_pre_replay_guard(_pre_replay_create_tx),
+                            ):
+                                res = self._create_event(name, eventKind, **kwargs)
+                        finally:
+                            _strict_durable_write_mode.reset(strict_tok)
+                        if hasattr(pg_tx_conn, "commit"):
+                            pg_tx_conn.commit()
+                        return res
+                    except BaseException:
+                        if hasattr(pg_tx_conn, "rollback"):
+                            with contextlib.suppress(Exception):
+                                pg_tx_conn.rollback()
+                        raise
+
+            def _pre_write_create(ev: Mapping[str, Any]) -> None:
+                if _is_target_create_record(ev):
+                    _verify_create()
+
+            def _pre_replay_create(conn, oid: str, gid: str, recs) -> None:
+                if any(_is_target_create_record(r) for r in recs):
+                    _verify_create(pg_conn=conn, pg_org_id=oid, pg_graph_id=gid)
+
             _verify_create()
             strict_tok = _strict_durable_write_mode.set(True)
             try:
                 with (
-                    _lw._use_analytic_pre_write_guard(_verify_create),
-                    _rw._use_analytic_pre_replay_guard(
-                        lambda conn, oid, gid: _verify_create(pg_conn=conn, pg_org_id=oid, pg_graph_id=gid)
-                    ),
+                    _lw._use_analytic_pre_write_guard(_pre_write_create),
+                    _rw._use_analytic_pre_replay_guard(_pre_replay_create),
                 ):
                     return self._create_event(name, eventKind, **kwargs)
             finally:
@@ -83579,15 +83662,16 @@ class TortoiseSDK:
             raise ValueError(f"unknown fencing_mode: {fencing_mode!r}")
         extra_ids = (id, successor_id) if successor_id else (id,)
 
-        def _verify_update(pg_conn=None, pg_org_id: str | None = None, pg_graph_id: str | None = None) -> dict:
-            if pg_conn is not None and pg_org_id and pg_graph_id:
-                self._acquire_pg_analytic_fence_lock(pg_conn, pg_org_id, pg_graph_id, fencing_coordinate)
+        def _verify_update(pg_conn=None, pg_org_id: str | None = None, pg_graph_id: str | None = None, pg_cur=None) -> dict:
+            if (pg_conn is not None or pg_cur is not None) and pg_org_id and pg_graph_id:
+                self._acquire_pg_analytic_fence_lock(pg_conn, pg_org_id, pg_graph_id, fencing_coordinate, pg_cur=pg_cur)
             if fencing_check is not None:
                 fencing_check()
             events = self._analytic_coord_events_snapshot(
                 fencing_coordinate,
                 extra_event_ids=extra_ids,
                 pg_conn=pg_conn,
+                pg_cur=pg_cur,
                 pg_org_id=pg_org_id,
                 pg_graph_id=pg_graph_id,
             )
@@ -83651,15 +83735,66 @@ class TortoiseSDK:
                     )
             return target
 
+        def _is_target_update_record(rec: Mapping[str, Any]) -> bool:
+            return (
+                rec.get("type") == "EntityMutated"
+                and rec.get("label") == "Event"
+                and str(rec.get("id") or "") == str(id)
+            )
+
         with _analytic_fencing_lock(self._analytic_fencing_graph_key(), fencing_coordinate):
+            pg_scope = self._pg_record_scope()
+            if pg_scope is not None:
+                pg_org_id, pg_graph_id = pg_scope
+                with self._scoped_pg_record(pg_org_id) as (pg_tx_conn, pg_tx_cur):
+                    def _pre_write_update_tx(ev: Mapping[str, Any]) -> None:
+                        if _is_target_update_record(ev):
+                            _verify_update(pg_conn=pg_tx_conn, pg_cur=pg_tx_cur, pg_org_id=pg_org_id, pg_graph_id=pg_graph_id)
+
+                    def _pre_replay_update_tx(conn, oid: str, gid: str, recs) -> None:
+                        if any(_is_target_update_record(r) for r in recs):
+                            _verify_update(
+                                pg_conn=conn,
+                                pg_cur=(pg_tx_cur if conn is pg_tx_conn else None),
+                                pg_org_id=oid,
+                                pg_graph_id=gid,
+                            )
+
+                    try:
+                        _verify_update(pg_conn=pg_tx_conn, pg_cur=pg_tx_cur, pg_org_id=pg_org_id, pg_graph_id=pg_graph_id)
+                        strict_tok = _strict_durable_write_mode.set(True)
+                        try:
+                            with (
+                                _rw._use_analytic_tx_conn(pg_tx_conn, pg_org_id, pg_graph_id),
+                                _lw._use_analytic_pre_write_guard(_pre_write_update_tx),
+                                _rw._use_analytic_pre_replay_guard(_pre_replay_update_tx),
+                            ):
+                                res = self.update_knowledge(id, **props)
+                        finally:
+                            _strict_durable_write_mode.reset(strict_tok)
+                        if hasattr(pg_tx_conn, "commit"):
+                            pg_tx_conn.commit()
+                        return res
+                    except BaseException:
+                        if hasattr(pg_tx_conn, "rollback"):
+                            with contextlib.suppress(Exception):
+                                pg_tx_conn.rollback()
+                        raise
+
+            def _pre_write_update(ev: Mapping[str, Any]) -> None:
+                if _is_target_update_record(ev):
+                    _verify_update()
+
+            def _pre_replay_update(conn, oid: str, gid: str, recs) -> None:
+                if any(_is_target_update_record(r) for r in recs):
+                    _verify_update(pg_conn=conn, pg_org_id=oid, pg_graph_id=gid)
+
             _verify_update()
             strict_tok = _strict_durable_write_mode.set(True)
             try:
                 with (
-                    _lw._use_analytic_pre_write_guard(_verify_update),
-                    _rw._use_analytic_pre_replay_guard(
-                        lambda conn, oid, gid: _verify_update(pg_conn=conn, pg_org_id=oid, pg_graph_id=gid)
-                    ),
+                    _lw._use_analytic_pre_write_guard(_pre_write_update),
+                    _rw._use_analytic_pre_replay_guard(_pre_replay_update),
                 ):
                     return self.update_knowledge(id, **props)
             finally:
