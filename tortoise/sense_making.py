@@ -1112,14 +1112,14 @@ def _decision_node_role(node: Mapping[str, Any], goal_kinds: set[str]) -> str:
     return "claim"
 
 
-def _ro_resolve_entity_with_gid(
+def _ro_resolve_entity_with_pin(
     g: Any,
     entity_id: str,
     *,
     caches: Sequence[Any] = (),
     registry: Any = None,
-) -> tuple[list[str], dict[str, Any], int] | None:
-    """Resolve one non-SKOS entity node along with its internal graph ID."""
+) -> tuple[list[str], dict[str, Any], int, tuple[str, str]] | None:
+    """Resolve one non-SKOS entity node with its gid and matched anchor."""
     extra_fields = _skos_value_fields(caches=caches, registry=registry)
     scalar_map = _entity_scalar_map("n", extra_fields=extra_fields)
     queries = _entity_resolution_arms(_INDEXED_ENTITY_LAYER_LABELS)
@@ -1144,8 +1144,20 @@ def _ro_resolve_entity_with_gid(
             props.pop("text", None)
             if is_operator_node(props):
                 continue
-            return lbls, props, gid
+            return lbls, props, gid, (label, prop)
     return None
+
+
+def _ro_resolve_entity_with_gid(
+    g: Any,
+    entity_id: str,
+    *,
+    caches: Sequence[Any] = (),
+    registry: Any = None,
+) -> tuple[list[str], dict[str, Any], int] | None:
+    """Resolve one non-SKOS entity node along with its internal graph ID."""
+    res = _ro_resolve_entity_with_pin(g, entity_id, caches=caches, registry=registry)
+    return (res[0], res[1], res[2]) if res is not None else None
 
 
 def _ro_resolve_entity(
@@ -4533,12 +4545,11 @@ def entity_history_and_sources(
     registry = _safe_registry()
     cap = max(1, min(int(limit or 25), 100))
 
-    resolved = _ro_resolve_entity_with_gid(g, entity_id, registry=registry)
+    resolved = _ro_resolve_entity_with_pin(g, entity_id, registry=registry)
     if resolved is None:
         raise SenseMakingNotFoundError(f"Entity not found: {entity_id!r}")
-    labels_list, raw_props, entity_gid = resolved
+    labels_list, raw_props, entity_gid, entity_anchor = resolved
     eid = _entity_id_of(raw_props) or entity_id
-    entity_anchor = _anchor_for_node(labels_list, raw_props)
     if not _admit_node(visibility, eid):
         raise SenseMakingNotFoundError(f"Entity not found: {entity_id!r}")
 
@@ -4547,7 +4558,7 @@ def entity_history_and_sources(
     # 1. Provenance sources
     entity_src_map = _source_scalar_map("s")
     src_rows = _query_indexed_anchor(
-        g, "n", "eid", eid,
+        g, "n", "eid", entity_id,
         [
             (
                 "MATCH (n)-[:references|extractedFrom]->(s:Source) "
@@ -4588,13 +4599,34 @@ def entity_history_and_sources(
         if len(sources) >= cap:
             break
 
+    def _next_revision(
+        row: Any,
+    ) -> tuple[str, str, tuple[str, str], int] | None:
+        if not row or len(row) < 5 or row[3] is None:
+            return None
+        vals = {"id": row[0], "eventId": row[1], "url": row[2]}
+        display_id = next(
+            (str(v) for v in row[:3] if isinstance(v, str) and v), None
+        )
+        if not display_id:
+            return None
+        lbls = list(row[4] or [])
+        for cand in ("id", "url", "eventId"):
+            val = vals.get(cand)
+            if not (isinstance(val, str) and val):
+                continue
+            anc = _anchor_for_node(lbls, {cand: val})
+            if anc is not None and anc in _GOAL_JUDGEMENT_ANCHOR_ARMS:
+                return display_id, val, anc, int(row[3])
+        return None
+
     # 2. Revision history along CORRECTS using ro_query + validity.window_read_fields
     revisions: list[dict[str, Any]] = []
     if "Point" in labels_list:
         cur: str | None = eid
+        cur_value = entity_id
         cur_gid: int | None = entity_gid
-        cur_prop = _identity_prop_of(raw_props) or "id"
-        cur_anchor = entity_anchor or ("Point", cur_prop)
+        cur_anchor = entity_anchor
         seen_gids: set[int] = set()
         for _ in range(min(cap, 32)):
             if cur_gid is None or cur_gid in seen_gids or not cur or not _admit_node(visibility, cur):
@@ -4606,7 +4638,7 @@ def entity_history_and_sources(
                 "AND coalesce(p.is_operator, false) = false AND p.op_type IS NULL "
                 "AND NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag AND NOT p:GraphEvent "
                 "RETURN labels(p), properties(p) LIMIT 1",
-                params={"id": cur, "gid": cur_gid},
+                params={"id": cur_value, "gid": cur_gid},
             ).result_set
             if not p_rows:
                 break
@@ -4640,35 +4672,20 @@ def entity_history_and_sources(
                 "AND NOT old:Concept AND NOT old:ConceptScheme AND NOT old:Tag AND NOT old:GraphEvent "
                 "RETURN old.id, old.eventId, old.url, id(old), labels(old) "
                 "ORDER BY old.createdAt DESC, id(old) ASC LIMIT 1",
-                params={"id": cur, "gid": cur_gid},
+                params={"id": cur_value, "gid": cur_gid},
             ).result_set
-            next_cur = None
-            next_prop = cur_prop
-            next_anchor: tuple[str, str] = cur_anchor
-            if older_rows:
-                for _pname, _v in zip(("id", "eventId", "url"), older_rows[0][:3], strict=False):
-                    if isinstance(_v, str) and _v:
-                        next_cur = _v
-                        next_prop = _pname
-                        break
-                if next_cur:
-                    next_anchor = _anchor_for_node(
-                        list(older_rows[0][4] or []), {next_prop: next_cur}
-                    ) or ("Point", next_prop)
-            if next_cur and older_rows[0][3] is not None:
-                cur = next_cur
-                cur_gid = int(older_rows[0][3])
-                cur_prop = next_prop
-                cur_anchor = next_anchor
+            nxt = _next_revision(older_rows[0]) if older_rows else None
+            if nxt is not None:
+                cur, cur_value, cur_anchor, cur_gid = nxt
             else:
                 break
     elif "Object" in labels_list or "Subject" in labels_list:
         # #16672 (Wave 2C.2): surface Object/Subject supersededBy revision lineage
         fam = "Object" if "Object" in labels_list else "Subject"
         cur_ent: str | None = eid
+        cur_value = entity_id
         cur_gid = entity_gid
-        cur_prop = _identity_prop_of(raw_props) or "id"
-        cur_anchor = entity_anchor or (fam, cur_prop)
+        cur_anchor = entity_anchor
         seen_gids = set()
         for _ in range(min(cap, 32)):
             if cur_gid is None or cur_gid in seen_gids or not cur_ent or not _admit_node(visibility, cur_ent):
@@ -4680,7 +4697,7 @@ def entity_history_and_sources(
                 "AND coalesce(n.is_operator, false) = false AND n.op_type IS NULL "
                 "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
                 "RETURN labels(n), properties(n) LIMIT 1",
-                params={"id": cur_ent, "gid": cur_gid},
+                params={"id": cur_value, "gid": cur_gid},
             ).result_set
             if not erows:
                 break
@@ -4710,24 +4727,9 @@ def entity_history_and_sources(
                 "ORDER BY prev.supersededAt DESC, id(prev) ASC LIMIT 1",
                 params={"name": my_name, "gid": cur_gid},
             ).result_set
-            next_ent = None
-            next_prop = cur_prop
-            next_anchor = cur_anchor
-            if prev_rows:
-                for _pname, _v in zip(("id", "eventId", "url"), prev_rows[0][:3], strict=False):
-                    if isinstance(_v, str) and _v:
-                        next_ent = _v
-                        next_prop = _pname
-                        break
-                if next_ent:
-                    next_anchor = _anchor_for_node(
-                        list(prev_rows[0][4] or []), {next_prop: next_ent}
-                    ) or (fam, next_prop)
-            if next_ent and prev_rows[0][3] is not None:
-                cur_ent = next_ent
-                cur_gid = int(prev_rows[0][3])
-                cur_prop = next_prop
-                cur_anchor = next_anchor
+            nxt = _next_revision(prev_rows[0]) if prev_rows else None
+            if nxt is not None:
+                cur_ent, cur_value, cur_anchor, cur_gid = nxt
             else:
                 break
 

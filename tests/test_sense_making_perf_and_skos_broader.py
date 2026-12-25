@@ -2187,11 +2187,7 @@ def test_entity_history_revisions_work_for_url_only_object_and_point_under_colli
             proj.g = raw_g
         # Only the revision reads this change rewrote carry the gid pin; the
         # generic elided resolver and the supersededBy lookup are pre-existing.
-        rev_calls = [
-            c for c in rec.calls
-            if "WHERE id(p) = $gid" in c[0]
-            or ("WHERE id(n) = $gid" in c[0] and "supersededBy" not in c[0])
-        ]
+        rev_calls = [c for c in rec.calls if set((c[1] or {}).keys()) == {"id", "gid"}]
         assert len(rev_calls) >= 4, rev_calls
         _explain_all_arms(raw_g, rev_calls)
     finally:
@@ -2393,6 +2389,59 @@ def test_owners_follow_resolved_node_not_url_collider(sdk_factory) -> None:
         sdk.close()
 
 
+def test_pinned_eventid_only_event_stays_non_explainable(sdk_factory) -> None:
+    """The #11928 pin holds on the pinned path too: an eventId-only Event must
+    not become explainable merely because a door supplied a node pin."""
+    from tortoise.why import assemble_why_blocks
+
+    sdk = sdk_factory()
+    try:
+        _write(
+            sdk,
+            "CREATE (e:Event {eventId:'KEYLESS-PIN', name:'keyless', "
+            "  eventKind:'note', status:'live'})",
+        )
+        g = sdk._get_proj().g
+        gid = g.ro_query(
+            "MATCH (e:Event {eventId:'KEYLESS-PIN'}) RETURN id(e)"
+        ).result_set[0][0]
+        blocks = assemble_why_blocks(
+            sdk._get_proj(), ["KEYLESS-PIN"],
+            node_pins={"KEYLESS-PIN": (("Event", "eventId"), int(gid))},
+        )
+        assert blocks == {}
+    finally:
+        sdk.close()
+
+
+def test_hidden_incident_edges_cover_pinned_url_only_nodes(sdk_factory) -> None:
+    """claims_with_hidden_incident_edges must probe pinned URL-only nodes by
+    gid so a hidden incident peer still gates them under visible_ids."""
+    from tortoise.ep_visibility import claims_with_hidden_incident_edges
+
+    sdk = sdk_factory()
+    try:
+        u = "https://ex.test/vis-url-only"
+        _write(
+            sdk,
+            "CREATE (n:Point {url:$u, content:'URL Visible', status:'live'}), "
+            "(h:Point {id:'hidden-peer', content:'Hidden Peer', status:'live'}) "
+            "CREATE (h)-[:NAND]->(n)",
+            {"u": u},
+        )
+        g = sdk._get_proj().g
+        gid = g.ro_query(
+            "MATCH (n:Point {url:$u}) RETURN id(n)", params={"u": u},
+        ).result_set[0][0]
+        hidden = claims_with_hidden_incident_edges(
+            g, [u], frozenset({u}),
+            pins={u: (("Point", "url"), int(gid))},
+        )
+        assert hidden == {u}, hidden
+    finally:
+        sdk.close()
+
+
 def test_business_spine_excludes_hybrid_graph_event_product(sdk_factory) -> None:
     """business_spine_projection candidate arms must exclude hybrid Object:GraphEvent nodes."""
     sdk = sdk_factory()
@@ -2410,4 +2459,3 @@ def test_business_spine_excludes_hybrid_graph_event_product(sdk_factory) -> None
         assert "hyb-prod" not in item_ids, spine["items"]
     finally:
         sdk.close()
-

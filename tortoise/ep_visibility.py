@@ -924,6 +924,23 @@ def _for_label(template: str, label: str) -> str:
     return template.replace("{label}", label)
 
 
+def _for_pin_label(template: str, label: str, prop: str) -> str:
+    """Instantiate an incident-probe template pinned by indexed anchor + gid."""
+    s = template.replace("{label}", label)
+    head = f"MATCH (n:{label}) WHERE n.id IN $ids WITH n "
+    if not s.startswith(head):
+        raise ValueError(f"Unexpected incident template header: {s[:80]!r}")
+    body = s[len(head):]
+    body = body.replace("WITH n", "WITH __pid, n").replace(
+        "RETURN n.id", "RETURN __pid"
+    )
+    return (
+        f"UNWIND $pins AS pin MATCH (n:{label} {{{prop}: pin.pid}}) "
+        "WHERE id(n) = pin.gid WITH pin.pid AS __pid, n "
+        + body
+    )
+
+
 # ── Bounded incident-edge inspection queries (all use #6976 `WITH n` barrier) ─
 
 _DIRECT_IN_INCIDENT_CYPHER = (
@@ -1032,6 +1049,7 @@ def claims_with_hidden_incident_edges(
     visible_ids: frozenset[str] | None,
     *,
     labels: tuple[str, ...] = EPISTEMIC_LABELS,
+    pins: dict[str, tuple[tuple[str, str], int]] | None = None,
 ) -> set[str]:
     """Return the subset of *claim_ids* with >= 1 hidden live EP incident edge
     or hidden live ``mitigated_by`` relevance modifier.
@@ -1050,42 +1068,40 @@ def claims_with_hidden_incident_edges(
     hidden: set[str] = {
         cid for cid in ids if not is_id_visible(cid, visible_ids)
     }
-    params = {"ids": ids}
+    pinned = {
+        pid: pins[pid] for pid in ids if pins is not None and pid in pins
+    }
+    id_based_ids = [cid for cid in ids if cid not in pinned]
 
-    for label in labels:
-        # 1. Direct 1-hop incoming (requires fwd flow) and back-propagating
-        #    outgoing edges (requires bwd flow), normalized via direction_flows.
-        for tmpl, require_bwd in (
-            (_DIRECT_IN_INCIDENT_CYPHER, False),
-            (_DIRECT_OUT_BACKPROP_CYPHER, True),
-        ):
-            try:
-                rows = _graph_ro_query(graph, _for_label(tmpl, label), params)
-            except Exception as e:
-                logger.debug("ep_visibility direct check failed (%s): %s", label, e)
-                # Fail closed: an unreadable propagation probe cannot prove
-                # "no hidden edges" (#16596 F5).
-                hidden |= set(ids)
-                continue
-            for row in rows:
-                if len(row) < 2 or not row[0]:
-                    continue
-                direction = row[2] if len(row) >= 3 else None
-                fwd, bwd = direction_flows(direction)
-                if not (bwd if require_bwd else fwd):
-                    continue
-                if not is_id_visible(row[1], visible_ids):
-                    hidden.add(row[0])
-
-        # 2. 2-hop operator-mediated peers (both `:INPUT` and EP-read outgoing
-        #    edges, plus sourceless operators failing closed on op_id).
+    def _scan_direct(
+        cypher: str, params: dict, require_bwd: bool, fail_ids: list[str], tag: str,
+    ) -> None:
         try:
-            rows = _graph_ro_query(
-                graph, _for_label(_OP_INCIDENT_PEERS_CYPHER, label), params,
-            )
+            rows = _graph_ro_query(graph, cypher, params)
         except Exception as e:
-            logger.debug("ep_visibility op check failed (%s): %s", label, e)
-            hidden |= set(ids)
+            logger.debug("ep_visibility direct check failed (%s): %s", tag, e)
+            # Fail closed: an unreadable propagation probe cannot prove
+            # "no hidden edges" (#16596 F5).
+            hidden.update(fail_ids)
+            return
+        for row in rows:
+            if len(row) < 2 or not row[0]:
+                continue
+            direction = row[2] if len(row) >= 3 else None
+            fwd, bwd = direction_flows(direction)
+            if not (bwd if require_bwd else fwd):
+                continue
+            if not is_id_visible(row[1], visible_ids):
+                hidden.add(row[0])
+
+    def _scan_op(
+        cypher: str, params: dict, fail_ids: list[str], tag: str,
+    ) -> None:
+        try:
+            rows = _graph_ro_query(graph, cypher, params)
+        except Exception as e:
+            logger.debug("ep_visibility op check failed (%s): %s", tag, e)
+            hidden.update(fail_ids)
             rows = []
         for row in rows:
             if len(row) < 4 or not row[0]:
@@ -1104,31 +1120,79 @@ def claims_with_hidden_incident_edges(
             if not resolved_any and not is_id_visible(op_id, visible_ids):
                 hidden.add(pid)
 
-        # 3. P14 live relevance modifiers (`mitigated_by`) on incident operators
-        #    (including bidirectional tradeoff operators connected via `:INPUT`).
+    def _scan_mit(
+        cypher: str, params: dict, default_slot: str, fail_ids: list[str], tag: str,
+    ) -> None:
+        try:
+            rows = _graph_ro_query(graph, cypher, params)
+        except Exception as e:
+            logger.debug("ep_visibility mitigation check failed (%s): %s", tag, e)
+            hidden.update(fail_ids)
+            rows = []
+        for row in rows:
+            if len(row) < 2 or not row[0]:
+                continue
+            r_idx = row[2] if len(row) >= 3 else None
+            direction = row[3] if len(row) >= 4 else None
+            if not _op_slot_receives_flow(
+                r_idx, direction, default_slot=default_slot,
+            ):
+                continue
+            if not is_id_visible(row[1], visible_ids):
+                hidden.add(row[0])
+
+    if id_based_ids:
+        params = {"ids": id_based_ids}
+        for label in labels:
+            for tmpl, require_bwd in (
+                (_DIRECT_IN_INCIDENT_CYPHER, False),
+                (_DIRECT_OUT_BACKPROP_CYPHER, True),
+            ):
+                _scan_direct(
+                    _for_label(tmpl, label), params, require_bwd, id_based_ids, label,
+                )
+            _scan_op(
+                _for_label(_OP_INCIDENT_PEERS_CYPHER, label),
+                params, id_based_ids, label,
+            )
+            for mit_tmpl, default_slot in (
+                (_OP_MITIGATION_MODIFIERS_CYPHER, "any"),
+                (_TRADEOFF_INPUT_MITIGATION_MODIFIERS_CYPHER, "source"),
+            ):
+                _scan_mit(
+                    _for_label(mit_tmpl, label), params, default_slot,
+                    id_based_ids, label,
+                )
+
+    by_arm: dict[tuple[str, str], list[dict[str, object]]] = {}
+    for pid, ((alabel, aprop), gid) in pinned.items():
+        by_arm.setdefault((alabel, aprop), []).append(
+            {"pid": pid, "gid": int(gid)}
+        )
+    for (alabel, aprop), pairs in by_arm.items():
+        pin_params = {"pins": pairs}
+        pin_ids = [str(p["pid"]) for p in pairs]
+        tag = f"{alabel}.{aprop}"
+        for tmpl, require_bwd in (
+            (_DIRECT_IN_INCIDENT_CYPHER, False),
+            (_DIRECT_OUT_BACKPROP_CYPHER, True),
+        ):
+            _scan_direct(
+                _for_pin_label(tmpl, alabel, aprop), pin_params,
+                require_bwd, pin_ids, tag,
+            )
+        _scan_op(
+            _for_pin_label(_OP_INCIDENT_PEERS_CYPHER, alabel, aprop),
+            pin_params, pin_ids, tag,
+        )
         for mit_tmpl, default_slot in (
             (_OP_MITIGATION_MODIFIERS_CYPHER, "any"),
             (_TRADEOFF_INPUT_MITIGATION_MODIFIERS_CYPHER, "source"),
         ):
-            try:
-                rows = _graph_ro_query(
-                    graph, _for_label(mit_tmpl, label), params,
-                )
-            except Exception as e:
-                logger.debug("ep_visibility mitigation check failed (%s): %s", label, e)
-                hidden |= set(ids)
-                rows = []
-            for row in rows:
-                if len(row) < 2 or not row[0]:
-                    continue
-                r_idx = row[2] if len(row) >= 3 else None
-                direction = row[3] if len(row) >= 4 else None
-                if not _op_slot_receives_flow(
-                    r_idx, direction, default_slot=default_slot,
-                ):
-                    continue
-                if not is_id_visible(row[1], visible_ids):
-                    hidden.add(row[0])
+            _scan_mit(
+                _for_pin_label(mit_tmpl, alabel, aprop), pin_params,
+                default_slot, pin_ids, tag,
+            )
 
     return hidden
 

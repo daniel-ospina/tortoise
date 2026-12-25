@@ -1447,7 +1447,8 @@ def assemble_why_blocks(
                         and isinstance(_pin[0], tuple)
                         and len(_pin[0]) == 2
                         and _pin[0][0] in EPISTEMIC_LABELS
-                        and _pin[0][1] in ("id", "eventId", "url")
+                        and _pin[0] in ENTITY_ANCHOR_ARMS
+                        and _pin[0] != ("Event", "eventId")
                         and _pin[1] is not None
                     ):
                         pinned_buckets.setdefault(_pin[0], []).append(
@@ -1870,8 +1871,14 @@ def assemble_why_blocks(
         # 7. Visibility gating (#16596) + pure projections (no extra reads
         #    when unfiltered): conflicts + dig_deeper.
         if vis is not None and existing_ids:
+            _vis_pins = {
+                str(p["pid"]): ((_plabel, _pprop), int(p["gid"]))
+                for (_plabel, _pprop), _pairs in resolved_pins.items()
+                for p in _pairs
+            }
             hidden_incident_ids |= claims_with_hidden_incident_edges(
                 g, list(existing_ids), vis, labels=_resolved_labels,
+                pins=_vis_pins or None,
             )
             _apply_ep_visibility_gate(
                 blocks, visible_ids=vis, hidden_ids=hidden_incident_ids,
