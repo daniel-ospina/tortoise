@@ -9976,6 +9976,8 @@ def test_grok_companion_17368_shell_classifier_gaps(tmp_path, monkeypatch):
         ("tar --use-compress-program ~/mywrap -cf /dev/null /dev/null", None),
         ("tar --checkpoint=1 --checkpoint-action=exec=~/mywrap -cf /dev/null /dev/null", None),
         ("tar --to-command=~/mywrap -xf arch.tar", None),
+        ("tar -I~/mywrap -cf /dev/null /dev/null", None),
+        (f"tar -I{h / 'mywrap'} -cf /dev/null /dev/null", None),
         # 5. arithmetic array subscripts beyond +/-, including unevaluable ones
         ('k=2; A[k*2]=~/my; "${A[k*2]}wrap"', None),
         ('k=2; A[k/2]=~/my; "${A[k/2]}wrap"', None),
@@ -9992,6 +9994,9 @@ def test_grok_companion_17368_shell_classifier_gaps(tmp_path, monkeypatch):
         ('k=2; A[k=2]=~/my; "${A[2]}wrap"', None),
         ('k=2; A[2#10]=~/my; "${A[2]}wrap"', None),
         ('k=2; A[2]=~/my; "${A[k**1]}wrap"', None),
+        ('A[0]=x; A[k**1]=~/my; "${A}wrap"', None),
+        ('k=2; A[k**1]=hello; A+=(~/my); "${A[3]}wrap"', None),
+        ('A[0]=x; k=2; A[k**1]=~/my; "${A[@]:1:1}wrap"', None),
         # 6. bare `in` word must not corrupt following statement spans
         ('echo in\n(P=~/my; "${P}wrap")', None),
         # 7. `&>` redirection keeps `cd` in the current shell

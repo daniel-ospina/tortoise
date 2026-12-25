@@ -9784,21 +9784,28 @@ def _subst_array_refs(
     def _slice_sparse(elems: dict[int, str], sl_start: str | None, sl_len: str | None) -> list[str]:
         if not elems:
             return []
-        items = sorted(elems.items())
+        unknown_vals = [
+            v for k, v in elems.items() if k == _ARRAY_UNKNOWN_INDEX and v
+        ]
+        items = sorted(
+            (k, v) for k, v in elems.items() if k != _ARRAY_UNKNOWN_INDEX
+        )
         if sl_start is not None:
             st = _safe_int(sl_start)
             if st is None:
-                return []
-            eff_start = (items[-1][0] + 1 + st) if st < 0 else st
+                return list(unknown_vals)
+            eff_start = (items[-1][0] + 1 + st) if (st < 0 and items) else st
             vals = [v for k, v in items if k >= eff_start]
         else:
             vals = [v for _k, v in items]
         if sl_len is not None:
             ln = _safe_int(sl_len)
             if ln is None:
-                return []
+                return list(unknown_vals)
             vals = vals[: max(0, ln)]
-        return vals
+        # Undecidable-index elements are never dropped by a slice: the real
+        # index could fall in range, so fail closed and include them.
+        return [*vals, *unknown_vals]
 
     def _slice_str(val: str, sl_start: str | None, sl_len: str | None) -> str:
         if sl_start is None:
@@ -9891,11 +9898,13 @@ def _subst_array_refs(
                         out.append(_fmt_one(_slice_str(val, sl_start, sl_len)))
                     else:
                         val = elems.get(0, "")
-                        if not val:
-                            val = " ".join(
-                                v for k, v in elems.items()
-                                if k == _ARRAY_UNKNOWN_INDEX and v
-                            )
+                        _unknown_vals = [
+                            v for k, v in elems.items()
+                            if k == _ARRAY_UNKNOWN_INDEX and v
+                        ]
+                        if _unknown_vals:
+                            _extra = " ".join(_unknown_vals)
+                            val = f"{val} {_extra}" if val else _extra
                         out.append(_fmt_one(_slice_str(val, sl_start, sl_len)))
                     i = m.end()
                     continue
@@ -10171,10 +10180,21 @@ def _expand_arrays_scoped(
                     assert isinstance(payload, list)
                     if is_append:
                         arr = dict(cur_arrays.get(ename, {}))
-                        base_k = (max(arr) + 1) if arr else 0
-                        for offset, val in enumerate(payload):
-                            if len(arr) < 256:
-                                arr[base_k + offset] = val
+                        if _ARRAY_UNKNOWN_INDEX in arr:
+                            # An unknown-index element exists: the append base
+                            # index is undecidable too, so keep appended values
+                            # under the unknown bucket.
+                            _prev = arr.get(_ARRAY_UNKNOWN_INDEX, "")
+                            _added = " ".join(v for v in payload if v)
+                            arr[_ARRAY_UNKNOWN_INDEX] = (
+                                f"{_prev} {_added}" if _prev and _added
+                                else (_prev or _added)
+                            )
+                        else:
+                            base_k = (max(arr) + 1) if arr else 0
+                            for offset, val in enumerate(payload):
+                                if len(arr) < 256:
+                                    arr[base_k + offset] = val
                         cur_arrays[ename] = arr
                     else:
                         cur_arrays[ename] = {i: v for i, v in enumerate(payload[:256])}
@@ -11009,6 +11029,9 @@ def _iter_unmodelled_wrapper_operands(text: str) -> Iterable[str]:
                 for _part in _val.split("="):
                     if _part and _part != _val:
                         yield _part
+            elif _sw.startswith("-") and not _sw.startswith("--") and len(_sw) > 2:
+                # Attached short-option argument (e.g. tar -I/program).
+                yield _sw[2:]
 
 
 def _has_cwd_shifted_script_or_symlink_exec(
