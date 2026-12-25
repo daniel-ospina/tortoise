@@ -6715,17 +6715,18 @@ def _dropin_env(
     # database. That is not hypothetical: after the staged rollout this PR documents, the pool
     # boxes — where this suite runs — HAVE a `ci-runner` account, and the "would create it" /
     # "nothing is created" assertions would flip for a reason unrelated to the product. The shim
-    # keeps `id -un` honest (the real invoking user, so the login-user refusal still exercises)
-    # and makes every other name provably absent.
+    # reports a synthetic login user (host-independent refusal arm) and makes every other name
+    # provably absent.
     _real_id = shutil.which("id") or "/usr/bin/id"
     _stub_tool(
         bin_dir,
         "id",
         f'REAL_ID="{_real_id}"\n'
+        'FAKE_LOGIN="pool-login-user"\n'
         'case "$1" in\n'
-        '  -un) exec "$REAL_ID" -un ;;\n'
+        '  -un) printf "%s\\n" "$FAKE_LOGIN" ;;\n'
         '  -u)\n'
-        '    if [ "$2" = "$("$REAL_ID" -un)" ]; then exec "$REAL_ID" -u "$2"; fi\n'
+        '    if [ "$2" = "$FAKE_LOGIN" ]; then printf "%s\\n" 4242; exit 0; fi\n'
         '    exit 1 ;;\n'
         '  *) exec "$REAL_ID" "$@" ;;\n'
         'esac',
@@ -7541,8 +7542,9 @@ def test_a_reused_account_must_have_its_group_before_anything_is_downloaded(tmp_
             bin_dir,
             "id",
             f'REAL_ID="{real_id}"\n'
+            'FAKE_LOGIN="pool-login-user"\n'
             'case "$1" in\n'
-            '  -un) exec "$REAL_ID" -un ;;\n'
+            '  -un) printf "%s\\n" "$FAKE_LOGIN" ;;\n'
             '  -u) printf "%s\\n" 4242 ;;\n'
             '  *) exec "$REAL_ID" "$@" ;;\n'
             'esac',
@@ -7585,7 +7587,10 @@ def test_the_login_user_is_refused_unless_it_is_named_explicitly(tmp_path: Path)
     jobs as the account that owns the fleet" — and neither may download, register or write a unit.
     """
     env = _dropin_env(tmp_path, unit_present=False)
-    me = subprocess.run(["id", "-un"], capture_output=True, text=True).stdout.strip()
+    me = subprocess.run(
+        ["bash", "-c", "id -un"], env=env, capture_output=True, text=True
+    ).stdout.strip()
+    assert me == "pool-login-user", me
 
     refused = _run("--count", "1", "--dry-run", "--user", me, env=env)
     assert refused.returncode == 2, (
