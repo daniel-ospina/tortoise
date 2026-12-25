@@ -97,6 +97,7 @@ from .ep_visibility import (
     is_id_visible,
     resolve_visible_ids,
 )
+from .goal_judgement import ENTITY_ANCHOR_ARMS
 from .live import (
     EPISTEMIC_LABELS,  # #11928: the ONE label-set declaration (four labels)
     _live_only,  # #9962: the dampener's own predicate
@@ -862,12 +863,13 @@ def _assemble_dig_deeper(by_id: dict[str, dict]) -> None:
 #
 # HOW THE SWEEP STAYS BOUNDED:
 #
-#  * ``_EP_CYPHER`` is STILL THE EXISTENCE ANCHOR and it still runs FIRST. It runs
-#    once per label, FIRST-WINS in ``EPISTEMIC_LABELS`` order over the ids not yet
-#    resolved (``live.epistemic_labels_of``' rule), and it RETURNS the resolution
-#    (``{label: ids}``) so no separate label-resolution query is needed. A
-#    Point-only batch — the overwhelming majority of enriched recalls — still
-#    costs exactly ONE anchored existence read.
+#  * ``_EP_CYPHER`` is STILL THE EXISTENCE ANCHOR and it still runs FIRST. It
+#    probes each label's explainable canonical arms (id, url, eventId in
+#    ``_entity_resolution_arms`` order) and the winner per id is the lowest
+#    ``(arm_rank, secondary, gid)`` — the same node ``_resolve_indexed_anchor_node``
+#    resolves for a pinned door. A label stops being probed once no later arm can
+#    beat its winner, so a Point-only batch — the overwhelming majority of
+#    enriched recalls — still costs exactly ONE anchored existence read.
 #  * The five dependent reads run once per RESOLVED label, over that label's ids
 #    only. The count is therefore bounded by the number of distinct labels in the
 #    BATCH, never by its size and never per result.
@@ -934,6 +936,81 @@ def _for_label(template: str, label: str) -> str:
     return template.replace("{label}", label)
 
 
+_MAX_FALKOR_GID: int = (1 << 63) - 1
+
+
+def _is_valid_gid(gid: object) -> bool:
+    return isinstance(gid, int) and not isinstance(gid, bool) and 0 <= gid <= _MAX_FALKOR_GID
+
+
+def _normalize_pin(
+    pid: str,
+    pin: object,
+) -> tuple[tuple[str, str], int, str] | None:
+    """Normalize a 2-tuple ``((label, prop), gid)`` or 3-tuple
+    ``((label, prop), gid, lookup)`` pin into ``((label, prop), gid, lookup)``."""
+    if not isinstance(pin, tuple) or len(pin) not in (2, 3):
+        return None
+    arm, gid = pin[0], pin[1]
+    if (
+        not isinstance(arm, tuple)
+        or len(arm) != 2
+        or not isinstance(arm[0], str)
+        or not isinstance(arm[1], str)
+        or arm[0] not in EPISTEMIC_LABELS
+        or arm not in ENTITY_ANCHOR_ARMS
+        or arm == ("Event", "eventId")
+        or not _is_valid_gid(gid)
+    ):
+        return None
+    lookup = pid if len(pin) == 2 else pin[2]
+    if not isinstance(lookup, str) or not lookup:
+        return None
+    return (arm, gid, lookup)
+
+
+_ELIGIBLE_ENTITY_CLAUSE = (
+    "coalesce(n.is_operator, false) = false AND n.op_type IS NULL "
+    "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent"
+)
+
+
+def _for_pin(template: str, label: str, prop: str) -> str:
+    """Instantiate a why-block template for one pinned ``(label, prop)`` bucket.
+
+    Keeps the indexed ``(label, prop)`` anchor, pins ``id(n) = pair.gid`` so a
+    colliding node cannot supply another node's block, and returns ``pair.pid``
+    as the row key so URL-only and ``eventId``-only nodes never return ``NULL``.
+    """
+    header_elig = (
+        "UNWIND $ids AS nid MATCH (n:{label} {id: nid}) "
+        f"WHERE {_ELIGIBLE_ENTITY_CLAUSE} WITH nid, n "
+    )
+    header_with = "UNWIND $ids AS nid MATCH (n:{label} {id: nid}) WITH nid, n "
+    header_bare = "UNWIND $ids AS nid MATCH (n:{label} {id: nid}) "
+    if template.startswith(header_elig):
+        body = template[len(header_elig):]
+    elif template.startswith(header_with):
+        body = template[len(header_with):]
+    elif template.startswith(header_bare):
+        body = template[len(header_bare):]
+    else:
+        raise ValueError(f"Unexpected why-block template header: {template[:80]!r}")
+    body = body.replace("RETURN n.id,", "RETURN nid,", 1)
+    return (
+        "UNWIND $pairs AS pair "
+        f"MATCH (n:{label} {{{prop}: pair.lookup}}) "
+        "WHERE id(n) = pair.gid "
+        f"AND {_ELIGIBLE_ENTITY_CLAUSE} "
+        "AND (pair.pid = pair.lookup OR CASE "
+        "  WHEN coalesce(n.id, '') <> '' THEN n.id "
+        "  WHEN coalesce(n.eventId, '') <> '' THEN n.eventId "
+        "  ELSE n.url END = pair.pid) "
+        "WITH pair.pid AS nid, n "
+        f"{body}"
+    )
+
+
 def _text_expr(alias: str) -> str:
     """Cypher: the display text of an epistemic node, for ANY of the four labels.
 
@@ -958,6 +1035,7 @@ def _text_expr(alias: str) -> str:
 # is one, and an operator-shaped Object would be a different model.
 _SUPPORT_OP_CYPHER = (
     "UNWIND $ids AS nid MATCH (n:{label} {id: nid}) "
+    f"WHERE {_ELIGIBLE_ENTITY_CLAUSE} "
     # load-bearing `WITH n` barrier: keeps the indexed anchor from flipping to
     # a label/all-node scan when the operator leg traverses into it.
     "WITH nid, n "
@@ -1005,6 +1083,7 @@ _SUPPORT_OP_CYPHER = (
 )
 _SUPPORT_DIRECT_CYPHER = (
     "UNWIND $ids AS nid MATCH (n:{label} {id: nid}) "
+    f"WHERE {_ELIGIBLE_ENTITY_CLAUSE} "
     "WITH nid, n "
     "MATCH (n)<-[r:IMPL]-(sup) "
     f"WHERE id(sup) <> id(n) AND {epistemic_disjunction('sup')} "
@@ -1023,10 +1102,11 @@ _SUPPORT_DIRECT_CYPHER = (
 # counterargument's own content over the operator label).
 _CONFLICTS_CYPHER = (
     "UNWIND $ids AS nid MATCH (n:{label} {id: nid}) "
+    f"WHERE {_ELIGIBLE_ENTITY_CLAUSE} "
     "WITH nid, n "
     "MATCH (n)<-[r:NAND]-(c) "
     "OPTIONAL MATCH (src)-[ri:INPUT]->(c) "
-    "WITH n, c, r, src, ri "
+    "WITH nid, n, c, r, src, ri "
     # ⛔ #11928: BOTH widened positions are filtered in ONE WHERE after the WITH,
     # NOT in the OPTIONAL MATCH's own WHERE. A predicate there belongs to the
     # optional pattern, so a failing one leaves src/ri NULL instead of dropping
@@ -1085,8 +1165,9 @@ _CONFLICTS_CYPHER = (
 # epistemic nodes (a non-existent id never gets a fabricated block). #11928: run
 # once per PRESENT label (``assemble_why_blocks``), which is also what narrows
 # the dependent reads.
-_EP_CYPHER = (
+_EP_CYPHER_BASE = (
     "UNWIND $ids AS nid MATCH (n:{label} {id: nid}) "
+    f"WHERE {_ELIGIBLE_ENTITY_CLAUSE} "
     "RETURN n.id, "
     "  coalesce(n.posterior_alpha, n.ep_alpha, 1.0), "
     "  coalesce(n.posterior_beta, n.ep_beta, 1.0), "
@@ -1120,14 +1201,81 @@ _EP_CYPHER = (
     # claim as current is wrong*. Appended, never inserted, so the 0..12 index
     # map documented in `_assemble_ep_rows` keeps its meaning under the len
     # guards that tolerate the pre-#14796 row shape.
-    "  coalesce(n.isClosed, false), n.pipelineSlot, n.ep_conflict"
+    "  coalesce(n.isClosed, false), n.pipelineSlot, n.ep_conflict, labels(n)"
 )
+def _ep_arm_secondary_expr(prop: str) -> str:
+    if prop == "id":
+        return "0"
+    if prop == "eventId":
+        return "CASE WHEN coalesce(n.id, '') = '' THEN 0 ELSE 1 END"
+    return (
+        "CASE WHEN coalesce(n.id, '') = '' "
+        "AND coalesce(n.eventId, '') = '' THEN 0 ELSE 1 END"
+    )
+
+
+def _ep_arm_cypher(label: str, prop: str) -> str:
+    return (
+        _EP_CYPHER_BASE
+        .replace("{label}", label, 1)
+        .replace("{id: nid}", f"{{{prop}: nid}}", 1)
+        .replace("RETURN n.id,", "RETURN nid AS pid,", 1)
+        .replace(
+            "labels(n)",
+            "labels(n), "
+            f"'{prop}' AS __prop, "
+            f"{_ep_arm_secondary_expr(prop)} AS __sec, "
+            "id(n) AS __gid, "
+            "CASE WHEN coalesce(n.id, '') <> '' THEN n.id "
+            "WHEN coalesce(n.eventId, '') <> '' THEN n.eventId "
+            "ELSE n.url END AS __canon",
+            1,
+        )
+    )
+
+
+# The explainable share of the canonical ``_entity_resolution_arms`` order:
+# id arms first, then url arms, then the non-Event eventId arms.
+# ``("Event", "eventId")`` stays non-explainable by the recorded #11928 pin
+# (the same gate ``_normalize_pin`` applies to a supplied pin).
+_EP_UNPINNED_ARMS: tuple[tuple[str, str], ...] = tuple(
+    arm
+    for arm in ENTITY_ANCHOR_ARMS
+    if arm[0] in EPISTEMIC_LABELS and arm != ("Event", "eventId")
+)
+_EP_ARM_RANK = {arm: idx for idx, arm in enumerate(_EP_UNPINNED_ARMS)}
+_EP_PROBE_LABELS: tuple[str, ...] = tuple(
+    dict.fromkeys(lbl for lbl, _prop in _EP_UNPINNED_ARMS)
+)
+_EP_LABEL_MIN_RANK = {
+    lbl: min(_EP_ARM_RANK[(lbl, p)] for _l, p in _EP_UNPINNED_ARMS if _l == lbl)
+    for lbl in _EP_PROBE_LABELS
+}
+_EP_CYPHER = " UNION ".join(
+    _ep_arm_cypher("{label}", prop)
+    for lbl, prop in _EP_UNPINNED_ARMS
+    if lbl == _EP_PROBE_LABELS[0]
+)
+
+
+def _ep_cypher_for(label: str) -> str:
+    if label == _EP_PROBE_LABELS[0]:
+        return _for_label(_EP_CYPHER, label)
+    return " UNION ".join(
+        _ep_arm_cypher(label, prop)
+        for lbl, prop in _EP_UNPINNED_ARMS
+        if lbl == label
+    )
+
+
+_EP_PINNED_CYPHER = _EP_CYPHER_BASE
 # Tradeoffs (decision points): the point is the operator SOURCE (INPUT idx 0)
 # and the alternatives are the operator's IMPL TARGETS at idx > 0 (the
 # file_decision / option structure — idx 0 is the operator's source self-link,
 # never an alternative); mitigations ride the connecting operator.
 _TRADEOFFS_CYPHER = (
     "UNWIND $ids AS nid MATCH (n:{label} {id: nid}) "
+    f"WHERE {_ELIGIBLE_ENTITY_CLAUSE} "
     "WITH nid, n "
     "MATCH (n)-[ri:INPUT]->(op:Point)-[r2:IMPL]->(alt) "
     "WHERE coalesce(op.is_operator, false) = true "
@@ -1195,6 +1343,7 @@ _TRADEOFFS_CYPHER = (
 # ``content_snippet is None`` never fires — test the empty string.
 _ASSESSMENTS_CYPHER = (
     "UNWIND $ids AS nid MATCH (n:{label} {id: nid}) "
+    f"WHERE {_ELIGIBLE_ENTITY_CLAUSE} "
     "WITH nid, n "
     "MATCH (n)<-[:IMPL]-(op:Point)<-[ri:INPUT]-(j:Point) "
     "WHERE coalesce(op.is_operator, false) = true "
@@ -1316,6 +1465,7 @@ def assemble_why_blocks(
     labels_by_id: dict[str, str] | None = None,
     compact_non_point: bool = False,
     visible_ids: set[str] | frozenset[str] | None = None,
+    node_pins: dict[str, tuple] | None = None,
 ) -> dict[str, dict]:
     """Assemble canonical §3.1.4 why-blocks for a batch of epistemic ids.
 
@@ -1406,7 +1556,28 @@ def assemble_why_blocks(
         try:
             ep_rows: list = []
             resolved: dict[str, list[str]] = {}
+            resolved_pins: dict[tuple[str, str], list[dict[str, object]]] = {}
+            pinned_buckets: dict[tuple[str, str], list[dict[str, object]]] = {}
+            _pin_gates: dict[str, str] = {}
+            _id_winner_pins: dict[str, tuple[tuple[str, str], int, str]] = {}
             unresolved = list(dict.fromkeys(ids))
+            if node_pins:
+                remaining_unpinned: list[str] = []
+                for _pid in unresolved:
+                    if _pid not in node_pins:
+                        remaining_unpinned.append(_pid)
+                        continue
+                    _norm = _normalize_pin(_pid, node_pins[_pid])
+                    if _norm is not None:
+                        _arm, _gid, _lookup = _norm
+                        pinned_buckets.setdefault(_arm, []).append(
+                            {"pid": _pid, "lookup": _lookup, "gid": _gid}
+                        )
+                    # Explicitly supplied pins that fail _normalize_pin (such as
+                    # non-explainable ("Event", "eventId") pins or non-epistemic
+                    # ("Source", ...) pins) stay excluded instead of falling back
+                    # to unpinned resolution where a colliding node could answer.
+                unresolved = remaining_unpinned
             # ⛔ #11928 review round 5: the probe's `try` is PER LABEL. It used
             #    to wrap this whole sweep and `return {}`, so a failure on any
             #    label other than the first discarded the WHOLE BATCH — including
@@ -1422,50 +1593,128 @@ def assemble_why_blocks(
             #    still yields `{}`, through the empty `existing_ids` in the final
             #    loop (never by discarding other labels' work).
             _g_query = g.ro_query
-            if labels_by_id:
-                hinted: dict[str, list[str]] = {}
-                unhinted: list[str] = []
+            def _probe_pins(
+                _buckets: dict[tuple[str, str], list[dict[str, object]]],
+            ) -> None:
+                for (_plabel, _pprop), _pairs in _buckets.items():
+                    try:
+                        _pin_cypher = (
+                            _for_pin(_EP_PINNED_CYPHER, _plabel, _pprop)
+                            + ", CASE WHEN coalesce(n.id, '') <> '' THEN n.id "
+                            "WHEN coalesce(n.eventId, '') <> '' THEN n.eventId "
+                            "ELSE n.url END AS __canon_id"
+                        )
+                        _rows = _g_query(
+                            _pin_cypher,
+                            params={"pairs": _pairs},
+                        ).result_set
+                    except Exception as e:  # noqa: BLE001, RUF100 — per pinned bucket
+                        logger.warning(
+                            "W4 pinned ep probe failed for %s.%s: %s", _plabel, _pprop, e
+                        )
+                        continue
+                    _admitted: list = []
+                    for _row in _rows or ():
+                        if not _row or not _row[0]:
+                            continue
+                        if vis is not None:
+                            _canon = str(_row[17]) if len(_row) > 17 and _row[17] else str(_row[0])
+                            if not is_id_visible(_canon, vis):
+                                continue
+                        _admitted.append(_row[:17])
+                    _found = {r[0] for r in _admitted}
+                    if not _found:
+                        continue
+                    resolved_pins.setdefault((_plabel, _pprop), []).extend(
+                        p for p in _pairs if p["pid"] in _found
+                    )
+                    for _row in _admitted:
+                        if len(_row) > 16 and _row[16]:
+                            _lbls = set(_row[16])
+                            _pin_gates[str(_row[0])] = next(
+                                (lbl for lbl in EPISTEMIC_LABELS if lbl in _lbls), _plabel
+                            )
+                    ep_rows.extend(_admitted)
+
+            _probe_pins(pinned_buckets)
+            if unresolved:
+                # Canonical selection across the explainable ``_entity_resolution_arms``
+                # order: for each id keep the row with the lowest
+                # ``(arm_rank, secondary, gid)`` — the same winner
+                # ``_resolve_indexed_anchor_node`` returns. Probing stops early
+                # once every pending id is settled by an arm no later label can beat
+                # (a Point.id hit is rank 0), so the Point-only hot path stays ONE
+                # anchored existence read.
+                _best: dict[
+                    str, tuple[tuple[int, int, int], tuple[str, str, int, list]]
+                ] = {}
+                _id_match_counts: dict[tuple[str, str], int] = {}
+                _hinted: dict[str, list[str]] = {}
+                _unhinted: list[str] = []
                 for _pid in unresolved:
-                    _hl = labels_by_id.get(_pid)
+                    _hl = labels_by_id.get(_pid) if labels_by_id else None
                     if _hl in EPISTEMIC_LABELS:
-                        hinted.setdefault(_hl, []).append(_pid)
+                        _hinted.setdefault(_hl, []).append(_pid)
                     else:
-                        unhinted.append(_pid)
-                for _label in EPISTEMIC_LABELS:
-                    _probe_ids = list(hinted.get(_label, ()))
-                    if unhinted:
-                        _probe_ids.extend(unhinted)
+                        _unhinted.append(_pid)
+                _pending = list(_unhinted)
+                for _idx, _label in enumerate(_EP_PROBE_LABELS):
+                    _probe_ids = list(_hinted.get(_label, ())) + list(_pending)
                     if not _probe_ids:
                         continue
                     try:
-                        _rows = _g_query(_for_label(_EP_CYPHER, _label),
-                                         params={"ids": _probe_ids}).result_set
+                        _rows = _g_query(
+                            _ep_cypher_for(_label), params={"ids": _probe_ids}
+                        ).result_set
                     except Exception as e:  # noqa: BLE001, RUF100 — per label
                         logger.warning("W4 ep probe failed for %s: %s", _label, e)
                         continue
-                    _found = {r[0] for r in _rows if r and r[0]}
-                    if not _found:
-                        continue
-                    resolved[_label] = [i for i in _probe_ids if i in _found]
-                    ep_rows.extend(_rows)
-                    if unhinted:
-                        unhinted = [i for i in unhinted if i not in _found]
-            else:
-                for _label in EPISTEMIC_LABELS:
-                    if not unresolved:
-                        break
-                    try:
-                        _rows = _g_query(_for_label(_EP_CYPHER, _label),
-                                         params={"ids": unresolved}).result_set
-                    except Exception as e:  # noqa: BLE001, RUF100 — per label
-                        logger.warning("W4 ep probe failed for %s: %s", _label, e)
-                        continue
-                    _found = {r[0] for r in _rows if r and r[0]}
-                    if not _found:
-                        continue
-                    resolved[_label] = [i for i in unresolved if i in _found]
-                    ep_rows.extend(_rows)
-                    unresolved = [i for i in unresolved if i not in _found]
+                    for _row in _rows or ():
+                        if not _row or len(_row) < 21:
+                            continue
+                        _pid = str(_row[0])
+                        _aprop = str(_row[17])
+                        _asec = int(_row[18]) if _row[18] is not None else 0
+                        _agid = int(_row[19])
+                        _canon = str(_row[20]) if _row[20] else _pid
+                        _hl = labels_by_id.get(_pid) if labels_by_id else None
+                        if _hl in EPISTEMIC_LABELS and _hl != _label:
+                            continue
+                        if vis is not None and not is_id_visible(_canon, vis):
+                            continue
+                        if _aprop == "id":
+                            _id_match_counts[(_label, _pid)] = (
+                                _id_match_counts.get((_label, _pid), 0) + 1
+                            )
+                        _rank = _EP_ARM_RANK.get((_label, _aprop), len(_EP_UNPINNED_ARMS))
+                        _key = (_rank, _asec, _agid)
+                        _prev = _best.get(_pid)
+                        if _prev is None or _key < _prev[0]:
+                            _best[_pid] = (
+                                _key, (_label, _aprop, _agid, _row)
+                            )
+                    _next_min = (
+                        _EP_LABEL_MIN_RANK[_EP_PROBE_LABELS[_idx + 1]]
+                        if _idx + 1 < len(_EP_PROBE_LABELS)
+                        else len(_EP_UNPINNED_ARMS)
+                    )
+                    _pending = [
+                        p for p in _pending
+                        if p not in _best or _best[p][0][0] >= _next_min
+                    ]
+                for _pid, (_k, (_albl, _aprop, _agid, _row)) in _best.items():
+                    ep_rows.append(tuple(_row[:17]))
+                    _id_winner_pins[_pid] = ((_albl, _aprop), _agid, _pid)
+                    if _aprop == "id" and _id_match_counts.get((_albl, _pid), 0) <= 1:
+                        resolved.setdefault(_albl, []).append(_pid)
+                    else:
+                        resolved_pins.setdefault((_albl, _aprop), []).append(
+                            {"pid": _pid, "lookup": _pid, "gid": _agid}
+                        )
+                        _lbls = set(_row[16]) if _row[16] else set()
+                        _pin_gates[_pid] = next(
+                            (lbl for lbl in EPISTEMIC_LABELS if lbl in _lbls), _albl
+                        )
             existing_ids = {row[0] for row in ep_rows}
             _assemble_ep_rows(ep_rows, blocks)
         except Exception as e:  # noqa: BLE001, RUF100 — whole-assembly fail-open
@@ -1479,44 +1728,98 @@ def assemble_why_blocks(
         def _fetch_query(cypher: str, q_ids: list[str]):
             return g.ro_query(cypher, params={"ids": q_ids}).result_set
 
+        def _fetch_pin_query(cypher: str, q_pairs: list[dict[str, object]]):
+            return g.ro_query(cypher, params={"pairs": q_pairs}).result_set
+
+        _resolved_pin_map: dict[str, tuple[tuple[str, str], int, str]] = {
+            **_id_winner_pins,
+            **{
+                str(p["pid"]): ((_plabel, _pprop), int(p["gid"]), str(p["lookup"]))
+                for (_plabel, _pprop), _pairs in resolved_pins.items()
+                for p in _pairs
+            },
+        }
+        _ss_point_ids = list(dict.fromkeys([
+            *resolved.get("Point", ()),
+            *(str(p["pid"]) for _pairs in resolved_pins.values() for p in _pairs),
+        ]))
+        _resolved_labels = tuple(dict.fromkeys([
+            *resolved.keys(),
+            *(_plabel for (_plabel, _pprop) in resolved_pins),
+        ]))
+        _spec_gate: dict[tuple, str] = {}
+        _dim_specs: list[tuple[tuple, str, str, list | dict, bool]] = []
+        for _label, _ids in resolved.items():
+            _skey = ("label", _label)
+            _spec_gate[_skey] = _label
+            _dim_specs.append((_skey, _label, "ids", _ids, False))
+        for (_plabel, _pprop), _pairs in resolved_pins.items():
+            _by_gate: dict[str, list[dict[str, object]]] = {}
+            for _p in _pairs:
+                _gate = _pin_gates.get(str(_p["pid"]), _plabel)
+                _by_gate.setdefault(_gate, []).append(
+                    {"pid": _p["pid"], "lookup": _p["lookup"], "gid": _p["gid"]}
+                )
+            for _gate, _gpairs in _by_gate.items():
+                _skey = ("pin", _plabel, _pprop, _gate)
+                _spec_gate[_skey] = _gate
+                _dim_specs.append((_skey, _plabel, "pairs", _gpairs, True))
+
         _dim_tasks: dict[tuple, object] = {}
-        if _parallel_dims and resolved:
+        if _parallel_dims and _dim_specs:
             with ThreadPoolExecutor(max_workers=4) as _wpool:
-                for _label, _ids in resolved.items():
-                    if not (compact_non_point and _label != "Point"):
-                        _dim_tasks[("sup_op", _label)] = _wpool.submit(
-                            _fetch_query, _for_label(_SUPPORT_OP_CYPHER, _label), _ids)
-                        _dim_tasks[("sup_dir", _label)] = _wpool.submit(
-                            _fetch_query, _for_label(_SUPPORT_DIRECT_CYPHER, _label), _ids)
-                    _dim_tasks[("conf", _label)] = _wpool.submit(
-                        _fetch_query, _for_label(_CONFLICTS_CYPHER, _label), _ids)
-                    if not (compact_non_point and _label not in ("Point", "Event")):
-                        _dim_tasks[("trade", _label)] = _wpool.submit(
-                            _fetch_query, _for_label(_TRADEOFFS_CYPHER, _label), _ids)
-                    if not (compact_non_point and _label not in ("Point", "Object")):
-                        _dim_tasks[("assess", _label)] = _wpool.submit(
-                            _fetch_query, _for_label(_ASSESSMENTS_CYPHER, _label), _ids)
-                if resolved.get("Point"):
+                for _skey, _label, _pmode, _arg, _is_pin in _dim_specs:
+                    _inst = (
+                        (lambda t, lbl=_label, pr=_skey[2]: _for_pin(t, lbl, pr))
+                        if _is_pin
+                        else (lambda t, lbl=_label: _for_label(t, lbl))
+                    )
+                    _fn = _fetch_pin_query if _is_pin else _fetch_query
+                    if not (compact_non_point and _spec_gate.get(_skey, _label) != "Point"):
+                        _dim_tasks[("sup_op", _skey)] = _wpool.submit(
+                            _fn, _inst(_SUPPORT_OP_CYPHER), _arg)
+                        _dim_tasks[("sup_dir", _skey)] = _wpool.submit(
+                            _fn, _inst(_SUPPORT_DIRECT_CYPHER), _arg)
+                    _dim_tasks[("conf", _skey)] = _wpool.submit(
+                        _fn, _inst(_CONFLICTS_CYPHER), _arg)
+                    if not (compact_non_point and _spec_gate.get(_skey, _label) not in ("Point", "Event")):
+                        _dim_tasks[("trade", _skey)] = _wpool.submit(
+                            _fn, _inst(_TRADEOFFS_CYPHER), _arg)
+                    if not (compact_non_point and _spec_gate.get(_skey, _label) not in ("Point", "Object")):
+                        _dim_tasks[("assess", _skey)] = _wpool.submit(
+                            _fn, _inst(_ASSESSMENTS_CYPHER), _arg)
+                if _ss_point_ids:
                     _dim_tasks[("ss", "Point")] = _wpool.submit(
-                        fetch_point_epistemic_state, g, resolved["Point"], visible_ids=vis)
+                        fetch_point_epistemic_state,
+                        g,
+                        _ss_point_ids,
+                        visible_ids=vis,
+                        node_pins=_resolved_pin_map or None,
+                    )
 
                 def _resolve_task(key, fallback_fn):
                     fut = _dim_tasks.get(key)
                     return fut.result() if fut is not None else fallback_fn()
 
-                for _label, _ids in resolved.items():
-                    if compact_non_point and _label != "Point":
+                for _skey, _label, _pmode, _arg, _is_pin in _dim_specs:
+                    if compact_non_point and _spec_gate.get(_skey, _label) != "Point":
                         continue
+                    _inst = (
+                        (lambda t, lbl=_label, pr=_skey[2]: _for_pin(t, lbl, pr))
+                        if _is_pin
+                        else (lambda t, lbl=_label: _for_label(t, lbl))
+                    )
+                    _fn = _fetch_pin_query if _is_pin else _fetch_query
                     _seen: dict[str, dict[str, dict]] = {}
                     _rank: dict[tuple[str, str], tuple[str, str]] = {}
                     for _leg, _tkey, _template, _operator in (
-                            ("OPERATOR", ("sup_op", _label), _SUPPORT_OP_CYPHER, True),
-                            ("DIRECT", ("sup_dir", _label), _SUPPORT_DIRECT_CYPHER, False)):
+                            ("OPERATOR", ("sup_op", _skey), _SUPPORT_OP_CYPHER, True),
+                            ("DIRECT", ("sup_dir", _skey), _SUPPORT_DIRECT_CYPHER, False)):
                         _seen_snap = {pid: dict(m) for pid, m in _seen.items()}
                         _rank_snap = dict(_rank)
                         try:
                             _assemble_supports(
-                                _resolve_task(_tkey, lambda t=_template, i=_ids, lbl=_label: _fetch_query(_for_label(t, lbl), i)),
+                                _resolve_task(_tkey, lambda t=_template, f=_fn, ins=_inst, a=_arg: f(ins(t), a)),
                                 blocks, operator_leg=_operator, seen=_seen, rank=_rank,
                                 visible_ids=vis, hidden_ids=hidden_incident_ids,
                             )
@@ -1526,48 +1829,80 @@ def assemble_why_blocks(
                             _rank.clear()
                             _rank.update(_rank_snap)
                             logger.warning("W4 support-chain %s leg failed for %s: %s", _leg, _label, e)
-                for _label, _ids in resolved.items():
+                for _skey, _label, _pmode, _arg, _is_pin in _dim_specs:
+                    _inst = (
+                        (lambda t, lbl=_label, pr=_skey[2]: _for_pin(t, lbl, pr))
+                        if _is_pin
+                        else (lambda t, lbl=_label: _for_label(t, lbl))
+                    )
+                    _fn = _fetch_pin_query if _is_pin else _fetch_query
                     try:
                         _assemble_conflicts(
-                            _resolve_task(("conf", _label), lambda i=_ids, lbl=_label: _fetch_query(_for_label(_CONFLICTS_CYPHER, lbl), i)),
+                            _resolve_task(("conf", _skey), lambda f=_fn, ins=_inst, a=_arg: f(ins(_CONFLICTS_CYPHER), a)),
                             blocks, visible_ids=vis, hidden_ids=hidden_incident_ids,
                         )
                     except Exception as e:  # noqa: BLE001, RUF100
                         logger.warning("W4 conflict read failed for %s: %s", _label, e)
-                if resolved.get("Point"):
+                if _ss_point_ids:
                     try:
                         _assemble_supersession(
                             blocks,
-                            _resolve_task(("ss", "Point"), lambda: fetch_point_epistemic_state(g, resolved["Point"], visible_ids=vis)),
+                            _resolve_task(
+                                ("ss", "Point"),
+                                lambda: fetch_point_epistemic_state(
+                                    g,
+                                    _ss_point_ids,
+                                    visible_ids=vis,
+                                    node_pins=_resolved_pin_map or None,
+                                ),
+                            ),
                             visible_ids=vis,
                         )
                     except Exception as e:  # noqa: BLE001, RUF100
                         logger.warning("W4 supersession read failed: %s", e)
-                for _label, _ids in resolved.items():
-                    if compact_non_point and _label not in ("Point", "Event"):
+                for _skey, _label, _pmode, _arg, _is_pin in _dim_specs:
+                    if compact_non_point and _spec_gate.get(_skey, _label) not in ("Point", "Event"):
                         continue
+                    _inst = (
+                        (lambda t, lbl=_label, pr=_skey[2]: _for_pin(t, lbl, pr))
+                        if _is_pin
+                        else (lambda t, lbl=_label: _for_label(t, lbl))
+                    )
+                    _fn = _fetch_pin_query if _is_pin else _fetch_query
                     try:
                         _assemble_tradeoffs(
-                            _resolve_task(("trade", _label), lambda i=_ids, lbl=_label: _fetch_query(_for_label(_TRADEOFFS_CYPHER, lbl), i)),
+                            _resolve_task(("trade", _skey), lambda f=_fn, ins=_inst, a=_arg: f(ins(_TRADEOFFS_CYPHER), a)),
                             blocks, visible_ids=vis,
                         )
                     except Exception as e:  # noqa: BLE001, RUF100
                         logger.warning("W4 tradeoff read failed for %s: %s", _label, e)
-                for _label, _ids in resolved.items():
-                    if compact_non_point and _label not in ("Point", "Object"):
+                for _skey, _label, _pmode, _arg, _is_pin in _dim_specs:
+                    if compact_non_point and _spec_gate.get(_skey, _label) not in ("Point", "Object"):
                         continue
+                    _inst = (
+                        (lambda t, lbl=_label, pr=_skey[2]: _for_pin(t, lbl, pr))
+                        if _is_pin
+                        else (lambda t, lbl=_label: _for_label(t, lbl))
+                    )
+                    _fn = _fetch_pin_query if _is_pin else _fetch_query
                     try:
                         _assemble_assessments(
-                            _resolve_task(("assess", _label), lambda i=_ids, lbl=_label: _fetch_query(_for_label(_ASSESSMENTS_CYPHER, lbl), i)),
+                            _resolve_task(("assess", _skey), lambda f=_fn, ins=_inst, a=_arg: f(ins(_ASSESSMENTS_CYPHER), a)),
                             blocks, visible_ids=vis, hidden_ids=hidden_incident_ids,
                         )
                     except Exception as e:  # noqa: BLE001, RUF100
                         logger.warning("W4 assessment read failed for %s: %s", _label, e)
         else:
             # 2. Support chain (≤ max_support per point) — single-threaded path.
-            for _label, _ids in resolved.items():
-                if compact_non_point and _label != "Point":
+            for _skey, _label, _pmode, _arg, _is_pin in _dim_specs:
+                if compact_non_point and _spec_gate.get(_skey, _label) != "Point":
                     continue
+                _inst = (
+                    (lambda t, lbl=_label, pr=_skey[2]: _for_pin(t, lbl, pr))
+                    if _is_pin
+                    else (lambda t, lbl=_label: _for_label(t, lbl))
+                )
+                _fn = _fetch_pin_query if _is_pin else _fetch_query
                 _seen = {}
                 _rank = {}
                 for _leg, _template, _operator in (
@@ -1577,8 +1912,7 @@ def assemble_why_blocks(
                     _rank_snap = dict(_rank)
                     try:
                         _assemble_supports(
-                            g.ro_query(_for_label(_template, _label),
-                                    params={"ids": _ids}).result_set,
+                            _fn(_inst(_template), _arg),
                             blocks,
                             operator_leg=_operator,
                             seen=_seen,
@@ -1595,11 +1929,16 @@ def assemble_why_blocks(
                             "W4 support-chain %s leg failed for %s: %s",
                             _leg, _label, e)
             # 3. NAND conflicts (≤ max_conflicts) — NANDer-only query.
-            for _label, _ids in resolved.items():
+            for _skey, _label, _pmode, _arg, _is_pin in _dim_specs:
+                _inst = (
+                    (lambda t, lbl=_label, pr=_skey[2]: _for_pin(t, lbl, pr))
+                    if _is_pin
+                    else (lambda t, lbl=_label: _for_label(t, lbl))
+                )
+                _fn = _fetch_pin_query if _is_pin else _fetch_query
                 try:
                     _assemble_conflicts(
-                        g.ro_query(_for_label(_CONFLICTS_CYPHER, _label),
-                                params={"ids": _ids}).result_set,
+                        _fn(_inst(_CONFLICTS_CYPHER), _arg),
                         blocks,
                         visible_ids=vis,
                         hidden_ids=hidden_incident_ids,
@@ -1607,38 +1946,51 @@ def assemble_why_blocks(
                 except Exception as e:  # noqa: BLE001, RUF100 — fail-open per label
                     logger.warning("W4 conflict read failed for %s: %s", _label, e)
             # 4. Supersession view — persisted flat state projection.
-            if resolved.get("Point"):
+            if _ss_point_ids:
                 try:
                     _assemble_supersession(
                         blocks,
                         fetch_point_epistemic_state(
-                            g, resolved["Point"], visible_ids=vis,
+                            g,
+                            _ss_point_ids,
+                            visible_ids=vis,
+                            node_pins=_resolved_pin_map or None,
                         ),
                         visible_ids=vis,
                     )
                 except Exception as e:  # noqa: BLE001, RUF100
                     logger.warning("W4 supersession read failed: %s", e)
             # 5. Tradeoffs — decision points only (≥ 2 alternatives).
-            for _label, _ids in resolved.items():
-                if compact_non_point and _label not in ("Point", "Event"):
+            for _skey, _label, _pmode, _arg, _is_pin in _dim_specs:
+                if compact_non_point and _spec_gate.get(_skey, _label) not in ("Point", "Event"):
                     continue
+                _inst = (
+                    (lambda t, lbl=_label, pr=_skey[2]: _for_pin(t, lbl, pr))
+                    if _is_pin
+                    else (lambda t, lbl=_label: _for_label(t, lbl))
+                )
+                _fn = _fetch_pin_query if _is_pin else _fetch_query
                 try:
                     _assemble_tradeoffs(
-                        g.ro_query(_for_label(_TRADEOFFS_CYPHER, _label),
-                                params={"ids": _ids}).result_set,
+                        _fn(_inst(_TRADEOFFS_CYPHER), _arg),
                         blocks,
                         visible_ids=vis,
                     )
                 except Exception as e:  # noqa: BLE001, RUF100 — fail-open per label
                     logger.warning("W4 tradeoff read failed for %s: %s", _label, e)
             # 6. Assessments — the derived judgement that decides the belief.
-            for _label, _ids in resolved.items():
-                if compact_non_point and _label not in ("Point", "Object"):
+            for _skey, _label, _pmode, _arg, _is_pin in _dim_specs:
+                if compact_non_point and _spec_gate.get(_skey, _label) not in ("Point", "Object"):
                     continue
+                _inst = (
+                    (lambda t, lbl=_label, pr=_skey[2]: _for_pin(t, lbl, pr))
+                    if _is_pin
+                    else (lambda t, lbl=_label: _for_label(t, lbl))
+                )
+                _fn = _fetch_pin_query if _is_pin else _fetch_query
                 try:
                     _assemble_assessments(
-                        g.ro_query(_for_label(_ASSESSMENTS_CYPHER, _label),
-                                params={"ids": _ids}).result_set,
+                        _fn(_inst(_ASSESSMENTS_CYPHER), _arg),
                         blocks,
                         visible_ids=vis,
                         hidden_ids=hidden_incident_ids,
@@ -1650,7 +2002,11 @@ def assemble_why_blocks(
         #    when unfiltered): conflicts + dig_deeper.
         if vis is not None and existing_ids:
             hidden_incident_ids |= claims_with_hidden_incident_edges(
-                g, list(existing_ids), vis, labels=tuple(resolved.keys()),
+                g,
+                list(existing_ids),
+                vis,
+                labels=_resolved_labels,
+                node_pins=_resolved_pin_map or None,
             )
             _apply_ep_visibility_gate(
                 blocks, visible_ids=vis, hidden_ids=hidden_incident_ids,

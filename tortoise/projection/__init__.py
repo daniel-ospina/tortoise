@@ -7721,6 +7721,7 @@ _POINT_RANGE_INDEX_LABEL: str = "Point"
 _POINT_RANGE_INDEX_PROPS: tuple[str, ...] = (
     "id",
     "url",
+    "eventId",
     "pointKind",
     "content_hash",
     # #6110/#8400: `key` is the per-kind dedup IDENTITY supplied to
@@ -7758,8 +7759,8 @@ _RANGE_INDEX_LABEL_PROPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     # structural fact is what carries this index; the local spot measurement that
     # first surfaced it was not recorded as an artifact, so no figure is claimed
     # here). One write per merge, so none of the #522 write-amplification concern.
-    ("Subject", ("id", "url", "name", "canonical_name", "resolved_from")),
-    ("Object", ("id", "url", "name", "canonical_name", "resolved_from")),
+    ("Subject", ("id", "url", "eventId", "name", "canonical_name", "resolved_from", "supersededBy")),
+    ("Object", ("id", "url", "eventId", "name", "canonical_name", "resolved_from", "supersededBy")),
     # #7927: ``id`` added to Event. Every epistemic read anchors on ``id``
     # (``live.epistemic_labels_of``, the ranker sweeps, the BFS frontier legs),
     # and Event carried only an ``eventId`` index — so the id-anchored Event
@@ -24980,6 +24981,9 @@ class FalkorProjection(
         ("Meta", "sourceCanonicalUrl", "RANGE"),
         ("Point", "id", "RANGE"),
         ("Point", "url", "RANGE"),
+        # #17340: non-Event eventId identities are addressable on traversal doors
+        # (sense-making pins), so the eventId anchor must be index-backed too.
+        ("Point", "eventId", "RANGE"),
         ("Point", "pointKind", "RANGE"),
         ("Point", "content_hash", "RANGE"),
         # #8400: the #6110 key identity's index must be REQUIRED, not merely
@@ -25008,6 +25012,12 @@ class FalkorProjection(
         # sweep is skipped forever, and that read stays a full label scan.
         ("Object", "resolved_from", "RANGE"),
         ("Subject", "resolved_from", "RANGE"),
+        # #17340: entity_history_and_sources follows predecessor lineage by reverse
+        # supersededBy lookup; unindexed it was a label scan on every revision hop.
+        ("Object", "supersededBy", "RANGE"),
+        ("Subject", "supersededBy", "RANGE"),
+        ("Object", "eventId", "RANGE"),
+        ("Subject", "eventId", "RANGE"),
         ("Event", "eventId", "RANGE"),
         # #7927: ``:Event(id)`` must be REQUIRED, not merely created — the
         # exact #8400 trap three entries above. Every epistemic read anchors a
