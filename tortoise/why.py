@@ -1478,11 +1478,10 @@ def assemble_why_blocks(
             if node_pins:
                 remaining_unpinned: list[str] = []
                 for _pid in unresolved:
-                    _raw_pin = node_pins.get(_pid)
-                    if _raw_pin is None:
+                    if _pid not in node_pins:
                         remaining_unpinned.append(_pid)
                         continue
-                    _norm = _normalize_pin(_pid, _raw_pin)
+                    _norm = _normalize_pin(_pid, node_pins[_pid])
                     if _norm is not None:
                         _arm, _gid, _lookup = _norm
                         pinned_buckets.setdefault(_arm, []).append(
@@ -1511,10 +1510,7 @@ def assemble_why_blocks(
 
             def _probe_pins(
                 _buckets: dict[tuple[str, str], list[dict[str, object]]],
-                *,
-                requeue_missing: bool = False,
             ) -> None:
-                nonlocal unresolved
                 for (_plabel, _pprop), _pairs in _buckets.items():
                     try:
                         _rows = _g_query(
@@ -1525,13 +1521,8 @@ def assemble_why_blocks(
                         logger.warning(
                             "W4 pinned ep probe failed for %s.%s: %s", _plabel, _pprop, e
                         )
-                        _rows = []
+                        continue
                     _found = {r[0] for r in _rows if r and r[0]}
-                    if requeue_missing:
-                        for _p in _pairs:
-                            _mpid = str(_p["pid"])
-                            if _mpid not in _found and _mpid not in unresolved:
-                                unresolved.append(_mpid)
                     if not _found:
                         continue
                     resolved_pins.setdefault((_plabel, _pprop), []).extend(
@@ -1614,7 +1605,10 @@ def assemble_why_blocks(
                         "AND NOT n:Concept AND NOT n:ConceptScheme "
                         "AND NOT n:Tag AND NOT n:GraphEvent "
                         f"RETURN val, '{_alabel}' AS label, '{_aprop}' AS prop, "
-                        f"id(n) AS gid, {_sec} AS sec"
+                        f"id(n) AS gid, {_sec} AS sec, "
+                        "CASE WHEN coalesce(n.id, '') <> '' THEN n.id "
+                        "WHEN coalesce(n.eventId, '') <> '' THEN n.eventId "
+                        "ELSE n.url END AS canon_id"
                         for _rank, _alabel, _aprop, _sec in _fallback_arms
                     )
                     try:
@@ -1632,6 +1626,14 @@ def assemble_why_blocks(
                         _val = str(_row[0])
                         _al = str(_row[1])
                         _ap = str(_row[2])
+                        if labels_by_id:
+                            _hl = labels_by_id.get(_val)
+                            if _hl in EPISTEMIC_LABELS and _al != _hl:
+                                continue
+                        if vis is not None:
+                            _canon = str(_row[5]) if len(_row) > 5 and _row[5] else _val
+                            if not is_id_visible(_canon, vis):
+                                continue
                         _gid = int(_row[3])
                         _secv = int(_row[4]) if _row[4] is not None else 0
                         _key = (_rank_map.get((_al, _ap), len(_fallback_arms)), _secv, _gid)

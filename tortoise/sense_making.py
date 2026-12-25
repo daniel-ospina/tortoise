@@ -595,7 +595,8 @@ def _resolve_entity_pins(
     with ``id(n) = gid`` — the index arm stays, and a shared url/alias cannot
     bind whichever node happens to carry it. Entries supplied in
     ``pinned_nodes`` are validated in one batched indexed read before reuse;
-    any invalid, stale, hybrid, or mismatched pin falls back to resolution.
+    any invalid, stale, or mismatched explicit pin fails closed instead of
+    falling back to unpinned resolution.
     """
     vals = [v for v in dict.fromkeys(values) if isinstance(v, str) and v]
     if not vals:
@@ -605,21 +606,18 @@ def _resolve_entity_pins(
         return {}
     buckets: dict[tuple[str, str], list[dict[str, Any]]] = {}
     candidate_pins: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    candidate_vals: list[str] = []
     to_resolve: list[str] = []
     for val in vals:
-        raw_pin = pinned_nodes.get(val) if pinned_nodes is not None else None
-        if pinned_nodes is not None and raw_pin is not None:
-            norm = _normalize_entity_pin(val, raw_pin, _PINNED_ENTITY_ARMS)
-            if norm is not None:
-                arm, gid, lookup = norm
-                candidate_pins.setdefault(arm, []).append(
-                    {"pid": val, "lookup": lookup, "gid": gid}
-                )
-                candidate_vals.append(val)
-            # Explicitly supplied but invalid/mismatched pins fail closed.
+        if pinned_nodes is None or val not in pinned_nodes:
+            to_resolve.append(val)
             continue
-        to_resolve.append(val)
+        norm = _normalize_entity_pin(val, pinned_nodes[val], _PINNED_ENTITY_ARMS)
+        if norm is not None:
+            arm, gid, lookup = norm
+            candidate_pins.setdefault(arm, []).append(
+                {"pid": val, "lookup": lookup, "gid": gid}
+            )
+        # Explicitly supplied invalid/mismatched pins (including None) fail closed.
     if candidate_pins:
         vparams: dict[str, Any] = {}
         varms: list[str] = []
@@ -765,6 +763,8 @@ def _query_indexed_anchor(
 ) -> list[Any]:
     if resolved is not None and resolved in _PINNED_ENTITY_ARMS:
         if not _is_valid_gid(node_gid):
+            if node_gid is not None:
+                return []
             if resolved not in _entity_resolution_arms(labels):
                 return []
             node = _resolve_indexed_anchor_node(
@@ -2690,7 +2690,9 @@ def _supplement_reading_fallbacks(
 ) -> dict[str, dict[str, Any]]:
     if not reading_ids:
         return {}
-    if indicator_anchor is not None and indicator_anchor in _GOAL_JUDGEMENT_ANCHOR_ARMS:
+    if indicator_gid is not None and not _is_valid_gid(indicator_gid):
+        return {}
+    if indicator_anchor is not None and indicator_anchor in _PINNED_ENTITY_ARMS:
         lbl, prop = indicator_anchor
         label_clause = f":{lbl}"
         id_clause = f"o.{prop} = $iid"
@@ -2712,7 +2714,7 @@ def _supplement_reading_fallbacks(
     )
     params: dict[str, Any] = {"iid": indicator_id, "rids": list(reading_ids)}
     if indicator_gid is not None:
-        params["ind_gid"] = int(indicator_gid)
+        params["ind_gid"] = indicator_gid
     rows = g.ro_query(
         _indexed_unwind_query(
             "e", "rids", [reading_body],
@@ -3520,7 +3522,7 @@ def _fetch_parent_contexts(
                 if proj_node["is_terminal"] or (not include_drafts and proj_node["is_draft"]):
                     continue
                 seen.add(pid)
-                p_gid_int = int(p_gid) if p_gid is not None else None
+                p_gid_int = p_gid if _is_valid_gid(p_gid) else None
                 p_pin = _pin_for_node(labels_p, props, p_gid_int)
                 p_anchor, _, p_lookup = _unpack_pin(p_pin)
                 next_frontier.append((pid, p_anchor, p_gid_int, p_lookup))
@@ -5059,7 +5061,7 @@ def entity_history_and_sources(
                     if r.reading_id and _admit_node(visibility, r.reading_id)
                 ]
             except Exception as exc:
-                logger.warning("Failed readings history for %s: %s", eid, exc)
+                logger.warning("Failed readings history lookup: %s", type(exc).__name__)
                 readings_unavailable = True
 
     # 4. Confidence history — read durable record when available, else honest notice

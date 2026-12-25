@@ -1124,11 +1124,10 @@ def claims_with_hidden_incident_edges(
     unpinned_ids: list[str] = []
     if node_pins:
         for cid in ids:
-            raw_pin = node_pins.get(cid)
-            if raw_pin is None:
+            if cid not in node_pins:
                 unpinned_ids.append(cid)
                 continue
-            norm = _normalize_pin(cid, raw_pin)
+            norm = _normalize_pin(cid, node_pins[cid])
             if norm is not None:
                 arm, gid, lookup = norm
                 pinned_buckets.setdefault(arm, []).append(

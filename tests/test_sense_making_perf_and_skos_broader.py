@@ -2534,7 +2534,7 @@ def test_collect_model_edges_between_rejects_mismatched_target_pin(sdk_factory) 
         assert ("me-a", "me-b", "hasPart") in triples, triples
         assert ("me-a", "me-b", "produces") not in triples, triples
 
-        # R2 P2: valid lookup/gid pair belonging to an unrelated public id must be rejected.
+        # R2 P2: valid lookup/gid pair belonging to an unrelated public id fails closed.
         spoof_edges = _collect_model_edges_between(
             g,
             ["me-a", "me-b"],
@@ -2568,6 +2568,24 @@ def test_collect_model_edges_between_rejects_mismatched_target_pin(sdk_factory) 
             },
         )
         assert stale_edges == [], stale_edges
+
+        # Omitting "me-b" from pinned_nodes still resolves it through the unpinned path.
+        omitted_edges = _collect_model_edges_between(
+            g,
+            ["me-a", "me-b"],
+            nodes_by_id,
+            caches=caches,
+            registry=registry,
+            meta_cache=meta_cache,
+            catalog=catalog,
+            visibility=None,
+            pinned_nodes={"me-a": (("Object", "id"), int(a_gid), "me-a")},
+        )
+        omitted_triples = {
+            (e["from_id"], e["to_id"], e["predicate"]) for e in omitted_edges
+        }
+        assert ("me-a", "me-b", "hasPart") in omitted_triples, omitted_triples
+        assert ("me-a", "me-b", "produces") not in omitted_triples, omitted_triples
 
         # Same-URL pair: gid comparison must discriminate between two Object {url:'me-dup-b'} nodes.
         _write(
@@ -2953,6 +2971,7 @@ def test_ep_visibility_and_pin_helpers_reject_malformed_gids(sdk_factory) -> Non
         proj = sdk._get_proj()
         g = proj.g
         bad_pins = [
+            None,
             "not-a-tuple",
             (("Point", "id"), "bad", "vis-q"),
             (("Point", "id"), -1, "vis-q"),
@@ -2973,6 +2992,38 @@ def test_ep_visibility_and_pin_helpers_reject_malformed_gids(sdk_factory) -> Non
             assert decision_participation_counts(
                 g, ["vis-q"], decision_pins={"vis-q": bad_pin}
             ) == {"vis-q": {"selected_count": 0, "option_count": 0}}, bad_pin
+
+        from tortoise.sense_making import (
+            _collect_related_decisions,
+            _fetch_parent_contexts,
+            _query_indexed_anchor,
+            _supplement_reading_fallbacks,
+        )
+
+        for bad_gid in ("bad", -1, 1.5, True):
+            assert _query_indexed_anchor(
+                g, "n", "nid", "vis-q", ["RETURN n.id"],
+                resolved=("Point", "id"), node_gid=bad_gid,
+            ) == [], bad_gid
+            assert _supplement_reading_fallbacks(
+                g, "vis-q", ["vis-q"],
+                indicator_anchor=("Point", "id"), indicator_gid=bad_gid,
+            ) == {}, bad_gid
+            assert _fetch_parent_contexts(
+                sdk, g, "vis-q", root_anchor=("Point", "id"), root_gid=bad_gid,
+            ) == [], bad_gid
+
+        _write(
+            sdk,
+            "CREATE (pt:Point {id:'stale-dec-col', content:'Col', status:'live'}), "
+            "(dec:Event {id:'stale-dec-ev', eventKind:'decision', name:'Wrong Dec', status:'live'}) "
+            "CREATE (pt)-[:consideredIn]->(dec)",
+        )
+        assert _collect_related_decisions(
+            g,
+            ["stale-dec-col"],
+            pinned_nodes={"stale-dec-col": (("Object", "id"), 9999999, "stale-dec-col")},
+        ) == []
     finally:
         sdk.close()
 
@@ -3160,9 +3211,13 @@ def test_decision_participation_counts_pins_hybrid_and_rejects_non_event_collide
             "CREATE (h:Object:Event {url:$u, eventKind:'decision', name:'Hybrid Dec', status:'live'}), "
             "(ho:Object {id:'hyb-dec-opt', name:'Hybrid Opt', status:'live'}), "
             "(s:Subject {id:$c, name:'Pure Subject', status:'live'}), "
+            "(so:Object {id:'subj-dec-opt', name:'Subj Opt', status:'live'}), "
+            "(se:Source:Event {eventId:'src-ev-id', eventKind:'decision', name:'Src Ev', status:'live'}), "
+            "(seo:Object {id:'src-ev-opt', name:'Src Ev Opt', status:'live'}), "
             "(e:Event {id:$c, eventKind:'decision', name:'Colliding Event', status:'live'}), "
             "(eo:Object {id:'col-dec-opt', name:'Colliding Opt', status:'live'}) "
-            "CREATE (ho)-[:selectedIn]->(h), (eo)-[:selectedIn]->(e)",
+            "CREATE (ho)-[:selectedIn]->(h), (so)-[:selectedIn]->(s), "
+            "(seo)-[:selectedIn]->(se), (eo)-[:selectedIn]->(e)",
             {"u": hyb_url, "c": col_id},
         )
         raw_g = sdk._get_proj().g
@@ -3171,6 +3226,9 @@ def test_decision_participation_counts_pins_hybrid_and_rejects_non_event_collide
         ).result_set[0][0]
         subj_gid = raw_g.ro_query(
             "MATCH (s:Subject {id:$c}) RETURN id(s)", params={"c": col_id}
+        ).result_set[0][0]
+        se_gid = raw_g.ro_query(
+            "MATCH (se:Source:Event {eventId:'src-ev-id'}) RETURN id(se)"
         ).result_set[0][0]
 
         rec = _RecordingGraph(raw_g)
@@ -3195,11 +3253,11 @@ def test_decision_participation_counts_pins_hybrid_and_rejects_non_event_collide
 
         invalid_counts = decision_participation_counts(
             raw_g,
-            [col_id],
-            decision_pins={col_id: (("Source", "eventId"), int(subj_gid), col_id)},
+            ["src-ev-id"],
+            decision_pins={"src-ev-id": (("Source", "eventId"), int(se_gid), "src-ev-id")},
         )
         assert invalid_counts == {
-            col_id: {"selected_count": 0, "option_count": 0}
+            "src-ev-id": {"selected_count": 0, "option_count": 0}
         }, invalid_counts
     finally:
         sdk.close()
@@ -3303,5 +3361,44 @@ def test_why_blocks_labels_by_id_prunes_resolved_before_url_fallback(
         assert blocks[key]["supersession"]["supersedes"] == [
             {"point_id": "hint-old-point", "content_snippet": "Old Real"}
         ], blocks[key]
+    finally:
+        sdk.close()
+
+
+def test_why_url_fallback_respects_labels_by_id_and_canonical_visibility(
+    sdk_factory,
+) -> None:
+    """R4 P1: URL fallback must honor labels_by_id and check visible_ids against
+    the candidate node's canonical identity rather than its alias URL."""
+    from tortoise.why import assemble_why_blocks
+
+    sdk = sdk_factory()
+    try:
+        alias = "why-alias-u"
+        _write(
+            sdk,
+            "CREATE (p:Point {url:$u, content:'P', ep_alpha:1.0, ep_beta:9.0, "
+            "  posterior_alpha:1.0, posterior_beta:9.0, status:'live'}), "
+            "(o:Object {id:'elsewhere-obj', url:$u, name:'O', ep_alpha:9.0, ep_beta:1.0, "
+            "  posterior_alpha:9.0, posterior_beta:1.0, status:'live'})",
+            {"u": alias},
+        )
+        proj = sdk._get_proj()
+        hinted = assemble_why_blocks(
+            proj,
+            [alias],
+            labels_by_id={alias: "Point"},
+            visible_ids={alias},
+        )
+        assert alias in hinted, hinted
+        assert hinted[alias]["ep"]["confidence_mean"] < 0.3, hinted[alias]["ep"]
+
+        vis_only = assemble_why_blocks(
+            proj,
+            [alias],
+            visible_ids={alias},
+        )
+        assert alias in vis_only, vis_only
+        assert vis_only[alias]["ep"]["confidence_mean"] < 0.3, vis_only[alias]["ep"]
     finally:
         sdk.close()

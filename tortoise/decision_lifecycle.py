@@ -221,10 +221,10 @@ def decision_participation_counts(
     unpinned_ids: list[str] = []
     if decision_pins:
         for did in ids:
-            pin = decision_pins.get(did)
-            if pin is None:
+            if did not in decision_pins:
                 unpinned_ids.append(did)
                 continue
+            pin = decision_pins[did]
             if (
                 isinstance(pin, tuple)
                 and len(pin) in (2, 3)

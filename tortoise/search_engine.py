@@ -9243,10 +9243,10 @@ def fetch_point_epistemic_state(
         unpinned_ids: list[str] = []
         if node_pins:
             for pid in dict.fromkeys(point_ids):
-                pin = node_pins.get(pid)
-                if pin is None:
+                if pid not in node_pins:
                     unpinned_ids.append(pid)
                     continue
+                pin = node_pins[pid]
                 if (
                     isinstance(pin, tuple)
                     and len(pin) in (2, 3)
@@ -9338,7 +9338,7 @@ def fetch_point_epistemic_state(
                             raise ValueError("Incomplete Point signal lookup")
                         for dec in decorations:
                             if nid not in snapshots or tuple(dec[-3:]) == snapshots[nid]:
-                                all_rows.append(dec)
+                                all_rows.append(dec[:-3])
 
         if unpinned_ids:
             match = (
