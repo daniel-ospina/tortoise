@@ -588,6 +588,12 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # `REVOKE`/`GRANT`), creates no table (`creates=None`).
     (REPO_ROOT / "supabase" / "migrations"
      / "20261225010000_record_entity_name_lookup_indexes.sql", None),
+    # #17371 — bounded md5 point-dedup lookup indexes on `public.point` +
+    # hardened SECURITY DEFINER `record_point_dedup_hit` RPC. Re-apply safe
+    # (`CREATE INDEX IF NOT EXISTS` + `CREATE OR REPLACE FUNCTION` +
+    # `REVOKE`/`GRANT`), creates no table (`creates=None`).
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261225020000_record_point_dedup_indexes.sql", None),
     # #17224 — the two compact memory-injection feedback tables + 180-day TTL
     # purge helper. Re-apply safe by construction (`CREATE TABLE/INDEX IF NOT
     # EXISTS`, `DROP POLICY IF EXISTS` before each `CREATE POLICY`, idempotent

@@ -1094,6 +1094,21 @@ def _cmd_record_reconcile(args):
             f"--cache-graph, or run with a reachable control plane.",
             file=sys.stderr)
         return EXIT_UNAVAILABLE
+    from tortoise.graph_identity import (
+        GraphIdentityError,
+        refuse_id_shaped_graph_name,
+    )
+
+    try:
+        refuse_id_shaped_graph_name(
+            cache_graph, where="record-reconcile --cache-graph")
+    except GraphIdentityError as exc:
+        print(
+            f"Error: {exc} Nothing was compared, so divergence is "
+            f"UNKNOWN, not zero.",
+            file=sys.stderr,
+        )
+        return EXIT_UNAVAILABLE
     timeout_ms = args.timeout_ms if args.timeout_ms is not None \
         else CACHE_READ_TIMEOUT_MS
     # A non-positive bound is not a bound: the driver reads 0 as "wait forever",
@@ -1772,6 +1787,21 @@ def _cmd_record_restore(args):
             file=sys.stderr)
         return EXIT_UNAVAILABLE
     args.cache_graph = declared.name
+    from tortoise.graph_identity import (
+        GraphIdentityError,
+        refuse_id_shaped_graph_name,
+    )
+
+    try:
+        refuse_id_shaped_graph_name(
+            args.cache_graph, where="record-restore --cache-graph")
+    except GraphIdentityError as exc:
+        print(
+            f"Restore REFUSED: {exc} Nothing was restored and the "
+            f"cache's state is UNCHANGED.",
+            file=sys.stderr,
+        )
+        return EXIT_REFUSED
     # ⛔ A DESTRUCTIVE VERB STATES ITS COORDINATE BEFORE IT TOUCHES IT (#14068
     # review P2-1). The derived arm refuses above; the fact arms fall through —
     # and before this line the FIRST thing such a run emitted was the
@@ -19091,11 +19121,14 @@ def _cmd_doctor(args):
             # "tortoise" (#720 P2 conf 62): a non-default graph name must be
             # probed, and a remote server must not get a stray "tortoise" graph
             # created by the probe.
-            graph_name = parsed.path.lstrip("/") or "tortoise"
+            graph_name = parsed.path.strip("/") or "tortoise"
             # parsed.port raises ValueError on a non-numeric port — keep it
             # inside the guard so `doctor --db docker://host:notaport/...`
             # surfaces as a clean ❌ + rc 1, never a traceback (#720 P2 conf 75).
             probe_port = parsed.port or 16379
+            from tortoise.graph_identity import refuse_id_shaped_graph_name
+
+            refuse_id_shaped_graph_name(graph_name, where="doctor --db")
             from falkordb import FalkorDB
 
             from tortoise.cypher_guard import guarded_client  # #3595: guard seam

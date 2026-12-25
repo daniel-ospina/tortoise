@@ -14901,7 +14901,7 @@ def _uri_graph_name(db_uri: str | None) -> str | None:
     if db_uri is None:
         return None
     from urllib.parse import urlparse
-    return urlparse(db_uri).path.lstrip("/") or "tortoise"
+    return urlparse(db_uri).path.strip("/") or "tortoise"
 
 
 def _derive_graph_name(*, namespace: str | None,
@@ -14938,7 +14938,10 @@ def _derive_graph_name(*, namespace: str | None,
         # C5 #2114 (D-C5-1): explicit graph-name override (a custom
         # org_{tid}_{gid} graph). Never a namespace derivation — the name is
         # used verbatim.
-        return graph_name
+        from tortoise.graph_identity import refuse_id_shaped_graph_name
+
+        return refuse_id_shaped_graph_name(
+            graph_name, where="sdk._derive_graph_name")
     if namespace:
         if namespace.startswith(("test_", "tortoise_test")):
             # Test namespace: isolate on a test-prefixed graph so the
@@ -14965,7 +14968,10 @@ def _derive_graph_name(*, namespace: str | None,
     # No namespace: honor the URI's own graph (the conftest session graph for
     # tests). Fixes #7886 regression that hardcoded 'tortoise' and clobbered
     # the test graph.
-    return uri_graph or "tortoise"
+    from tortoise.graph_identity import refuse_id_shaped_graph_name
+
+    return refuse_id_shaped_graph_name(
+        uri_graph or "tortoise", where="sdk._derive_graph_name")
 
 
 class InvertedSupersedeWindow(ValueError):
@@ -17320,6 +17326,81 @@ def _query_entity_rows_by_name(
     if use_savepoint:
         cur.execute(f"RELEASE SAVEPOINT {savepoint}")
     return rows
+
+
+def _query_point_dedup_hit(
+    conn: Any,
+    cur: Any,
+    *,
+    org_id: str,
+    graph_id: str,
+    point_kind: str,
+    content: str,
+    key: str | None,
+    key_only: bool,
+) -> str | None:
+    """Resolve key-first then content Point dedup via the hardened #17371 RPC with 42883-only fallback."""
+    key_trimmed: str | None = None
+    if isinstance(key, str) and key.strip():
+        t = _key_seek_term(key)
+        key_trimmed = t if isinstance(t, str) and t else None
+    use_savepoint = conn is not None and not bool(getattr(conn, "autocommit", False))
+    savepoint = "tortoise_point_dedup_rpc"
+    if use_savepoint:
+        cur.execute(f"SAVEPOINT {savepoint}")
+    try:
+        cur.execute(
+            "SELECT node_key FROM public.record_point_dedup_hit(%s, %s, %s, %s, %s)",
+            (graph_id, point_kind, None if key_only else content, key_trimmed, bool(key_only)),
+        )
+        row = cur.fetchone()
+    except Exception as rpc_exc:
+        if not _is_entity_name_rpc_missing_error(rpc_exc, "record_point_dedup_hit"):
+            if use_savepoint:
+                with contextlib.suppress(Exception):
+                    cur.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                    cur.execute(f"RELEASE SAVEPOINT {savepoint}")
+            raise
+        if use_savepoint:
+            cur.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+            cur.execute(f"RELEASE SAVEPOINT {savepoint}")
+        _logger.warning(
+            "record_point_dedup_hit RPC unavailable (migration 20261225020000 not applied); "
+            "falling back to direct RLS public.point query",
+        )
+        hit_key: str | None = None
+        if isinstance(key, str) and key.strip():
+            key_terms = list(_key_seek_terms(key))
+            cur.execute(
+                "SELECT node_key FROM public.point "
+                "WHERE org_id = %s AND graph_id = %s AND point_kind = %s "
+                "AND jsonb_typeof(props->'key') = 'string' "
+                "AND (props->>'key' = ANY(%s) OR btrim(props->>'key', %s) = ANY(%s)) "
+                "AND (is_operator IS NULL OR is_operator = false) "
+                "AND (op_type IS NULL OR is_operator = false) "
+                "LIMIT 1",
+                (org_id, graph_id, point_kind, key_terms, _KEY_INDEX_TRIM_SET, key_terms),
+            )
+            fb_row = cur.fetchone()
+            if fb_row and isinstance(fb_row[0], str):
+                hit_key = fb_row[0]
+        if hit_key is None and not key_only:
+            cur.execute(
+                "SELECT node_key FROM public.point "
+                "WHERE org_id = %s AND graph_id = %s AND point_kind = %s "
+                "AND content = %s "
+                "AND (is_operator IS NULL OR is_operator = false) "
+                "AND (op_type IS NULL OR is_operator = false) "
+                "LIMIT 1",
+                (org_id, graph_id, point_kind, content),
+            )
+            fb_row = cur.fetchone()
+            if fb_row and isinstance(fb_row[0], str):
+                hit_key = fb_row[0]
+        return hit_key
+    if use_savepoint:
+        cur.execute(f"RELEASE SAVEPOINT {savepoint}")
+    return row[0] if row and isinstance(row[0], str) else None
 
 
 class TortoiseSDK:
@@ -21116,35 +21197,16 @@ class TortoiseSDK:
             from . import record_serve
 
             with self._scoped_pg_record(org_id) as (conn, cur):
-                hit_key: str | None = None
-                if isinstance(key, str) and key.strip():
-                    key_terms = list(_key_seek_terms(key))
-                    cur.execute(
-                        "SELECT node_key FROM public.point "
-                        "WHERE org_id = %s AND graph_id = %s AND point_kind = %s "
-                        "AND jsonb_typeof(props->'key') = 'string' "
-                        "AND (props->>'key' = ANY(%s) OR btrim(props->>'key', %s) = ANY(%s)) "
-                        "AND (is_operator IS NULL OR is_operator = false) "
-                        "AND (op_type IS NULL OR is_operator = false) "
-                        "LIMIT 1",
-                        (org_id, graph_id, pointKind, key_terms, _KEY_INDEX_TRIM_SET, key_terms),
-                    )
-                    row = cur.fetchone()
-                    if row and isinstance(row[0], str):
-                        hit_key = row[0]
-                if hit_key is None and not key_only:
-                    cur.execute(
-                        "SELECT node_key FROM public.point "
-                        "WHERE org_id = %s AND graph_id = %s AND point_kind = %s "
-                        "AND content = %s "
-                        "AND (is_operator IS NULL OR is_operator = false) "
-                        "AND (op_type IS NULL OR is_operator = false) "
-                        "LIMIT 1",
-                        (org_id, graph_id, pointKind, content),
-                    )
-                    row = cur.fetchone()
-                    if row and isinstance(row[0], str):
-                        hit_key = row[0]
+                hit_key = _query_point_dedup_hit(
+                    conn,
+                    cur,
+                    org_id=org_id,
+                    graph_id=graph_id,
+                    point_kind=pointKind,
+                    content=content,
+                    key=key,
+                    key_only=key_only,
+                )
                 if hit_key is None:
                     return None
                 snap = record_serve.read_node(
