@@ -1702,7 +1702,7 @@ _VOLUNTEER_QUERY_VEC_LRU_MAX = 256
 _VOLUNTEER_QUERY_VEC_LRU_TTL_S = 300.0
 _VOLUNTEER_QUERY_VEC_LRU_LOCK = threading.Lock()
 _VOLUNTEER_QUERY_VEC_LRU: dict[
-    tuple[str, str, str, str, str], tuple[float, list[float]]
+    tuple[str, str, str, str, str, str], tuple[float, list[float]]
 ] = {}
 
 # Tight interactive query-embed cap for `turn_recall` so a slow external
@@ -1716,7 +1716,7 @@ VOLUNTEER_SUPERSEDED_ARM_BUDGET_MS = 1200.0
 
 
 def _volunteer_query_vec_cache_get(
-    key: tuple[str, str, str, str, str],
+    key: tuple[str, str, str, str, str, str],
 ) -> list[float] | None:
     now = time.monotonic()
     with _VOLUNTEER_QUERY_VEC_LRU_LOCK:
@@ -1734,7 +1734,7 @@ def _volunteer_query_vec_cache_get(
 
 
 def _volunteer_query_vec_cache_put(
-    key: tuple[str, str, str, str, str], vec: list[float],
+    key: tuple[str, str, str, str, str, str], vec: list[float],
 ) -> None:
     expires_at = time.monotonic() + _VOLUNTEER_QUERY_VEC_LRU_TTL_S
     with _VOLUNTEER_QUERY_VEC_LRU_LOCK:
@@ -1785,7 +1785,16 @@ def _preencode_shared_query_vec_once(
             if is_external
             else ""
         )
-        cache_key = (backing, ext_url, model_id, ext_pooling, q)
+        # Format determines the request payload (cloudflare truncates text), so
+        # a format flip must miss the cache rather than reuse a stale vector.
+        ext_format = (
+            os.environ.get(_embed_seam.ENV_EXTERNAL_FORMAT, "").strip().lower()
+            if is_external
+            else ""
+        )
+        cache_key = (
+            backing, ext_url, model_id, ext_pooling, ext_format, q
+        )
         if backing != _embed_seam.BACKING_INPROCESS:
             cached = _volunteer_query_vec_cache_get(cache_key)
             if cached is not None:

@@ -135,6 +135,12 @@ def test_volunteer_query_vec_cache_clamps_budget_reuses_and_honors_refusal(monke
     volunteer._preencode_shared_query_vec_once("volunteer latency check", {})
     assert len(encode_calls) == 3
 
+    # Changing the external embed format must also miss the cache (cloudflare
+    # truncates input text, so the vector is not interchangeable).
+    monkeypatch.setenv(embed_seam.ENV_EXTERNAL_FORMAT, "openai")
+    volunteer._preencode_shared_query_vec_once("volunteer latency check", {})
+    assert len(encode_calls) == 4
+
     # Active refusal signal (#16154) must still raise QueryOmitted even on warm cache.
     class _RefusedSignal:
         def refused(self) -> bool:
