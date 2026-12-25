@@ -292,6 +292,24 @@ class TestSessionLogin:
         assert r.status_code == 403, r.text
         assert r.json()["detail"]["error_code"] == "KEY_NOT_USER_MINTED"
 
+    def test_c1_tenancy_read_degrade_403_key_not_user_minted(
+            self, client, fake, monkeypatch):
+        """#17314: a pre-C1 additive-read degrade leaves tenancy defaults
+        looking legacy; login must fail closed instead of exchanging it."""
+        drift = FakeControlPlane(
+            {"organizations": [], "api_keys": [],
+             "org_memberships": [], "invitations": []},
+            missing_columns={"api_keys": {
+                "graph_id", "scopes", "delegation_depth",
+                "created_by_key_id"}},
+        )
+        _seed_team(drift)
+        key = _mint_key(drift)
+        monkeypatch.setattr(sc, "get_control_plane", lambda: drift)
+        r = _exchange(client, key)
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"]["error_code"] == "KEY_NOT_USER_MINTED"
+
     def test_non_dict_json_body_401_not_500(self, client, fake, monkeypatch):
         """Security review r2 (P3): a non-dict JSON body ([1,2,3], "abc")
         must not raise AttributeError → 500 before the rate-limit check."""

@@ -363,6 +363,26 @@ class TestResolveApiKey:
         team = resolve_api_key(fake, TOKEN)
         assert team["graph_namespace"] == (
             "team_team-free-001_g_g_abc123def4567890")
+        assert team["graph_is_default"] is False
+
+    def test_c1_graph_bound_default_graph_flag(self, fake):
+        """#17295: a key bound to a kind='default' graphs row resolves
+        graph_is_default True from the same binding read."""
+        fake.tables["organizations"] = [dict(FREE_TEAM)]
+        fake.seed("api_keys", [_key_row(
+            graph_id="g_defrow0000001",
+            scopes=["graphs:read"],
+            delegation_depth=None,
+        )])
+        fake.seed("graphs", [{
+            "id": "g_defrow0000001", "org_id": "team-free-001",
+            "name": "default", "kind": "default",
+            "namespace": "team_team-free-001",
+            "status": "active",
+        }])
+        team = resolve_api_key(fake, TOKEN)
+        assert team["graph_id"] == "g_defrow0000001"
+        assert team["graph_is_default"] is True
 
     def test_c1_drift_safe_pre_c1_schema(self, fake):
         """D3 (#1096): a schema one migration behind (no C1 columns) fails
@@ -380,6 +400,7 @@ class TestResolveApiKey:
         assert team["scopes"] == []
         assert team["delegation_depth"] is None
         assert team["legacy_full_access"] is True
+        assert team["tenancy_unreadable"] is True
 
     def test_c1_drift_preserves_enabled_gate(self):
         """P1 fix: a pre-C1 schema (C1 columns missing, enabled present) must

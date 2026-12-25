@@ -15669,7 +15669,16 @@ def _require_legacy_login_credential(org: dict) -> None:
     creator's session; exchanging it would hand a least-privilege credential
     the creator's full account (delete graphs, mint keys, read other graphs,
     manage billing). Key login is a legacy/bootstrap path only (ADR-010).
+    A pre-C1 additive-read degrade leaves the tenancy defaults looking legacy,
+    so it is refused too instead of failing open.
     """
+    if org.get("tenancy_unreadable"):
+        raise HTTPException(
+            status_code=403,
+            detail={"error_code": "KEY_NOT_USER_MINTED",
+                    "message": ("This key's tenancy could not be verified — "
+                                "try again later.")},
+        )
     if (org.get("delegation_depth") == 0
             or not org.get("legacy_full_access")
             or org.get("graph_id") is not None

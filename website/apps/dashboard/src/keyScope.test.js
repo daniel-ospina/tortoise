@@ -53,6 +53,9 @@ test('keyAccessLabel: plain-English badge for each key shape', () => {
   assert.equal(keyAccessLabel({ scopes: ['graphs:read'] }), 'Read-only')
   assert.equal(keyAccessLabel({ scopes: ['graphs:read', 'graphs:write'] }), 'Read + Write')
   assert.equal(keyAccessLabel({ scopes: ['keys:manage'] }), 'Custom')
+  // An admin scope alongside graphs:read must never be badged Read-only.
+  assert.equal(keyAccessLabel({ scopes: ['graphs:read', 'keys:manage'] }), 'Custom')
+  assert.equal(keyAccessLabel({ scopes: ['graphs:read', 'graphs:write', 'team:manage'] }), 'Custom')
 })
 
 test('keyGraphLabel: All graphs for org-wide, graph name for bound real id', () => {

@@ -45,6 +45,11 @@ export function keyScopePayload(access, graphId) {
 export function keyAccessLabel(k) {
   const scopes = Array.isArray(k && k.scopes) ? k.scopes : []
   if (scopes.length === 0) return 'Full access'
+  // Any non-data scope (keys:manage, team:manage, graphs:delete, …) is
+  // broader than a read-only data credential — never badge it Read-only.
+  if (scopes.some((s) => s !== 'graphs:read' && s !== 'graphs:write')) {
+    return 'Custom'
+  }
   if (scopes.includes('graphs:write')) return 'Read + Write'
   if (scopes.includes('graphs:read')) return 'Read-only'
   return 'Custom'

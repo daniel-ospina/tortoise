@@ -3046,8 +3046,7 @@ def _graph_disclosure(graph_ref: str | None,
             bound_is_default = (
                 not bound
                 or bound == _mcp_auth._DEFAULT_GRAPH_ID
-                or _bound_graph_is_workspace_default(
-                    org, bound, _mcp_auth._current_graph_namespace.get())
+                or bool(_mcp_auth._current_graph_is_default.get())
             )
             info = {
                 "graph": (_mcp_auth._DEFAULT_GRAPH_ID
@@ -3075,23 +3074,6 @@ def _graph_disclosure(graph_ref: str | None,
         # the prose must not suggest passing one.
         info["excluded"] = True
     return info
-
-
-def _bound_graph_is_workspace_default(
-        org_id: str, bound: str, bound_namespace: str | None) -> bool:
-    """True when a graph-bound credential's real id names the workspace's
-    ``kind='default'`` graph (#10084/#17295). Uses the same reachable-row
-    match the graph resolver uses; a failed read fails closed to False
-    (the credential-graph arm) without failing a successful write."""
-    try:
-        rows = _mcp_auth.reachable_graph_rows(org_id)
-    except Exception:
-        return False
-    return any(
-        (r.get("kind") or "") == _mcp_auth._DEFAULT_GRAPH_ID
-        and _mcp_auth._row_matches_bound_graph(r, bound, bound_namespace)
-        for r in rows if isinstance(r, dict)
-    )
 
 
 def _graph_disclosure_message(info: dict[str, Any]) -> str:

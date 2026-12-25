@@ -1182,6 +1182,8 @@ def resolve_api_key(cp, token: str) -> dict | None:
     created_by_key_id = None
     legacy_full_access = True
     graph_namespace = None
+    graph_is_default = False
+    tenancy_unreadable = False
 
     # api_keys read (step 1): "enabled" is an additive column
     # (20260813000005, #1148 — dashboard key-login toggle). A schema one
@@ -1221,7 +1223,10 @@ def resolve_api_key(cp, token: str) -> dict | None:
         try:
             # Rung 2: pre-C1 schema (C1 columns absent) — drop only the C1
             # tier; enabled stays enforced (#1148 gate survives the drift
-            # window).
+            # window). Tenancy fields could not be read on this rung, so
+            # marker it: a login exchange must not trust the legacy defaults
+            # during a pre-C1 drift window (#17314).
+            tenancy_unreadable = True
             rows = cp.query(
                 "api_keys", select=_API_KEY_BASE_SELECT + ["enabled"],  # noqa: RUF005
                 filters=[("lookup_hash", "eq", h)],
@@ -1231,6 +1236,7 @@ def resolve_api_key(cp, token: str) -> dict | None:
                 "api_keys read failed — retrying without additive 'enabled'; is "
                 "migration 20260813000005 applied? (%s)", e2)
             try:
+                tenancy_unreadable = True
                 rows = cp.query(
                     "api_keys", select=_API_KEY_BASE_SELECT,
                     filters=[("lookup_hash", "eq", h)],
@@ -1338,7 +1344,9 @@ def resolve_api_key(cp, token: str) -> dict | None:
     _dkl = org_row.get("dashboard_key_login")
     _org_ai = org_row.get("auto_inject")
     if graph_id:
-        graph_namespace, graph_auto_inject = _graph_binding_for(cp, org_id, graph_id)
+        graph_namespace, graph_auto_inject, graph_kind = _graph_binding_for(
+            cp, org_id, graph_id)
+        graph_is_default = graph_kind == "default"
         default_graph_id = None
     else:
         _dg_res = default_graph_for_credential(
@@ -1415,6 +1423,12 @@ def resolve_api_key(cp, token: str) -> dict | None:
         "legacy_full_access": legacy_full_access,
         "delegation_depth": delegation_depth,
         "created_by_key_id": created_by_key_id,
+        # #17295/#10084: whether a bound graph is the workspace default, read
+        # from the same graphs row as graph_namespace (no extra I/O).
+        "graph_is_default": graph_is_default,
+        # #17314: True when the C1 additive read rung degraded — tenancy
+        # fields fell back to legacy defaults and must not authorize login.
+        "tenancy_unreadable": tenancy_unreadable,
     }
     # #16700: carry the resolved allowance dimension here, on the auth row read
     # that already selected the tier/entitlement columns. Without it every MCP
@@ -1437,41 +1451,46 @@ def resolve_api_key(cp, token: str) -> dict | None:
     return _limits
 
 
-def _graph_binding_for(cp, org_id: str, graph_id: str | None) -> tuple[str | None, object]:
-    """Resolve ``(namespace, auto_inject)`` for a graph-bound key in ONE read.
+def _graph_binding_for(
+        cp, org_id: str, graph_id: str | None,
+) -> tuple[str | None, object, str | None]:
+    """Resolve ``(namespace, auto_inject, kind)`` for a graph-bound key in ONE read.
 
     On a missing-column schema drift (``20261210000001`` not yet applied),
-    retries once with ``["namespace"]`` only and returns ``(ns, None)``. On
+    retries once without ``auto_inject`` and returns ``(ns, None, kind)``. On
     any non-drift failure (5xx/timeout/connection), returns
-    ``(None, AUTO_INJECT_UNREADABLE)`` so both graph binding and ceiling
+    ``(None, AUTO_INJECT_UNREADABLE, None)`` so both graph binding and ceiling
     enforcement fail closed.
     """
     if not graph_id:
-        return (None, None)
+        return (None, None, None)
     try:
         rows = cp.query(
-            "graphs", select=["namespace", "auto_inject"],
+            "graphs", select=["namespace", "auto_inject", "kind"],
             filters=[("id", "eq", graph_id), ("org_id", "eq", org_id)],
         )
     except Exception as e:
         if _is_schema_drift_error(e):
             try:
                 rows = cp.query(
-                    "graphs", select=["namespace"],
+                    "graphs", select=["namespace", "kind"],
                     filters=[("id", "eq", graph_id), ("org_id", "eq", org_id)],
                 )
-                return (rows[0]["namespace"] if rows else None, None)
+                if not rows:
+                    return (None, None, None)
+                return (rows[0]["namespace"], None, rows[0].get("kind"))
             except Exception as e2:
                 _logger.warning(
                     "graphs namespace drift-retry failed — fail-closed: %s", e2)
-                return (None, AUTO_INJECT_UNREADABLE)
+                return (None, AUTO_INJECT_UNREADABLE, None)
         _logger.warning(
             "graphs binding read failed — graph-bound key resolves None "
             "(fail-closed): %s", e)
-        return (None, AUTO_INJECT_UNREADABLE)
+        return (None, AUTO_INJECT_UNREADABLE, None)
     if not rows:
-        return (None, None)
-    return (rows[0]["namespace"], rows[0].get("auto_inject"))
+        return (None, None, None)
+    return (rows[0]["namespace"], rows[0].get("auto_inject"),
+            rows[0].get("kind"))
 
 
 def _graph_namespace_for(cp, org_id: str, graph_id: str | None,
@@ -1479,7 +1498,7 @@ def _graph_namespace_for(cp, org_id: str, graph_id: str | None,
     """Resolve a GRAPH-BOUND key's namespace (C1 #2110)."""
     if not graph_id:
         return default_namespace
-    ns, _ai = _graph_binding_for(cp, org_id, graph_id)
+    ns, _ai, _kind = _graph_binding_for(cp, org_id, graph_id)
     return ns
 
 

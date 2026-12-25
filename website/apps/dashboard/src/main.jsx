@@ -12863,6 +12863,13 @@ function claimIntentInFlight() {
                     </select>
                   </label>
                 </div>
+                <p className="dim small" data-key-scope-hint>
+                  {newKeyAccess === KEY_ACCESS_READONLY
+                    ? 'Read-only: can read the selected scope but cannot write or manage the team.'
+                    : newKeyGraphId === KEY_GRAPH_ALL
+                      ? 'Read + Write on All graphs creates a full-access key: it can read and write every graph and manage team settings.'
+                      : 'Read + Write on one graph: can read and write only that graph.'}
+                </p>
                 <div className="new-key-actions">
                   {/* #4330 (review cycle 2, P2): Cancel routes through the same
                       guarded dismiss as the backdrop/Done, so it clears the
@@ -13711,7 +13718,7 @@ function claimIntentInFlight() {
                   intact. Without this a reopened dialog rendered the previous
                   attempt's notice with no mint attempted. */}
               {isOwnerAdmin && (
-                <button className="ghost" onClick={() => { rememberFocusedTrigger(keyModalRestoreRef); setKeyModalStage('form'); setError(''); setNewKeyName(''); setNewKeyExpiryPreset('30'); setNewKeyExpiryDate(''); setNewKeyAccess('readwrite'); setNewKeyGraphId('all'); setKeyModalCapNotice(''); setKeyModalOpen(true) }}>+ New key</button>
+                <button className="ghost" onClick={() => { rememberFocusedTrigger(keyModalRestoreRef); setKeyModalStage('form'); setError(''); setNewKeyName(''); setNewKeyExpiryPreset('30'); setNewKeyExpiryDate(''); setNewKeyAccess(KEY_ACCESS_READWRITE); setNewKeyGraphId(KEY_GRAPH_ALL); setKeyModalCapNotice(''); setKeyModalOpen(true) }}>+ New key</button>
               )}
             </div>
             {/* #3874: the allowance stated BEFORE the cap — the same
