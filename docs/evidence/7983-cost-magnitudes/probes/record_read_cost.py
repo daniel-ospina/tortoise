@@ -254,6 +254,9 @@ MIGRATIONS = [
     # and the 180-day retention purge helper. Listed because this list is
     # `record_projection.RECORD_MIGRATIONS` in EQUALITY (#9550).
     "20261225070000_record_memory_feedback.sql",
+    # #17224 — bounded md5 parent-session correlation indexes + hardened
+    # SECURITY DEFINER `record_child_sessions_by_parent` RPC.
+    "20261225080000_record_session_parent_correlation.sql",
 ]
 
 #: §17.4.1's published rates, restated so the arithmetic below is auditable and

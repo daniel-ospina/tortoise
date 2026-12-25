@@ -1117,3 +1117,336 @@ def test_live_tier2_visibility_filters_hidden_labels_and_suppresses_events(
         with admin.cursor() as cur:
             cur.execute("DELETE FROM public.graphs WHERE org_id=%s", (org_id,))
         admin.close()
+
+
+# ── Parent-session correlation (#17224) ────────────────────────────────────
+
+def test_parent_session_correlation_stitches_child_turns_and_skips_triggering_user(
+        monkeypatch):
+    from tortoise import record_read
+
+    parent_sid = "2c0ac79d-8d1e-457d-a7d0-344eca0480f6"
+    child_1 = "574c7ef0-aee8-5441-affd-b59a3104fd7b"
+    child_2 = "584d3bda-176a-57a8-b577-7e1cce975225"
+
+    child_texts = {
+        child_1: record_read.SessionText(
+            session_id=child_1,
+            narrative=None, summary=None, redactions=0, turn_count=2,
+            turns=(
+                record_read.Turn(
+                    turn_id=f"{child_1}_t0", index=0,
+                    content="Earlier user turn about FalkorDB",
+                    speaker="user", created_at=None),
+                record_read.Turn(
+                    turn_id=f"{child_1}_t1", index=1,
+                    content="Earlier assistant reply mentioning Harborlight allocation",
+                    speaker="assistant", created_at=None),
+            ),
+        ),
+        child_2: record_read.SessionText(
+            session_id=child_2,
+            narrative=None, summary=None, redactions=0, turn_count=2,
+            turns=(
+                record_read.Turn(
+                    turn_id=f"{child_2}_t0", index=0,
+                    content="Tell me about Harborlight allocation",
+                    speaker="user", created_at=None),
+                record_read.Turn(
+                    turn_id=f"{child_2}_t1", index=1,
+                    content="We proceeded with the Canary rollout instead.",
+                    speaker="assistant", created_at=None),
+            ),
+        ),
+    }
+
+    monkeypatch.setattr(
+        record_read, "session_text",
+        lambda conn, *, org_id, graph_id, session_id: child_texts.get(session_id))
+
+    class _StubCursor:
+        def __init__(self):
+            self.executed: list[tuple[str, object]] = []
+            self._rows: list[tuple] = []
+
+        def execute(self, sql, params=None):
+            self.executed.append((sql, params))
+            if "record_child_sessions_by_parent" in sql:
+                self._rows = [
+                    (child_1, "2026-12-25T12:00:00+00:00"),
+                    (child_2, "2026-12-25T18:05:21+00:00"),
+                ]
+            else:
+                self._rows = []
+
+        def fetchall(self):
+            return list(self._rows)
+
+    class _StubConn:
+        def __init__(self):
+            self.cur = _StubCursor()
+
+        def cursor(self):
+            return self.cur
+
+    conn = _StubConn()
+    turns = mf._session_turn_texts(
+        conn, org_id="org-1", graph_id="g-1", session_id=parent_sid)
+    assert len(turns) == 4
+    # Every stitched child turn carries its child's created_at timestamp.
+    assert turns[0][2] == "2026-12-25T12:00:00+00:00"
+    assert turns[2][2] == "2026-12-25T18:05:21+00:00"
+
+    # Event fired right before child_2 completed (at turn_index=25, exceeding
+    # the 2 captured turns). Must ignore child_1 (prior) AND skip child_2's
+    # triggering `[user]` prompt so only the assistant reply is scored.
+    later = mf._later_texts(
+        turns, turn_index=25, surface="turn_recall",
+        event_created_at="2026-12-25T18:05:00+00:00")
+    assert later == ["[assistant] We proceeded with the Canary rollout instead."]
+
+    # Because the triggering user prompt ("Harborlight allocation") was skipped,
+    # Harborlight must NOT falsely trigger `grounded_positive`.
+    ev = {"surfaced_ids": ["point/pt_harbor1234"], "degraded_reason": None}
+    sigs = mf.deterministic_signals(
+        ev, later, {"point/pt_harbor1234": ["Harborlight allocation"]})
+    assert sigs == []
+
+    # Without an event_created_at anchor, timestamped parent correlation fails
+    # closed rather than attributing pre-injection turns.
+    assert mf._later_texts(
+        turns, turn_index=25, surface="turn_recall",
+        event_created_at=None) == []
+
+    # A lone triggering `[user]` row of a per-turn capture is still the prompt
+    # that was served, never grounding evidence.
+    sole_user = mf._TurnTexts(
+        [(None, "[user] Tell me about Harborlight allocation",
+          "2026-12-25T18:05:21+00:00")], per_turn_captures=True)
+    assert mf._later_texts(
+        sole_user, turn_index=25, surface="turn_recall",
+        event_created_at="2026-12-25T18:05:00+00:00") == []
+
+    # An ordinary timestamped transcript keeps a genuine later user prompt.
+    ordinary = [
+        (None, "[user] follow-up about Harborlight",
+         "2026-12-25T18:30:00+00:00"),
+        (None, "[assistant] answer", "2026-12-25T18:30:05+00:00"),
+    ]
+    assert mf._later_texts(
+        ordinary, turn_index=None, surface="turn_recall",
+        event_created_at="2026-12-25T18:05:00+00:00") == [
+        "[user] follow-up about Harborlight", "[assistant] answer"]
+
+    # An out-of-range indexed turn on an ordinary transcript fails closed even
+    # when its capture-time timestamps are after the event.
+    ordinary_indexed = [
+        (0, "[user] tell me about Harborlight allocation",
+         "2026-12-25T18:03:00+00:00"),
+        (1, "[assistant] answer", "2026-12-25T18:03:05+00:00"),
+    ]
+    assert mf._later_texts(
+        ordinary_indexed, turn_index=99, surface="turn_recall",
+        event_created_at="2026-12-25T17:00:00+00:00") == []
+
+    # The writer's role-less `unknown` sentinel is not a speaker to frame with.
+    assert mf._turn_texts([
+        {"index": 0, "content": "unframed body", "speaker": "unknown"},
+    ]) == [(0, "unframed body", None)]
+
+
+def test_parent_session_rpc_fallback_only_on_outer_42883_and_fails_closed_on_42501():
+    class _PgError(Exception):
+        def __init__(self, msg, pgcode, context=None):
+            super().__init__(msg)
+            self.pgcode = pgcode
+            self.diag = type("D", (), {"context": context})() if context else None
+
+    # 1. Outer 42883 naming the missing RPC -> SAVEPOINT rollback + direct fallback.
+    class _SkewCursor:
+        def __init__(self):
+            self.sqls: list[str] = []
+            self._rows: list[tuple] = []
+
+        def execute(self, sql, params=None):
+            self.sqls.append(sql)
+            if "record_child_sessions_by_parent" in sql:
+                raise _PgError(
+                    "function public.record_child_sessions_by_parent(text, text, text[], integer) does not exist",
+                    "42883",
+                )
+            if "FROM public.session" in sql:
+                self._rows = [("child-1", "2026-12-25T18:05:00+00:00")]
+            else:
+                self._rows = []
+
+        def fetchall(self):
+            return list(self._rows)
+
+    class _Conn:
+        def __init__(self, cur):
+            self._cur = cur
+
+        def cursor(self):
+            return self._cur
+
+    skew_cur = _SkewCursor()
+    rows = mf._fetch_parent_child_sessions(
+        _Conn(skew_cur), org_id="org-1", graph_id="g-1", session_id="parent-1")
+    assert rows == [("child-1", "2026-12-25T18:05:00+00:00")]
+    assert any("ROLLBACK TO SAVEPOINT" in s for s in skew_cur.sqls)
+    assert any("FROM public.session" in s for s in skew_cur.sqls)
+
+    # 2. 42501 (missing app.current_org_id) -> NEVER fall back, fail closed.
+    class _AuthCursor(_SkewCursor):
+        def execute(self, sql, params=None):
+            self.sqls.append(sql)
+            if "record_child_sessions_by_parent" in sql:
+                raise _PgError("app.current_org_id is required", "42501")
+
+    auth_cur = _AuthCursor()
+    assert mf._fetch_parent_child_sessions(
+        _Conn(auth_cur), org_id="org-1", graph_id="g-1", session_id="parent-1") == []
+    assert not any("FROM public.session" in s for s in auth_cur.sqls)
+
+    # 3. Inner PL/pgSQL 42883 (diag.context names the RPC) -> NEVER fall back.
+    class _InnerCursor(_SkewCursor):
+        def execute(self, sql, params=None):
+            self.sqls.append(sql)
+            if "record_child_sessions_by_parent" in sql:
+                raise _PgError(
+                    "function pg_catalog.md5(integer) does not exist",
+                    "42883",
+                    context="PL/pgSQL function record_child_sessions_by_parent(text,text,text[],integer) line 12",
+                )
+
+    inner_cur = _InnerCursor()
+    assert mf._fetch_parent_child_sessions(
+        _Conn(inner_cur), org_id="org-1", graph_id="g-1", session_id="parent-1") == []
+    assert not any("FROM public.session" in s for s in inner_cur.sqls)
+
+
+def test_parent_session_correlation_migration_security_invariants():
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    raw = (root / "supabase" / "migrations"
+           / "20261225080000_record_session_parent_correlation.sql").read_text()
+    # The migration's own header comment AND its COMMENT ON string repeat every
+    # invariant phrase, so strip comments and string literals first or deleting
+    # the executable clause would still pass.
+    sql = re.sub(r"--[^\n]*", "", raw)
+    code = re.sub(r"'(?:[^']|'')*'", "''", sql)
+    squash = lambda text: re.sub(r"\s+", " ", text)  # noqa: E731
+    assert "SECURITY DEFINER" in code
+    assert "STABLE" in code
+    assert "SET search_path = pg_catalog, public" in squash(code)
+    assert "SET plan_cache_mode = force_custom_plan" in squash(code)
+    assert "ERRCODE = '42501'" in squash(sql)
+    assert "pg_catalog.md5(props ->> 'source')" in squash(sql)
+    assert "pg_catalog.md5(props ->> 'parent_session_id')" in squash(sql)
+    assert ("REVOKE ALL ON FUNCTION public.record_child_sessions_by_parent"
+            "(text, text, text[], integer) FROM PUBLIC, anon, authenticated;"
+            ) in squash(sql)
+    assert ("GRANT EXECUTE ON FUNCTION public.record_child_sessions_by_parent"
+            "(text, text, text[], integer) TO tortoise_record_app;") in squash(sql)
+    assert "p_org_id" not in sql
+
+
+@pytest.mark.skipif(not HAS_RECORD_DB,
+                    reason="TEST_RECORD_DB_URI not set — no Postgres")
+def test_live_parent_session_correlation_correlates_per_turn_captures(
+        live_schema, monkeypatch):
+    admin = _record_admin()
+    app = _app_conn()
+    org_id, graph_id = _seed_tenant(admin, "parentcorr")
+    parent_sid = f"conv-{uuid.uuid4().hex[:12]}"
+    child_prev = f"turn-prev-{uuid.uuid4().hex[:12]}"
+    child_next = f"turn-next-{uuid.uuid4().hex[:12]}"
+    try:
+        # Fail-closed: an empty tenant GUC is refused with 42501, even for the
+        # granted application role.
+        with app.cursor() as cur:
+            cur.execute("SELECT set_config('app.current_org_id', '', true)")
+            with pytest.raises(Exception) as denied:
+                cur.execute(
+                    "SELECT * FROM public.record_child_sessions_by_parent(%s, %s)",
+                    (graph_id, parent_sid))
+            assert getattr(denied.value, "pgcode", None) == "42501"
+        app.rollback()
+        with app.cursor() as cur:
+            cur.execute(
+                "SELECT set_config('app.current_org_id', %s, true)", (org_id,))
+        ev_id = mf.write_injection_event(
+            app, org_id=org_id, graph_id=graph_id, surface="turn_recall",
+            surfaced_ids=["point/pt_parentcorr1"],
+            session_id=parent_sid, turn_index=25, strategy="balanced",
+            latency_ms=42)
+        app.commit()
+        assert ev_id is not None
+        with admin.cursor() as cur:
+            cur.execute(
+                "UPDATE public.memory_injection_events "
+                "SET created_at = '2026-12-25T18:05:00+00:00'::timestamptz "
+                "WHERE id = %s",
+                (ev_id,))
+            # Session rows FK into node_identity (org_id, graph_id, label, key).
+            cur.execute(
+                "INSERT INTO public.node_identity "
+                "(org_id, graph_id, node_label, node_key) VALUES "
+                "(%s, %s, 'Session', %s), (%s, %s, 'Session', %s)",
+                (org_id, graph_id, child_prev, org_id, graph_id, child_next))
+            # Prior captured turn (before injection)
+            cur.execute(
+                "INSERT INTO public.session "
+                "(org_id, graph_id, node_key, node_label, id, created_at, harness, props) "
+                "VALUES (%s, %s, %s, 'Session', %s, '2026-12-25T12:00:00+00:00', 'antigravity', %s::jsonb)",
+                (org_id, graph_id, child_prev, child_prev,
+                 json.dumps({"source": f"t3-antigravity-{parent_sid}"})))
+            cur.execute(
+                "INSERT INTO public.session_narrative "
+                "(org_id, graph_id, session_id, narrative, turn_count) VALUES "
+                "(%s, %s, %s, '[assistant] unrelated earlier turn', 1)",
+                (org_id, graph_id, child_prev))
+            # Follow-up captured turn (after injection)
+            cur.execute(
+                "INSERT INTO public.session "
+                "(org_id, graph_id, node_key, node_label, id, created_at, harness, props) "
+                "VALUES (%s, %s, %s, 'Session', %s, '2026-12-25T18:05:25+00:00', 'antigravity', %s::jsonb)",
+                (org_id, graph_id, child_next, child_next,
+                 json.dumps({"source": f"t3-antigravity-{parent_sid}"})))
+            cur.execute(
+                "INSERT INTO public.session_narrative "
+                "(org_id, graph_id, session_id, narrative, turn_count) VALUES "
+                "(%s, %s, %s, '[user] Check policy\n[assistant] Used Harborlight allocation decision from memory', 2)",
+                (org_id, graph_id, child_next))
+
+        monkeypatch.setattr(
+            mf, "_fetch_entity_labels",
+            lambda conn, *, org_id, graph_id, refs: {
+                "point/pt_parentcorr1": ["Harborlight allocation decision"],
+            })
+        res = mf.correlate_session(
+            app, org_id=org_id, graph_id=graph_id, session_id=parent_sid)
+        app.commit()
+        assert res["events"] == 1
+        assert res["signals"] == 1
+        assert res["written"] == 1
+        with app.cursor() as cur:
+            cur.execute(
+                "SELECT set_config('app.current_org_id', %s, true)", (org_id,))
+            cur.execute(
+                "SELECT verdict, entity_id FROM public.memory_feedback_judgements "
+                "WHERE org_id=%s AND event_id=%s",
+                (org_id, ev_id))
+            assert cur.fetchall() == [("grounded_positive", "point/pt_parentcorr1")]
+    finally:
+        with contextlib.suppress(Exception):
+            app.rollback()
+        with contextlib.suppress(Exception):
+            app.close()
+        with admin.cursor() as cur:
+            cur.execute("DELETE FROM public.graphs WHERE org_id=%s", (org_id,))
+        admin.close()
+
