@@ -5225,6 +5225,12 @@ def _remove_layout_seam(harness: str, root: Path, *,
                         return InstallResult(harness, error=(
                             f"Refusing: {disc_detail} — refusing to touch it so no "
                             "registration is left pointing at a deleted script."))
+                    if disc_state == "duplicate":
+                        return InstallResult(harness, error=(
+                            f"Refusing: {comp_path.parent / str(disc_detail)} is a "
+                            f"distinct case-variant of {comp_path} — both files are "
+                            "discoverable by Grok Build; merge or remove one manually, "
+                            "then re-run."))
                     if disc_state != "wrong_case":
                         continue
                     comp_wrong_case_name = disc_detail
@@ -5249,6 +5255,12 @@ def _remove_layout_seam(harness: str, root: Path, *,
                             return InstallResult(harness, error=(
                                 f"Refusing: {disc_detail} — refusing to touch it so no "
                                 "registration is left pointing at a deleted script."))
+                        if disc_state == "duplicate":
+                            return InstallResult(harness, error=(
+                                f"Refusing: {comp_path.parent / str(disc_detail)} is "
+                                f"a distinct case-variant of {comp_path} — both "
+                                "files are discoverable by Grok Build; merge or "
+                                "remove one manually, then re-run."))
                         if disc_state != "wrong_case":
                             continue
                         symlink_entry_name = str(disc_detail)

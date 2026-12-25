@@ -3148,36 +3148,28 @@ def _companion_dir_discoverability(
             "Grok Build cannot discover hooks without read permission on the hooks directory",
         )
     want_folded = unicodedata.normalize("NFD", comp_path.name).casefold()
+    variants = [
+        name
+        for name in entries
+        if name != comp_path.name
+        and unicodedata.normalize("NFD", name).casefold() == want_folded
+    ]
+    # Only Grok-discoverable siblings (`*.json` lowercase suffix) are live;
+    # a dormant `TORTOISE.JSON` backup must not be reported as a duplicate.
+    live_variants = [
+        name for name in variants if _is_grok_discoverable_json_name(name)
+    ]
     if comp_path.name in entries:
-        # Both names can coexist on a case-sensitive FS and Grok discovers
-        # both (each ends in lowercase '.json'); that is a manual fix, not a
-        # rename repair.
-        variant = next(
-            (
-                name
-                for name in entries
-                if name != comp_path.name
-                and unicodedata.normalize("NFD", name).casefold() == want_folded
-            ),
-            None,
-        )
-        if variant is not None:
-            return "duplicate", variant
+        if live_variants:
+            return "duplicate", live_variants[0]
         return "ok", None
-    actual = next(
-        (
-            name
-            for name in entries
-            if unicodedata.normalize("NFD", name).casefold() == want_folded
-        ),
-        None,
-    )
-    # A case-folded sibling exists even when the canonical path reads as
-    # absent (case-sensitive FS): the file is real and discoverable, so it
-    # must not be silently ignored.
-    if actual is None:
-        return "ok", None
-    return "wrong_case", actual
+    if len(live_variants) > 1:
+        return "duplicate", live_variants[0]
+    if live_variants:
+        return "wrong_case", live_variants[0]
+    if variants:
+        return "wrong_case", variants[0]
+    return "ok", None
 
 
 def _is_grok_discoverable_json_name(name: str) -> bool:

@@ -5570,6 +5570,44 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
     ), lkdet_findings
     monkeypatch.delenv("GROK_HOME", raising=False)
 
+    # Duplicate discoverable case-variants refuse; a dormant `.JSON` backup is
+    # not a duplicate.
+    if not hook_install._is_case_insensitive_fs(tmp_path):
+        h_dup = tmp_path / "dup-case"
+        h_dup.mkdir()
+        monkeypatch.setenv("HOME", str(h_dup))
+        monkeypatch.delenv("GROK_HOME", raising=False)
+        assert install_capture("cursor", home=h_dup).ok
+        r_dup = h_dup / ".cursor"
+        gp_dup = h_dup / ".grok" / "hooks" / "tortoise.json"
+        gp_dup.rename(gp_dup.parent / "Tortoise.json")
+        dup_payload = (gp_dup.parent / "Tortoise.json").read_text(encoding="utf-8")
+        (gp_dup.parent / "TORTOISE.json").write_text(dup_payload, encoding="utf-8")
+        dup_findings = hook_install.detect_install(r_dup, "cursor", home=h_dup)
+        assert any(
+            f.kind == "settings-unreadable-entry" and "case-variant" in f.detail
+            for f in dup_findings
+        ), dup_findings
+        assert not install_capture("cursor", home=h_dup).ok
+        assert hook_install.upgrade_install(r_dup, "cursor", home=h_dup).refused is not None
+        assert not remove_capture("cursor", home=h_dup, include_inject=True).ok
+        assert (r_dup / "hooks" / "tortoise-session-end.sh").is_file()
+
+        h_dback = tmp_path / "dormant-backup"
+        h_dback.mkdir()
+        monkeypatch.setenv("HOME", str(h_dback))
+        assert install_capture("cursor", home=h_dback).ok
+        r_dback = h_dback / ".cursor"
+        gp_dback = h_dback / ".grok" / "hooks" / "tortoise.json"
+        (gp_dback.parent / "TORTOISE.JSON").write_text(
+            gp_dback.read_text(encoding="utf-8"), encoding="utf-8")
+        dback_findings = hook_install.detect_install(r_dback, "cursor", home=h_dback)
+        assert not any(
+            "case-variant" in f.detail or "non-canonical" in f.detail
+            for f in dback_findings
+        ), dback_findings
+        assert hook_install.upgrade_install(r_dback, "cursor", home=h_dback).ok
+
     # 2. P2 discoverable sibling hard-link alias (backup.json) refuses across
     #    all four ops; non-discoverable temp names stay repairable.
     h_hl = tmp_path / "hl-sibling"
