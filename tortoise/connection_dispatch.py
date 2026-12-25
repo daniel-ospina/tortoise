@@ -2365,6 +2365,7 @@ _OBJ_ANAPHOR_TAIL_WORDS: frozenset[str] = frozenset({
 })
 _OBJ_ANAPHOR_MOD_PREF: frozenset[str] = frozenset({
     "right", "any", "so", "very", "too", "all", "straight", "quite",
+    "just", "even", "no",
 })
 _OBJ_ANAPHOR_BARE_NEXT: frozenset[str] = (
     _ENDPOINT_COMPLEMENT_PREPS | _OBJ_ANAPHOR_TAIL_WORDS
@@ -2649,6 +2650,17 @@ _SUBJ_AUX_INTERVENERS: frozenset[str] = frozenset({
 })
 
 
+def _is_anaphor_tail_boundary(
+    toks: Sequence[str],
+    i: int,
+    min_prev: int,
+    boundaries: frozenset[str],
+) -> bool:
+    return toks[i] in boundaries or (
+        toks[i] == "more" and i > min_prev and toks[i - 1] in ("any", "no")
+    )
+
+
 def _has_object_anaphor(
     tok_seq: Sequence[str],
     *,
@@ -2699,7 +2711,7 @@ def _has_object_anaphor(
                 return True
         else:
             tail_tok = tok_seq[k]
-            if tail_tok in allowed_next:
+            if _is_anaphor_tail_boundary(tok_seq, k, ti + 1, allowed_next):
                 return True
             if tail_tok == "free":
                 m = k + 1
@@ -2708,7 +2720,7 @@ def _has_object_anaphor(
                 if m == n:
                     if m == k + 1 or tok_seq[m - 1].endswith("ly") or tok_seq[m - 1] in _OBJ_ANAPHOR_BARE_NEXT:
                         return True
-                elif tok_seq[m] in _OBJ_ANAPHOR_BARE_NEXT:
+                elif _is_anaphor_tail_boundary(tok_seq, m, k + 1, _OBJ_ANAPHOR_BARE_NEXT):
                     return True
     return False
 
@@ -2750,7 +2762,7 @@ def _is_governed_obj_ref(toks: Sequence[str], obj_i: int) -> bool:
         return False
     if toks[obj_i] in ("this", "that", "the"):
         end_i = obj_i + 1
-        while end_i < n and toks[end_i] not in _OBJ_NP_BOUNDARIES:
+        while end_i < n and not _is_anaphor_tail_boundary(toks, end_i, obj_i + 1, _OBJ_NP_BOUNDARIES):
             end_i += 1
         head_i = end_i - 1
         while head_i > obj_i and (
@@ -2772,41 +2784,52 @@ def _is_governed_obj_ref(toks: Sequence[str], obj_i: int) -> bool:
 def _governed_support_or_access_obj_ok(toks: Sequence[str], start_i: int) -> bool:
     """True when ``toks[start_i:]`` reaches ``support for``/``access to`` + governed obj without crossing a clause or non-``of`` prep boundary.
 
-    Fail-closed structural boundary (Round 43): negated/exclusion verbs followed by
-    ``... support for <obj>`` or ``... access to <obj>`` (without an intervening
-    non-``of`` preposition or clause boundary) conservatively route to Stage-3
-    semantic review rather than attempting lexical measure-noun, determiner, or
-    ``-ing`` participle heuristics. Unrelated objects of ``support for``/``access to``
+    Fail-closed structural boundary (Round 43-44): negated/exclusion verbs
+    followed by ``... support for <obj>`` or ``... access to <obj>`` (without an
+    intervening non-``of`` preposition or clause boundary; determiners/numerals
+    ``this``/``that``/``one`` and NP coordinators ``or``/``nor`` stay inside the
+    object phrase, and a coordinated ``support for X or access to <obj>`` keeps
+    scanning past an unrelated first target) conservatively route to Stage-3
+    semantic review. Unrelated objects of ``support for``/``access to``
     (``dark mode``, ``backups``, ``that warranty``) and non-``of`` preposition
     barriers (``with``, ``about``, ``on``, ``for``) remain kept.
     """
     n = len(toks)
-    stop = _OBJ_MOD_STOP_WORDS - {"of"}
-    for k in range(start_i, n - 2):
+    stop = _OBJ_MOD_STOP_WORDS - {"of", "this", "that", "one", "or", "nor"}
+    k = start_i
+    while k < n - 2:
         tk = toks[k]
         if (tk == "support" and toks[k + 1] == "for") or (tk == "access" and toks[k + 1] == "to"):
-            return _is_governed_obj_ref(toks, k + 2)
+            if _is_governed_obj_ref(toks, k + 2):
+                return True
+            k += 2
+            continue
         if tk in stop:
             break
+        k += 1
     return False
 
 
 def _preceded_by_require_verb(toks: Sequence[str], idx: int) -> bool:
     """True when an active ``require``/``need`` verb directly governs ``idx`` within the same clause."""
     stops = (
-        _CLAUSE_INTRO_WORDS
+        (_ENDPOINT_COMPLEMENT_PREPS - {"to"})
+        | _CLAUSE_INTRO_WORDS
         | _EMBEDDED_SUBJECT_AUX
         | (_FOLLOWUP_NEGATIONS - {"no"})
         | frozenset({"which", "who", "whom", "whose", "why", "how", "what"})
     )
     for i in range(idx - 1, -1, -1):
         tk = toks[i]
-        if tk in ("require", "requires", "need", "needs"):
+        between = toks[i + 1 : idx]
+        direct_obj = "no" not in between[1:] and "to" not in between[1:]
+        if tk in ("require", "requires", "need", "needs") and direct_obj:
             return True
         if (
             tk in ("required", "needed")
+            and direct_obj
             and (
-                (i == 0 and i + 1 < idx and toks[1] == "no")
+                (i == 0 and bool(between) and between[0] == "no")
                 or (
                     i > 0
                     and toks[i - 1] in ("we", "they", "it", "never")

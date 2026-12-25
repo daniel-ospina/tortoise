@@ -14887,3 +14887,155 @@ class TestRound5ArchitecturalGuards:
             "Payroll is not only separate from Basic, but this feature is excluded from the plan.",
             payroll_tags, check_d1_banks=True,
         )
+
+    # ── Round 44 (temporal tail boundary, support/access NP scan, require direct-object bounds) ──
+
+    def test_round44_temporal_tail_support_phrase_and_require_direct_object_bounds(self) -> None:
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import containment_proposal_grounding
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        basic_sso_ents = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "SSO", "kind": "product-strategy:feature"},
+        ]
+
+        def _assert_vetoed(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            container: str = "Basic",
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": [container, part]}]
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (follow, out_src["decisions"])
+            for tags in tag_sets:
+                m_it = self._rec_model()
+                b_it = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (follow, tags, out_it["decisions"])
+                assert containment_proposal_grounding(
+                    b_it, src=container, dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is False, (follow, tags)
+                _gb, receipt = _ground_model_containment_proposals(
+                    {**b_it, "relations": [{"src": container, "dst": part, "predicate": "hasPart"}]},
+                )
+                assert receipt.get("containment_kept", 0) == 0, (follow, tags, receipt)
+                assert receipt.get("containment_refused", 0) >= 1, (follow, tags, receipt)
+
+        def _assert_kept(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": ["Basic", part]}]
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+            )
+            assert _edges(out_src) == {("Basic", part)}, (follow, out_src["decisions"])
+            for tags in tag_sets:
+                b_kp = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                assert containment_proposal_grounding(
+                    b_kp, src="Basic", dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is True, (follow, tags)
+                assert _edges(dispatch_connections(b_kp)) == {("Basic", part)}, (follow, tags)
+                _gb, k_rec = _ground_model_containment_proposals(
+                    {**b_kp, "relations": [{"src": "Basic", "dst": part, "predicate": "hasPart"}]},
+                )
+                assert k_rec.get("containment_kept", 0) == 1, (follow, tags, k_rec)
+
+        # 1. R43 P1 #1: temporal/degree tails + two-word `any more`/`no more` vs comparative/non-part controls.
+        for follow in (
+            "It does not include this feature just yet.",
+            "It does not include this feature any more.",
+            "It does not include this feature even now.",
+            "It includes this feature no longer.",
+            "It includes this feature no more.",
+            "It does not include that any more.",
+            "It does not include that just yet.",
+            "It includes that no more.",
+            "It does not include that free any more.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        for keep_follow in (
+            "It does not include that more expensive warranty.",
+            "It does not include the optional service agreement any more.",
+            "It does not include the optional service agreement just yet.",
+            "It does not include that just cause.",
+            "It does not include that even number.",
+        ):
+            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+
+        # 2. R43 P1 #2: determiners/numerals/coordinators inside object NP before `support for`/`access to`
+        #    + coordinated targets vs PP barriers and unrelated objects.
+        for follow in (
+            "It does not provide this kind of access to it.",
+            "It does not provide that kind of access to it.",
+            "It does not provide even one method of access to it.",
+            "It offers no support or access to it.",
+            "It offers no access or support for it.",
+            "It offers neither support nor access to it.",
+            "It offers no support for backups or access to it.",
+            "It offers no access to backups or support for it.",
+            "It does not offer a tier that grants access to it.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        for keep_follow in (
+            "It offers no support for backups with access to it.",
+            "It offers no support for backups or dark mode.",
+            "It does not offer backups with support for it.",
+            "It does not offer a guide on access to it.",
+            "It does not offer documentation for access to it.",
+            "It does not offer a guide about access to it.",
+        ):
+            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+
+        # 3. R43 P1 #3: unified direct-object governance in `_preceded_by_require_verb`.
+        for follow in (
+            "It needed a tier with no support for it.",
+            "We needed a tier with no support for it.",
+            "We need a setup with no support for it.",
+            "They require a setup with no access to it.",
+            "We never required a setup with no access to it.",
+            "It needed a tier offering no support for it.",
+            "We do not need a setup offering no support for it.",
+            "It needed a tier to grant no support for it.",
+            "We do not need to grant no access to it.",
+            "We do not need a setup to grant access to it.",
+            "We do not need a setup for access to it.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        for keep_follow in (
+            "It needed no support for it.",
+            "We needed no further support for it.",
+            "We do not need to request any further access to it.",
+            "We required no access to it.",
+            "I required no access to it.",
+        ):
+            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
