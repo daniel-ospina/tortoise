@@ -1203,7 +1203,10 @@ _EP_CYPHER_URL_ARM = (
     .replace("RETURN n.id,", "RETURN nid AS pid,", 1)
     .replace("labels(n)", "labels(n), 'url' AS __arm, id(n) AS __gid", 1)
 )
-_EP_CYPHER = _EP_CYPHER_ID_ARM + " UNION " + _EP_CYPHER_URL_ARM
+_EP_CYPHER_URL_ARMS = " UNION ".join(
+    _EP_CYPHER_URL_ARM.replace("{label}", _lbl) for _lbl in EPISTEMIC_LABELS
+)
+_EP_CYPHER = _EP_CYPHER_ID_ARM + " UNION " + _EP_CYPHER_URL_ARMS
 _EP_PINNED_CYPHER = _EP_CYPHER_BASE
 # Tradeoffs (decision points): the point is the operator SOURCE (INPUT idx 0)
 # and the alternatives are the operator's IMPL TARGETS at idx > 0 (the
@@ -1532,23 +1535,33 @@ def assemble_why_blocks(
                 _rows: list, _label: str,
             ) -> tuple[list, set[str]]:
                 _collisions: dict[str, dict[str, object]] = {}
+                _collision_labels: dict[str, str] = {}
                 _keep: list = []
                 for _row in _rows or ():
                     if _row and len(_row) > 18 and _row[17] == "url":
                         _pid = str(_row[0])
                         _gid = int(_row[18])
+                        _lbls = set(_row[16]) if len(_row) > 16 and _row[16] else set()
+                        _alabel = next(
+                            (lbl for lbl in EPISTEMIC_LABELS if lbl in _lbls), _label
+                        )
+                        _hl = labels_by_id.get(_pid) if labels_by_id else None
+                        if _hl in EPISTEMIC_LABELS and _alabel != _hl:
+                            continue
                         _prev = _collisions.get(_pid)
                         if _prev is None or _gid < int(_prev["gid"]):
                             _collisions[_pid] = {
                                 "pid": _pid, "lookup": _pid, "gid": _gid,
                             }
+                            _collision_labels[_pid] = _alabel
                     else:
                         _keep.append(_row)
                 if _collisions:
                     _keep = [r for r in _keep if not r or str(r[0]) not in _collisions]
-                    _collision_buckets.setdefault((_label, "url"), []).extend(
-                        _collisions.values()
-                    )
+                    for _pid, _entry in _collisions.items():
+                        _collision_buckets.setdefault(
+                            (_collision_labels[_pid], "url"), []
+                        ).append(_entry)
                 return _keep, set(_collisions.keys())
 
             def _probe_pins(

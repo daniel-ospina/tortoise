@@ -3074,6 +3074,21 @@ def test_unpinned_why_block_prefers_url_only_node_over_eligible_id_collider(
         )
         blocks2 = assemble_why_blocks(sdk._get_proj(), [v])
         assert blocks2[v]["ep"]["confidence_mean"] > 0.7, blocks2[v]["ep"]
+
+        # Reverse cross-label order: Point id collider precedes Object url-only.
+        w = "https://ex.test/why-eligible-reverse-label"
+        _write(
+            sdk,
+            "CREATE (urlonly3:Object {url:$w, name:'URL Only Obj', status:'live', "
+            "  ep_alpha:9.0, ep_beta:1.0, posterior_alpha:9.0, posterior_beta:1.0, "
+            "  confidence:0.9}), "
+            "(collider3:Point {id:$w, content:'Point Collider', status:'live', "
+            "  ep_alpha:1.0, ep_beta:9.0, posterior_alpha:1.0, posterior_beta:9.0, "
+            "  confidence:0.1})",
+            {"w": w},
+        )
+        blocks3 = assemble_why_blocks(sdk._get_proj(), [w])
+        assert blocks3[w]["ep"]["confidence_mean"] > 0.7, blocks3[w]["ep"]
     finally:
         sdk.close()
 
