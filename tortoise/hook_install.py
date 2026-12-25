@@ -6953,7 +6953,12 @@ def _advance_one_shell_wrapper(seg: list[str], i: int) -> int:
             if opt == "--":
                 i += 1
                 break
-            if opt in ("-n", "-I", "-J", "-L", "-P", "-d", "-s", "-E", "-a"):
+            if opt in (
+                "-n", "-I", "-J", "-L", "-P", "-d", "-s", "-E", "-a",
+                "--max-args", "--replace", "--max-lines", "--max-procs",
+                "--delimiter", "--max-chars", "--eof", "--arg-file",
+                "--process-slot-var",
+            ):
                 i += 2
                 continue
             if opt.startswith("-") and opt != "-":
@@ -7218,30 +7223,8 @@ def _collect_nested_shell_commands(
                 elif base == "eval":
                     if idx + 1 < len(seg):
                         extracted.append(" ".join(seg[idx + 1:]))
-                elif base == "flock":
-                    k = idx + 1
-                    while k < len(seg):
-                        if seg[k] in ("-c", "--command") and k + 1 < len(seg):
-                            extracted.append(seg[k + 1])
-                            break
-                        k += 1
-                elif base == "env":
-                    k = idx + 1
-                    while k < len(seg):
-                        if seg[k] in ("-S", "--split-string") and k + 1 < len(seg):
-                            extracted.append(seg[k + 1])
-                            break
-                        if seg[k].startswith("--split-string="):
-                            extracted.append(seg[k].split("=", 1)[1])
-                            break
-                        k += 1
-                elif base in ("su", "runuser"):
-                    k = idx + 1
-                    while k < len(seg):
-                        if seg[k] in ("-c", "--command") and k + 1 < len(seg):
-                            extracted.append(seg[k + 1])
-                            break
-                        k += 1
+                elif base in ("flock", "env", "su", "runuser"):
+                    pass
                 elif base == "trap" and idx + 1 < len(seg):
                     extracted.append(seg[idx + 1])
                 elif base == "find":
@@ -7268,6 +7251,24 @@ def _collect_nested_shell_commands(
                                         if bound != raw_payload:
                                             extracted.append(bound)
                         k += 1
+                _payload_ctxs = _SHELL_BIN_NAMES | {
+                    "su", "runuser", "flock", "env",
+                }
+                _fw = 0
+                while _fw < len(seg) and _is_env_assignment_word(seg[_fw]):
+                    _fw += 1
+                _first_base = os.path.basename(seg[_fw]) if _fw < len(seg) else ""
+                if _first_base in _payload_ctxs or _first_base in _SHELL_WRAPPER_NAMES:
+                    for _ti, _tok in enumerate(seg):
+                        if (
+                            _tok in ("-c", "--command", "-S", "--split-string")
+                            and _ti + 1 < len(seg)
+                            and any(
+                                os.path.basename(t) in _payload_ctxs
+                                for t in seg[: _ti + 1]
+                            )
+                        ):
+                            extracted.append(seg[_ti + 1])
                 for payload in extracted:
                     if payload in seen:
                         continue
@@ -9732,6 +9733,22 @@ def _has_dynamic_shell_script_ref(
             for _ef in _shell_executable_fragments(cand):
                 if _alias_path_matches(_ef):
                     return True
+            _wrapper_seg = False
+            for _seg_w in _shell_simple_segments(cand):
+                _kw = 0
+                while _kw < len(_seg_w) and _is_env_assignment_word(_seg_w[_kw]):
+                    _kw += 1
+                if (
+                    _kw < len(_seg_w)
+                    and os.path.basename(_seg_w[_kw])
+                    in (_SHELL_WRAPPER_NAMES - {"xargs"})
+                ):
+                    _wrapper_seg = True
+                    break
+            if _wrapper_seg:
+                for _wf in _shell_split_fragments(cand):
+                    if _alias_path_matches(_wf):
+                        return True
     if needle not in hay and not mentions_hooks_dir and not mentions_script_leaf:
         _shell_ctx = any(
             os.path.basename(t) in _SHELL_BIN_NAMES
