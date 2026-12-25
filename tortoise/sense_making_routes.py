@@ -964,6 +964,7 @@ class MitigateRelationRequest(BaseModel):
     source_id: str
     target_id: str
     mechanism: Literal["IMPL", "NAND", "coherence"] = "IMPL"
+    operator_id: str | None = None
     label: str | None = None
     reason: str
     charge: str | None = None
@@ -2763,52 +2764,116 @@ async def post_relations_mitigate(
         # the goal cascade then skips — the initiative disappears. Keep the
         # caller's label when given, else the superseded edge's own.
         existing_label = active_direct_rows[0][1] if active_direct_rows else None
-        op_label = req.label if req.label is not None else (str(existing_label) if existing_label else None)
+        if req.label is not None:
+            stripped_label = req.label.strip()
+            if stripped_label == "":
+                op_label: str | None = ""
+            elif sdk._is_serves_operator(stripped_label, None):
+                op_label = "serves"
+            else:
+                op_label = canonical_predicate(stripped_label) or stripped_label
+        else:
+            op_label = str(existing_label) if existing_label else None
 
         # 2. Resolve or mint the carrying operator preserving direction via create_kwargs.
-        #    Never pass `sdk._canonical_direction("coherence", None)` (`"bidirectional"`):
-        #    it breaks `serves` pinning (`->`) and emits spurious direction warnings on
-        #    existing `->` / `<-` coherence operators.
-        if req.mechanism == "coherence":
-            if op_label is not None:
-                from .pack_registry import SEMANTICS_DIRECTIONS, SEMANTICS_MECHANISMS
-
-                # Match the write path's canonical spelling so the semantics /
-                # direction lookups fire and an existing canonical-labelled
-                # operator is reused instead of minted as a case-variant twin.
-                op_label = canonical_predicate(op_label) or op_label
-                coh_sem = op_label if SEMANTICS_MECHANISMS.get(op_label) == "coherence" else None
-                coh_dir = _declared_direction_for(op_label) or (
-                    SEMANTICS_DIRECTIONS.get(coh_sem) if coh_sem else None
+        #    When the caller names `operator_id`, bind directly to that operator after
+        #    verifying visibility, endpoints, mechanism, and (when supplied) label so
+        #    multi-label pairs can never silently mutate the wrong bridge.
+        if req.operator_id is not None:
+            req_op_id = req.operator_id.strip()
+            if not req_op_id:
+                raise ValueError("operator_id must be non-empty")
+            if not _admit_node(visibility, req_op_id):
+                raise SenseMakingNotFoundError(f"Operator not found: {req_op_id!r}")
+            op_rows = g.ro_query(
+                "MATCH (op:Point {id:$oid}) WHERE coalesce(op.is_operator, false) = true "
+                "RETURN op.op_type, coalesce(op.label, ''), coalesce(op.direction, '') LIMIT 1",
+                params={"oid": req_op_id},
+            ).result_set
+            if not op_rows:
+                raise SenseMakingNotFoundError(f"Operator not found: {req_op_id!r}")
+            _assert_operator_endpoints_visible(g, visibility, req_op_id)
+            stored_op_type, stored_label, _stored_dir = op_rows[0]
+            pair_rows = g.ro_query(
+                "MATCH (s)-[ri:INPUT]->(op:Point {id:$oid})-[ro]->(t) "
+                "WHERE coalesce(s.id, s.eventId) = $sid AND coalesce(t.id, t.eventId) = $tid "
+                "AND ri.idx = 0 AND ro.idx > 0 RETURN count(op)",
+                params={"oid": req_op_id, "sid": source_id, "tid": target_id},
+            ).result_set
+            if not pair_rows or int(pair_rows[0][0]) == 0:
+                raise ValueError(
+                    f"Operator {req_op_id!r} does not link source {source_id!r} to target {target_id!r}."
                 )
-                create_kwargs: dict[str, Any] = {}
-                if coh_dir:
-                    create_kwargs["direction"] = coh_dir
-                if coh_sem:
-                    create_kwargs["semantics"] = coh_sem
-            else:
-                create_kwargs = {}
+            if stored_op_type != req.mechanism:
+                raise ValueError(
+                    f"Operator {req_op_id!r} has mechanism {stored_op_type!r}, expected {req.mechanism!r}."
+                )
+            if req.label is not None and (stored_label or "") != op_label:
+                raise ValueError(
+                    f"Operator {req_op_id!r} has label {stored_label!r}, expected {op_label!r}."
+                )
+            op_id, reused, err = req_op_id, True, None
         else:
-            orig_dir = sdk._canonical_direction(
-                req.mechanism,
-                active_direct_rows[0][0] if active_direct_rows else None,
-            )
-            create_kwargs = {"direction": orig_dir}
+            if op_label is None:
+                all_matches = decide_wiring.find_operators(
+                    sdk._get_proj(), req.mechanism, source_id, target_id, None, any_label=True
+                )
+                if visibility is not None and any(
+                    not _admit_node(visibility, row.get("id")) for row in all_matches
+                ):
+                    raise SenseMakingNotFoundError("Operator not accessible")
+                single_matches = decide_wiring.single_pair(all_matches)
+                cand_matches = [
+                    r for r in single_matches if decide_wiring.is_ranked(r)
+                ] or single_matches
+                if len({r["label"] for r in cand_matches}) > 1:
+                    raise ValueError(
+                        "Multiple operators with distinct labels exist on this pair; "
+                        "pass operator_id or label to disambiguate."
+                    )
 
-        # With no explicit label, reuse an existing single-pair operator on the
-        # triple regardless of the label it was filed under (never mint a twin).
-        op_id, reused, err = decide_wiring.resolve_or_create_operator(
-            sdk,
-            sdk._get_proj(),
-            req.mechanism,
-            source_id,
-            target_id,
-            op_label,
-            {},
-            any_label=op_label is None,
-            create_kwargs=create_kwargs,
-            admit_node=_visibility_admitter(visibility),
-        )
+            # Never pass `sdk._canonical_direction("coherence", None)` in `create_kwargs`
+            # unconditionally: only supply canonical direction/semantics when `op_label`
+            # declares them so existing `->` / `<-` coherence operators stay intact with
+            # no spurious direction warning.
+            if req.mechanism == "coherence":
+                if op_label:
+                    from .pack_registry import SEMANTICS_DIRECTIONS, SEMANTICS_MECHANISMS
+
+                    coh_sem = op_label if SEMANTICS_MECHANISMS.get(op_label) == "coherence" else None
+                    coh_dir = _declared_direction_for(op_label) or (
+                        SEMANTICS_DIRECTIONS.get(coh_sem) if coh_sem else None
+                    )
+                    create_kwargs: dict[str, Any] = {}
+                    if coh_sem:
+                        # Let sdk._create_operator derive direction from semantics so
+                        # direction_basis records "semantics" (not "explicit").
+                        create_kwargs["semantics"] = coh_sem
+                    elif coh_dir:
+                        create_kwargs["direction"] = coh_dir
+                else:
+                    create_kwargs = {}
+            else:
+                orig_dir = sdk._canonical_direction(
+                    req.mechanism,
+                    active_direct_rows[0][0] if active_direct_rows else None,
+                )
+                create_kwargs = {"direction": orig_dir}
+
+            # With no explicit label, reuse the unique single-pair operator on the
+            # triple regardless of the label it was filed under (never mint a twin).
+            op_id, reused, err = decide_wiring.resolve_or_create_operator(
+                sdk,
+                sdk._get_proj(),
+                req.mechanism,
+                source_id,
+                target_id,
+                op_label,
+                {},
+                any_label=op_label is None,
+                create_kwargs=create_kwargs,
+                admit_node=_visibility_admitter(visibility),
+            )
         if not op_id:
             raise ValueError(err or "Could not resolve or create carrying operator")
         if reused and not _admit_node(visibility, op_id):

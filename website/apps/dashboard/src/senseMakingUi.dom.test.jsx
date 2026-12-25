@@ -470,28 +470,45 @@ describe('DecisionArgumentGraph', () => {
 })
 
 describe('SpatialEdges', () => {
-  test('offers Adjust relevance on IMPL, NAND, and coherence mechanisms, never unsupported ones', () => {
+  test('offers Adjust relevance on IMPL and structural-predicate coherence operators, never ownedBy or related', () => {
     const onMitigateEdge = vi.fn()
     render(
       <SpatialEdges
         edges={[
           { id: 'e-impl', from_id: 'a', to_id: 'b', mechanism: 'IMPL', display_label: 'Supports', mitigations: [] },
-          { id: 'e-coh', from_id: 'a', to_id: 'c', mechanism: 'coherence', predicate: 'serves', operator_id: 'op-coh-1', edge_class: 'structural', display_label: 'Coheres with', mitigations: [] },
-          { id: 'e-rel', from_id: 'a', to_id: 'd', mechanism: 'related', display_label: 'Related', mitigations: [] },
+          { id: 'e-serves', operator_id: 'op-srv', from_id: 'a', to_id: 'c', edge_class: 'structural', predicate: 'serves', mechanism: 'coherence', display_label: 'Serves', mitigations: [] },
+          { id: 'e-decomp', operator_id: 'op-dec', from_id: 'a', to_id: 'd', edge_class: 'structural', predicate: 'decomposesInto', mechanism: 'coherence', display_label: 'Decomposes into', mitigations: [] },
+          { id: 'e-dep', operator_id: 'op-dep', from_id: 'a', to_id: 'e', edge_class: 'structural', predicate: 'dependsOn', mechanism: 'coherence', display_label: 'Depends on', mitigations: [] },
+          { id: 'e-owned', from_id: 'a', to_id: 'f', edge_class: 'structural', predicate: 'ownedBy', mechanism: null, display_label: 'Owned by', mitigations: [] },
+          { id: 'e-rel', from_id: 'a', to_id: 'g', mechanism: 'related', predicate: 'related', display_label: 'Related', mitigations: [] },
         ]}
-        positions={{ a: { x: 10, y: 10 }, b: { x: 200, y: 10 }, c: { x: 200, y: 90 }, d: { x: 200, y: 170 } }}
+        positions={{
+          a: { x: 10, y: 10 },
+          b: { x: 200, y: 10 },
+          c: { x: 200, y: 60 },
+          d: { x: 200, y: 110 },
+          e: { x: 200, y: 160 },
+          f: { x: 200, y: 210 },
+          g: { x: 200, y: 260 },
+        }}
         canWrite={true}
         onMitigateEdge={onMitigateEdge}
       />,
     )
 
-    expect(screen.getByText('Coheres with')).toBeTruthy()
+    expect(screen.getByText('Serves')).toBeTruthy()
+    expect(screen.getByText('Decomposes into')).toBeTruthy()
+    expect(screen.getByText('Depends on')).toBeTruthy()
     const buttons = screen.getAllByRole('button', { name: /Adjust relevance/i })
-    expect(buttons).toHaveLength(2)
+    expect(buttons).toHaveLength(4)
     fireEvent.click(buttons[0])
     expect(onMitigateEdge).toHaveBeenCalledWith(expect.objectContaining({ mechanism: 'IMPL' }))
     fireEvent.click(buttons[1])
-    expect(onMitigateEdge).toHaveBeenCalledWith(expect.objectContaining({ mechanism: 'coherence' }))
+    expect(onMitigateEdge).toHaveBeenCalledWith(expect.objectContaining({ predicate: 'serves', mechanism: 'coherence' }))
+    fireEvent.click(buttons[2])
+    expect(onMitigateEdge).toHaveBeenCalledWith(expect.objectContaining({ predicate: 'decomposesInto', mechanism: 'coherence' }))
+    fireEvent.click(buttons[3])
+    expect(onMitigateEdge).toHaveBeenCalledWith(expect.objectContaining({ predicate: 'dependsOn', mechanism: 'coherence' }))
   })
 })
 
@@ -599,7 +616,7 @@ describe('ConnectComposer', () => {
     )
   })
 
-  test('submits mechanism coherence (and predicate label when distinct) on a coherence edge, and refuses unsupported mechanisms', async () => {
+  test('forwards operator_id on coherence mitigation (without synthetic predicate label) and refuses unsupported mechanisms', async () => {
     const onMitigate = vi.fn().mockResolvedValue({ ok: true })
     const onClose = vi.fn()
     const { rerender } = render(
@@ -637,14 +654,56 @@ describe('ConnectComposer', () => {
     await waitFor(() => expect(onMitigate).toHaveBeenCalledWith({
       source_id: 'claim-coh',
       target_id: 'opt-1',
+      operator_id: 'op-coh-1',
       mechanism: 'coherence',
-      label: 'serves',
       reason: 'Playbook applies only to blue/green deploys',
       charge: 'decrease',
       magnitude: 'moderate',
       credibility: undefined,
     }))
     expect(onClose).toHaveBeenCalledTimes(1)
+
+    // Without operator_id, distinct coherence predicate forwards as label.
+    onMitigate.mockClear()
+    rerender(
+      <ConnectComposer
+        targetEdge={{
+          operator_id: null,
+          from_id: 'claim-coh',
+          from_title: 'Rollback playbook',
+          to_id: 'opt-1',
+          to_title: 'Argo Rollouts',
+          mechanism: 'coherence',
+          predicate: 'serves',
+        }}
+        onFetchCandidates={vi.fn().mockResolvedValue({
+          mode: 'edge_mitigation',
+          prompt: 'Add claim to mitigate / boost relevance of Rollback playbook on Argo Rollouts',
+          suggested_id: 'decrease:moderate',
+          primary: [
+            { id: 'decrease:moderate', charge: 'decrease', magnitude: 'moderate', display_label: 'Mitigates relevance · moderate (0.65×)', write_path: 'mitigation' },
+          ],
+          more: [],
+          candidates: [
+            { id: 'decrease:moderate', charge: 'decrease', magnitude: 'moderate', display_label: 'Mitigates relevance · moderate (0.65×)', write_path: 'mitigation' },
+          ],
+        })}
+        onMitigate={onMitigate}
+      />,
+    )
+    const reasonLbl = await screen.findByPlaceholderText(/Regional DNS TTL/i)
+    fireEvent.change(reasonLbl, { target: { value: 'Label fallback without operator_id' } })
+    fireEvent.click(screen.getByRole('button', { name: /Save relevance adjustment/i }))
+    await waitFor(() => expect(onMitigate).toHaveBeenCalledWith({
+      source_id: 'claim-coh',
+      target_id: 'opt-1',
+      mechanism: 'coherence',
+      label: 'serves',
+      reason: 'Label fallback without operator_id',
+      charge: 'decrease',
+      magnitude: 'moderate',
+      credibility: undefined,
+    }))
 
     onMitigate.mockClear()
     rerender(

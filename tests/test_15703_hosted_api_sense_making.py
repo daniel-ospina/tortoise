@@ -1513,8 +1513,8 @@ def test_relation_link_serves_and_pack_coherence_operators(sense_making_client, 
         assert recorded == [1], recorded
 
 
-def test_mitigate_coherence_operator_reuses_and_preserves_direction(sense_making_client):
-    """#17362: /v1/relations/mitigate accepts mechanism='coherence' without bare edge lookup or IMPL twins."""
+def test_mitigate_coherence_operator_reuses_and_preserves_direction(sense_making_client, monkeypatch):
+    """#17362: /v1/relations/mitigate supports coherence with strict identity, canonical labels, warnings, and zero bare-edge reads."""
     client, org_state, seed_sdk = sense_making_client
     org_state["org"] = _base_org(membership_role="owner")
 
@@ -1526,15 +1526,35 @@ def test_mitigate_coherence_operator_reuses_and_preserves_direction(sense_making
         issue = sdk.create_entity("object", "Refund Worker", objectKind="dev:issue")["node"]["id"]
         fresh_a = sdk.create_entity("object", "Search Index", objectKind="product-strategy:component")["node"]["id"]
         fresh_b = sdk.create_entity("object", "Catalog API", objectKind="product-strategy:component")["node"]["id"]
+        dep_a = sdk.create_entity("object", "Billing API", objectKind="dev:service")["node"]["id"]
+        dep_b = sdk.create_entity("object", "Ledger DB", objectKind="dev:dataStore")["node"]["id"]
+        multi_a = sdk.create_entity("object", "Gateway", objectKind="dev:service")["node"]["id"]
+        multi_b = sdk.create_entity("object", "Cache", objectKind="dev:service")["node"]["id"]
+        warn_a = sdk.create_entity("object", "Claim A", objectKind="statement")["node"]["id"]
+        warn_b = sdk.create_entity("object", "Claim B", objectKind="statement")["node"]["id"]
 
-        serves_op = sdk.link_entities("serves", prov, cons)
-        serves_op_id = serves_op["id"]
-        decomp_op = sdk.link_entities("decomposesInto", epic, issue, operator=True)
-        decomp_op_id = decomp_op["id"]
+        serves_op_id = sdk.link_entities("serves", prov, cons)["id"]
+        decomp_op_id = sdk.link_entities("decomposesInto", epic, issue, operator=True)["id"]
+        # Multi-label coherence operators on the same pair (including IMPL-labeled and unlabelled)
+        op_aaa = sdk._create_operator("coherence", multi_a, [multi_b], label="AAA", direction="<-")["id"]
+        op_bbb = sdk._create_operator("coherence", multi_a, [multi_b], label="BBB", direction="->")["id"]
+        op_impl_lbl = sdk._create_operator("coherence", multi_a, [multi_b], label="IMPL", direction="->")["id"]
+        op_unlbl = sdk._create_operator("coherence", multi_a, [multi_b], label=None, direction="<-")["id"]
+        g_cls = type(sdk._get_proj().g)
     finally:
         sdk.close()
 
-    # 1. Existing `serves` coherence operator: label omitted reuses it, preserves `->`, note is None.
+    # Spy on ro_query to prove no bare `:coherence` lookup ever executes during coherence mitigation.
+    seen_queries: list[str] = []
+    orig_ro_query = g_cls.ro_query
+
+    def _spy_ro_query(self, q, *args, **kwargs):
+        seen_queries.append(str(q))
+        return orig_ro_query(self, q, *args, **kwargs)
+
+    monkeypatch.setattr(g_cls, "ro_query", _spy_ro_query)
+
+    # 1. Existing `serves` coherence operator: omitted label & noncanonical `SERVES` reuse it, preserving `->`.
     r1 = client.post(
         "/v1/relations/mitigate",
         json={
@@ -1553,63 +1573,43 @@ def test_mitigate_coherence_operator_reuses_and_preserves_direction(sense_making
     assert d1["note"] is None
     assert d1["mitigation"] and d1["mitigation"].get("id")
 
-    # 2. Existing `<-` coherence operator (`decomposesInto`): both omitted and explicit label reuse it.
-    r2 = client.post(
+    r1_case = client.post(
         "/v1/relations/mitigate",
         json={
-            "source_id": epic,
-            "target_id": issue,
+            "source_id": prov,
+            "target_id": cons,
             "mechanism": "coherence",
-            "reason": "Optional batch job",
+            "label": "SERVES",
+            "reason": "Noncanonical SERVES casing must reuse canonical serves operator",
             "charge": "decrease",
             "magnitude": "slight",
         },
     )
-    assert r2.status_code == 200, r2.text
-    d2 = r2.json()
-    assert d2["operator_id"] == decomp_op_id
-    assert d2["operator_created"] is False
-    assert d2["note"] is None
+    assert r1_case.status_code == 200, r1_case.text
+    assert r1_case.json()["operator_id"] == serves_op_id
+    assert r1_case.json()["operator_created"] is False
 
-    r3 = client.post(
-        "/v1/relations/mitigate",
-        json={
-            "source_id": epic,
-            "target_id": issue,
-            "mechanism": "coherence",
-            "label": "decomposesInto",
-            "reason": "Updated optional scope",
-            "charge": "decrease",
-            "magnitude": "moderate",
-        },
-    )
-    assert r3.status_code == 200, r3.text
-    d3 = r3.json()
-    assert d3["operator_id"] == decomp_op_id
-    assert d3["operator_created"] is False
-    assert d3["note"] is None
+    # 2. Existing `<-` coherence operator (`decomposesInto`): omitted, canonical, and case-variant labels reuse it.
+    for extra in ({}, {"label": "decomposesInto"}, {"label": "DecomposesInto"}):
+        resp = client.post(
+            "/v1/relations/mitigate",
+            json={
+                "source_id": epic,
+                "target_id": issue,
+                "mechanism": "coherence",
+                "reason": "Optional batch job",
+                "charge": "decrease",
+                "magnitude": "slight",
+                **extra,
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["operator_id"] == decomp_op_id
+        assert data["operator_created"] is False
+        assert data["note"] is None
 
-    # 2b. Case-variant label canonicalizes: reuses the same operator and
-    # preserves its `<-` direction instead of minting a case-variant twin.
-    r3b = client.post(
-        "/v1/relations/mitigate",
-        json={
-            "source_id": epic,
-            "target_id": issue,
-            "mechanism": "coherence",
-            "label": "DecomposesInto",
-            "reason": "Case-variant label",
-            "charge": "decrease",
-            "magnitude": "moderate",
-        },
-    )
-    assert r3b.status_code == 200, r3b.text
-    d3b = r3b.json()
-    assert d3b["operator_id"] == decomp_op_id
-    assert d3b["operator_created"] is False
-    assert d3b["note"] is None
-
-    # 3. Fresh pair with `mechanism='coherence', label='serves'` creates one `->` coherence operator + mitigation.
+    # 3. Fresh pair with `mechanism='coherence', label='serves'` creates one `->` coherence operator.
     r4 = client.post(
         "/v1/relations/mitigate",
         json={
@@ -1628,29 +1628,138 @@ def test_mitigate_coherence_operator_reuses_and_preserves_direction(sense_making
     fresh_op_id = d4["operator_id"]
     assert fresh_op_id
 
+    # 4. Fresh `dependsOn` coherence operator derives `<-` direction and `semantics` basis.
+    r_dep = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": dep_a,
+            "target_id": dep_b,
+            "mechanism": "coherence",
+            "label": "dependsOn",
+            "reason": "Read replica covers stale reporting queries",
+            "charge": "decrease",
+            "magnitude": "moderate",
+        },
+    )
+    assert r_dep.status_code == 200, r_dep.text
+    dep_op_id = r_dep.json()["operator_id"]
+    assert r_dep.json()["operator_created"] is True
+
+    # 5. Multi-label pair: omitting both operator_id and label returns 422; explicit operator_id targets exact bridge.
+    r_ambig = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": multi_a,
+            "target_id": multi_b,
+            "mechanism": "coherence",
+            "reason": "Ambiguous request must not pick AAA arbitrarily",
+            "charge": "decrease",
+            "magnitude": "slight",
+        },
+    )
+    assert r_ambig.status_code == 422, r_ambig.text
+    assert "disambiguate" in r_ambig.text.lower()
+
+    for target_op_id in (op_unlbl, op_impl_lbl, op_bbb):
+        r_exact = client.post(
+            "/v1/relations/mitigate",
+            json={
+                "source_id": multi_a,
+                "target_id": multi_b,
+                "mechanism": "coherence",
+                "operator_id": target_op_id,
+                "reason": f"Targeted mitigation on {target_op_id}",
+                "charge": "decrease",
+                "magnitude": "slight",
+            },
+        )
+        assert r_exact.status_code == 200, r_exact.text
+        assert r_exact.json()["operator_id"] == target_op_id
+        assert r_exact.json()["operator_created"] is False
+
+    # Wrong pair / wrong mechanism -> 422; unknown operator_id -> 404.
+    assert client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": prov,
+            "target_id": cons,
+            "mechanism": "coherence",
+            "operator_id": op_aaa,
+            "reason": "Wrong pair",
+            "charge": "decrease",
+            "magnitude": "slight",
+        },
+    ).status_code == 422
+    assert client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": multi_a,
+            "target_id": multi_b,
+            "mechanism": "IMPL",
+            "operator_id": op_aaa,
+            "reason": "Wrong mechanism",
+            "charge": "decrease",
+            "magnitude": "slight",
+        },
+    ).status_code == 422
+    assert client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": multi_a,
+            "target_id": multi_b,
+            "mechanism": "coherence",
+            "operator_id": "op-does-not-exist",
+            "reason": "Unknown operator",
+            "charge": "decrease",
+            "magnitude": "slight",
+        },
+    ).status_code == 404
+
+    # 6. Conflicting mechanism label (`supports` on `coherence`) stays warn-and-write and surfaces note.
+    r_warn = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": warn_a,
+            "target_id": warn_b,
+            "mechanism": "coherence",
+            "label": "supports",
+            "reason": "Test warn-and-write mechanism mismatch surfacing",
+            "charge": "decrease",
+            "magnitude": "slight",
+        },
+    )
+    assert r_warn.status_code == 200, r_warn.text
+    assert r_warn.json()["note"] and "contradicts" in r_warn.json()["note"].lower()
+
+    # Stop spying before verification queries run.
+    monkeypatch.undo()
+    assert not any(":coherence" in q for q in seen_queries), [q for q in seen_queries if ":coherence" in q]
+
     sdk_chk = seed_sdk()
     try:
         g = sdk_chk._get_proj().g
-        # No IMPL operator minted on any coherence pair; directions preserved.
         rows = g.ro_query(
             "MATCH (op:Point {is_operator: true}) WHERE op.id IN $ids "
-            "RETURN op.id, op.op_type, op.direction, op.label",
-            params={"ids": [serves_op_id, decomp_op_id, fresh_op_id]},
+            "RETURN op.id, op.op_type, op.direction, op.label, op.direction_basis",
+            params={"ids": [serves_op_id, decomp_op_id, fresh_op_id, dep_op_id]},
         ).result_set
-        by_id = {r[0]: (r[1], r[2], r[3]) for r in rows}
-        assert by_id[serves_op_id] == ("coherence", "->", "serves")
-        assert by_id[decomp_op_id] == ("coherence", "<-", "decomposesInto")
-        assert by_id[fresh_op_id] == ("coherence", "->", "serves")
+        by_id = {r[0]: (r[1], r[2], r[3], r[4]) for r in rows}
+        assert by_id[serves_op_id][:3] == ("coherence", "->", "serves")
+        assert by_id[decomp_op_id][:3] == ("coherence", "<-", "decomposesInto")
+        assert by_id[fresh_op_id][:3] == ("coherence", "->", "serves")
+        assert by_id[dep_op_id] == ("coherence", "<-", "dependsOn", "semantics")
+        serves_count = g.ro_query(
+            "MATCH (s {id:$sid})-[:INPUT]->(op:Point {is_operator: true, op_type: 'coherence', label: 'serves'})-[:IMPL]->(t {id:$tid}) "
+            "RETURN count(op)",
+            params={"sid": prov, "tid": cons},
+        ).result_set
+        assert serves_count[0][0] == 1
         impl_twins = g.ro_query(
             "MATCH (s)-[:INPUT]->(op:Point {is_operator: true, op_type: 'IMPL'})-[:IMPL]->(t) "
             "WHERE s.id IN $sids AND t.id IN $tids RETURN count(op)",
-            params={"sids": [prov, epic, fresh_a], "tids": [cons, issue, fresh_b]},
+            params={"sids": [prov, epic, fresh_a, dep_a], "tids": [cons, issue, fresh_b, dep_b]},
         ).result_set
         assert impl_twins[0][0] == 0
-        bare_coh = g.ro_query(
-            "MATCH ()-[r:coherence]->() RETURN count(r)"
-        ).result_set
-        assert bare_coh[0][0] == 0
     finally:
         sdk_chk.close()
 

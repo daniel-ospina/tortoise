@@ -13,9 +13,6 @@ const STRUCTURAL_PREDICATES = new Set([
 ])
 
 export function isEpistemicEdge(edge) {
-  // Coherence edges are operator-backed even when their predicate is a
-  // structural business verb (e.g. `serves`), so they stay mitigable.
-  if (edge?.mechanism === 'coherence') return true
   if (edge?.edge_class === 'structural') return false
   if (edge?.predicate && STRUCTURAL_PREDICATES.has(edge.predicate)) return false
   return Boolean(
@@ -26,10 +23,15 @@ export function isEpistemicEdge(edge) {
 }
 
 // `/v1/relations/mitigate` accepts mechanism Literal["IMPL", "NAND", "coherence"]
-// only. An absent mechanism defaults to IMPL, matching the request model's default.
+// only. Coherence operators remain mitigable even when their predicate is
+// classified structural for visualization (`serves`, `decomposesInto`,
+// `dependsOn`, etc.); IMPL/NAND/absent-mechanism edges still require
+// `isEpistemicEdge(edge)`.
 export function isMitigableEdge(edge) {
   const mechanism = edge?.mechanism
-  return mechanism == null || mechanism === 'IMPL' || mechanism === 'NAND' || mechanism === 'coherence'
+  if (mechanism === 'coherence') return true
+  if (!isEpistemicEdge(edge)) return false
+  return mechanism == null || mechanism === 'IMPL' || mechanism === 'NAND'
 }
 
 function edgeKeyOf(edge, idx = 0) {
@@ -227,7 +229,6 @@ export function SpatialEdges({
             const label = pillTextForEdge(edge, compactPills)
             const showPlus =
               canWrite
-              && isEpistemicEdge(edge)
               && isMitigableEdge(edge)
               && typeof onMitigateEdge === 'function'
 
@@ -344,7 +345,7 @@ export function SpatialEdges({
       <div className="sm-edge-list">
         {rendered.map((item) => {
           const label = displayPredicateLabel(item.edge)
-          const showMitigate = canWrite && isEpistemicEdge(item.edge) && isMitigableEdge(item.edge) && typeof onMitigateEdge === 'function'
+          const showMitigate = canWrite && isMitigableEdge(item.edge) && typeof onMitigateEdge === 'function'
           return (
             <span key={item.key} className={`sm-edge-pill-inline ${item.kind}`}>
               <span>{label}</span>

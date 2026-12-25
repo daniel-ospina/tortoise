@@ -655,6 +655,14 @@ def resolve_or_create_operator(sdk, proj, op_type: str, source_id: str,
                         "bridge is created")
     op = sdk._create_operator(op_type, source_id, [target_id], label=label,
                              **(create_kwargs or {}))
+    mismatch_warnings = [
+        str(w.get("message") or w.get("code"))
+        for w in (op.get("warnings") or ())
+        if isinstance(w, dict) and w.get("code") == "mechanism_mismatch"
+    ]
+    if mismatch_warnings:
+        mismatch_note = " ".join(mismatch_warnings)
+        note = f"{note} {mismatch_note}" if note else mismatch_note
     cache[key] = op["id"]
     return op["id"], False, note
 

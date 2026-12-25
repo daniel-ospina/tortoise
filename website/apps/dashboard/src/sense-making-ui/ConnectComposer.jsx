@@ -297,7 +297,12 @@ export function ConnectComposer({
         magnitude: selectedCand.magnitude || 'moderate',
         credibility: credibility || undefined,
       }
-      if (resolvedMechanism === 'coherence' && rawLabel) {
+      if (targetEdge?.operator_id) {
+        payload.operator_id = targetEdge.operator_id
+        if (targetEdge?.label != null) {
+          payload.label = targetEdge.label
+        }
+      } else if (resolvedMechanism === 'coherence' && rawLabel) {
         payload.label = rawLabel
       }
       await onMitigate(payload)
