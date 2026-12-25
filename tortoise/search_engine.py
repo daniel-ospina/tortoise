@@ -6,6 +6,8 @@ Phase 0 (#7748): Foundation — FalkorDB indexes, RRF fusion, degradation chain,
 from __future__ import annotations  # noqa: I001
 
 import contextlib
+import contextvars
+import functools
 import logging
 import math
 import os
@@ -209,6 +211,10 @@ class _CircuitBreaker:
     State machine: CLOSED → (fail_threshold failures) → OPEN →
     (cooldown_seconds elapsed) → HALF_OPEN → (probe success) → CLOSED
     or (probe failure) → OPEN. At most one HALF_OPEN probe is in flight.
+
+    A failure from an abandoned leg whose caller tore its handle transport
+    down is not backend evidence (#15148); a late failure on a live handle
+    still counts, so a wedged backend can still trip the breaker.
     """
 
     __slots__ = ("fail_threshold", "cooldown_seconds", "_fails", "_open_until",  # noqa: RUF023
@@ -222,19 +228,33 @@ class _CircuitBreaker:
         self._probing = False
         self._lock = threading.Lock()
 
-    def allow(self) -> bool:
-        """True if a query may run: CLOSED, or the single HALF_OPEN probe."""
+    def _allow_with_probe(self) -> tuple[bool, bool]:
+        """(allowed, is_half_open_probe) — the one implementation of allow()."""
         with self._lock:
             if self._open_until == 0.0:
-                return True  # CLOSED
+                return True, False  # CLOSED
             now = time.monotonic()
             if now < self._open_until:
-                return False  # OPEN
+                return False, False  # OPEN
             # Cooldown expired → HALF_OPEN; exactly one caller probes.
             if self._probing:
-                return False
+                return False, False
             self._probing = True
-            return True
+            return True, True
+
+    def allow(self) -> bool:
+        """True if a query may run: CLOSED, or the single HALF_OPEN probe."""
+        return self._allow_with_probe()[0]
+
+    def release_probe(self) -> None:
+        """Return a HALF_OPEN probe permit without recording an outcome.
+
+        A read that abandons its probe never records a success or failure; if
+        the permit were not released `_probing` would stay True forever and
+        latch the breaker shut (#15148).
+        """
+        with self._lock:
+            self._probing = False
 
     def is_open(self) -> bool:
         """True if the breaker is currently OPEN (read-only status check)."""
@@ -288,13 +308,115 @@ def reset_circuit_breakers() -> None:
 
 def _breaker_allow(name: str) -> bool:
     """True if the strategy may run (breaker CLOSED or the single HALF_OPEN
-    probe)."""
-    return _breaker(name).allow()
+    probe). A granted HALF_OPEN permit is recorded on the leg's abandonment
+    token so an abandoned probe can return it (#15148)."""
+    allowed, is_probe = _breaker(name)._allow_with_probe()
+    if is_probe:
+        token = _LEG_ABANDONMENT.get()
+        if token is not None:
+            token.note_probe(name)
+    return allowed
+
+
+def _handle_torn_down(graph) -> bool:
+    """Structured caller-teardown signal from the graph handle (#15148).
+
+    Never exception text: a projection whose ``close()`` removed its transport
+    reports it; a shared host pool outlives the projection and reports false.
+    """
+    for candidate in (graph, getattr(graph, "_proj", None)):
+        if candidate is None:
+            continue
+        probe = getattr(candidate, "transport_closed", None)
+        if callable(probe):
+            return bool(probe())
+    return False
+
+
+class _LegAbandonment:
+    """Structured abandonment signal for ONE retrieval leg of ONE read.
+
+    Set by the consumer (``degradation_chain`` / ``_leg_executor``) when it
+    declines the leg's outcome. A granted HALF_OPEN probe permit is returned at
+    abandonment so a discarded probe cannot latch the breaker shut.
+    """
+
+    __slots__ = ("_abandoned", "_graph", "_lock", "_probes")
+
+    def __init__(self, graph=None) -> None:
+        self._lock = threading.Lock()
+        self._abandoned = False
+        self._graph = graph
+        self._probes: set[str] = set()
+
+    def note_probe(self, name: str) -> None:
+        with self._lock:
+            self._probes.add(name)
+            abandoned = self._abandoned
+        if abandoned and self.handle_torn_down():
+            self.release_probes()
+
+    def release_probes(self) -> None:
+        """Return any HALF_OPEN permits this leg holds (no outcome recorded)."""
+        with self._lock:
+            probes = tuple(self._probes)
+            self._probes.clear()
+        for name in probes:
+            _breaker(name).release_probe()
+
+    def abandon(self) -> None:
+        with self._lock:
+            if self._abandoned:
+                return
+            self._abandoned = True
+        # A live-handle probe is still in flight; its outcome will be recorded
+        # and must keep the single-probe contract. Only a torn-down handle's
+        # outcome is discarded, so only that permit is returned here.
+        if self.handle_torn_down():
+            self.release_probes()
+
+    def is_abandoned(self) -> bool:
+        with self._lock:
+            return self._abandoned
+
+    def handle_torn_down(self) -> bool:
+        return _handle_torn_down(self._graph)
+
+
+_LEG_ABANDONMENT: contextvars.ContextVar[_LegAbandonment | None] = (
+    contextvars.ContextVar("tortoise_leg_abandonment", default=None))
+
+
+def _bind_leg_abandonment(token: _LegAbandonment, fn):
+    """Run ``fn`` in the worker thread under its leg's abandonment token."""
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        reset = _LEG_ABANDONMENT.set(token)
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            _LEG_ABANDONMENT.reset(reset)
+
+    return wrapper
 
 
 def _breaker_record(name: str, success: bool) -> None:
     """Record an outcome. Success closes the breaker; failure counts toward
-    tripping (a HALF_OPEN probe that fails re-opens immediately)."""
+    tripping (a HALF_OPEN probe that fails re-opens immediately).
+
+    A failure from an abandoned leg whose caller tore the handle's transport
+    down (#15148) is not backend evidence: it must not poison the shared breaker
+    for every tenant. A failure from a leg whose handle is still live — a
+    genuinely wedged backend timing out after the read deadline — still counts,
+    preserving the wedged-DB protection.
+    """
+    token = _LEG_ABANDONMENT.get()
+    if (token is not None and not success and token.is_abandoned()
+            and token.handle_torn_down()):
+        logger.debug(
+            "ignoring %s breaker failure from a teardown-abandoned leg", name)
+        token.release_probes()
+        return
     b = _breaker(name)
     if success:
         b.record_success()
@@ -6105,7 +6227,8 @@ def rrf_fusion(
 # ── Degradation chain ────────────────────────────────────────────────────────
 
 @contextlib.contextmanager
-def _leg_executor(max_workers: int, futures: dict):
+def _leg_executor(max_workers: int, futures: dict,
+                  abandonment: dict[str, _LegAbandonment] | None = None):
     """A retrieval-leg executor that does NOT join a worker this call already
     declined to wait for (#10893).
 
@@ -6187,6 +6310,11 @@ def _leg_executor(max_workers: int, futures: dict):
         # still going". An empty or complete set takes the ordinary join.
         wait = all(f.done() for f in futures)
         if not wait:
+            # #15148: mark the leg tokens abandoned BEFORE returning, so any
+            # teardown-induced failure the worker raises after the read moved
+            # on cannot move the process-global breaker.
+            for token in (abandonment or {}).values():
+                token.abandon()
             # Nobody will read these futures again. Attach a consumer to the
             # ones still RUNNING — a done future needs none (and would invoke
             # the callback inline right here) — so a straggler that outlives
@@ -6197,7 +6325,8 @@ def _leg_executor(max_workers: int, futures: dict):
         executor.shutdown(wait=wait)
 
 
-def _seal_uncollected(futures: dict, results: dict, timed_out: set) -> None:
+def _seal_uncollected(futures: dict, results: dict, timed_out: set,
+                      abandonment: dict[str, _LegAbandonment] | None = None) -> None:
     """Collect what finished, seal what did not — the ONE post-deadline rescan
     (#6851, #8450) used by BOTH failure arms of :func:`degradation_chain`.
 
@@ -6221,6 +6350,9 @@ def _seal_uncollected(futures: dict, results: dict, timed_out: set) -> None:
                 logger.warning("Strategy execution failed: %s — degraded", e)
         else:
             timed_out.add(strategy_name)
+            token = (abandonment or {}).get(strategy_name)
+            if token is not None:
+                token.abandon()
             f.cancel()
 
 
@@ -6384,8 +6516,16 @@ def degradation_chain(
     if trace_active:
         for _name in ("fts", "vector", "structural"):
             private[_name] = []
+    #: #15148: one abandonment token per submitted leg. Set when the collector
+    #: declines the leg; _breaker_record ignores an abandoned leg's outcome.
+    abandonment: dict[str, _LegAbandonment] = {}
 
-    with _leg_executor(3, futures) as executor:
+    def _abandonable(name: str, runner):
+        token = _LegAbandonment(graph)
+        abandonment[name] = token
+        return _bind_leg_abandonment(token, runner)
+
+    with _leg_executor(3, futures, abandonment) as executor:
         # Submit all enabled strategies in parallel
         runner_timeout = int(elevated_timeout_ms or VECTOR_LEG_BUDGET_MS)
         # R3 (#1542) D4: the per-strategy private list is passed ONLY when
@@ -6418,7 +6558,7 @@ def degradation_chain(
                 _fts_kwargs["pg_text"] = pg_text
             futures[executor.submit(
                 bind_metering_context(_retrieval_metering.bind_worker_context(
-                    run_fts_query)), graph, query,
+                    _abandonable("fts", run_fts_query))), graph, query,
                 entity_type=entity_type, limit=limit,
                 timeout_ms=runner_timeout, excluded_statuses=excluded_statuses,
                 keep_numeric=keep_numeric,
@@ -6451,7 +6591,7 @@ def degradation_chain(
                 _vec_kwargs["vector_indexed_labels"] = vector_indexed_labels
             futures[executor.submit(
                 bind_metering_context(_retrieval_metering.bind_worker_context(
-                    run_vector_query)), graph, query_vec,
+                    _abandonable("vector", run_vector_query))), graph, query_vec,
                 limit=limit, is_embedded=is_embedded,
                 entity_type=entity_type, timeout_ms=runner_timeout,
                 vector_index_api=vector_index_api, excluded_statuses=excluded_statuses,
@@ -6466,7 +6606,7 @@ def degradation_chain(
                 _struct_kwargs["kind_concept_ids"] = tuple(kind_concept_ids)
             futures[executor.submit(
                 bind_metering_context(_retrieval_metering.bind_worker_context(
-                    run_structural_query)), graph, kind,
+                    _abandonable("structural", run_structural_query))), graph, kind,
                 entity_type=entity_type, limit=limit,
                 timeout_ms=runner_timeout, excluded_statuses=excluded_statuses,
                 **_struct_kwargs,
@@ -6535,7 +6675,7 @@ def degradation_chain(
             # therefore bounds the READ's wall clock and not merely its
             # patience (#11691's own rule, one level up: the fallback is
             # bounded by the read rather than by itself).
-            _seal_uncollected(futures, results, timed_out)
+            _seal_uncollected(futures, results, timed_out, abandonment)
         except Exception as e:
             # #8450: now the LAST RESORT only — a leg that raises is absorbed
             # per-future above, so reaching here means the COLLECTOR itself
@@ -6549,7 +6689,7 @@ def degradation_chain(
             # arm seals its own unfinished legs as ``timeout`` instead: #8450's
             # "never absent" rule now holds on both arms.
             logger.warning("Strategy execution failed: %s — degraded", e)
-            _seal_uncollected(futures, results, timed_out)
+            _seal_uncollected(futures, results, timed_out, abandonment)
 
         # R3 (#1542) D4: merge the private lists in FIXED order (fts, vector,
         # structural) — as_completed yields in COMPLETION order, so the merge

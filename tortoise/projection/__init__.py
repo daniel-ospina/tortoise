@@ -27358,6 +27358,17 @@ class FalkorProjection(
         ).result_set
         return rows[0][0] if rows else 0
 
+    def transport_closed(self) -> bool:
+        """True when caller teardown closed this handle's transport (#15148).
+
+        ``close()`` always marks the projection closed, but a shared host
+        client's pool is process-wide and outlives the projection (#10893):
+        that close removes no transport, so a late query outcome there is
+        still backend health evidence.
+        """
+        return bool(getattr(self, "_closed", False)) and not bool(
+            getattr(self, "_db_shared", False))
+
     def close(self) -> None:
         """Close the underlying DB connection idempotently.
 
