@@ -1516,3 +1516,257 @@ def test_r6_p2_4_and_5_unwritable_semantics_creation_and_mutation_parity(tmp_pat
         ) == "op-re-big"
     finally:
         inst.close()
+
+
+def test_r7_p2_1_same_file_forward_revision_does_not_survive_rebuild(tmp_path):
+    import json
+
+    from tortoise.consistency import check_consistency
+    from tortoise.projection import fold
+
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    log_file = log_dir / "events.jsonl"
+    inst = TortoiseSDK(
+        db_path=str(tmp_path / "r7p21.db"),
+        namespace="ns-17125-r7p21",
+        event_log_path=str(log_file),
+    )
+    try:
+        events = [
+            {"type": "PointRevised", "id": "p-fwd", "semantics": "hasPart"},
+            {
+                "type": "PointAdded",
+                "point": {
+                    "id": "p-fwd",
+                    "content": "p",
+                    "status": "live",
+                    "pointKind": "statement",
+                },
+            },
+        ]
+        log_file.write_text(
+            "".join(json.dumps(ev) + "\n" for ev in events),
+            encoding="utf-8",
+        )
+        folded = fold(events)
+        inst._get_proj()._rebuild_all_replay(str(log_dir), confirm_destructive=True)
+        proj = inst._get_proj()
+        got = proj.g.ro_query(
+            "MATCH (n:Point {id:'p-fwd'}) RETURN n.semantics",
+        ).result_set[0][0]
+        assert got is None
+        assert "semantics" not in folded["p-fwd"]
+        assert check_consistency(str(log_file), proj)["ok"] is True
+    finally:
+        inst.close()
+
+
+def test_r7_p2_2_cross_file_entity_mutated_and_point_revised_semantics_parity(tmp_path):
+    import json
+
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    a_events = [
+        {"type": "EntityMutated", "label": "Point", "id": "p1", "op": "revise", "state": {"semantics": "hasPart"}},
+        {"type": "PointRevised", "id": "p2", "semantics": "hasPart"},
+        {"type": "EntityMutated", "label": "Point", "id": "p3", "op": "revise", "state": {"semantics": None}},
+        {"type": "PointRevised", "id": "p4", "semantics": None},
+    ]
+    b_events = [
+        {"type": "PointAdded", "point": {"id": "p1", "content": "p1", "status": "live", "pointKind": "statement", "semantics": "dependsOn"}},
+        {"type": "PointAdded", "point": {"id": "p2", "content": "p2", "status": "live", "pointKind": "statement", "semantics": "dependsOn"}},
+        {"type": "PointAdded", "point": {"id": "p3", "content": "p3", "status": "live", "pointKind": "statement", "semantics": "dependsOn"}},
+        {"type": "PointAdded", "point": {"id": "p4", "content": "p4", "status": "live", "pointKind": "statement", "semantics": "dependsOn"}},
+    ]
+    (log_dir / "a.jsonl").write_text("".join(json.dumps(ev) + "\n" for ev in a_events), encoding="utf-8")
+    (log_dir / "b.jsonl").write_text("".join(json.dumps(ev) + "\n" for ev in b_events), encoding="utf-8")
+
+    inst = TortoiseSDK(
+        db_path=str(tmp_path / "r7p22.db"),
+        namespace="ns-17125-r7p22",
+        event_log_path=str(log_dir / "a.jsonl"),
+    )
+    try:
+        inst._get_proj()._rebuild_all_replay(str(log_dir), confirm_destructive=True)
+        g = inst._get_proj().g
+        expected = {"p1": "hasPart", "p2": "hasPart", "p3": None, "p4": None}
+        for pid, exp in expected.items():
+            got = g.ro_query(
+                "MATCH (n:Point {id:$pid}) RETURN n.semantics", params={"pid": pid},
+            ).result_set[0][0]
+            assert got == exp, (pid, got, exp)
+    finally:
+        inst.close()
+
+
+def test_r7_p2_3_consistency_catches_corrupted_list_semantics(tmp_path):
+    import json
+
+    from tortoise.consistency import check_consistency
+
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    log_file = log_dir / "events.jsonl"
+    events = [
+        {"type": "PointAdded", "point": {"id": "pl1", "content": "pl1", "status": "live", "pointKind": "statement"}},
+        {"type": "PointRevised", "id": "pl1", "semantics": ["hasPart"]},
+        {"type": "PointAdded", "point": {"id": "pl2", "content": "pl2", "status": "live", "pointKind": "statement"}},
+        {"type": "EntityMutated", "label": "Point", "id": "pl2", "op": "revise", "state": {"semantics": ["hasPart"]}},
+    ]
+    log_file.write_text("".join(json.dumps(ev) + "\n" for ev in events), encoding="utf-8")
+
+    inst = TortoiseSDK(
+        db_path=str(tmp_path / "r7p23.db"),
+        namespace="ns-17125-r7p23",
+        event_log_path=str(log_file),
+    )
+    try:
+        inst._get_proj()._rebuild_all_replay(str(log_dir), confirm_destructive=True)
+        proj = inst._get_proj()
+        g = proj.g
+        for pid in ("pl1", "pl2"):
+            assert g.ro_query(
+                "MATCH (n:Point {id:$pid}) RETURN n.semantics", params={"pid": pid},
+            ).result_set == [[["hasPart"]]]
+        assert check_consistency(str(log_file), proj)["ok"] is True
+
+        g.query("MATCH (n:Point) WHERE n.id IN ['pl1', 'pl2'] SET n.semantics = 'dependsOn'")
+        res = check_consistency(str(log_file), proj)
+        assert res["ok"] is False
+        by_id = {row["id"]: row["fields"] for row in res["divergent_points"]}
+        assert "semantics" in by_id["pl1"]
+        assert "semantics" in by_id["pl2"]
+    finally:
+        inst.close()
+
+
+def test_r7_p2_4_record_projection_operator_annotated_short_aliases_and_precedence():
+    from tortoise import record_projection as rp
+
+    short_only = {"type": "OperatorAnnotated", "ts": "2026-12-25T00:00:00+00:00", "id": "op-1", "bias": 0.5}
+    stmts = rp.mutations_for(short_only, org_id="org-1", graph_id="g-1")
+    assert any("annotator_bias" in st.sql and 0.5 in st.params for st in stmts)
+
+    both = {
+        "type": "OperatorAnnotated",
+        "ts": "2026-12-25T00:00:01+00:00",
+        "id": "op-2",
+        "annotator_bias": 0.9,
+        "bias": 0.5,
+        "semantics": "hasPart",
+        "annotator_confidence": 0.8,
+        "status": "retracted",
+    }
+    plan = rp.replay_plan([short_only, both], org_id="org-1", graph_id="g-1")
+    point_stmts = [st for st in plan if not st.sql.startswith("INSERT INTO public.journal_event ")]
+    assert len(point_stmts) == 2
+    assert "annotator_bias" in point_stmts[0].sql and 0.5 in point_stmts[0].params
+    assert "annotator_bias" in point_stmts[1].sql and 0.9 in point_stmts[1].params
+    assert 0.5 not in point_stmts[1].params
+    rendered_both = f"{point_stmts[1].sql} {point_stmts[1].params!r}"
+    assert "semantics" not in rendered_both
+    assert "annotator_confidence" not in rendered_both
+    assert "retracted" not in rendered_both
+
+
+def test_r7_p2_5_record_projection_point_semantics_snapshot_and_patch_parity():
+    import json
+
+    from tortoise import record_projection as rp
+
+    bad_snapshot_values = (2**70, "x\u0000", "\ud800", ["hasPart"], None, {"a": 1})
+    for ev_type in ("OperatorAdded", "PointAdded", "OperatorPromoted"):
+        for idx, bad_val in enumerate(bad_snapshot_values):
+            rec = {
+                "type": ev_type,
+                "ts": "2026-12-25T00:00:00+00:00",
+                "point": {
+                    "id": f"{ev_type}-{idx}",
+                    "content": "c",
+                    "status": "live",
+                    "pointKind": "statement",
+                    "semantics": bad_val,
+                },
+            }
+            stmts = rp.mutations_for(rec, org_id="org-1", graph_id="g-1")
+            point_inserts = [st for st in stmts if st.sql.startswith("INSERT INTO public.point ")]
+            assert point_inserts, ev_type
+            for st in point_inserts:
+                props_json = json.loads(st.params[-1])
+                assert "semantics" not in props_json, (ev_type, bad_val, props_json)
+
+    valid_snap = rp.mutations_for(
+        {
+            "type": "OperatorAdded",
+            "ts": "2026-12-25T00:00:00+00:00",
+            "point": {
+                "id": "op-valid",
+                "content": "c",
+                "status": "live",
+                "pointKind": "operator",
+                "semantics": "dependsOn",
+            },
+        },
+        org_id="org-1",
+        graph_id="g-1",
+    )
+    valid_props = json.loads(
+        next(st for st in valid_snap if st.sql.startswith("INSERT INTO public.point ")).params[-1]
+    )
+    assert valid_props["semantics"] == "dependsOn"
+
+    for ev_type in ("PointRevised", "EntityMutated"):
+        for val, exp in ((2**70, None), ("x\u0000", None), ("hasPart", "hasPart"), (["hasPart"], ["hasPart"])):
+            rec = (
+                {"type": ev_type, "ts": "2026-12-25T00:00:00+00:00", "id": "p-patch", "semantics": val}
+                if ev_type == "PointRevised"
+                else {
+                    "type": ev_type,
+                    "ts": "2026-12-25T00:00:00+00:00",
+                    "label": "Point",
+                    "id": "p-patch",
+                    "op": "revise",
+                    "state": {"semantics": val},
+                }
+            )
+            stmts = rp.mutations_for(rec, org_id="org-1", graph_id="g-1")
+            upd = next(st for st in stmts if st.sql.startswith("UPDATE public.point "))
+            if exp is None:
+                assert "props - 'semantics'" in upd.sql or json.loads(upd.params[-4]).get("semantics") is None, (ev_type, val, upd)
+            else:
+                assert json.loads(upd.params[-4])["semantics"] == exp, (ev_type, val, upd)
+
+
+def test_r7_p2_6_relation_candidates_respects_canonical_semantics_over_label(sdk):
+    from tortoise.relation_candidates import _existing_pair_state, legal_relation_candidates
+
+    g = sdk._get_proj().g
+
+    a = sdk.create_entity("object", "Goal A R7P26", objectKind="core:goal", status="live")["node"]["id"]
+    b = sdk.create_entity("object", "Goal B R7P26", objectKind="core:goal", status="live")["node"]["id"]
+    op_id = sdk.link_entities("dependsOn", b, a)["id"]
+    g.query("MATCH (op:Point {id:$oid}) SET op.label = 'serves'", params={"oid": op_id})
+    assert _existing_pair_state(g, a, b) == ("coherence", False, False)
+    cands = legal_relation_candidates(sdk, a, b)
+    cand_preds = {c["predicate"] for c in (*cands["primary"], *cands["more"])}
+    assert "dependsOn" in cand_preds
+
+    # Malformed semantics never falls back to label="serves".
+    g.query("MATCH (op:Point {id:$oid}) SET op.semantics = 42", params={"oid": op_id})
+    assert _existing_pair_state(g, a, b) == ("coherence", False, False)
+
+    # Padded canonical semantics=" serves " with custom label DOES suppress dependsOn.
+    g.query("MATCH (op:Point {id:$oid}) SET op.label = 'customRel', op.semantics = ' serves '", params={"oid": op_id})
+    assert _existing_pair_state(g, a, b) == ("coherence", True, False)
+    cands_suppressed = legal_relation_candidates(sdk, a, b)
+    suppressed_preds = {c["predicate"] for c in (*cands_suppressed["primary"], *cands_suppressed["more"])}
+    assert "dependsOn" not in suppressed_preds
+
+    # Padded neutral direction " - " neither registers mechanism nor suppresses dependsOn.
+    g.query("MATCH (op:Point {id:$oid}) SET op.direction = ' - '", params={"oid": op_id})
+    assert _existing_pair_state(g, a, b) == (None, False, False)
+
+    # Legacy absent semantics with label="serves" and active direction still suppresses.
+    g.query("MATCH (op:Point {id:$oid}) SET op.label = 'serves', op.semantics = NULL, op.direction = '->'", params={"oid": op_id})
+    assert _existing_pair_state(g, a, b) == ("coherence", True, False)

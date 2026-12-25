@@ -13,7 +13,12 @@ from typing import Any
 
 from . import llm_choice, s2_decision_seam
 from .decision_lifecycle import names_a_decision
-from .live import _terminal_excluded, direction_flows
+from .live import (
+    _terminal_excluded,
+    direction_flows,
+    is_neutral_direction,
+    operator_semantics_matches,
+)
 from .pack_registry import CORE_ALIASED_KINDS, bare_edge_refusal
 from .relation_guards import (
     PLAN_AMBIGUOUS,
@@ -226,12 +231,12 @@ def _existing_pair_state(
         "WHERE ((coalesce(a.id, a.eventId, a.url) = $aid AND coalesce(b.id, b.eventId, b.url) = $bid) "
         "    OR (coalesce(a.id, a.eventId, a.url) = $bid AND coalesce(b.id, b.eventId, b.url) = $aid)) "
         f"AND {_terminal_excluded('op.status')} "
-        "AND coalesce(op.direction, '->') <> '-' "
         "RETURN DISTINCT op.id, coalesce(op.op_type, 'IMPL'), coalesce(op.direction, '->')",
         params={"aid": from_id, "bid": to_id},
     ).result_set
     if visibility is not None:
         op_rows = [r for r in op_rows if r and _admit_node(visibility, r[0])]
+    op_rows = [r for r in op_rows if r and not is_neutral_direction(r[2])]
     if op_rows:
         op_ids = [r[0] for r in op_rows if r and r[0]]
         input_rows = g.ro_query(
@@ -273,67 +278,72 @@ def _existing_pair_state(
             "WHERE (coalesce(a.id, a.eventId, a.url) = $aid AND coalesce(b.id, b.eventId, b.url) = $bid) "
             "AND coalesce(a.is_operator, false) = false "
             "AND coalesce(b.is_operator, false) = false "
-            "AND coalesce(r.direction, '->') <> '-' "
-            "RETURN type(r) AS mech LIMIT 1",
+            "RETURN type(r) AS mech, r.direction",
             params={"aid": from_id, "bid": to_id},
         ).result_set
-        if dir_rows and dir_rows[0] and dir_rows[0][0]:
-            existing_mech = str(dir_rows[0][0])
+        for row in dir_rows:
+            if row and row[0] and not is_neutral_direction(row[1]):
+                existing_mech = str(row[0])
+                break
 
-    serves_b_to_a = bool(
-        g.ro_query(
+    def _row_is_serves(row: Any) -> bool:
+        if not row or not _admit_node(visibility, row[0]):
+            return False
+        if is_neutral_direction(row[3]):
+            return False
+        return operator_semantics_matches(
+            row[1],
+            wanted="serves",
+            stored_label=row[2],
+            fallback_labels=("serves",),
+        )
+
+    serves_b_to_a = any(
+        row and not is_neutral_direction(row[0])
+        for row in g.ro_query(
             "MATCH (src)-[r]->(dst) "
             "WHERE (type(r) = 'serves' OR r.label = 'serves') "
-            "AND coalesce(r.direction, '->') <> '-' "
             "AND coalesce(dst.id, dst.eventId, dst.url) = $aid "
             "AND coalesce(src.id, src.eventId, src.url) = $bid "
-            "RETURN 1 LIMIT 1",
+            "RETURN r.direction",
             params={"aid": from_id, "bid": to_id},
         ).result_set
     )
     if not serves_b_to_a:
         _sb_ops = g.ro_query(
             "MATCH (src)-[:INPUT {idx: 0}]->(op:Point {is_operator: true})-[r]->(dst) "
-            "WHERE (op.label = 'serves' OR op.semantics = 'serves') "
-            "AND type(r) IN ['IMPL', 'coherence'] "
+            "WHERE type(r) IN ['IMPL', 'coherence'] "
             "AND r.idx > 0 "
             f"AND {_terminal_excluded('op.status')} "
-            "AND coalesce(op.direction, '->') <> '-' "
             "AND coalesce(dst.id, dst.eventId, dst.url) = $aid "
             "AND coalesce(src.id, src.eventId, src.url) = $bid "
-            "RETURN DISTINCT op.id",
+            "RETURN DISTINCT op.id, op.semantics, op.label, op.direction",
             params={"aid": from_id, "bid": to_id},
         ).result_set
-        if visibility is not None:
-            _sb_ops = [r for r in _sb_ops if r and _admit_node(visibility, r[0])]
-        serves_b_to_a = bool(_sb_ops)
-    serves_a_to_b = bool(
-        g.ro_query(
+        serves_b_to_a = any(_row_is_serves(r) for r in _sb_ops)
+    serves_a_to_b = any(
+        row and not is_neutral_direction(row[0])
+        for row in g.ro_query(
             "MATCH (src)-[r]->(dst) "
             "WHERE (type(r) = 'serves' OR r.label = 'serves') "
-            "AND coalesce(r.direction, '->') <> '-' "
             "AND coalesce(src.id, src.eventId, src.url) = $aid "
             "AND coalesce(dst.id, dst.eventId, dst.url) = $bid "
-            "RETURN 1 LIMIT 1",
+            "RETURN r.direction",
             params={"aid": from_id, "bid": to_id},
         ).result_set
     )
     if not serves_a_to_b:
         _sa_ops = g.ro_query(
             "MATCH (src)-[:INPUT {idx: 0}]->(op:Point {is_operator: true})-[r]->(dst) "
-            "WHERE (op.label = 'serves' OR op.semantics = 'serves') "
-            "AND type(r) IN ['IMPL', 'coherence'] "
+            "WHERE type(r) IN ['IMPL', 'coherence'] "
             "AND r.idx > 0 "
             f"AND {_terminal_excluded('op.status')} "
-            "AND coalesce(op.direction, '->') <> '-' "
             "AND coalesce(src.id, src.eventId, src.url) = $aid "
             "AND coalesce(dst.id, dst.eventId, dst.url) = $bid "
-            "RETURN DISTINCT op.id",
+            "RETURN DISTINCT op.id, op.semantics, op.label, op.direction",
             params={"aid": from_id, "bid": to_id},
         ).result_set
-        if visibility is not None:
-            _sa_ops = [r for r in _sa_ops if r and _admit_node(visibility, r[0])]
-        serves_a_to_b = bool(_sa_ops)
+        serves_a_to_b = any(_row_is_serves(r) for r in _sa_ops)
     return existing_mech, serves_b_to_a, serves_a_to_b
 
 

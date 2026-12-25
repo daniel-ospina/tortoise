@@ -18779,13 +18779,19 @@ class FalkorProjection(
                     if (write := last_prov_write_by_source.get((key, field), -1)) > seq}
 
         def semantics_superseded(rid: str, seq: int) -> bool:
-            ann_anchor = last_ann_drop_seq.get(("Point", rid))
-            if ann_anchor is not None and seq <= ann_anchor:
-                return True
+            identity = ("Point", rid)
             src = event_source[seq]
+            first = first_journal_point.get(rid, first_materialized.get(identity))
+            if first is not None and seq < first and event_source[first] == src:
+                return True
+            if seq <= last_ann_drop_seq.get(identity, -1):
+                creates, deletes = epistemic_existence.get(identity, ((), ()))
+                if (_hard_delete_suppresses(hard_delete_seqs, rid, "Point", seq)
+                        or _existence_state(creates, deletes, seq) != _EXISTENCE_EXISTS):
+                    return True
             if src is None:
                 return False
-            key = (("Point", rid), src)
+            key = (identity, src)
             return (
                 last_recreate_seq_by_source.get(key, -1) > seq
                 or last_semantics_write_by_source.get(key, -1) > seq
@@ -19140,6 +19146,7 @@ class FalkorProjection(
                 # superseded live never removed the node, so it must not exempt
                 # a later supersede miss.
                 skip_id = False
+                _em_cross_file_semantics = False
                 if ev.get("op") in _ENTITY_MUTATION_STATE_OPS and isinstance(rid, str):
                     # #3585 (P1-1): a state op whose target the journal
                     # materializes only LATER is a forward reference — the
@@ -19148,9 +19155,21 @@ class FalkorProjection(
                     # recreate anchor above already covers a hoisted Point/
                     # Operator creation; this covers a promote-materialized
                     # Point (#2256) and the inline-created non-Point labels.
+                    _em_first = first_materialized.get((_del_label, rid)) if _del_label is not None else None
+                    _em_cross_file_semantics = (
+                        _del_label == "Point"
+                        and _em_first is not None
+                        and seq < _em_first
+                        and event_source[_em_first] != event_source[seq]
+                        and isinstance(ev.get("state"), dict)
+                        and "semantics" in ev["state"]
+                        and not semantics_superseded(rid, seq)
+                    )
                     if _journal_forward_reference(
                             first_materialized, seq, ev.get("label"), rid):
-                        continue
+                        if not _em_cross_file_semantics:
+                            continue
+                        ev = {**ev, "state": {"semantics": ev["state"]["semantics"]}}
                     if ev.get("label") == "Point" and isinstance(ev.get("state"), dict):
                         patch, inferred, skip_id = replay_kind_fields(
                             rid, seq, ev["state"], ev.get("_skos_inferred"), state_patch=True)
@@ -19176,7 +19195,10 @@ class FalkorProjection(
                         _state_folds.setdefault((ev.get("label"), rid), []).append(
                             (seq, restamp))
                 matched = self._fold_entity_mutation(
-                    ev, journal_first_materialized=first_materialized,
+                    ev,
+                    journal_first_materialized=(
+                        None if _em_cross_file_semantics else first_materialized
+                    ),
                     journal_seq=seq, skip_kind_resolution=skip_id)
                 if matched == 0 and ev.get("op") == "delete":
                     # Fold-miss signal (the journal claims a delete whose

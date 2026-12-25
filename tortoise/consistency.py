@@ -931,6 +931,10 @@ def _uncarried(journal_by_id: dict) -> dict[str, dict[str, str]]:
                 found[k] = _UNCARRIED_JSON_RECORD_POPPED
                 continue
             elif isinstance(v, list) and k not in _POINT_LIST_PROPS:
+                if k == "semantics":
+                    if not _store_holds_prop_value(v):
+                        found[k] = _UNCARRIED_NON_PERSISTABLE
+                    continue
                 found[k] = _UNCARRIED_CONTENT_PROPS.get(k, _UNCARRIED_LIST)
             elif not _is_persistable_prop_value(v):
                 found[k] = _UNCARRIED_NON_PERSISTABLE

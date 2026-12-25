@@ -2031,9 +2031,15 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
                 "annotator_consistency",
                 "annotator_directness",
             }),
+            renames=(
+                ("annotator_bias", "bias"),
+                ("annotator_precision", "precision"),
+                ("annotator_consistency", "consistency"),
+                ("annotator_directness", "directness"),
+            ),
         ),
-        note="#3689 — the JSONL line carries the canonical `annotator_*` names; "
-             "the `:GraphEvent` payload's SHORT aliases never reach this door",
+        note="#3689 — allowlists canonical `annotator_*` dims and their "
+             "documented short aliases, with canonical names taking precedence",
     ),
     "PointRetracted": Mutation(
         NodePatch(Node("point", "Point", "id"), key_from="id",
@@ -4652,6 +4658,30 @@ def _merged_props(table: str, base: str, columns: Mapping, tail: Mapping) -> str
     return f"({base})" + "".join(f" - '{key}'" for key in stale) if stale else base
 
 
+def _point_semantics_storable(value: Any, *, allow_list: bool) -> bool:
+    """True when FalkorDB stores a Point ``semantics`` value verbatim."""
+    if isinstance(value, bool):
+        return True
+    if isinstance(value, int):
+        return -(1 << 63) <= value <= (1 << 63) - 1
+    if isinstance(value, float):
+        return math.isfinite(value)
+    if isinstance(value, str):
+        if "\x00" in value:
+            return False
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            return False
+        return True
+    if allow_list and isinstance(value, (list, tuple)):
+        return all(
+            item is not None and _point_semantics_storable(item, allow_list=True)
+            for item in value
+        )
+    return False
+
+
 def _split_properties(
     table: str,
     props: Mapping[str, Any],
@@ -4709,6 +4739,14 @@ def _split_properties(
         # beside a dropped `baseline_source` and violate
         # `chk_point_baseline_complete` / `chk_point_baseline_author_set`.
         props = _normalize_point_baseline(props)
+        if "semantics" in props:
+            _sem_v = props["semantics"]
+            if not patch:
+                if _sem_v is None or not _point_semantics_storable(_sem_v, allow_list=False):
+                    props = {k: v for k, v in props.items() if k != "semantics"}
+            else:
+                if _sem_v is None or not _point_semantics_storable(_sem_v, allow_list=True):
+                    props = {**props, "semantics": None}
     cols = columns[table]
     # Resolve aliases before snake() collapses them into the same column.
     # Leave the journal and any properties without a typed column untouched.
@@ -10798,6 +10836,8 @@ def _declared_mutations(
             if source_key in record:
                 if (record[source_key] is None
                         and source_key in effect.null_is_absent):
+                    continue
+                if effect.from_payload and column in props:
                     continue
                 props[column] = record[source_key]
         col_values, tail = _split_properties(node.table, props, columns=columns,
