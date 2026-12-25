@@ -7605,14 +7605,25 @@ def tortoise_list_graphs() -> list[str]:
                 rows = reachable_graph_rows(org_id)
             except Exception:
                 return []
-            if getattr(policy, "read_mode", "none") != "none":
-                accessible_rows = _mcp_auth._accessible_rows(
-                    rows, policy, writes=False)
-            else:
+            _rmode = getattr(policy, "read_mode", "none")
+            _wmode = getattr(policy, "write_mode", "none")
+            if _rmode == "none":
                 # A write-only grant (e.g. X-Tortoise-Read-Graphs: __none__ on
                 # a write-capable key) still discovers the graphs it can write.
                 accessible_rows = _mcp_auth._accessible_rows(
                     rows, policy, writes=True)
+            elif _wmode == "single":
+                # An explicit single write target is discoverable alongside the
+                # readable set (project write_graph B + read_graphs A).
+                accessible_rows = (
+                    _mcp_auth._accessible_rows(rows, policy, writes=False)
+                    + _mcp_auth._accessible_rows(rows, policy, writes=True)
+                )
+            else:
+                # A broad write grant must not widen read-driven discovery
+                # beyond the request's narrowed read grant.
+                accessible_rows = _mcp_auth._accessible_rows(
+                    rows, policy, writes=False)
             accessible = {
                 r.get("namespace")
                 for r in accessible_rows

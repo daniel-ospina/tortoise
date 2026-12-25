@@ -28679,6 +28679,13 @@ async def create_api_key(request: Request, response: Response, org: dict = Depen
     if org.get("key_id") is not None and org.get("delegation_depth") == 0:
         raise HTTPException(status_code=403,
                             detail="Minted keys cannot mint new keys")
+    if org.get("_project_narrowed"):
+        raise HTTPException(
+            status_code=403,
+            detail={"error_code": "PROJECT_NARROWED_MINT_REFUSED",
+                    "message": ("API key minting is not permitted while "
+                                "this request is project-narrowed.")},
+        )
     # #2297 POLICY A (owner decision 2026-09-05): owner/admin-gate the
     # SESSION lane of the mint. A member session previously minted deleg-NULL
     # owner-class keys here (full-access tt_ or scoped tk_ carrying escalation
@@ -29155,6 +29162,13 @@ async def rotate_api_key(key_id: str, request: Request, response: Response,
     # ── Caller gates (identical order to the siblings; before ANY lookup) ──
     _reject_minted_delegated_key(org, "rotate API keys")
     _require_keys_manage(org, "rotate API keys")
+    if org.get("_project_narrowed"):
+        raise HTTPException(
+            status_code=403,
+            detail={"error_code": "PROJECT_NARROWED_MINT_REFUSED",
+                    "message": ("API key rotation is not permitted while "
+                                "this request is project-narrowed.")},
+        )
     await _require_owner_admin_if_session(org)
 
     # ── Body: label + expiry ONLY (the replacement's class is inherited) ──
@@ -44605,11 +44619,20 @@ async def list_graphs(org_id: str, request: Request,
         org_id, user.get("user_id"), request)
     if _narrowed.get("_project_narrowed"):
         _narrow_policy = _effective_policy_for_org(_narrowed)
-        if getattr(_narrow_policy, "read_mode", "none") != "all":
-            from tortoise.key_permissions import can_read_graph
-            graphs = [g for g in graphs
-                      if can_read_graph(_narrow_policy,
-                                        _mcp_auth._row_real_id(g))]
+        from tortoise.key_permissions import can_read_graph, can_write_graph
+        _rmode = getattr(_narrow_policy, "read_mode", "none")
+        _wmode = getattr(_narrow_policy, "write_mode", "none")
+
+        def _discoverable(g: dict) -> bool:
+            rid = _mcp_auth._row_real_id(g)
+            if _rmode == "all":
+                return True
+            if _rmode == "selected" and can_read_graph(_narrow_policy, rid):
+                return True
+            return ((_rmode == "none" or _wmode == "single")
+                    and can_write_graph(_narrow_policy, rid))
+
+        graphs = [g for g in graphs if _discoverable(g)]
     from tortoise.supabase_control import (
         count_graph_keys,
         get_control_plane,
