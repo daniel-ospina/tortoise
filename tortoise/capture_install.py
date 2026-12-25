@@ -1449,9 +1449,17 @@ def _install_home_scoped(harness: str, home: Path, *,
                 return InstallResult(harness, error=f"Refusing: {lock_err}")
 
     if not dry_run:
-        _pre_data, _pre_refusal = _load_settings(settings_path)
-        if _pre_refusal:
-            return InstallResult(harness, error=f"Refusing: {_pre_refusal}")
+        pre_result = _install_home_scoped_locked(
+            harness, home, layout, root, hooks_dir, settings_path,
+            dry_run=True,
+            introduce_read_seam=introduce_read_seam,
+            enable_capture=enable_capture,
+            companion_root=companion_root,
+            record_src_dir=record_src_dir,
+            record_src_dir_home=record_src_dir_home,
+        )
+        if pre_result.error:
+            return pre_result
 
     with contextlib.ExitStack() as tx_stack:
         if not dry_run and tx_state_dir is not None:
@@ -5146,9 +5154,12 @@ def _remove_layout_seam(harness: str, root: Path, *,
                 return InstallResult(harness, error=f"Refusing: {lock_err}")
 
     if not dry_run:
-        _pre_data, _pre_refusal = _load_settings(settings_path)
-        if _pre_refusal:
-            return InstallResult(harness, error=f"Refusing: {_pre_refusal}")
+        pre_rm = _remove_layout_seam(
+            harness, root, dry_run=True, home=home,
+            include_inject=include_inject,
+        )
+        if pre_rm.error:
+            return pre_rm
 
     lock_stack = contextlib.ExitStack()
     if not dry_run and tx_state_dir is not None:

@@ -5715,24 +5715,38 @@ def _has_dynamic_shell_script_ref(
         for cand in expanded_cmds
         for frag in _shell_split_fragments(cand)
     )
+    trigger_texts = [
+        text
+        for cand in expanded_cmds
+        for text in (cand, *_shell_split_fragments(cand))
+    ]
+    # ANSI-C quoting can encode the whole script path; fail closed even when
+    # the literal stem/hooks dir never appears.
+    if any("$'" in text for text in trigger_texts):
+        return True
     if needle not in hay and not mentions_hooks_dir and not mentions_script_leaf:
         return False
-    for cand in expanded_cmds:
-        for text in (cand, *_shell_split_fragments(cand)):
-            variants = _shell_trigger_variants(text)
-            if variants is None:
+    for text in trigger_texts:
+        variants = _shell_trigger_variants(text)
+        if variants is None:
+            if needle in text or _fragment_leaf_can_match_spec(
+                text,
+                spec.name,
+                fs_case_insensitive=fs_case_insensitive,
+            ):
                 return True
-            for variant in variants:
-                for probe in (variant, _unquote_shell_word(variant)):
-                    if (
-                        _SHELL_ASSIGN_RE.search(probe)
-                        or "$(" in probe
-                        or "`" in probe
-                        or _SHELL_CD_EVAL_RE.search(probe)
-                        or _SHELL_SPECIAL_PARAM_RE.search(probe)
-                        or _SHELL_BINDING_RE.search(probe)
-                    ):
-                        return True
+            continue
+        for variant in variants:
+            for probe in (variant, _unquote_shell_word(variant)):
+                if (
+                    _SHELL_ASSIGN_RE.search(probe)
+                    or "$(" in probe
+                    or "`" in probe
+                    or _SHELL_CD_EVAL_RE.search(probe)
+                    or _SHELL_SPECIAL_PARAM_RE.search(probe)
+                    or _SHELL_BINDING_RE.search(probe)
+                ):
+                    return True
     want_spec = spec.name.casefold() if fs_case_insensitive else spec.name
     for cand_cmd in runtime_cmds:
         is_shell_exec = (
@@ -8787,14 +8801,14 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
                 result.refused = f"Refusing: {lock_err} — nothing was changed"
                 return result
     if not dry_run:
-        pre_settings_path = layout.settings_path(root)
-        if pre_settings_path is not None:
-            _pre_data, _pre_err = _load_settings(
-                pre_settings_path, layout.hook_container,
-            )
-            if _pre_err is not None:
-                result.refused = f"Refusing: {_pre_err}"
-                return result
+        pre_result = _upgrade_install_locked(
+            layout, root, harness, UpgradeResult(harness=harness),
+            dry_run=True, home=home, companion_root=companion_root, tx_home=tx_home,
+        )
+        if pre_result.refused is not None:
+            result.refused = pre_result.refused
+            result.findings_before = pre_result.findings_before
+            return result
 
     with contextlib.ExitStack() as tx_stack:
         if not dry_run and tx_state_dir is not None:

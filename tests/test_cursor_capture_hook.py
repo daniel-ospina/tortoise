@@ -6078,6 +6078,26 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
             r_ws,
             source_dir=h_ws / ".grok" / "hooks",
         ) == "foreign", foreign_cmd
+    assert hook_install._classify_companion_handler_command(
+        f"exec {r_ws / 'hooks'}/audit-{{1..3}}.sh",
+        expected_ws,
+        end_spec,
+        layout,
+        r_ws,
+        source_dir=h_ws / ".grok" / "hooks",
+    ) == "foreign"
+    encoded_script = "".join(
+        f"\\x{ord(ch):02x}"
+        for ch in str(r_ws / "hooks" / "tortoise-session-end.sh")
+    )
+    assert hook_install._classify_companion_handler_command(
+        f"$'{encoded_script}'",
+        expected_ws,
+        end_spec,
+        layout,
+        r_ws,
+        source_dir=h_ws / ".grok" / "hooks",
+    ) == "ambiguous"
 
     # Direct bare command without shell metachars resolves relative to
     # source_dir (upstream runner_command.rs:141-196), never PATH.
@@ -6371,7 +6391,11 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
     inst_after_results: list[object] = []
 
     def paused_rm_artifact(dst: Path, shipped: bytes | None, *, dry_run: bool, actions: list[str]) -> bool:
-        if dst == h_rm_first / ".cursor" / "hooks" / "tortoise-session-end.sh" and not rm_entered.is_set():
+        if (
+            not dry_run
+            and dst == h_rm_first / ".cursor" / "hooks" / "tortoise-session-end.sh"
+            and not rm_entered.is_set()
+        ):
             rm_entered.set()
             time.sleep(0.25)
         return orig_rm_art(dst, shipped, dry_run=dry_run, actions=actions)
@@ -6753,6 +6777,23 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         "#!/bin/sh\n", encoding="utf-8")
     assert not remove_capture("cursor", home=h_ref, include_inject=True).ok
     assert not (h_ref / ".tortoise").exists(), "refused remove must not write state dir"
+    h_ref_wc = tmp_path / "refused-wrong-case"
+    h_ref_wc.mkdir()
+    monkeypatch.setenv("HOME", str(h_ref_wc))
+    wc_dir = h_ref_wc / ".grok" / "hooks"
+    wc_dir.mkdir(parents=True)
+    (wc_dir / "TORTOISE.JSON").write_text(json.dumps({
+        "hooks": {
+            "Stop": [{"hooks": [{
+                "type": "command", "command": "/bin/foreign-stop",
+            }]}],
+        },
+    }), encoding="utf-8")
+    assert not install_capture("cursor", home=h_ref_wc).ok
+    assert not (h_ref_wc / ".tortoise").exists(), "refused install must not write state dir"
+    assert hook_install.upgrade_install(
+        h_ref_wc / ".cursor", "cursor", home=h_ref_wc).refused is not None
+    assert not (h_ref_wc / ".tortoise").exists(), "refused upgrade must not write state dir"
 
     # Round-4 #4 (P2): hard-link aliases registered via Grok's hooks-paths
     # (directory target, direct file target, or unreadable hooks-paths) refuse
