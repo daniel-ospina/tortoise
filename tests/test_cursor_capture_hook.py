@@ -8477,6 +8477,9 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         'ionice ~/.cursor/hooks/audit-hard.sh',
         'su -c ' + _q + 'exec ~/.cursor/hooks/audit-hard.sh' + _q,
         'trap ' + _q + 'exec ~/.cursor/hooks/audit-hard.sh' + _q + ' EXIT',
+        'exec "$(printf %b ' + _q + _oct0S + _q + ')"',
+        'printf %b ' + _q + _oct0S + _q + ' | xargs sh',
+        "exec \"$(printf %s " + " ".join(shlex.quote(c) for c in _S_hl) + ")\"",
     ):
         assert hook_install._classify_companion_handler_command(
             _esc_cmd,
@@ -8503,6 +8506,14 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         'exec "$(echo "$(printf %s ~/.cursor/hooks/audit-hard.sh)")"',
         "sh -c 'exec \"$1\"' _ ~/.cursor/hooks/audit-hard.sh",
         "sh -c 'exec \"$@\"' _ ~/.cursor/hooks/audit-hard.sh",
+        "sh -c 'exec \"$@\"' _ ~/mywrap arg",
+        "sh -c 'exec \"${@}\"' _ ~/mywrap arg",
+        'echo "$(~/mywrap)"',
+        'echo "$(sh ~/mywrap)"',
+        "echo `~/mywrap`",
+        'exec "$(printf %s ~/my; printf %s wrap)"',
+        'exec "$(echo -n ~/my; echo wrap)"',
+        'exec "$(printf %s ' + "'' " * 35 + "'~/' 'my' 'wrap'" + ')"',
         "bash -c 'X=\"$0\"; exec \"$X\"' ~/.cursor/hooks/audit-hard.sh",
         'exec "$HOME/.cursor/hooks/$(printf \'\\x74ortoise-session-end.sh\')"',
     ):
@@ -8515,14 +8526,40 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
             h_hl2 / ".cursor",
             source_dir=h_hl2 / ".grok" / "hooks",
         ) == "ambiguous", hl_alias_cmd
+    # Round-13 #5: find alias walk respects maxdepth>1 and ignores 256-entry cap.
+    (h_hl2 / "bin").mkdir()
+    os.symlink(
+        h_hl2 / ".cursor" / "hooks" / "tortoise-session-end.sh",
+        h_hl2 / "bin" / "otherwrap",
+    )
+    assert hook_install._classify_companion_handler_command(
+        "find ~ -maxdepth 2 -name otherwrap -exec {} \\;",
+        hook_install._companion_spec_command(layout, end_spec, h_hl2 / ".cursor"),
+        end_spec,
+        layout,
+        h_hl2 / ".cursor",
+        source_dir=h_hl2 / ".grok" / "hooks",
+    ) == "ambiguous"
+    assert hook_install._classify_companion_handler_command(
+        "find ~ -maxdepth 1 -name otherwrap -exec {} \\;",
+        hook_install._companion_spec_command(layout, end_spec, h_hl2 / ".cursor"),
+        end_spec,
+        layout,
+        h_hl2 / ".cursor",
+        source_dir=h_hl2 / ".grok" / "hooks",
+    ) == "foreign"
     for hl_foreign_cmd in (
         'echo "$USER" ~/.cursor/hooks/audit-hard.sh',
         'echo ~/.cursor/hooks/audit-hard.sh $(date)',
         'echo "$(echo ~/.cursor/hooks/audit-hard.sh)"',
         "bash -c 'echo \"$0\"' ~/.cursor/hooks/audit-hard.sh",
+        "sh -c 'echo \"$@\"' _ ~/mywrap arg",
+        "echo 'prefix $(~/mywrap)'",
         "X=~/.cursor/hooks/audit-hard.sh; echo \"$X\"",
         "echo ~/mywrap | grep foo",
+        "echo ~/mywrap | grep foo; echo : | sh",
         "echo ~/mywrap | xargs echo",
+        "echo ~/mywrap | xargs echo; echo : | sh",
         "find ~ -maxdepth 1 -name mywrap -exec echo {} \\;",
     ):
         assert hook_install._classify_companion_handler_command(
@@ -9129,3 +9166,122 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
     ]
     assert len(lk12_findings) == 1, lk12_findings
     lk12.rmdir()
+
+    # Round-13 #5 (256-entry cap): alias beyond 270 sibling files still blocks.
+    h_r13_cap = tmp_path / "r13-find-270"
+    h_r13_cap.mkdir()
+    monkeypatch.setenv("HOME", str(h_r13_cap))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_r13_cap).ok
+    for di in range(270):
+        (h_r13_cap / f"d_{di:03d}").write_text("x", encoding="utf-8")
+    os.symlink(
+        h_r13_cap / ".cursor" / "hooks" / "tortoise-session-end.sh",
+        h_r13_cap / "zzz_mywrap",
+    )
+    r13_cap_gh = h_r13_cap / ".grok" / "hooks" / "tortoise.json"
+    r13_cap_doc = json.loads(r13_cap_gh.read_text(encoding="utf-8"))
+    r13_cap_doc["hooks"]["Stop"] = [{
+        "matcher": "*",
+        "hooks": [{
+            "type": "command",
+            "command": "find ~ -maxdepth 1 -name zzz_mywrap -exec {} \\;",
+        }],
+    }]
+    r13_cap_gh.write_text(json.dumps(r13_cap_doc), encoding="utf-8")
+    assert not remove_capture("cursor", home=h_r13_cap, include_inject=True).ok
+    assert (h_r13_cap / ".cursor" / "hooks" / "tortoise-session-end.sh").exists()
+
+    # Round-13 #6: unrelated pipeline before a shell stays foreign end-to-end.
+    h_r13_pipe = tmp_path / "r13-pipe-scope"
+    h_r13_pipe.mkdir()
+    monkeypatch.setenv("HOME", str(h_r13_pipe))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_r13_pipe).ok
+    os.symlink(
+        h_r13_pipe / ".cursor" / "hooks" / "tortoise-session-end.sh",
+        h_r13_pipe / "mywrap",
+    )
+    r13_pipe_gh = h_r13_pipe / ".grok" / "hooks" / "tortoise.json"
+    r13_pipe_doc = json.loads(r13_pipe_gh.read_text(encoding="utf-8"))
+    r13_pipe_doc["hooks"]["Stop"] = [{
+        "matcher": "*",
+        "hooks": [
+            {"type": "command", "command": "echo ~/mywrap | grep foo; echo : | sh"},
+            {"type": "command", "command": "echo ~/mywrap | xargs echo; echo : | sh"},
+        ],
+    }]
+    r13_pipe_gh.write_text(json.dumps(r13_pipe_doc), encoding="utf-8")
+    assert not any(
+        f.blocking and f.source == "companion"
+        for f in hook_install.detect_install(
+            h_r13_pipe / ".cursor", "cursor", home=h_r13_pipe,
+        )
+    )
+    assert install_capture("cursor", home=h_r13_pipe).ok
+    assert hook_install.upgrade_install(
+        h_r13_pipe / ".cursor", "cursor", dry_run=True, home=h_r13_pipe,
+    ).ok
+    assert remove_capture("cursor", home=h_r13_pipe, include_inject=True).ok
+
+    # Round-13 #7: Grok compat global settings files (~/.claude/settings*.json)
+    # block removal when referencing Cursor scripts, while normal Claude hooks
+    # referencing ~/.claude/hooks/... stay foreign.
+    for compat_name in ("settings.json", "settings.local.json"):
+        h_r13_cl = tmp_path / f"r13-claude-{compat_name}"
+        h_r13_cl.mkdir()
+        monkeypatch.setenv("HOME", str(h_r13_cl))
+        monkeypatch.delenv("GROK_HOME", raising=False)
+        assert install_capture("cursor", home=h_r13_cl).ok
+        cl_file = h_r13_cl / ".claude" / compat_name
+        cl_file.parent.mkdir(parents=True, exist_ok=True)
+        cl_script = str(h_r13_cl / ".cursor" / "hooks" / "tortoise-session-end.sh")
+        cl_file.write_text(
+            json.dumps({
+                "hooks": {
+                    "Stop": [{
+                        "matcher": "*",
+                        "hooks": [{"type": "command", "command": cl_script}],
+                    }],
+                },
+            }),
+            encoding="utf-8",
+        )
+        assert any(
+            f.blocking and f.source == "companion"
+            for f in hook_install.detect_install(
+                h_r13_cl / ".cursor", "cursor", home=h_r13_cl,
+            )
+        ), compat_name
+        assert not remove_capture("cursor", home=h_r13_cl, include_inject=True).ok
+        assert Path(cl_script).exists()
+    h_r13_cl_ok = tmp_path / "r13-claude-foreign"
+    h_r13_cl_ok.mkdir()
+    monkeypatch.setenv("HOME", str(h_r13_cl_ok))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_r13_cl_ok).ok
+    cl_ok_file = h_r13_cl_ok / ".claude" / "settings.json"
+    cl_ok_file.parent.mkdir(parents=True, exist_ok=True)
+    cl_ok_file.write_text(
+        json.dumps({
+            "hooks": {
+                "Stop": [{
+                    "matcher": "*",
+                    "hooks": [{
+                        "type": "command",
+                        "command": str(
+                            h_r13_cl_ok / ".claude" / "hooks" / "tortoise-session-end.sh",
+                        ),
+                    }],
+                }],
+            },
+        }),
+        encoding="utf-8",
+    )
+    assert not any(
+        f.blocking and f.source == "companion"
+        for f in hook_install.detect_install(
+            h_r13_cl_ok / ".cursor", "cursor", home=h_r13_cl_ok,
+        )
+    )
+    assert remove_capture("cursor", home=h_r13_cl_ok, include_inject=True).ok
