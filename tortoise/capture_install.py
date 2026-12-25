@@ -1741,7 +1741,12 @@ def _install_home_scoped_locked(
         and comp_data is not None
     )
     if should_record_companion and layout.companion is not None and companion_root is not None:
-        default_home = Path(home).expanduser()
+        try:
+            default_home = Path(home).expanduser()
+        except (RuntimeError, OSError, UnicodeEncodeError, ValueError) as e:
+            return InstallResult(
+                harness, error=f"Refusing: cannot resolve home {home!r} ({e})",
+            )
         with contextlib.suppress(OSError, RuntimeError):
             default_home = default_home.resolve(strict=True)
         record_default_root = default_home / layout.companion.root_home_default
@@ -5234,6 +5239,7 @@ def _remove_layout_seam(harness: str, root: Path, *,
                 )
                 if disc_state != "wrong_case":
                     continue
+                has_reg = True
             tlock, terr = hook_install._resolve_companion_target_lock_path(
                 cand_r, create=False,
             )

@@ -8641,3 +8641,287 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
     r10_grok_hooks.write_text(json.dumps(f_doc), encoding="utf-8")
     assert remove_capture("cursor", home=h_r10_sh, include_inject=True).ok
     assert not r10_script.exists()
+
+    # Round-11 #1 (P1): wrong-case registration must still require target lock.
+    h_r11_wc = tmp_path / "r11-wc-lock"
+    h_r11_wc.mkdir()
+    monkeypatch.setenv("HOME", str(h_r11_wc))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_r11_wc).ok
+    wc_grok = h_r11_wc / ".grok"
+    (wc_grok / hook_install.COMPANION_TARGET_LOCK_NAME).unlink(missing_ok=True)
+    wc_file = wc_grok / "hooks" / "tortoise.json"
+    if not hook_install._is_case_insensitive_fs(h_r11_wc):
+        wc_file.rename(wc_grok / "hooks" / "TORTOISE.json")
+    else:
+        wc_file.rename(wc_grok / "hooks" / "tortoise.tmp.json")
+    wc_grok.chmod(0o555)
+    try:
+        if os.geteuid() != 0:
+            if not hook_install._is_case_insensitive_fs(h_r11_wc):
+                wc_res = remove_capture("cursor", home=h_r11_wc, include_inject=True)
+                assert not wc_res.ok, wc_res
+                assert "cannot lock" in (wc_res.error or "").lower(), wc_res.error
+                assert (wc_grok / "hooks" / "TORTOISE.json").exists()
+            else:
+                orig_disc = hook_install._companion_dir_discoverability
+                with monkeypatch.context() as mp_wc:
+                    mp_wc.setattr(
+                        hook_install,
+                        "_companion_dir_discoverability",
+                        lambda p, **kw: ("wrong_case", "TORTOISE.json")
+                        if Path(p) == wc_file else orig_disc(p, **kw),
+                    )
+                    wc_res = remove_capture("cursor", home=h_r11_wc, include_inject=True)
+                assert not wc_res.ok, wc_res
+                assert "cannot lock" in (wc_res.error or "").lower(), wc_res.error
+                assert (h_r11_wc / ".cursor" / "hooks" / "tortoise-session-end.sh").exists()
+    finally:
+        wc_grok.chmod(0o755)
+
+    # Round-11 #2 (P2): regular-file `$GROK_HOME/hooks` source is scanned.
+    h_r11_hf = tmp_path / "r11-hooks-file"
+    h_r11_hf.mkdir()
+    monkeypatch.setenv("HOME", str(h_r11_hf))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_r11_hf).ok
+    hf_dir = h_r11_hf / ".grok" / "hooks"
+    hf_bytes = (hf_dir / "tortoise.json").read_text(encoding="utf-8")
+    (hf_dir / "tortoise.json").unlink()
+    hf_dir.rmdir()
+    hf_dir.write_text(hf_bytes, encoding="utf-8")
+    assert not remove_capture("cursor", home=h_r11_hf, include_inject=True).ok
+    assert (h_r11_hf / ".cursor" / "hooks" / "tortoise-session-end.sh").exists()
+
+    # Round-11 #10 (P2): pre-install unreadable copy blocks fresh install/upgrade/detect.
+    h_r11_pre = tmp_path / "r11-pre-unreadable"
+    (h_r11_pre / ".grok" / "hooks").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(h_r11_pre))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    pre_backup = h_r11_pre / ".grok" / "hooks" / "backup.json"
+    pre_backup.write_text('{"hooks": {}}\n', encoding="utf-8")
+    pre_backup.chmod(0o000)
+    try:
+        if os.geteuid() != 0:
+            assert any(
+                f.blocking and f.source == "companion"
+                for f in hook_install.detect_install(
+                    h_r11_pre / ".cursor", "cursor", home=h_r11_pre,
+                )
+            )
+            assert not install_capture("cursor", home=h_r11_pre).ok
+            assert hook_install.upgrade_install(
+                h_r11_pre / ".cursor", "cursor", home=h_r11_pre,
+            ).refused is not None
+    finally:
+        pre_backup.chmod(0o644)
+    pre_backup.unlink()
+
+    # Round-11 #11 (P2): non-regular entries (mode-000 FIFO, dir, Unix socket)
+    # and non-UTF-8 filenames are ignored instead of falsely blocking.
+    import socket as _sock
+    import tempfile as _tf
+    assert not hook_install._is_grok_discoverable_json_name("bad\udcff.json")
+    h_r11_nr = tmp_path / "r11-nonreg"
+    h_r11_nr.mkdir()
+    monkeypatch.setenv("HOME", str(h_r11_nr))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_r11_nr).ok
+    nr_dir = h_r11_nr / ".grok" / "hooks"
+    nr_cov = {k for k in [hook_install._companion_hardlink_entry_key(nr_dir / "tortoise.json")] if k is not None}
+    nr_entry = nr_dir / "backup.json"
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(nr_entry, 0o000)
+        try:
+            assert not hook_install._companion_discoverable_referencing_files(
+                layout, h_r11_nr / ".cursor", h_r11_nr, [end_spec],
+                covered_entries=nr_cov, require_unreadable=True,
+            )
+        finally:
+            nr_entry.unlink()
+    nr_entry.mkdir(mode=0o000)
+    try:
+        assert not hook_install._companion_discoverable_referencing_files(
+            layout, h_r11_nr / ".cursor", h_r11_nr, [end_spec],
+            covered_entries=nr_cov, require_unreadable=True,
+        )
+    finally:
+        nr_entry.chmod(0o755)
+        nr_entry.rmdir()
+    with _tf.TemporaryDirectory(dir="/tmp") as sdir:
+        spath = Path(sdir) / "s.sock"
+        srv = _sock.socket(_sock.AF_UNIX, _sock.SOCK_STREAM)
+        try:
+            srv.bind(str(spath))
+            os.symlink(spath, nr_entry)
+            assert not hook_install._companion_discoverable_referencing_files(
+                layout, h_r11_nr / ".cursor", h_r11_nr, [end_spec],
+                covered_entries=nr_cov, require_unreadable=True,
+            )
+        finally:
+            nr_entry.unlink(missing_ok=True)
+            srv.close()
+
+    # Round-11 #7, #8, #9, #15 (P2): secondary dir/dangling symlink upgrade
+    # refusal, dotfiles symlink repeat install, unresolvable ~nosuchuser with
+    # absolute GROK_HOME, and target-lock dir preflight on primary & secondary.
+    h_r11_sec = tmp_path / "r11-sec-parity"
+    h_r11_sec.mkdir()
+    r11_custom = tmp_path / "r11-sec-custom"
+    monkeypatch.setenv("HOME", str(h_r11_sec))
+    monkeypatch.setenv("GROK_HOME", str(r11_custom))
+    assert install_capture("cursor", home=h_r11_sec).ok
+    sec_hooks = h_r11_sec / ".grok" / "hooks"
+    sec_hooks.mkdir(parents=True, exist_ok=True)
+    sec_tj = sec_hooks / "tortoise.json"
+    sec_tj.mkdir()
+    assert any(
+        f.blocking and f.source == "companion"
+        for f in hook_install.detect_install(h_r11_sec / ".cursor", "cursor", home=h_r11_sec)
+    )
+    assert not install_capture("cursor", home=h_r11_sec).ok
+    assert hook_install.upgrade_install(
+        h_r11_sec / ".cursor", "cursor", home=h_r11_sec,
+    ).refused is not None
+    assert not remove_capture("cursor", home=h_r11_sec, include_inject=True).ok
+    sec_tj.rmdir()
+
+    # Dangling secondary TORTOISE.JSON symlink must refuse detect/install/upgrade/remove.
+    sec_dangling = sec_hooks / "TORTOISE.JSON"
+    sec_dangling.symlink_to(tmp_path / "does-not-exist.json")
+    assert any(
+        f.blocking and f.source == "companion"
+        for f in hook_install.detect_install(h_r11_sec / ".cursor", "cursor", home=h_r11_sec)
+    )
+    assert not install_capture("cursor", home=h_r11_sec).ok
+    assert hook_install.upgrade_install(
+        h_r11_sec / ".cursor", "cursor", home=h_r11_sec,
+    ).refused is not None
+    assert not remove_capture("cursor", home=h_r11_sec, include_inject=True).ok
+    sec_dangling.unlink()
+
+    # Secondary target-lock replaced with directory refuses detect/install/upgrade/remove.
+    sec_tj.write_text('{"hooks": {}}\n', encoding="utf-8")
+    sec_lock_dir = h_r11_sec / ".grok" / hook_install.COMPANION_TARGET_LOCK_NAME
+    sec_lock_dir.mkdir()
+    assert any(
+        f.blocking and f.source == "companion"
+        for f in hook_install.detect_install(h_r11_sec / ".cursor", "cursor", home=h_r11_sec)
+    )
+    assert not install_capture("cursor", home=h_r11_sec).ok
+    assert hook_install.upgrade_install(
+        h_r11_sec / ".cursor", "cursor", home=h_r11_sec,
+    ).refused is not None
+    assert not remove_capture("cursor", home=h_r11_sec, include_inject=True).ok
+    sec_lock_dir.rmdir()
+    sec_tj.unlink()
+
+    # Primary target-lock replaced with directory refuses detect too.
+    pri_lock = r11_custom / hook_install.COMPANION_TARGET_LOCK_NAME
+    pri_lock.unlink(missing_ok=True)
+    pri_lock.mkdir()
+    assert any(
+        f.blocking and f.source == "companion"
+        for f in hook_install.detect_install(h_r11_sec / ".cursor", "cursor", home=h_r11_sec)
+    )
+    assert not install_capture("cursor", home=h_r11_sec).ok
+    assert hook_install.upgrade_install(
+        h_r11_sec / ".cursor", "cursor", home=h_r11_sec,
+    ).refused is not None
+    assert not remove_capture("cursor", home=h_r11_sec, include_inject=True).ok
+    pri_lock.rmdir()
+
+    # #9: unresolvable ~nosuchuser with absolute GROK_HOME refuses cleanly (never raises).
+    nsu_res = hook_install.upgrade_install(
+        h_r11_sec / ".cursor", "cursor", home=Path("~nosuchuser"),
+    )
+    assert nsu_res.refused is not None
+
+    # #8b: ~/.grok -> $GROK_HOME dotfiles symlink passes repeat install cleanly.
+    h_r11_dot = tmp_path / "r11-dot-repeat"
+    h_r11_dot.mkdir()
+    dot_custom = tmp_path / "r11-dot-custom"
+    dot_custom.mkdir()
+    os.symlink(dot_custom, h_r11_dot / ".grok")
+    monkeypatch.setenv("HOME", str(h_r11_dot))
+    monkeypatch.setenv("GROK_HOME", str(dot_custom))
+    assert install_capture("cursor", home=h_r11_dot).ok
+    assert not any(
+        f.blocking and f.source == "companion"
+        for f in hook_install.detect_install(h_r11_dot / ".cursor", "cursor", home=h_r11_dot)
+    )
+    assert install_capture("cursor", home=h_r11_dot).ok
+    assert hook_install.upgrade_install(
+        h_r11_dot / ".cursor", "cursor", home=h_r11_dot,
+    ).ok
+    monkeypatch.delenv("GROK_HOME", raising=False)
+
+    # Round-11 #3, #4, #5, #6, #12, #13, #14 (P2): shell edge cases.
+    h_r11_sh = tmp_path / "r11-shell"
+    h_r11_sh.mkdir()
+    monkeypatch.setenv("HOME", str(h_r11_sh))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_r11_sh).ok
+    r11_root = h_r11_sh / ".cursor"
+    r11_gh = h_r11_sh / ".grok" / "hooks" / "tortoise.json"
+    r11_orig = r11_gh.read_text(encoding="utf-8")
+    r11_script = r11_root / "hooks" / "tortoise-session-end.sh"
+    (h_r11_sh / "mywrap").symlink_to(r11_script)
+    (r11_gh.parent / "srcwrap").symlink_to(r11_script)
+    r11_exp = hook_install._companion_spec_command(layout, end_spec, r11_root)
+
+    r11_ambig = [
+        # #3: nested shell & subshell cwd inheritance
+        ("cd ~ && sh -c ./mywrap", {"PATH": "/usr/bin:/bin"}),
+        ("cd ~ && sh -c 'exec ./mywrap'", {"PATH": "/usr/bin:/bin"}),
+        ("cd ~ && (cd /tmp && true) && ./mywrap", {"PATH": "/usr/bin:/bin"}),
+        # #4: stacked wrappers preserving PATH and cwd
+        ('exec env PATH="$HOME:/usr/bin:/bin" mywrap', {"PATH": "/usr/bin:/bin"}),
+        ("exec env -C ~ ./mywrap", {"PATH": "/usr/bin:/bin"}),
+        # #5: fd dup/move forms
+        ("cd ~ && sh 3<mywrap 0>&3", {"PATH": "/usr/bin:/bin"}),
+        ('cd ~ && bash -c "sh 3<mywrap 0<&3-"', {"PATH": "/usr/bin:/bin"}),
+        # #6: globbed symlink aliases
+        ("~/mywra?", {"PATH": "/usr/bin:/bin"}),
+        ("cd ~ && ./mywra?", {"PATH": "/usr/bin:/bin"}),
+    ]
+    for cmd, h_env in r11_ambig:
+        got = hook_install._classify_companion_handler_command(
+            cmd, r11_exp, end_spec, layout, r11_root,
+            handler_env=h_env, source_dir=r11_gh.parent,
+        )
+        assert got == "ambiguous", f"expected ambiguous for {cmd!r}, got {got!r}"
+
+    r11_foreign = [
+        # #5 negative: fd 3 overwritten by 3>/dev/null before 0<&3
+        ("cd ~ && sh 3<mywrap 3>/dev/null 0<&3", {"PATH": "/usr/bin:/bin"}),
+        # #12 negative: non-executing find pipelines
+        (r"find ~ -type f -exec sh -c 'echo ok' _ {} \;", {"PATH": "/usr/bin:/bin"}),
+        ("find ~ -type f -print | xargs -n1 sh /dev/null", {"PATH": "/usr/bin:/bin"}),
+        ("find ~ -type f -print | sort | xargs -n1 sh </dev/null", {"PATH": "/usr/bin:/bin"}),
+        ("find ~ -type f | echo xargs sh", {"PATH": "/usr/bin:/bin"}),
+        # #13 negative: non-executable symlink arguments
+        ("echo ~/mywrap", {"PATH": "/usr/bin:/bin"}),
+        ("echo srcwrap", {"PATH": "/usr/bin:/bin"}),
+        # #14 negative: non-ASCII superscript digit never raises ValueError
+        ("echo ²>/dev/null", {"PATH": "/usr/bin:/bin"}),
+    ]
+    for cmd, h_env in r11_foreign:
+        got = hook_install._classify_companion_handler_command(
+            cmd, r11_exp, end_spec, layout, r11_root,
+            handler_env=h_env, source_dir=r11_gh.parent,
+        )
+        assert got == "foreign", f"expected foreign for {cmd!r}, got {got!r}"
+    # Confirm public detection does not raise on `echo ²>/dev/null` and removal succeeds.
+    f11_doc = json.loads(r11_orig)
+    f11_doc["hooks"]["Stop"] = [{
+        "matcher": "*",
+        "hooks": [{"type": "command", "command": cmd, "env": h_env} for cmd, h_env in r11_foreign],
+    }]
+    r11_gh.write_text(json.dumps(f11_doc), encoding="utf-8")
+    assert not any(
+        f.blocking and f.source == "companion"
+        for f in hook_install.detect_install(r11_root, "cursor", home=h_r11_sh)
+    )
+    assert remove_capture("cursor", home=h_r11_sh, include_inject=True).ok
+    assert not r11_script.exists()
