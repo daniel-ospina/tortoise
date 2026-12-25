@@ -564,6 +564,11 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # B-tree entry overflow (54000). Contributes no COLUMN or table; listed
     # for registry closure.
     "20261225040000_record_point_dedup_indexes.sql",
+    # #17224 — Phase 1 memory-injection feedback loop: compact telemetry
+    # (`memory_injection_events`) + judgements (`memory_feedback_judgements`)
+    # and the 180-day retention purge helper. Two non-node record tables, listed
+    # for the registry closure and the backup/schema/RLS readers.
+    "20261225070000_record_memory_feedback.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).
@@ -792,6 +797,12 @@ THE_RECORD_TABLES: tuple[str, ...] = (
     # workers re-hydrate the contract across deploys (#16052). Listed here so
     # dump/restore, RLS posture, counts, and tenancy checks all cover it.
     "record_vector_coverage",
+    # #17224 — compact memory-injection feedback tables. NOT node tables: they
+    # hold opaque IDs + closed enums + metrics (never transcript prose), and
+    # are listed so dump/restore, RLS posture, counts, tenant census and the
+    # schema readers all cover them.
+    "memory_injection_events",
+    "memory_feedback_judgements",
 )
 
 #: The per-layer node tables, and the canonical key column each one pins

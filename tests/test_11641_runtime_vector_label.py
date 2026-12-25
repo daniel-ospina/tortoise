@@ -46,6 +46,7 @@ RED proof (each assertion fails on the pre-fix tree):
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import sys
@@ -407,6 +408,11 @@ class _NoJournal:
     leave a record for a node it never wrote — the exact live/replay divergence the door's own
     docstring forbids. So the fake RAISES if the append is touched at all.
     """
+
+    def _record_tenant_scope(self):
+        # #17258 made `_event_raw_write_door` enter `self._record_tenant_scope()`
+        # before journalling; the fake receiver supplies the same no-op scope.
+        return contextlib.nullcontext()
 
     def _journal_event_raw_write(self, *args, **kwargs):  # pragma: no cover - asserted not called
         raise AssertionError(
