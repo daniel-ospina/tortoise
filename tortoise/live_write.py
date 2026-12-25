@@ -183,13 +183,17 @@ def _use_analytic_pre_write_guard(guard: Callable[[Mapping[str, Any]], None] | N
 
 
 def _rollback_uncommitted_journal_event(log: Any, event_id: Any) -> None:
-    """Remove a single just-appended event rejected by the analytic Postgres fence."""
+    """Remove or neutralize a single just-appended event rejected by the analytic fence."""
+    import io
     import json
     import os
-    import tempfile
 
     target_id = str(event_id)
     if not target_id:
+        return
+    rb_method = getattr(log, "_rollback_event", None)
+    if callable(rb_method):
+        rb_method(target_id)
         return
     if hasattr(log, "path") and log.path is not None:
         from pathlib import Path
@@ -201,58 +205,80 @@ def _rollback_uncommitted_journal_event(log: Any, event_id: Any) -> None:
             import fcntl
         except ImportError:
             fcntl = None  # type: ignore[assignment]
-        lock_fd: int | None = None
-        lock_path: Path | None = None
-        try:
+        with io.FileIO(path, mode="r+b") as f:
             if fcntl is not None:
-                lock_path = path.with_suffix(path.suffix + ".rollback.lock")
-                lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
-                fcntl.flock(lock_fd, fcntl.LOCK_EX)
-            raw_lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
-            kept: list[str] = []
-            removed = False
-            for idx in range(len(raw_lines) - 1, -1, -1):
-                line = raw_lines[idx]
-                if not removed:
-                    try:
-                        parsed = json.loads(line)
-                    except Exception:
-                        parsed = None
-                    if isinstance(parsed, Mapping) and str(parsed.get("event_id") or "") == target_id:
-                        removed = True
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+            try:
+                f.seek(0)
+                data = f.read()
+                spans: list[tuple[int, int, bool]] = []
+                pos = 0
+                total = len(data)
+                while pos < total:
+                    nl = data.find(b"\n", pos)
+                    if nl == -1:
+                        spans.append((pos, total, False))
+                        break
+                    spans.append((pos, nl + 1, True))
+                    pos = nl + 1
+                match_idx: int | None = None
+                for idx in range(len(spans) - 1, -1, -1):
+                    start, end, has_nl = spans[idx]
+                    raw = data[start : end - (1 if has_nl else 0)]
+                    if not raw.strip():
                         continue
-                kept.append(line)
-            if removed:
-                kept.reverse()
-                fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.rb.")
-                try:
-                    with os.fdopen(fd, "w", encoding="utf-8") as tmp_fh:
-                        tmp_fh.writelines(kept)
-                        tmp_fh.flush()
-                        os.fsync(tmp_fh.fileno())
-                    os.replace(tmp_name, path)
-                except BaseException:
-                    with contextlib.suppress(OSError):
-                        os.unlink(tmp_name)
-                    raise
+                    try:
+                        parsed = json.loads(raw.decode("utf-8"))
+                    except Exception:
+                        continue
+                    if isinstance(parsed, Mapping) and str(parsed.get("event_id") or "") == target_id:
+                        match_idx = idx
+                        break
+                if match_idx is None:
+                    return
+                has_later_content = False
+                for later_idx in range(match_idx + 1, len(spans)):
+                    l_start, l_end, l_has_nl = spans[later_idx]
+                    if data[l_start : l_end - (1 if l_has_nl else 0)].strip():
+                        has_later_content = True
+                        break
+                start, end, has_nl = spans[match_idx]
+                if not has_later_content:
+                    f.truncate(start)
+                else:
+                    neutralized = json.dumps(
+                        {"type": "FencedWriteAborted", "aborted_event_id": target_id},
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    ).encode("utf-8")
+                    nl_bytes = b"\n" if has_nl else b""
+                    body_budget = (end - start) - len(nl_bytes)
+                    def _write_all(buf: bytes) -> None:
+                        view = memoryview(buf)
+                        written = 0
+                        while written < len(view):
+                            n = f.write(view[written:])
+                            if not n:
+                                raise OSError("short write during journal rollback")
+                            written += n
+
+                    if len(neutralized) <= body_budget:
+                        f.seek(start)
+                        _write_all(neutralized + b" " * (body_budget - len(neutralized)) + nl_bytes)
+                    else:
+                        rest = data[end:]
+                        chunk = neutralized + nl_bytes + rest
+                        f.seek(start)
+                        _write_all(chunk)
+                        f.truncate(start + len(chunk))
+                os.fsync(f.fileno())
                 for attr in ("_line_count", "_cached_seq"):
                     if hasattr(log, attr):
                         setattr(log, attr, None)
-                if hasattr(log, "_cache_path") and hasattr(log, "_lock_key"):
-                    with contextlib.suppress(Exception):
-                        cache_path = log._cache_path(log._lock_key())
-                        if cache_path is not None and cache_path.exists():
-                            cache_path.unlink()
-        finally:
-            if lock_fd is not None:
+            finally:
                 if fcntl is not None:
                     with contextlib.suppress(OSError):
-                        fcntl.flock(lock_fd, fcntl.LOCK_UN)
-                with contextlib.suppress(OSError):
-                    os.close(lock_fd)
-                if lock_path is not None:
-                    with contextlib.suppress(OSError):
-                        lock_path.unlink()
+                        fcntl.flock(f.fileno(), fcntl.LOCK_UN)
         return
     for list_attr in ("_events", "events"):
         items = getattr(log, list_attr, None)
@@ -260,7 +286,10 @@ def _rollback_uncommitted_journal_event(log: Any, event_id: Any) -> None:
             for idx in range(len(items) - 1, -1, -1):
                 item = items[idx]
                 if isinstance(item, Mapping) and str(item.get("event_id") or "") == target_id:
-                    del items[idx]
+                    if idx == len(items) - 1:
+                        del items[idx]
+                    else:
+                        items[idx] = {"type": "FencedWriteAborted", "aborted_event_id": target_id}
                     return
 _CACHE_FOLD_OBSERVER: ContextVar[Callable[[dict], None] | None] = ContextVar(
     "tortoise_live_write_cache_fold_observer",

@@ -4995,7 +4995,7 @@ def test_r7_atomic_journal_pg_edge_freshness_backfill_and_mutation_killers(sdk_f
             unit="people",
         )
         orig_next = feed._next_unused_event_revision
-        feed._next_unused_event_revision = lambda _sk, rev: rev  # type: ignore[method-assign]
+        feed._next_unused_event_revision = lambda _sk, rev, **_kw: rev  # type: ignore[method-assign]
         try:
             with pytest.raises(StaleSourceRevisionError, match="stale_fenced_create_target_exists"):
                 feed.project_reading_event(reading=r_col_dup, snapshot_run_id="run_dup|sr=8", revision=7)
@@ -5212,9 +5212,14 @@ def test_r7_atomic_journal_pg_edge_freshness_backfill_and_mutation_killers(sdk_f
                 unit="people",
             )
             pg_tx.commit()
+            pg_raw.exec_raw(
+                f"UPDATE public.event SET props = jsonb_set(props, '{{snapshotRunId}}', '\"pg_only_extra|sr=4\"'::jsonb) "
+                f"WHERE org_id = '{ORG_A}' AND graph_id = '{pg_graph}' AND node_key = 'ev_pg_extra_r7';"
+            )
             snap_real = sdk._analytic_coord_events_snapshot(pg_coord, extra_event_ids=("ev_pg_extra_r7",))
             by_real = {str(e["id"]): e for e in snap_real}
             assert "ev_pg_extra_r7" in by_real
+            assert by_real["ev_pg_extra_r7"]["snapshotRunId"] == "pg_only_extra|sr=4"
             assert by_real[pg_ev_id]["snapshotRunId"] == "other|sr=7"
             with pytest.raises(StaleSourceRevisionError, match="compensate_orphan_owner_mismatch"):
                 sdk._fenced_update_event(
@@ -5277,6 +5282,472 @@ def test_r7_atomic_journal_pg_edge_freshness_backfill_and_mutation_killers(sdk_f
             sdk._write_record_projection = orig_write_proj  # type: ignore[method-assign]
             rp.scope_connection = orig_scope_conn  # type: ignore[assignment]
     finally:
+        pg_tx.close()
+        pg_raw.close()
+        sdk.close()
+
+
+def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_factory, tmp_path):
+    import threading
+    import types
+    from contextlib import contextmanager
+    from unittest import mock
+
+    from tortoise import live_write as lw
+    from tortoise import record_projection as rp
+    from tortoise import record_writer as rw
+    from tortoise.connectors.analytic_base import StaleSourceRevisionError
+    from tortoise.log import EventLog
+
+    class _TxPGliteCursor:
+        def __init__(self, inner: _PGliteCursor) -> None:
+            self._inner = inner
+
+        @property
+        def description(self):
+            return self._inner.description
+
+        @property
+        def rowcount(self):
+            return self._inner.rowcount
+
+        def execute(self, sql: str, params=None):
+            self._inner.execute(sql, params)
+            return self
+
+        def fetchall(self):
+            return self._inner.fetchall()
+
+        def fetchone(self):
+            return self._inner.fetchone()
+
+        def close(self) -> None:
+            return None
+
+    class _TxPGliteConn:
+        def __init__(self, raw: _PGliteRecordConnection) -> None:
+            self._raw = raw
+            self.in_tx = False
+
+        def _ensure_tx(self) -> None:
+            if not self.in_tx:
+                self._raw.exec_raw("BEGIN")
+                self.in_tx = True
+
+        def cursor(self) -> _TxPGliteCursor:
+            self._ensure_tx()
+            return _TxPGliteCursor(self._raw.cursor())
+
+        def commit(self) -> None:
+            if self.in_tx:
+                self._raw.exec_raw("COMMIT")
+                self.in_tx = False
+
+        def rollback(self) -> None:
+            if self.in_tx:
+                self._raw.exec_raw("ROLLBACK")
+                self.in_tx = False
+
+        def close(self) -> None:
+            if self.in_tx:
+                self.rollback()
+
+    # 1) EventLog rollback: non-tail U+2028 preserves ordinals & sidecar inode; tail truncates cleanly; concurrent append never lost.
+    j_path = tmp_path / "r8_events.jsonl"
+    log = EventLog(j_path)
+    assert log.append({"type": "IngestStarted", "event_id": "ev_1", "run_id": "r1"}) == 1
+    assert log.append({"type": "IngestStarted", "event_id": "ev_2", "note": "a\u2028b\u2029c"}) == 2
+    assert log.append({"type": "IngestStarted", "event_id": "ev_3", "run_id": "r3"}) == 3
+    sidecar = log._cache_path(log._lock_key())
+    sidecar_ino = sidecar.stat().st_ino
+    lw._rollback_uncommitted_journal_event(log, "ev_2")
+    recs = log.read_all()
+    assert len(recs) == 3
+    assert recs[0]["event_id"] == "ev_1"
+    assert recs[1] == {"type": "FencedWriteAborted", "aborted_event_id": "ev_2"}
+    assert recs[2]["event_id"] == "ev_3"
+    assert "a\u2028b" not in j_path.read_text(encoding="utf-8")
+    assert sidecar.stat().st_ino == sidecar_ino
+    assert log.append({"type": "IngestStarted", "event_id": "ev_4", "run_id": "r4"}) == 4
+    # replay_plan treats FencedWriteAborted as total NoRecordEffect.
+    assert rp.replay_plan([{"type": "FencedWriteAborted", "aborted_event_id": "ev_2"}], org_id=ORG_A, graph_id="g_r8") is not None
+
+    # Tail rollback with U+2028 truncates in place and reuses position 5.
+    assert log.append({"type": "IngestStarted", "event_id": "ev_5", "note": "tail\u2028line"}) == 5
+    lw._rollback_uncommitted_journal_event(log, "ev_5")
+    assert len(log.read_all()) == 4
+    assert "tail\u2028line" not in j_path.read_text(encoding="utf-8")
+    assert sidecar.stat().st_ino == sidecar_ino
+    assert log.append({"type": "IngestStarted", "event_id": "ev_6", "run_id": "r6"}) == 5
+
+    # Concurrent append + rollback on real EventLog shares _append_lock: zero lost appends, exact ordinal mapping.
+    c_path = tmp_path / "r8_concurrent.jsonl"
+    clog = EventLog(c_path)
+    assert clog.append({"type": "IngestStarted", "event_id": "c_prior", "run_id": "p"}) == 1
+    assert clog.append({"type": "IngestStarted", "event_id": "c_stale", "run_id": "s"}) == 2
+    appended_seq: list[int | None] = []
+    started = threading.Event()
+    errors: list[BaseException] = []
+
+    def _do_rollback():
+        try:
+            started.wait(timeout=5)
+            lw._rollback_uncommitted_journal_event(clog, "c_stale")
+        except BaseException as exc:
+            errors.append(exc)
+
+    def _do_append():
+        try:
+            started.set()
+            appended_seq.append(clog.append({"type": "IngestStarted", "event_id": "c_conc", "run_id": "ok"}))
+        except BaseException as exc:
+            errors.append(exc)
+
+    t_rb = threading.Thread(target=_do_rollback)
+    t_ap = threading.Thread(target=_do_append)
+    t_rb.start()
+    t_ap.start()
+    t_rb.join(timeout=10)
+    t_ap.join(timeout=10)
+    assert not errors
+    c_recs = clog.read_all()
+    ids_present = [r.get("event_id") for r in c_recs]
+    assert "c_prior" in ids_present and "c_conc" in ids_present
+    assert "c_stale" not in ids_present
+    assert appended_seq[0] is not None
+    assert c_recs[appended_seq[0] - 1].get("event_id") == "c_conc"
+
+    # Non-EventLog file-backed fallback splits strictly on b"\n" and preserves later lines.
+    stub_path = tmp_path / "r8_stub.jsonl"
+    stub_path.write_text(
+        '{"type":"IngestStarted","event_id":"s1"}\n'
+        '{"type":"IngestStarted","event_id":"s2","note":"x\u2028y"}\n'
+        '{"type":"IngestStarted","event_id":"s3"}\n',
+        encoding="utf-8",
+    )
+    lw._rollback_uncommitted_journal_event(types.SimpleNamespace(path=stub_path), "s2")
+    assert '"FencedWriteAborted"' in stub_path.read_text(encoding="utf-8")
+    assert '"s3"' in stub_path.read_text(encoding="utf-8")
+    assert 'x\u2028y' not in stub_path.read_text(encoding="utf-8")
+
+    # 2) SDK + real PGlite tests: surviving mutations, competing create, edge repair, deferred cache apply & hooks.
+    events_dir = tmp_path / "events_r8"
+    events_dir.mkdir()
+    sdk = _make_journaled_sdk(sdk_factory, events_dir / "events.jsonl")
+    cp = FakeControlPlane(tables={"connectors": []})
+    conn = _seed_connector(cp, logical_source_key="synthetic_feed:r8_sdk")
+    feed = _SyntheticConnector(cp=cp, sdk=sdk, org_id=ORG_A, connector_id=conn["id"], expected_generation=1)
+    pg_raw = _PGliteRecordConnection()
+    pg_tx = _TxPGliteConn(pg_raw)
+    pg_graph = "g_r8_pg"
+    pg_raw.exec_raw(
+        f"INSERT INTO public.organizations (id, name, graph_name) VALUES ('{ORG_A}', '{ORG_A}', 'org_{ORG_A}');\n"
+        f"INSERT INTO public.graphs (id, org_id, name, namespace) VALUES ('{pg_graph}', '{ORG_A}', '{pg_graph}', 'org_{ORG_A}_{pg_graph}');"
+    )
+    orig_pg_scope = sdk._pg_record_scope
+    orig_scoped_pg = sdk._scoped_pg_record
+    orig_write_proj = sdk._write_record_projection
+    orig_scope_conn = rp.scope_connection
+    fail_next_commit = {"fail": False}
+
+    class _FlakyCommitConn:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def cursor(self, *a, **kw):
+            return self._inner.cursor(*a, **kw)
+
+        def commit(self):
+            if fail_next_commit["fail"]:
+                fail_next_commit["fail"] = False
+                raise RuntimeError("simulated_commit_failure_r8")
+            return self._inner.commit()
+
+        def rollback(self):
+            return self._inner.rollback()
+
+        def close(self):
+            return self._inner.close()
+
+    flaky_tx = _FlakyCommitConn(pg_tx)
+
+    @contextmanager
+    def _r8_scoped_pg(_org_id: str):
+        cur = flaky_tx.cursor()
+        yield flaky_tx, cur
+
+    def _r8_scope_conn(c, _org_id: str):
+        return c.cursor()
+
+    def _r8_write_proj(record, seq, *, journal_skipped=False):
+        return rw.write_live_record(
+            record,
+            durable=True,
+            seq=seq,
+            tenant=(ORG_A, pg_graph),
+            journal_skipped=journal_skipped,
+        )
+
+    applied_calls: list[int] = []
+    byte_calls: list[tuple[str, int]] = []
+    try:
+        # 2a) Retirement freshness guard (analytic_base.py:2217)
+        r_ret = _make_reading(
+            conn["id"], metric_key="m_r8_ret", indicator_slug="m_r8_ret",
+            value_props=quantity_props(10, unit="people", quantity_exponent=0),
+            payload_hash="hr8-10", logical_source_key="synthetic_feed:r8_sdk",
+        )
+        res_ret = feed.project_reading_event(reading=r_ret, snapshot_run_id="ret|sr=10", revision=10)
+        ret_ev10 = str(res_ret["event_id"])
+        ret_ind = str(res_ret["indicator_id"])
+        ret_orphan = r_ret.snapshot_key.event_id(11)
+        sdk._create_event(
+            "revless orphan",
+            "measurement",
+            _server_id=ret_orphan,
+            aboutObject=ret_ind,
+            snapshotCoordinate=r_ret.snapshot_key.coordinate(),
+            snapshotRunId="orphan_revless",
+            payloadHash="hr8-orph",
+            quantityMinor=11,
+            quantityExponent=0,
+            unit="people",
+        )
+        with pytest.raises(StaleSourceRevisionError, match="stale_predecessor_retire"):
+            feed._retire_predecessor_reading(ret_ev10, ret_orphan)
+
+        # 2b) Edge repair on rev-7 event verified at rev-10 (P2 #1).
+        from dataclasses import replace as _dc_replace
+
+        r_rep = _dc_replace(
+            _make_reading(
+                conn["id"], metric_key="m_r8_rep", indicator_slug="m_r8_rep",
+                value_props=quantity_props(7, unit="people", quantity_exponent=0),
+                payload_hash="hrep-7", logical_source_key="synthetic_feed:r8_sdk",
+            ),
+            observed_at="2026-12-20T14:00:00Z",
+        )
+        rep_res = feed.project_reading_event(reading=r_rep, snapshot_run_id="rep|sr=7", revision=7)
+        rep_id = str(rep_res["event_id"])
+        r_rep_10 = _dc_replace(
+            _make_reading(
+                conn["id"], metric_key="m_r8_rep", indicator_slug="m_r8_rep",
+                value_props=quantity_props(7, unit="people", quantity_exponent=0),
+                payload_hash="hrep-7", logical_source_key="synthetic_feed:r8_sdk",
+            ),
+            observed_at="2026-12-20T16:00:00Z",
+        )
+        feed.project_reading_event(reading=r_rep_10, snapshot_run_id="rep|sr=10", revision=10)
+        assert feed._event_props_by_id(rep_id)["lastVerifiedSourceRevision"] == 10
+        assert feed._event_props_by_id(rep_id)["lastVerifiedObservedAt"] == "2026-12-20T16:00:00Z"
+        sdk._get_proj().g.query("MATCH (:Source)-[rel:references]->(e:Event {id: $eid}) DELETE rel", params={"eid": rep_id})
+        with pytest.raises(StaleSourceRevisionError, match="stale_fenced_repair"):
+            feed.project_reading_event(reading=r_rep_10, snapshot_run_id="rep|sr=9", revision=9)
+        r_rep_11 = _dc_replace(
+            _make_reading(
+                conn["id"], metric_key="m_r8_rep", indicator_slug="m_r8_rep",
+                value_props=quantity_props(7, unit="people", quantity_exponent=0),
+                payload_hash="hrep-7", logical_source_key="synthetic_feed:r8_sdk",
+            ),
+            observed_at="2026-12-20T17:00:00Z",
+        )
+        repaired_11 = feed.project_reading_event(reading=r_rep_11, snapshot_run_id="rep|sr=11", revision=11)
+        assert repaired_11["event_id"] == rep_id
+        ev_rep_after = feed._event_props_by_id(rep_id)
+        assert ev_rep_after["sourceRevision"] == 7
+        assert ev_rep_after["lastVerifiedSourceRevision"] == 11
+        assert ev_rep_after["lastVerifiedObservedAt"] == "2026-12-20T17:00:00Z"
+        # Edge restored.
+        cnt_rows = sdk._get_proj().g.ro_query(
+            "MATCH (:Source)-[:references]->(e:Event {id: $eid}) RETURN count(*)",
+            params={"eid": rep_id},
+        ).result_set
+        assert cnt_rows[0][0] >= 1
+
+        # 2c) Competing create race (Code P1 #2): refuses creating unlinked live sibling.
+        r_comp = _make_reading(
+            conn["id"], metric_key="m_r8_comp", indicator_slug="m_r8_comp",
+            value_props=quantity_props(5, unit="people", quantity_exponent=0),
+            payload_hash="hcomp-1", logical_source_key="synthetic_feed:r8_sdk",
+        )
+        comp_coord = r_comp.snapshot_key.coordinate()
+        feed.project_reading_event(reading=r_comp, snapshot_run_id="comp|sr=1", revision=1)
+        with pytest.raises(StaleSourceRevisionError, match="concurrent_live_reading_exists"):
+            feed._next_unused_event_revision(r_comp.snapshot_key, 1, allow_live_coordinate=False)
+        with pytest.raises(StaleSourceRevisionError, match="stale_fenced_create_live_exists"):
+            sdk._fenced_create_event(
+                "competing live",
+                "measurement",
+                _server_id=r_comp.snapshot_key.event_id(2),
+                aboutObject=ret_ind,
+                fencing_coordinate=comp_coord,
+                fencing_revision=2,
+                snapshotCoordinate=comp_coord,
+                sourceRevision=2,
+                snapshotRunId="comp|sr=2",
+                payloadHash="hcomp-2",
+                quantityMinor=6,
+                quantityExponent=0,
+                unit="people",
+            )
+        assert feed._live_reading_props(comp_coord) is not None
+        with pytest.raises(StaleSourceRevisionError, match="stale_fenced_supersede_predecessor_not_live"):
+            sdk._fenced_create_event(
+                "bad sup",
+                "measurement",
+                _server_id=r_comp.snapshot_key.event_id(3),
+                aboutObject=ret_ind,
+                fencing_coordinate=comp_coord,
+                fencing_revision=3,
+                supersedesEventId="missing_pred_r8",
+                snapshotCoordinate=comp_coord,
+                sourceRevision=3,
+                snapshotRunId="comp|sr=3",
+                payloadHash="hcomp-3",
+                quantityMinor=7,
+                quantityExponent=0,
+                unit="people",
+            )
+
+        # 2d) Real PGlite tests: record-type filter, PG-only occupied rev ID, deferred cache apply & post-commit hooks.
+        sdk._pg_record_scope = lambda: (ORG_A, pg_graph)  # type: ignore[method-assign]
+        sdk._scoped_pg_record = _r8_scoped_pg  # type: ignore[method-assign]
+        sdk._write_record_projection = _r8_write_proj  # type: ignore[method-assign]
+        rp.scope_connection = _r8_scope_conn  # type: ignore[assignment]
+        with (
+            mock.patch.object(rw, "record_dsn", return_value="postgresql://localhost/unused"),
+            mock.patch.object(rw, "_default_connect", side_effect=AssertionError("must reuse borrowed analytic tx")),
+            mock.patch.object(rw, "_count_write_applied", side_effect=lambda: applied_calls.append(1)),
+            mock.patch.object(rw, "_record_written_bytes", side_effect=lambda oid, w: byte_calls.append((oid, getattr(w, "bytes_written", 0)))),
+        ):
+            # Record-type filter (sdk.py:83577): auto-generated ID with aboutObject succeeds.
+            auto_coord = "r8_auto_coord"
+            auto_res = sdk._fenced_create_event(
+                "auto id r8",
+                "measurement",
+                aboutObject=ret_ind,
+                fencing_coordinate=auto_coord,
+                fencing_revision=1,
+                snapshotCoordinate=auto_coord,
+                sourceRevision=1,
+                snapshotRunId="auto|sr=1",
+                payloadHash="h-auto",
+                quantityMinor=1,
+                quantityExponent=0,
+                unit="people",
+            )
+            assert auto_res.get("id")
+            assert len(applied_calls) >= 1 and len(byte_calls) >= 1
+
+            # PG-only occupied revision ID (analytic_base.py:2206).
+            r_occ = _make_reading(
+                conn["id"], metric_key="m_r8_occ", indicator_slug="m_r8_occ",
+                value_props=quantity_props(7, unit="people", quantity_exponent=0),
+                payload_hash="hocc-7", logical_source_key="synthetic_feed:r8_sdk",
+            )
+            occ_id = r_occ.snapshot_key.event_id(7)
+            sdk._fenced_create_event(
+                "occ r7",
+                "measurement",
+                _server_id=occ_id,
+                aboutObject=ret_ind,
+                fencing_coordinate=r_occ.snapshot_key.coordinate(),
+                fencing_revision=7,
+                snapshotCoordinate=r_occ.snapshot_key.coordinate(),
+                sourceRevision=7,
+                snapshotRunId="occ|sr=7",
+                payloadHash="hocc-7",
+                status="deprecated",
+                quantityMinor=7,
+                quantityExponent=0,
+                unit="people",
+            )
+            sdk._get_proj().g.query("MATCH (e:Event {id: $eid}) DETACH DELETE e", params={"eid": occ_id})
+            assert feed._event_props_by_id(occ_id) is None
+            assert feed._next_unused_event_revision(r_occ.snapshot_key, 7) == 8
+
+            # Commit-failure rollback on _fenced_create_event: no FalkorDB node, no journal line, no hooks; retry succeeds.
+            r_cf = _make_reading(
+                conn["id"], metric_key="m_r8_cf", indicator_slug="m_r8_cf",
+                value_props=quantity_props(9, unit="people", quantity_exponent=0),
+                payload_hash="hcf-1", logical_source_key="synthetic_feed:r8_sdk",
+            )
+            cf_id = r_cf.snapshot_key.event_id(1)
+            before_a, before_b = len(applied_calls), len(byte_calls)
+            fail_next_commit["fail"] = True
+            with pytest.raises(RuntimeError, match="simulated_commit_failure_r8"):
+                sdk._fenced_create_event(
+                    "cf create",
+                    "measurement",
+                    _server_id=cf_id,
+                    aboutObject=ret_ind,
+                    fencing_coordinate=r_cf.snapshot_key.coordinate(),
+                    fencing_revision=1,
+                    snapshotCoordinate=r_cf.snapshot_key.coordinate(),
+                    sourceRevision=1,
+                    snapshotRunId="cf|sr=1",
+                    payloadHash="hcf-1",
+                    quantityMinor=9,
+                    quantityExponent=0,
+                    unit="people",
+                )
+            assert feed._event_props_by_id(cf_id) is None
+            assert cf_id not in (events_dir / "events.jsonl").read_text(encoding="utf-8")
+            assert len(applied_calls) == before_a
+            assert len(byte_calls) == before_b
+            # Retry succeeds and runs post-commit hooks.
+            sdk._fenced_create_event(
+                "cf create",
+                "measurement",
+                _server_id=cf_id,
+                aboutObject=ret_ind,
+                fencing_coordinate=r_cf.snapshot_key.coordinate(),
+                fencing_revision=1,
+                snapshotCoordinate=r_cf.snapshot_key.coordinate(),
+                sourceRevision=1,
+                snapshotRunId="cf|sr=1",
+                payloadHash="hcf-1",
+                quantityMinor=9,
+                quantityExponent=0,
+                unit="people",
+            )
+            assert feed._event_props_by_id(cf_id) is not None
+            assert len(applied_calls) > before_a
+            assert len(byte_calls) > before_b
+
+            # Commit-failure rollback on _fenced_update_event: FalkorDB does NOT get lastVerifiedSourceRevision=10; retry succeeds.
+            before_ua, before_ub = len(applied_calls), len(byte_calls)
+            fail_next_commit["fail"] = True
+            with pytest.raises(RuntimeError, match="simulated_commit_failure_r8"):
+                sdk._fenced_update_event(
+                    cf_id,
+                    fencing_coordinate=r_cf.snapshot_key.coordinate(),
+                    fencing_revision=10,
+                    fencing_mode="strict_lt",
+                    lastVerifiedSourceRevision=10,
+                    lastVerifiedObservedAt="2026-12-20T16:00:00Z",
+                )
+            assert feed._event_props_by_id(cf_id).get("lastVerifiedSourceRevision") is None
+            assert len(applied_calls) == before_ua
+            assert len(byte_calls) == before_ub
+            sdk._fenced_update_event(
+                cf_id,
+                fencing_coordinate=r_cf.snapshot_key.coordinate(),
+                fencing_revision=10,
+                fencing_mode="strict_lt",
+                lastVerifiedSourceRevision=10,
+                lastVerifiedObservedAt="2026-12-20T16:00:00Z",
+            )
+            ev_cf_after = feed._event_props_by_id(cf_id)
+            assert ev_cf_after.get("lastVerifiedSourceRevision") == 10
+            assert ev_cf_after.get("lastVerifiedObservedAt") == "2026-12-20T16:00:00Z"
+            assert len(applied_calls) > before_ua
+            assert len(byte_calls) > before_ub
+    finally:
+        sdk._pg_record_scope = orig_pg_scope  # type: ignore[method-assign]
+        sdk._scoped_pg_record = orig_scoped_pg  # type: ignore[method-assign]
+        sdk._write_record_projection = orig_write_proj  # type: ignore[method-assign]
+        rp.scope_connection = orig_scope_conn  # type: ignore[assignment]
         pg_tx.close()
         pg_raw.close()
         sdk.close()

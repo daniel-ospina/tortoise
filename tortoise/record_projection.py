@@ -1087,6 +1087,7 @@ JOURNAL_EVENT_TYPES: frozenset[str] = frozenset({
     "EntityBindingRefused",
     "IngestStarted",
     "CalibrationRecorded",
+    "FencedWriteAborted",
     # SKOS taxonomy (#15781, #15705 Phases 1–3)
     "ConceptSchemeUpserted",
     "ConceptCreated",
@@ -2326,6 +2327,13 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
             ":Meta milestone marker (audit) — `_NO_PROJECTION_FOLD`; the value "
             "it records is a calibration constant recomputed from the corpus, "
             "not a node property"
+        ),
+    ),
+    "FencedWriteAborted": Mutation(
+        NoRecordEffect(
+            "ordinal-preserving tombstone replacing a non-tail journal line "
+            "aborted by the analytic fence before commit; no graph or record "
+            "effect"
         ),
     ),
     # ── Choice-set journal (#15195 / #16417) ─────────────────────────────────

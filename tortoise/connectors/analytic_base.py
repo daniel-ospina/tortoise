@@ -2190,21 +2190,56 @@ class AnalyticFeedConnector:
                 return False
         return True
 
+    @staticmethod
+    def _parse_iso_utc_opt(value: Any) -> datetime | None:
+        if not isinstance(value, str) or not value.strip():
+            return None
+        try:
+            dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        return dt.astimezone(UTC)
+
     def _next_unused_event_revision(
-        self, snapshot_key: SnapshotKey, start_revision: int,
+        self,
+        snapshot_key: SnapshotKey,
+        start_revision: int,
+        *,
+        allow_live_coordinate: bool = False,
+        allowed_live_event_id: str | None = None,
     ) -> int:
         """Find the first unused ``:revN`` event ID across graph and Postgres record."""
+        coord = snapshot_key.coordinate()
         rev = max(1, int(start_revision))
         used_ids: set[str] = set()
         if hasattr(self.sdk, "_analytic_coord_events_snapshot"):
-            for ev in self.sdk._analytic_coord_events_snapshot(snapshot_key.coordinate()):
+            for ev in self.sdk._analytic_coord_events_snapshot(coord):
                 ev_id = str(ev.get("id") or ev.get("eventId") or "")
-                if ev_id:
-                    used_ids.add(ev_id)
+                if not ev_id:
+                    continue
+                if self._is_event_live(ev) and (
+                    not allow_live_coordinate
+                    or (allowed_live_event_id is not None and ev_id != allowed_live_event_id)
+                ):
+                    raise StaleSourceRevisionError(
+                        f"concurrent_live_reading_exists:{ev_id}:{coord}"
+                    )
+                used_ids.add(ev_id)
         while True:
             cand_id = snapshot_key.event_id(rev)
-            if cand_id not in used_ids and self._event_props_by_id(cand_id) is None:
-                return rev
+            if cand_id not in used_ids:
+                cand_props = self._event_props_by_id(cand_id)
+                if cand_props is None:
+                    return rev
+                if self._is_event_live(cand_props) and (
+                    not allow_live_coordinate
+                    or cand_id != allowed_live_event_id
+                ):
+                    raise StaleSourceRevisionError(
+                        f"concurrent_live_reading_exists:{cand_id}:{coord}"
+                    )
             rev += 1
 
     def _retire_predecessor_reading(
@@ -2277,6 +2312,7 @@ class AnalyticFeedConnector:
         supersedes_event_id: str | None,
         indicator_id: str,
         event_id_override: str | None = None,
+        fencing_revision_override: int | None = None,
     ) -> str:
         """Mint the ``:Event`` for one reading revision and verify all writes."""
         _validate_reading_value_props(reading.value_props)
@@ -2299,7 +2335,11 @@ class AnalyticFeedConnector:
         )
 
         coord = reading.snapshot_key.coordinate()
-        fencing_rev = self._fencing_revision_for_run(snapshot_run_id)
+        origin_sr = self._fencing_revision_for_run(snapshot_run_id)
+        if fencing_revision_override is not None and int(fencing_revision_override) > 0:
+            fencing_rev = int(fencing_revision_override)
+        else:
+            fencing_rev = origin_sr
         props: dict[str, Any] = {
             "startedAt": reading.started_at,
             "periodStart": reading.window_start,
@@ -2319,8 +2359,9 @@ class AnalyticFeedConnector:
             "sourceKind": reading.source_kind,
             **_coordinate_prop(reading.external_coordinate),
         }
-        if fencing_rev > 0:
-            props["sourceRevision"] = fencing_rev
+        stored_sr = origin_sr if origin_sr > 0 else fencing_rev
+        if stored_sr > 0:
+            props["sourceRevision"] = stored_sr
         if supersedes_event_id:
             props["supersedesEventId"] = supersedes_event_id
         props = {**dict(reading.value_props), **props}
@@ -2455,8 +2496,14 @@ class AnalyticFeedConnector:
                 has_about = _has_about_object_edge(
                     self.sdk, event_id=old_event_id, indicator_id=indicator_id)
                 existing_rev = int(existing.get("revision") or 1)
+                existing_sr = _effective_event_source_revision(existing)
                 if not has_ref:
                     sup_id = existing.get("supersedesEventId")
+                    repair_fencing_rev = (
+                        incoming_sr
+                        if incoming_sr > 0
+                        else (existing_sr if existing_sr > 0 else None)
+                    )
                     repaired = self._create_reading_event(
                         reading=reading,
                         snapshot_run_id=str(existing.get("snapshotRunId") or snapshot_run_id),
@@ -2464,6 +2511,7 @@ class AnalyticFeedConnector:
                         supersedes_event_id=sup_id if isinstance(sup_id, str) and sup_id else None,
                         indicator_id=indicator_id,
                         event_id_override=old_event_id,
+                        fencing_revision_override=repair_fencing_rev,
                     )
                     if not repaired:
                         return {
@@ -2483,15 +2531,29 @@ class AnalyticFeedConnector:
                     event_id=old_event_id,
                     indicator_id=indicator_id,
                 )
-                existing_sr = _effective_event_source_revision(existing)
+                verify_props: dict[str, Any] = {}
                 if incoming_sr > 0 and incoming_sr > existing_sr:
+                    verify_props["lastVerifiedSourceRevision"] = incoming_sr
+                    incoming_obs_dt = self._parse_iso_utc_opt(reading.observed_at)
+                    if incoming_obs_dt is not None:
+                        existing_obs_dts = [
+                            dt
+                            for dt in (
+                                self._parse_iso_utc_opt(existing.get("observedAt")),
+                                self._parse_iso_utc_opt(existing.get("lastVerifiedObservedAt")),
+                            )
+                            if dt is not None
+                        ]
+                        if not existing_obs_dts or incoming_obs_dt > max(existing_obs_dts):
+                            verify_props["lastVerifiedObservedAt"] = reading.observed_at
+                if verify_props:
                     self._fenced_update_event(
                         old_event_id,
                         coordinate=coord,
                         fencing_rev=incoming_sr,
                         fencing_mode="strict_lt",
                         operation="record_verified_source_revision",
-                        props={"lastVerifiedSourceRevision": incoming_sr},
+                        props=verify_props,
                     )
                 return {
                     "event_id": old_event_id,
@@ -2507,7 +2569,9 @@ class AnalyticFeedConnector:
             )
 
         indicator_id = _ensure_indicator(self.sdk, self._reading_to_spec(reading))
-        alloc_rev = self._next_unused_event_revision(reading.snapshot_key, revision)
+        alloc_rev = self._next_unused_event_revision(
+            reading.snapshot_key, revision, allow_live_coordinate=False,
+        )
         event_id = self._create_reading_event(
             reading=reading,
             snapshot_run_id=snapshot_run_id,
@@ -2596,7 +2660,12 @@ class AnalyticFeedConnector:
                 f"reading {old_event_id!r} is not wired to an indicator, so it "
                 "cannot be superseded correctly")
 
-        next_rev = self._next_unused_event_revision(reading.snapshot_key, old_revision + 1)
+        next_rev = self._next_unused_event_revision(
+            reading.snapshot_key,
+            old_revision + 1,
+            allow_live_coordinate=True,
+            allowed_live_event_id=old_event_id,
+        )
         # Mint and verify the successor BEFORE touching the predecessor.
         new_event_id = self._create_reading_event(
             reading=reading,

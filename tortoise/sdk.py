@@ -15301,6 +15301,10 @@ _strict_durable_write_mode: contextvars.ContextVar[bool] = contextvars.ContextVa
     "_strict_durable_write_mode", default=False
 )
 
+_deferred_graph_cache_applies: contextvars.ContextVar[list | None] = contextvars.ContextVar(
+    "_deferred_graph_cache_applies", default=None
+)
+
 
 @contextlib.contextmanager
 def _write_outcome_scope(
@@ -80133,6 +80137,112 @@ class TortoiseSDK:
                             proj, label, id_keys, id_val, props, label_props, keys,
                         )
                     res = None
+                    _defer_applies_ue = _deferred_graph_cache_applies.get()
+                    if _sd_update_pre_emitted and _defer_applies_ue is not None:
+                        _ue_found = False
+                        _ue_match_prop = id_keys[0]
+                        _ue_ro_vals = None
+                        for match_prop in id_keys:
+                            by_url = label == "Source" and match_prop == "url"
+                            _ro_res = proj.g.ro_query(
+                                f"MATCH (n:{label} {{{match_prop}:$id}}) "
+                                + (_UNIQUE_SOURCE_MATCH if by_url and keys else "")
+                                + "RETURN [k IN $keys | properties(n)[k]] AS vals"
+                                + (", n.id" if by_url else "")
+                                + " LIMIT 1",
+                                params={"id": id_val, "keys": keys},
+                            )
+                            if _ro_res.result_set:
+                                _ue_found = True
+                                _ue_match_prop = match_prop
+                                _ue_ro_vals = _ro_res.result_set[0]
+                                break
+                        if not keys or not _ue_found:
+                            continue
+                        _matched_labels.add(label)
+                        _ue_by_url = label == "Source" and _ue_match_prop == "url"
+                        if isinstance(label_props.get(_ue_match_prop), str):
+                            post_write_id = label_props[_ue_match_prop]
+                        landed_key = (props[_ue_match_prop]
+                                      if isinstance(props.get(_ue_match_prop), str) else id_val)
+                        _landed.append((label, _ue_match_prop, landed_key))
+                        _ue_source_id = _ue_ro_vals[1] if _ue_by_url and _ue_ro_vals and len(_ue_ro_vals) > 1 else None
+                        _ue_np_kcid = label_props.get("kindConceptId") or label_props.get("kind_concept_id")
+                        _ue_np_gcid = (
+                            (label_props.get("genreConceptId") or label_props.get("genre_concept_id"))
+                            if label == "Source"
+                            else None
+                        )
+                        _ue_props_snap = dict(props)
+                        _ue_label_props_snap = dict(label_props)
+                        _ue_keys_snap = list(keys)
+                        _ue_target_label = label
+                        _ue_target_prop = _ue_match_prop
+                        _ue_target_id = id_val
+                        _ue_landed_key = landed_key
+                        _ue_has_tags = _has_tags_prop
+                        _ue_tags_snap = list(_raw_tags_prop or [])
+                        _ue_post_id = post_write_id
+                        _ue_landed_tuple = (label, _ue_match_prop, landed_key)
+
+                        def _apply_update_to_cache(
+                            _lbl=_ue_target_label,
+                            _mp=_ue_target_prop,
+                            _tid=_ue_target_id,
+                            _lp=_ue_label_props_snap,
+                            _ks=_ue_keys_snap,
+                            _ps=_ue_props_snap,
+                            _bu=_ue_by_url,
+                            _sid=_ue_source_id,
+                            _lk=_ue_landed_key,
+                            _kcid=_ue_np_kcid,
+                            _gcid=_ue_np_gcid,
+                            _ht=_ue_has_tags,
+                            _ts=_ue_tags_snap,
+                            _pid=_ue_post_id,
+                            _lt=_ue_landed_tuple,
+                        ):
+                            _wres = proj.g.query(
+                                f"MATCH (n:{_lbl} {{{_mp}:$id}}) "
+                                + (_SOURCE_URL_WRITE if _bu and _ks else "")
+                                + "SET n += $props RETURN [k IN $keys | properties(n)[k]] AS vals"
+                                + (", n.id" if _bu else ""),
+                                params={"id": _tid, "props": _lp, "keys": _ks},
+                            )
+                            if not _wres.result_set:
+                                return {}
+                            if ((isinstance(_kcid, str) and _kcid.strip())
+                                    or (isinstance(_gcid, str) and _gcid.strip())):
+                                self._ensure_type_schemes_seeded()
+                            proj._sync_entity_kind_concept_edges(
+                                _lbl,
+                                "id" if _sid else _mp,
+                                _sid or _lk,
+                                supplied=_ps,
+                                kind_concept_id=(
+                                    _kcid if isinstance(_kcid, str) and _kcid.strip() else None
+                                ),
+                                genre_concept_id=(
+                                    _gcid if isinstance(_gcid, str) and _gcid.strip() else None
+                                ),
+                            )
+                            if _ht:
+                                _jid = _sid or _tid
+                                _cm, _sk = self._resolve_tags_for_sync(proj, _ts)
+                                _, _failed = self._commit_skos_tag_events(proj, _sk)
+                                _t_eff, _cm_eff = (
+                                    self._exclude_failed_concept_tags(_ts, _cm, _failed)
+                                    if _failed else (_ts, _cm)
+                                )
+                                self._sync_entity_tags(
+                                    proj, _lbl, _jid, _t_eff,
+                                    emit=True, concept_map=_cm_eff,
+                                )
+                            self._mark_dirty(self._belief_point_ids([_lt]))
+                            return self._get_entity(_pid)
+
+                        _defer_applies_ue.append(_apply_update_to_cache)
+                        continue
                     # #4649: OR-SET — primary identity key first, then the label's
                     # secondary key(s) only if the primary matched nothing.
                     for match_prop in id_keys:
@@ -80492,8 +80602,17 @@ class TortoiseSDK:
         # mechanism that silently misses the next content field (as
         # `lastDreamedAt`/`embedding` already would). The boundary that does
         # exist is DEPENDENTS, and it is the one asserted in the tests.
-        if _landed:
+        if _landed and _deferred_graph_cache_applies.get() is None:
             self._mark_dirty(self._belief_point_ids(_landed))
+        elif _landed and _deferred_graph_cache_applies.get() is not None:
+            _preview_ue = self._get_entity(post_write_id) or {"id": post_write_id}
+            _preview_merged = dict(_preview_ue)
+            for _pk, _pv in _props_base.items():
+                if _pv is None:
+                    _preview_merged.pop(_pk, None)
+                else:
+                    _preview_merged[_pk] = _pv
+            return _preview_merged
         elif _evicted_updated:
             from .ep_visibility import strip_internal_ep_props
             return self._get_entity(post_write_id) or (
@@ -81799,7 +81918,8 @@ class TortoiseSDK:
                 raise ValueError(
                     "create_entity: _provenance_source_kind must be a str, got "
                     f"{_provenance_source_kind.__class__.__name__}")
-            if _strict_durable_write_mode.get() and _scope_denial is None and _about_writes:
+            _defer_applies_ce = _deferred_graph_cache_applies.get()
+            if _strict_durable_write_mode.get() and _scope_denial is None and (_about_writes or _defer_applies_ce is not None):
                 node, _apply_event_cache = self._create_entity(
                     "Event", eid, {
                         "eventId": eid, "name": name, "eventKind": eventKind,
@@ -81851,19 +81971,59 @@ class TortoiseSDK:
                                 _edge_rs,
                                 emitted=_edge_ok,
                             )
-                with reading_event_lock_for(eid):
-                    if callable(_apply_event_cache):
-                        node = _apply_event_cache()
-                    for _rel_or_link, _val in _about_writes:
-                        if isinstance(_rel_or_link, dict):
-                            proj.wire_about_link(eid, _rel_or_link, _val)
-                        else:
-                            _tlabel = _REL_LABELS.get(_rel_or_link)
-                            if not proj.create_about_edge(
-                                eid, _val, _rel_or_link,
-                                target_label=_tlabel, emit_record=False,
-                            ) and isinstance(_val, str) and not _is_entity_id(_val):
-                                proj._create_about_edges(eid, _val)
+
+                def _apply_create_to_cache(
+                    _eid=eid,
+                    _apply_fn=_apply_event_cache,
+                    _aw=tuple(_about_writes),
+                    _aet=tuple(_about_entity_targets),
+                    _aip=tuple(_about_idless_probes),
+                    _art=frozenset(_about_record_targets),
+                    _sd=_scope_denial,
+                    _ek=eventKind,
+                    _ao=about_object,
+                    _al=tuple(about_links),
+                ):
+                    with reading_event_lock_for(_eid):
+                        _applied_node = _apply_fn() if callable(_apply_fn) else None
+                        for _rel_or_link, _val in _aw:
+                            if isinstance(_rel_or_link, dict):
+                                proj.wire_about_link(_eid, _rel_or_link, _val)
+                            else:
+                                _tlabel = _REL_LABELS.get(_rel_or_link)
+                                if not proj.create_about_edge(
+                                    _eid, _val, _rel_or_link,
+                                    target_label=_tlabel, emit_record=False,
+                                ) and isinstance(_val, str) and not _is_entity_id(_val):
+                                    proj._create_about_edges(_eid, _val)
+                    if _aet or _aip:
+                        self._wire_event_about_entities(
+                            proj, _eid, _aet, _aip,
+                            scope_denial=_sd,
+                            record_targets=_art,
+                        )
+                    if _ek == "measurement" and (
+                        _ao
+                        or any(
+                            isinstance(_lnk, dict) and _lnk.get("rel") == "aboutObject"
+                            for _lnk in _al
+                        )
+                    ):
+                        try:
+                            from .goal_judgement import refresh_goal_judgements_for_reading
+
+                            refresh_goal_judgements_for_reading(self, _eid)
+                        except Exception as _gj_exc:
+                            _logger.warning(
+                                "goal judgement auto-refresh skipped for event %s: %s",
+                                _eid, _gj_exc,
+                            )
+                    return _applied_node
+
+                if _defer_applies_ce is not None:
+                    _defer_applies_ce.append(_apply_create_to_cache)
+                else:
+                    node = _apply_create_to_cache()
             else:
                 node = self._create_entity("Event", eid, {
                     "eventId": eid, "name": name, "eventKind": eventKind,
@@ -81876,47 +82036,34 @@ class TortoiseSDK:
                 _entity_report = _ep._QUESTION_EVIDENCE_WRITER.get()
                 if _entity_report is not None and eid:
                     _entity_report(eid)
-                # The writes use the SAME resolution the record was built from: an
-                # id-resolved link re-enters `_wire_about_value` (unchanged), and a
-                # name-path link is written from its pinned link + the internal id
-                # the resolution produced — never by re-running the cascade, so the
-                # edge and the journal cannot disagree.
                 if _scope_denial is None:
                     for _rel_or_link, _val in _about_writes:
                         if isinstance(_rel_or_link, dict):
                             proj.wire_about_link(eid, _rel_or_link, _val)
                         else:
                             _wire_about_value(proj, eid, _val, _rel_or_link)
-            # #8653: wire resolved `about_entities` as topic-only aboutObject
-            # edges (#1370-D1 omits Subject targets). An explicit about* prop
-            # that already wired the same pair is idempotent through
-            # `link_entity`'s own pre-probe.
-            if _about_entity_targets or _about_idless_probes:
-                self._wire_event_about_entities(
-                    proj, eid, _about_entity_targets, _about_idless_probes,
-                    scope_denial=_scope_denial,
-                    record_targets=_about_record_targets,
-                )
-            # Wave 3D (owner-approved 2026-12-18): a measurement reading recorded
-            # aboutObject an Indicator that a Goal measures refreshes that Goal's
-            # derived judgement. Fail-soft, synchronous (never aborts the
-            # caller's write) — the Event write stands regardless.
-            if eventKind == "measurement" and (
-                about_object
-                or any(
-                    isinstance(_lnk, dict) and _lnk.get("rel") == "aboutObject"
-                    for _lnk in about_links
-                )
-            ):
-                try:
-                    from .goal_judgement import refresh_goal_judgements_for_reading
-
-                    refresh_goal_judgements_for_reading(self, eid)
-                except Exception as _gj_exc:
-                    _logger.warning(
-                        "goal judgement auto-refresh skipped for event %s: %s",
-                        eid, _gj_exc,
+                if _about_entity_targets or _about_idless_probes:
+                    self._wire_event_about_entities(
+                        proj, eid, _about_entity_targets, _about_idless_probes,
+                        scope_denial=_scope_denial,
+                        record_targets=_about_record_targets,
                     )
+                if eventKind == "measurement" and (
+                    about_object
+                    or any(
+                        isinstance(_lnk, dict) and _lnk.get("rel") == "aboutObject"
+                        for _lnk in about_links
+                    )
+                ):
+                    try:
+                        from .goal_judgement import refresh_goal_judgements_for_reading
+
+                        refresh_goal_judgements_for_reading(self, eid)
+                    except Exception as _gj_exc:
+                        _logger.warning(
+                            "goal judgement auto-refresh skipped for event %s: %s",
+                            eid, _gj_exc,
+                        )
         elif t == "document":
             documentKind = props.pop("documentKind", None)
             if not documentKind:
@@ -83436,6 +83583,9 @@ class TortoiseSDK:
                             "retractedReason",
                             "sourceRevision",
                             "lastVerifiedSourceRevision",
+                            "observedAt",
+                            "lastVerifiedObservedAt",
+                            "retractedObservedAt",
                             "payloadHash",
                         ):
                             pv = merged.get(pg_key)
@@ -83459,6 +83609,17 @@ class TortoiseSDK:
                                 combined[run_key] = pv
                             elif g_sr > p_sr:
                                 combined[run_key] = gv
+                        from .connectors.analytic_base import AnalyticFeedConnector
+
+                        for obs_key in ("observedAt", "lastVerifiedObservedAt", "retractedObservedAt"):
+                            gv = graph_orig.get(obs_key)
+                            pv = merged.get(obs_key)
+                            g_dt = AnalyticFeedConnector._parse_iso_utc_opt(gv)
+                            p_dt = AnalyticFeedConnector._parse_iso_utc_opt(pv)
+                            if p_dt is not None and (g_dt is None or p_dt > g_dt):
+                                combined[obs_key] = pv
+                            elif g_dt is not None:
+                                combined[obs_key] = gv
                     by_id[ev_id] = combined
                 else:
                     by_id[ev_id] = merged
@@ -83522,7 +83683,11 @@ class TortoiseSDK:
         if isinstance(fencing_revision, bool) or not isinstance(fencing_revision, int) or fencing_revision < 1:
             raise ValueError(f"fencing_revision must be a positive exact int, got {fencing_revision!r}")
         server_id = kwargs.get("_server_id")
-        extra_ids = (str(server_id),) if server_id else ()
+        raw_sup = kwargs.get("supersedesEventId")
+        supersedes_id = str(raw_sup).strip() if isinstance(raw_sup, str) and raw_sup.strip() else None
+        extra_ids = tuple(
+            dict.fromkeys(eid for eid in (str(server_id) if server_id else "", supersedes_id or "") if eid)
+        )
 
         def _verify_create(pg_conn=None, pg_org_id: str | None = None, pg_graph_id: str | None = None, pg_cur=None) -> None:
             if (pg_conn is not None or pg_cur is not None) and pg_org_id and pg_graph_id:
@@ -83537,6 +83702,17 @@ class TortoiseSDK:
                 pg_org_id=pg_org_id,
                 pg_graph_id=pg_graph_id,
             )
+            by_id = {
+                str(ev.get("id") or ev.get("eventId") or ""): ev
+                for ev in events
+                if ev.get("id") or ev.get("eventId")
+            }
+            if not allow_same_id_repair and supersedes_id is not None:
+                pred = by_id.get(supersedes_id)
+                if pred is None or self._is_event_terminal_or_superseded(pred):
+                    raise StaleSourceRevisionError(
+                        f"stale_fenced_supersede_predecessor_not_live:{supersedes_id}:{fencing_coordinate}"
+                    )
             max_other_rev = 0
             for ev in events:
                 ev_id = str(ev.get("id") or ev.get("eventId") or "")
@@ -83567,8 +83743,21 @@ class TortoiseSDK:
                             if ex_ver > kw_int:
                                 kwargs["lastVerifiedSourceRevision"] = ex_ver
                     continue
+                if (
+                    not allow_same_id_repair
+                    and str(ev.get("snapshotCoordinate") or "") == fencing_coordinate
+                    and not self._is_event_terminal_or_superseded(ev)
+                    and (supersedes_id is None or ev_id != supersedes_id)
+                ):
+                    raise StaleSourceRevisionError(
+                        f"stale_fenced_create_live_exists:{ev_id}:{fencing_coordinate}"
+                    )
                 max_other_rev = max(max_other_rev, _effective_event_source_revision(ev))
-            if max_other_rev >= fencing_revision:
+            if (
+                max_other_rev > fencing_revision
+                if allow_same_id_repair
+                else max_other_rev >= fencing_revision
+            ):
                 raise StaleSourceRevisionError(
                     f"stale_fenced_create:{fencing_revision}<={max_other_rev}:{fencing_coordinate}"
                 )
@@ -83596,26 +83785,61 @@ class TortoiseSDK:
                                 pg_graph_id=gid,
                             )
 
+                    appended_journal_ids: list[str] = []
+                    prev_obs = _lw._JOURNAL_APPEND_OBSERVER.get()
+
+                    def _track_append_create(seq, ev):
+                        ev_id = ev.get("event_id")
+                        if ev_id:
+                            appended_journal_ids.append(str(ev_id))
+                        if prev_obs is not None:
+                            prev_obs(seq, ev)
+
+                    deferred_applies: list = []
+                    post_commit_hooks: list = []
                     try:
                         _verify_create(pg_conn=pg_tx_conn, pg_cur=pg_tx_cur, pg_org_id=pg_org_id, pg_graph_id=pg_graph_id)
                         strict_tok = _strict_durable_write_mode.set(True)
+                        defer_tok = _deferred_graph_cache_applies.set(deferred_applies)
+                        obs_tok = _lw._JOURNAL_APPEND_OBSERVER.set(_track_append_create)
                         try:
                             with (
-                                _rw._use_analytic_tx_conn(pg_tx_conn, pg_org_id, pg_graph_id),
+                                _rw._use_analytic_tx_conn(pg_tx_conn, pg_org_id, pg_graph_id) as post_commit_hooks,
                                 _lw._use_analytic_pre_write_guard(_pre_write_create_tx),
                                 _rw._use_analytic_pre_replay_guard(_pre_replay_create_tx),
                             ):
                                 res = self._create_event(name, eventKind, **kwargs)
                         finally:
+                            _lw._JOURNAL_APPEND_OBSERVER.reset(obs_tok)
+                            _deferred_graph_cache_applies.reset(defer_tok)
                             _strict_durable_write_mode.reset(strict_tok)
                         if hasattr(pg_tx_conn, "commit"):
                             pg_tx_conn.commit()
-                        return res
                     except BaseException:
                         if hasattr(pg_tx_conn, "rollback"):
                             with contextlib.suppress(Exception):
                                 pg_tx_conn.rollback()
+                        ev_log = self._get_event_log()
+                        if ev_log is not None:
+                            for jid in reversed(appended_journal_ids):
+                                with contextlib.suppress(Exception):
+                                    _lw._rollback_uncommitted_journal_event(ev_log, jid)
                         raise
+                    for _hook in post_commit_hooks:
+                        try:
+                            _hook()
+                        except Exception as _hook_exc:
+                            _logger.warning("analytic post-commit hook failed after commit: %s", _hook_exc)
+                    _last_applied = None
+                    for _apply_fn in deferred_applies:
+                        _last_applied = _apply_fn()
+                    if isinstance(_last_applied, dict):
+                        _merged_res = dict(_last_applied)
+                        for _ak in ("advisories", "kind_redirect", "kind_redirect_skipped", "kind_guard_overridden"):
+                            if _ak in res and _ak not in _merged_res:
+                                _merged_res[_ak] = res[_ak]
+                        res = _merged_res
+                    return res
 
             def _pre_write_create(ev: Mapping[str, Any]) -> None:
                 if _is_target_create_record(ev):
@@ -83760,26 +83984,57 @@ class TortoiseSDK:
                                 pg_graph_id=gid,
                             )
 
+                    appended_journal_ids_u: list[str] = []
+                    prev_obs_u = _lw._JOURNAL_APPEND_OBSERVER.get()
+
+                    def _track_append_update(seq, ev):
+                        ev_id = ev.get("event_id")
+                        if ev_id:
+                            appended_journal_ids_u.append(str(ev_id))
+                        if prev_obs_u is not None:
+                            prev_obs_u(seq, ev)
+
+                    deferred_applies_u: list = []
+                    post_commit_hooks_u: list = []
                     try:
                         _verify_update(pg_conn=pg_tx_conn, pg_cur=pg_tx_cur, pg_org_id=pg_org_id, pg_graph_id=pg_graph_id)
                         strict_tok = _strict_durable_write_mode.set(True)
+                        defer_tok = _deferred_graph_cache_applies.set(deferred_applies_u)
+                        obs_tok = _lw._JOURNAL_APPEND_OBSERVER.set(_track_append_update)
                         try:
                             with (
-                                _rw._use_analytic_tx_conn(pg_tx_conn, pg_org_id, pg_graph_id),
+                                _rw._use_analytic_tx_conn(pg_tx_conn, pg_org_id, pg_graph_id) as post_commit_hooks_u,
                                 _lw._use_analytic_pre_write_guard(_pre_write_update_tx),
                                 _rw._use_analytic_pre_replay_guard(_pre_replay_update_tx),
                             ):
                                 res = self.update_knowledge(id, **props)
                         finally:
+                            _lw._JOURNAL_APPEND_OBSERVER.reset(obs_tok)
+                            _deferred_graph_cache_applies.reset(defer_tok)
                             _strict_durable_write_mode.reset(strict_tok)
                         if hasattr(pg_tx_conn, "commit"):
                             pg_tx_conn.commit()
-                        return res
                     except BaseException:
                         if hasattr(pg_tx_conn, "rollback"):
                             with contextlib.suppress(Exception):
                                 pg_tx_conn.rollback()
+                        ev_log = self._get_event_log()
+                        if ev_log is not None:
+                            for jid in reversed(appended_journal_ids_u):
+                                with contextlib.suppress(Exception):
+                                    _lw._rollback_uncommitted_journal_event(ev_log, jid)
                         raise
+                    for _hook in post_commit_hooks_u:
+                        try:
+                            _hook()
+                        except Exception as _hook_exc:
+                            _logger.warning("analytic post-commit hook failed after commit: %s", _hook_exc)
+                    _last_applied_u = None
+                    for _apply_fn in deferred_applies_u:
+                        _last_applied_u = _apply_fn()
+                    if isinstance(_last_applied_u, dict):
+                        res = _last_applied_u
+                    return res
 
             def _pre_write_update(ev: Mapping[str, Any]) -> None:
                 if _is_target_update_record(ev):

@@ -197,6 +197,7 @@ TORN_TAIL_HARMLESS_EVENT_TYPES = frozenset({
     # fold it (`_APPLY_WARN_ONLY_TYPES`), so for `rebuild(log)` the no-op
     # claim still holds.
     "BatchIdStamped", "IngestStarted", "CalibrationRecorded",
+    "FencedWriteAborted",
     "DedupeRecorded", "DedupeRejected", "EntityBindingRefused",
     "DirectEdgeCreated",
     # #9555/R7: §9.1's narrative carrier, which is in `_NO_PROJECTION_FOLD`
@@ -1707,6 +1708,101 @@ class EventLog:
                 # the next writer (this process or another) reads a hit.
                 self._refresh_position_cache(key, position, after, after_mtime)
             return position
+
+    def _rollback_event(self, event_id: object) -> bool:
+        """Roll back one uncommitted event using EventLog's own lock and inode."""
+        target_id = str(event_id or "")
+        if not target_id or not self.path.exists():
+            return False
+        key = self._lock_key()
+        with (_append_lock(key), io.FileIO(self.path, mode="r+b") as f):
+            locked = _lock_exclusive(f.fileno(), key)
+            if fcntl is not None and not locked:
+                self._position_memo = None
+                return False
+            f.seek(0)
+            data = f.read()
+            spans: list[tuple[int, int, bool]] = []
+            pos = 0
+            total = len(data)
+            while pos < total:
+                nl = data.find(b"\n", pos)
+                if nl == -1:
+                    spans.append((pos, total, False))
+                    break
+                spans.append((pos, nl + 1, True))
+                pos = nl + 1
+            match_idx: int | None = None
+            for idx in range(len(spans) - 1, -1, -1):
+                start, end, has_nl = spans[idx]
+                raw = data[start : end - (1 if has_nl else 0)]
+                if not raw.strip():
+                    continue
+                try:
+                    parsed = json.loads(raw.decode("utf-8"))
+                except Exception:
+                    continue
+                if isinstance(parsed, dict) and str(parsed.get("event_id") or "") == target_id:
+                    match_idx = idx
+                    break
+            if match_idx is None:
+                return False
+            has_later_content = False
+            for later_idx in range(match_idx + 1, len(spans)):
+                l_start, l_end, l_has_nl = spans[later_idx]
+                l_raw = data[l_start : l_end - (1 if l_has_nl else 0)].strip()
+                if not l_raw:
+                    continue
+                try:
+                    l_text = l_raw.decode("utf-8")
+                except UnicodeDecodeError:
+                    has_later_content = True
+                    break
+                if not is_seal_annotation(l_text):
+                    has_later_content = True
+                    break
+            start, end, has_nl = spans[match_idx]
+            if not has_later_content:
+                f.truncate(start)
+            else:
+                neutralized = json.dumps(
+                    {"type": "FencedWriteAborted", "aborted_event_id": target_id},
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+                nl_bytes = b"\n" if has_nl else b""
+                body_budget = (end - start) - len(nl_bytes)
+                def _write_all(buf: bytes) -> None:
+                    view = memoryview(buf)
+                    written = 0
+                    while written < len(view):
+                        n = f.write(view[written:])
+                        if not n:
+                            raise OSError("short write during journal rollback")
+                        written += n
+
+                if len(neutralized) <= body_budget:
+                    replacement = neutralized + b" " * (body_budget - len(neutralized)) + nl_bytes
+                    f.seek(start)
+                    _write_all(replacement)
+                else:
+                    rest = data[end:]
+                    chunk = neutralized + nl_bytes + rest
+                    f.seek(start)
+                    _write_all(chunk)
+                    f.truncate(start + len(chunk))
+            os.fsync(f.fileno())
+            for attr in ("_line_count", "_cached_seq"):
+                if hasattr(self, attr):
+                    setattr(self, attr, None)
+            try:
+                after_size, after_mtime, _, _ = _journal_state(f)
+                new_count = _count_records(self.path)
+            except _COUNT_MAY_RAISE:
+                self._position_memo = None
+            else:
+                self._refresh_position_cache(key, new_count, after_size, after_mtime)
+            return True
 
     def _cache_path(self, key: str) -> Path:
         """The sidecar beside the RESOLVED journal, so one journal has ONE cache.

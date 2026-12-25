@@ -339,6 +339,7 @@ _MINIMAL_RECORDS: dict[str, dict] = {
                           "edge_type": "IMPL"},
     "IngestStarted": {"run_id": "r1"},
     "CalibrationRecorded": {"value": 0.5},
+    "FencedWriteAborted": {"aborted_event_id": "ev_1"},
     "ConceptSchemeUpserted": {"id": "cs_kinds", "slug": "kinds", "role": "kind",
                               "governance_mode": "open", "title": "Kinds",
                               "description": "Kind taxonomy"},

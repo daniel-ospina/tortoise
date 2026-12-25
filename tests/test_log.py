@@ -579,6 +579,7 @@ def test_torn_tail_allowlist_holds_no_destructive_type():
         # which is bounded and does not revive state (see log.py's entry, which
         # records the real cost of the tolerant posture).
         "BatchIdStamped", "IngestStarted", "CalibrationRecorded",
+        "FencedWriteAborted",
         "DedupeRecorded", "DedupeRejected", "EntityBindingRefused",
         "DirectEdgeCreated",
         # #9555/R7: §9.1's narrative carrier — `_NO_PROJECTION_FOLD`, so a torn
