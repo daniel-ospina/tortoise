@@ -3118,7 +3118,7 @@ def _companion_dir_discoverability(
     comp_path: Path,
     *,
     file_present: bool,
-) -> tuple[Literal["ok", "wrong_case", "unreadable"], str | None]:
+) -> tuple[Literal["ok", "wrong_case", "duplicate", "unreadable"], str | None]:
     """Verify Grok Build can actually discover ``comp_path`` via ``read_dir``.
 
     Grok enumerates ``$GROK_HOME/hooks/`` and requires a case-sensitive
@@ -3147,9 +3147,23 @@ def _companion_dir_discoverability(
             f"cannot list {hooks_dir} ({e.__class__.__name__}: {e}) — "
             "Grok Build cannot discover hooks without read permission on the hooks directory",
         )
-    if comp_path.name in entries:
-        return "ok", None
     want_folded = unicodedata.normalize("NFD", comp_path.name).casefold()
+    if comp_path.name in entries:
+        # Both names can coexist on a case-sensitive FS and Grok discovers
+        # both (each ends in lowercase '.json'); that is a manual fix, not a
+        # rename repair.
+        variant = next(
+            (
+                name
+                for name in entries
+                if name != comp_path.name
+                and unicodedata.normalize("NFD", name).casefold() == want_folded
+            ),
+            None,
+        )
+        if variant is not None:
+            return "duplicate", variant
+        return "ok", None
     actual = next(
         (
             name
@@ -3927,6 +3941,9 @@ def _shell_glob_to_regex(pat: str) -> re.Pattern[str]:
                 body = pat[i + 1:end]
                 if body.startswith("!"):
                     body = "^" + body[1:]
+                elif body.startswith("^"):
+                    # POSIX: only '!' negates; a leading '^' is literal.
+                    body = "\\^" + body[1:]
                 out.append(f"[{body}]")
                 i = end + 1
         else:
@@ -4077,6 +4094,9 @@ def _shell_modifier_pattern_regex(
             body = raw[i + 1:j]
             if body.startswith("!"):
                 body = "^" + body[1:]
+            elif body.startswith("^"):
+                # POSIX: only '!' negates; a leading '^' is literal.
+                body = "\\^" + body[1:]
             if not body:
                 out.append(re.escape(ch))
                 i += 1
@@ -4508,6 +4528,40 @@ def _expand_grok_handler_env(
 
 
 _SHELL_ASSIGN_RE = re.compile(r"(?:^|[^A-Za-z0-9_./-])[A-Za-z_][A-Za-z0-9_]*\+?=")
+_SHELL_LOCAL_ASSIGN_RE = re.compile(
+    r"(?:^|[;&|\n(\s])([A-Za-z_][A-Za-z0-9_]*)(\+?)="
+    r"(?:\"([^\"]*)\"|'([^']*)'|([^\s;&|]+))"
+)
+
+
+def _expand_local_shell_assignments(cmd: str) -> str:
+    """Substitute simple shell-local ``VAR=...`` values into later uses.
+
+    Grok runs handler commands through ``sh -c``; a local variable can split
+    our script stem (``A=.../tortoise-session; $A-end.sh``) and evade the
+    contiguous stem scan, so expand assignments before classifying.
+    """
+    assigns: dict[str, str] = {}
+    for m in _SHELL_LOCAL_ASSIGN_RE.finditer(cmd):
+        val = next((g for g in m.groups()[2:] if g is not None), "")
+        if m.group(2):
+            assigns[m.group(1)] = assigns.get(m.group(1), "") + val
+        else:
+            assigns[m.group(1)] = val
+    if not assigns:
+        return cmd
+    out = cmd
+    for _ in range(4):
+        before = out
+        for name, val in assigns.items():
+            out = re.sub(
+                rf"\$\{{{name}\}}|\${name}(?![A-Za-z0-9_])",
+                lambda _m, v=val: v,
+                out,
+            )
+        if out == before:
+            break
+    return out
 _SHELL_CD_EVAL_RE = re.compile(
     r"(?:^|[^A-Za-z0-9_.-])(?:cd|pushd|eval)(?:\s|$)"
     r"|(?:^|[^A-Za-z0-9_.-])env\s+(?:.*\s)?(?:-C|--chdir(?:=|\s))"
@@ -4537,7 +4591,10 @@ def _has_dynamic_shell_script_ref(
     """
     stem = Path(spec.name).stem
     needle = stem.casefold() if fs_case_insensitive else stem
-    haystacks = [command, *runtime_cmds]
+    expanded_cmds = [
+        _expand_local_shell_assignments(c) for c in (command, *runtime_cmds)
+    ]
+    haystacks = [*expanded_cmds]
     if isinstance(handler_env, dict):
         haystacks.extend(v for v in handler_env.values() if isinstance(v, str))
     hay = "\n".join(haystacks)
@@ -4549,12 +4606,13 @@ def _has_dynamic_shell_script_ref(
     mentions_hooks_dir = any(p in hay for p in parents)
     if needle not in hay and not mentions_hooks_dir:
         return False
-    for cand in (command, *runtime_cmds):
+    for cand in expanded_cmds:
         if (
             _SHELL_ASSIGN_RE.search(cand)
             or "$(" in cand
             or "`" in cand
             or _SHELL_CD_EVAL_RE.search(cand)
+            or _SHELL_CD_EVAL_RE.search(_unquote_shell_word(cand))
             or _SHELL_SPECIAL_PARAM_RE.search(cand)
         ):
             return True
@@ -6369,6 +6427,15 @@ def _companion_settings_findings(
             source="companion",
         ))
         return findings
+    if disc_state == "duplicate":
+        findings.append(Finding(
+            "settings-unreadable-entry",
+            f"{comp_path.parent / str(disc_detail)} is a distinct case-variant of "
+            f"{comp_path} — both files are discoverable by Grok Build; merge or "
+            "remove one manually, then re-run",
+            source="companion",
+        ))
+        return findings
     wrong_name: str | None = None
     comp_src_path = comp_path
     if disc_state == "wrong_case":
@@ -7579,6 +7646,13 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
         )
         if disc_state == "unreadable":
             result.refused = f"Refusing: {disc_detail}"
+            return result
+        if disc_state == "duplicate":
+            result.refused = (
+                f"Refusing: {comp_path.parent / str(disc_detail)} is a distinct "
+                f"case-variant of {comp_path} — both files are discoverable by "
+                "Grok Build; merge or remove one manually, then re-run"
+            )
             return result
         if disc_state == "wrong_case":
             comp_wrong_case_name = disc_detail

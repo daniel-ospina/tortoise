@@ -5454,6 +5454,42 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
     assert not remove_capture("cursor", home=h_wsl, include_inject=True).ok
     assert (gp_wsl.parent / "Tortoise.json").is_symlink()
 
+    h_wdir = tmp_path / "wc-dir"
+    h_wdir.mkdir()
+    monkeypatch.setenv("HOME", str(h_wdir))
+    assert install_capture("cursor", home=h_wdir).ok
+    r_wdir = h_wdir / ".cursor"
+    gp_wdir = h_wdir / ".grok" / "hooks" / "tortoise.json"
+    gp_wdir.unlink()
+    (gp_wdir.parent / "Tortoise.json").mkdir()
+    dir_findings = hook_install.detect_install(r_wdir, "cursor", home=h_wdir)
+    assert any(
+        f.kind == "not-a-regular-file" and f.blocking for f in dir_findings
+    ), dir_findings
+    assert not install_capture("cursor", home=h_wdir).ok
+    assert hook_install.upgrade_install(r_wdir, "cursor", home=h_wdir).refused is not None
+    assert not remove_capture("cursor", home=h_wdir, include_inject=True).ok
+
+    h_dup = tmp_path / "wc-duplicate"
+    h_dup.mkdir()
+    monkeypatch.setenv("HOME", str(h_dup))
+    assert install_capture("cursor", home=h_dup).ok
+    r_dup = h_dup / ".cursor"
+    gp_dup = h_dup / ".grok" / "hooks" / "tortoise.json"
+    (gp_dup.parent / "Tortoise.json").write_text(
+        gp_dup.read_text(encoding="utf-8"), encoding="utf-8")
+    dup_findings = hook_install.detect_install(r_dup, "cursor", home=h_dup)
+    assert any(
+        f.kind == "settings-unreadable-entry"
+        and "case-variant" in f.detail
+        and f.blocking
+        and hook_install.is_manual_fix(f.kind)
+        for f in dup_findings
+    ), dup_findings
+    assert not install_capture("cursor", home=h_dup).ok
+    assert hook_install.upgrade_install(r_dup, "cursor", home=h_dup).refused is not None
+    assert not remove_capture("cursor", home=h_dup, include_inject=True).ok
+
     h_whl = tmp_path / "wc-hardlink"
     h_whl.mkdir()
     monkeypatch.setenv("HOME", str(h_whl))
@@ -5563,6 +5599,13 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         ("env-expanded-unresolved", "$LAUNCH", lambda end: {"LAUNCH": "${HOOK@Q}", "HOOK": end}),
         ("var-octal-substr", "${HOOK:OFFSET}", lambda end: {"HOOK": f"12345678{end}", "OFFSET": "010"}),
         ("posix-bracket-class", 'exec "${HOOK%[[:digit:]]}"', lambda end: {"HOOK": f"{end}1"}),
+        ("caret-bracket-literal", 'exec "${HOOK%[^x]}"', lambda end: {"HOOK": f"{end}x"}),
+        ("local-assign-stem-split",
+         'A={hooks}/tortoise-session; $A-end.sh', None),
+        ("local-assign-braced-split",
+         'B={hooks}/tortoise-session; ${B}-end.sh', None),
+        ("quoted-cd-word-rel-script",
+         'c"d {hooks}; ./tortoise-session-end.sh', None),
     ):
         h_sh = tmp_path / f"sh-{label}"
         h_sh.mkdir()

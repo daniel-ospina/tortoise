@@ -1547,6 +1547,11 @@ def _install_home_scoped(harness: str, home: Path, *,
         )
         if disc_state == "unreadable":
             return InstallResult(harness, error=f"Refusing: {disc_detail}")
+        if disc_state == "duplicate":
+            return InstallResult(harness, error=(
+                f"Refusing: {comp_path.parent / str(disc_detail)} is a distinct "
+                f"case-variant of {comp_path} — both files are discoverable by "
+                "Grok Build; merge or remove one manually, then re-run."))
         if disc_state == "wrong_case":
             comp_wrong_case_name = disc_detail
         comp_load_path = (
@@ -5220,12 +5225,18 @@ def _remove_layout_seam(harness: str, root: Path, *,
                 disc_state, disc_detail = hook_install._companion_dir_discoverability(
                     comp_path, file_present=(comp_state == "present"),
                 )
-                if disc_state == "wrong_case":
-                    comp_wrong_case_name = disc_detail
                 if disc_state == "unreadable":
                     return InstallResult(harness, error=(
                         f"Refusing: {disc_detail} — refusing to touch it so no "
                         "registration is left pointing at a deleted script."))
+                if disc_state == "duplicate":
+                    return InstallResult(harness, error=(
+                        f"Refusing: {comp_path.parent / str(disc_detail)} is a "
+                        f"distinct case-variant of {comp_path} — both files are "
+                        "discoverable by Grok Build; merge or remove one manually, "
+                        "then re-run."))
+                if disc_state == "wrong_case":
+                    comp_wrong_case_name = disc_detail
                 comp_src_path = (
                     comp_path.parent / comp_wrong_case_name
                     if comp_wrong_case_name is not None
