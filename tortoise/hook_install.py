@@ -9909,6 +9909,7 @@ def _subst_array_refs(
     *,
     ifs_sep: str,
     scalars: dict[str, str] | None = None,
+    overflow: list[bool] | None = None,
 ) -> str:
     """Substitute sparse Bash array references (``${A[*]}``, ``${A[@]}``, ``${A[k]}``).
 
@@ -10076,6 +10077,13 @@ def _subst_array_refs(
     res = "".join(out)
     if not cand_lists:
         return res
+    _total = 1
+    for _opts in cand_lists:
+        _total *= max(1, len(_opts))
+        if _total > 32:
+            break
+    if _total > 32 and overflow is not None:
+        overflow[0] = True
     variants = [res]
     for idx, opts in enumerate(cand_lists):
         marker = f"\x00P{idx}\x00"
@@ -10101,6 +10109,7 @@ def _expand_arrays_scoped(
     init_arrays: dict[str, dict[int, str]] | None = None,
     init_scalars: dict[str, str] | None = None,
     _depth: int = 0,
+    overflow: list[bool] | None = None,
 ) -> tuple[str, bool]:
     """Expand sparse Bash arrays, ``read -a``, ``mapfile``, and ``IFS=`` with scope isolation."""
     unquoted_cur = _unquoted_char_mask(cur)
@@ -10118,7 +10127,10 @@ def _expand_arrays_scoped(
         if s_start > pos:
             chunk = cur[pos:s_start]
             arr_parts.append(
-                _subst_array_refs(chunk, cur_arrays, ifs_sep=ifs_sep, scalars=cur_scalars)
+                _subst_array_refs(
+                    chunk, cur_arrays, ifs_sep=ifs_sep,
+                    scalars=cur_scalars, overflow=overflow,
+                )
                 if cur_arrays
                 else chunk,
             )
@@ -10128,6 +10140,7 @@ def _expand_arrays_scoped(
             pre, inner, post = unwrapped
             sub_out, sub_changed = _expand_arrays_scoped(
                 inner, env_base, cur_arrays, cur_scalars, _depth + 1,
+                overflow=overflow,
             )
             if sub_changed:
                 saw_change = True
@@ -10320,7 +10333,10 @@ def _expand_arrays_scoped(
 
         if not stmt_events:
             out_stmt = (
-                _subst_array_refs(stmt, cur_arrays, ifs_sep=ifs_sep, scalars=cur_scalars)
+                _subst_array_refs(
+                    stmt, cur_arrays, ifs_sep=ifs_sep,
+                    scalars=cur_scalars, overflow=overflow,
+                )
                 if cur_arrays
                 else stmt
             )
@@ -10338,7 +10354,10 @@ def _expand_arrays_scoped(
             if ev_start > lpos:
                 chunk = cur[lpos:ev_start]
                 sub_chunk = (
-                    _subst_array_refs(chunk, cur_arrays, ifs_sep=ifs_sep, scalars=cur_scalars)
+                    _subst_array_refs(
+                        chunk, cur_arrays, ifs_sep=ifs_sep,
+                        scalars=cur_scalars, overflow=overflow,
+                    )
                     if cur_arrays
                     else chunk
                 )
@@ -10422,7 +10441,10 @@ def _expand_arrays_scoped(
         if lpos < s_end:
             tail_s = cur[lpos:s_end]
             sub_tail = (
-                _subst_array_refs(tail_s, cur_arrays, ifs_sep=ifs_sep, scalars=cur_scalars)
+                _subst_array_refs(
+                    tail_s, cur_arrays, ifs_sep=ifs_sep,
+                    scalars=cur_scalars, overflow=overflow,
+                )
                 if cur_arrays
                 else tail_s
             )
@@ -10434,7 +10456,10 @@ def _expand_arrays_scoped(
     if pos < len(cur):
         tail = cur[pos:]
         sub_tail = (
-            _subst_array_refs(tail, cur_arrays, ifs_sep=ifs_sep, scalars=cur_scalars)
+            _subst_array_refs(
+                tail, cur_arrays, ifs_sep=ifs_sep,
+                scalars=cur_scalars, overflow=overflow,
+            )
             if cur_arrays
             else tail
         )
@@ -10448,6 +10473,7 @@ def _expand_shell_bindings(
     cmd: str,
     *,
     base_env: dict[str, str] | None = None,
+    overflow: list[bool] | None = None,
 ) -> list[str]:
     """Expand assignments, cmdsubs, ``printf -v``, ``read <<<``, ``for``, and arrays."""
     seeds: list[str] = [cmd]
@@ -10543,6 +10569,7 @@ def _expand_shell_bindings(
                         _wbody,
                         {_arr_name: {i: v for i, v in enumerate(_arr_elems)}},
                         ifs_sep=" ",
+                        overflow=overflow,
                     ))
                 elif _rmap:
                     _add(_subst_local_shell_vars(
@@ -10579,7 +10606,9 @@ def _expand_shell_bindings(
                 ))
 
         # Scoped left-to-right sparse Bash arrays, read -a, mapfile, and IFS=
-        _arr_out, _arr_changed = _expand_arrays_scoped(cur, env_base)
+        _arr_out, _arr_changed = _expand_arrays_scoped(
+            cur, env_base, overflow=overflow,
+        )
         if _arr_changed and _arr_out != cur:
             _add(_arr_out)
 
@@ -10823,8 +10852,9 @@ def _expand_cmds_with_nested(
     nested_set: set[str] = set()
     seen_nested_raw: set[tuple[str, str]] = set()
     queue: list[tuple[str, int, dict[str, str]]] = []
+    _arr_overflow: list[bool] = [False]
     for c in cmds:
-        for exp in _expand_shell_bindings(c, base_env=base_env):
+        for exp in _expand_shell_bindings(c, base_env=base_env, overflow=_arr_overflow):
             if exp not in seen_all:
                 seen_all.add(exp)
                 all_cmds.append(exp)
@@ -10874,13 +10904,15 @@ def _expand_cmds_with_nested(
                     queue.append((payload_c, depth + 1, pl_env))
                 else:
                     nested_set.add(payload_c)
-                for exp in _expand_shell_bindings(payload_c, base_env=pl_env):
+                for exp in _expand_shell_bindings(
+                    payload_c, base_env=pl_env, overflow=_arr_overflow,
+                ):
                     if exp not in seen_all:
                         seen_all.add(exp)
                         all_cmds.append(exp)
                         nested_set.add(exp)
                         queue.append((exp, depth + 1, pl_env))
-    return all_cmds, nested_set, False
+    return all_cmds, nested_set, bool(_arr_overflow[0])
 
 
 def _extract_local_path_entries(
@@ -11239,7 +11271,7 @@ def _has_cwd_shifted_script_or_symlink_exec(
             dict[str, list[Path]],
         ]
     ] = []
-    dir_stack: list[tuple[list[Path], list[Path]]] = []
+    dir_stack: list[tuple[list[Path] | None, list[Path], str | None]] = []
     local_dir_vals: dict[str, list[Path]] = {}
     prev_sep = ""
 
@@ -11542,14 +11574,46 @@ def _has_cwd_shifted_script_or_symlink_exec(
                     if no_cd:
                         dir_stack.pop()
                     else:
-                        cur_cwds, prev_cwds = dir_stack.pop()
+                        _p_target, _p_prev, _p_raw = dir_stack.pop()
+                        if _p_raw is not None:
+                            # A relative `pushd -n DIR` is resolved at popd time
+                            # against the cwd *now*, matching bash.
+                            _p_target = _resolve_dir_targets(
+                                _p_raw, cur_cwds, prev_cwds,
+                            )
+                        _p_existing = [p for p in (_p_target or []) if p.is_dir()]
+                        if _p_existing:
+                            prev_cwds = list(_p_prev)
+                            cur_cwds = _p_existing[:16]
                 continue
             if cmd_base == "pushd":
                 if j >= n:
+                    if no_cd:
+                        # `pushd -n` with no operand is a no-op in bash.
+                        continue
                     if dir_stack:
                         _top = dir_stack[-1]
-                        dir_stack[-1] = (list(cur_cwds), list(prev_cwds))
-                        cur_cwds, prev_cwds = _top
+                        dir_stack[-1] = (list(cur_cwds), list(prev_cwds), None)
+                        cur_cwds, prev_cwds = list(_top[0] or []), list(_top[1])
+                    continue
+                if no_cd:
+                    # `pushd -n DIR`: bash does not validate the directory and
+                    # stores a relative operand to resolve at popd time.
+                    _raw_target = seg[j]
+                    if (
+                        _raw_target
+                        and _raw_target != "-"
+                        and not _raw_target.startswith(("/", "~", "$"))
+                        and not any(ch in _raw_target for ch in "*?[]`")
+                        and "{" not in _raw_target
+                    ):
+                        dir_stack.append((None, list(cur_cwds), _raw_target))
+                    elif _raw_target != "-":
+                        dir_stack.append((
+                            _resolve_dir_targets(_raw_target, cur_cwds, prev_cwds),
+                            list(cur_cwds),
+                            None,
+                        ))
                     continue
                 # Resolve the target first: a failed `pushd` leaves cwd and the
                 # directory stack unchanged.
@@ -11572,12 +11636,7 @@ def _has_cwd_shifted_script_or_symlink_exec(
                     _pushd_ok = False
                 if not _pushd_ok:
                     continue
-                if no_cd:
-                    # `pushd -n DIR` puts DIR below the current directory without
-                    # changing cwd, so a later `popd` lands in DIR.
-                    dir_stack.append((list(_target_cwds), list(cur_cwds)))
-                    continue
-                dir_stack.append((list(cur_cwds), list(prev_cwds)))
+                dir_stack.append((list(cur_cwds), list(prev_cwds), None))
                 prev_cwds = list(cur_cwds)
                 cur_cwds = list(_target_cwds)
                 continue

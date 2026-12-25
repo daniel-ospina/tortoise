@@ -9982,6 +9982,10 @@ def test_grok_companion_17368_shell_classifier_gaps(tmp_path, monkeypatch):
     (h / "mywrap").symlink_to(hooks_dir / "tortoise-session-end.sh")
     (h / "work").mkdir()
     (h / "work" / "innerwrap").symlink_to(hooks_dir / "tortoise-session-end.sh")
+    (h / "other" / "sub").mkdir(parents=True)
+    (h / "other" / "sub" / "innerwrap").symlink_to(
+        hooks_dir / "tortoise-session-end.sh"
+    )
 
     def cls(cmd, env=None):
         return hook_install._classify_companion_handler_command(
@@ -10052,6 +10056,23 @@ def test_grok_companion_17368_shell_classifier_gaps(tmp_path, monkeypatch):
         ("cd ~; pushd -n work; popd; ./innerwrap", None),
         ("cd /tmp; pushd -n ~; popd; ./mywrap", None),
         ("cd ~; pushd /nonexistent_zz; cd work; popd 2>/dev/null; ./innerwrap", None),
+        ("cd ~; pushd -n work; pushd -n /nonexistent_zz; popd 2>/dev/null; ./mywrap", None),
+        ("cd ~/work; pushd -n sub 2>/dev/null; cd ~/other; popd 2>/dev/null; ./innerwrap", None),
+        ("cd ~/work; pushd ~; pushd -n; popd; ./innerwrap", None),
+        (
+            "k=40; "
+            + " ".join(f"A[{i}]=a{i};" for i in range(32))
+            + ' A[k**1]=~/my; "${A[k**1]}wrap"',
+            None,
+        ),
+        (
+            "ka=7; kb=7; "
+            + " ".join(f"A[{i}]=a{i};" for i in range(7))
+            + " A[7]=~/my; "
+            + " ".join(f"B[{i}]=b{i};" for i in range(7))
+            + ' B[7]=wrap; "${A[ka**1]}${B[kb**1]}"',
+            None,
+        ),
         ("strace sh -c 'cd ~; ./mywrap'", None),
         ('cd ~; launchdir=$PWD; cd work; cd "$launchdir"; ./mywrap', None),
     ):
