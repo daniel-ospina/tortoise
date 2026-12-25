@@ -2248,4 +2248,164 @@ def test_projected_direct_edges_preserve_literal_mechanism_labels_for_mitigation
         assert "label" not in op_edges[0]
 
 
+def test_mitigate_padded_custom_labels_and_multi_target_candidates(sense_making_client):
+    """#17362 R5: preserve padded custom labels verbatim and match requested multi-target pair."""
+    client, org_state, seed_sdk = sense_making_client
+    org_state["org"] = _base_org(membership_role="owner")
+
+    sdk = seed_sdk()
+    try:
+        # P2-1a: multi-target coherence operator labelled "  A  " + single-pair sibling "A"
+        p_alpha = sdk.create_entity("object", "Pad Alpha", objectKind="dev:service")["node"]["id"]
+        p_beta = sdk.create_entity("object", "Pad Beta", objectKind="dev:dataStore")["node"]["id"]
+        p_gamma = sdk.create_entity("object", "Pad Gamma", objectKind="dev:dataStore")["node"]["id"]
+        op_mt_padded = sdk._create_operator(
+            "coherence", p_alpha, [p_beta, p_gamma], label="  A  ", direction="->"
+        )["id"]
+        op_sib_a = sdk._create_operator(
+            "coherence", p_alpha, [p_beta], label="A", direction="->"
+        )["id"]
+
+        # P2-1b: direct IMPL edge labelled "  A  " + single-pair IMPL sibling "A"
+        d_src = sdk.create_entity("point", "Direct Padded Src", status="live")["node"]["id"]
+        d_dst = sdk.create_entity("point", "Direct Padded Dst", status="live")["node"]["id"]
+        op_dir_sib_a = sdk._create_operator(
+            "IMPL", d_src, [d_dst], label="A", direction="->"
+        )["id"]
+        sdk.link_entities("IMPL", d_src, d_dst, operator=False, direction="->", label="  A  ")
+
+        # P2-2: multi-target coherence operator Alpha dependsOn [Beta, Gamma] + Unrelated
+        alpha = sdk.create_entity("object", "Alpha", objectKind="dev:service")["node"]["id"]
+        beta = sdk.create_entity("object", "Beta", objectKind="dev:dataStore")["node"]["id"]
+        gamma = sdk.create_entity("object", "Gamma", objectKind="dev:dataStore")["node"]["id"]
+        unrelated = sdk.create_entity("object", "Unrelated", objectKind="dev:dataStore")["node"]["id"]
+        op_mt = sdk._create_operator(
+            "coherence", alpha, [beta, gamma], label="dependsOn", semantics="dependsOn"
+        )["id"]
+    finally:
+        sdk.close()
+
+    # P2-1a: omitting label with multi-target "  A  " must not hijack sibling "A"
+    r_pad_mt = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": p_alpha,
+            "target_id": p_beta,
+            "mechanism": "coherence",
+            "operator_id": op_mt_padded,
+            "reason": "Preserve padded custom label on fallthrough",
+            "charge": "decrease",
+            "magnitude": "moderate",
+        },
+    )
+    assert r_pad_mt.status_code == 200, r_pad_mt.text
+    pad_bridge_id = r_pad_mt.json()["operator_id"]
+    assert pad_bridge_id not in (op_mt_padded, op_sib_a)
+    assert r_pad_mt.json()["operator_created"] is True
+
+    # P2-1b: direct "  A  " + sibling "A" refuses omitted label (422), then promotes "  A  " verbatim
+    r_dir_amb = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": d_src,
+            "target_id": d_dst,
+            "mechanism": "IMPL",
+            "reason": "Must treat '  A  ' and 'A' as distinct labels",
+            "charge": "decrease",
+            "magnitude": "slight",
+        },
+    )
+    assert r_dir_amb.status_code == 422, r_dir_amb.text
+    assert "disambiguate" in r_dir_amb.text.lower()
+
+    sdk_mid = seed_sdk()
+    try:
+        dir_mid = sdk_mid._get_proj().g.ro_query(
+            "MATCH (s {id:$s})-[r:IMPL]->(t {id:$t}) "
+            "WHERE coalesce(s.is_operator, false) = false AND coalesce(t.is_operator, false) = false "
+            "RETURN r.direction, r.label",
+            params={"s": d_src, "t": d_dst},
+        ).result_set
+        assert dir_mid == [["->", "  A  "]], dir_mid
+    finally:
+        sdk_mid.close()
+
+    r_dir_pad = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": d_src,
+            "target_id": d_dst,
+            "mechanism": "IMPL",
+            "label": "  A  ",
+            "reason": "Promote padded direct label verbatim",
+            "charge": "decrease",
+            "magnitude": "slight",
+        },
+    )
+    assert r_dir_pad.status_code == 200, r_dir_pad.text
+    dir_new_op = r_dir_pad.json()["operator_id"]
+    assert dir_new_op != op_dir_sib_a
+    assert r_dir_pad.json()["operator_created"] is True
+
+    sdk_chk = seed_sdk()
+    try:
+        g = sdk_chk._get_proj().g
+        pad_bridge_lbl = g.ro_query(
+            "MATCH (op:Point {id:$oid}) RETURN op.label",
+            params={"oid": pad_bridge_id},
+        ).result_set
+        assert pad_bridge_lbl == [["  A  "]], pad_bridge_lbl
+        for untouched in (op_mt_padded, op_sib_a, op_dir_sib_a):
+            mits = g.ro_query(
+                "MATCH (op:Point {id:$oid})-[:mitigated_by]->(m) RETURN count(m)",
+                params={"oid": untouched},
+            ).result_set
+            assert mits == [[0]], (untouched, mits)
+        dir_new_lbl = g.ro_query(
+            "MATCH (op:Point {id:$oid}) RETURN op.label",
+            params={"oid": dir_new_op},
+        ).result_set
+        assert dir_new_lbl == [["  A  "]], dir_new_lbl
+        dir_after = g.ro_query(
+            "MATCH (s {id:$s})-[r:IMPL]->(t {id:$t}) "
+            "WHERE coalesce(s.is_operator, false) = false AND coalesce(t.is_operator, false) = false "
+            "RETURN r.direction, r.label",
+            params={"s": d_src, "t": d_dst},
+        ).result_set
+        assert dir_after == [["-", "  A  "]], dir_after
+    finally:
+        sdk_chk.close()
+
+    # P2-2: multi-target candidate requests select the requested target and reject unmatched pairs
+    r_cand_beta = client.post(
+        "/v1/relations/candidates",
+        json={"from_id": alpha, "to_id": beta, "target_operator_id": op_mt},
+    )
+    assert r_cand_beta.status_code == 200, r_cand_beta.text
+    jb = r_cand_beta.json()
+    assert jb["y"]["id"] == beta
+    assert jb["y"]["title"] == "Beta"
+    assert "Beta" in jb["prompt"]
+    assert "Gamma" not in jb["prompt"]
+
+    r_cand_gamma = client.post(
+        "/v1/relations/candidates",
+        json={"from_id": alpha, "to_id": gamma, "target_operator_id": op_mt},
+    )
+    assert r_cand_gamma.status_code == 200, r_cand_gamma.text
+    jg = r_cand_gamma.json()
+    assert jg["y"]["id"] == gamma
+    assert jg["y"]["title"] == "Gamma"
+    assert "Gamma" in jg["prompt"]
+    assert "Beta" not in jg["prompt"]
+    assert all("Gamma" in c["preview"] for c in jg["candidates"])
+
+    r_cand_bad = client.post(
+        "/v1/relations/candidates",
+        json={"from_id": alpha, "to_id": unrelated, "target_operator_id": op_mt},
+    )
+    assert r_cand_bad.status_code == 422, r_cand_bad.text
+
+
+
 

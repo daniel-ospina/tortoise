@@ -346,13 +346,19 @@ def _edge_mitigation_candidates(
 ) -> dict[str, Any]:
     if not _admit_node(visibility, target_operator_id):
         raise SenseMakingNotFoundError(f"Operator or endpoint not accessible: {target_operator_id!r}")
-    for endpoint in (from_id, to_id):
+    resolved_from: str | None = None
+    resolved_to: str | None = None
+    for idx, endpoint in enumerate((from_id, to_id)):
         if not endpoint:
             continue
         resolved_ep = _ro_resolve_entity(g, endpoint)
         canonical_ep = (_entity_id_of(resolved_ep[1]) or endpoint) if resolved_ep else endpoint
         if not resolved_ep or not _admit_node(visibility, canonical_ep):
             raise SenseMakingNotFoundError(f"Endpoint not accessible: {endpoint!r}")
+        if idx == 0:
+            resolved_from = canonical_ep
+        else:
+            resolved_to = canonical_ep
 
     op_rows = g.ro_query(
         "MATCH (op:Point {id: $opid}) "
@@ -371,7 +377,28 @@ def _edge_mitigation_candidates(
             raise SenseMakingNotFoundError(f"Endpoint not accessible: {row[2]!r}")
         if row and len(row) > 5 and row[5] and not _admit_node(visibility, row[5]):
             raise SenseMakingNotFoundError(f"Endpoint not accessible: {row[5]!r}")
-    _opid, op_type, sid, slbls, sprops, did, dlbls, dprops = op_rows[0]
+    connected_rows = [r for r in op_rows if r and r[2] and r[5]]
+    if resolved_from and resolved_to:
+        matching = [r for r in connected_rows if r[2] == resolved_from and r[5] == resolved_to]
+        if not matching:
+            raise ValueError(
+                f"Operator {target_operator_id!r} does not link source {resolved_from!r} to target {resolved_to!r}."
+            )
+    elif resolved_from:
+        matching = [r for r in connected_rows if r[2] == resolved_from]
+        if not matching:
+            raise ValueError(
+                f"Operator {target_operator_id!r} does not link source {resolved_from!r}."
+            )
+    elif resolved_to:
+        matching = [r for r in connected_rows if r[5] == resolved_to]
+        if not matching:
+            raise ValueError(
+                f"Operator {target_operator_id!r} does not link target {resolved_to!r}."
+            )
+    else:
+        matching = op_rows
+    _opid, op_type, sid, slbls, sprops, did, dlbls, dprops = matching[0]
 
     x_title = (
         _project_node(dict(sprops or {}), list(slbls or []), registry=registry)["title"]
@@ -384,8 +411,13 @@ def _edge_mitigation_candidates(
         else str(to_id or "target")
     )
 
-    mits = _mitigations_for_operators(g, [target_operator_id], visibility=visibility).get(
-        target_operator_id, []
+    distinct_pairs = {(r[2], r[5]) for r in connected_rows}
+    mits = (
+        _mitigations_for_operators(g, [target_operator_id], visibility=visibility).get(
+            target_operator_id, []
+        )
+        if len(distinct_pairs) <= 1
+        else []
     )
     active_mit = mits[0] if mits else None
     prompt = (

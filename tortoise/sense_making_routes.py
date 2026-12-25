@@ -2748,12 +2748,12 @@ async def post_relations_mitigate(
         def _canonical_mitigate_label(raw: Any) -> str | None:
             if raw is None:
                 return None
-            stripped = str(raw).strip()
-            if stripped == "":
+            text = str(raw)
+            if text == "":
                 return ""
-            if sdk._is_serves_operator(stripped, None):
+            if sdk._is_serves_operator(text, None):
                 return "serves"
-            return canonical_predicate(stripped) or stripped
+            return canonical_predicate(text) or text
 
         # 1. Inspect existing direct edge only when the caller is NOT binding to
         #    an explicit `operator_id`, so explicit IDs never neutralize an
@@ -2776,7 +2776,7 @@ async def post_relations_mitigate(
         # caller's label when given, else the superseded edge's own.
         existing_label = active_direct_rows[0][1] if active_direct_rows else None
         existing_label_canon = (
-            _canonical_mitigate_label(existing_label) if existing_label else None
+            _canonical_mitigate_label(existing_label) if existing_label is not None else None
         )
         op_label = (
             _canonical_mitigate_label(req.label)
