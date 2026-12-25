@@ -950,6 +950,69 @@ def test_r2_empty_primary_id_fallback_and_canonical_owner_focus(sdk_factory):
         sdk.close()
 
 
+def test_operator_semantics_resolved_and_closed_or_non_coherence_ignored(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        cycle = sdk.create_entity(
+            "object",
+            "Custom Cycle",
+            objectKind="product-strategy:planningCycle",
+            validFrom="2027-04-01",
+            validTo="2027-06-30",
+        )["node"]["id"]
+        in_custom = sdk.create_entity(
+            "object", "Custom Labelled Member", objectKind="dev:issue"
+        )["node"]["id"]
+        closed_member = sdk.create_entity(
+            "object", "Closed Op Member", objectKind="dev:issue"
+        )["node"]["id"]
+        impl_member = sdk.create_entity(
+            "object", "Non-coherence Op Member", objectKind="dev:issue"
+        )["node"]["id"]
+        dep_a = sdk.create_entity("object", "Custom Dep A", objectKind="dev:issue")["node"]["id"]
+        dep_b = sdk.create_entity("object", "Custom Dep B", objectKind="dev:issue")["node"]["id"]
+        closed_a = sdk.create_entity("object", "Closed Dep A", objectKind="dev:issue")["node"]["id"]
+        closed_b = sdk.create_entity("object", "Closed Dep B", objectKind="dev:issue")["node"]["id"]
+
+        # Custom label persists its semantics — the cycle link and dependency still resolve.
+        sdk.link_entities("hasPart", cycle, in_custom, operator=True, label="includesGoal")
+        sdk.link_entities("dependsOn", dep_a, dep_b, label="requiresApproval")
+
+        # A closed coherence operator grants nothing.
+        closed_cycle_op = sdk.link_entities("hasPart", cycle, closed_member, operator=True)
+        closed_dep_op = sdk.link_entities("blocks", closed_a, closed_b, operator=True)
+        sdk._get_proj().g.query(
+            "MATCH (op:Point) WHERE op.id IN $oids SET op.isClosed = true",
+            params={"oids": [closed_cycle_op["id"], closed_dep_op["id"]]},
+        )
+
+        # A non-coherence operator labelled hasPart grants nothing.
+        _write_cypher(
+            sdk,
+            "MATCH (c:Object {id: $c}), (m:Object {id: $m}) "
+            "CREATE (op:Point {id: 'impl_cycle_op', is_operator: true, op_type: 'IMPL', "
+            "label: 'hasPart', direction: '->', status: 'live', semantics: 'hasPart'}) "
+            "CREATE (c)-[:INPUT {idx: 0}]->(op)-[:INPUT {idx: 1, label: 'hasPart', direction: '->'}]->(m)",
+            {"c": cycle, "m": impl_member},
+        )
+
+        tl = work_cascade_projection(sdk, view="timeline")
+        sched = {i["id"]: i for i in tl["items"]}
+        unsched = {i["id"]: i for i in tl["unscheduled"]["items"]}
+
+        assert sched[in_custom]["schedule"]["planning_cycle"]["id"] == cycle
+        assert unsched[closed_member]["schedule"].get("planning_cycle") is None
+        assert unsched[impl_member]["schedule"].get("planning_cycle") is None
+
+        dep_pairs = {
+            (d["blocker_id"], d["blocked_id"], d["predicate"]) for d in tl["dependencies"]
+        }
+        assert any({x, y} == {dep_a, dep_b} and p == "dependsOn" for x, y, p in dep_pairs)
+        assert not any({x, y} == {closed_a, closed_b} for x, y, _p in dep_pairs)
+    finally:
+        sdk.close()
+
+
 def test_r1_cyclic_nesting_preserves_representative(sdk_factory):
     sdk = sdk_factory()
     try:

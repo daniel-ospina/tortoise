@@ -56,11 +56,13 @@ from .goal_judgement import (
 )
 from .live import (
     EPISTEMIC_LABELS,
+    _live_only,
     _terminal_excluded,
     canonical_direction,
     direction_flows,
     is_neutral_direction,
     is_terminal_status,
+    operator_semantics_matches,
     status_as_reported,
 )
 from .navigation import _HOP_KEYS, _SAFE_LABEL_RE, is_operator_node
@@ -7788,6 +7790,57 @@ def _build_work_schedule(
     }
 
 
+def _live_coherence_op_pred(alias: str = "op") -> str:
+    """Canonical live-coherence operator filter shared by the #17153 reader arms."""
+    return (
+        f"{alias}.op_type = 'coherence' AND {_live_only(f'{alias}.status')} "
+        f"AND coalesce({alias}.outdated, false) = false "
+        f"AND coalesce({alias}.isClosed, false) = false"
+    )
+
+
+def _cycle_operator_pred(
+    op_label: object, op_sem: object, *, entity_is_source: bool
+) -> str | None:
+    """Containment predicate for an operator-mediated cycle link (#16870), else None.
+
+    Semantics wins when stored; the label is only the legacy fallback.
+    """
+    if entity_is_source:
+        # entity --partOf/partOfSprint--> cycle
+        if not (isinstance(op_label, str) and op_label in ("partOf", "partOfSprint")):
+            return None
+        if not operator_semantics_matches(
+            op_sem,
+            wanted="hasPart",
+            stored_label=op_label,
+            fallback_labels=("partOf", "partOfSprint"),
+        ):
+            return None
+        return op_label
+    # cycle --hasPart/decomposesInto--> entity
+    if not operator_semantics_matches(
+        op_sem,
+        wanted="hasPart",
+        stored_label=op_label,
+        fallback_labels=("hasPart", "decomposesInto"),
+    ):
+        return None
+    return "hasPart"
+
+
+def _dep_operator_pred(op_label: object, op_sem: object, raw_pred: str) -> str | None:
+    """Dependency predicate resolved through the operator's semantics (#17125), else None."""
+    if not operator_semantics_matches(
+        op_sem,
+        wanted="dependsOn",
+        stored_label=op_label,
+        fallback_labels=("blocks", "dependsOn"),
+    ):
+        return None
+    return raw_pred if raw_pred in _DEPENDENCY_PREDS else "dependsOn"
+
+
 def _collect_planning_cycles_for_entities(
     g: Any,
     entity_ids: Sequence[str],
@@ -7928,25 +7981,29 @@ def _collect_planning_cycles_for_entities(
         _arms(
             "MATCH (e)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(c:Object) "
             f"WHERE {c_where} AND r.idx >= 1 AND e <> c "
-            "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
+            f"AND {_live_coherence_op_pred()} "
             "AND coalesce(op.direction, r.direction, '->') <> '-' "
             "AND NOT op:GraphEvent AND NOT op:Concept AND NOT op:ConceptScheme AND NOT op:Tag "
             "RETURN eid AS eid, coalesce(c.id, c.eventId, c.url) AS cid, labels(c) AS clbls, "
             f"{cycle_map} AS cprops, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
             "coalesce(op.direction, r.direction, '->') AS dir, "
-            "{id: op.id, eventId: op.eventId, url: op.url} AS op_keys",
+            "{id: op.id, eventId: op.eventId, url: op.url} AS op_keys, "
+            "op.label AS op_label, op.semantics AS op_sem",
             "cycoo",
         ),
         params=params,
     ).result_set
-    for eid, cid, clbls, cprops, pred, direction, op_keys in op_out or ():
+    for eid, cid, clbls, cprops, _pred, direction, op_keys, op_label, op_sem in op_out or ():
         op_id = _entity_id_of(dict(op_keys or {}))
+        sem_pred = _cycle_operator_pred(op_label, op_sem, entity_is_source=True)
+        if sem_pred is None:
+            continue
         _record(
             str(eid),
             str(cid) if cid is not None else "",
             clbls,
             cprops,
-            str(pred),
+            sem_pred,
             direction,
             op_id,
             entity_is_source=True,
@@ -7957,25 +8014,29 @@ def _collect_planning_cycles_for_entities(
         _arms(
             "MATCH (c:Object)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(e) "
             f"WHERE {c_where} AND r.idx >= 1 AND e <> c "
-            "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
+            f"AND {_live_coherence_op_pred()} "
             "AND coalesce(op.direction, r.direction, '->') <> '-' "
             "AND NOT op:GraphEvent AND NOT op:Concept AND NOT op:ConceptScheme AND NOT op:Tag "
             "RETURN eid AS eid, coalesce(c.id, c.eventId, c.url) AS cid, labels(c) AS clbls, "
             f"{cycle_map} AS cprops, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
             "coalesce(op.direction, r.direction, '->') AS dir, "
-            "{id: op.id, eventId: op.eventId, url: op.url} AS op_keys",
+            "{id: op.id, eventId: op.eventId, url: op.url} AS op_keys, "
+            "op.label AS op_label, op.semantics AS op_sem",
             "cycoi",
         ),
         params=params,
     ).result_set
-    for eid, cid, clbls, cprops, pred, direction, op_keys in op_in or ():
+    for eid, cid, clbls, cprops, _pred, direction, op_keys, op_label, op_sem in op_in or ():
         op_id = _entity_id_of(dict(op_keys or {}))
+        sem_pred = _cycle_operator_pred(op_label, op_sem, entity_is_source=False)
+        if sem_pred is None:
+            continue
         _record(
             str(eid),
             str(cid) if cid is not None else "",
             clbls,
             cprops,
-            str(pred),
+            sem_pred,
             direction,
             op_id,
             entity_is_source=False,
@@ -8136,25 +8197,28 @@ def _collect_work_dependencies(
         _arms(
             "MATCH (e)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(o) "
             f"WHERE {o_filter} AND r.idx >= 1 "
-            "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
+            f"AND {_live_coherence_op_pred()} "
             "AND coalesce(op.direction, r.direction, '->') <> '-' "
             "AND NOT op:GraphEvent AND NOT op:Concept AND NOT op:ConceptScheme AND NOT op:Tag "
-            "AND coalesce(op.label, r.label, op.op_type, type(r)) IN $dep_preds "
             "RETURN eid AS eid, coalesce(o.id, o.eventId, o.url) AS oid, "
             f"{peer_props} AS oprops, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
             "coalesce(op.direction, r.direction) AS dir, "
-            "{id: op.id, eventId: op.eventId, url: op.url} AS op_keys",
+            "{id: op.id, eventId: op.eventId, url: op.url} AS op_keys, "
+            "op.label AS op_label, op.semantics AS op_sem",
             "depoo",
         ),
         params=params,
     ).result_set
-    for eid, oid, oprops, pred, direction, op_keys in op_out or ():
+    for eid, oid, oprops, pred, direction, op_keys, op_label, op_sem in op_out or ():
         op_id = _entity_id_of(dict(op_keys or {}))
+        sem_pred = _dep_operator_pred(op_label, op_sem, str(pred))
+        if sem_pred is None:
+            continue
         _record(
             str(eid),
             str(oid) if oid is not None else "",
             oprops,
-            str(pred),
+            sem_pred,
             direction,
             op_id,
             entity_is_source=True,
@@ -8165,25 +8229,28 @@ def _collect_work_dependencies(
         _arms(
             "MATCH (o)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(e) "
             f"WHERE {o_filter} AND r.idx >= 1 "
-            "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
+            f"AND {_live_coherence_op_pred()} "
             "AND coalesce(op.direction, r.direction, '->') <> '-' "
             "AND NOT op:GraphEvent AND NOT op:Concept AND NOT op:ConceptScheme AND NOT op:Tag "
-            "AND coalesce(op.label, r.label, op.op_type, type(r)) IN $dep_preds "
             "RETURN eid AS eid, coalesce(o.id, o.eventId, o.url) AS oid, "
             f"{peer_props} AS oprops, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
             "coalesce(op.direction, r.direction) AS dir, "
-            "{id: op.id, eventId: op.eventId, url: op.url} AS op_keys",
+            "{id: op.id, eventId: op.eventId, url: op.url} AS op_keys, "
+            "op.label AS op_label, op.semantics AS op_sem",
             "depoi",
         ),
         params=params,
     ).result_set
-    for eid, oid, oprops, pred, direction, op_keys in op_in or ():
+    for eid, oid, oprops, pred, direction, op_keys, op_label, op_sem in op_in or ():
         op_id = _entity_id_of(dict(op_keys or {}))
+        sem_pred = _dep_operator_pred(op_label, op_sem, str(pred))
+        if sem_pred is None:
+            continue
         _record(
             str(eid),
             str(oid) if oid is not None else "",
             oprops,
-            str(pred),
+            sem_pred,
             direction,
             op_id,
             entity_is_source=False,
@@ -8301,7 +8368,7 @@ def _collect_delegated_agents_for_owners(
         _arms(
             "MATCH (a:Subject)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(s) "
             f"WHERE {a_where} AND r.idx >= 1 "
-            "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
+            f"AND {_live_coherence_op_pred()} "
             "AND coalesce(op.direction, r.direction, '->') <> '-' "
             "AND NOT op:GraphEvent AND NOT op:Concept AND NOT op:ConceptScheme AND NOT op:Tag "
             "AND coalesce(op.label, r.label, op.op_type, type(r)) IN $del_preds "
@@ -8451,7 +8518,7 @@ def _batch_owner_work_children(
         _arms(
             "MATCH (w:Object)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(s) "
             f"WHERE {w_where} AND r.idx >= 1 "
-            "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
+            f"AND {_live_coherence_op_pred()} "
             "AND NOT op:GraphEvent AND NOT op:Concept AND NOT op:ConceptScheme AND NOT op:Tag "
             "RETURN sid AS sid, coalesce(w.id, w.eventId, w.url) AS wid, labels(w) AS wlbls, "
             f"{work_map} AS wprops, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
@@ -8616,7 +8683,7 @@ def _collect_owner_roots_from_work(
         _arms(
             "MATCH (w)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(s:Subject) "
             f"WHERE {s_where} AND r.idx >= 1 "
-            "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
+            f"AND {_live_coherence_op_pred()} "
             "AND NOT op:GraphEvent AND NOT op:Concept AND NOT op:ConceptScheme AND NOT op:Tag "
             "RETURN wid AS wid, coalesce(s.id, s.eventId, s.url) AS sid, labels(s) AS slbls, "
             f"{subject_map} AS sprops, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
