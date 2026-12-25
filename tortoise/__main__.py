@@ -11382,6 +11382,27 @@ def _capture_skip_message(routing) -> str:
 _DEFAULT_CAPTURE_API_URL = "https://api.premiselabs.co"
 
 
+def _keyless_identity_configured() -> bool:
+    """True when a credential_command or stored OAuth token is configured."""
+    try:
+        from tortoise import credential_store
+        cfg = credential_store.load_credential_command_config()
+        if isinstance(cfg, dict) and (cfg.get("credential_command")
+                                      or cfg.get("orgs")):
+            return True
+        if credential_store.list_stored_orgs():
+            return True
+    except Exception:
+        return False
+    return False
+
+
+def _keyless_identity_endpoint() -> str:
+    import os
+    env_url = os.environ.get("TORTOISE_API_URL", "").strip().rstrip("/")
+    return env_url or _DEFAULT_CAPTURE_API_URL
+
+
 def _capture_spool_endpoint(api_url: str | None = None) -> str:
     if isinstance(api_url, str) and api_url.strip():
         return api_url.strip().rstrip("/")
@@ -11391,6 +11412,10 @@ def _capture_spool_endpoint(api_url: str | None = None) -> str:
             return resolved.strip().rstrip("/")
     except Exception:
         pass
+    # A keyless credential_command/OAuth identity declares its host through
+    # TORTOISE_API_URL; with NO identity configured the ambient env is ignored.
+    if _keyless_identity_configured():
+        return _keyless_identity_endpoint()
     return _DEFAULT_CAPTURE_API_URL
 
 
@@ -11486,7 +11511,8 @@ def _resolve_destination_credential(destination, *, default_api_key: str | None 
     configured_endpoint = (
         default_api_url.strip()
         if isinstance(default_api_url, str) and default_api_url.strip()
-        else _DEFAULT_CAPTURE_API_URL
+        else (_keyless_identity_endpoint() if _keyless_identity_configured()
+              else _DEFAULT_CAPTURE_API_URL)
     )
     endpoint_trusted = _same_endpoint(endpoint, configured_endpoint) is True
     inferred_org = (isinstance(destination, dict)
