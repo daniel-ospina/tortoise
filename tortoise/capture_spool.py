@@ -3812,7 +3812,7 @@ def write_spool_entry(
             and _snap_dest is not None
             and _snap_dest.get("org_id") is not None
             and _snap_dest.get("endpoint") == _prior_dest.get("endpoint")
-            and (not _prior_fp or not _snap_fp or _prior_fp == _snap_fp)
+            and (not _prior_fp or (_snap_fp is not None and _prior_fp == _snap_fp))
         )
         if _can_upgrade_org:
             destination = _snap_dest

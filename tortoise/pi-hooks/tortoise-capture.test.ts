@@ -11892,6 +11892,35 @@ test("#17320 destination-frozen spool meta carries no secrets and partitions ded
   );
 });
 
+test("#17320 org upgrade requires matching credential fingerprint", () => {
+  const dir = tmpSpool();
+  const orgless = { endpoint: "https://h", org_id: null, graph_id: null };
+  const orgbound = { endpoint: "https://h", org_id: "orgA", graph_id: "gA" };
+  const fp = keyFingerprint("tt_test");
+  const first = writeSpoolEntry(dir, {
+    ...snapshot("s-fp-upgrade", [{ role: "user", content: "one" }]),
+    destination: orgless,
+    credentialFingerprint: fp,
+  });
+  assert.equal(first.written, true);
+  const refused = writeSpoolEntry(dir, {
+    ...snapshot("s-fp-upgrade", [{ role: "user", content: "two" }]),
+    destination: orgbound,
+    credentialFingerprint: undefined,
+  });
+  assert.equal(refused.written, false);
+  assert.ok(refused.discards.some((d) => d.reason === "destination_mismatch"));
+  const meta = readSpoolEntry(dir, "s-fp-upgrade")!;
+  assert.equal(meta.destination?.org_id ?? null, null);
+  assert.equal(meta.credential_fingerprint, fp);
+  const upgraded = writeSpoolEntry(dir, {
+    ...snapshot("s-fp-upgrade", [{ role: "user", content: "two" }]),
+    destination: orgbound,
+    credentialFingerprint: fp,
+  });
+  assert.equal(upgraded.written, true);
+});
+
 test("#17320 postCapture emits destination headers and flush holds legacy/mismatched entries", async () => {
   const dir = tmpSpool();
   const dest = { endpoint: "https://h", org_id: "orgA", graph_id: "gA" };

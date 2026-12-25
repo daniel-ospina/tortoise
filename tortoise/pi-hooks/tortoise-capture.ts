@@ -3919,7 +3919,7 @@ export function writeSpoolEntry(
       && !!snapDest
       && snapDest.org_id !== null && snapDest.org_id !== undefined
       && snapDest.endpoint === priorDest.endpoint
-      && (!priorFp || !snapFp || priorFp === snapFp);
+      && (!priorFp || (!!snapFp && priorFp === snapFp));
     if (canUpgradeOrg) {
       destination = snapDest;
     } else {

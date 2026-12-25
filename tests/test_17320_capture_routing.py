@@ -1384,3 +1384,26 @@ def test_destination_credential_cache_partitions_by_fingerprint(tmp_path, monkey
     auths = {r["body"]["session_id"]: r["headers"]["authorization"]
              for r in seen}
     assert auths == {"s-fp-a": "Bearer key-A", "s-fp-b": "Bearer key-B"}
+
+def test_org_upgrade_requires_matching_credential_fingerprint(tmp_path):
+    from tortoise.capture_spool import key_fingerprint
+
+    fp = key_fingerprint("k")
+    orgless = {"endpoint": "https://h.example.test", "org_id": None, "graph_id": None}
+    orgbound = {"endpoint": "https://h.example.test", "org_id": ORG_A, "graph_id": G_A}
+    first = write_spool_entry(tmp_path, _snapshot(
+        "s-fp-upgrade", text="one", destination=orgless,
+        credential_fingerprint=fp))
+    assert first["written"] is True
+    refused = write_spool_entry(tmp_path, _snapshot(
+        "s-fp-upgrade", text="two", destination=orgbound,
+        credential_fingerprint=None))
+    assert refused["written"] is False
+    assert any(d["reason"] == "destination_mismatch" for d in refused["discards"])
+    meta = _write_meta(tmp_path, "s-fp-upgrade")
+    assert _meta_destination(meta)["org_id"] is None
+    assert meta.get("credential_fingerprint") == fp
+    upgraded = write_spool_entry(tmp_path, _snapshot(
+        "s-fp-upgrade", text="two", destination=orgbound,
+        credential_fingerprint=fp))
+    assert upgraded["written"] is True
