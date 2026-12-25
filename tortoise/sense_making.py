@@ -3216,7 +3216,9 @@ def _allowed_cascade_predicates(registry: Any) -> tuple[set[str], set[str]]:
             continue
         if item.predicate in ("measuredBy", "hasTarget", "consideredIn", "selectedIn"):
             continue
-        if item.predicate in ("addresses", "partOf", "partOfSprint"):
+        if item.predicate == "partOfSprint":
+            continue
+        if item.predicate in ("addresses", "partOf"):
             structural_in.add(item.predicate)
         else:
             structural_out.add(item.predicate)
