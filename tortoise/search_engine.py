@@ -9204,6 +9204,10 @@ def fetch_point_epistemic_state(
     raised, so the answer is NOT authoritative). An empty map alone cannot tell
     "no applicable rows" apart from "the read failed", which is why this
     distinction is explicit rather than inferred.
+
+    ``node_pins`` maps a point id to ``((label, prop), gid[, lookup])``; pinned
+    ids are read through their indexed anchor + exact gid while unpinned ids
+    keep the id-anchored read, so both sets are merged in one call.
     """
     if outcome is not None:
         outcome["executed"] = False
@@ -9299,13 +9303,24 @@ def fetch_point_epistemic_state(
                     "  WHERE coalesce(new.is_operator, false) = false AND new.op_type IS NULL "
                     "    AND NOT new:GraphEvent "
                 )
-                all_rows.extend(
-                    graph.ro_query(
-                        pinned_match + "RETURN " + pinned_columns,
-                        params={"pairs": pairs},
-                        timeout=_DECORATION_TIMEOUT_MS,
-                    ).result_set
+                snap_cols = (
+                    ""
+                    if snapshots is None
+                    else f", {_POINT_IDENTITY}, n.content, n.pointKind"
                 )
+                pinned_rows = graph.ro_query(
+                    pinned_match + "RETURN " + pinned_columns + snap_cols,
+                    params={"pairs": pairs},
+                    timeout=_DECORATION_TIMEOUT_MS,
+                ).result_set
+                if snapshots is None:
+                    all_rows.extend(pinned_rows)
+                else:
+                    all_rows.extend(
+                        row for row in pinned_rows
+                        if row[0] not in snapshots
+                        or tuple(row[-3:]) == snapshots[row[0]]
+                    )
 
         if unpinned_ids:
             match = (

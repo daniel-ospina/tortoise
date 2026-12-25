@@ -6649,7 +6649,7 @@ def model_kind_instances(
 
     all_nodes: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
-    node_pins: dict[str, tuple[tuple[str, str] | None, int | None]] = {}
+    node_pins: dict[str, tuple[tuple[str, str], int, str]] = {}
     for eid, lbls, raw_props, ngid in combined_rows:
         if not eid or eid in seen_ids or not _admit_node(visibility, eid):
             continue

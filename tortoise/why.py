@@ -1506,6 +1506,7 @@ def assemble_why_blocks(
             _g_query = g.ro_query
 
             def _probe_pins(_buckets: dict[tuple[str, str], list[dict[str, object]]]) -> None:
+                nonlocal unresolved
                 for (_plabel, _pprop), _pairs in _buckets.items():
                     try:
                         _rows = _g_query(
@@ -1516,8 +1517,11 @@ def assemble_why_blocks(
                         logger.warning(
                             "W4 pinned ep probe failed for %s.%s: %s", _plabel, _pprop, e
                         )
-                        continue
+                        _rows = []
                     _found = {r[0] for r in _rows if r and r[0]}
+                    _missing = [str(p["pid"]) for p in _pairs if p["pid"] not in _found]
+                    if _missing:
+                        unresolved.extend(_missing)
                     if not _found:
                         continue
                     resolved_pins.setdefault((_plabel, _pprop), []).extend(
