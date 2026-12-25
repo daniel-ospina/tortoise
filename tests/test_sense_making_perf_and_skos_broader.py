@@ -2958,6 +2958,7 @@ def test_ep_visibility_and_pin_helpers_reject_malformed_gids(sdk_factory) -> Non
     from tortoise.decision_lifecycle import decision_participation_counts
     from tortoise.ep_visibility import claims_with_hidden_incident_edges
     from tortoise.search_engine import fetch_point_epistemic_state
+    from tortoise.sense_making import _resolve_entity_pins
     from tortoise.why import assemble_why_blocks
 
     sdk = sdk_factory()
@@ -3024,6 +3025,55 @@ def test_ep_visibility_and_pin_helpers_reject_malformed_gids(sdk_factory) -> Non
             ["stale-dec-col"],
             pinned_nodes={"stale-dec-col": (("Object", "id"), 9999999, "stale-dec-col")},
         ) == []
+        for unhashable_arm in (
+            (["Point"], "id"),
+            ("Point", ["id"]),
+        ):
+            assert _resolve_entity_pins(
+                g,
+                ["vis-q"],
+                pinned_nodes={"vis-q": (unhashable_arm, 1, "vis-q")},
+            ) == {}
+    finally:
+        sdk.close()
+
+
+def test_unpinned_why_block_prefers_url_only_node_over_eligible_id_collider(
+    sdk_factory,
+) -> None:
+    """An eligible id-bearing collider must not preempt the URL-only node's own
+    why block on the unpinned path (same-label and cross-label)."""
+    from tortoise.why import assemble_why_blocks
+
+    sdk = sdk_factory()
+    try:
+        u = "https://ex.test/why-eligible-collider"
+        _write(
+            sdk,
+            "CREATE (urlonly:Point {url:$u, content:'URL Only', status:'live', "
+            "  ep_alpha:9.0, ep_beta:1.0, posterior_alpha:9.0, posterior_beta:1.0, "
+            "  confidence:0.9}), "
+            "(collider:Point {id:$u, content:'Id Collider', status:'live', "
+            "  ep_alpha:1.0, ep_beta:9.0, posterior_alpha:1.0, posterior_beta:9.0, "
+            "  confidence:0.1})",
+            {"u": u},
+        )
+        blocks = assemble_why_blocks(sdk._get_proj(), [u])
+        assert blocks[u]["ep"]["confidence_mean"] > 0.7, blocks[u]["ep"]
+
+        v = "https://ex.test/why-eligible-cross-label"
+        _write(
+            sdk,
+            "CREATE (urlonly2:Point {url:$v, content:'URL Only 2', status:'live', "
+            "  ep_alpha:9.0, ep_beta:1.0, posterior_alpha:9.0, posterior_beta:1.0, "
+            "  confidence:0.9}), "
+            "(collider2:Object {id:$v, name:'Cross Collider', status:'live', "
+            "  ep_alpha:1.0, ep_beta:9.0, posterior_alpha:1.0, posterior_beta:9.0, "
+            "  confidence:0.1})",
+            {"v": v},
+        )
+        blocks2 = assemble_why_blocks(sdk._get_proj(), [v])
+        assert blocks2[v]["ep"]["confidence_mean"] > 0.7, blocks2[v]["ep"]
     finally:
         sdk.close()
 

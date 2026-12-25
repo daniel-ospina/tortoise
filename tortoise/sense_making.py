@@ -515,6 +515,8 @@ def _normalize_entity_pin(
     if (
         not isinstance(arm, tuple)
         or len(arm) != 2
+        or not isinstance(arm[0], str)
+        or not isinstance(arm[1], str)
         or not _is_valid_gid(gid)
         or not (
             arm in allowed_arms
@@ -595,8 +597,9 @@ def _resolve_entity_pins(
     with ``id(n) = gid`` — the index arm stays, and a shared url/alias cannot
     bind whichever node happens to carry it. Entries supplied in
     ``pinned_nodes`` are validated in one batched indexed read before reuse;
-    any invalid, stale, or mismatched explicit pin fails closed instead of
-    falling back to unpinned resolution.
+    any invalid, stale, hybrid, or mismatched explicit pin fails closed instead
+    of falling back to unpinned resolution; only ids with no supplied pin keep
+    the normal resolution path.
     """
     vals = [v for v in dict.fromkeys(values) if isinstance(v, str) and v]
     if not vals:

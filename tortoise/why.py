@@ -1148,7 +1148,7 @@ _ELIGIBLE_ENTITY_CLAUSE = (
     "coalesce(n.is_operator, false) = false AND n.op_type IS NULL "
     "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent"
 )
-_EP_CYPHER = (
+_EP_CYPHER_BASE = (
     "UNWIND $ids AS nid MATCH (n:{label} {id: nid}) "
     f"WHERE {_ELIGIBLE_ENTITY_CLAUSE} "
     "RETURN n.id, "
@@ -1186,6 +1186,25 @@ _EP_CYPHER = (
     # guards that tolerate the pre-#14796 row shape.
     "  coalesce(n.isClosed, false), n.pipelineSlot, n.ep_conflict, labels(n)"
 )
+_EP_CYPHER_ID_ARM = (
+    _EP_CYPHER_BASE
+    .replace("RETURN n.id,", "RETURN n.id AS pid,", 1)
+    .replace("labels(n)", "labels(n), 'id' AS __arm, id(n) AS __gid", 1)
+)
+_EP_CYPHER_URL_ARM = (
+    _EP_CYPHER_BASE
+    .replace("MATCH (n:{label} {id: nid})", "MATCH (n:{label} {url: nid})", 1)
+    .replace(
+        f"WHERE {_ELIGIBLE_ENTITY_CLAUSE} ",
+        "WHERE coalesce(n.id, '') = '' AND coalesce(n.eventId, '') = '' "
+        f"AND {_ELIGIBLE_ENTITY_CLAUSE} ",
+        1,
+    )
+    .replace("RETURN n.id,", "RETURN nid AS pid,", 1)
+    .replace("labels(n)", "labels(n), 'url' AS __arm, id(n) AS __gid", 1)
+)
+_EP_CYPHER = _EP_CYPHER_ID_ARM + " UNION " + _EP_CYPHER_URL_ARM
+_EP_PINNED_CYPHER = _EP_CYPHER_BASE
 # Tradeoffs (decision points): the point is the operator SOURCE (INPUT idx 0)
 # and the alternatives are the operator's IMPL TARGETS at idx > 0 (the
 # file_decision / option structure — idx 0 is the operator's source self-link,
@@ -1507,6 +1526,30 @@ def assemble_why_blocks(
             #    still yields `{}`, through the empty `existing_ids` in the final
             #    loop (never by discarding other labels' work).
             _g_query = g.ro_query
+            _collision_buckets: dict[tuple[str, str], list[dict[str, object]]] = {}
+
+            def _split_collision_rows(
+                _rows: list, _label: str,
+            ) -> tuple[list, set[str]]:
+                _collisions: dict[str, dict[str, object]] = {}
+                _keep: list = []
+                for _row in _rows or ():
+                    if _row and len(_row) > 18 and _row[17] == "url":
+                        _pid = str(_row[0])
+                        _gid = int(_row[18])
+                        _prev = _collisions.get(_pid)
+                        if _prev is None or _gid < int(_prev["gid"]):
+                            _collisions[_pid] = {
+                                "pid": _pid, "lookup": _pid, "gid": _gid,
+                            }
+                    else:
+                        _keep.append(_row)
+                if _collisions:
+                    _keep = [r for r in _keep if not r or str(r[0]) not in _collisions]
+                    _collision_buckets.setdefault((_label, "url"), []).extend(
+                        _collisions.values()
+                    )
+                return _keep, set(_collisions.keys())
 
             def _probe_pins(
                 _buckets: dict[tuple[str, str], list[dict[str, object]]],
@@ -1514,7 +1557,7 @@ def assemble_why_blocks(
                 for (_plabel, _pprop), _pairs in _buckets.items():
                     try:
                         _rows = _g_query(
-                            _for_pin(_EP_CYPHER, _plabel, _pprop),
+                            _for_pin(_EP_PINNED_CYPHER, _plabel, _pprop),
                             params={"pairs": _pairs},
                         ).result_set
                     except Exception as e:  # noqa: BLE001, RUF100 — per pinned bucket
@@ -1558,13 +1601,17 @@ def assemble_why_blocks(
                     except Exception as e:  # noqa: BLE001, RUF100 — per label
                         logger.warning("W4 ep probe failed for %s: %s", _label, e)
                         continue
+                    _rows, _collision_pids = _split_collision_rows(_rows, _label)
                     _found = {r[0] for r in _rows if r and r[0]}
-                    if not _found:
+                    _resolved_here = _found | _collision_pids
+                    if not _resolved_here:
                         continue
-                    resolved[_label] = [i for i in _probe_ids if i in _found]
-                    ep_rows.extend(_rows)
+                    if _found:
+                        resolved[_label] = [i for i in _probe_ids if i in _found]
+                        ep_rows.extend(_rows)
+                    unresolved = [i for i in unresolved if i not in _resolved_here]
                     if unhinted:
-                        unhinted = [i for i in unhinted if i not in _found]
+                        unhinted = [i for i in unhinted if i not in _resolved_here]
                 _resolved_hinted = {i for ids_l in resolved.values() for i in ids_l}
                 if _resolved_hinted:
                     unresolved = [i for i in unresolved if i not in _resolved_hinted]
@@ -1578,12 +1625,17 @@ def assemble_why_blocks(
                     except Exception as e:  # noqa: BLE001, RUF100 — per label
                         logger.warning("W4 ep probe failed for %s: %s", _label, e)
                         continue
+                    _rows, _collision_pids = _split_collision_rows(_rows, _label)
                     _found = {r[0] for r in _rows if r and r[0]}
-                    if not _found:
+                    _resolved_here = _found | _collision_pids
+                    if not _resolved_here:
                         continue
-                    resolved[_label] = [i for i in unresolved if i in _found]
-                    ep_rows.extend(_rows)
-                    unresolved = [i for i in unresolved if i not in _found]
+                    if _found:
+                        resolved[_label] = [i for i in unresolved if i in _found]
+                        ep_rows.extend(_rows)
+                    unresolved = [i for i in unresolved if i not in _resolved_here]
+            if _collision_buckets:
+                _probe_pins(_collision_buckets)
             if unresolved:
                 _fallback_arms: list[tuple[int, str, str, str]] = []
                 for _rank, (_alabel, _aprop) in enumerate(ENTITY_ANCHOR_ARMS):
