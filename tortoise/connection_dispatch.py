@@ -1587,7 +1587,7 @@ _FAST_STOP_WORDS: frozenset[str] = frozenset({
     "restrict", "restricts", "restricted",
     "formerly", "former", "left", "planned", "roadmap",
     "add-on", "addon", "exclude", "excludes", "excluded", "excluding",
-    "lacks", "lack", "missing", "remove", "removed", "deprecated", "discontinued",
+    "lacks", "lack", "missing", "remove", "removes", "removed", "deprecated", "discontinued",
     "unavailable", "unsupported", "absent", "canceled", "cancelled",
     "disabled", "deleted", "drop", "drops", "dropped", "retired", "mistake",
     "omit", "omits", "omitted", "rumor", "allegedly",
@@ -1828,7 +1828,7 @@ _EXCLUSIVITY_WORDS: frozenset[str] = frozenset({
 _NEG_EXCLUSION_VERBS: frozenset[str] = frozenset({
     "exclude", "excludes", "excluded", "forbid", "forbids",
     "prohibit", "prohibits", "lack", "lacks", "omit", "omits",
-    "drop", "drops", "dropped", "remove", "removed",
+    "drop", "drops", "dropped", "remove", "removes", "removed",
 })
 _REUSE_UNSAFE_TRAILING_WORDS: frozenset[str] = (
     frozenset({
@@ -2643,6 +2643,12 @@ def _has_negative_nothing(tok_seq: Sequence[str]) -> bool:
     return False
 
 
+_SUBJ_AUX_INTERVENERS: frozenset[str] = frozenset({
+    "not", "never", "also", "still", "already", "now", "always", "often",
+    "even", "just", "almost", "seldom", "perhaps", "maybe",
+})
+
+
 def _has_object_anaphor(
     tok_seq: Sequence[str],
     *,
@@ -2659,7 +2665,17 @@ def _has_object_anaphor(
         if tok in ("it", "them"):
             if prev in _OBJ_ANAPHOR_BLOCKED_PREV:
                 continue
-            if any(nt in _EMBEDDED_SUBJECT_AUX for nt in tok_seq[ti + 1 : ti + 3]):
+            if ti + 1 < n and (
+                tok_seq[ti + 1] in _EMBEDDED_SUBJECT_AUX
+                or (
+                    ti + 2 < n
+                    and tok_seq[ti + 2] in _EMBEDDED_SUBJECT_AUX
+                    and (
+                        tok_seq[ti + 1] in _SUBJ_AUX_INTERVENERS
+                        or tok_seq[ti + 1].endswith("ly")
+                    )
+                )
+            ):
                 continue
             return True
         if tok in ("anything", "nothing"):
@@ -2730,6 +2746,38 @@ def _is_governed_obj_ref(toks: Sequence[str], obj_i: int) -> bool:
     return _has_object_anaphor(toks, at_index=obj_i)
 
 
+_OBJ_MOD_STOP_WORDS: frozenset[str] = (
+    _ENDPOINT_COMPLEMENT_PREPS
+    | _CLAUSE_INTRO_WORDS
+    | _EMBEDDED_SUBJECT_AUX
+    | _PASSIVE_AUX
+    | _OBJECT_ANAPHORS
+    | {"without", "who", "whom", "whose", "which"}
+)
+
+
+def _governed_support_or_access_obj_ok(toks: Sequence[str], start_i: int) -> bool:
+    """True when ``toks[start_i:]`` has an optional short modifier chain + ``support for``/``access to`` + governed obj."""
+    n = len(toks)
+    for k in range(start_i, min(n - 2, start_i + 4)):
+        tk = toks[k]
+        if (tk == "support" and toks[k + 1] == "for") or (tk == "access" and toks[k + 1] == "to"):
+            return _is_governed_obj_ref(toks, k + 2)
+        if tk in _OBJ_MOD_STOP_WORDS:
+            break
+    return False
+
+
+def _preceded_by_require_verb(toks: Sequence[str], idx: int) -> bool:
+    """True when an entitlement require/need verb precedes ``idx`` within the same clause."""
+    for i in range(idx - 1, -1, -1):
+        if toks[i] in _CLAUSE_INTRO_WORDS or toks[i] in ("which", "who", "whom", "whose"):
+            break
+        if toks[i] in _ENTITLEMENT_REQUIRE_VERBS:
+            return True
+    return False
+
+
 def _has_negated_containment_obj_anaphor(
     toks: Sequence[str],
     *,
@@ -2768,7 +2816,7 @@ def _has_negated_containment_obj_anaphor(
                 (tok == "support" and toks[idx + 1] == "for")
                 or (tok == "access" and toks[idx + 1] == "to")
             )
-            and not any(t in _ENTITLEMENT_REQUIRE_VERBS for t in toks[max(0, idx - 2):idx])
+            and not _preceded_by_require_verb(toks, idx)
         ):
             obj_i = idx + 2
         elif tok in ("support", "supports", "without"):
@@ -2888,17 +2936,15 @@ def _clause_has_contest_signal(
             return _is_governed_obj_ref(toks, idx + 2)
         if _is_governed_obj_ref(toks, idx + 1):
             return True
-        obj_start = idx + 2 if (nxt in ("no", "any") and idx + 2 < len(toks)) else idx + 1
-        head_tok = toks[obj_start]
+        if _governed_support_or_access_obj_ok(toks, idx + 1):
+            return True
         if (
-            obj_start + 2 < len(toks)
-            and (
-                (head_tok == "access" and toks[obj_start + 1] == "to")
-                or (head_tok == "support" and toks[obj_start + 1] == "for")
-                or (head_tok in _PARTITIVE_QUANTS and toks[obj_start + 1] == "of")
-            )
+            nxt in ("no", "any")
+            and idx + 3 < len(toks)
+            and toks[idx + 2] in _PARTITIVE_QUANTS
+            and toks[idx + 3] == "of"
         ):
-            return _is_governed_obj_ref(toks, obj_start + 2)
+            return _is_governed_obj_ref(toks, idx + 4)
         if tok in ("ship", "ships"):
             return _has_negated_containment_obj_anaphor(toks, at_verb_index=idx)
         return False
@@ -2914,8 +2960,14 @@ def _clause_has_contest_signal(
         if tok not in _TRANSITIVE_CONTEST_VERBS or idx + 1 >= len(toks):
             continue
         prev_window = toks[:idx]
-        is_passive = any(t in _PASSIVE_AUX for t in prev_window)
-        if not is_passive and toks[idx + 1] not in _OBJECT_ANAPHORS:
+        if any(t in _PASSIVE_AUX for t in prev_window):
+            continue
+        if tok in _FOLLOWUP_RETRACTION_WORDS and toks[idx + 1] in _OBJECT_ANAPHORS:
+            continue
+        if not (
+            _is_governed_obj_ref(toks, idx + 1)
+            or _governed_support_or_access_obj_ok(toks, idx + 1)
+        ):
             return False
     if any(
         tok in {"wrong", "incorrect", "mistaken"}
@@ -3323,14 +3375,13 @@ def _analyze_followup_clauses(
         "independent", "independently", "apart", "outside",
     })
 
-    def _has_real_neg(toks: Sequence[str], start: int, end: int) -> bool:
-        lo = max(0, start)
+    def _has_real_neg(toks: Sequence[str], end: int) -> bool:
         hi = min(len(toks), end)
-        for i in range(hi - 1, lo - 1, -1):
+        for i in range(hi - 1, -1, -1):
             tok = toks[i]
-            if tok in _CLAUSE_INTRO_WORDS or tok in ("which", "who"):
+            if tok in _CLAUSE_INTRO_WORDS or tok in ("which", "who", "whom", "whose"):
                 break
-            if tok not in _FOLLOWUP_NEGATIONS:
+            if tok not in _FOLLOWUP_NEGATIONS or tok == "without":
                 continue
             if (
                 tok == "not"
@@ -3345,21 +3396,21 @@ def _analyze_followup_clauses(
         if (
             np_s > 0
             and toks[np_s - 1] in contrast_direct_preps
-            and not _has_real_neg(toks, np_s - 4, np_s - 1)
+            and not _has_real_neg(toks, np_s - 1)
         ):
             return True
         if (
             np_s >= 2
             and toks[np_s - 1] in ("from", "to", "of")
             and toks[np_s - 2] in contrast_preds_before_prep
-            and not _has_real_neg(toks, np_s - 5, np_s - 2)
+            and not _has_real_neg(toks, np_s - 2)
         ):
             return True
         return (
             np_s >= 3
             and toks[np_s - 1] == "of"
             and toks[np_s - 2] in ("part", "member")
-            and _has_real_neg(toks, np_s - 5, np_s - 2)
+            and _has_real_neg(toks, np_s - 2)
         )
 
     def _clause_subject_start(
@@ -3544,6 +3595,7 @@ def _analyze_followup_clauses(
         frozenset({
             "is", "are", "has", "have", "does", "do",
             "can", "cannot", "will", "may", "shall",
+            "might", "could", "would", "should",
             "remains", "remain", "stays", "stay",
             "requires", "require", "costs", "cost",
             "lacks", "lack", "excludes", "exclude",
@@ -3624,11 +3676,18 @@ def _analyze_followup_clauses(
             vp_i += 1
         if vp_i >= len(subj) or subj[vp_i] not in present_rel_vp_heads:
             return False
-        head_i = vp_i + 1 if (subj[vp_i] == "never" and vp_i + 1 < len(subj)) else vp_i
-        if not rel_ep_plural and subj[head_i] in plural_only_rel_vp_heads:
-            return False
-        if rel_ep_plural and subj[head_i] in singular_only_rel_vp_heads:
-            return False
+        head_i = vp_i
+        if subj[head_i] in ("never", "not"):
+            head_i += 1
+            while head_i < len(subj) and (
+                subj[head_i] in pre_verb_advs or _is_ly_adverb(subj[head_i])
+            ):
+                head_i += 1
+        if head_i < len(subj):
+            if not rel_ep_plural and subj[head_i] in plural_only_rel_vp_heads:
+                return False
+            if rel_ep_plural and subj[head_i] in singular_only_rel_vp_heads:
+                return False
         vp_slice = subj[vp_i:]
         vp_tail = subj[vp_i + 1:]
         return (

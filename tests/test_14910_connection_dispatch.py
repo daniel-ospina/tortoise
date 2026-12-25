@@ -14179,3 +14179,203 @@ class TestRound5ArchitecturalGuards:
             "It does not ship backups.",
         ):
             _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+
+    # ── Round 40 (object as-clauses, modified support/access, transitive verbs, rel modals, unbounded neg, never+adv) ──
+
+    def test_round40_object_as_clause_modified_support_rel_modals_unbounded_neg_and_never_adverbs(self) -> None:
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import containment_proposal_grounding
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        basic_sso_ents = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "SSO", "kind": "product-strategy:feature"},
+        ]
+        banks_ents = [
+            *basic_sso_ents,
+            {"name": "Banks", "kind": "product-strategy:customerSegment"},
+        ]
+        banks_payroll_ents = [
+            *banks_ents,
+            {"name": "Payroll", "kind": "product-strategy:feature"},
+        ]
+        banks_tags = (["SSO", "Banks"], ["Basic", "Banks"], [])
+        payroll_tags = (["SSO", "Banks", "Payroll"], ["Basic", "Banks", "Payroll"], [])
+
+        def _assert_vetoed(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            container: str = "Basic",
+            part: str = "SSO",
+            check_d1_banks: bool = False,
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": [container, part]}]
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (follow, out_src["decisions"])
+            if len(ents) > 2:
+                assert [p for p in self._choice_prompts(m_src.prompts) if f"Element (potential part): {part}" in p] == [], follow
+            if check_d1_banks:
+                assert all("Banks" not in p for p in self._choice_prompts(m_src.prompts)), follow
+
+            for tags in tag_sets:
+                m_it = self._rec_model()
+                b_it = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (follow, tags, out_it["decisions"])
+                if len(ents) > 2:
+                    assert [p for p in self._choice_prompts(m_it.prompts) if f"Element (potential part): {part}" in p] == [], (follow, tags)
+                if check_d1_banks:
+                    assert all("Banks" not in p for p in self._choice_prompts(m_it.prompts)), (follow, tags)
+                assert containment_proposal_grounding(
+                    b_it, src=container, dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is False, (follow, tags)
+                _gb, receipt = _ground_model_containment_proposals(
+                    {**b_it, "relations": [{"src": container, "dst": part, "predicate": "hasPart"}]},
+                )
+                assert receipt.get("containment_kept", 0) == 0, (follow, tags, receipt)
+                assert receipt.get("containment_refused", 0) >= 1, (follow, tags, receipt)
+
+        def _assert_kept(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": ["Basic", part]}]
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+            )
+            assert _edges(out_src) == {("Basic", part)}, (follow, out_src["decisions"])
+            for tags in tag_sets:
+                b_kp = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                assert containment_proposal_grounding(
+                    b_kp, src="Basic", dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is True, (follow, tags)
+                assert _edges(dispatch_connections(b_kp)) == {("Basic", part)}, (follow, tags)
+                _gb, k_rec = _ground_model_containment_proposals(
+                    {**b_kp, "relations": [{"src": "Basic", "dst": part, "predicate": "hasPart"}]},
+                )
+                assert k_rec.get("containment_kept", 0) == 1, (follow, tags, k_rec)
+
+        # 1. R39 P1 #1: object pronoun before `as` + aux.
+        for follow in (
+            "It does not include it as was originally stated.",
+            "It does not include it as is.",
+            "It does not include it as does Pro.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        # 2. R39 P1 #2: modified support/access and transitive contest verbs.
+        for follow in (
+            "It offers no built-in support for it.",
+            "It provides no direct access to it.",
+            "It does not provide any direct access to any of it.",
+            "It lacks support for it.",
+            "It lacks access to it.",
+            "It lacks built-in support for it.",
+            "It lacks direct access to any of it.",
+            "It removes support for it.",
+            "We retract that claim.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        for keep_follow in (
+            "It offers no built-in support for dark mode.",
+            "It provides no direct access to that warranty.",
+            "It lacks support for dark mode.",
+            "It lacks access to that warranty.",
+            "It lacks that warranty.",
+            "It does not offer backups with support for it.",
+        ):
+            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+
+        # 3. R39 P1 #3: coordinated endpoint-relative modal hedges.
+        for follow in (
+            "Payroll is not part of the Basic plan which is available to them and might not include it.",
+            "Payroll is not part of the Basic plan which is available to them and could not include it.",
+            "Payroll is not part of the Basic plan which is available to them and would not include it.",
+            "Payroll is not part of the Basic plan which is available to them and should not include it.",
+        ):
+            _assert_vetoed(banks_payroll_ents, intro, follow, payroll_tags, check_d1_banks=True)
+
+        _assert_kept(
+            banks_payroll_ents, intro,
+            "Payroll is not part of the Basic plan which is available to them and might not support backups.",
+            payroll_tags,
+        )
+
+        # 4. R39 P2 #4: clause-scoped requirement exclusion.
+        for keep_follow in (
+            "We do not require any further access to it.",
+            "We do not need to request access to it.",
+            "We do not require any further support for it.",
+        ):
+            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+
+        _assert_vetoed(
+            banks_ents, intro,
+            "Banks need the Basic plan which does not grant access to it.",
+            banks_tags, check_d1_banks=True,
+        )
+
+        # 5. R39 P2 #5: unbounded clause-scoped contrast negation.
+        for keep_follow in (
+            "Payroll is not in any way part of Basic, and it does not include this feature.",
+            "Payroll runs without issues outside Basic, and it does not include this feature.",
+        ):
+            _assert_kept(banks_payroll_ents, intro, keep_follow, payroll_tags)
+
+        _assert_vetoed(
+            banks_payroll_ents, intro,
+            "Payroll is not in any way sold separately from Basic, and it does not include this feature.",
+            payroll_tags, check_d1_banks=True,
+        )
+
+        # 6. R39 P2 #6 + surviving mutation #1: `never` + intervening adverbs.
+        for keep_follow in (
+            "Payroll reviews the Basic plans which are available to them and never includes it in their report.",
+            "Payroll reviews the Basic plans which are available to them and never even includes it in their report.",
+            "Payroll reviews the Basic plans which are available to them and never actually includes it in their report.",
+        ):
+            _assert_kept(banks_payroll_ents, intro, keep_follow, payroll_tags)
+
+        _assert_kept(
+            banks_ents, intro,
+            "Banks reviewed the Basic plan which is available to them and never even include it in their report.",
+            banks_tags,
+        )
+
+        _assert_vetoed(
+            banks_payroll_ents, intro,
+            "Payroll reviews the Basic plans which are available to them and never include it in their report.",
+            payroll_tags, check_d1_banks=True,
+        )
+
+        # 7. R39 surviving mutation #2: `without` in stop_before_prep.
+        _assert_kept(
+            basic_sso_ents, intro,
+            "It does not come without checking with them.",
+            ([], ["Basic"]),
+        )
