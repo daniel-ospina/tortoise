@@ -30786,6 +30786,9 @@ async def capture_session(body: SessionRequest, request: Request, org: dict = De
     so no surface may read the per-harness key as proof the server saw that
     harness — only the capture itself is observed.
     """
+    # #17320: resolve the project destination BEFORE scope/visibility/SDK/
+    # recording/queue work; a refusal must not open a graph or touch a queue.
+    org = await _resolve_capture_target_org(org, request, require_write=True)
     _require_scope(org, "graphs:write", "capture_session")
     # #14280: resolve the validated REST ID ONCE after scope and BEFORE the
     # slot reservation, so admission, probe, write, receipt and cancellation all
@@ -37890,7 +37893,7 @@ def _record_session_turn_ids(session_id: str,
 
 
 @app.get("/v1/sessions/{session_id}")
-async def get_session_detail(session_id: str, org: dict = Depends(get_current_org_session_ungated)):  # noqa: B008
+async def get_session_detail(session_id: str, org: dict = Depends(get_current_org_session_ungated), request: Request = None):  # type: ignore[assignment]  # noqa: B008
     """Get a single session with its conversation turns and extracted points (#714).
 
     Returns turns (episodic Point nodes with pointKind='event', ordered by
@@ -37908,6 +37911,9 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
     capture). Org-member authz: session users are membership-validated in
     _session_user_org (?org_id= → non-member 403); keys are org-scoped.
     """
+    # #17320: confirmation GETs resolve the IDENTICAL destination target as
+    # POST /v1/sessions for the same project headers.
+    org = await _resolve_capture_target_org(org, request, require_write=False)
     _require_scope(org, "graphs:read", "get_session_detail")
     # #8290: the demo/sample Session is not readable by id either — the
     # exclusion must be the SAME set on every session read surface or the
@@ -43900,7 +43906,8 @@ async def _ingest_target_row(org_id: str, graph_ref: str) -> dict | None:
 
 
 async def _resolve_ingest_target(org_id: str, graph_id: str,
-                                 key_ctx: dict) -> tuple[str, str]:
+                                 key_ctx: dict, *,
+                                 require_write: bool = True) -> tuple[str, str]:
     """`(real_graph_id, graph_namespace)` for a per-graph ingest, or a refusal.
 
     Returns only a pair that is BOTH org-scoped and caller-held; every refusal
@@ -43950,14 +43957,17 @@ async def _resolve_ingest_target(org_id: str, graph_id: str,
                 "fix": ("use a key bound to this graph, or an org-wide key; the "
                         "graph id this key may write is on GET /v1/graphs"),
             })
-    from tortoise.key_permissions import can_write_graph
+    from tortoise.key_permissions import can_read_graph, can_write_graph
     _policy = _effective_policy_for_org(key_ctx)
-    if not can_write_graph(_policy, real_id):
+    _allowed = (can_write_graph(_policy, real_id) if require_write
+                else can_read_graph(_policy, real_id))
+    if not _allowed:
         raise HTTPException(
             status_code=403,
             detail={"error_code": "GRAPH_SCOPE_DENIED",
                     "message": ("This credential's graph policy does not "
-                                "grant write access to this graph.")})
+                                f"grant {'write' if require_write else 'read'} "
+                                "access to this graph.")})
     namespace = (key_ctx.get("graph_namespace") if bound else None) \
         or row.get("namespace")
     if not namespace:
@@ -43995,6 +44005,68 @@ async def _resolve_ingest_target(org_id: str, graph_id: str,
                         "bound key whose graph moved is dead, not demoted"),
             })
     return real_id, namespace
+
+
+async def _resolve_capture_target_org(org: dict, request: Request | None, *,
+                                      require_write: bool) -> dict:
+    # #17320: bind the capture destination (org, graph, namespace) from the
+    # secret-less project headers BEFORE visibility framing, SDK open, recording
+    # gates, or queue admission. Reuses the key_permissions-checked ingest target
+    # resolver so a project header can never widen the credential's write grant.
+    if not isinstance(org, dict) or request is None:
+        return org
+    try:
+        from tortoise.project_routing import parse_project_narrowing_headers
+        narrow = parse_project_narrowing_headers(request.headers)
+    except Exception:
+        raise HTTPException(
+            status_code=400,
+            detail={"error_code": "INVALID_PROJECT_HEADERS",
+                    "message": ("Project narrowing headers could not be parsed "
+                                "— fail closed.")},
+        ) from None
+    org_id = org.get("org_id")
+    if narrow.org is not None and narrow.org != (org_id or ""):
+        raise HTTPException(
+            status_code=403,
+            detail={"error_code": "PROJECT_ORG_MISMATCH",
+                    "message": ("X-Tortoise-Org does not match the "
+                                "credential's workspace.")},
+        )
+    if ((narrow.write_graph_present or narrow.read_graphs_present)
+            and not org.get("_project_narrowed")):
+        org = await _apply_project_narrowing_to_org(org, request)
+    if narrow.write_graph_present:
+        if narrow.write_graph is None:
+            raise HTTPException(
+                status_code=403,
+                detail={"error_code": "PROJECT_WRITE_DISABLED",
+                        "message": ("X-Tortoise-Write-Graph disables writes for "
+                                    "this request (read-only project).")},
+            )
+        policy = _effective_policy_for_org(org)
+        if require_write and getattr(policy, "write_mode", "none") == "none":
+            raise HTTPException(
+                status_code=403,
+                detail={"error_code": "WRITES_DISABLED",
+                        "message": ("This credential has no write permission "
+                                    "for capture.")},
+            )
+        real_id, namespace = await _resolve_ingest_target(
+            str(org_id or ""), narrow.write_graph, org,
+            require_write=require_write,
+        )
+        return {**org, "graph_id": real_id, "graph_namespace": namespace}
+    if require_write:
+        policy = _effective_policy_for_org(org)
+        if getattr(policy, "write_mode", "none") == "none":
+            raise HTTPException(
+                status_code=403,
+                detail={"error_code": "WRITES_DISABLED",
+                        "message": ("This credential has no write permission "
+                                    "for capture.")},
+            )
+    return org
 
 
 @app.post("/v1/graphs/{graph_id}/ingest")

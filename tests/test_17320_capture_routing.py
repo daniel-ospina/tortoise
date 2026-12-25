@@ -1,0 +1,521 @@
+"""#17320 (Wave 4B): destination-bound capture routing, spooling, and adapters."""
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import os
+import urllib.error
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+
+from tortoise.capture_spool import (
+    PostOutcome,
+    Snapshot,
+    _meta_destination,
+    capture_key,
+    destination_key,
+    flush_spool,
+    list_spool_metas,
+    normalize_destination,
+    read_spool_meta,
+    read_spool_turns,
+    write_spool_entry,
+)
+
+ORG_A = "org_a"
+ORG_B = "org_b"
+G_A = "g_a"
+G_B = "g_b"
+ROWS = [
+    {"graph_id": G_A, "org_id": ORG_A, "name": "Alpha", "kind": "custom",
+     "namespace": f"org_{ORG_A}_{G_A}", "status": "active"},
+    {"graph_id": G_B, "org_id": ORG_A, "name": "Beta", "kind": "custom",
+     "namespace": f"org_{ORG_A}_{G_B}", "status": "active"},
+]
+
+
+class FakeRequest:
+    def __init__(self, headers):
+        self.headers = headers
+        self.method = "POST"
+        self.state = SimpleNamespace()
+
+
+def _turns(text="hello"):
+    return [
+        {"role": "user", "content": text},
+        {"role": "assistant", "content": "ok"},
+    ]
+
+
+def _snapshot(sid, text="hello", destination=None):
+    return Snapshot(
+        session_id=sid,
+        turns=_turns(text),
+        source="t",
+        machine_id="m",
+        harness="claude",
+        destination=destination,
+    )
+
+
+def _dest(name):
+    return {
+        "endpoint": f"https://{name}.example.test/",
+        "org_id": f"org_{name}",
+        "graph_id": f"g_{name}",
+    }
+
+
+def _write_meta(root, sid):
+    return read_spool_meta(root, sid)
+
+
+# ── spool destination binding ─────────────────────────────────────────────
+
+def test_spool_freezes_destination_and_strips_secrets(tmp_path):
+    dest = {
+        "endpoint": "https://api.example.test/",
+        "org_id": ORG_A,
+        "graph_id": G_A,
+        "api_key": "tt_super_secret_value",
+        "token": "bearer_secret",
+    }
+    write_spool_entry(tmp_path, _snapshot("s-dest", destination=dest))
+    meta = _write_meta(tmp_path, "s-dest")
+    raw = json.dumps(meta)
+    assert "tt_super_secret_value" not in raw
+    assert "bearer_secret" not in raw
+    assert "api_key" not in meta and "token" not in meta
+    assert _meta_destination(meta) == {
+        "endpoint": "https://api.example.test",
+        "org_id": ORG_A,
+        "graph_id": G_A,
+    }
+    assert meta["destination"] == _meta_destination(meta)
+    # Dedup keys are partitioned by destination.
+    assert capture_key("s-dest", _turns(), dest) != capture_key(
+        "s-dest", _turns(), {**dest, "graph_id": G_B})
+    assert meta["capture_key"] == capture_key("s-dest", _turns(), dest)
+
+    # A later snapshot cannot reassign an already-frozen destination.
+    res = write_spool_entry(tmp_path, _snapshot(
+        "s-dest", text="changed", destination={**dest, "graph_id": G_B}))
+    assert res["written"] is False
+    assert any(d["reason"] == "destination_mismatch" for d in res["discards"])
+    assert _meta_destination(_write_meta(tmp_path, "s-dest"))["graph_id"] == G_A
+
+
+def test_flush_partitions_by_destination_and_holds_legacy_entries(tmp_path):
+    write_spool_entry(tmp_path, _snapshot("s-a", destination=_dest("a")))
+    write_spool_entry(tmp_path, _snapshot("s-b", destination=_dest("b")))
+    write_spool_entry(tmp_path, _snapshot("s-legacy"))
+
+    calls = []
+
+    def resolver(dest):
+        def post(payload):
+            calls.append((destination_key(dest), payload["session_id"]))
+            return PostOutcome(ok=True, status=200,
+                               body={"session_id": payload["session_id"]})
+        return post
+
+    summary = flush_spool(
+        tmp_path,
+        lambda _payload: (_ for _ in ()).throw(AssertionError("legacy post called")),
+        destination_resolver=resolver,
+    )
+    assert summary.filed == 2
+    assert summary.held_unresolved_destination == 1
+    assert summary.unresolved_destination_sessions == ["s-legacy"]
+    assert [sid for _dest_key, sid in calls] == ["s-a", "s-b"]
+    assert {d for d, _sid in calls} == {
+        destination_key(normalize_destination(_dest("a"))),
+        destination_key(normalize_destination(_dest("b"))),
+    }
+    # The legacy entry is untouched and still unfiled for a later safe attempt.
+    assert _write_meta(tmp_path, "s-legacy").get("filed_key") is None
+
+
+def test_flush_holds_destination_without_resolvable_credential(tmp_path):
+    write_spool_entry(tmp_path, _snapshot("s-nocred", destination=_dest("a")))
+    summary = flush_spool(
+        tmp_path,
+        lambda _p: (_ for _ in ()).throw(AssertionError("post called")),
+        destination_resolver=lambda _d: None,
+    )
+    assert summary.filed == 0
+    assert summary.held_unresolved_credential == 1
+    assert summary.unresolved_credential_sessions == ["s-nocred"]
+    assert _write_meta(tmp_path, "s-nocred").get("filed_key") is None
+
+
+# ── CLI destination-bound spool + write_graph null skip ───────────────────
+
+def _isolate_cli(monkeypatch, tmp_path, *, key="tt_test", url="https://api.example.test"):
+    spool_root = tmp_path / "spool"
+    monkeypatch.setenv("TORTOISE_CAPTURE_SPOOL_DIR", str(spool_root))
+    monkeypatch.setenv("TORTOISE_CAPTURE", "1")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("TORTOISE_API_URL", url)
+    if key is None:
+        monkeypatch.delenv("TORTOISE_API_KEY", raising=False)
+    else:
+        monkeypatch.setenv("TORTOISE_API_KEY", key)
+    monkeypatch.setenv("TORTOISE_CAPTURE_INTAKE", "0")
+    return spool_root
+
+
+def test_cli_capture_and_spool_skip_cleanly_on_write_graph_null(
+        tmp_path, monkeypatch, capsys):
+    import tortoise.__main__ as cli
+
+    spool_root = _isolate_cli(monkeypatch, tmp_path, key=None)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / ".tortoise.json").write_text(
+        json.dumps({"org": ORG_A, "write_graph": None}), encoding="utf-8")
+    monkeypatch.chdir(repo)
+    transcript = repo / "t.txt"
+    transcript.write_text("User: hi\nAssistant: ok\n")
+    monkeypatch.setattr(cli, "_session_post",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("post")))
+    assert cli.main(["session", "capture", "--file", str(transcript),
+                     "--session-id", "s-skip"]) == 0
+    assert "capture skipped" in capsys.readouterr().err
+    assert list_spool_metas(spool_root)[0] == []
+    assert cli.main(["session", "spool", "--file", str(transcript),
+                     "--session-id", "s-skip2"]) == 0
+    assert "capture skipped" in capsys.readouterr().err
+    assert list_spool_metas(spool_root)[0] == []
+
+
+def _fake_urlopen_capture(requests_seen, responses):
+    """Return a urlopen replacement recording each Request and returning fake responses."""
+    class _Resp:
+        def __init__(self, status, body):
+            self.status = status
+            self._body = body
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def read(self):
+            return self._body
+
+    def _open(req, timeout=None):
+        requests_seen.append({
+            "url": req.full_url,
+            "headers": {k.lower(): v for k, v in req.header_items()},
+            "body": json.loads(req.data.decode("utf-8")) if req.data else None,
+            "method": req.get_method(),
+        })
+        if responses:
+            return responses.pop(0)(req)
+        return _Resp(200, json.dumps({"session_id": "ok"}).encode())
+
+    return _open
+
+
+def test_cli_multi_repo_drain_resolves_each_destination_and_holds_legacy(
+        tmp_path, monkeypatch, capsys):
+    import tortoise.__main__ as cli
+
+    spool_root = _isolate_cli(monkeypatch, tmp_path)
+    write_spool_entry(spool_root, _snapshot(
+        "s-a", text="from repo A", destination={
+            "endpoint": "https://a.example.test", "org_id": ORG_A, "graph_id": G_A}))
+    write_spool_entry(spool_root, _snapshot(
+        "s-b", text="from repo B", destination={
+            "endpoint": "https://b.example.test", "org_id": ORG_B, "graph_id": G_B}))
+    write_spool_entry(spool_root, _snapshot("s-legacy", text="legacy"))
+
+    repo_b = tmp_path / "repoB"
+    repo_b.mkdir()
+    (repo_b / ".tortoise.json").write_text(
+        json.dumps({"org": ORG_B, "write_graph": G_B}), encoding="utf-8")
+    monkeypatch.chdir(repo_b)
+
+    keys = {ORG_A: "key-A", ORG_B: "key-B"}
+    resolved = []
+    monkeypatch.setattr(
+        cli, "_resolve_destination_credential",
+        lambda dest, **kw: (resolved.append(dest["org_id"]) or keys.get(dest["org_id"])))
+
+    seen = []
+    monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen_capture(seen, []))
+    rc = cli._cmd_session_drain(
+        "key-B", "https://b.example.test",
+        config={"org_id": ORG_B, "api_key": "key-B", "api_url": "https://b.example.test"})
+    assert rc == 0
+    err = capsys.readouterr().err
+    assert "held 1 legacy spool entry" in err
+    assert sorted(resolved) == sorted([ORG_A, ORG_B])
+    by_sid = {r["body"]["session_id"]: r for r in seen}
+    assert set(by_sid) == {"s-a", "s-b"}
+    a = by_sid["s-a"]
+    assert a["url"] == "https://a.example.test/v1/sessions"
+    assert a["headers"]["authorization"] == "Bearer key-A"
+    assert a["headers"]["x-tortoise-org"] == ORG_A
+    assert a["headers"]["x-tortoise-write-graph"] == G_A
+    b = by_sid["s-b"]
+    assert b["url"] == "https://b.example.test/v1/sessions"
+    assert b["headers"]["authorization"] == "Bearer key-B"
+    assert b["headers"]["x-tortoise-org"] == ORG_B
+    assert b["headers"]["x-tortoise-write-graph"] == G_B
+    # Repo A's transcript never got repo B's credential or destination.
+    assert a["body"]["conversation"][0]["content"] == "from repo A"
+    assert _write_meta(spool_root, "s-legacy").get("filed_key") is None
+
+
+def test_cli_capture_stamps_frozen_destination_and_posts_headers(
+        tmp_path, monkeypatch):
+    import tortoise.__main__ as cli
+
+    spool_root = _isolate_cli(monkeypatch, tmp_path, key="tt_key_a",
+                              url="https://a.example.test")
+    repo = tmp_path / "repoA"
+    repo.mkdir()
+    (repo / ".tortoise.json").write_text(
+        json.dumps({"org": ORG_A, "write_graph": G_A}), encoding="utf-8")
+    monkeypatch.chdir(repo)
+    transcript = repo / "t.txt"
+    transcript.write_text("User: hello there\nAssistant: general kenobi\n")
+    seen = []
+    monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen_capture(seen, []))
+    assert cli.main(["session", "capture", "--file", str(transcript),
+                     "--session-id", "s-dest-cli"]) == 0
+    meta = _write_meta(spool_root, "s-dest-cli")
+    assert _meta_destination(meta) == {
+        "endpoint": "https://a.example.test",
+        "org_id": ORG_A,
+        "graph_id": G_A,
+    }
+    assert len(seen) == 1
+    assert seen[0]["headers"]["x-tortoise-org"] == ORG_A
+    assert seen[0]["headers"]["x-tortoise-write-graph"] == G_A
+
+
+def test_session_post_sends_destination_headers_on_post_and_confirmation_get(
+        monkeypatch):
+    import tortoise.__main__ as cli
+
+    payload = {"session_id": "s-conf", "harness": "pi",
+               "conversation": _turns("hi")}
+    seen = []
+
+    class _Detail:
+        status = 200
+        def __init__(self, body): self._body = body
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self): return self._body
+
+    def _open(req, timeout=None):
+        seen.append(req)
+        if req.get_method() == "POST":
+            raise urllib.error.HTTPError(
+                req.full_url, 504, "timeout", None,
+                io.BytesIO(b'{"detail":"wait budget exceeded"}'))
+        sid = req.full_url.rsplit("/", 1)[-1]
+        body = {
+            "id": sid,
+            "extracted": 2,
+            "turn_points": [
+                {"id": f"{sid}_t{i}", "role": t["role"], "content": t["content"]}
+                for i, t in enumerate(payload["conversation"])
+            ],
+        }
+        return _Detail(json.dumps(body).encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", _open)
+    outcome = cli._session_post(
+        "tt_key", "https://api.example.test",
+        org_id=ORG_A, graph_id=G_A)(payload)
+    assert outcome.ok is True
+    assert [r.get_method() for r in seen] == ["POST", "GET"]
+    for req in seen:
+        headers = {k.lower(): v for k, v in req.header_items()}
+        assert headers["x-tortoise-org"] == ORG_A
+        assert headers["x-tortoise-write-graph"] == G_A
+        assert headers["authorization"] == "Bearer tt_key"
+
+
+# ── server: POST /v1/sessions + confirmation GET target binding ───────────
+
+def _server_org(**overrides):
+    org = {
+        "org_id": ORG_A,
+        "key_id": "k1",
+        "legacy_full_access": True,
+        "scopes": [],
+        "graph_id": None,
+        "read_scope_mode": "legacy",
+        "read_graph_ids": [],
+    }
+    org.update(overrides)
+    return org
+
+
+def _patch_graph_rows(monkeypatch):
+    from tortoise import hosted_api as ha
+    monkeypatch.setattr(ha, "_registry_graph_list", lambda org_id: [dict(r) for r in ROWS])
+    return ha
+
+
+@pytest.mark.parametrize("headers,expected_status,expected_code", [
+    ({"X-Tortoise-Org": "other"}, 403, "PROJECT_ORG_MISMATCH"),
+    ({"X-Tortoise-Write-Graph": "__none__"}, 403, "PROJECT_WRITE_DISABLED"),
+    ({"X-Tortoise-Write-Graph": "missing"}, 404, "GRAPH_NOT_FOUND"),
+])
+def test_capture_target_resolution_refusals(
+        monkeypatch, headers, expected_status, expected_code):
+    ha = _patch_graph_rows(monkeypatch)
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(ha._resolve_capture_target_org(
+            _server_org(), FakeRequest(headers), require_write=True))
+    assert excinfo.value.status_code == expected_status
+    assert excinfo.value.detail["error_code"] == expected_code
+
+
+def test_capture_target_resolution_rejects_read_only_credential(monkeypatch):
+    ha = _patch_graph_rows(monkeypatch)
+    ro = _server_org(legacy_full_access=False, scopes=["graphs:read"])
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(ha._resolve_capture_target_org(
+            ro, FakeRequest({"X-Tortoise-Write-Graph": G_A}), require_write=True))
+    assert excinfo.value.status_code == 403
+
+
+def test_capture_target_resolution_binds_org_graph_namespace(monkeypatch):
+    ha = _patch_graph_rows(monkeypatch)
+    out = asyncio.run(ha._resolve_capture_target_org(
+        _server_org(),
+        FakeRequest({"X-Tortoise-Org": ORG_A, "X-Tortoise-Write-Graph": G_A}),
+        require_write=True))
+    assert out["graph_id"] == G_A
+    assert out["graph_namespace"] == f"org_{ORG_A}_{G_A}"
+
+
+def test_capture_route_resolves_target_before_sdk_and_queue(monkeypatch):
+    ha = _patch_graph_rows(monkeypatch)
+    seen = []
+
+    class _Slot:
+        def release(self): pass
+        def hold_until(self, _f): pass
+
+    def _slot(key=None, **_kw):
+        seen.append(("slot", key))
+        return _Slot()
+
+    async def _impl(body, request, org, slot, state=None, **kw):
+        seen.append(("impl", org.get("graph_id"), org.get("graph_namespace")))
+        return {"ok": True}
+
+    monkeypatch.setattr(ha, "_reserve_capture_slot", _slot)
+    monkeypatch.setattr(ha, "_capture_session_impl", _impl)
+    monkeypatch.setattr(ha, "_capture_intake_enabled", lambda: False)
+    body = SimpleNamespace(session_id="s-route", harness=None,
+                           conversation=_turns())
+    req = FakeRequest({"X-Tortoise-Org": ORG_A,
+                       "X-Tortoise-Write-Graph": G_A})
+    out = asyncio.run(ha.capture_session(body, req, _server_org()))
+    assert out == {"ok": True}
+    impl_call = [x for x in seen if x[0] == "impl"]
+    assert impl_call == [("impl", G_A, f"org_{ORG_A}_{G_A}")]
+    slot_call = [x for x in seen if x[0] == "slot"]
+    assert slot_call and G_A in slot_call[0][1]
+
+
+def test_capture_route_refusals_never_touch_sdk_or_queue(monkeypatch):
+    ha = _patch_graph_rows(monkeypatch)
+    monkeypatch.setattr(
+        ha, "_reserve_capture_slot",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("queue touched")))
+    monkeypatch.setattr(
+        ha, "_capture_session_impl",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("sdk/recording touched")))
+    body = SimpleNamespace(session_id="s-refuse", harness=None,
+                           conversation=_turns())
+    for headers, status in (
+        ({"X-Tortoise-Org": "other"}, 403),
+        ({"X-Tortoise-Write-Graph": "__none__"}, 403),
+        ({"X-Tortoise-Write-Graph": "missing"}, 404),
+    ):
+        with pytest.raises(HTTPException) as excinfo:
+            asyncio.run(ha.capture_session(body, FakeRequest(headers), _server_org()))
+        assert excinfo.value.status_code == status
+
+
+def test_confirmation_get_resolves_identical_target_graph(monkeypatch):
+    ha = _patch_graph_rows(monkeypatch)
+    post_org = asyncio.run(ha._resolve_capture_target_org(
+        _server_org(),
+        FakeRequest({"X-Tortoise-Org": ORG_A, "X-Tortoise-Write-Graph": G_A}),
+        require_write=True))
+
+    captured = {}
+
+    class _FakeSDK:
+        def _get_proj(self):
+            raise RuntimeError("stop after target capture")
+
+    async def _fake_sdk(org, **_kw):
+        captured["org"] = dict(org)
+        return _FakeSDK()
+
+    monkeypatch.setattr(ha, "_data_sdk_offloaded", _fake_sdk)
+    out = asyncio.run(ha.get_session_detail(
+        "s-conf",
+        _server_org(),
+        FakeRequest({"X-Tortoise-Org": ORG_A, "X-Tortoise-Write-Graph": G_A}),
+    ))
+    assert out == {"session": None}
+    got = captured["org"]
+    assert got["graph_id"] == post_org["graph_id"] == G_A
+    assert got["graph_namespace"] == post_org["graph_namespace"] == f"org_{ORG_A}_{G_A}"
+
+
+def test_destination_credentials_are_scoped_per_endpoint_and_org(monkeypatch):
+    import tortoise.__main__ as cli
+    from tortoise import credential_store
+
+    tokens = {
+        ("https://api.example.test", ORG_A): "tok-A",
+        ("https://api.example.test", ORG_B): "tok-B",
+    }
+    monkeypatch.setattr(
+        credential_store, "load_oauth_token",
+        lambda endpoint, org_id, **kw: (
+            {"access_token": tokens[(endpoint, org_id)]}
+            if (endpoint, org_id) in tokens else None))
+    monkeypatch.setattr(
+        credential_store, "resolve_credential_command",
+        lambda org_id=None, **kw: None)
+
+    dest_a = normalize_destination({
+        "endpoint": "https://api.example.test", "org_id": ORG_A, "graph_id": G_A})
+    dest_b = normalize_destination({
+        "endpoint": "https://api.example.test", "org_id": ORG_B, "graph_id": G_B})
+    assert cli._resolve_destination_credential(dest_a, default_api_key="key-X") == "tok-A"
+    assert cli._resolve_destination_credential(dest_b, default_api_key="key-X") == "tok-B"
+
+    # Without per-org store entries, a default key is NOT reused across orgs.
+    tokens.clear()
+    assert cli._resolve_destination_credential(
+        dest_a, default_api_key="key-A", default_api_url="https://api.example.test",
+        config={"org_id": ORG_A}) == "key-A"
+    assert cli._resolve_destination_credential(
+        dest_b, default_api_key="key-A", default_api_url="https://api.example.test",
+        config={"org_id": ORG_A}) is None
+    assert cli._resolve_destination_credential(
+        dest_a, default_api_key="key-B", default_api_url="https://api.example.test",
+        config={"api_key": "key-B"}, current_org=ORG_B) is None
+    assert cli._resolve_destination_credential(
+        dest_b, default_api_key="key-B", default_api_url="https://api.example.test",
+        config={"api_key": "key-B"}, current_org=ORG_B) == "key-B"

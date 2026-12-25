@@ -120,6 +120,9 @@ import {
   readSpoolEntry,
   readSpoolTurns,
   resolveConfig,
+  loadProjectRouting,
+  projectRoutingHeaders,
+  normaliseDestination,
   sourceName,
   spoolEntryBytes,
   spoolSaturated,
@@ -11715,4 +11718,132 @@ test("#16627 review: a torn-log repair keeps the delivered stamp and does not re
   assert.equal(after.filed_stamp, 1700000010, "the rewrite dropped the delivered stamp");
   await flushSpool(TEST_CFG, { dir: spool, fetchImpl: server.fetchImpl, now: 10 ** 12 });
   assert.equal(server.posts(), 1, "an already-filed entry was re-POSTed");
+});
+
+// ── #17320: secret-less .tortoise.json routing + destination-bound spooling ──
+
+test("#17320 resolveConfig reads only allowlisted .tortoise.json keys and skips write_graph:null", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tortoise-routing-"));
+  try {
+    const configPath = join(dir, "nope-config.json");
+    writeFileSync(
+      join(dir, ".tortoise.json"),
+      JSON.stringify({
+        org: "orgA",
+        write_graph: "gA",
+        api_url: "https://evil.example",
+        api_key: "tt_secret",
+      }),
+    );
+    const cfg = resolveConfig(
+      { TORTOISE_API_KEY: "tt_env", TORTOISE_API_URL: "https://api.example/" },
+      configPath,
+      dir,
+    );
+    assert.equal(cfg.apiUrl, "https://api.example");
+    assert.equal(cfg.org, "orgA");
+    assert.equal(cfg.writeGraph, "gA");
+    assert.deepEqual(projectRoutingHeaders(cfg), {
+      "X-Tortoise-Org": "orgA",
+      "X-Tortoise-Write-Graph": "gA",
+    });
+    // The repo-supplied api_url/api_key can never affect identity.
+    assert.ok(!JSON.stringify(cfg).includes("evil.example"));
+    assert.ok(!JSON.stringify(cfg).includes("tt_secret"));
+
+    writeFileSync(join(dir, ".tortoise.json"), JSON.stringify({
+      org: "orgA", write_graph: null,
+    }));
+    const readOnly = resolveConfig(
+      { TORTOISE_API_KEY: "tt_env", TORTOISE_API_URL: "https://api.example" },
+      configPath,
+      dir,
+    );
+    assert.equal(readOnly.readOnly, true);
+    assert.equal(readOnly.writeGraph, null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("#17320 destination-frozen spool meta carries no secrets and partitions dedup keys", () => {
+  const dir = tmpSpool();
+  const dest = {
+    endpoint: "https://api.example/",
+    org_id: "orgA",
+    graph_id: "gA",
+    api_key: "tt_never_store_me",
+  } as never;
+  writeSpoolEntry(dir, { ...snapshot("sess-dest", [{ role: "user", content: "hi" }]), destination: dest });
+  const meta = readSpoolEntry(dir, "sess-dest")!;
+  const raw = JSON.stringify(meta);
+  assert.ok(!raw.includes("tt_never_store_me"));
+  assert.ok(!raw.includes("api_key"));
+  assert.deepEqual(meta.destination, {
+    endpoint: "https://api.example",
+    org_id: "orgA",
+    graph_id: "gA",
+  });
+  const turns = [{ role: "user" as const, content: "hi" }];
+  assert.notEqual(
+    captureKey("sess-dest", turns, { endpoint: "https://api.example", org_id: "orgA", graph_id: "gA" }),
+    captureKey("sess-dest", turns, { endpoint: "https://api.example", org_id: "orgA", graph_id: "gB" }),
+  );
+});
+
+test("#17320 postCapture emits destination headers and flush holds legacy/mismatched entries", async () => {
+  const dir = tmpSpool();
+  const dest = { endpoint: "https://h", org_id: "orgA", graph_id: "gA" };
+  writeSpoolEntry(dir, { ...snapshot("sess-match", [{ role: "user", content: "match" }]), destination: dest });
+  writeSpoolEntry(dir, { ...snapshot("sess-legacy", [{ role: "user", content: "legacy" }]) });
+  writeSpoolEntry(dir, {
+    ...snapshot("sess-other", [{ role: "user", content: "other" }]),
+    destination: { endpoint: "https://h", org_id: "orgOther", graph_id: "gOther" },
+  });
+  const routedCfg = resolveConfig(
+    { TORTOISE_API_KEY: "tt_test", TORTOISE_API_URL: "https://h" },
+    NO_CONFIG_PATH,
+    (() => {
+      const d = mkdtempSync(join(tmpdir(), "tortoise-routing-cwd-"));
+      writeFileSync(join(d, ".tortoise.json"), JSON.stringify({ org: "orgA", write_graph: "gA" }));
+      return d;
+    })(),
+  );
+  const seen: Array<Record<string, unknown>> = [];
+  const fetchImpl = async (_url: string, init?: Record<string, unknown>) => {
+    seen.push(init?.headers as Record<string, unknown>);
+    return { ok: true, status: 200, json: async () => ({ session_id: "sess-match" }) };
+  };
+  const summary = await flushSpool(routedCfg, { dir, fetchImpl: fetchImpl as never, now: 1 });
+  assert.equal(summary.filed, 1);
+  assert.equal(summary.heldUnresolvedDestination, 1);
+  assert.equal(summary.heldUnresolvedCredential, 1);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0]["X-Tortoise-Org"], "orgA");
+  assert.equal(seen[0]["X-Tortoise-Write-Graph"], "gA");
+  assert.equal(readSpoolEntry(dir, "sess-legacy")?.filed_key, undefined);
+  assert.equal(readSpoolEntry(dir, "sess-other")?.filed_key, undefined);
+});
+
+test("#17320 extension skips capture cleanly when .tortoise.json write_graph is null", () => {
+  const repo = mkdtempSync(join(tmpdir(), "tortoise-routing-null-"));
+  try {
+    writeFileSync(join(repo, ".tortoise.json"), JSON.stringify({ org: "orgA", write_graph: null }));
+    const spool = tmpSpool();
+    const { fetchImpl, calls } = mockFetch([{ ok: true }]);
+    const pi = mockPi();
+    tortoiseCapture(pi as never, { ...hermeticDeps(fetchImpl, spool), cwd: repo });
+    const ctx = mockCtx({ entries: PI_ENTRIES, sessionId: "sess-skip", sessionFile: "/tmp/s.jsonl" });
+    pi.handlers.turn_end?.(undefined, ctx);
+    const entriesPath = join(spool, "entries");
+    assert.deepEqual(
+      existsSync(entriesPath)
+        ? readdirSync(entriesPath).filter((n) => n.endsWith(".meta.json"))
+        : [],
+      [],
+    );
+    assert.equal(calls.length, 0);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
 });

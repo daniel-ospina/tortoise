@@ -698,7 +698,8 @@ def _fire(root: Path, command: str, payload: dict[str, Any],
 
 
 def _api(api_url: str, api_key: str, path: str, *,
-         method: str = "GET", timeout: float = 30.0) -> dict[str, Any]:
+         method: str = "GET", timeout: float = 30.0,
+         headers: dict[str, str] | None = None) -> dict[str, Any]:
     # `urlopen` is imported HERE, not at module scope, for the same reason
     # `tortoise.__main__._session_post` does it: the transport must be
     # patchable per-call (`urllib.request.urlopen`) so a capture client's tests
@@ -707,9 +708,12 @@ def _api(api_url: str, api_key: str, path: str, *,
     # that shares this reader — including the post-commit confirmation.
     from urllib.request import Request, urlopen
 
+    request_headers = {"Authorization": f"Bearer {api_key}"}
+    if headers:
+        request_headers.update(headers)
     req = Request(
         f"{api_url.rstrip('/')}{path}",
-        headers={"Authorization": f"Bearer {api_key}"},
+        headers=request_headers,
         method=method,
     )
     try:
@@ -741,11 +745,12 @@ def _read_receipt(api_url: str, api_key: str, harness: str) -> str | None:
 
 def _session_detail(api_url: str, api_key: str, session_id: str,
                     *, timeout: float = 30.0,
+                    headers: dict[str, str] | None = None,
                     ) -> dict[str, Any] | None:
     """GET a session by id; None on 404."""
     try:
         return _api(api_url, api_key, f"/v1/sessions/{session_id}",
-                    timeout=timeout)
+                    timeout=timeout, headers=headers)
     except _ApiError as e:
         if e.status == 404:
             return None

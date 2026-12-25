@@ -1,4 +1,4 @@
-// tortoise-hook-version: 44
+// tortoise-hook-version: 45
 // tortoise-capture — the in-repo Pi capture extension (#3575, #1727 T1).
 //
 // The `tortoise-hook-version` marker above is the install-contract generation
@@ -657,9 +657,22 @@ export interface DrainClaimRecord {
   expires_at: number;
 }
 
+export interface SpoolDestination {
+  endpoint: string;
+  org_id?: string | null;
+  graph_id?: string | null;
+}
+
 export interface CaptureConfig {
   apiUrl: string;
   apiKey: string;
+  /** #17320: secret-less project routing fields (never host/secret from .tortoise.json). */
+  org?: string;
+  writeGraphPresent?: boolean;
+  writeGraph?: string | null;
+  readOnly?: boolean;
+  routing?: boolean;
+  destination?: SpoolDestination;
 }
 
 export interface Turn {
@@ -1157,6 +1170,134 @@ export function warnIfCredentialStoreIsReadable(path: string): void {
   );
 }
 
+// ── #17320: secret-less `.tortoise.json` project routing ─────────────────
+export interface ProjectRoutingFile {
+  path: string;
+  org?: string;
+  writeGraphPresent: boolean;
+  writeGraph?: string | null;
+  readOnly: boolean;
+  readGraphsPresent: boolean;
+  readGraphs?: string[] | "*";
+}
+
+const _ROUTING_WARNED = new Set<string>();
+function _safeRoutingText(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const v = value.trim();
+  if (!v) return undefined;
+  if (v.includes(",") || v === "*" || v === "__none__") return undefined;
+  for (let i = 0; i < v.length; i++) {
+    const code = v.charCodeAt(i);
+    if (code < 0x20 || code > 0x7e) return undefined;
+  }
+  return v;
+}
+
+/** Load the nearest `.tortoise.json` (cwd -> checkout root), strict allowlist. */
+export function loadProjectRouting(cwd: string = process.cwd()): ProjectRoutingFile | undefined {
+  let base: string;
+  try {
+    base = resolvePath(cwd);
+  } catch {
+    return undefined;
+  }
+  const dirs: string[] = [];
+  let cur = base;
+  for (;;) {
+    dirs.push(cur);
+    try {
+      if (existsSync(join(cur, ".git"))) break;
+    } catch {
+      break;
+    }
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  for (const dir of dirs) {
+    const path = join(dir, ".tortoise.json");
+    let st;
+    try {
+      st = lstatSync(path);
+    } catch {
+      continue;
+    }
+    if (st.isSymbolicLink() || !st.isFile() || st.size > 64 * 1024) {
+      if (!_ROUTING_WARNED.has(path)) {
+        _ROUTING_WARNED.add(path);
+        console.warn(`⚠️  ${path}: unsafe .tortoise.json — ignoring project routing.`);
+      }
+      return undefined;
+    }
+    let data: unknown;
+    try {
+      data = JSON.parse(readFileSync(path, "utf8"));
+    } catch {
+      return undefined;
+    }
+    if (!data || typeof data !== "object" || Array.isArray(data)) return undefined;
+    const obj = data as Record<string, unknown>;
+    for (const key of Object.keys(obj)) {
+      if (key !== "org" && key !== "write_graph" && key !== "read_graphs") {
+        const bucket = `${path}\0${key}`;
+        if (!_ROUTING_WARNED.has(bucket)) {
+          _ROUTING_WARNED.add(bucket);
+          console.warn(`⚠️  ${path}: ignoring forbidden key '${key}' — .tortoise.json may only declare org, write_graph and read_graphs.`);
+        }
+      }
+    }
+    let org: string | undefined;
+    if ("org" in obj) {
+      org = _safeRoutingText(obj.org);
+      if (org === undefined) return undefined;
+    }
+    let writeGraphPresent = false;
+    let writeGraph: string | null | undefined;
+    let readOnly = false;
+    if ("write_graph" in obj) {
+      writeGraphPresent = true;
+      if (obj.write_graph === null) {
+        writeGraph = null;
+        readOnly = true;
+      } else {
+        writeGraph = _safeRoutingText(obj.write_graph);
+        if (writeGraph === undefined) return undefined;
+      }
+    }
+    let readGraphsPresent = false;
+    let readGraphs: string[] | "*" | undefined;
+    if ("read_graphs" in obj) {
+      readGraphsPresent = true;
+      if (obj.read_graphs === "*") {
+        readGraphs = "*";
+      } else if (Array.isArray(obj.read_graphs)) {
+        const entries: string[] = [];
+        for (const item of obj.read_graphs) {
+          const v = _safeRoutingText(item);
+          if (v === undefined) return undefined;
+          if (!entries.includes(v)) entries.push(v);
+        }
+        readGraphs = entries;
+      } else {
+        return undefined;
+      }
+    }
+    return { path, org, writeGraphPresent, writeGraph, readOnly, readGraphsPresent, readGraphs };
+  }
+  return undefined;
+}
+
+/** Serialize the two capture routing headers (never host/secret). */
+export function projectRoutingHeaders(cfg: CaptureConfig): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (cfg.org) headers["X-Tortoise-Org"] = cfg.org;
+  if (cfg.writeGraphPresent) {
+    headers["X-Tortoise-Write-Graph"] = cfg.writeGraph ?? "__none__";
+  }
+  return headers;
+}
+
 /**
  * Resolve apiUrl/apiKey: env first, then `~/.pi/agent/tortoise-config.json`.
  * The Pi install already exports both into the launching shell, so the happy
@@ -1172,6 +1313,7 @@ export function warnIfCredentialStoreIsReadable(path: string): void {
 export function resolveConfig(
   env: Env = typeof process === "undefined" ? {} : process.env,
   configPath: string = CONFIG_PATH,
+  cwd: string = typeof process === "undefined" ? "." : process.cwd(),
 ): CaptureConfig {
   let file: Record<string, unknown> = {};
   try {
@@ -1192,8 +1334,24 @@ export function resolveConfig(
   // because `resolveConfig` IS this runtime's credential-USE seam.
   if (!envKey && fileKey) warnIfCredentialStoreIsReadable(configPath);
   // ENV key → env URL chain; FILE key → file URL chain (never env).
-  const apiUrl = (envKey ? env.TORTOISE_API_URL : fileUrl) || DEFAULT_API_URL;
-  return { apiKey, apiUrl: String(apiUrl).replace(/\/+$/, "") };
+  const apiUrl = String((envKey ? env.TORTOISE_API_URL : fileUrl) || DEFAULT_API_URL).replace(/\/+$/, "");
+  const cfg: CaptureConfig = { apiKey, apiUrl };
+  const routing = loadProjectRouting(cwd);
+  if (routing) {
+    cfg.routing = true;
+    if (routing.org) cfg.org = routing.org;
+    if (routing.writeGraphPresent) {
+      cfg.writeGraphPresent = true;
+      cfg.writeGraph = routing.writeGraph ?? null;
+      if (routing.readOnly) cfg.readOnly = true;
+    }
+    cfg.destination = {
+      endpoint: apiUrl,
+      org_id: routing.org ?? null,
+      graph_id: routing.writeGraphPresent ? (routing.writeGraph ?? null) : null,
+    };
+  }
+  return cfg;
 }
 
 /**
@@ -1569,6 +1727,7 @@ async function post(
       headers: {
         Authorization: `Bearer ${cfg.apiKey}`,
         "Content-Type": "application/json",
+        ...projectRoutingHeaders(cfg),
       },
       body: JSON.stringify(body),
       signal: controller.signal,
@@ -1921,6 +2080,11 @@ export interface SpoolMeta {
   /** #16006: true once this entry has held source-identity keys, so removing
    *  the last origin cannot be confirmed by a text-only GET read. */
   origin_sensitive?: boolean;
+  /** #17320: destination frozen at spool time (endpoint/org/graph only — never secrets). */
+  destination?: SpoolDestination;
+  endpoint?: string;
+  org_id?: string | null;
+  graph_id?: string | null;
   /** #16006: set during Phase 1 of a non-append replacement before writing the
    *  new turn log; cleared once Phase 3 commits meta.json (or on CAS filing). */
   pending_digest?: string;
@@ -1965,6 +2129,7 @@ export interface SpoolSnapshot {
   captureLane?: string;
   clientCapturedAt?: number;
   clientCapturedAtSource?: string;
+  destination?: SpoolDestination;
 }
 
 export interface SpoolBounds {
@@ -2011,6 +2176,10 @@ export interface FlushSummary {
    *  stay in the spool, unfiled and un-dropped — this counter is what proves a
    *  bounded pass lost nothing, and what tells the caller to continue. */
   remaining: number;
+  /** #17320: legacy entries with no frozen destination metadata, and
+   *  destination-bound entries whose destination does not match this runtime. */
+  heldUnresolvedDestination?: number;
+  heldUnresolvedCredential?: number;
   /** #2100: why the pass stopped early. Absent on a pass that reached the end. */
   stopped?: "attempts" | "budget" | "quota" | "capacity" | "claim";
   /** #2100: the quota refusal this pass hit, if any (402 / `quota_exceeded`).
@@ -2252,6 +2421,52 @@ function turnPrefixEqual(a: Turn, b: Turn): boolean {
   return true;
 }
 
+function safeDestinationValue(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const v = value.trim();
+  if (!v) return undefined;
+  if (v.includes(",")) return undefined;
+  for (let i = 0; i < v.length; i++) {
+    const code = v.charCodeAt(i);
+    if (code < 0x20 || code > 0x7e) return undefined;
+  }
+  return v;
+}
+
+export function normaliseDestination(value: unknown): SpoolDestination | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  const endpoint = safeDestinationValue(raw.endpoint);
+  if (endpoint === undefined) return undefined;
+  const trimmed = endpoint.replace(/\/+$/, "");
+  if (!trimmed) return undefined;
+  return {
+    endpoint: trimmed,
+    org_id: safeDestinationValue(raw.org_id) ?? null,
+    graph_id: safeDestinationValue(raw.graph_id) ?? null,
+  };
+}
+
+function metaDestination(meta: unknown): SpoolDestination | undefined {
+  if (!meta || typeof meta !== "object" || Array.isArray(meta)) return undefined;
+  const raw = meta as Record<string, unknown>;
+  const nested = normaliseDestination(raw.destination);
+  if (nested) return nested;
+  if ("endpoint" in raw || "org_id" in raw || "graph_id" in raw) {
+    return normaliseDestination({
+      endpoint: raw.endpoint,
+      org_id: raw.org_id,
+      graph_id: raw.graph_id,
+    });
+  }
+  return undefined;
+}
+
+function destinationKey(dest: SpoolDestination | undefined): string | undefined {
+  if (!dest) return undefined;
+  return JSON.stringify([dest.endpoint, dest.org_id ?? null, dest.graph_id ?? null]);
+}
+
 /** sha256 hex of the canonical turns (ordered `{role, content}` objects). */
 export function contentDigest(turns: Turn[]): string {
   return createHash("sha256")
@@ -2259,13 +2474,26 @@ export function contentDigest(turns: Turn[]): string {
     .digest("hex");
 }
 
-function keyForDigest(sessionId: string, digest: string): string {
-  return createHash("sha256").update(`${sessionId}\u0000${digest}`, "utf8").digest("hex");
+function keyForDigest(
+  sessionId: string,
+  digest: string,
+  destination?: SpoolDestination,
+): string {
+  let seed = `${sessionId}\u0000${digest}`;
+  const d = normaliseDestination(destination);
+  if (d) {
+    seed += `\u0000dest\u0000${JSON.stringify([d.endpoint, d.org_id ?? null, d.graph_id ?? null])}`;
+  }
+  return createHash("sha256").update(seed, "utf8").digest("hex");
 }
 
-/** The client-generated idempotency key: stable per (session, content). */
-export function captureKey(sessionId: string, turns: Turn[]): string {
-  return keyForDigest(sessionId, contentDigest(turns));
+/** The client-generated idempotency key: stable per (session, content, destination). */
+export function captureKey(
+  sessionId: string,
+  turns: Turn[],
+  destination?: SpoolDestination,
+): string {
+  return keyForDigest(sessionId, contentDigest(turns), destination);
 }
 
 function savedSha256(value: unknown): string | undefined {
@@ -2277,9 +2505,10 @@ function matchesSavedChat(meta: SpoolMeta, turns: Turn[], digest: string): boole
   const hasKey = "capture_key" in raw && raw.capture_key !== undefined;
   const hasDigest = "content_digest" in raw && raw.content_digest !== undefined;
   if (!hasKey && !hasDigest) return false;
+  const dest = metaDestination(meta);
   const agrees = (candidate: string): boolean =>
     (!hasDigest || raw.content_digest === candidate) &&
-    (!hasKey || raw.capture_key === keyForDigest(meta.session_id, candidate));
+    (!hasKey || raw.capture_key === keyForDigest(meta.session_id, candidate, dest));
   if (agrees(digest)) return true;
   if (turns.every((t) => !hasSourceIdentity([t]))) {
     const contentFirst = turns.map((t) => ({ content: t.content, role: t.role }));
@@ -2300,10 +2529,11 @@ function matchesSavedTurns(
   if (typeof meta.pending_digest === "string" && meta.pending_digest && meta.pending_digest === digest) {
     return true;
   }
+  const dest = metaDestination(meta);
   if (originSensitive) {
     if (
       meta.content_digest === digest &&
-      meta.capture_key === keyForDigest(meta.session_id, digest)
+      meta.capture_key === keyForDigest(meta.session_id, digest, dest)
     ) {
       return true;
     }
@@ -2320,7 +2550,7 @@ function matchesSavedTurns(
     const prefixDigest = contentDigest(prefix);
     const matched = originSensitive
       ? meta.content_digest === prefixDigest &&
-        meta.capture_key === keyForDigest(meta.session_id, prefixDigest)
+        meta.capture_key === keyForDigest(meta.session_id, prefixDigest, dest)
       : matchesSavedChat(meta, prefix, prefixDigest);
     if (matched) return true;
   }
@@ -3541,6 +3771,7 @@ export function writeSpoolEntry(
   if (snapshot.turns.length === 0) {
     return { written: false, bytes: 0, discards };
   }
+  const snapDest = normaliseDestination(snapshot.destination);
   // #16006: a turn carrying a present-but-NON-string source identity is
   // REFUSED before anything is read or written. Serialising it would silently
   // drop the label and file an unlabelled turn — the exact lost-label shape the
@@ -3567,7 +3798,7 @@ export function writeSpoolEntry(
     discards.push(
       recordDiscard(dir, {
         session_id: snapshot.sessionId,
-        capture_key: captureKey(snapshot.sessionId, snapshot.turns),
+        capture_key: captureKey(snapshot.sessionId, snapshot.turns, snapDest),
         reason: DISCARD_WRITE_FAILED,
         detail: err instanceof Error ? err.message : String(err),
       }),
@@ -3584,6 +3815,25 @@ export function writeSpoolEntry(
   // what is actually on disk. Mirrors `capture_spool.write_spool_entry`.
   const priorRead = readSpoolEntryState(dir, snapshot.sessionId);
   const prior = priorRead.meta;
+  const priorDest = metaDestination(prior);
+  let destination: SpoolDestination | undefined;
+  if (priorDest) {
+    destination = priorDest;
+    if (snapDest && destinationKey(snapDest) !== destinationKey(priorDest)) {
+      discards.push(
+        recordRefusal(dir, {
+          session_id: snapshot.sessionId,
+          capture_key: captureKey(snapshot.sessionId, snapshot.turns, snapDest),
+          reason: "destination_mismatch",
+          retained: true,
+          detail: "this session is already frozen to a different destination; refusing to reassign or overwrite it",
+        }),
+      );
+      return { written: false, bytes: spoolEntryBytes(dir, snapshot.sessionId), discards };
+    }
+  } else {
+    destination = snapDest;
+  }
   // ⛔ AN ABSENT META IS NOT AN EMPTY ENTRY (#14347 review, cycle 3, finding 3).
   // This function writes the LOG first and the meta second, and `discardEntry`
   // unlinks the meta first — so an ENOSPC (the normal condition on the box this
@@ -3663,7 +3913,7 @@ export function writeSpoolEntry(
     finiteInstant(prior?.client_captured_at) === undefined;
 
   const newDigest = contentDigest(snapshot.turns);
-  const newCaptureKey = keyForDigest(snapshot.sessionId, newDigest);
+  const newCaptureKey = keyForDigest(snapshot.sessionId, newDigest, destination);
   const labelled = hasSourceIdentity(snapshot.turns);
   const originSensitive =
     labelled || prior?.origin_sensitive === true || hasSourceIdentity(stored);
@@ -3678,6 +3928,7 @@ export function writeSpoolEntry(
   const sameContent =
     prior !== undefined &&
     storedMatches &&
+    destinationKey(metaDestination(prior)) === destinationKey(destination) &&
     prior.content_digest === newDigest &&
     prior.capture_key === newCaptureKey &&
     (!originSensitive || prior.origin_sensitive === true) &&
@@ -3727,7 +3978,7 @@ export function writeSpoolEntry(
         dir,
         {
           session_id: snapshot.sessionId,
-          capture_key: captureKey(snapshot.sessionId, snapshot.turns),
+          capture_key: captureKey(snapshot.sessionId, snapshot.turns, destination),
           reason: DISCARD_META_UNREADABLE,
           retained: true,
           detail:
@@ -3878,11 +4129,19 @@ export function writeSpoolEntry(
     ...(clientCapturedAt !== undefined && clientCapturedAtSource
       ? { client_captured_at_source: clientCapturedAtSource }
       : {}),
+    ...(destination
+      ? {
+          destination: { ...destination },
+          endpoint: destination.endpoint,
+          org_id: destination.org_id ?? null,
+          graph_id: destination.graph_id ?? null,
+        }
+      : {}),
     created_at: prior?.created_at ?? now,
     updated_at: now,
     turns_count: snapshot.turns.length,
     content_digest: contentDigest(snapshot.turns),
-    capture_key: captureKey(snapshot.sessionId, snapshot.turns),
+    capture_key: captureKey(snapshot.sessionId, snapshot.turns, destination),
     // The backoff belongs to the ENTRY, not to one snapshot. A session that
     // keeps growing writes a new meta on EVERY turn; resetting these here
     // re-armed the retry window each time, so a deferred 402 was re-POSTed at
@@ -5509,7 +5768,7 @@ async function getSessionDetail(
       `${cfg.apiUrl}/v1/sessions/${encodeURIComponent(sessionId)}`,
       {
         method: "GET",
-        headers: { Authorization: `Bearer ${cfg.apiKey}` },
+        headers: { Authorization: `Bearer ${cfg.apiKey}`, ...projectRoutingHeaders(cfg) },
         signal: controller.signal,
       },
     );
@@ -6020,6 +6279,8 @@ function emptyFlushSummary(): FlushSummary {
     heldBack: 0,
     terminal: 0,
     remaining: 0,
+    heldUnresolvedDestination: 0,
+    heldUnresolvedCredential: 0,
     discarded: [],
   };
 }
@@ -6125,6 +6386,25 @@ async function flushSpoolPass(
       summary.skipped += 1;
       continue;
     }
+    const metaDest = metaDestination(meta);
+    const cfgDest = normaliseDestination(cfg.destination);
+    let effectiveCfg = cfg;
+    if (metaDest) {
+      if (!cfgDest || destinationKey(metaDest) !== destinationKey(cfgDest)) {
+        summary.heldUnresolvedCredential = (summary.heldUnresolvedCredential ?? 0) + 1;
+        continue;
+      }
+      effectiveCfg = {
+        ...cfg,
+        org: metaDest.org_id ?? undefined,
+        writeGraphPresent: true,
+        writeGraph: metaDest.graph_id ?? null,
+        destination: metaDest,
+      };
+    } else if (cfgDest) {
+      summary.heldUnresolvedDestination = (summary.heldUnresolvedDestination ?? 0) + 1;
+      continue;
+    }
     let window = clampWindow(meta.next_attempt_at_ms);
     if (window > nowMs + RETRY_MAX_MS) {
       // No legitimately-written window is further out than now + RETRY_MAX:
@@ -6209,7 +6489,7 @@ async function flushSpoolPass(
 
       // The digest of what will actually be POSTed (see the CAS below).
       const postedDigest = contentDigest(turns);
-      const postedKey = keyForDigest(meta.session_id, postedDigest);
+      const postedKey = keyForDigest(meta.session_id, postedDigest, metaDestination(meta));
       const originSensitive = hasSourceIdentity(turns) || meta.origin_sensitive === true;
       if (!matchesSavedTurns(meta, turns, postedDigest, originSensitive)) {
         summary.discarded.push(retainUnverified(dir, meta, postedDigest));
@@ -6230,7 +6510,7 @@ async function flushSpoolPass(
         clientCapturedAt: meta.client_captured_at,
         clientCapturedAtSource: meta.client_captured_at_source,
       });
-      const res = await postCapture(cfg, payload, doFetch, opts.timeoutMs);
+      const res = await postCapture(effectiveCfg, payload, doFetch, opts.timeoutMs);
       if (res.ok) {
         // COMPARE-AND-SWAP, on the POSTED CONTENT **AND LANE**. A `turn_end` can
         // append to this very entry while the POST is in flight (a resumed
@@ -6456,7 +6736,7 @@ async function flushSpoolPass(
       // permanent refusal and a 2xx filing never pay for this read. ⛔ Bounded by
       // `CONFIRM_READ_TIMEOUT_MS`.
       const verdict = await refusalOutcomeVerdict(
-        cfg, meta.session_id, turns, doFetch, res.status, originSensitive);
+        effectiveCfg, meta.session_id, turns, doFetch, res.status, originSensitive);
       if (conflict?.terminal) {
         // ⛔ THE CONFIRM READ HAS ALREADY RUN, and it gates this arm (review
         // finding). `#4675` is why the read exists: a refusal is not proof that
@@ -8723,6 +9003,8 @@ export interface CaptureDeps {
    */
   env?: Env;
   configPath?: string;
+  /** #17320: directory used to locate `.tortoise.json` (test seam). */
+  cwd?: string;
   /**
    * Spool directory + ceilings. Injected by the behavioral suite so a test can
    * never touch (or file) the developer machine's real
@@ -9098,7 +9380,9 @@ function reportFlush(
   // is the silent refusal #14700 exists to remove. The Python gate already counts
   // it (`summary.discarded`), so this is also the cross-leg parity rule.
   if (summary.filed > 0 || summary.deferred > 0 || summary.heldByBackoff > 0 ||
-      summary.terminal > 0 || summary.remaining > 0 || summary.discarded.length > 0) {
+      summary.terminal > 0 || summary.remaining > 0 || summary.discarded.length > 0 ||
+      (summary.heldUnresolvedDestination ?? 0) > 0 ||
+      (summary.heldUnresolvedCredential ?? 0) > 0) {
     log(
       `spool flush (${where}): filed ${summary.filed}, deferred ${summary.deferred} ` +
         // #14700: WHICH refusal — `deferred N` alone counted refusals without
@@ -9151,6 +9435,20 @@ function reportFlush(
     warn(
       "spool flush: this pass no longer held the drain claim (a peer took it over) " +
         "— stopped rather than drain twice",
+    );
+  }
+  if ((summary.heldUnresolvedDestination ?? 0) > 0) {
+    warn(
+      `spool flush: held ${summary.heldUnresolvedDestination} legacy spool entr` +
+        `${summary.heldUnresolvedDestination === 1 ? "y" : "ies"} with no frozen ` +
+        "destination metadata — NOT replayed to the current repo's target",
+    );
+  }
+  if ((summary.heldUnresolvedCredential ?? 0) > 0) {
+    warn(
+      `spool flush: held ${summary.heldUnresolvedCredential} destination-bound spool entr` +
+        `${summary.heldUnresolvedCredential === 1 ? "y" : "ies"} whose destination ` +
+        "does not match this repo's config/credential",
     );
   }
   for (const d of summary.discarded) {
@@ -9264,12 +9562,14 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
     );
   }
   setStatusLogPath(join(dirname(spoolDir), STATUS_LOG_NAME));
-  const cfg = resolveConfig(deps.env, deps.configPath ?? CONFIG_PATH);
+  const cfg = resolveConfig(deps.env, deps.configPath ?? CONFIG_PATH, deps.cwd);
   const bounds = deps.bounds ?? DEFAULT_BOUNDS;
   const clock = (): number => (deps.now ? deps.now() : Date.now());
   const inFlight = new Set<string>();
 
-  if (!cfg.apiKey) {
+  if (cfg.readOnly) {
+    warn("capture skipped: .tortoise.json sets write_graph to null (read-only project)");
+  } else if (!cfg.apiKey) {
     warn(
       "no TORTOISE_API_KEY — capture is INACTIVE. Add it to your shell profile " +
         "and restart Pi from a new terminal (a /reload keeps the old environment).",
@@ -9291,6 +9591,7 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
     model?: unknown;
   }): void => {
     try {
+      if (cfg.readOnly) return;
       const manager = ctx?.sessionManager;
       const entries = (manager?.getEntries?.() ?? []) as Array<Record<string, unknown>>;
       const turns = extractTurns(entries);
@@ -9322,6 +9623,7 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
           // reads "none — the recorder always has a clock". Unix SECONDS, the
           // unit the floor compares in (`Date.now()` is ms; do not pass it raw).
           clientCapturedAt: Date.now() / 1000,
+          ...(cfg.destination ? { destination: cfg.destination } : {}),
         },
         bounds,
       );
@@ -9563,6 +9865,7 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
     filter: { excludeSessionId?: string } = {},
     chain = 0,
   ): void => {
+    if (cfg.readOnly) return;
     void flushSpool(cfg, {
       dir: spoolDir,
       fetchImpl: doFetch,
@@ -9803,7 +10106,7 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
   // the network half.
   pi.on("session_start", (_event, ctx) => {
     bindStatusUi(statusUiOf(ctx));
-    void postInstallProbe(cfg, doFetch)
+    if (!cfg.readOnly) void postInstallProbe(cfg, doFetch)
       .then((res) => {
         if (res.ok) {
           // Telemetry, not a status the owner is waiting on: it goes to the log
