@@ -85307,10 +85307,8 @@ class TortoiseSDK:
                         f"stale_graph_fenced_create:{fencing_revision}:{server_id or ''}"
                     )
                 if _ng_ce_fence.get("repair_rejected"):
-                    self._rollback_journal_entries_strict(
-                        appended_journal_entries_ng_c,
-                        RuntimeError(f"rejected_graph_repair:{server_id or ''}"),
-                        already_rolled_back=already_rolled_back_ng_c,
+                    raise StaleSourceRevisionError(
+                        f"stale_graph_fenced_repair:{fencing_revision}:{server_id or ''}"
                     )
                 return res
             except BaseException as exc:

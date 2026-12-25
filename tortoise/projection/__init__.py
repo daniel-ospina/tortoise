@@ -14757,7 +14757,8 @@ class FalkorProjection(
               journal_seq: int | None = None,
               journal_existence=None,
               journal_object_established=None,
-              about_links_deferred: bool = False):
+              about_links_deferred: bool = False,
+              _event_rejected: list[bool] | None = None):
         """Fold one record into the cache, recording WHERE it landed (#12943).
 
         A THIN WRAPPER, and the wrap is the point: the registry counts a fold
@@ -14821,6 +14822,7 @@ class FalkorProjection(
                 journal_object_established=journal_object_established,
                 about_links_deferred=about_links_deferred,
                 _wrote=wrote,
+                _event_rejected=_event_rejected,
             )
         finally:
             if token is not None:
@@ -14836,7 +14838,8 @@ class FalkorProjection(
                      journal_existence=None,
                      journal_object_established=None,
                      about_links_deferred: bool = False,
-                     _wrote: list[bool] | None = None):
+                     _wrote: list[bool] | None = None,
+                     _event_rejected: list[bool] | None = None):
         def _skip() -> None:
             """This call folded NOTHING — say so, then return.
 
@@ -15322,7 +15325,12 @@ class FalkorProjection(
             # halves: a landed fold counted 0, the same `{}` a process that took
             # no live write reads). The fold owns the only predicate that can
             # tell the two apart: its own unwritable-`eventId` guard.
-            _replayed = self._upsert_event(ev, _wrote=_wrote)
+            _ev_rej = [False]
+            _replayed = self._upsert_event(ev, _wrote=_wrote, _rejected=_ev_rej)
+            if _ev_rej[0]:
+                if _event_rejected is not None:
+                    _event_rejected[0] = True
+                return _replayed
             # #8398: the about* links are GRAPH EDGES written live, not node
             # properties — so nothing replayed them and a rebuild silently
             # dropped every Event→entity link. Re-wire them from the record.
@@ -16181,16 +16189,18 @@ class FalkorProjection(
                 _is_evrec = isinstance(ev, dict) and (
                     ev.get("type") == "EventRecorded"
                     or _norm(ev).get("type") == "EventRecorded")
+                _ev_rej = [False]
                 self.apply(ev, journal_object_surviving=journal_object_surviving,
                            journal_object_deleted=journal_object_deleted,
                            journal_first_materialized=first_materialized,
                            journal_existence=epistemic_existence,
                            journal_object_established=object_established,
                            journal_seq=seq,
-                           about_links_deferred=_is_evrec)
+                           about_links_deferred=_is_evrec,
+                           _event_rejected=_ev_rej)
                 # #8398: buffer the record so its about* links are re-wired once
                 # every endpoint exists — deferred above, wired in the sweep below.
-                if _is_evrec:
+                if _is_evrec and not _ev_rej[0]:
                     # NORMALIZED, matching the edge-message sweep: a nested-payload
                     # record must be replayed through its inner dict, or the sweep
                     # reads a shape with no ``aboutLinks`` and drops the link.
@@ -19414,7 +19424,8 @@ class FalkorProjection(
                 # A late fallback for an existing permalink writes nothing.
                 # Such a poll cannot establish the snapshot reader's owner.
                 source_keys: list[str] = []
-                self._upsert_event(ev, _source_keys=source_keys)
+                _ev_rej = [False]
+                self._upsert_event(ev, _source_keys=source_keys, _rejected=_ev_rej)
                 for key in source_keys:
                     for reader_seq, reader, ref in snapshot_readers.pop(normalize_source_url(key), []):
                         link_reader(reader_seq, reader, ref)
@@ -19422,7 +19433,8 @@ class FalkorProjection(
                 # #8398: BUFFER the about* links — see ``about_link_events`` at
                 # its declaration. Wired in a trailing sweep, because the replay
                 # stream is filename order and the target may not exist yet.
-                about_link_events.append((seq, ev))
+                if not _ev_rej[0]:
+                    about_link_events.append((seq, ev))
             elif t == "SubjectAdded":
                 self._upsert_subject(ev)
             elif t == "ObjectRegistered":

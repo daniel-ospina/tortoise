@@ -6812,7 +6812,7 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
             fired_rpe = {"done": False}
 
             def _inject_before_extra(cypher, *a, **kw):
-                if not fired_rpe["done"] and "MATCH (n:Event {id: $eid}) WHERE" in cypher and "$__frev" in cypher:
+                if not fired_rpe["done"] and "MATCH (e:Event {id: $eid}) WHERE" in cypher and "$__frev" in cypher:
                     fired_rpe["done"] = True
                     orig_gq("MATCH (e:Event {id: $eid}) SET e.lastVerifiedSourceRevision = 12, e.lastVerifiedObservedAt = '2026-12-20T20:00:00Z'", params={"eid": rpe_id})
                 return orig_gq(cypher, *a, **kw)
@@ -6871,7 +6871,7 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
             fired_ptc = {"done": False}
 
             def _inject_ts_only(cypher, *a, **kw):
-                if not fired_ptc["done"] and "MATCH (n:Event {id: $eid}) WHERE" in cypher and "$__frev" in cypher:
+                if not fired_ptc["done"] and "MATCH (e:Event {id: $eid}) WHERE" in cypher and "$__frev" in cypher:
                     fired_ptc["done"] = True
                     orig_gq("MATCH (e:Event {id: $eid}) SET e.observedAt = '2026-12-20T19:00:00+00'", params={"eid": ptc_id})
                 return orig_gq(cypher, *a, **kw)
@@ -8059,6 +8059,7 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                 mock.patch.object(sdk, "_pg_record_scope", return_value=None),
                 mock.patch.object(raw_g, "query", side_effect=_inject_rej_race),
                 mock.patch.object(_proj_ref, "create_about_edge", side_effect=_spy_cae),
+                pytest.raises(StaleSourceRevisionError, match="stale_graph_fenced_repair"),
             ):
                 sdk._fenced_create_event(
                     "rej rep stale", "measurement", _server_id=_rej_rep_id, aboutObject=ret_ind,
@@ -8124,6 +8125,7 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                 mock.patch.object(sdk, "_pg_record_scope", return_value=None),
                 mock.patch.object(raw_g, "query", side_effect=_inject_rej_ent_race),
                 mock.patch.object(_proj_ref, "create_authored_by", side_effect=_spy_cab),
+                pytest.raises(StaleSourceRevisionError, match="stale_graph_fenced_repair"),
             ):
                 sdk._fenced_create_event(
                     "rej ent stale", "measurement", _server_id=_rej_ent_id,
@@ -8185,6 +8187,7 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                 mock.patch.object(rw, "record_dsn", return_value=None),
                 mock.patch.object(sdk, "_pg_record_scope", return_value=None),
                 mock.patch.object(raw_g, "query", side_effect=_inject_rej_reb_race),
+                pytest.raises(StaleSourceRevisionError, match="stale_graph_fenced_repair"),
             ):
                 sdk._fenced_create_event(
                     "rej reb stale", "measurement", _server_id=_rej_reb_id, aboutObject=ret_ind,
@@ -8235,7 +8238,7 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                 _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
                 if (
                     not _rej_ext_fired["done"]
-                    and "RETURN count(n)" in cypher
+                    and "RETURN count(e)" in cypher
                     and isinstance(_pa, dict)
                     and _pa.get("eid") == _rej_ext_id
                 ):
@@ -8252,11 +8255,12 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                 mock.patch.object(sdk, "_pg_record_scope", return_value=None),
                 mock.patch.object(raw_g, "query", side_effect=_inject_rej_ext_race),
                 mock.patch.object(_proj_ref, "create_about_edge", side_effect=_spy_cae),
+                pytest.raises(StaleSourceRevisionError, match="stale_graph_fenced_repair"),
             ):
                 sdk._fenced_create_event(
                     "rej ext stale", "measurement", _server_id=_rej_ext_id, aboutObject=ret_ind,
                     fencing_coordinate=_r_rej_ext.snapshot_key.coordinate(), fencing_revision=9,
-                    allow_same_id_repair=True,
+                    allow_same_id_repair=True, startedAt="2099-01-01T00:00:00Z",
                     snapshotCoordinate=_r_rej_ext.snapshot_key.coordinate(), sourceRevision=9, snapshotRunId="rx|sr=9",
                     payloadHash="hxt17", definitionVersion="v1", admissionScope="org:default",
                     revision=9, observedAt="2026-12-20T14:00:00Z",
@@ -8271,6 +8275,7 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
             assert (events_dir / "events.jsonl").read_text(encoding="utf-8").count("FencedWriteAborted") >= _j_before_ext + 2
             assert feed._event_props_by_id(_rej_ext_id).get("status") == "retracted"
             assert feed._event_props_by_id(_rej_ext_id).get("lastVerifiedSourceRevision") == 12
+            assert feed._event_props_by_id(_rej_ext_id).get("startedAt") != "2099-01-01T00:00:00Z"
 
             # R8 Code P1 #2: Ambiguous lost graph responses reconcile before rolling back journal entries.
             # (a) Response lost AFTER guarded rev-15 update mutated the graph -> journal preserved.
@@ -10623,7 +10628,7 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                                 orig_gq("MATCH (e:Event {id:$eid}) SET e.snapshotCoordinate = 'coord:r14:repA'", params={"eid": _rx_d_id})
                         return orig_gq(cypher, *a, **kw)
 
-                    with mock.patch.object(raw_g, "query", side_effect=_hook_rep_drift):
+                    with mock.patch.object(raw_g, "query", side_effect=_hook_rep_drift), pytest.raises(StaleSourceRevisionError, match="stale_graph_fenced_repair"):
                         sdk._fenced_create_event(
                             "r14 rep drift", "measurement", _server_id=_rx_d_id, aboutObject=ret_ind,
                             subject="mutated_subj_drift", classificationLevel="public",
@@ -10652,7 +10657,7 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                         if (
                             not _rep_drift2["done"]
                             and "$__coord" in cypher
-                            and "RETURN count(n)" in cypher
+                            and "RETURN count(e)" in cypher
                             and isinstance(_pa, dict)
                             and _pa.get("eid") == _rx_d2_id
                         ):
@@ -10660,7 +10665,7 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                             orig_gq("MATCH (e:Event {id:$eid}) SET e.snapshotCoordinate = 'coord:r14:repA'", params={"eid": _rx_d2_id})
                         return orig_gq(cypher, *a, **kw)
 
-                    with mock.patch.object(raw_g, "query", side_effect=_hook_rep_drift2):
+                    with mock.patch.object(raw_g, "query", side_effect=_hook_rep_drift2), pytest.raises(StaleSourceRevisionError, match="stale_graph_fenced_repair"):
                         sdk._fenced_create_event(
                             "r14 rep drift 2", "measurement", _server_id=_rx_d2_id, aboutObject=ret_ind,
                             fencing_coordinate="coord:r14:repB", fencing_revision=2,
@@ -11747,7 +11752,7 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
 
                     def _inject_rmr(cypher, *a, **kw):
                         _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
-                        if not _rmr_box["done"] and "RETURN count(n)" in cypher and isinstance(_pa, dict) and _pa.get("eid") == "r16_rep_mono_race":
+                        if not _rmr_box["done"] and "RETURN count(e)" in cypher and isinstance(_pa, dict) and _pa.get("eid") == "r16_rep_mono_race":
                             _rmr_box["done"] = True
                             orig_gq("MATCH (e:Event {id:'r16_rep_mono_race'}) SET e.sourceRevision = 8, e.snapshotRunId = 'run|sr=8', e.retractedByRunId = 'ret|sr=8'")
                         return orig_gq(cypher, *a, **kw)
@@ -11810,6 +11815,7 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                     _no_snap_sdk_r17 = type("_NoSnapSdkR17", (), {"_get_proj": staticmethod(sdk._get_proj)})()
                     with mock.patch.object(feed, "sdk", _no_snap_sdk_r17):
                         assert feed._live_reading_props(_r17_es_coord) is None
+                        assert feed._next_unused_event_revision(_r17_es_key, 8, allow_live_coordinate=False) == 9
                     assert feed.find_live_reading_for_key(_r17_es_key) is None
                     assert feed._next_unused_event_revision(_r17_es_key, 8, allow_live_coordinate=False) == 9
 
@@ -11821,7 +11827,7 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
 
                     def _inj_cy_u(cypher, *a, **kw):
                         _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
-                        if not _cy_u_box["done"] and "SET " in cypher and isinstance(_pa, dict) and _pa.get("id") == "r17_cy_u":
+                        if not _cy_u_box["done"] and "MATCH (n:Event" in cypher and "SET " in cypher and isinstance(_pa, dict) and _pa.get("id") == "r17_cy_u":
                             _cy_u_box["done"] = True
                             orig_gq("MATCH (e:Event {id:'r17_cy_u'}) SET e.eventStatus = 'retracted'")
                         return orig_gq(cypher, *a, **kw)
@@ -11832,8 +11838,9 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                     _cy_u_after = dict(proj_g.ro_query("MATCH (e:Event {id:'r17_cy_u'}) RETURN properties(e)").result_set[0][0])
                     assert _cy_u_after["eventStatus"] == "retracted" and "note" not in _cy_u_after
 
-                    # 3b) _fenced_create_event (allow_same_id_repair=True, right before RETURN count(e) and RETURN count(n))
+                    # 3b) _fenced_create_event (allow_same_id_repair=True, atomic single guarded statement RETURN count(e))
                     orig_gq("CREATE (rp:Event {id:'r17_cy_rp', eventId:'r17_cy_rp', name:'orig_cy_rp', snapshotCoordinate:'coord:r17:cyrp', sourceRevision:1, status:'live', payloadHash:'hrp17'})")
+                    _cy_rp_before = dict(proj_g.ro_query("MATCH (e:Event {id:'r17_cy_rp'}) RETURN properties(e)").result_set[0][0])
                     _cy_rp_box = {"done": False}
 
                     def _inj_cy_rp(cypher, *a, **kw):
@@ -11843,27 +11850,11 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                             orig_gq("MATCH (e:Event {id:'r17_cy_rp'}) SET e.eventStatus = 'retracted'")
                         return orig_gq(cypher, *a, **kw)
 
-                    with mock.patch.object(raw_g, "query", side_effect=_inj_cy_rp):
-                        sdk._fenced_create_event("r17 cy rp", "measurement", _server_id="r17_cy_rp", fencing_coordinate="coord:r17:cyrp", fencing_revision=2, allow_same_id_repair=True, payloadHash="hrp17", note="bad_cy_rp")
+                    with mock.patch.object(raw_g, "query", side_effect=_inj_cy_rp), pytest.raises(StaleSourceRevisionError, match="stale_graph_fenced_repair"):
+                        sdk._fenced_create_event("r17 cy rp", "measurement", _server_id="r17_cy_rp", fencing_coordinate="coord:r17:cyrp", fencing_revision=2, allow_same_id_repair=True, payloadHash="hrp17", startedAt="2099-01-01T00:00:00Z", note="bad_cy_rp")
                     assert _cy_rp_box["done"] is True
                     _cy_rp_after = dict(proj_g.ro_query("MATCH (e:Event {id:'r17_cy_rp'}) RETURN properties(e)").result_set[0][0])
-                    assert _cy_rp_after["eventStatus"] == "retracted" and _cy_rp_after["name"] == "orig_cy_rp" and "note" not in _cy_rp_after
-
-                    orig_gq("CREATE (rpn:Event {id:'r17_cy_rpn', eventId:'r17_cy_rpn', snapshotCoordinate:'coord:r17:cyrpn', sourceRevision:1, status:'live', payloadHash:'hrpn17'})")
-                    _cy_rpn_box = {"done": False}
-
-                    def _inj_cy_rpn(cypher, *a, **kw):
-                        _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
-                        if not _cy_rpn_box["done"] and "RETURN count(n)" in cypher and isinstance(_pa, dict) and _pa.get("eid") == "r17_cy_rpn":
-                            _cy_rpn_box["done"] = True
-                            orig_gq("MATCH (e:Event {id:'r17_cy_rpn'}) SET e.eventStatus = 'retracted'")
-                        return orig_gq(cypher, *a, **kw)
-
-                    with mock.patch.object(raw_g, "query", side_effect=_inj_cy_rpn):
-                        sdk._fenced_create_event("r17 cy rpn", "measurement", _server_id="r17_cy_rpn", fencing_coordinate="coord:r17:cyrpn", fencing_revision=2, allow_same_id_repair=True, payloadHash="hrpn17", note="bad_cy_rpn")
-                    assert _cy_rpn_box["done"] is True
-                    _cy_rpn_after = dict(proj_g.ro_query("MATCH (e:Event {id:'r17_cy_rpn'}) RETURN properties(e)").result_set[0][0])
-                    assert _cy_rpn_after["eventStatus"] == "retracted" and "note" not in _cy_rpn_after
+                    assert _cy_rp_after == {**_cy_rp_before, "eventStatus": "retracted"}
 
                     # 3b2) retire_predecessor (_succ_live_expr), compensate_orphan (_pred_live_expr & _live_expr), exclusive_create (_other_live_expr)
                     orig_gq(
@@ -11978,7 +11969,7 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                         "(pe:Event {id:'r17_prov_ev', eventId:'r17_prov_ev', snapshotCoordinate:'coord:r17:prov', sourceRevision:8, status:'live', payloadHash:'hp17'}), "
                         "(so)-[:references]->(pe)"
                     )
-                    _prov_fence = {"event_id": "r17_prov_ev", "fencing_revision": 10, "allow_same_id_repair": True}
+                    _prov_fence = {"event_id": "r17_prov_ev", "fencing_coordinate": "coord:r17:prov", "fencing_revision": 10, "allow_same_id_repair": True}
                     _prov_m_box = {"done": False}
 
                     def _inj_prov_merge(cypher, *a, **kw):
@@ -12098,6 +12089,91 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                     ) == ["r16_kind_orig"]
                 finally:
                     _reb_r17.close()
+
+                # ── R18: R17 Code P1 #2 (rejected EventRecorded suppresses inline & deferred aboutLinks) + P2 (provenance coordinate guard) ──
+                _r18_ab_recs = [
+                    {"type": "ObjectRegistered", "id": "r18_ind_new", "name": "R18 Ind New", "objectKind": "indicator", "slug": "r18-ind-new"},
+                    {"type": "ObjectRegistered", "id": "r18_ind_stale", "name": "R18 Ind Stale", "objectKind": "indicator", "slug": "r18-ind-stale"},
+                    {"type": "EventRecorded", "id": "r18_ab_ev", "eventId": "r18_ab_ev", "eventKind": "measurement", "snapshotCoordinate": "coord:r18:ab", "sourceRevision": 9, "status": "live", "aboutLinks": [{"rel": "aboutObject", "how": "id", "targets": ["r18_ind_new"]}]},
+                    {"type": "EventRecorded", "id": "r18_ab_ev", "eventId": "r18_ab_ev", "eventKind": "measurement", "snapshotCoordinate": "coord:r18:ab", "sourceRevision": 2, "status": "live", "aboutLinks": [{"rel": "aboutObject", "how": "id", "targets": ["r18_ind_stale"]}]},
+                ]
+                _r18_log = EventLog(tmp_path / "r18_ab.jsonl")
+                for _ar in _r18_ab_recs:
+                    _r18_log.append(_ar)
+                _reb_r18 = sdk_factory()
+                try:
+                    _reb_r18._get_proj().rebuild(_r18_log, confirm_destructive=True)
+                    assert sorted(
+                        r[0] for r in _reb_r18._get_proj().g.ro_query("MATCH (e:Event {id:'r18_ab_ev'})-[:aboutObject]->(o:Object) RETURN o.id").result_set
+                    ) == ["r18_ind_new"]
+                    # Direct inline apply() also suppresses aboutLinks when EventRecorded is rejected.
+                    _r18_rej_flag = [False]
+                    _reb_r18._get_proj().apply(_r18_ab_recs[-1], about_links_deferred=False, _event_rejected=_r18_rej_flag)
+                    assert _r18_rej_flag[0] is True
+                    assert sorted(
+                        r[0] for r in _reb_r18._get_proj().g.ro_query("MATCH (e:Event {id:'r18_ab_ev'})-[:aboutObject]->(o:Object) RETURN o.id").result_set
+                    ) == ["r18_ind_new"]
+                    # Direct _upsert_event _rejected flag.
+                    _r18_up_rej = [False]
+                    assert _reb_r18._get_proj()._upsert_event(_r18_ab_recs[-1], _rejected=_r18_up_rej) is None
+                    assert _r18_up_rej[0] is True
+                finally:
+                    _reb_r18.close()
+
+                # R18-2 (R17 Code P2): provenance MERGE and DELETE both enforce fencing_coordinate.
+                from tortoise import sdk as _sdk_mod_r18
+
+                with mock.patch.object(rw, "record_dsn", return_value=None), mock.patch.object(sdk, "_pg_record_scope", return_value=None):
+                    orig_gq(
+                        "CREATE (so18:Source {id:'r18_src_old', url:'https://example.com/r18_old', sourceKind:'connector'}), "
+                        "(sn18:Source {id:'r18_src_new', url:'https://example.com/r18_new', sourceKind:'connector'}), "
+                        "(pe18:Event {id:'r18_prov_ev', eventId:'r18_prov_ev', snapshotCoordinate:'coord:r18:prov', sourceRevision:8, status:'live', payloadHash:'hp18'}), "
+                        "(so18)-[:references]->(pe18)"
+                    )
+                    _prov_fence18 = {"event_id": "r18_prov_ev", "fencing_coordinate": "coord:r18:prov", "fencing_revision": 10, "allow_same_id_repair": True}
+                    _p18_m_box = {"done": False}
+
+                    def _inj_p18_merge(cypher, *a, **kw):
+                        _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                        if not _p18_m_box["done"] and "MERGE (s)-[r:references]->(e)" in cypher and isinstance(_pa, dict) and _pa.get("eid") == "r18_prov_ev":
+                            _p18_m_box["done"] = True
+                            orig_gq("MATCH (e:Event {id:'r18_prov_ev'}) SET e.snapshotCoordinate = 'coord:r18:other'")
+                        return orig_gq(cypher, *a, **kw)
+
+                    _tok_p18m = _sdk_mod_r18._analytic_cache_apply_fence.set(_prov_fence18)
+                    try:
+                        with mock.patch.object(raw_g, "query", side_effect=_inj_p18_merge):
+                            sdk._get_proj().link_source_to_event("https://example.com/r18_new", "r18_prov_ev")
+                    finally:
+                        _sdk_mod_r18._analytic_cache_apply_fence.reset(_tok_p18m)
+                    assert _p18_m_box["done"] is True
+                    assert sorted(
+                        r[0] for r in proj_g.ro_query("MATCH (s:Source)-[:references]->(e:Event {id:'r18_prov_ev'}) RETURN s.id").result_set
+                    ) == ["r18_src_old"]
+
+                    orig_gq("MATCH (e:Event {id:'r18_prov_ev'}) SET e.snapshotCoordinate = 'coord:r18:prov'")
+                    _p18_d_box = {"done": False}
+
+                    def _inj_p18_del(cypher, *a, **kw):
+                        _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                        if not _p18_d_box["done"] and "DELETE r" in cypher and isinstance(_pa, dict) and _pa.get("eid") == "r18_prov_ev":
+                            _p18_d_box["done"] = True
+                            orig_gq("MATCH (e:Event {id:'r18_prov_ev'}) SET e.snapshotCoordinate = 'coord:r18:other'")
+                        return orig_gq(cypher, *a, **kw)
+
+                    _tok_p18d = _sdk_mod_r18._analytic_cache_apply_fence.set(_prov_fence18)
+                    try:
+                        with mock.patch.object(raw_g, "query", side_effect=_inj_p18_del):
+                            sdk._get_proj()._materialize_connector_source(
+                                {"sourceKind": "connector", "sourceUrl": "https://example.com/r18_new"},
+                                "r18_prov_ev",
+                            )
+                    finally:
+                        _sdk_mod_r18._analytic_cache_apply_fence.reset(_tok_p18d)
+                    assert _p18_d_box["done"] is True
+                    assert "r18_src_old" in sorted(
+                        r[0] for r in proj_g.ro_query("MATCH (s:Source)-[:references]->(e:Event {id:'r18_prov_ev'}) RETURN s.id").result_set
+                    )
     finally:
         sdk._pg_record_scope = orig_pg_scope  # type: ignore[method-assign]
         sdk._scoped_pg_record = orig_scoped_pg  # type: ignore[method-assign]

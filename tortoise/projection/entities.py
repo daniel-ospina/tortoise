@@ -7767,7 +7767,8 @@ class _EntityHandlers:
     def _upsert_event(self, event: dict, *, guard: bool = False,
                       guard_source_file: str | None = None,
                       _source_keys: list[str] | None = None,
-                      _wrote: list[bool] | None = None) -> "tuple[str, bool] | None":  # noqa: UP037
+                      _wrote: list[bool] | None = None,
+                      _rejected: list[bool] | None = None) -> "tuple[str, bool] | None":  # noqa: UP037
         """MERGE Event node with all ONTOLOGY §3.1 properties.
 
         Handles both nested ({type:EventRecorded, event:{eventId:...}}) and
@@ -7961,6 +7962,8 @@ class _EntityHandlers:
                 encode_attempted=_encode_attempted,
             )
             if _merged is False:
+                if _rejected is not None:
+                    _rejected[0] = True
                 return None
             self._sync_entity_kind_concept_edges(
                 "Event", "id", eid, kind_concept_id=_ev_kcid,
@@ -8776,7 +8779,78 @@ class _EntityHandlers:
                     if isinstance(_repair_fence, dict):
                         _repair_fence["repair_rejected"] = True
                     return False
-            _rf_create_props = {**props, "snapshotCoordinate": _rf_coord} if _rf_coord else props
+            _skip_ext = self._META_KEYS | self._EVENT_HANDLED
+            _obs_names = ("observedAt", "lastVerifiedObservedAt", "retractedObservedAt")
+            _rev_names = ("sourceRevision", "lastVerifiedSourceRevision")
+            _run_names = ("snapshotRunId", "retractedByRunId")
+            _base_ext: dict = {}
+            _raw_mono_create: dict = {}
+            _obs_ext_parts: list[str] = []
+            _ext_params: dict = {}
+            for _k, _v in inner.items():
+                if (_k in _skip_ext or str(_k) in _skip_ext) or _v is None or not _is_persistable_prop_value(_v):
+                    continue
+                if _k in _obs_names:
+                    _raw_mono_create[_k] = _v
+                    _in_us = _iso_utc_us(_v)
+                    _pk = f"__obs_{_k}"
+                    _ext_params[_pk] = _v
+                    if _in_us is None:
+                        _obs_ext_parts.append(
+                            f"e.{_k} = CASE WHEN e.{_k} IS NULL THEN ${_pk} ELSE e.{_k} END"
+                        )
+                    else:
+                        _pk_us = f"__obs_us_{_k}"
+                        _ext_params[_pk_us] = _in_us
+                        _ex_us_expr = _cypher_iso_utc_us_expr(f"e.{_k}")
+                        _obs_ext_parts.append(
+                            f"e.{_k} = CASE WHEN e.{_k} IS NULL OR ({_ex_us_expr}) IS NULL "
+                            f"OR ${_pk_us} > ({_ex_us_expr}) THEN ${_pk} ELSE e.{_k} END"
+                        )
+                elif _k in _rev_names:
+                    _raw_mono_create[_k] = _v
+                    _ex_int_expr = _cypher_pos_int_expr(f"e.{_k}")
+                    if isinstance(_v, int) and not isinstance(_v, bool) and _v > 0:
+                        _pk = f"__rev_{_k}"
+                        _ext_params[_pk] = _v
+                        _obs_ext_parts.append(
+                            f"e.{_k} = CASE WHEN ({_ex_int_expr}) = 0 "
+                            f"OR ${_pk} > ({_ex_int_expr}) THEN ${_pk} ELSE e.{_k} END"
+                        )
+                    else:
+                        _pk = f"__rev_raw_{_k}"
+                        _ext_params[_pk] = _v
+                        _obs_ext_parts.append(
+                            f"e.{_k} = CASE WHEN ({_ex_int_expr}) = 0 THEN ${_pk} ELSE e.{_k} END"
+                        )
+                elif _k in _run_names:
+                    _raw_mono_create[_k] = _v
+                    _in_sr = _parse_run_source_revision(_v)
+                    _pk = f"__run_{_k}"
+                    _pk_sr = f"__run_sr_{_k}"
+                    _ext_params[_pk] = _v
+                    _ext_params[_pk_sr] = _in_sr
+                    _ex_sr_expr = _cypher_run_sr_expr(f"e.{_k}")
+                    _obs_ext_parts.append(
+                        f"e.{_k} = CASE WHEN ({_ex_sr_expr}) > 0 "
+                        f"AND ${_pk_sr} < ({_ex_sr_expr}) THEN e.{_k} ELSE ${_pk} END"
+                    )
+                elif _k == "snapshotCoordinate":
+                    _v_coord = str(_v).strip()
+                    if _rf_coord and _v_coord != _rf_coord:
+                        if isinstance(_repair_fence, dict):
+                            _repair_fence["repair_rejected"] = True
+                        return False
+                    _base_ext[_k] = _rf_coord or _v_coord
+                else:
+                    _base_ext[_k] = _v
+            _rf_create_props = {
+                **props,
+                **_base_ext,
+                **_raw_mono_create,
+                **({"snapshotCoordinate": _rf_coord} if _rf_coord else {}),
+            }
+            _rf_set_props = {**props, **_base_ext}
             _rf_where_e = (
                 f"WHERE {_cypher_effective_event_source_revision('e')} <= $__frev "
                 f"AND {_cypher_event_not_terminal('e')} "
@@ -8791,11 +8865,20 @@ class _EntityHandlers:
                 "ON CREATE SET e += $create_props, " + set_embedding_clause("e", preserve_on_null=False),
                 params={"eid": eid, "create_props": _rf_create_props, "embedding": embedding},
             )
+            _m_set_clauses = ["e += $props", set_embedding_clause("e"), *_obs_ext_parts]
+            _m_params = {
+                "eid": eid,
+                "props": _rf_set_props,
+                "embedding": embedding,
+                "__frev": _rf_rev,
+                "__coord": _rf_coord,
+                **_ext_params,
+            }
             _m_res = self.g.query(
                 "MATCH (e:Event {id: $eid}) " + _rf_where_e
-                + "SET e += $props, " + set_embedding_clause("e")
+                + "SET " + ", ".join(_m_set_clauses)
                 + " RETURN count(e)",
-                params={"eid": eid, "props": props, "embedding": embedding, "__frev": _rf_rev, "__coord": _rf_coord},
+                params=_m_params,
             )
             if not _m_res.result_set or int(_m_res.result_set[0][0] or 0) == 0:
                 if isinstance(_repair_fence, dict):
@@ -9267,88 +9350,8 @@ class _EntityHandlers:
                 "raised and nothing is stored for the key, so a caller that "
                 "reads it back of this Event gets None.",
                 eid, _managed_dropped)
-        if _is_guarded_repair:
-            _skip_ext = self._META_KEYS | self._EVENT_HANDLED
-            _obs_names = ("observedAt", "lastVerifiedObservedAt", "retractedObservedAt")
-            _base_ext: dict = {}
-            _obs_ext_parts: list[str] = []
-            _ext_params: dict = {"eid": eid, "__frev": _rf_rev, "__coord": _rf_coord}
-            for _k, _v in inner.items():
-                if (_k in _skip_ext or str(_k) in _skip_ext) or _v is None or not _is_persistable_prop_value(_v):
-                    continue
-                if _k in _obs_names:
-                    _in_us = _iso_utc_us(_v)
-                    _pk = f"__obs_{_k}"
-                    _ext_params[_pk] = _v
-                    if _in_us is None:
-                        _obs_ext_parts.append(
-                            f"n.{_k} = CASE WHEN n.{_k} IS NULL THEN ${_pk} ELSE n.{_k} END"
-                        )
-                    else:
-                        _pk_us = f"__obs_us_{_k}"
-                        _ext_params[_pk_us] = _in_us
-                        _ex_us_expr = _cypher_iso_utc_us_expr(f"n.{_k}")
-                        _obs_ext_parts.append(
-                            f"n.{_k} = CASE WHEN n.{_k} IS NULL OR ({_ex_us_expr}) IS NULL "
-                            f"OR ${_pk_us} > ({_ex_us_expr}) THEN ${_pk} ELSE n.{_k} END"
-                        )
-                elif _k in ("sourceRevision", "lastVerifiedSourceRevision"):
-                    _ex_int_expr = _cypher_pos_int_expr(f"n.{_k}")
-                    if isinstance(_v, int) and not isinstance(_v, bool) and _v > 0:
-                        _pk = f"__rev_{_k}"
-                        _ext_params[_pk] = _v
-                        _obs_ext_parts.append(
-                            f"n.{_k} = CASE WHEN ({_ex_int_expr}) = 0 "
-                            f"OR ${_pk} > ({_ex_int_expr}) THEN ${_pk} ELSE n.{_k} END"
-                        )
-                    else:
-                        _pk = f"__rev_raw_{_k}"
-                        _ext_params[_pk] = _v
-                        _obs_ext_parts.append(
-                            f"n.{_k} = CASE WHEN ({_ex_int_expr}) = 0 THEN ${_pk} ELSE n.{_k} END"
-                        )
-                elif _k in ("snapshotRunId", "retractedByRunId"):
-                    _in_sr = _parse_run_source_revision(_v)
-                    _pk = f"__run_{_k}"
-                    _pk_sr = f"__run_sr_{_k}"
-                    _ext_params[_pk] = _v
-                    _ext_params[_pk_sr] = _in_sr
-                    _ex_sr_expr = _cypher_run_sr_expr(f"n.{_k}")
-                    _obs_ext_parts.append(
-                        f"n.{_k} = CASE WHEN ({_ex_sr_expr}) > 0 "
-                        f"AND ${_pk_sr} < ({_ex_sr_expr}) THEN n.{_k} ELSE ${_pk} END"
-                    )
-                elif _k == "snapshotCoordinate":
-                    _v_coord = str(_v).strip()
-                    if _rf_coord and _v_coord != _rf_coord:
-                        if isinstance(_repair_fence, dict):
-                            _repair_fence["repair_rejected"] = True
-                        return False
-                    _base_ext[_k] = _rf_coord or _v_coord
-                else:
-                    _base_ext[_k] = _v
-            _ext_clauses: list[str] = []
-            if _base_ext:
-                _ext_params["extra"] = _base_ext
-                _ext_clauses.append("n += $extra")
-            _ext_clauses.extend(_obs_ext_parts)
-            if _ext_clauses:
-                _rf_where_n = (
-                    f"WHERE {_cypher_effective_event_source_revision('n')} <= $__frev "
-                    f"AND {_cypher_event_not_terminal('n')} "
-                    "AND coalesce(n.supersededBy, '') = '' "
-                    "AND ($__coord = '' OR coalesce(n.snapshotCoordinate, '') = $__coord) "
-                )
-                _ext_res = self.g.query(
-                    "MATCH (n:Event {id: $eid}) " + _rf_where_n + "SET " + ", ".join(_ext_clauses) + " RETURN count(n)",
-                    params=_ext_params,
-                )
-                if not _ext_res.result_set or int(_ext_res.result_set[0][0] or 0) == 0:
-                    if isinstance(_repair_fence, dict):
-                        _repair_fence["repair_rejected"] = True
-                    return False
-        elif _is_exclusive_create:
-            # Extra properties were persisted atomically in the exclusive CREATE statement above.
+        if _is_guarded_repair or _is_exclusive_create:
+            # Extra properties were persisted atomically in the guarded repair / exclusive CREATE statement above.
             pass
         else:
             self._persist_extra_props(
@@ -9684,10 +9687,12 @@ class _EntityHandlers:
             )
 
             _mcs_params["__frev"] = int(_mcs_fence.get("fencing_revision") or 0)
+            _mcs_params["__coord"] = str(_mcs_fence.get("fencing_coordinate") or "").strip()
             _mcs_guard_sql = (
                 f"AND {_cypher_effective_event_source_revision('e')} <= $__frev "
                 f"AND {_cypher_event_not_terminal('e')} "
                 "AND coalesce(e.supersededBy, '') = '' "
+                "AND ($__coord = '' OR coalesce(e.snapshotCoordinate, '') = $__coord) "
             )
         self.g.query(
             "MATCH (old:Source)-[r:references]->(e:Event {eventId: $eid}) "

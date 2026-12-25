@@ -3691,13 +3691,15 @@ class _EdgeHandlers:
             )
 
             _rf_rev = int(_repair_fence.get("fencing_revision") or 0)
+            _rf_coord = str(_repair_fence.get("fencing_coordinate") or "").strip()
             self.g.query(
                 "MATCH (s:Source {url: $url}), (e:Event {eventId: $eid}) "
                 f"WHERE {_cypher_effective_event_source_revision('e')} <= $__frev "
                 f"AND {_cypher_event_not_terminal('e')} "
                 "AND coalesce(e.supersededBy, '') = '' "
+                "AND ($__coord = '' OR coalesce(e.snapshotCoordinate, '') = $__coord) "
                 "MERGE (s)-[r:references]->(e) " + _DERIVATION_ANCHOR_SET,
-                params={"url": source_key, "eid": event_id, "__frev": _rf_rev},
+                params={"url": source_key, "eid": event_id, "__frev": _rf_rev, "__coord": _rf_coord},
             )
         else:
             self.g.query(
