@@ -41,7 +41,7 @@ from .ep_visibility import (
     resolve_visible_ids,
 )
 from .lifecycle_vocabulary import names_a_decision
-from .live import _live_only
+from .live import _live_only, is_neutral_direction
 from .ranking import compute_structural_grounding
 
 # ── 3-Band Vocabulary ────────────────────────────────────────────────────────
@@ -742,6 +742,7 @@ def _decision_downstream_review(
         })
     dep_op_rows = proj.g.ro_query(
         "MATCH (d:Event) WHERE ID(d) = $gid "
+        "WITH d "
         "MATCH (dep:Event)-[ri:INPUT]->(op:Point {is_operator: true})-[ro:IMPL]->(d) "
         "WHERE dep <> d AND ri.idx = 0 AND ro.idx > 0 "
         "AND op.op_type = 'coherence' "
@@ -749,13 +750,13 @@ def _decision_downstream_review(
         f"AND {_live_only('op.status')} "
         "AND coalesce(op.outdated, false) = false "
         "AND coalesce(op.isClosed, false) = false "
-        "AND coalesce(op.direction, '<-') <> '-' "
         "RETURN DISTINCT op.id AS op_id, coalesce(dep.id, dep.eventId, dep.url) AS dep_id, "
-        "       dep.name AS name, labels(dep) AS labels, dep.eventKind AS ekind",
+        "       dep.name AS name, labels(dep) AS labels, dep.eventKind AS ekind, "
+        "       op.direction AS op_dir",
         params={"gid": _node_gid},
     ).result_set
-    for op_id, dep_id, name, labels, ekind in dep_op_rows:
-        if not op_id or not dep_id:
+    for op_id, dep_id, name, labels, ekind, op_dir in dep_op_rows:
+        if not op_id or not dep_id or is_neutral_direction(op_dir):
             continue
         if has_scope and (
             not _is_visible_to_caller(str(op_id), visibility=visibility, vis_set=vis_set)

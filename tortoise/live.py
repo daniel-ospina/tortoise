@@ -1977,6 +1977,18 @@ def direction_flows(value: str | None) -> tuple[bool, bool]:
     return (canonical in ("->", "<->"), canonical in ("<-", "<->"))
 
 
+def is_neutral_direction(value: object) -> bool:
+    """True when a stored direction token denotes the neutral ``'-'`` state.
+
+    Strips surrounding whitespace so padded stored tokens (e.g. ``' - '``)
+    match ``'-'``, while non-string values fall back to non-neutral (matching
+    ``canonical_direction`` / ``direction_flows``).
+    """
+    if not isinstance(value, str):
+        return False
+    return canonical_direction(value.strip()) == "-"
+
+
 def is_default_direction(value: str | None) -> bool:
     """True when ``value`` does not DIFFERENTIATE from the mutual default.
 

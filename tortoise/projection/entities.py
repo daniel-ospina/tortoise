@@ -3352,6 +3352,7 @@ class _EntityHandlers:
         # below) so replay restores it instead of the open passthrough, exactly
         # as `direction` is.
         "direction_basis",
+        "semantics",
         # structural / edge-carried — never node props via passthrough
         "operator", "provenance", "about_entities", "aboutEntities",
         "extractedFrom", "extractedFromAll", "is_episodic",
@@ -4139,6 +4140,9 @@ class _EntityHandlers:
             if p.get("label") is not None:
                 set_clauses.append("n.label=$label")
                 params["label"] = p["label"]
+            if p.get("semantics") is not None:
+                set_clauses.append("n.semantics=$sem")
+                params["sem"] = p["semantics"]
         # #3947: `is_episodic` is a SERVER-MANAGED node property — the
         # points-quota discriminator (#1486, quota.py counts only
         # `is_episodic IS NULL OR = false` Points). `create_point` writes it

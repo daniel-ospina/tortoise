@@ -22,7 +22,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
-from .live import _live_only
+from .live import _live_only, is_neutral_direction
 
 PLANNING_CYCLE_KIND = "product-strategy:planningCycle"
 PLANNING_CYCLE_BARE_KIND = "planningCycle"
@@ -320,20 +320,25 @@ def _find_parent_cycle(sdk: Any, entity_id: str) -> tuple[str, dict[str, Any]] |
     }
     candidates: list[tuple[str, dict[str, Any]]] = []
     for label in labels_to_check:
-        queries = (
+        bare_queries = (
             f"MATCH (e:{label}) WHERE e.id = $eid "
+            "AND coalesce(e.is_operator, false) = false "
             "WITH e "
             "MATCH (c:Object)-[:hasPart]->(e) "
             "WHERE c.id <> e.id "
             "AND toLower(trim(coalesce(c.objectKind, c.kind, ''))) IN [$kind_lower, $bare_lower] "
             "RETURN c.id, properties(c) ORDER BY c.id LIMIT 1",
             f"MATCH (e:{label}) WHERE e.id = $eid "
+            "AND coalesce(e.is_operator, false) = false "
             "WITH e "
             "MATCH (e)-[:partOf]->(c:Object) "
             "WHERE c.id <> e.id "
             "AND toLower(trim(coalesce(c.objectKind, c.kind, ''))) IN [$kind_lower, $bare_lower] "
             "RETURN c.id, properties(c) ORDER BY c.id LIMIT 1",
+        )
+        op_queries = (
             f"MATCH (e:{label}) WHERE e.id = $eid "
+            "AND coalesce(e.is_operator, false) = false "
             "WITH e "
             "MATCH (c:Object)-[ri:INPUT]->(op:Point {is_operator: true})-[ro:IMPL]->(e) "
             "WHERE c.id <> e.id AND coalesce(c.is_operator, false) = false AND ri.idx = 0 AND ro.idx > 0 "
@@ -342,10 +347,10 @@ def _find_parent_cycle(sdk: Any, entity_id: str) -> tuple[str, dict[str, Any]] |
             f"AND {_live_only('op.status')} "
             "AND coalesce(op.outdated, false) = false "
             "AND coalesce(op.isClosed, false) = false "
-            "AND coalesce(op.direction, '<-') <> '-' "
             "AND toLower(trim(coalesce(c.objectKind, c.kind, ''))) IN [$kind_lower, $bare_lower] "
-            "RETURN c.id, properties(c) ORDER BY c.id LIMIT 1",
+            "RETURN c.id, properties(c), op.direction ORDER BY c.id",
             f"MATCH (e:{label}) WHERE e.id = $eid "
+            "AND coalesce(e.is_operator, false) = false "
             "WITH e "
             "MATCH (e)-[ri:INPUT]->(op:Point {is_operator: true})-[ro:IMPL]->(c:Object) "
             "WHERE c.id <> e.id AND coalesce(c.is_operator, false) = false AND ri.idx = 0 AND ro.idx > 0 "
@@ -354,11 +359,10 @@ def _find_parent_cycle(sdk: Any, entity_id: str) -> tuple[str, dict[str, Any]] |
             f"AND {_live_only('op.status')} "
             "AND coalesce(op.outdated, false) = false "
             "AND coalesce(op.isClosed, false) = false "
-            "AND coalesce(op.direction, '<-') <> '-' "
             "AND toLower(trim(coalesce(c.objectKind, c.kind, ''))) IN [$kind_lower, $bare_lower] "
-            "RETURN c.id, properties(c) ORDER BY c.id LIMIT 1",
+            "RETURN c.id, properties(c), op.direction ORDER BY c.id",
         )
-        for query in queries:
+        for query in bare_queries:
             try:
                 rows = proj.g.ro_query(query, params=params).result_set
             except Exception:  # advisory/read helper stays fail-open
@@ -370,6 +374,20 @@ def _find_parent_cycle(sdk: Any, entity_id: str) -> tuple[str, dict[str, Any]] |
                 candidates.append(
                     (cycle_id, dict(props) if isinstance(props, Mapping) else {})
                 )
+        for query in op_queries:
+            try:
+                rows = proj.g.ro_query(query, params=params).result_set
+            except Exception:  # advisory/read helper stays fail-open
+                continue
+            for row in rows or ():
+                cycle_id, props, op_dir = row
+                if is_neutral_direction(op_dir):
+                    continue
+                if isinstance(cycle_id, str) and cycle_id:
+                    candidates.append(
+                        (cycle_id, dict(props) if isinstance(props, Mapping) else {})
+                    )
+                    break
         if candidates:
             break
     if not candidates:

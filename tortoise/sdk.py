@@ -32597,7 +32597,7 @@ class TortoiseSDK:
                     "create_operator",
                     lambda: self._create_operator(
                         SEMANTICS_MECHANISMS[_op_meaning], from_id, [to_id],
-                        label=label or _op_meaning,
+                        label=label if (label is not None and str(label).strip()) else _op_meaning,
                         direction=_UNSET_DIRECTION if direction is None else direction,
                         promote_source=promote_source, semantics=_op_meaning))
             _op_type = upper if upper in ("IMPL", "NAND") else rel
@@ -40052,6 +40052,7 @@ class TortoiseSDK:
         # direction the caller actually differentiated.
         direction_basis = ("explicit" if _declares_direction(op_type, direction)
                           else "default")
+        _persisted_semantics: str | None = None
         if semantics is not None:
             from tortoise.enforcement import emit_violation
             from tortoise.pack_registry import (
@@ -40088,6 +40089,7 @@ class TortoiseSDK:
                 emit_violation(code="undeclared_relation",
                                detail=f"semantics={semantics} (out of vocabulary)")
             else:
+                _persisted_semantics = semantics
                 derived = self._direction_from_semantics(semantics)
                 if _is_serves_op and derived is not None and derived != "->":
                     raise ValueError(
@@ -40602,6 +40604,9 @@ class TortoiseSDK:
         if label:
             extra_props.append("label:$label")
             params["label"] = label
+        if _persisted_semantics:
+            extra_props.append("semantics:$sem")
+            params["sem"] = _persisted_semantics
         extra_props.append("status:$st")
         params["st"] = _op_status
         props_clause = ", " + ", ".join(extra_props) if extra_props else ""
@@ -40620,6 +40625,8 @@ class TortoiseSDK:
         }
         if label:
             _intended["label"] = label
+        if _persisted_semantics:
+            _intended["semantics"] = _persisted_semantics
         result = dict(_intended)
         # #1934: merge the structured warnings into the result (warn-not-block
         # contract — consumers may surface or ignore; the shape is stable).

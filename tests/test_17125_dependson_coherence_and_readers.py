@@ -11,11 +11,21 @@ import pytest
 from fastapi.testclient import TestClient
 
 import tortoise.hosted_api as ha
-from tortoise.deprecation_cascade import _bare_children, _bare_parents
+from tortoise.deprecation_cascade import (
+    _CASCADE_OP_ANCHOR_LABELS,
+    _bare_children,
+    _bare_parents,
+)
 from tortoise.hosted_api import TortoiseSDK, app, get_current_org_session_ungated
+from tortoise.live import _live_only
 from tortoise.planning_cycles import effective_window_for_entity
 from tortoise.probabilistic_supersession import _decision_downstream_review
-from tortoise.relation_write import RELATION_OPERATOR, RELATION_STRUCTURAL, plan_relation_edges
+from tortoise.relation_write import (
+    RELATION_OPERATOR,
+    RELATION_STRUCTURAL,
+    apply_relation_edges,
+    plan_relation_edges,
+)
 from tortoise.sense_making import ReadVisibilityPolicy
 
 
@@ -176,6 +186,8 @@ def test_hosted_api_link_and_candidates_d1a(hosted_client):
         db = sdk.create_entity("object", "Hosted DB", objectKind="dev:database")["node"]["id"]
         svc_a = sdk.create_entity("object", "Service A", objectKind="product-strategy:component")["node"]["id"]
         svc_b = sdk.create_entity("object", "Service B", objectKind="product-strategy:component")["node"]["id"]
+        svc_c = sdk.create_entity("object", "Service C", objectKind="product-strategy:component")["node"]["id"]
+        svc_d = sdk.create_entity("object", "Service D", objectKind="product-strategy:component")["node"]["id"]
         g_a = sdk.create_entity("object", "Goal A", objectKind="core:goal")["node"]["id"]
         g_b = sdk.create_entity("object", "Goal B", objectKind="core:goal")["node"]["id"]
         p_src = sdk.create_entity("object", "Platform", objectKind="dev:service")["node"]["id"]
@@ -236,17 +248,28 @@ def test_hosted_api_link_and_candidates_d1a(hosted_client):
     assert r_hp_op.status_code == 200, r_hp_op.text
     assert r_hp_op.json()["operator_id"]
 
+    r_hp_ws = client.post(
+        "/v1/relations/link",
+        json={"from_id": svc_c, "to_id": svc_d, "predicate": "hasPart", "operator": True, "label": "   "},
+    )
+    assert r_hp_ws.status_code == 200, r_hp_ws.text
+    assert r_hp_ws.json()["operator_id"]
+
     sdk_chk = seed_sdk()
     try:
         g = sdk_chk._get_proj().g
         assert g.ro_query(
-            "MATCH (op:Point {id:$oid}) RETURN op.op_type, op.label, op.direction",
+            "MATCH (op:Point {id:$oid}) RETURN op.op_type, op.label, op.direction, op.semantics",
             params={"oid": r_dep.json()["operator_id"]},
-        ).result_set == [["coherence", "dependsOn", "<-"]]
+        ).result_set == [["coherence", "dependsOn", "<-", "dependsOn"]]
         assert g.ro_query(
-            "MATCH (op:Point {id:$oid}) RETURN op.op_type, op.label, op.direction",
+            "MATCH (op:Point {id:$oid}) RETURN op.op_type, op.label, op.direction, op.semantics",
             params={"oid": r_hp_op.json()["operator_id"]},
-        ).result_set == [["coherence", "hasPart", "<-"]]
+        ).result_set == [["coherence", "hasPart", "<-", "hasPart"]]
+        assert g.ro_query(
+            "MATCH (op:Point {id:$oid}) RETURN op.op_type, op.label, op.direction, op.semantics",
+            params={"oid": r_hp_ws.json()["operator_id"]},
+        ).result_set == [["coherence", "hasPart", "<-", "hasPart"]]
     finally:
         sdk_chk.close()
 
@@ -347,3 +370,252 @@ def test_dual_read_planning_cycles_coherence_inheritance(sdk):
     for eid in (e_draft, e_ret, e_neut):
         win = effective_window_for_entity(sdk, eid)
         assert win["cycleId"] is None, (eid, win)
+
+
+def test_r1_f1_custom_labels_persist_semantics_and_survive_replay(tmp_path):
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    inst = TortoiseSDK(
+        db_path=str(tmp_path / "f1.db"),
+        namespace="ns-17125-f1",
+        event_log_path=str(log_dir / "events.jsonl"),
+    )
+    try:
+        d_base = inst.create_entity("event", "Base D", eventKind="decision", status="live")["node"]["id"]
+        d_custom = inst.create_entity("event", "Custom D", eventKind="decision", status="live")["node"]["id"]
+        whole = inst.create_entity("object", "Whole F1", objectKind="product-strategy:component")["node"]["id"]
+        child = inst.create_entity("object", "Child F1", objectKind="product-strategy:component")["node"]["id"]
+        child_ws = inst.create_entity("object", "Child WS", objectKind="product-strategy:component")["node"]["id"]
+        cycle = inst.create_entity(
+            "object", "Cycle F1", objectKind="product-strategy:planningCycle",
+            validFrom="2027-04-01", validTo="2027-06-30",
+        )["node"]["id"]
+        member = inst.create_entity("object", "Member F1", objectKind="core:goal")["node"]["id"]
+
+        dep_op = inst.link_entities("dependsOn", d_custom, d_base, label="requiresApproval")
+        hp_op = inst.link_entities("hasPart", whole, child, operator=True, label="includesGoal")
+        hp_ws = inst.link_entities("hasPart", whole, child_ws, operator=True, label="   ")
+        cyc_op = inst.link_entities("hasPart", cycle, member, operator=True, label="includesGoal")
+
+        assert dep_op["semantics"] == "dependsOn"
+        assert dep_op["label"] == "requiresApproval"
+        assert hp_op["semantics"] == "hasPart"
+        assert hp_op["label"] == "includesGoal"
+        assert hp_ws["semantics"] == "hasPart"
+        assert hp_ws["label"] == "hasPart"
+        assert cyc_op["semantics"] == "hasPart"
+        assert cyc_op["label"] == "includesGoal"
+
+        def _assert_all_readers() -> None:
+            proj = inst._get_proj()
+            g = proj.g
+            assert g.ro_query(
+                "MATCH (op:Point {id:$oid}) RETURN op.label, op.semantics",
+                params={"oid": dep_op["id"]},
+            ).result_set == [["requiresApproval", "dependsOn"]]
+            assert g.ro_query(
+                "MATCH (op:Point {id:$oid}) RETURN op.label, op.semantics",
+                params={"oid": hp_op["id"]},
+            ).result_set == [["includesGoal", "hasPart"]]
+            assert g.ro_query(
+                "MATCH (op:Point {id:$oid}) RETURN op.label, op.semantics",
+                params={"oid": hp_ws["id"]},
+            ).result_set == [["hasPart", "hasPart"]]
+            assert g.ro_query(
+                "MATCH (op:Point {id:$oid}) RETURN op.label, op.semantics",
+                params={"oid": cyc_op["id"]},
+            ).result_set == [["includesGoal", "hasPart"]]
+
+            assert {r["id"] for r in _decision_downstream_review(proj, d_base)} == {d_custom}
+            assert set(_bare_children(proj, [whole])) == {(whole, child), (whole, child_ws)}
+            assert set(_bare_parents(proj, [child, child_ws])) == {(child, whole), (child_ws, whole)}
+            assert effective_window_for_entity(inst, member)["cycleId"] == cycle
+
+        _assert_all_readers()
+        inst._get_proj()._rebuild_all_replay(str(log_dir), confirm_destructive=True)
+        _assert_all_readers()
+    finally:
+        inst.close()
+
+
+def test_r1_f2_apply_relation_edges_preserves_semantics_direction_provenance(sdk, monkeypatch):
+    api = sdk.create_entity("object", "Orders API F2", objectKind="dev:api")["node"]["id"]
+    db = sdk.create_entity("object", "Orders DB F2", objectKind="dev:database")["node"]["id"]
+    idx = {
+        "Orders API F2": [(api, "dev:api")],
+        "Orders DB F2": [(db, "dev:database")],
+    }
+    captured: list[dict] = []
+    orig_create = sdk._create_operator
+
+    def _spy(*args, **kwargs):
+        res = orig_create(*args, **kwargs)
+        captured.append(res)
+        return res
+
+    monkeypatch.setattr(sdk, "_create_operator", _spy)
+
+    applied = apply_relation_edges(
+        sdk,
+        [{"src": "Orders API F2", "dst": "Orders DB F2", "predicate": "dependsOn"}],
+        idx,
+    )
+    assert applied["drops"] == []
+    assert applied["written"] == 1
+    assert len(captured) == 1
+    created_res = captured[0]
+    assert created_res["direction"] == "<-"
+    assert created_res["direction_basis"] == "semantics"
+    assert created_res["semantics"] == "dependsOn"
+    assert created_res.get("relation_declaration") is None
+
+    g = sdk._get_proj().g
+    op_id = applied["edges"][0]["operator_id"]
+    assert g.ro_query(
+        "MATCH (op:Point {id:$oid}) RETURN op.op_type, op.label, op.direction, op.direction_basis, op.semantics",
+        params={"oid": op_id},
+    ).result_set == [["coherence", "dependsOn", "<-", "semantics", "dependsOn"]]
+
+    reapplied = apply_relation_edges(
+        sdk,
+        [{"src": "Orders API F2", "dst": "Orders DB F2", "predicate": "dependsOn"}],
+        idx,
+    )
+    assert reapplied["drops"] == []
+    assert reapplied["written"] == 1
+    assert reapplied["edges"][0]["operator_id"] == op_id
+    assert reapplied["edges"][0]["created"] is False
+
+    # Genuine explicit caller direction still records explicit provenance.
+    explicit_res = orig_create(
+        "coherence", api, [db], label="dependsOn", direction="->", semantics="dependsOn",
+    )
+    assert explicit_res["direction"] == "->"
+    assert explicit_res["direction_basis"] == "explicit"
+
+
+def test_r1_f3_padded_neutral_excluded_and_non_neutral_admitted_across_readers(sdk):
+    g = sdk._get_proj().g
+    proj = sdk._get_proj()
+    all_dirs = {
+        "pad_sp": " - ",
+        "pad_ws": "\t-\n",
+        "back": "<-",
+        "fwd": "->",
+        "mut": "<->",
+        "uni": "unidirectional",
+        "bi": "bidirectional",
+    }
+    excluded = {"pad_sp", "pad_ws"}
+
+    # 1. probabilistic_supersession
+    d_base = sdk.create_entity("event", "Base F3", eventKind="decision", status="live")["node"]["id"]
+    dec_by_tag: dict[str, str] = {}
+    for tag, dtok in all_dirs.items():
+        did = sdk.create_entity("event", f"Dep {tag}", eventKind="decision", status="live")["node"]["id"]
+        op_id = sdk.link_entities("dependsOn", did, d_base)["id"]
+        g.query("MATCH (op:Point {id:$oid}) SET op.direction = $d", params={"oid": op_id, "d": dtok})
+        dec_by_tag[tag] = did
+    expected_decs = {did for tag, did in dec_by_tag.items() if tag not in excluded}
+    assert {r["id"] for r in _decision_downstream_review(proj, d_base)} == expected_decs
+
+    # 2. deprecation_cascade
+    whole = sdk.create_entity("object", "Whole F3", objectKind="product-strategy:component")["node"]["id"]
+    child_by_tag: dict[str, str] = {}
+    for tag, dtok in all_dirs.items():
+        cid = sdk.create_entity("object", f"Child {tag}", objectKind="product-strategy:component")["node"]["id"]
+        op_id = sdk.link_entities("hasPart", whole, cid, operator=True)["id"]
+        g.query("MATCH (op:Point {id:$oid}) SET op.direction = $d", params={"oid": op_id, "d": dtok})
+        child_by_tag[tag] = cid
+    expected_children = {(whole, cid) for tag, cid in child_by_tag.items() if tag not in excluded}
+    expected_parents = {(cid, whole) for tag, cid in child_by_tag.items() if tag not in excluded}
+    assert set(_bare_children(proj, [whole])) == expected_children
+    assert set(_bare_parents(proj, list(child_by_tag.values()))) == expected_parents
+
+    # 3. planning_cycles (including padded neutral on earlier cycle not shadowing later active cycle)
+    c_early = sdk.create_entity(
+        "object", "Early Cycle", objectKind="product-strategy:planningCycle",
+        validFrom="2027-01-01", validTo="2027-03-31",
+    )["node"]["id"]
+    c_late = sdk.create_entity(
+        "object", "Late Cycle", objectKind="product-strategy:planningCycle",
+        validFrom="2027-04-01", validTo="2027-06-30",
+    )["node"]["id"]
+    assert c_early < c_late
+
+    for tag, dtok in all_dirs.items():
+        gid = sdk.create_entity("object", f"Goal {tag}", objectKind="core:goal")["node"]["id"]
+        op_id = sdk.link_entities("hasPart", c_early, gid, operator=True)["id"]
+        g.query("MATCH (op:Point {id:$oid}) SET op.direction = $d", params={"oid": op_id, "d": dtok})
+        win = effective_window_for_entity(sdk, gid)
+        if tag in excluded:
+            assert win["cycleId"] is None, (tag, win)
+        else:
+            assert win["cycleId"] == c_early, (tag, win)
+
+    shadow_goal = sdk.create_entity("object", "Shadow Goal", objectKind="core:goal")["node"]["id"]
+    op_shadow = sdk.link_entities("hasPart", c_early, shadow_goal, operator=True)["id"]
+    g.query("MATCH (op:Point {id:$oid}) SET op.direction = ' - '", params={"oid": op_shadow})
+    sdk.link_entities("hasPart", c_late, shadow_goal, operator=True)
+    win_shadow = effective_window_for_entity(sdk, shadow_goal)
+    assert win_shadow["cycleId"] == c_late, win_shadow
+
+
+def test_r1_f4_planning_cycles_excludes_operator_members(sdk):
+    cycle = sdk.create_entity(
+        "object", "Cycle F4", objectKind="product-strategy:planningCycle",
+        validFrom="2027-01-01", validTo="2027-03-31",
+    )["node"]["id"]
+    api = sdk.create_entity("object", "API F4", objectKind="dev:api")["node"]["id"]
+    db = sdk.create_entity("object", "DB F4", objectKind="dev:database")["node"]["id"]
+    dep_op_id = sdk.link_entities("dependsOn", api, db)["id"]
+    sdk.link_entities("hasPart", cycle, dep_op_id, operator=True)
+    win = effective_window_for_entity(sdk, dep_op_id)
+    assert win["cycleId"] is None, win
+
+
+def test_r1_f5_cascade_queries_use_index_scan_not_label_scan(sdk):
+    g = sdk._get_proj().g
+    w = sdk.create_entity("object", "W F5", objectKind="product-strategy:component")["node"]["id"]
+    p = sdk.create_entity("object", "P F5", objectKind="product-strategy:component")["node"]["id"]
+    sdk.link_entities("hasPart", w, p, operator=True)
+
+    for lbl in _CASCADE_OP_ANCHOR_LABELS:
+        if lbl not in ("Object", "Subject"):
+            continue
+        for ids in ([w], [w, p]):
+            q_children = (
+                f"MATCH (w:{lbl}) WHERE w.id IN $ids "
+                "AND coalesce(w.is_operator, false) = false "
+                "WITH w "
+                "MATCH (w)-[ri:INPUT]->(op:Point {is_operator: true})-[ro:IMPL]->(p) "
+                "WHERE ri.idx = 0 AND ro.idx > 0 "
+                "AND op.op_type = 'coherence' "
+                "AND coalesce(p.is_operator, false) = false "
+                "AND (op.label IN ['hasPart', 'decomposesInto'] OR op.semantics = 'hasPart') "
+                f"AND {_live_only('op.status')} "
+                "AND coalesce(op.outdated, false) = false "
+                "AND coalesce(op.isClosed, false) = false "
+                "RETURN DISTINCT w.id, p.id, op.direction"
+            )
+            plan_c = "\n".join(g.explain(q_children, params={"ids": ids}))
+            assert "Node By Index Scan" in plan_c, (lbl, ids, plan_c)
+            assert "Node By Label Scan" not in plan_c, (lbl, ids, plan_c)
+
+            q_parents = (
+                f"MATCH (p:{lbl}) WHERE p.id IN $ids "
+                "AND coalesce(p.is_operator, false) = false "
+                "WITH p "
+                "MATCH (w)-[ri:INPUT]->(op:Point {is_operator: true})-[ro:IMPL]->(p) "
+                "WHERE ri.idx = 0 AND ro.idx > 0 "
+                "AND op.op_type = 'coherence' "
+                "AND coalesce(w.is_operator, false) = false "
+                "AND (op.label IN ['hasPart', 'decomposesInto'] OR op.semantics = 'hasPart') "
+                f"AND {_live_only('op.status')} "
+                "AND coalesce(op.outdated, false) = false "
+                "AND coalesce(op.isClosed, false) = false "
+                "RETURN DISTINCT p.id, w.id, op.direction"
+            )
+            plan_p = "\n".join(g.explain(q_parents, params={"ids": ids}))
+            assert "Node By Index Scan" in plan_p, (lbl, ids, plan_p)
+            assert "Node By Label Scan" not in plan_p, (lbl, ids, plan_p)

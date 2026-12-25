@@ -1965,7 +1965,7 @@ async def post_relations_link(
                     res = _link_with_visibility(
                         sdk, visibility, "hasPart", from_id, to_id,
                         operator=True,
-                        label=req.label or "hasPart",
+                        label=req.label if (req.label is not None and str(req.label).strip()) else "hasPart",
                         direction=_req_direction,
                     )
                 elif op_mech == "coherence":

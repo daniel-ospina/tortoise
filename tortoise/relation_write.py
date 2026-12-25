@@ -398,6 +398,8 @@ class RelationEdge:
     #: one-fact-one-edge guard can recognise a pack verb whose meaning realises
     #: a capability even when its predicate is not the literal `realises`.
     meaning: str | None = None
+    semantics: str | None = None
+    direction_basis: str | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -897,6 +899,40 @@ def _direction_for(label: str | None, predicate: str,
         if ruled:
             return ruled
     return _DIRECTION_STATED
+
+
+def _operator_direction_and_semantics(
+    label: str | None,
+    predicate: str,
+    semantics: str | None = None,
+    declared: str | None = None,
+    declared_direction: str | None = None,
+) -> tuple[str, str | None, str]:
+    """Resolve ``(direction, canonical_semantics, direction_basis)`` for operator writes."""
+    from .pack_registry import SEMANTICS_DIRECTIONS, SEMANTICS_TRANSITION, SEMANTICS_VALUES
+
+    op_semantics: str | None = None
+    for candidate in (declared, label, predicate, semantics):
+        if not isinstance(candidate, str) or not candidate:
+            continue
+        try:
+            canon = SEMANTICS_TRANSITION.get(candidate, candidate)
+        except Exception:  # noqa: BLE001, RUF100
+            continue
+        if canon in SEMANTICS_VALUES:
+            op_semantics = canon
+            break
+    planned_dir = _direction_for(
+        label, predicate, semantics, declared, declared_direction
+    ) or "->"
+    sem_dir = SEMANTICS_DIRECTIONS.get(op_semantics) if op_semantics else None
+    if isinstance(declared_direction, str) and declared_direction:
+        dir_basis = "semantics" if sem_dir == declared_direction else "explicit"
+    elif sem_dir is not None and sem_dir == planned_dir:
+        dir_basis = "semantics"
+    else:
+        dir_basis = "default"
+    return planned_dir, op_semantics, dir_basis
 
 
 def _declared_orientation(predicate: str, src_kind: str | None,
@@ -2112,6 +2148,11 @@ def plan_relation_edges(
             if key in operator_at:
                 continue
             operator_at[key] = len(edges)
+            planned_dir, op_semantics, dir_basis = _operator_direction_and_semantics(
+                label, predicate, semantics,
+                _declared_meaning_for(predicate, registry),
+                _declared_direction_for(predicate, registry),
+            )
             edges.append(RelationEdge(
                 src_id=src_id, dst_id=dst_id, predicate=mechanism,
                 write_path=RELATION_OPERATOR, declared_by=None,
@@ -2119,10 +2160,9 @@ def plan_relation_edges(
                 label=label, src_name=src, dst_name=dst,
                 orientation=orientation, qualifier=qualifier,
                 meaning=_relation_meaning(predicate, semantics),
-                direction=_direction_for(
-                    label, predicate, semantics,
-                    _declared_meaning_for(predicate, registry),
-                    _declared_direction_for(predicate, registry)) or "->"))
+                direction=planned_dir,
+                semantics=op_semantics,
+                direction_basis=dir_basis))
             continue
         if mechanism in _DIRECT_MECHANISMS:
             # The operator-less half of the declared mechanism. The MEANING
@@ -2285,15 +2325,32 @@ def apply_relation_edges(
                     f"({', '.join(sorted(RELATION_QUALIFIER_REQUIRED))}) — "
                     f"refusing rather than guessing which field it qualifies")
             if edge.write_path == RELATION_OPERATOR:
+                from .sdk import TortoiseSDK
+
+                eff_sem = edge.semantics or edge.meaning
                 eff_dir = edge.direction or "->"
+                _sem_dir = TortoiseSDK._direction_from_semantics(eff_sem) if eff_sem else None
+                _use_semantics_dir = (
+                    edge.direction_basis == "semantics"
+                    or (
+                        edge.direction_basis is None
+                        and _sem_dir is not None
+                        and _sem_dir == eff_dir
+                    )
+                )
+                _op_dir_arg = (
+                    None
+                    if _use_semantics_dir or (edge.direction_basis == "default" and eff_dir == "->")
+                    else eff_dir
+                )
                 existing_op_id = (
                     sdk._find_live_binary_operator(
                         edge.predicate,
                         edge.src_id,
                         edge.dst_id,
                         label=edge.label,
-                        direction=eff_dir,
-                        semantics=edge.meaning,
+                        direction=_op_dir_arg,
+                        semantics=eff_sem,
                     )
                     if hasattr(sdk, "_find_live_binary_operator")
                     else None
@@ -2305,8 +2362,8 @@ def apply_relation_edges(
                     result = sdk._create_operator(
                         edge.predicate, edge.src_id, [edge.dst_id],
                         label=edge.label,
-                        direction=eff_dir,
-                        semantics=edge.meaning)
+                        direction=_op_dir_arg,
+                        semantics=eff_sem)
                     op_created = bool(isinstance(result, dict) and result.get("id"))
             elif edge.write_path == RELATION_DIRECT:
                 # ``direction`` is passed ONLY on this arm: ``link_entities``
