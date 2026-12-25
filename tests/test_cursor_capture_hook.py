@@ -10016,6 +10016,13 @@ def test_grok_companion_17368_shell_classifier_gaps(tmp_path, monkeypatch):
         ("xargs -a<(printf '%s\\n' ~/mywrap) env", None),
         ('P=~/mywrap; xargs -n1 -a<(echo $P) env', None),
         (f"xargs -a<(printf '%s\\n' {end}) env", None),
+        ('P=~/mywrap; exec 0<<< "$P"; xargs env', None),
+        ('P=~/mywrap; exec 0< <(printf \'%s\\n\' "$P"); xargs env', None),
+        ('P=~/mywrap; exec 0< <(printf \'%s\\n\' "$P"); xargs -I{} env {}', None),
+        ('P=~/mywrap; exec 0< <(printf \'%s\\n\' "$P"); xargs -a /dev/stdin env', None),
+        ('P=~/mywrap; exec 0< <(printf \'%s\\n\' "$P"); xargs sh < /dev/stdin', None),
+        ('P=~/mywrap; exec 0< <(printf \'%s\\n\' "$P"); xargs sh < /dev/fd/0', None),
+        ('P=~/mywrap; exec 3<<< "$P"; xargs env <&3', None),
         # 4. dynamic operands to wrappers / coproc / tar exec options
         ('P=~/mywrap; coproc "$P"', None),
         ('P=~/mywrap; systemd-run -- "$P"', None),

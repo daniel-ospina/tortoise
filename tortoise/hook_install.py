@@ -14775,6 +14775,17 @@ def _has_dynamic_shell_script_ref(
                                 "<", "<>", "<<<", "<<", "<<-",
                             ):
                                 _direct_feeds.append(_fd_map_af[_af_fd][1])
+                            elif (
+                                _af_fd in _fd_map_af
+                                and _fd_map_af[_af_fd][0] == "<&"
+                                and _fd_map_af[_af_fd][1].isdigit()
+                                and int(_fd_map_af[_af_fd][1]) in _persist_fd_af
+                            ):
+                                _direct_feeds.append(
+                                    _persist_fd_af[int(_fd_map_af[_af_fd][1])]
+                                )
+                            elif _af_fd in _persist_fd_af:
+                                _direct_feeds.append(_persist_fd_af[_af_fd])
                             elif _af_fd == 0 and 0 not in _fd_map_af and _pipe_stages_af:
                                 _append_pipe_feeds_af(
                                     _pipe_stages_af, _seg_af, _fd_map_af, _sep_af, _direct_feeds,
@@ -14788,6 +14799,18 @@ def _has_dynamic_shell_script_ref(
                         "<", "<>", "<<<", "<<", "<<-",
                     ):
                         _direct_feeds.append(_fd_map_af[0][1])
+                        _pf0 = _parse_fd_path(_fd_map_af[0][1])
+                        if _pf0 is not None and _pf0 in _persist_fd_af:
+                            _direct_feeds.append(_persist_fd_af[_pf0])
+                    elif (
+                        0 in _fd_map_af
+                        and _fd_map_af[0][0] == "<&"
+                        and _fd_map_af[0][1].isdigit()
+                        and int(_fd_map_af[0][1]) in _persist_fd_af
+                    ):
+                        _direct_feeds.append(_persist_fd_af[int(_fd_map_af[0][1])])
+                    elif 0 in _persist_fd_af and 0 not in _fd_map_af:
+                        _direct_feeds.append(_persist_fd_af[0])
                     elif 0 not in _fd_map_af and _pipe_stages_af:
                         _append_pipe_feeds_af(
                             _pipe_stages_af, _seg_af, _fd_map_af, _sep_af, _direct_feeds,
@@ -14840,6 +14863,9 @@ def _has_dynamic_shell_script_ref(
                         and _fd_map_af[_in_fd_af][0] in ("<", "<>")
                     ):
                         _direct_feeds.append(_fd_map_af[_in_fd_af][1])
+                        _pf_sh = _parse_fd_path(_fd_map_af[_in_fd_af][1])
+                        if _pf_sh is not None and _pf_sh in _persist_fd_af:
+                            _direct_feeds.append(_persist_fd_af[_pf_sh])
                     elif (
                         _is_rdr_af
                         and _in_fd_af is not None
@@ -14902,6 +14928,20 @@ def _has_dynamic_shell_script_ref(
                     and _fd_map_af[_in_fd_af][0] in ("<", "<>")
                 ):
                     _direct_feeds.append(_fd_map_af[_in_fd_af][1])
+                    _pf_src = _parse_fd_path(_fd_map_af[_in_fd_af][1])
+                    if _pf_src is not None and _pf_src in _persist_fd_af:
+                        _direct_feeds.append(_persist_fd_af[_pf_src])
+                elif (
+                    _is_rdr_af
+                    and _in_fd_af is not None
+                    and _in_fd_af in _fd_map_af
+                    and _fd_map_af[_in_fd_af][0] == "<&"
+                    and _fd_map_af[_in_fd_af][1].isdigit()
+                    and int(_fd_map_af[_in_fd_af][1]) in _persist_fd_af
+                ):
+                    _direct_feeds.append(
+                        _persist_fd_af[int(_fd_map_af[_in_fd_af][1])],
+                    )
                 elif (
                     _is_rdr_af
                     and _in_fd_af is not None
