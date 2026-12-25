@@ -76334,14 +76334,24 @@ class TortoiseSDK:
                 matched_hit = hit
                 break
         if matched_hit is None:
-            return False
-        hprops = matched_hit.get("properties") or {}
-        journal_id = (
-            hprops.get("id")
-            or hprops.get("eventId")
-            or matched_hit.get("value")
-            or id_val
-        )
+            _cf_u = _analytic_cache_apply_fence.get()
+            if (
+                label == "Event"
+                and isinstance(_cf_u, dict)
+                and str(_cf_u.get("event_id") or "") == str(id_val)
+            ):
+                hprops = {}
+                journal_id = id_val
+            else:
+                return False
+        else:
+            hprops = matched_hit.get("properties") or {}
+            journal_id = (
+                hprops.get("id")
+                or hprops.get("eventId")
+                or matched_hit.get("value")
+                or id_val
+            )
         from tortoise.projection import classify_entity_mutation_op
 
         sd_ws: list = []
@@ -76390,14 +76400,24 @@ class TortoiseSDK:
                 matched_hit = hit
                 break
         if matched_hit is None:
-            return False
-        hprops = matched_hit.get("properties") or {}
-        journal_id = (
-            hprops.get("id")
-            or hprops.get("eventId")
-            or matched_hit.get("value")
-            or id_val
-        )
+            _cf_u = _analytic_cache_apply_fence.get()
+            if (
+                label == "Event"
+                and isinstance(_cf_u, dict)
+                and str(_cf_u.get("event_id") or "") == str(id_val)
+            ):
+                hprops = {}
+                journal_id = id_val
+            else:
+                return False
+        else:
+            hprops = matched_hit.get("properties") or {}
+            journal_id = (
+                hprops.get("id")
+                or hprops.get("eventId")
+                or matched_hit.get("value")
+                or id_val
+            )
         sd_ws: list = []
         sd_rs: list = []
         sd_ok = self._journal_entity_mutation(
@@ -80368,6 +80388,15 @@ class TortoiseSDK:
                                 _ue_ro_vals = _ro_res.result_set[0]
                                 break
                         if not keys or not _ue_found:
+                            _cf_ue = _analytic_cache_apply_fence.get()
+                            if (
+                                keys
+                                and _sd_update_pre_emitted
+                                and label == "Event"
+                                and isinstance(_cf_ue, dict)
+                                and str(_cf_ue.get("event_id") or "") == str(id_val)
+                            ):
+                                _matched_labels.add(label)
                             continue
                         _matched_labels.add(label)
                         _ue_by_url = label == "Source" and _ue_match_prop == "url"
@@ -83870,7 +83899,14 @@ class TortoiseSDK:
                     rprops = prow.get("props")
                 else:
                     rid, reid, rstatus, rprops = prow[0], prow[1], prow[2], prow[3]
-                merged = dict(rprops) if isinstance(rprops, Mapping) else {}
+                if isinstance(rprops, str):
+                    try:
+                        _parsed_rp = _json.loads(rprops)
+                    except ValueError:
+                        _parsed_rp = {}
+                    merged = dict(_parsed_rp) if isinstance(_parsed_rp, Mapping) else {}
+                else:
+                    merged = dict(rprops) if isinstance(rprops, Mapping) else {}
                 if rid and not merged.get("id"):
                     merged["id"] = rid
                 if reid and not merged.get("eventId"):

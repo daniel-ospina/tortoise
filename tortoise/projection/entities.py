@@ -9421,10 +9421,38 @@ class _EntityHandlers:
             and not _is_real_source_url(container) and sk in _CONNECTOR_SOURCE_KINDS
             else None
         )
+        import sys as _sys_mcs_fence
+
+        _mcs_sdk = _sys_mcs_fence.modules.get("tortoise.sdk")
+        _mcs_fence = (
+            _mcs_sdk._analytic_cache_apply_fence.get()
+            if _mcs_sdk is not None and hasattr(_mcs_sdk, "_analytic_cache_apply_fence")
+            else None
+        )
+        _mcs_guard_sql = ""
+        _mcs_params: dict = {
+            "id": sid, "eid": eid, "fallback_id": fallback_id,
+            "container": container, "sk": sk,
+        }
+        if (
+            isinstance(_mcs_fence, dict)
+            and _mcs_fence.get("allow_same_id_repair")
+            and _mcs_fence.get("event_id") in ("", eid)
+        ):
+            from tortoise.connectors.analytic_base import _cypher_effective_event_source_revision
+            from tortoise.live import _terminal_excluded
+
+            _mcs_params["__frev"] = int(_mcs_fence.get("fencing_revision") or 0)
+            _mcs_guard_sql = (
+                f"AND {_cypher_effective_event_source_revision('e')} <= $__frev "
+                f"AND {_terminal_excluded('e.status')} "
+                "AND coalesce(e.supersededBy, '') = '' "
+            )
         self.g.query(
             "MATCH (old:Source)-[r:references]->(e:Event {eventId: $eid}) "
             "WHERE (old.id IS NULL OR old.id <> $id) "
-            "MATCH (s:Source {id: $id}) "
+            + _mcs_guard_sql
+            + "MATCH (s:Source {id: $id}) "
             "WITH old, r, s, 'skos:Source:' + coalesce(old.id, old.url) AS pinKey "
             "OPTIONAL MATCH (pin:Meta {key:pinKey}) "
             "WITH old, r, s, pin, size([(old)-[x]-(y) | x]) "
@@ -9447,8 +9475,7 @@ class _EntityHandlers:
             "    s.contentHash = CASE WHEN coalesce(s.contentHash, '') = '' "
             "        THEN coalesce(old.contentHash, '') ELSE s.contentHash END "
             "DELETE old",
-            params={"id": sid, "eid": eid, "fallback_id": fallback_id,
-                    "container": container, "sk": sk},
+            params=_mcs_params,
         )
         # (Source)-[:references]->(Object {id}) — only on explicit
         # sourceObjectId (github entity path; event.object is never an Object

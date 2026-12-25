@@ -6559,24 +6559,47 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
             finally:
                 sdk._scoped_pg_record = orig_scoped_pg_inner  # type: ignore[method-assign]
 
-            # seq=None + allow_same_id_repair=True generic error with matching pre-existing PG row -> "uncertain" (kills repair-id mutant!)
+            # 5) Interval race between ro_query and guarded mutation query (kills Cypher WHERE, timestamp CASE WHEN, and repair SET n += $extra mutants!).
+            proj_g = sdk._get_proj().g
+            raw_g = proj_g._g
+            orig_gq = raw_g.query
+
+            # seq=None + allow_same_id_repair=True generic error with EXACT matching PG row -> "uncertain" (kills repair-id mutant!)
+            r_rex = _dc_replace(
+                _make_reading(conn["id"], metric_key="m_r5_rex", indicator_slug="m_r5_rex", value_props=quantity_props(5, unit="people", quantity_exponent=0), payload_hash="hrep-exact", logical_source_key="synthetic_feed:r8_sdk"),
+                observed_at="2026-12-20T18:00:00Z",
+            )
+            with mock.patch("tortoise.connectors.analytic_base._ensure_indicator", return_value=ret_ind):
+                rex_id = str(feed.project_reading_event(reading=r_rex, snapshot_run_id="rex|sr=7", revision=7)["event_id"])
+            rex_exact_props = {
+                "snapshotCoordinate": r_rex.snapshot_key.coordinate(),
+                "sourceRevision": 7,
+                "observedAt": "2026-12-20T18:00:00Z",
+                "snapshotRunId": "rex|sr=7",
+                "payloadHash": "hrep-exact",
+                "quantityMinor": 5,
+                "quantityExponent": 0,
+                "unit": "people",
+            }
+            assert sdk._reconcile_ambiguous_pg_commit(
+                ORG_A, pg_graph, [(None, "e_rex", {"type": "EventRecorded"})],
+                orig_exc=RuntimeError("probe_parity"),
+                target_event_id=rex_id,
+                expected_event_props=rex_exact_props,
+            ) == "committed"
             orig_append_r4 = sdk._get_event_log().append
             orig_commit_r4 = flaky_tx.commit
             hooks_before_rep = len(applied_calls)
             j_before_rep = (events_dir / "events.jsonl").read_text(encoding="utf-8")
             sdk._get_event_log().append = lambda _ev: None  # force seq=None
-            flaky_tx.commit = lambda: (_ for _ in ()).throw(RuntimeError("lost_ack_repair_r4"))
+            flaky_tx.commit = lambda: (_ for _ in ()).throw(RuntimeError("lost_ack_repair_exact_r5"))
             try:
-                with pytest.raises(RuntimeError, match="lost_ack_repair_r4"):
+                with pytest.raises(RuntimeError, match="lost_ack_repair_exact_r5"):
                     sdk._fenced_create_event(
-                        "rts repair ambig", "measurement", _server_id=rts_id, aboutObject=ret_ind,
-                        fencing_coordinate=r_rts_18.snapshot_key.coordinate(), fencing_revision=12,
+                        "rex repair ambig", "measurement", _server_id=rex_id, aboutObject=ret_ind,
+                        fencing_coordinate=r_rex.snapshot_key.coordinate(), fencing_revision=7,
                         allow_same_id_repair=True,
-                        snapshotCoordinate=r_rts_18.snapshot_key.coordinate(),
-                        sourceRevision=7, lastVerifiedSourceRevision=12,
-                        observedAt="2026-12-20T18:00:00Z", lastVerifiedObservedAt="2026-12-20T20:00:00Z",
-                        snapshotRunId="rts|sr=7", payloadHash="hrts-15",
-                        quantityMinor=15, quantityExponent=0, unit="people",
+                        **rex_exact_props,
                     )
             finally:
                 sdk._get_event_log().append = orig_append_r4
@@ -6584,10 +6607,110 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
             assert len(applied_calls) == hooks_before_rep
             assert (events_dir / "events.jsonl").read_text(encoding="utf-8").count("FencedWriteAborted") == j_before_rep.count("FencedWriteAborted")
 
-            # 5) Interval race between ro_query and guarded mutation query (kills Cypher WHERE, timestamp CASE WHEN, and repair SET n += $extra mutants!).
-            proj_g = sdk._get_proj().g
-            raw_g = proj_g._g
-            orig_gq = raw_g.query
+            # Warning scrub WITHOUT SQLSTATE across all 5 paths (kills raw create/update/reconcile warning mutants!).
+            import logging as _log_r5
+
+            def _capture_sdk_warnings(fn):
+                msgs: list[str] = []
+
+                class _H(_log_r5.Handler):
+                    def emit(self, record):
+                        msgs.append(record.getMessage())
+
+                h = _H()
+                lg = _log_r5.getLogger("tortoise.sdk")
+                lg.addHandler(h)
+                try:
+                    fn()
+                finally:
+                    lg.removeHandler(h)
+                return msgs
+
+            orig_scoped_pg_r5 = sdk._scoped_pg_record
+            try:
+                class _BoomCurR5:
+                    def execute(self, *_a, **_kw):
+                        raise RuntimeError("DETAIL: secret_rec_nosql_r5")
+
+                @contextmanager
+                def _boom_scope_r5(_o):
+                    yield (None, _BoomCurR5())
+
+                sdk._scoped_pg_record = _boom_scope_r5  # type: ignore[method-assign]
+                w_rec = _capture_sdk_warnings(lambda: sdk._reconcile_ambiguous_pg_commit(
+                    ORG_A, pg_graph, [(99, "e1", {"type": "EventRecorded"})],
+                    orig_exc=RuntimeError("lost_ack"),
+                ))
+            finally:
+                sdk._scoped_pg_record = orig_scoped_pg_r5  # type: ignore[method-assign]
+            assert any("RuntimeError" in m for m in w_rec)
+            assert not any("secret_rec_nosql_r5" in m for m in w_rec)
+
+            def _with_commit_fn(commit_fn, call_fn):
+                prev_c = flaky_tx.commit
+                flaky_tx.commit = commit_fn
+                try:
+                    return _capture_sdk_warnings(call_fn)
+                finally:
+                    flaky_tx.commit = prev_c
+
+            def _raise_after_commit(msg: str):
+                def _fn():
+                    pg_tx.commit()
+                    raise RuntimeError(msg)
+                return _fn
+
+            def _raise_before_commit(msg: str):
+                def _fn():
+                    raise RuntimeError(msg)
+                return _fn
+
+            r_wc1 = _make_reading(conn["id"], metric_key="m_r5_wc1", indicator_slug="m_r5_wc1", value_props=quantity_props(1, unit="people", quantity_exponent=0), payload_hash="hwc1", logical_source_key="synthetic_feed:r8_sdk")
+            wc1_id = r_wc1.snapshot_key.event_id(1)
+            w_cc = _with_commit_fn(
+                _raise_after_commit("DETAIL: secret_create_comm_r5"),
+                lambda: sdk._fenced_create_event(
+                    "wc1", "measurement", _server_id=wc1_id, aboutObject=ret_ind,
+                    fencing_coordinate=r_wc1.snapshot_key.coordinate(), fencing_revision=1,
+                    snapshotCoordinate=r_wc1.snapshot_key.coordinate(), sourceRevision=1,
+                    snapshotRunId="wc1|sr=1", payloadHash="hwc1", quantityMinor=1, quantityExponent=0, unit="people",
+                ),
+            )
+            assert any("RuntimeError" in m for m in w_cc) and not any("secret_create_comm_r5" in m for m in w_cc)
+
+            r_wc2 = _make_reading(conn["id"], metric_key="m_r5_wc2", indicator_slug="m_r5_wc2", value_props=quantity_props(1, unit="people", quantity_exponent=0), payload_hash="hwc2", logical_source_key="synthetic_feed:r8_sdk")
+            wc2_id = r_wc2.snapshot_key.event_id(1)
+
+            def _call_wc2():
+                with pytest.raises(RuntimeError, match="secret_create_unc_r5"):
+                    sdk._fenced_create_event(
+                        "wc2", "measurement", _server_id=wc2_id, aboutObject=ret_ind,
+                        fencing_coordinate=r_wc2.snapshot_key.coordinate(), fencing_revision=1,
+                        snapshotCoordinate=r_wc2.snapshot_key.coordinate(), sourceRevision=1,
+                        snapshotRunId="wc2|sr=1", payloadHash="hwc2", quantityMinor=1, quantityExponent=0, unit="people",
+                    )
+
+            w_cu = _with_commit_fn(_raise_before_commit("DETAIL: secret_create_unc_r5"), _call_wc2)
+            assert any("RuntimeError" in m for m in w_cu) and not any("secret_create_unc_r5" in m for m in w_cu)
+
+            w_uc = _with_commit_fn(
+                _raise_after_commit("DETAIL: secret_update_comm_r5"),
+                lambda: sdk._fenced_update_event(
+                    wc1_id, fencing_coordinate=r_wc1.snapshot_key.coordinate(), fencing_revision=5,
+                    fencing_mode="strict_lt", lastVerifiedSourceRevision=5,
+                ),
+            )
+            assert any("RuntimeError" in m for m in w_uc) and not any("secret_update_comm_r5" in m for m in w_uc)
+
+            def _call_uu():
+                with pytest.raises(RuntimeError, match="secret_update_unc_r5"):
+                    sdk._fenced_update_event(
+                        wc1_id, fencing_coordinate=r_wc1.snapshot_key.coordinate(), fencing_revision=6,
+                        fencing_mode="strict_lt", lastVerifiedSourceRevision=6,
+                    )
+
+            w_uu = _with_commit_fn(_raise_before_commit("DETAIL: secret_update_unc_r5"), _call_uu)
+            assert any("RuntimeError" in m for m in w_uu) and not any("secret_update_unc_r5" in m for m in w_uu)
 
             def _run_between_read_and_write(ev_id: str, inject_cypher: str, fn):
                 fired = {"done": False}
@@ -6657,7 +6780,10 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                     orig_gq("MATCH (e:Event {id: $eid}) SET e.lastVerifiedSourceRevision = 12, e.lastVerifiedObservedAt = '2026-12-20T20:00:00Z'", params={"eid": rpe_id})
                 return orig_gq(cypher, *a, **kw)
 
-            with mock.patch.object(raw_g, "query", side_effect=_inject_before_extra):
+            proj_obj = sdk._get_proj()
+            with mock.patch.object(raw_g, "query", side_effect=_inject_before_extra), mock.patch.object(
+                proj_obj, "_materialize_connector_source", wraps=proj_obj._materialize_connector_source,
+            ) as spy_mcs:
                 sdk._fenced_create_event(
                     "rpe repair", "measurement", _server_id=rpe_id, aboutObject=ret_ind,
                     fencing_coordinate=r_rp_e.snapshot_key.coordinate(), fencing_revision=9,
@@ -6669,6 +6795,7 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                     quantityMinor=1, quantityExponent=0, unit="people",
                 )
             assert fired_rpe["done"] is True
+            assert spy_mcs.call_count == 0
             rpe_after = feed._event_props_by_id(rpe_id)
             assert rpe_after.get("lastVerifiedSourceRevision") == 12
             assert rpe_after.get("lastVerifiedObservedAt") == "2026-12-20T20:00:00Z"
@@ -6677,6 +6804,143 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                 params={"eid": rpe_id},
             ).result_set
             assert rpe_refs[0][0] >= 1
+
+            # 5b) R5: Hour-only ISO offset (+00 / +02) in _apply_update_to_cache AND projection timestamp CASE without rev bump!
+            r_hr = _make_reading(conn["id"], metric_key="m_r5_hr", indicator_slug="m_r5_hr", value_props=quantity_props(1, unit="people", quantity_exponent=0), payload_hash="hhr", logical_source_key="synthetic_feed:r8_sdk")
+            with mock.patch("tortoise.connectors.analytic_base._ensure_indicator", return_value=ret_ind):
+                hr_id = str(feed.project_reading_event(reading=r_hr, snapshot_run_id="hr|sr=1", revision=1)["event_id"])
+            _run_between_read_and_write(
+                hr_id,
+                "MATCH (e:Event {id: $eid}) SET e.lastVerifiedObservedAt = '2026-12-20T19:00:00+00'",
+                lambda: sdk._fenced_update_event(hr_id, fencing_coordinate=r_hr.snapshot_key.coordinate(), fencing_revision=10, fencing_mode="strict_lt", lastVerifiedSourceRevision=10, lastVerifiedObservedAt="2026-12-20T17:00:00Z"),
+            )
+            assert feed._event_props_by_id(hr_id).get("lastVerifiedObservedAt") == "2026-12-20T19:00:00+00"
+            r_hr2 = _make_reading(conn["id"], metric_key="m_r5_hr2", indicator_slug="m_r5_hr2", value_props=quantity_props(1, unit="people", quantity_exponent=0), payload_hash="hhr2", logical_source_key="synthetic_feed:r8_sdk")
+            with mock.patch("tortoise.connectors.analytic_base._ensure_indicator", return_value=ret_ind):
+                hr2_id = str(feed.project_reading_event(reading=r_hr2, snapshot_run_id="hr2|sr=1", revision=1)["event_id"])
+            _run_between_read_and_write(
+                hr2_id,
+                "MATCH (e:Event {id: $eid}) SET e.lastVerifiedObservedAt = '2026-12-20T18:00:00+02'",
+                lambda: sdk._fenced_update_event(hr2_id, fencing_coordinate=r_hr2.snapshot_key.coordinate(), fencing_revision=11, fencing_mode="strict_lt", lastVerifiedSourceRevision=11, lastVerifiedObservedAt="2026-12-20T17:00:00Z"),
+            )
+            assert feed._event_props_by_id(hr2_id).get("lastVerifiedObservedAt") == "2026-12-20T17:00:00Z"
+
+            r_ptc = _dc_replace(
+                _make_reading(conn["id"], metric_key="m_r5_ptc", indicator_slug="m_r5_ptc", value_props=quantity_props(1, unit="people", quantity_exponent=0), payload_hash="hptc", logical_source_key="synthetic_feed:r8_sdk"),
+                observed_at="2026-12-20T15:00:00Z",
+            )
+            with mock.patch("tortoise.connectors.analytic_base._ensure_indicator", return_value=ret_ind):
+                ptc_id = str(feed.project_reading_event(reading=r_ptc, snapshot_run_id="ptc|sr=7", revision=7)["event_id"])
+            fired_ptc = {"done": False}
+
+            def _inject_ts_only(cypher, *a, **kw):
+                if not fired_ptc["done"] and "MATCH (n:Event {id: $eid}) WHERE" in cypher and "$__frev" in cypher:
+                    fired_ptc["done"] = True
+                    orig_gq("MATCH (e:Event {id: $eid}) SET e.observedAt = '2026-12-20T19:00:00+00'", params={"eid": ptc_id})
+                return orig_gq(cypher, *a, **kw)
+
+            with mock.patch.object(raw_g, "query", side_effect=_inject_ts_only):
+                sdk._fenced_create_event(
+                    "ptc repair", "measurement", _server_id=ptc_id, aboutObject=ret_ind,
+                    fencing_coordinate=r_ptc.snapshot_key.coordinate(), fencing_revision=8,
+                    allow_same_id_repair=True,
+                    snapshotCoordinate=r_ptc.snapshot_key.coordinate(),
+                    sourceRevision=7, observedAt="2026-12-20T17:00:00Z",
+                    snapshotRunId="ptc|sr=7", payloadHash="hptc",
+                    quantityMinor=1, quantityExponent=0, unit="people",
+                )
+            assert fired_ptc["done"] is True
+            assert feed._event_props_by_id(ptc_id).get("observedAt") == "2026-12-20T19:00:00+00"
+
+            # 5c) R5 Code P1 #1: Provenance link AND sweep races AFTER both property writes succeed (kills edges.py and entities.py:9424 independently!).
+            for _tag, _peer_url, _trigger_sub in (
+                ("link", "https://peer-rev12a.example.test/snap/12", "MERGE (s)-[r:references]->(e)"),
+                ("sweep", "https://peer-rev12b.example.test/snap/12", "DELETE r"),
+            ):
+                _r_pv = _dc_replace(
+                    _make_reading(conn["id"], metric_key=f"m_r5_pv_{_tag}", indicator_slug=f"m_r5_pv_{_tag}", value_props=quantity_props(1, unit="people", quantity_exponent=0), payload_hash=f"hpv-{_tag}", logical_source_key="synthetic_feed:r8_sdk"),
+                    observed_at="2026-12-20T15:00:00Z",
+                )
+                with mock.patch("tortoise.connectors.analytic_base._ensure_indicator", return_value=ret_ind):
+                    _pv_id = str(feed.project_reading_event(reading=_r_pv, snapshot_run_id=f"pv{_tag}|sr=7", revision=7)["event_id"])
+                _old_url = f"https://old-rev9-{_tag}.example.test/snap/9"
+                _fired_pv = {"done": False}
+
+                def _inject_prov_race(cypher, *a, _tr=_trigger_sub, _pid=_pv_id, _purl=_peer_url, _fr=_fired_pv, **kw):
+                    _p_arg = kw.get("params") if "params" in kw else (a[0] if a else {})
+                    if not _fr["done"] and _tr in cypher and isinstance(_p_arg, dict) and _p_arg.get("eid") == _pid:
+                        _fr["done"] = True
+                        orig_gq("MATCH (e:Event {id: $eid}) SET e.lastVerifiedSourceRevision = 12", params={"eid": _pid})
+                        orig_gq("MERGE (ps:Source {url: $u}) ON CREATE SET ps.id = $u, ps.sourceKind = 'analytic_feed'", params={"u": _purl})
+                        orig_gq("MATCH (ps:Source {url: $u}), (e:Event {eventId: $eid}) MERGE (ps)-[:references]->(e)", params={"u": _purl, "eid": _pid})
+                    return orig_gq(cypher, *a, **kw)
+
+                with mock.patch.object(raw_g, "query", side_effect=_inject_prov_race):
+                    sdk._fenced_create_event(
+                        f"pv repair {_tag}", "measurement", _server_id=_pv_id, aboutObject=ret_ind,
+                        fencing_coordinate=_r_pv.snapshot_key.coordinate(), fencing_revision=9,
+                        allow_same_id_repair=True,
+                        snapshotCoordinate=_r_pv.snapshot_key.coordinate(),
+                        sourceRevision=7, sourceUrl=_old_url, sourceKind="synthetic_feed",
+                        observedAt="2026-12-20T16:00:00Z",
+                        snapshotRunId=f"pv{_tag}|sr=7", payloadHash=f"hpv-{_tag}",
+                        quantityMinor=1, quantityExponent=0, unit="people",
+                    )
+                assert _fired_pv["done"] is True
+                _pv_urls = [
+                    r[0] for r in proj_g.ro_query(
+                        "MATCH (s:Source)-[:references]->(e:Event {id: $eid}) RETURN s.url",
+                        params={"eid": _pv_id},
+                    ).result_set
+                ]
+                assert _peer_url in _pv_urls
+                if _tag == "link":
+                    assert _old_url not in _pv_urls
+
+            # 5d) R5 Code P1 #2: PG-only committed Event retry (same-content repair AND changed-content supersede)!
+            _r_pgo_same = _make_reading(conn["id"], metric_key="m_r5_pgo_same", indicator_slug="m_r5_pgo_same", value_props=quantity_props(11, unit="people", quantity_exponent=0), payload_hash="hpgo-same", logical_source_key="synthetic_feed:r8_sdk")
+            with mock.patch("tortoise.connectors.analytic_base._ensure_indicator", return_value=ret_ind):
+                _pgo_s_id = str(feed.project_reading_event(reading=_r_pgo_same, snapshot_run_id="pgos|sr=1", revision=1)["event_id"])
+            orig_gq("MATCH (e:Event {id: $eid}) DETACH DELETE e", params={"eid": _pgo_s_id})
+            assert feed._event_props_by_id(_pgo_s_id) is None
+            with mock.patch("tortoise.connectors.analytic_base._ensure_indicator", return_value=ret_ind):
+                _pgo_s_retry = feed.project_reading_event(reading=_r_pgo_same, snapshot_run_id="pgos|sr=1", revision=1)
+            assert _pgo_s_retry["event_id"] == _pgo_s_id and _pgo_s_retry["created"] is False
+            assert feed._event_props_by_id(_pgo_s_id) is not None
+            assert proj_g.ro_query("MATCH (:Source)-[:references]->(e:Event {id: $eid}) RETURN count(*)", params={"eid": _pgo_s_id}).result_set[0][0] >= 1
+            assert proj_g.ro_query("MATCH (e:Event {id: $eid})-[:aboutObject]->(:Object) RETURN count(*)", params={"eid": _pgo_s_id}).result_set[0][0] >= 1
+
+            _r_pgo_sup = _make_reading(conn["id"], metric_key="m_r5_pgo_sup", indicator_slug="m_r5_pgo_sup", value_props=quantity_props(11, unit="people", quantity_exponent=0), payload_hash="hpgo-sup1", logical_source_key="synthetic_feed:r8_sdk")
+            with mock.patch("tortoise.connectors.analytic_base._ensure_indicator", return_value=ret_ind):
+                _pgo_sup1 = str(feed.project_reading_event(reading=_r_pgo_sup, snapshot_run_id="pgop|sr=1", revision=1)["event_id"])
+            orig_gq("MATCH (e:Event {id: $eid}) DETACH DELETE e", params={"eid": _pgo_sup1})
+            assert feed._event_props_by_id(_pgo_sup1) is None
+            _r_pgo_sup2 = _dc_replace(_r_pgo_sup, value_props=quantity_props(22, unit="people", quantity_exponent=0), payload_hash="hpgo-sup2")
+            with mock.patch("tortoise.connectors.analytic_base._ensure_indicator", return_value=ret_ind):
+                _pgo_sup2_res = feed.project_reading_event(reading=_r_pgo_sup2, snapshot_run_id="pgop|sr=2", revision=2)
+            assert _pgo_sup2_res["created"] is True and _pgo_sup2_res["event_id"] != _pgo_sup1
+            _old_pgo_dur = feed._event_props_durable_by_id(_pgo_sup1, coordinate=_r_pgo_sup.snapshot_key.coordinate())
+            assert _old_pgo_dur is not None and not feed._is_event_live(_old_pgo_dur)
+
+            # 5e) R5 Code P2 #1: Legacy revisionless live reading missing :Source edge repaired cleanly with new|sr=9 (no self-conflict!).
+            _r_leg = _make_reading(conn["id"], metric_key="m_r5_leg", indicator_slug="m_r5_leg", value_props=quantity_props(33, unit="people", quantity_exponent=0), payload_hash="hleg-33", logical_source_key="synthetic_feed:r8_sdk")
+            _leg_id = _r_leg.snapshot_key.event_id(1)
+            with rw._use_analytic_tx_conn(flaky_tx, ORG_A, pg_graph):
+                sdk._create_event(
+                    "legacy revless", "measurement", _server_id=_leg_id, aboutObject=ret_ind,
+                    snapshotCoordinate=_r_leg.snapshot_key.coordinate(), snapshotRunId="legacy_no_sr",
+                    payloadHash="hleg-33", definitionVersion=_r_leg.definition_version,
+                    admissionScope=_r_leg.admission_scope, revision=1, observedAt="2026-12-20T14:00:00Z",
+                    quantityMinor=33, quantityExponent=0, unit="people",
+                )
+            flaky_tx.commit()
+            with mock.patch("tortoise.connectors.analytic_base._ensure_indicator", return_value=ret_ind):
+                _leg_rep = feed.project_reading_event(reading=_r_leg, snapshot_run_id="new|sr=9", revision=9)
+            assert _leg_rep["event_id"] == _leg_id and _leg_rep["created"] is False
+            _leg_after = feed._event_props_by_id(_leg_id)
+            assert _leg_after.get("sourceRevision") == 9
+            assert _leg_after.get("lastVerifiedSourceRevision") == 9
+            assert proj_g.ro_query("MATCH (:Source)-[:references]->(e:Event {id: $eid}) RETURN count(*)", params={"eid": _leg_id}).result_set[0][0] >= 1
 
             # Cypher edge-case assertions: trailing non-digits in fractional seconds -> None; non-string snapshotRunId=42 -> 0.
             from tortoise.connectors.analytic_base import (
@@ -6702,16 +6966,25 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
             )
             with mock.patch("tortoise.connectors.analytic_base._ensure_indicator", return_value=ret_ind):
                 ind_id = str(feed.project_reading_event(reading=r_ts_ind, snapshot_run_id="ind|sr=7", revision=7)["event_id"])
-            sdk._fenced_create_event(
-                "ind direct older ts", "measurement", _server_id=ind_id, aboutObject=ret_ind,
-                fencing_coordinate=r_ts_ind.snapshot_key.coordinate(), fencing_revision=8,
-                allow_same_id_repair=True,
-                snapshotCoordinate=r_ts_ind.snapshot_key.coordinate(),
-                sourceRevision=7, lastVerifiedSourceRevision=8,
-                observedAt="2026-12-20T17:00:00Z", lastVerifiedObservedAt="2026-12-20T17:00:00Z",
-                snapshotRunId="ind|sr=7", payloadHash="hind-5",
-                quantityMinor=5, quantityExponent=0, unit="people",
-            )
+            captured_sdk_obs: list[str | None] = []
+            orig_sdk_ce = sdk._create_event
+
+            def _spy_sdk_ce(*a, **kw):
+                captured_sdk_obs.append(kw.get("observedAt"))
+                return orig_sdk_ce(*a, **kw)
+
+            with mock.patch.object(sdk, "_create_event", side_effect=_spy_sdk_ce):
+                sdk._fenced_create_event(
+                    "ind direct older ts", "measurement", _server_id=ind_id, aboutObject=ret_ind,
+                    fencing_coordinate=r_ts_ind.snapshot_key.coordinate(), fencing_revision=8,
+                    allow_same_id_repair=True,
+                    snapshotCoordinate=r_ts_ind.snapshot_key.coordinate(),
+                    sourceRevision=7, lastVerifiedSourceRevision=8,
+                    observedAt="2026-12-20T17:00:00Z", lastVerifiedObservedAt="2026-12-20T17:00:00Z",
+                    snapshotRunId="ind|sr=7", payloadHash="hind-5",
+                    quantityMinor=5, quantityExponent=0, unit="people",
+                )
+            assert captured_sdk_obs == ["2026-12-20T18:00:00Z"]
             assert feed._event_props_by_id(ind_id).get("observedAt") == "2026-12-20T18:00:00Z"
             sdk._get_proj().g.query("MATCH (:Source)-[rel:references]->(e:Event {id: $eid}) DELETE rel", params={"eid": ind_id})
             captured_rep_obs: list[str] = []

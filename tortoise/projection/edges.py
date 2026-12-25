@@ -3671,11 +3671,38 @@ class _EdgeHandlers:
         NOTE: on the repair path use :meth:`link_source_to_legacy_event` instead — the
         Source there is deliberately NOT the version the Event was read from.
         """
-        self.g.query(
-            "MATCH (s:Source {url: $url}), (e:Event {eventId: $eid}) "
-            "MERGE (s)-[r:references]->(e) " + _DERIVATION_ANCHOR_SET,
-            params={"url": source_key, "eid": event_id},
+        import sys as _sys_edge_fence
+
+        _sdk_mod = _sys_edge_fence.modules.get("tortoise.sdk")
+        _repair_fence = (
+            _sdk_mod._analytic_cache_apply_fence.get()
+            if _sdk_mod is not None and hasattr(_sdk_mod, "_analytic_cache_apply_fence")
+            else None
         )
+        _is_guarded_repair = bool(
+            isinstance(_repair_fence, dict)
+            and _repair_fence.get("allow_same_id_repair")
+            and _repair_fence.get("event_id") in ("", event_id)
+        )
+        if _is_guarded_repair:
+            from tortoise.connectors.analytic_base import _cypher_effective_event_source_revision
+            from tortoise.live import _terminal_excluded
+
+            _rf_rev = int(_repair_fence.get("fencing_revision") or 0)
+            self.g.query(
+                "MATCH (s:Source {url: $url}), (e:Event {eventId: $eid}) "
+                f"WHERE {_cypher_effective_event_source_revision('e')} <= $__frev "
+                f"AND {_terminal_excluded('e.status')} "
+                "AND coalesce(e.supersededBy, '') = '' "
+                "MERGE (s)-[r:references]->(e) " + _DERIVATION_ANCHOR_SET,
+                params={"url": source_key, "eid": event_id, "__frev": _rf_rev},
+            )
+        else:
+            self.g.query(
+                "MATCH (s:Source {url: $url}), (e:Event {eventId: $eid}) "
+                "MERGE (s)-[r:references]->(e) " + _DERIVATION_ANCHOR_SET,
+                params={"url": source_key, "eid": event_id},
+            )
 
     def link_source_to_legacy_event(self, source_key: str, event_id: str) -> None:
         """Repair-link a LEGACY ``Event`` to its ``Source``, anchoring the version

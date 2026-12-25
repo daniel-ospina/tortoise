@@ -330,20 +330,36 @@ def _cypher_iso_utc_us_expr(prop: str) -> str:
                                                                             "_tzh", "coalesce(toInteger(substring(_tzb, 0, 2)), -1)",
                                                                             _cypher_let(
                                                                                 "_tzms",
-                                                                                "CASE WHEN substring(_tzb, 2, 1) = ':' "
-                                                                                "THEN substring(_tzb, 3, 2) ELSE substring(_tzb, 2, 2) END",
+                                                                                "CASE WHEN size(_tzb) = 2 THEN '00' "
+                                                                                "WHEN size(_tzb) IN [5, 8] AND substring(_tzb, 2, 1) = ':' "
+                                                                                "THEN substring(_tzb, 3, 2) "
+                                                                                "WHEN size(_tzb) IN [4, 6] THEN substring(_tzb, 2, 2) "
+                                                                                "ELSE '' END",
                                                                                 _cypher_let(
                                                                                     "_tzm", "coalesce(toInteger(_tzms), -1)",
                                                                                     _cypher_let(
-                                                                                        "_tzo",
-                                                                                        "CASE WHEN _tzp = '' OR _tzp IN ['Z','z'] THEN 0 "
-                                                                                        "WHEN (_tzs IN ['+','-']) "
-                                                                                        "AND ((size(_tzb) = 5 AND substring(_tzb, 2, 1) = ':') OR size(_tzb) = 4) "
-                                                                                        "AND _tzh >= 0 AND _tzh <= 23 AND _tzm >= 0 AND _tzm <= 59 "
-                                                                                        "AND toString(100 + _tzh) = '1' + substring(_tzb, 0, 2) "
-                                                                                        "AND toString(100 + _tzm) = '1' + _tzms "
-                                                                                        "THEN (CASE WHEN _tzs = '-' THEN -1 ELSE 1 END) * (_tzh * 3600 + _tzm * 60) "
-                                                                                        "ELSE NULL END",
+                                                                                        "_tzss",
+                                                                                        "CASE WHEN size(_tzb) = 8 AND substring(_tzb, 2, 1) = ':' AND substring(_tzb, 5, 1) = ':' "
+                                                                                        "THEN substring(_tzb, 6, 2) "
+                                                                                        "WHEN size(_tzb) = 6 THEN substring(_tzb, 4, 2) "
+                                                                                        "ELSE '00' END",
+                                                                                        _cypher_let(
+                                                                                            "_tzsec", "coalesce(toInteger(_tzss), -1)",
+                                                                                            _cypher_let(
+                                                                                                "_tzo",
+                                                                                                "CASE WHEN _tzp = '' OR _tzp IN ['Z','z'] THEN 0 "
+                                                                                                "WHEN (_tzs IN ['+','-']) "
+                                                                                                "AND (size(_tzb) = 2 "
+                                                                                                "OR (size(_tzb) = 4) "
+                                                                                                "OR (size(_tzb) = 5 AND substring(_tzb, 2, 1) = ':') "
+                                                                                                "OR (size(_tzb) = 6) "
+                                                                                                "OR (size(_tzb) = 8 AND substring(_tzb, 2, 1) = ':' AND substring(_tzb, 5, 1) = ':')) "
+                                                                                                "AND _tzh >= 0 AND _tzh <= 23 AND _tzm >= 0 AND _tzm <= 59 AND _tzsec >= 0 AND _tzsec <= 59 "
+                                                                                                "AND toString(100 + _tzh) = '1' + substring(_tzb, 0, 2) "
+                                                                                                "AND toString(100 + _tzm) = '1' + _tzms "
+                                                                                                "AND toString(100 + _tzsec) = '1' + _tzss "
+                                                                                                "THEN (CASE WHEN _tzs = '-' THEN -1 ELSE 1 END) * (_tzh * 3600 + _tzm * 60 + _tzsec) "
+                                                                                                "ELSE NULL END",
                                                                                         _cypher_let(
                                                                                             "_lp", "((_y % 4 = 0 AND _y % 100 <> 0) OR _y % 400 = 0)",
                                                                                             _cypher_let(
@@ -379,6 +395,8 @@ def _cypher_iso_utc_us_expr(prop: str) -> str:
                                                                                                                             "AND (NOT _hs OR (size(_tl) >= 3 AND toString(100 + _ss) = '1' + substring(_tl, 1, 2))) "
                                                                                                                             "THEN ((_days * 86400 + _hh * 3600 + _mi * 60 + _ss - _tzo) * 1000000 + _us) "
                                                                                                                             "ELSE NULL END",
+                                                                                                                                ),
+                                                                                                                            ),
                                                                                                                         ),
                                                                                                                     ),
                                                                                                                 ),
@@ -2221,6 +2239,23 @@ class AnalyticFeedConnector:
             params={"coord": coordinate},
         ).result_set
         live_list = [dict(r[0]) for r in rows if r and isinstance(r[0], Mapping)]
+        if hasattr(self.sdk, "_analytic_coord_events_snapshot"):
+            by_id_live = {
+                str(p.get("id") or p.get("eventId") or ""): p
+                for p in live_list
+                if p.get("id") or p.get("eventId")
+            }
+            for ev in self.sdk._analytic_coord_events_snapshot(coordinate):
+                ev_id = str(ev.get("id") or ev.get("eventId") or "")
+                if not ev_id:
+                    continue
+                if not self._is_event_live(ev):
+                    by_id_live.pop(ev_id, None)
+                else:
+                    d = dict(ev)
+                    d.setdefault("id", ev_id)
+                    by_id_live[ev_id] = d
+            live_list = list(by_id_live.values())
         if not live_list:
             return None
         if len(live_list) == 1:
@@ -2336,6 +2371,23 @@ class AnalyticFeedConnector:
             return dict(rows[0][0])
         return None
 
+    def _event_props_durable_by_id(
+        self, event_id: str, *, coordinate: str = "",
+    ) -> dict[str, Any] | None:
+        local = self._event_props_by_id(event_id)
+        if local is not None:
+            return local
+        if hasattr(self.sdk, "_analytic_coord_events_snapshot"):
+            for ev in self.sdk._analytic_coord_events_snapshot(
+                coordinate, extra_event_ids=(event_id,),
+            ):
+                ev_id = str(ev.get("id") or ev.get("eventId") or "")
+                if ev_id == str(event_id):
+                    d = dict(ev)
+                    d.setdefault("id", ev_id)
+                    return d
+        return None
+
     @staticmethod
     def _is_event_live(props: Mapping[str, Any]) -> bool:
         st = props.get("status")
@@ -2440,15 +2492,15 @@ class AnalyticFeedConnector:
     def _retire_predecessor_reading(
         self, old_event_id: str, new_event_id: str,
     ) -> None:
-        old_props = self._event_props_by_id(old_event_id)
+        new_props = self._event_props_durable_by_id(new_event_id)
+        coord = str((new_props or {}).get("snapshotCoordinate") or "")
+        old_props = self._event_props_durable_by_id(old_event_id, coordinate=coord)
         old_sr = _effective_event_source_revision(old_props) if old_props is not None else 0
-        new_props = self._event_props_by_id(new_event_id)
         fencing_rev = _effective_event_source_revision(new_props) if new_props is not None else 0
         if old_sr > 0 and fencing_rev <= old_sr:
             raise StaleSourceRevisionError(
                 f"stale_predecessor_retire:{fencing_rev}<={old_sr}:{old_event_id}"
             )
-        coord = str((new_props or {}).get("snapshotCoordinate") or "")
         if fencing_rev > 0 and coord:
             self._fenced_update_event(
                 old_event_id,
@@ -2508,6 +2560,7 @@ class AnalyticFeedConnector:
         indicator_id: str,
         event_id_override: str | None = None,
         fencing_revision_override: int | None = None,
+        extra_props: Mapping[str, Any] | None = None,
     ) -> str:
         """Mint the ``:Event`` for one reading revision and verify all writes."""
         _validate_reading_value_props(reading.value_props)
@@ -2559,7 +2612,7 @@ class AnalyticFeedConnector:
             props["sourceRevision"] = stored_sr
         if supersedes_event_id:
             props["supersedesEventId"] = supersedes_event_id
-        props = {**dict(reading.value_props), **props}
+        props = {**dict(reading.value_props), **(dict(extra_props) if extra_props else {}), **props}
 
         ws: list[Any] = []
         rs: list[Any] = []
@@ -2706,6 +2759,23 @@ class AnalyticFeedConnector:
                     inc_obs_dt = self._parse_iso_utc_opt(reading.observed_at)
                     if ex_obs_dt is not None and (inc_obs_dt is None or ex_obs_dt > inc_obs_dt):
                         repair_reading = replace(reading, observed_at=str(ex_obs_raw))
+                    repair_extra: dict[str, Any] = {}
+                    origin_run_sr = self._fencing_revision_for_run(
+                        str(existing.get("snapshotRunId") or snapshot_run_id)
+                    )
+                    if incoming_sr > 0 and incoming_sr > existing_sr and origin_run_sr <= 0:
+                        repair_extra["lastVerifiedSourceRevision"] = incoming_sr
+                        _obs_cands: list[tuple[datetime, str]] = []
+                        for _raw_obs in (
+                            existing.get("observedAt"),
+                            existing.get("lastVerifiedObservedAt"),
+                            reading.observed_at,
+                        ):
+                            _dt_obs = self._parse_iso_utc_opt(_raw_obs)
+                            if _dt_obs is not None and isinstance(_raw_obs, str):
+                                _obs_cands.append((_dt_obs, _raw_obs))
+                        if _obs_cands:
+                            repair_extra["lastVerifiedObservedAt"] = max(_obs_cands, key=lambda pair: pair[0])[1]
                     repaired = self._create_reading_event(
                         reading=repair_reading,
                         snapshot_run_id=str(existing.get("snapshotRunId") or snapshot_run_id),
@@ -2714,6 +2784,7 @@ class AnalyticFeedConnector:
                         indicator_id=indicator_id,
                         event_id_override=old_event_id,
                         fencing_revision_override=repair_fencing_rev,
+                        extra_props=repair_extra or None,
                     )
                     if not repaired:
                         return {
@@ -2724,6 +2795,8 @@ class AnalyticFeedConnector:
                             "created": False,
                             "tombstoned": True,
                         }
+                    repaired_props = self._event_props_durable_by_id(old_event_id, coordinate=coord)
+                    existing_sr = max(existing_sr, _effective_event_source_revision(repaired_props))
                 elif not has_about:
                     _repair_about_object_edge(
                         self.sdk, event_id=old_event_id, indicator_id=indicator_id)
@@ -2826,7 +2899,9 @@ class AnalyticFeedConnector:
                     "tombstoned": True,
                 }
 
-        old_props = self._event_props_by_id(old_event_id)
+        old_props = self._event_props_durable_by_id(
+            old_event_id, coordinate=reading.snapshot_key.coordinate(),
+        )
         if old_props is None:
             raise LookupError(f"reading {old_event_id!r} does not exist")
         if not self._is_event_live(old_props):
@@ -2857,6 +2932,8 @@ class AnalyticFeedConnector:
             )
 
         indicator_id = self._indicator_of(old_event_id)
+        if indicator_id is None and self._event_props_by_id(old_event_id) is None:
+            indicator_id = _ensure_indicator(self.sdk, self._reading_to_spec(reading))
         if indicator_id is None:
             raise LookupError(
                 f"reading {old_event_id!r} is not wired to an indicator, so it "
