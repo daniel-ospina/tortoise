@@ -810,8 +810,9 @@ def test_a_REFUSED_serves_does_not_take_its_inverse_with_it():
     inverse = {"src": "billing", "dst": "ops", "predicate": "dependsOn"}
     for order in ([inverse, refused_serves], [refused_serves, inverse]):
         edges, drops = plan_relation_edges(list(order), idx)
-        assert [e.predicate for e in edges] == ["dependsOn"], [
-            (e.predicate, e.src_name, e.dst_name) for e in edges]
+        assert [(e.predicate, e.label, e.write_path, e.direction) for e in edges] == [
+            ("coherence", "dependsOn", RELATION_OPERATOR, "<-")
+        ], [(e.predicate, e.label, e.write_path, e.direction, e.src_name, e.dst_name) for e in edges]
         assert len(drops) == 1, [d.reason for d in drops]
         assert "INVERSE SPELLING" not in drops[0].reason, drops[0].reason
         # The one refusal is the `serves`'s own, and it names the qualifier.
@@ -867,8 +868,10 @@ def test_a_RE_PREDICATED_or_FOLDED_serves_still_suppresses_its_inverse():
     edges, drops = plan_relation_edges(
         [{"src": "epic", "dst": "issue", "predicate": "hasPart"}, inverse],
         idx)
-    assert [e.predicate for e in edges] == ["hasPart", "dependsOn"], [
-        (e.predicate, e.stated_predicate) for e in edges]
+    assert [(e.predicate, e.label, e.stated_predicate) for e in edges] == [
+        ("hasPart", None, "hasPart"),
+        ("coherence", "dependsOn", "dependsOn"),
+    ], [(e.predicate, e.label, e.stated_predicate) for e in edges]
     assert not drops, [d.reason for d in drops]
 
 
@@ -887,7 +890,9 @@ def test_dependson_still_writes_a_prerequisite_and_says_so():
     edges, drops = plan_relation_edges(
         [{"src": "deploy", "dst": "build", "predicate": "dependsOn"}], idx)
     assert not drops, [d.reason for d in drops]
-    assert [e.predicate for e in edges] == ["dependsOn"]
+    assert [(e.predicate, e.label, e.write_path, e.direction) for e in edges] == [
+        ("coherence", "dependsOn", RELATION_OPERATOR, "<-")
+    ]
 
     gloss = SEMANTICS_DESCRIPTIONS["dependsOn"]
     assert "PREREQUISITE" in gloss, gloss

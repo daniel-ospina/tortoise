@@ -1977,6 +1977,67 @@ def direction_flows(value: str | None) -> tuple[bool, bool]:
     return (canonical in ("->", "<->"), canonical in ("<-", "<->"))
 
 
+def is_neutral_direction(value: object) -> bool:
+    """True when a stored direction token denotes the neutral ``'-'`` state.
+
+    Strips surrounding whitespace so padded stored tokens (e.g. ``' - '``)
+    match ``'-'``, while non-string values fall back to non-neutral (matching
+    ``canonical_direction`` / ``direction_flows``).
+    """
+    if not isinstance(value, str):
+        return False
+    return canonical_direction(value.strip()) == "-"
+
+
+def canonical_operator_semantics(value: object) -> str | None:
+    """Canonical Layer-2 semantics word from a stored/requested value, or ``None``.
+
+    Only non-empty strings that resolve (after stripping whitespace and applying
+    ``SEMANTICS_TRANSITION``) into ``SEMANTICS_VALUES`` return a canonical word.
+    Non-string values, empty/whitespace-only strings, and unknown strings return
+    ``None``.
+    """
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    from tortoise.pack_registry import SEMANTICS_TRANSITION, SEMANTICS_VALUES
+
+    canon = SEMANTICS_TRANSITION.get(cleaned, cleaned)
+    return canon if canon in SEMANTICS_VALUES else None
+
+
+def operator_semantics_matches(
+    stored_semantics: object,
+    *,
+    wanted: str | None,
+    stored_label: object = None,
+    fallback_labels: frozenset[str] | set[str] | tuple[str, ...] = (),
+) -> bool:
+    """Single source of truth for matching a stored operator's semantics/label.
+
+    Precedence:
+    1. Absent ``stored_semantics`` (``None`` or ``""``): legacy fallback —
+       matches when ``wanted is None``, or when ``stored_label`` is in
+       ``fallback_labels``.
+    2. Present ``stored_semantics`` (any other value, including padded strings,
+       whitespace-only strings, unknown strings, and malformed non-strings like
+       ``42``): NEVER falls back to ``stored_label``; matches iff
+       ``canonical_operator_semantics(stored_semantics)`` equals
+       ``canonical_operator_semantics(wanted)`` (both non-``None``).
+    """
+    if stored_semantics is None or stored_semantics == "":
+        if wanted is None:
+            return True
+        return isinstance(stored_label, str) and stored_label in fallback_labels
+    wanted_canon = canonical_operator_semantics(wanted)
+    if wanted_canon is None:
+        return False
+    stored_canon = canonical_operator_semantics(stored_semantics)
+    return stored_canon is not None and stored_canon == wanted_canon
+
+
 def is_default_direction(value: str | None) -> bool:
     """True when ``value`` does not DIFFERENTIATE from the mutual default.
 

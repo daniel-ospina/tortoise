@@ -32085,6 +32085,7 @@ class TortoiseSDK:
         "REFUTES": "refutes",
         "MUTUALLYEXCLUSIVE": "mutuallyExclusive",
         "SERVES": "serves",
+        "DEPENDSON": "dependsOn",
     }
 
     @classmethod
@@ -32097,13 +32098,20 @@ class TortoiseSDK:
         rel = str(relation or "").strip()
         if not rel:
             return False
-        upper = rel.upper()
+        canonical = rel
+        try:
+            from tortoise.relation_guards import canonical_predicate
+
+            canonical = canonical_predicate(rel) or rel
+        except Exception:  # noqa: BLE001, RUF100
+            canonical = rel
+        upper = canonical.upper()
         if upper == "COHERENCE" or upper in cls._EPISTEMIC_RELATION_MEANINGS:
             return True
         try:
             from tortoise.relation_guards import PLAN_WRITABLE, declared_write_plan
 
-            plan = declared_write_plan(rel)
+            plan = declared_write_plan(canonical)
         except Exception:  # noqa: BLE001, RUF100
             return False
         if not plan or plan.get("state") != PLAN_WRITABLE:
@@ -32425,7 +32433,8 @@ class TortoiseSDK:
                 "create_derivation",
                 lambda: self._create_derivation(from_id, to_id))
 
-        upper = rel.upper()
+        canonical = self._canonical_relation_spelling(rel) or rel
+        upper = canonical.upper()
         if upper in ("IMPL", "NAND") and operator is not True:
             return _dispatch(
                 "create_direct_edge",
@@ -32504,7 +32513,7 @@ class TortoiseSDK:
                 "create_operator",
                 lambda: self._create_operator(
                     SEMANTICS_MECHANISMS[meaning], from_id, [to_id],
-                    label=label,
+                    label=label if (label is not None and str(label).strip()) else ("dependsOn" if meaning == "dependsOn" else label),
                     direction=_UNSET_DIRECTION if direction is None else direction,
                     promote_source=promote_source, semantics=meaning))
 
@@ -32590,13 +32599,13 @@ class TortoiseSDK:
             from tortoise.pack_registry import SEMANTICS_MECHANISMS
 
             _meaning_by_fold = {k.lower(): k for k in SEMANTICS_MECHANISMS}
-            _op_meaning = _meaning_by_fold.get(rel.lower())
+            _op_meaning = _meaning_by_fold.get(canonical.lower())
             if _op_meaning is not None:
                 return _dispatch(
                     "create_operator",
                     lambda: self._create_operator(
                         SEMANTICS_MECHANISMS[_op_meaning], from_id, [to_id],
-                        label=label or _op_meaning,
+                        label=label if (label is not None and str(label).strip()) else _op_meaning,
                         direction=_UNSET_DIRECTION if direction is None else direction,
                         promote_source=promote_source, semantics=_op_meaning))
             _op_type = upper if upper in ("IMPL", "NAND") else rel
@@ -40051,6 +40060,7 @@ class TortoiseSDK:
         # direction the caller actually differentiated.
         direction_basis = ("explicit" if _declares_direction(op_type, direction)
                           else "default")
+        _persisted_semantics: str | None = None
         if semantics is not None:
             from tortoise.enforcement import emit_violation
             from tortoise.pack_registry import (
@@ -40087,6 +40097,7 @@ class TortoiseSDK:
                 emit_violation(code="undeclared_relation",
                                detail=f"semantics={semantics} (out of vocabulary)")
             else:
+                _persisted_semantics = semantics
                 derived = self._direction_from_semantics(semantics)
                 if _is_serves_op and derived is not None and derived != "->":
                     raise ValueError(
@@ -40601,6 +40612,9 @@ class TortoiseSDK:
         if label:
             extra_props.append("label:$label")
             params["label"] = label
+        if _persisted_semantics:
+            extra_props.append("semantics:$sem")
+            params["sem"] = _persisted_semantics
         extra_props.append("status:$st")
         params["st"] = _op_status
         props_clause = ", " + ", ".join(extra_props) if extra_props else ""
@@ -40619,6 +40633,8 @@ class TortoiseSDK:
         }
         if label:
             _intended["label"] = label
+        if _persisted_semantics:
+            _intended["semantics"] = _persisted_semantics
         result = dict(_intended)
         # #1934: merge the structured warnings into the result (warn-not-block
         # contract — consumers may surface or ignore; the shape is stable).
@@ -40630,9 +40646,11 @@ class TortoiseSDK:
         # operator write that names no `label` has nothing for this leg to
         # judge and pays no graph read. Warn-not-block, exactly as the
         # predicate and mechanism legs are.
+        # Semantics-derived "<-" (e.g. dependsOn) keeps declared forward
+        # endpoint order; explicit caller "<-" still swaps for pair notes.
         _declaration_notes = self._relation_pair_notes(
             predicate=label, source_id=source_id, target_ids=list(target_ids),
-            direction=direction)
+            direction=None if direction_basis == "semantics" else direction)
         if _declaration_notes:
             from tortoise.relation_guards import warning_shape
 
@@ -52430,7 +52448,11 @@ class TortoiseSDK:
         ``outdated=true``) are never reused.
         """
         from tortoise.ep import MECHANISM_REL_TYPES as _MECHANISM_REL_TYPES
-        from tortoise.live import _terminal_excluded
+        from tortoise.live import (
+            _terminal_excluded,
+            canonical_operator_semantics,
+            operator_semantics_matches,
+        )
 
         if isinstance(op_type, str) and op_type.upper() == "COHERENCE":
             op_type = "coherence"
@@ -52439,6 +52461,22 @@ class TortoiseSDK:
         _canon = self._canonical_relation_spelling(label)
         if _canon:
             label = _canon
+
+        wanted_sem = canonical_operator_semantics(semantics)
+        label_sem = canonical_operator_semantics(label)
+        _fallback_labels = (
+            (wanted_sem,)
+            if wanted_sem is not None and label_sem is not None and label_sem != wanted_sem
+            else ((label,) if isinstance(label, str) else ())
+        )
+
+        def _semantics_matches(stored_raw: Any) -> bool:
+            return operator_semantics_matches(
+                stored_raw,
+                wanted=wanted_sem,
+                stored_label=label,
+                fallback_labels=_fallback_labels,
+            )
 
         edge_rel = _MECHANISM_REL_TYPES.get(op_type, "hasPart")
         canonical_dir = self._effective_direction(op_type, direction, semantics, label=label)
@@ -52458,7 +52496,7 @@ class TortoiseSDK:
             import json as _json
 
             org_id, graph_id = pg_scope
-            pg_candidates: dict[str, tuple[str | None, str | None, str | None, list[tuple[int | None, str]]]] = {}
+            pg_candidates: dict[str, tuple[str | None, str | None, str | None, Any, list[tuple[int | None, str]]]] = {}
             with self._scoped_pg_record(org_id) as (_conn, cur):
                 cur.execute(
                     "SELECT p.node_key, p.op_type, p.direction, p.label, "
@@ -52501,15 +52539,19 @@ class TortoiseSDK:
                         stage_slot=props_dict.get("pipelineSlot"),
                     ):
                         continue
-                    rec = pg_candidates.setdefault(str(_oid), (_otype, _odir, _olabel, []))
-                    rec[3].append((_idx, str(_tgt)))
+                    rec = pg_candidates.setdefault(
+                        str(_oid), (_otype, _odir, _olabel, props_dict.get("semantics"), [])
+                    )
+                    rec[4].append((_idx, str(_tgt)))
             for _oid in sorted(pg_candidates):
-                _otype, _odir, _olabel, _slots = pg_candidates[_oid]
+                _otype, _odir, _olabel, _osem, _slots = pg_candidates[_oid]
                 if _otype != op_type or _odir not in allowed_dirs:
                     continue
                 if label is not None and _olabel != label:
                     continue
                 if label is None and _olabel is not None:
+                    continue
+                if not _semantics_matches(_osem):
                     continue
                 if (
                     len(_slots) == 2
@@ -52532,18 +52574,23 @@ class TortoiseSDK:
             f"OPTIONAL MATCH (o)-[all_r:{edge_rel}]->() "
             f"WITH o, count(all_r) AS n_edges "
             f"WHERE n_edges = 2 "
-            f"RETURN o.id "
+            f"RETURN o.id, o.semantics "
             f"ORDER BY o.id",
             params=params,
         ).result_set
-        cached_ids = [str(r[0]) for r in rows if r and r[0]]
+        cached_semantics: dict[str, Any] = {
+            str(r[0]): r[1] for r in rows if r and r[0]
+        }
 
         if not (getattr(self, "_event_log_path", None) and self._has_unprojected_jsonl_writes()):
-            return cached_ids[0] if cached_ids else None
+            for cid, csem in cached_semantics.items():
+                if _semantics_matches(csem):
+                    return cid
+            return None
 
         import json as _json
 
-        from .projection import _writable_id
+        from .projection import _norm, _store_holds_prop_value, _writable_id
         from .record_projection import (
             _OPERATOR_REL_TYPES,
             _operator_descriptor,
@@ -52551,21 +52598,42 @@ class TortoiseSDK:
         )
 
         point_state: dict[str, dict[str, Any]] = {}
-        live_cached: set[str] = set(cached_ids)
+        live_cached: set[str] = set(cached_semantics)
         _op_fields = (
-            "is_operator", "op_type", "label", "direction",
+            "is_operator", "op_type", "label", "semantics", "direction",
             "status", "outdated", "isClosed", "pipelineSlot",
         )
+        parsed_events: list[dict[str, Any]] = []
+        first_created_seq: dict[str, int] = {}
         for raw_bytes in self._iter_journal_lines():
             raw_b = raw_bytes.strip()
             if not raw_b:
                 continue
             try:
-                ev = _json.loads(raw_b)
+                raw_ev = _json.loads(raw_b)
             except Exception:  # noqa: BLE001, RUF100
                 continue
-            if not isinstance(ev, dict):
+            if not isinstance(raw_ev, dict):
                 continue
+            ev = _norm(raw_ev)
+            if not ev:
+                continue
+            etype = ev.get("type")
+            if etype in ("OperatorAdded", "PointAdded", "OperatorPromoted", "PointPromoted"):
+                pt = ev.get("point")
+                if isinstance(pt, dict) and _writable_id(pt.get("id")):
+                    first_created_seq.setdefault(pt["id"], len(parsed_events))
+            parsed_events.append(ev)
+
+        def _exists_at(pid: str, seq: int) -> bool:
+            if pid in point_state:
+                return True
+            if pid not in live_cached:
+                return False
+            first_seq = first_created_seq.get(pid)
+            return first_seq is None or seq >= first_seq
+
+        for seq, ev in enumerate(parsed_events):
             etype = ev.get("type")
             if etype in ("OperatorAdded", "PointAdded", "OperatorPromoted", "PointPromoted"):
                 pt = ev.get("point")
@@ -52579,7 +52647,13 @@ class TortoiseSDK:
                     cur = point_state.setdefault(pid, {})
                     for k in _op_fields:
                         if pt.get(k) is not None:
-                            cur[k] = pt[k]
+                            if k == "semantics":
+                                _sem_v = pt[k]
+                                if isinstance(_sem_v, (list, tuple)) or not _store_holds_prop_value(_sem_v):
+                                    continue
+                                cur[k] = _sem_v
+                            else:
+                                cur[k] = pt[k]
                     descriptor = _operator_descriptor(etype, pt)
                     if descriptor is not None:
                         try:
@@ -52605,28 +52679,40 @@ class TortoiseSDK:
                     # fall through to the envelope id when the snapshot lacks a
                     # writable id, while preserving the existence guard.
                     pid = ev.get("id") or ev.get("event_id")
-                    if _writable_id(pid) and (pid in point_state or pid in live_cached):
+                    if _writable_id(pid) and _exists_at(pid, seq):
                         point_state.setdefault(pid, {})["status"] = "live"
-            elif etype in ("PointRevised", "OperatorAnnotated"):
+            elif etype == "PointRevised":
                 pid = ev.get("id")
-                if isinstance(pid, str) and (pid in point_state or pid in live_cached):
+                if isinstance(pid, str) and _exists_at(pid, seq):
                     cur = point_state.setdefault(pid, {})
                     for k in _op_fields:
-                        if k in ev:
+                        if k not in ev:
+                            continue
+                        if k == "semantics":
+                            _sem_v = ev[k]
+                            cur[k] = (
+                                _sem_v
+                                if _sem_v is not None and _store_holds_prop_value(_sem_v)
+                                else None
+                            )
+                        else:
                             cur[k] = ev[k]
+            # `OperatorAnnotated` carries annotator dims only across graph
+            # replay, `fold()`, and `record_projection` — never operator
+            # identity, status, direction, or semantics.
             elif etype == "PointRetracted":
                 pid = ev.get("id")
-                if isinstance(pid, str) and (pid in point_state or pid in live_cached):
+                if isinstance(pid, str) and _exists_at(pid, seq):
                     point_state.setdefault(pid, {})["status"] = "retracted"
             elif etype == "PointSuperseded":
                 pid = ev.get("id")
-                if isinstance(pid, str) and (pid in point_state or pid in live_cached):
+                if isinstance(pid, str) and _exists_at(pid, seq):
                     cur = point_state.setdefault(pid, {})
                     cur["status"] = "superseded"
                     cur["outdated"] = True
             elif etype == "PointInvalidated":
                 pid = ev.get("id")
-                if isinstance(pid, str) and (pid in point_state or pid in live_cached):
+                if isinstance(pid, str) and _exists_at(pid, seq):
                     point_state.setdefault(pid, {})["outdated"] = True
             elif etype == "PointsMerged":
                 for mid in ev.get("merge_ids") or ():
@@ -52656,12 +52742,21 @@ class TortoiseSDK:
                         op in _ENTITY_MUTATION_STATE_OPS
                         and _canonical_lbl == "Point"
                         and isinstance(ev.get("state"), dict)
-                        and (nid in point_state or nid in live_cached)
+                        and _exists_at(nid, seq)
                     ):
                         # #16297 review 7: state ops are kind-scoped (Point only).
                         cur = point_state.setdefault(nid, {})
                         for k in _op_fields:
-                            if k in ev["state"]:
+                            if k not in ev["state"]:
+                                continue
+                            if k == "semantics":
+                                _sem_v = ev["state"][k]
+                                cur[k] = (
+                                    _sem_v
+                                    if _sem_v is not None and _store_holds_prop_value(_sem_v)
+                                    else None
+                                )
+                            else:
                                 cur[k] = ev["state"][k]
 
         wanted_edges = {(0, str(source_id)), (1, str(target_id))}
@@ -52688,6 +52783,13 @@ class TortoiseSDK:
                 cached_edges = (state.get("rel_edges") or {}).get(edge_rel)
                 if cached_edges and not (cached_edges <= wanted_edges):
                     continue
+            effective_sem = (
+                state["semantics"]
+                if state and "semantics" in state
+                else cached_semantics[cid]
+            )
+            if not _semantics_matches(effective_sem):
+                continue
             live_matches.add(cid)
 
         for pid, st in point_state.items():
@@ -52705,6 +52807,8 @@ class TortoiseSDK:
             if label is not None and st_label != label:
                 continue
             if label is None and st_label is not None:
+                continue
+            if not _semantics_matches(st.get("semantics")):
                 continue
             if is_terminal_status(
                 st.get("status"), bool(st.get("outdated")),
@@ -80523,11 +80627,15 @@ class TortoiseSDK:
                     # `apply_entity_merge` and the forced-merge path emit), and it
                     # is emitted only after the write LANDED.
                     if (res.result_set and res.result_set[0][0]
-                            and "aliases" in point_props):
+                            and ("aliases" in point_props or "semantics" in point_props)):
+                        _pt_mut_state: dict[str, Any] = {}
+                        if "aliases" in point_props:
+                            _pt_mut_state["aliases"] = point_props["aliases"]
+                            _pt_mut_state["_aliasText"] = point_props.get("_aliasText")
+                        if "semantics" in point_props:
+                            _pt_mut_state["semantics"] = point_props["semantics"]
                         self._journal_entity_mutation(
-                            "Point", _journal_id, "revise",
-                            state={"aliases": point_props["aliases"],
-                                   "_aliasText": point_props.get("_aliasText")})
+                            "Point", _journal_id, "revise", state=_pt_mut_state)
                     if _has_tags_prop and res.result_set and res.result_set[0][0]:
                         tag_target_found = True
                         self._sync_entity_tags(

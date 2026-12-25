@@ -3511,6 +3511,12 @@ class _EntityHandlers:
         # contract. ``validToPrecision='unknown'`` is the 3-state end's
         # closed-unknown marker and must survive rebuild verbatim.
         "validFromPrecision", "validToPrecision",
+        # #17125: `semantics` rides the open-set passthrough for both operator
+        # Points (`OperatorAdded`/`OperatorPromoted`) and ordinary Points
+        # (`PointAdded`/`PointPromoted`) so rebuild restores it uniformly,
+        # suppresses false undeclared-prop warnings, reports it in
+        # `persisted_extra_keys`, and keeps `consistency._uncarried` accurate.
+        "semantics",
         # #2351 (epic #2349 E-derived): the asserted-vs-derived CLAIM CLASS
         # (`sdk.create_point(claim_class=…)`, ``tortoise/claim_class.py``).
         # Written on the node ONLY for ``derived`` (absence IS ``asserted``, so
@@ -3702,6 +3708,8 @@ class _EntityHandlers:
             # otherwise a tuple-valued key bypasses the undeclared-list denial.
             if isinstance(v, (list, tuple)) and list_props is not None \
                     and k not in list_props:
+                continue
+            if k == "semantics" and not _store_holds_prop_value(v):
                 continue
             extra[k] = v
         if extra or extra_set_clauses:

@@ -2022,9 +2022,24 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
              "is a node property of that exact name, never aliased)",
     ),
     "OperatorAnnotated": Mutation(
-        NodePatch(Node("point", "Point", "id"), key_from="id"),
-        note="#3689 — the JSONL line carries the canonical `annotator_*` names; "
-             "the `:GraphEvent` payload's SHORT aliases never reach this door",
+        NodePatch(
+            Node("point", "Point", "id"),
+            key_from="id",
+            from_payload=frozenset({
+                "annotator_bias",
+                "annotator_precision",
+                "annotator_consistency",
+                "annotator_directness",
+            }),
+            renames=(
+                ("annotator_bias", "bias"),
+                ("annotator_precision", "precision"),
+                ("annotator_consistency", "consistency"),
+                ("annotator_directness", "directness"),
+            ),
+        ),
+        note="#3689 — allowlists canonical `annotator_*` dims and their "
+             "documented short aliases, with canonical names taking precedence",
     ),
     "PointRetracted": Mutation(
         NodePatch(Node("point", "Point", "id"), key_from="id",
@@ -4643,6 +4658,50 @@ def _merged_props(table: str, base: str, columns: Mapping, tail: Mapping) -> str
     return f"({base})" + "".join(f" - '{key}'" for key in stale) if stale else base
 
 
+_PERSISTABLE_MAX_DEPTH = 32
+
+
+def _point_semantics_storable(value: Any, *, allow_list: bool, _depth: int = 0) -> bool:
+    """True when FalkorDB stores a Point ``semantics`` value verbatim."""
+    if isinstance(value, bool):
+        return True
+    if isinstance(value, int):
+        return -(1 << 63) <= value <= (1 << 63) - 1
+    if isinstance(value, float):
+        return math.isfinite(value)
+    if isinstance(value, str):
+        if "\x00" in value:
+            return False
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            return False
+        return True
+    if allow_list and _depth < _PERSISTABLE_MAX_DEPTH and isinstance(value, (list, tuple)):
+        return all(
+            item is not None and _point_semantics_storable(item, allow_list=True, _depth=_depth + 1)
+            for item in value
+        )
+    return False
+
+
+def _normalize_annotator_dim(value: Any) -> tuple[bool, float | None]:
+    """Validate and normalize a value for `public.point.annotator_*` (`double precision`).
+
+    Accepts ``None`` (SQL NULL clear) or a finite non-boolean numeric value
+    (matching ``_baseline_number``), returning ``(True, float_or_none)``.
+    Rejects booleans, strings, lists/tuples, mappings, non-finite floats, and
+    overflowing integers so one malformed dimension is omitted instead of
+    raising PostgreSQL SQLSTATE 22P02/42804 or discarding valid siblings.
+    """
+    if value is None:
+        return True, None
+    number = _baseline_number(value)
+    if number is None:
+        return False, None
+    return True, number
+
+
 def _split_properties(
     table: str,
     props: Mapping[str, Any],
@@ -4682,13 +4741,12 @@ def _split_properties(
     REACH: `patch=True` is passed by the whole `NodePatch` feed and by the
     `EntityMutated` patch arm, so EIGHT record types reach it — `PointRevised`,
     `EntityMutated`, `OperatorAnnotated`, `BatchIdStamped`, `PointRetracted`,
-    `PointSuperseded`, `PointInvalidated`, `ObjectSuperseded`. Only THREE can
-    carry a MAPPING-valued flatten key: `PointRevised` and `OperatorAnnotated`
-    (both `from_payload=None`, so the caller's props ride verbatim) and
-    `EntityMutated` (the whole applied `state` map).
-    `OperatorAnnotated` rides the same `from_payload is None` branch but its
-    fold writes annotator dims by direct `SET`, so there this CLEARS what the
-    node keeps; the other five declare their keys (`from_payload` / `renames` /
+    `PointSuperseded`, `PointInvalidated`, `ObjectSuperseded`. Only TWO can
+    carry a MAPPING-valued flatten key: `PointRevised` (`from_payload=None`,
+    so the caller's props ride verbatim) and `EntityMutated` (the whole
+    applied `state` map). `OperatorAnnotated` is allowlisted to the four
+    canonical annotator dims (`from_payload`), matching graph replay; the
+    other five declare their keys (`from_payload` / `renames` /
     `literals`) and none of them is a flatten column.
     """
     if table == "point":
@@ -4701,6 +4759,14 @@ def _split_properties(
         # beside a dropped `baseline_source` and violate
         # `chk_point_baseline_complete` / `chk_point_baseline_author_set`.
         props = _normalize_point_baseline(props)
+        if "semantics" in props:
+            _sem_v = props["semantics"]
+            if not patch:
+                if _sem_v is None or not _point_semantics_storable(_sem_v, allow_list=False):
+                    props = {k: v for k, v in props.items() if k != "semantics"}
+            else:
+                if _sem_v is None or not _point_semantics_storable(_sem_v, allow_list=True):
+                    props = {**props, "semantics": None}
     cols = columns[table]
     # Resolve aliases before snake() collapses them into the same column.
     # Leave the journal and any properties without a typed column untouched.
@@ -4876,7 +4942,7 @@ def _record_column_value(table: str, column: str, value: Any, *,
     derivation. But a `search_keys`-only revision carries no content, so there the
     fold keeps the old alias and this IS the missing-prop case. So the two stores
     disagree — pre-existing WITHOUT this arm, and `#2946`'s question. This arm
-    guarantees the narrower thing: the record holds what the write left behind — for `PointRevised`/`EntityMutated`, NOT for `OperatorAnnotated`, which shares `patch=True` but folds annotator dims only (see `_split_properties`).
+    guarantees the narrower thing: the record holds what the write left behind — for `PointRevised`/`EntityMutated` (and `OperatorAnnotated`, which is allowlisted to the four canonical annotator dims).
     """
     if table == "point" and column in _POINT_FLATTEN_COLUMNS and isinstance(
             value, Mapping):
@@ -10775,13 +10841,23 @@ def _declared_mutations(
         _keys = _record_only_keys_for(node.label)
         props: dict[str, Any] = dict(effect.literals)
         if effect.from_payload:
-            props.update({k: v for k, v in record.items()
-                          if k not in _keys and k in effect.from_payload})
+            if record_type == "OperatorAnnotated":
+                for k, v in record.items():
+                    if k in _keys or k not in effect.from_payload:
+                        continue
+                    ok, normalized = _normalize_annotator_dim(v)
+                    if ok:
+                        props[k] = normalized
+            else:
+                props.update({
+                    k: v for k, v in record.items()
+                    if k not in _keys and k in effect.from_payload
+                })
         elif effect.from_payload is None:
-            # `PointRevised` / `OperatorAnnotated`: the extras ride the flat
-            # payload VERBATIM, so every non-record key is a node property —
-            # except a key that is the rename's own source (`new_content`
-            # names the revised `content`; it is not a property of its own).
+            # `PointRevised`: the extras ride the flat payload VERBATIM, so
+            # every non-record key is a node property — except a key that is
+            # the rename's own source (`new_content` names the revised
+            # `content`; it is not a property of its own).
             renamed_sources = {src for _, src in effect.renames}
             props.update({k: v for k, v in record.items()
                           if k not in _keys
@@ -10791,7 +10867,15 @@ def _declared_mutations(
                 if (record[source_key] is None
                         and source_key in effect.null_is_absent):
                     continue
-                props[column] = record[source_key]
+                if effect.from_payload and column in props:
+                    continue
+                if record_type == "OperatorAnnotated":
+                    ok, normalized = _normalize_annotator_dim(record[source_key])
+                    if not ok:
+                        continue
+                    props[column] = normalized
+                else:
+                    props[column] = record[source_key]
         col_values, tail = _split_properties(node.table, props, columns=columns,
                                             refused=refused,
                                             # The UPDATE door: `PointRevised` is
@@ -10801,7 +10885,7 @@ def _declared_mutations(
                                             # Mapping degrades to null there and
                                             # a null in a map-merge REMOVES the
                                             # property, so the column must
-                                            # clear too (#11783, measured). ⛔ `OperatorAnnotated` ALSO rides this branch but folds annotator dims only — on it the column clears while the node keeps its value (round 27 P3).
+                                            # clear too (#11783, measured). `OperatorAnnotated` is allowlisted to the four canonical annotator dims.
                                             patch=True)
         _bind_derived_columns(node, col_values, derived, columns)
         if record_type == "PointRevised":

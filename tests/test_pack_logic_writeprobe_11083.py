@@ -228,16 +228,25 @@ def test_g1c_the_written_column_distinguishes_a_bridge_from_an_edge():
             for surface in ("relations", "hierarchies")
             for row in (pack.get(surface) or [])]
 
-    # 1. The STRUCTURAL path really writes a plain edge: the three `dev:` rows this
-    #    lane holds (Object↔Object twice, Object↔Subject once) read `direct`.
+    # 1. The STRUCTURAL path really writes a plain edge: `dev:hasPart` and
+    #    `dev:ownedBy` stay `direct`, while `dev:dependsOn` moves to eager
+    #    `coherence (<-)` (`mediated` / `operator`) per Decision D1-A (#17125).
     structural_direct = {row["predicate"] for row in rows
                          if row.get("pack") == "dev" and row.get("written") == "direct"
                          and row.get("write_path") == "structural"}
-    for predicate in ("hasPart", "dependsOn", "ownedBy"):
+    for predicate in ("hasPart", "ownedBy"):
         assert predicate in structural_direct, (
             f"`dev:{predicate}` no longer reads `direct` through the structural path "
             f"(direct structural rows on `dev`: {sorted(structural_direct)}) — the "
             "`direct` class is what distinguishes an edge from a bridge")
+    depends_on_rows = [
+        row for row in rows
+        if row.get("pack") == "dev" and row.get("predicate") == "dependsOn"
+    ]
+    assert depends_on_rows and all(
+        row.get("written") == "mediated" and row.get("write_path") == "operator"
+        for row in depends_on_rows
+    ), f"`dev:dependsOn` must read `mediated`/`operator` under D1-A (#17125): {depends_on_rows}"
 
     # 2. Carriage follows `write_paths`, never the row's SHAPE: a relation whose
     #    declaration binds only the operator path reads `mediated` even when both

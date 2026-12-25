@@ -520,8 +520,8 @@ def test_pin_14_live_doors_enforce_kind_pair_including_point_bearing(sdk):
     owner = _subj(sdk, "Alice")
     claim = sdk._create_point("statement", "System is healthy")["id"]
 
-    # Valid structural & direct writes pass
-    assert sdk.link_entities("dependsOn", api, db)["created"] is True
+    # Valid operator & structural writes pass (dependsOn is eager coherence under D1-A / #17125)
+    assert sdk.link_entities("dependsOn", api, db)["id"]
     assert sdk._create_direct_edge("IMPL", api, db, label="dependsOn")["created"] is True
     assert sdk.link_entities("ownedBy", api, owner)["created"] is True
 
@@ -550,7 +550,7 @@ def test_pin_14_live_doors_enforce_kind_pair_including_point_bearing(sdk):
     # Pack-scoped isolation via set_graph_packs: core-only graph leaves dev rules unbound
     set_graph_packs(sdk, packs=[])
     assert sdk._get_proj().get_installed_pack_namespaces() == frozenset()
-    assert sdk.link_entities("dependsOn", db, api)["created"] is True
+    assert sdk.link_entities("dependsOn", db, api)["id"]
 
 
 # ── Pins 15 & 15b: Replay folds classify, count, NEVER raise, NEVER skip MERGE ─

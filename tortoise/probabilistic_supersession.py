@@ -41,6 +41,7 @@ from .ep_visibility import (
     resolve_visible_ids,
 )
 from .lifecycle_vocabulary import names_a_decision
+from .live import _live_only, is_neutral_direction, operator_semantics_matches
 from .ranking import compute_structural_grounding
 
 # ── 3-Band Vocabulary ────────────────────────────────────────────────────────
@@ -723,6 +724,52 @@ def _decision_downstream_review(
             continue
         if has_scope and not _is_visible_to_caller(
             str(dep_id), visibility=visibility, vis_set=vis_set
+        ):
+            continue
+        if not names_a_decision(ekind):
+            continue
+        key = (str(dep_id), "dependsOn")
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({
+            "id": str(dep_id),
+            "name": str(name or ""),
+            "labels": sorted(set(labels or ())),
+            "kind": "decision",
+            "relation": "dependsOn",
+            "reason": "depends on the superseded decision — review before relying on it",
+        })
+    dep_op_rows = proj.g.ro_query(
+        "MATCH (d:Event) WHERE ID(d) = $gid "
+        "WITH d "
+        "MATCH (dep:Event)-[ri:INPUT]->(op:Point {is_operator: true})-[ro:IMPL]->(d) "
+        "WHERE dep <> d AND ri.idx = 0 AND ro.idx > 0 "
+        "AND op.op_type = 'coherence' "
+        f"AND {_live_only('op.status')} "
+        "AND coalesce(op.outdated, false) = false "
+        "AND coalesce(op.isClosed, false) = false "
+        "RETURN DISTINCT op.id AS op_id, coalesce(dep.id, dep.eventId, dep.url) AS dep_id, "
+        "       dep.name AS name, labels(dep) AS labels, dep.eventKind AS ekind, "
+        "       op.direction AS op_dir, op.label AS op_label, op.semantics AS op_sem",
+        params={"gid": _node_gid},
+    ).result_set
+    for op_id, dep_id, name, labels, ekind, op_dir, op_label, op_sem in dep_op_rows:
+        if (
+            not op_id
+            or not dep_id
+            or is_neutral_direction(op_dir)
+            or not operator_semantics_matches(
+                op_sem,
+                wanted="dependsOn",
+                stored_label=op_label,
+                fallback_labels=("dependsOn",),
+            )
+        ):
+            continue
+        if has_scope and (
+            not _is_visible_to_caller(str(op_id), visibility=visibility, vis_set=vis_set)
+            or not _is_visible_to_caller(str(dep_id), visibility=visibility, vis_set=vis_set)
         ):
             continue
         if not names_a_decision(ekind):

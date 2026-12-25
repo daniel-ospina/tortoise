@@ -1791,7 +1791,7 @@ async def post_relations_link(
     pred = canonical_predicate(raw_pred) or raw_pred
     if pred.strip().lower() in ("impl", "nand"):
         pred = pred.strip().upper()
-    elif pred not in ("IMPL", "NAND", "coherence", "serves", "supports", "refutes", "mutuallySupportive", "mutuallyExclusive"):
+    elif pred not in ("IMPL", "NAND", "coherence", "serves", "dependsOn", "supports", "refutes", "mutuallySupportive", "mutuallyExclusive"):
         pred = {
             "SUPPORTS": "supports",
             "REFUTES": "refutes",
@@ -1799,6 +1799,7 @@ async def post_relations_link(
             "MUTUALLYEXCLUSIVE": "mutuallyExclusive",
             "COHERENCE": "coherence",
             "SERVES": "serves",
+            "DEPENDSON": "dependsOn",
         }.get(raw_pred.upper(), pred)
     refusal = bare_edge_refusal(pred)
     if refusal is not None:
@@ -1842,9 +1843,17 @@ async def post_relations_link(
         not _base_structural
         and bool(plan_mechs and plan_mechs[0] == "coherence")
     )
-    is_structural = _base_structural and pred != "serves"
+    is_structural = _base_structural and pred not in ("serves", "dependsOn")
     is_always_operator = (
-        pred in ("coherence", "serves", "mutuallySupportive", "mutuallyExclusive", "supports", "refutes")
+        pred in (
+            "coherence",
+            "serves",
+            "dependsOn",
+            "mutuallySupportive",
+            "mutuallyExclusive",
+            "supports",
+            "refutes",
+        )
         or is_pack_coherence_op
     )
     label_canon = (
@@ -1898,7 +1907,7 @@ async def post_relations_link(
         declared_resolved_direction = resolved_direction
 
     if req.label and not (is_structural and not req.operator):
-        if pred in ("coherence", "serves"):
+        if pred in ("coherence", "serves", "dependsOn"):
             expected_mech = "coherence"
         elif pred in ("supports", "mutuallySupportive"):
             expected_mech = "IMPL"
@@ -1919,7 +1928,8 @@ async def post_relations_link(
             "nand": "NAND",
             "coherence": "coherence",
             "serves": "coherence",
-        }.get(str(req.label).strip().lower())
+            "dependson": "coherence",
+        }.get(str(label_canon).strip().lower())
         if expected_mech and label_mech and label_mech != expected_mech:
             raise HTTPException(
                 status_code=422,
@@ -1934,7 +1944,7 @@ async def post_relations_link(
             status_code=422,
             detail=f"Relation {pred!r} is operator-mediated; operator=False is not supported.",
         )
-    if req.operator is True and is_structural and pred not in ("addresses", "measuredBy", "hasTarget"):
+    if req.operator is True and is_structural and pred not in ("addresses", "measuredBy", "hasTarget", "hasPart"):
         raise HTTPException(
             status_code=422,
             detail=(
@@ -1942,7 +1952,7 @@ async def post_relations_link(
                 "operator=True is not supported."
             ),
         )
-    if pred in ("coherence", "serves") or is_pack_coherence_op:
+    if pred in ("coherence", "serves", "dependsOn") or is_pack_coherence_op:
         if req.confidence is not None or req.weight is not None:
             raise HTTPException(status_code=422, detail="Coherence relations do not accept confidence or weight.")
         if pred == "serves" and req.label is not None:
@@ -1951,6 +1961,13 @@ async def post_relations_link(
                 raise HTTPException(
                     status_code=422,
                     detail=f"Relation 'serves' requires label 'serves' (or omitted), got {req.label!r}.",
+                )
+        if pred == "dependsOn" and req.label is not None:
+            _norm_label = str(label_canon).strip()
+            if _norm_label and _norm_label.lower() != "dependson":
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Relation 'dependsOn' requires label 'dependsOn' (or omitted), got {req.label!r}.",
                 )
     elif is_structural and not req.operator:
         if req.label is not None or req.confidence is not None or req.weight is not None:
@@ -2048,6 +2065,12 @@ async def post_relations_link(
                     label="serves", direction=_req_direction,
                 )
                 op_id = res.get("id") if isinstance(res, dict) and res.get("is_operator") else None
+            elif pred == "dependsOn":
+                res = _link_with_visibility(
+                    sdk, visibility, "dependsOn", from_id, to_id,
+                    label="dependsOn", direction=_req_direction,
+                )
+                op_id = res.get("id") if isinstance(res, dict) and res.get("is_operator") else None
             elif is_structural and not req.operator:
                 structural_kwargs: dict[str, Any] = {"direction": None}
                 if pred == "references":
@@ -2110,6 +2133,13 @@ async def post_relations_link(
                         pack_op_kwargs["label"] = req.label
                     res = _link_with_visibility(
                         sdk, visibility, pred, from_id, to_id, **pack_op_kwargs
+                    )
+                elif pred == "hasPart":
+                    res = _link_with_visibility(
+                        sdk, visibility, "hasPart", from_id, to_id,
+                        operator=True,
+                        label=req.label if (req.label is not None and str(req.label).strip()) else "hasPart",
+                        direction=_req_direction,
                     )
                 elif op_mech == "coherence":
                     res = sdk._create_operator(
