@@ -2315,6 +2315,15 @@ if [ ${#missing[@]} -eq 0 ]; then
     echo "    Remove it:  rm -rf \"$DEST/tortoise-onboarding\""
     echo ""
   fi
+  # #17419: a v3 installer wrote tortoise-file-finding into this same namespace;
+  # v4 retires it. #4327 forbids deleting content we did not write, so it
+  # stays — naming it keeps the retired skill from staying live unnoticed.
+  if [ -f "$DEST/tortoise-file-finding/SKILL.md" ]; then
+    echo "⚠️  A superseded copy is still at $DEST/tortoise-file-finding/SKILL.md"
+    echo "    tortoise-file-finding is retired in v4 — its content lives in how-to-use-tortoise."
+    echo "    Remove it:  rm -rf \"$DEST/tortoise-file-finding\""
+    echo ""
+  fi
   echo "Next: restart your agent, then confirm the skills are listed:"
   # ⛔ THIS `case` HAS ITS OWN HARNESS LIST — it is NOT the `DEST=` case above,
   # so a harness added there and not here gets the cue line followed by NOTHING

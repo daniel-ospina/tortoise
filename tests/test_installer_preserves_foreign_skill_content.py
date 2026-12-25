@@ -51,7 +51,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 INSTALLER = (REPO_ROOT / "website" / "apps" / "dashboard" / "public"
              / "install-tortoise-skills.sh")
 
-# #4365: the installer ships the 3 reusable capabilities. Onboarding is
+# #4365/#17419: the installer ships the 2 reusable capabilities. Onboarding is
 # DELIVERED AS INSTRUCTIONS (a served document), never installed as a skill —
 # so it is deliberately absent here; re-adding it must red the suite.
 SKILLS = ("how-to-use-tortoise", "tortoise-decide")
@@ -289,6 +289,28 @@ def test_onboarding_is_not_installed_even_when_a_copy_is_present(tmp_path):
         "the installer must not touch tortoise-onboarding — it is not shipped")
     assert not dest.with_name("SKILL.md.bak").exists(), (
         "no backup is made for a skill the installer does not ship")
+
+
+def test_retired_file_finding_copy_is_left_untouched_but_named(tmp_path):
+    """#17419: v3 shipped tortoise-file-finding; v4 retires it. A pre-existing
+    copy is neither overwritten nor deleted (#4327), but the installer must
+    name it as stale so the retired skill does not stay live silently."""
+    installer, home, skills, _ = _fixture(tmp_path, {})
+    dest = skills / "tortoise-file-finding" / "SKILL.md"
+    dest.parent.mkdir(parents=True)
+    original = "PRE-EXISTING FILE-FINDING COPY\n"
+    dest.write_text(original, encoding="utf-8")
+
+    res = _run(installer, home, tmp_path)
+    assert res.returncode == 0, f"installer failed:\n{res.stdout}\n{res.stderr}"
+    assert dest.read_text(encoding="utf-8") == original, (
+        "the installer must not touch a retired skill's copy")
+    assert not dest.with_name("SKILL.md.bak").exists(), (
+        "no backup is made for a skill the installer does not ship")
+    assert (
+        f"A superseded copy is still at {dest}" in res.stdout
+        and f'rm -rf "{dest.parent}"' in res.stdout
+    ), "the installer must name the retired copy and how to remove it"
 
 
 def test_payload_name_sanity_check_still_refuses_a_wrong_payload(tmp_path):
