@@ -98,6 +98,8 @@ def test_volunteer_query_vec_cache_clamps_budget_reuses_and_honors_refusal(monke
     monkeypatch.setattr(embed_seam, "resolve_backing", lambda: embed_seam.BACKING_EXTERNAL)
     monkeypatch.setattr(embed_seam, "resolve_query_embed_budget_s", lambda: 2.5)
     monkeypatch.setenv(embed_seam.ENV_EXTERNAL_MODEL, "cf-bge-small")
+    monkeypatch.setenv(embed_seam.ENV_EXTERNAL_URL, "https://embed-a.example.test/v1")
+    monkeypatch.setenv(embed_seam.ENV_EXTERNAL_POOLING, "cls")
 
     observed_budgets: list[float] = []
     encode_calls: list[str] = []
@@ -123,6 +125,15 @@ def test_volunteer_query_vec_cache_clamps_budget_reuses_and_honors_refusal(monke
     volunteer._preencode_shared_query_vec_once("volunteer latency check", per_req_2)
     assert len(encode_calls) == 1
     assert per_req_2["volunteer latency check"] == [0.25, 0.75]
+
+    # Changing external embed URL or pooling must miss the cache (no stale vec).
+    monkeypatch.setenv(embed_seam.ENV_EXTERNAL_URL, "https://embed-b.example.test/v1")
+    volunteer._preencode_shared_query_vec_once("volunteer latency check", {})
+    assert len(encode_calls) == 2
+
+    monkeypatch.setenv(embed_seam.ENV_EXTERNAL_POOLING, "mean")
+    volunteer._preencode_shared_query_vec_once("volunteer latency check", {})
+    assert len(encode_calls) == 3
 
     # Active refusal signal (#16154) must still raise QueryOmitted even on warm cache.
     class _RefusedSignal:
