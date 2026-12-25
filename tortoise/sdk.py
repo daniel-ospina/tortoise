@@ -47604,7 +47604,6 @@ class TortoiseSDK:
             if (
                 eff_credibility is not None
                 and isinstance(eff_credibility, (str, int, float))
-                and not isinstance(eff_credibility, bool)
             ):
                 from tortoise.source_credibility import canonical_tier, credibility_prior
                 if credibility_prior(eff_credibility) is not None:

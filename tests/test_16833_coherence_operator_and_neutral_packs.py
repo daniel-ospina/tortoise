@@ -5085,6 +5085,14 @@ def test_r16f2_credibility_only_fold_advances_replay_timestamp(sdk_factory):
         ),
         (
             "CREATE (:Point {id:'z', pointKind:'statement', content:'noiseZ'})",
+            {"content": "noiseZ", "credibility": True},
+        ),
+        (
+            "CREATE (:Point {id:'z', pointKind:'statement', content:'noiseZ'})",
+            {"content": "noiseZ", "credibility": False},
+        ),
+        (
+            "CREATE (:Point {id:'z', pointKind:'statement', content:'noiseZ'})",
             {"content": "noiseZ", "credibility": None, "props": {"credibility": "high"}},
         ),
         (
