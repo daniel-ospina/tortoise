@@ -5049,11 +5049,52 @@ def _remove_layout_seam(harness: str, root: Path, *,
     lock_stack = contextlib.ExitStack()
     if not dry_run and home is not None and layout.companion is not None:
         state_dir, state_err = hook_install._resolve_companion_ledger_dir(home)
+        # Take the ledger lock whenever anything is installed, so a concurrent
+        # first-ever install cannot publish a registration this removal then
+        # leaves pointing at deleted scripts. When nothing at all is present,
+        # stop without creating ~/.tortoise (no-op writes nothing).
+        present = bool(removed_events) or any(
+            os.path.lexists(hooks_dir / name)
+            for spec in layout.scripts
+            for name in ([spec.name] + ([spec.windows_name]
+                                      if spec.windows_name else []))
+        )
+        if not present and state_err is None and state_dir is not None:
+            present = any(
+                os.path.lexists(state_dir / rel_name)
+                for rel_name in (
+                    hook_install.COMPANION_ROOTS_RELPATH.name,
+                    hook_install.COMPANION_ROOTS_LOCK_RELPATH.name,
+                )
+            )
+        try:
+            primary_root = hook_install._companion_root(layout, root, home)
+        except ValueError as e:
+            return InstallResult(harness, error=f"Refusing: {e}")
+        if not present and primary_root is not None:
+            overlap = hook_install._companion_overlap_refusal(
+                layout, root, primary_root, home=home,
+            )
+            if overlap:
+                return InstallResult(harness, error=f"Refusing: {overlap}")
+        if not present:
+            roots_to_check: list[Path] = []
+            if primary_root is not None:
+                roots_to_check.append(primary_root)
+            try:
+                default_home: Path | None = Path(home).expanduser()
+            except RuntimeError:
+                default_home = None
+            if default_home is not None:
+                roots_to_check.append(
+                    default_home / layout.companion.root_home_default)
+            present = any(
+                os.path.lexists(layout.companion.registration_path(r))
+                for r in roots_to_check
+            )
+        if not present:
+            return InstallResult(harness, changed=False, actions=())
         if state_err is None and state_dir is not None:
-            # Always take the lock: on a first-ever custom-root install the
-            # ledger/lock do not exist yet, so skipping it lets a concurrent
-            # install publish a registration removal would then point at a
-            # deleted script.
             try:
                 state_dir.mkdir(parents=True, exist_ok=True)
                 lock_stack.enter_context(hook_install._companion_ledger_lock(state_dir))

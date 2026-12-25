@@ -4507,7 +4507,7 @@ def _expand_grok_handler_env(
     return load_cmd, extras, runtime_env
 
 
-_SHELL_ASSIGN_RE = re.compile(r"(?:^|[^A-Za-z0-9_./-])[A-Za-z_][A-Za-z0-9_]*=")
+_SHELL_ASSIGN_RE = re.compile(r"(?:^|[^A-Za-z0-9_./-])[A-Za-z_][A-Za-z0-9_]*\+?=")
 _SHELL_CD_EVAL_RE = re.compile(
     r"(?:^|[^A-Za-z0-9_.-])(?:cd|pushd|eval)(?:\s|$)"
     r"|(?:^|[^A-Za-z0-9_.-])env\s+(?:.*\s)?(?:-C|--chdir(?:=|\s))"
@@ -4543,7 +4543,11 @@ def _has_dynamic_shell_script_ref(
     hay = "\n".join(haystacks)
     if fs_case_insensitive:
         hay = hay.casefold()
-    if needle not in hay:
+    parents = [
+        p.casefold() if fs_case_insensitive else p for p in target_parents if p
+    ]
+    mentions_hooks_dir = any(p in hay for p in parents)
+    if needle not in hay and not mentions_hooks_dir:
         return False
     for cand in (command, *runtime_cmds):
         if (
@@ -4570,6 +4574,11 @@ def _has_dynamic_shell_script_ref(
         for frag in _shell_split_fragments(cand_cmd):
             frag_cmp = frag.casefold() if fs_case_insensitive else frag
             if "$" in frag and needle in frag_cmp:
+                return True
+            # Dynamic script path inside our hooks dir: the leaf may be
+            # assembled at runtime (`tortoise-$S.sh`), so the full stem need
+            # not appear literally.
+            if "$" in frag and any(p in frag_cmp for p in parents):
                 return True
             if (
                 is_shell_exec

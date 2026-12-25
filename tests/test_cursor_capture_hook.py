@@ -5521,6 +5521,11 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
          '(S=tortoise-session-end; exec "$HOME/.cursor/hooks/$S.sh")', None),
         ("special-param-rel-script",
          'printf %s "$1"; ./tortoise-session-end.sh', None),
+        ("assembled-stem-rel-script",
+         'S=session-end; exec "$HOME/.cursor/hooks/tortoise-$S.sh"', None),
+        ("plus-assign-rel-script",
+         'S+=tortoise-session-end; exec "$HOME/.cursor/hooks/$S.sh"', None),
+        ("ifs-cd-rel-script", 'cd${IFS}{hooks}; ./tortoise-session-end.sh', None),
         ("path-bare-script", "exec tortoise-session-end.sh", lambda end: {"PATH": str(Path(end).parent)}),
         ("octal-substr", "${HOOK:0:010}", lambda end: {"HOOK": end}),
         ("env-expanded-cd", "$LAUNCH", lambda end: {"LAUNCH": f"cd {Path(end).parent}; ./tortoise-session-end.sh"}),
@@ -5864,6 +5869,19 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
     assert len(sym_results) == 1 and sym_results[0].ok, sym_results
     assert (h_sym_real / "fresh-home" / ".tortoise" / "grok-companion-roots.json").is_file()
     monkeypatch.delenv("GROK_HOME", raising=False)
+
+    # 6d. No-op remove on a never-installed or nonexistent home writes nothing.
+    h_noop = tmp_path / "noop-home"
+    h_noop.mkdir()
+    monkeypatch.setenv("HOME", str(h_noop))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    noop_res = remove_capture("cursor", home=h_noop)
+    assert noop_res.ok and not noop_res.changed, noop_res
+    assert not (h_noop / ".tortoise").exists()
+    h_missing = tmp_path / "missing-home"
+    noop_res2 = remove_capture("cursor", home=h_missing)
+    assert noop_res2.ok and not noop_res2.changed, noop_res2
+    assert not h_missing.exists()
 
     # 7. P2 ledger-only repair reports changed=True and actions, then stays idempotent.
     h_led = tmp_path / "ledger-repair"
