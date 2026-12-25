@@ -1713,6 +1713,15 @@ def _install_home_scoped_locked(
         except ValueError as e:
             return InstallResult(harness, error=f"Refusing: {e}")
 
+    # Secondary companion roots and discoverable copies that reference our
+    # scripts are states removal refuses; status/install/upgrade must agree.
+    if layout.companion is not None and companion_root is not None:
+        for _cf in hook_install._secondary_companion_findings(
+            layout, root, companion_root, home=home,
+        ):
+            if _cf.blocking:
+                return InstallResult(harness, error=f"Refusing: {_cf.detail}")
+
     probe_dirs = [hooks_dir, settings_path.parent]
     if comp_path is not None:
         probe_dirs.append(comp_path.parent)
@@ -5213,7 +5222,7 @@ def _remove_layout_seam(harness: str, root: Path, *,
             if cand_state == "non_dir_ancestor":
                 continue
             has_reg = os.path.lexists(cand_comp)
-            if not has_reg and cand_state == "absent":
+            if not has_reg:
                 disc_state, _disc_detail = hook_install._companion_dir_discoverability(
                     cand_comp, file_present=False,
                 )

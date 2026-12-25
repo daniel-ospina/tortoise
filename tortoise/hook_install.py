@@ -9684,12 +9684,94 @@ def _recorded_companion_overlap_refusal(
     return ""
 
 
+def _secondary_companion_findings(
+    layout: HarnessLayout,
+    root: Path,
+    companion_root: Path,
+    *,
+    home: Path | None = None,
+    overlap_home: Path | None = None,
+) -> list[Finding]:
+    """Findings for secondary companion roots and discoverable referencing copies."""
+    companion = layout.companion
+    if companion is None:
+        return []
+    if overlap_home is None:
+        overlap_home = (
+            home if home is not None else _real_home_for_companion_root(layout, root)
+        )
+    findings: list[Finding] = []
+    secondary_roots: list[Path] = []
+    if overlap_home is not None:
+        try:
+            dh: Path | None = Path(overlap_home).expanduser()
+        except (RuntimeError, OSError, UnicodeEncodeError, ValueError):
+            dh = None
+        if dh is not None and dh.is_absolute():
+            with contextlib.suppress(OSError, RuntimeError):
+                dh = dh.resolve(strict=True)
+            if ".." not in dh.parts:
+                secondary_roots.append(dh / companion.root_home_default)
+        recorded_roots, rec_err = _read_recorded_companion_roots(overlap_home)
+        if rec_err is None:
+            secondary_roots.extend(recorded_roots)
+    seen_roots: set[str] = {os.path.normpath(str(companion_root))}
+    for sec_root in secondary_roots:
+        sec_norm = os.path.normpath(str(sec_root))
+        if sec_norm in seen_roots:
+            continue
+        seen_roots.add(sec_norm)
+        sec_comp = companion.registration_path(sec_root)
+        if not os.path.lexists(sec_comp):
+            continue
+        findings.extend(_companion_settings_findings(
+            layout, root, sec_root, home=home, _include_secondary=False,
+        ))
+    cand_roots = [companion_root, *secondary_roots]
+    covered_keys: set[tuple[int, int, str]] = set()
+    for cr in cand_roots:
+        cp = companion.registration_path(cr)
+        key = _companion_hardlink_entry_key(cp)
+        if key is not None:
+            covered_keys.add(key)
+        try:
+            cstate, _cdetail = _companion_path_state(cr, cp)
+        except OSError:
+            cstate = "absent"
+        if cstate == "absent":
+            with contextlib.suppress(OSError, ValueError):
+                dstate, ddetail = _companion_dir_discoverability(
+                    cp, file_present=False,
+                )
+                if dstate == "wrong_case":
+                    wkey = _companion_hardlink_entry_key(cp.parent / str(ddetail))
+                    if wkey is not None:
+                        covered_keys.add(wkey)
+    ref_files = _companion_discoverable_referencing_files(
+        layout, root, overlap_home, layout.scripts,
+        extra_roots=[r for r in cand_roots],
+        covered_entries=covered_keys,
+    )
+    if ref_files:
+        findings.append(Finding(
+            "settings-unreadable-entry",
+            f"discoverable Grok hook file(s) {', '.join(ref_files)} still reference "
+            "Tortoise hook script(s) — removal or upgrade would leave active "
+            "registrations (or duplicate invocations); remove or update those "
+            "file(s) manually, then re-run",
+            blocking=True,
+            source="companion",
+        ))
+    return findings
+
+
 def _companion_settings_findings(
     layout: HarnessLayout,
     root: Path,
     companion_root: Path,
     *,
     home: Path | None = None,
+    _include_secondary: bool = True,
 ) -> list[Finding]:
     """Drift findings for ``layout.companion`` (e.g. ``$GROK_HOME/hooks/tortoise.json``)."""
     companion = layout.companion
@@ -9714,12 +9796,20 @@ def _companion_settings_findings(
         ))
         return findings
     if overlap_home is not None:
-        default_home = Path(overlap_home).expanduser()
-        with contextlib.suppress(OSError, RuntimeError):
-            default_home = default_home.resolve(strict=True)
-        default_root = default_home / companion.root_home_default
+        try:
+            default_home = Path(overlap_home).expanduser()
+        except (RuntimeError, OSError, UnicodeEncodeError, ValueError):
+            default_home = None
+        if default_home is not None:
+            with contextlib.suppress(OSError, RuntimeError):
+                default_home = default_home.resolve(strict=True)
+        default_root = (
+            default_home / companion.root_home_default
+            if default_home is not None else None
+        )
         needs_record, ledger_err = _preflight_record_companion_root(
-            overlap_home, companion_root, default_root,
+            overlap_home, companion_root,
+            default_root if default_root is not None else Path("/nonexistent-default"),
         )
         if ledger_err is not None:
             findings.append(Finding(
@@ -10019,8 +10109,11 @@ def _companion_settings_findings(
                         source="companion",
                     ))
                     break
+    if _include_secondary:
+        findings.extend(_secondary_companion_findings(
+            layout, root, companion_root, home=home, overlap_home=overlap_home,
+        ))
     return findings
-
 
 def _merge_companion_settings(
     layout: HarnessLayout,

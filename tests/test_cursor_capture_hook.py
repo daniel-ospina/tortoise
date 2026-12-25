@@ -8262,3 +8262,64 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
     finally:
         rec_dir.chmod(0o755)
         monkeypatch.delenv("GROK_HOME", raising=False)
+
+    # Round-11: detect/install/upgrade agree with remove on discoverable copies
+    # and secondary-root companion state.
+    h_cp = tmp_path / "r11-discoverable-copy"
+    h_cp.mkdir()
+    monkeypatch.setenv("HOME", str(h_cp))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_cp).ok
+    gp_cp = h_cp / ".grok" / "hooks" / "tortoise.json"
+    (gp_cp.parent / "backup.json").write_text(
+        gp_cp.read_text(encoding="utf-8"), encoding="utf-8")
+    assert any(
+        f.blocking and f.source == "companion"
+        for f in hook_install.detect_install(h_cp / ".cursor", "cursor", home=h_cp)
+    )
+    assert not install_capture("cursor", home=h_cp).ok
+    assert hook_install.upgrade_install(
+        h_cp / ".cursor", "cursor", home=h_cp).refused is not None
+    (gp_cp.parent / "backup.json").unlink()
+    assert install_capture("cursor", home=h_cp).ok
+
+    h_sec = tmp_path / "r11-secondary-root"
+    h_sec.mkdir()
+    monkeypatch.setenv("HOME", str(h_sec))
+    monkeypatch.setenv("GROK_HOME", str(tmp_path / "r11-custom"))
+    assert install_capture("cursor", home=h_sec).ok
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    dg_sec = h_sec / ".grok" / "hooks"
+    dg_sec.mkdir(parents=True, exist_ok=True)
+    (dg_sec / "TORTOISE.JSON").write_text(json.dumps({
+        "hooks": {"Stop": [{"hooks": [{
+            "type": "command", "command": "/bin/foreign",
+        }]}]},
+    }), encoding="utf-8")
+    sec_findings = hook_install.detect_install(h_sec / ".cursor", "cursor", home=h_sec)
+    assert any(
+        f.blocking and f.source == "companion"
+        and f.kind == "settings-unreadable-entry" for f in sec_findings
+    ), sec_findings
+    assert not install_capture("cursor", home=h_sec).ok
+    assert hook_install.upgrade_install(
+        h_sec / ".cursor", "cursor", home=h_sec).refused is not None
+
+    # Resolution of a `~nosuchuser` home never raises out of detect/upgrade.
+    assert isinstance(hook_install.detect_install(
+        h_sec / ".cursor", "cursor", home=Path("~nosuchuser")), list)
+    assert hook_install.upgrade_install(
+        h_sec / ".cursor", "cursor", home=Path("~nosuchuser")).refused is not None
+
+    # Removal with an unrelated symlinked ~/.grok target creates no lock there.
+    h_sy = tmp_path / "r11-symlink-root"
+    h_sy.mkdir()
+    outside_sy = tmp_path / "r11-outside-grok"
+    outside_sy.mkdir()
+    monkeypatch.setenv("HOME", str(h_sy))
+    monkeypatch.setenv("GROK_HOME", str(tmp_path / "r11-custom-sy"))
+    assert install_capture("cursor", home=h_sy).ok
+    os.symlink(outside_sy, h_sy / ".grok")
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert remove_capture("cursor", home=h_sy, include_inject=True).ok
+    assert not (outside_sy / ".tortoise-hooks.lock").exists()
