@@ -5933,6 +5933,8 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         ("find-name-exec",
          "find ~/.cursor/hooks -name tortoise-session-end.sh -exec {} \\;",
          None),
+        ("find-ancestor-home",
+         "find ~ -type f -exec sh {} \\;", None),
         ("find-pipe-xargs",
          "find ~/.cursor/hooks -type f -name tortoise-session-end.sh | xargs sh",
          None),
@@ -7499,6 +7501,25 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         ), (ev_key, nul_findings)
         assert hook_install.upgrade_install(
             h_nul / ".cursor", "cursor", home=h_nul).refused is not None, ev_key
+
+    # Recorded companion roots are overlap-checked by detect/install/upgrade,
+    # not only by remove.
+    h_rec = tmp_path / "r8-recorded-overlap"
+    h_rec.mkdir()
+    monkeypatch.setenv("HOME", str(h_rec))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    ledger_rec = h_rec / hook_install.COMPANION_ROOTS_RELPATH
+    ledger_rec.parent.mkdir(parents=True)
+    ledger_rec.write_text(json.dumps({
+        "roots": [str(h_rec / ".cursor" / "hooks.json")],
+    }), encoding="utf-8")
+    rec_findings = hook_install.detect_install(h_rec / ".cursor", "cursor", home=h_rec)
+    assert any(
+        f.blocking and "overlaps" in f.detail for f in rec_findings
+    ), rec_findings
+    assert not install_capture("cursor", home=h_rec).ok
+    assert hook_install.upgrade_install(
+        h_rec / ".cursor", "cursor", home=h_rec).refused is not None
 
     # Round-7 #1 (P2): backtick command substitution in script leaf stays ambiguous.
     h_r7 = tmp_path / "r7-shell"

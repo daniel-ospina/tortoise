@@ -1444,6 +1444,11 @@ def _install_home_scoped(harness: str, home: Path, *,
             )
             if overlap:
                 return InstallResult(harness, error=f"Refusing: {overlap}")
+            recorded_overlap = hook_install._recorded_companion_overlap_refusal(
+                layout, root, companion_root, home,
+            )
+            if recorded_overlap:
+                return InstallResult(harness, error=f"Refusing: {recorded_overlap}")
             tx_state_dir, lock_err = hook_install._preflight_companion_tx_lock(home)
             if lock_err is not None:
                 return InstallResult(harness, error=f"Refusing: {lock_err}")

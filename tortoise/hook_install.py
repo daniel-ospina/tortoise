@@ -6951,6 +6951,20 @@ def _has_dynamic_shell_script_ref(
             for c in expanded_cmds
         ):
             mentions_hooks_dir = True
+        wrapper_patterns: list[str] = []
+        if has_wrapper:
+            for _t in trigger_texts:
+                for _m in re.finditer(r"-(?:i?name|i?path)\s+(\S+)", _t):
+                    wrapper_patterns.append(_m.group(1).strip("'\""))
+        wrapper_could_match = not wrapper_patterns or any(
+            _pattern_can_match_leaf(
+                _pat.rsplit("/", 1)[-1],
+                spec.name,
+                fs_case_insensitive=fs_case_insensitive,
+                allow_pure_dynamic=False,
+            )
+            for _pat in wrapper_patterns
+        )
         if not mentions_hooks_dir and (has_wrapper or has_cd_eval):
             home_norm_set = {
                 os.path.normpath(h) for h in effective_homes if h
@@ -7019,7 +7033,13 @@ def _has_dynamic_shell_script_ref(
                             mentions_hooks_dir = True
                             found_alias = True
                             break
-                        if has_wrapper and harness_root_inodes:
+                        if has_wrapper and wrapper_could_match and (
+                            _dir_contains_hooks_dir(cpath, target_parents)
+                        ):
+                            mentions_hooks_dir = True
+                            found_alias = True
+                            break
+                        if has_wrapper and wrapper_could_match and harness_root_inodes:
                             with contextlib.suppress(
                                 OSError, UnicodeEncodeError, ValueError,
                             ):
@@ -8906,6 +8926,67 @@ def _merge_owned_companion_handler_configs(
     return merged, None
 
 
+def _dir_contains_hooks_dir(dir_path: str, target_parents: set[str]) -> bool:
+    """True when ``dir_path`` is an ancestor of (or equal to) a hooks dir."""
+    try:
+        c_real = os.path.normpath(os.path.realpath(dir_path))
+    except (OSError, UnicodeEncodeError, ValueError):
+        c_real = os.path.normpath(dir_path)
+    c_norm = os.path.normpath(dir_path)
+    if c_real == "/" or c_norm == "/":
+        return True
+    for tp in target_parents:
+        tp_norm = os.path.normpath(tp)
+        try:
+            tp_real = os.path.normpath(os.path.realpath(tp))
+        except (OSError, UnicodeEncodeError, ValueError):
+            tp_real = tp_norm
+        for cand in (c_real, c_norm):
+            prefix = cand.rstrip("/") + "/"
+            if tp_real == cand or tp_real.startswith(prefix):
+                return True
+            if tp_norm == cand or tp_norm.startswith(prefix):
+                return True
+    return False
+
+
+def _recorded_companion_overlap_refusal(
+    layout: HarnessLayout,
+    root: Path,
+    primary_root: Path | None,
+    home: Path | None,
+) -> str:
+    """Overlap refusal for the default/recorded companion roots beyond the primary one.
+
+    Removal visits every candidate root (~/.grok default plus ledger-recorded
+    custom roots); a status/install/upgrade check that only looks at the
+    primary root reports clean for a state removal refuses.
+    """
+    companion = layout.companion
+    if companion is None or home is None:
+        return ""
+    candidates: list[Path] = []
+    try:
+        default_home = Path(home).expanduser()
+        if default_home.is_absolute():
+            with contextlib.suppress(OSError, RuntimeError):
+                default_home = default_home.resolve(strict=True)
+            if ".." not in default_home.parts:
+                candidates.append(default_home / companion.root_home_default)
+    except (RuntimeError, OSError, UnicodeEncodeError, ValueError):
+        pass
+    recorded, rec_err = _read_recorded_companion_roots(home)
+    if rec_err is None:
+        candidates.extend(recorded)
+    for cand in candidates:
+        if primary_root is not None and cand == primary_root:
+            continue
+        overlap = _companion_overlap_refusal(layout, root, cand, home=home)
+        if overlap:
+            return f"{overlap} (via companion root {cand})"
+    return ""
+
+
 def _companion_settings_findings(
     layout: HarnessLayout,
     root: Path,
@@ -8926,6 +9007,14 @@ def _companion_settings_findings(
     )
     if overlap:
         findings.append(Finding("not-a-regular-file", overlap, source="companion"))
+        return findings
+    recorded_overlap = _recorded_companion_overlap_refusal(
+        layout, root, companion_root, overlap_home,
+    )
+    if recorded_overlap:
+        findings.append(Finding(
+            "not-a-regular-file", recorded_overlap, source="companion",
+        ))
         return findings
     if overlap_home is not None:
         default_home = Path(overlap_home).expanduser()
@@ -10159,6 +10248,12 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
         )
         if overlap:
             result.refused = f"Refusing: {overlap}"
+            return result
+        recorded_overlap = _recorded_companion_overlap_refusal(
+            layout, root, companion_root, tx_home,
+        )
+        if recorded_overlap:
+            result.refused = f"Refusing: {recorded_overlap}"
             return result
         if tx_home is not None:
             tx_state_dir, lock_err = _preflight_companion_tx_lock(tx_home)
