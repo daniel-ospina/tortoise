@@ -794,6 +794,11 @@ const suites = [
   // exists" is then mistaken for "the suite passes". Add the entry in the same
   // commit as the file.
   '20261102000001_graphs_promote_default.sql',  // #10180
+  // #17316 — Wave 1A asymmetric key read_scope_mode/read_graph_ids schema,
+  // mode/array/consistency constraints, and provision_api_key_v2's validation
+  // + service_role-only grants. NOTE: this list is EXPLICIT, not a glob — add
+  // the entry in the same commit as the file.
+  '20261225000000_asymmetric_key_read_scope.sql',  // #17316
   // #12762 — per-org Postgres bytes measured from what we WRITE, plus the
   // TOAST-aware audit. This suite CARRIES THE FALSIFIER: it inserts a ~19 KB
   // incompressible payload (moved out of line), proves `pg_column_size` reports

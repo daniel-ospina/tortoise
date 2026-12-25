@@ -1841,3 +1841,20 @@ def test_scoped_caller_rotating_a_DIFFERENT_key_keeps_the_caller_as_parent(
         "a replacement minted BY a delegated caller must not outlive it; got "
         f"{dead.status_code}"
     )
+
+
+def test_rotate_refuses_asymmetric_key_until_wave2(client, fake):
+    """#17316 Wave 1A: rotation must not silently drop/widen asymmetric read scope.
+
+    Read-scope inheritance lands in Wave 2 (#17317); until then an asymmetric
+    row fails closed at rotate instead of minting a legacy replacement.
+    """
+    org = _signup_org(client, fake)
+    row = next(r for r in _rows(fake, org["org_id"])
+               if r["id"] == org["key_id"])
+    row["read_scope_mode"] = "selected"
+    row["read_graph_ids"] = ["g_extra"]
+    r = _rotate(client, org["key_id"], _auth(org["key"]))
+    assert r.status_code == 409, r.text
+    assert "Wave 2" in r.text
+    assert [x["id"] for x in _live(fake, org["org_id"])] == [org["key_id"]]

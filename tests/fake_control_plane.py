@@ -2242,6 +2242,8 @@ class FakeControlPlane:
                     "created_at": now,
                     "revoked_at": None,
                     "expires_at": p.get("p_expires_at"),
+                    "read_scope_mode": "legacy",
+                    "read_graph_ids": [],
                 })
                 self._trigger_key_create(
                     org_id, p.get("p_key_id") or "",
@@ -2289,6 +2291,91 @@ class FakeControlPlane:
                                else []),
                     "created_by_key_id": p.get("p_created_by_key_id"),
                     "delegation_depth": p.get("p_delegation_depth"),
+                    "read_scope_mode": "legacy",
+                    "read_graph_ids": [],
+                })
+                self._trigger_key_create(org_id, p.get("p_key_id") or "",
+                                         p.get("p_created_via"))
+                return None
+        if fn == "provision_api_key_v2":
+            # #17316: asymmetric provisioned mint emulation.
+            p = body or {}
+            org_id = p.get("p_org_id") or ""
+            with self._mint_org_lock(org_id):
+                if not any(o.get("id") == org_id
+                           for o in self.tables.get("organizations", [])):
+                    raise RuntimeError("provision_api_key_v2: org not found")
+                if self.mint_rendezvous is not None:
+                    self.mint_rendezvous()
+                max_keys = p.get("p_max_api_keys")
+                credit = int(p.get("p_cap_slot_credit") or 0)
+                if (max_keys is not None
+                        and self._slot_count(org_id, p.get("p_created_at"))
+                        - credit >= int(max_keys)):
+                    raise RuntimeError("provision_api_key_v2: key cap reached")
+                mode = p.get("p_read_scope_mode", "legacy")
+                ids = p.get("p_read_graph_ids", [])
+                if mode not in ("legacy", "selected", "all"):
+                    raise RuntimeError(
+                        "provision_api_key_v2: invalid read_scope_mode")
+                if not isinstance(ids, list):
+                    raise RuntimeError(
+                        "provision_api_key_v2: read_graph_ids must be a JSON array")
+                if len(ids) > 50:
+                    raise RuntimeError(
+                        "provision_api_key_v2: read_graph_ids exceeds 50 entries")
+                if mode in ("legacy", "all") and ids:
+                    raise RuntimeError(
+                        "provision_api_key_v2: read_graph_ids must be empty for this mode")
+                for gid in ids:
+                    if (not isinstance(gid, str) or not gid
+                            or gid == "default"):
+                        raise RuntimeError(
+                            "provision_api_key_v2: read_graph_ids entries must be "
+                            "non-empty strings and never default")
+                norm_ids = sorted(set(ids))
+                graph_id = p.get("p_graph_id")
+                if graph_id is not None and (graph_id == "default" or not any(
+                        g.get("id") == graph_id
+                        and g.get("org_id") == org_id
+                        and g.get("status", "active") == "active"
+                        for g in self.tables.get("graphs", []))):
+                    raise RuntimeError(
+                        "provision_api_key_v2: graph not found or not active: "
+                        f"{graph_id}")
+                for gid in norm_ids:
+                    if gid == "default" or not any(
+                            g.get("id") == gid
+                            and g.get("org_id") == org_id
+                            and g.get("status", "active") == "active"
+                            for g in self.tables.get("graphs", [])):
+                        raise RuntimeError(
+                            "provision_api_key_v2: read graph not found or not active: "
+                            f"{gid}")
+                key_rows = self.tables.setdefault("api_keys", [])
+                if any(k.get("lookup_hash") == p.get("p_lookup_hash")
+                       for k in key_rows):
+                    raise RuntimeError(
+                        "provision_api_key_v2: duplicate key value violates unique "
+                        "constraint \"uq_api_keys_lookup_hash\"")
+                key_rows.append({
+                    "id": p.get("p_key_id"),
+                    "org_id": org_id,
+                    "lookup_hash": p.get("p_lookup_hash"),
+                    "key_prefix": p.get("p_key_prefix"),
+                    "created_via": p.get("p_created_via"),
+                    "created_by": p.get("p_created_by"),
+                    "created_at": p.get("p_created_at"),
+                    "revoked_at": None,
+                    "expires_at": p.get("p_expires_at"),
+                    "name": p.get("p_name"),
+                    "graph_id": graph_id,
+                    "scopes": (p.get("p_scopes") if p.get("p_scopes") is not None
+                               else []),
+                    "created_by_key_id": p.get("p_created_by_key_id"),
+                    "delegation_depth": p.get("p_delegation_depth"),
+                    "read_scope_mode": mode,
+                    "read_graph_ids": norm_ids,
                 })
                 self._trigger_key_create(org_id, p.get("p_key_id") or "",
                                          p.get("p_created_via"))
@@ -2366,6 +2453,8 @@ class FakeControlPlane:
                         "created_at": now_iso,
                         "expires_at": None,
                         "revoked_at": None,
+                        "read_scope_mode": "legacy",
+                        "read_graph_ids": [],
                     })
                     self._trigger_key_create(tid, f"key_{tid}_{lookup[:12]}",
                                              "recovery")
@@ -2682,6 +2771,8 @@ class FakeControlPlane:
                     "created_at": None,
                     "expires_at": None,
                     "revoked_at": None,
+                    "read_scope_mode": "legacy",
+                    "read_graph_ids": [],
                 })
                 self._trigger_key_create(org_id, f"key_{org_id}_{lookup[:12]}",
                                          "provisioned")
@@ -3154,6 +3245,9 @@ class FakeControlPlane:
                 raise RuntimeError(
                     'HTTP 409: duplicate key value violates unique constraint '
                     '"idx_connectors_org_source"')
+            if table == "api_keys":
+                row.setdefault("read_scope_mode", "legacy")
+                row.setdefault("read_graph_ids", [])
             self.tables.setdefault(table, []).append(row)
             if table == "api_keys":
                 # migration 0015 trigger emulation (#308)

@@ -74263,7 +74263,9 @@ class TortoiseSDK:
                       prefix: str = "tt_",
                       name: str | None = None,
                       created_via: str | None = None,
-                      expires_at: str | None = None) -> dict:
+                      expires_at: str | None = None,
+                      read_scope_mode: str = "legacy",
+                      read_graph_ids: list[str] | None = None) -> dict:
         """Generate an API key for an org.
 
         Stores SHA-256 hash (never plaintext). Plaintext returned once.
@@ -74309,9 +74311,25 @@ class TortoiseSDK:
                     _ESCALATION_SCOPES & set(scopes))) + ".",
             )
 
+        from tortoise.key_permissions import normalize_read_scope_fields
+
+        try:
+            read_scope_mode, read_ids = normalize_read_scope_fields(
+                read_scope_mode,
+                [] if read_graph_ids is None else read_graph_ids,
+            )
+        except ValueError as e:
+            raise ControlPlaneError(str(e)) from e
+        if graph_id == "default":
+            raise ControlPlaneError("graph_id must be a real graph id, not 'default'")
+
         from .supabase_control import is_supabase_enabled
 
         if is_supabase_enabled():
+            if read_scope_mode != "legacy" or read_ids:
+                raise ControlPlaneError(
+                    "asymmetric read_scope fields are not supported on the hosted "
+                    "mint until Wave 2 (#17317)")
             # The hosted control plane's keys live in ``api_keys``, not in the registry:
             # a registry node there is a credential nothing authenticates with, and
             # ``_org_get``'s ``Team`` read would refuse an org that exists. The hosted
@@ -74360,6 +74378,10 @@ class TortoiseSDK:
             extra += ", created_via:$cv"; params["cv"] = created_via  # noqa: E702 (baseline #1503)
         if expires_at is not None:
             extra += ", expires_at:$ea"; params["ea"] = expires_at  # noqa: E702 (baseline #1503)
+        if read_scope_mode != "legacy":
+            extra += ", read_scope_mode:$rsm"; params["rsm"] = read_scope_mode  # noqa: E702 (baseline #1503)
+        if read_ids:
+            extra += ", read_graph_ids:$rgi"; params["rgi"] = read_ids  # noqa: E702 (baseline #1503)
         reg.query(
             "CREATE (k:APIKey {id:$id, org_id:$tid, key_hash:$kh, "
             "key_prefix:$kp, created_by:$cb, created_at:$now"
@@ -74562,18 +74584,31 @@ class TortoiseSDK:
             if graph_id:
                 g_rows = self._get_registry().query(
                     "MATCH (g:Graph {id:$gid, org_id:$tid}) "
+                    "WHERE coalesce(g.status, 'active') = 'active' "
                     "RETURN g.namespace, g.kind",
                     params={"gid": graph_id, "tid": m["org_id"]},
                 ).result_set
                 graph_namespace = (
                     g_rows[0][0] if (g_rows and g_rows[0][0]) else None)
                 graph_is_default = bool(g_rows and g_rows[0][1] == "default")
+            from tortoise.key_permissions import normalize_read_scope_fields
+            raw_mode = m.get("read_scope_mode", "legacy")
+            raw_ids = m.get("read_graph_ids", [])
+            try:
+                read_scope_mode, read_graph_ids = normalize_read_scope_fields(
+                    raw_mode, raw_ids)
+            except ValueError:
+                # Fail closed: a malformed stored policy rejects the credential,
+                # never degrades to legacy/full.
+                return None
             return {"org_id": m["org_id"], "key_id": m["id"],
                     "graph_id": graph_id,
                     "graph_namespace": graph_namespace,
                     "graph_is_default": graph_is_default,
                     "delegation_depth": delegation_depth,
                     "scopes": scopes,
+                    "read_scope_mode": read_scope_mode,
+                    "read_graph_ids": read_graph_ids,
                     "legacy_full_access": (delegation_depth is None)
                     and (scopes == []),
                     # #2600: RAW key creator rides the resolved dict (the MCP
