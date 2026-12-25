@@ -1776,9 +1776,13 @@ _FOLLOWUP_RETRACTION_WORDS: frozenset[str] = _EVALUATIVE_RETRACTION_WORDS | froz
     "deny", "denies", "disputed", "rejected", "reject", "rejects", "retract",
     "dispute", "disputes",
 })
-_PREP_CLAUSE_STARTERS: frozenset[str] = frozenset({
-    "for", "in", "on", "to", "with", "under", "at", "by", "from", "of",
-    "per", "among", "across", "within", "about", "regarding",
+_SUBJECT_LEAD_DETS: frozenset[str] = frozenset({
+    "the", "a", "an", "our", "their", "its", "this", "that",
+})
+_EMBEDDED_SUBJECT_AUX: frozenset[str] = frozenset({
+    "is", "are", "was", "were", "has", "have", "had", "does", "do", "did",
+    "can", "cannot", "could", "will", "would", "shall", "should", "may",
+    "might", "remains", "stays", "requires", "require", "costs", "cost",
 })
 
 _FRAMED_QUOTE_RE = re.compile(
@@ -2339,20 +2343,23 @@ def _clause_has_contest_signal(
     )
     has_removal = any(t in removal_stops for t in toks)
     retraction_idxs = [i for i, t in enumerate(toks) if t in _FOLLOWUP_RETRACTION_WORDS]
+    inf_to = (
+        next((k for k in range(retraction_idxs[-1] + 1, len(toks) - 2) if toks[k] == "to"), None)
+        if (
+            retraction_idxs
+            and toks[0] == "it"
+            and all(toks[i] in _EVALUATIVE_RETRACTION_WORDS for i in retraction_idxs)
+        )
+        else None
+    )
     is_extraposed_inf = (
-        bool(retraction_idxs)
-        and toks[0] == "it"
-        and all(toks[i] in _EVALUATIVE_RETRACTION_WORDS for i in retraction_idxs)
-        and any(
-            toks[k] == "to"
-            and bool(toks[k + 2:])
-            and not any(t in (_OBJECT_ANAPHORS | {"so", "with"}) for t in toks[k + 2:])
-            and not any(
-                t in _FOLLOWUP_CONTEST_CUES
-                or any(_cue_prefix_match(t, c) for c in extra_cues)
-                for t in toks[k + 1:]
-            )
-            for k in range(retraction_idxs[-1] + 1, len(toks) - 2)
+        inf_to is not None
+        and toks[inf_to + 1:inf_to + 3] != ["begin", "with"]
+        and not any(t in (_OBJECT_ANAPHORS | {"so"}) for t in toks[inf_to + 2:])
+        and not any(
+            t in _FOLLOWUP_CONTEST_CUES
+            or any(_cue_prefix_match(t, c) for c in extra_cues)
+            for t in toks[inf_to + 1:]
         )
     )
     eff_contest_cues = (
@@ -2460,37 +2467,68 @@ def _scoped_followup_clauses(sc_clean: str) -> tuple[list[str], bool]:
     return _split_clauses(body or sc_clean), fronted_sub
 
 
-def _other_entity_precedes_anaphor(sc: str, other_norms: Sequence[str]) -> bool:
-    """True when an unrelated entity acts as a preceding subject owning the sentence's anaphor."""
-    if not other_norms:
-        return False
+def _unowned_followup_clauses(
+    sc: str,
+    other_norms: Sequence[str],
+    *,
+    endpoint_norms: Sequence[str] = (),
+) -> tuple[list[tuple[int, str]], int]:
+    """Return ``([(clause_idx, clause_text), ...], total_clauses)`` not owned by another entity subject."""
     clauses, fronted_sub = _scoped_followup_clauses(sc)
+    total = len(clauses)
+    if not other_norms or not clauses:
+        return list(enumerate(clauses)), total
+    sc_norm = _norm_ws_fold(sc)
+    if not any(_contains_anchor_precomputed(sc_norm, on) for on in other_norms):
+        return list(enumerate(clauses)), total
+    eligible: list[tuple[int, str]] = []
     seen_other_subj = False
-    saw_anaph = False
     for ci, cl in enumerate(clauses):
-        cl_norm = _norm_ws_fold(cl)
         cl_toks = _raw_token_seq(cl)
         if not cl_toks:
             continue
-        anaph_idxs = [i for i, t in enumerate(cl_toks) if t in _PART_REF_ANAPHORA]
+        cl_norm = _norm_ws_fold(cl)
         cl_other_norms = [on for on in other_norms if _contains_anchor_precomputed(cl_norm, on)]
-        is_fronted_other = ci == 0 and fronted_sub
-        if anaph_idxs:
-            saw_anaph = True
-            if seen_other_subj:
-                continue
-            first_anaph = anaph_idxs[0]
-            if not is_fronted_other and any(
-                oe <= first_anaph and (os == 0 or cl_toks[os - 1] not in _PREP_CLAUSE_STARTERS)
+        is_fronted = ci == 0 and fronted_sub
+        if cl_other_norms:
+            anaph_idxs = [i for i, t in enumerate(cl_toks) if t in _PART_REF_ANAPHORA]
+            other_subj_spans = [
+                (os, oe)
                 for on in cl_other_norms
                 for os, oe in _contiguous_entity_spans(cl_toks, on)
-            ):
-                seen_other_subj = True
+                if all(t in _SUBJECT_LEAD_DETS for t in cl_toks[:os])
+            ]
+            if anaph_idxs:
+                first_anaph = anaph_idxs[0]
+                anaph_starts_embedded = (
+                    (first_anaph + 1 < len(cl_toks) and cl_toks[first_anaph + 1] in _EMBEDDED_SUBJECT_AUX)
+                    or cl_toks[first_anaph] in {"it's", "that's", "they're"}
+                )
+                endpoint_between = any(
+                    oe <= es and ee <= first_anaph
+                    for _os, oe in other_subj_spans
+                    for en in endpoint_norms
+                    for es, ee in _contiguous_entity_spans(cl_toks, en)
+                )
+                same_clause_other_owns = (
+                    not is_fronted
+                    and not anaph_starts_embedded
+                    and not endpoint_between
+                    and any(oe <= first_anaph for _os, oe in other_subj_spans)
+                )
+                if seen_other_subj or same_clause_other_owns:
+                    if same_clause_other_owns:
+                        seen_other_subj = True
+                    continue
+                eligible.append((ci, cl))
                 continue
-            return False
-        if cl_other_norms and not is_fronted_other and cl_toks[0] not in _PREP_CLAUSE_STARTERS:
-            seen_other_subj = True
-    return saw_anaph and seen_other_subj
+            if other_subj_spans and not is_fronted:
+                seen_other_subj = True
+            continue
+        if seen_other_subj:
+            continue
+        eligible.append((ci, cl))
+    return eligible, total
 
 
 def _followup_vetoes_fast_path(
@@ -2499,6 +2537,7 @@ def _followup_vetoes_fast_path(
     extra_cues: Sequence[str] | frozenset[str] = (),
     *,
     other_norms: Sequence[str] | None = None,
+    endpoint_norms: Sequence[str] = (),
 ) -> bool:
     """True when an unanchored follow-up turn structurally contests the prior turn."""
     raw = str(turn or "").strip()
@@ -2514,29 +2553,22 @@ def _followup_vetoes_fast_path(
         )
     )
 
-    def _mentions_other(seg: str, seg_norm: str | None = None) -> bool:
-        if not eff_other_norms:
-            return False
-        sn = seg_norm if seg_norm is not None else _norm_ws_fold(seg)
-        return any(_contains_anchor_precomputed(sn, on) for on in eff_other_norms)
-
-    raw_has_other = _mentions_other(raw) if eff_other_norms else False
+    raw_has_other = (
+        any(_contains_anchor_precomputed(_norm_ws_fold(raw), on) for on in eff_other_norms)
+        if eff_other_norms
+        else False
+    )
 
     def _sentence_triggers_followup(
         sc_clean: str, delim: str, *, is_correction: bool,
     ) -> bool:
-        clauses, fronted_sub = _scoped_followup_clauses(sc_clean)
-        sc_has_other = raw_has_other and _mentions_other(sc_clean)
-        fronted_other = sc_has_other and fronted_sub
-        seen_other = False
-        for ci, cl in enumerate(clauses):
-            if sc_has_other and _mentions_other(cl):
-                if not (ci == 0 and fronted_other):
-                    seen_other = True
-                continue
-            if seen_other:
-                continue
-            is_last = ci == len(clauses) - 1
+        eligible, total = _unowned_followup_clauses(
+            sc_clean,
+            eff_other_norms if raw_has_other else (),
+            endpoint_norms=endpoint_norms,
+        )
+        for ci, cl in eligible:
+            is_last = ci == total - 1
             if is_correction:
                 eff_d = (delim or ("?" if _is_question_text(cl) else "")) if is_last else ""
                 cl_low = _normalize_width_and_fold(cl).replace("\u2019", "'").strip()
@@ -2545,7 +2577,7 @@ def _followup_vetoes_fast_path(
                     _starts_with_opener(cl_low, _ELLIPTICAL_CONTINUATION_OPENERS)
                     or _sentence_qualifies_followup(
                         cl, eff_d, extra_cues,
-                        allow_bare_fragment=(len(clauses) == 1),
+                        allow_bare_fragment=(total == 1),
                     )
                     or (
                         words
@@ -2558,7 +2590,7 @@ def _followup_vetoes_fast_path(
                 eff_delim = delim if is_last else ("?" if _is_question_text(cl) else "")
                 if _sentence_qualifies_followup(
                     cl, eff_delim, extra_cues,
-                    allow_bare_fragment=(len(clauses) == 1),
+                    allow_bare_fragment=(total == 1),
                 ):
                     return True
         return False
@@ -2585,9 +2617,11 @@ def _is_followup_continuation(
     turn: str,
     other_entities: Sequence[str],
     extra_cues: Sequence[str] | frozenset[str] = (),
+    *,
+    endpoint_norms: Sequence[str] = (),
 ) -> bool:
     """True when a contesting follow-up turn names no unrelated entity (message-level isolation)."""
-    if not _followup_vetoes_fast_path(turn, other_entities, extra_cues):
+    if not _followup_vetoes_fast_path(turn, other_entities, extra_cues, endpoint_norms=endpoint_norms):
         return False
     return not any(name and _contains_anchor(turn, name) for name in other_entities)
 
@@ -2687,20 +2721,11 @@ def _sentences_match_candidate_clause(
 ) -> bool:
     cand_norm_set = frozenset(cand_norms)
     for sc, sd in sentences:
-        clauses = _split_clauses(sc)
+        eligible, total = _unowned_followup_clauses(sc, other_norms, endpoint_norms=cand_norms)
         saw_cand_header = False
-        for ci, cl in enumerate(clauses):
+        for ci, cl in eligible:
             cl_norm = _norm_ws_fold(cl)
-            if other_norms and any(_contains_anchor_precomputed(cl_norm, on) for on in other_norms):
-                keep_cand_qualifier = (
-                    any(_contains_anchor_precomputed(cl_norm, cn) for cn in cand_norms)
-                    and bool(frozenset(_raw_token_seq(cl)) & _PART_REF_ANAPHORA)
-                    and not _other_entity_precedes_anaphor(cl, other_norms)
-                )
-                if not keep_cand_qualifier:
-                    saw_cand_header = False
-                    continue
-            eff_sd = sd if ci == len(clauses) - 1 else ""
+            eff_sd = sd if ci == total - 1 else ""
             if cl_norm.strip(_SENT_STRIP_CHARS) in cand_norm_set:
                 saw_cand_header = True
                 continue
@@ -2983,11 +3008,14 @@ def _item_contests_part_containment(
     container_for_other_excl: object | None = None,
 ) -> bool:
     """True when an admitted item contests, qualifies, or shifts tense on the part-of relationship."""
+    endpoint_norms = ([part_norm] if part_norm else []) + list(cand_norms)
     for field_name in ("content", "quote"):
         val = str(item.get(field_name) or "")
         if not val:
             continue
-        if _followup_vetoes_fast_path(val, other_names, other_norms=other_norms):
+        if _followup_vetoes_fast_path(
+            val, other_names, other_norms=other_norms, endpoint_norms=endpoint_norms,
+        ):
             return True
         for sc_idx, (sc, sd) in enumerate(_split_sentences(val)):
             if not sc.strip():
@@ -3007,16 +3035,19 @@ def _item_contests_part_containment(
                 continue
             mentions_p = bool(part_norm and _contains_anchor_precomputed(sc_norm, part_norm))
             mentions_c = any(_contains_anchor_precomputed(sc_norm, cn) for cn in cand_norms)
-            has_anaph = bool(frozenset(stoks_seq) & _PART_REF_ANAPHORA)
             mentions_other = any(_contains_anchor_precomputed(sc_norm, on) for on in other_norms)
-            other_owns_anaph = (
-                has_anaph and mentions_other and _other_entity_precedes_anaphor(sc, other_norms)
+            eligible_clauses, _ = _unowned_followup_clauses(
+                sc, other_norms, endpoint_norms=endpoint_norms,
+            )
+            has_unowned_anaph = any(
+                bool(frozenset(_raw_token_seq(cl)) & _PART_REF_ANAPHORA)
+                for _ci, cl in eligible_clauses
             )
             if item_role == "part":
-                owns = mentions_p or (has_anaph and not other_owns_anaph) or (not mentions_other)
+                owns = mentions_p or has_unowned_anaph or (not mentions_other)
             elif item_role == "cand_clause":
                 owns = (
-                    (has_anaph and not other_owns_anaph and (mentions_c or len(stoks_seq) <= 6))
+                    (has_unowned_anaph and (mentions_c or len(stoks_seq) <= 6))
                     or (
                         mentions_c
                         and _sentences_match_candidate_clause([(sc, sd)], cand_norms, other_norms)
@@ -3024,8 +3055,13 @@ def _item_contests_part_containment(
                 )
             else:
                 owns = (
-                    (sc_idx == 0 and _followup_vetoes_fast_path(sc, other_names, other_norms=other_norms))
-                    or (has_anaph and not other_owns_anaph)
+                    (
+                        sc_idx == 0
+                        and _followup_vetoes_fast_path(
+                            sc, other_names, other_norms=other_norms, endpoint_norms=endpoint_norms,
+                        )
+                    )
+                    or has_unowned_anaph
                 )
             if owns:
                 return True
@@ -3057,7 +3093,7 @@ def _passage_disclosable_for_other_entities(
     sole = selected_texts[0]
     pt_only = lookup.get(sole)
     if pt_only is not None:
-        if pt_only.is_contested or len(pt_only.sentences) != 1:
+        if pt_only.is_contested or len(pt_only.sentences) != 1 or "\n" in sole.strip():
             return False
         sn = pt_only.norm_turn
     else:
@@ -3166,15 +3202,23 @@ def _relevant_turns_and_veto(
     anchored_idx = sorted(anchored_set)
     selected_idx = set(anchored_idx)
     extra_idx: set[int] = set()
+    endpoint_norms = [
+        na for name in (*valid_anchors, *cand_names)
+        if (na := _norm_anchor_key(name)) and _has_word_char(na)
+    ]
     for i in anchored_idx:
         j = i + 1
         while j < len(pturns) and j not in selected_idx and j not in veto_only_idx:
             raw_next = pturns[j].raw_turn
-            if _is_followup_continuation(raw_next, other_entities, extra_cues):
+            if _is_followup_continuation(
+                raw_next, other_entities, extra_cues, endpoint_norms=endpoint_norms,
+            ):
                 selected_idx.add(j)
                 extra_idx.add(j)
                 j += 1
-            elif _followup_vetoes_fast_path(raw_next, other_entities, extra_cues):
+            elif _followup_vetoes_fast_path(
+                raw_next, other_entities, extra_cues, endpoint_norms=endpoint_norms,
+            ):
                 veto_only_idx.add(j)
                 j += 1
             else:
