@@ -4227,6 +4227,24 @@ def _shell_split_fragments(text: str, *, _depth: int = 0) -> list[str]:
                 continue
             buf.append(text[i:])
             break
+        if ch == "(" and buf and buf[-1] in "@+?*!":
+            # extglob atom: keep the whole `@(…)` attached to its word so
+            # callers can match it as a pattern instead of a split fragment.
+            depth = 1
+            j = i + 1
+            while j < n and depth > 0:
+                cj = text[j]
+                if cj == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if cj == "(":
+                    depth += 1
+                elif cj == ")":
+                    depth -= 1
+                j += 1
+            buf.append(text[i:j])
+            i = j
+            continue
         if ch in _SHELL_SPLIT_SEPS:
             if buf:
                 raw_frags.append("".join(buf))
@@ -5614,7 +5632,10 @@ def _shell_path_pattern_can_match_script(
     fs_case_insensitive: bool = False,
 ) -> bool:
     """True when glob/brace/dynamic path fragment ``frag`` can resolve to ``spec_name``."""
-    if not frag or not any(ch in frag for ch in "$`*?[]{}"):
+    if not frag or not (
+        any(ch in frag for ch in "$`*?[]{}")
+        or any(op + "(" in frag for op in "@+?!*")
+    ):
         return False
 
     def _bare_parent() -> str | None:
@@ -5642,7 +5663,7 @@ def _shell_path_pattern_can_match_script(
         cands = [p_norm]
         p_parts = p_norm.split("/")
         first_glob = next(
-            (idx for idx, seg in enumerate(p_parts) if any(ch in seg for ch in "*?[]")),
+            (idx for idx, seg in enumerate(p_parts) if _segment_has_glob(seg)),
             -1,
         )
         if first_glob > 0:
@@ -5668,12 +5689,22 @@ def _shell_path_pattern_can_match_script(
                 for p_seg, t_seg in zip(p_segs, t_segs, strict=True):
                     if p_seg == t_seg:
                         continue
-                    if not any(ch in p_seg for ch in "*?[]"):
+                    if not _segment_has_glob(p_seg):
                         matched = False
                         break
                     if t_seg.startswith(".") and not p_seg.startswith((".", "'", '"', "\\")):
                         matched = False
                         break
+                    if _segment_has_extglob(p_seg):
+                        if not _pattern_can_match_leaf(
+                            p_seg,
+                            t_seg,
+                            fs_case_insensitive=fs_case_insensitive,
+                            allow_pure_dynamic=False,
+                        ):
+                            matched = False
+                            break
+                        continue
                     seg_re, _ = _shell_modifier_pattern_regex(p_seg, anchored=True)
                     if seg_re is None:
                         if not _posix_glob_segment_matches(
@@ -5707,13 +5738,14 @@ def _shell_path_pattern_can_match_script(
         for seg in p_parts[first_glob:]:
             next_dirs: list[Path] = []
             seen_next: set[Path] = set()
-            seg_has_glob = any(ch in seg for ch in "*?[]")
+            seg_has_glob = _segment_has_glob(seg)
+            seg_has_extglob = _segment_has_extglob(seg)
             seg_re = (
                 _shell_modifier_pattern_regex(
                     seg.casefold() if fs_case_insensitive else seg,
                     anchored=True,
                 )[0]
-                if seg_has_glob
+                if seg_has_glob and not seg_has_extglob
                 else None
             )
             seg_allows_dot = seg.startswith((".", "'", '"', "\\"))
@@ -5747,7 +5779,15 @@ def _shell_path_pattern_can_match_script(
                     if not literal_match:
                         if entry.startswith(".") and not seg_allows_dot:
                             continue
-                        if seg_re is not None:
+                        if seg_has_extglob:
+                            if not _pattern_can_match_leaf(
+                                seg,
+                                entry,
+                                fs_case_insensitive=fs_case_insensitive,
+                                allow_pure_dynamic=False,
+                            ):
+                                continue
+                        elif seg_re is not None:
                             cmp_entry = entry.casefold() if fs_case_insensitive else entry
                             if seg_re.fullmatch(cmp_entry) is None:
                                 continue
@@ -5838,9 +5878,10 @@ def _shell_path_pattern_can_match_script(
         parent_norm_raw = _normalize_dot_segments(pat_parent)
         parent_cands = [parent_norm_raw]
         if parent_norm_raw.startswith("~") and not parent_norm_raw.startswith("~/"):
-            expanded_tilde = os.path.expanduser(parent_norm_raw)
-            if expanded_tilde.startswith("/"):
-                parent_cands = [expanded_tilde]
+            with contextlib.suppress(RuntimeError, OSError, UnicodeError, ValueError):
+                expanded_tilde = os.path.expanduser(parent_norm_raw)
+                if expanded_tilde.startswith("/"):
+                    parent_cands = [expanded_tilde]
         else:
             for prefix in ("~/", "$HOME/", "${HOME}/"):
                 if parent_norm_raw == prefix[:-1] and effective_homes:
@@ -5859,7 +5900,7 @@ def _shell_path_pattern_can_match_script(
                 if leaf_exact:
                     return True
                 continue
-            has_pglob = any(ch in p_norm for ch in "*?[]")
+            has_pglob = _segment_has_glob(p_norm)
             if not has_pglob:
                 check_p: str | Path = p_norm
                 if not p_norm.startswith("/") and source_dir is not None:
@@ -5875,6 +5916,16 @@ def _shell_path_pattern_can_match_script(
             if _parent_glob_matches(p_norm, norm_targets):
                 return True
     return False
+def _segment_has_extglob(seg: str) -> bool:
+    """True when a path segment uses an extglob atom (`@(...)`, `+(...)`, …)."""
+    return any(op + "(" in seg for op in "@+?!*")
+
+
+def _segment_has_glob(seg: str) -> bool:
+    """True when a path segment carries glob, POSIX-class, or extglob syntax."""
+    return any(ch in seg for ch in "*?[]") or _segment_has_extglob(seg)
+
+
 def _fragment_leaf_can_match_spec(
     frag: str,
     spec_name: str,
@@ -6409,7 +6460,9 @@ def _has_dynamic_shell_script_ref(
                         continue
                     cpaths: list[str] = []
                     if frag.startswith("~") and not frag.startswith("~/"):
-                        with contextlib.suppress(RuntimeError, OSError):
+                        with contextlib.suppress(
+                            RuntimeError, OSError, UnicodeError, ValueError,
+                        ):
                             exp_u = os.path.expanduser(frag)
                             if exp_u.startswith("/"):
                                 cpaths.append(exp_u)
@@ -6725,7 +6778,10 @@ def _fragment_matches_companion_script(
             fs_case_insensitive=fs_case_insensitive,
         )
     if frag.startswith("~") and not frag.startswith("~/"):
-        expanded = os.path.expanduser(frag)
+        try:
+            expanded = os.path.expanduser(frag)
+        except (RuntimeError, OSError, UnicodeError, ValueError):
+            expanded = ""
         if expanded.startswith("/"):
             expanded = _normalize_dot_segments(expanded)
             full_cand = Path(expanded)
