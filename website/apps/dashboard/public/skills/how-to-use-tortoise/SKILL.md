@@ -384,7 +384,7 @@ direction automatically:**
 | **produces** | IMPL | `<-` (B→A) | Declared edge product → producer (`asset → program`); confidence flows producer → product (`program → asset`) |
 | **mutuallySupportive** | IMPL | `<->` (A↔B) | Each reinforces the other |
 | **mutuallyExclusive** | NAND | `<->` (A↔B) | "A and B can't both be true" — "Feature competesWith Competitor" |
-| **hasPart** / **dependsOn** | IMPL (or `coherence` operator) | `<-` (B→A) | Composition or prerequisite — "Epic hasPart Issue", "Service dependsOn DB" |
+| **hasPart** / **dependsOn** | `coherence` | `<-` (B→A) | Composition or prerequisite — "Epic hasPart Issue", "Service dependsOn DB" |
 | **related** / **transacts** | — | `-` (no transfer) | Neutral association: stored as `-` so the connection exists with zero confidence transfer (or use a plain operator-less `related` structural edge) |
 
 **`semantics` is resolved by the write path, and the basis it used is recorded** on the operator as
@@ -412,7 +412,7 @@ When several items stand in the same relationship to one source entity, record a
 | `word` | charge | Use When |
 |--------|--------|----------|
 | `mutuallyExclusive` | `NAND` | Competitors/rivals or pick-one alternatives for a decision (synonyms `competesWith` / `options` normalize here) |
-| `hasPart` | `IMPL` | The source is made of these members |
+| `hasPart` | `coherence` | The source is made of these members |
 | `hasMember` | `none` | Collaborators or arena participants (synonyms `participants` / `partner` normalize here) |
 
 `chosen` is NOT a `word` — record what a decision settled with `tortoise_link_entities(relation="selectedIn", from_id=<winner_id>, to_id=<decision_id>)`. Read sets back via `tortoise_graph_overview(section="choices", read=...)`. When comparing options in a decision, still wire an individual `consideredIn` edge for every ranked candidate; use `tortoise_choices` only in addition to model exclusivity.
@@ -478,7 +478,7 @@ sdk.graph_overview(section="tags")
 
 | Source | URI resolution | Behavior when unset |
 |--------|----------------|---------------------|
-| **MCP server (self-hosted / stdio)** | `TORTOISE_DB_URI` on the **daemon's own environment** — a **stdio** `.mcp.json` entry sets it in its `env` block, and the compose daemon resolves it from its own env; a repo-root `.env` fills only the keys that entry does **not** set (useful for SDK scripts / direct launches — an entry's own `env` always wins). Canonical local form `docker://:falkordb@127.0.0.1:6379/tortoise` (compose publishes `127.0.0.1:6379`; `.env.example`) — code defaults still fall back to the legacy `127.0.0.1:16379`, env-overridable | Fails loud on startup (exit 1) — never silently connects to an empty embedded graph (`TORTOISE_ALLOW_EMBEDDED=1` is the test-only escape hatch) |
+| **MCP server (self-hosted / stdio)** | `TORTOISE_DB_URI` on the **daemon's own environment** — a **stdio** `.mcp.json` entry sets it in its `env` block, and the compose daemon resolves it from its own env; a repo-root `.env` fills only the keys that entry does **not** set (useful for SDK scripts / direct launches — an entry's own `env` always wins). Canonical local form `docker://:falkordb@127.0.0.1:6379/tortoise` (compose publishes `127.0.0.1:6379`; `.env.example`) — code defaults still fall back to the legacy port `16379`, env-overridable | Fails loud on startup (exit 1) — never silently connects to an empty embedded graph (`TORTOISE_ALLOW_EMBEDDED=1` is the test-only escape hatch) |
 | **SDK / graph-scripts** | `os.environ["TORTOISE_DB_URI"]` (or `FalkorProjection.from_uri`) | Embedded redislite (dev/test only) |
 | **Hosted API** | `FALKORDB_CLOUD_URI` secret → `TORTOISE_DB_URI` via entrypoint | Refuses to start without it |
 
