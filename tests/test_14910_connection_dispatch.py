@@ -9583,3 +9583,432 @@ class TestRound5ArchitecturalGuards:
             "events": [], "operators": [], "relations": [],
         }
         assert _edges(dispatch_connections(b_rep)) == set()
+
+    # ── Round 18 (NP span determiners, complementizer that, probe mutants, hierarchy scoping) ──
+
+    def test_round18_np_span_anaphor_scoping_and_hierarchy_evidence(self) -> None:
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import containment_proposal_grounding
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        payroll_pf = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+                {"name": "Payroll", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        payroll_banks_ents = [
+            *payroll_pf["entities"],
+            {"name": "Banks", "kind": "product-strategy:customerSegment"},
+        ]
+        banks_ents = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "SSO", "kind": "product-strategy:feature"},
+            {"name": "Banks", "kind": "product-strategy:customerSegment"},
+        ]
+
+        def _assert_vetoed(ents: list[dict], follow: str, tag_sets: Sequence[list[str]]) -> None:
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                {"entities": ents, "points": payroll_pf["points"],
+                 "events": [], "operators": [], "relations": []},
+                source_turns=[intro, follow],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (follow, out_src["decisions"])
+            assert [p for p in self._choice_prompts(m_src.prompts) if "Element (potential part): SSO" in p] == [], follow
+
+            for tags in tag_sets:
+                m_it = self._rec_model()
+                b_it = {
+                    "entities": ents,
+                    "points": [
+                        *payroll_pf["points"],
+                        {"content": follow, "quote": follow, "about_entities": tags},
+                    ],
+                    "events": [], "operators": [], "relations": [],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (follow, tags, out_it["decisions"])
+                assert [p for p in self._choice_prompts(m_it.prompts) if "Element (potential part): SSO" in p] == [], (follow, tags)
+                assert containment_proposal_grounding(
+                    b_it, src="Basic", dst="SSO", predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is False, (follow, tags)
+                _gb, receipt = _ground_model_containment_proposals(
+                    {**b_it, "relations": [{"src": "Basic", "dst": "SSO", "predicate": "hasPart"}]},
+                )
+                assert receipt.get("containment_kept", 0) == 0, (follow, tags, receipt)
+                assert receipt.get("containment_refused", 0) >= 1, (follow, tags, receipt)
+
+        def _assert_kept(ents: list[dict], follow: str, tag_sets: Sequence[list[str]]) -> None:
+            out_src = dispatch_connections(
+                {"entities": ents, "points": payroll_pf["points"],
+                 "events": [], "operators": [], "relations": []},
+                source_turns=[intro, follow],
+            )
+            assert _edges(out_src) == {("Basic", "SSO")}, (follow, out_src["decisions"])
+            for tags in tag_sets:
+                b_kp = {
+                    "entities": ents,
+                    "points": [
+                        *payroll_pf["points"],
+                        {"content": follow, "quote": follow, "about_entities": tags},
+                    ],
+                    "events": [], "operators": [], "relations": [],
+                }
+                assert containment_proposal_grounding(
+                    b_kp, src="Basic", dst="SSO", predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is True, (follow, tags)
+                assert _edges(dispatch_connections(b_kp)) == {("Basic", "SSO")}, (follow, tags)
+                _gb, k_rec = _ground_model_containment_proposals(
+                    {**b_kp, "relations": [{"src": "Basic", "dst": "SSO", "predicate": "hasPart"}]},
+                )
+                assert k_rec.get("containment_kept", 0) == 1, (follow, tags, k_rec)
+
+        payroll_tags = (["SSO", "Payroll"], ["Basic", "Payroll"], [])
+        banks_tags = (["SSO", "Banks"], ["Basic", "Banks"], [])
+
+        # 1. R17 P1 #1: determiner-headed endpoint NPs and complementizer `that`.
+        for follow in (
+            "Payroll is separate, but this Basic plan excludes it.",
+            "Payroll is separate, but that Basic plan excludes it.",
+            "Payroll is separate, but this new Basic plan excludes it.",
+            "Payroll is separate, but we confirmed that Basic excludes it.",
+            "Payroll is separate, but we confirmed that now Basic excludes it.",
+            "Payroll is separate, but we confirmed that now Basic excludes SSO.",
+        ):
+            _assert_vetoed(payroll_pf["entities"], follow, payroll_tags)
+
+        for follow in (
+            "Payroll is separate, but Banks confirmed that Basic excludes it.",
+            "Payroll is separate, but Banks confirmed that now Basic excludes it.",
+            "Payroll is separate, but Banks confirmed that this Basic plan excludes it.",
+        ):
+            _assert_vetoed(payroll_banks_ents, follow, payroll_tags)
+
+        _assert_vetoed(banks_ents, "Banks confirmed that that is not included.", banks_tags)
+
+        # 2. R17 P2 #1 & negative ownership guards (determiners inside prep complements, `that` pronouns, possessive `its`).
+        for keep_follow in (
+            "Payroll is separate because in the Basic plan it is not included.",
+            "Payroll is separate because on our Basic plan it costs extra.",
+            "Payroll is separate because in the new Basic plan it is not included.",
+            "Payroll is separate because in this Basic plan it is not included.",
+            "Payroll is separate because in that Basic plan it is not included.",
+            "Payroll is separate because we confirmed that in the Basic plan it is not included.",
+            "Payroll is separate because that is a feature Basic excludes.",
+            "Payroll is separate because that replaced Basic.",
+            "Payroll is separate, but its Basic integration is not included.",
+        ):
+            _assert_kept(payroll_pf["entities"], keep_follow, payroll_tags)
+
+        _assert_kept(
+            payroll_banks_ents,
+            "Payroll is separate because Banks excluded that when Basic launched.",
+            payroll_tags,
+        )
+
+        # 3. Codex R17 probe-only mutants: E04, E07, E09, E11, P01, P04, P12, P13.
+        for follow in (
+            "Payroll is separate, but Basic is the plan it is excluded from.",  # E04
+            "Payroll is separate, but Basic is available and it is not included.",  # E09
+            "Payroll is separate, but Basic itself excludes it.",  # E11
+        ):
+            _assert_vetoed(payroll_pf["entities"], follow, payroll_tags)
+
+        _assert_kept(
+            payroll_pf["entities"],
+            "Payroll is separate because it is a feature Basic excludes.",  # E07
+            payroll_tags,
+        )
+
+        # P01: literal part shortcut holds when a second item names Basic and SSO under Payroll.
+        b_p01 = {
+            **payroll_pf,
+            "points": [
+                *payroll_pf["points"],
+                {"content": "Payroll mentions Basic and SSO.",
+                 "quote": "Payroll mentions Basic and SSO.",
+                 "about_entities": ["SSO", "Payroll"]},
+            ],
+        }
+        assert _edges(dispatch_connections(b_p01)) == set()
+
+        # P04: unowned clause match holds when Basic mentions "it".
+        b_p04 = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [
+                {"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]},
+                {"content": "Basic mentions it.", "quote": "Basic mentions it.",
+                 "about_entities": ["SSO", "Basic"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        assert _edges(dispatch_connections(b_p04)) == set()
+
+        # P12: endpoint presence in pair ownership holds when a second item names Basic after Payroll.
+        b_p12 = {
+            **payroll_pf,
+            "points": [
+                *payroll_pf["points"],
+                {"content": "Payroll is separate, but Basic is available.",
+                 "quote": "Payroll is separate, but Basic is available.",
+                 "about_entities": ["SSO", "Payroll"]},
+            ],
+        }
+        assert _edges(dispatch_connections(b_p12)) == set()
+
+        # P13: candidate-presence guard preserves edge when a second item mentions only Payroll and SSO.
+        b_p13 = {
+            **payroll_pf,
+            "points": [
+                *payroll_pf["points"],
+                {"content": "Payroll mentions SSO.", "quote": "Payroll mentions SSO.",
+                 "about_entities": ["SSO", "Payroll"]},
+            ],
+        }
+        assert _edges(dispatch_connections(b_p13)) == {("Basic", "SSO")}
+
+        # 4. R17 P1 #2: 3-level hierarchy evidence scoping (store-backed + in-batch + D1 controls).
+        stored_theme = {"id": "obj-theme-1", "name": "Reliability Theme", "kind": "dev:theme"}
+        child_pt = {
+            "content": "Fix retry loop belongs to Retry Hardening Epic.",
+            "pointKind": "statement",
+            "about_entities": ["Fix retry loop", "Retry Hardening Epic"],
+            "quote": "belongs to Retry Hardening Epic",
+        }
+        epic_pt = {
+            "content": "Retry Hardening Epic advances Reliability Theme.",
+            "pointKind": "statement",
+            "about_entities": ["Retry Hardening Epic"],
+            "quote": "advances Reliability Theme",
+        }
+        ents_issue_first = [
+            {"name": "Fix retry loop", "kind": "dev:issue"},
+            {"name": "Retry Hardening Epic", "kind": "dev:epic"},
+        ]
+        ents_epic_first = list(reversed(ents_issue_first))
+
+        def _make_theme_decider(prompts_out: list[str]):
+            def _decider(items):
+                ans = {}
+                for item_id, text, offered in items:
+                    prompts_out.append(text)
+                    ans[item_id] = (
+                        "Reliability Theme" if "Reliability Theme" in offered else offered[0]
+                    )
+                return ans, {"calls": 1, "cost_usd": 0.0001, "cost_reported": True}
+            return _decider
+
+        for ents in (ents_issue_first, ents_epic_first):
+            for use_turns in (False, True):
+                prompts: list[str] = []
+                batch = {
+                    "entities": ents,
+                    "points": [child_pt, epic_pt],
+                    "events": [],
+                    "relations": [],
+                }
+                kw = (
+                    {"source_turns": [child_pt["content"], epic_pt["content"]]}
+                    if use_turns else {}
+                )
+                res = dispatch_connections(
+                    batch,
+                    decider=_make_theme_decider(prompts),
+                    store_entities={"reliability theme": dict(stored_theme)},
+                    **kw,
+                )
+                rels = {(r["src"], r["dst"]) for r in res["relations"]}
+                assert ("Retry Hardening Epic", "Fix retry loop") in rels, (ents, use_turns, rels)
+                assert ("Reliability Theme", "Retry Hardening Epic") in rels, (ents, use_turns, rels)
+                epic_prompts = [p for p in prompts if "Element (potential part): Retry Hardening Epic" in p]
+                assert epic_prompts, (ents, use_turns, prompts)
+                assert all("Fix retry loop" not in p for p in epic_prompts), epic_prompts
+
+        # In-batch 3-level hierarchy (Reliability Theme in `entities`, item-only + source_turns).
+        for use_turns in (False, True):
+            prompts_ib: list[str] = []
+            batch_ib = {
+                "entities": [*ents_issue_first, {"name": "Reliability Theme", "kind": "dev:theme"}],
+                "points": [child_pt, epic_pt],
+                "events": [],
+                "relations": [],
+            }
+            kw_ib = (
+                {"source_turns": [child_pt["content"], epic_pt["content"]]}
+                if use_turns else {}
+            )
+            res_ib = dispatch_connections(
+                batch_ib,
+                decider=_make_theme_decider(prompts_ib),
+                **kw_ib,
+            )
+            rels_ib = {(r["src"], r["dst"]) for r in res_ib["relations"]}
+            assert ("Reliability Theme", "Retry Hardening Epic") in rels_ib, (use_turns, rels_ib)
+            epic_prompts_ib = [
+                p for p in prompts_ib if "Element (potential part): Retry Hardening Epic" in p
+            ]
+            assert epic_prompts_ib, (use_turns, prompts_ib)
+            assert all("Fix retry loop" not in p for p in epic_prompts_ib), epic_prompts_ib
+
+        # Negative D1 safety controls: none of these may filter out child evidence or leak it upward.
+        neg_cases: list[tuple[str, dict, dict]] = [
+            (
+                "contesting_child",
+                {
+                    "entities": ents_issue_first,
+                    "points": [
+                        {
+                            "content": "Fix retry loop belongs to Retry Hardening Epic, which is not part of Reliability Theme.",
+                            "pointKind": "statement",
+                            "about_entities": ["Fix retry loop", "Retry Hardening Epic"],
+                            "quote": "belongs to Retry Hardening Epic, which is not part of Reliability Theme.",
+                        },
+                        epic_pt,
+                    ],
+                    "events": [],
+                    "relations": [],
+                },
+                {},
+            ),
+            (
+                "multi_sentence_third_entity",
+                {
+                    "entities": [*ents_issue_first, {"name": "Payroll", "kind": "product-strategy:feature"}],
+                    "points": [
+                        {
+                            "content": "Fix retry loop belongs to Retry Hardening Epic. Payroll closes Friday.",
+                            "pointKind": "statement",
+                            "about_entities": ["Fix retry loop", "Retry Hardening Epic"],
+                            "quote": "Fix retry loop belongs to Retry Hardening Epic. Payroll closes Friday.",
+                        },
+                        epic_pt,
+                    ],
+                    "events": [],
+                    "relations": [],
+                },
+                {},
+            ),
+            (
+                "multi_line_child",
+                {
+                    "entities": [*ents_issue_first, {"name": "Payroll", "kind": "product-strategy:feature"}],
+                    "points": [
+                        {
+                            "content": "Fix retry loop belongs to Retry Hardening Epic.\nPayroll closes Friday.",
+                            "pointKind": "statement",
+                            "about_entities": ["Fix retry loop", "Retry Hardening Epic"],
+                            "quote": "Fix retry loop belongs to Retry Hardening Epic.\nPayroll closes Friday.",
+                        },
+                        epic_pt,
+                    ],
+                    "events": [],
+                    "relations": [],
+                },
+                {},
+            ),
+            (
+                "mismatched_quote",
+                {
+                    "entities": ents_issue_first,
+                    "points": [
+                        {
+                            "content": "Fix retry loop belongs to Retry Hardening Epic.",
+                            "pointKind": "statement",
+                            "about_entities": ["Fix retry loop", "Retry Hardening Epic"],
+                            "quote": "Retry Hardening Epic is standalone.",
+                        },
+                        epic_pt,
+                    ],
+                    "events": [],
+                    "relations": [],
+                },
+                {},
+            ),
+            (
+                "sole_child_item",
+                {
+                    "entities": ents_issue_first,
+                    "points": [child_pt],
+                    "events": [],
+                    "relations": [],
+                },
+                {},
+            ),
+            (
+                "source_turn_followed_by_contest",
+                {
+                    "entities": ents_issue_first,
+                    "points": [child_pt, epic_pt],
+                    "events": [],
+                    "relations": [],
+                },
+                {
+                    "source_turns": [
+                        child_pt["content"],
+                        "Actually, it is not included.",
+                        epic_pt["content"],
+                    ],
+                },
+            ),
+            (
+                "item_followed_by_contest",
+                {
+                    "entities": ents_issue_first,
+                    "points": [
+                        child_pt,
+                        {
+                            "content": "Actually, it is not included.",
+                            "pointKind": "statement",
+                            "about_entities": [],
+                            "quote": "Actually, it is not included.",
+                        },
+                        epic_pt,
+                    ],
+                    "events": [],
+                    "relations": [],
+                },
+                {},
+            ),
+            (
+                "extra_non_child_tag",
+                {
+                    "entities": [*ents_issue_first, {"name": "Payroll", "kind": "product-strategy:feature"}],
+                    "points": [
+                        {
+                            "content": "Fix retry loop belongs to Retry Hardening Epic.",
+                            "pointKind": "statement",
+                            "about_entities": ["Fix retry loop", "Retry Hardening Epic", "Payroll"],
+                            "quote": "belongs to Retry Hardening Epic",
+                        },
+                        epic_pt,
+                    ],
+                    "events": [],
+                    "relations": [],
+                },
+                {},
+            ),
+        ]
+        for label, neg_batch, neg_kw in neg_cases:
+            neg_prompts: list[str] = []
+            neg_res = dispatch_connections(
+                neg_batch,
+                decider=_make_theme_decider(neg_prompts),
+                store_entities={"reliability theme": dict(stored_theme)},
+                **neg_kw,
+            )
+            neg_rels = {(r["src"], r["dst"]) for r in neg_res["relations"]}
+            assert ("Reliability Theme", "Retry Hardening Epic") not in neg_rels, (label, neg_rels)
+            assert [
+                p for p in neg_prompts if "Element (potential part): Retry Hardening Epic" in p
+            ] == [], (label, neg_prompts)

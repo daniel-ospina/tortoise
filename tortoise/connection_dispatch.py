@@ -2504,22 +2504,83 @@ def _unowned_followup_clauses(
     if not any(_contains_anchor_precomputed(sc_norm, on) for on in other_norms):
         return list(enumerate(clauses)), total
 
-    def _subject_spans(toks: Sequence[str], norms: Sequence[str]) -> list[tuple[int, int]]:
-        return [
-            (s, e)
-            for n in norms
-            for s, e in _contiguous_entity_spans(toks, n)
-            if all(t in _SUBJECT_LEAD_DETS for t in toks[:s])
-        ]
+    subj_followers = (
+        _EMBEDDED_SUBJECT_AUX
+        | _FOLLOWUP_NEGATIONS
+        | _TRANSITIVE_CONTEST_VERBS
+        | _FAST_VERB_CUES
+    )
+    non_comp_prev = (
+        _TRANSITIVE_CONTEST_VERBS
+        | _FAST_VERB_CUES
+        | _ENDPOINT_COMPLEMENT_PREPS
+    )
+
+    def _entity_np_spans(toks: Sequence[str], norms: Sequence[str]) -> list[tuple[int, int]]:
+        spans: list[tuple[int, int]] = []
+        for n in norms:
+            for s, e in _contiguous_entity_spans(toks, n):
+                np_s = s
+                while np_s > 0:
+                    if toks[np_s - 1] in _SUBJECT_LEAD_DETS:
+                        np_s -= 1
+                    elif (
+                        np_s >= 2
+                        and toks[np_s - 1] in _BENIGN_GENERIC_MODIFIERS
+                        and toks[np_s - 2] in _SUBJECT_LEAD_DETS
+                    ):
+                        np_s -= 2
+                    else:
+                        break
+                spans.append((np_s, e))
+        return spans
+
+    def _clause_anaphor_indices(
+        toks: Sequence[str],
+        np_spans: Sequence[tuple[int, int]],
+        *,
+        after_spans: Sequence[tuple[int, int]] = (),
+    ) -> list[int]:
+        idxs: list[int] = []
+        for i, t in enumerate(toks):
+            if t not in _PART_REF_ANAPHORA:
+                continue
+            if after_spans and any(i < oe for _os, oe in after_spans):
+                continue
+            if t in ("this", "that"):
+                if any(ns <= i < ne for ns, ne in np_spans):
+                    continue
+                if (
+                    t == "that"
+                    and i > 0
+                    and i + 1 < len(toks)
+                    and toks[i - 1] not in non_comp_prev
+                    and toks[i + 1] not in subj_followers
+                    and (
+                        any(ns > i for ns, _ne in np_spans)
+                        or any(
+                            toks[j] in _PART_REF_ANAPHORA
+                            and not (
+                                toks[j] in ("this", "that")
+                                and any(ns <= j < ne for ns, ne in np_spans)
+                            )
+                            for j in range(i + 1, len(toks))
+                        )
+                    )
+                ):
+                    continue
+            idxs.append(i)
+        return idxs
 
     def _endpoint_governs_clause(
-        toks: Sequence[str], ep_norms: Sequence[str], before_idx: int | None,
+        toks: Sequence[str],
+        ep_np_spans: Sequence[tuple[int, int]],
+        before_idx: int | None,
     ) -> bool:
         return any(
-            (es == 0 or toks[es - 1] not in _ENDPOINT_COMPLEMENT_PREPS)
+            (np_s == 0 or toks[np_s - 1] not in _ENDPOINT_COMPLEMENT_PREPS)
             and (before_idx is None or ee <= before_idx)
-            for en in ep_norms
-            for es, ee in _contiguous_entity_spans(toks, en)
+            for np_s, ee in ep_np_spans
         )
 
     eligible: list[tuple[int, str]] = []
@@ -2530,16 +2591,17 @@ def _unowned_followup_clauses(
             continue
         cl_norm = _norm_ws_fold(cl)
         cl_other_norms = [on for on in other_norms if _contains_anchor_precomputed(cl_norm, on)]
-        has_endpoint = bool(
-            endpoint_norms and any(_contains_anchor_precomputed(cl_norm, en) for en in endpoint_norms)
-        )
+        cl_ep_norms = [en for en in endpoint_norms if _contains_anchor_precomputed(cl_norm, en)]
+        ep_np_spans = _entity_np_spans(cl_toks, cl_ep_norms) if cl_ep_norms else []
+        has_endpoint = bool(cl_ep_norms)
         is_fronted = ci == 0 and fronted_sub
         if cl_other_norms:
-            other_subj_spans = _subject_spans(cl_toks, cl_other_norms)
-            anaph_idxs = [
-                i for i, t in enumerate(cl_toks)
-                if t in _PART_REF_ANAPHORA and not any(i < oe for _os, oe in other_subj_spans)
-            ]
+            other_np_spans = _entity_np_spans(cl_toks, cl_other_norms)
+            other_subj_spans = [(ns, ne) for ns, ne in other_np_spans if ns == 0]
+            all_np_spans = [*ep_np_spans, *other_np_spans]
+            anaph_idxs = _clause_anaphor_indices(
+                cl_toks, all_np_spans, after_spans=other_subj_spans,
+            )
             if anaph_idxs:
                 embedded_anaph = next(
                     (
@@ -2551,7 +2613,7 @@ def _unowned_followup_clauses(
                 )
                 first_anaph = embedded_anaph if embedded_anaph is not None else anaph_idxs[0]
                 ep_governs = has_endpoint and _endpoint_governs_clause(
-                    cl_toks, endpoint_norms, first_anaph,
+                    cl_toks, ep_np_spans, first_anaph,
                 )
                 same_clause_other_owns = (
                     bool(other_subj_spans)
@@ -2574,8 +2636,9 @@ def _unowned_followup_clauses(
             if other_subj_spans and not is_fronted:
                 seen_other_subj = True
             continue
-        first_a = next((i for i, t in enumerate(cl_toks) if t in _PART_REF_ANAPHORA), None)
-        if has_endpoint and _endpoint_governs_clause(cl_toks, endpoint_norms, first_a):
+        anaph_idxs = _clause_anaphor_indices(cl_toks, ep_np_spans)
+        first_a = anaph_idxs[0] if anaph_idxs else None
+        if has_endpoint and _endpoint_governs_clause(cl_toks, ep_np_spans, first_a):
             seen_other_subj = False
         if seen_other_subj:
             continue
@@ -2775,23 +2838,29 @@ def _sentences_match_candidate_clause(
     for sc, sd in sentences:
         eligible, total = _unowned_followup_clauses(sc, other_norms, endpoint_norms=cand_norms)
         saw_cand_header = False
+        saw_cand_clause = False
         for ci, cl in eligible:
             cl_norm = _norm_ws_fold(cl)
             eff_sd = sd if ci == total - 1 else ""
             if cl_norm.strip(_SENT_STRIP_CHARS) in cand_norm_set:
                 saw_cand_header = True
+                saw_cand_clause = True
                 continue
             if any(_contains_anchor_precomputed(cl_norm, cn) for cn in cand_norms):
                 saw_cand_header = False
+                saw_cand_clause = True
                 if _cand_sentence_relates_to_part(
                     cl, eff_sd, frozenset(_raw_token_seq(cl)), extra_cues,
                 ):
                     return True
-            elif saw_cand_header and (
-                _cand_sentence_relates_to_part(
+            elif (
+                saw_cand_clause
+                and _cand_sentence_relates_to_part(
                     cl, eff_sd, frozenset(_raw_token_seq(cl)), extra_cues,
                 )
-                or _sentence_qualifies_followup(
+            ) or (
+                saw_cand_header
+                and _sentence_qualifies_followup(
                     cl, eff_sd, extra_cues, allow_bare_fragment=False,
                 )
             ):
@@ -4627,6 +4696,7 @@ def _dispatch_part_of(
             offered_cands: Sequence[Mapping],
             _shared: set[int] = shared_items,
             _part_name: object = part.get("name"),
+            _part: Mapping = part,
         ) -> tuple[str | None, bool, bool, bool, _PreparedTurn | None, set[int], bool]:
             cand_folds = {_fold(c.get("name")) for c in offered_cands}
             other_names = [
@@ -4679,6 +4749,7 @@ def _dispatch_part_of(
                 na for cn in connected_cand_names
                 if (na := _norm_anchor_key(cn)) and _has_word_char(na)
             ]
+            ep_norms_ev = ([part_norm] if part_norm else []) + list(cand_norms)
             item_roles: dict[int, str] = {idx: "part" for idx in evidence_items}
             unanchored_followup_items: set[int] = set()
             veto_only_items: set[int] = set()
@@ -4716,6 +4787,123 @@ def _dispatch_part_of(
                     item_roles[idx] = "followup"
                 elif role == "veto_only":
                     veto_only_items.add(idx)
+            downward_children: list[tuple[Mapping, str, str, bool]] = []
+            seen_child_folds: set[str] = set()
+            part_kind = _part.get("kind")
+            for other_ent in entities:
+                if other_ent is _part or not other_ent.get("kind"):
+                    continue
+                cf = _fold(other_ent.get("name"))
+                if not cf or cf == _fold(_part_name) or cf in cand_folds or cf in seen_child_folds:
+                    continue
+                cn_norm = _norm_anchor_key(other_ent.get("name"))
+                if not cn_norm or not _has_word_char(cn_norm):
+                    continue
+                if any(_pair_matches(part_kind, other_ent.get("kind"), decl) for decl in declarations):
+                    seen_child_folds.add(cf)
+                    downward_children.append((
+                        other_ent,
+                        cf,
+                        cn_norm,
+                        _kind_matches(part_kind, other_ent.get("kind")),
+                    ))
+
+            def _matched_downward_child_folds(text: str) -> set[str]:
+                raw = str(text or "").strip()
+                if not raw or not downward_children or _LINE_BREAK_RE.search(raw):
+                    return set()
+                sents = [(sc, sd) for sc, sd in _split_sentences(raw) if sc.strip()]
+                if len(sents) != 1:
+                    return set()
+                sc, sd = sents[0]
+                norm = _norm_ws_fold(raw)
+                if any(_contains_anchor_precomputed(norm, cn) for cn in cand_norms):
+                    return set()
+                if (
+                    _sentence_is_contested(sc, sd)
+                    or _sentence_qualifies_or_past_tense(sc, _raw_token_seq(sc), _part_name)
+                    or _followup_vetoes_fast_path(
+                        raw, other_names, other_norms=other_norms, endpoint_norms=ep_norms_ev,
+                    )
+                ):
+                    return set()
+                single_embed = {
+                    "entities": embed_list.get("entities") or (),
+                    "points": [{"content": raw}],
+                    "events": [],
+                }
+                matched_folds: set[str] = set()
+                matched_norms: set[str] = set()
+                for child_ent, cf, cn_norm, is_same_kind in downward_children:
+                    if not _contains_anchor_precomputed(norm, cn_norm):
+                        continue
+                    child_name = child_ent.get("name")
+                    if (
+                        _states_containment(
+                            single_embed, {"name": child_name, "items": [0]},
+                            child_name, _part_name,
+                            require_named_container=True, same_kind=is_same_kind,
+                        ) is not None
+                        and _states_containment(
+                            single_embed, {"name": _part_name, "items": [0]},
+                            _part_name, child_name,
+                            require_named_container=True, same_kind=is_same_kind,
+                        ) is None
+                    ):
+                        matched_folds.add(cf)
+                        matched_norms.add(cn_norm)
+                if not matched_folds:
+                    return set()
+                if any(
+                    on not in matched_norms and _contains_anchor_precomputed(norm, on)
+                    for on in other_norms
+                ):
+                    return set()
+                return matched_folds
+
+            def _is_pure_downward_child_item(idx: int) -> bool:
+                if idx not in item_texts or (idx + 1) in (unanchored_followup_items | veto_only_items):
+                    return False
+                it = item_texts[idx]
+                item_ents = {_fold(raw) for raw in _iter_names(it.get("about_entities"))}
+                if item_ents & cand_folds:
+                    return False
+                c_text = str(it.get("content") or "").strip()
+                q_text = str(it.get("quote") or "").strip()
+                if not c_text and not q_text:
+                    return False
+                c_matched = _matched_downward_child_folds(c_text) if c_text else set()
+                q_matched = _matched_downward_child_folds(q_text) if q_text else set()
+                if c_text and q_text:
+                    valid = (
+                        bool(c_matched and q_matched)
+                        or (
+                            bool(c_matched)
+                            and not _LINE_BREAK_RE.search(q_text)
+                            and _norm_ws_fold(q_text) in _norm_ws_fold(c_text)
+                        )
+                        or (
+                            bool(q_matched)
+                            and not _LINE_BREAK_RE.search(c_text)
+                            and _norm_ws_fold(c_text) in _norm_ws_fold(q_text)
+                        )
+                    )
+                elif c_text:
+                    valid = bool(c_matched)
+                else:
+                    valid = bool(q_matched)
+                if not valid:
+                    return False
+                allowed_folds = {_fold(_part_name)} | c_matched | q_matched
+                return item_ents <= allowed_folds
+
+            if downward_children and len(part_items_ev) > 1:
+                pure_child_items = {
+                    idx for idx in part_items_ev if _is_pure_downward_child_item(idx)
+                }
+                if pure_child_items and (part_items_ev - pure_child_items):
+                    evidence_items -= pure_child_items
+                    part_items_ev -= pure_child_items
             primary_choice_anchors = [str(_part_name or "")]
             quote_choice_anchors: list[str] = []
             exact_choice_anchors: list[str] = []
@@ -4754,10 +4942,22 @@ def _dispatch_part_of(
                 extra_cand_names=extra_cand_names,
                 prepared_turns=prepared_turns,
                 anchor_turn_cache=anchor_turn_cache)
+            if downward_children and len(relevant_turns) > 1:
+                extra_or_veto_set = set(extra_turns) | set(veto_only_turns)
+                turns_followed_by_veto: set[str] = set()
+                if prepared_turns and extra_or_veto_set:
+                    for ti in range(len(prepared_turns) - 1):
+                        if prepared_turns[ti + 1].raw_turn in extra_or_veto_set:
+                            turns_followed_by_veto.add(prepared_turns[ti].raw_turn)
+                kept_turns = [
+                    rt for rt in relevant_turns
+                    if (rt in turns_followed_by_veto) or not _matched_downward_child_folds(rt)
+                ]
+                if kept_turns:
+                    relevant_turns = kept_turns
             # Message-level isolation: veto-only items/turns or over-budget turns
             # disable disclosure and fast-path; structural other-entity disclosure
             # gating hides Stage-3 prompts without blocking clean offline bindings.
-            ep_norms_ev = ([part_norm] if part_norm else []) + list(cand_norms)
 
             def _item_counts_as_pair_ev(idx: int) -> bool:
                 it = item_texts.get(idx)
