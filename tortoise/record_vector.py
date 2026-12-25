@@ -2380,11 +2380,12 @@ def _folded_props_for_ids(
         node_from_row,
         read_lifecycle_events,
     )
+    from .record_serve import carrier_population_nodes
 
     wanted = [i for i in dict.fromkeys(ids) if isinstance(i, str) and i]
     if not wanted:
         return {}
-    if len(wanted) > _FOLDED_PREFETCH_ROW_BUDGET:
+    if len(wanted) > _FOLDED_TERMINAL_KEY_BUDGET:
         return None
 
     label = entity_type.capitalize()
@@ -2420,7 +2421,21 @@ def _folded_props_for_ids(
         )
     except LifecycleEventStreamTruncated:
         return None
-    folded = apply_event_stream_folds(nodes, events)
+    # #16224: name-ambiguity and id-pinned target checks require the carrier
+    # population for any same-named siblings, matching _folded_candidate_terminal_keys.
+    fold_nodes = carrier_population_nodes(
+        cur,
+        org_id=scope.org_id,
+        graph_id=scope.graph_id,
+        label=label,
+        nodes=nodes,
+        events=events,
+        max_array_keys=_FOLDED_TERMINAL_KEY_BUDGET,
+        drop_vector_payloads=True,
+    )
+    if fold_nodes is None:
+        return None
+    folded = apply_event_stream_folds(fold_nodes, events)
     return {node.key: node.props for node in folded if node.key in wanted_set}
 
 
@@ -2466,11 +2481,12 @@ def score_record_dense_similarity(
     from .record_serve import open_record
 
     literal = "[" + ",".join(repr(v) for v in qvec) + "]"
-    bounded_ms = (
-        min(max(int(timeout_ms), 50), 500)
-        if timeout_ms is not None
-        else 400
-    )
+    bounded_ms = 400
+    if timeout_ms is not None:
+        try:
+            bounded_ms = min(max(int(timeout_ms), 50), 500)
+        except (TypeError, ValueError, OverflowError):
+            bounded_ms = 400
     wanted_set = set(wanted)
     try:
         with contextlib.closing(

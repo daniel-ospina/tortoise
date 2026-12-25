@@ -162,12 +162,12 @@ def test_folded_props_for_ids_declines_on_truncated_events_or_over_budget(monkey
     assert record_vector._folded_props_for_ids(conn, cur, scope, "object", []) == {}
     assert cur.executed == []
 
-    # Over row budget: returns None without querying
-    monkeypatch.setattr(record_vector, "_FOLDED_PREFETCH_ROW_BUDGET", 2)
+    # Over bind budget: returns None without querying
+    monkeypatch.setattr(record_vector, "_FOLDED_TERMINAL_KEY_BUDGET", 2)
     assert record_vector._folded_props_for_ids(conn, cur, scope, "object", ["a", "b", "c"]) is None
 
     # Truncated lifecycle event stream: returns None -> _read_hit_props raises RecordTextDeclined
-    monkeypatch.setattr(record_vector, "_FOLDED_PREFETCH_ROW_BUDGET", 10)
+    monkeypatch.setattr(record_vector, "_FOLDED_TERMINAL_KEY_BUDGET", 10)
     cur2 = _FakeCursor(
         rows=[("obj_1", "obj_1", "Alice")],
         description=[("node_key",), ("id",), ("name",)],
@@ -190,6 +190,106 @@ def test_folded_props_for_ids_declines_on_truncated_events_or_over_budget(monkey
         record_lexical._read_hit_props("object", ["obj_1"], carried=("org_1", "g_1"), timeout_ms=500)
 
 
+def test_folded_props_for_ids_uses_carrier_population_for_16224_parity(monkeypatch):
+    """#16224: _folded_props_for_ids must expand carrier_population_nodes before
+    real apply_event_stream_folds so an id-pinned close event targeting a
+    same-named sibling does not falsely fold the requested live :Object terminal,
+    and declines (None) when carrier_population_nodes overflows its bind budget.
+    """
+    import tortoise.cache_projection as cp
+
+    scope = record_vector._Scope(org_id="org_1", graph_id="g_1")
+    cur = _FakeCursor(
+        rows=[("manual-1", "manual-1", "example/widgets-2#7", "pm:issue", None, None, {})],
+        description=[(c,) for c in ("node_key", "id", "name", "object_kind", "superseded_by", "superseded_at", "props")],
+    )
+    conn = _FakeConn(cur)
+    monkeypatch.setattr(
+        record_vector,
+        "_fold_prefetch_select",
+        lambda table: "t.node_key, t.id, t.name, t.object_kind, t.superseded_by, t.superseded_at, t.props",
+    )
+    monkeypatch.setattr(
+        cp,
+        "node_from_row",
+        lambda label, row: cp.RecordNode(
+            label=label,
+            key=row["id"],
+            props={"id": row["id"], "name": row["name"], "status": "live"},
+        ),
+    )
+
+    # Id-pinned close event targeting sibling imported-1 that shares name "example/widgets-2#7"
+    close_event = cp.LifecycleEvent(
+        seq=1,
+        event_kind="github.issue.closed",
+        object_name="example/widgets-2#7",
+        target_object_id="imported-1",
+    )
+    monkeypatch.setattr(cp, "read_lifecycle_events", lambda *a, **kw: (close_event,))
+
+    sibling_node = cp.RecordNode(
+        label="Object",
+        key="imported-1",
+        props={"id": "imported-1", "name": "example/widgets-2#7", "status": "live"},
+    )
+    carrier_calls: list[dict] = []
+
+    def _fake_carrier(_cur, **kwargs):
+        carrier_calls.append(kwargs)
+        return [*kwargs["nodes"], sibling_node]
+
+    monkeypatch.setattr("tortoise.record_serve.carrier_population_nodes", _fake_carrier)
+
+    props = record_vector._folded_props_for_ids(conn, cur, scope, "object", ["manual-1"])
+    assert len(carrier_calls) == 1
+    assert carrier_calls[0]["label"] == "Object"
+    assert carrier_calls[0]["drop_vector_payloads"] is True
+    assert props is not None
+    assert set(props.keys()) == {"manual-1"}
+    # Because imported-1 is in the carrier population, manual-1 stays live (not closed)!
+    assert props["manual-1"]["status"] == "live"
+    assert not props["manual-1"].get("isClosed")
+
+    # Sanity check: without sibling in carrier population, real apply_event_stream_folds
+    # WOULD falsely fold manual-1 closed — proving this test is non-vacuous!
+    monkeypatch.setattr(
+        "tortoise.record_serve.carrier_population_nodes",
+        lambda _cur, **kwargs: list(kwargs["nodes"]),
+    )
+    without_sibling = record_vector._folded_props_for_ids(conn, cur, scope, "object", ["manual-1"])
+    assert without_sibling is not None
+    assert without_sibling["manual-1"].get("isClosed") is True
+
+    # Overflowing carrier_population_nodes (returns None) must decline cleanly
+    monkeypatch.setattr("tortoise.record_serve.carrier_population_nodes", lambda *a, **kw: None)
+    assert record_vector._folded_props_for_ids(conn, cur, scope, "object", ["manual-1"]) is None
+
+
+def test_folded_props_for_ids_subject_path(monkeypatch):
+    scope = record_vector._Scope(org_id="org_1", graph_id="g_1")
+    cur = _FakeCursor(
+        rows=[("sub_1", "sub_1", "Security", "domain", None, None, {})],
+        description=[(c,) for c in ("node_key", "id", "name", "subject_kind", "superseded_by", "superseded_at", "props")],
+    )
+    conn = _FakeConn(cur)
+    monkeypatch.setattr(
+        record_vector,
+        "_fold_prefetch_select",
+        lambda table: "t.node_key, t.id, t.name, t.subject_kind, t.superseded_by, t.superseded_at, t.props",
+    )
+    monkeypatch.setattr(
+        "tortoise.cache_projection.node_from_row",
+        lambda label, row: SimpleNamespace(key=row["id"], props={"name": row["name"], "status": "live"}),
+    )
+    monkeypatch.setattr("tortoise.cache_projection.read_lifecycle_events", lambda *a, **kw: [])
+    monkeypatch.setattr("tortoise.cache_projection.apply_event_stream_folds", lambda nodes, events: nodes)
+
+    props = record_vector._folded_props_for_ids(conn, cur, scope, "subject", ["sub_1"])
+    assert props == {"sub_1": {"name": "Security", "status": "live"}}
+    assert "FROM public.subject AS t" in cur.executed[0][0]
+
+
 @pytest.mark.parametrize(
     ("entity_type", "table_fragment"),
     [
@@ -207,6 +307,7 @@ def test_score_record_dense_similarity_pk_lookup_and_clamping(
             ("id_low", 0.82),          # sim = 0.18
             ("id_neg", 1.40),          # sim clamped to 0.0
             ("id_nan", float("nan")),  # skipped
+            ("id_inf", float("inf")),  # skipped
             ("id_unrequested", 0.05),  # filtered out
             ("id_high", 0.10),         # duplicate: max wins -> 0.90
         ]
@@ -264,6 +365,31 @@ def test_score_record_dense_similarity_fails_open(monkeypatch):
     assert record_vector.score_record_dense_similarity("event", ["e1"], [1.0], carried=("o", "g")) == {}
     monkeypatch.setattr(record_vector, "_resolve_scope", lambda carried=None: None)
     assert record_vector.score_record_dense_similarity("event", ["e1"], [1.0], record_dsn="pg") == {}
+
+    # Unparseable / low / None timeout_ms falls back cleanly without raising
+    seen_timeouts: list[int | None] = []
+    ok_cur = _FakeCursor(rows=[("e1", 0.25)])
+    ok_conn = _FakeConn(ok_cur)
+    monkeypatch.setattr(
+        record_vector,
+        "_resolve_scope",
+        lambda carried=None: record_vector._Scope(org_id="o", graph_id="g"),
+    )
+    monkeypatch.setattr(
+        "tortoise.record_serve.open_record",
+        lambda dsn, *, statement_timeout_ms=None: (seen_timeouts.append(statement_timeout_ms) or ok_conn),
+    )
+    monkeypatch.setattr("tortoise.record_projection.scope_connection", lambda c, org: ok_cur)
+    assert record_vector.score_record_dense_similarity("event", ["e1"], [1.0], record_dsn="pg", timeout_ms="bad") == {
+        "e1": pytest.approx(0.75)
+    }
+    assert record_vector.score_record_dense_similarity("event", ["e1"], [1.0], record_dsn="pg", timeout_ms=1) == {
+        "e1": pytest.approx(0.75)
+    }
+    assert record_vector.score_record_dense_similarity("event", ["e1"], [1.0], record_dsn="pg", timeout_ms=None) == {
+        "e1": pytest.approx(0.75)
+    }
+    assert seen_timeouts == [400, 50, 400]
 
     # DB failure fails open cleanly without raising (and logs via LOG_NAME)
     monkeypatch.setattr(
@@ -332,19 +458,30 @@ def test_backfill_point_search_tsv_org_id_sets_rls_config(monkeypatch):
     import importlib
 
     mod = importlib.import_module("tools.backfill_point_search_tsv")
-    cur = _FakeCursor(rows=[(42,)])
+
+    class _BatchCur(_FakeCursor):
+        def __init__(self):
+            super().__init__(rows=[(10,)])
+            self.rowcount = 5
+
+        def fetchone(self):
+            # Initial count = 10, final count = 5
+            return (10,) if sum("COUNT" in s.upper() for s, _ in self.executed) <= 1 else (5,)
+
+    cur = _BatchCur()
     conn = _FakeConn(cur)
     fake_psycopg = MagicMock()
     fake_psycopg.connect.return_value = conn
     monkeypatch.setitem(__import__("sys").modules, "psycopg", fake_psycopg)
 
-    out = mod.run_backfill("postgresql://unit", org_id="org_abc", dry_run=True)
+    out = mod.run_backfill("postgresql://unit", org_id="org_abc", batch_size=10, max_batches=1, sleep_ms=0)
 
-    assert out == {"initial_nulls": 42, "updated": 0, "batches": 0, "remaining": 42}
-    assert any(
-        "set_config('app.current_org_id'" in sql and params == ("org_abc",)
-        for sql, params in cur.executed
-    )
+    assert out == {"initial_nulls": 10, "updated": 5, "batches": 1, "remaining": 5}
+    set_config_calls = [
+        params for sql, params in cur.executed if "set_config('app.current_org_id'" in sql
+    ]
+    # Initial count tx, batch update tx, and final count tx each set app.current_org_id
+    assert set_config_calls == [("org_abc",), ("org_abc",), ("org_abc",)]
 
 
 def test_sdk_search_backfills_missing_fts_dense_from_postgres(tmp_path, monkeypatch):
