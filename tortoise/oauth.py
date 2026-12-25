@@ -1580,11 +1580,12 @@ def _refuse_observed_code(cp, observed: dict) -> NoReturn:
     raise OAuthError(400, "invalid_grant", "Invalid authorization code.")
 
 
-def _assert_org_usable(cp, org_id: str) -> None:
+def _assert_org_usable(cp, org_id: str) -> str | None:
     """D5: a suspended org cannot mint/refresh tokens. The durable
     suspended_at check is the single rejection authority (mirrors the tt_
-    path's #308 semantics)."""
-    rows = cp.query("organizations", select=["suspended_at", "tier"],
+    path's #308 semantics). Returns the org name from the SAME row so callers
+    need no second serial query (#17318)."""
+    rows = cp.query("organizations", select=["suspended_at", "tier", "name"],
                     filters=[("id", "eq", org_id)])
     if not rows:
         raise OAuthError(403, "invalid_grant", "Team not found.")
@@ -1592,6 +1593,8 @@ def _assert_org_usable(cp, org_id: str) -> None:
         raise OAuthError(403, "invalid_grant",
                          "Team is suspended — OAuth tokens revoked. "
                          "Contact support to appeal.")
+    name = rows[0].get("name")
+    return name if isinstance(name, str) and name.strip() else None
 
 
 # ── Token issuance / exchange (P2 + P4 + D5) ────────────────────────────────
@@ -1683,6 +1686,18 @@ def _new_pair_material() -> dict:
         "refresh_id": secrets.token_urlsafe(16),
         "access_id": secrets.token_urlsafe(16),
     }
+
+
+def _minted_token_response(out: dict, org_id: str, org_name: str | None) -> dict:
+    """Public token body plus verified org metadata (#17318).
+
+    `org_name` is resolved BEFORE the mint/rotation commits so a control-plane
+    hiccup after the write cannot turn a delivered token into a 500.
+    """
+    result = {k: v for k, v in out.items() if not k.startswith("_")}
+    result["org_id"] = org_id
+    result["org_name"] = org_name
+    return result
 
 
 def _token_response(material: dict, scope: str) -> dict:
@@ -1893,9 +1908,10 @@ def exchange_auth_code(cp, body: dict, base: str) -> dict:
                         refusal = ("resource-mismatch", OAuthError(
                             400, "invalid_grant",
                             "Resource indicator does not match the authorized team."))
+        org_name: str | None = None
         if refusal is None:
             try:
-                _assert_org_usable(cp, observed["org_id"])
+                org_name = _assert_org_usable(cp, observed["org_id"])
             except OAuthError as exc:                  # 403 team missing/suspended
                 refusal = ("org-unusable", exc)
 
@@ -1972,7 +1988,7 @@ def exchange_auth_code(cp, body: dict, base: str) -> dict:
         raise OAuthError(400, "invalid_grant",
                          "The authorization code could not be redeemed — re-run "
                          "authorization.") from None
-    return {k: v for k, v in out.items() if not k.startswith("_")}
+    return _minted_token_response(out, observed["org_id"], org_name)
 
 
 def _invalidate_mcp_auth_cache(**kwargs) -> None:
@@ -2070,8 +2086,9 @@ def refresh_grant(cp, body: dict, base: str) -> dict:
                 raise OAuthError(400, "invalid_grant",
                                  "Resource indicator does not match the token's team.")
         # D5: suspension → revoke the whole (user, org) family, then reject.
+        org_name: str | None = None
         try:
-            _assert_org_usable(cp, row["org_id"])
+            org_name = _assert_org_usable(cp, row["org_id"])
         except OAuthTemporarilyUnavailable:
             raise        # a transient signal must NEVER trigger family revocation
         except OAuthError:
@@ -2137,7 +2154,7 @@ def refresh_grant(cp, body: dict, base: str) -> dict:
         # orphan pair to unwind — the `not_claimable` result IS the whole signal.
         raise OAuthError(400, "invalid_grant",
                          "Refresh token already revoked (rotated or invalidated).")
-    return {k: v for k, v in out.items() if not k.startswith("_")}
+    return _minted_token_response(out, row["org_id"], org_name)
 
 
 def revoke_token(cp, body: dict) -> None:
@@ -2246,6 +2263,41 @@ def resolve_oauth_access_token(cp, token: str) -> dict | None:
     org["user_id"] = row.get("user_id")
     org["client_id"] = row.get("client_id")
     return org
+
+
+def describe_oauth_access_token(cp, token: str) -> dict | None:
+    """Verified, non-secret metadata for a live ``oat_`` token (#17318).
+
+    Returns ``{org_id, org_name, scopes, expires_at, token_kind}`` or ``None``
+    when the token is not a valid, non-revoked, non-expired ``oat_`` with an
+    active membership and a usable (non-suspended) org. The raw token is never
+    included, and no secret field is ever read back into the payload.
+    """
+    if not isinstance(token, str) or not token.startswith(ACCESS_TOKEN_PREFIX):
+        return None
+    org = resolve_oauth_access_token(cp, token)
+    if org is None or org.get("suspended_at") is not None:
+        return None
+    rows = cp.query("oauth_access_tokens", select=[
+        "scope", "expires_at", "revoked_at", "org_id",
+    ], filters=[("token_hash", "eq", _sha256(token))])
+    if not rows:
+        return None
+    row = rows[0]
+    if row.get("revoked_at") is not None:
+        return None
+    if row.get("org_id") is not None and row["org_id"] != org.get("org_id"):
+        return None
+    scope_text = row.get("scope") or " ".join(SCOPES_SUPPORTED)
+    scopes = [part for part in str(scope_text).split() if part]
+    org_id = org["org_id"]
+    return {
+        "org_id": org_id,
+        "org_name": _org_name(cp, org_id) or org_id,
+        "scopes": scopes,
+        "expires_at": row.get("expires_at"),
+        "token_kind": "oauth_access",
+    }
 
 
 # ── Metadata (P1 — RFC 9728 PRM + RFC 8414 AS metadata) ────────────────────

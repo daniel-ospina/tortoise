@@ -1785,13 +1785,13 @@ def test_cli_selects_the_provider_and_keeps_deepseek_as_the_default(
                                                          "config_error")
 
 
-def test_the_workflow_runs_both_polls_independently_with_isolated_credentials():
-    """R2/R4 — separate jobs, so neither poll can suppress the other.
+def test_the_workflow_polls_openrouter_only_with_isolated_credentials():
+    """R2/R4 + #17389 — workflow polls OpenRouter only (DeepSeek retired).
 
-    A single fail-fast job would let a broken DeepSeek credential skip the
-    OpenRouter step entirely (the failure the plan forbids). Each job must also
-    bind ONLY its own provider key: the backup key has no business in the DeepSeek
-    step's environment.
+    DeepSeek direct was removed from hosted production in #16265, so #17389
+    retired the `deepseek` job to stop permanent `BalanceAuthError` pages.
+    The `openrouter` job keeps step-scoped credentials, literal run text,
+    dry-run wiring, shared alert/R2 secrets, and zero DeepSeek bindings.
     """
     workflow = (REPO_ROOT / ".github/workflows/provider-balance-watch.yml")
     doc = yaml.safe_load(workflow.read_text())
@@ -1802,42 +1802,39 @@ def test_the_workflow_runs_both_polls_independently_with_isolated_credentials():
     assert doc["permissions"] == {"contents": "read"}
 
     jobs = doc["jobs"]
-    assert set(jobs) == {"deepseek", "openrouter"}
-    own = {"deepseek": "DEEPSEEK_API_KEY", "openrouter": "OPENROUTER_API_KEY"}
-    other = {"deepseek": "OPENROUTER_API_KEY", "openrouter": "DEEPSEEK_API_KEY"}
+    assert set(jobs) == {"openrouter"}
+    assert "deepseek" not in jobs
     dispatch = doc.get("on", doc.get(True))["workflow_dispatch"]
     assert dispatch["inputs"]["dry_run"]["type"] == "boolean"
     assert dispatch["inputs"]["dry_run"]["default"] is False
-    for provider, job in jobs.items():
-        assert "needs" not in job                     # independent failure outcomes
-        assert job["if"] == "github.repository == 'daniel-ospina/tortoise'"
-        assert "env" not in job            # credentials are STEP-scoped, not job
-        assert job["timeout-minutes"] <= 5
-        env: dict = {}
-        for step in job["steps"]:
-            env |= step.get("env", {}) or {}
-            if "run" in step:
-                assert "${{" not in step["run"]         # literal command only
-        assert own[provider] in env and other[provider] not in env
-        # The drill's VALUE is its safety: binding "false" would make a drill send
-        # real pages and write state.
-        assert env["PROVIDER_BALANCE_DRY_RUN"] == "${{ inputs.dry_run }}"
-        # The full shared contract: a dropped BILLING_NOTIFY_TO would silently
-        # leave one provider on a single channel with a green run.
-        for shared in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID",
-                       "RESEND_API_KEY", "BILLING_NOTIFY_TO",
-                       "RESEND_FROM_EMAIL", "BILLING_FROM_EMAIL",
-                       "R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID",
-                       "R2_SECRET_ACCESS_KEY", "R2_BUCKET"):
-            assert shared in env
-        # Each job binds EXACTLY its own provider's five knobs, by the names the
-        # module reads — a drifted name ships an inert knob.
-        mine = set(pb.PROVIDER_THRESHOLD_ENVS[provider].values())
-        other_provider = ("openrouter" if provider == "deepseek" else "deepseek")
-        theirs = set(pb.PROVIDER_THRESHOLD_ENVS[other_provider].values())
-        assert mine <= set(env) and not (theirs & set(env))
-        runs = [step["run"] for step in job["steps"] if "run" in step]
-        assert runs == [f"python3 -m tortoise.provider_balance --provider {provider}"]
+    job = jobs["openrouter"]
+    assert "needs" not in job
+    assert job["if"] == "github.repository == 'daniel-ospina/tortoise'"
+    assert "env" not in job            # credentials are STEP-scoped, not job
+    assert job["timeout-minutes"] <= 5
+    env: dict = {}
+    for step in job["steps"]:
+        env |= step.get("env", {}) or {}
+        if "run" in step:
+            assert "${{" not in step["run"]         # literal command only
+    assert "OPENROUTER_API_KEY" in env and "DEEPSEEK_API_KEY" not in env
+    # The drill's VALUE is its safety: binding "false" would make a drill send
+    # real pages and write state.
+    assert env["PROVIDER_BALANCE_DRY_RUN"] == "${{ inputs.dry_run }}"
+    # The full shared contract: a dropped BILLING_NOTIFY_TO would silently
+    # leave the provider on a single channel with a green run.
+    for shared in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID",
+                   "RESEND_API_KEY", "BILLING_NOTIFY_TO",
+                   "RESEND_FROM_EMAIL", "BILLING_FROM_EMAIL",
+                   "R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID",
+                   "R2_SECRET_ACCESS_KEY", "R2_BUCKET"):
+        assert shared in env
+    # The job binds EXACTLY OpenRouter's five knobs and none of DeepSeek's.
+    mine = set(pb.PROVIDER_THRESHOLD_ENVS["openrouter"].values())
+    theirs = set(pb.PROVIDER_THRESHOLD_ENVS["deepseek"].values())
+    assert mine <= set(env) and not (theirs & set(env))
+    runs = [step["run"] for step in job["steps"] if "run" in step]
+    assert runs == ["python3 -m tortoise.provider_balance --provider openrouter"]
 
 
 def test_openrouter_dry_run_and_public_output_leak_nothing(

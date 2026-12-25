@@ -22,13 +22,23 @@ export function isEpistemicEdge(edge) {
   )
 }
 
-// `/v1/relations/mitigate` accepts mechanism Literal["IMPL", "NAND"] only. A
-// coherence edge has no mitigable carrier, so offering the adjustment on it would
-// post mechanism "IMPL" and mint/reuse an IMPL operator on the pair instead of
-// touching the coherence bridge (wrong edge). An absent mechanism defaults to
-// IMPL, matching the request model's default.
+const NON_MITIGABLE_PREDICATES = new Set([
+  'related', 'ownedBy', 'managedBy', 'authoredBy', 'participatesIn', 'realises',
+  'transacts', 'marks', 'funds', 'protects',
+])
+
+// `/v1/relations/mitigate` accepts mechanism Literal["IMPL", "NAND", "coherence"]
+// only. Coherence operators remain mitigable even when their predicate is
+// classified structural for visualization (`serves`, `decomposesInto`,
+// `dependsOn`, etc.), except for neutral non-epistemic predicates or neutral
+// (`direction === '-'`) edges (which EP skips across all mechanisms);
+// IMPL/NAND/absent-mechanism edges still require `isEpistemicEdge(edge)`.
 export function isMitigableEdge(edge) {
+  if (edge?.isRelated || edge?.direction === '-') return false
+  if (edge?.predicate && NON_MITIGABLE_PREDICATES.has(edge.predicate)) return false
   const mechanism = edge?.mechanism
+  if (mechanism === 'coherence') return true
+  if (!isEpistemicEdge(edge)) return false
   return mechanism == null || mechanism === 'IMPL' || mechanism === 'NAND'
 }
 
@@ -227,7 +237,6 @@ export function SpatialEdges({
             const label = pillTextForEdge(edge, compactPills)
             const showPlus =
               canWrite
-              && isEpistemicEdge(edge)
               && isMitigableEdge(edge)
               && typeof onMitigateEdge === 'function'
 
@@ -344,7 +353,7 @@ export function SpatialEdges({
       <div className="sm-edge-list">
         {rendered.map((item) => {
           const label = displayPredicateLabel(item.edge)
-          const showMitigate = canWrite && isEpistemicEdge(item.edge) && isMitigableEdge(item.edge) && typeof onMitigateEdge === 'function'
+          const showMitigate = canWrite && isMitigableEdge(item.edge) && typeof onMitigateEdge === 'function'
           return (
             <span key={item.key} className={`sm-edge-pill-inline ${item.kind}`}>
               <span>{label}</span>

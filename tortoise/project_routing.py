@@ -33,6 +33,50 @@ READ_GRAPHS_NONE = "__none__"
 
 ALLOWED_KEYS = frozenset({"org", "write_graph", "read_graphs"})
 
+#: Tools that must NOT advertise nor receive the per-call ``graph`` routing
+#: argument (#9340). Canonical here because this module ships in the thin
+#: ``tortoise-client`` wheel (stdlib-only) and the stdio bridge needs the set to
+#: decide graph injection; ``tortoise.tool_registry`` re-exports this same
+#: object as its ``GRAPH_ARGUMENT_EXCLUDED``.
+GRAPH_ARGUMENT_EXCLUDED: frozenset[str] = frozenset({
+    "tortoise_list_graphs",
+    "tortoise_graph_set_recording",
+    "tortoise_manage_sources",
+    "tortoise_onboarding_session_recording",
+    "tortoise_onboarding_github_index",
+})
+
+#: Tools whose registry risk tier requires graphs:write (the served write set,
+#: mirroring `tortoise.tool_registry.get_write_tool_names()` — pinned by
+#: tests/test_17318_wave3_oauth_cli_bridge.py). The bridge uses this to pick
+#: `write_graph` for writes and `read_graphs` for reads when injecting `graph`.
+GRAPH_WRITE_TOOL_NAMES: frozenset[str] = frozenset({
+    "tortoise_adjust_relationship", "tortoise_annotate_operator",
+    "tortoise_approve_merge", "tortoise_assess_source", "tortoise_checkpoint",
+    "tortoise_choices", "tortoise_create_document", "tortoise_create_edge",
+    "tortoise_create_entity", "tortoise_create_event", "tortoise_create_object",
+    "tortoise_create_operator", "tortoise_create_point", "tortoise_create_source",
+    "tortoise_create_subject", "tortoise_delete", "tortoise_delete_entity",
+    "tortoise_delete_knowledge", "tortoise_delete_point", "tortoise_diary_write",
+    "tortoise_dream", "tortoise_file_decision", "tortoise_file_human_approval",
+    "tortoise_get_source_reliability", "tortoise_graph_set_recording",
+    "tortoise_index_files", "tortoise_index_sessions",
+    "tortoise_index_sources_from_directory", "tortoise_ingest_corpus",
+    "tortoise_ingest_knowledge", "tortoise_invalidate", "tortoise_link_entities",
+    "tortoise_manage_source_trust", "tortoise_manage_sources",
+    "tortoise_mine_conversations", "tortoise_mine_knowledge_from_directory",
+    "tortoise_mine_knowledge_from_session", "tortoise_mitigate_operator",
+    "tortoise_onboarding_github_index", "tortoise_onboarding_session_recording",
+    "tortoise_operator_action", "tortoise_promote_point",
+    "tortoise_record_decision", "tortoise_refresh_confidence",
+    "tortoise_register_source", "tortoise_retract_point",
+    "tortoise_session_capture", "tortoise_set_point_baseline",
+    "tortoise_set_source_tier", "tortoise_supersede",
+    "tortoise_supersede_knowledge", "tortoise_update",
+    "tortoise_update_entity", "tortoise_update_knowledge",
+    "tortoise_update_point", "tortoise_write_question",
+})
+
 _MAX_GIT_FILE_BYTES = 8192
 _MAX_ROUTING_FILE_BYTES = 64 * 1024
 
@@ -151,6 +195,97 @@ def checkout_roots(cwd: Path | str | os.PathLike[str] | None = None) -> Iterator
                                         yield main_root
             return
         return
+
+
+@dataclass(frozen=True)
+class ProjectNarrowingHeaders:
+    """Validated narrowing headers the server reads from a request (#17317).
+
+    Only these three headers are honoured; everything else is ignored. Values
+    are parsed fail-closed: an unparseable write target disables writes and an
+    unparseable read list yields zero extra reads (the credential can only be
+    narrowed further, never widened).
+    """
+
+    org: str | None = None
+    write_graph_present: bool = False
+    write_graph: str | None = None
+    read_graphs_present: bool = False
+    read_graphs: tuple[str, ...] | str = ()
+
+
+def _header_get(headers: object, name: str) -> str | None:
+    """Case-insensitive header read for Starlette Headers and plain dicts."""
+    if headers is None:
+        return None
+    getter = getattr(headers, "get", None)
+    if getter is not None:
+        try:
+            value = getter(name)
+        except Exception:
+            value = None
+        if value is not None:
+            return value if isinstance(value, str) else str(value)
+    try:
+        items = headers.items()  # type: ignore[union-attr]
+    except Exception:
+        return None
+    wanted = name.lower()
+    for key, value in items:
+        if isinstance(key, str) and key.lower() == wanted:
+            return value if isinstance(value, str) else str(value)
+    return None
+
+
+def parse_project_narrowing_headers(headers: object) -> ProjectNarrowingHeaders:
+    """Parse the three secret-less narrowing headers from a request (#17317)."""
+    raw_org = _header_get(headers, HEADER_ORG)
+    org = raw_org.strip() if isinstance(raw_org, str) and raw_org.strip() else None
+
+    write_graph_present = False
+    write_graph: str | None = None
+    raw_write = _header_get(headers, HEADER_WRITE_GRAPH)
+    if raw_write is not None:
+        write_graph_present = True
+        value = raw_write.strip()
+        if value == WRITE_GRAPH_NONE:
+            write_graph = None
+        elif not value or value == "*" or "," in value or not _safe_text(value):
+            # Fail closed: an unusable write target disables writes.
+            write_graph = None
+        else:
+            write_graph = value
+
+    read_graphs_present = False
+    read_graphs: tuple[str, ...] | str = ()
+    raw_reads = _header_get(headers, HEADER_READ_GRAPHS)
+    if raw_reads is not None:
+        read_graphs_present = True
+        value = raw_reads.strip()
+        if value == "*":
+            read_graphs = ("*",)
+        elif value == READ_GRAPHS_NONE or not value:
+            read_graphs = ()
+        else:
+            entries: list[str] = []
+            for part in value.split(","):
+                entry = part.strip()
+                if not entry:
+                    continue
+                if not _safe_text(entry) or entry in ("*", WRITE_GRAPH_NONE, READ_GRAPHS_NONE):
+                    # An invalid member poisons the whole list: fail closed.
+                    entries = []
+                    break
+                if entry not in entries:
+                    entries.append(entry)
+            read_graphs = tuple(entries)
+    return ProjectNarrowingHeaders(
+        org=org,
+        write_graph_present=write_graph_present,
+        write_graph=write_graph,
+        read_graphs_present=read_graphs_present,
+        read_graphs=read_graphs,
+    )
 
 
 @dataclass(frozen=True)
@@ -385,6 +520,30 @@ def primary_graph_for_tool(routing: ProjectRouting) -> str | None:
     """Single graph the routing points at, or None when it is ambiguous."""
     if routing.write_graph is not None:
         return routing.write_graph
+    if (
+        routing.read_graphs_present
+        and len(routing.read_graphs) == 1
+        and routing.read_graphs[0] != "*"
+    ):
+        return routing.read_graphs[0]
+    return None
+
+
+def graph_for_tool_call(routing: ProjectRouting | None, tool_name: str) -> str | None:
+    """The project graph to inject for one tool call, respecting read/write.
+
+    Write tools receive only an explicit ``write_graph``; read/maintenance tools
+    receive only a lone ``read_graphs`` entry. Ambiguous/absent fields inject
+    nothing, and excluded tools never receive the argument (#9340).
+    """
+    if routing is None or not isinstance(tool_name, str) or not tool_name:
+        return None
+    if tool_name in GRAPH_ARGUMENT_EXCLUDED:
+        return None
+    if tool_name in GRAPH_WRITE_TOOL_NAMES:
+        if routing.write_graph_present and routing.write_graph is not None:
+            return routing.write_graph
+        return None
     if (
         routing.read_graphs_present
         and len(routing.read_graphs) == 1

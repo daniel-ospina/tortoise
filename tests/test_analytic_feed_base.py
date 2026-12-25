@@ -1203,7 +1203,7 @@ def test_hosted_api_connector_patch_forgery_guard_and_oauth_rollback(tmp_path, m
     monkeypatch.setattr(GitHubIndexer, "current_login", _fake_login)
     monkeypatch.setattr(ha, "_exchange_github_token", _fake_exchange)
     monkeypatch.setattr(ha, "_update_onboarding_state", lambda *a, **k: None)
-    monkeypatch.setattr(ha, "_start_index_job", lambda tid, kind="github": ("job-1", False))
+    monkeypatch.setattr(ha, "_start_index_job", lambda tid, kind="github", **kw: ("job-1", False))
 
     # 1. CAS conflict -> HTTP 409 and ZERO mutation to organizations or connectors
     real_renew = sc.oauth_org_and_connector_renew

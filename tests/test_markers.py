@@ -105,6 +105,11 @@ ROUTED_NAMESPACES: dict[str, dict[str, str]] = {
     # per-path redirect, not a rename. Without this row the literal reds
     # `test_namespace_literals_guard_passing_or_routed` on `test-slow (a)`.
     "test_16154_empty_issue_lookup.py": {"registry": "prod-coupled"},
+    # #17317: the asymmetric auth/MCP enforcement tests build real embedded
+    # registries (`TortoiseSDK(..., namespace="registry")`) so key resolution
+    # and graph seeding hit the graph prod resolves; each test pins its own
+    # tmp_path db, so the per-path redirect isolates the shared graph.
+    "test_17317_asymmetric_enforcement.py": {"registry": "prod-coupled"},
     # #10015 row 28: the account-read fixtures build a REAL embedded registry
     # (`TortoiseSDK(db_path=..., namespace="registry")`) because the behaviour
     # under test is `quota.resolve_org_limits`' REGISTRY resolution — the

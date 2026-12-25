@@ -921,7 +921,7 @@ def test_list_sense_making_goals_returns_inter_goal_edges_and_honours_visibility
         assert capped["truncated"] is True
         edges = res["edges"]
         assert any(e["from_id"] == g1 and e["to_id"] == g2 and e["epistemic"] is True for e in edges)
-        assert any(e["from_id"] == g2 and e["to_id"] == g3 and e["epistemic"] is False for e in edges)
+        assert any(e["from_id"] == g2 and e["to_id"] == g3 and e["epistemic"] is True for e in edges)
         assert not any(e["predicate"] == "BROADER" for e in edges)
 
         filtered = list_sense_making_goals(sdk, visibility=_DenySetPolicy({g2}))

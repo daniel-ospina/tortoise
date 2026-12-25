@@ -13,7 +13,12 @@ from typing import Any
 
 from . import llm_choice, s2_decision_seam
 from .decision_lifecycle import names_a_decision
-from .live import _terminal_excluded, direction_flows
+from .live import (
+    _terminal_excluded,
+    direction_flows,
+    is_neutral_direction,
+    operator_semantics_matches,
+)
 from .pack_registry import CORE_ALIASED_KINDS, bare_edge_refusal
 from .relation_guards import (
     PLAN_AMBIGUOUS,
@@ -21,7 +26,12 @@ from .relation_guards import (
     orient_declared_pair,
     relation_pair_verdict,
 )
-from .relation_write import RELATION_DIRECT, RELATION_STRUCTURAL, _direction_for
+from .relation_write import (
+    RELATION_DIRECT,
+    RELATION_STRUCTURAL,
+    _direction_for,
+    _label_direction,
+)
 from .sense_making import (
     ReadVisibilityPolicy,
     SenseMakingNotFoundError,
@@ -226,12 +236,12 @@ def _existing_pair_state(
         "WHERE ((coalesce(a.id, a.eventId, a.url) = $aid AND coalesce(b.id, b.eventId, b.url) = $bid) "
         "    OR (coalesce(a.id, a.eventId, a.url) = $bid AND coalesce(b.id, b.eventId, b.url) = $aid)) "
         f"AND {_terminal_excluded('op.status')} "
-        "AND coalesce(op.direction, '->') <> '-' "
         "RETURN DISTINCT op.id, coalesce(op.op_type, 'IMPL'), coalesce(op.direction, '->')",
         params={"aid": from_id, "bid": to_id},
     ).result_set
     if visibility is not None:
         op_rows = [r for r in op_rows if r and _admit_node(visibility, r[0])]
+    op_rows = [r for r in op_rows if r and not is_neutral_direction(r[2])]
     if op_rows:
         op_ids = [r[0] for r in op_rows if r and r[0]]
         input_rows = g.ro_query(
@@ -273,65 +283,72 @@ def _existing_pair_state(
             "WHERE (coalesce(a.id, a.eventId, a.url) = $aid AND coalesce(b.id, b.eventId, b.url) = $bid) "
             "AND coalesce(a.is_operator, false) = false "
             "AND coalesce(b.is_operator, false) = false "
-            "AND coalesce(r.direction, '->') <> '-' "
-            "RETURN type(r) AS mech LIMIT 1",
+            "RETURN type(r) AS mech, r.direction",
             params={"aid": from_id, "bid": to_id},
         ).result_set
-        if dir_rows and dir_rows[0] and dir_rows[0][0]:
-            existing_mech = str(dir_rows[0][0])
+        for row in dir_rows:
+            if row and row[0] and not is_neutral_direction(row[1]):
+                existing_mech = str(row[0])
+                break
 
-    serves_b_to_a = bool(
-        g.ro_query(
+    def _row_is_serves(row: Any) -> bool:
+        if not row or not _admit_node(visibility, row[0]):
+            return False
+        if is_neutral_direction(row[3]):
+            return False
+        return operator_semantics_matches(
+            row[1],
+            wanted="serves",
+            stored_label=row[2],
+            fallback_labels=("serves",),
+        )
+
+    serves_b_to_a = any(
+        row and not is_neutral_direction(row[0])
+        for row in g.ro_query(
             "MATCH (src)-[r]->(dst) "
             "WHERE (type(r) = 'serves' OR r.label = 'serves') "
-            "AND coalesce(r.direction, '->') <> '-' "
             "AND coalesce(dst.id, dst.eventId, dst.url) = $aid "
             "AND coalesce(src.id, src.eventId, src.url) = $bid "
-            "RETURN 1 LIMIT 1",
+            "RETURN r.direction",
             params={"aid": from_id, "bid": to_id},
         ).result_set
     )
     if not serves_b_to_a:
         _sb_ops = g.ro_query(
-            "MATCH (src)-[:INPUT {idx: 0}]->(op:Point {is_operator: true})-[r:IMPL]->(dst) "
-            "WHERE (op.label = 'serves' OR op.semantics = 'serves') "
+            "MATCH (src)-[:INPUT {idx: 0}]->(op:Point {is_operator: true})-[r]->(dst) "
+            "WHERE type(r) IN ['IMPL', 'coherence'] "
             "AND r.idx > 0 "
             f"AND {_terminal_excluded('op.status')} "
-            "AND coalesce(op.direction, '->') <> '-' "
             "AND coalesce(dst.id, dst.eventId, dst.url) = $aid "
             "AND coalesce(src.id, src.eventId, src.url) = $bid "
-            "RETURN DISTINCT op.id",
+            "RETURN DISTINCT op.id, op.semantics, op.label, op.direction",
             params={"aid": from_id, "bid": to_id},
         ).result_set
-        if visibility is not None:
-            _sb_ops = [r for r in _sb_ops if r and _admit_node(visibility, r[0])]
-        serves_b_to_a = bool(_sb_ops)
-    serves_a_to_b = bool(
-        g.ro_query(
+        serves_b_to_a = any(_row_is_serves(r) for r in _sb_ops)
+    serves_a_to_b = any(
+        row and not is_neutral_direction(row[0])
+        for row in g.ro_query(
             "MATCH (src)-[r]->(dst) "
             "WHERE (type(r) = 'serves' OR r.label = 'serves') "
-            "AND coalesce(r.direction, '->') <> '-' "
             "AND coalesce(src.id, src.eventId, src.url) = $aid "
             "AND coalesce(dst.id, dst.eventId, dst.url) = $bid "
-            "RETURN 1 LIMIT 1",
+            "RETURN r.direction",
             params={"aid": from_id, "bid": to_id},
         ).result_set
     )
     if not serves_a_to_b:
         _sa_ops = g.ro_query(
-            "MATCH (src)-[:INPUT {idx: 0}]->(op:Point {is_operator: true})-[r:IMPL]->(dst) "
-            "WHERE (op.label = 'serves' OR op.semantics = 'serves') "
+            "MATCH (src)-[:INPUT {idx: 0}]->(op:Point {is_operator: true})-[r]->(dst) "
+            "WHERE type(r) IN ['IMPL', 'coherence'] "
             "AND r.idx > 0 "
             f"AND {_terminal_excluded('op.status')} "
-            "AND coalesce(op.direction, '->') <> '-' "
             "AND coalesce(src.id, src.eventId, src.url) = $aid "
             "AND coalesce(dst.id, dst.eventId, dst.url) = $bid "
-            "RETURN DISTINCT op.id",
+            "RETURN DISTINCT op.id, op.semantics, op.label, op.direction",
             params={"aid": from_id, "bid": to_id},
         ).result_set
-        if visibility is not None:
-            _sa_ops = [r for r in _sa_ops if r and _admit_node(visibility, r[0])]
-        serves_a_to_b = bool(_sa_ops)
+        serves_a_to_b = any(_row_is_serves(r) for r in _sa_ops)
     return existing_mech, serves_b_to_a, serves_a_to_b
 
 
@@ -346,20 +363,26 @@ def _edge_mitigation_candidates(
 ) -> dict[str, Any]:
     if not _admit_node(visibility, target_operator_id):
         raise SenseMakingNotFoundError(f"Operator or endpoint not accessible: {target_operator_id!r}")
-    for endpoint in (from_id, to_id):
+    resolved_from: str | None = None
+    resolved_to: str | None = None
+    for idx, endpoint in enumerate((from_id, to_id)):
         if not endpoint:
             continue
         resolved_ep = _ro_resolve_entity(g, endpoint)
         canonical_ep = (_entity_id_of(resolved_ep[1]) or endpoint) if resolved_ep else endpoint
         if not resolved_ep or not _admit_node(visibility, canonical_ep):
             raise SenseMakingNotFoundError(f"Endpoint not accessible: {endpoint!r}")
+        if idx == 0:
+            resolved_from = canonical_ep
+        else:
+            resolved_to = canonical_ep
 
     op_rows = g.ro_query(
         "MATCH (op:Point {id: $opid}) "
         "WHERE coalesce(op.is_operator, false) = true "
         "OPTIONAL MATCH (src)-[:INPUT {idx:0}]->(op)-[r]->(dst) "
-        "WHERE r.idx >= 1 AND src <> dst "
-        "RETURN op.id, op.op_type, coalesce(src.id, src.eventId, src.url) AS sid, labels(src), properties(src), "
+        "WHERE r.idx >= 1 "
+        "RETURN op.id, op.op_type, op.direction, coalesce(op.label, ''), coalesce(src.id, src.eventId, src.url) AS sid, labels(src), properties(src), "
         "       coalesce(dst.id, dst.eventId, dst.url) AS did, labels(dst), properties(dst)",
         params={"opid": target_operator_id},
     ).result_set
@@ -367,11 +390,42 @@ def _edge_mitigation_candidates(
         raise SenseMakingNotFoundError(f"Operator not found: {target_operator_id!r}")
 
     for row in op_rows:
-        if row and len(row) > 2 and row[2] and not _admit_node(visibility, row[2]):
-            raise SenseMakingNotFoundError(f"Endpoint not accessible: {row[2]!r}")
-        if row and len(row) > 5 and row[5] and not _admit_node(visibility, row[5]):
-            raise SenseMakingNotFoundError(f"Endpoint not accessible: {row[5]!r}")
-    _opid, op_type, sid, slbls, sprops, did, dlbls, dprops = op_rows[0]
+        if row and len(row) > 4 and row[4] and not _admit_node(visibility, row[4]):
+            raise SenseMakingNotFoundError(f"Endpoint not accessible: {row[4]!r}")
+        if row and len(row) > 7 and row[7] and not _admit_node(visibility, row[7]):
+            raise SenseMakingNotFoundError(f"Endpoint not accessible: {row[7]!r}")
+    connected_rows = [r for r in op_rows if r and r[4] and r[7]]
+    if resolved_from and resolved_to:
+        matching = [r for r in connected_rows if r[4] == resolved_from and r[7] == resolved_to]
+        if not matching:
+            raise ValueError(
+                f"Operator {target_operator_id!r} does not link source {resolved_from!r} to target {resolved_to!r}."
+            )
+    elif resolved_from:
+        matching = [r for r in connected_rows if r[4] == resolved_from]
+        if not matching:
+            raise ValueError(
+                f"Operator {target_operator_id!r} does not link source {resolved_from!r}."
+            )
+    elif resolved_to:
+        matching = [r for r in connected_rows if r[7] == resolved_to]
+        if not matching:
+            raise ValueError(
+                f"Operator {target_operator_id!r} does not link target {resolved_to!r}."
+            )
+    else:
+        matching = op_rows
+    _opid, op_type, op_dir, op_label, sid, slbls, sprops, did, dlbls, dprops = matching[0]
+    if not any(direction_flows(op_dir)):
+        raise ValueError(
+            f"Operator {target_operator_id!r} has neutral direction '-' and does not propagate confidence; it cannot be mitigated."
+        )
+    op_label_text = str(op_label or "")
+    op_decl_dir = _label_direction(op_label_text)
+    if op_decl_dir is not None and not any(direction_flows(op_decl_dir)):
+        raise ValueError(
+            f"Operator {target_operator_id!r} carries neutral predicate {op_label_text!r} and cannot be mitigated."
+        )
 
     x_title = (
         _project_node(dict(sprops or {}), list(slbls or []), registry=registry)["title"]
@@ -384,8 +438,13 @@ def _edge_mitigation_candidates(
         else str(to_id or "target")
     )
 
-    mits = _mitigations_for_operators(g, [target_operator_id], visibility=visibility).get(
-        target_operator_id, []
+    # Match sense_making_routes.py `count(ro) == 1` across self-support and duplicate targets.
+    mits = (
+        _mitigations_for_operators(g, [target_operator_id], visibility=visibility).get(
+            target_operator_id, []
+        )
+        if len(op_rows) <= 1
+        else []
     )
     active_mit = mits[0] if mits else None
     prompt = (
@@ -603,14 +662,14 @@ def legal_relation_candidates(
         _plan_mechs = plan.get("mechanisms") or []
         mech = _plan_mechs[0] if _plan_mechs else meta.get("mechanism")
         paths = plan.get("paths") or meta.get("write_paths") or []
-        if pred == "serves" and mech == "coherence":
+        if pred in ("serves", "dependsOn") and mech == "coherence":
             wpath = "operator"
             dir_val = (
                 _direction_for(
                     None, pred, semantics=sem,
                     declared_direction=meta.get("effective_direction"),
                 )
-                or "->"
+                or ("<-" if pred == "dependsOn" else "->")
             )
         elif pred in _STRUCTURAL_PREDICATES or "structural" in paths:
             wpath = RELATION_STRUCTURAL
@@ -780,9 +839,10 @@ def legal_relation_candidates(
             _candidate_entry(
                 "dependsOn",
                 semantics="dependsOn",
-                mechanism="dependsOn",
-                write_path=RELATION_STRUCTURAL,
-                direction=None,
+                mechanism="coherence",
+                write_path="operator",
+                direction="<-",
+                epistemic=True,
                 from_title=from_title,
                 to_title=to_title,
                 flippable=True,

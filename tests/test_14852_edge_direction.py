@@ -182,7 +182,7 @@ class TestTheProfileDoorStatesTheDirection:
             "The BalticFreight account is settled through the billing queue",
         )["node"]["id"]
         target = _object(sdk, "BalticFreight billing queue")
-        sdk.link_entities("dependsOn", anchor, target)
+        sdk.link_entities("hasPart", anchor, target)
 
         reply = ms.tortoise_explore_connections(
             query="BalticFreight account is settled", hops=1)

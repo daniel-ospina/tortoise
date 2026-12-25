@@ -32085,6 +32085,7 @@ class TortoiseSDK:
         "REFUTES": "refutes",
         "MUTUALLYEXCLUSIVE": "mutuallyExclusive",
         "SERVES": "serves",
+        "DEPENDSON": "dependsOn",
     }
 
     @classmethod
@@ -32097,13 +32098,20 @@ class TortoiseSDK:
         rel = str(relation or "").strip()
         if not rel:
             return False
-        upper = rel.upper()
+        canonical = rel
+        try:
+            from tortoise.relation_guards import canonical_predicate
+
+            canonical = canonical_predicate(rel) or rel
+        except Exception:  # noqa: BLE001, RUF100
+            canonical = rel
+        upper = canonical.upper()
         if upper == "COHERENCE" or upper in cls._EPISTEMIC_RELATION_MEANINGS:
             return True
         try:
             from tortoise.relation_guards import PLAN_WRITABLE, declared_write_plan
 
-            plan = declared_write_plan(rel)
+            plan = declared_write_plan(canonical)
         except Exception:  # noqa: BLE001, RUF100
             return False
         if not plan or plan.get("state") != PLAN_WRITABLE:
@@ -32425,7 +32433,8 @@ class TortoiseSDK:
                 "create_derivation",
                 lambda: self._create_derivation(from_id, to_id))
 
-        upper = rel.upper()
+        canonical = self._canonical_relation_spelling(rel) or rel
+        upper = canonical.upper()
         if upper in ("IMPL", "NAND") and operator is not True:
             return _dispatch(
                 "create_direct_edge",
@@ -32504,7 +32513,7 @@ class TortoiseSDK:
                 "create_operator",
                 lambda: self._create_operator(
                     SEMANTICS_MECHANISMS[meaning], from_id, [to_id],
-                    label=label,
+                    label=label if (label is not None and str(label).strip()) else ("dependsOn" if meaning == "dependsOn" else label),
                     direction=_UNSET_DIRECTION if direction is None else direction,
                     promote_source=promote_source, semantics=meaning))
 
@@ -32590,13 +32599,13 @@ class TortoiseSDK:
             from tortoise.pack_registry import SEMANTICS_MECHANISMS
 
             _meaning_by_fold = {k.lower(): k for k in SEMANTICS_MECHANISMS}
-            _op_meaning = _meaning_by_fold.get(rel.lower())
+            _op_meaning = _meaning_by_fold.get(canonical.lower())
             if _op_meaning is not None:
                 return _dispatch(
                     "create_operator",
                     lambda: self._create_operator(
                         SEMANTICS_MECHANISMS[_op_meaning], from_id, [to_id],
-                        label=label or _op_meaning,
+                        label=label if (label is not None and str(label).strip()) else _op_meaning,
                         direction=_UNSET_DIRECTION if direction is None else direction,
                         promote_source=promote_source, semantics=_op_meaning))
             _op_type = upper if upper in ("IMPL", "NAND") else rel
@@ -40051,6 +40060,7 @@ class TortoiseSDK:
         # direction the caller actually differentiated.
         direction_basis = ("explicit" if _declares_direction(op_type, direction)
                           else "default")
+        _persisted_semantics: str | None = None
         if semantics is not None:
             from tortoise.enforcement import emit_violation
             from tortoise.pack_registry import (
@@ -40087,6 +40097,7 @@ class TortoiseSDK:
                 emit_violation(code="undeclared_relation",
                                detail=f"semantics={semantics} (out of vocabulary)")
             else:
+                _persisted_semantics = semantics
                 derived = self._direction_from_semantics(semantics)
                 if _is_serves_op and derived is not None and derived != "->":
                     raise ValueError(
@@ -40601,6 +40612,9 @@ class TortoiseSDK:
         if label:
             extra_props.append("label:$label")
             params["label"] = label
+        if _persisted_semantics:
+            extra_props.append("semantics:$sem")
+            params["sem"] = _persisted_semantics
         extra_props.append("status:$st")
         params["st"] = _op_status
         props_clause = ", " + ", ".join(extra_props) if extra_props else ""
@@ -40619,6 +40633,8 @@ class TortoiseSDK:
         }
         if label:
             _intended["label"] = label
+        if _persisted_semantics:
+            _intended["semantics"] = _persisted_semantics
         result = dict(_intended)
         # #1934: merge the structured warnings into the result (warn-not-block
         # contract — consumers may surface or ignore; the shape is stable).
@@ -40630,9 +40646,11 @@ class TortoiseSDK:
         # operator write that names no `label` has nothing for this leg to
         # judge and pays no graph read. Warn-not-block, exactly as the
         # predicate and mechanism legs are.
+        # Semantics-derived "<-" (e.g. dependsOn) keeps declared forward
+        # endpoint order; explicit caller "<-" still swaps for pair notes.
         _declaration_notes = self._relation_pair_notes(
             predicate=label, source_id=source_id, target_ids=list(target_ids),
-            direction=direction)
+            direction=None if direction_basis == "semantics" else direction)
         if _declaration_notes:
             from tortoise.relation_guards import warning_shape
 
@@ -47464,27 +47482,80 @@ class TortoiseSDK:
             retrieve_claim_candidates,
         )
         from tortoise.entity_resolver import normalize_entity_name
-        from tortoise.ids import now_iso
+        from tortoise.ids import normalize_tag_name, now_iso
 
         local_refs = self._bundle_local_refs(bundle)
         proj = self._get_proj()
         out: dict[str, tuple[str, str]] = {}
         _replay_now = now_iso()
 
-        def _cypher_order_key(val: Any) -> tuple[int, Any]:
+        class _CypherNum:
+            """Numeric ordering key matching FalkorDB: exact int/int, double-cast mixed."""
+
+            __slots__ = ("val",)
+
+            def __init__(self, val: int | float) -> None:
+                self.val = val
+
+            def _cmp(self, other: _CypherNum) -> int:
+                a, b = self.val, other.val
+                if type(a) is type(b):
+                    return -1 if a < b else (1 if a > b else 0)
+                # Mixed int/float: FalkorDB casts int64_t to IEEE-754 double.
+                int_val, flt_val = (a, b) if isinstance(a, int) else (b, a)
+                try:
+                    fa = float(int_val)
+                    res = -1 if fa < flt_val else (1 if fa > flt_val else 0)
+                except OverflowError:
+                    res = 1 if int_val > 0 else -1
+                return res if isinstance(a, int) else -res
+
+            def __lt__(self, other: _CypherNum) -> bool:
+                return self._cmp(other) < 0
+
+            def __le__(self, other: _CypherNum) -> bool:
+                return self._cmp(other) <= 0
+
+            def __gt__(self, other: _CypherNum) -> bool:
+                return self._cmp(other) > 0
+
+            def __ge__(self, other: _CypherNum) -> bool:
+                return self._cmp(other) >= 0
+
+            def __eq__(self, other: object) -> bool:
+                if not isinstance(other, _CypherNum):
+                    return NotImplemented
+                return self._cmp(other) == 0
+
+        def _cypher_order_key(val: Any) -> tuple[Any, ...]:
             if val is None:
                 return (5, 0)
             if isinstance(val, bool):
                 return (3, 1 if val else 0)
-            if isinstance(val, (int, float)):
-                if val != val:  # NaN
-                    return (4, float("inf"))
-                return (4, float(val))
+            if isinstance(val, int):
+                return (4, 0, _CypherNum(val))
+            if isinstance(val, float):
+                if val != val:  # NaN sorts highest among numbers in Cypher
+                    return (4, 1, 0)
+                return (4, 0, _CypherNum(val))
             if isinstance(val, str):
                 return (2, val)
             if isinstance(val, (list, tuple)):
                 return (1, tuple(_cypher_order_key(x) for x in val))
             return (0, str(val))
+
+        def _effective_tag_edge_count(raw_tags: Any) -> int:
+            if not isinstance(raw_tags, (list, tuple)):
+                return 0
+            slugs: set[str] = set()
+            for t in raw_tags:
+                if not isinstance(t, (str, int, float, bool)):
+                    continue
+                pl = str(t).strip()
+                ns = normalize_tag_name(t)
+                if pl and ns:
+                    slugs.add(ns)
+            return len(slugs)
 
         _fold_inert_keys = frozenset({
             "status",
@@ -47537,7 +47608,24 @@ class TortoiseSDK:
             ref = sim.pop("ref", None)
             pkind = sim.pop("kind", None) or "statement"
             content = sim.pop("content", None)
+            top_is_episodic = sim.pop("is_episodic", None)
+            top_credibility = sim.pop("credibility", None)
+            sim.pop("claim_class", None)
             _coerce_props(sim)
+            if top_is_episodic is not None:
+                sim["is_episodic"] = top_is_episodic
+            nested_credibility = sim.pop("credibility", None)
+            eff_credibility = (
+                top_credibility if top_credibility is not None else nested_credibility
+            )
+            cred_word_label: str | None = None
+            if (
+                eff_credibility is not None
+                and isinstance(eff_credibility, (str, int, float))
+            ):
+                from tortoise.source_credibility import canonical_tier, credibility_prior
+                if credibility_prior(eff_credibility) is not None:
+                    cred_word_label = canonical_tier(eff_credibility)
             if any(_ka in sim for _ka in _kind_aliases):
                 normalize_kind_aliases(sim)
             raw_explicit_id = sim.pop("id", None)
@@ -47585,8 +47673,13 @@ class TortoiseSDK:
                 "folds": folds,
                 "declared_status": declared_status,
                 "mint_aliases": mint_aliases,
+                "cred_word_label": cred_word_label,
                 "can_mutate_kind_or_content": folds and _nested_declares(sim, mut_keys, 2),
-                "can_mutate_props": folds and any(k not in _fold_inert_keys for k in sim),
+                "can_mutate_props": folds and (
+                    cred_word_label is not None
+                    or any(k not in _fold_inert_keys for k in sim)
+                ),
+                "has_fold_tags": folds and "tags" in sim and isinstance(sim["tags"], (list, tuple)),
             })
 
         batch_hashes = sorted({
@@ -47714,12 +47807,26 @@ class TortoiseSDK:
             proj.g.query(
                 "MATCH (n:Point) WHERE n.id IN $ids "
                 "RETURN ID(n), n.id, n.pointKind, n.key, n.content_hash, n.content, "
-                "n.status, n.aliases, n.updatedAt, n.outdated, n.is_operator, n.op_type",
+                "n.status, n.aliases, n.updatedAt, n.outdated, n.is_operator, n.op_type, "
+                "n.credibility, n.baseline_set, n.baseline_system_default, "
+                "n.baseline_source, n.tags",
                 params={"ids": loaded_pids},
             ).result_set
             if loaded_pids
             else []
         )
+        has_fold_tags = any(p["has_fold_tags"] for p in parsed_points)
+        point_tag_edge_cnt: dict[str, int] = {}
+        if loaded_pids and has_fold_tags:
+            tag_rows = proj.g.ro_query(
+                "MATCH (n:Point)-[:TAGGED]->(c:Concept) "
+                "WHERE n.id IN $ids "
+                "RETURN n.id, count(c)",
+                params={"ids": loaded_pids},
+            ).result_set
+            for t_pid, t_cnt in tag_rows:
+                if isinstance(t_pid, str):
+                    point_tag_edge_cnt[t_pid] = int(t_cnt)
         existing_explicit_ids: set[str] = set()
         if batch_explicit_ids:
             id_rows = proj.g.query(
@@ -47774,6 +47881,9 @@ class TortoiseSDK:
 
         primary_point_by_id: dict[str, tuple[int, str | None]] = {}
         terminal_point_ids: set[str] = set()
+        point_primary_meta_nid: dict[str, int] = {}
+        point_primary_cred: dict[str, list[Any]] = {}
+        point_primary_tags: dict[str, Any] = {}
 
         def _note_physical_row(row_data: Any) -> None:
             _nid, _pid, _gk = row_data[0], row_data[1], row_data[3]
@@ -47792,6 +47902,22 @@ class TortoiseSDK:
             _note_physical_row(_r)
         for _r in sibling_rows:
             _note_physical_row(_r)
+            if isinstance(_r[1], str):
+                _s_nid = int(_r[0])
+                _s_pid = _r[1]
+                _prev_m = point_primary_meta_nid.get(_s_pid)
+                if _prev_m is None or _s_nid < _prev_m:
+                    point_primary_meta_nid[_s_pid] = _s_nid
+                    point_primary_cred[_s_pid] = [
+                        _r[12],
+                        bool(_r[13]),
+                        bool(_r[14]),
+                        _r[15],
+                    ]
+                    _raw_t = _r[16]
+                    point_primary_tags[_s_pid] = (
+                        list(_raw_t) if isinstance(_raw_t, (list, tuple)) else _raw_t
+                    )
             _is_op, _op_type = _r[10], _r[11]
             if (_is_op is None or _is_op is False) and (_op_type is None or _is_op is False):
                 non_op_sibling_rows.append(tuple(_r[:10]))
@@ -47977,6 +48103,7 @@ class TortoiseSDK:
                 _sim: dict = sim,
                 _has_k: bool = has_key,
                 _sup_k: Any = supplied_key,
+                _cred_label: str | None = p["cred_word_label"],
             ) -> None:
                 resolved = node_resolved[tok]
                 targets = (
@@ -47997,6 +48124,11 @@ class TortoiseSDK:
                     )
                 ):
                     return
+                pid_key = (
+                    resolved[1]
+                    if resolved[0] == "id" and isinstance(resolved[1], str)
+                    else (node_paraphrase[tok][4] if tok in node_paraphrase else None)
+                )
                 orig_sk = (
                     primary_point_by_id[resolved[1]][1]
                     if (
@@ -48014,11 +48146,21 @@ class TortoiseSDK:
                     and orig_sk != _sup_k
                 ):
                     upd_base.pop("key", None)
-                _coerce_props(upd_base)
-                if any(_ka in upd_base for _ka in _kind_aliases):
-                    normalize_kind_aliases(upd_base, clear_alias=True)
+                # Mirror _sanitize_props strip-and-ignore rules without raising.
+                _normalize_type_ids(upd_base)
+                for _rk in list(_keys_matching_names(upd_base, _RESERVED_ACTOR_PROPS)):
+                    upd_base.pop(_rk, None)
+                _drop_reserved_emit_props(upd_base)
+                # Mirror _create_point prop flattening/encoding/None-drops before dedup fold.
+                _flatten_search_keys_prop(upd_base)
+                _encode_json_record_props(upd_base)
+                if upd_base.get("mentions") is None:
+                    upd_base.pop("mentions", None)
+                if upd_base.get("goalState") is None:
+                    upd_base.pop("goalState", None)
+                for _sk in list(_keys_matching_names(upd_base, ("status",))):
+                    upd_base.pop(_sk, None)
                 for _skip_k in (
-                    "status",
                     "claimClass",
                     "credibility",
                     "extractedFrom",
@@ -48026,6 +48168,62 @@ class TortoiseSDK:
                     "dedup",
                 ):
                     upd_base.pop(_skip_k, None)
+                _value_guarded = (
+                    frozenset(MONEY_VALUE_FIELDS) | frozenset(QUANTITY_VALUE_FIELDS)
+                )
+                for _vk in list(keys_rendering_as(upd_base, _value_guarded)):
+                    if upd_base[_vk] is None:
+                        upd_base.pop(_vk, None)
+                word_applied = False
+                if _cred_label is not None and isinstance(pid_key, str) and pid_key:
+                    _c_info = point_primary_cred.get(pid_key)
+                    _ex_label, _ex_bl_set, _ex_sys_def, _ex_bl_src = (
+                        _c_info if _c_info is not None else (None, False, False, None)
+                    )
+                    if _ex_label and _ex_bl_set:
+                        _apply_word = False
+                    elif not _ex_bl_set or _ex_sys_def or _ex_bl_src == BASELINE_SOURCE_INHERITED:
+                        _apply_word = True
+                    else:
+                        _apply_word = False
+                    if _apply_word:
+                        word_applied = True
+                        point_primary_cred[pid_key] = [
+                            _cred_label,
+                            True,
+                            bool(_ex_sys_def),
+                            BASELINE_SOURCE_SET_BY_AUTHOR,
+                        ]
+                if (
+                    "tags" in upd_base
+                    and isinstance(upd_base["tags"], (list, tuple))
+                    and isinstance(pid_key, str)
+                    and pid_key
+                ):
+                    _ex_tags = point_primary_tags.get(pid_key)
+                    _inc_tags = list(upd_base["tags"])
+                    if _ex_tags == _inc_tags:
+                        _tag_cnt = point_tag_edge_cnt.get(pid_key, 0)
+                        if (not _inc_tags and _tag_cnt == 0) or (
+                            _inc_tags and _tag_cnt > 0
+                        ):
+                            upd_base.pop("tags", None)
+                has_props_update = bool(upd_base) or word_applied
+                if not has_props_update:
+                    return
+                _coerce_props(upd_base)
+                if any(_ka in upd_base for _ka in _kind_aliases):
+                    normalize_kind_aliases(upd_base, clear_alias=True)
+                if "tags" in upd_base and isinstance(pid_key, str) and pid_key:
+                    if isinstance(upd_base["tags"], (list, tuple)):
+                        point_primary_tags[pid_key] = list(upd_base["tags"])
+                        point_tag_edge_cnt[pid_key] = _effective_tag_edge_count(
+                            upd_base["tags"]
+                        )
+                    else:
+                        point_primary_tags[pid_key] = upd_base["tags"]
+                        if upd_base["tags"] is None or upd_base["tags"] == "":
+                            point_tag_edge_cnt[pid_key] = 0
                 if (
                     "key" in upd_base
                     and resolved[0] == "id"
@@ -48041,7 +48239,6 @@ class TortoiseSDK:
                         primary_point_by_id[resolved[1]][0],
                         _new_primary_sk,
                     )
-                has_props_update = bool(upd_base)
                 for target_tok in targets:
                     cur_kind, cur_sk, cur_ch, cur_has_hash = node_state[target_tok]
                     new_kind = (
@@ -48089,8 +48286,7 @@ class TortoiseSDK:
                                 if isinstance(ra, (list, tuple))
                                 else []
                             )
-                        if has_props_update:
-                            para[3] = _cypher_order_key(f"{_replay_now}~{_idx:012d}")
+                        para[3] = _cypher_order_key(f"{_replay_now}~{_idx:012d}")
 
             token: tuple[str, Any] | None = None
             if folds and has_key:
@@ -48113,7 +48309,7 @@ class TortoiseSDK:
             ):
                 scored_cands: list[
                     tuple[
-                        tuple[tuple[int, Any], tuple[int, Any], tuple[int, int]],
+                        tuple[tuple[Any, ...], tuple[Any, ...], tuple[int, int]],
                         tuple[str, Any],
                         list[Any],
                     ]
@@ -48215,6 +48411,25 @@ class TortoiseSDK:
                     node_resolved[token] = token
                     cand_id = mint_pid
                 mint_updated_at = sim.get("updatedAt", f"{_replay_now}~{idx:012d}")
+                point_primary_cred.setdefault(
+                    cand_id,
+                    [p["cred_word_label"], True, False, BASELINE_SOURCE_SET_BY_AUTHOR]
+                    if p["cred_word_label"] is not None
+                    else [None, False, False, None],
+                )
+                _raw_mint_tags = sim.get("tags")
+                _mint_tags = (
+                    list(_raw_mint_tags)
+                    if isinstance(_raw_mint_tags, (list, tuple))
+                    else _raw_mint_tags
+                )
+                point_primary_tags.setdefault(cand_id, _mint_tags)
+                if isinstance(_mint_tags, (list, tuple)):
+                    _mint_tcnt = _effective_tag_edge_count(_mint_tags)
+                    if _mint_tcnt:
+                        point_tag_edge_cnt[cand_id] = (
+                            point_tag_edge_cnt.get(cand_id, 0) + _mint_tcnt
+                        )
                 node_paraphrase[token] = [
                     content if has_content else None,
                     declared_status,
@@ -48379,6 +48594,20 @@ class TortoiseSDK:
                     cur = nxt_h
                     seen_hops.add(cur)
 
+            def _resolve_pass1_lookup_tok(
+                ent_lbl: str, phys_id: str
+            ) -> tuple[str, str] | None:
+                lid = _follow_hop(ent_lbl, phys_id)
+                if lid != phys_id:
+                    linfo = hop_nodes_by_label[ent_lbl].get(lid)
+                    if linfo is None or _is_survivor_terminal(
+                        linfo[1], linfo[3], linfo[4]
+                    ):
+                        return None
+                ltok = ("id", lid)
+                ent_token_resolved.setdefault(ltok, ltok)
+                return ltok
+
             for ent_label in ("Object", "Subject"):
                 sp_list = sorted(spellings_by_label.get(ent_label, ()))
                 if not sp_list:
@@ -48533,9 +48762,9 @@ class TortoiseSDK:
                                     if isinstance(s_aliases, (list, tuple))
                                     else s_aliases
                                 )
-                            ent_phys_lookup_tok.setdefault(
-                                tok, ("id", _follow_hop(ent_label, survivor_id))
-                            )
+                            _next_ltok = _resolve_pass1_lookup_tok(ent_label, survivor_id)
+                            if _next_ltok is not None:
+                                ent_phys_lookup_tok.setdefault(tok, _next_ltok)
                             if isinstance(cname, str) and cname:
                                 by_name.setdefault(cname, set()).add(tok)
                             if isinstance(ccanon, str) and ccanon:
@@ -48615,11 +48844,13 @@ class TortoiseSDK:
                     holders.update(by_canon.get(name, ()))
                     holders.update(by_canon.get(folded, ()))
                     for _owner_phys in alias_owners.get(folded, ()):
-                        holders.add(ent_phys_lookup_tok[_owner_phys])
+                        _ltok = ent_phys_lookup_tok.get(_owner_phys)
+                        if _ltok is not None:
+                            holders.add(_ltok)
 
                 if len(holders) == 1:
                     hit_tok = next(iter(holders))
-                    if ent_token_resolved[hit_tok][0] == "idless":
+                    if ent_token_resolved.get(hit_tok, hit_tok)[0] == "idless":
                         adopt_matches = hit_tok in by_name.get(name, ()) or (
                             bool(folded)
                             and (
@@ -48638,7 +48869,7 @@ class TortoiseSDK:
                             if isinstance(folded, str) and folded:
                                 by_canon.setdefault(folded, set()).add(hit_tok)
                         write_tok = hit_tok
-                        lookup_tok = hit_tok
+                        lookup_tok: tuple[str, str] | None = hit_tok
                     elif hit_tok[0] == "id":
                         final_id = _follow_hop(ent_label, hit_tok[1])
                         write_tok = ("id", final_id)
@@ -48656,14 +48887,15 @@ class TortoiseSDK:
                                     )
                                 if _is_stored_entity_direct_ineligible(hst, hout, his_closed, hslot):
                                     ent_direct_ineligible.add(write_tok)
-                        lookup_tok = ("id", _follow_hop(ent_label, final_id))
+                        lookup_tok = _resolve_pass1_lookup_tok(ent_label, final_id)
                     else:
                         write_tok = hit_tok
                         lookup_tok = hit_tok
                     if ent_canon_value.get(write_tok) is None and write_cn is not None:
                         ent_canon_value[write_tok] = write_cn
                         if (
-                            write_tok not in ent_direct_ineligible
+                            lookup_tok is not None
+                            and write_tok not in ent_direct_ineligible
                             and isinstance(write_cn, str)
                             and write_cn
                         ):
@@ -48686,7 +48918,7 @@ class TortoiseSDK:
                                             if not _b:
                                                 del alias_owners[_old_a]
                             ent_aliases[write_tok] = _merged_al
-                            if write_tok not in ent_direct_ineligible:
+                            if write_tok not in ent_direct_ineligible and lookup_tok is not None:
                                 ent_phys_lookup_tok.setdefault(write_tok, lookup_tok)
                                 for _a in _merged_al:
                                     alias_owners.setdefault(_a, set()).add(write_tok)
@@ -52216,7 +52448,11 @@ class TortoiseSDK:
         ``outdated=true``) are never reused.
         """
         from tortoise.ep import MECHANISM_REL_TYPES as _MECHANISM_REL_TYPES
-        from tortoise.live import _terminal_excluded
+        from tortoise.live import (
+            _terminal_excluded,
+            canonical_operator_semantics,
+            operator_semantics_matches,
+        )
 
         if isinstance(op_type, str) and op_type.upper() == "COHERENCE":
             op_type = "coherence"
@@ -52225,6 +52461,22 @@ class TortoiseSDK:
         _canon = self._canonical_relation_spelling(label)
         if _canon:
             label = _canon
+
+        wanted_sem = canonical_operator_semantics(semantics)
+        label_sem = canonical_operator_semantics(label)
+        _fallback_labels = (
+            (wanted_sem,)
+            if wanted_sem is not None and label_sem is not None and label_sem != wanted_sem
+            else ((label,) if isinstance(label, str) else ())
+        )
+
+        def _semantics_matches(stored_raw: Any) -> bool:
+            return operator_semantics_matches(
+                stored_raw,
+                wanted=wanted_sem,
+                stored_label=label,
+                fallback_labels=_fallback_labels,
+            )
 
         edge_rel = _MECHANISM_REL_TYPES.get(op_type, "hasPart")
         canonical_dir = self._effective_direction(op_type, direction, semantics, label=label)
@@ -52244,7 +52496,7 @@ class TortoiseSDK:
             import json as _json
 
             org_id, graph_id = pg_scope
-            pg_candidates: dict[str, tuple[str | None, str | None, str | None, list[tuple[int | None, str]]]] = {}
+            pg_candidates: dict[str, tuple[str | None, str | None, str | None, Any, list[tuple[int | None, str]]]] = {}
             with self._scoped_pg_record(org_id) as (_conn, cur):
                 cur.execute(
                     "SELECT p.node_key, p.op_type, p.direction, p.label, "
@@ -52287,15 +52539,19 @@ class TortoiseSDK:
                         stage_slot=props_dict.get("pipelineSlot"),
                     ):
                         continue
-                    rec = pg_candidates.setdefault(str(_oid), (_otype, _odir, _olabel, []))
-                    rec[3].append((_idx, str(_tgt)))
+                    rec = pg_candidates.setdefault(
+                        str(_oid), (_otype, _odir, _olabel, props_dict.get("semantics"), [])
+                    )
+                    rec[4].append((_idx, str(_tgt)))
             for _oid in sorted(pg_candidates):
-                _otype, _odir, _olabel, _slots = pg_candidates[_oid]
+                _otype, _odir, _olabel, _osem, _slots = pg_candidates[_oid]
                 if _otype != op_type or _odir not in allowed_dirs:
                     continue
                 if label is not None and _olabel != label:
                     continue
                 if label is None and _olabel is not None:
+                    continue
+                if not _semantics_matches(_osem):
                     continue
                 if (
                     len(_slots) == 2
@@ -52318,18 +52574,23 @@ class TortoiseSDK:
             f"OPTIONAL MATCH (o)-[all_r:{edge_rel}]->() "
             f"WITH o, count(all_r) AS n_edges "
             f"WHERE n_edges = 2 "
-            f"RETURN o.id "
+            f"RETURN o.id, o.semantics "
             f"ORDER BY o.id",
             params=params,
         ).result_set
-        cached_ids = [str(r[0]) for r in rows if r and r[0]]
+        cached_semantics: dict[str, Any] = {
+            str(r[0]): r[1] for r in rows if r and r[0]
+        }
 
         if not (getattr(self, "_event_log_path", None) and self._has_unprojected_jsonl_writes()):
-            return cached_ids[0] if cached_ids else None
+            for cid, csem in cached_semantics.items():
+                if _semantics_matches(csem):
+                    return cid
+            return None
 
         import json as _json
 
-        from .projection import _writable_id
+        from .projection import _norm, _store_holds_prop_value, _writable_id
         from .record_projection import (
             _OPERATOR_REL_TYPES,
             _operator_descriptor,
@@ -52337,21 +52598,42 @@ class TortoiseSDK:
         )
 
         point_state: dict[str, dict[str, Any]] = {}
-        live_cached: set[str] = set(cached_ids)
+        live_cached: set[str] = set(cached_semantics)
         _op_fields = (
-            "is_operator", "op_type", "label", "direction",
+            "is_operator", "op_type", "label", "semantics", "direction",
             "status", "outdated", "isClosed", "pipelineSlot",
         )
+        parsed_events: list[dict[str, Any]] = []
+        first_created_seq: dict[str, int] = {}
         for raw_bytes in self._iter_journal_lines():
             raw_b = raw_bytes.strip()
             if not raw_b:
                 continue
             try:
-                ev = _json.loads(raw_b)
+                raw_ev = _json.loads(raw_b)
             except Exception:  # noqa: BLE001, RUF100
                 continue
-            if not isinstance(ev, dict):
+            if not isinstance(raw_ev, dict):
                 continue
+            ev = _norm(raw_ev)
+            if not ev:
+                continue
+            etype = ev.get("type")
+            if etype in ("OperatorAdded", "PointAdded", "OperatorPromoted", "PointPromoted"):
+                pt = ev.get("point")
+                if isinstance(pt, dict) and _writable_id(pt.get("id")):
+                    first_created_seq.setdefault(pt["id"], len(parsed_events))
+            parsed_events.append(ev)
+
+        def _exists_at(pid: str, seq: int) -> bool:
+            if pid in point_state:
+                return True
+            if pid not in live_cached:
+                return False
+            first_seq = first_created_seq.get(pid)
+            return first_seq is None or seq >= first_seq
+
+        for seq, ev in enumerate(parsed_events):
             etype = ev.get("type")
             if etype in ("OperatorAdded", "PointAdded", "OperatorPromoted", "PointPromoted"):
                 pt = ev.get("point")
@@ -52365,7 +52647,13 @@ class TortoiseSDK:
                     cur = point_state.setdefault(pid, {})
                     for k in _op_fields:
                         if pt.get(k) is not None:
-                            cur[k] = pt[k]
+                            if k == "semantics":
+                                _sem_v = pt[k]
+                                if isinstance(_sem_v, (list, tuple)) or not _store_holds_prop_value(_sem_v):
+                                    continue
+                                cur[k] = _sem_v
+                            else:
+                                cur[k] = pt[k]
                     descriptor = _operator_descriptor(etype, pt)
                     if descriptor is not None:
                         try:
@@ -52391,28 +52679,40 @@ class TortoiseSDK:
                     # fall through to the envelope id when the snapshot lacks a
                     # writable id, while preserving the existence guard.
                     pid = ev.get("id") or ev.get("event_id")
-                    if _writable_id(pid) and (pid in point_state or pid in live_cached):
+                    if _writable_id(pid) and _exists_at(pid, seq):
                         point_state.setdefault(pid, {})["status"] = "live"
-            elif etype in ("PointRevised", "OperatorAnnotated"):
+            elif etype == "PointRevised":
                 pid = ev.get("id")
-                if isinstance(pid, str) and (pid in point_state or pid in live_cached):
+                if isinstance(pid, str) and _exists_at(pid, seq):
                     cur = point_state.setdefault(pid, {})
                     for k in _op_fields:
-                        if k in ev:
+                        if k not in ev:
+                            continue
+                        if k == "semantics":
+                            _sem_v = ev[k]
+                            cur[k] = (
+                                _sem_v
+                                if _sem_v is not None and _store_holds_prop_value(_sem_v)
+                                else None
+                            )
+                        else:
                             cur[k] = ev[k]
+            # `OperatorAnnotated` carries annotator dims only across graph
+            # replay, `fold()`, and `record_projection` — never operator
+            # identity, status, direction, or semantics.
             elif etype == "PointRetracted":
                 pid = ev.get("id")
-                if isinstance(pid, str) and (pid in point_state or pid in live_cached):
+                if isinstance(pid, str) and _exists_at(pid, seq):
                     point_state.setdefault(pid, {})["status"] = "retracted"
             elif etype == "PointSuperseded":
                 pid = ev.get("id")
-                if isinstance(pid, str) and (pid in point_state or pid in live_cached):
+                if isinstance(pid, str) and _exists_at(pid, seq):
                     cur = point_state.setdefault(pid, {})
                     cur["status"] = "superseded"
                     cur["outdated"] = True
             elif etype == "PointInvalidated":
                 pid = ev.get("id")
-                if isinstance(pid, str) and (pid in point_state or pid in live_cached):
+                if isinstance(pid, str) and _exists_at(pid, seq):
                     point_state.setdefault(pid, {})["outdated"] = True
             elif etype == "PointsMerged":
                 for mid in ev.get("merge_ids") or ():
@@ -52442,12 +52742,21 @@ class TortoiseSDK:
                         op in _ENTITY_MUTATION_STATE_OPS
                         and _canonical_lbl == "Point"
                         and isinstance(ev.get("state"), dict)
-                        and (nid in point_state or nid in live_cached)
+                        and _exists_at(nid, seq)
                     ):
                         # #16297 review 7: state ops are kind-scoped (Point only).
                         cur = point_state.setdefault(nid, {})
                         for k in _op_fields:
-                            if k in ev["state"]:
+                            if k not in ev["state"]:
+                                continue
+                            if k == "semantics":
+                                _sem_v = ev["state"][k]
+                                cur[k] = (
+                                    _sem_v
+                                    if _sem_v is not None and _store_holds_prop_value(_sem_v)
+                                    else None
+                                )
+                            else:
                                 cur[k] = ev["state"][k]
 
         wanted_edges = {(0, str(source_id)), (1, str(target_id))}
@@ -52474,6 +52783,13 @@ class TortoiseSDK:
                 cached_edges = (state.get("rel_edges") or {}).get(edge_rel)
                 if cached_edges and not (cached_edges <= wanted_edges):
                     continue
+            effective_sem = (
+                state["semantics"]
+                if state and "semantics" in state
+                else cached_semantics[cid]
+            )
+            if not _semantics_matches(effective_sem):
+                continue
             live_matches.add(cid)
 
         for pid, st in point_state.items():
@@ -52491,6 +52807,8 @@ class TortoiseSDK:
             if label is not None and st_label != label:
                 continue
             if label is None and st_label is not None:
+                continue
+            if not _semantics_matches(st.get("semantics")):
                 continue
             if is_terminal_status(
                 st.get("status"), bool(st.get("outdated")),
@@ -74761,6 +75079,21 @@ class TortoiseSDK:
                 graph_namespace = (
                     g_rows[0][0] if (g_rows and g_rows[0][0]) else None)
                 graph_is_default = bool(g_rows and g_rows[0][1] == "default")
+            # #17317: stamp the org's active default graph real id — parity
+            # with every other lane's resolver so the effective-policy target
+            # check can resolve an unbound restricted credential's default
+            # target without a control-plane read.
+            _dg_rows = self._get_registry().query(
+                "MATCH (dg:Graph {org_id:$tid, kind:'default'}) "
+                "WHERE coalesce(dg.status, 'active') <> 'deleted' "
+                "RETURN dg.id",
+                params={"tid": m["org_id"]},
+            ).result_set
+            default_graph_id = (
+                _dg_rows[0][0]
+                if (_dg_rows and isinstance(_dg_rows[0][0], str)
+                    and _dg_rows[0][0] and _dg_rows[0][0] != "default")
+                else None)
             from tortoise.key_permissions import normalize_read_scope_fields
             raw_mode = m.get("read_scope_mode", "legacy")
             raw_ids = m.get("read_graph_ids", [])
@@ -74775,6 +75108,7 @@ class TortoiseSDK:
                     "graph_id": graph_id,
                     "graph_namespace": graph_namespace,
                     "graph_is_default": graph_is_default,
+                    "default_graph_id": default_graph_id,
                     "delegation_depth": delegation_depth,
                     "scopes": scopes,
                     "read_scope_mode": read_scope_mode,
@@ -80293,11 +80627,15 @@ class TortoiseSDK:
                     # `apply_entity_merge` and the forced-merge path emit), and it
                     # is emitted only after the write LANDED.
                     if (res.result_set and res.result_set[0][0]
-                            and "aliases" in point_props):
+                            and ("aliases" in point_props or "semantics" in point_props)):
+                        _pt_mut_state: dict[str, Any] = {}
+                        if "aliases" in point_props:
+                            _pt_mut_state["aliases"] = point_props["aliases"]
+                            _pt_mut_state["_aliasText"] = point_props.get("_aliasText")
+                        if "semantics" in point_props:
+                            _pt_mut_state["semantics"] = point_props["semantics"]
                         self._journal_entity_mutation(
-                            "Point", _journal_id, "revise",
-                            state={"aliases": point_props["aliases"],
-                                   "_aliasText": point_props.get("_aliasText")})
+                            "Point", _journal_id, "revise", state=_pt_mut_state)
                     if _has_tags_prop and res.result_set and res.result_set[0][0]:
                         tag_target_found = True
                         self._sync_entity_tags(

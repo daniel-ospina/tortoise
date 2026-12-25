@@ -103,3 +103,24 @@ def test_session_journal_probes_carry_the_partial_index_predicate(
                 assert ("k.recorded_at = j.recorded_at" in expr.sql) is dated
         else:
             assert ("k.recorded_at = j.recorded_at" in expr.sql) is dated
+
+
+@pytest.mark.parametrize(("record", "position", "dated"), _CASES)
+def test_session_binding_uses_exact_digest_unless_anonymous_undated(
+    record, position, dated,
+):
+    """#17162: keep the third index key usable when an alias cannot match."""
+    digest = session_edit_identity(record).digest
+    allow = rp._session_allow_new_sql("o", "g", record, "s1", digest, position)
+    alias = not dated and not record.get("event_id")
+    assert ("substr(b.digest, 1, 65)" in allow.sql) is alias
+    if not alias:
+        assert "AND b.digest = %s" in allow.sql
+
+    # The next argument after the digest(s) belongs to the edit-key exclusion
+    # for numbered deliveries and the journal tenant for unpositioned ones.
+    start = allow.sql.index("b.digest = %s")
+    offset = allow.sql[:start].count("%s")
+    expected = (digest, digest) if alias else (digest,)
+    following = f"seq:{position}" if position is not None else "o"
+    assert allow.params[offset:offset + len(expected) + 1] == (*expected, following)

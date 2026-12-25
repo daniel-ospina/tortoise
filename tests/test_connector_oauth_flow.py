@@ -74,7 +74,7 @@ def flow(tmp_path, monkeypatch):
     # task is spawned.
     monkeypatch.setattr(ha, "_update_onboarding_state", lambda *a, **k: None)
     monkeypatch.setattr(ha, "_start_index_job",
-                        lambda tid, kind="github": ("job-1", False))
+                        lambda tid, kind="github", **kw: ("job-1", False))
 
     from tortoise.hosted_api import app, get_current_org_session_ungated
     app.dependency_overrides[get_current_org_session_ungated] = \

@@ -113,7 +113,7 @@ class TestGitHubCallback:
 
         monkeypatch.setattr(ha, "_exchange_github_token", _fake_exchange)
         monkeypatch.setattr(ha, "_update_onboarding_state", lambda *a, **k: None)
-        monkeypatch.setattr(ha, "_start_index_job", lambda tid, kind="github": ("j1", True))
+        monkeypatch.setattr(ha, "_start_index_job", lambda tid, kind="github", **kw: ("j1", True))
 
         async def fake_login(self):
             return "acme-user"
@@ -156,7 +156,7 @@ class TestGitHubCallback:
 
         monkeypatch.setattr(ha, "_exchange_github_token", _fake_exchange)
         monkeypatch.setattr(ha, "_update_onboarding_state", lambda *a, **k: None)
-        monkeypatch.setattr(ha, "_start_index_job", lambda tid, kind="github": ("j1", True))
+        monkeypatch.setattr(ha, "_start_index_job", lambda tid, kind="github", **kw: ("j1", True))
 
         async def fake_login(self):
             raise RuntimeError("github down")

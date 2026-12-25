@@ -22,8 +22,8 @@
   "probe": {
     "store": "a throwaway embedded store (`TORTOISE_DB_URI` is deliberately NOT read)",
     "endpoints": "one node per declared KIND, cached and reused; a row whose from_kind and to_kind are the same kind mints its destination its own node",
-    "minted": 136,
-    "deleted": 136,
+    "minted": 141,
+    "deleted": 141,
     "leftovers": []
   },
   "verdicts": {
@@ -32,8 +32,8 @@
     "predicate-not-in-allowlist": 0
   },
   "written_counts": {
-    "mediated": 72,
-    "direct": 59,
+    "mediated": 77,
+    "direct": 54,
     "none": 2
   },
   "load_errors": {},
@@ -187,17 +187,17 @@
             "operator",
             "structural"
           ],
-          "write_path": "structural",
+          "write_path": "operator",
           "declared_direction": null,
           "effective_direction": "<-",
           "declaration_only": false,
           "declaration_only_reason": null,
           "written_label": "dependsOn",
-          "written_edge_type": "dependsOn",
-          "structural_writer_accepts": true,
+          "written_edge_type": "IMPL",
+          "structural_writer_accepts": null,
           "path_disagreement": false,
-          "written": "direct",
-          "written_direction": "n/a: direct edge (the predicate carries the sense)"
+          "written": "mediated",
+          "written_direction": "<-"
         },
         {
           "surface": "relations",
@@ -388,17 +388,17 @@
             "operator",
             "structural"
           ],
-          "write_path": "structural",
+          "write_path": "operator",
           "declared_direction": null,
           "effective_direction": "<-",
           "declaration_only": false,
           "declaration_only_reason": null,
           "written_label": "dependsOn",
-          "written_edge_type": "dependsOn",
-          "structural_writer_accepts": true,
+          "written_edge_type": "IMPL",
+          "structural_writer_accepts": null,
           "path_disagreement": false,
-          "written": "direct",
-          "written_direction": "n/a: direct edge (the predicate carries the sense)"
+          "written": "mediated",
+          "written_direction": "<-"
         },
         {
           "surface": "relations",
@@ -414,17 +414,17 @@
             "operator",
             "structural"
           ],
-          "write_path": "structural",
+          "write_path": "operator",
           "declared_direction": null,
           "effective_direction": "<-",
           "declaration_only": false,
           "declaration_only_reason": null,
           "written_label": "dependsOn",
-          "written_edge_type": "dependsOn",
-          "structural_writer_accepts": true,
+          "written_edge_type": "IMPL",
+          "structural_writer_accepts": null,
           "path_disagreement": false,
-          "written": "direct",
-          "written_direction": "n/a: direct edge (the predicate carries the sense)"
+          "written": "mediated",
+          "written_direction": "<-"
         },
         {
           "surface": "relations",
@@ -440,17 +440,17 @@
             "operator",
             "structural"
           ],
-          "write_path": "structural",
+          "write_path": "operator",
           "declared_direction": null,
           "effective_direction": "<-",
           "declaration_only": false,
           "declaration_only_reason": null,
           "written_label": "dependsOn",
-          "written_edge_type": "dependsOn",
-          "structural_writer_accepts": true,
+          "written_edge_type": "IMPL",
+          "structural_writer_accepts": null,
           "path_disagreement": false,
-          "written": "direct",
-          "written_direction": "n/a: direct edge (the predicate carries the sense)"
+          "written": "mediated",
+          "written_direction": "<-"
         },
         {
           "surface": "relations",
@@ -3049,17 +3049,17 @@
             "operator",
             "structural"
           ],
-          "write_path": "structural",
+          "write_path": "operator",
           "declared_direction": null,
           "effective_direction": "<-",
           "declaration_only": false,
           "declaration_only_reason": null,
           "written_label": "dependsOn",
-          "written_edge_type": "dependsOn",
-          "structural_writer_accepts": true,
+          "written_edge_type": "IMPL",
+          "structural_writer_accepts": null,
           "path_disagreement": false,
-          "written": "direct",
-          "written_direction": "n/a: direct edge (the predicate carries the sense)"
+          "written": "mediated",
+          "written_direction": "<-"
         },
         {
           "surface": "relations",

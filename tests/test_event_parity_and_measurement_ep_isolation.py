@@ -484,8 +484,11 @@ def test_decision_event_probabilistic_supersession_lock_in_restore_and_downstrea
     dep_row = _node_row(sdk, downstream_id)
     assert dep_row["props"].get("status", "live") == "live"
     assert proj.g.ro_query(
-        "MATCH (dep:Event {id: $dep})-[:dependsOn]->(d:Event {id: $did}) "
-        "RETURN count(*)",
+        "MATCH (dep:Event {id: $dep})-[:INPUT {idx: 0}]->"
+        "(op:Point {is_operator: true, op_type: 'coherence', label: 'dependsOn'})"
+        "-[r:IMPL]->(d:Event {id: $did}) "
+        "WHERE r.idx > 0 "
+        "RETURN count(op)",
         params={"dep": downstream_id, "did": old_id},
     ).result_set[0][0] == 1
 

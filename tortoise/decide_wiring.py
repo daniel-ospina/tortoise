@@ -551,16 +551,18 @@ def direction_note(row: dict, requested: str | None) -> str | None:
     """
     if requested is None:
         return None
-    from tortoise.live import direction_spellings
+    from tortoise.live import canonical_direction, direction_spellings
 
-    if not row.get("direction"):
+    stored = row.get("direction")
+    if not stored:
         return (f"elected operator {row['id']} records NO direction — the "
                 f"requested {requested!r} is NOT applied in place (a second "
                 "operator would duplicate the bridge, #6671)")
-    if row["direction"] in direction_spellings(requested):
+    stored_canon = canonical_direction(stored)
+    if stored_canon is not None and stored_canon in direction_spellings(requested):
         return None
     return (f"elected operator {row['id']} keeps its stored direction "
-            f"{row['direction']!r} — the requested {requested!r} is NOT applied "
+            f"{stored!r} — the requested {requested!r} is NOT applied "
             "in place (a second operator would duplicate the bridge, #6671)")
 
 
@@ -608,9 +610,13 @@ def resolve_or_create_operator(sdk, proj, op_type: str, source_id: str,
                              any_label=any_label)
     single = single_pair(matches)
     if single:
-        # Prefer the copy EP reads; on a polluted bridge the copies are
-        # identical, so storage order is arbitrary.
-        elected = ([row for row in single if is_ranked(row)] or single)[0]
+        # Prefer the copy EP reads (live and propagating); on a polluted bridge
+        # with identical copies, storage order is arbitrary.
+        from tortoise.live import direction_flows
+
+        ranked = [row for row in single if is_ranked(row)]
+        flowing = [row for row in ranked if any(direction_flows(row.get("direction")))]
+        elected = (flowing or ranked or single)[0]
         cache[key] = elected["id"]
         # BOTH facts, not whichever comes first: a draft bridge whose declared
         # direction was not applied is exactly the one a reader will promote
@@ -655,6 +661,14 @@ def resolve_or_create_operator(sdk, proj, op_type: str, source_id: str,
                         "bridge is created")
     op = sdk._create_operator(op_type, source_id, [target_id], label=label,
                              **(create_kwargs or {}))
+    mismatch_warnings = [
+        str(w.get("message") or w.get("code"))
+        for w in (op.get("warnings") or ())
+        if isinstance(w, dict) and w.get("code") == "mechanism_mismatch"
+    ]
+    if mismatch_warnings:
+        mismatch_note = " ".join(mismatch_warnings)
+        note = f"{note} {mismatch_note}" if note else mismatch_note
     cache[key] = op["id"]
     return op["id"], False, note
 

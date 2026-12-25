@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { SpatialCanvas } from './SpatialCanvas.jsx'
-import { isEpistemicEdge, isMitigableEdge } from './SpatialEdges.jsx'
+import { isMitigableEdge } from './SpatialEdges.jsx'
 import {
   computeLineage,
   layoutDecisionGraph,
@@ -669,7 +669,7 @@ export function DecisionArgumentGraph({
     const label = displayPredicateLabel(edge)
     const isStructural = edge.edge_class === 'structural'
     const mitigations = Array.isArray(edge.mitigations) ? edge.mitigations : []
-    const canAdjust = canWrite && isEpistemicEdge(edge) && isMitigableEdge(edge) && typeof onMitigateEdge === 'function'
+    const canAdjust = canWrite && isMitigableEdge(edge) && typeof onMitigateEdge === 'function'
 
     return (
       <div className="sm-root" aria-label="Selected argument edge details">

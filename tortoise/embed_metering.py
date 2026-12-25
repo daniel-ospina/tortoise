@@ -48,10 +48,10 @@ consumed is the capture-cancellation residual. Those two are the ones this
 module cannot alert on — a declared limitation, not a claim of silence.
 
 NOT ON THE WRITE PATH. There is deliberately NO flush from
-``hosted_api._record_write_op``: that site is SYNCHRONOUS and runs ON the event
-loop (the #4451 residual), and flushing there would add a SECOND blocking
-ledger write per write op — lengthening every response on a transport that
-carries a hard wait bound. The middleware flush is offloaded
+``hosted_api._record_write_op``: that site writes the ledger synchronously (it
+runs off-loop on its own pool since #4451), and flushing there would add a
+SECOND blocking ledger write per write op — lengthening every response on a
+transport that carries a hard wait bound. The middleware flush is offloaded
 (``asyncio.to_thread``) and the runner flushes are offloaded too, so the
 measurement never sits between a write and its response.
 

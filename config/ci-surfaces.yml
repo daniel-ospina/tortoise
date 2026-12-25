@@ -3448,6 +3448,7 @@ surfaces:
   # length, or a confident 0 for an unstated total), and the on-loop read pin.
   - test_oauth_clients_count_2853.py
   - test_oauth_token_fault.py  # #2863: /oauth/token fault-injection suite (fake CP + local HTTPServer seam)
+  - test_17318_wave3_oauth_cli_bridge.py  # #17318: Wave 3 OAuth whoami/token org metadata + CLI login/logout/whoami/trust + .tortoise.json bridge routing/trust/refresh
   - test_oauth_redemption_state.py  # #3027: durable redemption state machine + reconciler (fake CP, no live DB)
   - test_3036_oauth_retention.py  # #3036: oauth_* retention/GC sweep (fake CP, no live DB)
   - test_3026_oauth_boundaries.py  # #3026: the five OAuth endpoints' transient-failure boundary (fake CP via #2863's harness; asserts no bare 500 detail reaches a consumer)
@@ -4345,6 +4346,7 @@ surfaces:
   core:
   - test_11656_endpoint_kind_binding_gate.py
   - test_12211_entity_mutation_label_str_subclass.py
+  - test_13632_persisted_identity_coverage.py
   - test_13722_part_b_offload.py
   - test_13722_skos_seed_batching.py
   - test_13722_turn_record_batching.py
@@ -4355,12 +4357,17 @@ surfaces:
   - test_14712_record_capture_intake.py
   - test_15094_lost_write_alarm.py
   - test_15094_skos_seed_savepoint.py
+  - test_15148_abandoned_leg_breaker.py
   - test_15903_memory_consolidation.py
   - test_16154_sentry_off_loop.py
   - test_16222_session_membership.py
+  - test_16228_direct_edge_endpoint_types.py
   - test_16265_zdr_failover.py
   - test_16303_corrects_table_restore.py
   - test_16304_record_repeat_preserves_content.py
+  - test_16310_record_repeat_preserves_created_at.py
+  - test_16311_record_source_list_types.py
+  - test_16333_record_document_omit_preserves_fields.py
   - test_16488_record_serve_parity.py
   - test_16666_w1b1_decisions_urls_work.py
   - test_16667_skos_altitude_and_spine_bridges.py
@@ -4386,6 +4393,7 @@ surfaces:
   - test_16917_llm_trace_metadata.py
   - test_16917_info_log_scrub.py
   - test_16917_webhook_correlation.py
+  - test_17318_wave3_oauth_cli_bridge.py  # #17318: Wave 3 CLI/mcp_client/mcp_bridge routing, trust, OAuth refresh, login/logout/whoami/trust
   - test_13526_health_quota_truth.py
   - test_14936_semantics_decision1.py
   - test_15664_kind_identity.py
@@ -4451,22 +4459,39 @@ surfaces:
   - test_17082_query_embed_budget.py
   - test_17082_sense_making_fast_paths.py
   - test_17106_billing_usage_meters.py
+  - test_17133_detach_read_stages.py
+  - test_17171_write_question_option_labels.py
+  - test_17200_structural_tests_relationship.py
+  - test_17245_connection_dispatch_perf.py
+  - test_17252_dedup_capture_cpu.py
   - test_1843_github_issue_extraction.py
+  - test_4432_structural_attendance.py
   - test_8653_event_about_entities.py
   - test_9710_source_on_create_parity.py
+  - test_9833_about_backfill_rebuild_parity.py
   # #16575: dual-registered with `api` so changes in analytic_base/goal_judgement/
   # record_projection/sdk run the suite under `core` selection as well.
   - test_analytic_feed_base.py
+  - test_asymmetric_key_schema.py
   - test_blog_agent_get_and_images.py
   - test_ci_cache_restore_bounds_14515.py
   - test_codex_cursor_session_start_probe.py
   - test_codex_plugin_bundle.py
+  - test_credential_store.py
   - test_ep_write_hook_and_permission_migration.py
+  - test_ep_zero_weight_cleanup.py
   - test_epistemic_properties.py
   - test_event_parity_and_measurement_ep_isolation.py
   - test_fix_python_runpath.py
+  - test_grok_plugin_bundle.py
+  - test_key_permissions.py
+  - test_longmem_decision_judge.py
+  - test_memory_injection_feedback_17224.py
+  - test_memory_injection_v2.py
   - test_org_display_name_16812.py
   - test_pack_cross_pack_hygiene.py
+  - test_postgres_search_latency.py
+  - test_project_routing.py
   # #16025: the hosted provider credit-balance monitor. `core` because EVERY
   # subject it pins is `core`-selecting — `tortoise/provider_balance.py` (the tier
   # ratchet, the balance parser, the stdlib R2/SigV4 driver), plus the two
@@ -15559,6 +15584,7 @@ durations:
   test_14000_postgres_bm25.py: 2.0  # new in #14000, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_16656_lifecycle_events_rls_rpc.py: 2.0  # new in #16656, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_17300_entity_name_lookup_indexes.py: 2.0  # new in #17300, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17318_wave3_oauth_cli_bridge.py: 12.6  # new in #17318 (measured ~12.6s locally on the embedded carve-out lane, includes one wheel build+import)
   test_record_point_dedup_indexes.py: 2.0  # new in #17371, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_16698_cache_rehydrate.py: 2.0  # new in #16698, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_14186_embedding_coalescer.py: 2.0  # new in #14186 delta; flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it

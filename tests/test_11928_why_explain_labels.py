@@ -955,7 +955,7 @@ def test_a_non_first_labels_existence_probe_failure_keeps_the_other_blocks(
     assert set(healthy) == {claim["id"], goal["id"]}, (
         "fixture: both labels must resolve before the injection")
 
-    poisoned = why_module._for_label(why_module._EP_CYPHER, "Object")
+    poisoned = why_module._ep_cypher_for("Object")
     real_query = proj.g.ro_query
 
     def _query(self, cypher, params=None, timeout=None):
@@ -989,7 +989,8 @@ def test_no_resolvable_label_still_yields_no_blocks(sdk, monkeypatch):
 
     proj = sdk._get_proj()
     claim = sdk._create_point("caching", "the cache is warm")
-    poisoned = {why_module._for_label(why_module._EP_CYPHER, label)
+    ev = sdk._create_event("deploy shipped v1", "milestone")
+    poisoned = {why_module._ep_cypher_for(label)
                 for label in why_module.EPISTEMIC_LABELS}
     real_query = proj.g.ro_query
 
@@ -1000,7 +1001,7 @@ def test_no_resolvable_label_still_yields_no_blocks(sdk, monkeypatch):
 
     monkeypatch.setattr(_GuardedGraph, "ro_query", _query)
     try:
-        blocks = assemble_why_blocks(proj, [claim["id"]])
+        blocks = assemble_why_blocks(proj, [claim["id"], ev["id"]])
     finally:
         monkeypatch.setattr(_GuardedGraph, "ro_query", real_query)
 

@@ -84,6 +84,9 @@ routes:
   - method: POST
     path: /oauth/token
     class: protocol
+  - method: GET
+    path: /oauth/whoami
+    class: protocol
   - method: POST
     path: /register
     class: protocol

@@ -569,6 +569,12 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # and the 180-day retention purge helper. Two non-node record tables, listed
     # for the registry closure and the backup/schema/RLS readers.
     "20261225070000_record_memory_feedback.sql",
+    # #17224 — bounded md5 parent-session correlation indexes on `public.session`
+    # + hardened SECURITY DEFINER `record_child_sessions_by_parent` RPC so
+    # per-turn captured sessions (`props->>'source'`, `props->>'parent_session_id'`)
+    # correlate to conversation-level injection events without Seq Scanning
+    # under `NOBYPASSRLS`. Contributes no column or table; listed for closure.
+    "20261225080000_record_session_parent_correlation.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).
@@ -2022,9 +2028,24 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
              "is a node property of that exact name, never aliased)",
     ),
     "OperatorAnnotated": Mutation(
-        NodePatch(Node("point", "Point", "id"), key_from="id"),
-        note="#3689 — the JSONL line carries the canonical `annotator_*` names; "
-             "the `:GraphEvent` payload's SHORT aliases never reach this door",
+        NodePatch(
+            Node("point", "Point", "id"),
+            key_from="id",
+            from_payload=frozenset({
+                "annotator_bias",
+                "annotator_precision",
+                "annotator_consistency",
+                "annotator_directness",
+            }),
+            renames=(
+                ("annotator_bias", "bias"),
+                ("annotator_precision", "precision"),
+                ("annotator_consistency", "consistency"),
+                ("annotator_directness", "directness"),
+            ),
+        ),
+        note="#3689 — allowlists canonical `annotator_*` dims and their "
+             "documented short aliases, with canonical names taking precedence",
     ),
     "PointRetracted": Mutation(
         NodePatch(Node("point", "Point", "id"), key_from="id",
@@ -4643,6 +4664,50 @@ def _merged_props(table: str, base: str, columns: Mapping, tail: Mapping) -> str
     return f"({base})" + "".join(f" - '{key}'" for key in stale) if stale else base
 
 
+_PERSISTABLE_MAX_DEPTH = 32
+
+
+def _point_semantics_storable(value: Any, *, allow_list: bool, _depth: int = 0) -> bool:
+    """True when FalkorDB stores a Point ``semantics`` value verbatim."""
+    if isinstance(value, bool):
+        return True
+    if isinstance(value, int):
+        return -(1 << 63) <= value <= (1 << 63) - 1
+    if isinstance(value, float):
+        return math.isfinite(value)
+    if isinstance(value, str):
+        if "\x00" in value:
+            return False
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            return False
+        return True
+    if allow_list and _depth < _PERSISTABLE_MAX_DEPTH and isinstance(value, (list, tuple)):
+        return all(
+            item is not None and _point_semantics_storable(item, allow_list=True, _depth=_depth + 1)
+            for item in value
+        )
+    return False
+
+
+def _normalize_annotator_dim(value: Any) -> tuple[bool, float | None]:
+    """Validate and normalize a value for `public.point.annotator_*` (`double precision`).
+
+    Accepts ``None`` (SQL NULL clear) or a finite non-boolean numeric value
+    (matching ``_baseline_number``), returning ``(True, float_or_none)``.
+    Rejects booleans, strings, lists/tuples, mappings, non-finite floats, and
+    overflowing integers so one malformed dimension is omitted instead of
+    raising PostgreSQL SQLSTATE 22P02/42804 or discarding valid siblings.
+    """
+    if value is None:
+        return True, None
+    number = _baseline_number(value)
+    if number is None:
+        return False, None
+    return True, number
+
+
 def _split_properties(
     table: str,
     props: Mapping[str, Any],
@@ -4682,13 +4747,12 @@ def _split_properties(
     REACH: `patch=True` is passed by the whole `NodePatch` feed and by the
     `EntityMutated` patch arm, so EIGHT record types reach it — `PointRevised`,
     `EntityMutated`, `OperatorAnnotated`, `BatchIdStamped`, `PointRetracted`,
-    `PointSuperseded`, `PointInvalidated`, `ObjectSuperseded`. Only THREE can
-    carry a MAPPING-valued flatten key: `PointRevised` and `OperatorAnnotated`
-    (both `from_payload=None`, so the caller's props ride verbatim) and
-    `EntityMutated` (the whole applied `state` map).
-    `OperatorAnnotated` rides the same `from_payload is None` branch but its
-    fold writes annotator dims by direct `SET`, so there this CLEARS what the
-    node keeps; the other five declare their keys (`from_payload` / `renames` /
+    `PointSuperseded`, `PointInvalidated`, `ObjectSuperseded`. Only TWO can
+    carry a MAPPING-valued flatten key: `PointRevised` (`from_payload=None`,
+    so the caller's props ride verbatim) and `EntityMutated` (the whole
+    applied `state` map). `OperatorAnnotated` is allowlisted to the four
+    canonical annotator dims (`from_payload`), matching graph replay; the
+    other five declare their keys (`from_payload` / `renames` /
     `literals`) and none of them is a flatten column.
     """
     if table == "point":
@@ -4701,6 +4765,14 @@ def _split_properties(
         # beside a dropped `baseline_source` and violate
         # `chk_point_baseline_complete` / `chk_point_baseline_author_set`.
         props = _normalize_point_baseline(props)
+        if "semantics" in props:
+            _sem_v = props["semantics"]
+            if not patch:
+                if _sem_v is None or not _point_semantics_storable(_sem_v, allow_list=False):
+                    props = {k: v for k, v in props.items() if k != "semantics"}
+            else:
+                if _sem_v is None or not _point_semantics_storable(_sem_v, allow_list=True):
+                    props = {**props, "semantics": None}
     cols = columns[table]
     # Resolve aliases before snake() collapses them into the same column.
     # Leave the journal and any properties without a typed column untouched.
@@ -4876,7 +4948,7 @@ def _record_column_value(table: str, column: str, value: Any, *,
     derivation. But a `search_keys`-only revision carries no content, so there the
     fold keeps the old alias and this IS the missing-prop case. So the two stores
     disagree — pre-existing WITHOUT this arm, and `#2946`'s question. This arm
-    guarantees the narrower thing: the record holds what the write left behind — for `PointRevised`/`EntityMutated`, NOT for `OperatorAnnotated`, which shares `patch=True` but folds annotator dims only (see `_split_properties`).
+    guarantees the narrower thing: the record holds what the write left behind — for `PointRevised`/`EntityMutated` (and `OperatorAnnotated`, which is allowlisted to the four canonical annotator dims).
     """
     if table == "point" and column in _POINT_FLATTEN_COLUMNS and isinstance(
             value, Mapping):
@@ -5648,24 +5720,29 @@ def _session_allow_new_sql(
     """
     from tortoise.source_identity import session_edit_identity
 
-    undated_suffix = hashlib.sha256(b"").hexdigest()
-
-    def _matches_binding_digest(alias: str) -> str:
-        return (
-            f"({alias}.digest = %s OR (length({alias}.digest) = 129 "
-            f"AND substr({alias}.digest, 65, 1) = ':' "
-            f"AND substr({alias}.digest, 1, 65) || '{undated_suffix}' = %s))"
+    identity = session_edit_identity(record)
+    # Only an anonymous undated retry can match the alias of a stored
+    # identified delivery. For every other digest the OR would force a scan
+    # of the entire graph instead of probing the digest index (#17162).
+    binding_match = "b.digest = %s"
+    binding_params = (digest,)
+    if digest == identity.undated_alias:
+        undated_suffix = hashlib.sha256(b"").hexdigest()
+        binding_match = (
+            "(b.digest = %s OR (length(b.digest) = 129 "
+            "AND substr(b.digest, 65, 1) = ':' "
+            f"AND substr(b.digest, 1, 65) || '{undated_suffix}' = %s))"
         )
+        binding_params = (digest, digest)
 
     numbered = isinstance(position, int)
     if not numbered:
-        identity = session_edit_identity(record)
         sql = (
             "NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
             "WHERE b.org_id = %s AND b.graph_id = %s AND "
-            + _matches_binding_digest("b") + ")"
+            + binding_match + ")"
         )
-        params: list[Any] = [org_id, graph_id, digest, digest]
+        params: list[Any] = [org_id, graph_id, *binding_params]
         # The partial index `idx_journal_event_session_lifecycle` is on
         # LEAKPROOF columns only and is predicated on the literal event-type
         # pair, so the query must spell that literal IN list itself (a bound
@@ -5720,7 +5797,6 @@ def _session_allow_new_sql(
                            org_id, graph_id))
         return _SqlExpr(sql, tuple(params))
 
-    identity = session_edit_identity(record)
     payload = journal_payload(record)
     instant = identity.instant
     event_type = record.get("type")
@@ -5817,9 +5893,9 @@ def _session_allow_new_sql(
         add(
             "NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
             "WHERE b.org_id = %s AND b.graph_id = %s AND "
-            + _matches_binding_digest("b") + " "
+            + binding_match + " "
             "AND b.edit_key <> %s)",
-            org_id, graph_id, digest, digest, f"seq:{position}",
+            org_id, graph_id, *binding_params, f"seq:{position}",
         )
     else:
         # Anonymous undated re-capture keeps positional identity (#7951),
@@ -5830,7 +5906,7 @@ def _session_allow_new_sql(
         add(
             "NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
             "WHERE b.org_id = %s AND b.graph_id = %s AND "
-            + _matches_binding_digest("b") + " "
+            + binding_match + " "
             "AND b.edit_key <> %s "
             "AND EXISTS (SELECT 1 FROM public.session_delivery_binding u "
             "WHERE u.org_id = %s AND u.graph_id = %s AND u.session_id = %s "
@@ -5838,7 +5914,7 @@ def _session_allow_new_sql(
             "AND NOT EXISTS (SELECT 1 FROM public.session_delivery_binding c "
             "WHERE c.org_id = %s AND c.graph_id = %s AND c.digest = u.digest "
             "AND c.seq IS NOT NULL AND c.applied)))",
-            org_id, graph_id, digest, digest, f"seq:{position}",
+            org_id, graph_id, *binding_params, f"seq:{position}",
             org_id, graph_id, session_id, org_id, graph_id,
         )
         add(
@@ -9001,7 +9077,7 @@ def _turn_row_statements(
             org_id, graph_id, node,
             keys[start:start + _TURN_IDENTITY_BATCH_SIZE]))
     statements.extend(_batch_turn_rows_statements(
-        org_id, graph_id, node, rows))
+        org_id, graph_id, node, rows, columns[node.table]))
     # AFTER every identity + row upsert: the session endpoint must already be
     # in `node_identity` and the turn rows in `public.point`.
     statements.extend(_batch_turn_relation_statements(
@@ -9110,9 +9186,49 @@ def _batch_identity_statement(
     )
 
 
+def _turn_update_condition(
+    col_names: tuple[str, ...], tail_expr: str, schema: frozenset[str],
+) -> str:
+    """Avoid rewriting unchanged turn rows and their indexes (#17162).
+
+    Compare the locked row to the SET expressions, including merged props.
+    Leave historical schemas and explicit kind assignments on the original
+    update path. INSERT triggers already resolved EXCLUDED's kind and search
+    vector. An unknown kind retains an existing inferred ID on UPDATE.
+    """
+    if ("point_kind" not in col_names or "kind_concept_id" in col_names
+            or not {"kind_concept_id", "_skos_kind_auto", "search_tsv"} <= schema):
+        return ""
+    changed = [
+        f"point.{col} IS DISTINCT FROM EXCLUDED.{col}"
+        for col in map(_node_column_sql, col_names)
+    ]
+    # The INSERT vector only represents the UPDATE when an omitted
+    # search input does not survive from the old row.
+    changed.extend(f"point.{col} IS NOT NULL"
+                   for col in ("content", "search_keys", "quote") if col not in col_names)
+    changed.extend((
+        f"point.props IS DISTINCT FROM ({tail_expr})",
+        "(point.props->>'_aliasText') IS DISTINCT FROM (EXCLUDED.props->>'_aliasText')",
+        "point.search_tsv IS DISTINCT FROM EXCLUDED.search_tsv",
+        "point._skos_kind_auto IS NOT TRUE",
+        "(EXCLUDED.kind_concept_id IS NOT NULL AND "
+        "point.kind_concept_id IS DISTINCT FROM EXCLUDED.kind_concept_id)",
+        # _skos_sync_relation removes stale targets and restores the idx=0
+        # edge. Probe by source only: a popular target can span the graph.
+        "(SELECT count(*) FILTER (WHERE r.tgt_key IS DISTINCT FROM point.kind_concept_id) > 0 "
+        "OR (point.kind_concept_id IS NOT NULL AND count(*) FILTER (WHERE r.idx = 0) = 0) "
+        "FROM public.relation r WHERE r.org_id = point.org_id AND r.graph_id = point.graph_id "
+        "AND r.src_label = point.node_label AND r.src_key = point.node_key "
+        "AND r.rel_type = 'HAS_KIND' AND r.tgt_label = 'Concept')",
+    ))
+    return " WHERE " + " OR ".join(changed)
+
+
 def _batch_turn_rows_statements(
     org_id: str, graph_id: str, node: Node,
     rows: list[tuple[str, Mapping[str, Any], Mapping[str, Any]]],
+    schema: frozenset[str],
 ) -> list[Statement]:
     """Batch the turn `public.point` upserts by column shape.
 
@@ -9133,6 +9249,7 @@ def _batch_turn_rows_statements(
             for c in col_names
         )
         updates += (", " if updates else "") + f"props = {tail_expr}"
+        updates += _turn_update_condition(col_names, tail_expr, schema)
         for chunk in _iter_turn_row_chunks(group):
             statements.append(_render_turn_row_chunk_statement(
                 org_id, graph_id, node, col_names, updates, chunk))
@@ -10730,13 +10847,23 @@ def _declared_mutations(
         _keys = _record_only_keys_for(node.label)
         props: dict[str, Any] = dict(effect.literals)
         if effect.from_payload:
-            props.update({k: v for k, v in record.items()
-                          if k not in _keys and k in effect.from_payload})
+            if record_type == "OperatorAnnotated":
+                for k, v in record.items():
+                    if k in _keys or k not in effect.from_payload:
+                        continue
+                    ok, normalized = _normalize_annotator_dim(v)
+                    if ok:
+                        props[k] = normalized
+            else:
+                props.update({
+                    k: v for k, v in record.items()
+                    if k not in _keys and k in effect.from_payload
+                })
         elif effect.from_payload is None:
-            # `PointRevised` / `OperatorAnnotated`: the extras ride the flat
-            # payload VERBATIM, so every non-record key is a node property —
-            # except a key that is the rename's own source (`new_content`
-            # names the revised `content`; it is not a property of its own).
+            # `PointRevised`: the extras ride the flat payload VERBATIM, so
+            # every non-record key is a node property — except a key that is
+            # the rename's own source (`new_content` names the revised
+            # `content`; it is not a property of its own).
             renamed_sources = {src for _, src in effect.renames}
             props.update({k: v for k, v in record.items()
                           if k not in _keys
@@ -10746,7 +10873,15 @@ def _declared_mutations(
                 if (record[source_key] is None
                         and source_key in effect.null_is_absent):
                     continue
-                props[column] = record[source_key]
+                if effect.from_payload and column in props:
+                    continue
+                if record_type == "OperatorAnnotated":
+                    ok, normalized = _normalize_annotator_dim(record[source_key])
+                    if not ok:
+                        continue
+                    props[column] = normalized
+                else:
+                    props[column] = record[source_key]
         col_values, tail = _split_properties(node.table, props, columns=columns,
                                             refused=refused,
                                             # The UPDATE door: `PointRevised` is
@@ -10756,7 +10891,7 @@ def _declared_mutations(
                                             # Mapping degrades to null there and
                                             # a null in a map-merge REMOVES the
                                             # property, so the column must
-                                            # clear too (#11783, measured). ⛔ `OperatorAnnotated` ALSO rides this branch but folds annotator dims only — on it the column clears while the node keeps its value (round 27 P3).
+                                            # clear too (#11783, measured). `OperatorAnnotated` is allowlisted to the four canonical annotator dims.
                                             patch=True)
         _bind_derived_columns(node, col_values, derived, columns)
         if record_type == "PointRevised":

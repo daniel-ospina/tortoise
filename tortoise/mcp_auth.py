@@ -81,6 +81,25 @@ _current_graph_is_default: ContextVar[bool | None] = ContextVar(
 _current_scopes: ContextVar[list | None] = ContextVar("_current_scopes", default=None)
 _current_legacy_full_access: ContextVar[bool | None] = ContextVar(
     "_current_legacy_full_access", default=None)
+# #17317 Wave 2: the credential's IMMUTABLE policy (normalized once at auth
+# resolution) is stored separately from the mutable effective target
+# (`_current_graph_id` / `_current_graph_namespace`). `_current_effective_policy`
+# is credential ∩ project narrowing headers for THIS request; strict narrowing
+# only, never widening.
+_current_cred_policy: ContextVar[object | None] = ContextVar(
+    "_current_cred_policy", default=None)
+_current_effective_policy: ContextVar[object | None] = ContextVar(
+    "_current_effective_policy", default=None)
+_current_default_graph_id: ContextVar[str | None] = ContextVar(
+    "_current_default_graph_id", default=None)
+_current_key_id: ContextVar[str | None] = ContextVar(
+    "_current_key_id", default=None)
+_current_cred_bound_graph_id: ContextVar[str | None] = ContextVar(
+    "_current_cred_bound_graph_id", default=None)
+_current_read_scope_asymmetric: ContextVar[bool] = ContextVar(
+    "_current_read_scope_asymmetric", default=False)
+_current_project_narrowed: ContextVar[bool] = ContextVar(
+    "_current_project_narrowed", default=False)
 _transport_mode: ContextVar[str | None] = ContextVar("_transport_mode", default=None)
 # #16804: request-scoped memo of the org-scoped SDK (`_get_org_sdk`).
 # Every hosted MCP write used to construct TWO SDKs for one tool call — one for
@@ -538,8 +557,306 @@ def reachable_graph_rows(org_id: str, *, sdk: TortoiseSDK | None = None) -> list
     return _active(rows, org_id) if isinstance(rows, list) else []
 
 
+def _row_real_id(row: dict) -> str | None:
+    """The real graph id a control-plane row carries, or None.
+
+    A Supabase default row carries the historical `"default"` sentinel in
+    `graph_id` and its real `g_<hex>` id in `stable_id`; a registry row carries
+    the real id in `graph_id`. The sentinel is never a grant id (#10180).
+    """
+    for field in ("stable_id", "graph_id"):
+        value = row.get(field)
+        if isinstance(value, str) and value and value != _DEFAULT_GRAPH_ID:
+            return value
+    return None
+
+
+def _accessible_rows(rows: Iterable[dict], policy: object, *,
+                     writes: bool = False) -> list[dict]:
+    """Active rows this policy permits for the requested direction.
+
+    The ONLY rows a discovery listing or refusal hint may name. A row readable
+    but not writable (or vice versa) is NOT offered for the other direction —
+    otherwise a read-narrowed credential would disclose every writable graph.
+    """
+    from tortoise.key_permissions import filter_accessible_graphs
+    return filter_accessible_graphs(policy, rows, write=writes)
+
+
+def _rows_for_target(policy: object, org_id: str | None) -> list[dict]:
+    if not org_id or org_id == SELFHOST_ORG_ID:
+        return []
+    try:
+        return reachable_graph_rows(org_id)
+    except Exception:
+        # A degraded control plane must not widen a restricted credential's
+        # answer (nor leak the error prose to a caller). Unrestricted legacy
+        # behaviour keeps propagating as before.
+        if bool(getattr(policy, "is_restricted", False)):
+            return []
+        raise
+
+
+def _default_row_and_id(rows: list[dict], org_id: str | None) -> tuple[dict | None, str | None]:
+    default_row = next(
+        (r for r in rows if isinstance(r, dict)
+         and (r.get("kind") or "") == _DEFAULT_GRAPH_ID),
+        None,
+    )
+    default_id = _row_real_id(default_row) if default_row else None
+    if not default_id:
+        default_id = _current_default_graph_id.get()
+    return default_row, default_id
+
+
+def _default_allowed(policy: object, *, writes: bool, default_id: str | None) -> bool:
+    from tortoise.key_permissions import can_read_graph, can_write_graph
+    if writes:
+        mode = getattr(policy, "write_mode", "none")
+        return mode == "all" or (
+            mode == "single" and bool(default_id)
+            and can_write_graph(policy, default_id)
+        )
+    mode = getattr(policy, "read_mode", "none")
+    return mode == "all" or (
+        mode == "selected" and bool(default_id)
+        and can_read_graph(policy, default_id)
+    )
+
+
+def _target_refusal_for_policy(
+    row: dict,
+    policy: object,
+    rows: list[dict],
+    *,
+    writes: bool,
+) -> GraphTargetError:
+    bound = _current_graph_id.get()
+    if bound and not _row_matches_bound_graph(
+            row, bound, _current_graph_namespace.get()):
+        # Preserve the graph-bound refusal vocabulary existing callers/tests
+        # rely on (the policy is what makes it broader than the old single
+        # bound check: an asymmetric key may READ a secondary graph; a row the
+        # policy permits never reaches this refusal).
+        return _retarget_refusal(_describe_graph(row))
+    accessible = _accessible_rows(rows, policy, writes=writes)
+    names = ", ".join(_describe_graph(r) for r in accessible) or "none"
+    if writes:
+        return GraphTargetError(
+            f"This credential cannot write graph {_describe_graph(row)}. "
+            f"Writable graphs: {names}.")
+    return GraphTargetError(
+        f"This credential cannot read graph {_describe_graph(row)}. "
+        f"Readable graphs: {names}.")
+
+
+def _openable_row_plan(row: dict) -> dict:
+    """Return *row* if it can be opened, else refuse without disclosing others."""
+    gid = row.get("graph_id")
+    kind = row.get("kind") or ""
+    rid = _row_real_id(row)
+    namespace = row.get("namespace")
+    if kind == _DEFAULT_GRAPH_ID:
+        # A default row needs its real id (stable_id) AND namespace to switch
+        # away from a custom-bound credential safely.
+        if not rid or not namespace:
+            raise GraphTargetError(
+                f"Graph {_describe_graph(row)} cannot be opened: it is missing "
+                "its real graph id or its storage namespace. Omit `graph` to "
+                "use the workspace default graph.")
+        return row
+    if not gid or not namespace:
+        raise GraphTargetError(
+            f"Graph {_describe_graph(row)} cannot be opened: it is missing its "
+            "graph id or its storage namespace. Omit `graph` to use the "
+            "default graph.")
+    return row
+
+
+def _plan_omitted_target(policy: object, *, writes: bool) -> dict | None:
+    """Plan the target when no `graph` argument was supplied (#17317).
+
+    Legacy credentials keep the untouched path (None). A restricted credential
+    that is READ-ONLY (`write_mode="none"`, `read_mode="selected"`):
+    * targets the default graph only when the default's real id is in
+      `read_graph_ids`;
+    * otherwise targets the sole readable graph when there is exactly one;
+    * otherwise refuses with a hint naming ONLY readable graphs.
+    The same fallback applies to a write credential narrowed to a single
+    writable graph whose default is not writable.
+    """
+    from tortoise.key_permissions import (
+        can_read_graph,
+        can_write_graph,
+    )
+    if not bool(getattr(policy, "is_restricted", False)):
+        return None
+    bound = _current_graph_id.get()
+    org_id = _current_org_id.get()
+    # Short-circuit the control-plane read when an unbound policy already
+    # grants the default graph unconditionally for this direction.
+    if not bound and getattr(
+            policy, "write_mode" if writes else "read_mode", "none") == "all":
+        return None
+    # Bound credentials stay on their own graph when it is permitted — the
+    # common path for every graph-bound key (and a no-op for the target).
+    if bound:
+        if writes and can_write_graph(policy, bound):
+            return None
+        if not writes and can_read_graph(policy, bound):
+            return None
+    rows = _rows_for_target(policy, org_id)
+    default_row, default_id = _default_row_and_id(rows, org_id)
+    # Unbound credential (or one whose current target is not permitted): the
+    # untouched path is the workspace default graph. Keep it only when allowed;
+    # a bound credential whose own graph is not permitted can switch to the
+    # default row when the policy permits it.
+    if _default_allowed(policy, writes=writes, default_id=default_id):
+        if not bound:
+            return None
+        if default_row is None or not _row_real_id(default_row) or not default_row.get("namespace"):
+            accessible = _accessible_rows(rows, policy, writes=writes)
+            names = ", ".join(_describe_graph(r) for r in accessible) or "none"
+            raise GraphTargetError(
+                "The workspace default graph cannot be opened from this "
+                f"credential. Accessible graphs: {names}.")
+        return _openable_row_plan(default_row)
+    if writes:
+        wmode = getattr(policy, "write_mode", "none")
+        if wmode == "single":
+            wid = getattr(policy, "write_graph_id", None)
+            if wid and (bound == wid or default_id == wid):
+                # Target is already the bound/default graph; permission checked
+                # above for bound, and default allowed handles the other case.
+                pass
+            target_row = next(
+                (r for r in _accessible_rows(rows, policy, writes=writes)
+                 if _row_real_id(r) == wid), None)
+            if target_row is None and default_row is not None and default_id == wid:
+                target_row = default_row
+            if target_row is not None:
+                # A default row that is also the untouched default opens via
+                # the legacy path; switching from a custom binding needs a plan.
+                if (target_row.get("kind") or "") == _DEFAULT_GRAPH_ID and not bound:
+                    return None
+                return _openable_row_plan(target_row)
+            accessible = _accessible_rows(rows, policy, writes=writes)
+            names = ", ".join(_describe_graph(r) for r in accessible) or "none"
+            raise GraphTargetError(
+                "This credential has no writable graph for a call that omitted "
+                f"`graph`. Writable graphs: {names}.")
+        accessible = _accessible_rows(rows, policy, writes=writes)
+        names = ", ".join(_describe_graph(r) for r in accessible) or "none"
+        raise GraphTargetError(
+            "This credential has no writable graph for a call that omitted "
+            f"`graph`. Writable graphs: {names}.")
+    rmode = getattr(policy, "read_mode", "none")
+    if rmode == "all":
+        # Unbound default was already allowed above; a bound credential whose
+        # own graph is readable returned earlier. Nothing else to resolve.
+        return None
+    if rmode == "selected":
+        ids = tuple(sorted(getattr(policy, "read_graph_ids", frozenset())))
+        accessible = _accessible_rows(rows, policy, writes=writes)
+        if len(ids) == 1:
+            target_id = ids[0]
+            target_row = next(
+                (r for r in accessible if _row_real_id(r) == target_id), None)
+            if target_row is None and default_row is not None and default_id == target_id:
+                target_row = default_row
+            if target_row is not None:
+                if (target_row.get("kind") or "") == _DEFAULT_GRAPH_ID and not bound:
+                    return None
+                return _openable_row_plan(target_row)
+        names = ", ".join(_describe_graph(r) for r in accessible) or "none"
+        raise GraphTargetError(
+            "This credential is restricted to specific graphs and the call "
+            "omitted `graph`. The workspace default is not readable; pass "
+            f"`graph` with one of: {names}.")
+    names = ", ".join(_describe_graph(r) for r in _accessible_rows(rows, policy, writes=writes)) or "none"
+    raise GraphTargetError(
+        "This credential has no readable graph. Readable graphs: "
+        f"{names}.")
+
+
+def _plan_explicit_default(policy: object, *, writes: bool) -> dict | None:
+    """Plan an explicit `graph="default"` reference (#9340 + #17317)."""
+    bound = _current_graph_id.get()
+    org_id = _current_org_id.get()
+    if not bool(getattr(policy, "is_restricted", False)):
+        # #9340: an unrestricted unbound credential's explicit `default` is
+        # the untouched path — no workspace check and no control-plane read.
+        if not bound or bound == _DEFAULT_GRAPH_ID:
+            return None
+        # A bound custom credential still checks whether its bound row IS the
+        # default row (degraded control plane keeps the old fail-closed path).
+        try:
+            rows = reachable_graph_rows(org_id) if org_id and org_id != SELFHOST_ORG_ID else []
+        except Exception:
+            rows = []
+        bound_ns = _current_graph_namespace.get()
+        if any(
+            (r.get("kind") or "") == _DEFAULT_GRAPH_ID
+            and _row_matches_bound_graph(r, bound, bound_ns)
+            for r in rows
+        ):
+            return None
+        raise _retarget_refusal("the workspace default graph")
+    if not bound and getattr(
+            policy, "write_mode" if writes else "read_mode", "none") == "all":
+        return None
+    rows = _rows_for_target(policy, org_id)
+    default_row, default_id = _default_row_and_id(rows, org_id)
+    bound_ns = _current_graph_namespace.get()
+    bound_is_default = bool(bound) and (
+        bound == _DEFAULT_GRAPH_ID
+        or (default_id is not None and bound == default_id)
+        or (default_row is not None
+            and _row_matches_bound_graph(default_row, bound, bound_ns))
+    )
+    allowed = _default_allowed(policy, writes=writes, default_id=default_id)
+    if bound and not bound_is_default:
+        # A credential bound to a CUSTOM graph may reach the default only when
+        # its asymmetric grant includes the default graph's real id.
+        if allowed:
+            if (default_row is None or not _row_real_id(default_row)
+                    or not default_row.get("namespace")):
+                accessible = _accessible_rows(rows, policy, writes=writes)
+                names = ", ".join(_describe_graph(r) for r in accessible) or "none"
+                raise GraphTargetError(
+                    "The workspace default graph cannot be opened from this "
+                    f"credential. Accessible graphs: {names}.")
+            return _openable_row_plan(default_row)
+        if bool(getattr(policy, "is_restricted", False)):
+            raise _target_refusal_for_policy(
+                default_row or {"graph_id": _DEFAULT_GRAPH_ID,
+                                "kind": _DEFAULT_GRAPH_ID},
+                policy, rows, writes=writes)
+        raise _retarget_refusal("the workspace default graph")
+    # Bound to the default row itself, or unbound: `default` is the untouched
+    # path only when the policy permits it. Unbound legacy always does.
+    if bound_is_default:
+        from tortoise.key_permissions import can_read_graph, can_write_graph
+        _bound_checker = can_write_graph if writes else can_read_graph
+        if _bound_checker(policy, bound):
+            return None
+    if not allowed:
+        accessible = _accessible_rows(rows, policy, writes=writes)
+        names = ", ".join(_describe_graph(r) for r in accessible) or "none"
+        if writes:
+            raise GraphTargetError(
+                "This credential cannot write the workspace default graph. "
+                f"Writable graphs: {names}.")
+        raise GraphTargetError(
+            "This credential cannot read the workspace default graph. "
+            f"Readable graphs: {names}.")
+    return None
+
+
 def resolve_graph_target(org_id: str, ref: str, *,
-                         rows: list[dict] | None = None) -> dict:
+                         rows: list[dict] | None = None,
+                         policy: object | None = None,
+                         writes: bool = False) -> dict:
     """Resolve one `graph` argument to a row this caller may reach (#9340).
 
     Resolution order is the owner-decided rule, and the order is the point:
@@ -563,20 +880,18 @@ def resolve_graph_target(org_id: str, ref: str, *,
     soft-deleted (absent from the reachable set), and a graph belonging to
     another workspace (indistinguishable from unknown ON PURPOSE — the refusal
     must not confirm that another tenant's graph id exists).
+
+    When *policy* is given (#17317), the reachable set is filtered to graphs
+    that policy can read or write BEFORE matching and BEFORE any hint is
+    constructed — an unreadable graph is indistinguishable from unknown.
     """
     ref = ref.strip() if isinstance(ref, str) else None
     if ref is None:
-        # The advertised schema says `string`, but that schema is descriptive:
-        # nothing validates it on this path (the handler signature does not
-        # declare the argument). An int/list/object here would otherwise raise
-        # AttributeError out of the dispatch and be classified a SERVER error
-        # rather than the bad-argument refusal it is.
         raise GraphTargetError(_GRAPH_TYPE_REFUSAL)
-    # An injected row set is filtered HERE too, so the tenancy + tombstone
-    # rules hold on both entry points rather than depending on which one the
-    # caller used.
     reachable = _active(reachable_graph_rows(org_id) if rows is None else rows,
                         org_id)
+    if policy is not None:
+        reachable = _accessible_rows(reachable, policy, writes=writes)
     names = ", ".join(_describe_graph(r) for r in reachable) or "none"
     if not ref:
         raise GraphTargetError(
@@ -643,7 +958,7 @@ def _row_matches_bound_graph(
     )
 
 
-def plan_graph_target(ref: Any) -> dict | None:
+def plan_graph_target(ref: Any, *, writes: bool = False) -> dict | None:
     """Resolve + authorise a `graph` argument — and DO the I/O, changing nothing.
 
     Split from :func:`use_graph_target` because the dispatch seam is an async
@@ -655,52 +970,22 @@ def plan_graph_target(ref: Any) -> dict | None:
     one. `apply_graph_target` keeps the synchronous pairing for tests and any
     caller already on a worker thread.
 
+    `writes` selects the permission checked against the credential's immutable,
+    project-narrowed effective policy: `can_write_graph` for a mutating tool,
+    `can_read_graph` for a read (and maintenance) tool (#17317).
+
     Raises :class:`GraphTargetError` for every refusal (all of them BEFORE any
     ContextVar moves, so a refused argument cannot half-scope a request).
     """
+    policy = current_effective_policy()
     if ref is None:
-        return None
+        return _plan_omitted_target(policy, writes=writes)
     if not isinstance(ref, str):
         # Before the transport check, so a caller's TYPE error is answered as
         # one on every transport instead of being blamed on the transport.
         raise GraphTargetError(_GRAPH_TYPE_REFUSAL)
     if _is_default_graph_ref(ref):
-        # `"default"` names the graph the untouched path ALREADY opens, so it
-        # needs neither a workspace nor a reachable-set lookup. Two refusals
-        # below must therefore not fire on it (#9340 review P2):
-        #
-        #   * the no-workspace refusal — otherwise a connector that sets
-        #     `graph` uniformly, the usage this whole argument is designed for,
-        #     loses EVERY tool on stdio/self-host for a ref that is trivially
-        #     satisfiable;
-        #   * the reachability resolution — a workspace whose stored
-        #     `graph_name` is empty makes `graph_metadata` return `[]` (and any
-        #     reader answering with a non-list reads as `[]`), so there is no
-        #     default ROW to match, while the SAME call with the argument
-        #     omitted reads that very graph. Refusing it tells the caller
-        #     "Reachable graphs: none" about a graph it is reading.
-        #
-        # The one thing still refused: a credential ALREADY bound to another
-        # graph, because telling it "default" while every call keeps reading
-        # its own graph is the silent wrong-graph outcome the bound check
-        # exists to prevent.
-        bound = _current_graph_id.get()
-        if bound and bound != _DEFAULT_GRAPH_ID:
-            org_id = _current_org_id.get()
-            if org_id and org_id != SELFHOST_ORG_ID:
-                bound_ns = _current_graph_namespace.get()
-                try:
-                    rows = reachable_graph_rows(org_id)
-                except Exception:
-                    rows = []
-                if any(
-                    (r.get("kind") or "") == _DEFAULT_GRAPH_ID
-                    and _row_matches_bound_graph(r, bound, bound_ns)
-                    for r in rows
-                ):
-                    return None
-            raise _retarget_refusal("the workspace default graph")
-        return None
+        return _plan_explicit_default(policy, writes=writes)
     org_id = _current_org_id.get()
     if not org_id or org_id == SELFHOST_ORG_ID:
         # No workspace to resolve against: stdio/self-host has no control-plane
@@ -711,31 +996,35 @@ def plan_graph_target(ref: Any) -> dict | None:
             "(an OAuth or tenant-key MCP session) — this transport has no "
             "graph set to resolve it against. Omit `graph` to use the "
             "default graph.")
-    row = resolve_graph_target(org_id, ref)
+    rows = _rows_for_target(policy, org_id)
     bound = _current_graph_id.get()
-    if bound and not _row_matches_bound_graph(
-        row, bound, _current_graph_namespace.get()
-    ):
-        # A graph-bound API key is ALREADY narrowed to one graph. Honouring a
-        # `graph` argument here would widen a credential past its mint — and
-        # this check comes BEFORE the default-graph early return, because
-        # otherwise a bound key asking for the workspace default would be told
-        # "default" while every call kept reading its own graph: the silent
-        # wrong-graph outcome, with the caller's intent freshly confirmed.
-        raise _retarget_refusal(_describe_graph(row))
+    if bool(getattr(policy, "is_restricted", False)):
+        try:
+            row = resolve_graph_target(org_id, ref, rows=rows, policy=policy,
+                                       writes=writes)
+        except GraphTargetError:
+            if bound:
+                # A graph-bound credential gets its bound-refusal vocabulary
+                # without naming any graph outside its effective policy.
+                raise _retarget_refusal(ref) from None
+            raise
+    else:
+        row = resolve_graph_target(org_id, ref, rows=rows)
+    from tortoise.key_permissions import can_read_graph, can_write_graph
+    rid = _row_real_id(row)
+    if bool(getattr(policy, "is_restricted", False)):
+        permitted = (can_write_graph(policy, rid) if writes
+                     else can_read_graph(policy, rid))
+        if not permitted:
+            raise _target_refusal_for_policy(row, policy, rows, writes=writes)
     if (row.get("kind") or "") == _DEFAULT_GRAPH_ID:
-        return row
-    graph_id = row.get("graph_id")
-    namespace = row.get("namespace")
-    if not graph_id or not namespace:
-        # `_get_org_sdk()` opens a custom graph only from the PAIR; with either
-        # half missing it would fall through to the workspace default, i.e.
-        # read the wrong graph under a custom graph's name.
-        raise GraphTargetError(
-            f"Graph {_describe_graph(row)} cannot be opened: it is missing its "
-            "graph id or its storage namespace. Omit `graph` to use the "
-            "default graph.")
-    return row
+        # An explicit default that is allowed: a bound custom credential gets
+        # a real plan to switch to the default row; everything else keeps the
+        # untouched path (None).
+        if bound and bound != _DEFAULT_GRAPH_ID:
+            return _openable_row_plan(row)
+        return None
+    return _openable_row_plan(row)
 
 
 def use_graph_target(plan: dict | None) -> dict | None:
@@ -746,95 +1035,83 @@ def use_graph_target(plan: dict | None) -> dict | None:
     `_get_org_sdk()` opens that graph through the SAME seam — no second way to
     open a graph, and every tool benefits without a per-tool change.
 
-    The resolved DEFAULT graph deliberately sets nothing: `list_memory_graphs` returns
-    the workspace namespace for it, and opening that by graph name would be a
-    second, subtly different construction of the graph the untouched path
-    already opens. "default" therefore means byte-identical behaviour — and a
-    `None` plan (no argument) means the same thing.
+    #17317: a `kind="default"` plan that carries its REAL id + namespace (the
+    custom-bound asymmetric key reaching the workspace default) now switches
+    the target too. The legacy default plan with no real id keeps the old
+    no-op behaviour (byte-identical untouched path).
     """
-    if plan is None or (plan.get("kind") or "") == "default":
+    if plan is None:
+        return plan
+    kind = plan.get("kind") or ""
+    if kind == "default":
+        real_id = _row_real_id(plan)
+        namespace = plan.get("namespace")
+        if not real_id or not namespace:
+            return plan
+        current_gid = _current_graph_id.get()
+        current_ns = _current_graph_namespace.get()
+        if current_gid is None and current_ns is None:
+            # Unbound legacy default — the untouched path sets nothing.
+            return plan
+        if current_gid != real_id or current_ns != namespace:
+            _current_graph_id.set(real_id)
+            _current_graph_namespace.set(namespace)
+        _current_graph_is_default.set(True)
         return plan
     _current_graph_id.set(plan.get("graph_id"))
     _current_graph_namespace.set(plan.get("namespace"))
-    _current_graph_is_default.set((plan.get("kind") or "") == "default")
+    _current_graph_is_default.set(False)
     return plan
 
 
-def apply_graph_target(ref: str | None) -> dict | None:
+def apply_graph_target(ref: str | None, *, writes: bool = False) -> dict | None:
     """Synchronous convenience: plan + use, for callers already off the loop.
 
     The async dispatch seam MUST use the two halves separately (see
     :func:`plan_graph_target`); tests and worker-thread callers use this.
     """
-    return use_graph_target(plan_graph_target(ref))
+    return use_graph_target(plan_graph_target(ref, writes=writes))
 
 
 def record_tenant_for_graph(plan: dict | None) -> tuple[str, str] | None:
     """The record tenant a SELECTED custom graph implies, or None (#9340).
 
-    An org-wide credential has no `graph_id` at resolution time, so the
-    ambient scope names its DEFAULT graph — the credential's
-    `default_graph_id` since #10025 / #10046 — and nothing names a graph the
-    call SELECTS. A graph selected per call DOES carry a control-plane
-    `public.graphs` row — the very row the resolver just read — so the tenant
-    is nameable and must be carried, or the write lands in graph X while its
-    record row stays filed under the default (or, under a declared
-    single-tenant env pair, under graph Y). That divergence is the same
-    silent-wrong-target class this function exists to close.
-
-    The DEFAULT graph is deliberately still None HERE, and that is CORRECT BY
-    CONSTRUCTION rather than a deferral (#10047 closed the other half; this
-    branch is the half that needs no install). Read the two shapes that reach
-    this function and the ambient scope that already covers each:
-
-    * ``ref is None`` — no selection at all, the common path — returns a
-      ``None`` plan, so nothing about the credential changes and its own
-      ``default_graph_id`` stands: `20261028000001` mints an active
-      ``kind='default'`` row per organization (provisioning mints it forward,
-      with an auth-time self-heal) and every credential resolver stamps that
-      row's id — `resolve_api_key` since #10025, `hosted_api._session_user_org`
-      and :func:`tortoise.oauth.resolve_oauth_access_token` since #10046.
-    * a ``kind='default'`` PLAN — which ``graph="default"`` answers with
-      ``None`` (not a plan) for an unbound credential and for a credential
-      bound to the default graph's OWN row (#16890, matched by
-      ``_row_matches_bound_graph`` across graph_id/stable_id/namespace). A
-      credential bound to a DIFFERENT graph is still REFUSED there rather
-      than resolved (pinned by ``test_9340_graph_tool_argument.py``::
-      ``test_a_bound_credential_cannot_ask_for_the_default_graph``). So the
-      ``kind='default'`` row handled below reaches this function only for a
-      credential bound to that very row, or for one with no binding at all —
-      and where the credential IS bound the ambient scope already names
-      ``(org, default)``. (Where it is NOT bound the ambient scope can name
-      NOTHING; see the ⚠️ paragraph below, which is a different answer from
-      this one and was written because this sentence used to claim both
-      shapes at once — #10723 review P3.)
-
-    Installing a tenant here would therefore be a SECOND write of the same
-    scope in the ambient-present case, and the only way it could differ is by
-    disagreeing with the answer the credential already gave — a worse answer,
-    not a better one. The lanes that genuinely needed an install are the ones
-    with NO ambient scope at all (they build their own SDK from an ``org_id``
-    alone); they are installed at their own construction site by
-    ``hosted_api._bind_default_graph_record_tenant`` (#10047, five lanes).
-
-    ⚠️ There IS a reachable shape where the ambient scope names NOTHING, and
-    returning ``None`` there is still right — for a sharper reason than "it
-    would disagree" (#10046 review P2): naming the default graph by its NAME
-    (not the ``"default"`` ref) reaches the ``kind='default'`` early return
-    above even when the credential's own read was fail-soft and stamped no
-    ``default_graph_id``. In that shape the honest answer is the fail-closed
-    ``no_tenant`` refusal, NOT an install — because a default row's
-    ``plan["graph_id"]`` is the ``"default"`` SENTINEL (`_DEFAULT_GRAPH_ID`,
-    the module constant), and
-    :func:`tortoise.record_writer.record_tenant_for` accepts any non-empty
-    string in that field, so installing it would hand the record an
-    FK-invalid tenant and turn an attributable DECLINE into an unattributable
-    ``write_failed``. The only install that could be correct here would read
-    ``plan["stable_id"]``; that is a new resolution path, and #10046's own
-    review round declined it as one.
+    #17317: a default-row plan that carries its REAL id (a custom-bound
+    asymmetric credential switching to the workspace default) ALSO names the
+    record tenant, so the record row files under the graph the data went to.
+    A legacy default row with only the `"default"` sentinel stays None (the
+    credential's own `default_graph_id` already names it — #10047/#10046).
     """
-    if plan is None or (plan.get("kind") or "") == "default":
+    if plan is None:
         return None
+    kind = plan.get("kind") or ""
+    if kind == "default":
+        real_id = _row_real_id(plan)
+        if not real_id:
+            return None
+        org_id = _current_org_id.get()
+        if not org_id:
+            return None
+        # A credential ALREADY bound to the default row has an ambient tenant
+        # that names it (#10047/#10046) — install nothing. Only a credential
+        # bound elsewhere switching TO the default needs this install (#17317).
+        bound_id = _current_cred_bound_graph_id.get()
+        if bound_id is not None and bound_id == real_id:
+            return None
+        if bound_id is None:
+            policy = current_credential_policy()
+            if (getattr(policy, "write_mode", "") == "single"
+                    and getattr(policy, "write_graph_id", None) == real_id):
+                return None
+            if (getattr(policy, "read_mode", "") == "selected"
+                    and getattr(policy, "read_graph_ids", frozenset())
+                    == frozenset({real_id})):
+                return None
+        from tortoise.record_writer import record_tenant_for
+        from tortoise.supabase_control import is_supabase_enabled
+
+        return record_tenant_for({"org_id": org_id, "graph_id": real_id},
+                                 control_plane_ids=is_supabase_enabled())
     org_id = _current_org_id.get()
     graph_id = plan.get("graph_id")
     if not org_id or not graph_id:
@@ -844,6 +1121,142 @@ def record_tenant_for_graph(plan: dict | None) -> tuple[str, str] | None:
 
     return record_tenant_for({"org_id": org_id, "graph_id": graph_id},
                              control_plane_ids=is_supabase_enabled())
+
+
+# ── #17317 Wave 2: credential policy + project narrowing ────────────────
+
+
+class ProjectOrgMismatchError(ValueError):
+    """A project routing header named a different workspace than the credential."""
+
+
+def _fallback_context_policy():
+    """Derive a policy from the legacy ContextVars when none was set (#17317).
+
+    Real requests always have `_current_cred_policy` set by the middleware; this
+    keeps direct unit-test / worker callers that only set `_current_graph_id`
+    working with the same old semantics (a bound graph is read/writable, other
+    graphs refused; unbound is unrestricted).
+    """
+    from tortoise.key_permissions import normalize_credential_policy
+    bound = _current_graph_id.get()
+    raw_scopes = _current_scopes.get()
+    raw_legacy = _current_legacy_full_access.get()
+    if raw_scopes is None and raw_legacy is None:
+        legacy_flag = True
+        scopes: list = []
+    else:
+        legacy_flag = bool(raw_legacy)
+        scopes = list(raw_scopes or [])
+    return normalize_credential_policy({
+        "key_id": "ctx",
+        "graph_id": bound,
+        "scopes": scopes,
+        "legacy_full_access": legacy_flag,
+        "delegation_depth": None,
+        "read_scope_mode": "legacy",
+        "read_graph_ids": [],
+    })
+
+
+def current_credential_policy():
+    """The IMMUTABLE credential policy for this request (never header-narrowed)."""
+    policy = _current_cred_policy.get()
+    if policy is not None:
+        return policy
+    return _fallback_context_policy()
+
+
+def current_effective_policy():
+    """The effective policy: credential ∩ project narrowing headers (#17317)."""
+    policy = _current_effective_policy.get()
+    if policy is not None:
+        return policy
+    return current_credential_policy()
+
+
+def _row_id_resolver(rows: list[dict] | None):
+    if rows is None:
+        return None
+    active = [r for r in rows if isinstance(r, dict)
+              and (r.get("status") or "active") == "active"]
+
+    def _resolve(ref: str) -> str | None:
+        if not isinstance(ref, str):
+            return None
+        value = ref.strip()
+        if not value or value == "*":
+            return None
+        for row in active:
+            if (value == row.get("graph_id")
+                    or (row.get("stable_id") and value == row["stable_id"])
+                    or (row.get("namespace") and value == row["namespace"])):
+                return _row_real_id(row)
+        wanted = value.casefold()
+        matches = [r for r in active
+                   if (r.get("name") or "").casefold() == wanted]
+        if len(matches) == 1:
+            return _row_real_id(matches[0])
+        # A value that names no row is treated as a direct graph-id token (the
+        # intersection can only NARROW — a name that equals a grant id is that
+        # id; anything else drops out). The default sentinel is never an id.
+        if value == _DEFAULT_GRAPH_ID:
+            return None
+        return value
+    return _resolve
+
+
+def project_narrowing_needs_graph_rows(headers: object) -> bool:
+    """True when a narrowing header carries a graph value that may need mapping."""
+    from tortoise.project_routing import parse_project_narrowing_headers
+    narrowing = parse_project_narrowing_headers(headers)
+    if not (narrowing.write_graph_present or narrowing.read_graphs_present):
+        return False
+    if narrowing.write_graph_present and narrowing.write_graph is not None:
+        return True
+    if narrowing.read_graphs_present:
+        reads = narrowing.read_graphs
+        if reads == ("*",) or reads == " *":
+            return False
+        if reads:
+            return True
+    return False
+
+
+def apply_project_narrowing_headers(
+    policy: object,
+    headers: object,
+    *,
+    org_id: str | None,
+    rows: list[dict] | None = None,
+):
+    """Narrow *policy* by the request's secret-less project headers (#17317).
+
+    Raises :class:`ProjectOrgMismatchError` when `X-Tortoise-Org` is present and
+    does not match the credential's resolved workspace. The result is ALWAYS
+    `credential ∩ header`: strictly narrowing, never widening.
+    """
+    from tortoise.key_permissions import intersect_project_narrowing
+    from tortoise.project_routing import parse_project_narrowing_headers
+    narrowing = parse_project_narrowing_headers(headers)
+    if narrowing.org is not None and narrowing.org != (org_id or ""):
+        raise ProjectOrgMismatchError(
+            "X-Tortoise-Org does not match the credential's workspace.")
+    if not (narrowing.write_graph_present or narrowing.read_graphs_present):
+        return policy
+    reads = narrowing.read_graphs
+    if reads == ("*",):
+        reads_value: object = "*"
+    else:
+        reads_value = tuple(reads) if reads else ()
+    return intersect_project_narrowing(
+        policy,
+        write_graph=narrowing.write_graph,
+        write_graph_present=narrowing.write_graph_present,
+        read_graphs=reads_value,
+        read_graphs_present=narrowing.read_graphs_present,
+        resolve_id=_row_id_resolver(rows),
+    )
 
 
 # ── HTTP tool allow-list (derived from registry; #454) ────────────────
@@ -1063,11 +1476,15 @@ _REFUSAL_AUTHZ_UNKNOWN_TOOL_LEAD = "Unknown tool "
 _REFUSAL_AUTHZ_WRITE_SCOPE_LEAD = "Key lacks graphs:write scope for tool "
 _REFUSAL_AUTHZ_READ_SCOPE_LEAD = "Key lacks a graph data scope (graphs:read) for tool "
 _REFUSAL_AUTHZ_GRAPH_SCOPED_LEAD = "Graph-scoped keys cannot access "
+_REFUSAL_AUTHZ_POLICY_WRITE_LEAD = "Writes are disabled by this credential's or request's graph policy for tool "
+_REFUSAL_AUTHZ_POLICY_READ_LEAD = "Reads are disabled by this credential's or request's graph policy for tool "
 _REFUSAL_AUTHZ_LEADS = (
     _REFUSAL_AUTHZ_UNKNOWN_TOOL_LEAD,      # "… — denied (not present in the registry)."
     _REFUSAL_AUTHZ_WRITE_SCOPE_LEAD,
     _REFUSAL_AUTHZ_READ_SCOPE_LEAD,
     _REFUSAL_AUTHZ_GRAPH_SCOPED_LEAD,
+    _REFUSAL_AUTHZ_POLICY_WRITE_LEAD,
+    _REFUSAL_AUTHZ_POLICY_READ_LEAD,
 )
 
 #: The refusal as a caller of a MUTATING tool must read it (#10849).
@@ -2565,6 +2982,61 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
         _current_graph_is_default.set(org.get("graph_is_default"))
         _current_scopes.set(org.get("scopes"))
         _current_legacy_full_access.set(org.get("legacy_full_access"))
+        # #17317 Wave 2: normalize the IMMUTABLE credential policy and narrow it
+        # by the request's secret-less project headers (strictly
+        # credential ∩ header, never widening, never mutating the cached org).
+        try:
+            from tortoise.key_permissions import normalize_credential_policy
+            _cred_policy = normalize_credential_policy(org)
+        except ValueError:
+            return _jsonrpc_error(
+                ERR_UNAUTHORIZED,
+                "Unauthorized: invalid API key policy.",
+                status=401,
+                headers=_unauthorized_challenge(request, self._emit_challenge),
+            )
+        _current_cred_policy.set(_cred_policy)
+        _current_read_scope_asymmetric.set(
+            org.get("read_scope_mode", "legacy") != "legacy"
+            or bool(org.get("read_graph_ids") or [])
+        )
+        try:
+            from tortoise.project_routing import parse_project_narrowing_headers
+            _pn = parse_project_narrowing_headers(request.headers)
+            _current_project_narrowed.set(
+                bool(_pn.write_graph_present or _pn.read_graphs_present))
+        except Exception:
+            _current_project_narrowed.set(True)
+        _current_default_graph_id.set(org.get("default_graph_id"))
+        _current_key_id.set(org.get("key_id"))
+        _current_cred_bound_graph_id.set(org.get("graph_id"))
+        try:
+            _narrow_rows = None
+            if project_narrowing_needs_graph_rows(request.headers):
+                try:
+                    from tortoise.monitoring import (
+                        confine_context,
+                        run_control_plane_call,
+                    )
+                    _narrow_rows = await run_control_plane_call(
+                        confine_context(
+                            lambda: reachable_graph_rows(org["org_id"])),
+                        op="project_narrowing.graphs", pool="auth",
+                    )
+                except Exception:
+                    _narrow_rows = None
+            _effective_policy = apply_project_narrowing_headers(
+                _cred_policy, request.headers, org_id=org["org_id"],
+                rows=_narrow_rows,
+            )
+        except ProjectOrgMismatchError:
+            return _jsonrpc_error(
+                ERR_UNAUTHORIZED,
+                "Forbidden: X-Tortoise-Org does not match the credential's workspace.",
+                {"code": "PROJECT_ORG_MISMATCH"},
+                status=403,
+            )
+        _current_effective_policy.set(_effective_policy)
         _transport_mode.set("http")
         # #308 (R4, delta 10): geo check on EVERY post-auth request —
         # cache-hit and cache-miss alike, so an IP-rotation burst cannot ride
@@ -2813,6 +3285,13 @@ class TransportModeMiddleware(BaseHTTPMiddleware):
         _current_graph_is_default.set(None)
         _current_scopes.set(None)
         _current_legacy_full_access.set(None)
+        _current_cred_policy.set(None)
+        _current_effective_policy.set(None)
+        _current_default_graph_id.set(None)
+        _current_key_id.set(None)
+        _current_cred_bound_graph_id.set(None)
+        _current_read_scope_asymmetric.set(False)
+        _current_project_narrowed.set(False)
         # #2600: selfhost/static transports have no tenant resolution → no
         # human actor (ContextVar default is None per request; explicit reset
         # mirrors the sibling ContextVars above).

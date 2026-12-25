@@ -243,14 +243,55 @@ def _is_structure(node) -> bool:
     return node is not None and any(lbl in STRUCTURE_LABELS for lbl in node.labels)
 
 
+_CASCADE_OP_ANCHOR_LABELS = ("Object", "Subject", "Point", "Event")
+
+
+def _bare_children_op_query(lbl: str) -> str:
+    from tortoise.live import _live_only
+
+    return (
+        f"MATCH (w:{lbl}) WHERE w.id IN $ids "
+        "AND coalesce(w.is_operator, false) = false "
+        "WITH w "
+        "MATCH (w)-[ri:INPUT]->(op:Point {is_operator: true})-[ro:IMPL]->(p) "
+        "WHERE ri.idx = 0 AND ro.idx > 0 "
+        "AND op.op_type = 'coherence' "
+        "AND coalesce(p.is_operator, false) = false "
+        f"AND {_live_only('op.status')} "
+        "AND coalesce(op.outdated, false) = false "
+        "AND coalesce(op.isClosed, false) = false "
+        "RETURN DISTINCT w.id, p.id, op.direction, op.label, op.semantics"
+    )
+
+
+def _bare_parents_op_query(lbl: str) -> str:
+    from tortoise.live import _live_only
+
+    return (
+        f"MATCH (p:{lbl}) WHERE p.id IN $ids "
+        "AND coalesce(p.is_operator, false) = false "
+        "WITH p "
+        "MATCH (w)-[ri:INPUT]->(op:Point {is_operator: true})-[ro:IMPL]->(p) "
+        "WHERE ri.idx = 0 AND ro.idx > 0 "
+        "AND op.op_type = 'coherence' "
+        "AND coalesce(w.is_operator, false) = false "
+        f"AND {_live_only('op.status')} "
+        "AND coalesce(op.outdated, false) = false "
+        "AND coalesce(op.isClosed, false) = false "
+        "RETURN DISTINCT p.id, w.id, op.direction, op.label, op.semantics"
+    )
+
+
 def _bare_children(proj, ids: Iterable[str]) -> list[tuple[str, str]]:
-    """``(whole, part)`` from bare `hasPart` edges out of ``ids``.
+    """``(whole, part)`` from bare `hasPart` edges or live `coherence` operators out of ``ids``.
 
     ⛔ ``coalesce(w.is_operator, false) = false`` is load-bearing: a legacy
     part/whole OPERATOR writes ``(op)-[:hasPart]->(input)`` for EACH input, so
     without this every operator would read as a whole and both its endpoints as
     its parts.
     """
+    from tortoise.live import is_neutral_direction, operator_semantics_matches
+
     wanted = [i for i in dict.fromkeys(ids) if i]
     if not wanted:
         return []
@@ -260,11 +301,34 @@ def _bare_children(proj, ids: Iterable[str]) -> list[tuple[str, str]]:
         "RETURN w.id, p.id",
         params={"ids": wanted},
     ).result_set
-    return [(str(w), str(p)) for w, p in rows or [] if w and p]
+    op_pairs: list[tuple[str, str]] = []
+    for lbl in _CASCADE_OP_ANCHOR_LABELS:
+        lbl_rows = proj.g.query(
+            _bare_children_op_query(lbl),
+            params={"ids": wanted},
+        ).result_set
+        for w, p, op_dir, op_label, op_sem in lbl_rows or []:
+            if (
+                w
+                and p
+                and not is_neutral_direction(op_dir)
+                and operator_semantics_matches(
+                    op_sem,
+                    wanted="hasPart",
+                    stored_label=op_label,
+                    fallback_labels=("hasPart", "decomposesInto"),
+                )
+            ):
+                op_pairs.append((str(w), str(p)))
+    return list(dict.fromkeys(
+        [(str(w), str(p)) for w, p in (rows or []) if w and p] + op_pairs
+    ))
 
 
 def _bare_parents(proj, ids: Iterable[str]) -> list[tuple[str, str]]:
-    """``(part, whole)`` from bare `hasPart` edges into ``ids`` (same exclusion)."""
+    """``(part, whole)`` from bare `hasPart` edges or live `coherence` operators into ``ids``."""
+    from tortoise.live import is_neutral_direction, operator_semantics_matches
+
     wanted = [i for i in dict.fromkeys(ids) if i]
     if not wanted:
         return []
@@ -274,7 +338,28 @@ def _bare_parents(proj, ids: Iterable[str]) -> list[tuple[str, str]]:
         "RETURN p.id, w.id",
         params={"ids": wanted},
     ).result_set
-    return [(str(p), str(w)) for p, w in rows or [] if w and p]
+    op_pairs: list[tuple[str, str]] = []
+    for lbl in _CASCADE_OP_ANCHOR_LABELS:
+        lbl_rows = proj.g.query(
+            _bare_parents_op_query(lbl),
+            params={"ids": wanted},
+        ).result_set
+        for p, w, op_dir, op_label, op_sem in lbl_rows or []:
+            if (
+                p
+                and w
+                and not is_neutral_direction(op_dir)
+                and operator_semantics_matches(
+                    op_sem,
+                    wanted="hasPart",
+                    stored_label=op_label,
+                    fallback_labels=("hasPart", "decomposesInto"),
+                )
+            ):
+                op_pairs.append((str(p), str(w)))
+    return list(dict.fromkeys(
+        [(str(p), str(w)) for p, w in (rows or []) if w and p] + op_pairs
+    ))
 
 
 def _has_part_sets(sets: dict[str, SetState]) -> list[SetState]:

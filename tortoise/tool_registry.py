@@ -31,6 +31,7 @@ from mcp.types import ToolAnnotations
 # recogniser module (`tortoise/state_intent.py`, stdlib-only — so this import cannot
 # cycle). The DOOR serves the short pointer; the guidance itself is published from
 # `ROUTING_DOC` (see `ROUTING_POINTER`'s own note on why it left the description).
+from tortoise.project_routing import GRAPH_ARGUMENT_EXCLUDED
 from tortoise.state_intent import (
     INCLUDE_RETRACTED_IS_DEPRECATED_ALIAS,
     ROUTING_POINTER,
@@ -2339,14 +2340,10 @@ def get_tool_by_name() -> dict[str, ToolDefinition]:
 #: test_9340_graph_tool_argument.py` derives exactly this set from the source
 #: and reds if a new `_reject_graph_bound_mcp_org_surface` caller is added
 #: without an entry here.
-GRAPH_ARGUMENT_EXCLUDED: frozenset[str] = frozenset({
-    "tortoise_list_graphs",          # the discovery surface — lists them all
-    "tortoise_graph_set_recording",  # names its target with `graph_id`
-    # workspace-level state (sources / onboarding) — see the note above
-    "tortoise_manage_sources",
-    "tortoise_onboarding_session_recording",
-    "tortoise_onboarding_github_index",
-})
+#: Imported from ``tortoise.project_routing`` (stdlib-only shared declaration)
+#: so the thin client bridge reads the SAME set without importing this engine
+#: module (#17318). Membership: list_graphs, graph_set_recording, and the three
+#: workspace-level state tools (sources / onboarding).
 
 #: The SUBSET of `GRAPH_ARGUMENT_EXCLUDED` that still WRITES to the workspace
 #: DEFAULT graph, and is therefore DISCLOSED by #10084's seam.

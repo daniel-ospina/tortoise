@@ -154,7 +154,7 @@ python-dotenv==1.2.2
 python-multipart==0.0.32
 python-slugify==8.0.4
 pywin32==312 ; sys_platform == 'win32'
-pyyaml==6.0.3
+pyyaml==6.0.5
 rdflib==7.6.0
 redis==7.4.1
 referencing==0.37.0

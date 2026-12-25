@@ -666,3 +666,86 @@ def test_the_declared_swallow_sites_are_the_declared_lanes():
             r'report_unmetered_increment\(\s*lane="([a-z_]+)"', src))
         emitted |= {(lane, rel) for lane in lanes}
     assert emitted == set(SITE_LANES.items()), emitted
+
+
+def test_async_record_write_op_runs_off_loop_and_preserves_monkeypatch(monkeypatch):
+    """#4451: _async_record_write_op delegates to module-global _record_write_op
+    on a worker thread so blocking HTTP/RPC work cannot stall the event loop."""
+    import asyncio
+    import threading
+
+    loop_thread = threading.current_thread()
+    entered = threading.Event()
+    release = threading.Event()
+    observed: list[tuple[threading.Thread, str, int]] = []
+
+    def _blocking_record(org: dict, nodes_written: int = 0) -> None:
+        entered.set()
+        release.wait(timeout=2.0)
+        observed.append((threading.current_thread(), org["org_id"], nodes_written))
+
+    monkeypatch.setattr(ha, "_record_write_op", _blocking_record)
+
+    async def _run() -> bool:
+        task = asyncio.create_task(
+            ha._async_record_write_op({"org_id": "org-4451"}, nodes_written=3))
+        while not entered.is_set():
+            await asyncio.sleep(0.005)
+        # While _record_write_op is blocked, the event loop must stay free.
+        loop_progressed = not task.done()
+        release.set()
+        await task
+        return loop_progressed
+
+    assert asyncio.run(_run()) is True
+    assert len(observed) == 1
+    worker_thread, org_id, nodes_written = observed[0]
+    assert worker_thread is not loop_thread
+    assert org_id == "org-4451"
+    assert nodes_written == 3
+
+    # One-arg call shape must be preserved so existing `lambda _o: None`
+    # monkeypatches do not fail with TypeError.
+    one_arg_seen: list[str] = []
+
+    def _one_arg_record(org: dict) -> None:
+        one_arg_seen.append(org["org_id"])
+
+    monkeypatch.setattr(ha, "_record_write_op", _one_arg_record)
+    asyncio.run(ha._async_record_write_op({"org_id": "org-4451-1arg"}))
+    assert one_arg_seen == ["org-4451-1arg"]
+
+
+def test_no_async_def_in_hosted_api_calls_record_write_op_synchronously():
+    """#4451: every direct `_record_write_op(...)` call in `tortoise/hosted_api.py`
+    must sit inside a sync function (off-loop), never directly inside `async def`."""
+    import ast
+
+    src = (Path(__file__).resolve().parents[1] / "tortoise" / "hosted_api.py").read_text(
+        encoding="utf-8")
+    tree = ast.parse(src)
+    offenders: list[tuple[int, str]] = []
+
+    class _Visitor(ast.NodeVisitor):
+        def __init__(self) -> None:
+            self.stack: list[tuple[str, str]] = []
+
+        def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+            self.stack.append(("sync", node.name))
+            self.generic_visit(node)
+            self.stack.pop()
+
+        def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+            self.stack.append(("async", node.name))
+            self.generic_visit(node)
+            self.stack.pop()
+
+        def visit_Call(self, node: ast.Call) -> None:
+            if (isinstance(node.func, ast.Name)
+                    and node.func.id == "_record_write_op"
+                    and self.stack and self.stack[-1][0] == "async"):
+                offenders.append((node.lineno, self.stack[-1][1]))
+            self.generic_visit(node)
+
+    _Visitor().visit(tree)
+    assert offenders == [], f"sync _record_write_op in async def: {offenders}"

@@ -225,13 +225,17 @@ class TestGithubConnectFlip:
         monkeypatch.setattr(ha, "_github_repos_count", lambda token, org=None: 7)
         r = tc.get("/v1/onboarding/github/status")
         assert r.status_code == 200, r.text
-        assert r.json() == {"connected": True, "org": "acme", "repos_count": 7}
+        # #17319: status also echoes the per-graph repo routing map.
+        assert r.json() == {"connected": True, "org": "acme", "repos_count": 7,
+                            "github_repo_graph_map": {}}
 
     def test_status_not_connected_when_no_token(self, supabase_client):
         tc, _ = supabase_client
         r = tc.get("/v1/onboarding/github/status")
         assert r.status_code == 200, r.text
-        assert r.json() == {"connected": False, "org": None, "repos_count": None}
+        # #17319: status also echoes the per-graph repo routing map.
+        assert r.json() == {"connected": False, "org": None, "repos_count": None,
+                            "github_repo_graph_map": {}}
 
     def test_index_requires_connected(self, supabase_client):
         tc, _ = supabase_client

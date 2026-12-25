@@ -180,15 +180,31 @@ import {
   trashDaysLeft,
   trashEraseLabel,
 } from './graphs.js'
+// #17319 (Wave 4A): per-repository target-graph routing helpers (pure).
+import {
+  nextRepoRoutingMap,
+  repoRoutingEnabled,
+  repoRoutingGraphOptions,
+  repoRoutingTargetForShort,
+} from './repoGraphRouting.js'
 // #17295 (Wave 0): key access/graph scope derivations (pure, node --test).
 import {
   KEY_ACCESS_READWRITE,
   KEY_ACCESS_READONLY,
   KEY_GRAPH_ALL,
+  KEY_READS_ALL,
+  KEY_READS_NONE,
+  KEY_READS_SELECTED,
+  KEY_WRITES_NONE,
   keyAccessLabel,
+  keyAlsoReadsGraphs,
   keyGraphLabel,
   keyGraphOptions,
+  keyMintPayload,
+  keyPermissions,
   keyScopePayload,
+  keySummaryLine,
+  keyWriteGraphOptions,
 } from './keyScope.js'
 // #2728: per-graph pack selection — the Configured-packs home + modal. Every
 // decision the surface makes that can be a pure function lives in packs.js
@@ -1928,8 +1944,10 @@ function claimIntentInFlight() {
   const [newKeyExpiryPreset, setNewKeyExpiryPreset] = React.useState('30')
   const [newKeyExpiryDate, setNewKeyExpiryDate] = React.useState('')
   // #17295 (Wave 0): access + graph scope for the next minted key.
-  const [newKeyAccess, setNewKeyAccess] = React.useState(KEY_ACCESS_READWRITE)
-  const [newKeyGraphId, setNewKeyGraphId] = React.useState(KEY_GRAPH_ALL)
+  // #17317 (Wave 2): full "Writes to" + "Also reads" controls.
+  const [newKeyWritesTo, setNewKeyWritesTo] = React.useState(KEY_GRAPH_ALL)
+  const [newKeyReadsMode, setNewKeyReadsMode] = React.useState(KEY_READS_NONE)
+  const [newKeyReadGraphIds, setNewKeyReadGraphIds] = React.useState([])
   // #2426: the show-once card's authoritative server echo of the minted
   // key's expiry (ISO string, or null = Never). Cleared wherever newKey is.
   const [newKeyExpiresAt, setNewKeyExpiresAt] = React.useState(null)
@@ -3044,7 +3062,7 @@ function claimIntentInFlight() {
   // Returns the full response OBJECT {id, key, key_prefix, created_at, name,
   // expires_at?} — callers read .key for the shown-once plaintext and
   // .expires_at (when present) for the expiry echo.
-  async function mintKey(activeKey, name, expiresInDays, access, graphId) {
+  async function mintKey(activeKey, name, expiresInDays, writeTo, readMode, readGraphIds) {
     // #2167 rule 4: session-mode durable-key CREATE (shared by createKey +
     // #2211's wizardMintDurableKey — #4355 moved rotate OFF this path, onto
     // the cap-neutral POST /v1/team/keys/{id}/rotate) rides the
@@ -3059,7 +3077,7 @@ function claimIntentInFlight() {
     const payload = {}
     if (name) payload.name = name
     if (expiresInDays != null && !Number.isNaN(expiresInDays)) payload.expires_in = expiresInDays
-    Object.assign(payload, keyScopePayload(access, graphId))
+    Object.assign(payload, keyMintPayload(writeTo, readMode, readGraphIds))
     const k = await api(`/v1/team/keys${q}`, {
       method: 'POST',
       // #3501/#4054: session-only. The proxy resolves the `__Host-session`
@@ -5488,6 +5506,20 @@ function claimIntentInFlight() {
     } finally {
       setIndexBusy(false)
     }
+  }
+
+  // #17319 (Wave 4A): persist the per-repo target-graph map (owner/admin).
+  async function updateGithubRepoRouting(nextMap) {
+    const _teamAtCall = orgIdRef.current
+    const res = await api(`/v1/onboarding/github/repo-routing${onboardingTeamQ()}`, {
+      method: 'PUT',
+      useSession: true,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ github_repo_graph_map: nextMap }),
+    })
+    if (orgIdRef.current !== _teamAtCall) return res
+    await refreshOnboarding()
+    return res
   }
 
   async function indexDocs() {
@@ -8980,7 +9012,7 @@ function claimIntentInFlight() {
       const days = newKeyExpiryPreset === 'never' ? null
         : (newKeyExpiryPreset === 'custom' ? expiryDaysFromDate(newKeyExpiryDate)
           : Number(newKeyExpiryPreset))
-      const mk = await mintKey('', newKeyName.trim() || undefined, days, newKeyAccess, newKeyGraphId)
+      const mk = await mintKey('', newKeyName.trim() || undefined, days, newKeyWritesTo, newKeyReadsMode, newKeyReadGraphIds)
       // Identity guard BEFORE any UI write: a team switch during the POST must
       // not render this team's plaintext key card or key table under the new
       // team's header (switchTeam's setNewKey(null) already ran for the new team).
@@ -11322,6 +11354,8 @@ function claimIntentInFlight() {
     reposLoaded,
     reposLoadFailed,
     branchLists,
+    graphs,
+    onRepoRoutingChange: updateGithubRepoRouting,
     docsScope,
     issuesScope,
     issueAnalysis,
@@ -12839,36 +12873,63 @@ function claimIntentInFlight() {
                 </div>
                 <div className="key-create-options">
                   <label className="key-create-option">
-                    <span>Access</span>
+                    <span>Writes to</span>
                     <select
-                      aria-label="Access"
-                      value={newKeyAccess}
-                      onChange={(e) => setNewKeyAccess(e.target.value)}
+                      aria-label="Writes to"
+                      value={newKeyWritesTo}
+                      onChange={(e) => {
+                        setNewKeyWritesTo(e.target.value)
+                        setNewKeyReadsMode(KEY_READS_NONE)
+                        setNewKeyReadGraphIds([])
+                      }}
                     >
-                      <option value={KEY_ACCESS_READWRITE}>Read + Write</option>
-                      <option value={KEY_ACCESS_READONLY}>Read-only</option>
-                    </select>
-                  </label>
-                  <label className="key-create-option">
-                    <span>Graph</span>
-                    <select
-                      aria-label="Graph"
-                      value={newKeyGraphId}
-                      onChange={(e) => setNewKeyGraphId(e.target.value)}
-                    >
-                      <option value={KEY_GRAPH_ALL}>All graphs</option>
-                      {keyGraphOptions(graphs).map((g) => (
+                      {keyWriteGraphOptions(graphs).map((g) => (
                         <option key={g.id} value={g.id}>{g.name}</option>
                       ))}
                     </select>
                   </label>
+                  {newKeyWritesTo !== KEY_GRAPH_ALL && (
+                    <label className="key-create-option">
+                      <span>Also reads</span>
+                      <select
+                        aria-label="Also reads"
+                        value={newKeyReadsMode}
+                        onChange={(e) => {
+                          const mode = e.target.value
+                          setNewKeyReadsMode(mode)
+                          if (mode !== KEY_READS_SELECTED) setNewKeyReadGraphIds([])
+                        }}
+                      >
+                        <option value={KEY_READS_NONE}>None</option>
+                        <option value={KEY_READS_ALL}>All graphs</option>
+                        {keyAlsoReadsGraphs(graphs, newKeyWritesTo).length > 0 && (
+                          <option value={KEY_READS_SELECTED}>Selected graphs…</option>
+                        )}
+                      </select>
+                    </label>
+                  )}
                 </div>
+                {newKeyWritesTo !== KEY_GRAPH_ALL && newKeyReadsMode === KEY_READS_SELECTED && (
+                  <div className="key-create-reads" role="group" aria-label="Also reads graphs">
+                    {keyAlsoReadsGraphs(graphs, newKeyWritesTo).map((g) => (
+                      <label key={g.id} className="key-create-read-option">
+                        <input
+                          type="checkbox"
+                          checked={newKeyReadGraphIds.includes(g.id)}
+                          onChange={(e) => {
+                            setNewKeyReadGraphIds((prev) => {
+                              if (e.target.checked) return [...new Set([...prev, g.id])]
+                              return prev.filter((id) => id !== g.id)
+                            })
+                          }}
+                        />
+                        <span>{g.name}</span>
+                      </label>
+                    ))}
+                  </div>
+                )}
                 <p className="dim small" data-key-scope-hint>
-                  {newKeyAccess === KEY_ACCESS_READONLY
-                    ? 'Read-only: can read the selected scope but cannot write or manage the team.'
-                    : newKeyGraphId === KEY_GRAPH_ALL
-                      ? 'Read + Write on All graphs creates a full-access key: it can read and write every graph and manage team settings.'
-                      : 'Read + Write on one graph: can read and write only that graph.'}
+                  {keySummaryLine(newKeyWritesTo, newKeyReadsMode, newKeyReadGraphIds, graphs)}
                 </p>
                 <div className="new-key-actions">
                   {/* #4330 (review cycle 2, P2): Cancel routes through the same
@@ -13718,7 +13779,7 @@ function claimIntentInFlight() {
                   intact. Without this a reopened dialog rendered the previous
                   attempt's notice with no mint attempted. */}
               {isOwnerAdmin && (
-                <button className="ghost" onClick={() => { rememberFocusedTrigger(keyModalRestoreRef); setKeyModalStage('form'); setError(''); setNewKeyName(''); setNewKeyExpiryPreset('30'); setNewKeyExpiryDate(''); setNewKeyAccess(KEY_ACCESS_READWRITE); setNewKeyGraphId(KEY_GRAPH_ALL); setKeyModalCapNotice(''); setKeyModalOpen(true) }}>+ New key</button>
+                <button className="ghost" onClick={() => { rememberFocusedTrigger(keyModalRestoreRef); setKeyModalStage('form'); setError(''); setNewKeyName(''); setNewKeyExpiryPreset('30'); setNewKeyExpiryDate(''); setNewKeyWritesTo(KEY_GRAPH_ALL); setNewKeyReadsMode(KEY_READS_NONE); setNewKeyReadGraphIds([]); setKeyModalCapNotice(''); setKeyModalOpen(true) }}>+ New key</button>
               )}
             </div>
             {/* #3874: the allowance stated BEFORE the cap — the same
@@ -13812,6 +13873,7 @@ function claimIntentInFlight() {
                   const keyStatus = apiKeyStatus(k)
                   const accessLabel = keyAccessLabel(k)
                   const graphLabel = keyGraphLabel(k, graphs)
+                  const perms = keyPermissions(k, graphs)
                   return (
                   <tr key={k.id}>
                     <td>
@@ -13888,8 +13950,8 @@ function claimIntentInFlight() {
                         : keyStatus === 'disabled' ? <span className="dim">disabled</span>
                         : <span className="live">active</span>}
                     </td>
-                    <td><span className="key-access-badge" data-key-access={accessLabel}>{accessLabel}</span></td>
-                    <td><span className="key-graph-badge" title={k.graph_id || undefined}>{graphLabel}</span></td>
+                    <td><span className="key-access-badge" data-key-access={accessLabel} data-key-write={perms.writeLabel} title={accessLabel === 'Custom' ? 'Custom scopes' : undefined}>Writes: {perms.writeLabel}</span></td>
+                    <td><span className={perms.exhausted ? 'key-graph-badge exhausted' : 'key-graph-badge'} data-key-read={perms.readLabel} title={k.graph_id || graphLabel || undefined}>Reads: {perms.readLabel}</span></td>
                     <td>{!k.revoked_at && isOwnerAdmin && (
                       <span className="key-actions">
                         {/* #2246 (uniform rows): Rotate is available on EVERY
@@ -15110,6 +15172,8 @@ function MemorySources(props) {
     indexJob, docsJob,
     memoryBusy, memoryErrors,
     reposList, reposLoaded, reposLoadFailed, docsScope, issuesScope, branchLists,
+    graphs = [],
+    onRepoRoutingChange = null,
     onToggleIssues, onToggleDocs, onToggleSessions,
     // #4258: optional — the byte-pinned ARCHIVED wizard block (#2361 rollback)
     // shares this component and must stay untouched, so its call site omits the
@@ -15401,6 +15465,9 @@ function MemorySources(props) {
   const resolvedIssueAnalysisChoice = issueAnalysisChoice || windowChoiceFor(resolvedIssueAnalysis)
   const [customDaysDraft, setCustomDaysDraft] = React.useState(
     () => String(resolvedIssueAnalysis.windowDays))
+  // #17319: per-repo target-graph save state (row while saving + inline error).
+  const [repoRoutingBusy, setRepoRoutingBusy] = React.useState('')
+  const [repoRoutingError, setRepoRoutingError] = React.useState('')
   // Reset the draft on any settings/team change so an uncommitted draft never
   // survives a switch (including Custom <-> Lifetime remounts with the same days).
   React.useEffect(() => {
@@ -15473,6 +15540,31 @@ function MemorySources(props) {
     reposListLength: reposList.length,
     statusReposCount: github.repos,
   })
+  // #17319: per-repo target graph selector (Settings surface only, when the
+  // Organization has more than one active bindable graph).
+  const repoRoutingMap = (state.github_repo_graph_map
+    && typeof state.github_repo_graph_map === 'object'
+    && !Array.isArray(state.github_repo_graph_map))
+    ? state.github_repo_graph_map : {}
+  const repoRoutingOptions = repoRoutingGraphOptions(graphs)
+  const repoRoutingVisible = surface !== DEMAND_SURFACE_WIZARD
+    && reposList.length > 0
+    && repoRoutingEnabled(graphs)
+  const handleRepoRoutingChange = async (repo, graphId) => {
+    if (typeof onRepoRoutingChange !== 'function' || repoRoutingBusy) return
+    setRepoRoutingError('')
+    setRepoRoutingBusy(String(repo || ''))
+    const next = nextRepoRoutingMap(repoRoutingMap, {
+      repo, org: github && github.org, graphId,
+    })
+    try {
+      await onRepoRoutingChange(next)
+    } catch (e) {
+      setRepoRoutingError((e && e.message) || 'Could not update repository target graph — try again.')
+    } finally {
+      setRepoRoutingBusy('')
+    }
+  }
 
   // #4915: `status` / `lastError` moved into `HarnessStatusCard` with the rows
   // that read them: the derivations are only ever consumed by a row, and keeping
@@ -15953,6 +16045,45 @@ function MemorySources(props) {
                       reposLoaded,
                     })}
                   </span>
+                </div>
+              )}
+              {repoRoutingVisible && (
+                <div className="scope-selector repo-routing-selector">
+                  <fieldset className="scope-fieldset">
+                    <legend className="dim small">Target graph per repo</legend>
+                    <p className="dim small" style={{ marginTop: 0 }}>
+                      Route each repository&apos;s issues into a specific graph. Leave a repository on Default graph to use this Organization&apos;s default graph.
+                    </p>
+                    <div className="scope-repo-list">
+                      {reposList.map((r) => {
+                        const current = repoRoutingTargetForShort(repoRoutingMap, r, github && github.org)
+                        const selectValue = repoRoutingOptions.some((g) => g.id === current) ? current : ''
+                        return (
+                          <label key={r} className="scope-repo-row">
+                            <span>{r}</span>
+                            <span className="scope-branch">
+                              <span className="dim small">graph</span>
+                              <select
+                                aria-label={`Target graph for ${r}`}
+                                value={selectValue}
+                                disabled={!!repoRoutingBusy || typeof onRepoRoutingChange !== 'function'}
+                                onChange={(e) => handleRepoRoutingChange(r, e.target.value)}
+                              >
+                                <option value="">Default graph</option>
+                                {repoRoutingOptions.map((g) => (
+                                  <option key={g.id} value={g.id}>{g.name || g.id}</option>
+                                ))}
+                              </select>
+                            </span>
+                          </label>
+                        )
+                      })}
+                    </div>
+                  </fieldset>
+                  <span className="dim small" aria-live="polite">
+                    {repoRoutingBusy ? 'Saving target graph…' : ''}
+                  </span>
+                  {repoRoutingError && <p className="error" role="alert">{repoRoutingError}</p>}
                 </div>
               )}
             </>

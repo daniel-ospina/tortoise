@@ -397,3 +397,67 @@ def test_hidden_operator_does_not_influence_candidates_or_admit_denied_endpoints
             pass
     finally:
         sdk.close()
+
+
+def test_edge_mitigation_multi_target_selects_requested_pair_and_fails_closed(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        from tortoise.relation_candidates import legal_relation_candidates
+        from tortoise.sense_making import SenseMakingNotFoundError
+
+        alpha = sdk.create_entity("object", "Alpha", objectKind="dev:service")["node"]["id"]
+        beta = sdk.create_entity("object", "Beta", objectKind="dev:dataStore")["node"]["id"]
+        gamma = sdk.create_entity("object", "Gamma", objectKind="dev:dataStore")["node"]["id"]
+        other = sdk.create_entity("object", "Other", objectKind="dev:dataStore")["node"]["id"]
+        op = sdk._create_operator(
+            "coherence", alpha, [beta, gamma], label="dependsOn", semantics="dependsOn"
+        )["id"]
+        # Attach a mitigation on the shared operator; pair-scoped multi-target candidates must not claim it
+        sdk._mitigate_operator(op, "Shared note", charge="decrease", magnitude="moderate")
+
+        res_gamma = legal_relation_candidates(sdk, alpha, gamma, target_operator_id=op)
+        assert res_gamma["x"]["id"] == alpha
+        assert res_gamma["y"]["id"] == gamma
+        assert res_gamma["y"]["title"] == "Gamma"
+        assert res_gamma["prompt"] == "Add relevance modifier for Alpha on Gamma"
+        assert res_gamma["active_mitigation"] is None
+        assert all("Gamma" in c["preview"] and "Beta" not in c["preview"] for c in res_gamma["candidates"])
+
+        try:
+            legal_relation_candidates(sdk, alpha, other, target_operator_id=op)
+            raise AssertionError("unmatched pair was accepted")
+        except ValueError as exc:
+            assert "does not link" in str(exc)
+
+        # Visibility still fails closed if ANY sibling endpoint on the shared operator is denied
+        try:
+            legal_relation_candidates(
+                sdk, alpha, gamma, target_operator_id=op, visibility=_DenySetPolicy({beta})
+            )
+            raise AssertionError("denied sibling endpoint was admitted")
+        except SenseMakingNotFoundError:
+            pass
+
+        # Self-support shapes: [a] -> a->a (single-pair, shows active_mitigation) and
+        # [a, b] -> a->b (multi-target, suppresses shared active_mitigation)
+        op_self = sdk._create_operator(
+            "coherence", alpha, [alpha], label="A", direction="->"
+        )["id"]
+        sdk._mitigate_operator(op_self, "Self note", charge="decrease", magnitude="moderate")
+        res_self = legal_relation_candidates(sdk, alpha, alpha, target_operator_id=op_self)
+        assert res_self["x"]["id"] == alpha
+        assert res_self["y"]["id"] == alpha
+        assert res_self["active_mitigation"] is not None
+        assert res_self["prompt"] == "Update relevance modifier"
+
+        op_self_and_b = sdk._create_operator(
+            "coherence", alpha, [alpha, beta], label="A", direction="->"
+        )["id"]
+        sdk._mitigate_operator(op_self_and_b, "Shared self note", charge="decrease", magnitude="moderate")
+        res_self_b = legal_relation_candidates(sdk, alpha, beta, target_operator_id=op_self_and_b)
+        assert res_self_b["x"]["id"] == alpha
+        assert res_self_b["y"]["id"] == beta
+        assert res_self_b["active_mitigation"] is None
+        assert res_self_b["prompt"] == "Add relevance modifier for Alpha on Beta"
+    finally:
+        sdk.close()

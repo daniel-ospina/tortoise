@@ -488,8 +488,14 @@ def ensure_tenant_packs(sdk: TortoiseSDK, *, starter: list[str] | tuple[str, ...
 
 
 def get_tenant_packs(sdk: TortoiseSDK, *, graph_name: str | None = None,
-                     include_removed: bool = False) -> list[dict]:
+                     include_removed: bool = False,
+                     ensure_self_heal: bool = True) -> list[dict]:
     """Ensure-then-read introspection: the tenant's active packs.
+
+    ``ensure_self_heal=False`` (#17317) is a PURE READ: no ``ensure_tenant_packs``
+    MERGE runs, so a GET/read-only or asymmetric-read caller performs zero
+    graph writes. The default keeps the historical self-heal for provisioning
+    and legacy readers.
 
     Reads ``PackInstall`` install-state from the tenant graph and joins the
     shared catalog metadata (name/tier/description). Self-heal (convergence
@@ -519,7 +525,8 @@ def get_tenant_packs(sdk: TortoiseSDK, *, graph_name: str | None = None,
     """
     g = _target_graph(sdk, graph_name)
     rows = _read_installs(g)
-    if not rows and not _self_heal_disabled() and _read_selection(g) is None:
+    if (ensure_self_heal and not rows and not _self_heal_disabled()
+            and _read_selection(g) is None):
         ensure_tenant_packs(sdk, graph_name=graph_name)
         rows = _read_installs(g)
     catalog = _resolve_catalog()

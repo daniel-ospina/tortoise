@@ -611,14 +611,14 @@ class TestDoors:
         epic = _obj(sdk, "Epic", "dev:epic")
         issue = _obj(sdk, "Issue", "dev:issue")
 
-        # accept first — same predicate, declared pair
+        # accept first — same predicate, declared pair (dependsOn is eager coherence under D1-A / #17125)
         ok = sdk.link_entities("dependsOn", api, db)
-        assert ok["created"] is True
+        assert ok["id"] and ok["op_type"] == "coherence"
         assert "relation_declaration" not in ok, (
             "an accept must be silent — no field, no warning")
 
         out = sdk.link_entities("dependsOn", epic, issue)
-        assert out["created"] is True, "the write must LAND (#1934 warn-not-block)"
+        assert out["id"], "the write must LAND (#1934 warn-not-block)"
         declaration = out["relation_declaration"]
         assert declaration["outcome"] == UNDECLARED_PAIR
         assert declaration["from"] == "dev:epic"
@@ -626,8 +626,11 @@ class TestDoors:
         # the #1934 shape a consumer already reads, carrying the same judgement
         assert [w["code"] for w in out["warnings"]] == ["undeclared_relation_pair"]
         assert out["warnings"][0]["relation_declaration"]["rule"] == rg.RULE_UNDECLARED
-        # and the edge really is in the graph
-        assert _edge_exists(sdk, epic, issue, "dependsOn")
+        # and the coherence operator really is in the graph
+        assert sdk._get_proj().g.ro_query(
+            "MATCH (op:Point {id:$oid, is_operator:true}) RETURN op.op_type, op.label",
+            params={"oid": out["id"]},
+        ).result_set == [["coherence", "dependsOn"]]
 
     def test_the_plain_edge_door_reports_reversal_distinctly(self, sdk, monkeypatch):
         import tortoise.kind_pair_binding as _kpb
@@ -637,7 +640,7 @@ class TestDoors:
         api = _obj(sdk, "API", "dev:api")
         db = _obj(sdk, "DB", "dev:database")
         out = sdk.link_entities("dependsOn", db, api)
-        assert out["created"] is True
+        assert out["id"]
         assert out["relation_declaration"]["outcome"] == REVERSED_PAIR
         assert out["relation_declaration"]["rule"] == rg.RULE_REVERSED
         # …and the door's warning CODE says so too, end to end (round-2 review
@@ -649,8 +652,8 @@ class TestDoors:
         api = _obj(sdk, "API", "dev:api")
         db = _obj(sdk, "DB", "dev:database")
         out = sdk.link_entities("DEPENDSON", api, db)
-        assert out["created"] is True
-        assert out["edge"]["relation"] == "dependsOn", (
+        assert out["id"] and out["op_type"] == "coherence"
+        assert out["label"] == "dependsOn", (
             "AX Rule 1 class 1: the DECLARED spelling is what gets stored")
         assert "relation_declaration" not in out
         assert "warnings" not in out, (
@@ -670,7 +673,7 @@ class TestDoors:
             sdk._get_proj().g.query(
                 f"CREATE (:Object {{id:'{a}'}}), (:Object {{id:'{b}'}})")
         out = sdk.link_entities("dependsOn", a, b)
-        assert out["created"] is True
+        assert out["id"] and out["op_type"] == "coherence"
         assert "relation_declaration" not in out
 
     def test_the_operator_door_reports(self, sdk):

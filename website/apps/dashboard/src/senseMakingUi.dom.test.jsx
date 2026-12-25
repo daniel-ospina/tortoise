@@ -9,6 +9,7 @@ import {
   ConnectComposer,
   HistoryDrawer,
   SpatialEdges,
+  isMitigableEdge,
   DecisionRankingCard,
   GoalCascadeCard,
   EntitySummaryCard,
@@ -470,25 +471,63 @@ describe('DecisionArgumentGraph', () => {
 })
 
 describe('SpatialEdges', () => {
-  test('offers Adjust relevance only on mechanisms /v1/relations/mitigate can carry (IMPL/NAND), never coherence', () => {
+  test('offers Adjust relevance on IMPL and structural-predicate coherence operators, never neutral predicates even on coherence', () => {
     const onMitigateEdge = vi.fn()
     render(
       <SpatialEdges
         edges={[
           { id: 'e-impl', from_id: 'a', to_id: 'b', mechanism: 'IMPL', display_label: 'Supports', mitigations: [] },
-          { id: 'e-coh', from_id: 'a', to_id: 'c', mechanism: 'coherence', display_label: 'Coheres with', mitigations: [] },
+          { id: 'e-serves', operator_id: 'op-srv', from_id: 'a', to_id: 'c', edge_class: 'structural', predicate: 'serves', mechanism: 'coherence', display_label: 'Serves', mitigations: [] },
+          { id: 'e-decomp', operator_id: 'op-dec', from_id: 'a', to_id: 'd', edge_class: 'structural', predicate: 'decomposesInto', mechanism: 'coherence', display_label: 'Decomposes into', mitigations: [] },
+          { id: 'e-dep', operator_id: 'op-dep', from_id: 'a', to_id: 'e', edge_class: 'structural', predicate: 'dependsOn', mechanism: 'coherence', display_label: 'Depends on', mitigations: [] },
+          { id: 'e-owned', from_id: 'a', to_id: 'f', edge_class: 'structural', predicate: 'ownedBy', mechanism: null, display_label: 'Owned by', mitigations: [] },
+          { id: 'e-owned-coh', operator_id: 'op-own-coh', from_id: 'a', to_id: 'h', predicate: 'ownedBy', mechanism: 'coherence', display_label: 'Owned by coherence', mitigations: [] },
+          { id: 'e-rel-coh', operator_id: 'op-rel-coh', from_id: 'a', to_id: 'i', predicate: 'related', mechanism: 'coherence', display_label: 'Related coherence', mitigations: [] },
+          { id: 'e-rel', from_id: 'a', to_id: 'g', mechanism: 'related', predicate: 'related', display_label: 'Related', mitigations: [] },
+          { id: 'e-neutral-coh', operator_id: 'op-neut-coh', from_id: 'a', to_id: 'j', predicate: 'coherence', mechanism: 'coherence', direction: '-', display_label: 'Neutral coherence', mitigations: [] },
+          { id: 'e-neutral-impl', operator_id: 'op-neut-impl', from_id: 'a', to_id: 'k', mechanism: 'IMPL', direction: '-', display_label: 'Neutral IMPL', mitigations: [] },
+          { id: 'e-funds-coh', operator_id: 'op-funds-coh', from_id: 'a', to_id: 'l', predicate: 'funds', mechanism: 'coherence', direction: '->', display_label: 'Funds coherence', mitigations: [] },
         ]}
-        positions={{ a: { x: 10, y: 10 }, b: { x: 200, y: 10 }, c: { x: 200, y: 90 } }}
+        positions={{
+          a: { x: 10, y: 10 },
+          b: { x: 200, y: 10 },
+          c: { x: 200, y: 60 },
+          d: { x: 200, y: 110 },
+          e: { x: 200, y: 160 },
+          f: { x: 200, y: 210 },
+          g: { x: 200, y: 260 },
+          h: { x: 200, y: 310 },
+          i: { x: 200, y: 360 },
+          j: { x: 200, y: 410 },
+          k: { x: 200, y: 460 },
+          l: { x: 200, y: 510 },
+        }}
         canWrite={true}
         onMitigateEdge={onMitigateEdge}
       />,
     )
 
-    expect(screen.getByText('Coheres with')).toBeTruthy()
+    expect(screen.getByText('Serves')).toBeTruthy()
+    expect(screen.getByText('Decomposes into')).toBeTruthy()
+    expect(screen.getByText('Depends on')).toBeTruthy()
+    expect(screen.getByText('Owned by coherence')).toBeTruthy()
+    expect(screen.getByText('Related coherence')).toBeTruthy()
+    expect(screen.getByText('Neutral coherence')).toBeTruthy()
+    expect(screen.getByText('Neutral IMPL')).toBeTruthy()
+    expect(screen.getByText('Funds coherence')).toBeTruthy()
+    expect(isMitigableEdge({ mechanism: 'coherence', direction: ' - ' })).toBe(true)
+    expect(isMitigableEdge({ mechanism: 'coherence', direction: '-' })).toBe(false)
+    expect(isMitigableEdge({ mechanism: 'coherence', predicate: 'transacts', direction: '->' })).toBe(false)
     const buttons = screen.getAllByRole('button', { name: /Adjust relevance/i })
-    expect(buttons).toHaveLength(1)
+    expect(buttons).toHaveLength(4)
     fireEvent.click(buttons[0])
     expect(onMitigateEdge).toHaveBeenCalledWith(expect.objectContaining({ mechanism: 'IMPL' }))
+    fireEvent.click(buttons[1])
+    expect(onMitigateEdge).toHaveBeenCalledWith(expect.objectContaining({ predicate: 'serves', mechanism: 'coherence' }))
+    fireEvent.click(buttons[2])
+    expect(onMitigateEdge).toHaveBeenCalledWith(expect.objectContaining({ predicate: 'decomposesInto', mechanism: 'coherence' }))
+    fireEvent.click(buttons[3])
+    expect(onMitigateEdge).toHaveBeenCalledWith(expect.objectContaining({ predicate: 'dependsOn', mechanism: 'coherence' }))
   })
 })
 
@@ -596,9 +635,10 @@ describe('ConnectComposer', () => {
     )
   })
 
-  test('refuses a relevance adjustment on a coherence edge instead of posting mechanism IMPL', async () => {
+  test('forwards operator_id on coherence mitigation (without synthetic predicate label) and refuses unsupported mechanisms', async () => {
     const onMitigate = vi.fn().mockResolvedValue({ ok: true })
-    render(
+    const onClose = vi.fn()
+    const { rerender } = render(
       <ConnectComposer
         targetEdge={{
           operator_id: 'op-coh-1',
@@ -607,6 +647,192 @@ describe('ConnectComposer', () => {
           to_id: 'opt-1',
           to_title: 'Argo Rollouts',
           mechanism: 'coherence',
+          predicate: 'serves',
+        }}
+        onFetchCandidates={vi.fn().mockResolvedValue({
+          mode: 'edge_mitigation',
+          prompt: 'Add claim to mitigate / boost relevance of Rollback playbook on Argo Rollouts',
+          suggested_id: 'decrease:moderate',
+          primary: [
+            { id: 'decrease:moderate', charge: 'decrease', magnitude: 'moderate', display_label: 'Mitigates relevance · moderate (0.65×)', write_path: 'mitigation' },
+          ],
+          more: [],
+          candidates: [
+            { id: 'decrease:moderate', charge: 'decrease', magnitude: 'moderate', display_label: 'Mitigates relevance · moderate (0.65×)', write_path: 'mitigation' },
+          ],
+        })}
+        onMitigate={onMitigate}
+        onClose={onClose}
+      />,
+    )
+
+    const reason = await screen.findByPlaceholderText(/Regional DNS TTL/i)
+    fireEvent.change(reason, { target: { value: 'Playbook applies only to blue/green deploys' } })
+    fireEvent.click(screen.getByRole('button', { name: /Save relevance adjustment/i }))
+
+    await waitFor(() => expect(onMitigate).toHaveBeenCalledWith({
+      source_id: 'claim-coh',
+      target_id: 'opt-1',
+      operator_id: 'op-coh-1',
+      mechanism: 'coherence',
+      reason: 'Playbook applies only to blue/green deploys',
+      charge: 'decrease',
+      magnitude: 'moderate',
+      credibility: undefined,
+    }))
+    expect(onClose).toHaveBeenCalledTimes(1)
+
+    // Explicit targetEdge.label is preserved alongside operator_id.
+    onMitigate.mockClear()
+    rerender(
+      <ConnectComposer
+        targetEdge={{
+          operator_id: 'op-coh-2',
+          from_id: 'claim-coh',
+          from_title: 'Rollback playbook',
+          to_id: 'opt-1',
+          to_title: 'Argo Rollouts',
+          mechanism: 'coherence',
+          label: 'serves',
+        }}
+        onFetchCandidates={vi.fn().mockResolvedValue({
+          mode: 'edge_mitigation',
+          prompt: 'Add claim to mitigate / boost relevance of Rollback playbook on Argo Rollouts',
+          suggested_id: 'decrease:moderate',
+          primary: [
+            { id: 'decrease:moderate', charge: 'decrease', magnitude: 'moderate', display_label: 'Mitigates relevance · moderate (0.65×)', write_path: 'mitigation' },
+          ],
+          more: [],
+          candidates: [
+            { id: 'decrease:moderate', charge: 'decrease', magnitude: 'moderate', display_label: 'Mitigates relevance · moderate (0.65×)', write_path: 'mitigation' },
+          ],
+        })}
+        onMitigate={onMitigate}
+      />,
+    )
+    const reasonExp = await screen.findByPlaceholderText(/Regional DNS TTL/i)
+    fireEvent.change(reasonExp, { target: { value: 'Explicit label preserved with operator_id' } })
+    fireEvent.click(screen.getByRole('button', { name: /Save relevance adjustment/i }))
+    await waitFor(() => expect(onMitigate).toHaveBeenCalledWith({
+      source_id: 'claim-coh',
+      target_id: 'opt-1',
+      operator_id: 'op-coh-2',
+      label: 'serves',
+      mechanism: 'coherence',
+      reason: 'Explicit label preserved with operator_id',
+      charge: 'decrease',
+      magnitude: 'moderate',
+      credibility: undefined,
+    }))
+
+    // Without operator_id, distinct coherence predicate forwards as label.
+    onMitigate.mockClear()
+    rerender(
+      <ConnectComposer
+        targetEdge={{
+          operator_id: null,
+          from_id: 'claim-coh',
+          from_title: 'Rollback playbook',
+          to_id: 'opt-1',
+          to_title: 'Argo Rollouts',
+          mechanism: 'coherence',
+          predicate: 'serves',
+        }}
+        onFetchCandidates={vi.fn().mockResolvedValue({
+          mode: 'edge_mitigation',
+          prompt: 'Add claim to mitigate / boost relevance of Rollback playbook on Argo Rollouts',
+          suggested_id: 'decrease:moderate',
+          primary: [
+            { id: 'decrease:moderate', charge: 'decrease', magnitude: 'moderate', display_label: 'Mitigates relevance · moderate (0.65×)', write_path: 'mitigation' },
+          ],
+          more: [],
+          candidates: [
+            { id: 'decrease:moderate', charge: 'decrease', magnitude: 'moderate', display_label: 'Mitigates relevance · moderate (0.65×)', write_path: 'mitigation' },
+          ],
+        })}
+        onMitigate={onMitigate}
+      />,
+    )
+    const reasonLbl = await screen.findByPlaceholderText(/Regional DNS TTL/i)
+    fireEvent.change(reasonLbl, { target: { value: 'Label fallback without operator_id' } })
+    fireEvent.click(screen.getByRole('button', { name: /Save relevance adjustment/i }))
+    await waitFor(() => expect(onMitigate).toHaveBeenCalledWith({
+      source_id: 'claim-coh',
+      target_id: 'opt-1',
+      mechanism: 'coherence',
+      label: 'serves',
+      reason: 'Label fallback without operator_id',
+      charge: 'decrease',
+      magnitude: 'moderate',
+      credibility: undefined,
+    }))
+
+    // Direct IMPL/NAND edges without operator_id also forward predicate label (or '' for unlabelled),
+    // while projected explicit literal mechanism labels or empty labels pass through verbatim.
+    const directCases = [
+      { mechanism: 'IMPL', predicate: 'D', expectedLabel: 'D' },
+      { mechanism: 'NAND', predicate: 'D', expectedLabel: 'D' },
+      { mechanism: 'IMPL', predicate: 'IMPL', expectedLabel: '' },
+      { mechanism: 'IMPL', label: '', predicate: 'D', expectedLabel: '' },
+      { mechanism: 'IMPL', label: 'IMPL', predicate: 'IMPL', expectedLabel: 'IMPL' },
+      { mechanism: 'NAND', label: 'NAND', predicate: 'NAND', expectedLabel: 'NAND' },
+      { mechanism: 'IMPL', label: '', predicate: 'IMPL', expectedLabel: '' },
+      { mechanism: 'NAND', label: '', predicate: 'NAND', expectedLabel: '' },
+    ]
+    for (const tc of directCases) {
+      onMitigate.mockClear()
+      rerender(
+        <ConnectComposer
+          targetEdge={{
+            operator_id: null,
+            from_id: 'goal-a',
+            from_title: 'Goal A',
+            to_id: 'goal-b',
+            to_title: 'Goal B',
+            mechanism: tc.mechanism,
+            predicate: tc.predicate,
+            ...(tc.label !== undefined ? { label: tc.label } : {}),
+          }}
+          onFetchCandidates={vi.fn().mockResolvedValue({
+            mode: 'edge_mitigation',
+            prompt: 'Adjust direct edge',
+            suggested_id: 'decrease:moderate',
+            primary: [
+              { id: 'decrease:moderate', charge: 'decrease', magnitude: 'moderate', display_label: 'Mitigates relevance · moderate (0.65×)', write_path: 'mitigation' },
+            ],
+            more: [],
+            candidates: [
+              { id: 'decrease:moderate', charge: 'decrease', magnitude: 'moderate', display_label: 'Mitigates relevance · moderate (0.65×)', write_path: 'mitigation' },
+            ],
+          })}
+          onMitigate={onMitigate}
+        />,
+      )
+      const reasonDirect = await screen.findByPlaceholderText(/Regional DNS TTL/i)
+      fireEvent.change(reasonDirect, { target: { value: `Direct ${tc.mechanism} ${tc.predicate}` } })
+      fireEvent.click(screen.getByRole('button', { name: /Save relevance adjustment/i }))
+      await waitFor(() => expect(onMitigate).toHaveBeenCalledWith({
+        source_id: 'goal-a',
+        target_id: 'goal-b',
+        mechanism: tc.mechanism,
+        label: tc.expectedLabel,
+        reason: `Direct ${tc.mechanism} ${tc.predicate}`,
+        charge: 'decrease',
+        magnitude: 'moderate',
+        credibility: undefined,
+      }))
+    }
+
+    onMitigate.mockClear()
+    rerender(
+      <ConnectComposer
+        targetEdge={{
+          operator_id: 'op-rel-1',
+          from_id: 'claim-coh',
+          from_title: 'Rollback playbook',
+          to_id: 'opt-1',
+          to_title: 'Argo Rollouts',
+          mechanism: 'related',
         }}
         onFetchCandidates={vi.fn().mockResolvedValue({
           mode: 'edge_mitigation',
@@ -624,8 +850,43 @@ describe('ConnectComposer', () => {
       />,
     )
 
-    const reason = await screen.findByPlaceholderText(/Regional DNS TTL/i)
-    fireEvent.change(reason, { target: { value: 'Coherence is not a mitigable carrier' } })
+    const reason2 = await screen.findByPlaceholderText(/Regional DNS TTL/i)
+    fireEvent.change(reason2, { target: { value: 'Unsupported carrier' } })
+    fireEvent.click(screen.getByRole('button', { name: /Save relevance adjustment/i }))
+
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/does not support a relevance adjustment/i))
+    expect(onMitigate).not.toHaveBeenCalled()
+
+    onMitigate.mockClear()
+    rerender(
+      <ConnectComposer
+        targetEdge={{
+          operator_id: 'op-neut-1',
+          from_id: 'claim-coh',
+          from_title: 'Rollback playbook',
+          to_id: 'opt-1',
+          to_title: 'Argo Rollouts',
+          mechanism: 'coherence',
+          direction: '-',
+        }}
+        onFetchCandidates={vi.fn().mockResolvedValue({
+          mode: 'edge_mitigation',
+          prompt: 'Add claim to mitigate / boost relevance of Rollback playbook on Argo Rollouts',
+          suggested_id: 'decrease:moderate',
+          primary: [
+            { id: 'decrease:moderate', charge: 'decrease', magnitude: 'moderate', display_label: 'Mitigates relevance · moderate (0.65×)', write_path: 'mitigation' },
+          ],
+          more: [],
+          candidates: [
+            { id: 'decrease:moderate', charge: 'decrease', magnitude: 'moderate', display_label: 'Mitigates relevance · moderate (0.65×)', write_path: 'mitigation' },
+          ],
+        })}
+        onMitigate={onMitigate}
+      />,
+    )
+
+    const reasonNeutral = await screen.findByPlaceholderText(/Regional DNS TTL/i)
+    fireEvent.change(reasonNeutral, { target: { value: 'Neutral edge' } })
     fireEvent.click(screen.getByRole('button', { name: /Save relevance adjustment/i }))
 
     await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/does not support a relevance adjustment/i))

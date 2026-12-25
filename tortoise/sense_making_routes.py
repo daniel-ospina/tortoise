@@ -39,7 +39,12 @@ from .read_stages import mark as _mark_read_stage
 from .read_stages import note_exception as _note_read_exception
 from .relation_candidates import legal_relation_candidates, suggest_relation
 from .relation_guards import canonical_predicate, declared_write_plan
-from .relation_write import _declared_direction_for, _direction_for
+from .relation_write import (
+    _canonical_label_for_direction,
+    _declared_direction_for,
+    _direction_for,
+    _label_direction,
+)
 from .sense_making import (
     PromotionAuthorityPolicy,
     ReadVisibilityPolicy,
@@ -150,7 +155,8 @@ async def _authorize_workspace_access(
     ha = _ha()
     required_scope = "graphs:write" if action == "write" else "graphs:read"
     try:
-        ha._require_scope(org, required_scope, surface)
+        ha._require_scope(org, required_scope, surface,
+                          skip_policy_target=True)
         if stage is not None:
             # After _require_scope's dispatch note so pre_handler_parts stays
             # intact, and before the rest of the access work so a slow graph
@@ -184,24 +190,124 @@ async def _authorize_workspace_access(
 
         req_gid = graph_id.strip() if isinstance(graph_id, str) and graph_id.strip() else None
         bound_gid = org.get("graph_id")
+        # #17317: the target graph a graph-addressed sense-making route resolves
+        # must be permitted by the credential's effective policy (and the
+        # policy is carried onto scoped_org so _data_sdk cannot re-normalize and
+        # widen an unbound selected grant).
+        from tortoise.key_permissions import can_read_graph, can_write_graph
+        policy = ha._effective_policy_for_org(org)
+        mode_attr = "write_mode" if action == "write" else "read_mode"
+        mode_val = getattr(policy, mode_attr, "none")
+        target_real_id = None
         if bound_gid:
             if req_gid is not None and req_gid != bound_gid:
-                raise HTTPException(
+                # Writes stay bound to the primary graph. A read may switch to
+                # another graph only when the effective asymmetric read grant
+                # explicitly includes it ("Writes to A, Also reads B").
+                _locked = HTTPException(
                     status_code=403,
                     detail={
                         "error_code": "GRAPH_SCOPE_LOCKED",
                         "message": f"Credential is bound to graph {bound_gid!r} and cannot access {req_gid!r}.",
                     },
                 )
-            scoped_org = dict(org)
+                if action == "write":
+                    raise _locked
+                _rmode = getattr(policy, "read_mode", "none")
+                _granted_ids = getattr(policy, "read_graph_ids", frozenset())
+                if not (_rmode == "all"
+                        or req_gid == "default"
+                        or (isinstance(req_gid, str) and req_gid in _granted_ids)):
+                    raise _locked
+                if req_gid == "default":
+                    try:
+                        _ns, real_id = await ha._resolve_graph_data_target(
+                            org["org_id"], "default")
+                    except Exception:
+                        _ns, real_id = None, None
+                else:
+                    _ns = await ha._resolve_graph_data_namespace(
+                        org["org_id"], req_gid)
+                    _ns2 = None
+                    try:
+                        _ns2, real_id = await ha._resolve_graph_data_target(
+                            org["org_id"], req_gid)
+                    except Exception:
+                        real_id = None
+                    if not _ns:
+                        _ns = _ns2
+                if not _ns:
+                    raise HTTPException(
+                        status_code=404,
+                        detail=f"Graph {req_gid!r} not found")
+                target_real_id = real_id
+                if target_real_id is None and req_gid == "default":
+                    # Degraded default row (no stable_id) resolves no real id;
+                    # fall back to the stamped default id, or the bound id only
+                    # when the namespace is the bound one.
+                    target_real_id = org.get("default_graph_id")
+                    if (target_real_id is None and _ns
+                            and _ns == org.get("graph_namespace")):
+                        target_real_id = bound_gid
+                target_real_id = target_real_id or req_gid
+                if not (getattr(policy, "read_mode", "none") == "all"
+                        or can_read_graph(policy, target_real_id)):
+                    raise _locked
+                scoped_org = {**org, "graph_id": target_real_id,
+                              "graph_namespace": _ns}
+            else:
+                scoped_org = dict(org)
+                target_real_id = bound_gid
         else:
             if req_gid in (None, "default"):
                 scoped_org = dict(org)
+                if mode_val != "all":
+                    known = org.get("graph_id") or org.get("default_graph_id")
+                    if isinstance(known, str) and known and known != "default":
+                        target_real_id = known
+                    else:
+                        # Resolve off-loop; never call the sync registry seam
+                        # from this async route helper (#17013).
+                        try:
+                            _ns, target_real_id = await ha._resolve_graph_data_target(
+                                org["org_id"], "default")
+                        except Exception:
+                            target_real_id = None
             else:
-                resolved_ns = await ha._resolve_graph_data_namespace(org["org_id"], req_gid)
+                resolved_ns = await ha._resolve_graph_data_namespace(
+                    org["org_id"], req_gid)
                 if not resolved_ns:
                     raise HTTPException(status_code=404, detail=f"Graph {req_gid!r} not found")
-                scoped_org = {**org, "graph_id": req_gid, "graph_namespace": resolved_ns}
+                if mode_val != "all":
+                    try:
+                        _ns2, real_id = await ha._resolve_graph_data_target(
+                            org["org_id"], req_gid)
+                    except Exception:
+                        real_id = None
+                    if real_id:
+                        target_real_id = real_id
+                    elif req_gid != "default":
+                        target_real_id = req_gid
+                scoped_org = {**org, "graph_id": target_real_id or req_gid,
+                              "graph_namespace": resolved_ns}
+        _checker = can_write_graph if action == "write" else can_read_graph
+        if target_real_id is not None:
+            if not _checker(policy, target_real_id):
+                raise HTTPException(
+                    status_code=403,
+                    detail={"error_code": "GRAPH_SCOPE_DENIED",
+                            "message": ("This credential's graph policy does "
+                                        "not grant access to the targeted "
+                                        "graph.")},
+                )
+        elif mode_val != "all":
+            raise HTTPException(
+                status_code=403,
+                detail={"error_code": "GRAPH_SCOPE_DENIED",
+                        "message": ("This credential's graph policy has no "
+                                    "resolvable target for this graph.")},
+            )
+        scoped_org["_effective_policy"] = policy
 
         visibility = _resolve_read_visibility(scoped_org)
         return (
@@ -737,7 +843,64 @@ async def _data_sdk_for_route(scoped_org: dict, *, op: str):
         raise ha._graph_unavailable(exc) from exc
 
 
-async def _run_read[T](scoped_org: dict, fn: Callable[[Any], T], *, op: str) -> T:
+def _visibility_scope_for_switch(scoped_org: dict):
+    """Authorize a per-request graph switch for Spaces visibility (#16596).
+
+    The pre-auth request frame is bound to the credential's default graph; a
+    sense-making ``?graph_id=`` custom target is a switch that must resolve the
+    new graph's visible set against the outer ceiling, not monotonic-Intersect
+    it with the old graph's disjoint IDs. When the target matches the bound
+    graph (or no frame is active) this is a no-op.
+    """
+    from contextlib import nullcontext
+
+    from tortoise import ep_visibility as _epv
+    from tortoise.hosted_api import _http_ep_visibility_context
+    try:
+        frame = _epv._REQUEST_VISIBILITY_FRAME.get()
+    except Exception:
+        frame = None
+    if frame is None:
+        return nullcontext()
+    req_ctx = frame.request_context or {}
+    if (scoped_org.get("graph_id") == req_ctx.get("graph_id")
+            and scoped_org.get("graph_namespace") == req_ctx.get("graph_namespace")):
+        return nullcontext()
+    return _epv._switch_graph_ep_visibility(
+        _http_ep_visibility_context(scoped_org))
+
+
+async def _visibility_scope_for_switch_async(scoped_org: dict):
+    """Resolve the switched graph's visible-id set OFF the event loop.
+
+    The visibility resolver is an injected callback that may do blocking
+    control-plane/DB work; resolving it synchronously on the loop (the sync
+    `_visibility_scope_for_switch`) is what the MCP seam fixed in #17013.
+    """
+    from contextlib import nullcontext
+
+    from tortoise import ep_visibility as _epv
+    from tortoise.hosted_api import _http_ep_visibility_context
+    try:
+        frame = _epv._REQUEST_VISIBILITY_FRAME.get()
+    except Exception:
+        frame = None
+    if frame is None:
+        return nullcontext()
+    req_ctx = frame.request_context or {}
+    if (scoped_org.get("graph_id") == req_ctx.get("graph_id")
+            and scoped_org.get("graph_namespace") == req_ctx.get("graph_namespace")):
+        return nullcontext()
+    context = _http_ep_visibility_context(scoped_org)
+    if _epv.get_ep_visibility_resolver() is None:
+        return _epv._switch_graph_ep_visibility(context)
+    from tortoise.hosted_api import _offload_ep_visibility
+    resolved = await _epv._resolve_request_visible_ids_offload(
+        context, _offload_ep_visibility)
+    return _epv._switch_graph_ep_visibility(context, pre_resolved=resolved)
+
+
+async def _run_read_body[T](scoped_org: dict, fn: Callable[[Any], T], *, op: str) -> T:
     ha = _ha()
     # #17072: attribute the SDK attach vs the read work; the stages are shared
     # by reference through the request's read_stages timeline.
@@ -814,6 +977,12 @@ async def _run_read[T](scoped_org: dict, fn: Callable[[Any], T], *, op: str) -> 
     return result
 
 
+async def _run_read[T](scoped_org: dict, fn: Callable[[Any], T], *, op: str) -> T:
+    cm = await _visibility_scope_for_switch_async(scoped_org)
+    with cm:
+        return await _run_read_body(scoped_org, fn, op=op)
+
+
 async def _run_write[T](
     request: Request,
     scoped_org: dict,
@@ -823,60 +992,62 @@ async def _run_write[T](
     check_limit: bool = False,
     approved_kinds: list[str] | None = None,
 ) -> T:
-    ha = _ha()
-    sdk = await _data_sdk_for_route(scoped_org, op=op)
-    try:
-        if check_limit:
-            await ha._check_org_limit_off_loop(scoped_org, "points", op=f"{op}.limit", sdk=sdk)
-        for kind in approved_kinds or ():
-            if kind:
-                await ha._require_approved_kind(sdk, kind, door=op)
-    except Exception as exc:
-        await asyncio.to_thread(sdk.close)
-        raise _http_error(exc) from exc
-
-    started = False
-
-    def _exec_and_close():
-        nonlocal started
-        started = True
+    cm = await _visibility_scope_for_switch_async(scoped_org)
+    with cm:
+        ha = _ha()
+        sdk = await _data_sdk_for_route(scoped_org, op=op)
         try:
-            res, nodes_written, rtype, rid, detail = fn(sdk)
-            status = _projection_status(sdk=sdk, org=scoped_org)
-            if isinstance(res, dict):
-                res["projection_status"] = status
-            ha._record_write_op(scoped_org, nodes_written=nodes_written)
-            dirty = list(getattr(sdk, "_dirty_roots", ()) or ())
-            return res, rtype, rid, detail, dirty
-        finally:
-            sdk.close()
-
-    try:
-        result, res_type, res_id, detail, dirty_roots = await ha._graph_offload(_exec_and_close, op=op)
-    except Exception as exc:
-        if not started:
+            if check_limit:
+                await ha._check_org_limit_off_loop(scoped_org, "points", op=f"{op}.limit", sdk=sdk)
+            for kind in approved_kinds or ():
+                if kind:
+                    await ha._require_approved_kind(sdk, kind, door=op)
+        except Exception as exc:
             await asyncio.to_thread(sdk.close)
-        raise _http_error(exc) from exc
+            raise _http_error(exc) from exc
 
-    if dirty_roots:
-        dream_ns = scoped_org.get("graph_namespace") if scoped_org.get("graph_id") else None
-        ha._enqueue_dream(
+        started = False
+
+        def _exec_and_close():
+            nonlocal started
+            started = True
+            try:
+                res, nodes_written, rtype, rid, detail = fn(sdk)
+                status = _projection_status(sdk=sdk, org=scoped_org)
+                if isinstance(res, dict):
+                    res["projection_status"] = status
+                ha._record_write_op(scoped_org, nodes_written=nodes_written)
+                dirty = list(getattr(sdk, "_dirty_roots", ()) or ())
+                return res, rtype, rid, detail, dirty
+            finally:
+                sdk.close()
+
+        try:
+            result, res_type, res_id, detail, dirty_roots = await ha._graph_offload(_exec_and_close, op=op)
+        except Exception as exc:
+            if not started:
+                await asyncio.to_thread(sdk.close)
+            raise _http_error(exc) from exc
+
+        if dirty_roots:
+            dream_ns = scoped_org.get("graph_namespace") if scoped_org.get("graph_id") else None
+            ha._enqueue_dream(
+                scoped_org["org_id"],
+                dirty_roots,
+                graph_namespace=dream_ns,
+                record_tenant=ha._dream_record_tenant(scoped_org, dream_ns),
+                default_graph_name=ha._default_graph_name(scoped_org),
+            )
+        await ha._async_audit(
+            request,
             scoped_org["org_id"],
-            dirty_roots,
-            graph_namespace=dream_ns,
-            record_tenant=ha._dream_record_tenant(scoped_org, dream_ns),
-            default_graph_name=ha._default_graph_name(scoped_org),
+            op,
+            resource_type=res_type,
+            resource_id=res_id,
+            actor_user_id=scoped_org.get("actor_user_id"),
+            detail=detail,
         )
-    await ha._async_audit(
-        request,
-        scoped_org["org_id"],
-        op,
-        resource_type=res_type,
-        resource_id=res_id,
-        actor_user_id=scoped_org.get("actor_user_id"),
-        detail=detail,
-    )
-    return result
+        return result
 
 
 # ── Request schemas ──────────────────────────────────────────────────────────
@@ -963,7 +1134,8 @@ class OperatorAdjustRequest(BaseModel):
 class MitigateRelationRequest(BaseModel):
     source_id: str
     target_id: str
-    mechanism: Literal["IMPL", "NAND"] = "IMPL"
+    mechanism: Literal["IMPL", "NAND", "coherence"] = "IMPL"
+    operator_id: str | None = None
     label: str | None = None
     reason: str
     charge: str | None = None
@@ -1619,7 +1791,7 @@ async def post_relations_link(
     pred = canonical_predicate(raw_pred) or raw_pred
     if pred.strip().lower() in ("impl", "nand"):
         pred = pred.strip().upper()
-    elif pred not in ("IMPL", "NAND", "coherence", "serves", "supports", "refutes", "mutuallySupportive", "mutuallyExclusive"):
+    elif pred not in ("IMPL", "NAND", "coherence", "serves", "dependsOn", "supports", "refutes", "mutuallySupportive", "mutuallyExclusive"):
         pred = {
             "SUPPORTS": "supports",
             "REFUTES": "refutes",
@@ -1627,6 +1799,7 @@ async def post_relations_link(
             "MUTUALLYEXCLUSIVE": "mutuallyExclusive",
             "COHERENCE": "coherence",
             "SERVES": "serves",
+            "DEPENDSON": "dependsOn",
         }.get(raw_pred.upper(), pred)
     refusal = bare_edge_refusal(pred)
     if refusal is not None:
@@ -1670,9 +1843,17 @@ async def post_relations_link(
         not _base_structural
         and bool(plan_mechs and plan_mechs[0] == "coherence")
     )
-    is_structural = _base_structural and pred != "serves"
+    is_structural = _base_structural and pred not in ("serves", "dependsOn")
     is_always_operator = (
-        pred in ("coherence", "serves", "mutuallySupportive", "mutuallyExclusive", "supports", "refutes")
+        pred in (
+            "coherence",
+            "serves",
+            "dependsOn",
+            "mutuallySupportive",
+            "mutuallyExclusive",
+            "supports",
+            "refutes",
+        )
         or is_pack_coherence_op
     )
     label_canon = (
@@ -1726,7 +1907,7 @@ async def post_relations_link(
         declared_resolved_direction = resolved_direction
 
     if req.label and not (is_structural and not req.operator):
-        if pred in ("coherence", "serves"):
+        if pred in ("coherence", "serves", "dependsOn"):
             expected_mech = "coherence"
         elif pred in ("supports", "mutuallySupportive"):
             expected_mech = "IMPL"
@@ -1747,7 +1928,8 @@ async def post_relations_link(
             "nand": "NAND",
             "coherence": "coherence",
             "serves": "coherence",
-        }.get(str(req.label).strip().lower())
+            "dependson": "coherence",
+        }.get(str(label_canon).strip().lower())
         if expected_mech and label_mech and label_mech != expected_mech:
             raise HTTPException(
                 status_code=422,
@@ -1762,7 +1944,7 @@ async def post_relations_link(
             status_code=422,
             detail=f"Relation {pred!r} is operator-mediated; operator=False is not supported.",
         )
-    if req.operator is True and is_structural and pred not in ("addresses", "measuredBy", "hasTarget"):
+    if req.operator is True and is_structural and pred not in ("addresses", "measuredBy", "hasTarget", "hasPart"):
         raise HTTPException(
             status_code=422,
             detail=(
@@ -1770,7 +1952,7 @@ async def post_relations_link(
                 "operator=True is not supported."
             ),
         )
-    if pred in ("coherence", "serves") or is_pack_coherence_op:
+    if pred in ("coherence", "serves", "dependsOn") or is_pack_coherence_op:
         if req.confidence is not None or req.weight is not None:
             raise HTTPException(status_code=422, detail="Coherence relations do not accept confidence or weight.")
         if pred == "serves" and req.label is not None:
@@ -1779,6 +1961,13 @@ async def post_relations_link(
                 raise HTTPException(
                     status_code=422,
                     detail=f"Relation 'serves' requires label 'serves' (or omitted), got {req.label!r}.",
+                )
+        if pred == "dependsOn" and req.label is not None:
+            _norm_label = str(label_canon).strip()
+            if _norm_label and _norm_label.lower() != "dependson":
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Relation 'dependsOn' requires label 'dependsOn' (or omitted), got {req.label!r}.",
                 )
     elif is_structural and not req.operator:
         if req.label is not None or req.confidence is not None or req.weight is not None:
@@ -1876,6 +2065,12 @@ async def post_relations_link(
                     label="serves", direction=_req_direction,
                 )
                 op_id = res.get("id") if isinstance(res, dict) and res.get("is_operator") else None
+            elif pred == "dependsOn":
+                res = _link_with_visibility(
+                    sdk, visibility, "dependsOn", from_id, to_id,
+                    label="dependsOn", direction=_req_direction,
+                )
+                op_id = res.get("id") if isinstance(res, dict) and res.get("is_operator") else None
             elif is_structural and not req.operator:
                 structural_kwargs: dict[str, Any] = {"direction": None}
                 if pred == "references":
@@ -1938,6 +2133,13 @@ async def post_relations_link(
                         pack_op_kwargs["label"] = req.label
                     res = _link_with_visibility(
                         sdk, visibility, pred, from_id, to_id, **pack_op_kwargs
+                    )
+                elif pred == "hasPart":
+                    res = _link_with_visibility(
+                        sdk, visibility, "hasPart", from_id, to_id,
+                        operator=True,
+                        label=req.label if (req.label is not None and str(req.label).strip()) else "hasPart",
+                        direction=_req_direction,
                     )
                 elif op_mech == "coherence":
                     res = sdk._create_operator(
@@ -2744,46 +2946,224 @@ async def post_relations_mitigate(
         source_id, _ = _resolve_admitted_entity(g, visibility, req.source_id, label="Source entity")
         target_id, _ = _resolve_admitted_entity(g, visibility, req.target_id, label="Target entity")
 
-        # 1. Inspect existing direct edge first so we never conjure a phantom `direction='-'` edge
-        active_direct_rows = g.ro_query(
-            f"MATCH (s)-[r:{req.mechanism}]->(t) "
-            "WHERE coalesce(s.id, s.eventId) = $sid AND coalesce(t.id, t.eventId) = $tid "
-            "AND coalesce(s.is_operator, false) = false AND coalesce(t.is_operator, false) = false "
-            "AND coalesce(r.direction, '->') <> '-' "
-            "RETURN r.direction, r.label LIMIT 1",
-            params={"sid": source_id, "tid": target_id},
-        ).result_set
-        if active_direct_rows:
-            orig_dir = sdk._canonical_direction(req.mechanism, active_direct_rows[0][0])
+        def _canonical_mitigate_label(raw: Any) -> str | None:
+            if raw is None:
+                return None
+            text = _canonical_label_for_direction(raw)
+            if text == "":
+                return ""
+            if sdk._is_serves_operator(text, None):
+                return "serves"
+            return text
+
+        from .pack_registry import SEMANTICS_DIRECTIONS, SEMANTICS_MECHANISMS
+
+        def _is_neutral_declared_label(raw: Any) -> bool:
+            decl_dir = _label_direction(raw)
+            return decl_dir is not None and not any(live.direction_flows(decl_dir))
+
+        # 1. Inspect existing direct edge only when the caller is NOT binding to
+        #    an explicit `operator_id`, so explicit IDs never neutralize an
+        #    unrelated direct edge. `coherence` has no bare edge type.
+        if req.operator_id is None and req.mechanism in ("IMPL", "NAND"):
+            active_direct_rows = g.ro_query(
+                f"MATCH (s)-[r:{req.mechanism}]->(t) "
+                "WHERE coalesce(s.id, s.eventId) = $sid AND coalesce(t.id, t.eventId) = $tid "
+                "AND coalesce(s.is_operator, false) = false AND coalesce(t.is_operator, false) = false "
+                "AND coalesce(r.direction, '->') <> '-' "
+                "RETURN r.direction, r.label LIMIT 1",
+                params={"sid": source_id, "tid": target_id},
+            ).result_set
         else:
-            orig_dir = sdk._canonical_direction(req.mechanism, None)
+            active_direct_rows = []
         # The direct edge's own predicate label IS what the read projections key
         # on (`coalesce(op.label, r.label, op.op_type, type(r))`): promoting it
         # without that label turns an `addresses` link into a bare `IMPL`, which
         # the goal cascade then skips — the initiative disappears. Keep the
         # caller's label when given, else the superseded edge's own.
         existing_label = active_direct_rows[0][1] if active_direct_rows else None
-        op_label = req.label if req.label is not None else (str(existing_label) if existing_label else None)
+        existing_label_canon = (
+            _canonical_mitigate_label(existing_label) if existing_label is not None else None
+        )
+        op_label = (
+            _canonical_mitigate_label(req.label)
+            if req.label is not None
+            else existing_label_canon
+        )
+        should_neutralize_direct = bool(active_direct_rows) and (
+            req.label is None or (existing_label_canon or "") == op_label
+        )
 
         # 2. Resolve or mint the carrying operator preserving direction via create_kwargs.
-        # With no explicit label, reuse an existing single-pair operator on the
-        # triple regardless of the label it was filed under (never mint a twin).
-        op_id, reused, err = decide_wiring.resolve_or_create_operator(
-            sdk,
-            sdk._get_proj(),
-            req.mechanism,
-            source_id,
-            target_id,
-            op_label,
-            {},
-            any_label=op_label is None,
-            create_kwargs={"direction": orig_dir},
-            admit_node=_visibility_admitter(visibility),
-        )
+        #    When the caller names `operator_id`, bind directly to that operator after
+        #    verifying visibility, endpoints, mechanism, and (when supplied) label so
+        #    multi-label bridges can never silently mutate the wrong scope. A multi-target
+        #    operator also claims other pairs, so it is not a pair-scoped bridge — fall
+        #    through to the pair-scoped resolve/create path instead of mutating it.
+        explicit_bind = False
+        shared_scope_note: str | None = None
+        stored_dir_fallback: str | None = None
+        if req.operator_id is not None:
+            req_op_id = req.operator_id.strip()
+            if not req_op_id:
+                raise ValueError("operator_id must be non-empty")
+            if not _admit_node(visibility, req_op_id):
+                raise SenseMakingNotFoundError(f"Operator not found: {req_op_id!r}")
+            op_rows = g.ro_query(
+                "MATCH (op:Point {id:$oid}) WHERE coalesce(op.is_operator, false) = true "
+                "RETURN op.op_type, coalesce(op.label, ''), op.direction LIMIT 1",
+                params={"oid": req_op_id},
+            ).result_set
+            if not op_rows:
+                raise SenseMakingNotFoundError(f"Operator not found: {req_op_id!r}")
+            _assert_operator_endpoints_visible(g, visibility, req_op_id)
+            stored_op_type, stored_label, stored_dir = op_rows[0]
+            pair_rows = g.ro_query(
+                "MATCH (s)-[ri:INPUT]->(op:Point {id:$oid})-[ro]->(t) "
+                "WHERE coalesce(s.id, s.eventId) = $sid AND coalesce(t.id, t.eventId) = $tid "
+                "AND ri.idx = 0 AND ro.idx > 0 RETURN count(op)",
+                params={"oid": req_op_id, "sid": source_id, "tid": target_id},
+            ).result_set
+            if not pair_rows or int(pair_rows[0][0]) == 0:
+                raise ValueError(
+                    f"Operator {req_op_id!r} does not link source {source_id!r} to target {target_id!r}."
+                )
+            if stored_op_type != req.mechanism:
+                raise ValueError(
+                    f"Operator {req_op_id!r} has mechanism {stored_op_type!r}, expected {req.mechanism!r}."
+                )
+            if req.label is not None and (stored_label or "") != op_label:
+                raise ValueError(
+                    f"Operator {req_op_id!r} has label {stored_label!r}, expected {op_label!r}."
+                )
+            if not any(live.direction_flows(stored_dir)):
+                raise ValueError(
+                    f"Operator {req_op_id!r} has neutral direction '-' and does not propagate confidence; it cannot be mitigated."
+                )
+            if _is_neutral_declared_label(stored_label) or _is_neutral_declared_label(op_label):
+                raise ValueError(
+                    f"Operator {req_op_id!r} carries neutral predicate {stored_label or op_label!r} and cannot be mitigated."
+                )
+            target_count_rows = g.ro_query(
+                "MATCH (op:Point {id:$oid})-[ro]->() WHERE ro.idx > 0 RETURN count(ro)",
+                params={"oid": req_op_id},
+            ).result_set
+            target_count = int(target_count_rows[0][0]) if target_count_rows else 0
+            if target_count == 1:
+                op_id, reused, err = req_op_id, True, None
+                explicit_bind = True
+            else:
+                shared_scope_note = (
+                    f"Operator {req_op_id!r} connects {target_count} targets and "
+                    "also claims other pairs; a single-pair bridge is used instead."
+                )
+                # Always bind op_label (including "" for unlabelled operators) so
+                # fallthrough never hijacks a labelled single-pair sibling.
+                if op_label is None:
+                    op_label = _canonical_mitigate_label(stored_label)
+                stored_dir_fallback = live.canonical_direction(stored_dir)
+        if not explicit_bind:
+            if req.operator_id is None and req.label is None:
+                all_matches = decide_wiring.find_operators(
+                    sdk._get_proj(), req.mechanism, source_id, target_id, None, any_label=True
+                )
+                if visibility is not None and any(
+                    not _admit_node(visibility, row.get("id")) for row in all_matches
+                ):
+                    raise SenseMakingNotFoundError("Operator not accessible")
+                single_matches = decide_wiring.single_pair(all_matches)
+                distinct_labels = {r["label"] for r in single_matches}
+                if active_direct_rows:
+                    distinct_labels.add(existing_label_canon or "")
+                if len(distinct_labels) > 1:
+                    raise ValueError(
+                        "Multiple relationships with distinct labels exist on this pair; "
+                        "pass operator_id or label to disambiguate."
+                    )
+
+            if _is_neutral_declared_label(op_label):
+                raise ValueError(
+                    f"Relationship {op_label!r} has neutral direction '-' and does not propagate confidence; it cannot be mitigated."
+                )
+
+            # Never pass `sdk._canonical_direction("coherence", None)` in `create_kwargs`
+            # unconditionally: only supply canonical direction/semantics when `op_label`
+            # declares them so existing `->` / `<-` coherence operators stay intact with
+            # no spurious direction warning.
+            if req.mechanism == "coherence":
+                if op_label:
+                    coh_sem = op_label if SEMANTICS_MECHANISMS.get(op_label) == "coherence" else None
+                    coh_dir = _declared_direction_for(op_label) or (
+                        SEMANTICS_DIRECTIONS.get(coh_sem) if coh_sem else None
+                    )
+                    create_kwargs: dict[str, Any] = {}
+                    if coh_sem and (
+                        stored_dir_fallback is None
+                        or stored_dir_fallback == SEMANTICS_DIRECTIONS.get(coh_sem)
+                    ):
+                        # Let sdk._create_operator derive direction from semantics so
+                        # direction_basis records "semantics" (not "explicit").
+                        create_kwargs["semantics"] = coh_sem
+                    elif stored_dir_fallback:
+                        create_kwargs["direction"] = stored_dir_fallback
+                    elif coh_dir:
+                        create_kwargs["direction"] = coh_dir
+                else:
+                    create_kwargs = (
+                        {"direction": stored_dir_fallback} if stored_dir_fallback else {}
+                    )
+            else:
+                raw_orig_dir = (
+                    active_direct_rows[0][0] if should_neutralize_direct else stored_dir_fallback
+                )
+                orig_dir = sdk._canonical_direction(
+                    req.mechanism,
+                    live.canonical_direction(raw_orig_dir),
+                )
+                create_kwargs = {"direction": orig_dir}
+
+            requested_dir = create_kwargs.get("direction")
+            if requested_dir is not None and not any(live.direction_flows(requested_dir)):
+                raise ValueError(
+                    f"Relationship {op_label!r} has neutral direction '-' and does not propagate confidence; it cannot be mitigated."
+                )
+
+            # With no explicit label, reuse the unique single-pair operator on the
+            # triple regardless of the label it was filed under (never mint a twin).
+            op_id, reused, err = decide_wiring.resolve_or_create_operator(
+                sdk,
+                sdk._get_proj(),
+                req.mechanism,
+                source_id,
+                target_id,
+                op_label,
+                {},
+                any_label=op_label is None,
+                create_kwargs=create_kwargs,
+                admit_node=_visibility_admitter(visibility),
+            )
+            if shared_scope_note:
+                err = f"{err} {shared_scope_note}" if err else shared_scope_note
         if not op_id:
             raise ValueError(err or "Could not resolve or create carrying operator")
         if reused and not _admit_node(visibility, op_id):
             raise SenseMakingNotFoundError("Operator not accessible")
+        if not explicit_bind:
+            resolved_rows = g.ro_query(
+                "MATCH (op:Point {id:$oid}) RETURN op.direction, coalesce(op.label, '') LIMIT 1",
+                params={"oid": op_id},
+            ).result_set
+            resolved_dir = resolved_rows[0][0] if resolved_rows else None
+            resolved_label = resolved_rows[0][1] if resolved_rows else ""
+            if not any(live.direction_flows(resolved_dir)) or _is_neutral_declared_label(resolved_label):
+                if not reused:
+                    try:
+                        sdk.delete_knowledge(op_id)
+                    except Exception:
+                        logger.warning("failed to roll back newly minted neutral operator %s", op_id)
+                raise ValueError(
+                    f"Operator {op_id!r} has neutral direction '-' or neutral predicate {resolved_label!r} and cannot be mitigated."
+                )
         mit_kw: dict[str, Any] = {}
         if req.charge is not None:
             mit_kw["charge"] = req.charge
@@ -2818,8 +3198,9 @@ async def post_relations_mitigate(
             if not had_mitigation and mit_id:
                 new_node_ids.append(str(mit_id))
             # 3. Only after operator + mitigation succeed neutralize the superseded
-            #    direct edge — a refused mitigation must not destroy the original edge.
-            if active_direct_rows:
+            #    direct edge — a refused mitigation or explicit operator_id /
+            #    mismatched label must not destroy an unrelated direct edge.
+            if should_neutralize_direct:
                 _link_with_visibility(sdk, visibility, req.mechanism, source_id, target_id, operator=False, direction="-")
         except Exception:
             for nid in reversed(new_node_ids):
