@@ -9318,7 +9318,7 @@ class TestRound5ArchitecturalGuards:
                 )["grounded"] is False, (follow, tags)
 
         # P2 #3: all line separators refused across both families and both modes.
-        for sep in ("\n", "\r\n", "\r", "\u2028", "\u2029"):
+        for sep in ("\n", "\r\n", "\r", "\x0b", "\x85", "\u2028", "\u2029"):
             lp = f"Basic mentions SSO{sep}Payroll closes Friday."
             ld = f"SSO relates to Banks{sep}Payroll closes Friday."
             for with_turns in (True, False):
@@ -9383,3 +9383,108 @@ class TestRound5ArchitecturalGuards:
             ],
         }
         assert _edges(dispatch_connections(b_fr)) == set()
+
+    # ── Round 16 (fronted qualifiers, canonical token slicing, subject-only reset) ──
+
+    def test_round16_fronted_qualifiers_canonical_slicing_and_subject_reset(self) -> None:
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import containment_proposal_grounding
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        banks_ents = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "SSO", "kind": "product-strategy:feature"},
+            {"name": "Banks", "kind": "product-strategy:customerSegment"},
+        ]
+        payroll_pf = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+                {"name": "Payroll", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+
+        def _assert_vetoed(ents: list[dict], follow: str) -> None:
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                {"entities": ents, "points": payroll_pf["points"],
+                 "events": [], "operators": [], "relations": []},
+                source_turns=[intro, follow],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (follow, out_src["decisions"])
+            assert [p for p in self._choice_prompts(m_src.prompts) if "Element (potential part): SSO" in p] == [], follow
+
+            other_name = "Banks" if any(e["name"] == "Banks" for e in ents) else "Payroll"
+            for tags in (["SSO", other_name], ["Basic", other_name], []):
+                m_it = self._rec_model()
+                b_it = {
+                    "entities": ents,
+                    "points": [
+                        *payroll_pf["points"],
+                        {"content": follow, "quote": follow, "about_entities": tags},
+                    ],
+                    "events": [], "operators": [], "relations": [],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (follow, tags, out_it["decisions"])
+                assert [p for p in self._choice_prompts(m_it.prompts) if "Element (potential part): SSO" in p] == [], (follow, tags)
+                assert containment_proposal_grounding(
+                    b_it, src="Basic", dst="SSO", predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is False, (follow, tags)
+                _gb, receipt = _ground_model_containment_proposals(
+                    {**b_it, "relations": [{"src": "Basic", "dst": "SSO", "predicate": "hasPart"}]},
+                )
+                assert receipt.get("containment_kept", 0) == 0, (follow, tags, receipt)
+                assert receipt.get("containment_refused", 0) >= 1, (follow, tags, receipt)
+
+        # P1 #1: fronted clause with qualifying entity (kills M05) + preserved controls.
+        _assert_vetoed(banks_ents, "Although it is not included for Banks, we will investigate.")
+        _assert_vetoed(payroll_pf["entities"], "Although Payroll excludes it, it is not included.")
+        _assert_vetoed(payroll_pf["entities"], "Although Payroll is separate, it is not included.")
+
+        # P1 #2: uppercase, full-width Unicode, contractions, question mark, pre-anaphor contraction.
+        for follow in (
+            "BANKS confirmed it is not included.",
+            "Banks confirmed IT is not included.",
+            "Banks confirmed \uff29\uff34 is not included.",
+            "Banks confirmed it's not included.",
+            "Banks confirmed it\u2019s not included.",
+            "Banks confirmed it\u2019s included?",
+            "Banks didn't confirm it's included?",
+            "Banks confirmed that it's not included.",
+        ):
+            _assert_vetoed(banks_ents, follow)
+
+        # P1 #3: trailing endpoint complements preserve inherited Payroll subject.
+        for keep_follow in (
+            "Payroll is separate because it is not included in Basic.",
+            "Payroll is optional because it is excluded from Basic.",
+            "Payroll is separate because it costs extra on Basic.",
+            "Payroll is separate, and Payroll says it is not included in Basic.",
+        ):
+            assert _edges(dispatch_connections(
+                payroll_pf, source_turns=[intro, keep_follow],
+            )) == {("Basic", "SSO")}, keep_follow
+            for tags in (["Basic", "Payroll"], []):
+                b_kp = {
+                    **payroll_pf,
+                    "points": [
+                        *payroll_pf["points"],
+                        {"content": keep_follow, "quote": keep_follow, "about_entities": tags},
+                    ],
+                }
+                assert containment_proposal_grounding(
+                    b_kp, src="Basic", dst="SSO", predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is True, (keep_follow, tags)
+                assert _edges(dispatch_connections(b_kp)) == {("Basic", "SSO")}, (keep_follow, tags)
+        _assert_vetoed(payroll_pf["entities"], "Payroll is separate because Basic excludes it.")
+
+        # P2 #4 + surviving mutants N08 & M01.
+        _assert_vetoed(payroll_pf["entities"], "This Payroll confirms Basic excludes it.")
+        _assert_vetoed(payroll_pf["entities"], "Payroll is separate, but Payroll confirms Basic excludes it.")

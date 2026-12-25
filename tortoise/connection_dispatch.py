@@ -738,6 +738,13 @@ def _expand_contraction(token: str) -> tuple[str, ...]:
     return (token,)
 
 
+def _fold_for_tokenise(text: object) -> str:
+    s = str(text or "")
+    if s.isascii():
+        return s.casefold().translate(_APOSTROPHES)
+    return unicodedata.normalize("NFKC", s.translate(_CF_TRANS)).casefold().translate(_APOSTROPHES)
+
+
 def _tokenise(text: object) -> list[str]:
     """THE token producer — every token view in this module comes through here.
 
@@ -749,14 +756,22 @@ def _tokenise(text: object) -> list[str]:
     clause reads below.
     """
     out: list[str] = []
-    s = str(text or "")
-    if s.isascii():
-        folded = s.casefold().translate(_APOSTROPHES)
-    else:
-        folded = unicodedata.normalize("NFKC", s.translate(_CF_TRANS)).casefold().translate(_APOSTROPHES)
-    for token in _TOKEN_RE.findall(folded):
+    for token in _TOKEN_RE.findall(_fold_for_tokenise(text)):
         out.extend(_expand_contraction(token))
     return out
+
+
+def _tokenise_with_spans(text: object) -> tuple[str, list[str], list[int]]:
+    """Canonical tokenizer returning ``(folded_text, expanded_tokens, start_offsets)``."""
+    folded = _fold_for_tokenise(text)
+    toks: list[str] = []
+    starts: list[int] = []
+    for m in _TOKEN_RE.finditer(folded):
+        start = m.start()
+        for piece in _expand_contraction(m.group(0)):
+            toks.append(piece)
+            starts.append(start)
+    return folded, toks, starts
 
 
 #: CASE-PRESERVING token pattern — the same character class as :data:`_TOKEN_RE`
@@ -1764,7 +1779,10 @@ _COORD_BLOCKED_TOKENS: frozenset[str] = (
 )
 CONTAINMENT_ANAPHORA: frozenset[str] = frozenset({"it", "itself", "its"})
 _CAND_PART_ANAPHORA: frozenset[str] = frozenset({"it", "that", "this", "them"})
-_PART_REF_ANAPHORA: frozenset[str] = CONTAINMENT_ANAPHORA | _CAND_PART_ANAPHORA
+_CONTRACTED_SUBJECT_ANAPHORS: frozenset[str] = frozenset({"it's", "that's", "they're"})
+_PART_REF_ANAPHORA: frozenset[str] = (
+    CONTAINMENT_ANAPHORA | _CAND_PART_ANAPHORA | _CONTRACTED_SUBJECT_ANAPHORS
+)
 _FOLLOWUP_MODAL_HEDGES: frozenset[str] = frozenset({
     "may", "might", "could", "would", "should", "maybe", "perhaps", "probably", "usually",
 })
@@ -2467,18 +2485,6 @@ def _scoped_followup_clauses(sc_clean: str) -> tuple[list[str], bool]:
     return _split_clauses(body or sc_clean), fronted_sub
 
 
-def _slice_from_token(cl: str, tok_idx: int) -> str:
-    """Return the original tail of *cl* starting at expanded token index *tok_idx*."""
-    s = str(cl or "")
-    pos = 0
-    for m in _TOKEN_RE.finditer(s.translate(_APOSTROPHES)):
-        expanded = _expand_contraction(m.group(0).casefold())
-        if pos <= tok_idx < pos + len(expanded):
-            return s[m.start():]
-        pos += len(expanded)
-    return " ".join(_raw_token_seq(cl)[tok_idx:])
-
-
 def _unowned_followup_clauses(
     sc: str,
     other_norms: Sequence[str],
@@ -2493,10 +2499,19 @@ def _unowned_followup_clauses(
     sc_norm = _norm_ws_fold(sc)
     if not any(_contains_anchor_precomputed(sc_norm, on) for on in other_norms):
         return list(enumerate(clauses)), total
+
+    def _subject_spans(toks: Sequence[str], norms: Sequence[str]) -> list[tuple[int, int]]:
+        return [
+            (s, e)
+            for n in norms
+            for s, e in _contiguous_entity_spans(toks, n)
+            if all(t in _SUBJECT_LEAD_DETS for t in toks[:s])
+        ]
+
     eligible: list[tuple[int, str]] = []
     seen_other_subj = False
     for ci, cl in enumerate(clauses):
-        cl_toks = _raw_token_seq(cl)
+        cl_folded, cl_toks, cl_starts = _tokenise_with_spans(cl)
         if not cl_toks:
             continue
         cl_norm = _norm_ws_fold(cl)
@@ -2504,16 +2519,10 @@ def _unowned_followup_clauses(
         has_endpoint = bool(
             endpoint_norms and any(_contains_anchor_precomputed(cl_norm, en) for en in endpoint_norms)
         )
+        ep_subj_spans = _subject_spans(cl_toks, endpoint_norms) if has_endpoint else []
         is_fronted = ci == 0 and fronted_sub
         if cl_other_norms:
-            if is_fronted and not has_endpoint:
-                continue
-            other_subj_spans = [
-                (os, oe)
-                for on in cl_other_norms
-                for os, oe in _contiguous_entity_spans(cl_toks, on)
-                if all(t in _SUBJECT_LEAD_DETS for t in cl_toks[:os])
-            ]
+            other_subj_spans = _subject_spans(cl_toks, cl_other_norms)
             anaph_idxs = [
                 i for i, t in enumerate(cl_toks)
                 if t in _PART_REF_ANAPHORA and not any(i < oe for _os, oe in other_subj_spans)
@@ -2522,15 +2531,8 @@ def _unowned_followup_clauses(
                 embedded_anaph = next(
                     (
                         ai for ai in anaph_idxs
-                        if not (
-                            cl_toks[ai] == "that"
-                            and ai + 1 < len(cl_toks)
-                            and cl_toks[ai + 1] in _PART_REF_ANAPHORA
-                        )
-                        and (
-                            (ai + 1 < len(cl_toks) and cl_toks[ai + 1] in _EMBEDDED_SUBJECT_AUX)
-                            or cl_toks[ai] in {"it's", "that's", "they're"}
-                        )
+                        if cl_toks[ai] in _CONTRACTED_SUBJECT_ANAPHORS
+                        or (ai + 1 < len(cl_toks) and cl_toks[ai + 1] in _EMBEDDED_SUBJECT_AUX)
                     ),
                     None,
                 )
@@ -2546,23 +2548,23 @@ def _unowned_followup_clauses(
                     and embedded_anaph is None
                     and not endpoint_between
                 )
-                if has_endpoint and not same_clause_other_owns:
+                if not same_clause_other_owns and (ep_subj_spans or endpoint_between):
                     seen_other_subj = False
                 if seen_other_subj or same_clause_other_owns:
-                    if same_clause_other_owns:
+                    if same_clause_other_owns and not is_fronted:
                         seen_other_subj = True
                     continue
                 out_cl = (
-                    _slice_from_token(cl, embedded_anaph)
+                    cl_folded[cl_starts[embedded_anaph]:]
                     if embedded_anaph is not None and embedded_anaph > 0 and not has_endpoint
                     else cl
                 )
                 eligible.append((ci, out_cl))
                 continue
-            if other_subj_spans:
+            if other_subj_spans and not is_fronted:
                 seen_other_subj = True
             continue
-        if has_endpoint:
+        if ep_subj_spans:
             seen_other_subj = False
         if seen_other_subj:
             continue
