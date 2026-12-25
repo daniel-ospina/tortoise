@@ -8683,6 +8683,8 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         "bash -c 'true | (P=~/mywrap; exec \"$P\")'",
         "bash -c 'false || (P=~/mywrap; exec \"$P\")'",
         "bash -c 'case x in\n(x) P=~/mywrap; exec \"$P\";; esac'",
+        "bash -c 'case x in\n(x) P=~/my; \"${P}wrap\";; esac'",
+        "bash -c 'case x in\n(a)\n  :\n;;\n(x) P=~/my; \"${P}wrap\";; esac'",
         "bash -c 'P=~/mywrap\n: \\\\\nexec \"$P\"'",
         "bash -c 'P=~/mywrap\n# c \\\nexec \"$P\"'",
         "bash -c 'while read -r P; do exec \"$P\"; done <<< ~/mywrap; echo done'",

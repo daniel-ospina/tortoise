@@ -5523,7 +5523,7 @@ def _split_shell_statements_with_spans(cmd: str) -> list[tuple[int, int]]:
             if ch == "(" and paren_depth == 0:
                 # `case pattern (`...`)`: POSIX optional leading parenthesis.
                 _pj = i - 1
-                while _pj >= 0 and cmd[_pj] in " \t":
+                while _pj >= 0 and cmd[_pj] in " \t\r\n":
                     _pj -= 1
                 _prev_word = ""
                 if _pj >= 0 and cmd[_pj] not in ";|&\n({":
