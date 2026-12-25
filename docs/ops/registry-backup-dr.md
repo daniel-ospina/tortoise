@@ -1285,7 +1285,8 @@ below describe that module path, not a live GitHub Actions job:
   `DEEPSEEK_THRESHOLD_URGENT_USD` = 50, `DEEPSEEK_THRESHOLD_CRITICAL_USD` = 0
   (critical also covers `is_available: false`). They must stay strictly descending;
   a bad value refuses to run (exit 2) instead of comparing against a number nobody
-  chose. Set them as repository **variables**, not secrets.
+  chose. For manual runs set them as environment variables (the retired
+  workflow read them as repository variables).
 - **Channels — BOTH:** Telegram (`TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID`) and
   Resend email (`RESEND_API_KEY`/`BILLING_NOTIFY_TO`/`RESEND_FROM_EMAIL`). The
   owner decided this on 2026-12-12: given that a hosted credits outage is a
@@ -1301,10 +1302,12 @@ below describe that module path, not a live GitHub Actions job:
   to be strictly above the cushion). A brand-new monitor pages the DEEPEST
   breached tier immediately rather than waiting for a crossing it never saw, and a
   jump ($150 → $40) pages only the tier that matters.
-- **Dry run / drilling:** dispatch the workflow with `dry_run: true`. It polls,
-  reads state, evaluates the tiers and prints ONE line of metadata-only JSON — and
-  sends nothing and writes nothing. Exact balances and recipients never appear in
-  the log: this repository is public, so the Actions log is a publication.
+- **Dry run / drilling:** run
+  `python3 -m tortoise.provider_balance --provider deepseek --dry-run` (or set
+  `PROVIDER_BALANCE_DRY_RUN=true`). It polls, reads state, evaluates the tiers and
+  prints ONE line of metadata-only JSON — and sends nothing and writes nothing.
+  Exact balances and recipients never appear in the log: this repository is
+  public, so never paste them into a log.
 - **Blind is loud:** an unreadable balance increments a persisted failure count
   and pages after 3 consecutive failures (immediately on 401/403, since no retry
   fixes a revoked key) with a 6 h cooldown, auto-clearing on recovery; an R2
@@ -1373,8 +1376,8 @@ was removed in #17389).
 - **State:** `ops/provider-balance/openrouter.json` (private). The retired
   `deepseek` job used its own `deepseek.json` object, so the two never shared a
   tier latch.
-- **Dedup, channels, blindness and the drill** behave exactly as documented above;
-  `dry_run: true` disarms the `openrouter` job.
+- **Dedup, channels and blindness** behave as documented in the module section
+  above; the workflow's `dry_run` input disarms the `openrouter` poll.
 - **A configuration refusal reaches NO channel.** A bad threshold or a non-USD
   `OPENROUTER_BALANCE_CURRENCY` exits 2 after one metadata-only JSON line: no
   monitor is built, so neither Telegram nor email is attempted. That red run IS
