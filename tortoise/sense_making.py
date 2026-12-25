@@ -2132,28 +2132,29 @@ def _focus_match_ids_for_value(
     if not needle:
         return set()
     needle_lower = needle.lower()
-    matched_entities: set[str] = set()
+    target_pins: dict[tuple[str, str], list[dict[str, Any]]] = {}
     matched_ids: set[str] = set()
+    seen_tgids: set[int] = set()
     target_labels = ("Subject",) if subject_only else ("Object", "Point", "Subject", "Event")
 
     target_arms: list[str] = []
     for label in target_labels:
         where = (
-            "coalesce(t.is_operator, false) = false "
+            "coalesce(t.is_operator, false) = false AND t.op_type IS NULL "
             "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag AND NOT t:GraphEvent"
         )
-        for prop in _layer_prop_arms(label):
+        for _lbl, prop in _entity_resolution_arms((label,)):
             target_arms.append(
                 f"MATCH (t:{label} {{{prop}: $val}}) WHERE {where} "
-                "RETURN coalesce(t.id, t.eventId, t.url) AS tid"
+                "RETURN {id: t.id, eventId: t.eventId, url: t.url} AS tkeys, "
+                "labels(t) AS tlbls, id(t) AS tgid"
             )
-        # url (Object/Point/Subject/Event) and case-insensitive name are not all
-        # range-indexed; keep one label-scoped fallback arm rather than a
-        # graph-wide unindexed lookup scan.
+        # Keep one label-scoped case-insensitive name fallback arm per layer.
         target_arms.append(
-            f"MATCH (t:{label}) WHERE (t.url = $val OR toLower(t.name) = $val_low) "
+            f"MATCH (t:{label}) WHERE toLower(t.name) = $val_low "
             f"AND {where} "
-            "RETURN coalesce(t.id, t.eventId, t.url) AS tid"
+            "RETURN {id: t.id, eventId: t.eventId, url: t.url} AS tkeys, "
+            "labels(t) AS tlbls, id(t) AS tgid"
         )
     target_rows = g.ro_query(
         " UNION ".join(target_arms),
@@ -2161,66 +2162,90 @@ def _focus_match_ids_for_value(
     ).result_set
 
     for row in target_rows or ():
-        tid = row[0] if row else None
-        if isinstance(tid, str) and tid and _admit_node(visibility, tid):
-            matched_entities.add(tid)
-            matched_ids.add(tid)
+        if not row or len(row) < 3:
+            continue
+        tkeys_dict = dict(row[0] or {})
+        tid = _entity_id_of(tkeys_dict)
+        if not tid or not _admit_node(visibility, tid):
+            continue
+        matched_ids.add(tid)
+        tgid = int(row[2]) if row[2] is not None else None
+        if tgid is None or tgid in seen_tgids:
+            continue
+        pin = _pin_for_node(list(row[1] or ()), tkeys_dict, tgid)
+        if pin is None:
+            continue
+        seen_tgids.add(tgid)
+        arm, pin_gid, lookup = pin
+        target_pins.setdefault(arm, []).append(
+            {"pid": tid, "lookup": lookup, "gid": pin_gid}
+        )
 
-    if matched_entities:
-        tids = sorted(matched_entities)
+    if target_pins:
         # Direct edges (either direction, excluding INPUT and SKOS scaffolding)
+        dir_params: dict[str, Any] = {}
         dir_bodies = [
             (
                 "MATCH (t)-[r]-(e) "
                 f"WHERE type(r) <> 'INPUT' AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
                 "AND coalesce(e.is_operator, false) = false "
                 "AND NOT e:Concept AND NOT e:ConceptScheme AND NOT e:Tag AND NOT e:GraphEvent "
-                "RETURN DISTINCT coalesce(e.id, e.eventId, e.url) AS eid, "
-                "       coalesce(t.id, t.eventId, t.url) AS tid"
+                "RETURN DISTINCT {id: e.id, eventId: e.eventId, url: e.url} AS ekeys, "
+                "       tid AS tid"
             )
         ]
         dir_rows = g.ro_query(
-            _indexed_unwind_query(
-                "t", "tids", dir_bodies,
-                labels=target_labels, loop_var="fid",
+            " UNION ".join(
+                _pinned_unwind_arms(
+                    "t", target_pins, "tid", dir_bodies, params=dir_params, prefix="fdir"
+                )
             ),
-            params={"tids": tids},
+            params=dir_params,
         ).result_set
-        for eid, tid in dir_rows or ():
+        for ekeys, tid in dir_rows or ():
+            eid = _entity_id_of(dict(ekeys or {}))
             if eid and tid and _admit_edge(visibility, eid, tid):
-                matched_ids.add(str(eid))
+                matched_ids.add(eid)
 
         # Operator-mediated live edges (either direction)
+        op_params: dict[str, Any] = {}
         op_bodies = [
             (
                 "MATCH (t)<-[r]-(op:Point {is_operator:true})<-[:INPUT {idx:0}]-(e) "
                 "WHERE coalesce(op.status, 'live') = 'live' "
                 "AND coalesce(op.outdated, false) = false "
                 "AND r.idx >= 1 AND coalesce(e.is_operator, false) = false "
+                "AND NOT op:GraphEvent AND NOT op:Concept AND NOT op:ConceptScheme AND NOT op:Tag "
                 "AND NOT e:Concept AND NOT e:ConceptScheme AND NOT e:Tag AND NOT e:GraphEvent "
-                "RETURN DISTINCT coalesce(e.id, e.eventId, e.url) AS eid, "
-                "       coalesce(t.id, t.eventId, t.url) AS tid, op.id AS op_id"
+                "RETURN DISTINCT {id: e.id, eventId: e.eventId, url: e.url} AS ekeys, "
+                "       tid AS tid, {id: op.id, eventId: op.eventId, url: op.url} AS op_keys"
             ),
             (
                 "MATCH (t)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(e) "
                 "WHERE coalesce(op.status, 'live') = 'live' "
                 "AND coalesce(op.outdated, false) = false "
                 "AND r.idx >= 1 AND coalesce(e.is_operator, false) = false "
+                "AND NOT op:GraphEvent AND NOT op:Concept AND NOT op:ConceptScheme AND NOT op:Tag "
                 "AND NOT e:Concept AND NOT e:ConceptScheme AND NOT e:Tag AND NOT e:GraphEvent "
-                "RETURN DISTINCT coalesce(e.id, e.eventId, e.url) AS eid, "
-                "       coalesce(t.id, t.eventId, t.url) AS tid, op.id AS op_id"
+                "RETURN DISTINCT {id: e.id, eventId: e.eventId, url: e.url} AS ekeys, "
+                "       tid AS tid, {id: op.id, eventId: op.eventId, url: op.url} AS op_keys"
             ),
         ]
         op_rows = g.ro_query(
-            _indexed_unwind_query(
-                "t", "tids", op_bodies,
-                labels=target_labels, loop_var="fid",
+            " UNION ".join(
+                _pinned_unwind_arms(
+                    "t", target_pins, "tid", op_bodies, params=op_params, prefix="fop"
+                )
             ),
-            params={"tids": tids},
+            params=op_params,
         ).result_set
-        for eid, tid, op_id in op_rows or ():
-            if eid and tid and _admit_edge(visibility, eid, tid, operator_id=op_id):
-                matched_ids.add(str(eid))
+        for ekeys, tid, op_keys in op_rows or ():
+            eid = _entity_id_of(dict(ekeys or {}))
+            op_id = _entity_id_of(dict(op_keys or {}))
+            if eid and tid and _admit_edge(
+                visibility, eid, tid, operator_id=op_id, require_operator_id=True
+            ):
+                matched_ids.add(eid)
 
     if not subject_only:
         # SKOS Topic Concept / Tag matches via TAGGED or HAS_GENRE
@@ -2229,7 +2254,7 @@ def _focus_match_ids_for_value(
             "MATCH (c)<-[:TAGGED|HAS_GENRE]-(e) "
             "WHERE coalesce(e.is_operator, false) = false "
             "AND NOT e:Concept AND NOT e:ConceptScheme AND NOT e:Tag AND NOT e:GraphEvent "
-            "RETURN DISTINCT coalesce(e.id, e.eventId, e.url) AS eid"
+            "RETURN DISTINCT {id: e.id, eventId: e.eventId, url: e.url} AS ekeys"
             for prop in ("id", "slug")
         ]
         for label in ("Tag", "Concept"):
@@ -2241,15 +2266,15 @@ def _focus_match_ids_for_value(
                 "MATCH (c)<-[:TAGGED|HAS_GENRE]-(e) "
                 "WHERE coalesce(e.is_operator, false) = false "
                 "AND NOT e:Concept AND NOT e:ConceptScheme AND NOT e:Tag AND NOT e:GraphEvent "
-                "RETURN DISTINCT coalesce(e.id, e.eventId, e.url) AS eid"
+                "RETURN DISTINCT {id: e.id, eventId: e.eventId, url: e.url} AS ekeys"
             )
         tag_rows = g.ro_query(
             " UNION ".join(tag_arms),
             params={"val": needle, "val_low": needle_lower},
         ).result_set
         for row in tag_rows or ():
-            eid = row[0] if row else None
-            if isinstance(eid, str) and eid and _admit_node(visibility, eid):
+            eid = _entity_id_of(dict(row[0] or {})) if row else None
+            if eid and _admit_node(visibility, eid):
                 matched_ids.add(eid)
 
     return matched_ids
@@ -2363,14 +2388,14 @@ def focus_bar_options(
     )
     arms = [
         f"MATCH (n:Object) WHERE n.objectKind IN $product_kinds AND {node_pred}"
-        "RETURN 'product' AS bucket, n.id AS eid, null AS cid, null AS clabel, "
+        "RETURN 'product' AS bucket, coalesce(n.id, n.eventId, n.url) AS eid, null AS cid, null AS clabel, "
         f"labels(n) AS labels, {node_map} AS props",
         f"MATCH (n:Object) WHERE n.objectKind IN $segment_kinds AND {node_pred}"
-        "RETURN 'segment' AS bucket, n.id AS eid, null AS cid, null AS clabel, "
+        "RETURN 'segment' AS bucket, coalesce(n.id, n.eventId, n.url) AS eid, null AS cid, null AS clabel, "
         f"labels(n) AS labels, {node_map} AS props",
         "MATCH (s:Subject) WHERE coalesce(s.is_operator, false) = false "
         "AND NOT s:Concept AND NOT s:ConceptScheme AND NOT s:Tag AND NOT s:GraphEvent "
-        "RETURN 'owner' AS bucket, s.id AS eid, null AS cid, null AS clabel, "
+        "RETURN 'owner' AS bucket, coalesce(s.id, s.eventId, s.url) AS eid, null AS cid, null AS clabel, "
         f"labels(s) AS labels, {_entity_scalar_map('s')} AS props",
     ]
     tag_body = (
@@ -2379,7 +2404,10 @@ def focus_bar_options(
         "MATCH (c)<-[:TAGGED]-(e) "
         "WHERE coalesce(e.is_operator, false) = false "
         "AND NOT e:Concept AND NOT e:ConceptScheme AND NOT e:Tag AND NOT e:GraphEvent "
-        "RETURN 'tag' AS bucket, coalesce(e.id, e.eventId, e.url) AS eid, "
+        "RETURN 'tag' AS bucket, "
+        "       CASE WHEN coalesce(e.id, '') <> '' THEN e.id "
+        "            WHEN coalesce(e.eventId, '') <> '' THEN e.eventId "
+        "            ELSE e.url END AS eid, "
         "       coalesce(c.slug, c.id, c.prefLabel, c.name) AS cid, "
         "       coalesce(c.prefLabel, c.name) AS clabel, null AS labels, null AS props"
     )
@@ -2403,19 +2431,19 @@ def focus_bar_options(
     ordered_rows = sorted(rows or (), key=lambda row: bucket_rank.get(row[0], 9))
     for bucket, eid, cid, clabel, lbls, raw_props in ordered_rows:
         if bucket == "product":
-            if not eid or eid in seen_prod or not _admit_node(visibility, eid):
+            props = dict(raw_props or {})
+            eid_eff = _entity_id_of(props) or (str(eid) if isinstance(eid, str) and eid else None)
+            if not eid_eff or eid_eff in seen_prod or not _admit_node(visibility, eid_eff):
                 continue
-            node = _project_node(
-                dict(raw_props or {}), list(lbls or ["Object"]), registry=registry
-            )
+            node = _project_node(props, list(lbls or ["Object"]), registry=registry)
             if node["is_terminal"] or (not include_drafts and node["is_draft"]):
                 continue
             if _spine_label_is_code_or_noise(node["title"]):
                 continue
-            seen_prod.add(eid)
+            seen_prod.add(eid_eff)
             product_entity_labels.add(str(node["title"]).strip().lower())
             products.append({
-                "id": eid,
+                "id": eid_eff,
                 "label": node["title"],
                 "kind": node["kind"],
                 "kind_label": node["kind_label"],
@@ -2443,27 +2471,28 @@ def focus_bar_options(
                 "source": "topic",
             })
         elif bucket == "segment":
-            if not eid or eid in seen_seg or not _admit_node(visibility, eid):
+            props = dict(raw_props or {})
+            eid_eff = _entity_id_of(props) or (str(eid) if isinstance(eid, str) and eid else None)
+            if not eid_eff or eid_eff in seen_seg or not _admit_node(visibility, eid_eff):
                 continue
-            node = _project_node(
-                dict(raw_props or {}), list(lbls or ["Object"]), registry=registry
-            )
+            node = _project_node(props, list(lbls or ["Object"]), registry=registry)
             if node["is_terminal"] or (not include_drafts and node["is_draft"]):
                 continue
             if _spine_label_is_code_or_noise(node["title"]):
                 continue
-            seen_seg.add(eid)
+            seen_seg.add(eid_eff)
             segments.append({
-                "id": eid,
+                "id": eid_eff,
                 "label": node["title"],
                 "kind": node["kind"],
                 "kind_label": node["kind_label"],
                 "source": "entity",
             })
         elif bucket == "owner":
-            if not eid or eid in seen_own or not _admit_node(visibility, eid):
-                continue
             props = dict(raw_props or {})
+            eid_eff = _entity_id_of(props) or (str(eid) if isinstance(eid, str) and eid else None)
+            if not eid_eff or eid_eff in seen_own or not _admit_node(visibility, eid_eff):
+                continue
             raw_skind = str(props.get("subjectKind") or "").strip().lower()
             if raw_skind.endswith("competitor"):
                 continue
@@ -2472,9 +2501,9 @@ def focus_bar_options(
                 continue
             if _spine_label_is_code_or_noise(node["title"]):
                 continue
-            seen_own.add(eid)
+            seen_own.add(eid_eff)
             owners.append({
-                "id": eid,
+                "id": eid_eff,
                 "label": node["title"],
                 "kind": node["kind"],
                 "kind_label": node["kind_label"],
@@ -6096,16 +6125,22 @@ def _collect_owners_for_entities(
         " UNION ".join(dir_arms), params=dir_params,
     ).result_set
     for eid, sid, slbls, sprops, pred, direction, _op_keys in dir_rows or ():
-        if eid and sid:
-            raw_rows.append((eid, sid, list(slbls or ["Subject"]), dict(sprops or {}), pred, direction, None, False))
+        if eid:
+            sprops_dict = dict(sprops or {})
+            sid_eff = _entity_id_of(sprops_dict) or (str(sid) if isinstance(sid, str) and sid else "")
+            if sid_eff:
+                raw_rows.append((eid, sid_eff, list(slbls or ["Subject"]), sprops_dict, pred, direction, None, False))
 
     op_rows = g.ro_query(
         " UNION ".join(op_arms), params=op_params,
     ).result_set
     for eid, sid, slbls, sprops, pred, direction, op_keys in op_rows or ():
-        if eid and sid:
-            op_id = _entity_id_of(dict(op_keys or {}))
-            raw_rows.append((eid, sid, list(slbls or ["Subject"]), dict(sprops or {}), pred, direction, op_id, True))
+        if eid:
+            sprops_dict = dict(sprops or {})
+            sid_eff = _entity_id_of(sprops_dict) or (str(sid) if isinstance(sid, str) and sid else "")
+            if sid_eff:
+                op_id = _entity_id_of(dict(op_keys or {}))
+                raw_rows.append((eid, sid_eff, list(slbls or ["Subject"]), sprops_dict, pred, direction, op_id, True))
 
     out: dict[str, list[dict[str, Any]]] = {}
     seen: set[tuple[str, str, str]] = set()
@@ -7423,14 +7458,15 @@ def _batch_work_children(
         params=work_params,
     ).result_set
     for pid, cid, clbls, cprops, pred, direction, cgid in in_rows or ():
-        if not pid or not cid or direction == "-":
+        cprops_dict = dict(cprops or {})
+        cid_eff = _entity_id_of(cprops_dict) or (str(cid) if isinstance(cid, str) and cid else "")
+        if not pid or not cid_eff or is_neutral_direction(direction):
             continue
         if pred not in structural_in:
             continue
-        cid_eff = _entity_id_of(dict(cprops or {})) or str(cid)
         if not _admit_edge(visibility, cid_eff, pid):
             continue
-        _record(str(pid), cid_eff, clbls, cprops, str(pred), direction, int(cgid) if cgid is not None else None)
+        _record(str(pid), cid_eff, clbls, cprops_dict, str(pred), direction, int(cgid) if cgid is not None else None)
 
     # 2. Direct outgoing: (parent)-[r]->(child) for hasPart / decomposesInto / contains / dependsOn
     out_rows = g.ro_query(
@@ -7445,14 +7481,15 @@ def _batch_work_children(
         params=work_params,
     ).result_set
     for pid, cid, clbls, cprops, pred, direction, cgid in out_rows or ():
-        if not pid or not cid or direction == "-":
+        cprops_dict = dict(cprops or {})
+        cid_eff = _entity_id_of(cprops_dict) or (str(cid) if isinstance(cid, str) and cid else "")
+        if not pid or not cid_eff or is_neutral_direction(direction):
             continue
         if pred not in structural_out:
             continue
-        cid_eff = _entity_id_of(dict(cprops or {})) or str(cid)
         if not _admit_edge(visibility, pid, cid_eff):
             continue
-        _record(str(pid), cid_eff, clbls, cprops, str(pred), direction, int(cgid) if cgid is not None else None)
+        _record(str(pid), cid_eff, clbls, cprops_dict, str(pred), direction, int(cgid) if cgid is not None else None)
 
     # 3. Operator-mediated incoming: (child)-[:INPUT {idx:0}]->(op)-[r]->(parent)
     op_in_rows = g.ro_query(
@@ -7473,15 +7510,16 @@ def _batch_work_children(
         params=work_params,
     ).result_set
     for pid, cid, clbls, cprops, pred, direction, op_keys, cgid in op_in_rows or ():
-        if not pid or not cid or direction == "-":
+        cprops_dict = dict(cprops or {})
+        cid_eff = _entity_id_of(cprops_dict) or (str(cid) if isinstance(cid, str) and cid else "")
+        if not pid or not cid_eff or is_neutral_direction(direction):
             continue
         if pred not in structural_in:
             continue
-        cid_eff = _entity_id_of(dict(cprops or {})) or str(cid)
         op_id = _entity_id_of(dict(op_keys or {}))
         if not _admit_edge(visibility, cid_eff, pid, operator_id=op_id, require_operator_id=True):
             continue
-        _record(str(pid), cid_eff, clbls, cprops, str(pred), direction, int(cgid) if cgid is not None else None)
+        _record(str(pid), cid_eff, clbls, cprops_dict, str(pred), direction, int(cgid) if cgid is not None else None)
 
     # 4. Operator-mediated outgoing: (parent)-[:INPUT {idx:0}]->(op)-[r]->(child)
     op_out_rows = g.ro_query(
@@ -7502,15 +7540,16 @@ def _batch_work_children(
         params=work_params,
     ).result_set
     for pid, cid, clbls, cprops, pred, direction, op_keys, cgid in op_out_rows or ():
-        if not pid or not cid or direction == "-":
+        cprops_dict = dict(cprops or {})
+        cid_eff = _entity_id_of(cprops_dict) or (str(cid) if isinstance(cid, str) and cid else "")
+        if not pid or not cid_eff or is_neutral_direction(direction):
             continue
         if pred not in structural_out:
             continue
-        cid_eff = _entity_id_of(dict(cprops or {})) or str(cid)
         op_id = _entity_id_of(dict(op_keys or {}))
         if not _admit_edge(visibility, pid, cid_eff, operator_id=op_id, require_operator_id=True):
             continue
-        _record(str(pid), cid_eff, clbls, cprops, str(pred), direction, int(cgid) if cgid is not None else None)
+        _record(str(pid), cid_eff, clbls, cprops_dict, str(pred), direction, int(cgid) if cgid is not None else None)
 
     return by_parent
 
@@ -7636,19 +7675,20 @@ def _node_own_temporal_bounds(
     labels: Sequence[str],
 ) -> tuple[str | None, str | None]:
     if "Event" in labels:
-        start = (
-            _valid_temporal_bound(props.get("startedAt"), is_end=False)[0]
-            or _valid_temporal_bound(props.get("validFrom"), is_end=False)[0]
-        )
-        end = (
-            _valid_temporal_bound(props.get("endedAt"), is_end=True)[0]
-            or _valid_temporal_bound(props.get("validTo"), is_end=True)[0]
-        )
-        return start, end
-    return (
-        _valid_temporal_bound(props.get("validFrom"), is_end=False)[0],
-        _valid_temporal_bound(props.get("validTo"), is_end=True)[0],
-    )
+        start_pair = _valid_temporal_bound(props.get("startedAt"), is_end=False)
+        if start_pair[0] is None:
+            start_pair = _valid_temporal_bound(props.get("validFrom"), is_end=False)
+        end_pair = _valid_temporal_bound(props.get("endedAt"), is_end=True)
+        if end_pair[0] is None:
+            end_pair = _valid_temporal_bound(props.get("validTo"), is_end=True)
+    else:
+        start_pair = _valid_temporal_bound(props.get("validFrom"), is_end=False)
+        end_pair = _valid_temporal_bound(props.get("validTo"), is_end=True)
+    start, start_dt = start_pair
+    end, end_dt = end_pair
+    if start_dt is not None and end_dt is not None and start_dt > end_dt:
+        return None, None
+    return start, end
 
 
 def _build_work_schedule(
@@ -7660,6 +7700,9 @@ def _build_work_schedule(
     own_from_raw, own_to_raw = _node_own_temporal_bounds(props, labels)
     own_from, own_start_dt = _valid_temporal_bound(own_from_raw, is_end=False)
     own_to, own_end_dt = _valid_temporal_bound(own_to_raw, is_end=True)
+    if own_start_dt is not None and own_end_dt is not None and own_start_dt > own_end_dt:
+        own_from = own_to = None
+        own_start_dt = own_end_dt = None
     cycle_summary: dict[str, Any] | None = None
     cycle_from: str | None = None
     cycle_to: str | None = None
@@ -7672,6 +7715,9 @@ def _build_work_schedule(
         cycle_to, cyc_end_dt = _valid_temporal_bound(
             planning_cycle.get("valid_to"), is_end=True
         )
+        if cyc_start_dt is not None and cyc_end_dt is not None and cyc_start_dt > cyc_end_dt:
+            cycle_from = cycle_to = None
+            cyc_start_dt = cyc_end_dt = None
         cycle_summary = {
             "id": planning_cycle.get("id"),
             "title": planning_cycle.get("title"),
@@ -7690,12 +7736,16 @@ def _build_work_schedule(
         own_start_dt is None or cyc_end_dt is None or own_start_dt <= cyc_end_dt
     ):
         eff_to = cycle_to
-    if own_from or own_to:
-        source = "explicit"
-    elif eff_from or eff_to:
-        source = "cycle_inherited"
-    else:
+    eff_start_dt = _parse_temporal_bound(eff_from, is_end=False)
+    eff_end_dt = _parse_temporal_bound(eff_to, is_end=True)
+    if eff_start_dt is not None and eff_end_dt is not None and eff_start_dt > eff_end_dt:
+        eff_from = eff_to = None
+    if eff_from is None and eff_to is None:
         source = "unscheduled"
+    elif own_from or own_to:
+        source = "explicit"
+    else:
+        source = "cycle_inherited"
 
     drift_advisory: dict[str, Any] | None = None
     if cycle_summary is not None:
@@ -8763,11 +8813,9 @@ def _collect_planning_cycles_summary(
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
     for eid, lbls, raw_props in candidates:
-        if not eid:
-            continue
         props_dict = dict(raw_props or {})
-        cid = _entity_id_of(props_dict) or str(eid)
-        if cid in seen or not _admit_node(visibility, cid) or _is_work_retracted(props_dict):
+        cid = _entity_id_of(props_dict) or (str(eid) if isinstance(eid, str) and eid else "")
+        if not cid or cid in seen or not _admit_node(visibility, cid) or _is_work_retracted(props_dict):
             continue
         lbl_list = list(lbls or ["Object"])
         c_from, c_to = _node_own_temporal_bounds(props_dict, lbl_list)
@@ -9146,74 +9194,117 @@ def work_cascade_projection(
             ]),
             pinned_nodes=page_child_pins or None,
         )
-        # The parent and the page children are distinct nodes that may share one
-        # canonical id across layers, so each resolves against its own pin map —
-        # a merged dict lets the parent pin overwrite a colliding child's pin.
-        child_layer_groups = _group_ids_by_layer([
-            (rec["child_id"], rec["child_labels"])
-            for rec in page_raw
-            if rec["child_id"] in page_child_pins
-        ])
-        parent_layer_groups = _group_ids_by_layer(
-            [(canonical_pid, p_labels)] if parent_pin is not None else []
-        )
-        items_owners_map = _collect_owners_for_entities(
-            g,
-            pinned_page_cids,
-            caches=caches,
-            registry=registry,
-            meta_cache=meta_cache,
-            catalog=catalog,
-            include_drafts=eff_drafts,
-            visibility=visibility,
-            layer_groups=child_layer_groups,
-            pinned_nodes=page_child_pins or None,
-        )
-        items_cycles_map = _collect_planning_cycles_for_entities(
-            g,
-            pinned_page_cids,
-            caches=caches,
-            registry=registry,
-            meta_cache=meta_cache,
-            visibility=visibility,
-            layer_groups=child_layer_groups,
-            pinned_nodes=page_child_pins or None,
-        )
-        parent_owners_map = (
-            _collect_owners_for_entities(
+        if is_owner_parent or canonical_pid in page_child_pins:
+            child_layer_groups = _group_ids_by_layer([
+                (rec["child_id"], rec["child_labels"])
+                for rec in page_raw
+                if rec["child_id"] in page_child_pins
+            ])
+            child_owners_map = _collect_owners_for_entities(
                 g,
-                [canonical_pid],
+                pinned_page_cids,
                 caches=caches,
                 registry=registry,
                 meta_cache=meta_cache,
                 catalog=catalog,
                 include_drafts=eff_drafts,
                 visibility=visibility,
-                layer_groups=parent_layer_groups,
-                pinned_nodes={canonical_pid: parent_pin},
+                layer_groups=child_layer_groups,
+                pinned_nodes=page_child_pins or None,
             )
-            if parent_pin is not None
-            else {}
-        )
-        parent_cycles_map = (
-            _collect_planning_cycles_for_entities(
+            child_cycles_map = _collect_planning_cycles_for_entities(
                 g,
-                [canonical_pid],
+                pinned_page_cids,
                 caches=caches,
                 registry=registry,
                 meta_cache=meta_cache,
                 visibility=visibility,
-                layer_groups=parent_layer_groups,
-                pinned_nodes={canonical_pid: parent_pin},
+                layer_groups=child_layer_groups,
+                pinned_nodes=page_child_pins or None,
             )
-            if parent_pin is not None and not is_owner_parent
-            else {}
-        )
+            if parent_pin is not None:
+                parent_layer_groups = _group_ids_by_layer([(canonical_pid, p_labels)])
+                parent_pin_map = {canonical_pid: parent_pin}
+                parent_owners = _collect_owners_for_entities(
+                    g,
+                    [canonical_pid],
+                    caches=caches,
+                    registry=registry,
+                    meta_cache=meta_cache,
+                    catalog=catalog,
+                    include_drafts=eff_drafts,
+                    visibility=visibility,
+                    layer_groups=parent_layer_groups,
+                    pinned_nodes=parent_pin_map,
+                ).get(canonical_pid, [])
+                parent_cycle = (
+                    None
+                    if is_owner_parent
+                    else _collect_planning_cycles_for_entities(
+                        g,
+                        [canonical_pid],
+                        caches=caches,
+                        registry=registry,
+                        meta_cache=meta_cache,
+                        visibility=visibility,
+                        layer_groups=parent_layer_groups,
+                        pinned_nodes=parent_pin_map,
+                    ).get(canonical_pid)
+                )
+            else:
+                parent_owners = []
+                parent_cycle = None
+        else:
+            owner_pins: dict[str, tuple] = dict(page_child_pins)
+            if parent_pin is not None:
+                owner_pins[canonical_pid] = parent_pin
+            pinned_owner_ids = [
+                eid for eid in [canonical_pid, *page_cids] if eid in owner_pins
+            ]
+            all_layer_items = [
+                item
+                for item in [
+                    (canonical_pid, p_labels),
+                    *[(rec["child_id"], rec["child_labels"]) for rec in page_raw],
+                ]
+                if item[0] in owner_pins
+            ]
+            all_layer_groups = _group_ids_by_layer(all_layer_items)
+            owners_map = _collect_owners_for_entities(
+                g,
+                pinned_owner_ids,
+                caches=caches,
+                registry=registry,
+                meta_cache=meta_cache,
+                catalog=catalog,
+                include_drafts=eff_drafts,
+                visibility=visibility,
+                layer_groups=all_layer_groups,
+                pinned_nodes=owner_pins or None,
+            )
+            cycles_map = _collect_planning_cycles_for_entities(
+                g,
+                pinned_owner_ids,
+                caches=caches,
+                registry=registry,
+                meta_cache=meta_cache,
+                visibility=visibility,
+                layer_groups=all_layer_groups,
+                pinned_nodes=owner_pins or None,
+            )
+            child_owners_map = owners_map
+            parent_owners = owners_map.get(canonical_pid, [])
+            child_cycles_map = cycles_map
+            parent_cycle = cycles_map.get(canonical_pid)
         dependencies = _collect_work_dependencies(
             g,
             pinned_page_cids,
             visibility=visibility,
-            layer_groups=child_layer_groups,
+            layer_groups=_group_ids_by_layer([
+                (rec["child_id"], rec["child_labels"])
+                for rec in page_raw
+                if rec["child_id"] in page_child_pins
+            ]),
             pinned_nodes=page_child_pins or None,
             within_ids=set(page_cids),
         )
@@ -9252,7 +9343,7 @@ def work_cascade_projection(
                     caches=caches,
                     registry=registry,
                     meta_cache=meta_cache,
-                    owners=items_owners_map.get(cid, []),
+                    owners=child_owners_map.get(cid, []),
                     work_progress=_summarize_work_progress(gchildren),
                     child_count=len(vis_gchildren),
                     edge_predicate=rec["predicate"],
@@ -9260,7 +9351,7 @@ def work_cascade_projection(
                     schedule=_build_work_schedule(
                         rec["child_props"],
                         rec["child_labels"],
-                        planning_cycle=items_cycles_map.get(cid),
+                        planning_cycle=child_cycles_map.get(cid),
                     ),
                 )
             )
@@ -9271,7 +9362,7 @@ def work_cascade_projection(
             caches=caches,
             registry=registry,
             meta_cache=meta_cache,
-            owners=parent_owners_map.get(canonical_pid, []),
+            owners=parent_owners,
             work_progress=_summarize_work_progress(progress_children),
             child_count=len(filtered_children),
             schedule=(
@@ -9280,7 +9371,7 @@ def work_cascade_projection(
                 else _build_work_schedule(
                     p_props,
                     p_labels,
-                    planning_cycle=parent_cycles_map.get(canonical_pid),
+                    planning_cycle=parent_cycle,
                 )
             ),
             delegated_agents=parent_delegated_agents,
@@ -9767,9 +9858,32 @@ def work_cascade_projection(
         for _rid, _rl, _rp, _ac, vc in filtered_roots
         for rec in vc
     }
+    visible_work_ids = {
+        wid
+        for wid, _wl, wprops in work_candidates
+        if _child_passes_lifecycle(
+            wprops, include_drafts=eff_drafts, include_completed=eff_completed
+        )
+    }
+    reachable_from_roots: set[str] = set(visible_root_child_ids)
+    bfs_queue: list[str] = list(visible_root_child_ids)
+    bfs_head = 0
+    while bfs_head < len(bfs_queue):
+        u = bfs_queue[bfs_head]
+        bfs_head += 1
+        for rec in work_children_map.get(u, ()):
+            v = rec["child_id"]
+            if (
+                v in visible_work_ids
+                and v not in reachable_from_roots
+                and (focus_allowed is None or u in focus_allowed or v in focus_allowed)
+            ):
+                reachable_from_roots.add(v)
+                bfs_queue.append(v)
+
     pre_unlinked: list[tuple[str, list[Any], dict[str, Any]]] = []
     for wid, wlbls, wprops in work_candidates:
-        if wid in linked_to_root_ids:
+        if wid in linked_to_root_ids or wid in reachable_from_roots:
             continue
         if not _child_passes_lifecycle(
             wprops, include_drafts=eff_drafts, include_completed=eff_completed
@@ -9784,21 +9898,20 @@ def work_cascade_projection(
     work_name_by_id = {
         wid: str(wprops.get("name") or wid) for wid, _wl, wprops in work_candidates
     }
-    pool_ids = visible_root_child_ids | {wid for wid, _wl, _wp in pre_unlinked}
-    pool_child_edges: dict[str, list[str]] = {}
-    for pid in pool_ids:
+    unlinked_pool = {wid for wid, _wl, _wp in pre_unlinked}
+    unlinked_child_edges: dict[str, list[str]] = {}
+    for pid in unlinked_pool:
         targets = [
             rec["child_id"]
             for rec in work_children_map.get(pid, ())
-            if rec["child_id"] in pool_ids and rec["child_id"] != pid
+            if rec["child_id"] in unlinked_pool and rec["child_id"] != pid
         ]
         if targets:
-            pool_child_edges[pid] = targets
+            unlinked_child_edges[pid] = targets
     nested_work_ids = _cycle_safe_nested_ids(
-        pool_ids,
-        pool_child_edges,
+        unlinked_pool,
+        unlinked_child_edges,
         order_key=lambda nid: (
-            0 if nid in visible_root_child_ids else 1,
             work_name_by_id.get(nid, nid).lower(),
             nid,
         ),
