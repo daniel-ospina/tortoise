@@ -505,7 +505,7 @@ def test_17300_live_pg16_bounded_md5_indexes_isolation_and_planner() -> None:
                 ),
             )
 
-            # 2. P1 regression: >2,704-byte incompressible canonical_name must not raise 54000
+            # 2. >2,704-byte incompressible canonical_name must not raise 54000
             #    during index creation over existing rows OR during record_projection.replay().
             big_obj_existing = _incompressible_name(f"obj-existing-{tag}", 3500)
             big_subj_existing = _incompressible_name(f"subj-existing-{tag}", 3500)

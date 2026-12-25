@@ -548,13 +548,13 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # restarts and re-accumulating graph vectors (#16052). Listed here so the
     # wheel, backup/schema checks, and `test_9231` stay closed.
     "20261224010000_record_vector_coverage.sql",
-    # #17300 — bounded pg_catalog.md5 partial B-tree indexes on
-    # `public.object (canonical_name, props->>'canonical_name')` and
-    # `public.subject (props->>'canonical_name')`, plus hardened SECURITY
-    # DEFINER `record_object_ids_by_name` / `record_subject_ids_by_name` RPCs
-    # with exact equality rechecks so pre-write entity name lookups stop Seq
-    # Scanning under RLS (`NOBYPASSRLS`) without B-tree entry overflow (54000).
-    # Contributes no COLUMN or table; listed for registry closure.
+    # #17300 — bounded `pg_catalog.md5(...)` partial B-tree indexes on the
+    # `canonical_name` column and the `props->>'canonical_name'` arms, plus
+    # hardened SECURITY DEFINER `record_object_ids_by_name` /
+    # `record_subject_ids_by_name` RPCs with exact equality rechecks so
+    # pre-write entity name lookups stop Seq Scanning under RLS (`NOBYPASSRLS`)
+    # without B-tree entry overflow (54000). Contributes no COLUMN or table;
+    # listed for registry closure.
     "20261224030000_record_entity_name_lookup_indexes.sql",
 )
 
