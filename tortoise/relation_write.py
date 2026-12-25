@@ -786,6 +786,57 @@ def _declared_meaning_for(predicate: str, registry: object = None) -> str | None
     return None
 
 
+def _canonical_label_for_direction(raw: object) -> str:
+    """Canonical spelling of a label for direction/neutrality lookups.
+
+    Declared pack predicates fold through ``canonical_predicate``; the closed
+    Layer-2 semantics vocabulary (e.g. ``transacts``, which has no pack row)
+    folds case-insensitively against ``SEMANTICS_DIRECTIONS`` too, so a
+    case/whitespace variant cannot bypass a neutral-direction ruling. Retired
+    spellings are NOT rewritten here — the result is also the operator's label
+    identity, and retired spellings keep their own spelling (and warning).
+    """
+    text = str(raw) if raw is not None else ""
+    stripped = text.strip()
+    if not stripped:
+        return text
+    from .relation_guards import canonical_predicate
+
+    canon = canonical_predicate(stripped)
+    if canon is not None:
+        return canon
+    from .pack_registry import SEMANTICS_DIRECTIONS
+
+    folded = stripped.casefold()
+    for key in SEMANTICS_DIRECTIONS:
+        if key.casefold() == folded:
+            return key
+    return text
+
+
+def _label_direction(raw: object) -> str | None:
+    """Direction a label records: declared pack row, else Layer-2 semantics.
+
+    Retired spellings fold through ``SEMANTICS_TRANSITION`` for this direction
+    lookup only; the label's own identity is never rewritten.
+    """
+    canon = _canonical_label_for_direction(raw)
+    if not canon:
+        return None
+    declared_dir = _declared_direction_for(canon)
+    if declared_dir is not None:
+        return declared_dir
+    from .pack_registry import SEMANTICS_DIRECTIONS, SEMANTICS_TRANSITION
+
+    meaning = canon
+    folded = canon.casefold()
+    for key, target in SEMANTICS_TRANSITION.items():
+        if key.casefold() == folded:
+            meaning = target
+            break
+    return SEMANTICS_DIRECTIONS.get(canon) or SEMANTICS_DIRECTIONS.get(meaning)
+
+
 def _declared_direction_for(predicate: str, registry: object = None) -> str | None:
     """The DIRECTION the pack relation for ``predicate`` RECORDS, else ``None``.
 

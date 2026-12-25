@@ -21,7 +21,12 @@ from .relation_guards import (
     orient_declared_pair,
     relation_pair_verdict,
 )
-from .relation_write import RELATION_DIRECT, RELATION_STRUCTURAL, _direction_for
+from .relation_write import (
+    RELATION_DIRECT,
+    RELATION_STRUCTURAL,
+    _direction_for,
+    _label_direction,
+)
 from .sense_making import (
     ReadVisibilityPolicy,
     SenseMakingNotFoundError,
@@ -346,20 +351,26 @@ def _edge_mitigation_candidates(
 ) -> dict[str, Any]:
     if not _admit_node(visibility, target_operator_id):
         raise SenseMakingNotFoundError(f"Operator or endpoint not accessible: {target_operator_id!r}")
-    for endpoint in (from_id, to_id):
+    resolved_from: str | None = None
+    resolved_to: str | None = None
+    for idx, endpoint in enumerate((from_id, to_id)):
         if not endpoint:
             continue
         resolved_ep = _ro_resolve_entity(g, endpoint)
         canonical_ep = (_entity_id_of(resolved_ep[1]) or endpoint) if resolved_ep else endpoint
         if not resolved_ep or not _admit_node(visibility, canonical_ep):
             raise SenseMakingNotFoundError(f"Endpoint not accessible: {endpoint!r}")
+        if idx == 0:
+            resolved_from = canonical_ep
+        else:
+            resolved_to = canonical_ep
 
     op_rows = g.ro_query(
         "MATCH (op:Point {id: $opid}) "
         "WHERE coalesce(op.is_operator, false) = true "
         "OPTIONAL MATCH (src)-[:INPUT {idx:0}]->(op)-[r]->(dst) "
-        "WHERE r.idx >= 1 AND src <> dst "
-        "RETURN op.id, op.op_type, coalesce(src.id, src.eventId, src.url) AS sid, labels(src), properties(src), "
+        "WHERE r.idx >= 1 "
+        "RETURN op.id, op.op_type, op.direction, coalesce(op.label, ''), coalesce(src.id, src.eventId, src.url) AS sid, labels(src), properties(src), "
         "       coalesce(dst.id, dst.eventId, dst.url) AS did, labels(dst), properties(dst)",
         params={"opid": target_operator_id},
     ).result_set
@@ -367,11 +378,42 @@ def _edge_mitigation_candidates(
         raise SenseMakingNotFoundError(f"Operator not found: {target_operator_id!r}")
 
     for row in op_rows:
-        if row and len(row) > 2 and row[2] and not _admit_node(visibility, row[2]):
-            raise SenseMakingNotFoundError(f"Endpoint not accessible: {row[2]!r}")
-        if row and len(row) > 5 and row[5] and not _admit_node(visibility, row[5]):
-            raise SenseMakingNotFoundError(f"Endpoint not accessible: {row[5]!r}")
-    _opid, op_type, sid, slbls, sprops, did, dlbls, dprops = op_rows[0]
+        if row and len(row) > 4 and row[4] and not _admit_node(visibility, row[4]):
+            raise SenseMakingNotFoundError(f"Endpoint not accessible: {row[4]!r}")
+        if row and len(row) > 7 and row[7] and not _admit_node(visibility, row[7]):
+            raise SenseMakingNotFoundError(f"Endpoint not accessible: {row[7]!r}")
+    connected_rows = [r for r in op_rows if r and r[4] and r[7]]
+    if resolved_from and resolved_to:
+        matching = [r for r in connected_rows if r[4] == resolved_from and r[7] == resolved_to]
+        if not matching:
+            raise ValueError(
+                f"Operator {target_operator_id!r} does not link source {resolved_from!r} to target {resolved_to!r}."
+            )
+    elif resolved_from:
+        matching = [r for r in connected_rows if r[4] == resolved_from]
+        if not matching:
+            raise ValueError(
+                f"Operator {target_operator_id!r} does not link source {resolved_from!r}."
+            )
+    elif resolved_to:
+        matching = [r for r in connected_rows if r[7] == resolved_to]
+        if not matching:
+            raise ValueError(
+                f"Operator {target_operator_id!r} does not link target {resolved_to!r}."
+            )
+    else:
+        matching = op_rows
+    _opid, op_type, op_dir, op_label, sid, slbls, sprops, did, dlbls, dprops = matching[0]
+    if not any(direction_flows(op_dir)):
+        raise ValueError(
+            f"Operator {target_operator_id!r} has neutral direction '-' and does not propagate confidence; it cannot be mitigated."
+        )
+    op_label_text = str(op_label or "")
+    op_decl_dir = _label_direction(op_label_text)
+    if op_decl_dir is not None and not any(direction_flows(op_decl_dir)):
+        raise ValueError(
+            f"Operator {target_operator_id!r} carries neutral predicate {op_label_text!r} and cannot be mitigated."
+        )
 
     x_title = (
         _project_node(dict(sprops or {}), list(slbls or []), registry=registry)["title"]
@@ -384,8 +426,13 @@ def _edge_mitigation_candidates(
         else str(to_id or "target")
     )
 
-    mits = _mitigations_for_operators(g, [target_operator_id], visibility=visibility).get(
-        target_operator_id, []
+    # Match sense_making_routes.py `count(ro) == 1` across self-support and duplicate targets.
+    mits = (
+        _mitigations_for_operators(g, [target_operator_id], visibility=visibility).get(
+            target_operator_id, []
+        )
+        if len(op_rows) <= 1
+        else []
     )
     active_mit = mits[0] if mits else None
     prompt = (

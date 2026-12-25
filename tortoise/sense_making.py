@@ -2480,6 +2480,20 @@ def focus_bar_options(
     }
 
 
+def _direct_edge_stored_label(raw_label: Any, mechanism: str | None) -> str | None:
+    """Preserve stored direct-edge `r.label` separately from `predicate`.
+
+    Returns the stored label verbatim when present, `""` for unlabelled
+    epistemic direct edges (distinguishing absent labels from literal
+    `'IMPL'`/`'NAND'`/`'coherence'` labels), and `None` otherwise.
+    """
+    if raw_label is not None:
+        return str(raw_label)
+    if mechanism in ("IMPL", "NAND", "coherence"):
+        return ""
+    return None
+
+
 def list_sense_making_goals(
     sdk: Any,
     *,
@@ -2589,7 +2603,7 @@ def list_sense_making_goals(
             "AND a <> b "
             "RETURN coalesce(a.id, a.eventId) AS aid, coalesce(b.id, b.eventId) AS bid, "
             "       type(r) AS mech, coalesce(r.label, type(r)) AS pred, "
-            "       coalesce(r.direction, '->') AS dir"
+            "       r.label AS raw_label, coalesce(r.direction, '->') AS dir"
         )
         dir_rows = g.ro_query(
             _indexed_unwind_query(
@@ -2598,7 +2612,7 @@ def list_sense_making_goals(
             ),
             params={"gids": gids},
         ).result_set
-        for aid, bid, mech, pred, direction in dir_rows:
+        for aid, bid, mech, pred, raw_label, direction in dir_rows:
             if not aid or not bid or aid == bid or not _admit_edge(visibility, aid, bid):
                 continue
             if pred in ("measuredBy", "hasTarget", "consideredIn", "selectedIn") or pred in _SKOS_EXCLUDED_RELS or direction == "-":
@@ -2610,6 +2624,7 @@ def list_sense_making_goals(
                 "edge_kind": "direct",
                 "mechanism": mech,
                 "predicate": pred,
+                "label": _direct_edge_stored_label(raw_label, mech),
                 "direction": direction,
             })
 
@@ -2630,7 +2645,7 @@ def list_sense_making_goals(
                 mitigations=mits,
                 predicate=rec["predicate"],
             )
-            goal_edges.append({
+            goal_edge = {
                 "id": rec["operator_id"] or f"{rec['from_id']}::{rec['predicate']}::{rec['to_id']}",
                 "from_id": rec["from_id"],
                 "to_id": rec["to_id"],
@@ -2649,7 +2664,10 @@ def list_sense_making_goals(
                 "mitigations": mits,
                 "signal_label": sig_label,
                 "signal_weight": w_score,
-            })
+            }
+            if rec.get("label") is not None:
+                goal_edge["label"] = rec["label"]
+            goal_edges.append(goal_edge)
 
     # `truncated` tells the client that `edges` only span the capped slice, so an
     # edge-less goal cannot be reported as unplaced (the UI's Standalone tray).
@@ -3290,13 +3308,14 @@ def _cascade_children_step(
         "AND NOT c:Concept AND NOT c:ConceptScheme AND NOT c:Tag AND NOT c:GraphEvent "
         "RETURN coalesce(c.id, c.eventId, c.url) AS cid, labels(c), "
         f"{child_map} AS props, "
-        "       type(r) AS rtype, coalesce(r.label, type(r)) AS pred, r.direction AS dir, id(c) AS c_gid"
+        "       type(r) AS rtype, coalesce(r.label, type(r)) AS pred, "
+        "       r.label AS raw_label, r.direction AS dir, id(c) AS c_gid"
     )
     dir_in_rows = g.ro_query(
         _anchored_bodies("p", "pid", [dir_in_body], parent_anchor, gid_param="_parent_gid", lookup_param=parent_lookup_param),
         params=parent_params,
     ).result_set
-    for cid, clbls, cprops, rtype, pred, direction, c_gid in dir_in_rows:
+    for cid, clbls, cprops, rtype, pred, raw_label, direction, c_gid in dir_in_rows:
         if not cid or cid == parent_id or not _admit_node(visibility, cid):
             continue
         if pred in ("measuredBy", "hasTarget", "consideredIn", "selectedIn"):
@@ -3305,6 +3324,7 @@ def _cascade_children_step(
             continue
         if pred not in structural_in:
             continue
+        mech = rtype if rtype in ("IMPL", "NAND") else pred
         raw_edges.append({
             "child_id": cid,
             "child_gid": int(c_gid) if c_gid is not None else None,
@@ -3314,8 +3334,9 @@ def _cascade_children_step(
             "to_id": parent_id,
             "edge_kind": "direct",
             "operator_id": None,
-            "mechanism": rtype if rtype in ("IMPL", "NAND") else pred,
+            "mechanism": mech,
             "predicate": pred,
+            "label": _direct_edge_stored_label(raw_label, mech),
             "direction": direction or "->",
         })
 
@@ -3328,13 +3349,14 @@ def _cascade_children_step(
         "AND NOT c:Concept AND NOT c:ConceptScheme AND NOT c:Tag AND NOT c:GraphEvent "
         "RETURN coalesce(c.id, c.eventId, c.url) AS cid, labels(c), "
         f"{child_map} AS props, "
-        "       type(r) AS rtype, coalesce(r.label, type(r)) AS pred, r.direction AS dir, id(c) AS c_gid"
+        "       type(r) AS rtype, coalesce(r.label, type(r)) AS pred, "
+        "       r.label AS raw_label, r.direction AS dir, id(c) AS c_gid"
     )
     dir_out_rows = g.ro_query(
         _anchored_bodies("p", "pid", [dir_out_body], parent_anchor, gid_param="_parent_gid", lookup_param=parent_lookup_param),
         params=parent_params,
     ).result_set
-    for cid, clbls, cprops, rtype, pred, direction, c_gid in dir_out_rows:
+    for cid, clbls, cprops, rtype, pred, raw_label, direction, c_gid in dir_out_rows:
         if not cid or cid == parent_id or not _admit_node(visibility, cid):
             continue
         if rtype == "INPUT":
@@ -3354,6 +3376,7 @@ def _cascade_children_step(
             "operator_id": None,
             "mechanism": pred,
             "predicate": pred,
+            "label": _direct_edge_stored_label(raw_label, pred),
             "direction": direction or "->",
         })
 
@@ -3875,7 +3898,7 @@ def goal_cascade_projection(
             ekey = (step["from_id"], step["to_id"], step["predicate"], step["operator_id"])
             if ekey not in seen_edge_keys:
                 seen_edge_keys.add(ekey)
-                edges.append({
+                cascade_edge = {
                     "id": step["operator_id"] or f"{step['from_id']}::{step['predicate']}::{step['to_id']}",
                     "from_id": step["from_id"],
                     "to_id": step["to_id"],
@@ -3888,7 +3911,10 @@ def goal_cascade_projection(
                     "mitigations": step["mitigations"],
                     "signal_label": sig_label,
                     "signal_weight": w_score,
-                })
+                }
+                if step.get("label") is not None:
+                    cascade_edge["label"] = step["label"]
+                edges.append(cascade_edge)
             if cid not in nodes_by_id:
                 cnode["tier"] = cur_depth + 1
                 cnode["child_count"] = 0
@@ -4502,7 +4528,7 @@ def decision_argument_graph(
             "       coalesce(dst.id, dst.eventId, dst.url) AS did, labels(dst), "
             f"{dst_map} AS tprops, "
             "       type(r) AS mech, coalesce(r.label, type(r)) AS pred, "
-            "coalesce(r.direction, '->') AS dir"
+            "       r.label AS raw_label, coalesce(r.direction, '->') AS dir"
         )
         dir_rows = g.ro_query(
             _indexed_unwind_query(
@@ -4518,7 +4544,7 @@ def decision_argument_graph(
             ),
             params={"ids": hop_frontier},
         ).result_set
-        for sid, slbls, sprops, tid, tlbls, tprops, mech, pred, direction in dir_rows:
+        for sid, slbls, sprops, tid, tlbls, tprops, mech, pred, raw_label, direction in dir_rows:
             if not _admit_edge(visibility, sid, tid) or direction == "-":
                 continue
             if is_operator_node(dict(sprops or {})) or is_operator_node(dict(tprops or {})):
@@ -4535,7 +4561,9 @@ def decision_argument_graph(
                 "to_id": tid, "to_labels": list(tlbls or []), "to_props": dict(tprops or {}),
                 "operator_id": None, "edge_kind": "direct",
                 "edge_class": edge_class,
-                "mechanism": mech, "predicate": pred, "direction": direction,
+                "mechanism": mech, "predicate": pred,
+                "label": _direct_edge_stored_label(raw_label, mech),
+                "direction": direction,
             })
             for nid in (sid, tid):
                 if nid not in visited_hop:
@@ -4636,7 +4664,7 @@ def decision_argument_graph(
                 predicate=rec["predicate"],
             )
         argument_weight = w_score if edge_class == "argument" else 0.0
-        edges.append({
+        dec_edge = {
             "id": rec["operator_id"] or f"{sid}::{rec['predicate']}::{tid}",
             "from_id": sid,
             "to_id": tid,
@@ -4653,7 +4681,10 @@ def decision_argument_graph(
             "mitigations": mits,
             "signal_label": sig_label,
             "signal_weight": argument_weight,
-        })
+        }
+        if rec.get("label") is not None:
+            dec_edge["label"] = rec["label"]
+        edges.append(dec_edge)
 
     # Sources backing options, decision & claims (both outgoing extractedFrom/references and incoming Source->references)
     all_claim_ids = list(dict.fromkeys([resolved_did, *visible_opt_ids, *arg_nodes_by_id.keys()]))
@@ -6097,7 +6128,8 @@ def _collect_model_edges_between(
         f"AND type(r) <> 'INPUT' AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
         "AND a <> b "
         "RETURN fid AS aid, id(b) AS bgid, "
-        "       type(r) AS rtype, coalesce(r.label, type(r)) AS pred, null AS qual, r.direction AS dir"
+        "       type(r) AS rtype, coalesce(r.label, type(r)) AS pred, "
+        "       r.label AS raw_label, null AS qual, r.direction AS dir"
     )
     edge_params: dict[str, Any] = {"gids": gids}
     dir_rows = g.ro_query(
@@ -6109,19 +6141,21 @@ def _collect_model_edges_between(
         ),
         params=edge_params,
     ).result_set
-    for aid, bgid, rtype, pred, qual, direction in dir_rows:
+    for aid, bgid, rtype, pred, raw_label, qual, direction in dir_rows:
         bid = gid_to_id.get(int(bgid)) if bgid is not None else None
         if not aid or not bid or aid == bid or rtype in _NON_MODEL_EDGE_TYPES or pred in _NON_MODEL_EDGE_TYPES:
             continue
         if not _admit_edge(visibility, aid, bid):
             continue
+        mech = rtype if rtype in ("IMPL", "NAND", "coherence") else None
         raw_edges.append({
             "from_id": aid,
             "to_id": bid,
             "operator_id": None,
             "edge_kind": "direct",
-            "mechanism": rtype if rtype in ("IMPL", "NAND", "coherence") else None,
+            "mechanism": mech,
             "predicate": pred,
+            "label": _direct_edge_stored_label(raw_label, mech),
             "qualifier": qual,
             "direction": direction,
         })
@@ -6207,7 +6241,7 @@ def _collect_model_edges_between(
             qualifier=cls["qualifier"],
             direction=cls["direction"],
         )
-        edges.append({
+        model_edge = {
             "id": rec["operator_id"] or f"{rec['from_id']}::{rec['predicate']}::{rec['to_id']}",
             "from_id": rec["from_id"],
             "to_id": rec["to_id"],
@@ -6226,7 +6260,10 @@ def _collect_model_edges_between(
             "signal_label": sig_label,
             "signal_weight": w_score,
             "is_back_edge": cls["is_back_edge"],
-        })
+        }
+        if rec.get("label") is not None:
+            model_edge["label"] = rec["label"]
+        edges.append(model_edge)
     return edges
 
 

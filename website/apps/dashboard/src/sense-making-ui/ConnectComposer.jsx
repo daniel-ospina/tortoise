@@ -271,24 +271,43 @@ export function ConnectComposer({
     e.preventDefault()
     if (!selectedCand || !mitigationReason.trim() || typeof onMitigate !== 'function') return
     const mechanism = targetEdge?.mechanism
-    if (mechanism != null && mechanism !== 'IMPL' && mechanism !== 'NAND') {
-      // `/v1/relations/mitigate` only accepts IMPL|NAND; posting IMPL for a
-      // coherence edge would mint/reuse a second operator on that pair.
+    if (
+      targetEdge?.direction === '-'
+      || (mechanism != null && mechanism !== 'IMPL' && mechanism !== 'NAND' && mechanism !== 'coherence')
+    ) {
       setErrorMsg('This relationship does not support a relevance adjustment.')
       return
     }
+    const resolvedMechanism = mechanism === 'NAND'
+      ? 'NAND'
+      : mechanism === 'coherence'
+        ? 'coherence'
+        : 'IMPL'
     setSubmitBusy(true)
     setErrorMsg('')
     try {
-      await onMitigate({
+      const payload = {
         source_id: targetEdge.from_id,
         target_id: targetEdge.to_id,
-        mechanism: mechanism === 'NAND' ? 'NAND' : 'IMPL',
+        mechanism: resolvedMechanism,
         reason: mitigationReason.trim(),
         charge: selectedCand.charge || 'decrease',
         magnitude: selectedCand.magnitude || 'moderate',
         credibility: credibility || undefined,
-      })
+      }
+      if (targetEdge?.operator_id) {
+        payload.operator_id = targetEdge.operator_id
+        if (targetEdge?.label != null) {
+          payload.label = targetEdge.label
+        }
+      } else if (targetEdge?.label != null) {
+        payload.label = targetEdge.label
+      } else if (targetEdge?.predicate != null) {
+        payload.label = ['IMPL', 'NAND', 'coherence'].includes(targetEdge.predicate)
+          ? ''
+          : targetEdge.predicate
+      }
+      await onMitigate(payload)
       onClose?.()
     } catch (err) {
       setErrorMsg(err?.message || 'Could not save relevance adjustment.')

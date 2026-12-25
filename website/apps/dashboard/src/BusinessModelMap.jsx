@@ -7,7 +7,6 @@ import {
   driftHeadlineForSystem,
   familyLabelForKey,
   formatLastSyncedAgo,
-  isEpistemicEdge,
   isMitigableEdge,
   layerLabelForKey,
   layoutEntityNeighborhood,
@@ -859,7 +858,6 @@ export function BusinessModelMap({
     const canAdjust =
       viewType !== 'blueprint' &&
       canWrite &&
-      isEpistemicEdge(edge) &&
       isMitigableEdge(edge) &&
       typeof onMitigateEdge === 'function'
 

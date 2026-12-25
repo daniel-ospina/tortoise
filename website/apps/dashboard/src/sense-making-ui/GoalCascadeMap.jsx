@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { SpatialCanvas } from './SpatialCanvas.jsx'
-import { isEpistemicEdge, isMitigableEdge } from './SpatialEdges.jsx'
+import { isMitigableEdge } from './SpatialEdges.jsx'
 import {
   computeLineage,
   layoutGoalCascade,
@@ -965,7 +965,7 @@ export function GoalCascadeMap({
     const label = displayPredicateLabel(edge)
     const isRelated = Boolean(edge.isRelated || edge.predicate === 'related')
     const mitigations = Array.isArray(edge.mitigations) ? edge.mitigations : []
-    const canAdjust = canWrite && isEpistemicEdge(edge) && isMitigableEdge(edge) && typeof onMitigateEdge === 'function'
+    const canAdjust = canWrite && isMitigableEdge(edge) && typeof onMitigateEdge === 'function'
     const relTarget = toNode?.id === rootId ? fromNode : toNode
 
     return (

@@ -39,7 +39,12 @@ from .read_stages import mark as _mark_read_stage
 from .read_stages import note_exception as _note_read_exception
 from .relation_candidates import legal_relation_candidates, suggest_relation
 from .relation_guards import canonical_predicate, declared_write_plan
-from .relation_write import _declared_direction_for, _direction_for
+from .relation_write import (
+    _canonical_label_for_direction,
+    _declared_direction_for,
+    _direction_for,
+    _label_direction,
+)
 from .sense_making import (
     PromotionAuthorityPolicy,
     ReadVisibilityPolicy,
@@ -1129,7 +1134,8 @@ class OperatorAdjustRequest(BaseModel):
 class MitigateRelationRequest(BaseModel):
     source_id: str
     target_id: str
-    mechanism: Literal["IMPL", "NAND"] = "IMPL"
+    mechanism: Literal["IMPL", "NAND", "coherence"] = "IMPL"
+    operator_id: str | None = None
     label: str | None = None
     reason: str
     charge: str | None = None
@@ -2910,46 +2916,224 @@ async def post_relations_mitigate(
         source_id, _ = _resolve_admitted_entity(g, visibility, req.source_id, label="Source entity")
         target_id, _ = _resolve_admitted_entity(g, visibility, req.target_id, label="Target entity")
 
-        # 1. Inspect existing direct edge first so we never conjure a phantom `direction='-'` edge
-        active_direct_rows = g.ro_query(
-            f"MATCH (s)-[r:{req.mechanism}]->(t) "
-            "WHERE coalesce(s.id, s.eventId) = $sid AND coalesce(t.id, t.eventId) = $tid "
-            "AND coalesce(s.is_operator, false) = false AND coalesce(t.is_operator, false) = false "
-            "AND coalesce(r.direction, '->') <> '-' "
-            "RETURN r.direction, r.label LIMIT 1",
-            params={"sid": source_id, "tid": target_id},
-        ).result_set
-        if active_direct_rows:
-            orig_dir = sdk._canonical_direction(req.mechanism, active_direct_rows[0][0])
+        def _canonical_mitigate_label(raw: Any) -> str | None:
+            if raw is None:
+                return None
+            text = _canonical_label_for_direction(raw)
+            if text == "":
+                return ""
+            if sdk._is_serves_operator(text, None):
+                return "serves"
+            return text
+
+        from .pack_registry import SEMANTICS_DIRECTIONS, SEMANTICS_MECHANISMS
+
+        def _is_neutral_declared_label(raw: Any) -> bool:
+            decl_dir = _label_direction(raw)
+            return decl_dir is not None and not any(live.direction_flows(decl_dir))
+
+        # 1. Inspect existing direct edge only when the caller is NOT binding to
+        #    an explicit `operator_id`, so explicit IDs never neutralize an
+        #    unrelated direct edge. `coherence` has no bare edge type.
+        if req.operator_id is None and req.mechanism in ("IMPL", "NAND"):
+            active_direct_rows = g.ro_query(
+                f"MATCH (s)-[r:{req.mechanism}]->(t) "
+                "WHERE coalesce(s.id, s.eventId) = $sid AND coalesce(t.id, t.eventId) = $tid "
+                "AND coalesce(s.is_operator, false) = false AND coalesce(t.is_operator, false) = false "
+                "AND coalesce(r.direction, '->') <> '-' "
+                "RETURN r.direction, r.label LIMIT 1",
+                params={"sid": source_id, "tid": target_id},
+            ).result_set
         else:
-            orig_dir = sdk._canonical_direction(req.mechanism, None)
+            active_direct_rows = []
         # The direct edge's own predicate label IS what the read projections key
         # on (`coalesce(op.label, r.label, op.op_type, type(r))`): promoting it
         # without that label turns an `addresses` link into a bare `IMPL`, which
         # the goal cascade then skips — the initiative disappears. Keep the
         # caller's label when given, else the superseded edge's own.
         existing_label = active_direct_rows[0][1] if active_direct_rows else None
-        op_label = req.label if req.label is not None else (str(existing_label) if existing_label else None)
+        existing_label_canon = (
+            _canonical_mitigate_label(existing_label) if existing_label is not None else None
+        )
+        op_label = (
+            _canonical_mitigate_label(req.label)
+            if req.label is not None
+            else existing_label_canon
+        )
+        should_neutralize_direct = bool(active_direct_rows) and (
+            req.label is None or (existing_label_canon or "") == op_label
+        )
 
         # 2. Resolve or mint the carrying operator preserving direction via create_kwargs.
-        # With no explicit label, reuse an existing single-pair operator on the
-        # triple regardless of the label it was filed under (never mint a twin).
-        op_id, reused, err = decide_wiring.resolve_or_create_operator(
-            sdk,
-            sdk._get_proj(),
-            req.mechanism,
-            source_id,
-            target_id,
-            op_label,
-            {},
-            any_label=op_label is None,
-            create_kwargs={"direction": orig_dir},
-            admit_node=_visibility_admitter(visibility),
-        )
+        #    When the caller names `operator_id`, bind directly to that operator after
+        #    verifying visibility, endpoints, mechanism, and (when supplied) label so
+        #    multi-label bridges can never silently mutate the wrong scope. A multi-target
+        #    operator also claims other pairs, so it is not a pair-scoped bridge — fall
+        #    through to the pair-scoped resolve/create path instead of mutating it.
+        explicit_bind = False
+        shared_scope_note: str | None = None
+        stored_dir_fallback: str | None = None
+        if req.operator_id is not None:
+            req_op_id = req.operator_id.strip()
+            if not req_op_id:
+                raise ValueError("operator_id must be non-empty")
+            if not _admit_node(visibility, req_op_id):
+                raise SenseMakingNotFoundError(f"Operator not found: {req_op_id!r}")
+            op_rows = g.ro_query(
+                "MATCH (op:Point {id:$oid}) WHERE coalesce(op.is_operator, false) = true "
+                "RETURN op.op_type, coalesce(op.label, ''), op.direction LIMIT 1",
+                params={"oid": req_op_id},
+            ).result_set
+            if not op_rows:
+                raise SenseMakingNotFoundError(f"Operator not found: {req_op_id!r}")
+            _assert_operator_endpoints_visible(g, visibility, req_op_id)
+            stored_op_type, stored_label, stored_dir = op_rows[0]
+            pair_rows = g.ro_query(
+                "MATCH (s)-[ri:INPUT]->(op:Point {id:$oid})-[ro]->(t) "
+                "WHERE coalesce(s.id, s.eventId) = $sid AND coalesce(t.id, t.eventId) = $tid "
+                "AND ri.idx = 0 AND ro.idx > 0 RETURN count(op)",
+                params={"oid": req_op_id, "sid": source_id, "tid": target_id},
+            ).result_set
+            if not pair_rows or int(pair_rows[0][0]) == 0:
+                raise ValueError(
+                    f"Operator {req_op_id!r} does not link source {source_id!r} to target {target_id!r}."
+                )
+            if stored_op_type != req.mechanism:
+                raise ValueError(
+                    f"Operator {req_op_id!r} has mechanism {stored_op_type!r}, expected {req.mechanism!r}."
+                )
+            if req.label is not None and (stored_label or "") != op_label:
+                raise ValueError(
+                    f"Operator {req_op_id!r} has label {stored_label!r}, expected {op_label!r}."
+                )
+            if not any(live.direction_flows(stored_dir)):
+                raise ValueError(
+                    f"Operator {req_op_id!r} has neutral direction '-' and does not propagate confidence; it cannot be mitigated."
+                )
+            if _is_neutral_declared_label(stored_label) or _is_neutral_declared_label(op_label):
+                raise ValueError(
+                    f"Operator {req_op_id!r} carries neutral predicate {stored_label or op_label!r} and cannot be mitigated."
+                )
+            target_count_rows = g.ro_query(
+                "MATCH (op:Point {id:$oid})-[ro]->() WHERE ro.idx > 0 RETURN count(ro)",
+                params={"oid": req_op_id},
+            ).result_set
+            target_count = int(target_count_rows[0][0]) if target_count_rows else 0
+            if target_count == 1:
+                op_id, reused, err = req_op_id, True, None
+                explicit_bind = True
+            else:
+                shared_scope_note = (
+                    f"Operator {req_op_id!r} connects {target_count} targets and "
+                    "also claims other pairs; a single-pair bridge is used instead."
+                )
+                # Always bind op_label (including "" for unlabelled operators) so
+                # fallthrough never hijacks a labelled single-pair sibling.
+                if op_label is None:
+                    op_label = _canonical_mitigate_label(stored_label)
+                stored_dir_fallback = live.canonical_direction(stored_dir)
+        if not explicit_bind:
+            if req.operator_id is None and req.label is None:
+                all_matches = decide_wiring.find_operators(
+                    sdk._get_proj(), req.mechanism, source_id, target_id, None, any_label=True
+                )
+                if visibility is not None and any(
+                    not _admit_node(visibility, row.get("id")) for row in all_matches
+                ):
+                    raise SenseMakingNotFoundError("Operator not accessible")
+                single_matches = decide_wiring.single_pair(all_matches)
+                distinct_labels = {r["label"] for r in single_matches}
+                if active_direct_rows:
+                    distinct_labels.add(existing_label_canon or "")
+                if len(distinct_labels) > 1:
+                    raise ValueError(
+                        "Multiple relationships with distinct labels exist on this pair; "
+                        "pass operator_id or label to disambiguate."
+                    )
+
+            if _is_neutral_declared_label(op_label):
+                raise ValueError(
+                    f"Relationship {op_label!r} has neutral direction '-' and does not propagate confidence; it cannot be mitigated."
+                )
+
+            # Never pass `sdk._canonical_direction("coherence", None)` in `create_kwargs`
+            # unconditionally: only supply canonical direction/semantics when `op_label`
+            # declares them so existing `->` / `<-` coherence operators stay intact with
+            # no spurious direction warning.
+            if req.mechanism == "coherence":
+                if op_label:
+                    coh_sem = op_label if SEMANTICS_MECHANISMS.get(op_label) == "coherence" else None
+                    coh_dir = _declared_direction_for(op_label) or (
+                        SEMANTICS_DIRECTIONS.get(coh_sem) if coh_sem else None
+                    )
+                    create_kwargs: dict[str, Any] = {}
+                    if coh_sem and (
+                        stored_dir_fallback is None
+                        or stored_dir_fallback == SEMANTICS_DIRECTIONS.get(coh_sem)
+                    ):
+                        # Let sdk._create_operator derive direction from semantics so
+                        # direction_basis records "semantics" (not "explicit").
+                        create_kwargs["semantics"] = coh_sem
+                    elif stored_dir_fallback:
+                        create_kwargs["direction"] = stored_dir_fallback
+                    elif coh_dir:
+                        create_kwargs["direction"] = coh_dir
+                else:
+                    create_kwargs = (
+                        {"direction": stored_dir_fallback} if stored_dir_fallback else {}
+                    )
+            else:
+                raw_orig_dir = (
+                    active_direct_rows[0][0] if should_neutralize_direct else stored_dir_fallback
+                )
+                orig_dir = sdk._canonical_direction(
+                    req.mechanism,
+                    live.canonical_direction(raw_orig_dir),
+                )
+                create_kwargs = {"direction": orig_dir}
+
+            requested_dir = create_kwargs.get("direction")
+            if requested_dir is not None and not any(live.direction_flows(requested_dir)):
+                raise ValueError(
+                    f"Relationship {op_label!r} has neutral direction '-' and does not propagate confidence; it cannot be mitigated."
+                )
+
+            # With no explicit label, reuse the unique single-pair operator on the
+            # triple regardless of the label it was filed under (never mint a twin).
+            op_id, reused, err = decide_wiring.resolve_or_create_operator(
+                sdk,
+                sdk._get_proj(),
+                req.mechanism,
+                source_id,
+                target_id,
+                op_label,
+                {},
+                any_label=op_label is None,
+                create_kwargs=create_kwargs,
+                admit_node=_visibility_admitter(visibility),
+            )
+            if shared_scope_note:
+                err = f"{err} {shared_scope_note}" if err else shared_scope_note
         if not op_id:
             raise ValueError(err or "Could not resolve or create carrying operator")
         if reused and not _admit_node(visibility, op_id):
             raise SenseMakingNotFoundError("Operator not accessible")
+        if not explicit_bind:
+            resolved_rows = g.ro_query(
+                "MATCH (op:Point {id:$oid}) RETURN op.direction, coalesce(op.label, '') LIMIT 1",
+                params={"oid": op_id},
+            ).result_set
+            resolved_dir = resolved_rows[0][0] if resolved_rows else None
+            resolved_label = resolved_rows[0][1] if resolved_rows else ""
+            if not any(live.direction_flows(resolved_dir)) or _is_neutral_declared_label(resolved_label):
+                if not reused:
+                    try:
+                        sdk.delete_knowledge(op_id)
+                    except Exception:
+                        logger.warning("failed to roll back newly minted neutral operator %s", op_id)
+                raise ValueError(
+                    f"Operator {op_id!r} has neutral direction '-' or neutral predicate {resolved_label!r} and cannot be mitigated."
+                )
         mit_kw: dict[str, Any] = {}
         if req.charge is not None:
             mit_kw["charge"] = req.charge
@@ -2984,8 +3168,9 @@ async def post_relations_mitigate(
             if not had_mitigation and mit_id:
                 new_node_ids.append(str(mit_id))
             # 3. Only after operator + mitigation succeed neutralize the superseded
-            #    direct edge — a refused mitigation must not destroy the original edge.
-            if active_direct_rows:
+            #    direct edge — a refused mitigation or explicit operator_id /
+            #    mismatched label must not destroy an unrelated direct edge.
+            if should_neutralize_direct:
                 _link_with_visibility(sdk, visibility, req.mechanism, source_id, target_id, operator=False, direction="-")
         except Exception:
             for nid in reversed(new_node_ids):
