@@ -12181,3 +12181,21 @@ test("#17320 resolveConfig binds config-file org even without .tortoise.json", (
 });
 
 
+
+test("#17320 org upgrade preserves a frozen non-null graph", () => {
+  const dir = tmpSpool();
+  const fp = keyFingerprint("tt_test");
+  const first = writeSpoolEntry(dir, {
+    ...snapshot("sess-graph-upgrade", [{ role: "user", content: "one" }]),
+    destination: { endpoint: "https://h", org_id: null, graph_id: "gA" },
+    credentialFingerprint: fp,
+  });
+  assert.equal(first.written, true);
+  const refused = writeSpoolEntry(dir, {
+    ...snapshot("sess-graph-upgrade", [{ role: "user", content: "two" }]),
+    destination: { endpoint: "https://h", org_id: "orgA", graph_id: "gB" },
+    credentialFingerprint: fp,
+  });
+  assert.equal(refused.written, false);
+  assert.ok(refused.discards.some((d) => d.reason === "destination_mismatch"));
+});

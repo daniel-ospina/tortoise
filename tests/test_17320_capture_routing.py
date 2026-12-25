@@ -1504,3 +1504,20 @@ def test_session_events_drain_leg_holds_destination_less_records_on_routed_proje
         node="/nonexistent/node")
     assert receipt["session_events"]["status"] == "held"
     assert called == []
+
+
+def test_org_upgrade_preserves_frozen_graph(tmp_path):
+    from tortoise.capture_spool import key_fingerprint
+
+    fp = key_fingerprint("k")
+    first = write_spool_entry(tmp_path, _snapshot(
+        "s-graph", text="one", destination={
+            "endpoint": "https://h.example.test", "org_id": None, "graph_id": G_A},
+        credential_fingerprint=fp))
+    assert first["written"] is True
+    refused = write_spool_entry(tmp_path, _snapshot(
+        "s-graph", text="two", destination={
+            "endpoint": "https://h.example.test", "org_id": ORG_A, "graph_id": G_B},
+        credential_fingerprint=fp))
+    assert refused["written"] is False
+    assert any(d["reason"] == "destination_mismatch" for d in refused["discards"])
