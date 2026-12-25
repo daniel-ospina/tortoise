@@ -2727,11 +2727,6 @@ _OBJ_MOD_STOP_WORDS: frozenset[str] = (
     | {"without", "who", "whom", "whose", "which", "about"}
 )
 _OBJ_NP_BOUNDARIES: frozenset[str] = _OBJ_MOD_STOP_WORDS | _OBJ_ANAPHOR_TAIL_WORDS
-_PARTITIVE_MEASURE_NOUNS: frozenset[str] = frozenset({
-    "form", "forms", "kind", "kinds", "type", "types",
-    "sort", "sorts", "level", "levels", "tier", "tiers",
-    "way", "ways", "means", "mode", "modes", "degree",
-})
 
 
 def _is_governed_obj_ref(toks: Sequence[str], obj_i: int) -> bool:
@@ -2758,7 +2753,10 @@ def _is_governed_obj_ref(toks: Sequence[str], obj_i: int) -> bool:
         while end_i < n and toks[end_i] not in _OBJ_NP_BOUNDARIES:
             end_i += 1
         head_i = end_i - 1
-        while head_i > obj_i and toks[head_i].endswith("ly"):
+        while head_i > obj_i and (
+            toks[head_i].endswith("ly")
+            or (end_i < n and toks[head_i] in _OBJ_ANAPHOR_MOD_PREF)
+        ):
             head_i -= 1
         if head_i > obj_i and toks[head_i] in _GENERIC_PART_NOUNS:
             return True
@@ -2772,37 +2770,23 @@ def _is_governed_obj_ref(toks: Sequence[str], obj_i: int) -> bool:
 
 
 def _governed_support_or_access_obj_ok(toks: Sequence[str], start_i: int) -> bool:
-    """True when ``toks[start_i:]`` is a direct or partitive-measure ``... of`` NP headed by ``support for``/``access to`` + governed obj."""
+    """True when ``toks[start_i:]`` reaches ``support for``/``access to`` + governed obj without crossing a clause or non-``of`` prep boundary.
+
+    Fail-closed structural boundary (Round 43): negated/exclusion verbs followed by
+    ``... support for <obj>`` or ``... access to <obj>`` (without an intervening
+    non-``of`` preposition or clause boundary) conservatively route to Stage-3
+    semantic review rather than attempting lexical measure-noun, determiner, or
+    ``-ing`` participle heuristics. Unrelated objects of ``support for``/``access to``
+    (``dark mode``, ``backups``, ``that warranty``) and non-``of`` preposition
+    barriers (``with``, ``about``, ``on``, ``for``) remain kept.
+    """
     n = len(toks)
     stop = _OBJ_MOD_STOP_WORDS - {"of"}
-    of_idx = -1
-    for k in range(start_i, min(n - 2, start_i + 6)):
+    for k in range(start_i, n - 2):
         tk = toks[k]
         if (tk == "support" and toks[k + 1] == "for") or (tk == "access" and toks[k + 1] == "to"):
-            if of_idx < 0:
-                if k - start_i > 3:
-                    return False
-            elif (
-                of_idx == start_i
-                or toks[of_idx - 1] not in _PARTITIVE_MEASURE_NOUNS
-                or k - of_idx > 3
-            ):
-                return False
             return _is_governed_obj_ref(toks, k + 2)
-        if tk == "of":
-            if of_idx >= 0:
-                break
-            of_idx = k
-            continue
         if tk in stop:
-            break
-        if (
-            of_idx < 0
-            and tk.endswith("ing")
-            and "-" not in tk
-            and k > start_i
-            and toks[start_i] not in ("no", "any", "the")
-        ):
             break
     return False
 
@@ -2821,9 +2805,14 @@ def _preceded_by_require_verb(toks: Sequence[str], idx: int) -> bool:
             return True
         if (
             tk in ("required", "needed")
-            and i > 0
-            and toks[i - 1] in ("we", "i", "they", "it", "never")
-            and not any(t in _EMBEDDED_SUBJECT_AUX for t in toks[:i])
+            and (
+                (i == 0 and i + 1 < idx and toks[1] == "no")
+                or (
+                    i > 0
+                    and toks[i - 1] in ("we", "they", "it", "never")
+                    and not any(t in _EMBEDDED_SUBJECT_AUX for t in toks[:i])
+                )
+            )
         ):
             return True
         if tk in stops:
