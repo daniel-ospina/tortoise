@@ -29,6 +29,7 @@ from tortoise.probabilistic_supersession import (
     corroborate_supersession,
     evaluate_and_record_supersession,
     fetch_node_grounding,
+    make_transition_id,
     restore_superseded_node,
 )
 from tortoise.projection_eviction import _graph_query
@@ -63,7 +64,7 @@ def _attach_source_to_node(
     sid = src.get("id") or (src.get("node") or {}).get("id") or url
     _graph_query(
         sdk._get_proj().g,
-        "MATCH (n) WHERE coalesce(n.id, n.eventId, n.url) = $nid "
+        "MATCH (n) WHERE (n.id = $nid OR n.eventId = $nid OR n.url = $nid) "
         "MATCH (s:Source) WHERE s.id = $sid OR s.url = $url "
         "MERGE (n)-[:references]->(s)",
         {"nid": node_id, "sid": sid, "url": url},
@@ -73,7 +74,7 @@ def _attach_source_to_node(
 
 def _node_row(sdk: TortoiseSDK, node_id: str) -> dict:
     rows = sdk._get_proj().g.ro_query(
-        "MATCH (n) WHERE coalesce(n.id, n.eventId, n.url) = $nid "
+        "MATCH (n) WHERE (n.id = $nid OR n.eventId = $nid OR n.url = $nid) "
         "RETURN labels(n), properties(n) LIMIT 1",
         params={"nid": node_id},
     ).result_set
@@ -298,6 +299,89 @@ def test_decision_event_keyed_by_event_id_has_real_groundedness(sdk):
     )
     assert importance > bare_importance
 
+    # Secondary-key resolution: a node carrying both id and a DIFFERENT eventId
+    # resolves by either key (writer parity), not only coalesce's first value.
+    dual_canonical_id = "event-canonical-dual-1"
+    dual_event_id = "legacy-event-secondary-1"
+    _graph_query(
+        proj.g,
+        "CREATE (e:Event {id: $cid, eventId: $eid, "
+        "  eventKind: 'decision', status: 'live', name: 'Dual-key decision', "
+        "  altitude: 'spine', createdAt: '2025-01-01T00:00:00Z', "
+        "  supersessionLockedIn: true})",
+        {"cid": dual_canonical_id, "eid": dual_event_id},
+    )
+    _attach_source_to_node(
+        sdk, dual_event_id, "https://docs.example.test/dual-1", tier="T1"
+    )
+    _graph_query(
+        proj.g,
+        "MATCH (e:Event {id: $cid}) "
+        "OPTIONAL MATCH (e)-[:references]->(ds:Source) "
+        "REMOVE ds.ingestedAt, ds.createdAt, ds.sourceDate "
+        "WITH e "
+        "CREATE (p:Point {id: 'dual-claim-1', content: 'Supporting claim', status: 'live'}) "
+        "CREATE (s:Source {id: 'dual-claim-src-1', url: 'https://docs.example.test/dual-claim-1', "
+        "  credibilityTier: 'T2', sourceKind: 'document'}) "
+        "CREATE (g:Object {id: 'dual-goal-1', name: 'Dual Key Goal', "
+        "  objectKind: 'core:goal', status: 'live'}) "
+        "CREATE (p)-[:aboutEvent]->(e), (p)-[:references]->(s), (e)-[:addresses]->(g)",
+        {"cid": dual_canonical_id},
+    )
+    dual_g_by_id, locked_by_id = fetch_node_grounding(proj, dual_canonical_id)
+    dual_g_by_eid, locked_by_eid = fetch_node_grounding(proj, dual_event_id)
+    assert locked_by_id is True
+    assert locked_by_eid is True
+    assert dual_g_by_eid == dual_g_by_id
+    assert dual_g_by_eid["goal_links"] >= 1, dual_g_by_eid
+    assert dual_g_by_eid["distinct_sources"] >= 2, dual_g_by_eid
+    assert dual_g_by_eid["distinct_neighbor_kinds"] >= 1, dual_g_by_eid
+    assert dual_g_by_eid["recency_factor"] < 1.0, dual_g_by_eid
+    assert float(dual_g_by_eid.get("score") or 0.0) > 0.0, dual_g_by_eid
+
+    # A :Source sharing the Event's url must not win the meta lookup
+    # (the Event stays locked-in; the Source carries no lock-in flag).
+    shared_url = "https://docs.example.test/shared-url"
+    sdk.register_source(shared_url, "document", title="Shared source")
+    _graph_query(
+        proj.g,
+        "MATCH (e:Event {id:$cid}) SET e.url = $u",
+        {"cid": dual_canonical_id, "u": shared_url},
+    )
+    _by_url, locked_by_url = fetch_node_grounding(proj, shared_url)
+    assert locked_by_url is True
+
+    # Creation order must not let the :Source win the same url lookup.
+    late_url = "https://docs.example.test/shared-url-late"
+    sdk.register_source(late_url, "document", title="Shared source late")
+    _graph_query(
+        proj.g,
+        "CREATE (e:Event {id: 'late-url-event-1', eventId: 'late-url-event-1', "
+        "  eventKind: 'decision', status: 'live', name: 'Late url decision', "
+        "  altitude: 'spine', url: $u, supersessionLockedIn: true})",
+        {"u": late_url},
+    )
+    _late_by_url, locked_late_by_url = fetch_node_grounding(proj, late_url)
+    assert locked_late_by_url is True
+
+    # A legacy url-keyed :Source (id = url) must not win either.
+    legacy_url = "https://docs.example.test/shared-url-legacy"
+    _graph_query(
+        proj.g,
+        "CREATE (s:Source {id: $u, url: $u, credibilityTier: 'T2', "
+        "  sourceKind: 'document'})",
+        {"u": legacy_url},
+    )
+    _graph_query(
+        proj.g,
+        "CREATE (e:Event {id: 'legacy-url-event-1', eventId: 'legacy-url-event-1', "
+        "  eventKind: 'decision', status: 'live', name: 'Legacy url decision', "
+        "  altitude: 'spine', url: $u, supersessionLockedIn: true})",
+        {"u": legacy_url},
+    )
+    _legacy_by_url, locked_legacy_by_url = fetch_node_grounding(proj, legacy_url)
+    assert locked_legacy_by_url is True
+
 
 # ── 3. Decision Event supersession / Lock-In / Restore ───────────────────────
 
@@ -506,6 +590,26 @@ def test_terminal_event_supersession_guards_and_visibility_filtering(sdk):
     assert restored["status"] == "live"
     assert restored.get("supersededBy") is None
 
+    # Restore refuses a record with no supersession state: a called-off or draft
+    # decision keeps its lifecycle word instead of becoming concluded/live.
+    called_off_id = sdk.create_entity(
+        "event", "Called off", eventKind="decision", status="live"
+    )["node"]["id"]
+    sdk.update_knowledge(
+        called_off_id, status="deprecated", endedAt="2025-01-01T00:00:00Z"
+    )
+    with pytest.raises(ValueError, match="no supersession state"):
+        restore_superseded_node(sdk, called_off_id, actor_id="owner")
+    called_off_props = _node_row(sdk, called_off_id)["props"]
+    assert called_off_props["status"] == "deprecated"
+    assert called_off_props["endedAt"] == "2025-01-01T00:00:00Z"
+    draft_id = sdk.create_entity(
+        "event", "Draft decision", eventKind="decision", status="draft"
+    )["node"]["id"]
+    with pytest.raises(ValueError, match="no supersession state"):
+        restore_superseded_node(sdk, draft_id, actor_id="owner")
+    assert _node_row(sdk, draft_id)["props"]["status"] == "draft"
+
     # Downstream neighbours outside the caller's visibility scope are not named.
     work_item_id = sdk.create_entity(
         "object", "Hidden migration", objectKind="core:WorkItem", status="live",
@@ -528,3 +632,322 @@ def test_event_settle_refuses_unlanded_write(sdk, monkeypatch):
         approve_and_lock_in_supersession(
             sdk, old_id, new_id=new_id, actor_id="owner"
         )
+
+
+def test_restore_admits_only_a_superseded_predecessor_under_any_key(sdk):
+    proj = sdk._get_proj()
+    old_id = sdk.create_entity("point", "Old latency budget is 500ms")["node"]["id"]
+    new_id = sdk.create_entity("point", "New latency budget is 200ms")["node"]["id"]
+    sdk.supersede_knowledge(old_id, new_id)
+    # The successor carries supersessionBand/lock-in too; it is not a predecessor.
+    with pytest.raises(ValueError, match="no supersession state"):
+        restore_superseded_node(sdk, new_id)
+
+    # A predecessor left live by a lost Band-1 challenge and later archived must
+    # not be reactivated by restoring it.
+    challenged_id = sdk.create_entity(
+        "object", "Challenged goal", objectKind="core:goal"
+    )["node"]["id"]
+    challenger_id = sdk.create_entity(
+        "object", "Challenger goal", objectKind="core:goal"
+    )["node"]["id"]
+    evaluate_and_record_supersession(
+        sdk, challenged_id, challenger_id, label="Object",
+        extra_sources=[{"id": "chat-mention-1", "sourceKind": "agentSession"}],
+    )
+    _graph_query(
+        proj.g,
+        "MATCH (n:Object {id:$nid}) SET n.status = 'archived'",
+        {"nid": challenged_id},
+    )
+    with pytest.raises(ValueError, match="no supersession state"):
+        restore_superseded_node(sdk, challenged_id)
+    assert _node_row(sdk, challenged_id)["props"]["status"] == "archived"
+
+    # A genuinely superseded predecessor retired to 'archived' keeps that word.
+    retired_id = sdk.create_entity("point", "Retired predecessor")["node"]["id"]
+    retired_new = sdk.create_entity("point", "Retiring successor")["node"]["id"]
+    sdk.supersede_knowledge(retired_id, retired_new)
+    _graph_query(
+        proj.g,
+        "MATCH (n:Point {id:$nid}) SET n.status = 'archived'",
+        {"nid": retired_id},
+    )
+    with pytest.raises(ValueError, match="no supersession state"):
+        restore_superseded_node(sdk, retired_id)
+    assert _node_row(sdk, retired_id)["props"]["status"] == "archived"
+
+    # A url alias resolves to the canonical node and performs the real write.
+    alias_old = sdk.create_entity(
+        "point", "Aliased predecessor", url="https://ex.test/alias-old"
+    )["node"]["id"]
+    alias_new = sdk.create_entity("point", "Aliased successor")["node"]["id"]
+    sdk.supersede_knowledge(alias_old, alias_new)
+    restored = restore_superseded_node(sdk, "https://ex.test/alias-old")
+    assert restored["status"] == "live"
+    assert _node_row(sdk, alias_old)["props"]["status"] == "live"
+
+    # Invalidation (outdated + CORRECTS, status still live) is not a supersession.
+    inv_a = sdk.create_entity("point", "Invalidated claim")["node"]["id"]
+    inv_b = sdk.create_entity("point", "Corrected claim")["node"]["id"]
+    sdk.update_knowledge(
+        inv_a, invalid_at="2025-01-01T00:00:00Z", corrected_by_id=inv_b
+    )
+    with pytest.raises(ValueError, match="no supersession state"):
+        restore_superseded_node(sdk, inv_a)
+    assert proj.g.ro_query(
+        "MATCH (:Point)-[r:CORRECTS]->(p:Point {id:$i}) RETURN count(r)",
+        params={"i": inv_a},
+    ).result_set == [[1]]
+
+    # A dual-key successor addressed by its secondary key is still stamped.
+    dual_old = _seed_established_decision_event(sdk, "Adopt Dual Old")
+    dual_new = sdk.create_entity(
+        "event", "Adopt Dual New", eventKind="decision", status="live"
+    )["node"]["id"]
+    _graph_query(
+        proj.g,
+        "MATCH (e:Event {id:$id}) SET e.eventId = 'ev-new-legacy-1'",
+        {"id": dual_new},
+    )
+    approve_and_lock_in_supersession(
+        sdk, make_transition_id(dual_old, "ev-new-legacy-1"), actor_id="u1"
+    )
+    dual_new_props = _node_row(sdk, dual_new)["props"]
+    assert dual_new_props.get("supersessionLockedIn") is True
+    assert dual_new_props.get("supersessionBand") == BAND_SETTLED
+
+    # Two distinct nodes may share a url; a shared lookup key is not identity.
+    shared_a = sdk.create_entity(
+        "point", "Shared url A", url="https://ex.test/shared"
+    )["node"]["id"]
+    shared_b = sdk.create_entity(
+        "point", "Shared url B", url="https://ex.test/shared"
+    )["node"]["id"]
+    sdk.supersede_knowledge(shared_a, shared_b)
+    assert _node_row(sdk, shared_a)["props"]["status"] == "superseded"
+
+    # A stale transition id must not redirect the restore to another successor.
+    with pytest.raises(ValueError, match="does not match the current candidate"):
+        restore_superseded_node(sdk, make_transition_id(retired_id, shared_b))
+
+    # A shared url does not amalgamate two distinct nodes' grounding.
+    _attach_source_to_node(
+        sdk, shared_a, "https://docs.example.test/shared-a-src", tier="T1"
+    )
+    _attach_source_to_node(
+        sdk, shared_b, "https://docs.example.test/shared-b-src", tier="T1"
+    )
+    g_a, _ = fetch_node_grounding(proj, shared_a)
+    g_b, _ = fetch_node_grounding(proj, shared_b)
+    assert g_a["distinct_sources"] == g_b["distinct_sources"] == 1
+
+
+    # A stale transition id cannot direct an approve at a different successor.
+    stale_old = sdk.create_entity(
+        "object", "Stale approve old", objectKind="core:goal"
+    )["node"]["id"]
+    stale_cand = sdk.create_entity(
+        "object", "Stale approve candidate", objectKind="core:goal"
+    )["node"]["id"]
+    stale_other = sdk.create_entity(
+        "object", "Stale approve other", objectKind="core:goal"
+    )["node"]["id"]
+    for idx in range(1, 4):
+        _attach_source_to_node(
+            sdk, stale_old, f"https://docs.example.test/stale-{idx}", tier="T1"
+        )
+    should_settle, _ = evaluate_and_record_supersession(
+        sdk, stale_old, stale_cand, label="Object",
+        extra_sources=[{"id": "stale-chal-1", "sourceKind": "agentSession"}],
+    )
+    assert should_settle is False
+    with pytest.raises(ValueError, match="does not match the current candidate"):
+        approve_and_lock_in_supersession(
+            sdk, make_transition_id(stale_old, stale_other), actor_id="u1"
+        )
+
+
+def test_approve_refuses_already_superseded_and_invalidated_targets(sdk):
+    a = sdk.create_entity("object", "Approve A", objectKind="core:goal")["node"]["id"]
+    b = sdk.create_entity("object", "Approve B", objectKind="core:goal")["node"]["id"]
+    c = sdk.create_entity("object", "Approve C", objectKind="core:goal")["node"]["id"]
+    approve_and_lock_in_supersession(sdk, a, new_id=b, actor_id="u1")
+    with pytest.raises(ValueError, match="already terminal"):
+        approve_and_lock_in_supersession(sdk, a, new_id=c, actor_id="u1")
+    assert _node_row(sdk, a)["props"].get("supersededBy") == "Approve B"
+    other_props = _node_row(sdk, c)["props"]
+    assert other_props.get("supersessionTargetId") is None
+    assert not other_props.get("supersessionLockedIn")
+
+    # A Point's `outdated` marker (invalidation) is not supersession state.
+    p = sdk.create_entity("point", "Invalidated target")["node"]["id"]
+    b2 = sdk.create_entity("point", "Corrector")["node"]["id"]
+    c2 = sdk.create_entity("point", "Challenger")["node"]["id"]
+    sdk.update_knowledge(p, invalid_at="2025-01-01T00:00:00Z", corrected_by_id=b2)
+    for idx in range(1, 4):
+        _attach_source_to_node(
+            sdk, p, f"https://docs.example.test/inv-{idx}", tier="T1"
+        )
+    should_settle, _ = evaluate_and_record_supersession(
+        sdk, p, c2, label="Point",
+        extra_sources=[{"id": "inv-chal-1", "sourceKind": "agentSession"}],
+    )
+    assert should_settle is False
+    with pytest.raises(ValueError, match="already terminal"):
+        approve_and_lock_in_supersession(sdk, p, new_id=c2, actor_id="u1")
+    p_props = _node_row(sdk, p)["props"]
+    assert p_props.get("supersessionBand") != BAND_SETTLED
+    assert not p_props.get("supersessionLockedIn")
+
+
+def test_batch_grounding_keeps_neighbour_sharing_a_lookup_key(sdk):
+    from tortoise.sense_making import _batch_compute_spine_grounding
+
+    proj = sdk._get_proj()
+    anchor = sdk.create_entity(
+        "object", "Anchor goal", objectKind="core:goal", status="live"
+    )["node"]["id"]
+    _graph_query(
+        proj.g,
+        "MATCH (o:Object {id:$a}) "
+        "CREATE (p:Point {eventId: $a, content: 'neighbour', status: 'live'}) "
+        "CREATE (o)-[:related]->(p)",
+        {"a": anchor},
+    )
+    grounding, _ = fetch_node_grounding(proj, anchor)
+    batch = _batch_compute_spine_grounding(
+        proj.g,
+        [{
+            "id": anchor,
+            "layer": "Object",
+            "raw_props": {
+                "id": anchor,
+                "status": "live",
+                "createdAt": "2026-01-01T00:00:00Z",
+                "updatedAt": "2026-01-02T00:00:00Z",
+            },
+        }],
+    )
+    kinds = batch[anchor][0]["distinct_neighbor_kinds"]
+    assert kinds == grounding["distinct_neighbor_kinds"] == 1
+
+
+def test_sup_prefixed_id_source_grounding_and_corroborate_guard(sdk):
+    from tortoise.probabilistic_supersession import resolve_transition_target
+
+    proj = sdk._get_proj()
+    # A canonical id that looks like a transition id resolves as the node itself.
+    _graph_query(
+        proj.g,
+        "CREATE (s:Object {id:'sup__alpha-node__beta-node', name:'Sup Prefixed', "
+        "objectKind:'core:goal', status:'live', supersessionCandidateId:'beta-node'})",
+    )
+    _graph_query(
+        proj.g,
+        "CREATE (b:Object {id:'beta-node', name:'Beta', objectKind:'core:goal', status:'live'})",
+    )
+    resolved = resolve_transition_target(proj, "sup__alpha-node__beta-node")
+    assert resolved.old_id == "sup__alpha-node__beta-node"
+    assert resolved.new_id == "beta-node"
+    # A literal id shaped like a v2 transition also resolves to itself.
+    _graph_query(
+        proj.g,
+        "CREATE (l:Point {id:'sup2.YQ.Yg', content:'literal', status:'live'})",
+    )
+    literal = resolve_transition_target(proj, "sup2.YQ.Yg")
+    assert literal.old_id == "sup2.YQ.Yg"
+
+    # A :Source document still resolves its grounding (parity with batch).
+    _graph_query(
+        proj.g,
+        "CREATE (s:Source {id:'doc-1', url:'https://docs.example.test/doc-1', "
+        "credibilityTier:'T1', sourceKind:'document'})",
+    )
+    _graph_query(
+        proj.g,
+        "MATCH (s:Source {id:'doc-1'}) "
+        "CREATE (p:Point {id:'doc-claim-1', content:'claim', status:'live'}) "
+        "CREATE (p)-[:references]->(s)",
+    )
+    source_grounding, _ = fetch_node_grounding(proj, "doc-1")
+    assert source_grounding["distinct_neighbor_kinds"] >= 1
+
+    # A :Source created first must not win a url tie against an epistemic node.
+    shared_url = "https://docs.example.test/order-url"
+    sdk.register_source(shared_url, "document", title="Early source")
+    _graph_query(
+        proj.g,
+        "CREATE (e:Event {id:'ev-order-1', eventKind:'decision', status:'live', "
+        "name:'Ordered decision', url:$u, supersessionLockedIn:true})",
+        {"u": shared_url},
+    )
+    _order_grounding, order_locked = fetch_node_grounding(proj, shared_url)
+    assert order_locked is True
+
+    # A URL-only :Source (no id) must not outrank an epistemic node sharing the url.
+    url_only = "https://docs.example.test/url-only-order"
+    _graph_query(
+        proj.g,
+        "CREATE (s:Source {url:$u, sourceKind:'document', credibilityTier:'T1'}) "
+        "CREATE (e:Event {id:'ev-order-2', eventKind:'decision', status:'live', "
+        "name:'Ordered URL only', url:$u, supersessionLockedIn:true})",
+        {"u": url_only},
+    )
+    _url_only_grounding, url_only_locked = fetch_node_grounding(proj, url_only)
+    assert url_only_locked is True
+
+    # A superseded predecessor's recorded successor lineage cannot be rewritten.
+    a = sdk.create_entity("object", "Corrob A", objectKind="core:goal")["node"]["id"]
+    b = sdk.create_entity("object", "Corrob B", objectKind="core:goal")["node"]["id"]
+    c = sdk.create_entity("object", "Corrob C", objectKind="core:goal")["node"]["id"]
+    approve_and_lock_in_supersession(sdk, a, new_id=b, actor_id="u1")
+    with pytest.raises(ValueError, match="already terminal"):
+        corroborate_supersession(sdk, a, c, verifications=1)
+    assert _node_row(sdk, a)["props"].get("supersessionCandidateId") == b
+
+
+def test_visible_state_does_not_treat_inbound_lock_as_outgoing_approval(sdk):
+    from tortoise.probabilistic_supersession import read_visible_supersession_state
+
+    proj = sdk._get_proj()
+    a = sdk.create_entity("point", "Vis A")["node"]["id"]
+    b = sdk.create_entity("point", "Vis B")["node"]["id"]
+    c = sdk.create_entity("point", "Vis C")["node"]["id"]
+    for idx in range(1, 4):
+        _attach_source_to_node(
+            sdk, b, f"https://docs.example.test/vis-{idx}", tier="T1"
+        )
+    should_settle, _ = evaluate_and_record_supersession(
+        sdk, b, c, label="Point",
+        extra_sources=[{"id": "secret-src", "sourceKind": "agentSession"}],
+    )
+    assert should_settle is False
+    approve_and_lock_in_supersession(sdk, a, new_id=b, actor_id="u")
+    b_props = _node_row(sdk, b)["props"]
+
+    class _Vis:
+        allowed_ids = frozenset({b, c})
+
+        def allows_node(self, nid):
+            return nid in self.allowed_ids
+
+    state = read_visible_supersession_state(proj, b_props, visibility=_Vis())
+    assert state is None or (state["band"] != BAND_SETTLED and not state["locked_in"])
+
+
+def test_cache_keeps_direct_messages_from_points_with_measurement_display_labels(sdk):
+    source = sdk.create_entity("point", "Ordinary source")["node"]["id"]
+    target = sdk.create_entity("point", "Ordinary target")["node"]["id"]
+    _graph_query(
+        sdk._get_proj().g,
+        "MATCH (a:Point {id:$a}), (b:Point {id:$b}) "
+        "SET a.label = 'measuredBy' "
+        "CREATE (a)-[:IMPL {msg_alpha: 2.0, msg_beta: 3.0, "
+        "                   back_msg_alpha: 4.0, back_msg_beta: 5.0}]->(b)",
+        {"a": source, "b": target},
+    )
+    ep = sdk._get_ep()
+    ep._load_cache({source, target})
+    assert ep._msg_cache[(source, target, "IMPL")] == (2.0, 3.0)
+    assert ep._back_cache[(source, target, "IMPL")] == (4.0, 5.0)

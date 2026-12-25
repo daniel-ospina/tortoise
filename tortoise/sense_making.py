@@ -7845,7 +7845,7 @@ def _batch_compute_spine_grounding(
             f"UNWIND ${param} AS nid MATCH (n:{label} {{{prop}: nid}}) WITH nid, n "
             "MATCH (n)-[r]-(m) "
             "WHERE coalesce(m.id, m.eventId, m.url) IS NOT NULL "
-            "AND coalesce(m.id, m.eventId, m.url) <> nid "
+            "AND m <> n "
             "AND NOT m:Source AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag "
             "RETURN DISTINCT nid AS nid, coalesce(m.id, m.eventId, m.url) AS mid, "
             "labels(m) AS lbls, m.objectKind AS okind, m.subjectKind AS skind, "

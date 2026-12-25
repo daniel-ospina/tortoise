@@ -996,6 +996,92 @@ describe('Wave 3A BusinessSpineView & HistoryDrawer Contested/Lock-In UI', () =>
     }
   }
 
+  test('keeps the trace slot mounted through hover and selection', () => {
+    const spineData = makeSpineFixture({ canPromote: true })
+    const onSelectCard = vi.fn()
+    const { container, rerender } = render(
+      <BusinessSpineView spineData={spineData} onSelectCard={onSelectCard} />,
+    )
+    const slot = container.querySelector('.sm-spine-trace-bar')
+    const segment = container.querySelector('[data-spine-id="seg-1"]')
+    expect(slot.getAttribute('data-active')).toBe('false')
+    expect(slot.textContent).toBe('')
+    fireEvent.mouseEnter(segment)
+    expect(slot.getAttribute('data-active')).toBe('true')
+    expect(slot.textContent).toContain('Highlighting')
+    fireEvent.click(segment)
+    expect(onSelectCard).toHaveBeenCalled()
+    rerender(<BusinessSpineView spineData={spineData} selectedId="seg-1" onSelectCard={onSelectCard} />)
+    fireEvent.mouseLeave(segment)
+    expect(container.querySelector('.sm-spine-trace-bar')).toBe(slot)
+    expect(slot.getAttribute('data-active')).toBe('true')
+    expect(slot.textContent).toContain('Highlighting')
+    expect(screen.queryByRole('button', { name: 'Clear selection' })).not.toBeNull()
+  })
+
+  test('hovering does not reveal capped column cards or expand collapsed strips', () => {
+    const base = makeSpineFixture({ canPromote: true })
+    const cards = Array.from({ length: 9 }, (_, i) => ({
+      id: `card-${i}`,
+      name: `Card ${i}`,
+      kind_label: 'Segment',
+      column: 'markets_segments',
+      strip: null,
+      grounding: { stage: 'emerging', stage_label: 'Emerging', score: 0.1 },
+      supersession: null,
+      capabilities: { can_write: true, can_promote: true, can_writeback: false },
+      neighbors: i === 0 ? ['card-8', 'strip-card-1'] : [],
+    }))
+    const stripCard = {
+      ...cards[0],
+      id: 'strip-card-1',
+      name: 'Strip card',
+      column: null,
+      strip: 'marketing_positioning',
+      neighbors: [],
+    }
+    const spineData = {
+      ...base,
+      columns: [
+        { id: 'markets_segments', label: 'Markets & Segments', items: cards, total: 9 },
+        ...base.columns.slice(1),
+      ],
+      strips: [
+        { id: 'marketing_positioning', label: 'Marketing & Positioning', items: [stripCard], total: 1 },
+        ...base.strips.slice(1),
+      ],
+      items: [...cards, stripCard],
+    }
+    const { container } = render(<BusinessSpineView spineData={spineData} />)
+    fireEvent.mouseEnter(container.querySelector('[data-spine-id="card-0"]'))
+    expect(container.querySelector('[data-spine-id="card-8"]')).toBeNull()
+    expect(container.querySelector('[data-spine-id="strip-card-1"]')).toBeNull()
+    expect(container.querySelector('.sm-spine-column-more').textContent).toContain('Show 1 more')
+  })
+
+  test('HistoryDrawer hides Restore for a superseded item retired as archived', () => {
+    render(
+      <HistoryDrawer
+        history={{
+          entity: { id: 'p-1', title: 'Archived item', status: 'archived' },
+          capabilities: { can_write: true, can_promote: true, can_writeback: false },
+          supersession: {
+            band: 'settled',
+            old_id: 'p-1',
+            new_id: 'p-2',
+            new_title: 'Successor',
+          },
+          sources: [],
+          revisions: [],
+          readings: [],
+          confidence_history: [],
+        }}
+        onRestoreSupersession={vi.fn()}
+      />,
+    )
+    expect(screen.queryByRole('button', { name: /Restore as active/i })).toBeNull()
+  })
+
   test('renders 4-column matrix, collapsible strips, no binary stage cues, hover trace, and Lock-In / read-only gating', () => {
     const onSelectCard = vi.fn()
     const onApprove = vi.fn()
@@ -1119,6 +1205,25 @@ describe('Wave 3A BusinessSpineView & HistoryDrawer Contested/Lock-In UI', () =>
     expect(restoreBtn.disabled).toBe(false)
     fireEvent.click(restoreBtn)
     expect(onRestore).toHaveBeenCalledWith('prod-1', expect.objectContaining({ id: 'prod-1' }))
+  })
+
+  test('HistoryDrawer does not offer Update review / Restore for terminal items with no supersession', () => {
+    render(
+      <HistoryDrawer
+        history={{
+          entity: { id: 'goal-1', title: 'Retired Goal', status: 'deprecated', is_terminal: true },
+          capabilities: { can_write: true, can_promote: true, can_writeback: false },
+          supersession: null,
+          sources: [],
+          revisions: [],
+          readings: [],
+          confidence_history: [],
+        }}
+        onRestoreSupersession={vi.fn()}
+      />,
+    )
+    expect(screen.queryByLabelText('Update review')).toBeNull()
+    expect(screen.queryByRole('button', { name: /Restore as active/i })).toBeNull()
   })
 
   test('renders column and strip pagination totals (col.total / strip.total) when total > items.length', () => {

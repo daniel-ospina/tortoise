@@ -2947,6 +2947,7 @@ async def post_promote_decision_option(
 
 
 class SupersessionActionRequest(BaseModel):
+    old_id: str | None = Field(default=None, max_length=256)
     new_id: str | None = Field(default=None, max_length=256)
     reason: str | None = Field(default=None, max_length=1000)
     graph_id: str | None = None
@@ -2975,6 +2976,39 @@ def _require_promote_capability(
     return item_caps
 
 
+def _resolve_admitted_supersession_target(
+    proj: Any,
+    visibility: ReadVisibilityPolicy | None,
+    raw_identifier: str,
+    *,
+    explicit_old_id: str | None = None,
+    explicit_new_id: str | None = None,
+):
+    """Resolve and admit a supersession predecessor without leaking hidden canonical IDs."""
+    from .probabilistic_supersession import resolve_transition_target
+
+    try:
+        target = resolve_transition_target(
+            proj,
+            raw_identifier,
+            explicit_old_id=explicit_old_id,
+            explicit_new_id=explicit_new_id,
+        )
+    except ValueError:
+        raise SenseMakingNotFoundError(f"Entity not found: {raw_identifier!r}") from None
+    if not _admit_node(visibility, target.old_id):
+        raise SenseMakingNotFoundError(f"Entity not found: {raw_identifier!r}")
+    try:
+        canonical_old, _ = _resolve_admitted_entity(
+            proj.g, visibility, target.old_id, label="Entity"
+        )
+    except SenseMakingNotFoundError:
+        raise SenseMakingNotFoundError(f"Entity not found: {raw_identifier!r}") from None
+    if canonical_old != target.old_id:
+        raise SenseMakingNotFoundError(f"Entity not found: {raw_identifier!r}")
+    return target
+
+
 @router.post("/sense-making/supersessions/{transition_id}/approve")
 async def post_approve_supersession(
     transition_id: str,
@@ -2993,28 +3027,55 @@ async def post_approve_supersession(
 
     def _do(sdk):
         from .probabilistic_supersession import (
+            _canonical_node_id,
             approve_and_lock_in_supersession,
-            resolve_transition_endpoints,
         )
 
         proj = sdk._get_proj()
-        try:
-            old_id, cand_id, _label = resolve_transition_endpoints(proj, transition_id)
-        except ValueError:
-            raise SenseMakingNotFoundError(f"Entity not found: {transition_id!r}") from None
-        canonical_old, _ = _resolve_admitted_entity(proj.g, visibility, old_id, label="Entity")
-        target_new = (req.new_id if req else None) or cand_id
-        if target_new and not _admit_node(visibility, target_new):
-            raise SenseMakingNotFoundError(f"Entity not found: {transition_id!r}")
-        item_caps = _require_promote_capability(scoped_org, capabilities, canonical_old)
-        res = approve_and_lock_in_supersession(
-            sdk,
+        target = _resolve_admitted_supersession_target(
+            proj,
+            visibility,
             transition_id,
-            new_id=target_new,
-            actor_id=scoped_org.get("actor_user_id"),
-            reason=req.reason if req else None,
-            visibility=visibility,
+            explicit_old_id=(req.old_id if req else None),
+            explicit_new_id=(req.new_id if req else None),
         )
+        canonical_old = target.old_id
+        old_props = dict(target.old_props or {})
+        current_cand_raw = str(old_props.get("supersessionCandidateId") or "").strip()
+        current_cand = _canonical_node_id(proj, current_cand_raw) if current_cand_raw else None
+        if (target.new_id and not _admit_node(visibility, target.new_id)) or (
+            current_cand and not _admit_node(visibility, current_cand)
+        ):
+            raise SenseMakingNotFoundError(f"Entity not found: {transition_id!r}")
+        target_new = target.new_id
+        if target_new:
+            target_new = _canonical_node_id(proj, target_new)
+            if not _admit_node(visibility, target_new):
+                raise SenseMakingNotFoundError(f"Entity not found: {transition_id!r}")
+        item_caps = _require_promote_capability(scoped_org, capabilities, canonical_old)
+        try:
+            res = approve_and_lock_in_supersession(
+                sdk,
+                canonical_old,
+                new_id=target_new,
+                actor_id=scoped_org.get("actor_user_id"),
+                reason=req.reason if req else None,
+                visibility=visibility,
+                resolved=target,
+            )
+        except ValueError as exc:
+            msg_low = str(exc).lower()
+            if "already terminal" in msg_low:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Only an active item can be superseded; restore it first",
+                ) from exc
+            if "does not match the current candidate" in msg_low:
+                raise HTTPException(
+                    status_code=409,
+                    detail="The requested successor is not the current supersession candidate",
+                ) from exc
+            raise
         ws_url = build_workspace_url(
             "entity",
             canonical_old,
@@ -3053,25 +3114,42 @@ async def post_reject_supersession(
 
     def _do(sdk):
         from .probabilistic_supersession import (
+            _canonical_node_id,
             reject_supersession_challenge,
-            resolve_transition_endpoints,
         )
 
         proj = sdk._get_proj()
-        try:
-            old_id, cand_id, _label = resolve_transition_endpoints(proj, transition_id)
-        except ValueError:
-            raise SenseMakingNotFoundError(f"Entity not found: {transition_id!r}") from None
-        canonical_old, _ = _resolve_admitted_entity(proj.g, visibility, old_id, label="Entity")
-        if cand_id and not _admit_node(visibility, cand_id):
+        target = _resolve_admitted_supersession_target(
+            proj,
+            visibility,
+            transition_id,
+            explicit_old_id=(req.old_id if req else None),
+            explicit_new_id=(req.new_id if req else None),
+        )
+        canonical_old = target.old_id
+        old_props = dict(target.old_props or {})
+        current_cand_raw = str(old_props.get("supersessionCandidateId") or "").strip()
+        current_cand = _canonical_node_id(proj, current_cand_raw) if current_cand_raw else None
+        if (target.new_id and not _admit_node(visibility, target.new_id)) or (
+            current_cand and not _admit_node(visibility, current_cand)
+        ):
             raise SenseMakingNotFoundError(f"Entity not found: {transition_id!r}")
         item_caps = _require_promote_capability(scoped_org, capabilities, canonical_old)
-        res = reject_supersession_challenge(
-            sdk,
-            transition_id,
-            actor_id=scoped_org.get("actor_user_id"),
-            reason=req.reason if req else None,
-        )
+        try:
+            res = reject_supersession_challenge(
+                sdk,
+                canonical_old,
+                actor_id=scoped_org.get("actor_user_id"),
+                reason=req.reason if req else None,
+                resolved=target,
+            )
+        except ValueError as exc:
+            if "no pending supersession challenge" in str(exc).lower():
+                raise HTTPException(
+                    status_code=409,
+                    detail="Only a pending supersession challenge can be rejected",
+                ) from exc
+            raise
         ws_url = build_workspace_url(
             "entity",
             canonical_old,
@@ -3084,7 +3162,7 @@ async def post_reject_supersession(
             0,
             "supersession",
             canonical_old,
-            {"new_id": cand_id},
+            {"new_id": target.new_id},
         )
 
     return await _run_write(
@@ -3110,25 +3188,48 @@ async def post_restore_supersession(
 
     def _do(sdk):
         from .probabilistic_supersession import (
-            resolve_transition_endpoints,
+            _canonical_node_id,
             restore_superseded_node,
         )
 
         proj = sdk._get_proj()
-        try:
-            old_id, cand_id, _label = resolve_transition_endpoints(proj, entity_id)
-        except ValueError:
-            raise SenseMakingNotFoundError(f"Entity not found: {entity_id!r}") from None
-        canonical_old, _ = _resolve_admitted_entity(proj.g, visibility, old_id, label="Entity")
-        if cand_id and not _admit_node(visibility, cand_id):
+        target = _resolve_admitted_supersession_target(
+            proj,
+            visibility,
+            entity_id,
+            explicit_old_id=(req.old_id if req else None),
+            explicit_new_id=(req.new_id if req else None),
+        )
+        canonical_old = target.old_id
+        old_props = dict(target.old_props or {})
+        current_cand_raw = str(old_props.get("supersessionCandidateId") or "").strip()
+        current_cand = _canonical_node_id(proj, current_cand_raw) if current_cand_raw else None
+        if (target.new_id and not _admit_node(visibility, target.new_id)) or (
+            current_cand and not _admit_node(visibility, current_cand)
+        ):
             raise SenseMakingNotFoundError(f"Entity not found: {entity_id!r}")
         item_caps = _require_promote_capability(scoped_org, capabilities, canonical_old)
-        res = restore_superseded_node(
-            sdk,
-            canonical_old,
-            actor_id=scoped_org.get("actor_user_id"),
-            reason=req.reason if req else None,
-        )
+        try:
+            res = restore_superseded_node(
+                sdk,
+                canonical_old,
+                actor_id=scoped_org.get("actor_user_id"),
+                reason=req.reason if req else None,
+                resolved=target,
+            )
+        except ValueError as exc:
+            msg_low = str(exc).lower()
+            if "no supersession state" in msg_low:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Only a superseded item can be restored as active",
+                ) from exc
+            if "does not match the current candidate" in msg_low:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Only the active superseded transition can be restored as active",
+                ) from exc
+            raise
         ws_url = build_workspace_url(
             "entity",
             canonical_old,
