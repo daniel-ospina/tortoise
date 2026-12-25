@@ -1433,6 +1433,7 @@ def _install_home_scoped(harness: str, home: Path, *,
 
     companion_root: Path | None = None
     tx_state_dir: Path | None = None
+    tx_target_lock: Path | None = None
     if layout.companion is not None:
         try:
             companion_root = hook_install._companion_root(layout, root, home)
@@ -1452,6 +1453,13 @@ def _install_home_scoped(harness: str, home: Path, *,
             tx_state_dir, lock_err = hook_install._preflight_companion_tx_lock(home)
             if lock_err is not None:
                 return InstallResult(harness, error=f"Refusing: {lock_err}")
+            tx_target_lock, target_lock_err = (
+                hook_install._resolve_companion_target_lock_path(
+                    companion_root, create=True,
+                )
+            )
+            if target_lock_err is not None:
+                return InstallResult(harness, error=f"Refusing: {target_lock_err}")
 
     if not dry_run:
         pre_result = _install_home_scoped_locked(
@@ -1466,14 +1474,21 @@ def _install_home_scoped(harness: str, home: Path, *,
         if pre_result.error:
             return pre_result
 
+    lock_specs: list[tuple[Path, bool]] = []
+    if not dry_run:
+        if tx_state_dir is not None:
+            lock_specs.append(
+                (tx_state_dir / hook_install.COMPANION_ROOTS_LOCK_RELPATH.name, True)
+            )
+        if tx_target_lock is not None:
+            lock_specs.append((tx_target_lock, True))
     with contextlib.ExitStack() as tx_stack:
-        if not dry_run and tx_state_dir is not None:
+        if lock_specs:
             try:
-                tx_state_dir.mkdir(parents=True, exist_ok=True)
-                tx_stack.enter_context(hook_install._companion_ledger_lock(tx_state_dir))
+                tx_stack.enter_context(hook_install._companion_tx_locks(lock_specs))
             except OSError as e:
                 return InstallResult(harness, error=(
-                    f"Refusing: cannot lock companion root ledger in {tx_state_dir} "
+                    f"Refusing: cannot lock companion root in {companion_root or tx_state_dir} "
                     f"({e.__class__.__name__}: {e})"))
         return _install_home_scoped_locked(
             harness, home, layout, root, hooks_dir, settings_path,
@@ -5166,15 +5181,70 @@ def _remove_layout_seam(harness: str, root: Path, *,
         if pre_rm.error:
             return pre_rm
 
+    def _collect_remove_target_locks() -> tuple[dict[str, Path], str | None]:
+        found: dict[str, Path] = {}
+        if layout.companion is None:
+            return found, None
+        cands: list[Path] = []
+        if primary_root is not None:
+            cands.append(primary_root)
+        if home is not None:
+            try:
+                dh: Path | None = Path(home).expanduser()
+            except RuntimeError:
+                dh = None
+            if dh is not None and dh.is_absolute():
+                with contextlib.suppress(OSError, RuntimeError):
+                    dh = dh.resolve(strict=True)
+                if ".." not in dh.parts:
+                    cands.append(dh / layout.companion.root_home_default)
+            rec_roots, _rec_err = hook_install._read_recorded_companion_roots(home)
+            if _rec_err is None:
+                cands.extend(rec_roots)
+        for cand_r in cands:
+            tlock, terr = hook_install._resolve_companion_target_lock_path(
+                cand_r, create=False,
+            )
+            if terr is not None:
+                return {}, terr
+            if tlock is not None:
+                found[os.path.realpath(str(tlock))] = tlock
+        return found, None
+
     lock_stack = contextlib.ExitStack()
-    if not dry_run and tx_state_dir is not None:
-        try:
-            tx_state_dir.mkdir(parents=True, exist_ok=True)
-            lock_stack.enter_context(hook_install._companion_ledger_lock(tx_state_dir))
-        except OSError as e:
-            return InstallResult(harness, error=(
-                f"Refusing: cannot lock companion root ledger in {tx_state_dir} "
-                f"({e.__class__.__name__}: {e})"))
+    if not dry_run and layout.companion is not None:
+        target_locks, tlock_err = _collect_remove_target_locks()
+        if tlock_err is not None:
+            return InstallResult(harness, error=f"Refusing: {tlock_err}")
+        acquired_target_keys: set[str] = set()
+        for _attempt in range(3):
+            lock_specs: list[tuple[Path, bool]] = []
+            if tx_state_dir is not None:
+                lock_specs.append(
+                    (tx_state_dir / hook_install.COMPANION_ROOTS_LOCK_RELPATH.name, True)
+                )
+            for tpath in target_locks.values():
+                lock_specs.append((tpath, False))
+            if not lock_specs:
+                break
+            try:
+                lock_stack.enter_context(hook_install._companion_tx_locks(lock_specs))
+            except OSError as e:
+                lock_stack.close()
+                return InstallResult(harness, error=(
+                    f"Refusing: cannot lock companion root "
+                    f"({e.__class__.__name__}: {e})"))
+            acquired_target_keys = set(target_locks)
+            refreshed_locks, rerr = _collect_remove_target_locks()
+            if rerr is not None:
+                lock_stack.close()
+                return InstallResult(harness, error=f"Refusing: {rerr}")
+            missing_keys = set(refreshed_locks) - acquired_target_keys
+            if not missing_keys:
+                break
+            lock_stack.close()
+            lock_stack = contextlib.ExitStack()
+            target_locks.update(refreshed_locks)
     try:
         for target in (*[hooks_dir / name
                          for spec in capture_specs
@@ -5514,6 +5584,20 @@ def _remove_layout_seam(harness: str, root: Path, *,
                                 comp_hooks.pop(comp_event, None)
                 companion_plans.append((
                     comp_path, comp_src_path, comp_data, comp_before, comp_removed_events))
+            ref_files = hook_install._companion_discoverable_referencing_files(
+                layout,
+                root,
+                home,
+                capture_specs,
+                extra_roots=candidate_roots,
+                covered_entries=covered_comp_entries | seen_comp_entries,
+            )
+            if ref_files:
+                return InstallResult(harness, error=(
+                    f"Refusing: discoverable Grok hook file(s) {', '.join(ref_files)} "
+                    "still reference Tortoise hook script(s) — removing scripts would "
+                    "leave active registrations pointing at deleted scripts; remove or "
+                    "update those file(s) manually, then re-run."))
 
         primary_changed = before != json.dumps(data, sort_keys=True)
         companion_changed_plans = [

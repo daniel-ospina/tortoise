@@ -2932,6 +2932,7 @@ def grok_home(home: Path) -> Path:
 
 COMPANION_ROOTS_RELPATH = Path(".tortoise") / "grok-companion-roots.json"
 COMPANION_ROOTS_LOCK_RELPATH = Path(".tortoise") / ".grok-companion-roots.lock"
+COMPANION_TARGET_LOCK_NAME = ".tortoise-hooks.lock"
 _COMPANION_LEDGER_LOCKS_GUARD = threading.Lock()
 _COMPANION_LEDGER_LOCKS: dict[Path, threading.RLock] = {}
 _COMPANION_LEDGER_THREAD_LOCAL = threading.local()
@@ -3516,6 +3517,141 @@ def _companion_discoverable_hardlink_aliases(
     return sorted(aliases)
 
 
+def _companion_discoverable_referencing_files(
+    layout: HarnessLayout,
+    root: Path,
+    home: Path | None,
+    capture_specs: Iterable[HookScriptSpec],
+    *,
+    extra_roots: Iterable[Path] = (),
+    covered_entries: Iterable[tuple[int, int, str]] = (),
+) -> list[str]:
+    """Return sorted discoverable Grok hook files still referencing ``capture_specs``.
+
+    Scans every discoverable ``*.json`` under known Grok hooks dirs plus every
+    file declared in ``hooks-paths`` regardless of hard-link count, so
+    independent copies (e.g. ``backup.json`` or ``extra.cfg``) cannot survive
+    removal pointing at deleted scripts.
+    """
+    if layout.companion is None or not capture_specs:
+        return []
+    hooks_dir = layout.hooks_root(root)
+    any_script_present = any(
+        os.path.lexists(hooks_dir / name)
+        for spec in capture_specs
+        for name in ([spec.name] + ([spec.windows_name] if spec.windows_name else []))
+    )
+    extra_dirs, extra_files, unreadable_sources = _known_companion_hooks_sources(
+        layout, root, home, extra_roots=extra_roots,
+    )
+    covered = set(covered_entries)
+    referencing: set[str] = set()
+    if any_script_present:
+        referencing.update(
+            u for u in unreadable_sources if "not a regular file" not in u
+        )
+
+    spec_commands: list[tuple[HookScriptSpec, str]] = []
+    for spec in capture_specs:
+        with contextlib.suppress(ValueError):
+            spec_commands.append((spec, _companion_spec_command(layout, spec, root)))
+    if not spec_commands:
+        return sorted(referencing)
+
+    candidates: list[Path] = []
+    seen_cand_keys: set[tuple[int, int, str] | Path] = set()
+
+    def _add_candidate(cand: Path) -> None:
+        key = _companion_hardlink_entry_key(cand)
+        if key is not None:
+            if key in covered or key in seen_cand_keys:
+                return
+            if os.path.islink(cand):
+                try:
+                    real_key = _companion_hardlink_entry_key(Path(os.path.realpath(cand)))
+                except OSError:
+                    real_key = None
+                if real_key is not None and real_key in covered:
+                    return
+            seen_cand_keys.add(key)
+        else:
+            norm = Path(_normalize_dot_segments(str(cand)))
+            if norm in seen_cand_keys:
+                return
+            seen_cand_keys.add(norm)
+        candidates.append(cand)
+
+    for d in extra_dirs:
+        try:
+            entries = os.listdir(d)
+        except OSError as e:
+            if e.errno not in (errno.ENOENT, errno.ENOTDIR) and any_script_present:
+                referencing.add(f"{d} (unreadable: {e.__class__.__name__})")
+            continue
+        for name in entries:
+            if not _is_grok_discoverable_json_name(name):
+                continue
+            _add_candidate(d / name)
+    for f in extra_files:
+        _add_candidate(f)
+
+    for cand in candidates:
+        try:
+            st = os.stat(cand)
+        except OSError as e:
+            if e.errno not in (errno.ENOENT, errno.ENOTDIR) and any_script_present:
+                referencing.add(f"{cand} (unreadable: {e.__class__.__name__})")
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        cand_data, _cand_refusal, _cand_kind = _load_grok_settings(cand)
+        if not isinstance(cand_data, dict):
+            continue
+        cand_hooks = cand_data.get("hooks")
+        if not isinstance(cand_hooks, dict):
+            continue
+        matched_file = False
+        for ev_key, groups in cand_hooks.items():
+            if ev_key not in _GROK_KNOWN_EVENT_KEYS or not isinstance(groups, list):
+                continue
+            for group in groups:
+                if not isinstance(group, dict):
+                    continue
+                children = group.get("hooks")
+                if not isinstance(children, list):
+                    continue
+                for h in children:
+                    if not isinstance(h, dict):
+                        continue
+                    cmd = h.get("command")
+                    if not isinstance(cmd, str):
+                        continue
+                    h_env = h.get("env") if isinstance(h.get("env"), dict) else None
+                    for spec, expected_cmd in spec_commands:
+                        if (
+                            _classify_companion_handler_command(
+                                cmd,
+                                expected_cmd,
+                                spec,
+                                layout,
+                                root,
+                                handler_env=h_env,
+                                source_dir=cand.parent,
+                            )
+                            != "foreign"
+                        ):
+                            referencing.add(str(cand))
+                            matched_file = True
+                            break
+                    if matched_file:
+                        break
+                if matched_file:
+                    break
+            if matched_file:
+                break
+    return sorted(referencing)
+
+
 def _resolve_companion_ledger_dir(home: Path) -> tuple[Path | None, str | None]:
     """Resolve ``home/.tortoise`` without creating it, following a dir symlink.
 
@@ -3555,27 +3691,20 @@ def _resolve_companion_ledger_dir(home: Path) -> tuple[Path | None, str | None]:
     return state_dir, None
 
 
-def _get_companion_ledger_thread_lock(state_dir: Path) -> threading.RLock:
+def _get_companion_ledger_thread_lock(lock_key: Path) -> threading.RLock:
     with _COMPANION_LEDGER_LOCKS_GUARD:
-        lock = _COMPANION_LEDGER_LOCKS.get(state_dir)
+        lock = _COMPANION_LEDGER_LOCKS.get(lock_key)
         if lock is None:
             lock = threading.RLock()
-            _COMPANION_LEDGER_LOCKS[state_dir] = lock
+            _COMPANION_LEDGER_LOCKS[lock_key] = lock
         return lock
 
 
 @contextlib.contextmanager
-def _companion_ledger_lock(state_dir: Path) -> Iterator[None]:
-    """Serialize ledger read-modify-write across threads and processes.
-
-    Re-entrant within the same thread via per-``state_dir`` nesting depth so an
-    outer install/upgrade/remove transaction can hold the lock across ledger
-    update + registration publication without deadlocking inner helpers.
-    Rejects symlinks, non-regular files, and hard-linked lockfiles before any
-    ``fchmod`` or write.
-    """
-    lock_path = state_dir / COMPANION_ROOTS_LOCK_RELPATH.name
-    thread_lock = _get_companion_ledger_thread_lock(state_dir)
+def _file_flock_lock(lock_path: Path) -> Iterator[None]:
+    """Serialize access on ``lock_path`` across threads and processes (re-entrant)."""
+    lock_key = Path(os.path.realpath(str(lock_path)))
+    thread_lock = _get_companion_ledger_thread_lock(lock_key)
     with thread_lock:
         depths: dict[Path, int] | None = getattr(
             _COMPANION_LEDGER_THREAD_LOCAL, "depths", None,
@@ -3583,13 +3712,13 @@ def _companion_ledger_lock(state_dir: Path) -> Iterator[None]:
         if depths is None:
             depths = {}
             _COMPANION_LEDGER_THREAD_LOCAL.depths = depths
-        cur_depth = depths.get(state_dir, 0)
+        cur_depth = depths.get(lock_key, 0)
         if cur_depth > 0:
-            depths[state_dir] = cur_depth + 1
+            depths[lock_key] = cur_depth + 1
             try:
                 yield
             finally:
-                depths[state_dir] = cur_depth
+                depths[lock_key] = cur_depth
             return
         flags = os.O_RDWR | os.O_CREAT
         if hasattr(os, "O_NOFOLLOW"):
@@ -3644,10 +3773,10 @@ def _companion_ledger_lock(state_dir: Path) -> Iterator[None]:
 
                 fcntl.flock(fd, fcntl.LOCK_EX)
             locked = True
-            depths[state_dir] = 1
+            depths[lock_key] = 1
             yield
         finally:
-            depths.pop(state_dir, None)
+            depths.pop(lock_key, None)
             if locked:
                 with contextlib.suppress(OSError):
                     if os.name == "nt":
@@ -3660,6 +3789,33 @@ def _companion_ledger_lock(state_dir: Path) -> Iterator[None]:
 
                         fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)
+
+
+@contextlib.contextmanager
+def _companion_ledger_lock(state_dir: Path) -> Iterator[None]:
+    """Serialize ledger read-modify-write across threads and processes."""
+    with _file_flock_lock(state_dir / COMPANION_ROOTS_LOCK_RELPATH.name):
+        yield
+
+
+@contextlib.contextmanager
+def _companion_tx_locks(lock_specs: Iterable[tuple[Path, bool]]) -> Iterator[None]:
+    """Acquire ``(lock_path, create_parent_dir)`` locks in canonical sorted order."""
+    merged: dict[str, tuple[Path, bool]] = {}
+    for lock_path, create_parent in lock_specs:
+        key = os.path.realpath(str(lock_path))
+        prev = merged.get(key)
+        if prev is None:
+            merged[key] = (Path(key), create_parent)
+        else:
+            merged[key] = (prev[0], prev[1] or create_parent)
+    with contextlib.ExitStack() as stack:
+        for key in sorted(merged):
+            lp, create_parent = merged[key]
+            if create_parent:
+                lp.parent.mkdir(parents=True, exist_ok=True)
+            stack.enter_context(_file_flock_lock(lp))
+        yield
 
 
 def _is_valid_fs_path_str(entry: str) -> bool:
@@ -3766,33 +3922,67 @@ def _is_same_non_symlink_default_root(
     return companion_root == default_root or _same_dir_path(companion_root, default_root)
 
 
-def _preflight_companion_lock_file(state_dir: Path) -> str | None:
-    """Write-free check that the companion ledger lockfile can be opened safely."""
-    lock_path = state_dir / COMPANION_ROOTS_LOCK_RELPATH.name
-    ledger = state_dir / COMPANION_ROOTS_RELPATH.name
+def _preflight_lock_path(lock_path: Path, label: str) -> str | None:
+    """Write-free check that ``lock_path`` can be opened safely for locking."""
     try:
         lock_st = os.lstat(lock_path)
     except OSError as e:
         if e.errno in (errno.ENOENT, errno.ENOTDIR):
             dir_err = _preflight_dir_probe(lock_path)
             if dir_err is not None:
-                return f"cannot lock companion root ledger ({ledger}): {dir_err}"
+                return f"cannot lock {label}: {dir_err}"
             return None
         return f"cannot inspect {lock_path} ({e.__class__.__name__}: {e})"
     if not stat.S_ISREG(lock_st.st_mode):
-        return (
-            f"{lock_path} is not a regular file — refusing to trust "
-            "companion root lock"
-        )
+        return f"{lock_path} is not a regular file — refusing to trust {label}"
     if lock_st.st_nlink > 1:
         return (
             f"{lock_path} has hard-link aliases "
-            f"(st_nlink={lock_st.st_nlink}) — refusing to use hard-linked "
-            "companion root lock"
+            f"(st_nlink={lock_st.st_nlink}) — refusing to use hard-linked {label}"
         )
     if not os.access(lock_path, os.R_OK | os.W_OK):
         return f"{lock_path} is not readable/writable — chmod it and re-run"
     return None
+
+
+def _preflight_companion_lock_file(state_dir: Path) -> str | None:
+    """Write-free check that the companion ledger lockfile can be opened safely."""
+    lock_path = state_dir / COMPANION_ROOTS_LOCK_RELPATH.name
+    ledger = state_dir / COMPANION_ROOTS_RELPATH.name
+    return _preflight_lock_path(lock_path, f"companion root ledger ({ledger})")
+
+
+def _resolve_companion_target_lock_path(
+    companion_root: Path,
+    *,
+    create: bool,
+) -> tuple[Path | None, str | None]:
+    """Resolve the shared per-companion-root transaction lockfile path."""
+    if not _is_valid_fs_path_str(str(companion_root)):
+        return None, f"invalid companion root path {companion_root!r}"
+    try:
+        st = os.stat(companion_root)
+    except OSError as e:
+        if e.errno == errno.ENOENT:
+            if not create:
+                return None, None
+            lock_dir = Path(os.path.realpath(str(companion_root)))
+        elif e.errno == errno.ENOTDIR:
+            return None, f"{companion_root} is not a directory"
+        else:
+            return None, f"cannot inspect {companion_root} ({e.__class__.__name__}: {e})"
+    else:
+        if not stat.S_ISDIR(st.st_mode):
+            return None, f"{companion_root} is not a directory"
+        try:
+            lock_dir = companion_root.resolve(strict=True)
+        except (OSError, RuntimeError) as e:
+            return None, f"cannot inspect {companion_root} ({e.__class__.__name__}: {e})"
+    lock_path = lock_dir / COMPANION_TARGET_LOCK_NAME
+    lock_err = _preflight_lock_path(lock_path, f"companion target lock ({lock_dir})")
+    if lock_err is not None:
+        return None, lock_err
+    return lock_path, None
 
 
 def _preflight_companion_tx_lock(home: Path) -> tuple[Path | None, str | None]:
@@ -5649,6 +5839,7 @@ def _shell_path_pattern_can_match_script(
     is_shell_exec: bool = True,
     unresolved_rel_path: bool = False,
     in_exec_pos: bool = False,
+    is_cwd_operand: bool = False,
     fs_case_insensitive: bool = False,
 ) -> bool:
     """True when glob/brace/dynamic path fragment ``frag`` can resolve to ``spec_name``."""
@@ -5857,6 +6048,7 @@ def _shell_path_pattern_can_match_script(
                 (
                     _bare_parent() is not None
                     or (is_shell_exec and in_exec_pos and unresolved_rel_path)
+                    or (is_shell_exec and is_cwd_operand)
                 )
                 and _pattern_can_match_leaf(
                     frag,
@@ -5888,9 +6080,10 @@ def _shell_path_pattern_can_match_script(
             bare_parent = _bare_parent()
             if bare_parent is None:
                 if (
-                    is_shell_exec
-                    and in_exec_pos
-                    and unresolved_rel_path
+                    (
+                        (is_shell_exec and in_exec_pos and unresolved_rel_path)
+                        or (is_shell_exec and is_cwd_operand)
+                    )
                     and _pattern_can_match_leaf(
                         pat,
                         spec_name,
@@ -6094,35 +6287,86 @@ def _is_generic_wildcard_leaf(leaf: str) -> bool:
     return not any(ch.isalnum() for ch in stripped)
 
 
-def _shell_simple_segments(text: str) -> list[list[str]]:
-    """Split ``text`` into simple-command word lists, skipping unquoted redirections."""
-    segments: list[list[str]] = []
+def _shell_simple_segments_ex(
+    text: str,
+) -> list[tuple[list[str], list[tuple[str, str]], str]]:
+    """Split ``text`` into ``(words, in_redirs, sep_after)`` simple commands.
+
+    Captures input redirections (``<``, ``<>``, ``<<<``) in ``in_redirs`` so
+    shell stdin sources remain visible, discards output/fd redirections, and
+    preserves the exact separator ending each segment (distinguishing ``|``
+    from ``||`` and ``&`` from ``&&``).
+    """
+    segments: list[tuple[list[str], list[tuple[str, str]], str]] = []
     cur_seg: list[str] = []
+    cur_in_redirs: list[tuple[str, str]] = []
     buf: list[str] = []
     in_single = False
     in_double = False
     skip_next_word = False
+    pending_in_op: str | None = None
     i = 0
     n = len(text)
 
     def _flush_word() -> None:
-        nonlocal skip_next_word
+        nonlocal skip_next_word, pending_in_op
         if not buf:
             return
         word = "".join(buf)
         buf.clear()
+        if pending_in_op is not None:
+            cur_in_redirs.append((pending_in_op, word))
+            pending_in_op = None
+            return
         if skip_next_word:
             skip_next_word = False
             return
         cur_seg.append(word)
 
-    def _flush_seg() -> None:
-        nonlocal skip_next_word
+    def _flush_seg(sep_after: str) -> None:
+        nonlocal skip_next_word, pending_in_op
         _flush_word()
         skip_next_word = False
-        if cur_seg:
-            segments.append(list(cur_seg))
+        pending_in_op = None
+        if cur_seg or cur_in_redirs:
+            segments.append((list(cur_seg), list(cur_in_redirs), sep_after))
             cur_seg.clear()
+            cur_in_redirs.clear()
+
+    def _read_redir_target(pos: int) -> tuple[str, int]:
+        out: list[str] = []
+        j = pos
+        while j < n and text[j] not in " \t\r\n;|&()<>":
+            cj = text[j]
+            if cj == "\\" and j + 1 < n:
+                if text[j + 1] != "\n":
+                    out.append(text[j + 1])
+                j += 2
+                continue
+            if cj == "'":
+                j += 1
+                while j < n and text[j] != "'":
+                    out.append(text[j])
+                    j += 1
+                if j < n:
+                    j += 1
+                continue
+            if cj == '"':
+                j += 1
+                while j < n and text[j] != '"':
+                    if text[j] == "\\" and j + 1 < n and text[j + 1] in '$`"\\\n':
+                        if text[j + 1] != "\n":
+                            out.append(text[j + 1])
+                        j += 2
+                        continue
+                    out.append(text[j])
+                    j += 1
+                if j < n:
+                    j += 1
+                continue
+            out.append(cj)
+            j += 1
+        return "".join(out), j
 
     while i < n:
         ch = text[i]
@@ -6228,38 +6472,39 @@ def _shell_simple_segments(text: str) -> list[list[str]]:
             else:
                 _flush_word()
             j = i + 1
+            op = ch
             if ch == "<" and text[j:j + 2] in ("<<", "<-"):
+                op = text[i:j + 2]
                 j += 2
             elif j < n and (
                 (ch == "<" and text[j] in "<>&")
                 or (ch == ">" and text[j] in ">&|")
             ):
+                op = text[i:j + 1]
                 j += 1
+            is_in_redir = op in ("<", "<>", "<<<")
             if j < n and text[j] not in " \t\r\n;|&()<>":
-                while j < n and text[j] not in " \t\r\n;|&()<>":
-                    if text[j] == "\\" and j + 1 < n:
-                        j += 2
-                        continue
-                    if text[j] in "'\"":
-                        q = text[j]
-                        j += 1
-                        while j < n and text[j] != q:
-                            if q == '"' and text[j] == "\\" and j + 1 < n:
-                                j += 2
-                                continue
-                            j += 1
-                        if j < n:
-                            j += 1
-                        continue
-                    j += 1
+                target_word, j = _read_redir_target(j)
+                if is_in_redir and target_word:
+                    cur_in_redirs.append((op, target_word))
                 i = j
                 continue
-            skip_next_word = True
+            if is_in_redir:
+                pending_in_op = op
+            else:
+                skip_next_word = True
             i = j
             continue
         if ch in ";|\n&()":
-            _flush_seg()
-            i += 1
+            if ch == "|" and i + 1 < n and text[i + 1] == "|":
+                _flush_seg("||")
+                i += 2
+            elif ch == "&" and i + 1 < n and text[i + 1] == "&":
+                _flush_seg("&&")
+                i += 2
+            else:
+                _flush_seg(ch)
+                i += 1
             continue
         if ch in " \t\r":
             _flush_word()
@@ -6267,8 +6512,13 @@ def _shell_simple_segments(text: str) -> list[list[str]]:
             continue
         buf.append(ch)
         i += 1
-    _flush_seg()
+    _flush_seg("")
     return segments
+
+
+def _shell_simple_segments(text: str) -> list[list[str]]:
+    """Split ``text`` into simple-command word lists, skipping unquoted redirections."""
+    return [words for words, _redirs, _sep in _shell_simple_segments_ex(text)]
 
 
 def _is_env_assignment_word(tok: str) -> bool:
@@ -6413,9 +6663,13 @@ def _advance_shell_exec_index(seg: list[str], start: int = 0) -> int:
     return i
 
 
-def _parse_shell_bin_invocation(seg: list[str], idx: int) -> tuple[bool, int]:
-    """Parse options after a shell binary, continuing past ``-c`` until the payload."""
+def _parse_shell_bin_invocation(seg: list[str], idx: int) -> tuple[bool, bool, int]:
+    """Parse options after a shell binary, continuing past ``-c`` until the payload.
+
+    Returns ``(saw_c, saw_s, operand_idx)``.
+    """
     saw_c = False
+    saw_s = False
     j = idx + 1
     n = len(seg)
     while j < n:
@@ -6430,40 +6684,74 @@ def _parse_shell_bin_invocation(seg: list[str], idx: int) -> tuple[bool, int]:
             j += 1
             continue
         if len(opt) >= 2 and opt[0] in ("-", "+"):
-            if opt[0] == "-" and "c" in opt[1:]:
-                saw_c = True
+            if opt[0] == "-":
+                if "c" in opt[1:]:
+                    saw_c = True
+                if "s" in opt[1:]:
+                    saw_s = True
             j += 2 if opt[-1] in ("o", "O") else 1
             continue
         break
-    return saw_c, j
+    return saw_c, saw_s, j
+
+
+def _collect_nested_shell_commands(
+    text: str,
+    *,
+    max_depth: int = 8,
+    max_payloads: int = 64,
+) -> tuple[list[str], bool]:
+    """Recursively extract ``-c <script>`` payloads; returns ``(payloads, overflow)``."""
+    out: list[str] = []
+    seen: set[str] = set()
+    queue: list[tuple[str, int]] = [(text, 0)]
+    q_idx = 0
+    while q_idx < len(queue):
+        cur, depth = queue[q_idx]
+        q_idx += 1
+        scan_texts = [cur]
+        if _has_ansic_quoting(cur):
+            decoded = _decode_ansi_c(cur)
+            if decoded != cur:
+                scan_texts.append(decoded)
+        for scan_src in scan_texts:
+            for seg in _shell_simple_segments(scan_src):
+                idx = _advance_shell_exec_index(seg, 0)
+                if idx >= len(seg):
+                    continue
+                base = os.path.basename(seg[idx])
+                extracted: list[str] = []
+                if base in _SHELL_BIN_NAMES:
+                    saw_c, _saw_s, j = _parse_shell_bin_invocation(seg, idx)
+                    if saw_c and j < len(seg):
+                        extracted.append(seg[j])
+                elif base == "find":
+                    k = idx + 1
+                    while k < len(seg):
+                        if seg[k] in _SHELL_FIND_EXEC_FLAGS:
+                            e_idx = _advance_shell_exec_index(seg, k + 1)
+                            if (
+                                e_idx < len(seg)
+                                and os.path.basename(seg[e_idx]) in _SHELL_BIN_NAMES
+                            ):
+                                saw_c, _saw_s, j = _parse_shell_bin_invocation(seg, e_idx)
+                                if saw_c and j < len(seg):
+                                    extracted.append(seg[j])
+                        k += 1
+                for payload in extracted:
+                    if payload in seen:
+                        continue
+                    if depth >= max_depth or len(out) >= max_payloads:
+                        return out, True
+                    seen.add(payload)
+                    out.append(payload)
+                    queue.append((payload, depth + 1))
+    return out, False
 
 
 def _nested_shell_commands(text: str) -> list[str]:
     """Extract ``-c <script>`` payloads from explicit shell invocations."""
-    commands: list[str] = []
-    for seg in _shell_simple_segments(text):
-        idx = _advance_shell_exec_index(seg, 0)
-        if idx >= len(seg):
-            continue
-        base = os.path.basename(seg[idx])
-        if base in _SHELL_BIN_NAMES:
-            saw_c, j = _parse_shell_bin_invocation(seg, idx)
-            if saw_c and j < len(seg):
-                commands.append(seg[j])
-        elif base == "find":
-            k = idx + 1
-            while k < len(seg):
-                if seg[k] in _SHELL_FIND_EXEC_FLAGS:
-                    e_idx = _advance_shell_exec_index(seg, k + 1)
-                    if (
-                        e_idx < len(seg)
-                        and os.path.basename(seg[e_idx]) in _SHELL_BIN_NAMES
-                    ):
-                        saw_c, j = _parse_shell_bin_invocation(seg, e_idx)
-                        if saw_c and j < len(seg):
-                            commands.append(seg[j])
-                k += 1
-    return commands
+    return _collect_nested_shell_commands(text)[0]
 
 
 def _ansic_span_re() -> re.Pattern[str]:
@@ -6479,21 +6767,42 @@ def _decode_ansi_c_all(text: str) -> str:
     return _ansic_span_re().sub(lambda m: _decode_ansi_c(m.group(0)), text)
 
 
-def _has_stdin_shell_invocation(text: str) -> bool:
-    """True when ``text`` invokes a shell binary without ``-c`` (reads stdin)."""
-    for seg in _shell_simple_segments(text):
-        idx = _advance_shell_exec_index(seg, 0)
-        if idx < len(seg) and os.path.basename(seg[idx]) in _SHELL_BIN_NAMES:
-            saw_c, _j = _parse_shell_bin_invocation(seg, idx)
-            if not saw_c:
-                return True
-    return False
+def _stdin_shell_ansi_c_texts(text: str) -> list[str]:
+    """Return producer texts actually fed to stdin-reading shell invocations."""
+    segments = _shell_simple_segments_ex(text)
+    out: list[str] = []
+    pipelines: list[list[tuple[list[str], list[tuple[str, str]], str]]] = []
+    cur_pipe: list[tuple[list[str], list[tuple[str, str]], str]] = []
+    for item in segments:
+        cur_pipe.append(item)
+        if item[2] != "|":
+            pipelines.append(cur_pipe)
+            cur_pipe = []
+    if cur_pipe:
+        pipelines.append(cur_pipe)
+    for pipe in pipelines:
+        for p_i, (seg, in_redirs, _sep) in enumerate(pipe):
+            idx = _advance_shell_exec_index(seg, 0)
+            if idx >= len(seg) or os.path.basename(seg[idx]) not in _SHELL_BIN_NAMES:
+                continue
+            saw_c, saw_s, j = _parse_shell_bin_invocation(seg, idx)
+            reads_stdin = not saw_c and (saw_s or j >= len(seg))
+            if not reads_stdin:
+                continue
+            for op, target in in_redirs:
+                if op == "<<<":
+                    out.append(target)
+            if p_i > 0:
+                for prev_words, _prev_redirs, _prev_sep in pipe[:p_i]:
+                    if prev_words:
+                        out.append(" ".join(prev_words))
+    return out
 
 
 def _shell_executable_fragments(text: str, *, _depth: int = 0) -> set[str]:
     """Collect words appearing in executable position inside shell command ``text``."""
     out: set[str] = set()
-    for seg in _shell_simple_segments(text):
+    for seg, in_redirs, _sep in _shell_simple_segments_ex(text):
         idx = _advance_shell_exec_index(seg, 0)
         if idx >= len(seg):
             continue
@@ -6507,11 +6816,19 @@ def _shell_executable_fragments(text: str, *, _depth: int = 0) -> set[str]:
             if j < len(seg):
                 out.add(seg[j])
         elif base in _SHELL_BIN_NAMES:
-            saw_c, j = _parse_shell_bin_invocation(seg, idx)
+            saw_c, saw_s, j = _parse_shell_bin_invocation(seg, idx)
             if saw_c and j < len(seg) and _depth < 4:
                 out.update(_shell_executable_fragments(seg[j], _depth=_depth + 1))
-            elif not saw_c and j < len(seg):
+            elif not saw_c and not saw_s and j < len(seg):
                 out.add(seg[j])
+            elif not saw_c and (saw_s or j >= len(seg)):
+                for op, target in in_redirs:
+                    if op in ("<", "<>"):
+                        out.add(target)
+                    elif op == "<<<" and _depth < 4:
+                        out.update(
+                            _shell_executable_fragments(target, _depth=_depth + 1)
+                        )
         elif base == "eval" and _depth < 4:
             operands = seg[idx + 1:]
             out.update(operands)
@@ -6528,7 +6845,7 @@ def _shell_executable_fragments(text: str, *, _depth: int = 0) -> set[str]:
                         etok = seg[e_idx]
                         out.add(etok)
                         if os.path.basename(etok) in _SHELL_BIN_NAMES:
-                            saw_c, j = _parse_shell_bin_invocation(seg, e_idx)
+                            saw_c, _saw_s, j = _parse_shell_bin_invocation(seg, e_idx)
                             if saw_c and j < len(seg) and _depth < 4:
                                 out.update(
                                     _shell_executable_fragments(
@@ -6541,16 +6858,130 @@ def _shell_executable_fragments(text: str, *, _depth: int = 0) -> set[str]:
     return out
 
 
-def _find_executes_workspace_script(
+def _shell_cwd_script_operands(text: str, *, _depth: int = 0) -> set[str]:
+    """Collect script operands opened relative to cwd independently of ``PATH``."""
+    out: set[str] = set()
+    for seg, in_redirs, _sep in _shell_simple_segments_ex(text):
+        idx = _advance_shell_exec_index(seg, 0)
+        if idx >= len(seg):
+            continue
+        base = os.path.basename(seg[idx])
+        if base in _SHELL_BIN_NAMES:
+            saw_c, saw_s, j = _parse_shell_bin_invocation(seg, idx)
+            if saw_c and j < len(seg) and _depth < 4:
+                out.update(_shell_cwd_script_operands(seg[j], _depth=_depth + 1))
+            elif not saw_c and not saw_s and j < len(seg):
+                out.add(seg[j])
+            elif not saw_c and (saw_s or j >= len(seg)):
+                for op, target in in_redirs:
+                    if op in ("<", "<>"):
+                        out.add(target)
+                    elif op == "<<<" and _depth < 4:
+                        out.update(
+                            _shell_cwd_script_operands(target, _depth=_depth + 1)
+                        )
+        elif base in (".", "source"):
+            j = idx + 1
+            if j < len(seg) and seg[j] == "--":
+                j += 1
+            if j < len(seg):
+                out.add(seg[j])
+        elif base == "eval" and _depth < 4:
+            operands = seg[idx + 1:]
+            if operands:
+                out.update(
+                    _shell_cwd_script_operands(" ".join(operands), _depth=_depth + 1)
+                )
+    return out
+
+
+def _find_branch_excludes_spec(
+    branch: list[str],
+    spec_name: str,
+    *,
+    fs_case_insensitive: bool,
+) -> bool:
+    """True only when an un-negated top-level predicate in ``branch`` excludes ``spec_name``."""
+    depth = 0
+    negated = False
+    i = 0
+    n = len(branch)
+    while i < n:
+        tok = branch[i]
+        if tok == "(":
+            depth += 1
+            negated = False
+            i += 1
+            continue
+        if tok == ")":
+            depth -= 1
+            if depth < 0:
+                return False
+            negated = False
+            i += 1
+            continue
+        if depth == 0 and tok in ("!", "-not"):
+            negated = not negated
+            i += 1
+            continue
+        if depth == 0 and tok in ("-a", "-and"):
+            negated = False
+            i += 1
+            continue
+        if tok in _SHELL_FIND_NAME_FLAGS and i + 1 < n:
+            pat = branch[i + 1]
+            if depth == 0 and not negated:
+                if tok == "-name":
+                    if not _pattern_can_match_leaf(
+                        pat,
+                        spec_name,
+                        fs_case_insensitive=fs_case_insensitive,
+                        allow_pure_dynamic=False,
+                    ):
+                        return True
+                elif tok == "-iname":
+                    if not _pattern_can_match_leaf(
+                        pat,
+                        spec_name,
+                        fs_case_insensitive=True,
+                        allow_pure_dynamic=False,
+                    ):
+                        return True
+                elif tok in ("-path", "-ipath"):
+                    ci = (tok == "-ipath") or fs_case_insensitive
+                    if (
+                        not pat.endswith(("*", "?"))
+                        and not _pattern_can_match_leaf(
+                            pat.rsplit("/", 1)[-1],
+                            spec_name,
+                            fs_case_insensitive=ci,
+                            allow_pure_dynamic=False,
+                        )
+                    ):
+                        return True
+            negated = False
+            i += 2
+            continue
+        negated = False
+        i += 1
+    return False
+
+
+def _find_command_can_execute_script(
     text: str,
     spec_name: str,
+    target_parents: set[str],
+    target_parent_inode: tuple[int, int] | None,
+    harness_root_inodes: set[tuple[int, int]],
+    effective_homes: tuple[str, ...],
+    source_dir: Path | None,
     *,
     fs_case_insensitive: bool = False,
 ) -> bool:
-    """True when ``find`` searches a workspace-relative root and executes matches."""
-    segments = _shell_simple_segments(text)
+    """Sound analyzer for ``find`` commands that can reach and execute ``spec_name``."""
+    segments = _shell_simple_segments_ex(text)
     exec_bins = _SHELL_BIN_NAMES | {".", "source", "eval"}
-    for s_idx, seg in enumerate(segments):
+    for s_idx, (seg, _in_redirs, sep_after) in enumerate(segments):
         idx = _advance_shell_exec_index(seg, 0)
         if idx >= len(seg) or os.path.basename(seg[idx]) != "find":
             continue
@@ -6558,56 +6989,195 @@ def _find_executes_workspace_script(
         k = idx + 1
         while k < len(seg):
             tok = seg[k]
+            if tok in ("-H", "-L", "-P", "-E", "-s", "-X", "-x"):
+                k += 1
+                continue
+            if tok.startswith("-O") and (len(tok) == 2 or tok[2:].isdigit()):
+                k += 1 if len(tok) > 2 else 2
+                continue
+            if tok == "-D" and k + 1 < len(seg):
+                k += 2
+                continue
+            if tok == "-f" and k + 1 < len(seg):
+                roots.append(seg[k + 1])
+                k += 2
+                continue
+            break
+        while k < len(seg):
+            tok = seg[k]
             if tok.startswith("-") or tok in ("!", "(", ","):
                 break
             roots.append(tok)
             k += 1
-        root_is_ws = (not roots) or any(
-            r == "."
-            or _is_unanchored_workspace_path(r)
-            or not r.startswith(("/", "~", "$", "__GROK_RUNTIME_SET__"))
-            for r in roots
-        )
-        if not root_is_ws:
-            continue
-        pred_patterns: list[str] = []
-        executes = False
-        while k < len(seg):
-            tok = seg[k]
-            if tok in _SHELL_FIND_NAME_FLAGS and k + 1 < len(seg):
-                pred_patterns.append(seg[k + 1])
-                k += 2
+        if not roots:
+            roots = ["."]
+
+        expr = seg[k:]
+        has_exec_action = False
+        filtered_branches: list[tuple[list[str], bool, bool]] = []
+        cur_branch: list[str] = []
+        cur_has_exec = False
+        cur_has_prune = False
+        p_depth = 0
+        e_i = 0
+        while e_i < len(expr):
+            tok = expr[e_i]
+            if tok == "(":
+                p_depth += 1
+                cur_branch.append(tok)
+                e_i += 1
+                continue
+            if tok == ")":
+                p_depth -= 1
+                cur_branch.append(tok)
+                e_i += 1
+                continue
+            if p_depth == 0 and tok in ("-o", "-or"):
+                filtered_branches.append((cur_branch, cur_has_exec, cur_has_prune))
+                cur_branch = []
+                cur_has_exec = False
+                cur_has_prune = False
+                e_i += 1
+                continue
+            if tok == "-prune":
+                cur_has_prune = True
+                cur_branch.append(tok)
+                e_i += 1
                 continue
             if tok in _SHELL_FIND_EXEC_FLAGS:
-                e_idx = _advance_shell_exec_index(seg, k + 1)
-                if e_idx < len(seg):
-                    etok = seg[e_idx]
-                    if etok == "{}" or os.path.basename(etok) in exec_bins:
-                        executes = True
-            k += 1
-        if not executes and s_idx + 1 < len(segments):
-            nseg = segments[s_idx + 1]
+                act_end = e_i + 1
+                while act_end < len(expr) and expr[act_end] not in (";", "+"):
+                    act_end += 1
+                e_idx = _advance_shell_exec_index(expr, e_i + 1)
+                if e_idx < act_end:
+                    etok = expr[e_idx]
+                    ebase = os.path.basename(etok)
+                    if (
+                        etok == "{}"
+                        or "{}" in etok
+                        or ebase in exec_bins
+                        or "$" in etok
+                        or "`" in etok
+                    ):
+                        has_exec_action = True
+                        cur_has_exec = True
+                elif e_i + 1 < act_end:
+                    has_exec_action = True
+                    cur_has_exec = True
+                e_i = act_end + 1
+                continue
+            if tok in _SHELL_FIND_NAME_FLAGS and e_i + 1 < len(expr):
+                cur_branch.append(tok)
+                cur_branch.append(expr[e_i + 1])
+                e_i += 2
+                continue
+            cur_branch.append(tok)
+            e_i += 1
+        filtered_branches.append((cur_branch, cur_has_exec, cur_has_prune))
+
+        piped_exec = False
+        if sep_after == "|" and s_idx + 1 < len(segments):
+            nseg = segments[s_idx + 1][0]
             x_pos = next(
                 (p for p, t in enumerate(nseg) if os.path.basename(t) == "xargs"),
                 -1,
             )
             if x_pos >= 0:
                 x_idx = _advance_shell_exec_index(nseg, x_pos)
-                if x_idx < len(nseg) and (
-                    nseg[x_idx] == "{}"
-                    or os.path.basename(nseg[x_idx]) in exec_bins
-                ):
-                    executes = True
-        if executes and (
-            not pred_patterns
-            or any(
-                _fragment_leaf_can_match_spec(
-                    p, spec_name, fs_case_insensitive=fs_case_insensitive,
-                )
-                for p in pred_patterns
-            )
-        ):
+                if x_idx < len(nseg):
+                    xtok = nseg[x_idx]
+                    if (
+                        xtok == "{}"
+                        or "{}" in xtok
+                        or os.path.basename(xtok) in exec_bins
+                        or "$" in xtok
+                        or "`" in xtok
+                    ):
+                        piped_exec = True
+                else:
+                    piped_exec = True
+            else:
+                n_idx = _advance_shell_exec_index(nseg, 0)
+                if n_idx < len(nseg) and os.path.basename(nseg[n_idx]) in _SHELL_BIN_NAMES:
+                    saw_c, saw_s, j = _parse_shell_bin_invocation(nseg, n_idx)
+                    if not saw_c and (saw_s or j >= len(nseg)):
+                        piped_exec = True
+
+        if not has_exec_action and not piped_exec:
+            continue
+
+        root_can_reach = False
+        for r in roots:
+            if not r or "\x00" in r:
+                continue
+            if (
+                r in (".", "__GROK_RUNTIME_SET__")
+                or _is_unanchored_workspace_path(r)
+                or "$" in r
+                or not r.startswith(("/", "~", "__GROK_RUNTIME_SET__"))
+            ):
+                root_can_reach = True
+                break
+            cpaths: list[str] = []
+            if r.startswith("~") and not r.startswith("~/"):
+                with contextlib.suppress(RuntimeError, OSError, UnicodeError, ValueError):
+                    exp_u = os.path.expanduser(r)
+                    if exp_u.startswith("/"):
+                        cpaths.append(exp_u)
+            else:
+                matched_home_prefix = False
+                for prefix in ("~/", "$HOME/", "${HOME}/"):
+                    if r == prefix[:-1]:
+                        cpaths.extend(h for h in effective_homes if h.startswith("/"))
+                        matched_home_prefix = True
+                        break
+                    if r.startswith(prefix):
+                        tail = r[len(prefix):]
+                        cpaths.extend(
+                            f"{h.rstrip('/')}/{tail}"
+                            for h in effective_homes if h.startswith("/")
+                        )
+                        matched_home_prefix = True
+                        break
+                if not matched_home_prefix and r.startswith("/"):
+                    cpaths.append(r)
+            for cpath in cpaths:
+                if "$" in cpath or "\x00" in cpath:
+                    root_can_reach = True
+                    break
+                if _parent_matches_hooks_dir(
+                    cpath,
+                    target_parents,
+                    target_parent_inode,
+                    fs_case_insensitive=fs_case_insensitive,
+                ) or _dir_contains_hooks_dir(cpath, target_parents):
+                    root_can_reach = True
+                    break
+                if harness_root_inodes:
+                    with contextlib.suppress(OSError, UnicodeEncodeError, ValueError):
+                        c_st = os.stat(cpath)
+                        if (
+                            stat.S_ISDIR(c_st.st_mode)
+                            and (c_st.st_dev, c_st.st_ino) in harness_root_inodes
+                        ):
+                            root_can_reach = True
+                            break
+            if root_can_reach:
+                break
+        if not root_can_reach:
+            continue
+
+        if p_depth != 0:
             return True
+        for b_tokens, b_has_exec, b_has_prune in filtered_branches:
+            if has_exec_action and not piped_exec and not b_has_exec:
+                continue
+            if piped_exec and not b_has_exec and b_has_prune:
+                continue
+            if not _find_branch_excludes_spec(
+                b_tokens, spec_name, fs_case_insensitive=fs_case_insensitive,
+            ):
+                return True
     return False
 
 
@@ -6773,6 +7343,7 @@ def _has_dynamic_shell_script_ref(
     parent_forms: set[str] | None = None,
     effective_homes: tuple[str, ...] = (),
     source_dir: Path | None = None,
+    our_lstat: os.stat_result | None = None,
     fs_case_insensitive: bool = False,
     relative_home_unresolved: bool = False,
 ) -> bool:
@@ -6832,6 +7403,7 @@ def _has_dynamic_shell_script_ref(
             or rt_cand.startswith("~")
         )
         rt_exec_frags = _shell_executable_fragments(rt_cand) if rt_is_shell else set()
+        rt_cwd_ops = _shell_cwd_script_operands(rt_cand) if rt_is_shell else set()
         for frag in _shell_split_fragments(rt_cand):
             if _shell_path_pattern_can_match_script(
                 frag,
@@ -6844,6 +7416,7 @@ def _has_dynamic_shell_script_ref(
                 is_shell_exec=rt_is_shell,
                 unresolved_rel_path=unresolved_rel_path,
                 in_exec_pos=(frag in rt_exec_frags),
+                is_cwd_operand=(frag in rt_cwd_ops),
                 fs_case_insensitive=fs_case_insensitive,
             ):
                 return True
@@ -6920,11 +7493,13 @@ def _has_dynamic_shell_script_ref(
         for cand in expanded_cmds
         for text in (cand, *_shell_split_fragments(cand))
     ]
-    ansic_cands = [
-        src
-        for cand in expanded_cmds
-        for src in (cand, *_nested_shell_commands(cand))
-    ]
+    ansic_cands: list[str] = []
+    for cand in expanded_cmds:
+        ansic_cands.append(cand)
+        nested_cmds, nested_overflow = _collect_nested_shell_commands(cand)
+        if nested_overflow:
+            return True
+        ansic_cands.extend(nested_cmds)
     ansic_cand_set = set(ansic_cands)
     # ANSI-C quoting can encode the whole script path; decode only actual
     # top-level / nested `sh -c` commands instead of dequoted data strings.
@@ -6945,55 +7520,83 @@ def _has_dynamic_shell_script_ref(
             continue
         if _ansic_has_script_evidence(_decode_ansi_c(text)):
             return True
-    # A shell invoked without ``-c`` reads stdin: ``printf "$'…'" | bash``
-    # hands the quoted span to the inner shell, which decodes it.
+    # Only decode quoted ANSI-C spans from producers actually piped or
+    # here-stringed into a stdin-reading shell invocation.
     for text in ansic_cands:
-        if not _has_stdin_shell_invocation(text):
-            continue
-        decoded_all = _decode_ansi_c_all(text)
-        if decoded_all != text and _ansic_has_script_evidence(decoded_all):
-            return True
+        for stdin_src in _stdin_shell_ansi_c_texts(text):
+            decoded_all = _decode_ansi_c_all(stdin_src)
+            if decoded_all != stdin_src and _ansic_has_script_evidence(decoded_all):
+                return True
+    # External symlink aliases invoked via PATH (e.g. ``exec wrapper.sh`` where
+    # ``wrapper.sh -> ~/.cursor/hooks/tortoise-session-end.sh``).
+    if our_lstat is None or stat.S_ISREG(our_lstat.st_mode):
+        for cand_cmd in runtime_cmds:
+            cand_is_shell = (
+                load_is_shell
+                or any(ch in cand_cmd for ch in _GROK_SHELL_METACHARS)
+                or cand_cmd.startswith("~")
+            )
+            if not cand_is_shell:
+                continue
+            for frag in _shell_split_fragments(cand_cmd):
+                if (
+                    not frag
+                    or "/" in frag
+                    or "\x00" in frag
+                    or frag.startswith(("$", "~"))
+                ):
+                    continue
+                for p in resolved_path_entries:
+                    if _is_symlink_to_owned_script(
+                        Path(p) / frag,
+                        our_lstat,
+                        target_parents,
+                        target_parent_inode,
+                        spec.name,
+                        fs_case_insensitive=fs_case_insensitive,
+                    ):
+                        return True
     if not mentions_hooks_dir and not mentions_script_leaf and needle not in hay:
         has_wrapper = any(_SHELL_EXEC_WRAPPER_RE.search(t) for t in trigger_texts)
         has_cd_eval = any(_SHELL_CD_EVAL_RE.search(t) for t in trigger_texts)
+        home_norm_set = {
+            os.path.normpath(h) for h in effective_homes if h
+        } | {"/"}
+        harness_root_inodes: set[tuple[int, int]] = set()
+        if has_wrapper:
+            for tp in target_parents:
+                tp_parent = Path(tp).parent
+                if (
+                    tp_parent == tp_parent.parent
+                    or os.path.normpath(str(tp_parent)) in home_norm_set
+                ):
+                    continue
+                with contextlib.suppress(OSError, UnicodeEncodeError, ValueError):
+                    hp_st = os.stat(tp_parent)
+                    if stat.S_ISDIR(hp_st.st_mode):
+                        harness_root_inodes.add((hp_st.st_dev, hp_st.st_ino))
         if has_wrapper and any(
-            _find_executes_workspace_script(
-                c, spec.name, fs_case_insensitive=fs_case_insensitive,
+            _find_command_can_execute_script(
+                c,
+                spec.name,
+                target_parents,
+                target_parent_inode,
+                harness_root_inodes,
+                effective_homes,
+                source_dir,
+                fs_case_insensitive=fs_case_insensitive,
             )
             for c in expanded_cmds
         ):
             mentions_hooks_dir = True
-        wrapper_patterns: list[str] = []
-        if has_wrapper:
-            for _t in trigger_texts:
-                for _m in re.finditer(r"-(?:i?name|i?path)\s+(\S+)", _t):
-                    wrapper_patterns.append(_m.group(1).strip("'\""))
-        wrapper_could_match = not wrapper_patterns or any(
-            _pattern_can_match_leaf(
-                _pat.rsplit("/", 1)[-1],
-                spec.name,
-                fs_case_insensitive=fs_case_insensitive,
-                allow_pure_dynamic=False,
-            )
-            for _pat in wrapper_patterns
+        has_non_find_wrapper = any(
+            os.path.basename(seg[_advance_shell_exec_index(seg, 0)]) != "find"
+            and any(os.path.basename(t) == "xargs" for t in seg)
+            for c in expanded_cmds
+            for seg in _shell_simple_segments(c)
+            if _advance_shell_exec_index(seg, 0) < len(seg)
         )
-        if not mentions_hooks_dir and (has_wrapper or has_cd_eval):
-            home_norm_set = {
-                os.path.normpath(h) for h in effective_homes if h
-            } | {"/"}
-            harness_root_inodes: set[tuple[int, int]] = set()
-            if has_wrapper:
-                for tp in target_parents:
-                    tp_parent = Path(tp).parent
-                    if (
-                        tp_parent == tp_parent.parent
-                        or os.path.normpath(str(tp_parent)) in home_norm_set
-                    ):
-                        continue
-                    with contextlib.suppress(OSError, UnicodeEncodeError, ValueError):
-                        hp_st = os.stat(tp_parent)
-                        if stat.S_ISDIR(hp_st.st_mode):
-                            harness_root_inodes.add((hp_st.st_dev, hp_st.st_ino))
+        if not mentions_hooks_dir and (has_cd_eval or has_non_find_wrapper):
             found_alias = False
             for cand in expanded_cmds:
                 if found_alias:
@@ -7045,13 +7648,7 @@ def _has_dynamic_shell_script_ref(
                             mentions_hooks_dir = True
                             found_alias = True
                             break
-                        if has_wrapper and wrapper_could_match and (
-                            _dir_contains_hooks_dir(cpath, target_parents)
-                        ):
-                            mentions_hooks_dir = True
-                            found_alias = True
-                            break
-                        if has_wrapper and wrapper_could_match and harness_root_inodes:
+                        if has_non_find_wrapper and harness_root_inodes:
                             with contextlib.suppress(
                                 OSError, UnicodeEncodeError, ValueError,
                             ):
@@ -7106,6 +7703,7 @@ def _has_dynamic_shell_script_ref(
             or cand_cmd.startswith("~")
         )
         cand_exec_frags = _shell_executable_fragments(cand_cmd) if is_shell_exec else set()
+        cand_cwd_ops = _shell_cwd_script_operands(cand_cmd) if is_shell_exec else set()
         for frag in _shell_split_fragments(cand_cmd):
             frag_cmp = frag.casefold() if fs_case_insensitive else frag
             if "$" in frag and needle in frag_cmp:
@@ -7131,6 +7729,7 @@ def _has_dynamic_shell_script_ref(
                 and frag_cmp == want_spec
                 and (
                     unresolved_rel_path
+                    or frag in cand_cwd_ops
                     or any(
                         _parent_matches_hooks_dir(
                             p,
@@ -7315,6 +7914,51 @@ def _parent_matches_hooks_dir(
     return False
 
 
+def _is_symlink_to_owned_script(
+    cand_path: Path,
+    our_lstat: os.stat_result | None,
+    target_parents: set[str],
+    target_parent_inode: tuple[int, int] | None,
+    spec_name: str,
+    *,
+    fs_case_insensitive: bool = False,
+) -> bool:
+    """True when ``cand_path`` is a symlink resolving to our owned regular script."""
+    if our_lstat is not None and not stat.S_ISREG(our_lstat.st_mode):
+        return False
+    cand_str = str(cand_path)
+    if not _is_valid_fs_path_str(cand_str):
+        return False
+    try:
+        lst = os.lstat(cand_path)
+    except (OSError, UnicodeEncodeError, ValueError):
+        return False
+    if not stat.S_ISLNK(lst.st_mode):
+        return False
+    if our_lstat is not None:
+        try:
+            st = os.stat(cand_path)
+        except (OSError, UnicodeEncodeError, ValueError):
+            return False
+        return stat.S_ISREG(st.st_mode) and (st.st_dev, st.st_ino) == (
+            our_lstat.st_dev, our_lstat.st_ino,
+        )
+    try:
+        resolved = cand_path.resolve(strict=False)
+    except (OSError, RuntimeError, UnicodeEncodeError, ValueError):
+        return False
+    return _leaf_matches_spec(
+        str(resolved),
+        spec_name,
+        fs_case_insensitive=fs_case_insensitive,
+    ) and _parent_matches_hooks_dir(
+        resolved.parent,
+        target_parents,
+        target_parent_inode,
+        fs_case_insensitive=fs_case_insensitive,
+    )
+
+
 def _fragment_matches_companion_script(
     frag: str,
     spec: HookScriptSpec,
@@ -7333,16 +7977,26 @@ def _fragment_matches_companion_script(
         return False
     if frag.startswith("/"):
         full_cand = Path(frag)
-        return _leaf_matches_spec(
-            frag,
-            spec.name,
-            full_candidate_path=full_cand,
-            our_lstat=our_lstat,
-            fs_case_insensitive=fs_case_insensitive,
-        ) and _parent_matches_hooks_dir(
-            os.path.dirname(frag),
+        return (
+            _leaf_matches_spec(
+                frag,
+                spec.name,
+                full_candidate_path=full_cand,
+                our_lstat=our_lstat,
+                fs_case_insensitive=fs_case_insensitive,
+            )
+            and _parent_matches_hooks_dir(
+                os.path.dirname(frag),
+                target_parents,
+                target_parent_inode,
+                fs_case_insensitive=fs_case_insensitive,
+            )
+        ) or _is_symlink_to_owned_script(
+            full_cand,
+            our_lstat,
             target_parents,
             target_parent_inode,
+            spec.name,
             fs_case_insensitive=fs_case_insensitive,
         )
     if frag.startswith("~") and not frag.startswith("~/"):
@@ -7353,16 +8007,26 @@ def _fragment_matches_companion_script(
         if expanded.startswith("/"):
             expanded = _normalize_dot_segments(expanded)
             full_cand = Path(expanded)
-            if _leaf_matches_spec(
-                expanded,
-                spec.name,
-                full_candidate_path=full_cand,
-                our_lstat=our_lstat,
-                fs_case_insensitive=fs_case_insensitive,
-            ) and _parent_matches_hooks_dir(
-                os.path.dirname(expanded),
+            if (
+                _leaf_matches_spec(
+                    expanded,
+                    spec.name,
+                    full_candidate_path=full_cand,
+                    our_lstat=our_lstat,
+                    fs_case_insensitive=fs_case_insensitive,
+                )
+                and _parent_matches_hooks_dir(
+                    os.path.dirname(expanded),
+                    target_parents,
+                    target_parent_inode,
+                    fs_case_insensitive=fs_case_insensitive,
+                )
+            ) or _is_symlink_to_owned_script(
+                full_cand,
+                our_lstat,
                 target_parents,
                 target_parent_inode,
+                spec.name,
                 fs_case_insensitive=fs_case_insensitive,
             ):
                 return True
@@ -7373,16 +8037,26 @@ def _fragment_matches_companion_script(
                 continue
             full_str = f"{home_dir.rstrip('/')}/{frag[2:]}"
             full_cand = Path(full_str)
-            if _leaf_matches_spec(
-                frag,
-                spec.name,
-                full_candidate_path=full_cand,
-                our_lstat=our_lstat,
-                fs_case_insensitive=fs_case_insensitive,
-            ) and _parent_matches_hooks_dir(
-                os.path.dirname(full_str),
+            if (
+                _leaf_matches_spec(
+                    frag,
+                    spec.name,
+                    full_candidate_path=full_cand,
+                    our_lstat=our_lstat,
+                    fs_case_insensitive=fs_case_insensitive,
+                )
+                and _parent_matches_hooks_dir(
+                    os.path.dirname(full_str),
+                    target_parents,
+                    target_parent_inode,
+                    fs_case_insensitive=fs_case_insensitive,
+                )
+            ) or _is_symlink_to_owned_script(
+                full_cand,
+                our_lstat,
                 target_parents,
                 target_parent_inode,
+                spec.name,
                 fs_case_insensitive=fs_case_insensitive,
             ):
                 return True
@@ -7403,16 +8077,26 @@ def _fragment_matches_companion_script(
         return False
     if source_dir is not None:
         full_cand = source_dir / frag
-        return _leaf_matches_spec(
-            frag,
-            spec.name,
-            full_candidate_path=full_cand,
-            our_lstat=our_lstat,
-            fs_case_insensitive=fs_case_insensitive,
-        ) and _parent_matches_hooks_dir(
-            full_cand.parent,
+        return (
+            _leaf_matches_spec(
+                frag,
+                spec.name,
+                full_candidate_path=full_cand,
+                our_lstat=our_lstat,
+                fs_case_insensitive=fs_case_insensitive,
+            )
+            and _parent_matches_hooks_dir(
+                full_cand.parent,
+                target_parents,
+                target_parent_inode,
+                fs_case_insensitive=fs_case_insensitive,
+            )
+        ) or _is_symlink_to_owned_script(
+            full_cand,
+            our_lstat,
             target_parents,
             target_parent_inode,
+            spec.name,
             fs_case_insensitive=fs_case_insensitive,
         )
     return False
@@ -7632,6 +8316,7 @@ def _classify_companion_handler_command(
         parent_forms=parent_forms,
         effective_homes=effective_homes,
         source_dir=source_dir,
+        our_lstat=our_lstat,
         fs_case_insensitive=fs_case_insensitive,
         relative_home_unresolved=relative_home_unresolved,
     ):
@@ -10251,10 +10936,18 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
         return result
     tx_home: Path | None = None
     tx_state_dir: Path | None = None
+    tx_target_lock: Path | None = None
     if layout.companion is not None and companion_root is not None:
         tx_home = (
             home if home is not None else _real_home_for_companion_root(layout, root)
         )
+        if (
+            tx_home is None
+            and layout.root_home_default
+            and root.name == layout.root_home_default
+            and root.parent.is_absolute()
+        ):
+            tx_home = root.parent
         overlap = _companion_overlap_refusal(
             layout, root, companion_root, home=tx_home,
         )
@@ -10272,6 +10965,12 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
             if lock_err is not None:
                 result.refused = f"Refusing: {lock_err} — nothing was changed"
                 return result
+        tx_target_lock, target_lock_err = _resolve_companion_target_lock_path(
+            companion_root, create=True,
+        )
+        if target_lock_err is not None:
+            result.refused = f"Refusing: {target_lock_err} — nothing was changed"
+            return result
     if not dry_run:
         pre_result = _upgrade_install_locked(
             layout, root, harness, UpgradeResult(harness=harness),
@@ -10282,14 +10981,19 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
             result.findings_before = pre_result.findings_before
             return result
 
+    lock_specs: list[tuple[Path, bool]] = []
+    if not dry_run:
+        if tx_state_dir is not None:
+            lock_specs.append((tx_state_dir / COMPANION_ROOTS_LOCK_RELPATH.name, True))
+        if tx_target_lock is not None:
+            lock_specs.append((tx_target_lock, True))
     with contextlib.ExitStack() as tx_stack:
-        if not dry_run and tx_state_dir is not None:
+        if lock_specs:
             try:
-                tx_state_dir.mkdir(parents=True, exist_ok=True)
-                tx_stack.enter_context(_companion_ledger_lock(tx_state_dir))
+                tx_stack.enter_context(_companion_tx_locks(lock_specs))
             except OSError as e:
                 result.refused = (
-                    f"Refusing: cannot lock companion root ledger in {tx_state_dir} "
+                    f"Refusing: cannot lock companion root in {companion_root or tx_state_dir} "
                     f"({e.__class__.__name__}: {e}) — nothing was changed"
                 )
                 return result

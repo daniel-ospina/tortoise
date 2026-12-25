@@ -7917,3 +7917,308 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         bad_nul_home / ".cursor", "cursor", home=bad_nul_home,
     ).refused is not None
     monkeypatch.delenv("GROK_HOME", raising=False)
+
+    # Round-9 Regression 1: input redirection feeding a shell stays ambiguous.
+    h_r9 = tmp_path / "r9-suite"
+    h_r9.mkdir()
+    monkeypatch.setenv("HOME", str(h_r9))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_r9).ok
+    r_r9 = h_r9 / ".cursor"
+    gp_r9 = h_r9 / ".grok" / "hooks" / "tortoise.json"
+    end_r9 = str(r_r9 / "hooks" / "tortoise-session-end.sh")
+    exp_r9 = hook_install._companion_spec_command(layout, end_spec, r_r9)
+    src_r9 = h_r9 / ".grok" / "hooks"
+    r9_redir_cmd = "sh < .cursor/hooks/tortoise-session-end.sh"
+    assert hook_install._classify_companion_handler_command(
+        r9_redir_cmd, exp_r9, end_spec, layout, r_r9, source_dir=src_r9,
+    ) == "ambiguous"
+    assert hook_install._classify_companion_handler_command(
+        "cat < .cursor/hooks/tortoise-session-end.sh",
+        exp_r9, end_spec, layout, r_r9, source_dir=src_r9,
+    ) == "foreign"
+    r9_doc = json.loads(gp_r9.read_text(encoding="utf-8"))
+    r9_doc["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": r9_redir_cmd}]}]
+    gp_r9.write_text(json.dumps(r9_doc), encoding="utf-8")
+    assert not remove_capture("cursor", home=h_r9, include_inject=True).ok
+    assert (r_r9 / "hooks" / "tortoise-session-end.sh").is_file()
+
+    # Round-9 Regression 2: `find ~ -type f -print` stays foreign across all ops.
+    h_fp = tmp_path / "r9-find-print"
+    h_fp.mkdir()
+    monkeypatch.setenv("HOME", str(h_fp))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_fp).ok
+    r_fp = h_fp / ".cursor"
+    gp_fp = h_fp / ".grok" / "hooks" / "tortoise.json"
+    fp_handler = {"type": "command", "command": "find ~ -type f -print"}
+    fp_doc = json.loads(gp_fp.read_text(encoding="utf-8"))
+    fp_doc["hooks"]["Stop"] = [{"hooks": [fp_handler]}]
+    gp_fp.write_text(json.dumps(fp_doc), encoding="utf-8")
+    assert not any(
+        f.blocking and f.kind == "settings-unreadable-entry"
+        for f in hook_install.detect_install(r_fp, "cursor", home=h_fp)
+    )
+    assert install_capture("cursor", home=h_fp).ok
+    assert hook_install.upgrade_install(r_fp, "cursor", home=h_fp).ok
+    assert remove_capture("cursor", home=h_fp, include_inject=True).ok
+    assert json.loads(gp_fp.read_text(encoding="utf-8")) == {
+        "hooks": {"Stop": [{"hooks": [fp_handler]}]},
+    }
+
+    # Round-9 Regression 3: ANSI-C decoding is tied to the actual stdin producer.
+    enc_r9 = "".join(f"\\x{ord(ch):02x}" for ch in end_r9)
+    for r9_stdin_amb in (
+        f"printf '%s\\n' \"$'{enc_r9}'\" | bash",
+        f"bash <<< \"$'{enc_r9}'\"",
+    ):
+        assert hook_install._classify_companion_handler_command(
+            r9_stdin_amb, exp_r9, end_spec, layout, r_r9, source_dir=src_r9,
+        ) == "ambiguous", r9_stdin_amb
+    for r9_stdin_for in (
+        "printf '%s\\n' \"$'tortoise-session-en\\x64.sh'\"; bash /dev/null",
+        "printf '%s\\n' \"$'tortoise-session-en\\x64.sh'\" | bash /dev/null",
+    ):
+        h_sf = tmp_path / f"r9-stdin-for-{abs(len(r9_stdin_for))}"
+        h_sf.mkdir()
+        monkeypatch.setenv("HOME", str(h_sf))
+        monkeypatch.delenv("GROK_HOME", raising=False)
+        assert install_capture("cursor", home=h_sf).ok
+        r_sf = h_sf / ".cursor"
+        gp_sf = h_sf / ".grok" / "hooks" / "tortoise.json"
+        sf_handler = {"type": "command", "command": r9_stdin_for}
+        sf_doc = json.loads(gp_sf.read_text(encoding="utf-8"))
+        sf_doc["hooks"]["Stop"] = [{"hooks": [sf_handler]}]
+        gp_sf.write_text(json.dumps(sf_doc), encoding="utf-8")
+        assert hook_install._classify_companion_handler_command(
+            r9_stdin_for,
+            hook_install._companion_spec_command(layout, end_spec, r_sf),
+            end_spec, layout, r_sf, source_dir=h_sf / ".grok" / "hooks",
+        ) == "foreign", r9_stdin_for
+        assert install_capture("cursor", home=h_sf).ok, r9_stdin_for
+        assert hook_install.upgrade_install(r_sf, "cursor", home=h_sf).ok, r9_stdin_for
+        assert remove_capture("cursor", home=h_sf, include_inject=True).ok, r9_stdin_for
+
+    # Round-9 Gaps 1 & 2: find negation, OR-branches, -iname, and bare $GROK_WORKSPACE_ROOT.
+    monkeypatch.setenv("HOME", str(h_r9))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    for r9_find_amb in (
+        r"find ~ -type f ! -name '*.log' -perm -100 -exec {} \;",
+        r"find ~ -path '*/.git' -prune -o -type f -perm -100 -exec {} \;",
+        r"find ~ -iname 'TORTOISE-*.SH' -exec {} \;",
+        r'find "$GROK_WORKSPACE_ROOT" -type f -perm -100 -exec {} \;',
+    ):
+        assert hook_install._classify_companion_handler_command(
+            r9_find_amb, exp_r9, end_spec, layout, r_r9, source_dir=src_r9,
+        ) == "ambiguous", r9_find_amb
+        r9_doc["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": r9_find_amb}]}]
+        gp_r9.write_text(json.dumps(r9_doc), encoding="utf-8")
+        assert not remove_capture("cursor", home=h_r9, include_inject=True).ok, r9_find_amb
+        assert (r_r9 / "hooks" / "tortoise-session-end.sh").is_file()
+    # Explicit case-sensitive check for -iname (matches Linux ext4 behavior on macOS).
+    assert hook_install._find_command_can_execute_script(
+        r"find ~ -iname 'TORTOISE-*.SH' -exec {} \;",
+        end_spec.name,
+        {str(r_r9 / "hooks")},
+        None,
+        set(),
+        (str(h_r9),),
+        src_r9,
+        fs_case_insensitive=False,
+    ) is True
+    # Direct check for expanded bare workspace sentinel root.
+    assert hook_install._find_command_can_execute_script(
+        r"find __GROK_RUNTIME_SET__ -type f -perm -100 -exec {} \;",
+        end_spec.name,
+        {str(r_r9 / "hooks")},
+        None,
+        set(),
+        (str(h_r9),),
+        src_r9,
+        fs_case_insensitive=False,
+    ) is True
+
+    # Round-9 Gap 3: shell script operands resolve relative to cwd regardless of PATH.
+    for r9_op_amb in (
+        "bash tortoise-session-end.sh",
+        "sh tortoise-session-en?.sh",
+        "sh < tortoise-session-end.sh",
+    ):
+        assert hook_install._classify_companion_handler_command(
+            r9_op_amb, exp_r9, end_spec, layout, r_r9,
+            handler_env={"PATH": "/usr/bin:/bin"},
+            source_dir=src_r9,
+        ) == "ambiguous", r9_op_amb
+        r9_doc["hooks"]["Stop"] = [{
+            "hooks": [{
+                "type": "command",
+                "command": r9_op_amb,
+                "env": {"PATH": "/usr/bin:/bin"},
+            }],
+        }]
+        gp_r9.write_text(json.dumps(r9_doc), encoding="utf-8")
+        assert not remove_capture("cursor", home=h_r9, include_inject=True).ok, r9_op_amb
+        assert (r_r9 / "hooks" / "tortoise-session-end.sh").is_file()
+    for r9_op_for in ("sh audit.sh", "bash /dev/null"):
+        assert hook_install._classify_companion_handler_command(
+            r9_op_for, exp_r9, end_spec, layout, r_r9,
+            handler_env={"PATH": "/usr/bin:/bin"},
+            source_dir=src_r9,
+        ) == "foreign", r9_op_for
+
+    # Round-9 Gap 4: nested `sh -c "bash -c \"$'<hex>'\""` extracts recursively.
+    r9_nested_cmd = f"sh -c \"bash -c \\\"$'{enc_r9}'\\\"\""
+    assert hook_install._classify_companion_handler_command(
+        r9_nested_cmd, exp_r9, end_spec, layout, r_r9, source_dir=src_r9,
+    ) == "ambiguous"
+    r9_doc["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": r9_nested_cmd}]}]
+    gp_r9.write_text(json.dumps(r9_doc), encoding="utf-8")
+    assert not remove_capture("cursor", home=h_r9, include_inject=True).ok
+    assert (r_r9 / "hooks" / "tortoise-session-end.sh").is_file()
+
+    # Round-9 Gap 5: discoverable independent copies (st_nlink == 1) refuse remove.
+    for copy_mode in ("backup-json", "hooks-paths-cfg"):
+        h_cp = tmp_path / f"r9-copy-{copy_mode}"
+        h_cp.mkdir()
+        monkeypatch.setenv("HOME", str(h_cp))
+        monkeypatch.delenv("GROK_HOME", raising=False)
+        assert install_capture("cursor", home=h_cp).ok
+        gp_cp = h_cp / ".grok" / "hooks" / "tortoise.json"
+        if copy_mode == "backup-json":
+            copy_dst = gp_cp.parent / "backup.json"
+            shutil.copy2(gp_cp, copy_dst)
+            assert os.lstat(copy_dst).st_nlink == 1
+        else:
+            copy_dst = h_cp / "extra.cfg"
+            shutil.copy2(gp_cp, copy_dst)
+            assert os.lstat(copy_dst).st_nlink == 1
+            (h_cp / ".grok" / "hooks-paths").write_text(f"{copy_dst}\n", encoding="utf-8")
+        res_cp = remove_capture("cursor", home=h_cp, include_inject=True)
+        assert not res_cp.ok, (copy_mode, res_cp)
+        assert (h_cp / ".cursor" / "hooks" / "tortoise-session-end.sh").is_file()
+        copy_dst.unlink()
+        if copy_mode == "backup-json":
+            (gp_cp.parent / "other-tool.json").write_text(json.dumps({
+                "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "/bin/other-tool"}]}]},
+            }), encoding="utf-8")
+        else:
+            (h_cp / ".grok" / "hooks-paths").unlink()
+        assert remove_capture("cursor", home=h_cp, include_inject=True).ok, copy_mode
+
+    # Round-9 Gap 6: external symlink pointing at installed script classifies ambiguous.
+    h_ext = tmp_path / "r9-ext-symlink"
+    h_ext.mkdir()
+    monkeypatch.setenv("HOME", str(h_ext))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_ext).ok
+    r_ext = h_ext / ".cursor"
+    gp_ext = h_ext / ".grok" / "hooks" / "tortoise.json"
+    ext_wrapper = h_ext / "wrapper.sh"
+    ext_wrapper.symlink_to(r_ext / "hooks" / "tortoise-session-end.sh")
+    assert hook_install._classify_companion_handler_command(
+        str(ext_wrapper),
+        hook_install._companion_spec_command(layout, end_spec, r_ext),
+        end_spec, layout, r_ext, source_dir=h_ext / ".grok" / "hooks",
+    ) == "ambiguous"
+    ext_doc = json.loads(gp_ext.read_text(encoding="utf-8"))
+    ext_doc["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": str(ext_wrapper)}]}]
+    gp_ext.write_text(json.dumps(ext_doc), encoding="utf-8")
+    assert not remove_capture("cursor", home=h_ext, include_inject=True).ok
+    assert (r_ext / "hooks" / "tortoise-session-end.sh").is_file()
+
+    # Round-9 Gap 7A: explicit --dir upgrade (home=None) and target-home remove serialize.
+    h_up_race = tmp_path / "r9-upgrade-remove-race"
+    h_up_race.mkdir()
+    h_other_env = tmp_path / "r9-other-env-home"
+    h_other_env.mkdir()
+    monkeypatch.setenv("HOME", str(h_up_race))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_up_race).ok
+    r_race = h_up_race / ".cursor"
+    gp_race = h_up_race / ".grok" / "hooks" / "tortoise.json"
+    gp_race.unlink()
+    monkeypatch.setenv("HOME", str(h_other_env))
+    up_entered = threading.Event()
+    up_release = threading.Event()
+    rm_done = threading.Event()
+    orig_write_atomic = hook_install._atomic_write_text
+    up_results: list[object] = []
+    rm_results: list[object] = []
+
+    def _paused_upgrade_write(path, content, *args, **kwargs):
+        if Path(path) == gp_race and not up_entered.is_set():
+            up_entered.set()
+            assert up_release.wait(timeout=10), "timed out waiting for upgrade release"
+        return orig_write_atomic(path, content, *args, **kwargs)
+
+    with monkeypatch.context() as mp_race:
+        mp_race.setattr(hook_install, "_atomic_write_text", _paused_upgrade_write)
+        t_up = threading.Thread(
+            target=lambda: up_results.append(hook_install.upgrade_install(r_race, "cursor")),
+        )
+        t_up.start()
+        assert up_entered.wait(timeout=10)
+        t_rm = threading.Thread(
+            target=lambda: (
+                rm_results.append(remove_capture("cursor", home=h_up_race, include_inject=True)),
+                rm_done.set(),
+            ),
+        )
+        t_rm.start()
+        assert not rm_done.wait(timeout=0.3), "remove bypassed upgrade target lock"
+        up_release.set()
+        t_up.join(timeout=10)
+        t_rm.join(timeout=10)
+    assert up_results and up_results[0].ok, up_results
+    assert rm_results and rm_results[0].ok, rm_results
+    assert not gp_race.exists()
+    assert not (r_race / "hooks" / "tortoise-session-end.sh").exists()
+
+    # Round-9 Gap 7B: two separate homes sharing one custom GROK_HOME serialize cleanly.
+    from tortoise import capture_install
+
+    h_sh_a = tmp_path / "r9-shared-a"
+    h_sh_b = tmp_path / "r9-shared-b"
+    shared_grok = tmp_path / "r9-shared-grok"
+    h_sh_a.mkdir()
+    h_sh_b.mkdir()
+    monkeypatch.setenv("GROK_HOME", str(shared_grok))
+    shared_entered = threading.Event()
+    shared_release = threading.Event()
+    shared_b_done = threading.Event()
+    orig_atomic_bytes = capture_install._atomic_bytes
+    sh_res: list[object] = []
+
+    def _paused_shared_write(dst, data, mode):
+        if Path(dst) == shared_grok / "hooks" / "tortoise.json" and not shared_entered.is_set():
+            shared_entered.set()
+            assert shared_release.wait(timeout=10), "timed out waiting for shared GROK_HOME release"
+        return orig_atomic_bytes(dst, data, mode)
+
+    with monkeypatch.context() as mp_sh:
+        mp_sh.setattr(capture_install, "_atomic_bytes", _paused_shared_write)
+        t_a = threading.Thread(target=lambda: sh_res.append(install_capture("cursor", home=h_sh_a)))
+        t_a.start()
+        assert shared_entered.wait(timeout=10)
+        t_b = threading.Thread(
+            target=lambda: (
+                sh_res.append(install_capture("cursor", home=h_sh_b)),
+                shared_b_done.set(),
+            ),
+        )
+        t_b.start()
+        assert not shared_b_done.wait(timeout=0.3), "second home bypassed shared GROK_HOME lock"
+        shared_release.set()
+        t_a.join(timeout=15)
+        t_b.join(timeout=15)
+    assert len(sh_res) == 2 and all(r.ok for r in sh_res), sh_res
+    shared_doc = json.loads((shared_grok / "hooks" / "tortoise.json").read_text(encoding="utf-8"))
+    shared_cmds = {
+        h.get("command")
+        for groups in shared_doc.get("hooks", {}).values()
+        for g in groups
+        for h in g.get("hooks", [])
+    }
+    assert str(h_sh_a / ".cursor" / "hooks" / "tortoise-session-end.sh") in shared_cmds, shared_cmds
+    assert str(h_sh_b / ".cursor" / "hooks" / "tortoise-session-end.sh") in shared_cmds, shared_cmds
+    monkeypatch.delenv("GROK_HOME", raising=False)
