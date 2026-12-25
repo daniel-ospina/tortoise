@@ -8574,7 +8574,14 @@ def _pyyaml_requirement() -> str:
 
     pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
     declared = tomllib.loads(pyproject.read_text())["project"]["dependencies"]
-    matches = [d for d in declared if d.split("=")[0].split("<")[0].split(">")[0].strip() == "pyyaml"]
+    # The NAME is the leading PEP 508 identifier; the specifier that follows may
+    # start with any operator (`>=`, `!=`, `<`), and its clauses are reorderable
+    # — a bump that normalizes `>=6.0,!=6.0.4` to `!=6.0.4,>=6.0` is the same
+    # requirement.
+    matches = [
+        d for d in declared
+        if (re.match(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)", d) or [None, None])[1] == "pyyaml"
+    ]
     assert len(matches) == 1, (
         "pyyaml must be a declared dependency of the package itself, not a "
         f"transitive of the test extras — found {matches!r} in {declared!r}"
