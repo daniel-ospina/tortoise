@@ -192,6 +192,10 @@ RECORD_MIGRATIONS = [
     "20261223030000_record_point_search_tsv_and_autovacuum.sql",
     "20261224000000_record_lexical_point_bounded_phase1.sql",
     "20261224010000_record_vector_coverage.sql",
+    # #17224 — Phase 1 memory-injection feedback loop: the two feedback tables
+    # and the 180-day retention purge helper. Listed because this list is
+    # `record_projection.RECORD_MIGRATIONS` in EQUALITY (#9550).
+    "20261225000000_record_memory_feedback.sql",
 ]
 DSN = os.environ.get(
     "CAPSTONE_PG_DSN", "postgresql://postgres:cap@127.0.0.1:15499/capstone")
