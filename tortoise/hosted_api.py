@@ -28716,6 +28716,7 @@ async def rotate_api_key(key_id: str, request: Request, response: Response,
     row = await asyncio.to_thread(_rotatable_key_row, org["org_id"], key_id)
     if row is None:
         raise HTTPException(status_code=404, detail="API key not found")
+    _ensure_key_in_pinned_org(org["org_id"], row.get("org_id"), required=True)
     if (row.get("read_scope_mode", "legacy") != "legacy"
             or bool(row.get("read_graph_ids") or [])):
         raise HTTPException(
@@ -28725,7 +28726,6 @@ async def rotate_api_key(key_id: str, request: Request, response: Response,
                 "(#17317) ships verbatim read-scope inheritance."
             ),
         )
-    _ensure_key_in_pinned_org(org["org_id"], row.get("org_id"), required=True)
     occupies = await asyncio.to_thread(
         api_key_occupies_slot, org["org_id"], key_id)
     if not occupies:
@@ -51944,6 +51944,15 @@ async def _resolve_replace_target(org_id: str, key_id: str,
             status_code=409,
             detail=("API key is no longer active — replace requires a live, "
                     "unexpired session key; mint a new one instead"),
+        )
+    if (row.get("read_scope_mode", "legacy") != "legacy"
+            or bool(row.get("read_graph_ids") or [])):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Asymmetric read-scope keys cannot be replaced until Wave 2 "
+                "(#17317) ships verbatim read-scope inheritance."
+            ),
         )
     return row
 

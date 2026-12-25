@@ -13,7 +13,11 @@ os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
 from tests.fake_control_plane import FakeControlPlane
 from tortoise.auth import hash_api_key, lookup_hash
 from tortoise.exceptions import ControlPlaneError
-from tortoise.hosted_api import _assert_graph_owned, _require_legacy_login_credential
+from tortoise.hosted_api import (
+    _assert_graph_owned,
+    _require_legacy_login_credential,
+    _resolve_replace_target,
+)
 from tortoise.key_permissions import normalize_read_scope_fields
 from tortoise.sdk import TortoiseSDK
 from tortoise.supabase_control import (
@@ -437,3 +441,29 @@ def test_normalize_read_scope_rejects_default_and_accepts_valid():
         "selected", ["g_a", "g_a"]) == ("selected", ["g_a"])
     with pytest.raises(ValueError):
         normalize_read_scope_fields("selected", ["default"])
+
+
+def test_session_replace_refuses_asymmetric_row_after_ownership(monkeypatch):
+    import tortoise.supabase_control as sc
+
+    user_id = "9f2c1a40-0000-4a00-8000-000000000001"
+    fake = FakeControlPlane({"api_keys": [], "organizations": [dict(FREE_TEAM)]})
+    fake.seed("api_keys", [_key_row(
+        id="k-own", created_via="bootstrap", created_by=user_id,
+        read_scope_mode="selected", read_graph_ids=["g_extra"])])
+    fake.seed("api_keys", [_key_row(
+        id="k-foreign", org_id="team-other", created_via="bootstrap",
+        created_by=user_id, read_scope_mode="selected",
+        read_graph_ids=["g_extra"])])
+    monkeypatch.setattr(sc, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(sc, "get_control_plane", lambda: fake)
+
+    with pytest.raises(HTTPException) as foreign:
+        asyncio.run(_resolve_replace_target("team-free-001", "k-foreign", user_id))
+    assert foreign.value.status_code == 403
+    assert foreign.value.detail == "Not your API key"
+
+    with pytest.raises(HTTPException) as own:
+        asyncio.run(_resolve_replace_target("team-free-001", "k-own", user_id))
+    assert own.value.status_code == 409
+    assert "Wave 2" in own.value.detail
