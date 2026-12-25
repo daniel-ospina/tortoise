@@ -12142,14 +12142,17 @@ test("#17320 resolveConfig org falls back to credential config when .tortoise.js
       apiKey: "tt_file", apiUrl: "https://api.example", org_id: "orgFallback",
     }));
     writeFileSync(join(dir, ".tortoise.json"), JSON.stringify({ write_graph: "gA" }));
-    const cfg = resolveConfig(
+    const cfg = resolveConfig({}, configPath, dir);
+    assert.equal(cfg.org, undefined);
+    assert.equal(cfg.destination?.org_id, "orgFallback");
+    assert.equal(projectRoutingHeaders(cfg)["X-Tortoise-Org"], undefined);
+    // An env key supplies the credential, so the file's org must not bind it.
+    const envCfg = resolveConfig(
       { TORTOISE_API_KEY: "tt_env", TORTOISE_API_URL: "https://api.example" },
       configPath,
       dir,
     );
-    assert.equal(cfg.org, undefined);
-    assert.equal(cfg.destination?.org_id, "orgFallback");
-    assert.equal(projectRoutingHeaders(cfg)["X-Tortoise-Org"], undefined);
+    assert.equal(envCfg.destination?.org_id, null);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -12162,14 +12165,16 @@ test("#17320 resolveConfig binds config-file org even without .tortoise.json", (
     writeFileSync(configPath, JSON.stringify({
       apiKey: "tt_file", apiUrl: "https://api.example", org_id: "orgCfg",
     }));
-    const cfg = resolveConfig(
+    const cfg = resolveConfig({}, configPath, dir);
+    assert.equal(cfg.org, undefined);
+    assert.equal(cfg.destination?.org_id, "orgCfg");
+    assert.equal(projectRoutingHeaders(cfg)["X-Tortoise-Org"], undefined);
+    const envCfg = resolveConfig(
       { TORTOISE_API_KEY: "tt_env", TORTOISE_API_URL: "https://api.example" },
       configPath,
       dir,
     );
-    assert.equal(cfg.org, undefined);
-    assert.equal(cfg.destination?.org_id, "orgCfg");
-    assert.equal(projectRoutingHeaders(cfg)["X-Tortoise-Org"], undefined);
+    assert.equal(envCfg.destination?.org_id, null);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

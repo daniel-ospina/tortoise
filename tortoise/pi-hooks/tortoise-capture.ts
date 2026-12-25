@@ -1374,10 +1374,11 @@ export function resolveConfig(
   const routing = loadProjectRouting(cwd);
   // `.tortoise.json` owns the routing org; fall back to the SAME config
   // record's declared org so a repo that omits `org` still freezes an org-bound
-  // destination (#17320). Never a separate store hint: that org can drift from
-  // the key and must not authorize a credential it does not own.
+  // destination (#17320). Never a separate store hint, and never the file's org
+  // when an env key supplied the credential: that org can drift from the key
+  // and must not authorize a credential it does not own.
   const routingOrg = routing?.org;
-  const org = routingOrg ?? _safeRoutingText(file.org_id);
+  const org = routingOrg ?? (envKey ? undefined : _safeRoutingText(file.org_id));
   if (routing) {
     cfg.routing = true;
     // Only the project's own `org` is a routing ASSERTION sent as
