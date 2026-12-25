@@ -95,6 +95,7 @@ def test_spool_freezes_destination_and_strips_secrets(tmp_path):
         "endpoint": "https://api.example.test",
         "org_id": ORG_A,
         "graph_id": G_A,
+        "org_asserted": True,
     }
     assert meta["destination"] == _meta_destination(meta)
     # Dedup keys are partitioned by destination.
@@ -294,6 +295,7 @@ def test_cli_capture_stamps_frozen_destination_and_posts_headers(
         "endpoint": "https://a.example.test",
         "org_id": ORG_A,
         "graph_id": G_A,
+        "org_asserted": True,
     }
     assert len(seen) == 1
     assert seen[0]["headers"]["x-tortoise-org"] == ORG_A
@@ -1048,3 +1050,39 @@ def test_session_verify_project_scoped_harness_uses_install_root_routing(
     expected = {"X-Tortoise-Org": ORG_B, "X-Tortoise-Write-Graph": G_B}
     assert detail_headers and all(h == expected for h in detail_headers)
     assert deletes and deletes[0] == expected
+
+
+def test_store_org_is_frozen_for_identity_but_never_asserted_as_header(
+        tmp_path, monkeypatch, capsys):
+    """A credential-store org can drift from its key; it must not become
+    X-Tortoise-Org (which turns that drift into a permanent 403 loop)."""
+    import tortoise.__main__ as cli
+
+    spool_root = _isolate_cli(monkeypatch, tmp_path, key=None)
+    home = tmp_path / "home"
+    (home / ".tortoise").mkdir(parents=True)
+    creds = home / ".tortoise" / "credentials.json"
+    creds.write_text(json.dumps({
+        "api_key": "tt_key_new",
+        "api_url": "https://api.example.test",
+        "org_id": ORG_A,
+    }), encoding="utf-8")
+    os.chmod(creds, 0o600)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / ".tortoise.json").write_text(
+        json.dumps({"write_graph": G_A}), encoding="utf-8")
+    monkeypatch.chdir(repo)
+    transcript = repo / "t.txt"
+    transcript.write_text("User: hi\nAssistant: ok\n")
+    seen = []
+    monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen_capture(seen, []))
+    assert cli.main(["session", "capture", "--file", str(transcript),
+                     "--session-id", "s-store-org"]) == 0
+    assert len(seen) == 1
+    headers = seen[0]["headers"]
+    assert "x-tortoise-org" not in headers
+    assert headers["x-tortoise-write-graph"] == G_A
+    dest = _meta_destination(_write_meta(spool_root, "s-store-org"))
+    assert dest["org_id"] == ORG_A
+    assert dest["org_asserted"] is False

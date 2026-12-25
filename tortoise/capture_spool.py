@@ -1128,7 +1128,14 @@ def key_fingerprint(api_key: str | None) -> str | None:
 
 
 def normalize_destination(value: object) -> dict | None:
-    """Validate a frozen spool destination carrying ONLY the three allowlisted fields."""
+    """Validate a frozen spool destination carrying ONLY the allowlisted fields.
+
+    ``org_asserted`` records whether ``org_id`` is a PROJECT assertion (from
+    ``.tortoise.json``) or only a credential-store hint. Only an assertion is
+    sent as ``X-Tortoise-Org``: a store org can drift from its key, and
+    repeating it turns that drift into a permanent 403 PROJECT_ORG_MISMATCH.
+    Absent reads as asserted (the pre-#17320 contract).
+    """
     if not isinstance(value, dict):
         return None
     endpoint = _safe_destination_value(value.get("endpoint"))
@@ -1139,7 +1146,8 @@ def normalize_destination(value: object) -> dict | None:
         return None
     org_id = _safe_destination_value(value.get("org_id"))
     graph_id = _safe_destination_value(value.get("graph_id"))
-    return {"endpoint": endpoint, "org_id": org_id, "graph_id": graph_id}
+    return {"endpoint": endpoint, "org_id": org_id, "graph_id": graph_id,
+            "org_asserted": value.get("org_asserted") is not False}
 
 
 def _meta_destination(meta: object) -> dict | None:

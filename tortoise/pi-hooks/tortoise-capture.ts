@@ -1366,9 +1366,13 @@ export function resolveConfig(
   // declared org so a repo that omits `org` still freezes an org-bound
   // destination (#17320).
   const org = routing?.org ?? _safeRoutingText(file.org_id);
-  if (org) cfg.org = org;
   if (routing) {
     cfg.routing = true;
+    // Only the project's own `org` is a routing ASSERTION sent as
+    // `X-Tortoise-Org`; a credential-store org is frozen into the destination
+    // for identity/hold checks but never asserted, because a store org that
+    // has drifted from its key makes every capture a permanent 403 (#17410).
+    if (routing.org) cfg.org = routing.org;
     if (routing.writeGraphPresent) {
       cfg.writeGraphPresent = true;
       cfg.writeGraph = routing.writeGraph ?? null;

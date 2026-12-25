@@ -12037,9 +12037,9 @@ test("#17320 resolveConfig org falls back to credential config when .tortoise.js
       configPath,
       dir,
     );
-    assert.equal(cfg.org, "orgFallback");
+    assert.equal(cfg.org, undefined);
     assert.equal(cfg.destination?.org_id, "orgFallback");
-    assert.equal(projectRoutingHeaders(cfg)["X-Tortoise-Org"], "orgFallback");
+    assert.equal(projectRoutingHeaders(cfg)["X-Tortoise-Org"], undefined);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -12057,9 +12057,9 @@ test("#17320 resolveConfig binds config-file org even without .tortoise.json", (
       configPath,
       dir,
     );
-    assert.equal(cfg.org, "orgCfg");
+    assert.equal(cfg.org, undefined);
     assert.equal(cfg.destination?.org_id, "orgCfg");
-    assert.equal(projectRoutingHeaders(cfg)["X-Tortoise-Org"], "orgCfg");
+    assert.equal(projectRoutingHeaders(cfg)["X-Tortoise-Org"], undefined);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

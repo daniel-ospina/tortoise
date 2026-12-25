@@ -11398,10 +11398,13 @@ def _capture_destination_for(routing, api_url: str | None = None,
                             config: dict | None = None):
     try:
         from tortoise.capture_spool import normalize_destination
-        org_id = getattr(routing, "org", None) if routing is not None else None
+        routing_org = getattr(routing, "org", None) if routing is not None else None
+        org_id = routing_org
         if not org_id:
             # Fall back to the credential's own org so the destination is
-            # org-bound even when `.tortoise.json` omits `org` (#17320).
+            # org-bound even when `.tortoise.json` omits `org` (#17320). It is
+            # identity only — not asserted to the server as `X-Tortoise-Org`:
+            # the store org can drift from its key (#17410 review).
             if config is None:
                 try:
                     _p, config, _k, _u = _resolve_transmit_config()
@@ -11414,6 +11417,7 @@ def _capture_destination_for(routing, api_url: str | None = None,
         return normalize_destination({
             "endpoint": _capture_spool_endpoint(api_url),
             "org_id": org_id,
+            "org_asserted": bool(routing_org),
             "graph_id": ((getattr(routing, "write_graph", None)
                           if getattr(routing, "write_graph_present", False)
                           else None) if routing is not None else None),
@@ -11431,6 +11435,21 @@ def _destination_headers(org_id: str | None, graph_id: str | None) -> dict[str, 
             if all(0x20 <= ord(ch) <= 0x7E for ch in clean) and "," not in clean:
                 headers[name] = clean
     return headers
+
+
+def _destination_headers_for(destination) -> dict[str, str]:
+    """Project-routing headers for one frozen destination.
+
+    `X-Tortoise-Org` is a PROJECT assertion (`.tortoise.json`), so a
+    destination whose org was only inferred from the credential store is never
+    sent as one: the server already knows the credential's org, and repeating a
+    drifted store org makes every capture a permanent 403 (#17410 review).
+    """
+    if not isinstance(destination, dict):
+        return {}
+    org_id = (destination.get("org_id")
+              if destination.get("org_asserted") is not False else None)
+    return _destination_headers(org_id, destination.get("graph_id"))
 
 
 def _resolve_destination_credential(destination, *, default_api_key: str | None = None,
@@ -11504,8 +11523,9 @@ def _spool_has_destination_entries(root) -> bool:
 
 
 def _session_post_for_destination(credential: str, destination: dict):
-    org_id = destination.get("org_id")
-    graph_id = destination.get("graph_id")
+    headers = _destination_headers_for(destination)
+    org_id = headers.get("X-Tortoise-Org")
+    graph_id = headers.get("X-Tortoise-Write-Graph")
     if org_id is None and graph_id is None:
         return _session_post(credential, destination["endpoint"])
     return _session_post(credential, destination["endpoint"],
@@ -14427,10 +14447,7 @@ def _cmd_sessions_import(args) -> int:
 
             if not may_mint_local_receipt(status, detail):
                 return False
-            _imp_headers = _destination_headers(
-                (_destination_import or {}).get("org_id"),
-                (_destination_import or {}).get("graph_id"),
-            )
+            _imp_headers = _destination_headers_for(_destination_import)
             if confirm_capture(session_detail, api_url, api_key,
                                session_id, turns,
                                headers=_imp_headers or None) != FILED:
@@ -14471,10 +14488,7 @@ def _cmd_sessions_import(args) -> int:
         data = _json.dumps(payload).encode("utf-8")
         _imp_post_headers = {"Authorization": f"Bearer {api_key}",
                              "Content-Type": "application/json"}
-        _imp_post_headers.update(_destination_headers(
-            (_destination_import or {}).get("org_id"),
-            (_destination_import or {}).get("graph_id"),
-        ))
+        _imp_post_headers.update(_destination_headers_for(_destination_import))
         req = Request(
             f"{api_url}/v1/sessions",
             data=data,
