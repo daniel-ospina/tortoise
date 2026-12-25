@@ -14,8 +14,10 @@ from tortoise.probabilistic_supersession import (
     BAND_SETTLED,
     BAND_UNVERIFIED_CHALLENGE,
     approve_and_lock_in_supersession,
+    corroborate_supersession,
     evaluate_and_record_supersession,
     make_transition_id,
+    parse_transition_id,
     reject_supersession_challenge,
     restore_superseded_node,
     stamp_settled_supersession,
@@ -724,13 +726,13 @@ def test_post_restore_supersession_rejects_overlapping_challenges_on_successor(
             json={"new_id": b_id},
         )
         assert r_app.status_code == 200, r_app.text
-        # B's own pending B->C challenge survives the inbound A->B stamp.
+        # B's own pending B->C challenge survives while inbound A->B approval locks B.
         assert graph.ro_query(
             "MATCH (b:Object {id:$nid}) "
             "RETURN b.supersessionBand, b.supersessionCandidateId, "
             "       b.supersessionTargetId, coalesce(b.supersessionLockedIn, false)",
             params={"nid": b_id},
-        ).result_set == [[orig_band, c_id, a_id, False]]
+        ).result_set == [[orig_band, c_id, a_id, True]]
 
         # Restoring B while live must fail with 409 and leave C untouched.
         r_live = client.post(
@@ -1721,6 +1723,15 @@ def test_transition_shaped_canonical_id_direct_dashboard_actions_and_v2_transiti
             json={"old_id": "hidden"},
         )
         assert r_mismatch.status_code == 404, r_mismatch.text
+        r_mismatch_pair = client.post(
+            "/v1/sense-making/supersessions/sup__hidden__other/restore",
+            json={"old_id": "hidden", "new_id": "other"},
+        )
+        assert r_mismatch_pair.status_code == 404, r_mismatch_pair.text
+        assert graph.ro_query(
+            "MATCH (h:Event {id:'hidden'}), (p:Event {id:'sup__hidden__other'}) "
+            "RETURN h.status, p.status"
+        ).result_set == [["superseded", "superseded"]]
         r_res = client.post(
             "/v1/sense-making/supersessions/sup__hidden__other/restore",
             json={},
@@ -1984,5 +1995,164 @@ def test_restoring_second_inbound_transition_preserves_existing_approved_lock(
             "RETURN b.supersessionLockedIn, b.supersessionTargetId",
             params={"b": b},
         ).result_set == [[False, None]]
+    finally:
+        orig_close()
+
+
+def test_r9_transition_boundary_collisions_legacy_reject_and_lock_invariants(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Regression coverage for PR #17296 R9 findings:
+    - single-underscore boundary collisions emit unambiguous ``sup2.`` IDs;
+    - approving a pending-outgoing successor locks it while keeping its challenge;
+    - alias collisions cannot fabricate an unrelated surviving inbound lock;
+    - previously stored legacy ``sup__`` challenges remain rejectable;
+    - chain restore and auto-settlement preserve an existing approved inbound lock."""
+    sdk = TortoiseSDK(db_path=str(tmp_path / "r9_invar.db"), namespace="r9_invar")
+    orig_close = sdk.close
+    try:
+        graph = sdk._get_proj().g
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="r9_invar")
+
+        # 1. P1-2: ("a_", "b") vs ("a", "_b") must not collide.
+        tid_left = make_transition_id("a_", "b")
+        tid_right = make_transition_id("a", "_b")
+        assert tid_left != tid_right
+        assert tid_left.startswith("sup2.") and tid_right.startswith("sup2.")
+        assert parse_transition_id(tid_left) == ("a_", "b")
+        assert parse_transition_id(tid_right) == ("a", "_b")
+        graph.query(
+            "CREATE (:Event {id:'a_', name:'A Underscore', eventKind:'decision', status:'live'}), "
+            "(:Event {id:'a', name:'A Plain', eventKind:'decision', status:'live'}), "
+            "(:Event {id:'b', name:'B Plain', eventKind:'decision', status:'live'}), "
+            "(:Event {id:'_b', name:'Underscore B', eventKind:'decision', status:'live'})"
+        )
+        r_bound = client.post(f"/v1/sense-making/supersessions/{tid_left}/approve", json={})
+        assert r_bound.status_code == 200, r_bound.text
+        assert graph.ro_query(
+            "MATCH (a1:Event {id:'a_'}), (a2:Event {id:'a'}) "
+            "RETURN a1.status, a2.status"
+        ).result_set == [["superseded", "live"]]
+
+        # 2. P1-3: Approving A -> B when B has a pending B -> C challenge locks B
+        # while preserving B -> C, and rejecting B -> C keeps B locked targeting A.
+        graph.query(
+            "CREATE (:Event {id:'la', name:'LA', eventKind:'decision', status:'live'}), "
+            "(:Event {id:'lb', name:'LB', eventKind:'decision', status:'live'}), "
+            "(:Event {id:'lc', name:'LC', eventKind:'decision', status:'live'})"
+        )
+        for idx in range(1, 4):
+            graph.query(
+                "MERGE (src:Source {id:$sid}) "
+                "SET src.url=$url, src.credibilityTier='T1', src.sourceKind='document' "
+                "WITH src MATCH (n:Event {id:'lb'}) MERGE (n)-[:references]->(src)",
+                params={"sid": f"lb-t1-{idx}", "url": f"https://ex.test/lb-t1-{idx}"},
+            )
+        s_bc, chal_bc = evaluate_and_record_supersession(
+            sdk, "lb", "lc", label="Event",
+            extra_sources=[{"id": "lb-weak", "sourceKind": "agentSession"}],
+        )
+        assert s_bc is False
+        r_ab = client.post(
+            f"/v1/sense-making/supersessions/{make_transition_id('la', 'lb')}/approve",
+            json={},
+        )
+        assert r_ab.status_code == 200, r_ab.text
+        assert graph.ro_query(
+            "MATCH (b:Event {id:'lb'}) "
+            "RETURN b.supersessionLockedIn, b.supersessionTargetId, b.supersessionCandidateId"
+        ).result_set == [[True, "la", "lc"]]
+        r_rej_bc = client.post(
+            f"/v1/sense-making/supersessions/{chal_bc['transition_id']}/reject",
+            json={},
+        )
+        assert r_rej_bc.status_code == 200, r_rej_bc.text
+        assert graph.ro_query(
+            "MATCH (b:Event {id:'lb'}) "
+            "RETURN b.supersessionLockedIn, b.supersessionTargetId, b.supersessionBand"
+        ).result_set == [[True, "la", BAND_SETTLED]]
+
+        # 3. P2-1: Alias collision must not fabricate a surviving inbound lock.
+        graph.query(
+            "CREATE (:Event {id:'x', name:'X', eventKind:'decision', status:'live'}), "
+            "(:Event {id:'yalias', name:'Y Alias Canonical', eventKind:'decision', status:'live'}), "
+            "(:Event {id:'y', eventId:'yalias', name:'Y Dual', eventKind:'decision', status:'live'}), "
+            "(:Event {id:'z', name:'Z', eventKind:'decision', status:'live'})"
+        )
+        approve_and_lock_in_supersession(sdk, "x", new_id="yalias", actor_id="u1")
+        approve_and_lock_in_supersession(sdk, "z", new_id="y", actor_id="u1")
+        r_rest_z = client.post("/v1/sense-making/supersessions/z/restore", json={})
+        assert r_rest_z.status_code == 200, r_rest_z.text
+        assert graph.ro_query(
+            "MATCH (y:Event {id:'y'}), (ya:Event {id:'yalias'}) "
+            "RETURN y.supersessionLockedIn, y.supersessionTargetId, "
+            "       ya.supersessionLockedIn, ya.supersessionTargetId"
+        ).result_set == [[False, None, True, "x"]]
+
+        # 4. P2-2: Previously stored legacy sup__ challenge remains rejectable.
+        graph.query(
+            "CREATE (:Event {id:'leg__acy', name:'Legacy Old', eventKind:'decision', status:'live'}), "
+            "(:Event {id:'legnew', name:'Legacy New', eventKind:'decision', status:'live'})"
+        )
+        graph.query(
+            "MATCH (o:Event {id:'leg__acy'}) "
+            "SET o.supersessionBand = $band, "
+            "    o.supersessionCandidateId = 'legnew', "
+            "    o.supersessionChallengeId = 'sup__leg__acy__legnew'",
+            params={"band": BAND_UNVERIFIED_CHALLENGE},
+        )
+        r_leg_rej = client.post(
+            "/v1/sense-making/supersessions/sup__leg__acy__legnew/reject",
+            json={"old_id": "leg__acy", "new_id": "legnew"},
+        )
+        assert r_leg_rej.status_code == 200, r_leg_rej.text
+        assert graph.ro_query(
+            "MATCH (o:Event {id:'leg__acy'}) "
+            "RETURN o.supersessionBand, o.supersessionCandidateId, o.supersessionChallengeId"
+        ).result_set == [[None, None, None]]
+
+        # 5. Chain restore: A -> B approved, B -> C approved, restore B keeps B locked to A.
+        graph.query(
+            "CREATE (:Event {id:'ch-a', name:'Ch A', eventKind:'decision', status:'live'}), "
+            "(:Event {id:'ch-b', name:'Ch B', eventKind:'decision', status:'live'}), "
+            "(:Event {id:'ch-c', name:'Ch C', eventKind:'decision', status:'live'}), "
+            "(:Event {id:'ch-d', name:'Ch D', eventKind:'decision', status:'live'})"
+        )
+        approve_and_lock_in_supersession(sdk, "ch-a", new_id="ch-b", actor_id="u1")
+        approve_and_lock_in_supersession(sdk, "ch-b", new_id="ch-c", actor_id="u1")
+        r_rest_chb = client.post("/v1/sense-making/supersessions/ch-b/restore", json={})
+        assert r_rest_chb.status_code == 200, r_rest_chb.text
+        assert graph.ro_query(
+            "MATCH (b:Event {id:'ch-b'}) "
+            "RETURN b.status, b.supersessionLockedIn, b.supersessionTargetId, b.supersessionBand"
+        ).result_set == [["live", True, "ch-a", BAND_SETTLED]]
+        s_bd, _ = evaluate_and_record_supersession(
+            sdk, "ch-b", "ch-d", label="Event",
+            extra_sources=[{"id": "ch-bd-weak", "sourceKind": "agentSession"}],
+        )
+        assert s_bd is False
+
+        # 6. Auto-settlement via corroborate_supersession must not clear an existing approved lock.
+        graph.query(
+            "CREATE (:Event {id:'au-a', name:'Au A', eventKind:'decision', status:'live'}), "
+            "(:Event {id:'au-b', name:'Au B', eventKind:'decision', status:'live'}), "
+            "(:Event {id:'au-d', name:'Au D', eventKind:'decision', status:'live'})"
+        )
+        approve_and_lock_in_supersession(sdk, "au-a", new_id="au-b", actor_id="u1")
+        auto_res = corroborate_supersession(
+            sdk,
+            "au-d",
+            "au-b",
+            sources=[
+                {"id": f"au-src-{i}", "url": f"https://ex.test/au-{i}", "credibilityTier": "T1", "sourceKind": "document"}
+                for i in range(1, 5)
+            ],
+            verifications=3,
+        )
+        assert auto_res["superseded"] is True
+        assert graph.ro_query(
+            "MATCH (b:Event {id:'au-b'}) "
+            "RETURN b.supersessionLockedIn, b.supersessionTargetId"
+        ).result_set == [[True, "au-a"]]
     finally:
         orig_close()
