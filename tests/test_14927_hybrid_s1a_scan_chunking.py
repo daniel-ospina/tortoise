@@ -308,3 +308,19 @@ def test_pack_adjacent_merges_small_pieces_within_cap_losslessly():
     assert all(
         a is b for a, b in zip(
             [e for p in plan_pack.pieces for e in p], edus, strict=True))
+
+    # Oversized single turn stays whole and unmerged with pack_adjacent=True.
+    mixed = [
+        {"index": 0, "role": "user", "text": "short intro"},
+        {"index": 1, "role": "assistant", "text": "word " * 400},
+        {"index": 2, "role": "user", "text": "short outro"},
+    ]
+    mixed_pieces, over = sc.pieces_from_starts(
+        mixed, [1, 2], min_piece_turns=1, piece_token_cap=100,
+        pack_adjacent=True)
+    assert len(mixed_pieces) == 3
+    assert over == (1,)
+    assert [e for p in mixed_pieces for e in p] == mixed
+    assert all(
+        sc.estimate_tokens(sc.render_edus(mixed_pieces[i])) > 100
+        for i in over)

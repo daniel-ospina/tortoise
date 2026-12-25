@@ -262,6 +262,7 @@ def main(argv: list[str] | None = None) -> int:
         "transcript_tokens": sc.estimate_tokens(sc.render_edus(edus)),
         "single_call_token_ceiling": config.single_call_token_ceiling,
         "piece_token_cap": config.piece_token_cap,
+        "pack_adjacent": config.pack_adjacent,
         "arms": results,
     }
     if args.json_out:

@@ -22678,7 +22678,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     raises ``ValueError``, so a caller cannot silently get the wrong front.
 
     #16916: both fronts size by TOKEN budget, not fixed counts. Session S1
-    chunks use ``chunk_tokens`` (default from the fail-loud config, 4,000
+    chunks use ``chunk_tokens`` (default from the fail-loud config, 8,000
     estimated tokens) with ``min_turns``/``max_turns`` guardrails; legacy
     ``chunk_size`` is accepted as a ``max_turns`` override. Document pieces
     use ``piece_tokens`` (default 1,500). Config access is fail-loud: an
