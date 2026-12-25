@@ -3,6 +3,7 @@
 Validates that the CLI classifies validation responses correctly:
 - 200 JSON → validated → config saved
 - 401/403 → key rejected → hard fail, config NOT saved
+- 403 GRAPH_SCOPED_TEAM_SURFACE → VALID graph-bound key → config saved (#15492)
 - 404 → misconfigured URL → hard fail with distinct message, config NOT saved
 - 5xx/429/408 → transient → retry once, then warn + save
 - network errors / http.client failures → warn + save (offline)
@@ -87,6 +88,28 @@ class TestInitApiKeyValidation:
         assert rc == 1
         assert self._config(tmp_path) is None
         assert "API rejected the key (403)" in capsys.readouterr().err
+
+    def test_graph_scoped_key_403_is_valid_and_saves(self, monkeypatch, tmp_path, capsys):
+        # #15492: /v1/team refuses a graph-bound key BY DESIGN (#2114) — that
+        # 403 is a valid graph-scoped credential, not a rejected key.
+        body = b'{"detail":{"error_code":"GRAPH_SCOPED_TEAM_SURFACE","message":"Graph-scoped keys cannot access team overview."}}'
+        with mock.patch("urllib.request.urlopen", side_effect=_http_error(403, "Forbidden", body)):
+            rc = self._run(monkeypatch, tmp_path, None)
+        assert rc == 0
+        cfg = self._config(tmp_path)
+        assert cfg is not None and '"api_key": "tt_testkey"' in cfg
+        assert "graph-scoped" in capsys.readouterr().out
+        # the machine-consumed --json surface reports the same verdict
+        monkeypatch.setenv("HOME", str(tmp_path / "home2"))
+        with mock.patch("urllib.request.urlopen", side_effect=_http_error(403, "Forbidden", body)):
+            rc = main(["init", "--api-key", "tk_graphscoped", "--json"])
+        assert rc == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["status"] == "connected"
+        assert payload["graph_scoped"] is True
+        assert payload["org_id"] is None
+        saved = tmp_path / "home2" / ".tortoise" / "credentials.json"
+        assert json.loads(saved.read_text())["api_key"] == "tk_graphscoped"
 
     # ── transient 5xx/429/408 → retry once → warn + save ───────
     def test_500_transient_retries_then_saves(self, monkeypatch, tmp_path, capsys):
