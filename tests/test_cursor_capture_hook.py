@@ -4072,6 +4072,41 @@ def test_grok_companion_event_aliases_dedup_and_remove(tmp_path, monkeypatch):
     assert rev_rem.ok, rev_rem.error
     assert not custom_comp.exists()
 
+    # `--dir <real home>/.cursor` is the real install: $GROK_HOME applies there
+    # exactly as it does without --dir.
+    h_dir = tmp_path / "dir-real-home"
+    h_dir.mkdir()
+    custom_dir = tmp_path / "grok-dir-custom"
+    monkeypatch.setenv("HOME", str(h_dir))
+    monkeypatch.setenv("GROK_HOME", str(custom_dir))
+    assert install_capture("cursor", home=h_dir).ok
+    assert (custom_dir / "hooks" / "tortoise.json").is_file()
+    assert hook_install.detect_install(h_dir / ".cursor", "cursor") == []
+    assert hook_install.upgrade_install(h_dir / ".cursor", "cursor").ok
+    assert not (h_dir / ".grok" / "hooks" / "tortoise.json").exists()
+
+    # A symlinked ~/.tortoise (dotfiles) is ordinary state: it must not block
+    # removal, and the companion-root ledger still records/reads through it.
+    h_sym = tmp_path / "symlinked-tortoise-home"
+    h_sym.mkdir()
+    ext_state = tmp_path / "dot-tortoise"
+    ext_state.mkdir()
+    (h_sym / ".tortoise").symlink_to(ext_state)
+    monkeypatch.setenv("HOME", str(h_sym))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_sym).ok
+    sym_rem = remove_capture("cursor", home=h_sym, include_inject=True)
+    assert sym_rem.ok, sym_rem.error
+    assert not (h_sym / ".cursor" / "hooks" / "tortoise-session-end.sh").exists()
+    custom_sym = tmp_path / "grok-sym-custom"
+    monkeypatch.setenv("GROK_HOME", str(custom_sym))
+    assert install_capture("cursor", home=h_sym).ok
+    assert (ext_state / "grok-companion-roots.json").is_file()
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert remove_capture("cursor", home=h_sym, include_inject=True).ok
+    assert not (custom_sym / "hooks" / "tortoise.json").exists()
+
+
 
 def test_grok_companion_refuses_compound_command_across_all_ops(tmp_path, monkeypatch):
     from tortoise.capture_install import remove_capture

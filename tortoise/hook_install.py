@@ -2955,6 +2955,18 @@ def _companion_root(
                 f"cannot resolve companion root from {root!r} "
                 "— contains unresolved '..' parent traversal"
             )
+        # An explicit `--dir` naming the REAL home's cursor root IS the real
+        # install, so $GROK_HOME applies exactly as it does without --dir.
+        try:
+            real_home: Path | None = Path.home().resolve(strict=True)
+        except (OSError, RuntimeError):
+            real_home = None
+        if (
+            companion.root_env == "GROK_HOME"
+            and real_home is not None
+            and _same_dir_path(base_home, real_home)
+        ):
+            return grok_home(base_home)
         return base_home / companion.root_home_default
     return None
 
@@ -3031,22 +3043,25 @@ def _read_recorded_companion_roots(home: Path) -> tuple[list[Path], str | None]:
     base = Path(home)
     with contextlib.suppress(OSError, RuntimeError):
         base = base.resolve(strict=True)
-    cur = base
-    for part in COMPANION_ROOTS_RELPATH.parts:
-        cur = cur / part
+    state_dir = base / COMPANION_ROOTS_RELPATH.parent
+    try:
+        st = os.lstat(state_dir)
+    except OSError as e:
+        if e.errno == errno.ENOENT:
+            return [], None
+        if e.errno == errno.ELOOP:
+            return [], f"{state_dir} is a symlink loop"
+        return [], f"cannot inspect {state_dir} ({e.__class__.__name__}: {e})"
+    if stat.S_ISLNK(st.st_mode):
+        # `.tortoise` is ordinary state users may symlink into a dotfiles repo;
+        # only the ledger FILE itself must not be a symlink or non-regular.
         try:
-            st = os.lstat(cur)
-        except OSError as e:
-            if e.errno == errno.ENOENT:
-                return [], None
-            if e.errno == errno.ELOOP:
-                return [], f"{cur} is a symlink — refusing to trust companion root ledger"
-            return [], f"cannot inspect {cur} ({e.__class__.__name__}: {e})"
-        if stat.S_ISLNK(st.st_mode):
-            if str(cur) in _GROK_SYSTEM_FIRMLINKS:
-                continue
-            return [], f"{cur} is a symlink — refusing to trust companion root ledger"
-    ledger = base / COMPANION_ROOTS_RELPATH
+            state_dir = state_dir.resolve(strict=True)
+        except (OSError, RuntimeError) as e:
+            return [], f"cannot inspect {state_dir} ({e.__class__.__name__}: {e})"
+    elif not stat.S_ISDIR(st.st_mode):
+        return [], f"{state_dir} is not a directory"
+    ledger = state_dir / COMPANION_ROOTS_RELPATH.name
     try:
         st = os.lstat(ledger)
     except OSError as e:
