@@ -621,3 +621,187 @@ def test_r2_iso_parity_and_goal_measurement_failure_omission(tmp_path, monkeypat
         assert client.patch(f"/v1/sense-making/entities/{item_id}", json={"validFrom": "\ufeff"}).status_code == 422
     finally:
         _teardown_client()
+
+
+def test_r3_point_schedule_edits_and_clears_survive_journal_replay(tmp_path, monkeypatch):
+    import json
+
+    from tortoise.projection import fold
+
+    events = tmp_path / "events"
+    events.mkdir()
+    log_path = events / "events.jsonl"
+    db_file = str(tmp_path / "schedule_patch_r3.db")
+    monkeypatch.setenv("TORTOISE_DB_PATH", db_file)
+    monkeypatch.setenv("TORTOISE_DASHBOARD_URL", "https://dash.example.com")
+
+    orig_init = TortoiseSDK.__init__
+
+    def _patched_init(self, *args, **kwargs):
+        kwargs["db_path"] = db_file
+        kwargs["event_log_path"] = str(log_path)
+        return orig_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(ha.TortoiseSDK, "__init__", _patched_init)
+
+    async def _noop(*_a, **_kw):
+        return None
+
+    monkeypatch.setattr(ha, "_check_org_limit_off_loop", _noop)
+    monkeypatch.setattr(ha, "_async_audit", _noop)
+    monkeypatch.setattr(ha, "_record_write_op", lambda *a, **kw: None)
+    monkeypatch.setattr(ha, "_enqueue_dream", lambda *a, **kw: None)
+
+    org = {
+        "org_id": "test_team_17153_r3",
+        "key_id": "k-17153-r3",
+        "tier": "pro",
+        "graph_id": None,
+        "graph_namespace": "test_team_17153_r3",
+        "scopes": ["graphs:read", "graphs:write"],
+        "legacy_full_access": False,
+        "delegation_depth": None,
+        "created_by_key_id": None,
+        "actor_user_id": "9f2c1a40-0000-4a00-8000-000000000002",
+        "max_users": 25,
+        "max_graphs": 10,
+        "max_points": 50000,
+        "max_api_keys": 5,
+        "max_sessions": None,
+        "membership_role": "owner",
+    }
+
+    async def _override_org():
+        return dict(org)
+
+    app.dependency_overrides[get_current_org_session_ungated] = _override_org
+    client = TestClient(app)
+
+    seed = TortoiseSDK(db_path=db_file, namespace="test_team_17153_r3", event_log_path=str(log_path))
+    try:
+        p1 = seed._create_point("statement", "Dated claim", validFrom="2026-01-01", validFromPrecision="day")["id"]
+        p2 = seed._create_point("statement", "Cleared start claim", validFrom="2026-02-01")["id"]
+    finally:
+        seed.close()
+
+    try:
+        r_set = client.patch(f"/v1/sense-making/entities/{p1}", json={"layer": "Point", "validTo": "2027-05-05"})
+        assert r_set.status_code == 200, r_set.text
+    finally:
+        _teardown_client()
+
+    # Rebuild isolated projection after setting validTo
+    reb1 = TortoiseSDK(db_path=str(tmp_path / "reb1.db"), namespace="reb1")
+    try:
+        reb1._get_proj().rebuild_all(str(events), confirm_destructive=True)
+        row1 = reb1._get_proj().g.query(
+            "MATCH (n:Point {id:$id}) RETURN n.validFrom, n.validTo, n.validFromPrecision",
+            params={"id": p1},
+        ).result_set[0]
+        assert row1 == ["2026-01-01", "2027-05-05", "day"], row1
+    finally:
+        reb1.close()
+
+    # Pure reference fold must agree with rebuilt graph
+    raw_events = [json.loads(line) for line in log_path.read_text().splitlines() if line.strip()]
+    folded1 = fold(raw_events)
+    assert folded1[p1]["validFrom"] == "2026-01-01"
+    assert folded1[p1]["validTo"] == "2027-05-05"
+    assert folded1[p1]["validFromPrecision"] == "day"
+
+    # Re-attach client and explicitly clear validTo on p1 and validFrom on p2
+    app.dependency_overrides[get_current_org_session_ungated] = _override_org
+    client = TestClient(app)
+    try:
+        r_clr1 = client.patch(f"/v1/sense-making/entities/{p1}", json={"layer": "Point", "validTo": ""})
+        assert r_clr1.status_code == 200, r_clr1.text
+        r_clr2 = client.patch(f"/v1/sense-making/entities/{p2}", json={"layer": "Point", "validFrom": ""})
+        assert r_clr2.status_code == 200, r_clr2.text
+    finally:
+        _teardown_client()
+
+    reb2 = TortoiseSDK(db_path=str(tmp_path / "reb2.db"), namespace="reb2")
+    try:
+        reb2._get_proj().rebuild_all(str(events), confirm_destructive=True)
+        r1 = reb2._get_proj().g.query(
+            "MATCH (n:Point {id:$id}) RETURN n.validFrom, n.validTo, n.validFromPrecision",
+            params={"id": p1},
+        ).result_set[0]
+        r2 = reb2._get_proj().g.query(
+            "MATCH (n:Point {id:$id}) RETURN n.validFrom",
+            params={"id": p2},
+        ).result_set[0]
+        assert r1 == ["2026-01-01", None, "day"], r1
+        assert r2 == [None], r2
+    finally:
+        reb2.close()
+
+    raw_events2 = [json.loads(line) for line in log_path.read_text().splitlines() if line.strip()]
+    folded2 = fold(raw_events2)
+    assert folded2[p1]["validFrom"] == "2026-01-01"
+    assert folded2[p1].get("validTo") is None
+    assert folded2[p1]["validFromPrecision"] == "day"
+    assert folded2[p2].get("validFrom") is None
+
+
+def test_r3_real_why_block_query_failures_omit_measurement_status(tmp_path, monkeypatch):
+    from tortoise.sense_making import work_cascade_projection
+
+    _client, db_file, _role_box = _setup_client(tmp_path, monkeypatch)
+    seed = TortoiseSDK(db_path=db_file, namespace="test_team_17153_r3_why")
+    try:
+        g_with = seed.create_entity("object", "Goal With Target", objectKind="core:goal")["node"]["id"]
+        g_without = seed.create_entity("object", "Goal Without Target", objectKind="core:goal")["node"]["id"]
+        ind_id = seed.create_entity("object", "Ind R3", objectKind="core:indicator")["node"]["id"]
+        tgt_id = seed.create_entity(
+            "object", "Tgt R3", objectKind="core:target", comparator="<=", threshold=10.0, dwell=1
+        )["node"]["id"]
+        seed.link_entities("measuredBy", g_with, ind_id, direction="->")
+        seed.link_entities("hasTarget", ind_id, tgt_id, direction="->")
+
+        orig_proj = seed._get_proj()
+        orig_ro_query = orig_proj.g.ro_query
+
+        class _FailGraph:
+            def __init__(self, predicate):
+                self._predicate = predicate
+
+            def ro_query(self, cypher, *args, **kwargs):
+                if isinstance(cypher, str) and self._predicate(cypher):
+                    raise RuntimeError("injected query boom")
+                return orig_ro_query(cypher, *args, **kwargs)
+
+            def __getattr__(self, name):
+                return getattr(orig_proj.g, name)
+
+        class _FailProj:
+            def __init__(self, predicate):
+                self.g = _FailGraph(predicate)
+
+            def __getattr__(self, name):
+                return getattr(orig_proj, name)
+
+        # Case A: pinned existence probe fails inside real assemble_why_blocks (swallowed internally)
+        monkeypatch.setattr(
+            seed,
+            "_get_proj",
+            lambda: _FailProj(lambda q: "UNWIND $pairs" in q and "judgementState" not in q),
+        )
+        res_pin = work_cascade_projection(seed, group_by="goal")
+        by_pin = {row["id"]: row for row in res_pin["groups"]}
+        assert "measurement_status" not in by_pin[g_with], by_pin[g_with]
+        assert "measurement_status" not in by_pin[g_without], by_pin[g_without]
+
+        # Case B: assessment query fails inside real assemble_why_blocks (swallowed internally)
+        monkeypatch.setattr(
+            seed,
+            "_get_proj",
+            lambda: _FailProj(lambda q: "judgementState" in q),
+        )
+        res_assess = work_cascade_projection(seed, group_by="goal")
+        by_assess = {row["id"]: row for row in res_assess["groups"]}
+        assert "measurement_status" not in by_assess[g_with], by_assess[g_with]
+        assert "measurement_status" not in by_assess[g_without], by_assess[g_without]
+    finally:
+        seed.close()
+        _teardown_client()

@@ -3694,4 +3694,112 @@ describe('MapView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Confirm retract' }))
     await waitFor(() => expect(onRetractEntity).toHaveBeenCalledWith('dup-id', { layer: 'Object' }))
   })
+
+  test('R3 P2-1: late schedule write completion refreshes the latest grouping instead of restoring old grouping', async () => {
+    let resolvePatch
+    const patchDeferred = new Promise((resolve) => { resolvePatch = resolve })
+    const groupRequests = []
+    const fetchMock = vi.fn(async (url, init = {}) => {
+      const u = String(url)
+      const method = (init?.method || 'GET').toUpperCase()
+      const parsed = new URL(u, 'http://localhost')
+      if (method === 'PATCH' && u.includes('/sense-making/entities/item-g')) {
+        return patchDeferred
+      }
+      if (u.includes('/sense-making/goals')) return { ok: true, status: 200, json: async () => ({ goals: [], edges: [], capabilities: { can_write: true } }) }
+      if (u.includes('/sense-making/decisions')) return { ok: true, status: 200, json: async () => ({ decisions: [], structured_count: 0, logged_notes_count: 0 }) }
+      if (u.includes('/sense-making/indicators/feeds')) return { ok: true, status: 200, json: async () => ({ connected: [], catalog: [] }) }
+      if (u.includes('/sense-making/model/blueprint')) return { ok: true, status: 200, json: async () => ({ kinds: [] }) }
+      if (u.includes('/sense-making/focus-options')) return { ok: true, status: 200, json: async () => ({ products: [], segments: [], owners: [] }) }
+      if (u.includes('/sense-making/drift')) return { ok: true, status: 200, json: async () => ({ items: [], total: 0 }) }
+      if (u.includes('/sense-making/clarify')) return { ok: true, status: 200, json: async () => ({ items: [], count: 0, total_open: 0 }) }
+      if (u.includes('/sense-making/work')) {
+        const gb = parsed.searchParams.get('group_by') || 'goal'
+        if (!parsed.searchParams.get('parent_id')) {
+          groupRequests.push(gb)
+        }
+        const items = gb === 'owner'
+          ? [{
+              id: 'item-o', layer: 'Object', title: 'Owner Grouped Task', kind_label: 'Work item', status: 'live',
+              parent_groups: [{ id: 'own-1', title: 'Alice Owner', kind_label: 'Owner' }],
+              schedule: { valid_from: '2027-02-01', valid_to: '2027-02-15', own_valid_from: '2027-02-01', own_valid_to: '2027-02-15', source: 'explicit', is_scheduled: true },
+            }]
+          : [{
+              id: 'item-g', layer: 'Object', title: 'Goal Grouped Task', kind_label: 'Work item', status: 'live',
+              parent_groups: [{ id: 'goal-1', title: 'Main Goal', kind_label: 'Goal' }],
+              schedule: { valid_from: '2027-01-05', valid_to: '2027-01-20', own_valid_from: '2027-01-05', own_valid_to: '2027-01-20', source: 'explicit', is_scheduled: true },
+            }]
+        return {
+          ok: true, status: 200,
+          json: async () => ({
+            mode: 'timeline', view: 'timeline', group_by: gb,
+            items, total_scheduled: items.length, has_more: false,
+            unscheduled: { label: 'Unscheduled', collapsed_by_default: true, items: [], total_count: 0, has_more: false },
+            planning_cycles: [], dependencies: [], capabilities: { can_write: true },
+          }),
+        }
+      }
+      return { ok: true, status: 200, json: async () => ({}) }
+    })
+
+    render(
+      <MapView
+        orgId="org-r3-grouping"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        initialRoute={{ kind: 'work', id: null, graphId: null, view: 'timeline', groupBy: 'goal' }}
+        fetchImpl={fetchMock}
+      />,
+    )
+    await waitFor(() => expect(screen.getAllByRole('button', { name: /Goal Grouped Task/i }).length).toBeGreaterThan(0))
+    fireEvent.click(screen.getAllByRole('button', { name: /Goal Grouped Task/i })[0])
+    fireEvent.click(screen.getByRole('button', { name: 'Edit dates' }))
+    fireEvent.change(screen.getByLabelText('Target / end date'), { target: { value: '2027-01-28' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save dates' }))
+
+    // Switch grouping to Owner while PATCH is in flight
+    fireEvent.click(screen.getByRole('button', { name: 'Group by Role / Owner' }))
+    await waitFor(() => expect(screen.getAllByRole('button', { name: /Owner Grouped Task/i }).length).toBeGreaterThan(0))
+
+    // Resolve the original PATCH — must reload 'owner', never revert to 'goal'
+    resolvePatch({ ok: true, status: 200, json: async () => ({ entity: { id: 'item-g' } }) })
+    await waitFor(() => expect(groupRequests.length).toBeGreaterThanOrEqual(3))
+
+    expect(groupRequests).toEqual(['goal', 'owner', 'owner'])
+    expect(screen.getByRole('button', { name: 'Group by Role / Owner' }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getAllByRole('button', { name: /Owner Grouped Task/i }).length).toBeGreaterThan(0)
+    expect(screen.queryByText('Goal Grouped Task')).toBeNull()
+  })
+
+  test('R3 P1-2: partial input after Clear start revokes clear intent and blocks destructive clear in both Cascade and Timeline', async () => {
+    const onPatchEntity = vi.fn(async () => ({}))
+    const item = {
+      id: 'item-cbi', layer: 'Object', title: 'Clear Guard Item', kind_label: 'Work item', status: 'live',
+      schedule: { valid_from: '2027-01-10', valid_to: '2027-01-20', own_valid_from: '2027-01-10', own_valid_to: '2027-01-20', source: 'explicit', is_scheduled: true },
+    }
+    const cascadeData = {
+      groups: [item], total_groups: 1, has_more: false,
+      unlinked: { label: 'Not linked', collapsed_by_default: true, items: [], total_count: 0, has_more: false },
+    }
+    const timelineData = {
+      mode: 'timeline', view: 'timeline', group_by: 'goal', items: [item], total_scheduled: 1, has_more: false,
+      unscheduled: { label: 'Unscheduled', collapsed_by_default: true, items: [], total_count: 0, has_more: false },
+      planning_cycles: [], dependencies: [],
+    }
+    for (const [label, el] of [
+      ['Cascade', <WorkCascadeView key="c" workData={cascadeData} groupBy="goal" canWrite={true} onPatchEntity={onPatchEntity} />],
+      ['Timeline', <WorkTimelineView key="t" workData={timelineData} groupBy="goal" canWrite={true} onPatchEntity={onPatchEntity} />],
+    ]) {
+      render(el)
+      fireEvent.click(screen.getAllByText(/Clear Guard Item/i)[0])
+      fireEvent.click(screen.getByRole('button', { name: 'Edit dates' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Clear start' }))
+      const startInput = screen.getByLabelText('Start date')
+      Object.defineProperty(startInput, 'validity', { configurable: true, get: () => ({ badInput: true }) })
+      fireEvent.input(startInput)
+      fireEvent.click(screen.getByRole('button', { name: 'Save dates' }))
+      expect(await screen.findByText(/Enter a valid start date/i, { selector: '[role="alert"]' }), label).toBeTruthy()
+      expect(onPatchEntity, label).not.toHaveBeenCalled()
+      cleanup()
+    }
+  })
 })

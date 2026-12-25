@@ -272,6 +272,9 @@ export function MapView({
   const loadedWorkCollectionKeyRef = useRef(null)
   const lastFetchedFocusKeyRef = useRef(null)
   const workFocusReqSeqRef = useRef(0)
+  const reloadWorkspaceRef = useRef(null)
+  const syncRouteRef = useRef(null)
+  const viewContextKeyRef = useRef('')
   const autoSelectedTargetRef = useRef(null)
   const explicitGoalsViewRef = useRef(initialNormKind === 'goals')
   const lastGoalsWorkViewRef = useRef(
@@ -1049,6 +1052,16 @@ export function MapView({
     reloadNonce,
   ])
 
+  reloadWorkspaceRef.current = reloadWorkspace
+  viewContextKeyRef.current = [
+    orgId || '',
+    resolvedGraphId || '',
+    mode || '',
+    workView || '',
+    workGroupBy || '',
+    routeQueryKey || '',
+  ].join('|')
+
   useEffect(() => {
     if (graphsPending) return
     const currentKey = targetKey(
@@ -1242,6 +1255,7 @@ export function MapView({
     lastSyncedHashRef.current = nextHash
     onNavigateHash(nextHash)
   }, [onNavigateHash, resolvedGraphId, routeQuery, orgId, workView, workGroupBy])
+  syncRouteRef.current = syncRoute
 
   function clearGraphView() {
     autoSelectedTargetRef.current = null
@@ -1347,6 +1361,7 @@ export function MapView({
     const startScopeGen = scopeGenRef.current
     const startOrgId = orgId
     const startGraphId = resolvedGraphId
+    const startViewContextKey = viewContextKeyRef.current
     const isStaleScope = () =>
       scopeGenRef.current !== startScopeGen ||
       activeScopeRef.current.orgId !== startOrgId ||
@@ -1360,20 +1375,25 @@ export function MapView({
       focusOptionsFetchKeyRef.current = null
       driftQueueFetchKeyRef.current = null
       setWorkMutationRev((v) => v + 1)
-      const clearingWork = Boolean(opts.clearWorkSelectionId && opts.clearWorkSelectionId === selectedWorkIdRef.current)
+      const sameViewContext = viewContextKeyRef.current === startViewContextKey
+      const clearingWork = Boolean(
+        sameViewContext &&
+          opts.clearWorkSelectionId &&
+          opts.clearWorkSelectionId === selectedWorkIdRef.current,
+      )
       if (clearingWork) {
         setSelectedWorkId(null)
         setFocusedWorkItem(null)
-        syncRoute('work', null)
+        syncRouteRef.current?.('work', null)
       }
-      await reloadWorkspace(clearingWork ? { selectedWorkId: null } : {})
+      await reloadWorkspaceRef.current?.(clearingWork ? { selectedWorkId: null } : {})
       return res
     } catch (err) {
       if (isStaleScope()) throw err
       if (opts.reloadOnError) {
         driftQueueFetchKeyRef.current = null
         setWorkMutationRev((v) => v + 1)
-        await reloadWorkspace()
+        await reloadWorkspaceRef.current?.()
       }
       if (!isStaleScope()) {
         setActionError(err?.message || 'Action was rejected by the server.')
@@ -1382,7 +1402,7 @@ export function MapView({
       // Retract must not show a green "retracted" notice or close the editor).
       throw err
     }
-  }, [orgId, resolvedGraphId, reloadWorkspace, syncRoute])
+  }, [orgId, resolvedGraphId])
 
   const activeRouteDescriptor = useCallback(() => {
     const activeKind =

@@ -3,6 +3,7 @@ import test from 'node:test'
 
 import {
   barGeometryForSchedule,
+  buildTimelineTicks,
   computeTimelineBounds,
   formatShortDate,
   groupTimelineItems,
@@ -116,4 +117,24 @@ test('R2 P2-9, P2-8, P3-11: ISO parity edge cases, non-finite fallback bounds, a
   )
   assert.equal(lanes.length, 1)
   assert.equal(lanes[0].measurementStatus, 'unmet')
+})
+
+test('R3 P3-1: buildTimelineTicks handles years 0001-0099 without Date.UTC 1900 remapping', () => {
+  for (const [from, to] of [
+    ['0001-03-01', '0001-03-20'],
+    ['0001-03-01', '0002-06-01'],
+    ['0050-01-10', '0050-09-10'],
+  ]) {
+    const bounds = computeTimelineBounds(
+      [{ schedule: { valid_from: from, valid_to: to } }],
+      [],
+      Date.UTC(2027, 0, 1),
+    )
+    const ticks = buildTimelineTicks(bounds.startMs, bounds.endMs)
+    assert.ok(ticks.length > 0, `Expected non-empty ticks for ${from}..${to}`)
+    for (const tick of ticks) {
+      assert.ok(tick.ms >= bounds.startMs && tick.ms <= bounds.endMs)
+      assert.ok(Number.isFinite(tick.pct) && tick.pct >= 0 && tick.pct <= 100)
+    }
+  }
 })

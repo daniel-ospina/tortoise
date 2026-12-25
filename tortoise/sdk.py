@@ -78457,6 +78457,11 @@ class TortoiseSDK:
         for _qk, _qv in lifecycle_props_by_rendering(
                 props, QUANTITY_VALUE_FIELDS).items():
             journaled_updates[_qk] = _qv
+        for _vk, _vv in lifecycle_props_by_rendering(
+                props,
+                ("validFrom", "validTo", "validFromPrecision", "validToPrecision"),
+        ).items():
+            journaled_updates[_vk] = _vv
         # #3860 one-table rule: consume the SAME label→id-property table the
         # replay fold and `_delete_entity` use, so the MUTATION/DELETE producer
         # and the fold cannot drift. (Byte-equivalent to the tuple this

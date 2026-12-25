@@ -1289,17 +1289,62 @@ def test_17153_work_invalid_date_and_mobile_viewport(
         # Explicit Clear start resets the stuck badInput segment and removes validFrom cleanly
         page.get_by_role("button", name="Clear start").click()
         assert start_input.evaluate("el => el.validity.badInput") is False
+        # R3 P1-2: typing an incomplete replacement ('1') after Clear start MUST revoke clear intent and block Save
+        start_input.focus()
+        page.keyboard.type("1")
+        assert start_input.evaluate("el => el.validity.badInput") is True
+        page.get_by_role("button", name="Save dates").click()
+        expect(page.locator(".sm-field-error[role='alert']")).to_be_visible(timeout=5_000)
+        assert patch_bodies == [], f"Incomplete replacement after Clear start must not PATCH: {patch_bodies}"
+
+        # Clear end + incomplete replacement ('1') in Timeline must also block Save
+        page.get_by_role("button", name="Clear end").click()
+        end_input = page.get_by_label("Target / end date")
+        assert end_input.evaluate("el => el.validity.badInput") is False
+        end_input.focus()
+        page.keyboard.type("1")
+        assert end_input.evaluate("el => el.validity.badInput") is True
+        page.get_by_role("button", name="Save dates").click()
+        expect(page.locator(".sm-field-error[role='alert']")).to_be_visible(timeout=5_000)
+        assert patch_bodies == [], f"Incomplete replacement after Clear end must not PATCH: {patch_bodies}"
+
+        # Fresh Edit dates -> Clear start -> Save dates succeeds cleanly
+        page.get_by_role("button", name="Cancel").click()
+        page.get_by_role("button", name="Edit dates").click()
+        page.get_by_role("button", name="Clear start").click()
         page.get_by_role("button", name="Save dates").click()
         expect(page.locator(".sm-schedule-form")).to_have_count(0, timeout=10_000)
         assert patch_bodies == [{"validFrom": "", "layer": "Object"}], patch_bodies
 
-        # Verify Cascade at 360px too
+        # Verify Cascade at 360px AND both Clear start/end + partial replacement ('1') sequences
         page.goto(f"{base_url}/#/map/work", wait_until="domcontentloaded", timeout=20_000)
         expect(page.get_by_text("Mobile Timeline Feature with a Reasonably Long Title")).to_be_visible(timeout=15_000)
         overflow_cascade = page.evaluate(
             "document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1"
         )
         assert overflow_cascade, "Cascade caused horizontal document overflow at 360px"
+
+        page.get_by_text("Mobile Timeline Feature with a Reasonably Long Title").click()
+        page.get_by_role("button", name="Edit dates").click()
+        c_start = page.get_by_label("Start date")
+        page.get_by_role("button", name="Clear start").click()
+        assert c_start.evaluate("el => el.validity.badInput") is False
+        c_start.focus()
+        page.keyboard.type("1")
+        assert c_start.evaluate("el => el.validity.badInput") is True
+        page.get_by_role("button", name="Save dates").click()
+        expect(page.locator(".sm-field-error[role='alert']")).to_be_visible(timeout=5_000)
+        assert patch_bodies == [{"validFrom": "", "layer": "Object"}], patch_bodies
+
+        page.get_by_role("button", name="Clear end").click()
+        c_end = page.get_by_label("Target / end date")
+        assert c_end.evaluate("el => el.validity.badInput") is False
+        c_end.focus()
+        page.keyboard.type("1")
+        assert c_end.evaluate("el => el.validity.badInput") is True
+        page.get_by_role("button", name="Save dates").click()
+        expect(page.locator(".sm-field-error[role='alert']")).to_be_visible(timeout=5_000)
+        assert patch_bodies == [{"validFrom": "", "layer": "Object"}], patch_bodies
         assert errors == [], f"Unexpected console/page errors: {errors}"
     finally:
         context.close()

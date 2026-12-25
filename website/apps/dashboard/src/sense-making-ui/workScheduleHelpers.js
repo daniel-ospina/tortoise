@@ -178,6 +178,13 @@ export function computeTimelineBounds(items = [], cycles = [], nowMs = Date.now(
   return { startMs, endMs, spanMs: Math.max(DAY_MS, endMs - startMs) }
 }
 
+function utcStartOfDayMs(year, monthIndex, day) {
+  const d = new Date(0)
+  d.setUTCFullYear(year, monthIndex, day)
+  d.setUTCHours(0, 0, 0, 0)
+  return d.getTime()
+}
+
 export function buildTimelineTicks(startMs, endMs, maxTicks = 6) {
   const spanMs = Math.max(DAY_MS, endMs - startMs)
   const ticks = []
@@ -186,7 +193,7 @@ export function buildTimelineTicks(startMs, endMs, maxTicks = 6) {
   if (spanDays <= 45) {
     const stepDays = Math.max(1, Math.ceil(spanDays / Math.max(2, maxTicks)))
     const startDate = new Date(startMs)
-    let cursor = Date.UTC(startDate.getUTCFullYear(), startDate.getUTCMonth(), startDate.getUTCDate())
+    let cursor = utcStartOfDayMs(startDate.getUTCFullYear(), startDate.getUTCMonth(), startDate.getUTCDate())
     while (cursor <= endMs) {
       if (cursor >= startMs) {
         const d = new Date(cursor)
@@ -209,12 +216,14 @@ export function buildTimelineTicks(startMs, endMs, maxTicks = 6) {
   let guard = 0
   while (guard < 48) {
     guard += 1
-    const ms = Date.UTC(year, month, 1)
+    const ms = utcStartOfDayMs(year, month, 1)
     if (ms > endMs) break
     if (ms >= startMs) {
+      const yearLabel = year < 1000 ? String(year).padStart(4, '0') : String(year)
+      const shortYearLabel = year < 1000 ? String(year).padStart(4, '0') : String(year).slice(-2)
       const label = monthStep >= 3
-        ? `Q${Math.floor(month / 3) + 1} ${year}`
-        : `${MONTH_NAMES[month]} ${String(year).slice(-2)}`
+        ? `Q${Math.floor(month / 3) + 1} ${yearLabel}`
+        : `${MONTH_NAMES[month]} ${shortYearLabel}`
       ticks.push({
         ms,
         pct: ((ms - startMs) / spanMs) * 100,

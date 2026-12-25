@@ -9314,10 +9314,56 @@ def _goal_measurement_statuses(
     goal_pins = {nid: pin for nid, pin in goal_entries if pin is not None}
     why_map: dict[str, Any] = {}
     why_failed = False
+    assessment_query_failed = False
+    failed_assessment_ids: set[str] = set()
     if goal_pins:
+        proj = sdk._get_proj()
+
+        class _GraphQueryMonitor:
+            def __init__(self, inner: Any) -> None:
+                self._inner = inner
+
+            def ro_query(self, cypher: str, *args: Any, **kwargs: Any) -> Any:
+                try:
+                    return self._inner.ro_query(cypher, *args, **kwargs)
+                except Exception:
+                    if isinstance(cypher, str) and "judgementState" in cypher:
+                        nonlocal assessment_query_failed
+                        params = kwargs.get("params")
+                        if params is None and len(args) >= 1:
+                            params = args[0]
+                        matched = False
+                        if isinstance(params, Mapping):
+                            pairs = params.get("pairs")
+                            if isinstance(pairs, Sequence) and not isinstance(pairs, (str, bytes)):
+                                for pair in pairs:
+                                    if isinstance(pair, Mapping) and pair.get("pid") is not None:
+                                        failed_assessment_ids.add(str(pair["pid"]))
+                                        matched = True
+                            ids = params.get("ids")
+                            if isinstance(ids, Sequence) and not isinstance(ids, (str, bytes)):
+                                for raw_id in ids:
+                                    if raw_id is not None:
+                                        failed_assessment_ids.add(str(raw_id))
+                                        matched = True
+                        if not matched:
+                            assessment_query_failed = True
+                    raise
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(self._inner, name)
+
+        class _WhyProjMonitor:
+            def __init__(self, inner: Any) -> None:
+                self._inner = inner
+                self.g = _GraphQueryMonitor(inner.g)
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(self._inner, name)
+
         try:
             why_map = assemble_why_blocks(
-                sdk._get_proj(), list(goal_pins.keys()), node_pins=goal_pins
+                _WhyProjMonitor(proj), list(goal_pins.keys()), node_pins=goal_pins
             )
         except Exception:
             logger.warning("Failed assemble_why_blocks for work projection goals", exc_info=True)
@@ -9326,15 +9372,21 @@ def _goal_measurement_statuses(
 
     out: dict[str, str] = {}
     for gid, pin in goal_entries:
-        filtered_why = _filter_why_block(why_map.get(gid), gid, visibility)
+        raw_why = why_map.get(gid)
+        if gid in goal_pins and (
+            why_failed
+            or assessment_query_failed
+            or gid in failed_assessment_ids
+            or not isinstance(raw_why, Mapping)
+        ):
+            continue
+        filtered_why = _filter_why_block(raw_why, gid, visibility)
         assessments = list((filtered_why or {}).get("assessment") or ())
         if assessments:
             latest_state = str(assessments[0].get("state") or "unknown").lower()
             if latest_state in ("met", "unmet", "unknown"):
                 out[gid] = latest_state
                 continue
-        if why_failed and gid in goal_pins:
-            continue
         g_anchor, g_gid, g_lookup = _unpack_pin(pin)
         if pin is None and not _is_valid_gid(g_gid):
             continue

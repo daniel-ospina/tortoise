@@ -309,11 +309,11 @@ export function WorkCascadeView({
     if (clear) {
       patch = { validFrom: '', validTo: '', ...layerProp }
     } else {
-      if (!clearFromIntent && fromInputRef.current?.validity?.badInput) {
+      if (fromInputRef.current?.validity?.badInput) {
         setScheduleError('Enter a valid start date (YYYY-MM-DD).')
         return
       }
-      if (!clearToIntent && toInputRef.current?.validity?.badInput) {
+      if (toInputRef.current?.validity?.badInput) {
         setScheduleError('Enter a valid target / end date (YYYY-MM-DD).')
         return
       }
@@ -861,11 +861,15 @@ export function WorkCascadeView({
                       className="sm-input"
                       aria-label="Start date"
                       value={scheduleFrom}
+                      onInput={() => {
+                        setClearFromIntent(false)
+                        if (scheduleError) setScheduleError('')
+                      }}
                       onChange={(e) => {
                         const val = e.target.value
                         setScheduleFrom(val)
                         setScheduleFromDirty(true)
-                        if (val) setClearFromIntent(false)
+                        setClearFromIntent(false)
                         if (scheduleError) setScheduleError('')
                       }}
                     />
@@ -897,11 +901,15 @@ export function WorkCascadeView({
                       className="sm-input"
                       aria-label="Target / end date"
                       value={scheduleTo}
+                      onInput={() => {
+                        setClearToIntent(false)
+                        if (scheduleError) setScheduleError('')
+                      }}
                       onChange={(e) => {
                         const val = e.target.value
                         setScheduleTo(val)
                         setScheduleToDirty(true)
-                        if (val) setClearToIntent(false)
+                        setClearToIntent(false)
                         if (scheduleError) setScheduleError('')
                       }}
                     />
