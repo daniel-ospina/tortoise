@@ -2931,6 +2931,7 @@ COMPANION_ROOTS_RELPATH = Path(".tortoise") / "grok-companion-roots.json"
 COMPANION_ROOTS_LOCK_RELPATH = Path(".tortoise") / ".grok-companion-roots.lock"
 _COMPANION_LEDGER_LOCKS_GUARD = threading.Lock()
 _COMPANION_LEDGER_LOCKS: dict[Path, threading.RLock] = {}
+_COMPANION_LEDGER_THREAD_LOCAL = threading.local()
 
 
 def _real_home_for_companion_root(layout: HarnessLayout, root: Path) -> Path | None:
@@ -3241,13 +3242,29 @@ def _get_companion_ledger_thread_lock(state_dir: Path) -> threading.RLock:
 def _companion_ledger_lock(state_dir: Path) -> Iterator[None]:
     """Serialize ledger read-modify-write across threads and processes.
 
-    Mirrors ``tortoise/credential_store.py``: an in-process ``RLock`` plus a
-    persistent sidecar lockfile opened with ``O_NOFOLLOW`` and locked via
-    ``fcntl.flock`` (or ``msvcrt.locking`` on Windows). Never unlinks the file.
+    Re-entrant within the same thread via per-``state_dir`` nesting depth so an
+    outer install/upgrade/remove transaction can hold the lock across ledger
+    update + registration publication without deadlocking inner helpers.
+    Rejects symlinks, non-regular files, and hard-linked lockfiles before any
+    ``fchmod`` or write.
     """
     lock_path = state_dir / COMPANION_ROOTS_LOCK_RELPATH.name
     thread_lock = _get_companion_ledger_thread_lock(state_dir)
     with thread_lock:
+        depths: dict[Path, int] | None = getattr(
+            _COMPANION_LEDGER_THREAD_LOCAL, "depths", None,
+        )
+        if depths is None:
+            depths = {}
+            _COMPANION_LEDGER_THREAD_LOCAL.depths = depths
+        cur_depth = depths.get(state_dir, 0)
+        if cur_depth > 0:
+            depths[state_dir] = cur_depth + 1
+            try:
+                yield
+            finally:
+                depths[state_dir] = cur_depth
+            return
         flags = os.O_RDWR | os.O_CREAT
         if hasattr(os, "O_NOFOLLOW"):
             flags |= os.O_NOFOLLOW
@@ -3263,6 +3280,13 @@ def _companion_ledger_lock(state_dir: Path) -> Iterator[None]:
                         errno.EINVAL,
                         f"{lock_path} is not a regular file",
                     )
+                if pre_st.st_nlink > 1:
+                    raise OSError(
+                        errno.EINVAL,
+                        f"{lock_path} has hard-link aliases "
+                        f"(st_nlink={pre_st.st_nlink}) — refusing to use "
+                        "hard-linked lockfile",
+                    )
         fd = os.open(lock_path, flags, 0o600)
         locked = False
         try:
@@ -3272,8 +3296,16 @@ def _companion_ledger_lock(state_dir: Path) -> Iterator[None]:
                     errno.EINVAL,
                     f"{lock_path} is not a regular file",
                 )
-            with contextlib.suppress(OSError):
-                os.fchmod(fd, 0o600)
+            if st.st_nlink > 1:
+                raise OSError(
+                    errno.EINVAL,
+                    f"{lock_path} has hard-link aliases "
+                    f"(st_nlink={st.st_nlink}) — refusing to use "
+                    "hard-linked lockfile",
+                )
+            if hasattr(os, "fchmod"):
+                with contextlib.suppress(OSError):
+                    os.fchmod(fd, 0o600)
             if os.name == "nt":
                 import msvcrt
 
@@ -3286,8 +3318,10 @@ def _companion_ledger_lock(state_dir: Path) -> Iterator[None]:
 
                 fcntl.flock(fd, fcntl.LOCK_EX)
             locked = True
+            depths[state_dir] = 1
             yield
         finally:
+            depths.pop(state_dir, None)
             if locked:
                 with contextlib.suppress(OSError):
                     if os.name == "nt":
@@ -3408,6 +3442,16 @@ def _preflight_record_companion_root(
             return False, (
                 f"{lock_path} is not a regular file — refusing to trust "
                 "companion root lock"
+            )
+        if lock_st.st_nlink > 1:
+            return False, (
+                f"{lock_path} has hard-link aliases "
+                f"(st_nlink={lock_st.st_nlink}) — refusing to use hard-linked "
+                "companion root lock"
+            )
+        if not os.access(lock_path, os.R_OK | os.W_OK):
+            return False, (
+                f"{lock_path} is not readable/writable — chmod it and re-run"
             )
     existing, err = _read_recorded_companion_roots_in_dir(state_dir)
     if err is not None:
@@ -3971,6 +4015,8 @@ def _shell_modifier_pattern_regex(
             in_double = True
             i += 1
             continue
+        if ch in "?*+@!" and i + 1 < n and raw[i + 1] == "(":
+            return None, True
         if ch == "*":
             has_glob = True
             out.append(".*")
@@ -3988,6 +4034,8 @@ def _shell_modifier_pattern_regex(
             if j < n and raw[j] == "]":
                 j += 1
             while j < n and raw[j] != "]":
+                if raw[j:j + 2] in ("[:", "[.", "[=") or raw[j] in "\\'\"":
+                    return None, True
                 j += 1
             if j >= n:
                 out.append(re.escape(ch))
@@ -4119,7 +4167,10 @@ def _eval_shell_int(expr: str, effective_env: dict[str, str]) -> int:
             total += sign * int(tok)
         else:
             raw_v = effective_env.get(tok, "0").strip()
-            total += sign * (int(raw_v) if raw_v else 0)
+            if raw_v:
+                if not re.fullmatch(r"[+-]?(?:0|[1-9]\d*)", raw_v):
+                    raise ValueError("unsupported arithmetic variable value")
+                total += sign * int(raw_v)
         sign = 1
         expect_val = False
     if expect_val:
@@ -4424,7 +4475,10 @@ def _expand_grok_handler_env(
 
 
 _SHELL_ASSIGN_RE = re.compile(r"(?:^|[;&|\n\s])[A-Za-z_][A-Za-z0-9_]*=")
-_SHELL_CD_EVAL_RE = re.compile(r"(?:^|[;&|\n\s])(?:cd|eval)(?:\s|$)")
+_SHELL_CD_EVAL_RE = re.compile(
+    r"(?:^|[;&|\n\s])(?:cd|pushd|eval)(?:\s|$)"
+    r"|(?:^|[;&|\n\s])env\s+(?:.*\s)?(?:-C|--chdir(?:=|\s))"
+)
 _SHELL_SPECIAL_PARAM_RE = re.compile(r"\$(?:[0-9@*#?!$-]|\{[0-9@*#?!$-])")
 
 
@@ -4443,9 +4497,10 @@ def _has_dynamic_shell_script_ref(
 
     Returns ``True`` (forcing ``"ambiguous"``) when the script stem appears in
     the command or handler ``env`` alongside shell assignments, command
-    substitution, ``cd``/``eval``, positional/special parameters, a fragment
-    still holding ``$`` alongside our script stem, or a bare script name with
-    our hooks directory on ``PATH``.
+    substitution, ``cd``/``pushd``/``eval``/``env -C``, positional/special
+    parameters (checked on both raw and env-expanded commands), a fragment
+    still holding ``$`` alongside our script stem, or a bare script name on
+    ``PATH`` when Grok executes via ``sh -c``.
     """
     stem = Path(spec.name).stem
     needle = stem.casefold() if fs_case_insensitive else stem
@@ -4457,14 +4512,15 @@ def _has_dynamic_shell_script_ref(
         hay = hay.casefold()
     if needle not in hay:
         return False
-    if (
-        _SHELL_ASSIGN_RE.search(command)
-        or "$(" in command
-        or "`" in command
-        or _SHELL_CD_EVAL_RE.search(command)
-        or _SHELL_SPECIAL_PARAM_RE.search(command)
-    ):
-        return True
+    for cand in (command, *runtime_cmds):
+        if (
+            _SHELL_ASSIGN_RE.search(cand)
+            or "$(" in cand
+            or "`" in cand
+            or _SHELL_CD_EVAL_RE.search(cand)
+            or _SHELL_SPECIAL_PARAM_RE.search(cand)
+        ):
+            return True
     want_spec = spec.name.casefold() if fs_case_insensitive else spec.name
     if "PATH" in runtime_env:
         raw_path = runtime_env["PATH"]
@@ -4474,12 +4530,17 @@ def _has_dynamic_shell_script_ref(
         raw_path = os.environ.get("PATH", "")
     path_entries = [p for p in raw_path.split(os.pathsep) if p]
     for cand_cmd in runtime_cmds:
+        is_shell_exec = (
+            any(ch in cand_cmd for ch in _GROK_SHELL_METACHARS)
+            or cand_cmd.startswith("~")
+        )
         for frag in _shell_split_fragments(cand_cmd):
             frag_cmp = frag.casefold() if fs_case_insensitive else frag
             if "$" in frag and needle in frag_cmp:
                 return True
             if (
-                "/" not in frag
+                is_shell_exec
+                and "/" not in frag
                 and frag_cmp == want_spec
                 and any(
                     _parent_matches_hooks_dir(
@@ -4505,35 +4566,37 @@ def _has_unresolved_script_modifier_ref(
     fs_case_insensitive: bool = False,
 ) -> bool:
     """Conservative fallback when a shell modifier still leaves ``$`` unresolved."""
-    if not any(tok in command for tok in ("${", "$(", "`")):
+    all_cmds = [command, *runtime_cmds]
+    if not any(tok in c for c in all_cmds for tok in ("${", "$(", "`")):
         return False
     if not any("$" in c for c in runtime_cmds):
         return False
     stem = Path(spec.name).stem
     needle = stem.casefold() if fs_case_insensitive else stem
-    for braced_name, bare_name in re.findall(
-        r"\$\{!?([A-Za-z_][A-Za-z0-9_]*)|\$([A-Za-z_][A-Za-z0-9_]*)",
-        command,
-    ):
-        var = braced_name or bare_name
-        if not var or var in _GROK_RUNNER_ALWAYS_SET_ENV:
-            continue
-        val = runtime_env.get(var)
-        if not val:
-            continue
-        if var == "HOME":
-            try:
-                resolved_val = str(Path(val).resolve())
-            except (OSError, ValueError, RuntimeError):
-                resolved_val = val
-            if not any(
-                p.startswith(resolved_val.rstrip("/") + "/")
-                for p in target_parents
-            ):
+    for src in all_cmds:
+        for braced_name, bare_name in re.findall(
+            r"\$\{!?([A-Za-z_][A-Za-z0-9_]*)|\$([A-Za-z_][A-Za-z0-9_]*)",
+            src,
+        ):
+            var = braced_name or bare_name
+            if not var or var in _GROK_RUNNER_ALWAYS_SET_ENV:
                 continue
-        hay = val.casefold() if fs_case_insensitive else val
-        if needle in hay:
-            return True
+            val = runtime_env.get(var)
+            if not val:
+                continue
+            if var == "HOME":
+                try:
+                    resolved_val = str(Path(val).resolve())
+                except (OSError, ValueError, RuntimeError):
+                    resolved_val = val
+                if not any(
+                    p.startswith(resolved_val.rstrip("/") + "/")
+                    for p in target_parents
+                ):
+                    continue
+            hay = val.casefold() if fs_case_insensitive else val
+            if needle in hay:
+                return True
     return False
 
 
@@ -6265,11 +6328,15 @@ def _companion_settings_findings(
         ))
         return findings
     if disc_state == "wrong_case":
-        wrong_case_path = comp_path.parent / str(disc_detail)
+        wrong_name = str(disc_detail)
+        wrong_case_path = comp_path.parent / wrong_name
         wrong_data, wrong_err, _wrong_kind = _load_grok_settings(comp_path)
         if wrong_err is None:
-            if _companion_has_foreign_handlers(
-                layout, wrong_data or {}, root, comp_path,
+            if (
+                not _is_grok_discoverable_json_name(wrong_name)
+                and _companion_has_foreign_handlers(
+                    layout, wrong_data or {}, root, comp_path,
+                )
             ):
                 findings.append(Finding(
                     "settings-unreadable-entry",
@@ -7503,6 +7570,7 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
             return result
         if (
             comp_wrong_case_name is not None
+            and not _is_grok_discoverable_json_name(comp_wrong_case_name)
             and _companion_has_foreign_handlers(
                 layout, comp_data or {}, root, comp_path,
             )
@@ -7715,92 +7783,117 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
         result.actions = [f"[dry-run] {a}" for a in result.actions]
         return result
 
-    # ── writability pre-flight: abort ATOMICALLY before any real write ──
-    for target in probe_targets:
+    # Hold the companion-ledger lock across writability check, ledger record,
+    # and registration publication so concurrent removal cannot prune a custom
+    # root entry before its companion file exists on disk.
+    needs_ledger_tx = (
+        should_record_companion
+        and record_home is not None
+        and companion_root is not None
+        and not _is_same_non_symlink_default_root(companion_root, record_default_root)
+    )
+    with contextlib.ExitStack() as tx_stack:
+        if needs_ledger_tx and record_home is not None:
+            ledger_dir, ledger_dir_err = _resolve_companion_ledger_dir(record_home)
+            if ledger_dir_err is not None or ledger_dir is None:
+                result.refused = f"Refusing: {ledger_dir_err} — nothing was changed"
+                return result
+            try:
+                ledger_dir.mkdir(parents=True, exist_ok=True)
+                tx_stack.enter_context(_companion_ledger_lock(ledger_dir))
+            except OSError as e:
+                result.refused = (
+                    f"Refusing: cannot lock companion root ledger in {ledger_dir} "
+                    f"({e.__class__.__name__}: {e}) — nothing was changed"
+                )
+                return result
+
+        # ── writability pre-flight: abort ATOMICALLY before any real write ──
+        for target in probe_targets:
+            try:
+                _probe_writable(target)
+            except OSError as e:
+                result.refused = (
+                    f"Refusing: cannot write {target.parent} "
+                    f"({e.__class__.__name__}: {e}) — nothing was changed"
+                )
+                return result
+
+        # Record a custom companion root BEFORE writing it: a companion file whose
+        # root could not be recorded would survive a later `record off` with
+        # $GROK_HOME unset as a registration pointing at deleted scripts.
+        if should_record_companion and record_home is not None and companion_root is not None:
+            ledger_wrote, record_err = _record_companion_root(
+                record_home,
+                companion_root,
+                record_default_root,
+            )
+            if record_err is not None:
+                result.refused = (
+                    f"Refusing: {record_err} — nothing was changed"
+                )
+                return result
+            if ledger_wrote:
+                result.actions.append(
+                    f"recorded companion root {companion_root} in "
+                    f"{record_home / COMPANION_ROOTS_RELPATH}"
+                )
+
+        # ── perform the writes ──────────────────────────────────────────────
         try:
-            _probe_writable(target)
+            for source, installed, expected, content_differs in plan:
+                if not content_differs and installed.exists():
+                    # Mode-only repair: the bytes are current but the exec bit was
+                    # lost (e.g. a mode-stripping copy) — add the exec bits to the
+                    # existing mode, do not rewrite and do not broaden the mode.
+                    os.chmod(installed,
+                             (installed.stat().st_mode & 0o777) | 0o111)
+                    result.actions.append(f"made {installed} executable")
+                    continue
+                installed.parent.mkdir(parents=True, exist_ok=True)
+                # Back up the copy we are about to replace whenever its bytes
+                # differ — a pristine older copy acquiring a harmless `.bak` is
+                # fine; a locally edited copy (any generation, un-markered
+                # included) is never destroyed silently. Written atomically, so a
+                # symlink planted at the deterministic `.bak` path is not followed.
+                if content_differs:
+                    backup = installed.with_suffix(installed.suffix + ".bak")
+                    n = 1
+                    while backup.exists():
+                        backup = installed.with_suffix(
+                            installed.suffix + f".bak.{n}")
+                        n += 1
+                    _atomic_copy(installed, backup, 0o600)
+                    result.actions.append(f"backed up {installed} → {backup}")
+                _atomic_copy(source, installed, _target_mode(installed))
+                result.actions.append(
+                    f"wrote {installed} ({HOOK_VERSION_TOKEN} {expected})"
+                )
+            if settings_changed and settings_path is not None:
+                settings_path.parent.mkdir(parents=True, exist_ok=True)
+                _atomic_write_text(settings_path, json.dumps(data, indent=2) + "\n")
+                result.actions.append(f"wrote {settings_path}")
+            if comp_changed and comp_path is not None and comp_data is not None:
+                comp_path.parent.mkdir(parents=True, exist_ok=True)
+                _atomic_write_text(
+                    comp_path,
+                    json.dumps(comp_data, indent=2, allow_nan=False) + "\n",
+                    mode=0o644 if not comp_path.exists() else None,
+                )
+                if comp_wrong_case_name is not None:
+                    os.rename(comp_path.parent / comp_wrong_case_name, comp_path)
+                    result.actions.append(
+                        f"settings: renamed {comp_path.parent / comp_wrong_case_name} → "
+                        f"{comp_path} (Grok Build discovery requires lowercase '.json')"
+                    )
+                result.actions.append(f"wrote {comp_path}")
         except OSError as e:
             result.refused = (
-                f"Refusing: cannot write {target.parent} "
-                f"({e.__class__.__name__}: {e}) — nothing was changed"
+                f"Refusing: upgrade failed mid-write ({e.__class__.__name__}: "
+                f"{e}) — the install may be partially upgraded; re-run `tortoise "
+                "hooks upgrade` after fixing the filesystem"
             )
             return result
-
-    # Record a custom companion root BEFORE writing it: a companion file whose
-    # root could not be recorded would survive a later `record off` with
-    # $GROK_HOME unset as a registration pointing at deleted scripts.
-    if should_record_companion and record_home is not None and companion_root is not None:
-        ledger_wrote, record_err = _record_companion_root(
-            record_home,
-            companion_root,
-            record_default_root,
-        )
-        if record_err is not None:
-            result.refused = (
-                f"Refusing: {record_err} — nothing was changed"
-            )
-            return result
-        if ledger_wrote:
-            result.actions.append(
-                f"recorded companion root {companion_root} in "
-                f"{record_home / COMPANION_ROOTS_RELPATH}"
-            )
-
-    # ── perform the writes ──────────────────────────────────────────────
-    try:
-        for source, installed, expected, content_differs in plan:
-            if not content_differs and installed.exists():
-                # Mode-only repair: the bytes are current but the exec bit was
-                # lost (e.g. a mode-stripping copy) — add the exec bits to the
-                # existing mode, do not rewrite and do not broaden the mode.
-                os.chmod(installed,
-                         (installed.stat().st_mode & 0o777) | 0o111)
-                result.actions.append(f"made {installed} executable")
-                continue
-            installed.parent.mkdir(parents=True, exist_ok=True)
-            # Back up the copy we are about to replace whenever its bytes
-            # differ — a pristine older copy acquiring a harmless `.bak` is
-            # fine; a locally edited copy (any generation, un-markered
-            # included) is never destroyed silently. Written atomically, so a
-            # symlink planted at the deterministic `.bak` path is not followed.
-            if content_differs:
-                backup = installed.with_suffix(installed.suffix + ".bak")
-                n = 1
-                while backup.exists():
-                    backup = installed.with_suffix(
-                        installed.suffix + f".bak.{n}")
-                    n += 1
-                _atomic_copy(installed, backup, 0o600)
-                result.actions.append(f"backed up {installed} → {backup}")
-            _atomic_copy(source, installed, _target_mode(installed))
-            result.actions.append(
-                f"wrote {installed} ({HOOK_VERSION_TOKEN} {expected})"
-            )
-        if settings_changed and settings_path is not None:
-            settings_path.parent.mkdir(parents=True, exist_ok=True)
-            _atomic_write_text(settings_path, json.dumps(data, indent=2) + "\n")
-            result.actions.append(f"wrote {settings_path}")
-        if comp_changed and comp_path is not None and comp_data is not None:
-            comp_path.parent.mkdir(parents=True, exist_ok=True)
-            _atomic_write_text(
-                comp_path,
-                json.dumps(comp_data, indent=2, allow_nan=False) + "\n",
-                mode=0o644 if not comp_path.exists() else None,
-            )
-            if comp_wrong_case_name is not None:
-                os.rename(comp_path.parent / comp_wrong_case_name, comp_path)
-                result.actions.append(
-                    f"settings: renamed {comp_path.parent / comp_wrong_case_name} → "
-                    f"{comp_path} (Grok Build discovery requires lowercase '.json')"
-                )
-            result.actions.append(f"wrote {comp_path}")
-    except OSError as e:
-        result.refused = (
-            f"Refusing: upgrade failed mid-write ({e.__class__.__name__}: "
-            f"{e}) — the install may be partially upgraded; re-run `tortoise "
-            "hooks upgrade` after fixing the filesystem"
-        )
-        return result
 
     # ── record where this install came FROM (best-effort) ───────────────
     # The installed hooks resolve their module dir from $TORTOISE_SRC_DIR, then
