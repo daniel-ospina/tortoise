@@ -967,20 +967,51 @@ class TestGroundedChoiceStage2Confirm14910:
                 return True
 
         m_conc = self._model(["REASON: ok.\nLABEL: Basic"] * 12)
-        with llm_choice.confirm_budget_gate(_reserve):
-            shared_confirm = llm_choice.bind_confirm_budget_context(
-                lambda: llm_choice.confirm(
-                    "Basic mentions SSO.", ["Basic", "none"], "Basic",
-                    model=m_conc, item_id="part_of:SSO",
-                )
+        barrier = threading.Barrier(4)
+        barrier_done = False
+
+        def _conc_fn():
+            nonlocal barrier_done
+            if not barrier_done:
+                barrier.wait(timeout=5.0)
+                barrier_done = True
+            return llm_choice.confirm(
+                "Basic mentions SSO.", ["Basic", "none"], "Basic",
+                model=m_conc, item_id="part_of:SSO",
             )
+
+        with llm_choice.confirm_budget_gate(_reserve):
+            shared_confirm = llm_choice.bind_confirm_budget_context(_conc_fn)
             with ThreadPoolExecutor(max_workers=4) as pool:
-                conc_results = list(pool.map(lambda _: shared_confirm(), range(8)))
+                conc_results = list(pool.map(lambda _: shared_confirm(), range(4)))
         assert sum(1 for r in conc_results if r == "Basic") == allowed_max, conc_results
         assert len(m_conc.calls) == allowed_max, len(m_conc.calls)
         # Post-exit call through the captured wrapper is cancelled by _InvocationReservation.
         assert shared_confirm() is None
         assert len(m_conc.calls) == allowed_max
+
+        # Unexhausted reservation (allow 3, consume 1, exit) is still cancelled post-exit.
+        unex_calls = 0
+
+        def _reserve_unex() -> bool:
+            nonlocal unex_calls
+            if unex_calls >= 3:
+                return False
+            unex_calls += 1
+            return True
+
+        m_unex = self._model(["REASON: ok.\nLABEL: Basic"] * 4)
+        with llm_choice.confirm_budget_gate(_reserve_unex):
+            unex_confirm = llm_choice.bind_confirm_budget_context(
+                lambda: llm_choice.confirm(
+                    "Basic mentions SSO.", ["Basic", "none"], "Basic",
+                    model=m_unex, item_id="part_of:SSO",
+                )
+            )
+            assert unex_confirm() == "Basic"
+        assert len(m_unex.calls) == 1
+        assert unex_confirm() is None
+        assert len(m_unex.calls) == 1
 
         m_conf = self._model(["REASON: ok.\nLABEL: Basic"])
         with llm_choice.confirm_budget_gate(lambda: False):

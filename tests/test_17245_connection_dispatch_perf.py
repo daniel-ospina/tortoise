@@ -608,3 +608,44 @@ def test_review_regressions_apostrophe_has_bare_unhashable_and_concurrency():
         part_of = [d for d in res["decisions"] if d.get("family") == "part_of"]
         assert len(part_of) == 1
         assert part_of[0]["band"] == expected_band
+
+
+def test_dispatch_connections_declared_300_turns_under_2s():
+    n_feat = 4
+    entities = [
+        {"name": f"Feature{f}", "kind": "product-strategy:feature", "type": "object"}
+        for f in range(n_feat)
+    ] + [
+        {"name": "Segment0", "kind": "product-strategy:customerSegment", "type": "object"},
+    ]
+    points = [
+        {
+            "content": f"Feature{f} addresses Segment0.",
+            "about_entities": [f"Feature{f}", "Segment0"],
+            "quote": f"Feature{f} addresses Segment0.",
+        }
+        for f in range(n_feat)
+    ]
+    embed_list = {
+        "entities": entities,
+        "points": points,
+        "events": [],
+        "relations": [],
+        "operators": [],
+    }
+    filler = "Alpha beta gamma — delta epsilon · note → check. " * 60
+    turns = [
+        f"Turn {i} — Feature0 Feature1 Feature2 Feature3 Segment0 — {filler}"
+        for i in range(300)
+    ]
+    singleton_decl = {
+        "addresses": (("product-strategy:feature", "product-strategy:customerSegment"),),
+    }
+    declared_relation_pairs()
+    t0 = time.perf_counter()
+    res = dispatch_connections(embed_list, declared=singleton_decl, source_turns=turns)
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 2.0, f"declared dispatch_connections took {elapsed:.3f}s on 300 turns x 3KB"
+    assert res["stats"]["entities"] == n_feat + 1
+    assert res["stats"]["held"] > 0
+    assert res["warnings"] == []

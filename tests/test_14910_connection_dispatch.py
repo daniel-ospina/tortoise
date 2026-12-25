@@ -8638,3 +8638,158 @@ class TestRound5ArchitecturalGuards:
                 "events": [], "operators": [], "relations": [],
             }
             assert _edges(dispatch_connections(ok_pb, source_turns=[ok_poss])) == {("Basic", "Basic's SSO")}, ok_poss
+
+    # ── Round 12 (structural disclosure, discourse-scoped subordinators, ownership parity) ──
+
+    def test_round12_structural_disclosure_subordinators_and_ownership_parity(self) -> None:
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import containment_proposal_grounding
+
+        intro = "Basic includes SSO."
+        decl_intro = "SSO addresses Banks."
+        singleton_decl = {
+            "addresses": (("product-strategy:feature", "product-strategy:customerSegment"),),
+        }
+        payroll_pf = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+                {"name": "Payroll", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        payroll_decl = {
+            "entities": [
+                {"name": "SSO", "kind": "product-strategy:feature"},
+                {"name": "Banks", "kind": "product-strategy:customerSegment"},
+                {"name": "Payroll", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": decl_intro, "quote": decl_intro, "about_entities": ["SSO", "Banks"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+
+        # P1 #1: structural disclosure blocks Payroll leaks for non-contesting AND contesting
+        # multi-sentence/multi-turn inputs across both source-only and item-only (AI-needed) modes.
+        for leak in (
+            "SSO is passwordless. Payroll closes Friday.",
+            "SSO is extra. Payroll closes Friday.",
+            "SSO is not included and Payroll closes Friday.",
+        ):
+            # Source-only on part_of & declared (kills primary source-turn isolation mutant).
+            m_sp = self._rec_model()
+            out_sp = dispatch_connections(
+                payroll_pf, source_turns=[intro, leak],
+                escalate=llm_choice.as_escalate(model=m_sp),
+            )
+            assert _edges(out_sp) == set(), (leak, out_sp["decisions"])
+            assert [p for p in self._choice_prompts(m_sp.prompts) if "Element (potential part): SSO" in p] == [], leak
+            assert all("Payroll" not in p for p in self._choice_prompts(m_sp.prompts) if "Element (potential part): SSO" in p)
+
+            m_sd = self._rec_model()
+            out_sd = dispatch_connections(
+                payroll_decl, source_turns=[decl_intro, leak],
+                declared=singleton_decl, escalate=llm_choice.as_escalate(model=m_sd),
+            )
+            assert _edges(out_sd) == set(), (leak, out_sd["decisions"])
+            assert [p for p in self._choice_prompts(m_sd.prompts) if "SSO (product-strategy:feature) -> Banks" in p] == [], leak
+
+            # Item-only needing AI resolution (no fast-path cue, no source_turns).
+            m_ip = self._rec_model()
+            b_ip = {
+                **payroll_pf,
+                "points": [
+                    {"content": "Basic mentions SSO.", "quote": "Basic mentions SSO.", "about_entities": ["Basic", "SSO"]},
+                    {"content": leak, "quote": leak, "about_entities": ["SSO"]},
+                ],
+            }
+            out_ip = dispatch_connections(b_ip, escalate=llm_choice.as_escalate(model=m_ip))
+            assert _edges(out_ip) == set(), (leak, out_ip["decisions"])
+            assert [p for p in self._choice_prompts(m_ip.prompts) if "Element (potential part): SSO" in p] == [], leak
+
+            m_id = self._rec_model()
+            b_id = {
+                **payroll_decl,
+                "points": [
+                    {"content": "SSO relates to Banks.", "quote": "SSO relates to Banks.", "about_entities": ["SSO", "Banks"]},
+                    {"content": leak, "quote": leak, "about_entities": ["SSO"]},
+                ],
+            }
+            out_id = dispatch_connections(
+                b_id, declared=singleton_decl, escalate=llm_choice.as_escalate(model=m_id),
+            )
+            assert _edges(out_id) == set(), (leak, out_id["decisions"])
+            assert [p for p in self._choice_prompts(m_id.prompts) if "SSO (product-strategy:feature) -> Banks" in p] == [], leak
+
+        # Single-turn multi-sentence source without candidate also refuses disclosure.
+        m_one = self._rec_model()
+        out_one = dispatch_connections(
+            {
+                **payroll_pf,
+                "points": [{"content": "Basic mentions SSO.", "quote": "Basic mentions SSO.", "about_entities": ["Basic", "SSO"]}],
+            },
+            source_turns=["SSO is passwordless. Payroll closes Friday."],
+            escalate=llm_choice.as_escalate(model=m_one),
+        )
+        assert _edges(out_one) == set(), out_one["decisions"]
+        assert [p for p in self._choice_prompts(m_one.prompts) if "Element (potential part): SSO" in p] == []
+
+        # P1 #2: fronted subordinators (incl. multi-word, discourse-prefixed, correction-prefixed,
+        # Since, and Because) hold and never leak Payroll.
+        for sub_turn in (
+            "Even though Payroll is separate, it is not included.",
+            "Actually, although Payroll is separate, it is not included.",
+            "Correction: Although Payroll is separate, it is not included.",
+            "Since Payroll is separate, it is not included.",
+            "Because Payroll is separate, it is not included.",
+        ):
+            m_subp = self._rec_model()
+            out_subp = dispatch_connections(
+                payroll_pf, source_turns=[intro, sub_turn],
+                escalate=llm_choice.as_escalate(model=m_subp),
+            )
+            assert _edges(out_subp) == set(), (sub_turn, out_subp["decisions"])
+            assert [p for p in self._choice_prompts(m_subp.prompts) if "Element (potential part): SSO" in p] == [], sub_turn
+
+            m_subd = self._rec_model()
+            out_subd = dispatch_connections(
+                payroll_decl, source_turns=[decl_intro, sub_turn],
+                declared=singleton_decl, escalate=llm_choice.as_escalate(model=m_subd),
+            )
+            assert _edges(out_subd) == set(), (sub_turn, out_subd["decisions"])
+            assert [p for p in self._choice_prompts(m_subd.prompts) if "SSO (product-strategy:feature) -> Banks" in p] == [], sub_turn
+
+        # Positive control: non-fronted "because" keeps "it" scoped to Payroll.
+        assert _edges(dispatch_connections(
+            payroll_pf, source_turns=[intro, "Payroll is separate because it is not included."],
+        )) == {("Basic", "SSO")}
+
+        # P2 #3 + Mutant 5: container-tagged and part-tagged past-tense parity without source_turns.
+        for text, tags, expected_ok in (
+            ("Basic: It was included.", ["Basic"], False),
+            ("It was included.", ["SSO"], False),
+            ("Basic is the product we sell. It is not free.", ["Basic"], True),
+        ):
+            b_own = {
+                "entities": [
+                    {"name": "Basic", "kind": "product-strategy:product"},
+                    {"name": "SSO", "kind": "product-strategy:feature"},
+                ],
+                "points": [
+                    {"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]},
+                    {"content": text, "quote": text, "about_entities": tags},
+                ],
+                "events": [], "operators": [], "relations": [],
+            }
+            assert containment_proposal_grounding(
+                b_own, src="Basic", dst="SSO", predicate="hasPart",
+                src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+            )["grounded"] is expected_ok, (text, tags)
+            expected_edges = {("Basic", "SSO")} if expected_ok else set()
+            assert _edges(dispatch_connections(b_own)) == expected_edges, (text, tags)
+
+        # Mutant 2: intervening unrelated turn before bare colon-header still holds offline.
+        assert _edges(dispatch_connections(
+            self._pf_batch(intro),
+            source_turns=[intro, "Weather is sunny today.", "Basic: Payment is required."],
+        )) == set()
