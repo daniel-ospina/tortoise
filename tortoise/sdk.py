@@ -52595,6 +52595,8 @@ class TortoiseSDK:
             "is_operator", "op_type", "label", "semantics", "direction",
             "status", "outdated", "isClosed", "pipelineSlot",
         )
+        parsed_events: list[dict[str, Any]] = []
+        first_created_seq: dict[str, int] = {}
         for raw_bytes in self._iter_journal_lines():
             raw_b = raw_bytes.strip()
             if not raw_b:
@@ -52605,6 +52607,22 @@ class TortoiseSDK:
                 continue
             if not isinstance(ev, dict):
                 continue
+            etype = ev.get("type")
+            if etype in ("OperatorAdded", "PointAdded", "OperatorPromoted", "PointPromoted"):
+                pt = ev.get("point")
+                if isinstance(pt, dict) and _writable_id(pt.get("id")):
+                    first_created_seq.setdefault(pt["id"], len(parsed_events))
+            parsed_events.append(ev)
+
+        def _exists_at(pid: str, seq: int) -> bool:
+            if pid in point_state:
+                return True
+            if pid not in live_cached:
+                return False
+            first_seq = first_created_seq.get(pid)
+            return first_seq is None or seq >= first_seq
+
+        for seq, ev in enumerate(parsed_events):
             etype = ev.get("type")
             if etype in ("OperatorAdded", "PointAdded", "OperatorPromoted", "PointPromoted"):
                 pt = ev.get("point")
@@ -52650,11 +52668,11 @@ class TortoiseSDK:
                     # fall through to the envelope id when the snapshot lacks a
                     # writable id, while preserving the existence guard.
                     pid = ev.get("id") or ev.get("event_id")
-                    if _writable_id(pid) and (pid in point_state or pid in live_cached):
+                    if _writable_id(pid) and _exists_at(pid, seq):
                         point_state.setdefault(pid, {})["status"] = "live"
             elif etype == "PointRevised":
                 pid = ev.get("id")
-                if isinstance(pid, str) and (pid in point_state or pid in live_cached):
+                if isinstance(pid, str) and _exists_at(pid, seq):
                     cur = point_state.setdefault(pid, {})
                     for k in _op_fields:
                         if k not in ev:
@@ -52673,17 +52691,17 @@ class TortoiseSDK:
             # identity, status, direction, or semantics.
             elif etype == "PointRetracted":
                 pid = ev.get("id")
-                if isinstance(pid, str) and (pid in point_state or pid in live_cached):
+                if isinstance(pid, str) and _exists_at(pid, seq):
                     point_state.setdefault(pid, {})["status"] = "retracted"
             elif etype == "PointSuperseded":
                 pid = ev.get("id")
-                if isinstance(pid, str) and (pid in point_state or pid in live_cached):
+                if isinstance(pid, str) and _exists_at(pid, seq):
                     cur = point_state.setdefault(pid, {})
                     cur["status"] = "superseded"
                     cur["outdated"] = True
             elif etype == "PointInvalidated":
                 pid = ev.get("id")
-                if isinstance(pid, str) and (pid in point_state or pid in live_cached):
+                if isinstance(pid, str) and _exists_at(pid, seq):
                     point_state.setdefault(pid, {})["outdated"] = True
             elif etype == "PointsMerged":
                 for mid in ev.get("merge_ids") or ():
@@ -52713,7 +52731,7 @@ class TortoiseSDK:
                         op in _ENTITY_MUTATION_STATE_OPS
                         and _canonical_lbl == "Point"
                         and isinstance(ev.get("state"), dict)
-                        and (nid in point_state or nid in live_cached)
+                        and _exists_at(nid, seq)
                     ):
                         # #16297 review 7: state ops are kind-scoped (Point only).
                         cur = point_state.setdefault(nid, {})

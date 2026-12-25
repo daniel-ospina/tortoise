@@ -1770,3 +1770,101 @@ def test_r7_p2_6_relation_candidates_respects_canonical_semantics_over_label(sdk
     # Legacy absent semantics with label="serves" and active direction still suppresses.
     g.query("MATCH (op:Point {id:$oid}) SET op.label = 'serves', op.semantics = NULL, op.direction = '->'", params={"oid": op_id})
     assert _existing_pair_state(g, a, b) == ("coherence", True, False)
+
+
+def test_r8_p2_1_pending_reconciliation_ignores_forward_revision_before_creation(tmp_path, monkeypatch):
+    import json
+
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    log_file = log_dir / "events.jsonl"
+    inst = TortoiseSDK(
+        db_path=str(tmp_path / "r8p21.db"),
+        namespace="ns-17125-r8p21",
+        event_log_path=str(log_file),
+    )
+    try:
+        for idx, rev_kind in enumerate(("PointRevised", "EntityMutated")):
+            a_name = f"Goal A R8P21 {idx}"
+            b_name = f"Goal B R8P21 {idx}"
+            a = inst.create_entity("object", a_name, objectKind="core:goal", status="live")["node"]["id"]
+            b = inst.create_entity("object", b_name, objectKind="core:goal", status="live")["node"]["id"]
+            op_id = inst.link_entities("dependsOn", a, b)["id"]
+
+            raw_lines = [
+                json.loads(line)
+                for line in log_file.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            for ev in raw_lines:
+                if ev.get("type") == "OperatorAdded" and (ev.get("point") or {}).get("id") == op_id:
+                    ev["point"].pop("semantics", None)
+            fwd_ev = (
+                {"type": "PointRevised", "id": op_id, "semantics": "hasPart"}
+                if rev_kind == "PointRevised"
+                else {
+                    "type": "EntityMutated",
+                    "label": "Point",
+                    "op": "revise",
+                    "id": op_id,
+                    "state": {"semantics": "hasPart"},
+                }
+            )
+            log_file.write_text(
+                "".join(json.dumps(ev) + "\n" for ev in [fwd_ev, *raw_lines]),
+                encoding="utf-8",
+            )
+
+            inst._get_proj()._rebuild_all_replay(str(log_dir), confirm_destructive=True)
+            row = inst._get_proj().g.ro_query(
+                "MATCH (o:Point {id:$oid}) RETURN o.label, o.semantics, o.direction",
+                params={"oid": op_id},
+            ).result_set
+            assert row == [["dependsOn", None, "<-"]], rev_kind
+
+            assert inst._find_live_binary_operator(
+                "coherence", a, b, label="dependsOn", direction=None, semantics="dependsOn",
+            ) == op_id, (rev_kind, "cached")
+
+            monkeypatch.setattr(inst, "_has_unprojected_jsonl_writes", lambda: True)
+            assert inst._find_live_binary_operator(
+                "coherence", a, b, label="dependsOn", direction=None, semantics="dependsOn",
+            ) == op_id, (rev_kind, "pending")
+            res = apply_relation_edges(
+                inst,
+                [{"src": a_name, "dst": b_name, "predicate": "dependsOn"}],
+                {a_name: [(a, "core:goal")], b_name: [(b, "core:goal")]},
+            )
+            assert res["edges"][0]["created"] is False, rev_kind
+            assert res["edges"][0]["operator_id"] == op_id, rev_kind
+            monkeypatch.undo()
+    finally:
+        inst.close()
+
+
+def test_r8_p2_2_record_projection_operator_annotated_invalid_canonical_falls_back_to_alias():
+    from tortoise import record_projection as rp
+    from tortoise.projection import _annotator_dims
+
+    cases = (
+        ({"annotator_bias": {}, "bias": 0.5}, {"annotator_bias": 0.5}),
+        ({"annotator_bias": float("nan"), "bias": 0.5}, {"annotator_bias": 0.5}),
+        ({"annotator_bias": "bad\x00", "bias": 0.5}, {"annotator_bias": 0.5}),
+        ({"annotator_bias": None, "bias": 0.5}, {"annotator_bias": None}),
+        ({"annotator_bias": {}, "bias": {"bad": 1}}, {}),
+    )
+    for idx, (extra, expected) in enumerate(cases):
+        ev = {
+            "type": "OperatorAnnotated",
+            "id": f"op-r8p22-{idx}",
+            "ts": "2026-12-25T00:00:00+00:00",
+            **extra,
+        }
+        assert _annotator_dims(ev, aliases=True) == expected, extra
+        stmts = rp.mutations_for(ev, org_id="o", graph_id="g")
+        upd = next(st for st in stmts if st.sql.startswith("UPDATE public.point "))
+        if not expected:
+            assert "SET node_key = node_key" in upd.sql, (extra, upd)
+        else:
+            assert "SET annotator_bias = %s" in upd.sql, (extra, upd)
+            assert upd.params[0] == expected["annotator_bias"], (extra, upd)

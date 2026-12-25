@@ -4658,7 +4658,10 @@ def _merged_props(table: str, base: str, columns: Mapping, tail: Mapping) -> str
     return f"({base})" + "".join(f" - '{key}'" for key in stale) if stale else base
 
 
-def _point_semantics_storable(value: Any, *, allow_list: bool) -> bool:
+_PERSISTABLE_MAX_DEPTH = 32
+
+
+def _point_semantics_storable(value: Any, *, allow_list: bool, _depth: int = 0) -> bool:
     """True when FalkorDB stores a Point ``semantics`` value verbatim."""
     if isinstance(value, bool):
         return True
@@ -4674,11 +4677,32 @@ def _point_semantics_storable(value: Any, *, allow_list: bool) -> bool:
         except UnicodeEncodeError:
             return False
         return True
-    if allow_list and isinstance(value, (list, tuple)):
+    if allow_list and _depth < _PERSISTABLE_MAX_DEPTH and isinstance(value, (list, tuple)):
         return all(
-            item is not None and _point_semantics_storable(item, allow_list=True)
+            item is not None and _point_semantics_storable(item, allow_list=True, _depth=_depth + 1)
             for item in value
         )
+    return False
+
+
+def _annotator_dim_value_ok(value: Any, _depth: int = 0) -> bool:
+    """Mirror `projection._annotator_value_ok` without graph-stack imports."""
+    if value is None:
+        return _depth == 0
+    if isinstance(value, (bool, int)):
+        return True
+    if isinstance(value, float):
+        return math.isfinite(value)
+    if isinstance(value, str):
+        if "\x00" in value:
+            return False
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            return False
+        return True
+    if _depth < _PERSISTABLE_MAX_DEPTH and isinstance(value, (list, tuple)):
+        return all(_annotator_dim_value_ok(item, _depth + 1) for item in value)
     return False
 
 
@@ -10821,8 +10845,11 @@ def _declared_mutations(
         _keys = _record_only_keys_for(node.label)
         props: dict[str, Any] = dict(effect.literals)
         if effect.from_payload:
-            props.update({k: v for k, v in record.items()
-                          if k not in _keys and k in effect.from_payload})
+            props.update({
+                k: v for k, v in record.items()
+                if k not in _keys and k in effect.from_payload
+                and (record_type != "OperatorAnnotated" or _annotator_dim_value_ok(v))
+            })
         elif effect.from_payload is None:
             # `PointRevised`: the extras ride the flat payload VERBATIM, so
             # every non-record key is a node property — except a key that is
@@ -10836,6 +10863,8 @@ def _declared_mutations(
             if source_key in record:
                 if (record[source_key] is None
                         and source_key in effect.null_is_absent):
+                    continue
+                if record_type == "OperatorAnnotated" and not _annotator_dim_value_ok(record[source_key]):
                     continue
                 if effect.from_payload and column in props:
                     continue
