@@ -1694,12 +1694,27 @@ def test_delete_lifecycle_key_asymmetric_and_narrowed_shapes():
     with pytest.raises(HTTPException):
         asyncio.run(ha._enforce_graph_admin_target_policy(
             bound, ORG, G_B["graph_id"], required_scope="graphs:delete"))
-    # Project-narrowed bound key still deletes its own graph.
-    narrowed = dict(bound, _effective_policy=intersect_project_narrowing(
-        ha._effective_policy_for_org(bound), write_graph=None,
-        write_graph_present=True))
+    # Project write narrowing is honored: __none__ refuses; naming this
+    # target allows; naming another graph refuses.
+    from tortoise.project_routing import HEADER_WRITE_GRAPH
+    none_narrowed = asyncio.run(ha._apply_project_narrowing_to_org(
+        dict(bound), _FakeRequest({HEADER_WRITE_GRAPH: WRITE_GRAPH_NONE})))
+    with pytest.raises(HTTPException):
+        asyncio.run(ha._enforce_graph_admin_target_policy(
+            none_narrowed, ORG, G_A["graph_id"],
+            required_scope="graphs:delete"))
+    ok_narrowed = asyncio.run(ha._apply_project_narrowing_to_org(
+        dict(bound), _FakeRequest({HEADER_WRITE_GRAPH: G_A["graph_id"]})))
     asyncio.run(ha._enforce_graph_admin_target_policy(
-        narrowed, ORG, G_A["graph_id"], required_scope="graphs:delete"))
+        ok_narrowed, ORG, G_A["graph_id"], required_scope="graphs:delete"))
+    other_narrowed = asyncio.run(ha._apply_project_narrowing_to_org(
+        dict(ctx), _FakeRequest({HEADER_WRITE_GRAPH: G_A["graph_id"]})))
+    with pytest.raises(HTTPException):
+        asyncio.run(ha._enforce_graph_admin_target_policy(
+            other_narrowed, ORG, G_B["graph_id"],
+            required_scope="graphs:delete"))
+    # intersect helper still imported/used by other tests
+    _ = intersect_project_narrowing
 
 
 def test_rotate_read_graph_filter_does_not_drop_on_outage(monkeypatch):
@@ -1785,3 +1800,56 @@ def test_narrowed_key_mint_and_rotate_refused_and_discovery_union(monkeypatch):
         mcp_auth._transport_mode.reset(tok)
     assert G_A["namespace"] in out and G_B["namespace"] in out
     assert G_SECRET["namespace"] not in out
+
+
+def test_degraded_default_row_falls_back_to_stamped_default_id(monkeypatch):
+    from tortoise import hosted_api as ha
+
+    async def _org_node(_org_id):
+        return {"org_id": ORG, "status": "active"}
+
+    async def _degraded(_org_id, _gid):
+        return (f"org_{ORG}", None)
+
+    monkeypatch.setattr(ha, "_org_node", _org_node)
+    monkeypatch.setattr(ha, "_ensure_not_suspended", lambda _o: None)
+    monkeypatch.setattr(ha, "_resolve_graph_data_target", _degraded)
+    monkeypatch.setattr(ha, "_graph_packs_view_for", lambda ns: (
+        {"revision": 0, "configured": False, "namespaces": None}, []))
+    bound_default = {
+        "org_id": ORG, "key_id": "k", "legacy_full_access": False,
+        "scopes": ["graphs:read"], "graph_id": G_A["graph_id"],
+        "graph_namespace": f"org_{ORG}",
+        "read_scope_mode": "selected", "read_graph_ids": [G_A["graph_id"]],
+        "default_graph_id": G_A["graph_id"],
+    }
+    payload = asyncio.run(
+        ha._graph_packs_read("default", ORG, bound_default))
+    assert payload["graph_id"] == "default"
+
+
+def test_sense_making_degraded_default_switch_uses_stamped_default_id(
+        monkeypatch):
+    from tortoise import hosted_api as ha
+    from tortoise import sense_making_routes as smr
+
+    async def _degraded(_org_id, _gid):
+        return ("org_default_ns", None)
+
+    async def _ns(_org_id, _gid):
+        return "org_default_ns"
+
+    monkeypatch.setattr(ha, "_resolve_graph_data_target", _degraded)
+    monkeypatch.setattr(ha, "_resolve_graph_data_namespace", _ns)
+    monkeypatch.setattr(ha, "_ensure_not_suspended", lambda _o: None)
+    org = {
+        "org_id": ORG, "key_id": "k", "legacy_full_access": False,
+        "scopes": ["graphs:read"], "graph_id": G_A["graph_id"],
+        "graph_namespace": G_A["namespace"],
+        "read_scope_mode": "selected",
+        "read_graph_ids": [G_A["graph_id"], G_B["graph_id"]],
+        "default_graph_id": G_B["graph_id"],
+    }
+    scoped, _, _ = asyncio.run(smr._authorize_workspace_access(
+        org, "read", "sense", graph_id="default"))
+    assert scoped["graph_id"] == G_B["graph_id"]

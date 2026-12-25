@@ -235,8 +235,18 @@ async def _authorize_workspace_access(
                     raise HTTPException(
                         status_code=404,
                         detail=f"Graph {req_gid!r} not found")
-                target_real_id = real_id or req_gid
-                if not can_read_graph(policy, target_real_id):
+                target_real_id = real_id
+                if target_real_id is None and req_gid == "default":
+                    # Degraded default row (no stable_id) resolves no real id;
+                    # fall back to the stamped default id, or the bound id only
+                    # when the namespace is the bound one.
+                    target_real_id = org.get("default_graph_id")
+                    if (target_real_id is None and _ns
+                            and _ns == org.get("graph_namespace")):
+                        target_real_id = bound_gid
+                target_real_id = target_real_id or req_gid
+                if not (getattr(policy, "read_mode", "none") == "all"
+                        or can_read_graph(policy, target_real_id)):
                     raise _locked
                 scoped_org = {**org, "graph_id": target_real_id,
                               "graph_namespace": _ns}

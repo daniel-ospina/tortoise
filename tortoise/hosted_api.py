@@ -16583,6 +16583,19 @@ async def _apply_project_narrowing_to_org(org: dict, request: Request) -> dict:
     # already has (e.g. X-Tortoise-Write-Graph naming a bound graph): the
     # request is project-narrowed and must not regain the legacy exceptions.
     out["_project_narrowed"] = True
+    if narrow.write_graph_present:
+        # Routes whose grant is not in EffectiveKeyPolicy (lifecycle
+        # `graphs:delete`) still need the header's write narrowing: record the
+        # resolved target (None = writes disabled).
+        _write_target = narrow.write_graph
+        if _write_target is not None and rows is not None:
+            from tortoise.mcp_auth import _row_id_resolver
+            _resolver = _row_id_resolver(rows)
+            _resolved_target = _resolver(_write_target) if _resolver else None
+            if _resolved_target:
+                _write_target = _resolved_target
+        out["_project_write_graph_present"] = True
+        out["_project_write_graph"] = _write_target
     return out
 
 
@@ -41303,13 +41316,23 @@ async def _provision_graph(org: dict, name: str,
     except HTTPException:
         # A refusal raised after the graph row/node landed (e.g. the #17317
         # child-within-issuer containment check) must still roll back — the
-        # no-orphan invariant applies to every post-insert refusal.
+        # no-orphan invariant applies to every post-insert refusal. The
+        # control-plane/registry work runs OFF the event loop.
         if graph is not None:
-            try:  # noqa: SIM105
-                _revoke_graph_keys(org["id"], graph.get("id"))
+            def _rollback_provisioned() -> None:
+                try:  # noqa: SIM105
+                    _revoke_graph_keys(org["id"], graph.get("id"))
+                except Exception:
+                    pass
+                _rollback_graph(org["id"], graph)
+
+            try:
+                await _graph_offload(
+                    _rollback_provisioned, op="provision_graph.rollback")
             except Exception:
-                pass
-            _rollback_graph(org["id"], graph)
+                _logger.warning(
+                    "provision rollback offload failed for graph %s",
+                    graph.get("id"), exc_info=True)
             graph = None
         raise
     except Exception as e:
@@ -41953,12 +41976,17 @@ async def _enforce_graph_admin_target_policy(
     # EffectiveKeyPolicy's data write model, so the lifecycle grant itself
     # decides: an unbound key's lifecycle scope is org-wide (matching the
     # route's own auth gate) and a graph-bound key may act on its own graph
-    # only (sibling graphs stay refused).
+    # only (sibling graphs stay refused). A project write-narrowing header
+    # still applies: when present it must name this target (not `__none__`).
     if (required_scope in _GRAPH_LIFECYCLE_SCOPES
             and required_scope in set(key_ctx.get("scopes") or [])
             and (key_ctx.get("graph_id") is None
                  or target_real_id == key_ctx.get("graph_id"))):
-        return
+        if "_project_write_graph_present" not in key_ctx:
+            return
+        _write_target = key_ctx.get("_project_write_graph")
+        if _write_target and _write_target in (target_real_id, graph_id):
+            return
     if _legacy_bound_manager_default_target(key_ctx, graph_id):
         return
     raise HTTPException(
@@ -42564,6 +42592,17 @@ async def _graph_packs_read(graph_id: str, org_id: str, key_ctx: dict) -> dict:
         raise _scope_denied("graph packs", "graphs:read",
                             "Key lacks graphs:read scope for graph packs.")
     policy = _effective_policy_for_org(key_ctx)
+    # #17317: a degraded default row (graph_id="default" with no stable_id)
+    # resolves real_graph_id=None — fall back to the stamped default id (or the
+    # bound graph id when the namespace matches the binding) before the policy
+    # check, never treating the literal "default" as a grant id.
+    _policy_target = real_graph_id
+    if _policy_target is None:
+        if graph_id == "default":
+            _policy_target = key_ctx.get("default_graph_id")
+        if (_policy_target is None and key_ctx.get("graph_namespace")
+                and key_ctx.get("graph_namespace") == namespace):
+            _policy_target = key_ctx.get("graph_id")
     if not session_user_id and key_ctx.get("graph_id"):
         # C5 #2114 cross-graph rule: a graph-bound key's binding is a
         # boundary unless the effective asymmetric read grant explicitly
@@ -42572,9 +42611,9 @@ async def _graph_packs_read(graph_id: str, org_id: str, key_ctx: dict) -> dict:
         bound = key_ctx.get("graph_namespace")
         _policy_reads_target = (
             getattr(policy, "read_mode", "none") == "all"
-            or can_read_graph(policy, real_graph_id)
+            or can_read_graph(policy, _policy_target)
         )
-        _secondary = real_graph_id != key_ctx.get("graph_id")
+        _secondary = _policy_target != key_ctx.get("graph_id")
         if not bound or (bound != namespace
                          and not (_secondary and _policy_reads_target)):
             raise HTTPException(
@@ -42583,7 +42622,7 @@ async def _graph_packs_read(graph_id: str, org_id: str, key_ctx: dict) -> dict:
                         "message": "A graph-scoped key can only read its own "
                                    "graph's packs."})
     if (getattr(policy, "read_mode", "none") != "all"
-            and not can_read_graph(policy, real_graph_id)):
+            and not can_read_graph(policy, _policy_target)):
         raise HTTPException(
             status_code=403,
             detail={"error_code": "GRAPH_SCOPE_DENIED",
