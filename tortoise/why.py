@@ -863,12 +863,13 @@ def _assemble_dig_deeper(by_id: dict[str, dict]) -> None:
 #
 # HOW THE SWEEP STAYS BOUNDED:
 #
-#  * ``_EP_CYPHER`` is STILL THE EXISTENCE ANCHOR and it still runs FIRST. It runs
-#    once per label, FIRST-WINS in ``EPISTEMIC_LABELS`` order over the ids not yet
-#    resolved (``live.epistemic_labels_of``' rule), and it RETURNS the resolution
-#    (``{label: ids}``) so no separate label-resolution query is needed. A
-#    Point-only batch — the overwhelming majority of enriched recalls — still
-#    costs exactly ONE anchored existence read.
+#  * ``_EP_CYPHER`` is STILL THE EXISTENCE ANCHOR and it still runs FIRST. It
+#    probes each label's explainable canonical arms (id, url, eventId in
+#    ``_entity_resolution_arms`` order) and the winner per id is the lowest
+#    ``(arm_rank, secondary, gid)`` — the same node ``_resolve_indexed_anchor_node``
+#    resolves for a pinned door. A label stops being probed once no later arm can
+#    beat its winner, so a Point-only batch — the overwhelming majority of
+#    enriched recalls — still costs exactly ONE anchored existence read.
 #  * The five dependent reads run once per RESOLVED label, over that label's ids
 #    only. The count is therefore bounded by the number of distinct labels in the
 #    BATCH, never by its size and never per result.
@@ -1191,27 +1192,71 @@ _EP_CYPHER_BASE = (
     # guards that tolerate the pre-#14796 row shape.
     "  coalesce(n.isClosed, false), n.pipelineSlot, n.ep_conflict, labels(n)"
 )
-_EP_CYPHER_ID_ARM = (
-    _EP_CYPHER_BASE
-    .replace("RETURN n.id,", "RETURN n.id AS pid,", 1)
-    .replace("labels(n)", "labels(n), 'id' AS __arm, id(n) AS __gid", 1)
-)
-_EP_CYPHER_URL_ARM = (
-    _EP_CYPHER_BASE
-    .replace("MATCH (n:{label} {id: nid})", "MATCH (n:{label} {url: nid})", 1)
-    .replace(
-        f"WHERE {_ELIGIBLE_ENTITY_CLAUSE} ",
-        "WHERE coalesce(n.id, '') = '' AND coalesce(n.eventId, '') = '' "
-        f"AND {_ELIGIBLE_ENTITY_CLAUSE} ",
-        1,
+def _ep_arm_secondary_expr(prop: str) -> str:
+    if prop == "id":
+        return "0"
+    if prop == "eventId":
+        return "CASE WHEN coalesce(n.id, '') = '' THEN 0 ELSE 1 END"
+    return (
+        "CASE WHEN coalesce(n.id, '') = '' "
+        "AND coalesce(n.eventId, '') = '' THEN 0 ELSE 1 END"
     )
-    .replace("RETURN n.id,", "RETURN nid AS pid,", 1)
-    .replace("labels(n)", "labels(n), 'url' AS __arm, id(n) AS __gid", 1)
+
+
+def _ep_arm_cypher(label: str, prop: str) -> str:
+    return (
+        _EP_CYPHER_BASE
+        .replace("{label}", label, 1)
+        .replace("{id: nid}", f"{{{prop}: nid}}", 1)
+        .replace("RETURN n.id,", "RETURN nid AS pid,", 1)
+        .replace(
+            "labels(n)",
+            "labels(n), "
+            f"'{prop}' AS __prop, "
+            f"{_ep_arm_secondary_expr(prop)} AS __sec, "
+            "id(n) AS __gid, "
+            "CASE WHEN coalesce(n.id, '') <> '' THEN n.id "
+            "WHEN coalesce(n.eventId, '') <> '' THEN n.eventId "
+            "ELSE n.url END AS __canon",
+            1,
+        )
+    )
+
+
+# The explainable share of the canonical ``_entity_resolution_arms`` order:
+# id arms first, then url arms, then the non-Event eventId arms.
+# ``("Event", "eventId")`` stays non-explainable by the recorded #11928 pin
+# (the same gate ``_normalize_pin`` applies to a supplied pin).
+_EP_UNPINNED_ARMS: tuple[tuple[str, str], ...] = tuple(
+    arm
+    for arm in ENTITY_ANCHOR_ARMS
+    if arm[0] in EPISTEMIC_LABELS and arm != ("Event", "eventId")
 )
-_EP_CYPHER_URL_ARMS = " UNION ".join(
-    _EP_CYPHER_URL_ARM.replace("{label}", _lbl) for _lbl in EPISTEMIC_LABELS
+_EP_ARM_RANK = {arm: idx for idx, arm in enumerate(_EP_UNPINNED_ARMS)}
+_EP_PROBE_LABELS: tuple[str, ...] = tuple(
+    dict.fromkeys(lbl for lbl, _prop in _EP_UNPINNED_ARMS)
 )
-_EP_CYPHER = _EP_CYPHER_ID_ARM + " UNION " + _EP_CYPHER_URL_ARMS
+_EP_LABEL_MIN_RANK = {
+    lbl: min(_EP_ARM_RANK[(lbl, p)] for _l, p in _EP_UNPINNED_ARMS if _l == lbl)
+    for lbl in _EP_PROBE_LABELS
+}
+_EP_CYPHER = " UNION ".join(
+    _ep_arm_cypher("{label}", prop)
+    for lbl, prop in _EP_UNPINNED_ARMS
+    if lbl == _EP_PROBE_LABELS[0]
+)
+
+
+def _ep_cypher_for(label: str) -> str:
+    if label == _EP_PROBE_LABELS[0]:
+        return _for_label(_EP_CYPHER, label)
+    return " UNION ".join(
+        _ep_arm_cypher(label, prop)
+        for lbl, prop in _EP_UNPINNED_ARMS
+        if lbl == label
+    )
+
+
 _EP_PINNED_CYPHER = _EP_CYPHER_BASE
 # Tradeoffs (decision points): the point is the operator SOURCE (INPUT idx 0)
 # and the alternatives are the operator's IMPL TARGETS at idx > 0 (the
@@ -1534,55 +1579,6 @@ def assemble_why_blocks(
             #    still yields `{}`, through the empty `existing_ids` in the final
             #    loop (never by discarding other labels' work).
             _g_query = g.ro_query
-            _collision_buckets: dict[tuple[str, str], list[dict[str, object]]] = {}
-
-            _url_rank = {
-                lbl: idx
-                for idx, (lbl, prop) in enumerate(ENTITY_ANCHOR_ARMS)
-                if prop == "url"
-            }
-
-            def _split_collision_rows(
-                _rows: list, _label: str,
-            ) -> tuple[list, set[str]]:
-                _collisions: dict[str, tuple[tuple[int, int], dict[str, object], str]] = {}
-                _keep: list = []
-                for _row in _rows or ():
-                    if _row and len(_row) > 18 and _row[17] == "url":
-                        _pid = str(_row[0])
-                        _gid = int(_row[18])
-                        _lbls = set(_row[16]) if len(_row) > 16 and _row[16] else set()
-                        _hl = labels_by_id.get(_pid) if labels_by_id else None
-                        if _hl in EPISTEMIC_LABELS:
-                            if _hl not in _lbls:
-                                continue
-                            _alabel = _hl
-                        else:
-                            _eligible = [lbl for lbl in EPISTEMIC_LABELS if lbl in _lbls]
-                            _alabel = (
-                                min(
-                                    _eligible,
-                                    key=lambda lbl: _url_rank.get(lbl, len(ENTITY_ANCHOR_ARMS)),
-                                )
-                                if _eligible
-                                else _label
-                            )
-                        _rank_key = (_url_rank.get(_alabel, len(ENTITY_ANCHOR_ARMS)), _gid)
-                        _prev = _collisions.get(_pid)
-                        if _prev is None or _rank_key < _prev[0]:
-                            _collisions[_pid] = (
-                                _rank_key,
-                                {"pid": _pid, "lookup": _pid, "gid": _gid},
-                                _alabel,
-                            )
-                    else:
-                        _keep.append(_row)
-                if _collisions:
-                    _keep = [r for r in _keep if not r or str(r[0]) not in _collisions]
-                    for _pid, (_rk, _entry, _alabel) in _collisions.items():
-                        _collision_buckets.setdefault((_alabel, "url"), []).append(_entry)
-                return _keep, set(_collisions.keys())
-
             def _probe_pins(
                 _buckets: dict[tuple[str, str], list[dict[str, object]]],
             ) -> None:
@@ -1627,123 +1623,78 @@ def assemble_why_blocks(
                     ep_rows.extend(_admitted)
 
             _probe_pins(pinned_buckets)
-            if unresolved and labels_by_id:
-                hinted: dict[str, list[str]] = {}
-                unhinted: list[str] = []
+            if unresolved:
+                # Canonical selection across the explainable ``_entity_resolution_arms``
+                # order: for each id keep the row with the lowest
+                # ``(arm_rank, secondary, gid)`` — the same winner
+                # ``_resolve_indexed_anchor_node`` returns. Probing stops early
+                # once every pending id is settled by an arm no later label can beat
+                # (a Point.id hit is rank 0), so the Point-only hot path stays ONE
+                # anchored existence read.
+                _best: dict[
+                    str, tuple[tuple[int, int, int], tuple[str, str, int, list]]
+                ] = {}
+                _hinted: dict[str, list[str]] = {}
+                _unhinted: list[str] = []
                 for _pid in unresolved:
-                    _hl = labels_by_id.get(_pid)
+                    _hl = labels_by_id.get(_pid) if labels_by_id else None
                     if _hl in EPISTEMIC_LABELS:
-                        hinted.setdefault(_hl, []).append(_pid)
+                        _hinted.setdefault(_hl, []).append(_pid)
                     else:
-                        unhinted.append(_pid)
-                for _label in EPISTEMIC_LABELS:
-                    _probe_ids = list(hinted.get(_label, ()))
-                    if unhinted:
-                        _probe_ids.extend(unhinted)
+                        _unhinted.append(_pid)
+                _pending = list(_unhinted)
+                for _idx, _label in enumerate(_EP_PROBE_LABELS):
+                    _probe_ids = list(_hinted.get(_label, ())) + list(_pending)
                     if not _probe_ids:
                         continue
                     try:
-                        _rows = _g_query(_for_label(_EP_CYPHER, _label),
-                                         params={"ids": _probe_ids}).result_set
-                    except Exception as e:  # noqa: BLE001, RUF100 — per label
-                        logger.warning("W4 ep probe failed for %s: %s", _label, e)
-                        continue
-                    _rows, _collision_pids = _split_collision_rows(_rows, _label)
-                    _found = {r[0] for r in _rows if r and r[0]}
-                    _resolved_here = _found | _collision_pids
-                    if not _resolved_here:
-                        continue
-                    if _found:
-                        resolved[_label] = [i for i in _probe_ids if i in _found]
-                        ep_rows.extend(_rows)
-                    unresolved = [i for i in unresolved if i not in _resolved_here]
-                    if unhinted:
-                        unhinted = [i for i in unhinted if i not in _resolved_here]
-                _resolved_hinted = {i for ids_l in resolved.values() for i in ids_l}
-                if _resolved_hinted:
-                    unresolved = [i for i in unresolved if i not in _resolved_hinted]
-            elif unresolved:
-                for _label in EPISTEMIC_LABELS:
-                    if not unresolved:
-                        break
-                    try:
-                        _rows = _g_query(_for_label(_EP_CYPHER, _label),
-                                         params={"ids": unresolved}).result_set
-                    except Exception as e:  # noqa: BLE001, RUF100 — per label
-                        logger.warning("W4 ep probe failed for %s: %s", _label, e)
-                        continue
-                    _rows, _collision_pids = _split_collision_rows(_rows, _label)
-                    _found = {r[0] for r in _rows if r and r[0]}
-                    _resolved_here = _found | _collision_pids
-                    if not _resolved_here:
-                        continue
-                    if _found:
-                        resolved[_label] = [i for i in unresolved if i in _found]
-                        ep_rows.extend(_rows)
-                    unresolved = [i for i in unresolved if i not in _resolved_here]
-            if _collision_buckets:
-                _probe_pins(_collision_buckets)
-            if unresolved:
-                _fallback_arms: list[tuple[int, str, str, str]] = []
-                for _rank, (_alabel, _aprop) in enumerate(ENTITY_ANCHOR_ARMS):
-                    # URL only: eventId is a coalesced, non-unique key and stays
-                    # non-explainable by recorded decision (see 11928 pin).
-                    if _alabel not in EPISTEMIC_LABELS or _aprop != "url":
-                        continue
-                    _sec = (
-                        "CASE WHEN coalesce(n.id, '') = '' "
-                        "AND coalesce(n.eventId, '') = '' THEN 0 ELSE 1 END"
-                    )
-                    _fallback_arms.append((_rank, _alabel, _aprop, _sec))
-                if _fallback_arms:
-                    _fql = " UNION ".join(
-                        f"UNWIND $fallback_ids AS val "
-                        f"MATCH (n:{_alabel} {{{_aprop}: val}}) "
-                        "WHERE coalesce(n.is_operator, false) = false "
-                        "AND n.op_type IS NULL "
-                        "AND NOT n:Concept AND NOT n:ConceptScheme "
-                        "AND NOT n:Tag AND NOT n:GraphEvent "
-                        f"RETURN val, '{_alabel}' AS label, '{_aprop}' AS prop, "
-                        f"id(n) AS gid, {_sec} AS sec, "
-                        "CASE WHEN coalesce(n.id, '') <> '' THEN n.id "
-                        "WHEN coalesce(n.eventId, '') <> '' THEN n.eventId "
-                        "ELSE n.url END AS canon_id"
-                        for _rank, _alabel, _aprop, _sec in _fallback_arms
-                    )
-                    try:
-                        _frows = _g_query(
-                            _fql, params={"fallback_ids": unresolved}
+                        _rows = _g_query(
+                            _ep_cypher_for(_label), params={"ids": _probe_ids}
                         ).result_set
-                    except Exception as e:  # noqa: BLE001, RUF100 — fail-open
-                        logger.warning("W4 fallback identity probe failed: %s", e)
-                        _frows = []
-                    _rank_map = {(_l, _p): _rk for _rk, _l, _p, _s in _fallback_arms}
-                    _best: dict[str, tuple[tuple[int, int, int], tuple[str, str, int]]] = {}
-                    for _row in _frows or ():
-                        if not _row or len(_row) < 5:
+                    except Exception as e:  # noqa: BLE001, RUF100 — per label
+                        logger.warning("W4 ep probe failed for %s: %s", _label, e)
+                        continue
+                    for _row in _rows or ():
+                        if not _row or len(_row) < 21:
                             continue
-                        _val = str(_row[0])
-                        _al = str(_row[1])
-                        _ap = str(_row[2])
-                        if labels_by_id:
-                            _hl = labels_by_id.get(_val)
-                            if _hl in EPISTEMIC_LABELS and _al != _hl:
-                                continue
-                        if vis is not None:
-                            _canon = str(_row[5]) if len(_row) > 5 and _row[5] else _val
-                            if not is_id_visible(_canon, vis):
-                                continue
-                        _gid = int(_row[3])
-                        _secv = int(_row[4]) if _row[4] is not None else 0
-                        _key = (_rank_map.get((_al, _ap), len(_fallback_arms)), _secv, _gid)
-                        if _val not in _best or _key < _best[_val][0]:
-                            _best[_val] = (_key, (_al, _ap, _gid))
-                    _fallback_buckets: dict[tuple[str, str], list[dict[str, object]]] = {}
-                    for _val, (_k, (_al, _ap, _gid)) in _best.items():
-                        _fallback_buckets.setdefault((_al, _ap), []).append(
-                            {"pid": _val, "lookup": _val, "gid": _gid}
+                        _pid = str(_row[0])
+                        _aprop = str(_row[17])
+                        _asec = int(_row[18]) if _row[18] is not None else 0
+                        _agid = int(_row[19])
+                        _canon = str(_row[20]) if _row[20] else _pid
+                        _hl = labels_by_id.get(_pid) if labels_by_id else None
+                        if _hl in EPISTEMIC_LABELS and _hl != _label:
+                            continue
+                        if vis is not None and not is_id_visible(_canon, vis):
+                            continue
+                        _rank = _EP_ARM_RANK.get((_label, _aprop), len(_EP_UNPINNED_ARMS))
+                        _key = (_rank, _asec, _agid)
+                        _prev = _best.get(_pid)
+                        if _prev is None or _key < _prev[0]:
+                            _best[_pid] = (
+                                _key, (_label, _aprop, _agid, _row)
+                            )
+                    _next_min = (
+                        _EP_LABEL_MIN_RANK[_EP_PROBE_LABELS[_idx + 1]]
+                        if _idx + 1 < len(_EP_PROBE_LABELS)
+                        else len(_EP_UNPINNED_ARMS)
+                    )
+                    _pending = [
+                        p for p in _pending
+                        if p not in _best or _best[p][0][0] >= _next_min
+                    ]
+                for _pid, (_k, (_albl, _aprop, _agid, _row)) in _best.items():
+                    ep_rows.append(tuple(_row[:17]))
+                    if _aprop == "id":
+                        resolved.setdefault(_albl, []).append(_pid)
+                    else:
+                        resolved_pins.setdefault((_albl, _aprop), []).append(
+                            {"pid": _pid, "lookup": _pid, "gid": _agid}
                         )
-                    _probe_pins(_fallback_buckets)
+                        _lbls = set(_row[16]) if _row[16] else set()
+                        _pin_gates[_pid] = next(
+                            (lbl for lbl in EPISTEMIC_LABELS if lbl in _lbls), _albl
+                        )
             existing_ids = {row[0] for row in ep_rows}
             _assemble_ep_rows(ep_rows, blocks)
         except Exception as e:  # noqa: BLE001, RUF100 — whole-assembly fail-open

@@ -3200,11 +3200,14 @@ def test_ep_visibility_and_pin_helpers_reject_malformed_gids(sdk_factory) -> Non
         sdk.close()
 
 
-def test_unpinned_why_block_prefers_url_only_node_over_eligible_id_collider(
+def test_unpinned_why_resolution_follows_canonical_arm_precedence(
     sdk_factory,
 ) -> None:
-    """An eligible id-bearing collider must not preempt the URL-only node's own
-    why block on the unpinned path (same-label and cross-label)."""
+    """Unpinned why-blocks resolve a raw key by the canonical
+    ``_entity_resolution_arms`` precedence (id arms before url arms, then
+    secondary/gid) — the same winner the pinned doors resolve: an eligible
+    id-bearing collider takes the key, and two url-only nodes sharing a url
+    resolve by arm order (Object.url before Point.url)."""
     from tortoise.why import assemble_why_blocks
 
     sdk = sdk_factory()
@@ -3221,7 +3224,8 @@ def test_unpinned_why_block_prefers_url_only_node_over_eligible_id_collider(
             {"u": u},
         )
         blocks = assemble_why_blocks(sdk._get_proj(), [u])
-        assert blocks[u]["ep"]["confidence_mean"] > 0.7, blocks[u]["ep"]
+        assert blocks[u]["ep"]["confidence_mean"] < 0.3, blocks[u]["ep"]
+        assert goal_cascade_projection(sdk, u, depth=1)["root"]["title"] == "Id Collider"
 
         v = "https://ex.test/why-eligible-cross-label"
         _write(
@@ -3235,7 +3239,8 @@ def test_unpinned_why_block_prefers_url_only_node_over_eligible_id_collider(
             {"v": v},
         )
         blocks2 = assemble_why_blocks(sdk._get_proj(), [v])
-        assert blocks2[v]["ep"]["confidence_mean"] > 0.7, blocks2[v]["ep"]
+        assert blocks2[v]["ep"]["confidence_mean"] < 0.3, blocks2[v]["ep"]
+        assert goal_cascade_projection(sdk, v, depth=1)["root"]["title"] == "Cross Collider"
 
         # Reverse cross-label order: Point id collider precedes Object url-only.
         w = "https://ex.test/why-eligible-reverse-label"
@@ -3250,7 +3255,8 @@ def test_unpinned_why_block_prefers_url_only_node_over_eligible_id_collider(
             {"w": w},
         )
         blocks3 = assemble_why_blocks(sdk._get_proj(), [w])
-        assert blocks3[w]["ep"]["confidence_mean"] > 0.7, blocks3[w]["ep"]
+        assert blocks3[w]["ep"]["confidence_mean"] < 0.3, blocks3[w]["ep"]
+        assert goal_cascade_projection(sdk, w, depth=1)["root"]["title"] == "Point Collider"
 
         # Unhinted multi-label Point:Object URL-only wins over earlier pure Point by min URL rank.
         h = "https://ex.test/why-multilabel-min-rank"
