@@ -11,13 +11,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 import tortoise.hosted_api as ha
-from tortoise.deprecation_cascade import (
-    _CASCADE_OP_ANCHOR_LABELS,
-    _bare_children,
-    _bare_parents,
-)
+from tortoise.deprecation_cascade import _bare_children, _bare_parents
 from tortoise.hosted_api import TortoiseSDK, app, get_current_org_session_ungated
-from tortoise.live import _live_only
 from tortoise.planning_cycles import effective_window_for_entity
 from tortoise.probabilistic_supersession import _decision_downstream_review
 from tortoise.relation_write import (
@@ -574,48 +569,130 @@ def test_r1_f4_planning_cycles_excludes_operator_members(sdk):
     assert win["cycleId"] is None, win
 
 
+def test_r2_f1_conflicting_labels_respect_canonical_semantics_before_and_after_replay(tmp_path):
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    inst = TortoiseSDK(
+        db_path=str(tmp_path / "r2f1.db"),
+        namespace="ns-17125-r2f1",
+        event_log_path=str(log_dir / "events.jsonl"),
+    )
+    try:
+        d_base = inst.create_entity("event", "Base R2F1", eventKind="decision", status="live")["node"]["id"]
+        d_dep = inst.create_entity("event", "Dep labeled hasPart", eventKind="decision", status="live")["node"]["id"]
+        d_hp = inst.create_entity("event", "HasPart labeled dependsOn", eventKind="decision", status="live")["node"]["id"]
+        d_leg = inst.create_entity("event", "Legacy dependsOn", eventKind="decision", status="live")["node"]["id"]
+
+        cycle = inst.create_entity(
+            "object", "Cycle R2F1", objectKind="product-strategy:planningCycle",
+            validFrom="2027-07-01", validTo="2027-09-30",
+        )["node"]["id"]
+        g_dep = inst.create_entity("object", "Goal dep labeled hasPart", objectKind="core:goal")["node"]["id"]
+        g_po = inst.create_entity("object", "Goal dep labeled partOf", objectKind="core:goal")["node"]["id"]
+        g_hp = inst.create_entity("object", "Goal hasPart custom label", objectKind="core:goal")["node"]["id"]
+        g_leg = inst.create_entity("object", "Goal legacy hasPart", objectKind="core:goal")["node"]["id"]
+        comp_w = inst.create_entity("object", "Comp Whole R2F1", objectKind="product-strategy:component")["node"]["id"]
+        comp_dep = inst.create_entity("object", "Comp Dep labeled hasPart", objectKind="product-strategy:component")["node"]["id"]
+        comp_hp = inst.create_entity("object", "Comp HasPart labeled dependsOn", objectKind="product-strategy:component")["node"]["id"]
+
+        inst.link_entities("dependsOn", d_dep, d_base, label="hasPart")
+        inst.link_entities("hasPart", d_hp, d_base, operator=True, label="dependsOn")
+        inst._create_operator("coherence", d_leg, [d_base], label="dependsOn", direction="<-")
+
+        inst.link_entities("dependsOn", comp_w, comp_dep, label="hasPart")
+        inst.link_entities("hasPart", comp_w, comp_hp, operator=True, label="dependsOn")
+
+        inst.link_entities("dependsOn", cycle, g_dep, label="hasPart")
+        inst.link_entities("dependsOn", g_po, cycle, label="partOf")
+        inst.link_entities("hasPart", cycle, g_hp, operator=True, label="requiresDependency")
+        inst._create_operator("coherence", cycle, [g_leg], label="hasPart", direction="<-")
+
+        def _assert_semantics_precedence() -> None:
+            proj = inst._get_proj()
+            assert {r["id"] for r in _decision_downstream_review(proj, d_base)} == {d_dep, d_leg}
+            assert set(_bare_children(proj, [d_dep, d_hp, comp_w, cycle])) == {
+                (d_hp, d_base),
+                (comp_w, comp_hp),
+                (cycle, g_hp),
+                (cycle, g_leg),
+            }
+            assert set(_bare_parents(proj, [d_base, comp_dep, comp_hp, g_dep, g_hp, g_leg])) == {
+                (d_base, d_hp),
+                (comp_hp, comp_w),
+                (g_hp, cycle),
+                (g_leg, cycle),
+            }
+            assert effective_window_for_entity(inst, g_dep)["cycleId"] is None
+            assert effective_window_for_entity(inst, g_po)["cycleId"] is None
+            assert effective_window_for_entity(inst, g_hp)["cycleId"] == cycle
+            assert effective_window_for_entity(inst, g_leg)["cycleId"] == cycle
+
+        _assert_semantics_precedence()
+        inst._get_proj()._rebuild_all_replay(str(log_dir), confirm_destructive=True)
+        _assert_semantics_precedence()
+    finally:
+        inst.close()
+
+
 def test_r1_f5_cascade_queries_use_index_scan_not_label_scan(sdk):
-    g = sdk._get_proj().g
+    proj = sdk._get_proj()
+    g = proj.g
     w = sdk.create_entity("object", "W F5", objectKind="product-strategy:component")["node"]["id"]
     p = sdk.create_entity("object", "P F5", objectKind="product-strategy:component")["node"]["id"]
+    d_base = sdk.create_entity("event", "Base F5", eventKind="decision", status="live")["node"]["id"]
+    d_dep = sdk.create_entity("event", "Dep F5", eventKind="decision", status="live")["node"]["id"]
     sdk.link_entities("hasPart", w, p, operator=True)
+    sdk.link_entities("dependsOn", d_dep, d_base)
 
-    for lbl in _CASCADE_OP_ANCHOR_LABELS:
-        if lbl not in ("Object", "Subject"):
-            continue
-        for ids in ([w], [w, p]):
-            q_children = (
-                f"MATCH (w:{lbl}) WHERE w.id IN $ids "
-                "AND coalesce(w.is_operator, false) = false "
-                "WITH w "
-                "MATCH (w)-[ri:INPUT]->(op:Point {is_operator: true})-[ro:IMPL]->(p) "
-                "WHERE ri.idx = 0 AND ro.idx > 0 "
-                "AND op.op_type = 'coherence' "
-                "AND coalesce(p.is_operator, false) = false "
-                "AND (op.label IN ['hasPart', 'decomposesInto'] OR op.semantics = 'hasPart') "
-                f"AND {_live_only('op.status')} "
-                "AND coalesce(op.outdated, false) = false "
-                "AND coalesce(op.isClosed, false) = false "
-                "RETURN DISTINCT w.id, p.id, op.direction"
-            )
-            plan_c = "\n".join(g.explain(q_children, params={"ids": ids}))
-            assert "Node By Index Scan" in plan_c, (lbl, ids, plan_c)
-            assert "Node By Label Scan" not in plan_c, (lbl, ids, plan_c)
+    captured_cascade: list[tuple[str, dict | None]] = []
+    captured_super: list[tuple[str, dict | None]] = []
 
-            q_parents = (
-                f"MATCH (p:{lbl}) WHERE p.id IN $ids "
-                "AND coalesce(p.is_operator, false) = false "
-                "WITH p "
-                "MATCH (w)-[ri:INPUT]->(op:Point {is_operator: true})-[ro:IMPL]->(p) "
-                "WHERE ri.idx = 0 AND ro.idx > 0 "
-                "AND op.op_type = 'coherence' "
-                "AND coalesce(w.is_operator, false) = false "
-                "AND (op.label IN ['hasPart', 'decomposesInto'] OR op.semantics = 'hasPart') "
-                f"AND {_live_only('op.status')} "
-                "AND coalesce(op.outdated, false) = false "
-                "AND coalesce(op.isClosed, false) = false "
-                "RETURN DISTINCT p.id, w.id, op.direction"
-            )
-            plan_p = "\n".join(g.explain(q_parents, params={"ids": ids}))
-            assert "Node By Index Scan" in plan_p, (lbl, ids, plan_p)
-            assert "Node By Label Scan" not in plan_p, (lbl, ids, plan_p)
+    class _SpyGraph:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def query(self, q, params=None, **kwargs):
+            if "is_operator: true" in q:
+                captured_cascade.append((q, params))
+            return self._inner.query(q, params=params, **kwargs)
+
+        def ro_query(self, q, params=None, **kwargs):
+            if "is_operator: true" in q:
+                captured_super.append((q, params))
+            return self._inner.ro_query(q, params=params, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    class _SpyProj:
+        def __init__(self, inner, spy_g):
+            self._inner = inner
+            self.g = spy_g
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    spy_proj = _SpyProj(proj, _SpyGraph(g))
+
+    _bare_children(spy_proj, [w])
+    _bare_children(spy_proj, [w, p])
+    _bare_parents(spy_proj, [p])
+    _bare_parents(spy_proj, [w, p])
+
+    assert len(captured_cascade) == 16, len(captured_cascade)
+    for q, params in captured_cascade:
+        plan = "\n".join(g.explain(q, params=params))
+        assert "Node By Index Scan" in plan, (q, params, plan)
+        assert "Node By Label Scan" not in plan, (q, params, plan)
+
+    _decision_downstream_review(spy_proj, d_base)
+
+    assert len(captured_super) == 1, len(captured_super)
+    q_sup, params_sup = captured_super[0]
+    plan_sup = "\n".join(g.explain(q_sup, params=params_sup))
+    assert ("Node By Label and ID Scan" in plan_sup or "NodeByIdSeek" in plan_sup), (
+        q_sup,
+        params_sup,
+        plan_sup,
+    )
+    assert "Node By Label Scan" not in plan_sup, (q_sup, params_sup, plan_sup)

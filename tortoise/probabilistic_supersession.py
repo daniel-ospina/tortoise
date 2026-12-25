@@ -746,7 +746,7 @@ def _decision_downstream_review(
         "MATCH (dep:Event)-[ri:INPUT]->(op:Point {is_operator: true})-[ro:IMPL]->(d) "
         "WHERE dep <> d AND ri.idx = 0 AND ro.idx > 0 "
         "AND op.op_type = 'coherence' "
-        "AND (op.label = 'dependsOn' OR op.semantics = 'dependsOn') "
+        "AND (op.semantics = 'dependsOn' OR (coalesce(op.semantics, '') = '' AND op.label = 'dependsOn')) "
         f"AND {_live_only('op.status')} "
         "AND coalesce(op.outdated, false) = false "
         "AND coalesce(op.isClosed, false) = false "
