@@ -4976,8 +4976,20 @@ def _remove_layout_seam(harness: str, root: Path, *,
                     "it, then re-run; deleting it forgets any recorded custom "
                     "$GROK_HOME roots"))
             candidate_roots.extend(recorded_roots)
+        # Process non-symlinked candidate roots first: a dotfiles symlink
+        # (e.g. `~/.grok -> ~/dotfiles/grok`) can resolve to the SAME companion
+        # file a canonical root already covers, and that already-planned entry
+        # must not be mistaken for a registration left behind a symlink.
+        non_symlink_roots: list[Path] = []
+        symlink_roots: list[Path] = []
+        for candidate_root in candidate_roots:
+            cand_path = layout.companion.registration_path(candidate_root)
+            cand_state, _cand_detail = hook_install._companion_path_state(
+                candidate_root, cand_path)
+            (symlink_roots if cand_state == "symlink" else non_symlink_roots
+             ).append(candidate_root)
         seen_comp_entries: set[tuple[int, int, str]] = set()
-        for companion_root in candidate_roots:
+        for companion_root in (*non_symlink_roots, *symlink_roots):
             comp_path = layout.companion.registration_path(companion_root)
             comp_state, comp_detail = hook_install._companion_path_state(
                 companion_root, comp_path,
@@ -4993,6 +5005,22 @@ def _remove_layout_seam(harness: str, root: Path, *,
                     os.lstat(comp_path)
                 except OSError as e:
                     if e.errno in (errno.ENOENT, errno.ENOTDIR):
+                        continue
+                    return InstallResult(harness, error=(
+                        f"Refusing: cannot inspect {comp_path} "
+                        f"({e.__class__.__name__}: {e}) — refusing to touch it so "
+                        "no registration is left pointing at a deleted script."))
+                try:
+                    linked_parent_st = os.stat(comp_path.parent)
+                except OSError:
+                    linked_parent_st = None
+                if linked_parent_st is not None:
+                    linked_key = (
+                        linked_parent_st.st_dev, linked_parent_st.st_ino,
+                        comp_path.name,
+                    )
+                    if linked_key in seen_comp_entries:
+                        # Same companion file a canonical root already covers.
                         continue
                 return InstallResult(harness, error=(
                     f"Refusing: {comp_detail} is a symlink — Grok Build rejects "

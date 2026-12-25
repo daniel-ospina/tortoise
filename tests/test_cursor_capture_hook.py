@@ -4253,6 +4253,22 @@ def test_grok_companion_ledger_failures_and_unrelated_symlink(tmp_path, monkeypa
     assert rm_sym.ok, rm_sym.error
     assert not (custom2 / "hooks" / "tortoise.json").exists()
 
+    # 3b. A dotfiles symlink resolving to the SAME companion file as the
+    #     canonical $GROK_HOME root must not block removal either.
+    h_dedupe = tmp_path / "symlink-dedupe"
+    h_dedupe.mkdir()
+    real_grok = tmp_path / "dotfiles-grok"
+    real_grok.mkdir()
+    os.symlink(real_grok, h_dedupe / ".grok")
+    monkeypatch.setenv("HOME", str(h_dedupe))
+    monkeypatch.setenv("GROK_HOME", str(real_grok))
+    assert install_capture("cursor", home=h_dedupe).ok
+    assert (real_grok / "hooks" / "tortoise.json").is_file()
+    dedupe_rm = remove_capture("cursor", home=h_dedupe, include_inject=True)
+    assert dedupe_rm.ok, dedupe_rm.error
+    assert not (real_grok / "hooks" / "tortoise.json").exists()
+    assert not (h_dedupe / ".cursor" / "hooks" / "tortoise-session-end.sh").exists()
+
 
 def test_grok_companion_refuses_compound_command_across_all_ops(tmp_path, monkeypatch):
     from tortoise.capture_install import remove_capture
