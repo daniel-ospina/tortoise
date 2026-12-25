@@ -3352,6 +3352,76 @@ def test_explicit_url_pins_enforce_canonical_visibility(sdk_factory) -> None:
         sdk.close()
 
 
+def test_unpinned_why_preserves_winner_gid_across_duplicate_ids_graphevent_and_batch_visibility(
+    sdk_factory,
+) -> None:
+    """R9 P2: unpinned why-block resolution must preserve the winning gid across
+    duplicate eligible ids, ineligible GraphEvent colliders, and batch-dependent
+    visibility checks."""
+    from tortoise.why import assemble_why_blocks
+
+    sdk = sdk_factory()
+    try:
+        # 1. Duplicate eligible Points sharing id: loser's supporter must not leak.
+        _write(
+            sdk,
+            "CREATE (p1:Point {id:'dup-id-why', content:'Winner', status:'live', "
+            "  ep_alpha:9.0, ep_beta:1.0, posterior_alpha:9.0, posterior_beta:1.0, "
+            "  confidence:0.9})",
+        )
+        _write(
+            sdk,
+            "CREATE (p2:Point {id:'dup-id-why', content:'Loser', status:'live', "
+            "  ep_alpha:1.0, ep_beta:9.0, posterior_alpha:1.0, posterior_beta:9.0, "
+            "  confidence:0.1}), "
+            "(sup:Point {id:'loser-sup', content:'Loser Supporter', status:'live'}) "
+            "CREATE (sup)-[:IMPL]->(p2)",
+        )
+        proj = sdk._get_proj()
+        dup_blocks = assemble_why_blocks(proj, ["dup-id-why"])
+        assert dup_blocks["dup-id-why"]["ep"]["confidence_mean"] > 0.7, dup_blocks
+        assert dup_blocks["dup-id-why"].get("support_chain", []) == [], dup_blocks
+
+        # 2. Ineligible Point:GraphEvent collider sharing id: its supporter must not leak.
+        _write(
+            sdk,
+            "CREATE (p3:Point {id:'ge-id-why', content:'Live Point', status:'live', "
+            "  ep_alpha:9.0, ep_beta:1.0, posterior_alpha:9.0, posterior_beta:1.0, "
+            "  confidence:0.9}), "
+            "(ge:Point:GraphEvent {id:'ge-id-why', content:'GraphEvent Collider', status:'live'}), "
+            "(sup2:Point {id:'ge-sup', content:'GE Supporter', status:'live'}) "
+            "CREATE (sup2)-[:IMPL]->(ge)",
+        )
+        ge_blocks = assemble_why_blocks(proj, ["ge-id-why"])
+        assert ge_blocks["ge-id-why"].get("support_chain", []) == [], ge_blocks
+
+        # 3. Object/Subject ID collision: adding unrelated Subject must not change Object visibility.
+        _write(
+            sdk,
+            "CREATE (obj:Object {id:'os-batch-id', name:'Win Obj', status:'live', "
+            "  ep_alpha:9.0, ep_beta:1.0, posterior_alpha:9.0, posterior_beta:1.0, "
+            "  confidence:0.9}), "
+            "(subj:Subject {id:'os-batch-id', name:'Lose Subj', status:'live'}), "
+            "(hid:Point {id:'os-hid', content:'Hidden', status:'live'}), "
+            "(other:Subject {id:'os-other-subj', name:'Other Subj', status:'live'}) "
+            "CREATE (hid)-[:IMPL]->(subj)",
+        )
+        vis = {"os-batch-id", "os-other-subj"}
+        solo = assemble_why_blocks(proj, ["os-batch-id"], visible_ids=vis)
+        batched = assemble_why_blocks(
+            proj, ["os-batch-id", "os-other-subj"], visible_ids=vis
+        )
+        assert solo["os-batch-id"]["ep"]["confidence_mean"] == (
+            batched["os-batch-id"]["ep"]["confidence_mean"]
+        ), (solo, batched)
+        assert solo["os-batch-id"]["ep"].get("variance") == (
+            batched["os-batch-id"]["ep"].get("variance")
+        ), (solo, batched)
+        assert batched["os-batch-id"]["ep"].get("variance") is not None, batched
+    finally:
+        sdk.close()
+
+
 def test_unpinned_why_block_ignores_ineligible_id_collider(sdk_factory) -> None:
     """Unpinned why resolution excludes ineligible colliders (GraphEvent) so a
     url-only real node still gets its own block via the indexed URL fallback."""

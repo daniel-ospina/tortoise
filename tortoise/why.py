@@ -969,6 +969,12 @@ def _normalize_pin(
     return (arm, gid, lookup)
 
 
+_ELIGIBLE_ENTITY_CLAUSE = (
+    "coalesce(n.is_operator, false) = false AND n.op_type IS NULL "
+    "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent"
+)
+
+
 def _for_pin(template: str, label: str, prop: str) -> str:
     """Instantiate a why-block template for one pinned ``(label, prop)`` bucket.
 
@@ -976,9 +982,15 @@ def _for_pin(template: str, label: str, prop: str) -> str:
     colliding node cannot supply another node's block, and returns ``pair.pid``
     as the row key so URL-only and ``eventId``-only nodes never return ``NULL``.
     """
+    header_elig = (
+        "UNWIND $ids AS nid MATCH (n:{label} {id: nid}) "
+        f"WHERE {_ELIGIBLE_ENTITY_CLAUSE} WITH nid, n "
+    )
     header_with = "UNWIND $ids AS nid MATCH (n:{label} {id: nid}) WITH nid, n "
     header_bare = "UNWIND $ids AS nid MATCH (n:{label} {id: nid}) "
-    if template.startswith(header_with):
+    if template.startswith(header_elig):
+        body = template[len(header_elig):]
+    elif template.startswith(header_with):
         body = template[len(header_with):]
     elif template.startswith(header_bare):
         body = template[len(header_bare):]
@@ -989,7 +1001,7 @@ def _for_pin(template: str, label: str, prop: str) -> str:
         "UNWIND $pairs AS pair "
         f"MATCH (n:{label} {{{prop}: pair.lookup}}) "
         "WHERE id(n) = pair.gid "
-        "AND NOT n:GraphEvent "
+        f"AND {_ELIGIBLE_ENTITY_CLAUSE} "
         "AND (pair.pid = pair.lookup OR CASE "
         "  WHEN coalesce(n.id, '') <> '' THEN n.id "
         "  WHEN coalesce(n.eventId, '') <> '' THEN n.eventId "
@@ -1023,6 +1035,7 @@ def _text_expr(alias: str) -> str:
 # is one, and an operator-shaped Object would be a different model.
 _SUPPORT_OP_CYPHER = (
     "UNWIND $ids AS nid MATCH (n:{label} {id: nid}) "
+    f"WHERE {_ELIGIBLE_ENTITY_CLAUSE} "
     # load-bearing `WITH n` barrier: keeps the indexed anchor from flipping to
     # a label/all-node scan when the operator leg traverses into it.
     "WITH nid, n "
@@ -1070,6 +1083,7 @@ _SUPPORT_OP_CYPHER = (
 )
 _SUPPORT_DIRECT_CYPHER = (
     "UNWIND $ids AS nid MATCH (n:{label} {id: nid}) "
+    f"WHERE {_ELIGIBLE_ENTITY_CLAUSE} "
     "WITH nid, n "
     "MATCH (n)<-[r:IMPL]-(sup) "
     f"WHERE id(sup) <> id(n) AND {epistemic_disjunction('sup')} "
@@ -1088,6 +1102,7 @@ _SUPPORT_DIRECT_CYPHER = (
 # counterargument's own content over the operator label).
 _CONFLICTS_CYPHER = (
     "UNWIND $ids AS nid MATCH (n:{label} {id: nid}) "
+    f"WHERE {_ELIGIBLE_ENTITY_CLAUSE} "
     "WITH nid, n "
     "MATCH (n)<-[r:NAND]-(c) "
     "OPTIONAL MATCH (src)-[ri:INPUT]->(c) "
@@ -1150,10 +1165,6 @@ _CONFLICTS_CYPHER = (
 # epistemic nodes (a non-existent id never gets a fabricated block). #11928: run
 # once per PRESENT label (``assemble_why_blocks``), which is also what narrows
 # the dependent reads.
-_ELIGIBLE_ENTITY_CLAUSE = (
-    "coalesce(n.is_operator, false) = false AND n.op_type IS NULL "
-    "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent"
-)
 _EP_CYPHER_BASE = (
     "UNWIND $ids AS nid MATCH (n:{label} {id: nid}) "
     f"WHERE {_ELIGIBLE_ENTITY_CLAUSE} "
@@ -1264,6 +1275,7 @@ _EP_PINNED_CYPHER = _EP_CYPHER_BASE
 # never an alternative); mitigations ride the connecting operator.
 _TRADEOFFS_CYPHER = (
     "UNWIND $ids AS nid MATCH (n:{label} {id: nid}) "
+    f"WHERE {_ELIGIBLE_ENTITY_CLAUSE} "
     "WITH nid, n "
     "MATCH (n)-[ri:INPUT]->(op:Point)-[r2:IMPL]->(alt) "
     "WHERE coalesce(op.is_operator, false) = true "
@@ -1331,6 +1343,7 @@ _TRADEOFFS_CYPHER = (
 # ``content_snippet is None`` never fires — test the empty string.
 _ASSESSMENTS_CYPHER = (
     "UNWIND $ids AS nid MATCH (n:{label} {id: nid}) "
+    f"WHERE {_ELIGIBLE_ENTITY_CLAUSE} "
     "WITH nid, n "
     "MATCH (n)<-[:IMPL]-(op:Point)<-[ri:INPUT]-(j:Point) "
     "WHERE coalesce(op.is_operator, false) = true "
@@ -1546,6 +1559,7 @@ def assemble_why_blocks(
             resolved_pins: dict[tuple[str, str], list[dict[str, object]]] = {}
             pinned_buckets: dict[tuple[str, str], list[dict[str, object]]] = {}
             _pin_gates: dict[str, str] = {}
+            _id_winner_pins: dict[str, tuple[tuple[str, str], int, str]] = {}
             unresolved = list(dict.fromkeys(ids))
             if node_pins:
                 remaining_unpinned: list[str] = []
@@ -1634,6 +1648,7 @@ def assemble_why_blocks(
                 _best: dict[
                     str, tuple[tuple[int, int, int], tuple[str, str, int, list]]
                 ] = {}
+                _id_match_counts: dict[tuple[str, str], int] = {}
                 _hinted: dict[str, list[str]] = {}
                 _unhinted: list[str] = []
                 for _pid in unresolved:
@@ -1667,6 +1682,10 @@ def assemble_why_blocks(
                             continue
                         if vis is not None and not is_id_visible(_canon, vis):
                             continue
+                        if _aprop == "id":
+                            _id_match_counts[(_label, _pid)] = (
+                                _id_match_counts.get((_label, _pid), 0) + 1
+                            )
                         _rank = _EP_ARM_RANK.get((_label, _aprop), len(_EP_UNPINNED_ARMS))
                         _key = (_rank, _asec, _agid)
                         _prev = _best.get(_pid)
@@ -1685,7 +1704,8 @@ def assemble_why_blocks(
                     ]
                 for _pid, (_k, (_albl, _aprop, _agid, _row)) in _best.items():
                     ep_rows.append(tuple(_row[:17]))
-                    if _aprop == "id":
+                    _id_winner_pins[_pid] = ((_albl, _aprop), _agid, _pid)
+                    if _aprop == "id" and _id_match_counts.get((_albl, _pid), 0) <= 1:
                         resolved.setdefault(_albl, []).append(_pid)
                     else:
                         resolved_pins.setdefault((_albl, _aprop), []).append(
@@ -1712,13 +1732,16 @@ def assemble_why_blocks(
             return g.ro_query(cypher, params={"pairs": q_pairs}).result_set
 
         _resolved_pin_map: dict[str, tuple[tuple[str, str], int, str]] = {
-            str(p["pid"]): ((_plabel, _pprop), int(p["gid"]), str(p["lookup"]))
-            for (_plabel, _pprop), _pairs in resolved_pins.items()
-            for p in _pairs
+            **_id_winner_pins,
+            **{
+                str(p["pid"]): ((_plabel, _pprop), int(p["gid"]), str(p["lookup"]))
+                for (_plabel, _pprop), _pairs in resolved_pins.items()
+                for p in _pairs
+            },
         }
         _ss_point_ids = list(dict.fromkeys([
             *resolved.get("Point", ()),
-            *_resolved_pin_map.keys(),
+            *(str(p["pid"]) for _pairs in resolved_pins.values() for p in _pairs),
         ]))
         _resolved_labels = tuple(dict.fromkeys([
             *resolved.keys(),
