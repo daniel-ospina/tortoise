@@ -1972,7 +1972,7 @@ def test_shared_url_does_not_blend_related_decisions_model_edges_or_work_childre
         _write(
             sdk,
             "CREATE (good:Object {url:$u, name:'good', objectKind:'core:goal', status:'live'}), "
-            "(other:Object {url:$u, name:'bad', objectKind:'core:goal', status:'live'}), "
+            "(other:Object {id:'other', url:$u, name:'bad', objectKind:'core:goal', status:'live'}), "
             "(gp:Object {id:'goodp0', name:'Good Parent', objectKind:'core:goal', status:'live'}), "
             "(gc:Object {id:'goodc0', name:'Good Child', objectKind:'dev:epic', status:'live'}), "
             "(bc:Object {id:'badc0', name:'Bad Child', objectKind:'dev:epic', status:'live'}), "
@@ -2185,9 +2185,11 @@ def test_entity_history_revisions_work_for_url_only_object_and_point_under_colli
             assert [r["title"] for r in pt_hist["revisions"]] == ["Pt V2", "Pt V1"]
         finally:
             proj.g = raw_g
-        # Only the revision reads this change rewrote carry the gid pin; the
-        # generic elided resolver and the supersededBy lookup are pre-existing.
-        rev_calls = [c for c in rec.calls if set((c[1] or {}).keys()) == {"id", "gid"}]
+        rev_calls = [
+            c for c in rec.calls
+            if "WHERE id(p) = $gid" in c[0]
+            or ("WHERE id(n) = $gid" in c[0] and "supersededBy" not in c[0])
+        ]
         assert len(rev_calls) >= 4, rev_calls
         _explain_all_arms(raw_g, rev_calls)
     finally:
@@ -2230,38 +2232,305 @@ def test_latest_readings_explicit_anchor_miss_fails_closed(sdk_factory) -> None:
         sdk.close()
 
 
-def test_pinned_why_block_supersession_uses_resolved_gid(sdk_factory) -> None:
-    """Pinned why-block supersession must read the resolved node by gid: a
-    URL-only Point and a hybrid :Point:Object both get their own supersession,
-    never a colliding Point's."""
+def test_business_spine_excludes_hybrid_graph_event_product(sdk_factory) -> None:
+    """business_spine_projection candidate arms must exclude hybrid Object:GraphEvent nodes."""
+    sdk = sdk_factory()
+    try:
+        _write(
+            sdk,
+            "CREATE (:Object:GraphEvent {id:'hyb-prod', name:'Hybrid Prod', "
+            "  objectKind:'product-strategy:product', status:'live'}), "
+            "(:Object {id:'real-prod', name:'Real Prod', "
+            "  objectKind:'product-strategy:product', status:'live'})",
+        )
+        spine = business_spine_projection(sdk, limit=50)
+        item_ids = {it["id"] for it in spine["items"]}
+        assert "real-prod" in item_ids, spine["items"]
+        assert "hyb-prod" not in item_ids, spine["items"]
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("parallel", [False, True])
+def test_url_keyed_why_block_hides_variance_when_incident_evidence_is_hidden(
+    sdk_factory,
+    monkeypatch,
+    parallel: bool,
+) -> None:
+    """R1 P1-1: a URL-keyed Object with a hidden coherence neighbor must omit
+    variance just like an ID-keyed Object, in both assemble_why_blocks paths
+    and through goal_cascade_projection with ep_visibility_scope."""
+    import tortoise.why as why_mod
+    from tortoise.ep_visibility import ep_visibility_scope
+
+    sdk = sdk_factory()
+    try:
+        proj = sdk._get_proj()
+        monkeypatch.setattr(proj, "_is_embedded", not parallel, raising=False)
+        u = "https://ex.test/vis-url-obj"
+        _write(
+            sdk,
+            "CREATE (oi:Object {id:'vis-id-obj', name:'ID Obj', objectKind:'core:goal', "
+            "  ep_alpha:7.0, ep_beta:3.0, status:'live'}), "
+            "(ou:Object {url:$u, name:'URL Obj', objectKind:'core:goal', "
+            "  ep_alpha:7.0, ep_beta:3.0, status:'live'}), "
+            "(hp:Point {id:'vis-hidden-pt', content:'Hidden', status:'live'}) "
+            "CREATE (hp)-[:coherence {direction:'->'}]->(oi), "
+            "(hp)-[:coherence {direction:'->'}]->(ou)",
+            {"u": u},
+        )
+        ugid = sdk._get_proj().g.ro_query(
+            "MATCH (o:Object {url:$u}) RETURN id(o)", params={"u": u}
+        ).result_set[0][0]
+        vis = frozenset({"vis-id-obj", u})
+        blocks = why_mod.assemble_why_blocks(
+            sdk._get_proj(),
+            ["vis-id-obj", u],
+            visible_ids=vis,
+            node_pins={u: (("Object", "url"), int(ugid), u)},
+        )
+        assert "variance" not in blocks["vis-id-obj"]["ep"], blocks["vis-id-obj"]["ep"]
+        assert "variance" not in blocks[u]["ep"], blocks[u]["ep"]
+
+        with ep_visibility_scope(vis):
+            cascade = goal_cascade_projection(sdk, u, depth=1)
+        assert "variance" not in cascade["root"]["why"]["ep"], cascade["root"]["why"]["ep"]
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("parallel", [False, True])
+def test_pinned_url_only_point_supersession_ignores_colliding_graph_event(
+    sdk_factory,
+    monkeypatch,
+    parallel: bool,
+) -> None:
+    """R1 P1-2: a pinned URL-only Point must load its own CORRECTS supersession
+    state and never inherit a colliding Point:GraphEvent's status/successor."""
+    import tortoise.why as why_mod
+
+    sdk = sdk_factory()
+    try:
+        proj = sdk._get_proj()
+        monkeypatch.setattr(proj, "_is_embedded", not parallel, raising=False)
+        u = "https://ex.test/ss-url-point"
+        _write(
+            sdk,
+            "CREATE (old:Point {id:'ss-old-pt', content:'Real older claim', status:'superseded'}), "
+            "(real:Point {url:$u, content:'Real URL point', status:'live'}), "
+            "(hyb:Point:GraphEvent {id:$u, content:'Fake hybrid', status:'superseded'}), "
+            "(fake_new:Point {id:'ss-fake-new', content:'WRONG successor', status:'live'}) "
+            "CREATE (real)-[:CORRECTS]->(old), (fake_new)-[:CORRECTS]->(hyb)",
+            {"u": u},
+        )
+        pgid = sdk._get_proj().g.ro_query(
+            "MATCH (p:Point {url:$u}) WHERE NOT p:GraphEvent RETURN id(p)",
+            params={"u": u},
+        ).result_set[0][0]
+        blocks = why_mod.assemble_why_blocks(
+            sdk._get_proj(),
+            [u],
+            node_pins={u: (("Point", "url"), int(pgid), u)},
+        )
+        ss = blocks[u].get("supersession") or {}
+        assert ss.get("status") == "live", ss
+        assert ss.get("superseded_by") is None, ss
+        assert [s["point_id"] for s in (ss.get("supersedes") or [])] == ["ss-old-pt"], ss
+    finally:
+        sdk.close()
+
+
+def test_related_decisions_pins_event_metadata_and_counts_against_hybrid_collision(
+    sdk_factory,
+) -> None:
+    """R1 P1-3: related decisions must reload metadata and participation counts
+    from the exact matched Event gid, and exclude op_type decisions and
+    Point:GraphEvent operators."""
+    sdk = sdk_factory()
+    try:
+        _write(
+            sdk,
+            "CREATE (g:Object {id:'rd-pin-goal', name:'Pin Goal', objectKind:'core:goal', status:'live'}), "
+            "(d_real:Event {eventId:'rd-dup-d', eventKind:'decision', name:'real-open', status:'live'}), "
+            "(d_fake:Event:GraphEvent {id:'rd-dup-d', eventKind:'decision', name:'fake', "
+            "  endedAt:'2026-12-01T00:00:00Z', status:'live'}), "
+            "(opt_fake:Object {id:'rd-fake-opt', name:'Fake Opt', objectKind:'core:option', status:'live'}), "
+            "(d_op:Event {id:'rd-op-dec', eventKind:'decision', op_type:'IMPL', name:'Op Dec', status:'live'}), "
+            "(hop_hyb:Point:GraphEvent {id:'rd-hyb-op', is_operator:true, op_type:'IMPL', status:'live'}), "
+            "(o_via_hyb:Object {id:'rd-hyb-target', name:'Hyb Target', status:'live'}), "
+            "(d_via_hyb:Event {id:'rd-via-hyb-dec', eventKind:'decision', name:'Via Hyb', status:'live'}) "
+            "CREATE (g)-[:consideredIn]->(d_real), "
+            "(opt_fake)-[:selectedIn]->(d_fake), "
+            "(g)-[:consideredIn]->(d_op), "
+            "(g)-[:INPUT {idx:0}]->(hop_hyb)-[:IMPL {idx:1}]->(o_via_hyb), "
+            "(o_via_hyb)-[:consideredIn]->(d_via_hyb)",
+        )
+        cascade = goal_cascade_projection(sdk, "rd-pin-goal", depth=1)
+        by_id = {d["decision_id"]: d for d in cascade["related_decisions"]}
+        assert "rd-dup-d" in by_id, by_id
+        assert by_id["rd-dup-d"]["title"] == "real-open", by_id["rd-dup-d"]
+        assert by_id["rd-dup-d"]["is_finished"] is False, by_id["rd-dup-d"]
+        assert by_id["rd-dup-d"]["is_concluded"] is False, by_id["rd-dup-d"]
+        assert by_id["rd-dup-d"]["selected_count"] == 0, by_id["rd-dup-d"]
+        assert "rd-op-dec" not in by_id, by_id
+        assert "rd-via-hyb-dec" not in by_id, by_id
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("decoy_tasks", [0, 2])
+def test_work_cascade_expansion_preserves_grandchildren_under_child_url_collision(
+    sdk_factory,
+    decoy_tasks: int,
+) -> None:
+    """R1 P1-4: Mode 1 work expansion must propagate child gids into grand_map
+    so a colliding Object sharing a URL-only child's url cannot erase or inflate
+    child_count and work_progress."""
+    from tortoise.sense_making import work_cascade_projection
+
+    sdk = sdk_factory()
+    try:
+        _write(
+            sdk,
+            "CREATE (p:Object {id:'wc-par', name:'Parent', objectKind:'core:goal', status:'live'}), "
+            "(c:Object {url:'wc-child', name:'Real Child', objectKind:'dev:epic', status:'live'}), "
+            "(t:Object {id:'wc-real-task', name:'Real Task', objectKind:'dev:issue', status:'live'}), "
+            "(decoy:Object {id:'wc-child', name:'Decoy', objectKind:'dev:epic', status:'live'}) "
+            "CREATE (p)-[:hasPart]->(c), (c)-[:hasPart]->(t)",
+        )
+        for idx in range(decoy_tasks):
+            _write(
+                sdk,
+                "MATCH (d:Object {id:'wc-child'}) "
+                "CREATE (dt:Object {id:$tid, name:$nm, objectKind:'dev:issue', status:'live'}) "
+                "CREATE (d)-[:hasPart]->(dt)",
+                {"tid": f"wc-decoy-task-{idx}", "nm": f"Decoy Task {idx}"},
+            )
+        work = work_cascade_projection(sdk, parent_id="wc-par", include_drafts=True)
+        assert len(work["items"]) == 1, work["items"]
+        item = work["items"][0]
+        assert item["id"] == "wc-child", item
+        assert item["title"] == "Real Child", item
+        assert item["child_count"] == 1, item
+        assert item["work_progress"]["total"] == 1, item
+    finally:
+        sdk.close()
+
+
+def test_neighborhood_alias_collision_keeps_roles_edges_and_linked_entities_consistent(
+    sdk_factory,
+) -> None:
+    """R1 P2-1: when two distinct nodes share an id, entity_neighborhood_projection
+    must pick one canonical winner before accumulating roles, linked entities,
+    and pins."""
+    sdk = sdk_factory()
+    try:
+        _write(
+            sdk,
+            "CREATE (f:Object {id:'nh-focal', name:'Focal', objectKind:'dev:epic', status:'live'}), "
+            "(g:Object {id:'nh-alias', name:'Alias Goal', objectKind:'core:goal', status:'live'}), "
+            "(tm:Subject {id:'nh-alias', name:'Alias Team', subjectKind:'core:team', status:'live'}) "
+            "CREATE (f)-[:hasPart]->(g), (tm)-[:serves]->(f)",
+        )
+        hood = entity_neighborhood_projection(sdk, "nh-focal", edge_roles=["containment"])
+        assert [n["id"] for n in hood["nodes"]] == ["nh-alias"], hood["nodes"]
+        assert hood["nodes"][0]["title"] == "Alias Goal", hood["nodes"][0]
+        assert [(e["from_id"], e["to_id"], e["predicate"]) for e in hood["edges"]] == [
+            ("nh-focal", "nh-alias", "hasPart")
+        ], hood["edges"]
+        assert [lg["id"] for lg in hood["linked_goals"]] == ["nh-alias"], hood["linked_goals"]
+    finally:
+        sdk.close()
+
+
+def test_point_with_url_and_event_id_preserves_pinned_gid_across_why_and_decisions(
+    sdk_factory,
+) -> None:
+    """R1 P2-2: a Point carrying url='u' and eventId='k' must keep its ('Point','url')
+    arm and gid even though its display key is 'k', never drifting onto Point {id:'k'}."""
+    sdk = sdk_factory()
+    try:
+        _write(
+            sdk,
+            "CREATE (p1:Point {url:'pt-url-u', eventId:'pt-key-k', content:'Real U', "
+            "  ep_alpha:9.0, ep_beta:1.0, posterior_alpha:9.0, posterior_beta:1.0, "
+            "  confidence:0.9, status:'live'}), "
+            "(p2:Point {id:'pt-key-k', content:'Wrong K', "
+            "  ep_alpha:1.0, ep_beta:9.0, posterior_alpha:1.0, posterior_beta:9.0, "
+            "  confidence:0.1, status:'live'}), "
+            "(d_other:Event {id:'pt-dec-other', eventKind:'decision', name:'Other Dec', status:'live'}) "
+            "CREATE (p2)-[:consideredIn]->(d_other)",
+        )
+        cascade = goal_cascade_projection(sdk, "pt-url-u", depth=1)
+        assert cascade["root"]["title"] == "Real U", cascade["root"]
+        mean = cascade["root"]["why"]["ep"]["confidence_mean"]
+        assert mean > 0.7, cascade["root"]["why"]["ep"]
+        assert all(d["decision_id"] != "pt-dec-other" for d in cascade["related_decisions"]), (
+            cascade["related_decisions"]
+        )
+    finally:
+        sdk.close()
+
+
+def test_collect_model_edges_between_rejects_mismatched_target_pin(sdk_factory) -> None:
+    """R1 P2-3: _collect_model_edges_between must validate reused target pins
+    against their declared (label, prop, lookup) before mapping bgid -> bid."""
+    from tortoise.sense_making import (
+        _build_relation_catalog,
+        _collect_model_edges_between,
+        _concept_caches_for_proj,
+        _safe_registry,
+    )
+
+    sdk = sdk_factory()
+    try:
+        _write(
+            sdk,
+            "CREATE (a:Object {id:'me-a', name:'A', objectKind:'dev:epic', status:'live'}), "
+            "(b:Object {url:'me-b', name:'B', objectKind:'dev:epic', status:'live'}), "
+            "(c:Subject {id:'me-c', name:'C', subjectKind:'core:team', status:'live'}) "
+            "CREATE (a)-[:hasPart]->(b), (a)-[:produces]->(c)",
+        )
+        proj = sdk._get_proj()
+        g = proj.g
+        a_gid = g.ro_query("MATCH (a:Object {id:'me-a'}) RETURN id(a)").result_set[0][0]
+        c_gid = g.ro_query("MATCH (c:Subject {id:'me-c'}) RETURN id(c)").result_set[0][0]
+        registry = _safe_registry()
+        caches = _concept_caches_for_proj(proj, registry)
+        meta_cache: dict = {}
+        catalog = _build_relation_catalog(registry, caches=caches, meta_cache=meta_cache)
+        nodes_by_id = {
+            "me-a": {"id": "me-a", "layer": "Object", "kind": "dev:epic", "title": "A"},
+            "me-b": {"id": "me-b", "layer": "Object", "kind": "dev:epic", "title": "B"},
+        }
+        edges = _collect_model_edges_between(
+            g,
+            ["me-a", "me-b"],
+            nodes_by_id,
+            caches=caches,
+            registry=registry,
+            meta_cache=meta_cache,
+            catalog=catalog,
+            visibility=None,
+            pinned_nodes={
+                "me-a": (("Object", "id"), int(a_gid), "me-a"),
+                "me-b": (("Object", "url"), int(c_gid), "me-b"),
+            },
+        )
+        triples = {(e["from_id"], e["to_id"], e["predicate"]) for e in edges}
+        assert ("me-a", "me-b", "hasPart") in triples, triples
+        assert ("me-a", "me-b", "produces") not in triples, triples
+    finally:
+        sdk.close()
+
+
+def test_pinned_why_block_supersession_hybrid_point_object(sdk_factory) -> None:
+    """Hybrid :Point:Object pinned via ('Object', 'id') still receives its own
+    supersession state and respects compact_non_point gating using labels(n)."""
     from tortoise.why import assemble_why_blocks
 
     sdk = sdk_factory()
     try:
-        u = "https://ex.test/why-ss-url-point"
-        _write(
-            sdk,
-            "CREATE (good:Point {url:$u, content:'URL Point', status:'live', "
-            "  createdAt:'2026-12-10T00:00:00Z'}), "
-            "(oldgood:Point {id:'old-good', content:'Older Good', status:'superseded', "
-            "  createdAt:'2026-12-01T00:00:00Z'}), "
-            "(bad:Point {id:$u, content:'Collider', status:'retracted'}), "
-            "(oldbad:Point {id:'old-bad', content:'Older Bad', status:'superseded'}) "
-            "CREATE (good)-[:CORRECTS]->(oldgood), (bad)-[:CORRECTS]->(oldbad)",
-            {"u": u},
-        )
-        g = sdk._get_proj().g
-        gid = g.ro_query(
-            "MATCH (n:Point {url:$u}) WHERE coalesce(n.id, '') = '' RETURN id(n)",
-            params={"u": u},
-        ).result_set[0][0]
-        blocks = assemble_why_blocks(
-            sdk._get_proj(), [u], node_pins={u: (("Point", "url"), int(gid))},
-        )
-        ss = blocks[u]["supersession"]
-        assert ss["status"] == "live", ss
-        assert ss["supersedes"] == [{"point_id": "old-good", "content_snippet": "Older Good"}], ss
-
         hyb = "hyb-why-ss"
         _write(
             sdk,
@@ -2271,27 +2540,29 @@ def test_pinned_why_block_supersession_uses_resolved_gid(sdk_factory) -> None:
             "CREATE (h)-[:CORRECTS]->(hold)",
             {"h": hyb},
         )
-        hgid = g.ro_query(
+        hgid = sdk._get_proj().g.ro_query(
             "MATCH (n:Point:Object {id:$h}) RETURN id(n)", params={"h": hyb},
         ).result_set[0][0]
         hblocks = assemble_why_blocks(
-            sdk._get_proj(), [hyb], node_pins={hyb: (("Object", "id"), int(hgid))},
+            sdk._get_proj(),
+            [hyb],
+            node_pins={hyb: (("Object", "id"), int(hgid), hyb)},
+            compact_non_point=True,
         )
         hss = hblocks[hyb]["supersession"]
-        assert hss["supersedes"] == [{"point_id": "hyb-old", "content_snippet": "Hybrid Older"}], hss
+        assert hss["supersedes"] == [
+            {"point_id": "hyb-old", "content_snippet": "Hybrid Older"}
+        ], hss
     finally:
         sdk.close()
 
 
-def test_work_children_pin_one_parent_per_id_and_grandchildren_by_gid(sdk_factory) -> None:
-    """_batch_work_children must resolve a parent to ONE canonical node across
-    labels, and work-cascade grandchild expansion must follow the resolved
-    child's gid rather than a colliding id-bearing node."""
+def test_work_children_pin_one_parent_per_id_cross_label(sdk_factory) -> None:
+    """_batch_work_children without parent_groups resolves a parent to ONE
+    canonical node across labels so a cross-label URL collision cannot blend children."""
     sdk = sdk_factory()
     try:
         u = "https://ex.test/work-cross-label-url"
-        u2 = "https://ex.test/work-grand-url"
-        c_url = "https://ex.test/work-grand-child"
         _write(
             sdk,
             "CREATE (p:Object {url:$u, name:'Parent', objectKind:'core:goal', status:'live'}), "
@@ -2308,22 +2579,6 @@ def test_work_children_pin_one_parent_per_id_and_grandchildren_by_gid(sdk_factor
             structural_in=set(),
         )
         assert [c["child_id"] for c in children.get(u, [])] == ["goodc-only"]
-
-        _write(
-            sdk,
-            "CREATE (p:Object {url:$u2, name:'Parent2', objectKind:'core:goal', status:'live'}), "
-            "(c:Object {url:$cu, name:'Child Epic', objectKind:'dev:epic', status:'active'}), "
-            "(gc:Object {id:'gc-good', name:'Good Grandchild', objectKind:'dev:epic', status:'active'}), "
-            "(x:Object {id:$cu, name:'Collider Epic', objectKind:'dev:epic', status:'active'}), "
-            "(bad:Object {id:'gc-bad', name:'Bad Grandchild', objectKind:'dev:epic', status:'done'}) "
-            "CREATE (p)-[:hasPart]->(c), (c)-[:hasPart]->(gc), (x)-[:hasPart]->(bad)",
-            {"u2": u2, "cu": c_url},
-        )
-        work = work_cascade_projection(sdk, parent_id=u2, include_drafts=True)
-        items = work.get("items", [])
-        assert len(items) == 1, items
-        progress = items[0]["work_progress"]
-        assert progress["total"] == 1 and progress["done"] == 0, progress
     finally:
         sdk.close()
 
@@ -2332,7 +2587,7 @@ def test_unpinned_why_block_resolves_url_only_entity_through_indexed_fallback(
     sdk_factory,
 ) -> None:
     """Without node_pins, a URL-only Point still gets its own why block and
-    revision supersession via the indexed identity fallback."""
+    revision supersession via the indexed URL fallback."""
     from tortoise.why import assemble_why_blocks
 
     sdk = sdk_factory()
@@ -2414,48 +2669,3 @@ def test_pinned_eventid_only_event_stays_non_explainable(sdk_factory) -> None:
         sdk.close()
 
 
-def test_hidden_incident_edges_cover_pinned_url_only_nodes(sdk_factory) -> None:
-    """claims_with_hidden_incident_edges must probe pinned URL-only nodes by
-    gid so a hidden incident peer still gates them under visible_ids."""
-    from tortoise.ep_visibility import claims_with_hidden_incident_edges
-
-    sdk = sdk_factory()
-    try:
-        u = "https://ex.test/vis-url-only"
-        _write(
-            sdk,
-            "CREATE (n:Point {url:$u, content:'URL Visible', status:'live'}), "
-            "(h:Point {id:'hidden-peer', content:'Hidden Peer', status:'live'}) "
-            "CREATE (h)-[:NAND]->(n)",
-            {"u": u},
-        )
-        g = sdk._get_proj().g
-        gid = g.ro_query(
-            "MATCH (n:Point {url:$u}) RETURN id(n)", params={"u": u},
-        ).result_set[0][0]
-        hidden = claims_with_hidden_incident_edges(
-            g, [u], frozenset({u}),
-            pins={u: (("Point", "url"), int(gid))},
-        )
-        assert hidden == {u}, hidden
-    finally:
-        sdk.close()
-
-
-def test_business_spine_excludes_hybrid_graph_event_product(sdk_factory) -> None:
-    """business_spine_projection candidate arms must exclude hybrid Object:GraphEvent nodes."""
-    sdk = sdk_factory()
-    try:
-        _write(
-            sdk,
-            "CREATE (:Object:GraphEvent {id:'hyb-prod', name:'Hybrid Prod', "
-            "  objectKind:'product-strategy:product', status:'live'}), "
-            "(:Object {id:'real-prod', name:'Real Prod', "
-            "  objectKind:'product-strategy:product', status:'live'})",
-        )
-        spine = business_spine_projection(sdk, limit=50)
-        item_ids = {it["id"] for it in spine["items"]}
-        assert "real-prod" in item_ids, spine["items"]
-        assert "hyb-prod" not in item_ids, spine["items"]
-    finally:
-        sdk.close()

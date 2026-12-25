@@ -924,20 +924,45 @@ def _for_label(template: str, label: str) -> str:
     return template.replace("{label}", label)
 
 
-def _for_pin_label(template: str, label: str, prop: str) -> str:
-    """Instantiate an incident-probe template pinned by indexed anchor + gid."""
-    s = template.replace("{label}", label)
-    head = f"MATCH (n:{label}) WHERE n.id IN $ids WITH n "
-    if not s.startswith(head):
-        raise ValueError(f"Unexpected incident template header: {s[:80]!r}")
-    body = s[len(head):]
-    body = body.replace("WITH n", "WITH __pid, n").replace(
-        "RETURN n.id", "RETURN __pid"
-    )
+def _normalize_pin(
+    cid: str,
+    pin: object,
+) -> tuple[tuple[str, str], int, str] | None:
+    """Normalize a 2-tuple ``((label, prop), gid)`` or 3-tuple
+    ``((label, prop), gid, lookup)`` pin into ``((label, prop), gid, lookup)``."""
+    if not isinstance(pin, tuple) or len(pin) not in (2, 3):
+        return None
+    arm, gid = pin[0], pin[1]
+    if (
+        not isinstance(arm, tuple)
+        or len(arm) != 2
+        or arm[0] not in EPISTEMIC_LABELS
+        or arm[1] not in ("id", "eventId", "url")
+        or gid is None
+    ):
+        return None
+    lookup = cid if len(pin) == 2 else pin[2]
+    if not isinstance(lookup, str) or not lookup:
+        return None
+    return ((str(arm[0]), str(arm[1])), int(gid), lookup)
+
+
+def _for_pin(template: str, label: str, prop: str) -> str:
+    """Instantiate an incident-edge template for one pinned ``(label, prop)`` bucket."""
+    header = "MATCH (n:{label}) WHERE n.id IN $ids WITH n "
+    if not template.startswith(header):
+        raise ValueError(f"Unexpected ep_visibility template header: {template[:80]!r}")
+    body = template[len(header):]
+    body = body.replace("WITH n, op, r ", "WITH nid, n, op, r ")
+    body = body.replace("WITH n, op, ri ", "WITH nid, n, op, ri ")
+    body = body.replace("RETURN n.id,", "RETURN nid,", 1)
     return (
-        f"UNWIND $pins AS pin MATCH (n:{label} {{{prop}: pin.pid}}) "
-        "WHERE id(n) = pin.gid WITH pin.pid AS __pid, n "
-        + body
+        "UNWIND $pairs AS pair "
+        f"MATCH (n:{label} {{{prop}: pair.lookup}}) "
+        "WHERE id(n) = pair.gid "
+        "AND NOT n:GraphEvent "
+        "WITH pair.pid AS nid, n "
+        f"{body}"
     )
 
 
@@ -1049,7 +1074,7 @@ def claims_with_hidden_incident_edges(
     visible_ids: frozenset[str] | None,
     *,
     labels: tuple[str, ...] = EPISTEMIC_LABELS,
-    pins: dict[str, tuple[tuple[str, str], int]] | None = None,
+    node_pins: dict[str, tuple] | None = None,
 ) -> set[str]:
     """Return the subset of *claim_ids* with >= 1 hidden live EP incident edge
     or hidden live ``mitigated_by`` relevance modifier.
@@ -1068,37 +1093,58 @@ def claims_with_hidden_incident_edges(
     hidden: set[str] = {
         cid for cid in ids if not is_id_visible(cid, visible_ids)
     }
-    pinned = {
-        pid: pins[pid] for pid in ids if pins is not None and pid in pins
-    }
-    id_based_ids = [cid for cid in ids if cid not in pinned]
 
-    def _scan_direct(
-        cypher: str, params: dict, require_bwd: bool, fail_ids: list[str], tag: str,
-    ) -> None:
-        try:
-            rows = _graph_ro_query(graph, cypher, params)
-        except Exception as e:
-            logger.debug("ep_visibility direct check failed (%s): %s", tag, e)
-            # Fail closed: an unreadable propagation probe cannot prove
-            # "no hidden edges" (#16596 F5).
-            hidden.update(fail_ids)
-            return
-        for row in rows:
-            if len(row) < 2 or not row[0]:
-                continue
-            direction = row[2] if len(row) >= 3 else None
-            fwd, bwd = direction_flows(direction)
-            if not (bwd if require_bwd else fwd):
-                continue
-            if not is_id_visible(row[1], visible_ids):
-                hidden.add(row[0])
+    pinned_buckets: dict[tuple[str, str], list[dict[str, object]]] = {}
+    unpinned_ids: list[str] = []
+    if node_pins:
+        for cid in ids:
+            norm = _normalize_pin(cid, node_pins.get(cid))
+            if norm is not None:
+                arm, gid, lookup = norm
+                pinned_buckets.setdefault(arm, []).append(
+                    {"pid": cid, "lookup": lookup, "gid": gid}
+                )
+            else:
+                unpinned_ids.append(cid)
+    else:
+        unpinned_ids = ids
 
-    def _scan_op(
-        cypher: str, params: dict, fail_ids: list[str], tag: str,
+    def _run_checks(
+        tag: str,
+        inst_fn,
+        q_params: dict,
+        fail_ids: set[str],
     ) -> None:
+        # 1. Direct 1-hop incoming (requires fwd flow) and back-propagating
+        #    outgoing edges (requires bwd flow), normalized via direction_flows.
+        for tmpl, require_bwd in (
+            (_DIRECT_IN_INCIDENT_CYPHER, False),
+            (_DIRECT_OUT_BACKPROP_CYPHER, True),
+        ):
+            try:
+                rows = _graph_ro_query(graph, inst_fn(tmpl), q_params)
+            except Exception as e:
+                logger.debug("ep_visibility direct check failed (%s): %s", tag, e)
+                # Fail closed: an unreadable propagation probe cannot prove
+                # "no hidden edges" (#16596 F5).
+                hidden.update(fail_ids)
+                continue
+            for row in rows:
+                if len(row) < 2 or not row[0]:
+                    continue
+                direction = row[2] if len(row) >= 3 else None
+                fwd, bwd = direction_flows(direction)
+                if not (bwd if require_bwd else fwd):
+                    continue
+                if not is_id_visible(row[1], visible_ids):
+                    hidden.add(row[0])
+
+        # 2. 2-hop operator-mediated peers (both `:INPUT` and EP-read outgoing
+        #    edges, plus sourceless operators failing closed on op_id).
         try:
-            rows = _graph_ro_query(graph, cypher, params)
+            rows = _graph_ro_query(
+                graph, inst_fn(_OP_INCIDENT_PEERS_CYPHER), q_params,
+            )
         except Exception as e:
             logger.debug("ep_visibility op check failed (%s): %s", tag, e)
             hidden.update(fail_ids)
@@ -1120,78 +1166,49 @@ def claims_with_hidden_incident_edges(
             if not resolved_any and not is_id_visible(op_id, visible_ids):
                 hidden.add(pid)
 
-    def _scan_mit(
-        cypher: str, params: dict, default_slot: str, fail_ids: list[str], tag: str,
-    ) -> None:
-        try:
-            rows = _graph_ro_query(graph, cypher, params)
-        except Exception as e:
-            logger.debug("ep_visibility mitigation check failed (%s): %s", tag, e)
-            hidden.update(fail_ids)
-            rows = []
-        for row in rows:
-            if len(row) < 2 or not row[0]:
-                continue
-            r_idx = row[2] if len(row) >= 3 else None
-            direction = row[3] if len(row) >= 4 else None
-            if not _op_slot_receives_flow(
-                r_idx, direction, default_slot=default_slot,
-            ):
-                continue
-            if not is_id_visible(row[1], visible_ids):
-                hidden.add(row[0])
-
-    if id_based_ids:
-        params = {"ids": id_based_ids}
-        for label in labels:
-            for tmpl, require_bwd in (
-                (_DIRECT_IN_INCIDENT_CYPHER, False),
-                (_DIRECT_OUT_BACKPROP_CYPHER, True),
-            ):
-                _scan_direct(
-                    _for_label(tmpl, label), params, require_bwd, id_based_ids, label,
-                )
-            _scan_op(
-                _for_label(_OP_INCIDENT_PEERS_CYPHER, label),
-                params, id_based_ids, label,
-            )
-            for mit_tmpl, default_slot in (
-                (_OP_MITIGATION_MODIFIERS_CYPHER, "any"),
-                (_TRADEOFF_INPUT_MITIGATION_MODIFIERS_CYPHER, "source"),
-            ):
-                _scan_mit(
-                    _for_label(mit_tmpl, label), params, default_slot,
-                    id_based_ids, label,
-                )
-
-    by_arm: dict[tuple[str, str], list[dict[str, object]]] = {}
-    for pid, ((alabel, aprop), gid) in pinned.items():
-        by_arm.setdefault((alabel, aprop), []).append(
-            {"pid": pid, "gid": int(gid)}
-        )
-    for (alabel, aprop), pairs in by_arm.items():
-        pin_params = {"pins": pairs}
-        pin_ids = [str(p["pid"]) for p in pairs]
-        tag = f"{alabel}.{aprop}"
-        for tmpl, require_bwd in (
-            (_DIRECT_IN_INCIDENT_CYPHER, False),
-            (_DIRECT_OUT_BACKPROP_CYPHER, True),
-        ):
-            _scan_direct(
-                _for_pin_label(tmpl, alabel, aprop), pin_params,
-                require_bwd, pin_ids, tag,
-            )
-        _scan_op(
-            _for_pin_label(_OP_INCIDENT_PEERS_CYPHER, alabel, aprop),
-            pin_params, pin_ids, tag,
-        )
+        # 3. P14 live relevance modifiers (`mitigated_by`) on incident operators
+        #    (including bidirectional tradeoff operators connected via `:INPUT`).
         for mit_tmpl, default_slot in (
             (_OP_MITIGATION_MODIFIERS_CYPHER, "any"),
             (_TRADEOFF_INPUT_MITIGATION_MODIFIERS_CYPHER, "source"),
         ):
-            _scan_mit(
-                _for_pin_label(mit_tmpl, alabel, aprop), pin_params,
-                default_slot, pin_ids, tag,
+            try:
+                rows = _graph_ro_query(
+                    graph, inst_fn(mit_tmpl), q_params,
+                )
+            except Exception as e:
+                logger.debug("ep_visibility mitigation check failed (%s): %s", tag, e)
+                hidden.update(fail_ids)
+                rows = []
+            for row in rows:
+                if len(row) < 2 or not row[0]:
+                    continue
+                r_idx = row[2] if len(row) >= 3 else None
+                direction = row[3] if len(row) >= 4 else None
+                if not _op_slot_receives_flow(
+                    r_idx, direction, default_slot=default_slot,
+                ):
+                    continue
+                if not is_id_visible(row[1], visible_ids):
+                    hidden.add(row[0])
+
+    for (plabel, pprop), pairs in pinned_buckets.items():
+        _run_checks(
+            f"{plabel}.{pprop}",
+            lambda t, lbl=plabel, pr=pprop: _for_pin(t, lbl, pr),
+            {"pairs": pairs},
+            {str(p["pid"]) for p in pairs},
+        )
+
+    if unpinned_ids:
+        params = {"ids": unpinned_ids}
+        fail_set = set(unpinned_ids)
+        for label in labels:
+            _run_checks(
+                label,
+                lambda t, lbl=label: _for_label(t, lbl),
+                params,
+                fail_set,
             )
 
     return hidden

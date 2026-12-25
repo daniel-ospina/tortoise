@@ -9159,8 +9159,7 @@ def fetch_point_epistemic_state(
     snapshots: dict[str, tuple] | None = None,
     visible_ids: set[str] | frozenset[str] | None = None,
     outcome: dict | None = None,
-    gid_pins: list[tuple[str, int]] | None = None,
-    gid_anchor: tuple[str, str] | None = None,
+    node_pins: dict[str, tuple] | None = None,
 ) -> dict[str, dict]:
     """Fetch promoted epistemic state for a batch of Points (#1353 D8/D10).
 
@@ -9205,122 +9204,162 @@ def fetch_point_epistemic_state(
     raised, so the answer is NOT authoritative). An empty map alone cannot tell
     "no applicable rows" apart from "the read failed", which is why this
     distinction is explicit rather than inferred.
-
-    ``gid_pins`` (``[(pid, gid), ...]`` with ``gid_anchor=(label, prop)``) reads
-    pinned nodes by their indexed ``(label, prop)`` anchor plus ``id(n) = gid``
-    and keys the result by the requested ``pid``, so a URL-only Point or a
-    colliding node sharing its canonical string never reads the wrong row.
     """
     if outcome is not None:
         outcome["executed"] = False
         outcome["failed"] = False
-    pins = [
-        (str(pid), int(gid))
-        for pid, gid in (gid_pins or ())
-        if isinstance(pid, str) and pid and gid is not None
-    ]
-    if not point_ids and not pins:
+    if not point_ids:
         return {}
 
     vis = resolve_visible_ids(visible_ids)
     if vis is not None:
         point_ids = [pid for pid in point_ids if is_id_visible(pid, vis)]
-        pins = [(pid, gid) for pid, gid in pins if is_id_visible(pid, vis)]
-        if not point_ids and not pins:
+        if not point_ids:
             return {}
 
     out: dict[str, dict] = {}
     try:
-        if pins:
-            if snapshots is not None:
-                raise ValueError("gid_pins cannot be combined with snapshots")
-            if gid_anchor is None:
-                raise ValueError("gid_pins requires gid_anchor=(label, prop)")
-            anchor_label, anchor_prop = gid_anchor
-            seed = (
-                "UNWIND $gid_pins AS pin "
-                f"MATCH (n:{anchor_label} {{{anchor_prop}: pin.pid}}) "
-                "WHERE id(n) = pin.gid AND n:Point "
-                "WITH pin.pid AS pid, n "
-            )
-            id_column = "pid"
-            params: dict[str, object] = {
-                "gid_pins": [{"pid": pid, "gid": gid} for pid, gid in pins],
-            }
+        pinned_by_arm: dict[tuple[str, str], list[dict[str, object]]] = {}
+        unpinned_ids: list[str] = []
+        if node_pins:
+            for pid in dict.fromkeys(point_ids):
+                pin = node_pins.get(pid)
+                if (
+                    isinstance(pin, tuple)
+                    and len(pin) in (2, 3)
+                    and isinstance(pin[0], tuple)
+                    and len(pin[0]) == 2
+                    and pin[0][0] in ("Point", "Object", "Event", "Subject")
+                    and pin[0][1] in ("id", "eventId", "url")
+                    and pin[1] is not None
+                ):
+                    lookup = pid if len(pin) == 2 else pin[2]
+                    if isinstance(lookup, str) and lookup:
+                        pinned_by_arm.setdefault((str(pin[0][0]), str(pin[0][1])), []).append(
+                            {"pid": pid, "lookup": lookup, "gid": int(pin[1])}
+                        )
+                        continue
+                unpinned_ids.append(pid)
         else:
-            seed = "MATCH (n:Point) WHERE n.id IN $ids "
-            id_column = "n.id"
-            params = {"ids": point_ids}
-        match = (
-            seed
-            + "OPTIONAL MATCH (n)-[:aboutSubject]->(s:Subject) "
-            # #1417: provenance hop via the point's eventId property (the
-            # provenance surface) — NOT an aboutEvent edge, which is reserved
-            # for content-aboutness (ONTOLOGY §3.4). Legacy aboutEvent-only
-            # points (no eventId property) no longer resolve — the fallback
-            # now requires the eventId property (review P2).
-            "OPTIONAL MATCH (ev:Event) WHERE ev.eventId = n.eventId "
-            "OPTIONAL MATCH (ev)-[:aboutSubject]->(es:Subject) "
-            "OPTIONAL MATCH (n)-[r:CORRECTS]->(old:Point) "
-            "OPTIONAL MATCH (new:Point)-[r2:CORRECTS]->(n) "
-        )
-        columns = (
-            f"{id_column}, n.status, "
-            "  n.validFrom, n.validTo, n.expiredAt, "
-            "  old.id, old.content, old.createdAt, "
-            "  new.id, new.status, new.content, new.createdAt, "
-            "  s.id, s.name, s.subjectKind, "
-            "  es.id, es.name, es.subjectKind, "
-            # #2294: the legacy flag half of the terminal vocabulary, appended
-            # LAST so the 0-17 index mapping above is untouched. The reader
-            # that EXCLUDES on it (``_terminal_excluded``) and the reader that
-            # must MARK it (the ask lane's D8 gate / ``to_dict``) now read the
-            # same fact.
-            "  coalesce(n.outdated, false), "
-            # #1423: the Subject's own lifecycle status, appended AFTER #2294's
-            # index-18 flag so neither addition shifts the other's mapping.
-            "  s.status, es.status, "
-            # #2350 (E-prec): the per-end precision declaration, appended
-            # LAST so every index above is untouched. Read into the additive
-            # precision block by ``window_read_fields`` below.
-            "  n.validFromPrecision, n.validToPrecision, "
-            # #14721: the SUCCESSOR's provenance, appended at index 23 so every
-            # index above is untouched (the #2294 / #1423 / #2350 rule this query
-            # already follows). The label contract is "what superseded it,
-            # WHEN, and FROM WHICH SOURCE"; `superseded_by.id` /
-            # `content_snippet` already answered the first, and the row's own
-            # window the second — but nothing readable named the source that
-            # established the correction. Read BOTH provenance spellings, the
-            # rule `ended._SUCCESSOR_PROPS` states for the successor carrier:
-            # the camel `sessionId` is what capture writes and the snake
-            # `session_id` is the spelling `create_point(session_id=…)` writes,
-            # so a read that looked at one would report no source for a record
-            # whose other spelling names it.
-            "  coalesce(new.sessionId, new.session_id), "
-            # #14796: the POSITION axis, appended AFTER #14721's column for the
-            # same reason every addition above was — every index already in use
-            # is untouched, so this pair takes 24/25 and its reader below reads
-            # THOSE. The reader that decides CURRENCY from this map
-            # (`time_aware.is_stale_entry`, via `prefer_latest_ids`) reads both
-            # axes; without the columns it could only read the word, so a claim
-            # ended by `isClosed` / a `terminal` slot kept its page slot as
-            # current.
-            # MERGE NOTE (#14801): both sides appended their column "LAST" and
-            # both would have taken index 23 (this PR's own pair at 23/24). Both
-            # intents are kept — the column `main` already landed against keeps
-            # 23, so its consumer above needs no change, and this PR's pair,
-            # being the newer addition, takes 24/25 with its reader moved to
-            # match. This ordering is WRITTEN here, not inherited from either
-            # side.
-            "  coalesce(n.isClosed, false), n.pipelineSlot"
-        )
-        rows = graph.ro_query(
-            match + _decoration_return(columns, snapshots),
-            params=params,
-            timeout=_DECORATION_TIMEOUT_MS,
-        ).result_set
+            unpinned_ids = list(point_ids)
 
-        for row in _decoration_rows(rows, snapshots):
+        all_rows: list = []
+        if pinned_by_arm:
+            pinned_columns = (
+                "nid, n.status, "
+                "  n.validFrom, n.validTo, n.expiredAt, "
+                "  CASE WHEN coalesce(old.id, '') <> '' THEN old.id "
+                "       WHEN coalesce(old.eventId, '') <> '' THEN old.eventId "
+                "       ELSE old.url END, old.content, old.createdAt, "
+                "  CASE WHEN coalesce(new.id, '') <> '' THEN new.id "
+                "       WHEN coalesce(new.eventId, '') <> '' THEN new.eventId "
+                "       ELSE new.url END, new.status, new.content, new.createdAt, "
+                "  s.id, s.name, s.subjectKind, "
+                "  es.id, es.name, es.subjectKind, "
+                "  coalesce(n.outdated, false), "
+                "  s.status, es.status, "
+                "  n.validFromPrecision, n.validToPrecision, "
+                "  coalesce(new.sessionId, new.session_id), "
+                "  coalesce(n.isClosed, false), n.pipelineSlot"
+            )
+            for (label, prop), pairs in pinned_by_arm.items():
+                pinned_match = (
+                    "UNWIND $pairs AS pair "
+                    f"MATCH (n:{label} {{{prop}: pair.lookup}}) "
+                    "WHERE id(n) = pair.gid AND n:Point "
+                    "  AND coalesce(n.is_operator, false) = false AND n.op_type IS NULL "
+                    "  AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
+                    "WITH pair.pid AS nid, n "
+                    "OPTIONAL MATCH (n)-[:aboutSubject]->(s:Subject) "
+                    "OPTIONAL MATCH (ev:Event) WHERE ev.eventId = n.eventId "
+                    "OPTIONAL MATCH (ev)-[:aboutSubject]->(es:Subject) "
+                    "OPTIONAL MATCH (n)-[r:CORRECTS]->(old:Point) "
+                    "  WHERE coalesce(old.is_operator, false) = false AND old.op_type IS NULL "
+                    "    AND NOT old:GraphEvent "
+                    "OPTIONAL MATCH (new:Point)-[r2:CORRECTS]->(n) "
+                    "  WHERE coalesce(new.is_operator, false) = false AND new.op_type IS NULL "
+                    "    AND NOT new:GraphEvent "
+                )
+                all_rows.extend(
+                    graph.ro_query(
+                        pinned_match + "RETURN " + pinned_columns,
+                        params={"pairs": pairs},
+                        timeout=_DECORATION_TIMEOUT_MS,
+                    ).result_set
+                )
+
+        if unpinned_ids:
+            match = (
+                "MATCH (n:Point) WHERE n.id IN $ids "
+                "OPTIONAL MATCH (n)-[:aboutSubject]->(s:Subject) "
+                # #1417: provenance hop via the point's eventId property (the
+                # provenance surface) — NOT an aboutEvent edge, which is reserved
+                # for content-aboutness (ONTOLOGY §3.4). Legacy aboutEvent-only
+                # points (no eventId property) no longer resolve — the fallback
+                # now requires the eventId property (review P2).
+                "OPTIONAL MATCH (ev:Event) WHERE ev.eventId = n.eventId "
+                "OPTIONAL MATCH (ev)-[:aboutSubject]->(es:Subject) "
+                "OPTIONAL MATCH (n)-[r:CORRECTS]->(old:Point) "
+                "OPTIONAL MATCH (new:Point)-[r2:CORRECTS]->(n) "
+            )
+            columns = (
+                "n.id, n.status, "
+                "  n.validFrom, n.validTo, n.expiredAt, "
+                "  old.id, old.content, old.createdAt, "
+                "  new.id, new.status, new.content, new.createdAt, "
+                "  s.id, s.name, s.subjectKind, "
+                "  es.id, es.name, es.subjectKind, "
+                # #2294: the legacy flag half of the terminal vocabulary, appended
+                # LAST so the 0-17 index mapping above is untouched. The reader
+                # that EXCLUDES on it (``_terminal_excluded``) and the reader that
+                # must MARK it (the ask lane's D8 gate / ``to_dict``) now read the
+                # same fact.
+                "  coalesce(n.outdated, false), "
+                # #1423: the Subject's own lifecycle status, appended AFTER #2294's
+                # index-18 flag so neither addition shifts the other's mapping.
+                "  s.status, es.status, "
+                # #2350 (E-prec): the per-end precision declaration, appended
+                # LAST so every index above is untouched. Read into the additive
+                # precision block by ``window_read_fields`` below.
+                "  n.validFromPrecision, n.validToPrecision, "
+                # #14721: the SUCCESSOR's provenance, appended at index 23 so every
+                # index above is untouched (the #2294 / #1423 / #2350 rule this query
+                # already follows). The label contract is "what superseded it,
+                # WHEN, and FROM WHICH SOURCE"; `superseded_by.id` /
+                # `content_snippet` already answered the first, and the row's own
+                # window the second — but nothing readable named the source that
+                # established the correction. Read BOTH provenance spellings, the
+                # rule `ended._SUCCESSOR_PROPS` states for the successor carrier:
+                # the camel `sessionId` is what capture writes and the snake
+                # `session_id` is the spelling `create_point(session_id=…)` writes,
+                # so a read that looked at one would report no source for a record
+                # whose other spelling names it.
+                "  coalesce(new.sessionId, new.session_id), "
+                # #14796: the POSITION axis, appended AFTER #14721's column for the
+                # same reason every addition above was — every index already in use
+                # is untouched, so this pair takes 24/25 and its reader below reads
+                # THOSE. The reader that decides CURRENCY from this map
+                # (`time_aware.is_stale_entry`, via `prefer_latest_ids`) reads both
+                # axes; without the columns it could only read the word, so a claim
+                # ended by `isClosed` / a `terminal` slot kept its page slot as
+                # current.
+                # MERGE NOTE (#14801): both sides appended their column "LAST" and
+                # both would have taken index 23 (this PR's own pair at 23/24). Both
+                # intents are kept — the column `main` already landed against keeps
+                # 23, so its consumer above needs no change, and this PR's pair,
+                # being the newer addition, takes 24/25 with its reader moved to
+                # match. This ordering is WRITTEN here, not inherited from either
+                # side.
+                "  coalesce(n.isClosed, false), n.pipelineSlot"
+            )
+            rows = graph.ro_query(
+                match + _decoration_return(columns, snapshots),
+                params={"ids": unpinned_ids},
+                timeout=_DECORATION_TIMEOUT_MS,
+            ).result_set
+            all_rows.extend(_decoration_rows(rows, snapshots))
+
+        for row in all_rows:
             pid = row[0]
             st = out.setdefault(pid, {
                 "status": row[1] or "",

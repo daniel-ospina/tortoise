@@ -935,6 +935,30 @@ def _for_label(template: str, label: str) -> str:
     return template.replace("{label}", label)
 
 
+def _normalize_pin(
+    pid: str,
+    pin: object,
+) -> tuple[tuple[str, str], int, str] | None:
+    """Normalize a 2-tuple ``((label, prop), gid)`` or 3-tuple
+    ``((label, prop), gid, lookup)`` pin into ``((label, prop), gid, lookup)``."""
+    if not isinstance(pin, tuple) or len(pin) not in (2, 3):
+        return None
+    arm, gid = pin[0], pin[1]
+    if (
+        not isinstance(arm, tuple)
+        or len(arm) != 2
+        or arm[0] not in EPISTEMIC_LABELS
+        or arm not in ENTITY_ANCHOR_ARMS
+        or arm == ("Event", "eventId")
+        or gid is None
+    ):
+        return None
+    lookup = pid if len(pin) == 2 else pin[2]
+    if not isinstance(lookup, str) or not lookup:
+        return None
+    return ((str(arm[0]), str(arm[1])), int(gid), lookup)
+
+
 def _for_pin(template: str, label: str, prop: str) -> str:
     """Instantiate a why-block template for one pinned ``(label, prop)`` bucket.
 
@@ -953,8 +977,9 @@ def _for_pin(template: str, label: str, prop: str) -> str:
     body = body.replace("RETURN n.id,", "RETURN nid,", 1)
     return (
         "UNWIND $pairs AS pair "
-        f"MATCH (n:{label} {{{prop}: pair.pid}}) "
+        f"MATCH (n:{label} {{{prop}: pair.lookup}}) "
         "WHERE id(n) = pair.gid "
+        "AND NOT n:GraphEvent "
         "WITH pair.pid AS nid, n "
         f"{body}"
     )
@@ -1342,7 +1367,7 @@ def assemble_why_blocks(
     labels_by_id: dict[str, str] | None = None,
     compact_non_point: bool = False,
     visible_ids: set[str] | frozenset[str] | None = None,
-    node_pins: dict[str, tuple[tuple[str, str], int]] | None = None,
+    node_pins: dict[str, tuple] | None = None,
 ) -> dict[str, dict]:
     """Assemble canonical §3.1.4 why-blocks for a batch of epistemic ids.
 
@@ -1440,19 +1465,11 @@ def assemble_why_blocks(
             if node_pins:
                 remaining_unpinned: list[str] = []
                 for _pid in unresolved:
-                    _pin = node_pins.get(_pid)
-                    if (
-                        isinstance(_pin, tuple)
-                        and len(_pin) == 2
-                        and isinstance(_pin[0], tuple)
-                        and len(_pin[0]) == 2
-                        and _pin[0][0] in EPISTEMIC_LABELS
-                        and _pin[0] in ENTITY_ANCHOR_ARMS
-                        and _pin[0] != ("Event", "eventId")
-                        and _pin[1] is not None
-                    ):
-                        pinned_buckets.setdefault(_pin[0], []).append(
-                            {"pid": _pid, "gid": int(_pin[1])}
+                    _norm = _normalize_pin(_pid, node_pins.get(_pid))
+                    if _norm is not None:
+                        _arm, _gid, _lookup = _norm
+                        pinned_buckets.setdefault(_arm, []).append(
+                            {"pid": _pid, "lookup": _lookup, "gid": _gid}
                         )
                     else:
                         remaining_unpinned.append(_pid)
@@ -1591,7 +1608,7 @@ def assemble_why_blocks(
                     _fallback_buckets: dict[tuple[str, str], list[dict[str, object]]] = {}
                     for _val, (_k, (_al, _ap, _gid)) in _best.items():
                         _fallback_buckets.setdefault((_al, _ap), []).append(
-                            {"pid": _val, "gid": _gid}
+                            {"pid": _val, "lookup": _val, "gid": _gid}
                         )
                     _probe_pins(_fallback_buckets)
             existing_ids = {row[0] for row in ep_rows}
@@ -1610,27 +1627,15 @@ def assemble_why_blocks(
         def _fetch_pin_query(cypher: str, q_pairs: list[dict[str, object]]):
             return g.ro_query(cypher, params={"pairs": q_pairs}).result_set
 
-        _unpinned_ss_ids = list(dict.fromkeys(resolved.get("Point", ())))
-        _pinned_ss_buckets = [
-            ((_plabel, _pprop), [
-                (str(p["pid"]), int(p["gid"])) for p in _pairs
-            ])
+        _resolved_pin_map: dict[str, tuple[tuple[str, str], int, str]] = {
+            str(p["pid"]): ((_plabel, _pprop), int(p["gid"]), str(p["lookup"]))
             for (_plabel, _pprop), _pairs in resolved_pins.items()
-            if _pairs
-        ]
-
-        def _fetch_supersession_state() -> dict[str, dict]:
-            state: dict[str, dict] = {}
-            if _unpinned_ss_ids:
-                state.update(fetch_point_epistemic_state(
-                    g, _unpinned_ss_ids, visible_ids=vis,
-                ))
-            for _anchor, _pairs in _pinned_ss_buckets:
-                state.update(fetch_point_epistemic_state(
-                    g, [], visible_ids=vis, gid_pins=_pairs, gid_anchor=_anchor,
-                ))
-            return state
-
+            for p in _pairs
+        }
+        _ss_point_ids = list(dict.fromkeys([
+            *resolved.get("Point", ()),
+            *_resolved_pin_map.keys(),
+        ]))
         _resolved_labels = tuple(dict.fromkeys([
             *resolved.keys(),
             *(_plabel for (_plabel, _pprop) in resolved_pins),
@@ -1646,7 +1651,7 @@ def assemble_why_blocks(
             for _p in _pairs:
                 _gate = _pin_gates.get(str(_p["pid"]), _plabel)
                 _by_gate.setdefault(_gate, []).append(
-                    {"pid": _p["pid"], "gid": _p["gid"]}
+                    {"pid": _p["pid"], "lookup": _p["lookup"], "gid": _p["gid"]}
                 )
             for _gate, _gpairs in _by_gate.items():
                 _skey = ("pin", _plabel, _pprop, _gate)
@@ -1676,9 +1681,14 @@ def assemble_why_blocks(
                     if not (compact_non_point and _spec_gate.get(_skey, _label) not in ("Point", "Object")):
                         _dim_tasks[("assess", _skey)] = _wpool.submit(
                             _fn, _inst(_ASSESSMENTS_CYPHER), _arg)
-                if _unpinned_ss_ids or _pinned_ss_buckets:
+                if _ss_point_ids:
                     _dim_tasks[("ss", "Point")] = _wpool.submit(
-                        _fetch_supersession_state)
+                        fetch_point_epistemic_state,
+                        g,
+                        _ss_point_ids,
+                        visible_ids=vis,
+                        node_pins=_resolved_pin_map or None,
+                    )
 
                 def _resolve_task(key, fallback_fn):
                     fut = _dim_tasks.get(key)
@@ -1726,11 +1736,19 @@ def assemble_why_blocks(
                         )
                     except Exception as e:  # noqa: BLE001, RUF100
                         logger.warning("W4 conflict read failed for %s: %s", _label, e)
-                if _unpinned_ss_ids or _pinned_ss_buckets:
+                if _ss_point_ids:
                     try:
                         _assemble_supersession(
                             blocks,
-                            _resolve_task(("ss", "Point"), _fetch_supersession_state),
+                            _resolve_task(
+                                ("ss", "Point"),
+                                lambda: fetch_point_epistemic_state(
+                                    g,
+                                    _ss_point_ids,
+                                    visible_ids=vis,
+                                    node_pins=_resolved_pin_map or None,
+                                ),
+                            ),
                             visible_ids=vis,
                         )
                     except Exception as e:  # noqa: BLE001, RUF100
@@ -1821,11 +1839,16 @@ def assemble_why_blocks(
                 except Exception as e:  # noqa: BLE001, RUF100 — fail-open per label
                     logger.warning("W4 conflict read failed for %s: %s", _label, e)
             # 4. Supersession view — persisted flat state projection.
-            if _unpinned_ss_ids or _pinned_ss_buckets:
+            if _ss_point_ids:
                 try:
                     _assemble_supersession(
                         blocks,
-                        _fetch_supersession_state(),
+                        fetch_point_epistemic_state(
+                            g,
+                            _ss_point_ids,
+                            visible_ids=vis,
+                            node_pins=_resolved_pin_map or None,
+                        ),
                         visible_ids=vis,
                     )
                 except Exception as e:  # noqa: BLE001, RUF100
@@ -1871,14 +1894,12 @@ def assemble_why_blocks(
         # 7. Visibility gating (#16596) + pure projections (no extra reads
         #    when unfiltered): conflicts + dig_deeper.
         if vis is not None and existing_ids:
-            _vis_pins = {
-                str(p["pid"]): ((_plabel, _pprop), int(p["gid"]))
-                for (_plabel, _pprop), _pairs in resolved_pins.items()
-                for p in _pairs
-            }
             hidden_incident_ids |= claims_with_hidden_incident_edges(
-                g, list(existing_ids), vis, labels=_resolved_labels,
-                pins=_vis_pins or None,
+                g,
+                list(existing_ids),
+                vis,
+                labels=_resolved_labels,
+                node_pins=_resolved_pin_map or None,
             )
             _apply_ep_visibility_gate(
                 blocks, visible_ids=vis, hidden_ids=hidden_incident_ids,
