@@ -167,6 +167,9 @@ TRAILING_HOLE_SITES = {
     # #4946 item 3: the disconnect control's own trailing-hole site — the same
     # shape as /connect, a deliberate +1 for a path the server already serves.
     ("api", "/v1/onboarding/github/disconnect", "POST"): 1,
+    # #17319 Wave 4A: the Data sources per-repo target-graph save adds one site at
+    # the existing repo-routing route (main.jsx `updateGithubRepoRouting`).
+    ("api", "/v1/onboarding/github/repo-routing", "PUT"): 1,
     ("api", "/v1/onboarding/github/repos", "GET"): 1,
     ("api", "/v1/onboarding/github/status", "GET"): 1,
     ("api", "/v1/onboarding/state", "GET"): 1,
