@@ -9112,6 +9112,8 @@ class _EntityHandlers:
                     params=_ext_params,
                 )
                 if not _ext_res.result_set or int(_ext_res.result_set[0][0] or 0) == 0:
+                    if isinstance(_repair_fence, dict):
+                        _repair_fence["repair_rejected"] = True
                     return False
         else:
             self._persist_extra_props(

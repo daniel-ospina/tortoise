@@ -82262,9 +82262,10 @@ class TortoiseSDK:
                                 emitted=_edge_ok,
                             )
 
+                _ce_live_fence = _analytic_cache_apply_fence.get()
                 _ce_fence_snap = (
-                    dict(_analytic_cache_apply_fence.get())
-                    if isinstance(_analytic_cache_apply_fence.get(), dict)
+                    dict(_ce_live_fence)
+                    if isinstance(_ce_live_fence, dict)
                     else None
                 )
 
@@ -82280,6 +82281,7 @@ class TortoiseSDK:
                     _ao=about_object,
                     _al=tuple(about_links),
                     _cf=_ce_fence_snap,
+                    _lf=_ce_live_fence,
                 ):
                     with reading_event_lock_for(_eid):
                         _is_fenced_ev = isinstance(_cf, dict) and _cf.get("event_id") in ("", _eid)
@@ -82307,6 +82309,8 @@ class TortoiseSDK:
                             if _ce_tok is not None:
                                 _analytic_cache_apply_fence.reset(_ce_tok)
                         if _active_ce_fence is not None and _active_ce_fence.get("repair_rejected"):
+                            if isinstance(_lf, dict):
+                                _lf["repair_rejected"] = True
                             return _applied_node if isinstance(_applied_node, dict) else {}
                         if _is_fenced_ev and _f_rev_c > 0:
                             _pg_avail_post, _pg_post = self._pg_event_row_for_cache_apply(_eid)
@@ -83943,6 +83947,9 @@ class TortoiseSDK:
                 _set_clauses.append("n += $props")
             _set_clauses.extend(_obs_set_parts)
             _set_stmt = ("SET " + ", ".join(_set_clauses) + " ") if _set_clauses else ""
+            if isinstance(fence, dict):
+                fence["pre_write_props"] = dict(_ex_props) if isinstance(_ex_props, dict) else None
+                fence["graph_write_attempted"] = True
             _wres = proj.g.query(
                 f"MATCH (n:{label} {{{match_prop}:$id}}) "
                 + _guard_where
@@ -83955,6 +83962,122 @@ class TortoiseSDK:
             if _wres.result_set:
                 return ("matched", _wres)
             return ("missed", _wres)
+
+    def _reconcile_ambiguous_graph_fenced_update(
+        self,
+        event_id: str,
+        *,
+        fencing_revision: int,
+        fencing_mode: str,
+        expected_snapshot_run_id: str | None,
+        expected_props: Mapping[str, Any],
+        pre_write_props: Mapping[str, Any] | None,
+    ) -> str:
+        """Reconcile an ambiguous non-PG fenced Event graph update before journal rollback."""
+        from .connectors.analytic_base import (
+            _effective_event_source_revision,
+            _iso_utc_us,
+        )
+
+        def _norm_val(val: Any) -> Any:
+            if isinstance(val, tuple):
+                return [_norm_val(x) for x in val]
+            if isinstance(val, list):
+                return [_norm_val(x) for x in val]
+            if isinstance(val, dict):
+                return {str(k): _norm_val(v) for k, v in val.items()}
+            return val
+
+        try:
+            proj = self._get_proj()
+            _cur_res = proj.g.ro_query(
+                "MATCH (n:Event {id: $id}) RETURN properties(n) LIMIT 1",
+                params={"id": event_id},
+            )
+            if not _cur_res.result_set:
+                _cur_res = proj.g.ro_query(
+                    "MATCH (n:Event {eventId: $id}) RETURN properties(n) LIMIT 1",
+                    params={"id": event_id},
+                )
+            _cur_props = (
+                _cur_res.result_set[0][0]
+                if _cur_res.result_set and _cur_res.result_set[0] and isinstance(_cur_res.result_set[0][0], dict)
+                else None
+            )
+        except Exception as _rec_exc:
+            _logger.warning(
+                "ambiguous graph fenced update reconciliation failed for %s: %s",
+                event_id,
+                _rec_exc,
+            )
+            return "uncertain"
+
+        if _cur_props is None:
+            return "uncommitted"
+
+        checked_keys = 0
+        all_match = True
+        for k, expected_v in expected_props.items():
+            if k.startswith("_") or k in ("aboutObject", "aboutLinks", "tags") or expected_v is None:
+                continue
+            checked_keys += 1
+            if k == "lastVerifiedSourceRevision" and isinstance(expected_v, int) and not isinstance(expected_v, bool):
+                pre_lvsr = pre_write_props.get("lastVerifiedSourceRevision") if isinstance(pre_write_props, Mapping) else None
+                target_lvsr = (
+                    max(expected_v, pre_lvsr)
+                    if isinstance(pre_lvsr, int) and not isinstance(pre_lvsr, bool)
+                    else expected_v
+                )
+                cur_v = _cur_props.get(k)
+                if not (isinstance(cur_v, int) and not isinstance(cur_v, bool) and cur_v == target_lvsr):
+                    all_match = False
+                    break
+            elif k in ("observedAt", "lastVerifiedObservedAt", "retractedObservedAt"):
+                exp_us = _iso_utc_us(expected_v)
+                pre_v = pre_write_props.get(k) if isinstance(pre_write_props, Mapping) else None
+                if exp_us is not None:
+                    pre_us = _iso_utc_us(pre_v)
+                    target_us = max(exp_us, pre_us) if pre_us is not None else exp_us
+                    if _iso_utc_us(_cur_props.get(k)) != target_us:
+                        all_match = False
+                        break
+                else:
+                    target_raw = pre_v if pre_v is not None else expected_v
+                    if _cur_props.get(k) != target_raw:
+                        all_match = False
+                        break
+            else:
+                if _norm_val(_cur_props.get(k)) != _norm_val(expected_v):
+                    all_match = False
+                    break
+
+        if (
+            all_match
+            and fencing_mode == "strict_lt"
+            and not self._is_event_terminal_or_superseded(expected_props)
+            and self._is_event_terminal_or_superseded(_cur_props)
+        ):
+            all_match = False
+
+        if checked_keys > 0 and all_match:
+            return "committed"
+
+        _cur_eff = _effective_event_source_revision(_cur_props)
+        _cur_term = self._is_event_terminal_or_superseded(_cur_props)
+        if fencing_mode == "strict_lt" and (_cur_eff >= fencing_revision or _cur_term):
+            return "uncommitted"
+        if fencing_mode == "retire_predecessor" and _cur_eff >= fencing_revision:
+            return "uncommitted"
+        if fencing_mode == "compensate_orphan" and (
+            _cur_eff > fencing_revision
+            or _cur_term
+            or (
+                expected_snapshot_run_id is not None
+                and str(_cur_props.get("snapshotRunId") or "") != str(expected_snapshot_run_id)
+            )
+        ):
+            return "uncommitted"
+        return "uncertain"
 
     def _reconcile_pg_event_to_graph(
         self,
@@ -84797,20 +84920,56 @@ class TortoiseSDK:
                     _verify_create(pg_conn=conn, pg_org_id=oid, pg_graph_id=gid)
 
             _verify_create()
-            strict_tok = _strict_durable_write_mode.set(True)
-            fence_tok = _analytic_cache_apply_fence.set({
+            appended_journal_entries_ng_c: list[tuple[int | None, str, dict[str, Any]]] = []
+            already_rolled_back_ng_c: set[str] = set()
+            prev_obs_ng_c = _lw._JOURNAL_APPEND_OBSERVER.get()
+            prev_rb_obs_ng_c = _lw._JOURNAL_ROLLED_BACK_OBSERVER.get()
+
+            def _track_append_create_ng(seq, ev):
+                ev_id = ev.get("event_id")
+                if ev_id:
+                    appended_journal_entries_ng_c.append((seq, str(ev_id), dict(ev)))
+                if prev_obs_ng_c is not None:
+                    prev_obs_ng_c(seq, ev)
+
+            def _track_rb_create_ng(rb_id: str) -> None:
+                already_rolled_back_ng_c.add(rb_id)
+                if prev_rb_obs_ng_c is not None:
+                    prev_rb_obs_ng_c(rb_id)
+
+            _ng_ce_fence = {
                 "event_id": str(server_id or ""),
                 "fencing_revision": fencing_revision,
                 "allow_same_id_repair": allow_same_id_repair,
                 "repair_rejected": False,
-            })
+            }
+            strict_tok = _strict_durable_write_mode.set(True)
+            fence_tok = _analytic_cache_apply_fence.set(_ng_ce_fence)
+            obs_tok_c = _lw._JOURNAL_APPEND_OBSERVER.set(_track_append_create_ng)
+            rb_obs_tok_c = _lw._JOURNAL_ROLLED_BACK_OBSERVER.set(_track_rb_create_ng)
             try:
                 with (
                     _lw._use_analytic_pre_write_guard(_pre_write_create),
                     _rw._use_analytic_pre_replay_guard(_pre_replay_create),
                 ):
-                    return self._create_event(name, eventKind, **kwargs)
+                    res = self._create_event(name, eventKind, **kwargs)
+                if _ng_ce_fence.get("repair_rejected"):
+                    self._rollback_journal_entries_strict(
+                        appended_journal_entries_ng_c,
+                        RuntimeError(f"rejected_graph_repair:{server_id or ''}"),
+                        already_rolled_back=already_rolled_back_ng_c,
+                    )
+                return res
+            except StaleSourceRevisionError as stale_exc:
+                self._rollback_journal_entries_strict(
+                    appended_journal_entries_ng_c,
+                    stale_exc,
+                    already_rolled_back=already_rolled_back_ng_c,
+                )
+                raise
             finally:
+                _lw._JOURNAL_ROLLED_BACK_OBSERVER.reset(rb_obs_tok_c)
+                _lw._JOURNAL_APPEND_OBSERVER.reset(obs_tok_c)
                 _analytic_cache_apply_fence.reset(fence_tok)
                 _strict_durable_write_mode.reset(strict_tok)
 
@@ -85139,6 +85298,8 @@ class TortoiseSDK:
                 "fencing_mode": fencing_mode,
                 "expected_snapshot_run_id": expected_snapshot_run_id,
                 "graph_mutation_landed": False,
+                "graph_write_attempted": False,
+                "pre_write_props": None,
             }
             fence_tok = _analytic_cache_apply_fence.set(_ng_fence)
             obs_tok = _lw._JOURNAL_APPEND_OBSERVER.set(_track_append_update_ng)
@@ -85150,9 +85311,28 @@ class TortoiseSDK:
                 ):
                     return self.update_knowledge(id, **effective_props)
             except BaseException as orig_exc:
-                if not _ng_fence.get("graph_mutation_landed"):
+                if _ng_fence.get("graph_mutation_landed"):
+                    _graph_outcome = "committed"
+                elif isinstance(orig_exc, StaleSourceRevisionError) or not _ng_fence.get("graph_write_attempted"):
+                    _graph_outcome = "uncommitted"
+                else:
+                    _graph_outcome = self._reconcile_ambiguous_graph_fenced_update(
+                        str(id),
+                        fencing_revision=fencing_revision,
+                        fencing_mode=fencing_mode,
+                        expected_snapshot_run_id=expected_snapshot_run_id,
+                        expected_props=effective_props,
+                        pre_write_props=_ng_fence.get("pre_write_props"),
+                    )
+                if _graph_outcome == "uncommitted":
                     self._rollback_journal_entries_strict(
                         appended_journal_entries_ng, orig_exc, already_rolled_back=already_rolled_back_ng,
+                    )
+                elif _graph_outcome != "committed":
+                    _logger.warning(
+                        "preserving journal entries after %s graph fenced update (%s)",
+                        _graph_outcome,
+                        orig_exc,
                     )
                 raise
             finally:
