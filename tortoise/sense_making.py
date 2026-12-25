@@ -2784,7 +2784,9 @@ def _collect_indicator_surface(
         else {"indicator", "core:indicator", "dev:doraMetric"}
     )
 
-    if _is_valid_gid(goal_gid) and goal_anchor is not None and goal_anchor in _PINNED_ENTITY_ARMS:
+    if goal_anchor is not None and not _is_valid_anchor(goal_anchor):
+        return [], []
+    if _is_valid_gid(goal_gid) and goal_anchor is not None:
         goal_lookup_val = goal_lookup if isinstance(goal_lookup, str) and goal_lookup else goal_id
     elif goal_gid is not None:
         return [], []
@@ -3174,11 +3176,9 @@ def _cascade_children_step(
     raw_edges: list[dict[str, Any]] = []
 
     # 1. Operator-mediated incoming links: (child)-[:INPUT]->(op)-[:IMPL|NAND|hasPart|coherence]->(parent)
-    if (
-        _is_valid_gid(parent_gid)
-        and parent_anchor is not None
-        and parent_anchor in _PINNED_ENTITY_ARMS
-    ):
+    if parent_anchor is not None and not _is_valid_anchor(parent_anchor):
+        return []
+    if _is_valid_gid(parent_gid) and parent_anchor is not None:
         parent_lookup_val = parent_lookup if isinstance(parent_lookup, str) and parent_lookup else parent_id
     elif parent_gid is not None:
         return []

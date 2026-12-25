@@ -3009,9 +3009,11 @@ def test_ep_visibility_and_pin_helpers_reject_malformed_gids(sdk_factory) -> Non
             assert assemble_why_blocks(
                 proj, ["vis-q"], node_pins={"vis-q": bad_pin}
             ) == {}, bad_pin
+            outcome: dict[str, bool] = {}
             assert fetch_point_epistemic_state(
-                g, ["vis-q"], node_pins={"vis-q": bad_pin}
+                g, ["vis-q"], node_pins={"vis-q": bad_pin}, outcome=outcome
             ) == {}, bad_pin
+            assert outcome == {"executed": True, "failed": False}, (bad_pin, outcome)
             assert decision_participation_counts(
                 g, ["vis-q"], decision_pins={"vis-q": bad_pin}
             ) == {"vis-q": {"selected_count": 0, "option_count": 0}}, bad_pin
@@ -3039,11 +3041,64 @@ def test_ep_visibility_and_pin_helpers_reject_malformed_gids(sdk_factory) -> Non
             latest_readings,
         )
         from tortoise.sense_making import (
+            _cascade_children_step,
+            _collect_indicator_surface,
             _collect_related_decisions,
             _fetch_parent_contexts,
             _query_indexed_anchor,
+            _resolve_indexed_anchor_node,
+            _safe_registry,
             _supplement_reading_fallbacks,
         )
+
+        _write(
+            sdk,
+            "CREATE (pi:Object {id:'pop-ind', name:'Pop Ind', objectKind:'core:indicator', "
+            "  definitionChangedAt:'2026-12-10T00:00:00Z', status:'live'}), "
+            "(pm:Event {id:'pop-m', eventKind:'measurement', name:'Pop Reading', "
+            "  value:9.0, unit:'ms', startedAt:'2026-12-20T00:00:00Z', status:'live'}), "
+            "(pc:Object {id:'pop-child', name:'Pop Child', objectKind:'dev:epic', status:'live'}), "
+            "(pp:Object {id:'pop-parent', name:'Pop Parent', objectKind:'core:goal', status:'live'}) "
+            "CREATE (pm)-[:aboutObject]->(pi), (pc)-[:addresses]->(pp)",
+        )
+        pop_ind_gid = int(
+            g.ro_query("MATCH (o:Object {id:'pop-ind'}) RETURN id(o)").result_set[0][0]
+        )
+        pop_child_gid = int(
+            g.ro_query("MATCH (o:Object {id:'pop-child'}) RETURN id(o)").result_set[0][0]
+        )
+        # Positive controls ensure invalid/coercion checks below genuinely fail closed.
+        assert [
+            r.value
+            for r in latest_readings(
+                sdk, "pop-ind", indicator_anchor=("Object", "id"), indicator_gid=pop_ind_gid
+            )
+        ] == [9.0]
+        assert (
+            definition_boundary(
+                sdk, "pop-ind", indicator_anchor=("Object", "id"), indicator_gid=pop_ind_gid
+            )
+            == "2026-12-10T00:00:00Z"
+        )
+        assert "pop-m" in _supplement_reading_fallbacks(
+            g, "pop-ind", ["pop-m"],
+            indicator_anchor=("Object", "id"), indicator_gid=pop_ind_gid,
+        )
+        assert any(
+            p.get("id") == "pop-parent"
+            for p in _fetch_parent_contexts(
+                sdk, g, "pop-child", root_anchor=("Object", "id"), root_gid=pop_child_gid
+            )
+        )
+
+        # String/float forms of a real populated gid must fail closed (no int() coercion).
+        for coerced_gid in (str(pop_ind_gid), pop_ind_gid + 0.5):
+            assert latest_readings(
+                sdk, "pop-ind", indicator_anchor=("Object", "id"), indicator_gid=coerced_gid
+            ) == [], coerced_gid
+            assert definition_boundary(
+                sdk, "pop-ind", indicator_anchor=("Object", "id"), indicator_gid=coerced_gid
+            ) is BOUNDARY_UNREADABLE, coerced_gid
 
         vis_gid = int(
             g.ro_query("MATCH (q:Point {id:'vis-q'}) RETURN id(q)").result_set[0][0]
@@ -3054,39 +3109,51 @@ def test_ep_visibility_and_pin_helpers_reject_malformed_gids(sdk_factory) -> Non
                 resolved=("Point", "id"), node_gid=bad_gid,
             ) == [], bad_gid
             assert _supplement_reading_fallbacks(
-                g, "vis-q", ["vis-q"],
-                indicator_anchor=("Point", "id"), indicator_gid=bad_gid,
+                g, "pop-ind", ["pop-m"],
+                indicator_anchor=("Object", "id"), indicator_gid=bad_gid,
             ) == {}, bad_gid
             assert _fetch_parent_contexts(
-                sdk, g, "vis-q", root_anchor=("Point", "id"), root_gid=bad_gid,
+                sdk, g, "pop-child", root_anchor=("Object", "id"), root_gid=bad_gid,
             ) == [], bad_gid
             assert latest_readings(
-                sdk, "vis-q", indicator_anchor=("Point", "id"), indicator_gid=bad_gid,
+                sdk, "pop-ind", indicator_anchor=("Object", "id"), indicator_gid=bad_gid,
             ) == [], bad_gid
             assert definition_boundary(
-                sdk, "vis-q", indicator_anchor=("Point", "id"), indicator_gid=bad_gid,
+                sdk, "pop-ind", indicator_anchor=("Object", "id"), indicator_gid=bad_gid,
             ) is BOUNDARY_UNREADABLE, bad_gid
 
-        # Invalid/unhashable anchors fail closed with or without gid.
+        # Invalid/unhashable anchors fail closed with or without gid on populated nodes.
         for bad_anchor in (("Source", "eventId"), (["Object"], "id")):
+            assert _resolve_indexed_anchor_node(g, "pop-ind", anchor=bad_anchor) is None
             for cand_gid in (None, vis_gid):
                 assert _query_indexed_anchor(
                     g, "n", "nid", "vis-q", ["RETURN n.id"],
                     resolved=bad_anchor, node_gid=cand_gid,
                 ) == [], (bad_anchor, cand_gid)
+            for cand_gid in (None, pop_ind_gid):
                 assert _supplement_reading_fallbacks(
-                    g, "vis-q", ["vis-q"],
+                    g, "pop-ind", ["pop-m"],
                     indicator_anchor=bad_anchor, indicator_gid=cand_gid,
                 ) == {}, (bad_anchor, cand_gid)
-                assert _fetch_parent_contexts(
-                    sdk, g, "vis-q", root_anchor=bad_anchor, root_gid=cand_gid,
-                ) == [], (bad_anchor, cand_gid)
                 assert latest_readings(
-                    sdk, "vis-q", indicator_anchor=bad_anchor, indicator_gid=cand_gid,
+                    sdk, "pop-ind", indicator_anchor=bad_anchor, indicator_gid=cand_gid,
                 ) == [], (bad_anchor, cand_gid)
                 assert definition_boundary(
-                    sdk, "vis-q", indicator_anchor=bad_anchor, indicator_gid=cand_gid,
+                    sdk, "pop-ind", indicator_anchor=bad_anchor, indicator_gid=cand_gid,
                 ) is BOUNDARY_UNREADABLE, (bad_anchor, cand_gid)
+                assert _collect_indicator_surface(
+                    sdk, g, "pop-parent", registry=_safe_registry(),
+                    goal_anchor=bad_anchor, goal_gid=cand_gid,
+                ) == ([], []), (bad_anchor, cand_gid)
+                assert _cascade_children_step(
+                    g, "pop-parent",
+                    structural_out={"addresses"}, structural_in={"addresses"},
+                    registry=_safe_registry(), parent_anchor=bad_anchor, parent_gid=cand_gid,
+                ) == [], (bad_anchor, cand_gid)
+            for cand_gid in (None, pop_child_gid):
+                assert _fetch_parent_contexts(
+                    sdk, g, "pop-child", root_anchor=bad_anchor, root_gid=cand_gid,
+                ) == [], (bad_anchor, cand_gid)
 
         _write(
             sdk,
@@ -3166,6 +3233,97 @@ def test_unpinned_why_block_prefers_url_only_node_over_eligible_id_collider(
         )
         blocks3 = assemble_why_blocks(sdk._get_proj(), [w])
         assert blocks3[w]["ep"]["confidence_mean"] > 0.7, blocks3[w]["ep"]
+
+        # Unhinted multi-label Point:Object URL-only wins over earlier pure Point by min URL rank.
+        h = "https://ex.test/why-multilabel-min-rank"
+        _write(
+            sdk,
+            "CREATE (p:Point {url:$h, content:'Earlier Point', status:'live', "
+            "  ep_alpha:1.0, ep_beta:9.0, posterior_alpha:1.0, posterior_beta:9.0, "
+            "  confidence:0.1})",
+            {"h": h},
+        )
+        _write(
+            sdk,
+            "CREATE (hyb:Point:Object {url:$h, name:'Later Hybrid', status:'live', "
+            "  ep_alpha:9.0, ep_beta:1.0, posterior_alpha:9.0, posterior_beta:1.0, "
+            "  confidence:0.9})",
+            {"h": h},
+        )
+        g = sdk._get_proj().g
+        p_gid = int(g.ro_query("MATCH (p:Point {url:$h}) WHERE NOT p:Object RETURN id(p)", {"h": h}).result_set[0][0])
+        hyb_gid = int(g.ro_query("MATCH (o:Point:Object {url:$h}) RETURN id(o)", {"h": h}).result_set[0][0])
+        assert p_gid < hyb_gid
+        blocks_h = assemble_why_blocks(sdk._get_proj(), [h])
+        assert blocks_h[h]["ep"]["confidence_mean"] > 0.7, blocks_h[h]["ep"]
+
+        # Hinted second label on hybrid Point:Object still admits the hybrid over a later pure Object.
+        h2 = "https://ex.test/why-multilabel-second-hint"
+        _write(
+            sdk,
+            "CREATE (hyb2:Point:Object {url:$h2, name:'Earlier Hybrid', status:'live', "
+            "  ep_alpha:9.0, ep_beta:1.0, posterior_alpha:9.0, posterior_beta:1.0, "
+            "  confidence:0.9})",
+            {"h2": h2},
+        )
+        _write(
+            sdk,
+            "CREATE (o2:Object {url:$h2, name:'Later Object', status:'live', "
+            "  ep_alpha:1.0, ep_beta:9.0, posterior_alpha:1.0, posterior_beta:9.0, "
+            "  confidence:0.1})",
+            {"h2": h2},
+        )
+        blocks_h2 = assemble_why_blocks(sdk._get_proj(), [h2], labels_by_id={h2: "Object"})
+        assert blocks_h2[h2]["ep"]["confidence_mean"] > 0.7, blocks_h2[h2]["ep"]
+    finally:
+        sdk.close()
+
+
+def test_explicit_url_pins_enforce_canonical_visibility(sdk_factory) -> None:
+    """Explicit URL pins must still enforce visibility against the node's
+    canonical identity rather than admitting the alias alone."""
+    from tortoise.ep_visibility import claims_with_hidden_incident_edges
+    from tortoise.search_engine import fetch_point_epistemic_state
+    from tortoise.why import assemble_why_blocks
+
+    sdk = sdk_factory()
+    try:
+        alias = "alias-vis-url"
+        _write(
+            sdk,
+            "CREATE (p:Point {id:'other-canon-id', url:$u, content:'Hidden Canon', "
+            "  status:'live', ep_alpha:9.0, ep_beta:1.0, "
+            "  posterior_alpha:9.0, posterior_beta:1.0, confidence:0.9})",
+            {"u": alias},
+        )
+        proj = sdk._get_proj()
+        g = proj.g
+        gid = int(
+            g.ro_query("MATCH (p:Point {url:$u}) RETURN id(p)", {"u": alias}).result_set[0][0]
+        )
+        pins = {alias: (("Point", "url"), gid)}
+        assert assemble_why_blocks(
+            proj, [alias], visible_ids={alias}, node_pins=pins
+        ) == {}
+        assert fetch_point_epistemic_state(
+            g, [alias], visible_ids={alias}, node_pins=pins
+        ) == {}
+        assert claims_with_hidden_incident_edges(
+            g, [alias], frozenset({alias}), node_pins=pins
+        ) == {alias}
+
+        vis_both = {alias, "other-canon-id"}
+        blocks_ok = assemble_why_blocks(
+            proj, [alias], visible_ids=vis_both, node_pins=pins
+        )
+        assert alias in blocks_ok and blocks_ok[alias]["ep"]["confidence_mean"] > 0.7
+        state_ok = fetch_point_epistemic_state(
+            g, [alias], visible_ids=vis_both, node_pins=pins
+        )
+        assert alias in state_ok
+        assert claims_with_hidden_incident_edges(
+            g, [alias], frozenset(vis_both), node_pins=pins
+        ) == set()
     finally:
         sdk.close()
 

@@ -9289,6 +9289,37 @@ def fetch_point_epistemic_state(
         else:
             unpinned_ids = list(point_ids)
 
+        if pinned_by_arm and vis is not None:
+            filtered_pinned: dict[tuple[str, str], list[dict[str, object]]] = {}
+            for (label, prop), pairs in pinned_by_arm.items():
+                crows = graph.ro_query(
+                    "UNWIND $pairs AS pair "
+                    f"MATCH (n:{label} {{{prop}: pair.lookup}}) "
+                    "WHERE id(n) = pair.gid AND n:Point "
+                    "  AND coalesce(n.is_operator, false) = false AND n.op_type IS NULL "
+                    "  AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
+                    "  AND (pair.pid = pair.lookup OR CASE "
+                    "    WHEN coalesce(n.id, '') <> '' THEN n.id "
+                    "    WHEN coalesce(n.eventId, '') <> '' THEN n.eventId "
+                    "    ELSE n.url END = pair.pid) "
+                    "RETURN pair.pid, CASE WHEN coalesce(n.id, '') <> '' THEN n.id "
+                    "  WHEN coalesce(n.eventId, '') <> '' THEN n.eventId "
+                    "  ELSE n.url END AS canon_id",
+                    params={"pairs": pairs},
+                    timeout=_DECORATION_TIMEOUT_MS,
+                ).result_set
+                admitted_pids = {
+                    str(r[0])
+                    for r in crows
+                    if r and r[0] and is_id_visible(
+                        str(r[1]) if len(r) > 1 and r[1] else str(r[0]), vis
+                    )
+                }
+                kept = [p for p in pairs if str(p["pid"]) in admitted_pids]
+                if kept:
+                    filtered_pinned[(label, prop)] = kept
+            pinned_by_arm = filtered_pinned
+
         all_rows: list = []
         if pinned_by_arm:
             pinned_columns = (

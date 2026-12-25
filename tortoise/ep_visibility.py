@@ -1156,14 +1156,23 @@ def claims_with_hidden_incident_edges(
                 "  WHEN coalesce(n.id, '') <> '' THEN n.id "
                 "  WHEN coalesce(n.eventId, '') <> '' THEN n.eventId "
                 "  ELSE n.url END = pair.pid) "
-                "RETURN pair.pid",
+                "RETURN pair.pid, CASE WHEN coalesce(n.id, '') <> '' THEN n.id "
+                "WHEN coalesce(n.eventId, '') <> '' THEN n.eventId "
+                "ELSE n.url END AS canon_id",
                 {"pairs": pairs},
             )
         except Exception as e:
             logger.debug("ep_visibility pin probe failed (%s.%s): %s", label, prop, e)
             hidden.update(str(p["pid"]) for p in pairs)
             continue
-        matched = {row[0] for row in _prows if row and row[0]}
+        matched: set[str] = set()
+        for row in _prows:
+            if not row or not row[0]:
+                continue
+            pid_val = str(row[0])
+            canon_val = str(row[1]) if len(row) > 1 and row[1] else pid_val
+            if is_id_visible(canon_val, visible_ids):
+                matched.add(pid_val)
         for p in pairs:
             if str(p["pid"]) not in matched:
                 hidden.add(str(p["pid"]))

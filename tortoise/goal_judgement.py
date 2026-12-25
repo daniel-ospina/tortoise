@@ -1476,7 +1476,9 @@ def _resolve_indicator_node(
     """
     if not indicator_id:
         return None
-    if indicator_anchor is not None and indicator_anchor in ENTITY_ANCHOR_ARMS:
+    if indicator_anchor is not None:
+        if not _is_valid_anchor(indicator_anchor):
+            return None
         ordered_arms: tuple[tuple[str, str], ...] = (indicator_anchor,)
     else:
         restricted = bool(indicator_label) and indicator_label in _INDICATOR_ANCHOR_LABELS

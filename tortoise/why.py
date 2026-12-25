@@ -1558,8 +1558,14 @@ def assemble_why_blocks(
                                 continue
                             _alabel = _hl
                         else:
-                            _alabel = next(
-                                (lbl for lbl in EPISTEMIC_LABELS if lbl in _lbls), _label
+                            _eligible = [lbl for lbl in EPISTEMIC_LABELS if lbl in _lbls]
+                            _alabel = (
+                                min(
+                                    _eligible,
+                                    key=lambda lbl: _url_rank.get(lbl, len(ENTITY_ANCHOR_ARMS)),
+                                )
+                                if _eligible
+                                else _label
                             )
                         _rank_key = (_url_rank.get(_alabel, len(ENTITY_ANCHOR_ARMS)), _gid)
                         _prev = _collisions.get(_pid)
@@ -1582,8 +1588,14 @@ def assemble_why_blocks(
             ) -> None:
                 for (_plabel, _pprop), _pairs in _buckets.items():
                     try:
+                        _pin_cypher = (
+                            _for_pin(_EP_PINNED_CYPHER, _plabel, _pprop)
+                            + ", CASE WHEN coalesce(n.id, '') <> '' THEN n.id "
+                            "WHEN coalesce(n.eventId, '') <> '' THEN n.eventId "
+                            "ELSE n.url END AS __canon_id"
+                        )
                         _rows = _g_query(
-                            _for_pin(_EP_PINNED_CYPHER, _plabel, _pprop),
+                            _pin_cypher,
                             params={"pairs": _pairs},
                         ).result_set
                     except Exception as e:  # noqa: BLE001, RUF100 — per pinned bucket
@@ -1591,19 +1603,28 @@ def assemble_why_blocks(
                             "W4 pinned ep probe failed for %s.%s: %s", _plabel, _pprop, e
                         )
                         continue
-                    _found = {r[0] for r in _rows if r and r[0]}
+                    _admitted: list = []
+                    for _row in _rows or ():
+                        if not _row or not _row[0]:
+                            continue
+                        if vis is not None:
+                            _canon = str(_row[17]) if len(_row) > 17 and _row[17] else str(_row[0])
+                            if not is_id_visible(_canon, vis):
+                                continue
+                        _admitted.append(_row[:17])
+                    _found = {r[0] for r in _admitted}
                     if not _found:
                         continue
                     resolved_pins.setdefault((_plabel, _pprop), []).extend(
                         p for p in _pairs if p["pid"] in _found
                     )
-                    for _row in _rows:
-                        if _row and _row[0] and len(_row) > 16 and _row[16]:
+                    for _row in _admitted:
+                        if len(_row) > 16 and _row[16]:
                             _lbls = set(_row[16])
                             _pin_gates[str(_row[0])] = next(
                                 (lbl for lbl in EPISTEMIC_LABELS if lbl in _lbls), _plabel
                             )
-                    ep_rows.extend(_rows)
+                    ep_rows.extend(_admitted)
 
             _probe_pins(pinned_buckets)
             if unresolved and labels_by_id:
