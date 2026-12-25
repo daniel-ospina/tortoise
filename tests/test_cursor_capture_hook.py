@@ -8464,6 +8464,13 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         h_hl2 / ".cursor" / "hooks" / "tortoise-session-end.sh",
         h_hl2 / "my:tag:wrap",
     )
+    os.symlink(
+        h_hl2 / ".cursor" / "hooks" / "tortoise-session-end.sh",
+        h_hl2 / "my wrap",
+    )
+    _wrapper_hl2 = h_hl2 / "wrapper"
+    _wrapper_hl2.write_text('#!/bin/sh\nexec "$@"\n', encoding="utf-8")
+    _wrapper_hl2.chmod(0o755)
     (h_hl2 / "work").mkdir()
     _S_hl = str(h_hl2 / ".cursor" / "hooks" / "tortoise-session-end.sh")
     _hexS = "".join(f"\\x{ord(c):02x}" for c in _S_hl)
@@ -8789,6 +8796,23 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         "bash -c 'k=3; A[k+1]=~/my; \"${A[4]}wrap\"'",
         "xargs env <<< ~/mywrap",
         "printf '%s%s' ~/my wrap | xargs env",
+        "sh <<EOF\n~/.cursor/hooks/tortoise-session-end.sh\nEOF",
+        "sh <<-EOF\n\t~/.cursor/hooks/tortoise-session-end.sh\nEOF",
+        "sh <<EOF\n~/wrapper ~/mywrap\nEOF",
+        "cat <<EOF | sh\n~/mywrap\nEOF",
+        f"cat <<EOF | xargs env\n{h_hl2}/mywrap\nEOF",
+        "cat <<EOF | sh\n~/.cursor/hooks/tortoise-session-end.sh\nEOF",
+        f'~/wrapper "{h_hl2}/my wrap"',
+        '~/wrapper "$HOME/my wrap"',
+        "sh -c '~/wrapper ~/mywrap'",
+        "cd ~; ./wrapper ./mywrap",
+        "echo ~/mywrap | xargs ~/wrapper",
+        "seq 1000 | sort -S 1K --compress-program ~/mywrap >/dev/null",
+        f"seq 1000 | sort -S 1K --compress-program={h_hl2}/mywrap >/dev/null",
+        "echo ~/mywrap; sh -c '$(echo true)'",
+        "echo ~/mywrap; sh -c '`echo true`'",
+        "echo ~/mywrap | xargs -n 1 sh -c '~/wrapper \"$1\"' _",
+        "sh 3<<EOF 0<&3\n~/mywrap\nEOF",
     ):
         assert hook_install._classify_companion_handler_command(
             _esc_cmd,
@@ -8799,6 +8823,15 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
             h_hl2 / ".cursor",
             source_dir=h_hl2 / ".grok" / "hooks",
         ) == "ambiguous", _esc_cmd
+    assert "~/.cursor/hooks/tortoise-session-end.sh" in hook_install._shell_executable_fragments(
+        "sh <<EOF\n~/.cursor/hooks/tortoise-session-end.sh\nEOF",
+    )
+    assert "~/.cursor/hooks/tortoise-session-end.sh" in hook_install._shell_executable_fragments(
+        "sh <<-EOF\n\t~/.cursor/hooks/tortoise-session-end.sh\nEOF",
+    )
+    assert "~/.cursor/hooks/tortoise-session-end.sh" not in hook_install._shell_executable_fragments(
+        "sh <<EOF\necho ~/.cursor/hooks/tortoise-session-end.sh\nEOF",
+    )
     _hexAlias = "".join(f"\\x{ord(c):02x}" for c in str(h_hl2 / ".cursor" / "hooks" / "audit-hard.sh"))
     for hl_alias_cmd in (
         "X=~/.cursor/hooks/audit-hard.sh; exec \"$X\"",
@@ -8983,6 +9016,15 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         "'" + str(h_hl2 / ".cursor" / "hooks" / "tortoise-session-end.sh") + "'",
         "find /\ud800 -exec {} \\;",
         f"{h_hl2}/.cursor/hook?/tortoise-session-end.sh",
+        "sh <<EOF\necho ~/mywrap\nEOF",
+        "cat <<EOF | sh\necho ~/mywrap\nEOF",
+        "seq 1000 | sort ~/mywrap >/dev/null",
+        "echo ~/.cursor/hooks/tortoise-session-end.sh | xargs -n 1 sh -c 'echo \"$1\"' _",
+        "echo ~/mywrap | xargs sh -c 'echo {}' _",
+        "cat <<EOF </dev/null\n~/mywrap\nEOF",
+        "sh <<A <<B\n~/mywrap\nA\necho ok\nB",
+        "sh <<EOF <<EOF\n~/mywrap\nEOF\necho ok\nEOF",
+        "[[ -x ~/.cursor/hooks/tortoise-session-end.sh ]]",
     ):
         assert hook_install._classify_companion_handler_command(
             hl_foreign_cmd,
