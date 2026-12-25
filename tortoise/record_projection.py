@@ -5648,24 +5648,29 @@ def _session_allow_new_sql(
     """
     from tortoise.source_identity import session_edit_identity
 
-    undated_suffix = hashlib.sha256(b"").hexdigest()
-
-    def _matches_binding_digest(alias: str) -> str:
-        return (
-            f"({alias}.digest = %s OR (length({alias}.digest) = 129 "
-            f"AND substr({alias}.digest, 65, 1) = ':' "
-            f"AND substr({alias}.digest, 1, 65) || '{undated_suffix}' = %s))"
+    identity = session_edit_identity(record)
+    # Only an anonymous undated retry can match the alias of a stored
+    # identified delivery. For every other digest the OR would force a scan
+    # of the entire graph instead of probing the digest index (#17162).
+    binding_match = "b.digest = %s"
+    binding_params = (digest,)
+    if digest == identity.undated_alias:
+        undated_suffix = hashlib.sha256(b"").hexdigest()
+        binding_match = (
+            "(b.digest = %s OR (length(b.digest) = 129 "
+            "AND substr(b.digest, 65, 1) = ':' "
+            f"AND substr(b.digest, 1, 65) || '{undated_suffix}' = %s))"
         )
+        binding_params = (digest, digest)
 
     numbered = isinstance(position, int)
     if not numbered:
-        identity = session_edit_identity(record)
         sql = (
             "NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
             "WHERE b.org_id = %s AND b.graph_id = %s AND "
-            + _matches_binding_digest("b") + ")"
+            + binding_match + ")"
         )
-        params: list[Any] = [org_id, graph_id, digest, digest]
+        params: list[Any] = [org_id, graph_id, *binding_params]
         # The partial index `idx_journal_event_session_lifecycle` is on
         # LEAKPROOF columns only and is predicated on the literal event-type
         # pair, so the query must spell that literal IN list itself (a bound
@@ -5720,7 +5725,6 @@ def _session_allow_new_sql(
                            org_id, graph_id))
         return _SqlExpr(sql, tuple(params))
 
-    identity = session_edit_identity(record)
     payload = journal_payload(record)
     instant = identity.instant
     event_type = record.get("type")
@@ -5817,9 +5821,9 @@ def _session_allow_new_sql(
         add(
             "NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
             "WHERE b.org_id = %s AND b.graph_id = %s AND "
-            + _matches_binding_digest("b") + " "
+            + binding_match + " "
             "AND b.edit_key <> %s)",
-            org_id, graph_id, digest, digest, f"seq:{position}",
+            org_id, graph_id, *binding_params, f"seq:{position}",
         )
     else:
         # Anonymous undated re-capture keeps positional identity (#7951),
@@ -5830,7 +5834,7 @@ def _session_allow_new_sql(
         add(
             "NOT EXISTS (SELECT 1 FROM public.session_delivery_binding b "
             "WHERE b.org_id = %s AND b.graph_id = %s AND "
-            + _matches_binding_digest("b") + " "
+            + binding_match + " "
             "AND b.edit_key <> %s "
             "AND EXISTS (SELECT 1 FROM public.session_delivery_binding u "
             "WHERE u.org_id = %s AND u.graph_id = %s AND u.session_id = %s "
@@ -5838,7 +5842,7 @@ def _session_allow_new_sql(
             "AND NOT EXISTS (SELECT 1 FROM public.session_delivery_binding c "
             "WHERE c.org_id = %s AND c.graph_id = %s AND c.digest = u.digest "
             "AND c.seq IS NOT NULL AND c.applied)))",
-            org_id, graph_id, digest, digest, f"seq:{position}",
+            org_id, graph_id, *binding_params, f"seq:{position}",
             org_id, graph_id, session_id, org_id, graph_id,
         )
         add(
