@@ -14825,6 +14825,16 @@ def _has_dynamic_shell_script_ref(
                 for _fd_k, (_op_k, _tgt_k) in _fd_map_af.items():
                     if _op_k in ("<", "<>", "<<<", "<<", "<<-"):
                         _persist_fd_af[_fd_k] = _tgt_k
+                    elif _op_k == "<&":
+                        if _tgt_k == "-":
+                            _persist_fd_af.pop(_fd_k, None)
+                        elif _tgt_k.isdigit() and int(_tgt_k) in _persist_fd_af:
+                            # `exec 0<&3` / `exec 3<&0` carries the persisted feed.
+                            _persist_fd_af[_fd_k] = _persist_fd_af[int(_tgt_k)]
+                        else:
+                            _persist_fd_af.pop(_fd_k, None)
+                    else:
+                        _persist_fd_af.pop(_fd_k, None)
             _idx_af = _advance_shell_exec_index(_seg_af, 0)
             if _idx_af >= len(_seg_af):
                 if _sep_af == "|":
