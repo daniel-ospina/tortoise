@@ -1267,8 +1267,7 @@ def _merge_capture_hooks(data: dict, *, script_name: str, event: str,
                          container: str = "hooks",
                          cursor_contract: bool = False,
                          rearm_disabled_hook: bool = True,
-                         windows_command: str | None = None,
-                         exact_command: str | None = None) -> dict:
+                         windows_command: str | None = None) -> dict:
     """Shared merge for a HOME-scoped harness's capture registration.
 
     ONE implementation for Codex, Cursor and Antigravity: only ``flat``, the
@@ -1352,8 +1351,7 @@ def _merge_capture_hooks(data: dict, *, script_name: str, event: str,
     registered: list[dict] = []
     for entry in entries:
         registered.extend(hook_install._entry_command_dicts(
-            entry, script_name, hooks_dir, root_path, flat=flat,
-            exact_command=exact_command))
+            entry, script_name, hooks_dir, root_path, flat=flat))
     if not registered and script_name == "volunteer-turn.sh":
         harness_arg = command.split()[-1] if command.split() else ""
         for entry in entries:
@@ -1527,6 +1525,11 @@ def _install_home_scoped(harness: str, home: Path, *,
     comp_hardlinked = False
     comp_wrong_case_name: str | None = None
     if companion_root is not None and comp_path is not None and layout.companion is not None:
+        overlap = hook_install._companion_overlap_refusal(
+            layout, root, companion_root, home=home,
+        )
+        if overlap:
+            return InstallResult(harness, error=f"Refusing: {overlap}")
         comp_state, comp_detail = hook_install._companion_path_state(companion_root, comp_path)
         if comp_state == "symlink":
             return InstallResult(harness, error=(
@@ -1554,6 +1557,23 @@ def _install_home_scoped(harness: str, home: Path, *,
             non_regular = _refuse_non_regular(comp_path)
             if non_regular:
                 return InstallResult(harness, error=non_regular)
+            try:
+                comp_st = os.lstat(comp_path)
+            except OSError as e:
+                return InstallResult(harness, error=(
+                    f"Refusing: cannot inspect {comp_path} "
+                    f"({e.__class__.__name__}: {e})."))
+            if stat.S_ISREG(comp_st.st_mode) and comp_st.st_nlink > 1:
+                sib_aliases = hook_install._companion_discoverable_hardlink_aliases(
+                    comp_path, comp_st,
+                )
+                if sib_aliases:
+                    return InstallResult(harness, error=(
+                        f"Refusing: {comp_path} shares a hard-link inode with "
+                        f"discoverable Grok hook file(s) {', '.join(sib_aliases)} — "
+                        f"rewriting {comp_path.name} would leave those alias(es) "
+                        "active; unlink or remove them manually, then re-run."))
+                comp_hardlinked = True
         comp_data, comp_refusal, _comp_kind = hook_install._load_grok_settings(comp_path)
         if comp_refusal:
             return InstallResult(harness, error=f"Refusing: {comp_refusal}")
@@ -1566,12 +1586,19 @@ def _install_home_scoped(harness: str, home: Path, *,
             return InstallResult(harness, error=(
                 f"Refusing: {comp_path} {grok_refusal} — refusing to touch "
                 "it. Fix it manually."))
+        if (
+            comp_wrong_case_name is not None
+            and hook_install._companion_has_foreign_handlers(
+                layout, comp_data, root, comp_path,
+            )
+        ):
+            return InstallResult(harness, error=(
+                f"Refusing: {comp_path.parent / comp_wrong_case_name} uses "
+                "non-canonical filename casing and holds handlers Tortoise did "
+                f"not write — renaming it to {comp_path.name!r} would make "
+                "them discoverable by Grok Build. Move the foreign entries to "
+                "a separate file, then re-run."))
         comp_before = json.dumps(comp_data, sort_keys=True, allow_nan=False)
-        comp_hardlinked = (
-            comp_path.is_file()
-            and not comp_path.is_symlink()
-            and comp_path.stat().st_nlink > 1
-        )
         skip_missing = frozenset(
             spec.name for spec in layout.scripts if spec not in active_specs
         )
@@ -1594,6 +1621,8 @@ def _install_home_scoped(harness: str, home: Path, *,
     # Validate companion-root ledger BEFORE `_preflight_writable` calls mkdir,
     # so a bad/unwritable ledger refuses with zero directories created.
     record_default_root: Path | None = None
+    ledger_needs_record = False
+    ledger_wrote = False
     should_record_companion = (
         layout.companion is not None
         and companion_root is not None
@@ -1605,7 +1634,7 @@ def _install_home_scoped(harness: str, home: Path, *,
         with contextlib.suppress(OSError, RuntimeError):
             default_home = default_home.resolve(strict=True)
         record_default_root = default_home / layout.companion.root_home_default
-        record_err = hook_install._preflight_record_companion_root(
+        ledger_needs_record, record_err = hook_install._preflight_record_companion_root(
             home,
             companion_root,
             record_default_root,
@@ -1618,7 +1647,7 @@ def _install_home_scoped(harness: str, home: Path, *,
         if unwritable:
             return InstallResult(harness, error=f"Refusing: {unwritable}")
         if should_record_companion and companion_root is not None:
-            record_err = hook_install._record_companion_root(
+            ledger_wrote, record_err = hook_install._record_companion_root(
                 home,
                 companion_root,
                 record_default_root,
@@ -1628,6 +1657,18 @@ def _install_home_scoped(harness: str, home: Path, *,
 
     actions: list[str] = []
     changed = False
+    if dry_run and ledger_needs_record and companion_root is not None:
+        actions.append(
+            f"[dry-run] would record companion root {companion_root} in "
+            f"{home / hook_install.COMPANION_ROOTS_RELPATH}"
+        )
+        changed = True
+    elif ledger_wrote and companion_root is not None:
+        actions.append(
+            f"recorded companion root {companion_root} in "
+            f"{home / hook_install.COMPANION_ROOTS_RELPATH}"
+        )
+        changed = True
     for _spec, name, payload, _primary in payloads:
         changed = _install_script(
             hooks_dir / name, payload, dry_run=dry_run,
@@ -4658,8 +4699,7 @@ CONSENT_GATED_SEAMS: frozenset[str] = frozenset({"claude", "codex", "cursor",
 
 def _remove_capture_registration(data: dict, *, script_name: str, event: str,
                                  root: Path, hooks_dir: str,
-                                 flat: bool, container: str = "hooks",
-                                 exact_command: str | None = None) -> bool:
+                                 flat: bool, container: str = "hooks") -> bool:
     """Remove ONLY our handler(s) for ``script_name`` from ``event``.
 
     The merge-inverse of :func:`_merge_capture_hooks` (and, for Claude, of
@@ -4707,8 +4747,7 @@ def _remove_capture_registration(data: dict, *, script_name: str, event: str,
     removed = False
     for entry in entries:
         ours = hook_install._entry_command_dicts(
-            entry, script_name, hooks_dir, root, flat=flat,
-            exact_command=exact_command)
+            entry, script_name, hooks_dir, root, flat=flat)
         if not ours:
             kept.append(entry)
             continue
@@ -5016,6 +5055,11 @@ def _remove_layout_seam(harness: str, root: Path, *,
              ).append(candidate_root)
         seen_comp_entries: set[tuple[int, int, str]] = set()
         for companion_root in (*non_symlink_roots, *symlink_roots):
+            overlap = hook_install._companion_overlap_refusal(
+                layout, root, companion_root, home=home,
+            )
+            if overlap:
+                return InstallResult(harness, error=f"Refusing: {overlap}")
             comp_path = layout.companion.registration_path(companion_root)
             comp_state, comp_detail = hook_install._companion_path_state(
                 companion_root, comp_path,
@@ -5063,6 +5107,14 @@ def _remove_layout_seam(harness: str, root: Path, *,
             non_regular = _refuse_non_regular(comp_path)
             if non_regular:
                 return InstallResult(harness, error=non_regular)
+            sib_aliases = hook_install._companion_discoverable_hardlink_aliases(comp_path)
+            if sib_aliases:
+                return InstallResult(harness, error=(
+                    f"Refusing: {comp_path} shares a hard-link inode with "
+                    f"discoverable Grok hook file(s) {', '.join(sib_aliases)} — "
+                    f"removing {comp_path.name} would leave those alias(es) active "
+                    "pointing at deleted scripts; unlink or remove them manually, "
+                    "then re-run."))
             disc_state, disc_detail = hook_install._companion_dir_discoverability(
                 comp_path, file_present=True,
             )
@@ -5269,7 +5321,11 @@ def _remove_layout_seam(harness: str, root: Path, *,
             changed = True
 
     if not dry_run and home is not None and layout.companion is not None:
-        hook_install._prune_recorded_companion_roots(home, layout.companion)
+        hook_install._prune_recorded_companion_roots(
+            home,
+            layout.companion,
+            only_prune=frozenset(str(r) for r in candidate_roots),
+        )
 
     return InstallResult(harness, changed=changed, actions=tuple(actions),
                          changed_artifacts=tuple(removed_names))

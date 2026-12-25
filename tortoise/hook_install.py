@@ -62,7 +62,6 @@ from __future__ import annotations
 
 import contextlib
 import errno
-import fnmatch
 import hashlib
 import json
 import math
@@ -72,7 +71,9 @@ import shlex
 import shutil
 import stat
 import tempfile
+import threading
 import unicodedata
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -2927,6 +2928,9 @@ def grok_home(home: Path) -> Path:
 
 
 COMPANION_ROOTS_RELPATH = Path(".tortoise") / "grok-companion-roots.json"
+COMPANION_ROOTS_LOCK_RELPATH = Path(".tortoise") / ".grok-companion-roots.lock"
+_COMPANION_LEDGER_LOCKS_GUARD = threading.Lock()
+_COMPANION_LEDGER_LOCKS: dict[Path, threading.RLock] = {}
 
 
 def _real_home_for_companion_root(layout: HarnessLayout, root: Path) -> Path | None:
@@ -3131,26 +3135,71 @@ def _companion_dir_discoverability(
     return "wrong_case", actual
 
 
-def _companion_symlink(companion_root: Path, reg_path: Path) -> Path | None:
-    """First non-firmlink symlink component on the path to ``companion_root`` or ``reg_path``.
+def _is_grok_discoverable_json_name(name: str) -> bool:
+    """Match upstream ``xai_grok_config::is_direct_hook_json_name``."""
+    return (
+        name.endswith(".json")
+        and len(name) > 5
+        and not name.startswith(".")
+        and not name.endswith(("~", ".swp", ".swo"))
+    )
 
-    Mirrors upstream ``xai-grok-config/src/global_hook_sources.rs``
-    (``path_has_symlink_component``), walking every existing component from
-    ``/`` downward and skipping only macOS system firmlinks.
+
+def _companion_discoverable_hardlink_aliases(
+    comp_path: Path,
+    st: os.stat_result | None = None,
+) -> list[str]:
+    """Sorted sibling ``*.json`` names sharing ``comp_path``'s inode.
+
+    External hard-links (outside ``comp_path.parent``) are repairable by
+    rewriting ``comp_path`` atomically; same-directory discoverable aliases
+    would remain active in Grok Build after rewrite or removal.
     """
-    state, detail = _companion_path_state(companion_root, reg_path)
-    if state == "symlink" and isinstance(detail, Path):
-        return detail
-    return None
+    if st is None:
+        try:
+            st = os.lstat(comp_path)
+        except OSError:
+            return []
+    if not stat.S_ISREG(st.st_mode) or st.st_nlink <= 1:
+        return []
+    try:
+        entries = os.listdir(comp_path.parent)
+    except OSError:
+        return []
+    fs_ci = _is_case_insensitive_fs(comp_path)
+    self_folded = (
+        unicodedata.normalize("NFD", comp_path.name).casefold()
+        if fs_ci
+        else None
+    )
+    aliases: list[str] = []
+    for name in entries:
+        if name == comp_path.name:
+            continue
+        if (
+            self_folded is not None
+            and unicodedata.normalize("NFD", name).casefold() == self_folded
+        ):
+            continue
+        if not _is_grok_discoverable_json_name(name):
+            continue
+        try:
+            sib_st = os.lstat(comp_path.parent / name)
+        except OSError:
+            continue
+        if (
+            stat.S_ISREG(sib_st.st_mode)
+            and (sib_st.st_dev, sib_st.st_ino) == (st.st_dev, st.st_ino)
+        ):
+            aliases.append(name)
+    return sorted(aliases)
 
 
-def _read_recorded_companion_roots(home: Path) -> tuple[list[Path], str | None]:
-    """Read previously recorded custom companion roots from ``home/.tortoise``.
+def _resolve_companion_ledger_dir(home: Path) -> tuple[Path | None, str | None]:
+    """Resolve ``home/.tortoise`` without creating it, following a dir symlink.
 
-    Resolves ``home`` itself (so a symlinked ``$HOME`` works just as it does in
-    :func:`grok_home`), then walks ``.tortoise/grok-companion-roots.json`` via
-    ``os.lstat`` so symlinks and permission errors below ``home`` fail closed
-    rather than trusting an attacker-redirected ledger.
+    ``os.lstat`` ensures non-directory ``.tortoise`` files and symlink loops
+    fail closed before any read, lock, record, or prune touches the ledger.
     """
     base = Path(home)
     with contextlib.suppress(OSError, RuntimeError):
@@ -3160,19 +3209,102 @@ def _read_recorded_companion_roots(home: Path) -> tuple[list[Path], str | None]:
         st = os.lstat(state_dir)
     except OSError as e:
         if e.errno == errno.ENOENT:
-            return [], None
+            return state_dir, None
         if e.errno == errno.ELOOP:
-            return [], f"{state_dir} is a symlink loop"
-        return [], f"cannot inspect {state_dir} ({e.__class__.__name__}: {e})"
+            return None, f"{state_dir} is a symlink loop"
+        return None, f"cannot inspect {state_dir} ({e.__class__.__name__}: {e})"
     if stat.S_ISLNK(st.st_mode):
         # `.tortoise` is ordinary state users may symlink into a dotfiles repo;
-        # only the ledger FILE itself must not be a symlink or non-regular.
+        # only the ledger and lock FILES themselves must be regular non-symlinks.
         try:
-            state_dir = state_dir.resolve(strict=True)
+            resolved = state_dir.resolve(strict=True)
         except (OSError, RuntimeError) as e:
-            return [], f"cannot inspect {state_dir} ({e.__class__.__name__}: {e})"
-    elif not stat.S_ISDIR(st.st_mode):
-        return [], f"{state_dir} is not a directory"
+            return None, f"cannot inspect {state_dir} ({e.__class__.__name__}: {e})"
+        if not resolved.is_dir():
+            return None, f"{state_dir} is not a directory"
+        return resolved, None
+    if not stat.S_ISDIR(st.st_mode):
+        return None, f"{state_dir} is not a directory"
+    return state_dir, None
+
+
+def _get_companion_ledger_thread_lock(state_dir: Path) -> threading.RLock:
+    with _COMPANION_LEDGER_LOCKS_GUARD:
+        lock = _COMPANION_LEDGER_LOCKS.get(state_dir)
+        if lock is None:
+            lock = threading.RLock()
+            _COMPANION_LEDGER_LOCKS[state_dir] = lock
+        return lock
+
+
+@contextlib.contextmanager
+def _companion_ledger_lock(state_dir: Path) -> Iterator[None]:
+    """Serialize ledger read-modify-write across threads and processes.
+
+    Mirrors ``tortoise/credential_store.py``: an in-process ``RLock`` plus a
+    persistent sidecar lockfile opened with ``O_NOFOLLOW`` and locked via
+    ``fcntl.flock`` (or ``msvcrt.locking`` on Windows). Never unlinks the file.
+    """
+    lock_path = state_dir / COMPANION_ROOTS_LOCK_RELPATH.name
+    thread_lock = _get_companion_ledger_thread_lock(state_dir)
+    with thread_lock:
+        flags = os.O_RDWR | os.O_CREAT
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
+        else:
+            try:
+                pre_st = os.lstat(lock_path)
+            except OSError as e:
+                if e.errno != errno.ENOENT:
+                    raise
+            else:
+                if not stat.S_ISREG(pre_st.st_mode):
+                    raise OSError(
+                        errno.EINVAL,
+                        f"{lock_path} is not a regular file",
+                    )
+        fd = os.open(lock_path, flags, 0o600)
+        locked = False
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise OSError(
+                    errno.EINVAL,
+                    f"{lock_path} is not a regular file",
+                )
+            with contextlib.suppress(OSError):
+                os.fchmod(fd, 0o600)
+            if os.name == "nt":
+                import msvcrt
+
+                if st.st_size == 0:
+                    os.write(fd, b"\0")
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            locked = True
+            yield
+        finally:
+            if locked:
+                with contextlib.suppress(OSError):
+                    if os.name == "nt":
+                        import msvcrt
+
+                        os.lseek(fd, 0, os.SEEK_SET)
+                        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                    else:
+                        import fcntl
+
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+
+
+def _read_recorded_companion_roots_in_dir(
+    state_dir: Path,
+) -> tuple[list[Path], str | None]:
     ledger = state_dir / COMPANION_ROOTS_RELPATH.name
     try:
         st = os.lstat(ledger)
@@ -3196,6 +3328,7 @@ def _read_recorded_companion_roots(home: Path) -> tuple[list[Path], str | None]:
         if (
             not isinstance(entry, str)
             or not entry
+            or "\x00" in entry
             or entry != entry.strip()
             or entry.startswith("~")
             or not Path(entry).is_absolute()
@@ -3204,6 +3337,20 @@ def _read_recorded_companion_roots(home: Path) -> tuple[list[Path], str | None]:
             return [], f"{ledger} contains an invalid companion root entry"
         out.append(Path(entry))
     return out, None
+
+
+def _read_recorded_companion_roots(home: Path) -> tuple[list[Path], str | None]:
+    """Read previously recorded custom companion roots from ``home/.tortoise``.
+
+    Resolves ``home`` itself (so a symlinked ``$HOME`` works just as it does in
+    :func:`grok_home`), then walks ``.tortoise/grok-companion-roots.json`` via
+    ``os.lstat`` so symlinks, non-regular files, and embedded NUL bytes fail
+    closed rather than trusting a redirected or corrupt ledger.
+    """
+    state_dir, err = _resolve_companion_ledger_dir(home)
+    if err is not None or state_dir is None:
+        return [], err
+    return _read_recorded_companion_roots_in_dir(state_dir)
 
 
 def _same_dir_path(a: Path, b: Path) -> bool:
@@ -3241,82 +3388,249 @@ def _preflight_record_companion_root(
     home: Path,
     companion_root: Path,
     default_root: Path | None,
-) -> str | None:
-    """Write-free check that a non-default companion root can be recorded."""
+) -> tuple[bool, str | None]:
+    """Write-free check returning ``(needs_record, error)`` for a custom root."""
     if _is_same_non_symlink_default_root(companion_root, default_root):
-        return None
-    existing, err = _read_recorded_companion_roots(home)
+        return False, None
+    state_dir, err = _resolve_companion_ledger_dir(home)
+    if err is not None or state_dir is None:
+        return False, f"{err} — repair it (valid JSON) or delete it, then re-run"
+    lock_path = state_dir / COMPANION_ROOTS_LOCK_RELPATH.name
+    try:
+        lock_st = os.lstat(lock_path)
+    except OSError as e:
+        if e.errno not in (errno.ENOENT, errno.ENOTDIR):
+            return False, (
+                f"cannot inspect {lock_path} ({e.__class__.__name__}: {e})"
+            )
+    else:
+        if not stat.S_ISREG(lock_st.st_mode):
+            return False, (
+                f"{lock_path} is not a regular file — refusing to trust "
+                "companion root lock"
+            )
+    existing, err = _read_recorded_companion_roots_in_dir(state_dir)
     if err is not None:
-        return f"{err} — repair it (valid JSON) or delete it, then re-run"
+        return False, f"{err} — repair it (valid JSON) or delete it, then re-run"
     want = str(companion_root)
     if want in [str(p) for p in existing]:
-        return None
-    ledger = Path(home) / COMPANION_ROOTS_RELPATH
+        return False, None
+    ledger = state_dir / COMPANION_ROOTS_RELPATH.name
     dir_err = _preflight_dir_probe(ledger)
     if dir_err is not None:
-        return (
+        return False, (
             f"cannot record companion root {companion_root} in {ledger} "
             f"({dir_err})"
         )
-    return None
+    return True, None
 
 
 def _record_companion_root(
     home: Path,
     companion_root: Path,
     default_root: Path | None,
-) -> str | None:
-    """Record a non-default companion root for future removals.
+) -> tuple[bool, str | None]:
+    """Record a non-default companion root atomically; return ``(wrote, error)``.
 
-    Returns an error string when the root cannot be recorded (an unreadable or
-    unwritable ledger) so a caller can refuse BEFORE writing a companion file
-    that a later removal could not find.
+    Serialized by :func:`_companion_ledger_lock` across threads and processes
+    so concurrent installs with distinct custom ``$GROK_HOME`` roots never lose
+    each other's entry.
     """
     if _is_same_non_symlink_default_root(companion_root, default_root):
-        return None
-    existing, err = _read_recorded_companion_roots(home)
-    if err is not None:
-        return f"{err} — repair it (valid JSON) or delete it, then re-run"
-    want = str(companion_root)
-    existing_strs = [str(p) for p in existing]
-    if want in existing_strs:
-        return None
-    ledger = Path(home) / COMPANION_ROOTS_RELPATH
+        return False, None
+    state_dir, err = _resolve_companion_ledger_dir(home)
+    if err is not None or state_dir is None:
+        return False, f"{err} — repair it (valid JSON) or delete it, then re-run"
+    ledger = state_dir / COMPANION_ROOTS_RELPATH.name
     try:
-        ledger.parent.mkdir(parents=True, exist_ok=True)
-        payload = json.dumps({"roots": [*existing_strs, want]}, indent=2) + "\n"
-        _atomic_write_text(ledger, payload, mode=0o644)
+        state_dir.mkdir(parents=True, exist_ok=True)
+        with _companion_ledger_lock(state_dir):
+            existing, read_err = _read_recorded_companion_roots_in_dir(state_dir)
+            if read_err is not None:
+                return False, (
+                    f"{read_err} — repair it (valid JSON) or delete it, then re-run"
+                )
+            want = str(companion_root)
+            existing_strs = [str(p) for p in existing]
+            if want in existing_strs:
+                return False, None
+            payload = json.dumps({"roots": [*existing_strs, want]}, indent=2) + "\n"
+            _atomic_write_text(ledger, payload, mode=0o644)
+            return True, None
     except OSError as e:
-        return (
+        return False, (
             f"cannot record companion root {companion_root} in {ledger} "
             f"({e.__class__.__name__}: {e})"
         )
-    return None
 
 
 def _prune_recorded_companion_roots(
     home: Path,
     companion: CompanionHookTarget,
+    *,
+    only_prune: frozenset[str] | None = None,
 ) -> None:
-    """Drop recorded custom roots whose companion file is gone; unlink ledger when empty."""
-    existing, err = _read_recorded_companion_roots(home)
-    if err is not None or not existing:
+    """Drop absent recorded custom roots under lock; unlink ledger when empty."""
+    state_dir, err = _resolve_companion_ledger_dir(home)
+    if err is not None or state_dir is None:
         return
-    keep: list[str] = []
-    for root in existing:
-        state, _detail = _companion_path_state(root, companion.registration_path(root))
-        if state not in ("absent", "non_dir_ancestor"):
-            keep.append(str(root))
-    if len(keep) == len(existing):
-        return
-    ledger = Path(home) / COMPANION_ROOTS_RELPATH
+    ledger = state_dir / COMPANION_ROOTS_RELPATH.name
     try:
-        if not keep:
-            ledger.unlink(missing_ok=True)
-        else:
-            _atomic_write_text(ledger, json.dumps({"roots": keep}, indent=2) + "\n", mode=0o644)
+        os.lstat(ledger)
     except OSError:
         return
+    try:
+        with _companion_ledger_lock(state_dir):
+            existing, read_err = _read_recorded_companion_roots_in_dir(state_dir)
+            if read_err is not None or not existing:
+                return
+            keep: list[str] = []
+            for root in existing:
+                root_str = str(root)
+                if only_prune is not None and root_str not in only_prune:
+                    keep.append(root_str)
+                    continue
+                state, _detail = _companion_path_state(
+                    root, companion.registration_path(root),
+                )
+                if state not in ("absent", "non_dir_ancestor"):
+                    keep.append(root_str)
+            if len(keep) == len(existing):
+                return
+            if not keep:
+                ledger.unlink(missing_ok=True)
+            else:
+                _atomic_write_text(
+                    ledger, json.dumps({"roots": keep}, indent=2) + "\n", mode=0o644,
+                )
+    except OSError:
+        return
+
+
+def _companion_overlap_refusal(
+    layout: HarnessLayout,
+    root: Path,
+    companion_root: Path,
+    *,
+    home: Path | None = None,
+) -> str:
+    """Refusal when the companion target overlaps a primary or state file path.
+
+    Setting ``$GROK_HOME`` to ``$HOME/.cursor/hooks.json`` (or a Tortoise state
+    file) passes ancestor-only preflight when the file does not yet exist,
+    then ``mkdir`` turns the file path into a directory before the primary write
+    fails with ``IsADirectoryError``.
+    """
+    companion = layout.companion
+    if companion is None:
+        return ""
+    comp_raw = companion.registration_path(companion_root)
+    fs_ci = _is_case_insensitive_fs(comp_raw)
+
+    def _variants(path: Path) -> list[Path]:
+        norm = Path(os.path.normpath(str(path)))
+        out = [norm]
+        try:
+            resolved = path.resolve(strict=False)
+        except (OSError, RuntimeError):
+            resolved = None
+        if resolved is not None and resolved != norm:
+            out.append(resolved)
+        if fs_ci:
+            folded = [
+                Path(unicodedata.normalize("NFD", str(p)).casefold())
+                for p in out
+            ]
+            out.extend(folded)
+        return out
+
+    protected: list[Path] = []
+    settings_path = layout.settings_path(root)
+    if settings_path is not None:
+        protected.append(settings_path)
+    hooks_root = layout.hooks_root(root)
+    for spec in layout.scripts:
+        protected.append(hooks_root / spec.name)
+        if spec.windows_name:
+            protected.append(hooks_root / spec.windows_name)
+    if home is not None:
+        home_p = Path(home)
+        protected.append(home_p / ".tortoise" / "settings.json")
+        protected.append(home_p / COMPANION_ROOTS_RELPATH)
+        protected.append(home_p / COMPANION_ROOTS_LOCK_RELPATH)
+
+    comp_norm = Path(os.path.normpath(str(comp_raw)))
+    comp_variants = _variants(comp_raw)
+    for target in protected:
+        target_norm = Path(os.path.normpath(str(target)))
+        for cv in comp_variants:
+            for tv in _variants(target):
+                if cv == tv or tv in cv.parents or cv in tv.parents:
+                    return (
+                        f"$GROK_HOME resolves the Grok companion file to {comp_norm}, "
+                        f"which overlaps {target_norm} — set $GROK_HOME to a "
+                        "directory that holds no Tortoise settings, state, or "
+                        "hook-script path"
+                    )
+    return ""
+
+
+def _companion_has_foreign_handlers(
+    layout: HarnessLayout,
+    data: dict,
+    root: Path,
+    comp_path: Path,
+) -> bool:
+    """True when the companion document holds a handler Tortoise did not write."""
+    companion = layout.companion
+    if companion is None or not isinstance(data, dict):
+        return False
+    if "hooks" not in data or data["hooks"] is None:
+        return False
+    hooks = data["hooks"]
+    if not isinstance(hooks, dict):
+        return True
+    specs: list[tuple[HookScriptSpec, str]] = []
+    for spec in layout.scripts:
+        if not companion.event_aliases_for(spec.event):
+            continue
+        try:
+            specs.append((spec, _companion_spec_command(layout, spec, root)))
+        except ValueError:
+            return True
+    for ev_key, entries in hooks.items():
+        if not isinstance(entries, list):
+            return True
+        for entry in entries:
+            if not isinstance(entry, dict):
+                return True
+            children = entry.get("hooks")
+            if not isinstance(children, list):
+                return True
+            for child in children:
+                if not isinstance(child, dict) or child.get("type") != "command":
+                    return True
+                child_env = (
+                    child.get("env") if isinstance(child.get("env"), dict) else None
+                )
+                ours = False
+                for spec, expected in specs:
+                    if ev_key not in companion.event_aliases_for(spec.event):
+                        continue
+                    if _classify_companion_handler_command(
+                        child.get("command"),
+                        expected,
+                        spec,
+                        layout,
+                        root,
+                        handler_env=child_env,
+                        source_dir=comp_path.parent,
+                    ) == "exclusive":
+                        ours = True
+                        break
+                if not ours:
+                    return True
+    return False
 
 
 def _companion_spec_command(
@@ -3605,6 +3919,103 @@ def _split_unescaped_slash(body: str) -> tuple[str, str]:
     return body, ""
 
 
+def _shell_modifier_pattern_regex(
+    raw: str,
+    *,
+    anchored: bool = True,
+) -> tuple[re.Pattern[str] | None, bool]:
+    """Compile a POSIX parameter-expansion pattern, honoring shell quoting.
+
+    A quoted or backslash-escaped metacharacter is literal: ``${HOOK%%"*"}``
+    strips a trailing ``*`` rather than matching every suffix. Returns
+    ``(compiled, has_glob)``; ``compiled`` is ``None`` when the pattern cannot
+    be modeled cleanly (for example, unclosed quotes) so the caller fails closed.
+    """
+    out: list[str] = ["^" if anchored else ""]
+    has_glob = False
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(raw)
+    while i < n:
+        ch = raw[i]
+        if in_single:
+            if ch == "'":
+                in_single = False
+            else:
+                out.append(re.escape(ch))
+            i += 1
+            continue
+        if in_double:
+            if ch == "\\" and i + 1 < n and raw[i + 1] in '$`"\\\n':
+                if raw[i + 1] != "\n":
+                    out.append(re.escape(raw[i + 1]))
+                i += 2
+                continue
+            if ch == '"':
+                in_double = False
+            else:
+                out.append(re.escape(ch))
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            if raw[i + 1] != "\n":
+                out.append(re.escape(raw[i + 1]))
+            i += 2
+            continue
+        if ch == "'":
+            in_single = True
+            i += 1
+            continue
+        if ch == '"':
+            in_double = True
+            i += 1
+            continue
+        if ch == "*":
+            has_glob = True
+            out.append(".*")
+            i += 1
+            continue
+        if ch == "?":
+            has_glob = True
+            out.append(".")
+            i += 1
+            continue
+        if ch == "[":
+            j = i + 1
+            if j < n and raw[j] in "!^":
+                j += 1
+            if j < n and raw[j] == "]":
+                j += 1
+            while j < n and raw[j] != "]":
+                j += 1
+            if j >= n:
+                out.append(re.escape(ch))
+                i += 1
+                continue
+            body = raw[i + 1:j]
+            if body.startswith("!"):
+                body = "^" + body[1:]
+            if not body:
+                out.append(re.escape(ch))
+                i += 1
+                continue
+            has_glob = True
+            out.append("[" + body.replace("\\", "\\\\") + "]")
+            i = j + 1
+            continue
+        out.append(re.escape(ch))
+        i += 1
+    if in_single or in_double:
+        return None, has_glob
+    if anchored:
+        out.append("$")
+    try:
+        return re.compile("".join(out), re.DOTALL), has_glob
+    except re.error:
+        return None, has_glob
+
+
 def _unquote_shell_word(word: str) -> str:
     """Remove simple POSIX shell quoting from a parameter modifier operand."""
     out: list[str] = []
@@ -3703,6 +4114,8 @@ def _eval_shell_int(expr: str, effective_env: dict[str, str]) -> int:
         if not expect_val:
             raise ValueError("unexpected token")
         if tok.isdigit():
+            if len(tok) > 1 and tok.startswith("0"):
+                raise ValueError("octal integer literal not supported")
             total += sign * int(tok)
         else:
             raw_v = effective_env.get(tok, "0").strip()
@@ -3813,29 +4226,32 @@ def _expand_grok_shell_env(
                         emit = raw_ref
                     else:
                         op = mod[:2] if mod.startswith(("%%", "##")) else mod[0]
-                        pat = _unquote_shell_word(_sub(mod[len(op):]))
-                        if op == "%":
+                        pat_raw = _sub(mod[len(op):])
+                        pat_re, _pat_glob = _shell_modifier_pattern_regex(pat_raw)
+                        if pat_re is None:
+                            emit = raw_ref
+                        elif op == "%":
                             emit = val
                             for idx in range(len(val), -1, -1):
-                                if fnmatch.fnmatchcase(val[idx:], pat):
+                                if pat_re.fullmatch(val[idx:]) is not None:
                                     emit = val[:idx]
                                     break
                         elif op == "%%":
                             emit = val
                             for idx in range(0, len(val) + 1):
-                                if fnmatch.fnmatchcase(val[idx:], pat):
+                                if pat_re.fullmatch(val[idx:]) is not None:
                                     emit = val[:idx]
                                     break
                         elif op == "#":
                             emit = val
                             for idx in range(0, len(val) + 1):
-                                if fnmatch.fnmatchcase(val[:idx], pat):
+                                if pat_re.fullmatch(val[:idx]) is not None:
                                     emit = val[idx:]
                                     break
                         else:
                             emit = val
                             for idx in range(len(val), -1, -1):
-                                if fnmatch.fnmatchcase(val[:idx], pat):
+                                if pat_re.fullmatch(val[:idx]) is not None:
                                     emit = val[idx:]
                                     break
                 elif mod.startswith("/"):
@@ -3847,47 +4263,54 @@ def _expand_grok_shell_env(
                         anchor_suffix = not replace_all and mod.startswith("/%")
                         body = mod[2:] if (replace_all or anchor_prefix or anchor_suffix) else mod[1:]
                         pat_raw, rep_raw = _split_unescaped_slash(body)
-                        pat = _unquote_shell_word(_sub(pat_raw))
+                        pat_sub = _sub(pat_raw)
+                        pat = _unquote_shell_word(pat_sub)
                         rep = _unquote_shell_word(_sub(rep_raw))
-                        if not pat:
-                            emit = val
+                        pat_re, pat_glob = _shell_modifier_pattern_regex(
+                            pat_sub, anchored=False,
+                        )
+                        if pat_re is None:
+                            emit = raw_ref
+                        elif not pat_glob:
+                            if not pat:
+                                emit = val
+                            elif anchor_prefix:
+                                emit = (rep + val[len(pat):]) if val.startswith(pat) else val
+                            elif anchor_suffix:
+                                emit = (val[:-len(pat)] + rep) if val.endswith(pat) else val
+                            else:
+                                emit = (
+                                    val.replace(pat, rep)
+                                    if replace_all
+                                    else val.replace(pat, rep, 1)
+                                )
                         elif anchor_prefix:
                             if len(val) > 4096:
                                 emit = raw_ref
-                            elif not any(g in pat for g in "*?["):
-                                emit = (rep + val[len(pat):]) if val.startswith(pat) else val
                             else:
                                 emit = val
                                 for idx in range(len(val), -1, -1):
-                                    if fnmatch.fnmatchcase(val[:idx], pat):
+                                    if pat_re.fullmatch(val[:idx]) is not None:
                                         emit = rep + val[idx:]
                                         break
                         elif anchor_suffix:
                             if len(val) > 4096:
                                 emit = raw_ref
-                            elif not any(g in pat for g in "*?["):
-                                emit = (val[:-len(pat)] + rep) if val.endswith(pat) else val
                             else:
                                 emit = val
                                 for idx in range(0, len(val) + 1):
-                                    if fnmatch.fnmatchcase(val[idx:], pat):
+                                    if pat_re.fullmatch(val[idx:]) is not None:
                                         emit = val[:idx] + rep
                                         break
-                        elif any(g in pat for g in "*?["):
+                        else:
                             try:
-                                emit = _shell_glob_to_regex(pat).sub(
+                                emit = pat_re.sub(
                                     lambda _m, _rep=rep: _rep,
                                     val,
                                     count=0 if replace_all else 1,
                                 )
                             except re.error:
                                 emit = raw_ref
-                        else:
-                            emit = (
-                                val.replace(pat, rep)
-                                if replace_all
-                                else val.replace(pat, rep, 1)
-                            )
                 elif mod in (",,", ",", "^^", "^"):
                     if not is_set:
                         emit = ""
@@ -3998,6 +4421,78 @@ def _expand_grok_handler_env(
             if cand != load_cmd and cand not in extras:
                 extras.append(cand)
     return load_cmd, extras, runtime_env
+
+
+_SHELL_ASSIGN_RE = re.compile(r"(?:^|[;&|\n\s])[A-Za-z_][A-Za-z0-9_]*=")
+_SHELL_CD_EVAL_RE = re.compile(r"(?:^|[;&|\n\s])(?:cd|eval)(?:\s|$)")
+_SHELL_SPECIAL_PARAM_RE = re.compile(r"\$(?:[0-9@*#?!$-]|\{[0-9@*#?!$-])")
+
+
+def _has_dynamic_shell_script_ref(
+    command: str,
+    runtime_cmds: list[str],
+    runtime_env: dict[str, str],
+    spec: HookScriptSpec,
+    target_parents: set[str],
+    target_parent_inode: tuple[int, int] | None,
+    *,
+    handler_env: dict[str, str] | None = None,
+    fs_case_insensitive: bool = False,
+) -> bool:
+    """Sound over-approximation for shell-local/dynamic script invocations.
+
+    Returns ``True`` (forcing ``"ambiguous"``) when the script stem appears in
+    the command or handler ``env`` alongside shell assignments, command
+    substitution, ``cd``/``eval``, positional/special parameters, a fragment
+    still holding ``$`` alongside our script stem, or a bare script name with
+    our hooks directory on ``PATH``.
+    """
+    stem = Path(spec.name).stem
+    needle = stem.casefold() if fs_case_insensitive else stem
+    haystacks = [command, *runtime_cmds]
+    if isinstance(handler_env, dict):
+        haystacks.extend(v for v in handler_env.values() if isinstance(v, str))
+    hay = "\n".join(haystacks)
+    if fs_case_insensitive:
+        hay = hay.casefold()
+    if needle not in hay:
+        return False
+    if (
+        _SHELL_ASSIGN_RE.search(command)
+        or "$(" in command
+        or "`" in command
+        or _SHELL_CD_EVAL_RE.search(command)
+        or _SHELL_SPECIAL_PARAM_RE.search(command)
+    ):
+        return True
+    want_spec = spec.name.casefold() if fs_case_insensitive else spec.name
+    if "PATH" in runtime_env:
+        raw_path = runtime_env["PATH"]
+    elif isinstance(handler_env, dict) and isinstance(handler_env.get("PATH"), str):
+        raw_path = handler_env["PATH"]
+    else:
+        raw_path = os.environ.get("PATH", "")
+    path_entries = [p for p in raw_path.split(os.pathsep) if p]
+    for cand_cmd in runtime_cmds:
+        for frag in _shell_split_fragments(cand_cmd):
+            frag_cmp = frag.casefold() if fs_case_insensitive else frag
+            if "$" in frag and needle in frag_cmp:
+                return True
+            if (
+                "/" not in frag
+                and frag_cmp == want_spec
+                and any(
+                    _parent_matches_hooks_dir(
+                        p,
+                        target_parents,
+                        target_parent_inode,
+                        fs_case_insensitive=fs_case_insensitive,
+                    )
+                    for p in path_entries
+                )
+            ):
+                return True
+    return False
 
 
 def _has_unresolved_script_modifier_ref(
@@ -4399,9 +4894,21 @@ def _classify_companion_handler_command(
         unescaped = re.sub(r"\\(.)", r"\1", cand_cmd)
         if pattern.search(cand_cmd) or pattern.search(unescaped):
             return "ambiguous"
+    runtime_cmds = extra_cmds if extra_cmds else [load_cmd]
+    if _has_dynamic_shell_script_ref(
+        command,
+        runtime_cmds,
+        runtime_env,
+        spec,
+        target_parents,
+        target_parent_inode,
+        handler_env=handler_env,
+        fs_case_insensitive=fs_case_insensitive,
+    ):
+        return "ambiguous"
     if _has_unresolved_script_modifier_ref(
         command,
-        extra_cmds if extra_cmds else [load_cmd],
+        runtime_cmds,
         runtime_env,
         spec,
         target_parents,
@@ -4452,7 +4959,6 @@ def _entry_command_dicts(entry: object, script_name: str | None = None,
                          hooks_dir: str | None = None,
                          root: str | os.PathLike[str] | None = None,
                          *, flat: bool = False,
-                         exact_command: str | None = None,
                          ) -> list[dict]:
     """EVERY child command dict in ``entry`` that invokes our script.
 
@@ -4483,9 +4989,8 @@ def _entry_command_dicts(entry: object, script_name: str | None = None,
         command = item.get("command")
         if not isinstance(command, str):
             return False
-        return script_name is None or (
-            (exact_command is not None and command == exact_command)
-            or _invokes_script(command, script_name, hooks_dir, root)
+        return script_name is None or _invokes_script(
+            command, script_name, hooks_dir, root
         )
 
     if flat:
@@ -4496,9 +5001,8 @@ def _entry_command_dicts(entry: object, script_name: str | None = None,
         command = entry.get("command")
         if not isinstance(command, str):
             return []
-        if script_name is not None and not (
-            (exact_command is not None and command == exact_command)
-            or _invokes_script(command, script_name, hooks_dir, root)
+        if script_name is not None and not _invokes_script(
+            command, script_name, hooks_dir, root
         ):
             return []
         return [entry]
@@ -5708,12 +6212,23 @@ def _companion_settings_findings(
     layout: HarnessLayout,
     root: Path,
     companion_root: Path,
+    *,
+    home: Path | None = None,
 ) -> list[Finding]:
     """Drift findings for ``layout.companion`` (e.g. ``$GROK_HOME/hooks/tortoise.json``)."""
     companion = layout.companion
     assert companion is not None
     comp_path = companion.registration_path(companion_root)
     findings: list[Finding] = []
+    overlap_home = (
+        home if home is not None else _real_home_for_companion_root(layout, root)
+    )
+    overlap = _companion_overlap_refusal(
+        layout, root, companion_root, home=overlap_home,
+    )
+    if overlap:
+        findings.append(Finding("not-a-regular-file", overlap, source="companion"))
+        return findings
     state, detail = _companion_path_state(companion_root, comp_path)
     if state == "symlink":
         findings.append(Finding(
@@ -5750,13 +6265,29 @@ def _companion_settings_findings(
         ))
         return findings
     if disc_state == "wrong_case":
-        findings.append(Finding(
-            "settings-case-mismatch",
-            f"{comp_path.parent / str(disc_detail)} uses non-canonical filename "
-            f"casing ({disc_detail!r}) — Grok Build discovery requires lowercase "
-            f"'.json'; run `tortoise hooks upgrade` to rename to {comp_path.name!r}",
-            source="companion",
-        ))
+        wrong_case_path = comp_path.parent / str(disc_detail)
+        wrong_data, wrong_err, _wrong_kind = _load_grok_settings(comp_path)
+        if wrong_err is None:
+            if _companion_has_foreign_handlers(
+                layout, wrong_data or {}, root, comp_path,
+            ):
+                findings.append(Finding(
+                    "settings-unreadable-entry",
+                    f"{wrong_case_path} uses non-canonical filename casing "
+                    f"({disc_detail!r}) and holds handlers Tortoise did not write — "
+                    f"renaming it to {comp_path.name!r} would make them discoverable "
+                    "by Grok Build; move the foreign entries to a separate file, "
+                    "then run `tortoise hooks upgrade`",
+                    source="companion",
+                ))
+            else:
+                findings.append(Finding(
+                    "settings-case-mismatch",
+                    f"{wrong_case_path} uses non-canonical filename "
+                    f"casing ({disc_detail!r}) — Grok Build discovery requires lowercase "
+                    f"'.json'; run `tortoise hooks upgrade` to rename to {comp_path.name!r}",
+                    source="companion",
+                ))
     if state == "present":
         try:
             st = os.lstat(comp_path)
@@ -5775,6 +6306,17 @@ def _companion_settings_findings(
             ))
             return findings
         if st.st_nlink > 1:
+            sib_aliases = _companion_discoverable_hardlink_aliases(comp_path, st)
+            if sib_aliases:
+                findings.append(Finding(
+                    "settings-unreadable-entry",
+                    f"{comp_path} shares a hard-link inode with discoverable Grok "
+                    f"hook file(s) {', '.join(sib_aliases)} — removing or rewriting "
+                    f"{comp_path.name} would leave those alias(es) active; unlink or "
+                    "remove them manually",
+                    source="companion",
+                ))
+                return findings
             findings.append(Finding(
                 "settings-hardlinked",
                 f"{comp_path} has hard-link aliases (st_nlink={st.st_nlink}) — "
@@ -6292,7 +6834,9 @@ def detect_install(root: str | os.PathLike[str], harness: str = "claude",
         findings.append(Finding("unreadable-settings", str(e), source="companion"))
         companion_root = None
     if companion_root is not None:
-        findings.extend(_companion_settings_findings(layout, root, companion_root))
+        findings.extend(
+            _companion_settings_findings(layout, root, companion_root, home=home)
+        )
     return findings
 
 
@@ -6885,6 +7429,15 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
     comp_hardlinked = False
     comp_wrong_case_name: str | None = None
     if companion_root is not None and comp_path is not None:
+        overlap_home = (
+            home if home is not None else _real_home_for_companion_root(layout, root)
+        )
+        overlap = _companion_overlap_refusal(
+            layout, root, companion_root, home=overlap_home,
+        )
+        if overlap:
+            result.refused = f"Refusing: {overlap}"
+            return result
         comp_state, comp_detail = _companion_path_state(companion_root, comp_path)
         if comp_state == "symlink":
             result.refused = (
@@ -6917,11 +7470,26 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
                     "remove it manually, then re-run"
                 )
                 return result
-            comp_hardlinked = (
-                comp_path.is_file()
-                and not comp_path.is_symlink()
-                and comp_path.stat().st_nlink > 1
-            )
+            try:
+                comp_st = os.lstat(comp_path)
+            except OSError as e:
+                result.refused = (
+                    f"Refusing: cannot inspect {comp_path} ({e.__class__.__name__}: {e})"
+                )
+                return result
+            if stat.S_ISREG(comp_st.st_mode) and comp_st.st_nlink > 1:
+                sib_aliases = _companion_discoverable_hardlink_aliases(
+                    comp_path, comp_st,
+                )
+                if sib_aliases:
+                    result.refused = (
+                        f"Refusing: {comp_path} shares a hard-link inode with "
+                        f"discoverable Grok hook file(s) {', '.join(sib_aliases)} — "
+                        f"rewriting {comp_path.name} would leave those alias(es) "
+                        "active; unlink or remove them manually, then re-run"
+                    )
+                    return result
+                comp_hardlinked = True
         comp_data, comp_error, _comp_err_kind = _load_grok_settings(comp_path)
         if comp_error is not None:
             result.refused = f"Refusing: {comp_error}"
@@ -6931,6 +7499,20 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
             result.refused = (
                 f"Refusing: {comp_path} {grok_refusal} — fix it manually, "
                 "then re-run"
+            )
+            return result
+        if (
+            comp_wrong_case_name is not None
+            and _companion_has_foreign_handlers(
+                layout, comp_data or {}, root, comp_path,
+            )
+        ):
+            result.refused = (
+                f"Refusing: {comp_path.parent / comp_wrong_case_name} uses "
+                "non-canonical filename casing and holds handlers Tortoise did "
+                f"not write — renaming it to {comp_path.name!r} would make "
+                "them discoverable by Grok Build. Move the foreign entries to "
+                "a separate file, then re-run"
             )
             return result
     # A malformed event value (e.g. SessionEnd holding an object instead of a
@@ -7065,11 +7647,6 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
             result.actions.append(
                 f"settings: rewrote {comp_path} atomically to break hard-link alias"
             )
-        if comp_wrong_case_name is not None:
-            result.actions.append(
-                f"settings: renamed {comp_path.parent / comp_wrong_case_name} → "
-                f"{comp_path} (Grok Build discovery requires lowercase '.json')"
-            )
         comp_changed = comp_changed or comp_hardlinked or comp_wrong_case_name is not None
 
     probe_targets = [item[1] for item in plan]
@@ -7085,6 +7662,7 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
 
     record_home: Path | None = None
     record_default_root: Path | None = None
+    ledger_needs_record = False
     should_record_companion = (
         layout.companion is not None
         and companion_root is not None
@@ -7101,7 +7679,7 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
             with contextlib.suppress(OSError, RuntimeError):
                 default_home = default_home.resolve(strict=True)
             record_default_root = default_home / layout.companion.root_home_default
-            record_err = _preflight_record_companion_root(
+            ledger_needs_record, record_err = _preflight_record_companion_root(
                 record_home,
                 companion_root,
                 record_default_root,
@@ -7123,7 +7701,17 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
         if settings_changed and settings_path is not None:
             result.actions.append(f"would merge settings into {settings_path}")
         if comp_changed and comp_path is not None:
+            if comp_wrong_case_name is not None:
+                result.actions.append(
+                    f"would rename {comp_path.parent / comp_wrong_case_name} → "
+                    f"{comp_path} (Grok Build discovery requires lowercase '.json')"
+                )
             result.actions.append(f"would merge Grok Build hooks into {comp_path}")
+        if ledger_needs_record and record_home is not None and companion_root is not None:
+            result.actions.append(
+                f"would record companion root {companion_root} in "
+                f"{record_home / COMPANION_ROOTS_RELPATH}"
+            )
         result.actions = [f"[dry-run] {a}" for a in result.actions]
         return result
 
@@ -7142,7 +7730,7 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
     # root could not be recorded would survive a later `record off` with
     # $GROK_HOME unset as a registration pointing at deleted scripts.
     if should_record_companion and record_home is not None and companion_root is not None:
-        record_err = _record_companion_root(
+        ledger_wrote, record_err = _record_companion_root(
             record_home,
             companion_root,
             record_default_root,
@@ -7152,6 +7740,11 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
                 f"Refusing: {record_err} — nothing was changed"
             )
             return result
+        if ledger_wrote:
+            result.actions.append(
+                f"recorded companion root {companion_root} in "
+                f"{record_home / COMPANION_ROOTS_RELPATH}"
+            )
 
     # ── perform the writes ──────────────────────────────────────────────
     try:
@@ -7196,6 +7789,10 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
             )
             if comp_wrong_case_name is not None:
                 os.rename(comp_path.parent / comp_wrong_case_name, comp_path)
+                result.actions.append(
+                    f"settings: renamed {comp_path.parent / comp_wrong_case_name} → "
+                    f"{comp_path} (Grok Build discovery requires lowercase '.json')"
+                )
             result.actions.append(f"wrote {comp_path}")
     except OSError as e:
         result.refused = (
