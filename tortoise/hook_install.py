@@ -8547,16 +8547,17 @@ def _resolve_fd_feed_target(
                 if fd_num in persist_map:
                     return _resolve_dev_fd_operand(persist_map[fd_num], persist_map)
                 return None
-            if tgt.isdigit():
-                src = int(tgt)
-                if src in persist_map:
+            if _is_ascii_digits(tgt):
+                src = _safe_int(tgt)
+                if src is not None and src in persist_map:
                     return persist_map[src]
-                if src in fd_map:
+                if src is not None and src in fd_map:
                     op2, tgt2 = fd_map[src]
                     if op2 in ("<", "<>", "<<<", "<<", "<<-"):
                         return _resolve_dev_fd_operand(tgt2, persist_map)
-                    if op2 == "<&" and tgt2.isdigit():
-                        return persist_map.get(int(tgt2))
+                    if op2 == "<&" and _is_ascii_digits(tgt2):
+                        src2 = _safe_int(tgt2)
+                        return persist_map.get(src2) if src2 is not None else None
                 return None
             if persist_map:
                 return "\n".join(dict.fromkeys(persist_map.values()))
@@ -8574,43 +8575,378 @@ _NON_STDIN_PIPE_PRODUCERS = frozenset({
 })
 
 
+def _fd_inherits_stdin(fd_map: dict[int, tuple[str, str]], fd: int) -> bool:
+    """True when descriptor ``fd`` reads from the command's inherited stdin."""
+    if fd == 0:
+        return 0 not in fd_map or fd_map[0] == ("<&", "0")
+    return fd_map.get(fd) == ("<&", "0")
+
+
+def _fd_inherits_stdout(fd_map: dict[int, tuple[str, str]]) -> bool:
+    """True when stdout still flows to the command's inherited stdout/pipe."""
+    return 1 not in fd_map or fd_map[1] == (">&", "1")
+
+
+def _parse_xargs_arg_files(
+    seg: list[str],
+    x_pos: int,
+) -> tuple[bool, list[str], int, str | None]:
+    """Parse ``xargs`` options from ``x_pos + 1`` including clustered short flags."""
+    saw_arg_file = False
+    arg_files: list[str] = []
+    repl_str: str | None = None
+    j = x_pos + 1
+    n = len(seg)
+    while j < n:
+        opt = seg[j]
+        if opt == "--":
+            j += 1
+            break
+        if opt in ("-a", "--arg-file") and j + 1 < n:
+            saw_arg_file = True
+            arg_files.append(seg[j + 1])
+            j += 2
+            continue
+        if opt.startswith("--arg-file="):
+            saw_arg_file = True
+            arg_files.append(opt.split("=", 1)[1])
+            j += 1
+            continue
+        if opt in ("-I", "-J") and j + 1 < n:
+            repl_str = seg[j + 1]
+            j += 2
+            continue
+        if opt.startswith("--replace="):
+            repl_str = opt.split("=", 1)[1] or "{}"
+            j += 1
+            continue
+        if opt == "--replace":
+            repl_str = "{}"
+            j += 1
+            continue
+        if opt in _XARGS_ONE_OPTS and j + 1 < n:
+            j += 2
+            continue
+        if opt.startswith("--"):
+            j += 1
+            continue
+        if opt.startswith("-") and opt != "-":
+            cluster = opt[1:]
+            ck = 0
+            consumed_next = False
+            while ck < len(cluster):
+                cch = cluster[ck]
+                if cch in ("a", "I", "J", "d", "E", "L", "n", "P", "s"):
+                    rest = cluster[ck + 1:]
+                    if rest:
+                        val = rest
+                    elif j + 1 < n:
+                        val = seg[j + 1]
+                        consumed_next = True
+                    else:
+                        val = ""
+                    if cch == "a":
+                        saw_arg_file = True
+                        arg_files.append(val)
+                    elif cch in ("I", "J"):
+                        repl_str = val
+                    break
+                if cch in ("i", "e", "l"):
+                    rest = cluster[ck + 1:]
+                    if cch == "i":
+                        repl_str = rest or "{}"
+                    break
+                ck += 1
+            j += 2 if consumed_next else 1
+            continue
+        break
+    return saw_arg_file, arg_files, j, repl_str
+
+
+def _xargs_reads_pipe_stdin(
+    seg: list[str],
+    x_pos: int,
+    fd_map: dict[int, tuple[str, str]],
+) -> bool:
+    """True when ``xargs`` reads its argument list from the incoming pipeline."""
+    saw_arg_file, arg_files, _cmd_j, _repl = _parse_xargs_arg_files(seg, x_pos)
+    if not saw_arg_file:
+        return _fd_inherits_stdin(fd_map, 0)
+    for af in arg_files:
+        cfd = _parse_fd_path(af)
+        if cfd is not None and _fd_inherits_stdin(fd_map, cfd):
+            return True
+    return False
+
+
+def _xargs_reads_any_live_input(
+    seg: list[str],
+    x_pos: int,
+    fd_map: dict[int, tuple[str, str]],
+) -> bool:
+    """True when ``xargs`` reads from a source not provably ``/dev/null`` or closed."""
+    dead_redirs = {("<", "/dev/null"), ("<>", "/dev/null"), ("<&", "-")}
+    saw_arg_file, arg_files, _cmd_j, _repl = _parse_xargs_arg_files(seg, x_pos)
+    if not saw_arg_file:
+        return fd_map.get(0) not in dead_redirs
+    for af in arg_files:
+        if af == "/dev/null":
+            continue
+        cfd = _parse_fd_path(af)
+        if cfd is not None and fd_map.get(cfd) in dead_redirs:
+            continue
+        return True
+    return False
+
+
+def _parse_cat_operands(p_seg: list[str], p_idx: int) -> tuple[list[int], bool, bool]:
+    """Return ``(read_fds, has_non_fd_file, has_non_null_file)`` for a ``cat`` stage."""
+    op_j = p_idx + 1
+    file_ops: list[str] = []
+    after_dd = False
+    while op_j < len(p_seg):
+        tok = p_seg[op_j]
+        if not after_dd and tok == "--":
+            after_dd = True
+            op_j += 1
+            continue
+        if not after_dd and tok.startswith("-") and tok != "-":
+            op_j += 1
+            continue
+        file_ops.append(tok)
+        op_j += 1
+    if not file_ops:
+        return [0], False, False
+    read_fds: list[int] = []
+    has_non_fd_file = False
+    has_non_null_file = False
+    for fop in file_ops:
+        if fop == "-":
+            read_fds.append(0)
+            continue
+        cfd = _parse_fd_path(fop)
+        if cfd is not None:
+            read_fds.append(cfd)
+            continue
+        has_non_fd_file = True
+        if fop != "/dev/null":
+            has_non_null_file = True
+    return read_fds, has_non_fd_file, has_non_null_file
+
+
+def _stage_stdin_pass_and_feeds(
+    p_seg: list[str],
+    p_fd_map: dict[int, tuple[str, str]],
+) -> tuple[bool, list[tuple[str, str]], bool, set[int]]:
+    """Return ``(reads_upstream, fwd_redirs, emits_own_args, inherited_fds)`` for a stage."""
+    p_idx = _advance_shell_exec_index(p_seg, 0)
+    p_base = os.path.basename(p_seg[p_idx]) if p_idx < len(p_seg) else ""
+    if p_base in _NON_STDIN_PIPE_PRODUCERS:
+        emits_own = p_base not in ("true", "false", ":", "sleep")
+        return False, [], emits_own, set()
+    if p_base == "cat":
+        read_fds, has_non_fd_file, has_non_null_file = _parse_cat_operands(p_seg, p_idx)
+        inherited_fds: set[int] = set()
+        for cfd in read_fds:
+            if cfd not in p_fd_map:
+                inherited_fds.add(cfd)
+            elif p_fd_map[cfd][0] == "<&" and _is_ascii_digits(p_fd_map[cfd][1]):
+                sfd = _safe_int(p_fd_map[cfd][1])
+                if sfd is not None:
+                    inherited_fds.add(sfd)
+        reads_upstream = any(_fd_inherits_stdin(p_fd_map, cfd) for cfd in read_fds)
+        fwd_redirs = [
+            p_fd_map[cfd]
+            for cfd in read_fds
+            if cfd in p_fd_map and p_fd_map[cfd][0] in ("<", "<>", "<<<", "<<", "<<-")
+        ]
+        return reads_upstream, fwd_redirs, (has_non_fd_file and has_non_null_file), inherited_fds
+    inherited = set()
+    if 0 not in p_fd_map:
+        inherited.add(0)
+    elif p_fd_map[0][0] == "<&" and _is_ascii_digits(p_fd_map[0][1]):
+        sfd = _safe_int(p_fd_map[0][1])
+        if sfd is not None:
+            inherited.add(sfd)
+    reads_upstream = _fd_inherits_stdin(p_fd_map, 0)
+    fwd_redirs = (
+        [p_fd_map[0]]
+        if 0 in p_fd_map and p_fd_map[0][0] in ("<", "<>", "<<<", "<<", "<<-")
+        else []
+    )
+    return reads_upstream, fwd_redirs, True, inherited
+
+
+def _connected_pipe_producers_ex(
+    pipe: list[tuple[list[str], dict[int, tuple[str, str]], str]],
+    consumer_i: int,
+) -> list[tuple[int, list[str], dict[int, tuple[str, str]], list[tuple[str, str]], bool]]:
+    """Return upstream pipeline stages reaching ``pipe[consumer_i]`` with feed details."""
+    connected: list[
+        tuple[int, list[str], dict[int, tuple[str, str]], list[tuple[str, str]], bool]
+    ] = []
+    for k in range(consumer_i - 1, -1, -1):
+        p_seg, p_fd_map, p_sep = pipe[k]
+        if not p_seg and not p_fd_map and p_sep in ("(", ")"):
+            continue
+        if not _fd_inherits_stdout(p_fd_map):
+            break
+        reads_upstream, fwd_redirs, emits_own, _inh = _stage_stdin_pass_and_feeds(
+            p_seg, p_fd_map,
+        )
+        connected.append((k, p_seg, p_fd_map, fwd_redirs, emits_own))
+        if not reads_upstream:
+            break
+    connected.reverse()
+    return connected
+
+
 def _connected_pipe_producers(
     pipe: list[tuple[list[str], dict[int, tuple[str, str]], str]],
     consumer_i: int,
 ) -> list[tuple[list[str], dict[int, tuple[str, str]]]]:
     """Return upstream pipeline stages whose stdout actually reaches ``pipe[consumer_i]``."""
-    connected: list[tuple[list[str], dict[int, tuple[str, str]]]] = []
-    for k in range(consumer_i - 1, -1, -1):
-        p_seg, p_fd_map, _p_sep = pipe[k]
-        if 1 in p_fd_map and p_fd_map[1] != (">&", "1"):
-            break
-        connected.append((p_seg, p_fd_map))
-        if 0 in p_fd_map and p_fd_map[0] != ("<&", "0"):
-            break
-        p_idx = _advance_shell_exec_index(p_seg, 0)
-        if p_idx < len(p_seg):
-            p_base = os.path.basename(p_seg[p_idx])
-            if p_base in _NON_STDIN_PIPE_PRODUCERS:
-                break
-            if p_base == "cat":
-                op_j = p_idx + 1
-                file_ops: list[str] = []
-                after_dd = False
-                while op_j < len(p_seg):
-                    tok = p_seg[op_j]
-                    if not after_dd and tok == "--":
-                        after_dd = True
-                        op_j += 1
-                        continue
-                    if not after_dd and tok.startswith("-") and tok != "-":
-                        op_j += 1
-                        continue
-                    file_ops.append(tok)
-                    op_j += 1
-                if file_ops and "-" not in file_ops:
-                    break
-    connected.reverse()
-    return connected
+    return [
+        (p_seg, p_fd_map)
+        for _k, p_seg, p_fd_map, _fwd, _emits in _connected_pipe_producers_ex(pipe, consumer_i)
+    ]
+
+
+def _shell_body_consumed_fds(body: str, *, _depth: int = 0) -> set[int]:
+    """Return parent descriptors whose contents are consumed as code by ``body``."""
+    if _depth > 4 or not body:
+        return set()
+    exec_bins = _SHELL_BIN_NAMES | {".", "source", "eval"}
+    consumed: set[int] = set()
+    pipelines: list[list[tuple[list[str], dict[int, tuple[str, str]], str]]] = []
+    cur_pipe: list[tuple[list[str], dict[int, tuple[str, str]], str]] = []
+    for item in _shell_simple_segments_full(body):
+        cur_pipe.append(item)
+        if item[2] != "|":
+            pipelines.append(cur_pipe)
+            cur_pipe = []
+    if cur_pipe:
+        pipelines.append(cur_pipe)
+    for inner_pipe in pipelines:
+        for c_i, (cseg, cfd_map, _csep) in enumerate(inner_pipe):
+            cfds: set[int] = set()
+            x_pos = _find_xargs_exec_pos(cseg)
+            if x_pos >= 0 and _xargs_segment_can_execute(
+                cseg, x_pos, exec_bins, _depth=_depth + 1,
+            ):
+                saw_af, arg_files, _cj, _repl = _parse_xargs_arg_files(cseg, x_pos)
+                if not saw_af:
+                    cfds.add(0)
+                else:
+                    for af in arg_files:
+                        afd = _parse_fd_path(af)
+                        if afd is not None:
+                            cfds.add(afd)
+            else:
+                cidx = _advance_shell_exec_index(cseg, 0)
+                if cidx < len(cseg):
+                    cfds = _shell_or_dot_consumed_fds(cseg, cidx, _depth=_depth + 1)
+            for cfd in cfds:
+                if cfd not in cfd_map:
+                    efd: int | None = cfd
+                elif cfd_map[cfd][0] == "<&" and _is_ascii_digits(cfd_map[cfd][1]):
+                    efd = _safe_int(cfd_map[cfd][1])
+                else:
+                    efd = None
+                if efd is None:
+                    continue
+                if efd == 0 and c_i > 0:
+                    prods = _connected_pipe_producers_ex(inner_pipe, c_i)
+                    if prods and prods[0][0] == 0:
+                        _r0, _f0, _e0, inh0 = _stage_stdin_pass_and_feeds(
+                            prods[0][1], prods[0][2],
+                        )
+                        consumed.update(inh0)
+                else:
+                    consumed.add(efd)
+    return consumed
+
+
+def _shell_or_dot_consumed_fds(
+    seg: list[str],
+    idx: int,
+    *,
+    _depth: int = 0,
+) -> set[int]:
+    """Return descriptors read as script code by shell / ``.`` / ``source`` / ``eval``."""
+    base = os.path.basename(seg[idx])
+    if base in _SHELL_BIN_NAMES:
+        saw_c, _saw_s, j = _parse_shell_bin_invocation(seg, idx)
+        if saw_c:
+            if j < len(seg) and _depth < 4:
+                return _shell_body_consumed_fds(seg[j], _depth=_depth + 1)
+            return set()
+        is_rdr, in_fd = _shell_or_dot_input_fd(seg, idx)
+        return {in_fd} if (is_rdr and in_fd is not None) else set()
+    if base in (".", "source"):
+        is_rdr, in_fd = _shell_or_dot_input_fd(seg, idx)
+        return {in_fd} if (is_rdr and in_fd is not None) else set()
+    if base == "eval" and _depth < 4:
+        ej = idx + 1
+        if ej < len(seg) and seg[ej] == "--":
+            ej += 1
+        if ej < len(seg):
+            return _shell_body_consumed_fds(" ".join(seg[ej:]), _depth=_depth + 1)
+    return set()
+
+
+def _stage_pipe_consumer_kind(
+    seg: list[str],
+    fd_map: dict[int, tuple[str, str]],
+    *,
+    exec_bins: frozenset[str],
+    _depth: int = 0,
+) -> tuple[bool, bool]:
+    """Return ``(is_exec_xargs_from_pipe, is_shell_from_pipe)`` for a pipe consumer."""
+    x_pos = _find_xargs_exec_pos(seg)
+    is_exec_xargs = (
+        x_pos >= 0
+        and _xargs_segment_can_execute(seg, x_pos, exec_bins, _depth=_depth)
+        and _xargs_reads_pipe_stdin(seg, x_pos, fd_map)
+    )
+    idx = _advance_shell_exec_index(seg, 0)
+    is_shell = idx < len(seg) and any(
+        _fd_inherits_stdin(fd_map, fd)
+        for fd in _shell_or_dot_consumed_fds(seg, idx, _depth=_depth)
+    )
+    return is_exec_xargs, is_shell
+
+
+def _is_pure_static_printer(raw_prod: str) -> bool:
+    """True when ``raw_prod`` is a single static ``echo``/``printf``/``:`` command."""
+    segs = _shell_simple_segments_full(raw_prod)
+    if len(segs) != 1 or not segs[0][0]:
+        return False
+    p_seg = segs[0][0]
+    p_idx = _advance_shell_exec_index(p_seg, 0)
+    if p_idx >= len(p_seg) or os.path.basename(p_seg[p_idx]) not in ("echo", "printf", ":"):
+        return False
+    in_s = False
+    i = 0
+    n = len(raw_prod)
+    while i < n:
+        ch = raw_prod[i]
+        if in_s:
+            if ch == "'":
+                in_s = False
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch == "'":
+            in_s = True
+            i += 1
+            continue
+        if ch in ("`", "$"):
+            return False
+        i += 1
+    return True
 
 
 def _shell_simple_segments(text: str) -> list[list[str]]:
@@ -10069,7 +10405,8 @@ def _eval_arith_expr(raw: str, scalars: dict[str, str] | None = None) -> int | N
 def _eval_array_subscript(raw_idx: str, scalars: dict[str, str] | None) -> int | None:
     """Evaluate a numeric, identifier, or arithmetic array subscript safely."""
     s = raw_idx.strip()
-    if s.lstrip("-").isdigit() and not s.startswith("--"):
+    digits = s[1:] if s.startswith("-") else s
+    if digits.isdigit() and (len(digits) == 1 or not digits.startswith("0")):
         return _safe_int(s)
     return _eval_arith_expr(s, scalars or {})
 _FOR_IN_RE = re.compile(r"\b(?:for|select)\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\b")
@@ -10108,14 +10445,15 @@ def _subst_array_refs(
         return m2.group(0) if m2 else ""
 
     def _emit_alternatives(cands: list[str]) -> None:
-        cands = [c for c in cands if c]
-        if not cands:
+        dedup = list(dict.fromkeys(cands))
+        if not dedup:
             return
-        if len(cands) == 1:
-            out.append(_fmt_one(cands[0]))
+        formatted = [(_fmt_one(c) if (c or in_double) else "") for c in dedup]
+        if len(formatted) == 1:
+            out.append(formatted[0])
             return
         idx = len(cand_lists)
-        cand_lists.append([_fmt_one(c) for c in cands])
+        cand_lists.append(formatted)
         out.append(f"\x00P{idx}\x00")
 
     def _slice_sparse(elems: dict[int, str], sl_start: str | None, sl_len: str | None) -> list[str]:
@@ -10220,8 +10558,10 @@ def _subst_array_refs(
                         ]
                         if k_opt is None:
                             cands = [v for v in elems.values() if v]
+                            if len(cands) < 256:
+                                cands.append("")
                         elif not real_keys:
-                            cands = list(unknown_vals)
+                            cands = [*unknown_vals, ""]
                         elif k_opt < 0:
                             eff_k = max(real_keys) + 1 + k_opt
                             cands = [elems.get(eff_k, "")]
@@ -10229,6 +10569,8 @@ def _subst_array_refs(
                             cands = [elems.get(k_opt, "")]
                         if unknown_vals and k_opt is not None and real_keys:
                             cands.extend(v for v in unknown_vals if v not in cands)
+                            if "" not in cands:
+                                cands.append("")
                         cands = [_slice_str(c, sl_start, sl_len) for c in cands]
                         _emit_alternatives(cands)
                     else:
@@ -10240,6 +10582,8 @@ def _subst_array_refs(
                         cands = ([val0] if val0 else []) + [
                             v for v in _unknown_vals if v != val0
                         ]
+                        if _unknown_vals and "" not in cands:
+                            cands.append("")
                         cands = [_slice_str(c, sl_start, sl_len) for c in cands]
                         _emit_alternatives(cands)
                     i = m.end()
@@ -10272,7 +10616,7 @@ def _subst_array_refs(
         variants = nxt
     if len(variants) <= 1:
         return variants[0] if variants else res
-    return " ".join(variants)
+    return ("; " if (not in_single and not in_double) else " ").join(variants)
 
 
 def _expand_arrays_scoped(
@@ -10575,22 +10919,56 @@ def _expand_arrays_scoped(
                     idx_k = _eval_array_subscript(raw_idx, cur_scalars)
                     elem_val = _eval_local_assign_rhs(raw_rhs, cur_scalars, base_env=env_base)
                     arr = dict(cur_arrays.get(ename, {}))
+
+                    def _add_unknown_val(arr_map: dict[int, str], val: str) -> None:
+                        if any(_is_unknown_array_key(k) and v == val for k, v in arr_map.items()):
+                            return
+                        if sum(1 for k in arr_map if _is_unknown_array_key(k)) >= 64:
+                            if overflow is not None:
+                                overflow[0] = True
+                            return
+                        arr_map[_next_unknown_array_key(arr_map)] = val
+
                     if idx_k is None:
                         # Undecidable subscript: fail closed by storing in its own
-                        # unknown slot so references still see a candidate.
-                        arr[_next_unknown_array_key(arr)] = elem_val
+                        # unknown slot (and concatenating against existing values on `+=`).
+                        if is_append:
+                            _existing_vals = list(dict.fromkeys(v for v in arr.values() if v))
+                            _add_unknown_val(arr, elem_val)
+                            for _ev in _existing_vals:
+                                _add_unknown_val(arr, _ev + elem_val)
+                        else:
+                            _add_unknown_val(arr, elem_val)
                         cur_arrays[ename] = arr
                         saw_change = True
                     elif idx_k < 0:
+                        _unk_vals = (
+                            list(dict.fromkeys(
+                                v for k, v in arr.items() if _is_unknown_array_key(k) and v
+                            ))
+                            if is_append
+                            else []
+                        )
                         real_keys = [k for k in arr if not _is_unknown_array_key(k)]
                         if real_keys:
                             target_k = max(real_keys) + 1 + idx_k
                             if target_k >= 0:
                                 arr[target_k] = (arr.get(target_k, "") + elem_val) if is_append else elem_val
+                        for _uv in _unk_vals:
+                            _add_unknown_val(arr, _uv + elem_val)
                         cur_arrays[ename] = arr
                         saw_change = True
                     elif idx_k in arr or len(arr) < 256:
+                        _unk_vals = (
+                            list(dict.fromkeys(
+                                v for k, v in arr.items() if _is_unknown_array_key(k) and v
+                            ))
+                            if is_append
+                            else []
+                        )
                         arr[idx_k] = (arr.get(idx_k, "") + elem_val) if is_append else elem_val
+                        for _uv in _unk_vals:
+                            _add_unknown_val(arr, _uv + elem_val)
                         cur_arrays[ename] = arr
                         saw_change = True
                 elif ekind == "arr_read":
@@ -11439,12 +11817,14 @@ def _has_cwd_shifted_script_or_symlink_exec(
         tuple[
             list[Path],
             list[Path],
-            list[tuple[list[Path], list[Path]]],
+            list[tuple[list[Path] | None, str | None]],
             dict[str, list[Path]],
+            list[Path],
         ]
     ] = []
-    dir_stack: list[tuple[list[Path] | None, list[Path], str | None]] = []
+    dir_stack: list[tuple[list[Path] | None, str | None]] = []
     local_dir_vals: dict[str, list[Path]] = {}
+    cdpath_dirs: list[Path] = []
     prev_sep = ""
 
     def _resolve_dir_targets(
@@ -11620,6 +12000,29 @@ def _has_cwd_shifted_script_or_symlink_exec(
                 return True
         return False
 
+    def _resolve_stack_entry(
+        entry: tuple[list[Path] | None, str | None],
+    ) -> list[Path]:
+        e_paths, e_raw = entry
+        if e_raw == "-":
+            return list(prev_cwds)
+        if e_raw is not None:
+            return _resolve_dir_targets(e_raw, cur_cwds, prev_cwds)
+        return list(e_paths or [])
+
+    def _parse_cdpath_val(raw_val: str) -> list[Path]:
+        out_cp: list[Path] = []
+        for _cp_ent in raw_val.split(":"):
+            if _cp_ent in ("", "."):
+                for _cd in cur_cwds:
+                    if _cd not in out_cp and len(out_cp) < 16:
+                        out_cp.append(_cd)
+                continue
+            for _cp_dir in _resolve_dir_targets(_cp_ent, cur_cwds, prev_cwds):
+                if _cp_dir not in out_cp and len(out_cp) < 16:
+                    out_cp.append(_cp_dir)
+        return out_cp
+
     pipe_stages: list[tuple[list[str], dict[int, tuple[str, str]], str]] = []
     for seg, fd_map, sep_after in _shell_simple_segments_full(
         cmd, keep_group_markers=True,
@@ -11630,17 +12033,26 @@ def _has_cwd_shifted_script_or_symlink_exec(
                 list(prev_cwds),
                 list(dir_stack),
                 {k: list(v) for k, v in local_dir_vals.items()},
+                list(cdpath_dirs),
             ))
-            prev_sep = ""
-            pipe_stages = []
+            if prev_sep != "|":
+                prev_sep = ""
+                pipe_stages = []
             continue
         if not seg and not fd_map and sep_after == ")":
             if cwd_stack:
-                cur_cwds, prev_cwds, _saved_dir_stack, _saved_dir_vals = cwd_stack.pop()
+                (
+                    cur_cwds,
+                    prev_cwds,
+                    _saved_dir_stack,
+                    _saved_dir_vals,
+                    _saved_cdpath,
+                ) = cwd_stack.pop()
                 dir_stack = list(_saved_dir_stack)
                 local_dir_vals = {
                     k: list(v) for k, v in _saved_dir_vals.items()
                 }
+                cdpath_dirs = list(_saved_cdpath)
             prev_sep = ""
             pipe_stages = []
             continue
@@ -11650,6 +12062,7 @@ def _has_cwd_shifted_script_or_symlink_exec(
         prev_sep = sep_after
         seg_cwds: list[Path] = list(cur_cwds)
         pending_dir_vals: dict[str, list[Path]] = {}
+        pending_cdpath: list[Path] | None = None
         i = 0
         n = len(seg)
         while i < n:
@@ -11661,7 +12074,9 @@ def _has_cwd_shifted_script_or_symlink_exec(
                 if "=" in tok:
                     _aname, _aval = tok.split("=", 1)
                     _aname = _aname.rstrip("+")
-                    if _aname.isidentifier() and _aval:
+                    if _aname == "CDPATH":
+                        pending_cdpath = _parse_cdpath_val(_aval)
+                    elif _aname.isidentifier() and _aval:
                         _adirvals = _resolve_dir_targets(_aval, cur_cwds, prev_cwds)
                         if _adirvals:
                             pending_dir_vals[_aname] = _adirvals[:16]
@@ -11712,11 +12127,36 @@ def _has_cwd_shifted_script_or_symlink_exec(
                 continue
             break
         if i >= n:
-            if pending_dir_vals and not in_subshell_sep:
-                local_dir_vals.update(pending_dir_vals)
+            if not in_subshell_sep:
+                if pending_dir_vals:
+                    local_dir_vals.update(pending_dir_vals)
+                if pending_cdpath is not None:
+                    cdpath_dirs = pending_cdpath
+            if _find_xargs_exec_pos(seg) < 0:
+                continue
+        cmd_tok = seg[i] if i < n else ""
+        cmd_base = os.path.basename(cmd_tok) if cmd_tok else ""
+        if cmd_base in ("export", "declare", "typeset", "local", "readonly") and not in_subshell_sep:
+            for _dtok in seg[i + 1:]:
+                if _is_env_assignment_word(_dtok) and "=" in _dtok:
+                    _dname, _dval = _dtok.split("=", 1)
+                    _dname = _dname.rstrip("+")
+                    if _dname == "CDPATH":
+                        cdpath_dirs = _parse_cdpath_val(_dval)
+                    elif _dname.isidentifier() and _dval:
+                        _ddirs = _resolve_dir_targets(_dval, cur_cwds, prev_cwds)
+                        if _ddirs:
+                            local_dir_vals[_dname] = _ddirs[:16]
+            pipe_stages = []
             continue
-        cmd_tok = seg[i]
-        cmd_base = os.path.basename(cmd_tok)
+        if cmd_base == "unset" and not in_subshell_sep:
+            for _utok in seg[i + 1:]:
+                if _utok == "CDPATH":
+                    cdpath_dirs = []
+                elif _utok in local_dir_vals:
+                    local_dir_vals.pop(_utok, None)
+            pipe_stages = []
+            continue
         if cmd_base in ("cd", "pushd", "popd"):
             pipe_stages = []
             if in_subshell_sep:
@@ -11741,19 +12181,11 @@ def _has_cwd_shifted_script_or_symlink_exec(
                     j += 1
                     continue
                 break
-            if j < n and re.fullmatch(r"[+-]\d+", seg[j]) is not None:
-                # `pushd +N` / `pushd -N` / `popd +N` stack-index forms: the exact
-                # resulting cwd depends on stack rotation, so fail closed by
-                # treating every known directory as a possible cwd.
+            if cmd_base in ("pushd", "popd") and j < n and seg[j].startswith(("+", "-")) and ("$" in seg[j] or "`" in seg[j]):
                 _known_cwds: list[Path] = []
                 _cand_lists: list[list[Path]] = [cur_cwds, prev_cwds]
                 for _entry in dir_stack:
-                    _cand_lists.append(_entry[0] or [])
-                    _cand_lists.append(_entry[1])
-                    if _entry[2]:
-                        _cand_lists.append(
-                            _resolve_dir_targets(_entry[2], cur_cwds, prev_cwds)
-                        )
+                    _cand_lists.append(_resolve_stack_entry(_entry))
                 for _h in effective_homes:
                     if _h.startswith("/"):
                         _cand_lists.append([Path(_h)])
@@ -11761,43 +12193,79 @@ def _has_cwd_shifted_script_or_symlink_exec(
                     for _d in _lst:
                         if _d not in _known_cwds:
                             _known_cwds.append(_d)
-                if cmd_base == "popd" and dir_stack:
-                    dir_stack.pop()
                 cur_cwds = _known_cwds[:32]
                 continue
             if cmd_base == "popd":
-                if dir_stack:
+                total_dirs = 1 + len(dir_stack)
+                pop_pos: int | None = 0
+                if j < n and re.fullmatch(r"[+-][0-9]+", seg[j]):
+                    _k_val = _safe_int(seg[j][1:])
+                    if _k_val is None:
+                        pop_pos = None
+                    elif seg[j].startswith("+"):
+                        pop_pos = _k_val
+                    else:
+                        pop_pos = total_dirs - 1 - _k_val
+                if (
+                    pop_pos is None
+                    or pop_pos < 0
+                    or pop_pos >= total_dirs
+                    or total_dirs <= 1
+                ):
+                    continue
+                if pop_pos == 0:
                     if no_cd:
                         dir_stack.pop()
                     else:
-                        _p_target, _p_prev, _p_raw = dir_stack.pop()
-                        if _p_raw == "-":
-                            # `pushd -n -` resolves OLDPWD at popd time.
-                            _p_target = list(prev_cwds)
-                        elif _p_raw is not None:
-                            # A relative `pushd -n DIR` is resolved at popd time
-                            # against the cwd *now*, matching bash.
-                            _p_target = _resolve_dir_targets(
-                                _p_raw, cur_cwds, prev_cwds,
-                            )
-                        _p_existing = [p for p in (_p_target or []) if p.is_dir()]
+                        entry = dir_stack[-1]
+                        _p_existing = [
+                            p for p in _resolve_stack_entry(entry) if p.is_dir()
+                        ]
                         if _p_existing:
-                            prev_cwds = list(_p_prev)
+                            dir_stack.pop()
+                            prev_cwds = list(cur_cwds)
                             cur_cwds = _p_existing[:16]
+                else:
+                    dir_stack.pop(len(dir_stack) - pop_pos)
                 continue
             if cmd_base == "pushd":
                 if j >= n:
-                    if no_cd:
-                        # `pushd -n` with no operand is a no-op in bash.
+                    if no_cd or not dir_stack:
                         continue
-                    if dir_stack:
-                        _top = dir_stack[-1]
-                        dir_stack[-1] = (list(cur_cwds), list(prev_cwds), None)
-                        cur_cwds, prev_cwds = list(_top[0] or []), list(_top[1])
+                    _top = dir_stack[-1]
+                    _top_existing = [
+                        p for p in _resolve_stack_entry(_top) if p.is_dir()
+                    ]
+                    if _top_existing:
+                        dir_stack[-1] = (list(cur_cwds), None)
+                        prev_cwds = list(cur_cwds)
+                        cur_cwds = _top_existing[:16]
+                    continue
+                if re.fullmatch(r"[+-][0-9]+", seg[j]):
+                    total_dirs = 1 + len(dir_stack)
+                    _k_val = _safe_int(seg[j][1:])
+                    if _k_val is None:
+                        continue
+                    rot_pos = _k_val if seg[j].startswith("+") else (total_dirs - 1 - _k_val)
+                    if rot_pos < 0 or rot_pos >= total_dirs:
+                        continue
+                    full_stack: list[tuple[list[Path] | None, str | None]] = [
+                        (list(cur_cwds), None),
+                        *reversed(dir_stack),
+                    ]
+                    rotated = full_stack[rot_pos:] + full_stack[:rot_pos]
+                    if no_cd:
+                        dir_stack = list(reversed(rotated[1:]))
+                    else:
+                        _rot_existing = [
+                            p for p in _resolve_stack_entry(rotated[0]) if p.is_dir()
+                        ]
+                        if _rot_existing:
+                            prev_cwds = list(cur_cwds)
+                            cur_cwds = _rot_existing[:16]
+                            dir_stack = list(reversed(rotated[1:]))
                     continue
                 if no_cd:
-                    # `pushd -n DIR`: bash does not validate the directory and
-                    # stores a relative operand to resolve at popd time.
                     _raw_target = seg[j]
                     if (
                         _raw_target
@@ -11806,20 +12274,17 @@ def _has_cwd_shifted_script_or_symlink_exec(
                         and not any(ch in _raw_target for ch in "*?[]`")
                         and "{" not in _raw_target
                     ):
-                        dir_stack.append((None, list(cur_cwds), _raw_target))
+                        dir_stack.append((None, _raw_target))
                     elif _raw_target == "-":
                         # `pushd -n -` pushes OLDPWD lazily: bash resolves it at
                         # popd time, after any intervening `cd`.
-                        dir_stack.append((None, list(cur_cwds), "-"))
+                        dir_stack.append((None, "-"))
                     else:
                         dir_stack.append((
                             _resolve_dir_targets(_raw_target, cur_cwds, prev_cwds),
-                            list(cur_cwds),
                             None,
                         ))
                     continue
-                # Resolve the target first: a failed `pushd` leaves cwd and the
-                # directory stack unchanged.
                 if seg[j] == "-" and prev_cwds:
                     _target_cwds = list(prev_cwds)
                     _pushd_ok = True
@@ -11839,7 +12304,7 @@ def _has_cwd_shifted_script_or_symlink_exec(
                     _pushd_ok = False
                 if not _pushd_ok:
                     continue
-                dir_stack.append((list(cur_cwds), list(prev_cwds), None))
+                dir_stack.append((list(cur_cwds), None))
                 prev_cwds = list(cur_cwds)
                 cur_cwds = list(_target_cwds)
                 continue
@@ -11853,9 +12318,31 @@ def _has_cwd_shifted_script_or_symlink_exec(
             elif seg[j] == "-" and prev_cwds:
                 prev_cwds, cur_cwds = list(cur_cwds), list(prev_cwds)
             elif seg[j] != "-":
-                new_cwds = _resolve_dir_targets(seg[j], cur_cwds, prev_cwds)
-                _dyn_t = any(ch in seg[j] for ch in "*?[]$`") or "{" in seg[j]
-                _existing = [p for p in new_cwds if p.is_dir()]
+                eff_cdpath = pending_cdpath if pending_cdpath is not None else cdpath_dirs
+                _cd_arg = seg[j]
+                _cd_use_cdpath = (
+                    bool(eff_cdpath)
+                    and not _cd_arg.startswith(("/", "~", "-", "$"))
+                    and _cd_arg not in (".", "..")
+                    and not _cd_arg.startswith(("./", "../"))
+                )
+                new_cwds: list[Path] = []
+                _existing: list[Path] = []
+                if _cd_use_cdpath:
+                    for _cp_d in eff_cdpath:
+                        _cand_cp = Path(os.path.normpath(str(_cp_d / _cd_arg)))
+                        if _cand_cp not in new_cwds and len(new_cwds) < 16:
+                            new_cwds.append(_cand_cp)
+                        if _cand_cp.is_dir() and _cand_cp not in _existing:
+                            _existing.append(_cand_cp)
+                            if len(cur_cwds) <= 1:
+                                break
+                if not _existing:
+                    for _cand_rel in _resolve_dir_targets(_cd_arg, cur_cwds, prev_cwds):
+                        if _cand_rel not in new_cwds and len(new_cwds) < 16:
+                            new_cwds.append(_cand_rel)
+                    _existing = [p for p in new_cwds if p.is_dir()]
+                _dyn_t = any(ch in _cd_arg for ch in "*?[]$`") or "{" in _cd_arg
                 if _existing:
                     prev_cwds = list(cur_cwds)
                     cur_cwds = _existing[:16]
@@ -11878,8 +12365,8 @@ def _has_cwd_shifted_script_or_symlink_exec(
                     fs_case_insensitive=fs_case_insensitive,
                 ):
                     return True
-        targets: list[str] = [cmd_tok]
-        if seg_cwds and not _seg_is_safe_arg_exe(seg, i):
+        targets: list[str] = [cmd_tok] if cmd_tok else []
+        if seg_cwds and cmd_tok and not _seg_is_safe_arg_exe(seg, i):
             for _op in seg[i + 1:]:
                 targets.append(_op)
                 if _op.startswith("-") and "=" in _op:
@@ -11888,12 +12375,41 @@ def _has_cwd_shifted_script_or_symlink_exec(
         if seg_cwds and _xp >= 0 and _xargs_segment_can_execute(
             seg, _xp, _SHELL_BIN_NAMES | {".", "source", "eval"},
         ):
-            if 0 not in fd_map and pipe_stages:
-                for p_seg, p_fd_map in _connected_pipe_producers(
+            _saw_af_c, _arg_files_c, _cj_c, _repl_c = _parse_xargs_arg_files(seg, _xp)
+            _x_pipe_read = False
+            if _saw_af_c:
+                for _af_c in _arg_files_c:
+                    _af_fd_c = _parse_fd_path(_af_c)
+                    if _af_fd_c is None:
+                        continue
+                    if _af_fd_c in fd_map and not _fd_inherits_stdin(fd_map, _af_fd_c):
+                        _op, rtarget = fd_map[_af_fd_c]
+                        if _op in ("<", "<>", "<<<"):
+                            targets.append(rtarget)
+                        elif _op in ("<<", "<<-"):
+                            targets.extend(_shell_split_fragments(rtarget))
+                            targets.extend(
+                                ln.strip() for ln in rtarget.splitlines() if ln.strip()
+                            )
+                    elif _fd_inherits_stdin(fd_map, _af_fd_c) and pipe_stages:
+                        _x_pipe_read = True
+            else:
+                if 0 in fd_map and not _fd_inherits_stdin(fd_map, 0):
+                    _op, rtarget = fd_map[0]
+                    if _op in ("<", "<>", "<<<"):
+                        targets.append(rtarget)
+                    elif _op in ("<<", "<<-"):
+                        targets.extend(_shell_split_fragments(rtarget))
+                        targets.extend(
+                            ln.strip() for ln in rtarget.splitlines() if ln.strip()
+                        )
+                elif _fd_inherits_stdin(fd_map, 0) and pipe_stages:
+                    _x_pipe_read = True
+            if _x_pipe_read:
+                for _pk, p_seg, _p_fd_map, fwd_redirs, emits_own in _connected_pipe_producers_ex(
                     [*pipe_stages, (seg, fd_map, sep_after)], len(pipe_stages),
                 ):
-                    if 0 in p_fd_map:
-                        p_op, p_tgt = p_fd_map[0]
+                    for p_op, p_tgt in fwd_redirs:
                         if p_op in ("<<", "<<-"):
                             targets.extend(_shell_split_fragments(p_tgt))
                             targets.extend(
@@ -11901,89 +12417,21 @@ def _has_cwd_shifted_script_or_symlink_exec(
                             )
                         elif p_op in ("<", "<>", "<<<"):
                             targets.append(p_tgt)
-                    targets.extend(p_seg)
-            if 0 in fd_map:
-                _op, rtarget = fd_map[0]
-                if _op in ("<", "<>", "<<<"):
-                    targets.append(rtarget)
-                elif _op in ("<<", "<<-"):
-                    targets.extend(_shell_split_fragments(rtarget))
-                    targets.extend(
-                        ln.strip() for ln in rtarget.splitlines() if ln.strip()
-                    )
-        if cmd_base in (".", "source"):
-            is_reader, in_fd = _shell_or_dot_input_fd(seg, i)
-            if is_reader and in_fd is not None:
-                if in_fd in fd_map:
-                    op, rtarget = fd_map[in_fd]
-                    if op in ("<", "<>") and seg_cwds:
-                        targets.append(rtarget)
-                    elif op in ("<<", "<<-", "<<<") and _has_cwd_shifted_script_or_symlink_exec(
-                        rtarget,
-                        spec,
-                        target_parents,
-                        target_parent_inode,
-                        effective_homes,
-                        our_lstat,
-                        fs_case_insensitive=fs_case_insensitive,
-                        initial_cwds=tuple(seg_cwds),
-                        initial_prev_cwds=tuple(prev_cwds),
-                        harness_root_inodes=harness_root_inodes,
-                        _depth=_depth + 1,
-                    ):
-                        return True
-                elif in_fd == 0 and pipe_stages:
-                    for p_seg, p_fd_map in _connected_pipe_producers(
-                        [*pipe_stages, (seg, fd_map, sep_after)], len(pipe_stages),
-                    ):
-                        if 0 in p_fd_map:
-                            p_op, p_tgt = p_fd_map[0]
-                            if p_op in ("<<", "<<-", "<<<"):
-                                if _has_cwd_shifted_script_or_symlink_exec(
-                                    p_tgt,
-                                    spec,
-                                    target_parents,
-                                    target_parent_inode,
-                                    effective_homes,
-                                    our_lstat,
-                                    fs_case_insensitive=fs_case_insensitive,
-                                    initial_cwds=tuple(seg_cwds),
-                                    initial_prev_cwds=tuple(prev_cwds),
-                                    harness_root_inodes=harness_root_inodes,
-                                    _depth=_depth + 1,
-                                ):
-                                    return True
-                            elif p_op in ("<", "<>") and seg_cwds:
-                                targets.append(p_tgt)
-                        elif p_seg:
-                            approx_out = _approx_sub_output(
-                                shlex.join(p_seg), preserve_newlines=True,
-                            )
-                            if approx_out.strip() and _has_cwd_shifted_script_or_symlink_exec(
-                                approx_out,
-                                spec,
-                                target_parents,
-                                target_parent_inode,
-                                effective_homes,
-                                our_lstat,
-                                fs_case_insensitive=fs_case_insensitive,
-                                initial_cwds=tuple(seg_cwds),
-                                initial_prev_cwds=tuple(prev_cwds),
-                                harness_root_inodes=harness_root_inodes,
-                                _depth=_depth + 1,
-                            ):
-                                return True
-            else:
-                j = i + 1
-                if j < n and seg[j] == "--":
-                    j += 1
-                if j < n and seg_cwds:
-                    targets.append(seg[j])
-        elif cmd_base in _SHELL_BIN_NAMES:
-            saw_c, saw_s, j = _parse_shell_bin_invocation(seg, i)
-            if saw_c and j < n:
-                if _has_cwd_shifted_script_or_symlink_exec(
-                    seg[j],
+                    if emits_own and p_seg:
+                        targets.extend(p_seg)
+                        _xp_approx = _approx_sub_output(
+                            shlex.join(p_seg), preserve_newlines=True,
+                        )
+                        if _xp_approx.strip():
+                            targets.extend(_shell_split_fragments(_xp_approx))
+        if cmd_base in (".", "source") or cmd_base in _SHELL_BIN_NAMES:
+            _saw_c_sh = False
+            _saw_s_sh = False
+            _j_sh = i + 1
+            if cmd_base in _SHELL_BIN_NAMES:
+                _saw_c_sh, _saw_s_sh, _j_sh = _parse_shell_bin_invocation(seg, i)
+                if _saw_c_sh and _j_sh < n and _has_cwd_shifted_script_or_symlink_exec(
+                    seg[_j_sh],
                     spec,
                     target_parents,
                     target_parent_inode,
@@ -11997,9 +12445,12 @@ def _has_cwd_shifted_script_or_symlink_exec(
                 ):
                     return True
             else:
-                is_reader, in_fd = _shell_or_dot_input_fd(seg, i)
-                if is_reader and in_fd is not None:
-                    if in_fd in fd_map:
+                if _j_sh < n and seg[_j_sh] == "--":
+                    _j_sh += 1
+            _consumed_fds = _shell_or_dot_consumed_fds(seg, i, _depth=_depth)
+            if _consumed_fds:
+                for in_fd in _consumed_fds:
+                    if in_fd in fd_map and not _fd_inherits_stdin(fd_map, in_fd):
                         op, rtarget = fd_map[in_fd]
                         if op in ("<", "<>") and seg_cwds:
                             targets.append(rtarget)
@@ -12017,12 +12468,11 @@ def _has_cwd_shifted_script_or_symlink_exec(
                             _depth=_depth + 1,
                         ):
                             return True
-                    elif in_fd == 0 and pipe_stages:
-                        for p_seg, p_fd_map in _connected_pipe_producers(
+                    elif _fd_inherits_stdin(fd_map, in_fd) and pipe_stages:
+                        for _pk, p_seg, _p_fd_map, fwd_redirs, emits_own in _connected_pipe_producers_ex(
                             [*pipe_stages, (seg, fd_map, sep_after)], len(pipe_stages),
                         ):
-                            if 0 in p_fd_map:
-                                p_op, p_tgt = p_fd_map[0]
+                            for p_op, p_tgt in fwd_redirs:
                                 if p_op in ("<<", "<<-", "<<<"):
                                     if _has_cwd_shifted_script_or_symlink_exec(
                                         p_tgt,
@@ -12040,7 +12490,7 @@ def _has_cwd_shifted_script_or_symlink_exec(
                                         return True
                                 elif p_op in ("<", "<>") and seg_cwds:
                                     targets.append(p_tgt)
-                            elif p_seg:
+                            if emits_own and p_seg:
                                 approx_out = _approx_sub_output(
                                     shlex.join(p_seg), preserve_newlines=True,
                                 )
@@ -12058,8 +12508,8 @@ def _has_cwd_shifted_script_or_symlink_exec(
                                     _depth=_depth + 1,
                                 ):
                                     return True
-                elif not saw_c and not saw_s and j < n and seg_cwds:
-                    targets.append(seg[j])
+            elif not _saw_c_sh and not _saw_s_sh and _j_sh < n and seg_cwds:
+                targets.append(seg[_j_sh])
         elif cmd_base == "eval" and i + 1 < n:
             if _has_cwd_shifted_script_or_symlink_exec(
                 " ".join(seg[i + 1:]),
@@ -12096,41 +12546,8 @@ def _xargs_segment_can_execute(
     """True when the ``xargs`` invocation at ``seg[x_pos]`` can execute input paths."""
     if _depth > 8:
         return True
-    repl_str: str | None = None
-    j = x_pos + 1
+    _saw_af, _arg_files, j, repl_str = _parse_xargs_arg_files(seg, x_pos)
     n = len(seg)
-    while j < n:
-        opt = seg[j]
-        if opt == "--":
-            j += 1
-            break
-        if opt in ("-I", "-J") and j + 1 < n:
-            repl_str = seg[j + 1]
-            j += 2
-            continue
-        if opt.startswith(("-I", "-J")) and len(opt) > 2:
-            repl_str = opt[2:]
-            j += 1
-            continue
-        if opt.startswith("--replace="):
-            repl_str = opt.split("=", 1)[1] or "{}"
-            j += 1
-            continue
-        if opt in ("--replace", "-i"):
-            repl_str = "{}"
-            j += 1
-            continue
-        if opt.startswith("-i") and len(opt) > 2:
-            repl_str = opt[2:]
-            j += 1
-            continue
-        if opt in _XARGS_ONE_OPTS:
-            j += 2
-            continue
-        if opt.startswith("-") and opt != "-":
-            j += 1
-            continue
-        break
     if j >= n:
         return False
     x_idx = _advance_shell_exec_index(seg, j)
@@ -12171,12 +12588,16 @@ def _xargs_segment_can_execute(
 def _has_executing_xargs(text: str) -> bool:
     """True when ``text`` contains a non-``find`` segment with executing ``xargs``."""
     exec_bins = _SHELL_BIN_NAMES | {".", "source", "eval"}
-    for seg, _in_redirs, _sep in _shell_simple_segments_ex(text):
+    for seg, fd_map, _sep in _shell_simple_segments_full(text):
         idx = _advance_shell_exec_index(seg, 0)
-        if idx >= len(seg) or os.path.basename(seg[idx]) == "find":
+        if idx < len(seg) and os.path.basename(seg[idx]) == "find":
             continue
         x_pos = _find_xargs_exec_pos(seg)
-        if x_pos >= 0 and _xargs_segment_can_execute(seg, x_pos, exec_bins):
+        if (
+            x_pos >= 0
+            and _xargs_segment_can_execute(seg, x_pos, exec_bins)
+            and _xargs_reads_any_live_input(seg, x_pos, fd_map)
+        ):
             return True
     return False
 
@@ -12199,16 +12620,19 @@ def _stdin_shell_ansi_c_texts(text: str) -> list[str]:
             idx = _advance_shell_exec_index(seg, 0)
             if idx >= len(seg):
                 continue
-            is_reader, in_fd = _shell_or_dot_input_fd(seg, idx)
-            if not is_reader or in_fd is None:
-                continue
-            if in_fd in fd_map and (in_fd != 0 or fd_map[0] != ("<&", "0")):
-                if fd_map[in_fd][0] == "<<<":
-                    out.append(fd_map[in_fd][1])
-                continue
-            if in_fd == 0 and p_i > 0:
-                for prev_words, _prev_fd_map in _connected_pipe_producers(pipe, p_i):
-                    if prev_words:
+            for in_fd in _shell_or_dot_consumed_fds(seg, idx):
+                if in_fd in fd_map and not _fd_inherits_stdin(fd_map, in_fd):
+                    if fd_map[in_fd][0] == "<<<":
+                        out.append(fd_map[in_fd][1])
+                    continue
+                if _fd_inherits_stdin(fd_map, in_fd) and p_i > 0:
+                    for _k, prev_words, _prev_fd_map, _fwd, emits_own in _connected_pipe_producers_ex(pipe, p_i):
+                        if not emits_own or not prev_words:
+                            continue
+                        p_idx = _advance_shell_exec_index(prev_words, 0)
+                        p_base = os.path.basename(prev_words[p_idx]) if p_idx < len(prev_words) else ""
+                        if p_base in ("echo", "printf", ":"):
+                            continue
                         out.append(" ".join(prev_words))
     return out
 
@@ -12266,6 +12690,19 @@ def _shell_executable_fragments(
                         include_stdin_redir=include_stdin_redir,
                     )
                 )
+                for cfd in _shell_body_consumed_fds(seg[j], _depth=_depth + 1):
+                    if cfd in fd_map:
+                        op, target = fd_map[cfd]
+                        if include_stdin_redir and op in ("<", "<>"):
+                            out.add(target)
+                        elif op in ("<<<", "<<", "<<-") and _depth < 4:
+                            out.update(
+                                _shell_executable_fragments(
+                                    target,
+                                    _depth=_depth + 1,
+                                    include_stdin_redir=include_stdin_redir,
+                                )
+                            )
             else:
                 is_reader, in_fd = _shell_or_dot_input_fd(seg, idx)
                 if is_reader and in_fd is not None:
@@ -12332,6 +12769,15 @@ def _shell_cwd_script_operands(text: str, *, _depth: int = 0) -> set[str]:
             saw_c, saw_s, j = _parse_shell_bin_invocation(seg, idx)
             if saw_c and j < len(seg) and _depth < 4:
                 out.update(_shell_cwd_script_operands(seg[j], _depth=_depth + 1))
+                for cfd in _shell_body_consumed_fds(seg[j], _depth=_depth + 1):
+                    if cfd in fd_map:
+                        op, target = fd_map[cfd]
+                        if op in ("<", "<>"):
+                            out.add(target)
+                        elif op in ("<<<", "<<", "<<-") and _depth < 4:
+                            out.update(
+                                _shell_cwd_script_operands(target, _depth=_depth + 1)
+                            )
             else:
                 is_reader, in_fd = _shell_or_dot_input_fd(seg, idx)
                 if is_reader and in_fd is not None:
@@ -13084,8 +13530,8 @@ def _approx_sub_output(
     return joined if preserve_newlines else joined.replace("\n", " ")
 
 
-def _executing_pipeline_raw_producers(text: str) -> list[str]:
-    """Return raw upstream producer substrings feeding a shell or executing ``xargs``.
+def _executing_pipeline_raw_producers_ex(text: str) -> list[tuple[str, bool]]:
+    """Return ``(raw_producer, consumer_is_xargs)`` for connected live producers.
 
     Splits on top-level command separators (``;``, ``&&``, ``||``, ``&``, ``\\n``)
     first so an unrelated pipeline never contaminates another pipeline in the
@@ -13154,9 +13600,15 @@ def _executing_pipeline_raw_producers(text: str) -> list[str]:
                     i += 1
                     continue
                 if ch == "&":
+                    prev_c = text[i - 1] if i > 0 else ""
+                    next_c = text[i + 1] if i + 1 < n else ""
+                    if prev_c in "<>" or next_c == ">":
+                        buf.append(ch)
+                        i += 1
+                        continue
                     cmd_lists.append("".join(buf))
                     buf = []
-                    i += 2 if i + 1 < n and text[i + 1] == "&" else 1
+                    i += 2 if next_c == "&" else 1
                     continue
                 if ch == "|" and i + 1 < n and text[i + 1] == "|":
                     cmd_lists.append("".join(buf))
@@ -13167,7 +13619,7 @@ def _executing_pipeline_raw_producers(text: str) -> list[str]:
         i += 1
     cmd_lists.append("".join(buf))
 
-    out: list[str] = []
+    out: list[tuple[str, bool]] = []
     exec_bins = _SHELL_BIN_NAMES | {".", "source", "eval"}
     for item in cmd_lists:
         if "|" not in item:
@@ -13238,53 +13690,30 @@ def _executing_pipeline_raw_producers(text: str) -> list[str]:
         raw_stages.append("".join(sbuf))
         if len(raw_stages) < 2:
             continue
-        parsed_stages: list[tuple[list[str], dict[int, tuple[str, str]], str]] = []
+        parsed_in: list[tuple[list[str], dict[int, tuple[str, str]], str]] = []
+        parsed_out: list[tuple[list[str], dict[int, tuple[str, str]], str]] = []
         for raw_st in raw_stages:
             pst = _shell_simple_segments_full(raw_st)
-            parsed_stages.append(pst[0] if pst else ([], {}, ""))
+            parsed_in.append(pst[0] if pst else ([], {}, ""))
+            parsed_out.append(pst[-1] if pst else ([], {}, ""))
         for p_i in range(1, len(raw_stages)):
-            seg, fd_map, _sep = parsed_stages[p_i]
-            if 0 in fd_map and fd_map[0] != ("<&", "0"):
-                continue
-            x_pos = _find_xargs_exec_pos(seg)
-            is_exec_xargs = x_pos >= 0 and _xargs_segment_can_execute(seg, x_pos, exec_bins)
-            is_stdin_shell = False
-            if not is_exec_xargs:
-                idx = _advance_shell_exec_index(seg, 0)
-                if idx < len(seg):
-                    is_stdin_shell = _shell_or_dot_input_fd(seg, idx) == (True, 0)
+            seg, fd_map, _sep = parsed_in[p_i]
+            is_exec_xargs, is_stdin_shell = _stage_pipe_consumer_kind(
+                seg, fd_map, exec_bins=exec_bins,
+            )
             if not (is_exec_xargs or is_stdin_shell):
                 continue
-            for k in range(p_i - 1, -1, -1):
-                p_seg, p_fd_map, _p_sep = parsed_stages[k]
-                if 1 in p_fd_map and p_fd_map[1] != (">&", "1"):
-                    break
-                out.append(raw_stages[k])
-                if 0 in p_fd_map and p_fd_map[0] != ("<&", "0"):
-                    break
-                p_idx = _advance_shell_exec_index(p_seg, 0)
-                if p_idx < len(p_seg):
-                    p_base = os.path.basename(p_seg[p_idx])
-                    if p_base in _NON_STDIN_PIPE_PRODUCERS:
-                        break
-                    if p_base == "cat":
-                        op_j = p_idx + 1
-                        file_ops: list[str] = []
-                        after_dd = False
-                        while op_j < len(p_seg):
-                            tok = p_seg[op_j]
-                            if not after_dd and tok == "--":
-                                after_dd = True
-                                op_j += 1
-                                continue
-                            if not after_dd and tok.startswith("-") and tok != "-":
-                                op_j += 1
-                                continue
-                            file_ops.append(tok)
-                            op_j += 1
-                        if file_ops and "-" not in file_ops:
-                            break
+            for k, _p_seg, _p_fd_map, _fwd, emits_own in _connected_pipe_producers_ex(
+                parsed_out, p_i,
+            ):
+                if emits_own:
+                    out.append((raw_stages[k], is_exec_xargs))
     return out
+
+
+def _executing_pipeline_raw_producers(text: str) -> list[str]:
+    """Return raw producer stage texts feeding stdin-reading shells or executing ``xargs``."""
+    return [raw for raw, _is_x in _executing_pipeline_raw_producers_ex(text)]
 
 
 def _reconstruct_command_substitutions(
@@ -13967,42 +14396,18 @@ def _command_has_dynamic_execution(
                 continue
             x_pos = _find_xargs_exec_pos(seg)
             if x_pos >= 0:
-                _saw_arg_file = False
+                _saw_arg_file, _arg_files, xj, _repl_s = _parse_xargs_arg_files(seg, x_pos)
                 _can_exec_xargs = _xargs_segment_can_execute(
                     seg, x_pos, _SHELL_BIN_NAMES | {".", "source", "eval"},
                     _depth=_depth + 1,
                 )
-                xj = x_pos + 1
-                while xj < n:
-                    xopt = seg[xj]
-                    if xopt == "--":
-                        xj += 1
-                        break
-                    _a_operand: str | None = None
-                    if xopt in ("-a", "--arg-file") and xj + 1 < n:
-                        _a_operand = seg[xj + 1]
-                        xj += 2
-                    elif xopt.startswith("-a") and len(xopt) > 2 and not xopt.startswith("--"):
-                        _a_operand = xopt[2:]
-                        xj += 1
-                    elif xopt.startswith("--arg-file="):
-                        _a_operand = xopt.split("=", 1)[1]
-                        xj += 1
-                    elif xopt in _XARGS_ONE_OPTS and xj + 1 < n:
-                        xj += 2
-                        continue
-                    elif xopt.startswith("-") and xopt != "-":
-                        xj += 1
-                        continue
-                    else:
-                        break
-                    _saw_arg_file = True
-                    if _can_exec_xargs and _a_operand is not None:
+                if _can_exec_xargs:
+                    for _a_operand in _arg_files:
                         if any(m in _a_operand for m in ("$", "`", "<(", ">(")):
                             return True
                         _af_fd = _parse_fd_path(_a_operand)
                         if _af_fd is not None and (
-                            (_af_fd == 0 and 0 not in fd_map and prev_pipe_dynamic)
+                            (_fd_inherits_stdin(fd_map, _af_fd) and prev_pipe_dynamic)
                             or (
                                 _af_fd in fd_map
                                 and fd_map[_af_fd][0] in ("<<<", "<<", "<<-", "<", "<>")
@@ -14010,8 +14415,8 @@ def _command_has_dynamic_execution(
                             )
                         ):
                             return True
-                if not _saw_arg_file and prev_pipe_dynamic and _can_exec_xargs:
-                    return True
+                    if not _saw_arg_file and _fd_inherits_stdin(fd_map, 0) and prev_pipe_dynamic:
+                        return True
                 if xj < n and ("$" in seg[xj] or "`" in seg[xj]):
                     return True
             cmd_idx = _advance_shell_exec_index(seg, k)
@@ -14037,30 +14442,30 @@ def _command_has_dynamic_execution(
                     sj += 1
                 if sj < n and ("$" in seg[sj] or "`" in seg[sj]):
                     return True
-                is_reader, in_fd = _shell_or_dot_input_fd(seg, cmd_idx)
-                if is_reader and in_fd is not None and (
-                    (in_fd == 0 and 0 not in fd_map and prev_pipe_dynamic)
-                    or (
-                        in_fd in fd_map
-                        and fd_map[in_fd][0] in ("<<<", "<<", "<<-", "<", "<>")
-                        and ("$" in fd_map[in_fd][1] or "`" in fd_map[in_fd][1])
-                    )
-                ):
-                    return True
+                for in_fd in _shell_or_dot_consumed_fds(seg, cmd_idx, _depth=_depth + 1):
+                    if (
+                        (_fd_inherits_stdin(fd_map, in_fd) and prev_pipe_dynamic)
+                        or (
+                            in_fd in fd_map
+                            and fd_map[in_fd][0] in ("<<<", "<<", "<<-", "<", "<>")
+                            and ("$" in fd_map[in_fd][1] or "`" in fd_map[in_fd][1])
+                        )
+                    ):
+                        return True
             elif base in _SHELL_BIN_NAMES:
                 saw_c, saw_s, j = _parse_shell_bin_invocation(seg, cmd_idx)
                 if not saw_c and not saw_s and j < n and ("$" in seg[j] or "`" in seg[j]):
                     return True
-                is_reader, in_fd = _shell_or_dot_input_fd(seg, cmd_idx)
-                if is_reader and in_fd is not None and (
-                    (in_fd == 0 and 0 not in fd_map and prev_pipe_dynamic)
-                    or (
-                        in_fd in fd_map
-                        and fd_map[in_fd][0] in ("<<<", "<<", "<<-", "<", "<>")
-                        and ("$" in fd_map[in_fd][1] or "`" in fd_map[in_fd][1])
-                    )
-                ):
-                    return True
+                for in_fd in _shell_or_dot_consumed_fds(seg, cmd_idx, _depth=_depth + 1):
+                    if (
+                        (_fd_inherits_stdin(fd_map, in_fd) and prev_pipe_dynamic)
+                        or (
+                            in_fd in fd_map
+                            and fd_map[in_fd][0] in ("<<<", "<<", "<<-", "<", "<>")
+                            and ("$" in fd_map[in_fd][1] or "`" in fd_map[in_fd][1])
+                        )
+                    ):
+                        return True
             elif base == "find":
                 for fj in range(cmd_idx + 1, n - 1):
                     if seg[fj] in ("-exec", "-execdir", "-ok", "-okdir") and (
@@ -14488,11 +14893,106 @@ def _has_dynamic_shell_script_ref(
             ):
                 if _alias_path_matches(_dw):
                     return True
+    def _shell_code_executes_script(code: str, _depth: int = 0) -> bool:
+        if _depth > 3 or not code:
+            return False
+        variants: list[str] = [code]
+        decoded = _decode_ansi_c_all(code)
+        if decoded != code:
+            variants.append(decoded)
+        esc_decoded = _eval_shell_escapes(code)
+        if esc_decoded != code and esc_decoded not in variants:
+            variants.append(esc_decoded)
+        for v in list(variants):
+            for exp_v in _expand_local_shell_assignments_variants(v, base_env=runtime_env):
+                if exp_v not in variants and len(variants) < 32:
+                    variants.append(exp_v)
+        for c in variants:
+            if (
+                our_lstat is not None
+                and stat.S_ISREG(our_lstat.st_mode)
+                and _has_cwd_shifted_script_or_symlink_exec(
+                    c,
+                    spec,
+                    target_parents,
+                    target_parent_inode,
+                    effective_homes,
+                    our_lstat,
+                    fs_case_insensitive=fs_case_insensitive,
+                    harness_root_inodes=harness_root_inodes,
+                )
+            ):
+                return True
+            frags = set(_shell_executable_fragments(c)) | set(_shell_cwd_script_operands(c))
+            for _w_op in _iter_unmodelled_wrapper_operands(c):
+                frags.add(_w_op)
+                _w_parts = _shell_split_fragments(_w_op)
+                if not (_w_parts and os.path.basename(_w_parts[0]) in _SAFE_ARG_EXES):
+                    frags.update(_w_parts)
+            for _f in frags:
+                if not _f:
+                    continue
+                if _alias_path_matches(_f) or _fragment_matches_companion_script(
+                    _f,
+                    spec,
+                    HARNESS_LAYOUTS["cursor"],
+                    target_parents,
+                    target_parent_inode,
+                    source_dir=source_dir,
+                    effective_homes=effective_homes,
+                    our_lstat=our_lstat,
+                    fs_case_insensitive=fs_case_insensitive,
+                    check_symlink=True,
+                ):
+                    return True
+                if _shell_path_pattern_can_match_script(
+                    _f,
+                    spec.name,
+                    target_parents,
+                    target_parent_inode,
+                    effective_homes=effective_homes,
+                    source_dir=source_dir,
+                    path_entries=tuple(resolved_path_entries),
+                    is_shell_exec=True,
+                    unresolved_rel_path=unresolved_rel_path,
+                    in_exec_pos=True,
+                    fs_case_insensitive=fs_case_insensitive,
+                ):
+                    return True
+            if _command_has_dynamic_execution((c,)) and (
+                _ansic_has_script_evidence(c)
+                or _command_mentions_owned_alias((c,), handler_env, _alias_path_matches)
+            ):
+                return True
+            for _sub_raw, _sub_xargs in _executing_pipeline_raw_producers_ex(c):
+                _sub_approx = _approx_sub_output(_sub_raw)
+                if _sub_xargs:
+                    if _ansic_has_script_evidence(_sub_approx) or any(
+                        _alias_path_matches(_sw)
+                        for _sw in (
+                            *_shell_split_fragments(_sub_raw),
+                            *_shell_split_fragments(_sub_approx),
+                        )
+                    ):
+                        return True
+                elif _is_pure_static_printer(_sub_raw):
+                    if _shell_code_executes_script(_sub_approx, _depth=_depth + 1):
+                        return True
+                elif _ansic_has_script_evidence(_sub_approx):
+                    return True
+                else:
+                    _dec_sub_approx = _decode_ansi_c_all(_sub_approx)
+                    if _dec_sub_approx != _sub_approx and _ansic_has_script_evidence(_dec_sub_approx):
+                        return True
+        return False
+
     # Only decode quoted ANSI-C spans from producers actually piped or
     # here-stringed into a stdin-reading shell invocation.
     for text in ansic_cands:
         for stdin_src in _stdin_shell_ansi_c_texts(text):
-            if _ansic_has_script_evidence(stdin_src):
+            if _is_pure_static_printer(stdin_src):
+                continue
+            if _shell_code_executes_script(stdin_src):
                 return True
             for _sw in _shell_split_fragments(stdin_src):
                 if _alias_path_matches(_sw):
@@ -14506,7 +15006,7 @@ def _has_dynamic_shell_script_ref(
             for _joined in (
                 "".join(_words), "/".join(_words), " ".join(_words),
             ):
-                if _ansic_has_script_evidence(_joined):
+                if _shell_code_executes_script(_joined):
                     return True
             decoded_all = _decode_ansi_c_all(stdin_src)
             if decoded_all != stdin_src and _ansic_has_script_evidence(decoded_all):
@@ -14515,9 +15015,16 @@ def _has_dynamic_shell_script_ref(
     # `xargs` stage are evaluated per independent pipeline so unrelated
     # pipelines never contaminate each other.
     for text in expanded_cmds:
-        for _raw_prod in _executing_pipeline_raw_producers(text):
+        for _raw_prod, _consumer_is_xargs in _executing_pipeline_raw_producers_ex(text):
             _approx = _approx_sub_output(_raw_prod)
+            if not _consumer_is_xargs and _is_pure_static_printer(_raw_prod):
+                if _shell_code_executes_script(_approx):
+                    return True
+                continue
             if _ansic_has_script_evidence(_approx):
+                return True
+            _dec_approx = _decode_ansi_c_all(_approx)
+            if _dec_approx != _approx and _ansic_has_script_evidence(_dec_approx):
                 return True
             if (
                 our_lstat is not None
@@ -14554,79 +15061,67 @@ def _has_dynamic_shell_script_ref(
         for _hd_pipe in _hd_pipelines:
             for _hd_i in range(1, len(_hd_pipe)):
                 _hd_seg, _hd_fd_map, _hd_sep = _hd_pipe[_hd_i]
-                if 0 in _hd_fd_map and _hd_fd_map[0] != ("<&", "0"):
-                    continue
-                _hd_x_pos = _find_xargs_exec_pos(_hd_seg)
-                _is_exec_xargs = _hd_x_pos >= 0 and _xargs_segment_can_execute(
-                    _hd_seg, _hd_x_pos, _pipe_exec_bins,
+                _is_exec_xargs, _is_stdin_shell = _stage_pipe_consumer_kind(
+                    _hd_seg, _hd_fd_map, exec_bins=_pipe_exec_bins,
                 )
-                _is_stdin_shell = False
-                if not _is_exec_xargs:
-                    _hd_idx = _advance_shell_exec_index(_hd_seg, 0)
-                    if _hd_idx < len(_hd_seg):
-                        _is_stdin_shell = _shell_or_dot_input_fd(_hd_seg, _hd_idx) == (True, 0)
                 if not (_is_exec_xargs or _is_stdin_shell):
                     continue
-                for _prev_seg, _prev_fd_map in _connected_pipe_producers(_hd_pipe, _hd_i):
-                    if 0 not in _prev_fd_map:
-                        continue
-                    _p_op, _p_tgt = _prev_fd_map[0]
-                    if _p_op not in ("<<", "<<-", "<<<", "<", "<>"):
-                        continue
-                    if _is_exec_xargs or _p_op in ("<", "<>"):
-                        if _ansic_has_script_evidence(_p_tgt):
-                            return True
-                        for _pw in (
-                            *_shell_split_fragments(_p_tgt),
-                            *(ln.strip() for ln in _p_tgt.splitlines() if ln.strip()),
-                        ):
-                            if _alias_path_matches(_pw) or _fragment_matches_companion_script(
-                                _pw,
-                                spec,
-                                HARNESS_LAYOUTS["cursor"],
-                                target_parents,
-                                target_parent_inode,
-                                source_dir=source_dir,
-                                effective_homes=effective_homes,
-                                our_lstat=our_lstat,
-                                fs_case_insensitive=fs_case_insensitive,
-                                check_symlink=True,
+                for _pk, _prev_seg, _prev_fd_map, _fwd_redirs, _emits_own in _connected_pipe_producers_ex(_hd_pipe, _hd_i):
+                    for _p_op, _p_tgt in _fwd_redirs:
+                        if _is_exec_xargs or _p_op in ("<", "<>"):
+                            if _ansic_has_script_evidence(_p_tgt):
+                                return True
+                            for _pw in (
+                                *_shell_split_fragments(_p_tgt),
+                                *(ln.strip() for ln in _p_tgt.splitlines() if ln.strip()),
+                            ):
+                                if _alias_path_matches(_pw) or _fragment_matches_companion_script(
+                                    _pw,
+                                    spec,
+                                    HARNESS_LAYOUTS["cursor"],
+                                    target_parents,
+                                    target_parent_inode,
+                                    source_dir=source_dir,
+                                    effective_homes=effective_homes,
+                                    our_lstat=our_lstat,
+                                    fs_case_insensitive=fs_case_insensitive,
+                                    check_symlink=True,
+                                ):
+                                    return True
+                        else:
+                            if (
+                                _p_op in ("<<", "<<-")
+                                and our_lstat is not None
+                                and stat.S_ISREG(our_lstat.st_mode)
+                                and _has_cwd_shifted_script_or_symlink_exec(
+                                    _p_tgt,
+                                    spec,
+                                    target_parents,
+                                    target_parent_inode,
+                                    effective_homes,
+                                    our_lstat,
+                                    fs_case_insensitive=fs_case_insensitive,
+                                    harness_root_inodes=harness_root_inodes,
+                                )
                             ):
                                 return True
-                    else:
-                        if (
-                            _p_op in ("<<", "<<-")
-                            and our_lstat is not None
-                            and stat.S_ISREG(our_lstat.st_mode)
-                            and _has_cwd_shifted_script_or_symlink_exec(
-                                _p_tgt,
-                                spec,
-                                target_parents,
-                                target_parent_inode,
-                                effective_homes,
-                                our_lstat,
-                                fs_case_insensitive=fs_case_insensitive,
-                                harness_root_inodes=harness_root_inodes,
-                            )
-                        ):
-                            return True
-                        for _ef in (
-                            *_shell_executable_fragments(_p_tgt),
-                            *_iter_unmodelled_wrapper_operands(_p_tgt),
-                        ):
-                            if _alias_path_matches(_ef) or _fragment_matches_companion_script(
-                                _ef,
-                                spec,
-                                HARNESS_LAYOUTS["cursor"],
-                                target_parents,
-                                target_parent_inode,
-                                source_dir=source_dir,
-                                effective_homes=effective_homes,
-                                our_lstat=our_lstat,
-                                fs_case_insensitive=fs_case_insensitive,
-                                check_symlink=True,
+                            for _ef in (
+                                *_shell_executable_fragments(_p_tgt),
+                                *_iter_unmodelled_wrapper_operands(_p_tgt),
                             ):
-                                return True
+                                if _alias_path_matches(_ef) or _fragment_matches_companion_script(
+                                    _ef,
+                                    spec,
+                                    HARNESS_LAYOUTS["cursor"],
+                                    target_parents,
+                                    target_parent_inode,
+                                    source_dir=source_dir,
+                                    effective_homes=effective_homes,
+                                    our_lstat=our_lstat,
+                                    fs_case_insensitive=fs_case_insensitive,
+                                    check_symlink=True,
+                                ):
+                                    return True
     # Command/process substitution can reassemble the script path across
     # quoted words, adjacent substitutions, or literal suffixes. Reconstruct
     # live substitutions (skipping single quotes and `$((...))` arithmetic)
@@ -14920,25 +15415,50 @@ def _has_dynamic_shell_script_ref(
         sep_af: str,
         direct_feeds: list[str],
         persist_af: dict[int, str],
+        *,
+        for_shell: bool = False,
     ) -> None:
-        for _p_seg_af, _p_fd_af in _connected_pipe_producers(
+        for _pk, _p_seg_af, _p_fd_af, _fwd_af, _emits_af in _connected_pipe_producers_ex(
             [*pipe_stages_af, (seg_af, fd_map_af, sep_af)],
             len(pipe_stages_af),
         ):
-            direct_feeds.extend(_p_seg_af)
-            _p_resolved = _resolve_fd_feed_target(0, _p_fd_af, persist_af)
-            if _p_resolved:
-                direct_feeds.append(_p_resolved)
-            for _ptok_af in _p_seg_af:
-                _pfd_af = _parse_fd_path(_ptok_af)
-                if _pfd_af is None and "=" in _ptok_af:
-                    _pfd_af = _parse_fd_path(_ptok_af.split("=", 1)[1])
-                if _pfd_af is not None:
-                    _pres_af = _resolve_fd_feed_target(
-                        _pfd_af, _p_fd_af, persist_af,
-                    )
-                    if _pres_af:
-                        direct_feeds.append(_pres_af)
+            _p_idx = _advance_shell_exec_index(_p_seg_af, 0)
+            _p_base = os.path.basename(_p_seg_af[_p_idx]) if _p_idx < len(_p_seg_af) else ""
+            if _emits_af and not (
+                for_shell
+                and _p_base in ("echo", "printf", ":")
+                and _is_pure_static_printer(shlex.join(_p_seg_af))
+            ):
+                direct_feeds.extend(_p_seg_af)
+            for _f_op, _f_tgt in _fwd_af:
+                if for_shell and _f_op in ("<<<", "<<", "<<-"):
+                    continue
+                direct_feeds.append(_f_tgt)
+                if _f_op in ("<", "<>"):
+                    _dev_res = _resolve_dev_fd_operand(_f_tgt, persist_af)
+                    if _dev_res != _f_tgt:
+                        direct_feeds.append(_dev_res)
+            if _p_base not in _NON_STDIN_PIPE_PRODUCERS:
+                _r_fds = _parse_cat_operands(_p_seg_af, _p_idx)[0] if _p_base == "cat" else [0]
+                for _rfd in _r_fds:
+                    _p_res = _resolve_fd_feed_target(_rfd, _p_fd_af, persist_af)
+                    if _p_res:
+                        direct_feeds.append(_p_res)
+            if _p_base not in ("true", "false", ":", "sleep") and not (
+                for_shell
+                and _p_base in ("echo", "printf", ":")
+                and _is_pure_static_printer(shlex.join(_p_seg_af))
+            ):
+                for _ptok_af in _p_seg_af:
+                    _pfd_af = _parse_fd_path(_ptok_af)
+                    if _pfd_af is None and "=" in _ptok_af:
+                        _pfd_af = _parse_fd_path(_ptok_af.split("=", 1)[1])
+                    if _pfd_af is not None:
+                        _pres_af = _resolve_fd_feed_target(
+                            _pfd_af, _p_fd_af, persist_af,
+                        )
+                        if _pres_af:
+                            direct_feeds.append(_pres_af)
 
     _xargs_exec_bins = _SHELL_BIN_NAMES | {".", "source", "eval"}
     for cand in expanded_cmds:
@@ -14957,59 +15477,46 @@ def _has_dynamic_shell_script_ref(
                     _seg_af, _xargs_pos_af, _xargs_exec_bins,
                 )
             ):
-                _saw_arg_file_af = False
-                _axj = _xargs_pos_af + 1
-                while _axj < len(_seg_af):
-                    _axopt = _seg_af[_axj]
-                    if _axopt == "--":
-                        break
-                    _axarg = ""
-                    if _axopt in ("-a", "--arg-file") and _axj + 1 < len(_seg_af):
-                        _axarg = _seg_af[_axj + 1]
-                        _axj += 2
-                    elif _axopt.startswith("--arg-file="):
-                        _axarg = _axopt.split("=", 1)[1]
-                        _axj += 1
-                    elif _axopt.startswith("-a") and len(_axopt) > 2 and not _axopt.startswith("--"):
-                        _axarg = _axopt[2:]
-                        _axj += 1
-                    elif _axopt in _XARGS_ONE_OPTS and _axj + 1 < len(_seg_af):
-                        _axj += 2
+                _saw_arg_file_af, _arg_files_af, _xj_af, _xr_af = _parse_xargs_arg_files(
+                    _seg_af, _xargs_pos_af,
+                )
+                for _axarg in _arg_files_af:
+                    if not _axarg:
                         continue
-                    elif _axopt.startswith("-") and _axopt != "-":
-                        _axj += 1
-                        continue
-                    else:
-                        break
-                    _saw_arg_file_af = True
-                    if _axarg:
-                        _af_fd = _parse_fd_path(_axarg)
-                        if _af_fd is not None:
-                            _ax_fd_pair = _fd_map_af.get(_af_fd)
-                            _ax_resolved: str | None = None
-                            if _ax_fd_pair and _ax_fd_pair[0] in (
-                                "<", "<>", "<<<", "<<", "<<-",
-                            ):
-                                _direct_feeds.append(_ax_fd_pair[1])
-                                _ax_pf = _parse_fd_path(_ax_fd_pair[1])
-                                if _ax_pf is not None and _ax_pf in _persist_fd_af:
-                                    _direct_feeds.append(_persist_fd_af[_ax_pf])
-                                _ax_resolved = ""
-                            else:
-                                _ax_resolved = _resolve_fd_feed_target(
-                                    _af_fd, _fd_map_af, _persist_fd_af,
+                    _af_fd = _parse_fd_path(_axarg)
+                    if _af_fd is not None:
+                        _ax_fd_pair = _fd_map_af.get(_af_fd)
+                        _ax_resolved: str | None = None
+                        if _ax_fd_pair and _ax_fd_pair[0] in (
+                            "<", "<>", "<<<", "<<", "<<-",
+                        ):
+                            _direct_feeds.append(_ax_fd_pair[1])
+                            if _ax_fd_pair[0] in ("<", "<>"):
+                                _ax_dev_res = _resolve_dev_fd_operand(
+                                    _ax_fd_pair[1], _persist_fd_af,
                                 )
-                            if _ax_resolved:
-                                _direct_feeds.append(_ax_resolved)
-                            elif _ax_resolved is None and _af_fd == 0 and _pipe_stages_af:
-                                _append_pipe_feeds_af(
-                                    _pipe_stages_af, _seg_af, _fd_map_af, _sep_af,
-                                    _direct_feeds, _persist_fd_af,
-                                )
+                                if _ax_dev_res != _ax_fd_pair[1]:
+                                    _direct_feeds.append(_ax_dev_res)
+                            _ax_resolved = ""
                         else:
-                            _direct_feeds.append(_axarg)
-                            if _axarg.startswith(("<(", ">(")) and _axarg.endswith(")"):
-                                _direct_feeds.append(_axarg[2:-1])
+                            _ax_resolved = _resolve_fd_feed_target(
+                                _af_fd, _fd_map_af, _persist_fd_af,
+                            )
+                        if _ax_resolved:
+                            _direct_feeds.append(_ax_resolved)
+                        elif (
+                            _ax_resolved is None
+                            and _fd_inherits_stdin(_fd_map_af, _af_fd)
+                            and _pipe_stages_af
+                        ):
+                            _append_pipe_feeds_af(
+                                _pipe_stages_af, _seg_af, _fd_map_af, _sep_af,
+                                _direct_feeds, _persist_fd_af,
+                            )
+                    else:
+                        _direct_feeds.append(_axarg)
+                        if _axarg.startswith(("<(", ">(")) and _axarg.endswith(")"):
+                            _direct_feeds.append(_axarg[2:-1])
                 if not _saw_arg_file_af:
                     _ax_stdin_pair = _fd_map_af.get(0)
                     _ax_stdin_resolved: str | None = None
@@ -15017,9 +15524,12 @@ def _has_dynamic_shell_script_ref(
                         "<", "<>", "<<<", "<<", "<<-",
                     ):
                         _direct_feeds.append(_ax_stdin_pair[1])
-                        _ax_pf0 = _parse_fd_path(_ax_stdin_pair[1])
-                        if _ax_pf0 is not None and _ax_pf0 in _persist_fd_af:
-                            _direct_feeds.append(_persist_fd_af[_ax_pf0])
+                        if _ax_stdin_pair[0] in ("<", "<>"):
+                            _ax_dev0 = _resolve_dev_fd_operand(
+                                _ax_stdin_pair[1], _persist_fd_af,
+                            )
+                            if _ax_dev0 != _ax_stdin_pair[1]:
+                                _direct_feeds.append(_ax_dev0)
                         _ax_stdin_resolved = ""
                     else:
                         _ax_stdin_resolved = _resolve_fd_feed_target(
@@ -15027,7 +15537,11 @@ def _has_dynamic_shell_script_ref(
                         )
                     if _ax_stdin_resolved:
                         _direct_feeds.append(_ax_stdin_resolved)
-                    elif _ax_stdin_resolved is None and _pipe_stages_af:
+                    elif (
+                        _ax_stdin_resolved is None
+                        and _fd_inherits_stdin(_fd_map_af, 0)
+                        and _pipe_stages_af
+                    ):
                         _append_pipe_feeds_af(
                             _pipe_stages_af, _seg_af, _fd_map_af, _sep_af,
                             _direct_feeds, _persist_fd_af,
@@ -15047,16 +15561,16 @@ def _has_dynamic_shell_script_ref(
                     elif _op_k == "<&":
                         if _tgt_k == "-":
                             _persist_fd_af.pop(_fd_k, None)
-                        elif _tgt_k.isdigit():
-                            _src_fd = int(_tgt_k)
+                        elif _is_ascii_digits(_tgt_k):
+                            _src_fd = _safe_int(_tgt_k)
                             _src_cands: list[str] = []
-                            if _src_fd in _persist_fd_af:
+                            if _src_fd is not None and _src_fd in _persist_fd_af:
                                 _pr = _resolve_dev_fd_operand(
                                     _persist_fd_af[_src_fd], _persist_fd_af,
                                 )
                                 if _pr:
                                     _src_cands.append(_pr)
-                            if _src_fd in _fd_map_af:
+                            if _src_fd is not None and _src_fd in _fd_map_af:
                                 _s_op, _s_tgt = _fd_map_af[_src_fd]
                                 if _s_op in ("<", "<>", "<<<", "<<", "<<-"):
                                     _sr = _resolve_dev_fd_operand(
@@ -15064,7 +15578,7 @@ def _has_dynamic_shell_script_ref(
                                     )
                                     if _sr and _sr not in _src_cands:
                                         _src_cands.append(_sr)
-                                elif _s_op == "<&" and _s_tgt.isdigit():
+                                elif _s_op == "<&" and _is_ascii_digits(_s_tgt):
                                     _sr = _resolve_fd_feed_target(
                                         _src_fd, _fd_map_af, _persist_fd_af,
                                     )
@@ -15114,26 +15628,44 @@ def _has_dynamic_shell_script_ref(
                                     _c_seg[_c_idx], _approx=False,
                                 )[0],
                             )
+                    for _in_fd_af in _shell_body_consumed_fds(_seg_af[_j_af]):
+                        _in_pair_af = _fd_map_af.get(_in_fd_af)
+                        if _in_pair_af and _in_pair_af[0] in ("<<<", "<<", "<<-"):
+                            continue
+                        _c_res_af = _resolve_fd_feed_target(
+                            _in_fd_af, _fd_map_af, _persist_fd_af,
+                        )
+                        if _c_res_af:
+                            _direct_feeds.append(_c_res_af)
+                        elif _fd_inherits_stdin(_fd_map_af, _in_fd_af) and _pipe_stages_af:
+                            _append_pipe_feeds_af(
+                                _pipe_stages_af, _seg_af, _fd_map_af, _sep_af,
+                                _direct_feeds, _persist_fd_af, for_shell=True,
+                            )
                 else:
                     _is_rdr_af, _in_fd_af = _shell_or_dot_input_fd(_seg_af, _idx_af)
                     _resolved_feed_af: str | None = None
                     if _is_rdr_af and _in_fd_af is not None:
-                        _resolved_feed_af = _resolve_fd_feed_target(
-                            _in_fd_af, _fd_map_af, _persist_fd_af,
-                        )
-                        if _resolved_feed_af:
-                            _direct_feeds.append(_resolved_feed_af)
-                    if _resolved_feed_af:
+                        _in_pair_af = _fd_map_af.get(_in_fd_af)
+                        if _in_pair_af and _in_pair_af[0] in ("<<<", "<<", "<<-"):
+                            _resolved_feed_af = ""
+                        else:
+                            _resolved_feed_af = _resolve_fd_feed_target(
+                                _in_fd_af, _fd_map_af, _persist_fd_af,
+                            )
+                            if _resolved_feed_af:
+                                _direct_feeds.append(_resolved_feed_af)
+                    if _resolved_feed_af is not None:
                         pass
                     elif (
                         _is_rdr_af
-                        and _in_fd_af == 0
-                        and 0 not in _fd_map_af
+                        and _in_fd_af is not None
+                        and _fd_inherits_stdin(_fd_map_af, _in_fd_af)
                         and _pipe_stages_af
                     ):
                         _append_pipe_feeds_af(
                             _pipe_stages_af, _seg_af, _fd_map_af, _sep_af,
-                            _direct_feeds, _persist_fd_af,
+                            _direct_feeds, _persist_fd_af, for_shell=True,
                         )
                     elif (
                         not _saw_c_af
@@ -15203,11 +15735,26 @@ def _has_dynamic_shell_script_ref(
                 _is_rdr_af, _in_fd_af = _shell_or_dot_input_fd(_seg_af, _idx_af)
                 _dot_resolved_af: str | None = None
                 if _is_rdr_af and _in_fd_af is not None:
-                    _dot_resolved_af = _resolve_fd_feed_target(
-                        _in_fd_af, _fd_map_af, _persist_fd_af,
-                    )
+                    _dot_pair_af = _fd_map_af.get(_in_fd_af)
+                    if _dot_pair_af and _dot_pair_af[0] in ("<<<", "<<", "<<-"):
+                        _dot_resolved_af = ""
+                    else:
+                        _dot_resolved_af = _resolve_fd_feed_target(
+                            _in_fd_af, _fd_map_af, _persist_fd_af,
+                        )
                 if _dot_resolved_af:
                     _direct_feeds.append(_dot_resolved_af)
+                elif (
+                    _dot_resolved_af is None
+                    and _is_rdr_af
+                    and _in_fd_af is not None
+                    and _fd_inherits_stdin(_fd_map_af, _in_fd_af)
+                    and _pipe_stages_af
+                ):
+                    _append_pipe_feeds_af(
+                        _pipe_stages_af, _seg_af, _fd_map_af, _sep_af,
+                        _direct_feeds, _persist_fd_af, for_shell=True,
+                    )
                 else:
                     _src_j_af = _idx_af + 1
                     if _src_j_af < len(_seg_af) and _seg_af[_src_j_af] == "--":
