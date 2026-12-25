@@ -5348,25 +5348,34 @@ def _remove_layout_seam(harness: str, root: Path, *,
                 non_regular = _refuse_non_regular(comp_src_path)
                 if non_regular:
                     return InstallResult(harness, error=non_regular)
-                extra_dirs, extra_files, unreadable_sources = (
-                    hook_install._known_companion_hooks_sources(
-                        layout, root, home, extra_roots=candidate_roots,
-                    )
-                )
-                sib_aliases = hook_install._companion_discoverable_hardlink_aliases(
-                    comp_src_path,
-                    extra_dirs=extra_dirs,
-                    extra_files=extra_files,
-                    unreadable_sources=unreadable_sources,
-                    covered_entries=covered_comp_entries,
-                )
-                if sib_aliases:
+                try:
+                    comp_st = os.lstat(comp_src_path)
+                except OSError as e:
                     return InstallResult(harness, error=(
-                        f"Refusing: {comp_path} shares a hard-link inode with "
-                        f"discoverable Grok hook file(s) {', '.join(sib_aliases)} — "
-                        f"removing {comp_path.name} would leave those alias(es) active "
-                        "pointing at deleted scripts; unlink or remove them manually, "
-                        "then re-run."))
+                        f"Refusing: cannot inspect {comp_src_path} "
+                        f"({e.__class__.__name__}: {e}) — refusing to touch it so no "
+                        "registration is left pointing at a deleted script."))
+                if stat.S_ISREG(comp_st.st_mode) and comp_st.st_nlink > 1:
+                    extra_dirs, extra_files, unreadable_sources = (
+                        hook_install._known_companion_hooks_sources(
+                            layout, root, home, extra_roots=candidate_roots,
+                        )
+                    )
+                    sib_aliases = hook_install._companion_discoverable_hardlink_aliases(
+                        comp_src_path,
+                        comp_st,
+                        extra_dirs=extra_dirs,
+                        extra_files=extra_files,
+                        unreadable_sources=unreadable_sources,
+                        covered_entries=covered_comp_entries,
+                    )
+                    if sib_aliases:
+                        return InstallResult(harness, error=(
+                            f"Refusing: {comp_path} shares a hard-link inode with "
+                            f"discoverable Grok hook file(s) {', '.join(sib_aliases)} — "
+                            f"removing {comp_path.name} would leave those alias(es) active "
+                            "pointing at deleted scripts; unlink or remove them manually, "
+                            "then re-run."))
                 try:
                     parent_st = os.stat(comp_path.parent)
                 except OSError as e:

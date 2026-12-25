@@ -3242,28 +3242,35 @@ def _known_companion_hooks_sources(
     dedup_roots: list[Path] = []
     seen_roots: set[Path] = set()
     for r in roots:
-        norm_r = Path(os.path.normpath(str(r)))
+        norm_r = Path(_normalize_dot_segments(str(r)))
         if norm_r in seen_roots:
             continue
         seen_roots.add(norm_r)
         dedup_roots.append(r)
     dirs: list[Path] = []
-    seen_dirs: set[Path] = set()
+    seen_dirs: set[tuple[int, int] | Path] = set()
     files: list[Path] = []
-    seen_files: set[Path] = set()
+    seen_files: set[tuple[int, int, str] | Path] = set()
     unreadable: list[str] = []
     seen_unreadable: set[str] = set()
 
     def _add_dir(p: Path) -> None:
-        norm = Path(os.path.normpath(str(p)))
-        if norm not in seen_dirs:
-            seen_dirs.add(norm)
+        key: tuple[int, int] | Path
+        try:
+            st_p = os.stat(p)
+            key = (st_p.st_dev, st_p.st_ino)
+        except OSError:
+            key = Path(_normalize_dot_segments(str(p)))
+        if key not in seen_dirs:
+            seen_dirs.add(key)
             dirs.append(p)
 
     def _add_file(p: Path) -> None:
-        norm = Path(os.path.normpath(str(p)))
-        if norm not in seen_files:
-            seen_files.add(norm)
+        key: tuple[int, int, str] | Path | None = _companion_hardlink_entry_key(p)
+        if key is None:
+            key = Path(_normalize_dot_segments(str(p)))
+        if key not in seen_files:
+            seen_files.add(key)
             files.append(p)
 
     def _add_unreadable(msg: str) -> None:
@@ -3275,9 +3282,35 @@ def _known_companion_hooks_sources(
         _add_dir(companion.registration_path(r).parent)
         hp = r / "hooks-paths"
         try:
-            content = hp.read_text(encoding="utf-8")
-        except (FileNotFoundError, NotADirectoryError):
+            hp_st = os.stat(hp)
+        except OSError as e:
+            if e.errno not in (errno.ENOENT, errno.ENOTDIR):
+                _add_unreadable(f"{hp} (unreadable: {e.__class__.__name__})")
             continue
+        if not stat.S_ISREG(hp_st.st_mode):
+            _add_unreadable(f"{hp} (unreadable: not a regular file)")
+            continue
+        try:
+            fd = os.open(hp, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+        except OSError as e:
+            if e.errno not in (errno.ENOENT, errno.ENOTDIR):
+                _add_unreadable(f"{hp} (unreadable: {e.__class__.__name__})")
+            continue
+        try:
+            fd_st = os.fstat(fd)
+        except OSError as e:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+            _add_unreadable(f"{hp} (unreadable: {e.__class__.__name__})")
+            continue
+        if not stat.S_ISREG(fd_st.st_mode):
+            with contextlib.suppress(OSError):
+                os.close(fd)
+            _add_unreadable(f"{hp} (unreadable: not a regular file)")
+            continue
+        try:
+            with os.fdopen(fd, "rb") as f:
+                content = f.read().decode("utf-8")
         except (OSError, UnicodeDecodeError) as e:
             _add_unreadable(f"{hp} (unreadable: {e.__class__.__name__})")
             continue
@@ -3359,6 +3392,7 @@ def _companion_discoverable_hardlink_aliases(
     if not stat.S_ISREG(st.st_mode) or st.st_nlink <= 1:
         return []
     covered = set(covered_entries)
+    self_key = _companion_hardlink_entry_key(comp_path)
     comp_parent_key: tuple[int, int] | None
     try:
         comp_parent_st = os.stat(comp_path.parent)
@@ -3371,12 +3405,12 @@ def _companion_discoverable_hardlink_aliases(
     seen_dirs: set[tuple[int, int] | Path] = {
         comp_parent_key
         if comp_parent_key is not None
-        else Path(os.path.normpath(str(comp_path.parent)))
+        else Path(_normalize_dot_segments(str(comp_path.parent)))
     }
     aliases: list[str] = list(unreadable_sources)
-    seen_norm_dirs: set[Path] = {Path(os.path.normpath(str(comp_path.parent)))}
+    seen_norm_dirs: set[Path] = {Path(_normalize_dot_segments(str(comp_path.parent)))}
     for extra_dir in extra_dirs:
-        norm_extra = Path(os.path.normpath(str(extra_dir)))
+        norm_extra = Path(_normalize_dot_segments(str(extra_dir)))
         if norm_extra in seen_norm_dirs:
             continue
         try:
@@ -3393,6 +3427,27 @@ def _companion_discoverable_hardlink_aliases(
             continue
         seen_dirs.add(dir_key)
         scan_dirs.append((extra_dir, dir_key))
+
+    def _check_alias_candidate(cand: Path, label: str) -> None:
+        try:
+            target_st = os.stat(cand)
+        except OSError as e:
+            if e.errno not in (errno.ENOENT, errno.ENOTDIR):
+                aliases.append(f"{label} (unreadable: {e.__class__.__name__})")
+            return
+        if (
+            stat.S_ISREG(target_st.st_mode)
+            and (target_st.st_dev, target_st.st_ino) == (st.st_dev, st.st_ino)
+        ):
+            if os.path.islink(cand):
+                try:
+                    real_key = _companion_hardlink_entry_key(Path(os.path.realpath(cand)))
+                except OSError:
+                    real_key = None
+                if real_key is not None and (real_key == self_key or real_key in covered):
+                    return
+            aliases.append(label)
+
     fs_ci = _is_case_insensitive_fs(comp_path)
     self_folded = (
         unicodedata.normalize("NFD", comp_path.name).casefold()
@@ -3432,34 +3487,12 @@ def _companion_discoverable_hardlink_aliases(
             if not _is_grok_discoverable_json_name(name):
                 continue
             cand = scan_dir / name
-            try:
-                sib_st = os.lstat(cand)
-            except OSError as e:
-                if e.errno not in (errno.ENOENT, errno.ENOTDIR):
-                    label = name if is_same_dir else str(cand)
-                    aliases.append(f"{label} (unreadable: {e.__class__.__name__})")
-                continue
-            if (
-                stat.S_ISREG(sib_st.st_mode)
-                and (sib_st.st_dev, sib_st.st_ino) == (st.st_dev, st.st_ino)
-            ):
-                aliases.append(name if is_same_dir else str(cand))
-    self_key = _companion_hardlink_entry_key(comp_path) if extra_files else None
+            _check_alias_candidate(cand, name if is_same_dir else str(cand))
     for extra_file in extra_files:
         file_key = _companion_hardlink_entry_key(extra_file)
         if file_key is not None and (file_key == self_key or file_key in covered):
             continue
-        try:
-            fst = os.lstat(extra_file)
-        except OSError as e:
-            if e.errno not in (errno.ENOENT, errno.ENOTDIR):
-                aliases.append(f"{extra_file} (unreadable: {e.__class__.__name__})")
-            continue
-        if (
-            stat.S_ISREG(fst.st_mode)
-            and (fst.st_dev, fst.st_ino) == (st.st_dev, st.st_ino)
-        ):
-            aliases.append(str(extra_file))
+        _check_alias_candidate(extra_file, str(extra_file))
     return sorted(aliases)
 
 
@@ -3607,6 +3640,17 @@ def _companion_ledger_lock(state_dir: Path) -> Iterator[None]:
             os.close(fd)
 
 
+def _is_valid_fs_path_str(entry: str) -> bool:
+    """True when ``entry`` contains no lone UTF-16 surrogates and is fs-encodable."""
+    if any(0xD800 <= ord(ch) <= 0xDFFF for ch in entry):
+        return False
+    try:
+        os.fsencode(entry)
+    except (UnicodeEncodeError, ValueError):
+        return False
+    return True
+
+
 def _read_recorded_companion_roots_in_dir(
     state_dir: Path,
 ) -> tuple[list[Path], str | None]:
@@ -3634,6 +3678,7 @@ def _read_recorded_companion_roots_in_dir(
             not isinstance(entry, str)
             or not entry
             or "\x00" in entry
+            or not _is_valid_fs_path_str(entry)
             or entry != entry.strip()
             or entry.startswith("~")
             or not Path(entry).is_absolute()
@@ -3841,7 +3886,7 @@ def _prune_recorded_companion_roots(
     except OSError:
         return False
     try:
-        with _companion_ledger_lock(state_dir):
+        with (contextlib.nullcontext() if dry_run else _companion_ledger_lock(state_dir)):
             existing, read_err = _read_recorded_companion_roots_in_dir(state_dir)
             if read_err is not None or not existing:
                 return False
@@ -4955,7 +5000,12 @@ def _expand_local_shell_assignments_variants(
                 base_env=base_env,
                 empty_glob_replaces=empty_glob_replaces,
             )
-            new_val = (cur.get(name, "") + val) if plus else val
+            prev_val = (
+                cur[name]
+                if name in cur
+                else (base_env.get(name, "") if base_env else "")
+            )
+            new_val = (prev_val + val) if plus else val
             cur[name] = new_val
             hist = history.setdefault(name, [])
             if new_val not in hist and len(hist) < 8:
@@ -5091,6 +5141,164 @@ def _expand_shell_braces(text: str, *, limit: int = 32) -> list[str] | None:
 _DOLLAR_EXPR_RE = re.compile(r"\$\{[^}]*\}|\$[A-Za-z0-9_@*#?!$-]+")
 
 
+def _pattern_can_match_leaf(
+    raw_leaf: str,
+    spec_name: str,
+    *,
+    fs_case_insensitive: bool = False,
+) -> bool:
+    """Sound over-approximation whether shell pattern ``raw_leaf`` can match ``spec_name``.
+
+    Handles exact globs directly, and falls back to a prefix/suffix-preserving
+    wildcard over-approximation for braces, ranges, POSIX character classes,
+    and extglobs so unrelated names (e.g. ``audit-[[:digit:]].sh``,
+    ``audit-{1..3}.sh``) stay ``"foreign"``.
+    """
+    if not raw_leaf:
+        return False
+    want_leaf = spec_name.casefold() if fs_case_insensitive else spec_name
+    if "{" not in raw_leaf and "}" not in raw_leaf:
+        leaf_pat = _DOLLAR_EXPR_RE.sub("*", raw_leaf)
+        if "$" in leaf_pat:
+            leaf_pat = "*"
+        cmp_pat = leaf_pat.casefold() if fs_case_insensitive else leaf_pat
+        leaf_re, _ = _shell_modifier_pattern_regex(cmp_pat, anchored=True)
+        if leaf_re is not None:
+            return leaf_re.fullmatch(want_leaf) is not None
+    out: list[str] = ["^"]
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(raw_leaf)
+    while i < n:
+        ch = raw_leaf[i]
+        if in_single:
+            if ch == "'":
+                in_single = False
+            else:
+                out.append(re.escape(ch.casefold() if fs_case_insensitive else ch))
+            i += 1
+            continue
+        if in_double:
+            if ch == "\\" and i + 1 < n and raw_leaf[i + 1] in '$`"\\\n':
+                if raw_leaf[i + 1] != "\n":
+                    out.append(re.escape(raw_leaf[i + 1].casefold() if fs_case_insensitive else raw_leaf[i + 1]))
+                i += 2
+                continue
+            if ch == '"':
+                in_double = False
+                i += 1
+                continue
+            if ch == "$":
+                m = _DOLLAR_EXPR_RE.match(raw_leaf, i)
+                if m is not None:
+                    out.append(".*")
+                    i = m.end()
+                else:
+                    out.append(".*")
+                    break
+                continue
+            out.append(re.escape(ch.casefold() if fs_case_insensitive else ch))
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            if raw_leaf[i + 1] != "\n":
+                out.append(re.escape(raw_leaf[i + 1].casefold() if fs_case_insensitive else raw_leaf[i + 1]))
+            i += 2
+            continue
+        if ch == "'":
+            in_single = True
+            i += 1
+            continue
+        if ch == '"':
+            in_double = True
+            i += 1
+            continue
+        if ch == "$":
+            m = _DOLLAR_EXPR_RE.match(raw_leaf, i)
+            if m is not None:
+                out.append(".*")
+                i = m.end()
+            else:
+                out.append(".*")
+                break
+            continue
+        if ch == "{":
+            depth = 1
+            j = i + 1
+            while j < n and depth > 0:
+                if raw_leaf[j] == "\\":
+                    j += 2
+                    continue
+                if raw_leaf[j] == "{":
+                    depth += 1
+                elif raw_leaf[j] == "}":
+                    depth -= 1
+                j += 1
+            out.append(".*")
+            if depth != 0:
+                break
+            i = j
+            continue
+        if ch == "[":
+            j = i + 1
+            if j < n and raw_leaf[j] in "!^":
+                j += 1
+            if j < n and raw_leaf[j] == "]":
+                j += 1
+            closed = False
+            while j < n:
+                if raw_leaf[j:j + 2] in ("[:", "[.", "[="):
+                    close_tok = ":" if raw_leaf[j + 1] == ":" else raw_leaf[j + 1]
+                    end_cls = raw_leaf.find(f"{close_tok}]", j + 2)
+                    if end_cls == -1:
+                        break
+                    j = end_cls + 2
+                    continue
+                if raw_leaf[j] == "]":
+                    closed = True
+                    j += 1
+                    break
+                j += 1
+            out.append(".*")
+            if not closed:
+                break
+            i = j
+            continue
+        if ch in "?*+@!" and i + 1 < n and raw_leaf[i + 1] == "(":
+            depth = 1
+            j = i + 2
+            while j < n and depth > 0:
+                if raw_leaf[j] == "\\":
+                    j += 2
+                    continue
+                if raw_leaf[j] == "(":
+                    depth += 1
+                elif raw_leaf[j] == ")":
+                    depth -= 1
+                j += 1
+            out.append(".*")
+            if depth != 0:
+                break
+            i = j
+            continue
+        if ch == "*":
+            out.append(".*")
+            i += 1
+            continue
+        if ch == "?":
+            out.append(".")
+            i += 1
+            continue
+        out.append(re.escape(ch.casefold() if fs_case_insensitive else ch))
+        i += 1
+    out.append("$")
+    try:
+        return re.compile("".join(out), re.DOTALL).fullmatch(want_leaf) is not None
+    except re.error:
+        return True
+
+
 def _shell_path_pattern_can_match_script(
     frag: str,
     spec_name: str,
@@ -5100,6 +5308,7 @@ def _shell_path_pattern_can_match_script(
     effective_homes: tuple[str, ...] = (),
     source_dir: Path | None = None,
     path_entries: tuple[str, ...] = (),
+    is_shell_exec: bool = True,
     fs_case_insensitive: bool = False,
 ) -> bool:
     """True when glob/brace/dynamic path fragment ``frag`` can resolve to ``spec_name``."""
@@ -5114,37 +5323,99 @@ def _shell_path_pattern_can_match_script(
             fs_case_insensitive=fs_case_insensitive,
         ):
             return str(source_dir)
-        for p in path_entries:
-            if _parent_matches_hooks_dir(
-                p,
-                target_parents,
-                target_parent_inode,
-                fs_case_insensitive=fs_case_insensitive,
-            ):
-                return p
+        if is_shell_exec:
+            for p in path_entries:
+                if _parent_matches_hooks_dir(
+                    p,
+                    target_parents,
+                    target_parent_inode,
+                    fs_case_insensitive=fs_case_insensitive,
+                ):
+                    return p
         return None
+
+    def _parent_glob_matches(p_norm: str, norm_targets: list[str]) -> bool:
+        import glob
+
+        if ".." in Path(p_norm).parts or "**" in p_norm:
+            return True
+        cands = [p_norm]
+        p_parts = p_norm.split("/")
+        first_glob = next(
+            (idx for idx, seg in enumerate(p_parts) if any(ch in seg for ch in "*?[]")),
+            -1,
+        )
+        if first_glob > 0:
+            prefix = "/".join(p_parts[:first_glob]) or "/"
+            prefix_path = (
+                Path(prefix)
+                if prefix.startswith("/") or source_dir is None
+                else (source_dir / prefix)
+            )
+            with contextlib.suppress(OSError, RuntimeError):
+                resolved_prefix = str(prefix_path.resolve(strict=True))
+                cands.append(_normalize_dot_segments(
+                    resolved_prefix.rstrip("/") + "/" + "/".join(p_parts[first_glob:])
+                ))
+        for cand_norm in cands:
+            p_cmp = cand_norm.casefold() if fs_case_insensitive else cand_norm
+            p_segs = p_cmp.split("/")
+            for t_norm in norm_targets:
+                t_segs = t_norm.split("/")
+                if len(p_segs) != len(t_segs):
+                    continue
+                matched = True
+                for p_seg, t_seg in zip(p_segs, t_segs, strict=True):
+                    if p_seg == t_seg:
+                        continue
+                    if not any(ch in p_seg for ch in "*?[]"):
+                        matched = False
+                        break
+                    seg_re, _ = _shell_modifier_pattern_regex(p_seg, anchored=True)
+                    if seg_re is None:
+                        return True
+                    if seg_re.fullmatch(t_seg) is None:
+                        matched = False
+                        break
+                if matched:
+                    return True
+        # Handle symlinks inside globbed parent segments (e.g. `~/ali*s/hoo?s`).
+        glob_pat = p_norm
+        if first_glob > 0:
+            prefix = "/".join(p_parts[:first_glob]) or "/"
+            if not prefix.startswith("/") and source_dir is not None:
+                prefix = str(source_dir / prefix)
+            glob_pat = glob.escape(prefix).rstrip("/") + "/" + "/".join(p_parts[first_glob:])
+        elif not p_norm.startswith("/") and source_dir is not None:
+            glob_pat = glob.escape(str(source_dir)).rstrip("/") + "/" + p_norm
+        try:
+            for count, matched_dir in enumerate(glob.iglob(glob_pat)):
+                if count >= 64:
+                    return True
+                if _parent_matches_hooks_dir(
+                    matched_dir,
+                    target_parents,
+                    target_parent_inode,
+                    fs_case_insensitive=fs_case_insensitive,
+                ):
+                    return True
+        except (OSError, re.error):
+            return True
+        return False
 
     expanded = _expand_shell_braces(frag)
     if expanded is None:
         if "/" not in frag:
-            return _bare_parent() is not None
-        # Range/overflow/unclosed brace: fail closed unless the fixed leaf
-        # after the last `/` (when brace-free) rules out `spec_name`.
-        brace_idx = frag.find("{")
-        slash_idx = frag.rfind("/")
-        if brace_idx != -1 and brace_idx < slash_idx:
-            tail = frag[slash_idx + 1:]
-            if not any(ch in tail for ch in "{}"):
-                leaf_pat = _DOLLAR_EXPR_RE.sub("*", tail)
-                if "$" in leaf_pat:
-                    leaf_pat = "*"
-                want_leaf = spec_name.casefold() if fs_case_insensitive else spec_name
-                cmp_leaf_pat = leaf_pat.casefold() if fs_case_insensitive else leaf_pat
-                leaf_re, _ = _shell_modifier_pattern_regex(cmp_leaf_pat, anchored=True)
-                if leaf_re is not None and leaf_re.fullmatch(want_leaf) is None:
-                    return False
-        return True
-    want_leaf = spec_name.casefold() if fs_case_insensitive else spec_name
+            return (
+                _bare_parent() is not None
+                and _pattern_can_match_leaf(
+                    frag, spec_name, fs_case_insensitive=fs_case_insensitive,
+                )
+            )
+        leaf_tail = frag.rsplit("/", 1)[-1]
+        return leaf_tail.count("{") != leaf_tail.count("}") or _pattern_can_match_leaf(
+            leaf_tail, spec_name, fs_case_insensitive=fs_case_insensitive,
+        )
     norm_targets = [
         _normalize_dot_segments(tp).casefold() if fs_case_insensitive
         else _normalize_dot_segments(tp)
@@ -5163,12 +5434,9 @@ def _shell_path_pattern_can_match_script(
                 continue
             pat_parent = bare_parent
             pat_leaf = pat
-        leaf_pat = _DOLLAR_EXPR_RE.sub("*", pat_leaf)
-        if "$" in leaf_pat:
-            leaf_pat = "*"
-        cmp_leaf_pat = leaf_pat.casefold() if fs_case_insensitive else leaf_pat
-        leaf_re, _ = _shell_modifier_pattern_regex(cmp_leaf_pat, anchored=True)
-        if leaf_re is not None and leaf_re.fullmatch(want_leaf) is None:
+        if not _pattern_can_match_leaf(
+            pat_leaf, spec_name, fs_case_insensitive=fs_case_insensitive,
+        ):
             continue
         parent_norm_raw = _normalize_dot_segments(pat_parent)
         parent_cands = [parent_norm_raw]
@@ -5205,29 +5473,8 @@ def _shell_path_pattern_can_match_script(
                 ):
                     return True
                 continue
-            if ".." in Path(p_norm).parts or "**" in p_norm:
+            if _parent_glob_matches(p_norm, norm_targets):
                 return True
-            p_cmp = p_norm.casefold() if fs_case_insensitive else p_norm
-            p_segs = p_cmp.split("/")
-            for t_norm in norm_targets:
-                t_segs = t_norm.split("/")
-                if len(p_segs) != len(t_segs):
-                    continue
-                matched = True
-                for p_seg, t_seg in zip(p_segs, t_segs, strict=True):
-                    if p_seg == t_seg:
-                        continue
-                    if not any(ch in p_seg for ch in "*?[]"):
-                        matched = False
-                        break
-                    seg_re, _ = _shell_modifier_pattern_regex(p_seg, anchored=True)
-                    if seg_re is None:
-                        return True
-                    if seg_re.fullmatch(t_seg) is None:
-                        matched = False
-                        break
-                if matched:
-                    return True
     return False
 def _fragment_leaf_can_match_spec(
     frag: str,
@@ -5240,28 +5487,23 @@ def _fragment_leaf_can_match_spec(
         return False
     expanded = _expand_shell_braces(frag)
     if expanded is None:
-        expanded = [frag]
-        saw_brace = False
-    else:
-        saw_brace = "{" in frag or "}" in frag
-    want = spec_name.casefold() if fs_case_insensitive else spec_name
+        if "/" in frag:
+            leaf_tail = frag.rsplit("/", 1)[-1]
+            if leaf_tail.count("{") != leaf_tail.count("}"):
+                return True
+            return _pattern_can_match_leaf(
+                leaf_tail, spec_name, fs_case_insensitive=fs_case_insensitive,
+            )
+        return _pattern_can_match_leaf(
+            frag, spec_name, fs_case_insensitive=fs_case_insensitive,
+        )
     for pat in expanded:
         if not pat or pat.endswith("/"):
             continue
         leaf = pat.rsplit("/", 1)[-1]
-        if not leaf:
-            continue
-        leaf_pat = _DOLLAR_EXPR_RE.sub("*", leaf)
-        if "$" in leaf_pat:
-            leaf_pat = "*"
-        cmp_pat = leaf_pat.casefold() if fs_case_insensitive else leaf_pat
-        leaf_re, _ = _shell_modifier_pattern_regex(cmp_pat, anchored=True)
-        if leaf_re is None:
-            # Unresolvable brace/glob pattern: fail closed.
-            if saw_brace or any(ch in leaf_pat for ch in "*?[]"):
-                return True
-            continue
-        if leaf_re.fullmatch(want) is not None:
+        if leaf and _pattern_can_match_leaf(
+            leaf, spec_name, fs_case_insensitive=fs_case_insensitive,
+        ):
             return True
     return False
 
@@ -5349,7 +5591,16 @@ def _has_dynamic_shell_script_ref(
     else:
         raw_path = os.environ.get("PATH", "")
     path_entries = [p for p in raw_path.split(os.pathsep) if p]
+    load_is_shell = (
+        any(ch in effective_load_cmd for ch in _GROK_SHELL_METACHARS)
+        or effective_load_cmd.startswith("~")
+    )
     for rt_cand in runtime_expanded_cmds:
+        rt_is_shell = (
+            load_is_shell
+            or any(ch in rt_cand for ch in _GROK_SHELL_METACHARS)
+            or rt_cand.startswith("~")
+        )
         for frag in _shell_split_fragments(rt_cand):
             if _shell_path_pattern_can_match_script(
                 frag,
@@ -5359,6 +5610,7 @@ def _has_dynamic_shell_script_ref(
                 effective_homes=effective_homes,
                 source_dir=source_dir,
                 path_entries=tuple(path_entries),
+                is_shell_exec=rt_is_shell,
                 fs_case_insensitive=fs_case_insensitive,
             ):
                 return True
@@ -5407,10 +5659,6 @@ def _has_dynamic_shell_script_ref(
                     ):
                         return True
     want_spec = spec.name.casefold() if fs_case_insensitive else spec.name
-    load_is_shell = (
-        any(ch in effective_load_cmd for ch in _GROK_SHELL_METACHARS)
-        or effective_load_cmd.startswith("~")
-    )
     for cand_cmd in runtime_cmds:
         is_shell_exec = (
             load_is_shell
@@ -5636,7 +5884,7 @@ def _fragment_matches_companion_script(
     if frag.startswith("~") and not frag.startswith("~/"):
         expanded = os.path.expanduser(frag)
         if expanded.startswith("/"):
-            expanded = os.path.normpath(expanded)
+            expanded = _normalize_dot_segments(expanded)
             full_cand = Path(expanded)
             if _leaf_matches_spec(
                 expanded,
@@ -8572,23 +8820,6 @@ def _upgrade_install_locked(
             if leaf is not None:
                 result.refused = f"Refusing: {leaf[1]}"
                 return result
-        extra_dirs, extra_files, unreadable_sources = _known_companion_hooks_sources(
-            layout, root, tx_home,
-        )
-        sib_aliases = _companion_discoverable_hardlink_aliases(
-            comp_load_path,
-            extra_dirs=extra_dirs,
-            extra_files=extra_files,
-            unreadable_sources=unreadable_sources,
-        )
-        if sib_aliases:
-            result.refused = (
-                f"Refusing: {comp_load_path} shares a hard-link inode with "
-                f"discoverable Grok hook file(s) {', '.join(sib_aliases)} — "
-                f"rewriting {comp_load_path.name} would leave those alias(es) "
-                "active; unlink or remove them manually, then re-run"
-            )
-            return result
         if comp_state == "present" or comp_wrong_case_name is not None:
             try:
                 comp_st = os.lstat(comp_load_path)
@@ -8599,6 +8830,24 @@ def _upgrade_install_locked(
                 )
                 return result
             if stat.S_ISREG(comp_st.st_mode) and comp_st.st_nlink > 1:
+                extra_dirs, extra_files, unreadable_sources = _known_companion_hooks_sources(
+                    layout, root, tx_home,
+                )
+                sib_aliases = _companion_discoverable_hardlink_aliases(
+                    comp_load_path,
+                    comp_st,
+                    extra_dirs=extra_dirs,
+                    extra_files=extra_files,
+                    unreadable_sources=unreadable_sources,
+                )
+                if sib_aliases:
+                    result.refused = (
+                        f"Refusing: {comp_load_path} shares a hard-link inode with "
+                        f"discoverable Grok hook file(s) {', '.join(sib_aliases)} — "
+                        f"rewriting {comp_load_path.name} would leave those alias(es) "
+                        "active; unlink or remove them manually, then re-run"
+                    )
+                    return result
                 comp_hardlinked = True
         comp_data, comp_error, _comp_err_kind = _load_grok_settings(comp_load_path)
         if comp_error is not None:
