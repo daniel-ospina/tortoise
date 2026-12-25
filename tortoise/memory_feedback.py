@@ -477,6 +477,7 @@ def _turn_texts(turns: Sequence[Any]) -> list[tuple[int | None, str, Any]]:
             speaker = getattr(turn, "speaker", None) or getattr(turn, "role", None)
         if isinstance(text, str) and text.strip():
             if (isinstance(speaker, str) and speaker.strip()
+                    and speaker.strip().lower() != _UNFRAMED_SPEAKER
                     and _TURN_FRAME_RE.match(text) is None):
                 text = f"[{speaker.strip().lower()}] {text}"
             out.append((idx if isinstance(idx, int) and not isinstance(idx, bool) else None,
@@ -513,11 +514,31 @@ def _turn_role(text: str) -> str | None:
     return role if role in ("user", "assistant") else "other"
 
 
+#: The writer's role-less sentinel, stored in `point.speaker`
+#: (`record_read._UNFRAMED_ROLE`) — never a speaker to frame a turn with.
+_UNFRAMED_SPEAKER = "unknown"
+
+
+class _TurnTexts(list):
+    """Turn rows that also carry WHERE they came from.
+
+    ``per_turn_captures`` is True when the rows were stitched from per-turn
+    captured child sessions (T3 Antigravity / Codex): each child holds the
+    `[user, assistant]` pair of ONE completed turn under the turn's completion
+    timestamp, so the leading `[user]` row of the first child at/after an
+    event is that event's triggering prompt, not a follow-up turn.
+    """
+
+    def __init__(self, rows=(), *, per_turn_captures: bool = False):
+        super().__init__(rows)
+        self.per_turn_captures = per_turn_captures
+
+
 def _later_by_timestamp(
     turn_texts: Sequence[tuple[int | None, str, Any]],
     event_created_at: object,
     *,
-    skip_leading_user: bool = False,
+    per_turn_captures: bool = False,
 ) -> list[tuple[int | None, str, Any]]:
     ev_dt = _parse_ts(event_created_at)
     if ev_dt is None:
@@ -527,7 +548,8 @@ def _later_by_timestamp(
         dt = _parse_ts(created)
         if dt is not None and dt >= ev_dt:
             candidates.append((idx, text, created))
-    if skip_leading_user and len(candidates) >= 2 and _turn_role(candidates[0][1]) == "user":
+    if (per_turn_captures and candidates
+            and _turn_role(candidates[0][1]) == "user"):
         # Per-turn captured child sessions store `[user, assistant]` under the
         # turn's completion timestamp (>= ev_dt). Skip the triggering user
         # prompt so it is never scored as grounding evidence for the entity it
@@ -553,13 +575,19 @@ def _later_texts(turn_texts: Sequence[tuple[int | None, str, Any]],
     per-turn captures (`idx is None` with timestamps) or has fewer captured
     turns than `turn_index` — anchors strictly by `event_created_at` (failing
     closed when no timestamp anchors it).
+
+    Only a per-turn captured transcript (``_TurnTexts.per_turn_captures``) drops
+    a leading `[user]` row: there the first child at/after the event is the
+    triggering turn. An ordinary transcript's later user prompts are follow-up
+    turns and are kept.
     """
+    per_turn = bool(getattr(turn_texts, "per_turn_captures", False))
     if turn_index is None:
         if surface == "session_digest":
             candidates = list(turn_texts)
         else:
             candidates = _later_by_timestamp(
-                turn_texts, event_created_at, skip_leading_user=True)
+                turn_texts, event_created_at, per_turn_captures=per_turn)
     else:
         # Narrative-only rows carry no index and no timestamp: they cannot be
         # proven to follow an indexed injection, so fail closed unless turns
@@ -567,7 +595,7 @@ def _later_texts(turn_texts: Sequence[tuple[int | None, str, Any]],
         indexed = [t for t in turn_texts if t[0] is not None]
         if not indexed:
             candidates = _later_by_timestamp(
-                turn_texts, event_created_at, skip_leading_user=True)
+                turn_texts, event_created_at, per_turn_captures=per_turn)
         else:
             # Unframed indexed turns count as user turns (a transcript without
             # roles can only be sliced by message position).
@@ -578,7 +606,7 @@ def _later_texts(turn_texts: Sequence[tuple[int | None, str, Any]],
             if user_positions:
                 if turn_index < 1 or turn_index > len(user_positions):
                     candidates = _later_by_timestamp(
-                        indexed, event_created_at, skip_leading_user=True)
+                        indexed, event_created_at, per_turn_captures=per_turn)
                 else:
                     # The injection is served at the current user prompt
                     # (turn_index), so that prompt itself is not a follow-up
@@ -865,10 +893,12 @@ def _fetch_parent_child_sessions(
             "WHERE org_id = %s AND graph_id = %s "
             "AND (props->>'source' = ANY(%s) "
             "     OR props->>'parent_session_id' = %s) "
-            "ORDER BY created_at ASC NULLS LAST, id ASC LIMIT %s",
+            "ORDER BY created_at DESC NULLS FIRST, id DESC LIMIT %s",
             (org_id, graph_id, sources, session_id, capped),
         )
-        rows = cur.fetchall() or []
+        # Newest `capped` children, re-ordered ascending for stitching (same
+        # contract as the RPC).
+        rows = list(reversed(cur.fetchall() or []))
         return [
             (str(r[0]), r[1] if len(r) > 1 else None)
             for r in rows
@@ -890,14 +920,14 @@ def _session_turn_texts(conn: Any, *, org_id: str, graph_id: str,
             conn, org_id=org_id, graph_id=graph_id, session_id=session_id)
     except Exception:
         _logger.debug("memory feedback transcript read failed", exc_info=True)
-        return []
+        return _TurnTexts()
     if text is not None:
         turn_rows = _turn_texts(text.turns or ())
         if turn_rows:
-            return turn_rows
+            return _TurnTexts(turn_rows)
         if isinstance(text.narrative, str) and text.narrative.strip():
             lines = [ln.strip() for ln in text.narrative.splitlines() if ln.strip()]
-            return [(None, ln, None) for ln in lines[:50]]
+            return _TurnTexts((None, ln, None) for ln in lines[:50])
 
     # Parent-conversation fallback: stitch per-turn captured child sessions
     # chronologically using each child's completion timestamp so `_later_texts`
@@ -905,7 +935,7 @@ def _session_turn_texts(conn: Any, *, org_id: str, graph_id: str,
     child_sessions = _fetch_parent_child_sessions(
         conn, org_id=org_id, graph_id=graph_id, session_id=session_id)
     if not child_sessions:
-        return []
+        return _TurnTexts()
     stitched: list[tuple[int | None, str, Any]] = []
     for child_sid, child_created_at in child_sessions:
         try:
@@ -928,7 +958,7 @@ def _session_turn_texts(conn: Any, *, org_id: str, graph_id: str,
             ]
             for ln in lines[:20]:
                 stitched.append((None, ln, child_created_at))
-    return stitched
+    return _TurnTexts(stitched, per_turn_captures=True)
 
 
 def correlate_session(

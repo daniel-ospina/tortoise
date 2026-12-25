@@ -1218,6 +1218,31 @@ def test_parent_session_correlation_stitches_child_turns_and_skips_triggering_us
         turns, turn_index=25, surface="turn_recall",
         event_created_at=None) == []
 
+    # A lone triggering `[user]` row of a per-turn capture is still the prompt
+    # that was served, never grounding evidence.
+    sole_user = mf._TurnTexts(
+        [(None, "[user] Tell me about Harborlight allocation",
+          "2026-12-25T18:05:21+00:00")], per_turn_captures=True)
+    assert mf._later_texts(
+        sole_user, turn_index=25, surface="turn_recall",
+        event_created_at="2026-12-25T18:05:00+00:00") == []
+
+    # An ordinary timestamped transcript keeps a genuine later user prompt.
+    ordinary = [
+        (None, "[user] follow-up about Harborlight",
+         "2026-12-25T18:30:00+00:00"),
+        (None, "[assistant] answer", "2026-12-25T18:30:05+00:00"),
+    ]
+    assert mf._later_texts(
+        ordinary, turn_index=None, surface="turn_recall",
+        event_created_at="2026-12-25T18:05:00+00:00") == [
+        "[user] follow-up about Harborlight", "[assistant] answer"]
+
+    # The writer's role-less `unknown` sentinel is not a speaker to frame with.
+    assert mf._turn_texts([
+        {"index": 0, "content": "unframed body", "speaker": "unknown"},
+    ]) == [(0, "unframed body", None)]
+
 
 def test_parent_session_rpc_fallback_only_on_outer_42883_and_fails_closed_on_42501():
     class _PgError(Exception):
@@ -1291,12 +1316,18 @@ def test_parent_session_rpc_fallback_only_on_outer_42883_and_fails_closed_on_425
 
 
 def test_parent_session_correlation_migration_security_invariants():
+    import re
     from pathlib import Path
 
     root = Path(__file__).resolve().parent.parent
-    sql = (root / "supabase" / "migrations"
+    raw = (root / "supabase" / "migrations"
            / "20261225080000_record_session_parent_correlation.sql").read_text()
+    # The migration's own header comment repeats every invariant phrase, so
+    # strip `--` comments first or deleting the executable clause would still
+    # pass.
+    sql = re.sub(r"--[^\n]*", "", raw)
     assert "SECURITY DEFINER" in sql
+    assert "STABLE" in sql
     assert "SET search_path = pg_catalog, public" in sql
     assert "SET plan_cache_mode = force_custom_plan" in sql
     assert "ERRCODE = '42501'" in sql
@@ -1318,6 +1349,16 @@ def test_live_parent_session_correlation_correlates_per_turn_captures(
     child_prev = f"turn-prev-{uuid.uuid4().hex[:12]}"
     child_next = f"turn-next-{uuid.uuid4().hex[:12]}"
     try:
+        # Fail-closed: an empty tenant GUC is refused with 42501, even for the
+        # granted application role.
+        with app.cursor() as cur:
+            cur.execute("SELECT set_config('app.current_org_id', '', true)")
+            with pytest.raises(Exception) as denied:
+                cur.execute(
+                    "SELECT * FROM public.record_child_sessions_by_parent(%s, %s)",
+                    (graph_id, parent_sid))
+            assert getattr(denied.value, "pgcode", None) == "42501"
+        app.rollback()
         with app.cursor() as cur:
             cur.execute(
                 "SELECT set_config('app.current_org_id', %s, true)", (org_id,))
