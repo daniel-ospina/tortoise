@@ -2699,5 +2699,3 @@ def test_pinned_eventid_only_event_stays_non_explainable(sdk_factory) -> None:
         assert blocks == {}
     finally:
         sdk.close()
-
-
