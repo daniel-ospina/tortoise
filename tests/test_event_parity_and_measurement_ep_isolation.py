@@ -850,6 +850,13 @@ def test_sup_prefixed_id_source_grounding_and_corroborate_guard(sdk):
     resolved = resolve_transition_target(proj, "sup__alpha-node__beta-node")
     assert resolved.old_id == "sup__alpha-node__beta-node"
     assert resolved.new_id == "beta-node"
+    # A literal id shaped like a v2 transition also resolves to itself.
+    _graph_query(
+        proj.g,
+        "CREATE (l:Point {id:'sup2.YQ.Yg', content:'literal', status:'live'})",
+    )
+    literal = resolve_transition_target(proj, "sup2.YQ.Yg")
+    assert literal.old_id == "sup2.YQ.Yg"
 
     # A :Source document still resolves its grounding (parity with batch).
     _graph_query(
@@ -898,6 +905,35 @@ def test_sup_prefixed_id_source_grounding_and_corroborate_guard(sdk):
     with pytest.raises(ValueError, match="already terminal"):
         corroborate_supersession(sdk, a, c, verifications=1)
     assert _node_row(sdk, a)["props"].get("supersessionCandidateId") == b
+
+
+def test_visible_state_does_not_treat_inbound_lock_as_outgoing_approval(sdk):
+    from tortoise.probabilistic_supersession import read_visible_supersession_state
+
+    proj = sdk._get_proj()
+    a = sdk.create_entity("point", "Vis A")["node"]["id"]
+    b = sdk.create_entity("point", "Vis B")["node"]["id"]
+    c = sdk.create_entity("point", "Vis C")["node"]["id"]
+    for idx in range(1, 4):
+        _attach_source_to_node(
+            sdk, b, f"https://docs.example.test/vis-{idx}", tier="T1"
+        )
+    should_settle, _ = evaluate_and_record_supersession(
+        sdk, b, c, label="Point",
+        extra_sources=[{"id": "secret-src", "sourceKind": "agentSession"}],
+    )
+    assert should_settle is False
+    approve_and_lock_in_supersession(sdk, a, new_id=b, actor_id="u")
+    b_props = _node_row(sdk, b)["props"]
+
+    class _Vis:
+        allowed_ids = frozenset({b, c})
+
+        def allows_node(self, nid):
+            return nid in self.allowed_ids
+
+    state = read_visible_supersession_state(proj, b_props, visibility=_Vis())
+    assert state is None or (state["band"] != BAND_SETTLED and not state["locked_in"])
 
 
 def test_cache_keeps_direct_messages_from_points_with_measurement_display_labels(sdk):
