@@ -1525,6 +1525,7 @@ def _install_home_scoped(harness: str, home: Path, *,
     comp_data: dict | None = None
     comp_before = ""
     comp_hardlinked = False
+    comp_wrong_case_name: str | None = None
     if companion_root is not None and comp_path is not None and layout.companion is not None:
         comp_state, comp_detail = hook_install._companion_path_state(companion_root, comp_path)
         if comp_state == "symlink":
@@ -1538,6 +1539,13 @@ def _install_home_scoped(harness: str, home: Path, *,
                 "is not a directory."))
         if comp_state == "error":
             return InstallResult(harness, error=f"Refusing: {comp_detail}")
+        disc_state, disc_detail = hook_install._companion_dir_discoverability(
+            comp_path, file_present=(comp_state == "present"),
+        )
+        if disc_state == "unreadable":
+            return InstallResult(harness, error=f"Refusing: {disc_detail}")
+        if disc_state == "wrong_case":
+            comp_wrong_case_name = disc_detail
         if comp_state == "present":
             escape = _symlink_escape(
                 companion_root, comp_path, label=f"{harness} Grok hooks dir")
@@ -1580,37 +1588,43 @@ def _install_home_scoped(harness: str, home: Path, *,
     if comp_path is not None:
         probe_dirs.append(comp_path.parent)
     unwritable = _preflight_probe(probe_dirs)
-    if not unwritable and not dry_run:
-        unwritable = _preflight_writable(probe_dirs)
     if unwritable:
         return InstallResult(harness, error=f"Refusing: {unwritable}")
 
-    # Record a custom companion root BEFORE any write: a companion file whose
-    # root could not be recorded would survive a later `record off` with
-    # $GROK_HOME unset as a registration pointing at deleted scripts.
-    if (
+    # Validate companion-root ledger BEFORE `_preflight_writable` calls mkdir,
+    # so a bad/unwritable ledger refuses with zero directories created.
+    record_default_root: Path | None = None
+    should_record_companion = (
         layout.companion is not None
         and companion_root is not None
         and comp_path is not None
         and comp_data is not None
-    ):
+    )
+    if should_record_companion and layout.companion is not None and companion_root is not None:
         default_home = Path(home).expanduser()
         with contextlib.suppress(OSError, RuntimeError):
             default_home = default_home.resolve(strict=True)
-        if dry_run:
-            record_err = hook_install._preflight_record_companion_root(
-                home,
-                companion_root,
-                default_home / layout.companion.root_home_default,
-            )
-        else:
+        record_default_root = default_home / layout.companion.root_home_default
+        record_err = hook_install._preflight_record_companion_root(
+            home,
+            companion_root,
+            record_default_root,
+        )
+        if record_err is not None:
+            return InstallResult(harness, error=f"Refusing: {record_err}")
+
+    if not dry_run:
+        unwritable = _preflight_writable(probe_dirs)
+        if unwritable:
+            return InstallResult(harness, error=f"Refusing: {unwritable}")
+        if should_record_companion and companion_root is not None:
             record_err = hook_install._record_companion_root(
                 home,
                 companion_root,
-                default_home / layout.companion.root_home_default,
+                record_default_root,
             )
-        if record_err is not None:
-            return InstallResult(harness, error=f"Refusing: {record_err}")
+            if record_err is not None:
+                return InstallResult(harness, error=f"Refusing: {record_err}")
 
     actions: list[str] = []
     changed = False
@@ -1659,6 +1673,7 @@ def _install_home_scoped(harness: str, home: Path, *,
         and (
             comp_before != json.dumps(comp_data, sort_keys=True, allow_nan=False)
             or comp_hardlinked
+            or comp_wrong_case_name is not None
             or not comp_path.exists()
         )
     ):
@@ -1669,6 +1684,11 @@ def _install_home_scoped(harness: str, home: Path, *,
         ))
         if dry_run:
             actions.extend(f"[dry-run] {a}" for a in comp_merge_actions)
+            if comp_wrong_case_name is not None:
+                actions.append(
+                    f"[dry-run] would rename {comp_path.parent / comp_wrong_case_name} "
+                    f"→ {comp_path} (Grok Build discovery requires lowercase '.json')"
+                )
             actions.append(
                 f"[dry-run] would merge the {comp_events} Grok Build hook "
                 f"registrations into {comp_path}")
@@ -1680,6 +1700,12 @@ def _install_home_scoped(harness: str, home: Path, *,
                 0o644 if not comp_path.exists()
                 else comp_path.stat().st_mode & 0o777,
             )
+            if comp_wrong_case_name is not None:
+                os.rename(comp_path.parent / comp_wrong_case_name, comp_path)
+                actions.append(
+                    f"renamed {comp_path.parent / comp_wrong_case_name} → {comp_path} "
+                    "(Grok Build discovery requires lowercase '.json')"
+                )
             actions.extend(comp_merge_actions)
             actions.append(
                 f"merged the {comp_events} Grok Build hook registrations into "
@@ -5037,6 +5063,13 @@ def _remove_layout_seam(harness: str, root: Path, *,
             non_regular = _refuse_non_regular(comp_path)
             if non_regular:
                 return InstallResult(harness, error=non_regular)
+            disc_state, disc_detail = hook_install._companion_dir_discoverability(
+                comp_path, file_present=True,
+            )
+            if disc_state == "unreadable":
+                return InstallResult(harness, error=(
+                    f"Refusing: {disc_detail} — refusing to touch it so no "
+                    "registration is left pointing at a deleted script."))
             try:
                 parent_st = os.stat(comp_path.parent)
             except OSError as e:
