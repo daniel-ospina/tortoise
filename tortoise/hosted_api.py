@@ -479,6 +479,15 @@ _WEBSITE_SEED_EXECUTOR = ThreadPoolExecutor(
 _AUDIT_EXECUTOR = ThreadPoolExecutor(
     max_workers=2, thread_name_prefix="tortoise-audit")
 
+# #4451: dedicated write-op metering pool. The meter is blocking (a graph MERGE
+# in registry mode, a control-plane HTTP RPC in Supabase mode — a live 5.3 s
+# loop freeze on 2026-12-25) and it runs on the RESPONSE path of every write, so
+# it gets its own bounded pool: on the loop's shared default executor a
+# saturated pool would 504 a write that already committed (#3060/#16804
+# bulkhead discipline).
+_METERING_EXECUTOR = ThreadPoolExecutor(
+    max_workers=2, thread_name_prefix="tortoise-metering")
+
 # #16804 / #16742: interactive MCP write bodies (quota + the SDK write +
 # metering) get their OWN bounded pool. Live traffic on `api.premiselabs.co`
 # showed a single `tortoise_create_entity` passing the quota stage in ~3s and
@@ -547,6 +556,8 @@ def _dispose_capture_executor() -> None:
         _WEBSITE_SEED_EXECUTOR.shutdown(wait=False, cancel_futures=True)
     with contextlib.suppress(Exception):
         _AUDIT_EXECUTOR.shutdown(wait=False, cancel_futures=True)
+    with contextlib.suppress(Exception):
+        _METERING_EXECUTOR.shutdown(wait=False, cancel_futures=True)
     with contextlib.suppress(Exception):
         _INTERACTIVE_WRITE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
     with contextlib.suppress(Exception):
@@ -17630,13 +17641,14 @@ def _record_write_op(org: dict, nodes_written: int = 0) -> None:
     endpoint passes the reconciled net-new delta; hold commits bill 0 and
     skip this entirely).
 
-    ⚠️ CALLER NOTE (#4451): this is SYNCHRONOUS — in registry/embedded mode
-    ``record_write_ops`` runs a blocking ``MERGE (m:MeteringRecord …)`` plus a
-    ``MATCH``, and in Supabase mode a blocking control-plane RPC, on whatever
-    thread calls it. The write handlers call it inline on the event loop (a
-    post-write residual #3773 out-scoped) — with ONE exception since #3718:
-    ``commit_session``'s call now rides inside its off-loaded commit region.
-    Off-loading the rest is tracked by #4451.
+    ⚠️ CALLER NOTE (#4451): this helper itself is SYNCHRONOUS — in
+    registry/embedded mode ``record_write_ops`` runs a blocking
+    ``MERGE (m:MeteringRecord …)`` plus a ``MATCH``, and in Supabase mode a
+    blocking control-plane RPC, on whatever thread calls it. So it must never
+    be called on the event loop: every async write handler calls
+    :func:`_async_record_write_op` (its own ``_METERING_EXECUTOR`` pool), and
+    ``commit_session``'s call rides inside its off-loaded sync ``_commit_region``
+    (the only direct sync caller left — it already runs in a worker thread).
     """
     org_id = org.get("org_id", "")
     try:
@@ -17645,6 +17657,42 @@ def _record_write_op(org: dict, nodes_written: int = 0) -> None:
                          nodes_written=nodes_written)
     except Exception as e:  # noqa: BLE001, RUF100 — never block the write path
         _alert_unmetered("write_op", org_id, e)
+
+
+_NODES_WRITTEN_UNSET = object()
+
+
+async def _async_record_write_op(
+    org: dict, nodes_written: int | object = _NODES_WRITTEN_UNSET
+) -> None:
+    """Off-loop wrapper for :func:`_record_write_op` (#4451).
+
+    Runs the blocking meter on its OWN bounded pool (``_METERING_EXECUTOR``),
+    never the loop's shared default executor — a saturated default pool would
+    turn a committed write into a retryable 504 (#3060/#16804 discipline).
+
+    ``_record_write_op`` is resolved by module-global name at call time so
+    monkeypatching ``hosted_api._record_write_op`` keeps working, and
+    ``nodes_written`` is forwarded ONLY when the caller supplied it: both call
+    shapes (one-arg ``_record_write_op(org)`` vs keyword ``nodes_written=...``)
+    are preserved, so a narrower double keeps working and the default stays
+    ``_record_write_op``'s own.
+
+    Only a DISPATCH failure (pool shut down / broken — a failure mode the inline
+    call could not raise, #14086) is absorbed, through the same
+    ``_alert_unmetered`` lane: it must never fail a committed write (#3981). A
+    raise from the worker propagates unchanged, so the handlers' own
+    second-line guards still see it.
+    """
+    kwargs = ({} if nodes_written is _NODES_WRITTEN_UNSET
+              else {"nodes_written": nodes_written})
+    try:
+        cfut = _submit_off_loop(_METERING_EXECUTOR, _record_write_op, org,
+                                **kwargs)
+    except Exception as e:  # noqa: BLE001, RUF100 — never block the write path
+        _alert_unmetered("write_op", org.get("org_id", ""), e)
+        return
+    await asyncio.wrap_future(cfut)
 
 
 async def _emit_capture_ledger(org_id: str, session_id: str, meta: dict,
@@ -20649,7 +20697,7 @@ async def create_object(body: CreateObjectRequest, request: Request,
     # #1643 (review P2-4): mirror the points handler's bookkeeping — object
     # writes must count toward metering + leave an audit trail.
     try:
-        _record_write_op(org, nodes_written=1)
+        await _async_record_write_op(org, nodes_written=1)
     except Exception as e:  # noqa: BLE001, RUF100
         # #3981: this outer guard exists so metering can never fail the write.
         # ``_record_write_op`` already absorbs its own failures and alerts the
@@ -20740,7 +20788,7 @@ async def create_subject(body: CreateSubjectRequest, request: Request,
         logging.getLogger("tortoise.api").exception("create_subject failed")
         raise HTTPException(status_code=500, detail="Internal server error")  # noqa: B904
     try:
-        _record_write_op(org, nodes_written=1)
+        await _async_record_write_op(org, nodes_written=1)
     except Exception as e:  # noqa: BLE001, RUF100
         # #3981: same second-line guard as create_object above.
         _alert_unmetered("subject_write_op", org.get("org_id"), e)
@@ -21264,7 +21312,7 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
         resource_type="point", resource_id=result.get("id"),
     )
     # Metering (#681): best-effort write-op count for overage billing.
-    _record_write_op(org)
+    await _async_record_write_op(org)
     # #3670: an AGENT-credentialed graph write is a server-observed agent
     # connection — file the onboarding completion signal so a REST-first /
     # build-fork org (whose only in-flow write is this REST route) reaches
@@ -32468,7 +32516,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             # #2335 WI-2b: a retry writes new extracted points (not a zero-node
             # replay) — metering + abuse records fire for the re-attempt. A keyless
             # retry is metered too: see the #3892 lead-in above.
-            _record_write_op(org)
+            await _async_record_write_op(org)
             # #3359/#3665: one measured-cost ledger + analytics row per capture
             # ATTEMPT that ran an extraction (successful or errored — a failed
             # extraction that made provider calls has real spend, and the
@@ -43419,7 +43467,7 @@ async def ingest_graph_bundle(graph_id: str, request: Request,
     created = (result or {}).get("created") or {}
     points_created = int(created.get("points") or 0)
     try:
-        _record_write_op(org, nodes_written=points_created)
+        await _async_record_write_op(org, nodes_written=points_created)
     except Exception as e:  # noqa: BLE001, RUF100 — never fail a committed write
         _alert_unmetered("ingest_write_op", org_id, e)
     # #308 (R1): the door this route replaces recorded a WEIGHTED point_create
@@ -56819,7 +56867,7 @@ async def public_demo(org: dict = Depends(get_current_org_gated)):  # noqa: B008
     # the OTHER request already recorded the op (guard on status so the
     # idempotent re-call never 500s on the missing key).
     if created.get("status") == "demo_created":
-        _record_write_op(org, nodes_written=created.get("points", 0) + 1)
+        await _async_record_write_op(org, nodes_written=created.get("points", 0) + 1)
 
     await asyncio.to_thread(
         _update_onboarding_state, org["org_id"], demo_created=True)
