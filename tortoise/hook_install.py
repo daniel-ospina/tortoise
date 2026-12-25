@@ -5364,6 +5364,212 @@ _SHELL_VAR_REF_RE = re.compile(
 )
 
 
+def _non_single_quoted_mask(text: str) -> list[bool]:
+    """Return a mask marking indices outside single-quoted spans."""
+    n = len(text)
+    mask = [False] * n
+    in_single = False
+    in_double = False
+    i = 0
+    while i < n:
+        ch = text[i]
+        if in_single:
+            if ch == "'":
+                in_single = False
+            i += 1
+            continue
+        if in_double:
+            if ch == "\\" and i + 1 < n and text[i + 1] in '$`"\\\n':
+                mask[i] = True
+                mask[i + 1] = True
+                i += 2
+                continue
+            mask[i] = True
+            if ch == '"':
+                in_double = False
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            mask[i] = True
+            mask[i + 1] = True
+            i += 2
+            continue
+        if ch == "'":
+            in_single = True
+            i += 1
+            continue
+        mask[i] = True
+        if ch == '"':
+            in_double = True
+        i += 1
+    return mask
+
+
+def _unquoted_char_mask(text: str) -> list[bool]:
+    """Return a mask marking indices outside single and double quotes."""
+    n = len(text)
+    mask = [False] * n
+    in_single = False
+    in_double = False
+    i = 0
+    while i < n:
+        ch = text[i]
+        if in_single:
+            if ch == "'":
+                in_single = False
+            i += 1
+            continue
+        if in_double:
+            if ch == "\\" and i + 1 < n and text[i + 1] in '$`"\\\n':
+                i += 2
+                continue
+            if ch == '"':
+                in_double = False
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch == "'":
+            in_single = True
+            i += 1
+            continue
+        if ch == '"':
+            in_double = True
+            i += 1
+            continue
+        mask[i] = True
+        i += 1
+    return mask
+
+
+def _split_shell_statements_with_spans(cmd: str) -> list[tuple[int, int]]:
+    """Split ``cmd`` on top-level separators returning ``(start, end)`` spans."""
+    spans: list[tuple[int, int]] = []
+    start = 0
+    in_single = False
+    in_double = False
+    in_backtick = False
+    paren_depth = 0
+    i = 0
+    n = len(cmd)
+    while i < n:
+        ch = cmd[i]
+        if in_single:
+            if ch == "'":
+                in_single = False
+            i += 1
+            continue
+        if in_double:
+            if ch == "\\" and i + 1 < n and cmd[i + 1] in '$`"\\\n':
+                i += 2
+                continue
+            if ch == '"':
+                in_double = False
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch == "`":
+            in_backtick = not in_backtick
+            i += 1
+            continue
+        if not in_backtick:
+            if ch == "'":
+                in_single = True
+                i += 1
+                continue
+            if ch == '"':
+                in_double = True
+                i += 1
+                continue
+            if ch == "(":
+                paren_depth += 1
+                i += 1
+                continue
+            if ch == ")" and paren_depth > 0:
+                paren_depth -= 1
+                i += 1
+                continue
+            if paren_depth == 0 and ch in ";\n&|":
+                if i > start:
+                    spans.append((start, i))
+                if ch in "&|" and i + 1 < n and cmd[i + 1] == ch:
+                    i += 2
+                else:
+                    i += 1
+                start = i
+                continue
+        i += 1
+    if start < n:
+        spans.append((start, n))
+    return spans
+
+
+def _subst_outside_single_quotes(
+    text: str,
+    assigns: dict[str, str],
+    *,
+    base_env: dict[str, str] | None = None,
+    empty_glob_replaces: bool = True,
+) -> str:
+    """Apply ``_subst_local_shell_vars`` only outside single-quoted spans."""
+    out: list[str] = []
+    in_single = False
+    in_double = False
+    seg_start = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_single:
+            if ch == "'":
+                in_single = False
+                out.append(text[seg_start:i + 1])
+                seg_start = i + 1
+            i += 1
+            continue
+        if in_double:
+            if ch == "\\" and i + 1 < n and text[i + 1] in '$`"\\\n':
+                i += 2
+                continue
+            if ch == '"':
+                in_double = False
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch == "'":
+            if i > seg_start:
+                out.append(_subst_local_shell_vars(
+                    text[seg_start:i],
+                    assigns,
+                    base_env=base_env,
+                    empty_glob_replaces=empty_glob_replaces,
+                ))
+            in_single = True
+            seg_start = i
+            i += 1
+            continue
+        if ch == '"':
+            in_double = True
+        i += 1
+    if seg_start < n:
+        tail = text[seg_start:]
+        if in_single:
+            out.append(tail)
+        else:
+            out.append(_subst_local_shell_vars(
+                tail,
+                assigns,
+                base_env=base_env,
+                empty_glob_replaces=empty_glob_replaces,
+            ))
+    return "".join(out)
+
+
 def _subst_local_shell_vars(
     text: str,
     assigns: dict[str, str],
@@ -5374,6 +5580,10 @@ def _subst_local_shell_vars(
     """Substitute shell-local ``VAR`` uses including parameter modifiers."""
     if not assigns or "$" not in text:
         return text
+    if "'" in text:
+        return _subst_outside_single_quotes(
+            text, assigns, base_env=base_env, empty_glob_replaces=empty_glob_replaces,
+        )
     merged_env = {**base_env, **assigns} if base_env else assigns
     if len(text) <= 65536:
         return _expand_grok_shell_env(
@@ -5457,29 +5667,147 @@ def _expand_local_shell_assignments_variants(
     expansion preserves each use's in-scope value; bounded alternates cover
     earlier/other branch values and macOS Bash 3.2 empty-glob replacement.
     """
-    segments: list[tuple[bool, str, str | None, str | None, str | None]] = []
-    pos = 0
+    unquoted = _unquoted_char_mask(cmd)
+    non_single = _non_single_quoted_mask(cmd)
+    stmt_events: list[tuple[str, int, int, str, str | None, object]] = []
+    protected_spans: list[tuple[int, int]] = []
+    for s_start, s_end in _split_shell_statements_with_spans(cmd):
+        stmt = cmd[s_start:s_end]
+        stripped = stmt.lstrip()
+        if not stripped:
+            continue
+        fm = _FOR_IN_RE.match(stripped)
+        if fm is not None:
+            stmt_events.append(("for_shadow", s_start, s_end, stmt, fm.group(1), None))
+            continue
+        parsed_segs = _shell_simple_segments_ex(stmt)
+        if not parsed_segs:
+            continue
+        seg, in_redirs, _sep = parsed_segs[0]
+        idx = _advance_shell_exec_index(seg, 0)
+        if idx >= len(seg):
+            continue
+        base = os.path.basename(seg[idx])
+        if base == "printf" and idx + 2 < len(seg) and seg[idx + 1] == "-v":
+            vname = seg[idx + 2]
+            rem = seg[idx + 3:]
+            if vname.isidentifier() and rem:
+                stmt_events.append(("printf_v", s_start, s_end, stmt, vname, rem))
+                protected_spans.append((s_start, s_end))
+        elif base == "read":
+            here_vals = [tgt for op, tgt in in_redirs if op == "<<<"]
+            if here_vals:
+                rj = idx + 1
+                saw_a = False
+                while rj < len(seg):
+                    ropt = seg[rj]
+                    if ropt == "--":
+                        rj += 1
+                        break
+                    if ropt == "-a" and rj + 1 < len(seg):
+                        saw_a = True
+                        rj += 2
+                        continue
+                    if ropt in ("-n", "-N", "-d", "-p", "-t", "-u", "-i") and rj + 1 < len(seg):
+                        rj += 2
+                        continue
+                    if ropt.startswith("-") and ropt != "-":
+                        rj += 1
+                        continue
+                    break
+                if not saw_a and rj < len(seg) and seg[rj].isidentifier():
+                    stmt_events.append(("read", s_start, s_end, stmt, seg[rj], here_vals[-1]))
+                    protected_spans.append((s_start, s_end))
+        elif base == "getopts" and idx + 3 < len(seg):
+            _optstr = seg[idx + 1]
+            _gargs = seg[idx + 3:]
+            _gvals: list[str] = []
+            _gi = 0
+            while _gi < len(_gargs):
+                _gtok = _gargs[_gi]
+                if _gtok == "--":
+                    _gvals.extend(_gargs[_gi + 1:])
+                    break
+                if _gtok.startswith("-") and len(_gtok) >= 2:
+                    _letters = _gtok[1:]
+                    _accepts = re.search(
+                        rf"(?<!\\){re.escape(_letters[0])}:", _optstr,
+                    ) is not None
+                    if _accepts:
+                        if len(_letters) > 1:
+                            _gvals.append(_letters[1:])
+                        elif _gi + 1 < len(_gargs):
+                            _gvals.append(_gargs[_gi + 1])
+                            _gi += 1
+                    _gi += 1
+                    continue
+                _gvals.append(_gtok)
+                _gi += 1
+            _gvals = [gv for gv in _gvals if gv]
+            if _gvals:
+                stmt_events.append(("getopts", s_start, s_end, stmt, "OPTARG", _gvals))
+                protected_spans.append((s_start, s_end))
+        elif base == "eval":
+            ej = idx + 1
+            if ej < len(seg) and seg[ej] == "--":
+                ej += 1
+            if ej < len(seg):
+                _eval_text = " ".join(seg[ej:])
+                _eval_uq = _unquoted_char_mask(_eval_text)
+                _assigns_list = [
+                    (em.group(1), em.group(2), em.group(3))
+                    for em in _SHELL_LOCAL_ASSIGN_RE.finditer(_eval_text)
+                    if _eval_uq[em.start(1)]
+                    and not (em.end() < len(_eval_text) and _eval_text[em.end()] == "(")
+                ]
+                if _assigns_list:
+                    stmt_events.append(("eval_assign", s_start, s_end, stmt, None, _assigns_list))
+                    protected_spans.append((s_start, s_end))
+
+    all_events: list[tuple[str, int, int, str, str | None, object]] = list(stmt_events)
     for m in _SHELL_LOCAL_ASSIGN_RE.finditer(cmd):
+        if not unquoted[m.start(1)]:
+            continue
         # Skip `P=$(...)` / `A=(...)` so command-substitution and array
         # expansion handle them instead of truncating `$P` to `$`.
         if m.end() < len(cmd) and cmd[m.end()] == "(":
             continue
-        if m.start() > pos:
-            segments.append((False, cmd[pos:m.start()], None, None, None))
-        segments.append((True, m.group(0), m.group(1), m.group(2), m.group(3)))
-        pos = m.end()
-    if not segments:
+        if any(ps <= m.start() < pe for ps, pe in protected_spans):
+            continue
+        all_events.append(
+            ("assign", m.start(), m.end(), m.group(0), m.group(1), (m.group(2), m.group(3))),
+        )
+    for pm in re.finditer(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(:?=)([^}]*)\}", cmd):
+        if not non_single[pm.start()]:
+            continue
+        if any(ps <= pm.start() < pe for ps, pe in protected_spans):
+            continue
+        all_events.append(
+            ("param_assign", pm.start(), pm.end(), pm.group(0), pm.group(1), (pm.group(2), pm.group(3))),
+        )
+    if not all_events:
         return [cmd]
+    all_events.sort(key=lambda ev: (ev[1], ev[2]))
+
+    segments: list[tuple[str, str, str | None, object]] = []
+    pos = 0
+    for kind, ev_start, ev_end, raw, name, payload in all_events:
+        if ev_start < pos:
+            continue
+        if ev_start > pos:
+            segments.append(("plain", cmd[pos:ev_start], None, None))
+        segments.append((kind, raw, name, payload))
+        pos = ev_end
     if pos < len(cmd):
-        segments.append((False, cmd[pos:], None, None, None))
+        segments.append(("plain", cmd[pos:], None, None))
 
     def _run_sequential(empty_glob_replaces: bool) -> tuple[str, dict[str, str], dict[str, list[str]], bool]:
         cur: dict[str, str] = {}
         history: dict[str, list[str]] = {}
         seq_parts: list[str] = []
         saw_assign = False
-        for is_assign, raw, name, plus, rhs in segments:
-            if not is_assign:
+        for kind, raw, name, payload in segments:
+            if kind == "plain":
                 seq_parts.append(_subst_local_shell_vars(
                     raw,
                     cur,
@@ -5487,8 +5815,96 @@ def _expand_local_shell_assignments_variants(
                     empty_glob_replaces=empty_glob_replaces,
                 ))
                 continue
+            if kind == "for_shadow":
+                assert name is not None
+                cur.pop(name, None)
+                seq_parts.append(raw)
+                continue
+            if kind == "printf_v":
+                saw_assign = True
+                assert name is not None and isinstance(payload, list)
+                env_now = {**base_env, **cur} if base_env else cur
+                rem_exp = [
+                    _expand_grok_shell_env(t, env_now) if "$" in t else t
+                    for t in payload
+                ]
+                new_val = _approx_sub_output(
+                    "printf " + " ".join(shlex.quote(t) for t in rem_exp),
+                )
+                cur[name] = new_val
+                hist = history.setdefault(name, [])
+                if new_val not in hist and len(hist) < 8:
+                    hist.append(new_val)
+                seq_parts.append(raw)
+                continue
+            if kind == "read":
+                saw_assign = True
+                assert name is not None and isinstance(payload, str)
+                env_now = {**base_env, **cur} if base_env else cur
+                new_val = _expand_grok_shell_env(payload, env_now) if "$" in payload else payload
+                cur[name] = new_val
+                hist = history.setdefault(name, [])
+                if new_val not in hist and len(hist) < 8:
+                    hist.append(new_val)
+                seq_parts.append(raw)
+                continue
+            if kind == "param_assign":
+                assert name is not None and isinstance(payload, tuple)
+                colon_eq, default_raw = payload
+                existing = (
+                    cur[name]
+                    if name in cur
+                    else (base_env.get(name) if base_env else None)
+                )
+                if (colon_eq == ":=" and not existing) or (colon_eq == "=" and existing is None):
+                    saw_assign = True
+                    new_val = _eval_local_assign_rhs(
+                        default_raw,
+                        cur,
+                        base_env=base_env,
+                        empty_glob_replaces=empty_glob_replaces,
+                    )
+                    cur[name] = new_val
+                    hist = history.setdefault(name, [])
+                    if new_val not in hist and len(hist) < 8:
+                        hist.append(new_val)
+                seq_parts.append(raw)
+                continue
+            if kind == "getopts":
+                saw_assign = True
+                assert name is not None and isinstance(payload, list)
+                hist = history.setdefault(name, [])
+                for _gval in payload:
+                    if _gval not in hist and len(hist) < 8:
+                        hist.append(_gval)
+                cur[name] = payload[-1]
+                seq_parts.append(raw)
+                continue
+            if kind == "eval_assign":
+                saw_assign = True
+                assert isinstance(payload, list)
+                for ename, eplus, erhs in payload:
+                    eval_v = _eval_local_assign_rhs(
+                        erhs,
+                        cur,
+                        base_env=base_env,
+                        empty_glob_replaces=empty_glob_replaces,
+                    )
+                    eprev = (
+                        cur[ename]
+                        if ename in cur
+                        else (base_env.get(ename, "") if base_env else "")
+                    )
+                    enew = (eprev + eval_v) if eplus else eval_v
+                    cur[ename] = enew
+                    hist = history.setdefault(ename, [])
+                    if enew not in hist and len(hist) < 8:
+                        hist.append(enew)
+                seq_parts.append(raw)
+                continue
             saw_assign = True
-            assert name is not None and rhs is not None
+            assert name is not None and isinstance(payload, tuple)
+            plus, rhs = payload
             val = _eval_local_assign_rhs(
                 rhs,
                 cur,
@@ -5518,7 +5934,14 @@ def _expand_local_shell_assignments_variants(
         if seq_bash3 not in seen:
             seen.add(seq_bash3)
             variants.append(seq_bash3)
-    for name, vals in history.items():
+    has_multi_getopts = any(
+        kind == "getopts" and isinstance(payload, list) and len(payload) > 1
+        for kind, _r, _n, payload in segments
+    )
+    has_branch = has_multi_getopts or bool(
+        re.search(r"\b(?:if|then|else|elif|case)\b|\|\||&&", cmd),
+    )
+    for name, vals in (history.items() if has_branch else ()):
         if len(vals) <= 1:
             continue
         for v in vals:
@@ -5526,8 +5949,10 @@ def _expand_local_shell_assignments_variants(
                 return variants
             alt_env = {**cur, name: v}
             cand = "".join(
-                raw if is_assign else _subst_local_shell_vars(raw, alt_env, base_env=base_env)
-                for is_assign, raw, _n, _p, _r in segments
+                _subst_local_shell_vars(raw, alt_env, base_env=base_env)
+                if kind == "plain"
+                else raw
+                for kind, raw, _n, _p in segments
             )
             if cand not in seen:
                 seen.add(cand)
@@ -6875,14 +7300,14 @@ _NICE_ONE_OPTS = frozenset({"-n", "--adjustment"})
 _STDBUF_ONE_OPTS = frozenset({"-i", "-o", "-e", "--input", "--output", "--error"})
 _XARGS_ONE_OPTS = frozenset({
     "-n", "-I", "-J", "-L", "-P", "-d", "-s", "-E", "-a",
-    "--max-args", "--replace", "--max-lines", "--max-procs",
-    "--delimiter", "--max-chars", "--eof", "--arg-file",
+    "--max-args", "--max-procs",
+    "--delimiter", "--max-chars", "--arg-file",
     "--process-slot-var",
 })
 _XARGS_ZERO_OPTS = frozenset({
-    "-0", "-r", "-t", "-p", "-x", "-o", "-e",
+    "-0", "-r", "-t", "-p", "-x", "-o", "-e", "-i", "-l",
     "--null", "--no-run-if-empty", "--verbose", "--interactive",
-    "--exit", "--open-tty",
+    "--exit", "--open-tty", "--replace", "--max-lines", "--eof",
 })
 _SUDO_ONE_OPTS = frozenset({
     "-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "-T", "-a", "-R", "-c",
@@ -6897,6 +7322,46 @@ _SUDO_ZERO_OPTS = frozenset({
     "--preserve-groups", "--stdin", "--shell", "--validate",
 })
 _EMPTY_OPTS: frozenset[str] = frozenset()
+
+
+def _env_split_string_has_command(split_val: str) -> bool:
+    """True when ``env -S <split_val>`` itself names an executable utility."""
+    segs = _shell_simple_segments(split_val)
+    if not segs:
+        return False
+    toks = segs[0]
+    k = 0
+    while k < len(toks):
+        t = toks[k]
+        if t == "--":
+            return k + 1 < len(toks)
+        if t in _ENV_ONE_OPTS:
+            k += 2
+            continue
+        if t.startswith("-S") and len(t) > 2:
+            k += 1
+            continue
+        if t.startswith("-") and t != "-":
+            k += 1
+            continue
+        if _is_env_assignment_word(t):
+            k += 1
+            continue
+        return True
+    return False
+
+
+def _join_env_split_command(split_val: str, trailing: list[str]) -> str:
+    """Combine an ``env -S`` string with trailing argv tokens, preserving plain tildes."""
+    if not trailing:
+        return split_val
+    q_args = [
+        shlex.quote(a)
+        if (not a or any(ch in " \t\n'\"\\;|&<>()$`*?" for ch in a))
+        else a
+        for a in trailing
+    ]
+    return f"{split_val} {' '.join(q_args)}"
 
 
 def _advance_one_shell_wrapper_checked(seg: list[str], i: int) -> tuple[int, bool]:
@@ -7089,6 +7554,21 @@ def _advance_one_shell_wrapper_checked(seg: list[str], i: int) -> tuple[int, boo
             if opt == "--":
                 i += 1
                 break
+            if opt in ("-S", "--split-string") and i + 1 < n:
+                if _env_split_string_has_command(seg[i + 1]):
+                    return n, saw_unknown
+                i += 2
+                continue
+            if opt.startswith("--split-string="):
+                if _env_split_string_has_command(opt.split("=", 1)[1]):
+                    return n, saw_unknown
+                i += 1
+                continue
+            if opt.startswith("-S") and len(opt) > 2:
+                if _env_split_string_has_command(opt[2:]):
+                    return n, saw_unknown
+                i += 1
+                continue
             if opt in _ENV_ONE_OPTS:
                 i += 2
                 continue
@@ -7159,6 +7639,9 @@ def _advance_one_shell_wrapper_checked(seg: list[str], i: int) -> tuple[int, boo
                 break
             if opt in _XARGS_ONE_OPTS:
                 i += 2
+                continue
+            if opt.startswith(("-i", "-e", "-l")) and len(opt) > 2:
+                i += 1
                 continue
             if opt.startswith("-") and opt != "-":
                 if not _is_known_zero_arg(opt, _XARGS_ZERO_OPTS, _XARGS_ONE_OPTS):
@@ -7471,13 +7954,13 @@ def _collect_nested_shell_commands(
                             if eopt == "--":
                                 break
                             if eopt in ("-S", "--split-string") and ek + 1 < len(seg):
-                                extracted.append(seg[ek + 1])
+                                extracted.append(_join_env_split_command(seg[ek + 1], seg[ek + 2:]))
                                 break
                             if eopt.startswith("--split-string="):
-                                extracted.append(eopt.split("=", 1)[1])
+                                extracted.append(_join_env_split_command(eopt.split("=", 1)[1], seg[ek + 1:]))
                                 break
                             if eopt.startswith("-S") and len(eopt) > 2:
-                                extracted.append(eopt[2:])
+                                extracted.append(_join_env_split_command(eopt[2:], seg[ek + 1:]))
                                 break
                             if eopt in ("-u", "-C", "-P", "-a", "--unset", "--chdir", "--argv0") and ek + 1 < len(seg):
                                 ek += 2
@@ -7525,9 +8008,15 @@ def _collect_nested_shell_commands(
                             for t in seg[chain_start:_ti]
                         ):
                             continue
-                        if _tok in ("-c", "--command", "-S", "--split-string") and _ti + 1 < len(seg):
+                        if _tok in ("-S", "--split-string") and _ti + 1 < len(seg):
+                            extracted.append(_join_env_split_command(seg[_ti + 1], seg[_ti + 2:]))
+                        elif _tok.startswith("--split-string="):
+                            extracted.append(_join_env_split_command(_tok.split("=", 1)[1], seg[_ti + 1:]))
+                        elif _tok.startswith("-S") and len(_tok) > 2:
+                            extracted.append(_join_env_split_command(_tok[2:], seg[_ti + 1:]))
+                        elif _tok in ("-c", "--command") and _ti + 1 < len(seg):
                             extracted.append(seg[_ti + 1])
-                        elif _tok.startswith(("--command=", "--split-string=")):
+                        elif _tok.startswith("--command="):
                             extracted.append(_tok.split("=", 1)[1])
                 if w_i < len(seg):
                     idx = w_i
@@ -7545,8 +8034,11 @@ def _collect_nested_shell_commands(
                                 if bound != raw_payload:
                                     extracted.append(bound)
                     elif base == "eval":
-                        if idx + 1 < len(seg):
-                            extracted.append(" ".join(seg[idx + 1:]))
+                        ej = idx + 1
+                        if ej < len(seg) and seg[ej] == "--":
+                            ej += 1
+                        if ej < len(seg):
+                            extracted.append(" ".join(seg[ej:]))
                     elif base in ("su", "runuser"):
                         k = idx + 1
                         while k < len(seg):
@@ -7625,7 +8117,7 @@ def _decode_ansi_c_all(text: str) -> str:
     return _ansic_span_re().sub(lambda m: _decode_ansi_c(m.group(0)), text)
 
 
-_ARRAY_ASSIGN_RE = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*)=\(")
+_ARRAY_ASSIGN_RE = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*)(\+)?=\(")
 _ARRAY_REF_RE = re.compile(
     r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?:\[([*@]|[0-9]+)\])?\}"
     r"|\$([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_])",
@@ -7750,126 +8242,13 @@ def _expand_shell_bindings(
     while qi < len(results) and len(results) < 16:
         cur = results[qi]
         qi += 1
-        # printf -v VAR ... / read [opts] VAR <<< val / mapfile / readarray /
-        # getopts / `${VAR:=...}` / eval assignments
-        bound_vars: dict[str, str] = {}
-        bound_arrays: dict[str, list[str]] = {}
-
-        def _eval_bind_rhs(raw: str, env: dict[str, str]) -> str:
-            return _eval_local_assign_rhs(raw, env, base_env=None)
-
-        for _pm in re.finditer(
-            r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::?=)([^}]*)\}", cur,
-        ):
-            _pname = _pm.group(1)
-            if not _pname.isidentifier():
-                continue
-            _pval = _eval_bind_rhs(_pm.group(2), {**env_base, **bound_vars})
-            if _pval:
-                bound_vars[_pname] = _pval
-        for seg, in_redirs, _sep in _shell_simple_segments_ex(cur):
-            idx = _advance_shell_exec_index(seg, 0)
-            if idx >= len(seg):
-                continue
-            base = os.path.basename(seg[idx])
-            if base == "printf" and idx + 2 < len(seg) and seg[idx + 1] == "-v":
-                vname = seg[idx + 2]
-                if vname.isidentifier():
-                    rem = seg[idx + 3:]
-                    if rem:
-                        rem_exp = [
-                            _expand_grok_shell_env(t, {**env_base, **bound_vars})
-                            if "$" in t else t
-                            for t in rem
-                        ]
-                        approx_val = _approx_sub_output(
-                            "printf " + " ".join(shlex.quote(t) for t in rem_exp),
-                        )
-                        bound_vars[vname] = approx_val
-            elif base in ("read", "mapfile", "readarray"):
-                here_vals = [tgt for op, tgt in in_redirs if op in ("<<<", "<")]
-                if not here_vals:
-                    continue
-                hval = here_vals[-1]
-                if "$" in hval:
-                    hval = _expand_grok_shell_env(hval, {**env_base, **bound_vars})
-                rj = idx + 1
-                array_target: str | None = None
-                while rj < len(seg):
-                    ropt = seg[rj]
-                    if ropt == "--":
-                        rj += 1
-                        break
-                    if ropt == "-a" and rj + 1 < len(seg):
-                        array_target = seg[rj + 1]
-                        rj += 2
-                        continue
-                    if base in ("mapfile", "readarray") and ropt == "-t":
-                        rj += 1
-                        continue
-                    if ropt in ("-n", "-N", "-d", "-p", "-t", "-u", "-i", "-O", "-s", "-c", "-C") and rj + 1 < len(seg):
-                        rj += 2
-                        continue
-                    if ropt.startswith("-") and ropt != "-":
-                        rj += 1
-                        continue
-                    break
-                if array_target is not None and array_target.isidentifier():
-                    bound_arrays[array_target] = [hval]
-                elif base in ("mapfile", "readarray"):
-                    if rj < len(seg) and seg[rj].isidentifier():
-                        bound_arrays[seg[rj]] = [hval]
-                elif rj < len(seg) and seg[rj].isidentifier():
-                    bound_vars[seg[rj]] = hval
-            elif base == "getopts":
-                if idx + 3 < len(seg):
-                    _optstr = seg[idx + 1]
-                    _gargs = seg[idx + 3:]
-                    _gvals: list[str] = []
-                    _gi = 0
-                    while _gi < len(_gargs):
-                        _gtok = _gargs[_gi]
-                        if _gtok == "--":
-                            _gvals.extend(_gargs[_gi + 1:])
-                            break
-                        if _gtok.startswith("-") and len(_gtok) >= 2:
-                            _letters = _gtok[1:]
-                            _accepts = re.search(
-                                rf"(?<!\\){re.escape(_letters[0])}:", _optstr,
-                            ) is not None
-                            if _accepts:
-                                if len(_letters) > 1:
-                                    _gvals.append(_letters[1:])
-                                elif _gi + 1 < len(_gargs):
-                                    _gvals.append(_gargs[_gi + 1])
-                                    _gi += 1
-                            _gi += 1
-                            continue
-                        _gvals.append(_gtok)
-                        _gi += 1
-                    for _gval in _gvals:
-                        if _gval:
-                            bound_vars["OPTARG"] = _gval
-                            _add(_subst_local_shell_vars(
-                                cur, bound_vars, base_env=base_env,
-                            ))
-            elif base == "eval":
-                _eval_text = " ".join(seg[idx + 1:])
-                for _em in re.finditer(
-                    r"(?:^|[;\s])([A-Za-z_][A-Za-z0-9_]*)=([^\s;]+)", _eval_text,
-                ):
-                    _ename = _em.group(1)
-                    if _ename.isidentifier():
-                        bound_vars[_ename] = _eval_bind_rhs(
-                            _em.group(2), {**env_base, **bound_vars},
-                        )
-        if bound_vars:
-            _add(_subst_local_shell_vars(cur, bound_vars, base_env=base_env))
-
-        # for/select VAR in words; do body; done
+        unquoted_cur = _unquoted_char_mask(cur)
+        # for/select VAR in words; do body; done (only outside quotes)
         for fm in _FOR_IN_RE.finditer(cur):
             if len(results) >= 16:
                 break
+            if not unquoted_cur[fm.start()]:
+                continue
             fvar = fm.group(1)
             rest = cur[fm.end():]
             do_m = re.search(r"(?:[;\n]\s*|\s+)do(?:\s+|$)", rest)
@@ -7883,10 +8262,13 @@ def _expand_shell_bindings(
             for fw in _shell_split_fragments(words_str)[:16]:
                 _add(_subst_local_shell_vars(body, {fvar: fw}, base_env=base_env))
 
-        # Bash array literals and read/mapfile-bound arrays.
-        arrays: dict[str, list[str]] = dict(bound_arrays)
+        # Left-to-right Bash array literals (A=..., A+=...), read -a <<<, and IFS=
+        arr_events: list[tuple[str, int, int, str, bool, list[str]]] = []
         for am in _ARRAY_ASSIGN_RE.finditer(cur):
+            if not unquoted_cur[am.start(1)]:
+                continue
             aname = am.group(1)
+            is_append = bool(am.group(2))
             j = am.end()
             depth = 1
             arr_s = False
@@ -7922,18 +8304,110 @@ def _expand_shell_bindings(
                 continue
             inner = cur[am.end():j - 1]
             elems = [
-                _expand_grok_shell_env(el, {**env_base, **bound_vars})
+                _expand_grok_shell_env(el, env_base)
                 if "$" in el else el
                 for el in _shell_split_fragments(inner)
             ]
-            arrays[aname] = elems
-        if arrays:
-            ifs_sep = (
-                ""
-                if re.search(r"(?:^|[;\s&|])IFS=(?:$|''|\"\"|[;\s&|])", cur)
-                else " "
-            )
-            _add(_subst_array_refs(cur, arrays, ifs_sep=ifs_sep))
+            arr_events.append(("arr_assign", am.start(), j, aname, is_append, elems))
+        for s_start, s_end in _split_shell_statements_with_spans(cur):
+            stmt = cur[s_start:s_end]
+            parsed_segs = _shell_simple_segments_ex(stmt)
+            if not parsed_segs:
+                continue
+            rseg, r_redirs, _rsep = parsed_segs[0]
+            ridx = _advance_shell_exec_index(rseg, 0)
+            if ridx >= len(rseg):
+                continue
+            rbase = os.path.basename(rseg[ridx])
+            if rbase not in ("read", "mapfile", "readarray"):
+                continue
+            here_vals = [tgt for op, tgt in r_redirs if op in ("<<<", "<")]
+            if not here_vals:
+                continue
+            rj = ridx + 1
+            arr_name: str | None = None
+            while rj < len(rseg):
+                ropt = rseg[rj]
+                if ropt == "--":
+                    rj += 1
+                    break
+                if ropt == "-a" and rj + 1 < len(rseg):
+                    arr_name = rseg[rj + 1]
+                    rj += 2
+                    continue
+                if rbase in ("mapfile", "readarray") and ropt == "-t":
+                    rj += 1
+                    continue
+                if (
+                    ropt in ("-n", "-N", "-d", "-p", "-t", "-u", "-i", "-O", "-s", "-c", "-C")
+                    and rj + 1 < len(rseg)
+                ):
+                    rj += 2
+                    continue
+                if ropt.startswith("-") and ropt != "-":
+                    rj += 1
+                    continue
+                break
+            if arr_name is None and rbase in ("mapfile", "readarray"):
+                arr_name = (
+                    rseg[rj]
+                    if rj < len(rseg) and rseg[rj].isidentifier()
+                    else "MAPFILE"
+                )
+            if arr_name and arr_name.isidentifier():
+                hval = here_vals[-1]
+                if "$" in hval:
+                    hval = _expand_grok_shell_env(hval, env_base)
+                arr_elems = (
+                    [hval]
+                    if rbase in ("mapfile", "readarray")
+                    else _shell_split_fragments(hval)
+                )
+                arr_events.append(
+                    ("arr_read", s_start, s_end, arr_name, False, arr_elems),
+                )
+        for im in re.finditer(r"(?:^|[;\s&|])IFS=([^\s;&|]*)", cur):
+            key_pos = im.end() - len(im.group(1)) - 4
+            if key_pos >= 0 and not unquoted_cur[key_pos]:
+                continue
+            rhs_val = im.group(1)
+            new_sep = "" if rhs_val in ("", "''", '""') else _unquote_shell_word(rhs_val)[:1]
+            arr_events.append(("ifs", im.start(), im.end(), new_sep, False, []))
+        if arr_events:
+            arr_events.sort(key=lambda ev: (ev[1], ev[2]))
+            cur_arrays: dict[str, list[str]] = {}
+            ifs_sep = " "
+            arr_parts: list[str] = []
+            pos = 0
+            for ekind, ev_start, ev_end, ename, is_append, elems in arr_events:
+                if ev_start < pos:
+                    continue
+                if ev_start > pos:
+                    chunk = cur[pos:ev_start]
+                    arr_parts.append(
+                        _subst_array_refs(chunk, cur_arrays, ifs_sep=ifs_sep)
+                        if cur_arrays
+                        else chunk,
+                    )
+                if ekind == "arr_assign":
+                    if is_append:
+                        cur_arrays[ename] = cur_arrays.get(ename, []) + elems
+                    else:
+                        cur_arrays[ename] = list(elems)
+                elif ekind == "arr_read":
+                    cur_arrays[ename] = list(elems)
+                elif ekind == "ifs":
+                    ifs_sep = ename
+                arr_parts.append(cur[ev_start:ev_end])
+                pos = ev_end
+            if pos < len(cur):
+                tail = cur[pos:]
+                arr_parts.append(
+                    _subst_array_refs(tail, cur_arrays, ifs_sep=ifs_sep)
+                    if cur_arrays
+                    else tail,
+                )
+            _add("".join(arr_parts))
 
     return results if results else [cmd]
 
@@ -8520,11 +8994,7 @@ def _xargs_segment_can_execute(
             repl_str = opt[2:]
             j += 1
             continue
-        if opt in (
-            "-n", "-L", "-P", "-d", "-s", "-E", "-a",
-            "--max-args", "--max-lines", "--max-procs",
-            "--delimiter", "--max-chars", "--eof", "--arg-file",
-        ):
+        if opt in _XARGS_ONE_OPTS:
             j += 2
             continue
         if opt.startswith("-") and opt != "-":
@@ -8665,8 +9135,10 @@ def _shell_executable_fragments(
                             )
                         )
         elif base == "eval" and _depth < 4:
-            operands = seg[idx + 1:]
-            out.update(operands)
+            ej = idx + 1
+            if ej < len(seg) and seg[ej] == "--":
+                ej += 1
+            operands = seg[ej:]
             if operands:
                 out.update(
                     _shell_executable_fragments(
@@ -8741,6 +9213,7 @@ def _find_branch_excludes_spec(
     spec_name: str,
     *,
     fs_case_insensitive: bool,
+    candidate_paths: tuple[str, ...] = (),
 ) -> bool:
     """True only when an un-negated top-level predicate in ``branch`` excludes ``spec_name``."""
     depth = 0
@@ -8790,7 +9263,18 @@ def _find_branch_excludes_spec(
                         return True
                 elif tok in ("-path", "-ipath"):
                     ci = tok == "-ipath"
-                    if (
+                    if candidate_paths:
+                        if not any(
+                            _pattern_can_match_leaf(
+                                pat,
+                                cp,
+                                fs_case_insensitive=ci,
+                                allow_pure_dynamic=True,
+                            )
+                            for cp in candidate_paths
+                        ):
+                            return True
+                    elif (
                         not pat.endswith(("*", "?"))
                         and not _pattern_can_match_leaf(
                             pat.rsplit("/", 1)[-1],
@@ -9043,6 +9527,7 @@ def _find_command_can_execute_script(
         root_can_reach = False
         resolved_roots: list[tuple[str, bool]] = []
         seen_root_dirs: set[tuple[str, bool]] = set()
+        root_rel_prefix: dict[str, str] = {}
         for r in roots:
             if not r or "\x00" in r:
                 continue
@@ -9072,7 +9557,9 @@ def _find_command_can_execute_script(
                     if r.startswith("/"):
                         cpaths.append(r)
                     elif source_dir is not None and "$" not in r:
-                        cpaths.append(str(source_dir / r))
+                        cp_rel = str(source_dir / r)
+                        cpaths.append(cp_rel)
+                        root_rel_prefix[cp_rel] = r
             for cp in cpaths:
                 rkey = (cp, follow_this_root)
                 if "$" not in cp and "\x00" not in cp and rkey not in seen_root_dirs:
@@ -9158,7 +9645,7 @@ def _find_command_can_execute_script(
             max_entries = 65_536
             seen_entries = 0
             visited_dirs: set[tuple[int, int]] = set()
-            dir_queue: list[tuple[str, int]] = []
+            dir_queue: list[tuple[str, int, str]] = []
             for d_str, follow_this_root in resolved_roots:
                 if _is_symlink_to_owned_script(
                     Path(d_str),
@@ -9170,11 +9657,15 @@ def _find_command_can_execute_script(
                 ):
                     if p_depth != 0:
                         return True
+                    d_cpaths = [d_str, _normalize_dot_segments(d_str)]
+                    if d_str in root_rel_prefix:
+                        d_cpaths.append(root_rel_prefix[d_str])
                     for prefix in candidate_prefixes:
                         if not _find_branch_excludes_spec(
                             prefix,
                             Path(d_str).name,
                             fs_case_insensitive=fs_case_insensitive,
+                            candidate_paths=tuple(d_cpaths),
                         ):
                             return True
                 if max_depth == 0:
@@ -9192,10 +9683,10 @@ def _find_command_can_execute_script(
                 d_key = (d_st.st_dev, d_st.st_ino)
                 if d_key not in visited_dirs:
                     visited_dirs.add(d_key)
-                    dir_queue.append((d_str, 1))
+                    dir_queue.append((d_str, 1, d_str))
             dq_i = 0
             while dq_i < len(dir_queue):
-                cur_dir, cur_depth = dir_queue[dq_i]
+                cur_dir, cur_depth, walk_root = dir_queue[dq_i]
                 dq_i += 1
                 try:
                     with os.scandir(cur_dir) as it:
@@ -9205,11 +9696,7 @@ def _find_command_can_execute_script(
                                 return True
                             try:
                                 is_sym = de.is_symlink()
-                                same_ino = (
-                                    not is_sym
-                                    and our_lstat.st_nlink > 1
-                                    and de.inode() == our_lstat.st_ino
-                                )
+                                same_ino = not is_sym and de.inode() == our_lstat.st_ino
                             except OSError:
                                 is_sym = False
                                 same_ino = False
@@ -9223,11 +9710,23 @@ def _find_command_can_execute_script(
                             ):
                                 if p_depth != 0:
                                     return True
+                                de_cpaths = [de.path, _normalize_dot_segments(de.path)]
+                                if cur_dir.endswith("/"):
+                                    de_cpaths.append(f"{cur_dir}{de.name}")
+                                rel_r = root_rel_prefix.get(walk_root)
+                                if rel_r is not None:
+                                    with contextlib.suppress(ValueError):
+                                        rel_tail = os.path.relpath(de.path, walk_root)
+                                        if not rel_tail.startswith(".."):
+                                            de_cpaths.append(
+                                                f"{rel_r.rstrip('/')}/{rel_tail}",
+                                            )
                                 for prefix in candidate_prefixes:
                                     if not _find_branch_excludes_spec(
                                         prefix,
                                         de.name,
                                         fs_case_insensitive=fs_case_insensitive,
+                                        candidate_paths=tuple(de_cpaths),
                                     ):
                                         return True
                             if max_depth is None or cur_depth < max_depth:
@@ -9243,7 +9742,7 @@ def _find_command_can_execute_script(
                                         continue
                                     if sub_key not in visited_dirs:
                                         visited_dirs.add(sub_key)
-                                        dir_queue.append((de.path, cur_depth + 1))
+                                        dir_queue.append((de.path, cur_depth + 1, walk_root))
                 except OSError as e:
                     if e.errno in (errno.ENOENT, errno.ENOTDIR):
                         continue
@@ -9255,9 +9754,25 @@ def _find_command_can_execute_script(
 
         if p_depth != 0:
             return True
+        spec_cpaths: tuple[str, ...] = ()
+        if (
+            target_parents
+            and all(r.startswith(("/", "~")) and "$" not in r for r in roots)
+        ):
+            sc_list: list[str] = []
+            for tp in target_parents:
+                full = f"{tp.rstrip('/')}/{spec_name}"
+                sc_list.append(full)
+                norm = _normalize_dot_segments(full)
+                if norm != full:
+                    sc_list.append(norm)
+            spec_cpaths = tuple(sc_list)
         for prefix in candidate_prefixes:
             if not _find_branch_excludes_spec(
-                prefix, spec_name, fs_case_insensitive=fs_case_insensitive,
+                prefix,
+                spec_name,
+                fs_case_insensitive=fs_case_insensitive,
+                candidate_paths=spec_cpaths,
             ):
                 return True
     return False
@@ -10443,11 +10958,28 @@ def _has_dynamic_shell_script_ref(
             for _ef in _shell_executable_fragments(cand):
                 if _alias_path_matches(_ef):
                     return True
+    def _sub_reads_file_or_execs_alias(sub_body: str) -> bool:
+        for sseg, sredirs, _ssep in _shell_simple_segments_ex(sub_body):
+            sidx = _advance_shell_exec_index(sseg, 0)
+            if sidx < len(sseg) and os.path.basename(sseg[sidx]) in ("echo", "printf", ":"):
+                for _ef in _shell_executable_fragments(_approx_sub_output(sub_body)):
+                    if _alias_path_matches(_ef):
+                        return True
+            else:
+                for _w in sseg[sidx:]:
+                    if _alias_path_matches(_w):
+                        return True
+                for _op_s, _tgt_s in sredirs:
+                    if _op_s in ("<", "<>") and _alias_path_matches(_tgt_s):
+                        return True
+        return False
+
     if needle not in hay and not mentions_hooks_dir and not mentions_script_leaf:
         if our_lstat is not None and stat.S_ISREG(our_lstat.st_mode):
             _xargs_exec_bins = _SHELL_BIN_NAMES | {".", "source", "eval"}
             for cand in expanded_cmds:
-                _feeds: list[str] = []
+                _direct_feeds: list[str] = []
+                _sub_feeds: list[str] = []
                 _pipe_words: list[str] = []
                 for _seg_af, _redirs_af, _sep_af in _shell_simple_segments_ex(cand):
                     _idx_af = _advance_shell_exec_index(_seg_af, 0)
@@ -10465,23 +10997,38 @@ def _has_dynamic_shell_script_ref(
                     ):
                         for _op_af, _tgt_af in _redirs_af:
                             if _op_af in ("<", "<>", "<<<"):
-                                _feeds.append(_tgt_af)
-                        _feeds.extend(_pipe_words)
+                                _direct_feeds.append(_tgt_af)
+                        _direct_feeds.extend(_pipe_words)
                     if _base_af in _SHELL_BIN_NAMES:
                         for _tok_af in _seg_af:
                             if _tok_af.startswith(("BASH_ENV=", "ENV=")):
-                                _feeds.append(_tok_af.split("=", 1)[1])
+                                _direct_feeds.append(_tok_af.split("=", 1)[1])
                         _saw_c_af, _saw_s_af, _j_af = _parse_shell_bin_invocation(
                             _seg_af, _idx_af,
                         )
-                        if (
-                            (_saw_c_af or not _saw_s_af)
+                        if _saw_c_af and _j_af < len(_seg_af):
+                            for _c_seg, _c_redirs, _c_sep in _shell_simple_segments_ex(
+                                _seg_af[_j_af],
+                            ):
+                                _c_idx = _advance_shell_exec_index(_c_seg, 0)
+                                if _c_idx < len(_c_seg) and any(
+                                    _m in _c_seg[_c_idx]
+                                    for _m in ("$(", "`", "<(", ">(")
+                                ):
+                                    _sub_feeds.extend(
+                                        _reconstruct_command_substitutions(
+                                            _c_seg[_c_idx], _approx=False,
+                                        )[0],
+                                    )
+                        elif (
+                            not _saw_c_af
+                            and not _saw_s_af
                             and _j_af < len(_seg_af)
                             and _seg_af[_j_af].lstrip().startswith(
                                 ("$(", "`", "<(", ">("),
                             )
                         ):
-                            _feeds.extend(
+                            _sub_feeds.extend(
                                 _reconstruct_command_substitutions(
                                     _seg_af[_j_af], _approx=False,
                                 )[0],
@@ -10489,15 +11036,24 @@ def _has_dynamic_shell_script_ref(
                         elif not _saw_c_af and (_saw_s_af or _j_af >= len(_seg_af)):
                             for _op_af, _tgt_af in _redirs_af:
                                 if _op_af in ("<", "<>"):
-                                    _feeds.append(_tgt_af)
+                                    _direct_feeds.append(_tgt_af)
                     elif _base_af == "eval":
-                        for _opnd_af in _seg_af[_idx_af + 1:]:
-                            if _opnd_af.lstrip().startswith(("$(", "`", "<(", ">(")):
-                                _feeds.extend(
-                                    _reconstruct_command_substitutions(
-                                        _opnd_af, _approx=False,
-                                    )[0],
-                                )
+                        _ev_j_af = _idx_af + 1
+                        if _ev_j_af < len(_seg_af) and _seg_af[_ev_j_af] == "--":
+                            _ev_j_af += 1
+                        if _ev_j_af < len(_seg_af):
+                            _ev_text = " ".join(_seg_af[_ev_j_af:])
+                            for _c_seg, _c_redirs, _c_sep in _shell_simple_segments_ex(_ev_text):
+                                _c_idx = _advance_shell_exec_index(_c_seg, 0)
+                                if _c_idx < len(_c_seg) and any(
+                                    _m in _c_seg[_c_idx]
+                                    for _m in ("$(", "`", "<(", ">(")
+                                ):
+                                    _sub_feeds.extend(
+                                        _reconstruct_command_substitutions(
+                                            _c_seg[_c_idx], _approx=False,
+                                        )[0],
+                                    )
                     elif _base_af in (".", "source"):
                         _src_j_af = _idx_af + 1
                         if _src_j_af < len(_seg_af) and _seg_af[_src_j_af] == "--":
@@ -10508,7 +11064,7 @@ def _has_dynamic_shell_script_ref(
                                 ("$(", "`", "<(", ">("),
                             )
                         ):
-                            _feeds.extend(
+                            _sub_feeds.extend(
                                 _reconstruct_command_substitutions(
                                     _seg_af[_src_j_af], _approx=False,
                                 )[0],
@@ -10517,10 +11073,13 @@ def _has_dynamic_shell_script_ref(
                         _pipe_words.extend(_seg_af)
                     else:
                         _pipe_words = []
-                for _feed in _feeds:
-                    for _fw in _shell_split_fragments(_feed):
+                for _df in _direct_feeds:
+                    for _fw in _shell_split_fragments(_df):
                         if _alias_path_matches(_fw):
                             return True
+                for _sf in _sub_feeds:
+                    if _sub_reads_file_or_execs_alias(_sf):
+                        return True
         return False
     if relative_home_unresolved and any(
         "~" in c or "HOME" in c

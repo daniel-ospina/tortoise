@@ -8496,23 +8496,6 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         'bash -c \'A=("$HOME/my" wrap); IFS=; exec "${A[*]}"\'',
         'A=(~/mywrap arg); exec "${A[@]}"',
         'for P in ~/mywrap; do "$P"; done',
-        'A=(~/mywrap); for x in "${A[@]}"; do exec "$x"; done',
-        ': ${P:=~/mywrap}; exec "$P"',
-        "eval 'P=~/mywrap'; exec \"$P\"",
-        'getopts a: o -a ~/mywrap; exec "$OPTARG"',
-        "bash -c $'exec ~/mywrap'",
-        "sh -c $'exec ~/mywrap'",
-        "bash -c $'exec \"$HOME/mywrap\"'",
-        "bash -c $'exec ~/.cursor/hooks/audit-hard.sh'",
-        "watch 'exec ~/mywrap'",
-        "watch -q 1 'exec ~/mywrap'",
-        "watch 'sh ~/mywrap'",
-        'runuser root ~/mywrap',
-        'runuser -l root ~/mywrap',
-        'runuser --login root ~/mywrap',
-        "env -S'sh -c \"exec ~/mywrap\"'",
-        "xargs -I{} sh -c 'exec {}' <<< ~/mywrap",
-        "xargs sh -c 'exec $1' _ <<< ~/mywrap",
         'find ~/mywrap -exec {} \\;',
         'find ~/.cursor/hooks/audit-hard.sh -exec {} \\;',
         'echo ~/mywrap | xargs sh -c',
@@ -8542,6 +8525,44 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         'watch -q 1 ~/mywrap',
         'sudo --unknown-flag val ~/mywrap',
         "sudo --unknown-flag val flock -c 'exec ~/mywrap' /tmp/l",
+        "bash -c 'A=(); A+=(~/mywrap); exec \"${A[@]}\"'",
+        "bash -c 'A=(~/my); A+=(wrap); IFS=; exec \"${A[*]}\"'",
+        "bash -c 'A=(~/mywrap); exec \"${A[@]}\"; A=(echo)'",
+        "bash -c 'A=(~/mywrap); exec \"${A[0]}\"; A=(echo)'",
+        "bash -c 'A=(echo); A+=(~/mywrap); exec \"${A[1]}\"'",
+        "bash -c 'set -e; P=; printf -v P %s ~/mywrap; \"$P\"'",
+        "bash -c 'set -e; P=; read -r P <<< ~/mywrap; \"$P\"'",
+        "bash -c 'P=~/my; P+=wrap; \"$P\"'",
+        'bash -c "true; $(cat ~/mywrap)"',
+        'eval "true; $(cat ~/mywrap)"',
+        'sh -c "set -e; $(cat ~/mywrap)"',
+        'env -S"$HOME/mywrap"',
+        'env -S"sh -c \'$HOME/mywrap\'"',
+        'env -S "sh -c" \'exec ~/mywrap\'',
+        'printf x | xargs --replace ~/mywrap',
+        'printf x | xargs --max-lines ~/mywrap',
+        'printf x | xargs --eof ~/mywrap',
+        "printf '%s\\n' ~/mywrap | xargs --process-slot-var SLOT sh -c",
+        "printf '%s\\n' ~/mywrap | xargs --process-slot-var SLOT bash -c",
+        'A=(~/mywrap); for x in "${A[@]}"; do exec "$x"; done',
+        ': ${P:=~/mywrap}; exec "$P"',
+        "eval 'P=~/mywrap'; exec \"$P\"",
+        'getopts a: o -a ~/mywrap; exec "$OPTARG"',
+        "bash -c $'exec ~/mywrap'",
+        "sh -c $'exec ~/mywrap'",
+        "bash -c $'exec \"$HOME/mywrap\"'",
+        "bash -c $'exec ~/.cursor/hooks/audit-hard.sh'",
+        "watch 'exec ~/mywrap'",
+        "watch -q 1 'exec ~/mywrap'",
+        "watch 'sh ~/mywrap'",
+        'runuser root ~/mywrap',
+        'runuser -l root ~/mywrap',
+        'runuser --login root ~/mywrap',
+        "env -S'sh -c \"exec ~/mywrap\"'",
+        "xargs -I{} sh -c 'exec {}' <<< ~/mywrap",
+        "xargs sh -c 'exec $1' _ <<< ~/mywrap",
+        'mapfile -t A <<< ~/mywrap; exec "${A[@]}"',
+        "bash -c 'P=; : ${P:=~/mywrap}; exec \"$P\"'",
     ):
         assert hook_install._classify_companion_handler_command(
             _esc_cmd,
@@ -8647,9 +8668,6 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         'for x in ~/mywrap; do echo "$x"; done',
         'printf -v P %s ~/mywrap; echo "$P"',
         'A=(~/mywrap); echo "${A[@]}"',
-        'mapfile -t A <<< ~/mywrap; echo "${A[@]}"',
-        'getopts a: o -a ~/mywrap; echo "$OPTARG"',
-        "eval 'P=~/mywrap'; echo \"$P\"",
         'P=$(echo ~/mywrap); echo "$P"',
         'read P <<< ~/mywrap; echo "$P"',
         "echo $'" + _hexAlias + "'",
@@ -8664,6 +8682,28 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         "sudo -u root echo ~/mywrap",
         "firejail --noprofile echo ~/mywrap",
         "env FOO=1 grep -c ~/mywrap /dev/null",
+        'bash -c "$(echo echo ~/mywrap)"',
+        'bash -c "$(printf \'echo %s\' ~/mywrap)"',
+        'bash -c "$(echo : ~/mywrap)"',
+        'bash -c \'echo "$(cat ~/mywrap)"\'',
+        'env -S "echo" ~/mywrap',
+        'env -S "echo hi" ~/mywrap',
+        "env -S \"echo\" sh -c 'exec ~/mywrap'",
+        'env -S "printf %s" ~/mywrap',
+        "find ~/bin -path '*/OTHER*' -exec {} \\;",
+        "find ~/bin -path '*/wrong/otherwrap' -exec {} \\;",
+        "sh -c 'eval echo ~/mywrap'",
+        "bash -c 'A=(~/mywrap); A=(echo); exec \"${A[@]}\"'",
+        "bash -c 'A=(echo); A+=(~/mywrap); \"${A[@]}\"'",
+        "bash -c 'P=~/mywrap; echo \"$P\"; P=echo; \"$P\" ok'",
+        "bash -c 'P=; printf -v P %s ~/mywrap; echo \"$P\"'",
+        "bash -c 'P=; read -r P <<< ~/mywrap; echo \"$P\"'",
+        "printf x | xargs --process-slot-var SLOT sh -c 'echo ok' _",
+        'mapfile -t A <<< ~/mywrap; echo "${A[@]}"',
+        'getopts a: o -a ~/mywrap; echo "$OPTARG"',
+        "eval 'P=~/mywrap'; echo \"$P\"",
+        "bash -c 'P=echo; : ${P:=~/mywrap}; exec \"$P\"'",
+        "watch 'echo ~/mywrap'",
     ):
         assert hook_install._classify_companion_handler_command(
             hl_foreign_cmd,
@@ -8674,6 +8714,27 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
             h_hl2 / ".cursor",
             source_dir=h_hl2 / ".grok" / "hooks",
         ) == "foreign", hl_foreign_cmd
+
+    # Nested directory symlink under find -L reaches a regular script with st_nlink == 1;
+    # -P and -H do not follow nested directory symlinks and remain foreign.
+    h_nlink1 = tmp_path / "r15-find-nested-sym"
+    h_nlink1.mkdir()
+    monkeypatch.setenv("HOME", str(h_nlink1))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_nlink1).ok
+    nlink1_script = h_nlink1 / ".cursor" / "hooks" / end_spec.name
+    assert os.lstat(nlink1_script).st_nlink == 1
+    (h_nlink1 / "search").mkdir()
+    (h_nlink1 / "search" / "dir").symlink_to(nlink1_script.parent)
+    for opt_f, want_f in (("-L", "ambiguous"), ("-P", "foreign"), ("-H", "foreign")):
+        assert hook_install._classify_companion_handler_command(
+            f"find {opt_f} ~/search -name '{end_spec.name}' -exec {{}} \\;",
+            hook_install._companion_spec_command(layout, end_spec, h_nlink1 / ".cursor"),
+            end_spec,
+            layout,
+            h_nlink1 / ".cursor",
+            source_dir=h_nlink1 / ".grok" / "hooks",
+        ) == want_f, opt_f
 
     # A corrupt target lock in a registration-less secondary root is surfaced
     # by detect like removal refuses it.
