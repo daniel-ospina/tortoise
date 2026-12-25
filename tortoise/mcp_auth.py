@@ -76,6 +76,8 @@ _current_org_limits: ContextVar[dict | None] = ContextVar("_current_org_limits",
 _current_graph_id: ContextVar[str | None] = ContextVar("_current_graph_id", default=None)
 _current_graph_namespace: ContextVar[str | None] = ContextVar(
     "_current_graph_namespace", default=None)
+_current_graph_is_default: ContextVar[bool | None] = ContextVar(
+    "_current_graph_is_default", default=None)
 _current_scopes: ContextVar[list | None] = ContextVar("_current_scopes", default=None)
 _current_legacy_full_access: ContextVar[bool | None] = ContextVar(
     "_current_legacy_full_access", default=None)
@@ -754,6 +756,7 @@ def use_graph_target(plan: dict | None) -> dict | None:
         return plan
     _current_graph_id.set(plan.get("graph_id"))
     _current_graph_namespace.set(plan.get("namespace"))
+    _current_graph_is_default.set((plan.get("kind") or "") == "default")
     return plan
 
 
@@ -2559,6 +2562,7 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
         # resolutions (no graph_id) leave the defaults → org-wide SDK.
         _current_graph_id.set(org.get("graph_id"))
         _current_graph_namespace.set(org.get("graph_namespace"))
+        _current_graph_is_default.set(org.get("graph_is_default"))
         _current_scopes.set(org.get("scopes"))
         _current_legacy_full_access.set(org.get("legacy_full_access"))
         _transport_mode.set("http")
@@ -2806,6 +2810,7 @@ class TransportModeMiddleware(BaseHTTPMiddleware):
         # per-request here, but an explicit reset is cheap + future-proof).
         _current_graph_id.set(None)
         _current_graph_namespace.set(None)
+        _current_graph_is_default.set(None)
         _current_scopes.set(None)
         _current_legacy_full_access.set(None)
         # #2600: selfhost/static transports have no tenant resolution → no

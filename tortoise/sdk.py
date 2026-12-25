@@ -73598,14 +73598,10 @@ class TortoiseSDK:
         and must NOT be reused for the meter — after C3's standalone
         revoke, counting all keys would overcount vs Supabase).
 
-        #2306: only ever call this with a CUSTOM graph's id. The default
-        graph is not key-bindable (no per-graph keys exist — supabase
-        enforces this structurally, and _ensure_graph_exists 404s
-        default-kind mints) — the list seam short-circuits kind='default'
-        rows to 0 BEFORE this meter, so legacy bound-default APIKey nodes
-        (pre-guard mints / raw control-plane writes, graph_id = the
-        default node's real gid) never resurface as a Graphs-tab count;
-        they stay listable + revocable via the unfiltered key list."""
+        #2306 (revised #17295): called with a graph's real g_<hex> id,
+        # including a kind='default' node. Org-wide keys (graph_id absent)
+        # are not counted on any graph row; the literal sentinel "default"
+        # is not a node id and stays 0."""
         reg = self._get_registry()
         rows = reg.query(
             "MATCH (k:APIKey {org_id:$tid, graph_id:$gid}) "
@@ -74562,17 +74558,20 @@ class TortoiseSDK:
             # lane, which resolves None without failing the hash auth).
             graph_namespace = None
             graph_id = m.get("graph_id")
+            graph_is_default = False
             if graph_id:
                 g_rows = self._get_registry().query(
                     "MATCH (g:Graph {id:$gid, org_id:$tid}) "
-                    "RETURN g.namespace",
+                    "RETURN g.namespace, g.kind",
                     params={"gid": graph_id, "tid": m["org_id"]},
                 ).result_set
                 graph_namespace = (
                     g_rows[0][0] if (g_rows and g_rows[0][0]) else None)
+                graph_is_default = bool(g_rows and g_rows[0][1] == "default")
             return {"org_id": m["org_id"], "key_id": m["id"],
                     "graph_id": graph_id,
                     "graph_namespace": graph_namespace,
+                    "graph_is_default": graph_is_default,
                     "delegation_depth": delegation_depth,
                     "scopes": scopes,
                     "legacy_full_access": (delegation_depth is None)

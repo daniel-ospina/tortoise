@@ -74,8 +74,8 @@ def _seed_team(fake, *, org_id="t1", created_by=_OWNER,
     return org_id
 
 
-def _mint_key(fake, org_id="t1", created_by=_OWNER):
-    plain = f"tt_{uuid.uuid4().hex}"
+def _mint_key(fake, org_id="t1", created_by=_OWNER, **extra):
+    plain = f"{extra.pop('prefix', 'tt_')}{uuid.uuid4().hex}"
     fake.seed("api_keys", [{
         "id": f"k-{uuid.uuid4().hex[:8]}",
         "org_id": org_id,
@@ -86,6 +86,7 @@ def _mint_key(fake, org_id="t1", created_by=_OWNER):
         "enabled": True,
         "revoked_at": None,
         "expires_at": None,
+        **extra,
     }])
     return plain
 
@@ -258,6 +259,55 @@ class TestSessionLogin:
         key = _mint_key(fake, created_by=_MEMBER)
         r = _exchange(client, key)
         assert r.status_code == 403
+        assert r.json()["detail"]["error_code"] == "KEY_NOT_USER_MINTED"
+
+    def test_scoped_owner_class_key_403_key_not_user_minted(self, client, fake):
+        """#17314: a scoped tk_ key (deleg NULL, scopes non-empty) must not be
+        exchanged for its owner's session even when dashboard_key_login=true."""
+        _seed_team(fake)
+        key = _mint_key(fake, prefix="tk_", delegation_depth=None,
+                        graph_id=None, scopes=["graphs:read"])
+        r = _exchange(client, key)
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"]["error_code"] == "KEY_NOT_USER_MINTED"
+
+    def test_graph_bound_owner_class_key_403_key_not_user_minted(self, client, fake):
+        """#17314: a graph-bound key bound by real g_<hex> id must not be
+        exchanged for its owner's session."""
+        _seed_team(fake)
+        key = _mint_key(fake, prefix="tk_", delegation_depth=None,
+                        graph_id="g_default0000001",
+                        scopes=["graphs:read"])
+        r = _exchange(client, key)
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"]["error_code"] == "KEY_NOT_USER_MINTED"
+
+    def test_graph_bound_unscoped_key_403_key_not_user_minted(self, client, fake):
+        """#17314: graph_id alone (even with empty scopes) disqualifies key
+        login — only an unscoped, unbound legacy credential is eligible."""
+        _seed_team(fake)
+        key = _mint_key(fake, prefix="tk_", delegation_depth=None,
+                        graph_id="g_default0000001", scopes=[])
+        r = _exchange(client, key)
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"]["error_code"] == "KEY_NOT_USER_MINTED"
+
+    def test_c1_tenancy_read_degrade_403_key_not_user_minted(
+            self, client, fake, monkeypatch):
+        """#17314: a pre-C1 additive-read degrade leaves tenancy defaults
+        looking legacy; login must fail closed instead of exchanging it."""
+        drift = FakeControlPlane(
+            {"organizations": [], "api_keys": [],
+             "org_memberships": [], "invitations": []},
+            missing_columns={"api_keys": {
+                "graph_id", "scopes", "delegation_depth",
+                "created_by_key_id"}},
+        )
+        _seed_team(drift)
+        key = _mint_key(drift)
+        monkeypatch.setattr(sc, "get_control_plane", lambda: drift)
+        r = _exchange(client, key)
+        assert r.status_code == 403, r.text
         assert r.json()["detail"]["error_code"] == "KEY_NOT_USER_MINTED"
 
     def test_non_dict_json_body_401_not_500(self, client, fake, monkeypatch):
