@@ -222,6 +222,7 @@ def _rollback_uncommitted_journal_event(log: Any, event_id: Any) -> bool:
                     pos = nl + 1
                 match_idx: int | None = None
                 aborted_indices: list[int] = []
+                has_tail_marker = False
                 for idx, (start, end, has_nl) in enumerate(spans):
                     raw = data[start : end - (1 if has_nl else 0)]
                     if not raw.strip():
@@ -239,9 +240,16 @@ def _rollback_uncommitted_journal_event(log: Any, event_id: Any) -> bool:
                         and str(parsed.get("aborted_event_id") or "") == target_id
                     ):
                         aborted_indices.append(idx)
+                        if parsed.get("rollback_tail") is True:
+                            has_tail_marker = True
                 tail_prefix = b"\n" if (spans and not spans[-1][2]) else b""
-                tail_payload = json.dumps(
+                in_place_payload = json.dumps(
                     {"type": "FencedWriteAborted", "aborted_event_id": target_id},
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+                tail_payload = json.dumps(
+                    {"type": "FencedWriteAborted", "aborted_event_id": target_id, "rollback_tail": True},
                     ensure_ascii=False,
                     separators=(",", ":"),
                 ).encode("utf-8")
@@ -262,7 +270,7 @@ def _rollback_uncommitted_journal_event(log: Any, event_id: Any) -> bool:
                     start, end, has_nl = spans[match_idx]
                     nl_bytes = b"\n" if has_nl else b""
                     body_budget = (end - start) - len(nl_bytes)
-                    neutralized = tail_payload
+                    neutralized = in_place_payload
                     if len(neutralized) > body_budget:
                         minimal = b'{"type":"FencedWriteAborted"}'
                         if len(minimal) <= body_budget:
@@ -286,7 +294,7 @@ def _rollback_uncommitted_journal_event(log: Any, event_id: Any) -> bool:
                     f.seek(start)
                     _write_all(replacement)
                     os.fsync(f.fileno())
-                elif len(aborted_indices) == 1:
+                elif len(aborted_indices) == 1 and not has_tail_marker:
                     _append_tail()
                 else:
                     return False
@@ -303,6 +311,7 @@ def _rollback_uncommitted_journal_event(log: Any, event_id: Any) -> bool:
         if isinstance(items, list):
             match_idx = None
             aborted_indices = []
+            has_tail_marker = False
             for idx, item in enumerate(items):
                 if not isinstance(item, Mapping):
                     continue
@@ -313,14 +322,17 @@ def _rollback_uncommitted_journal_event(log: Any, event_id: Any) -> bool:
                     and str(item.get("aborted_event_id") or "") == target_id
                 ):
                     aborted_indices.append(idx)
+                    if item.get("rollback_tail") is True:
+                        has_tail_marker = True
             tombstone = {"type": "FencedWriteAborted", "aborted_event_id": target_id}
+            tail_tombstone = {"type": "FencedWriteAborted", "aborted_event_id": target_id, "rollback_tail": True}
             if match_idx is not None:
                 if not any(i > match_idx for i in aborted_indices):
-                    items.append(dict(tombstone))
+                    items.append(tail_tombstone)
                 items[match_idx] = tombstone
                 return True
-            if len(aborted_indices) == 1:
-                items.append(dict(tombstone))
+            if len(aborted_indices) == 1 and not has_tail_marker:
+                items.append(tail_tombstone)
                 return True
     return False
 _CACHE_FOLD_OBSERVER: ContextVar[Callable[[dict], None] | None] = ContextVar(

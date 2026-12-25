@@ -8743,6 +8743,12 @@ class _EntityHandlers:
 
             _rf_rev = int(_repair_fence.get("fencing_revision") or 0)
             _rf_coord = str(_repair_fence.get("fencing_coordinate") or "").strip()
+            if "snapshotCoordinate" in inner and inner["snapshotCoordinate"] is not None:
+                _rf_in_coord = str(inner["snapshotCoordinate"]).strip()
+                if _rf_coord and _rf_in_coord != _rf_coord:
+                    if isinstance(_repair_fence, dict):
+                        _repair_fence["repair_rejected"] = True
+                    return False
             _rf_create_props = {**props, "snapshotCoordinate": _rf_coord} if _rf_coord else props
             _rf_where_e = (
                 f"WHERE {_cypher_effective_event_source_revision('e')} <= $__frev "
@@ -8786,6 +8792,13 @@ class _EntityHandlers:
                 and _v is not None
                 and _is_persistable_prop_value(_v)
             }
+            if "snapshotCoordinate" in _extra_create:
+                _ec_v_coord = str(_extra_create["snapshotCoordinate"]).strip()
+                if _ec_coord and _ec_v_coord != _ec_coord:
+                    if isinstance(_repair_fence, dict):
+                        _repair_fence["create_rejected"] = True
+                    return False
+                _extra_create["snapshotCoordinate"] = _ec_coord or _ec_v_coord
             _create_props = {**props, **_extra_create}
             _pred_live_expr = _terminal_excluded("pred.status")
             _other_live_expr = _terminal_excluded("other.status")
@@ -9256,6 +9269,13 @@ class _EntityHandlers:
                         "n.lastVerifiedSourceRevision = CASE WHEN n.lastVerifiedSourceRevision IS NULL "
                         "OR $__lvsr > n.lastVerifiedSourceRevision THEN $__lvsr ELSE n.lastVerifiedSourceRevision END"
                     )
+                elif _k == "snapshotCoordinate":
+                    _v_coord = str(_v).strip()
+                    if _rf_coord and _v_coord != _rf_coord:
+                        if isinstance(_repair_fence, dict):
+                            _repair_fence["repair_rejected"] = True
+                        return False
+                    _base_ext[_k] = _rf_coord or _v_coord
                 else:
                     _base_ext[_k] = _v
             _ext_clauses: list[str] = []

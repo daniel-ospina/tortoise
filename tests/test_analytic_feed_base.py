@@ -5448,7 +5448,7 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
     assert recs[0]["event_id"] == "ev_1"
     assert recs[1] == {"type": "FencedWriteAborted", "aborted_event_id": "ev_2"}
     assert recs[2]["event_id"] == "ev_3"
-    assert recs[3] == {"type": "FencedWriteAborted", "aborted_event_id": "ev_2"}
+    assert recs[3] == {"type": "FencedWriteAborted", "aborted_event_id": "ev_2", "rollback_tail": True}
     assert "a\u2028b" not in j_path.read_text(encoding="utf-8")
     assert sidecar.stat().st_ino == sidecar_ino
     assert log.append({"type": "IngestStarted", "event_id": "ev_4", "run_id": "r4"}) == 5
@@ -5459,12 +5459,12 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
     assert log.append({"type": "IngestStarted", "event_id": "ev_5", "note": "tail\u2028line"}) == 6
     size_before_tail_rb = j_path.stat().st_size
     lw._rollback_uncommitted_journal_event(log, "ev_5")
-    expected_tail_ev5 = b'{"type":"FencedWriteAborted","aborted_event_id":"ev_5"}\n'
+    expected_tail_ev5 = b'{"type":"FencedWriteAborted","aborted_event_id":"ev_5","rollback_tail":true}\n'
     assert j_path.stat().st_size == size_before_tail_rb + len(expected_tail_ev5)
     tail_recs = log.read_all()
     assert len(tail_recs) == 7
     assert tail_recs[5] == {"type": "FencedWriteAborted", "aborted_event_id": "ev_5"}
-    assert tail_recs[6] == {"type": "FencedWriteAborted", "aborted_event_id": "ev_5"}
+    assert tail_recs[6] == {"type": "FencedWriteAborted", "aborted_event_id": "ev_5", "rollback_tail": True}
     assert "tail\u2028line" not in j_path.read_text(encoding="utf-8")
     assert sidecar.stat().st_ino == sidecar_ino
     assert log.append({"type": "IngestStarted", "event_id": "ev_6", "run_id": "r6"}) == 8
@@ -6416,12 +6416,12 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
             short_log_path.write_bytes(b'{"type":"X","event_id":"short_r4"}\n')
             sz_short_log = short_log_path.stat().st_size
             assert lw._rollback_uncommitted_journal_event(short_log, "short_r4") is True
-            expected_short_tail = b'{"type":"FencedWriteAborted","aborted_event_id":"short_r4"}\n'
+            expected_short_tail = b'{"type":"FencedWriteAborted","aborted_event_id":"short_r4","rollback_tail":true}\n'
             assert short_log_path.stat().st_size == sz_short_log + len(expected_short_tail)
             short_log_recs = short_log.read_all()
             assert len(short_log_recs) == 2
             assert short_log_recs[0] == {"type": "FencedWriteAborted"}
-            assert short_log_recs[1] == {"type": "FencedWriteAborted", "aborted_event_id": "short_r4"}
+            assert short_log_recs[1] == {"type": "FencedWriteAborted", "aborted_event_id": "short_r4", "rollback_tail": True}
 
             short_stub_path = tmp_path / "r4_short_stub.jsonl"
             short_stub_path.write_bytes(
@@ -6435,7 +6435,7 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
             assert len(short_stub_lines) == 3
             assert short_stub_lines[0]["event_id"] == "keep_0"
             assert short_stub_lines[1] == {"type": "FencedWriteAborted"}
-            assert short_stub_lines[2] == {"type": "FencedWriteAborted", "aborted_event_id": "short_r4"}
+            assert short_stub_lines[2] == {"type": "FencedWriteAborted", "aborted_event_id": "short_r4", "rollback_tail": True}
 
             tail_stub_path = tmp_path / "r4_tail_stub.jsonl"
             tail_stub_path.write_bytes(
@@ -6444,13 +6444,13 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
             )
             sz_tail_stub = tail_stub_path.stat().st_size
             assert lw._rollback_uncommitted_journal_event(types.SimpleNamespace(path=tail_stub_path), "t_tail_r4") is True
-            expected_stub_tail = b'{"type":"FencedWriteAborted","aborted_event_id":"t_tail_r4"}\n'
+            expected_stub_tail = b'{"type":"FencedWriteAborted","aborted_event_id":"t_tail_r4","rollback_tail":true}\n'
             assert tail_stub_path.stat().st_size == sz_tail_stub + len(expected_stub_tail)
             tail_stub_lines = [json.loads(ln) for ln in tail_stub_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
             assert len(tail_stub_lines) == 3
             assert tail_stub_lines[0]["event_id"] == "t_keep"
             assert tail_stub_lines[1] == {"type": "FencedWriteAborted", "aborted_event_id": "t_tail_r4"}
-            assert tail_stub_lines[2] == {"type": "FencedWriteAborted", "aborted_event_id": "t_tail_r4"}
+            assert tail_stub_lines[2] == {"type": "FencedWriteAborted", "aborted_event_id": "t_tail_r4", "rollback_tail": True}
 
             # 4) Commit classification: 40003 uncertain, 40001 precedence, int-seq no event fallback, empty/ignored props, repair suppression, warning scrub.
             assert sdk._is_definitive_pg_rollback_error(_FakePgRollbackError("stmt_cancel", pgcode="40003")) is False
@@ -10456,7 +10456,7 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                 _s_cursor = _s_log.cursor_at_end()
                 assert lw._rollback_uncommitted_journal_event(_s_log, "r13_stream_aborted") is True
                 _s_after = _s_log.read_after(_s_cursor)
-                assert _s_after == [{"type": "FencedWriteAborted", "aborted_event_id": "r13_stream_aborted"}]
+                assert _s_after == [{"type": "FencedWriteAborted", "aborted_event_id": "r13_stream_aborted", "rollback_tail": True}]
                 assert all(r.get("event_id") != "r13_stream_aborted" for r in _s_log.read_all())
                 _reb_s = sdk_factory()
                 try:
@@ -10467,7 +10467,7 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                 assert lw._rollback_uncommitted_journal_event(_mem_log, "mem_1") is True
                 assert _mem_log._events == [
                     {"type": "FencedWriteAborted", "aborted_event_id": "mem_1"},
-                    {"type": "FencedWriteAborted", "aborted_event_id": "mem_1"},
+                    {"type": "FencedWriteAborted", "aborted_event_id": "mem_1", "rollback_tail": True},
                 ]
 
                 # ── R14: Conflicting store coords, hidden adopters, atomic reconcile, repair coord, replay parity, recovery & mutation killers ──
@@ -10605,7 +10605,7 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
 
                     # Graph-only Cypher _is_guarded_repair drift: test BOTH _rf_where_e (count(e)) and _rf_where_n (count(n)).
                     orig_gq(
-                        "CREATE (rd:Event {id:'r14_rep_drift', eventId:'r14_rep_drift', snapshotCoordinate:'coord:r14:repB', "
+                        "CREATE (rd:Event {id:'r14_rep_drift', eventId:'r14_rep_drift', name:'orig_name_drift', snapshotCoordinate:'coord:r14:repB', "
                         "sourceRevision:1, status:'live', payloadHash:'hrepd'})"
                     )
                     orig_gq("MATCH (e:Event {id:'r14_rep_drift'})-[r:aboutObject]->() DELETE r")
@@ -10634,6 +10634,7 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                     assert _rep_drift["done"] is True
                     _rxd_after = dict(proj_g.ro_query("MATCH (e:Event {id:'r14_rep_drift'}) RETURN properties(e)").result_set[0][0])
                     assert _rxd_after["snapshotCoordinate"] == "coord:r14:repA" and _rxd_after["sourceRevision"] == 1
+                    assert _rxd_after["name"] == "orig_name_drift"
                     assert proj_g.ro_query("MATCH (e:Event {id:'r14_rep_drift'})-[:aboutObject]->() RETURN count(*)").result_set[0][0] == 0
 
                     orig_gq(
@@ -10879,7 +10880,7 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                 assert lw._rollback_uncommitted_journal_event(_r14_log, "r14_rb_ok") is True
                 assert _r14_log._position_memo is not None
                 assert _r14_log._position_memo[1] == _r14_rb_path.stat().st_size and _r14_log._position_memo[3] == 2
-                assert _r14_log.read_after(_rb_cur) == [{"type": "FencedWriteAborted", "aborted_event_id": "r14_rb_ok"}]
+                assert _r14_log.read_after(_rb_cur) == [{"type": "FencedWriteAborted", "aborted_event_id": "r14_rb_ok", "rollback_tail": True}]
                 assert lw._rollback_uncommitted_journal_event(_r14_log, "r14_rb_ok") is False
                 assert _r14_log.append({"type": "IngestStarted", "event_id": "r14_rb_next"}) == 3
 
@@ -10900,7 +10901,7 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                     lw._rollback_uncommitted_journal_event(_r14_flog, "r14_f1")
                 assert any(r.get("event_id") == "r14_f1" for r in _r14_flog.read_all())
                 assert lw._rollback_uncommitted_journal_event(_r14_flog, "r14_f1") is True
-                assert _r14_flog.read_after(_f1_cur) == [{"type": "FencedWriteAborted", "aborted_event_id": "r14_f1"}]
+                assert _r14_flog.read_after(_f1_cur) == [{"type": "FencedWriteAborted", "aborted_event_id": "r14_f1", "rollback_tail": True}]
                 assert all(r.get("event_id") != "r14_f1" for r in _r14_flog.read_all())
                 assert lw._rollback_uncommitted_journal_event(_r14_flog, "r14_f1") is False
 
@@ -10912,7 +10913,7 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                     _pcur = _plog.cursor_at_end() if _rec_mode == "eventlog" else None
                     assert lw._rollback_uncommitted_journal_event(_plog, "r14_part") is True
                     if _rec_mode == "eventlog":
-                        assert _plog.read_after(_pcur) == [{"type": "FencedWriteAborted", "aborted_event_id": "r14_part"}]
+                        assert _plog.read_after(_pcur) == [{"type": "FencedWriteAborted", "aborted_event_id": "r14_part", "rollback_tail": True}]
                         assert _plog._position_memo is not None
                     else:
                         assert _p_part.read_text(encoding="utf-8").count('"aborted_event_id":"r14_part"') == 2
@@ -10922,6 +10923,436 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                 assert lw._rollback_uncommitted_journal_event(_mem_r14, "m_part") is True
                 assert len(_mem_r14._events) == 2
                 assert lw._rollback_uncommitted_journal_event(_mem_r14, "m_part") is False
+
+                # ── R15: psycopg2 binding, abort replay recovery, provenance gate, ISO parity, atomic reconcile, event_status guard, repair coord & mutation killers ──
+                import re as _re_r15
+
+                import psycopg2.extensions as _pg_ext
+
+                from tortoise.log import read_for_replay as _read_for_replay_r15
+
+                # 1) R14 Code P0 #1: zero unescaped `%` and valid psycopg2 parameter binding + PGlite execution.
+                _r15_bind_recs = [
+                    {
+                        "type": "EventRecorded", "id": "r15_bind_ev", "eventId": "r15_bind_ev",
+                        "eventKind": "measurement", "snapshotCoordinate": "coord:r15:bind",
+                        "sourceRevision": 1, "snapshotRunId": "rb|sr=1",
+                        "observedAt": "2026-12-20T18:00:00Z", "status": "live", "eventStatus": "pending",
+                    },
+                    {
+                        "type": "EventRecorded", "id": "r15_mtg_ev", "eventId": "r15_mtg_ev",
+                        "eventKind": "meeting", "name": "Ordinary Sync", "eventStatus": "indexed",
+                    },
+                    {
+                        "type": "EntityMutated", "op": "revise", "label": "Event", "id": "r15_bind_ev",
+                        "state": {"lastVerifiedSourceRevision": 2, "eventStatus": "indexed", "note": "v2"},
+                    },
+                    {
+                        "type": "EntityMutated", "op": "restatus", "label": "Event", "id": "r15_bind_ev",
+                        "state": {"eventStatus": "pending"},
+                    },
+                ]
+                _r15_bind_stmts = rp.replay_plan(_r15_bind_recs, org_id=ORG_A, graph_id=pg_graph)
+                for _st in _r15_bind_stmts:
+                    assert _re_r15.findall(r"%(?!%|s\b)", _st.sql) == [], f"stray % in {_st.sql[:200]}"
+                    assert _st.sql.replace("%%", "").count("%s") == len(_st.params)
+                    _quoted = tuple(
+                        _pg_ext.adapt(_pv).getquoted().decode("utf-8")
+                        for _pv in _st.params
+                    )
+                    _rendered_sql = _st.sql % _quoted
+                    assert _rendered_sql
+                    _cur_sn.execute(_st.sql, _st.params)
+                pg_tx.commit()
+
+                # 2) R14 Code P1 #2 + P2 #8 + Test P1 (log.py:1794, live_write.py:283,318):
+                # Interrupted rollback after tail sync never resurrects on read/replay/rebuild; retries dedupe; short records are idempotent.
+                _r15_int_path = tmp_path / "r15_int_abort.jsonl"
+                _r15_int_log = EventLog(_r15_int_path)
+                _r15_int_log.append({
+                    "type": "EventRecorded", "event_id": "r15_int_1", "id": "r15_int_ev",
+                    "eventId": "r15_int_ev", "eventKind": "measurement", "name": "ghost",
+                })
+                _r15_int_log.append({
+                    "type": "FencedWriteAborted", "aborted_event_id": "r15_int_1", "rollback_tail": True,
+                })
+                assert all(r.get("event_id") != "r15_int_1" for r in _r15_int_log.read_all())
+                assert all(r.get("event_id") != "r15_int_1" for r in _read_for_replay_r15(_r15_int_log))
+                _r15_int_plan = rp.replay_plan(
+                    [
+                        {"type": "EventRecorded", "event_id": "r15_int_1", "id": "r15_int_ev", "eventId": "r15_int_ev", "eventKind": "measurement"},
+                        {"type": "FencedWriteAborted", "aborted_event_id": "r15_int_1", "rollback_tail": True},
+                    ],
+                    org_id=ORG_A, graph_id=pg_graph,
+                )
+                assert all("INSERT INTO public.event" not in _s.sql for _s in _r15_int_plan)
+                _reb_r15i = sdk_factory()
+                try:
+                    _reb_r15i._get_proj().rebuild(_r15_int_log, confirm_destructive=True)
+                    assert _reb_r15i._get_proj().g.ro_query("MATCH (e:Event {id:'r15_int_ev'}) RETURN count(e)").result_set[0][0] == 0
+                finally:
+                    _reb_r15i.close()
+
+                # Direct interrupted-rollback retry deduplication across all 3 implementations (kills log.py:1794, live_write.py:283,318).
+                for _dd_mode in ("eventlog", "fallback"):
+                    _dd_path = tmp_path / f"r15_dedupe_{_dd_mode}.jsonl"
+                    _dd_orig = {"type": "EventRecorded", "event_id": "r15_dd_1", "id": "r15_dd_ev", "label": "Event"}
+                    _dd_tail = {"type": "FencedWriteAborted", "aborted_event_id": "r15_dd_1", "rollback_tail": True}
+                    _dd_path.write_text(
+                        json.dumps(_dd_orig, separators=(",", ":")) + "\n"
+                        + json.dumps(_dd_tail, separators=(",", ":")) + "\n",
+                        encoding="utf-8",
+                    )
+                    _dd_log = EventLog(_dd_path) if _dd_mode == "eventlog" else types.SimpleNamespace(path=_dd_path)
+                    assert lw._rollback_uncommitted_journal_event(_dd_log, "r15_dd_1") is True
+                    _dd_lines = [ln for ln in _dd_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+                    assert len(_dd_lines) == 2
+                    assert all(json.loads(ln).get("event_id") != "r15_dd_1" for ln in _dd_lines)
+                    assert lw._rollback_uncommitted_journal_event(_dd_log, "r15_dd_1") is False
+                    assert len([ln for ln in _dd_path.read_text(encoding="utf-8").splitlines() if ln.strip()]) == 2
+
+                _dd_mem = types.SimpleNamespace(_events=[
+                    {"type": "EventRecorded", "event_id": "r15_dm_1", "id": "r15_dm_ev"},
+                    {"type": "FencedWriteAborted", "aborted_event_id": "r15_dm_1", "rollback_tail": True},
+                ])
+                assert lw._rollback_uncommitted_journal_event(_dd_mem, "r15_dm_1") is True
+                assert len(_dd_mem._events) == 2
+                assert lw._rollback_uncommitted_journal_event(_dd_mem, "r15_dm_1") is False
+
+                # Short-record rollback idempotency (body_budget < full aborted_event_id marker, >= 29 bytes minimal tombstone).
+                _short_eid = "r15_short_abcdefghij"
+                _short_line = json.dumps({"type": "EventRecorded", "event_id": _short_eid}, separators=(",", ":"))
+                assert 29 <= len(_short_line) < len(json.dumps({"type": "FencedWriteAborted", "aborted_event_id": _short_eid}, separators=(",", ":")))
+                for _sh_mode in ("eventlog", "fallback"):
+                    _sh_path = tmp_path / f"r15_short_{_sh_mode}.jsonl"
+                    _sh_path.write_text(_short_line + "\n", encoding="utf-8")
+                    _sh_log = EventLog(_sh_path) if _sh_mode == "eventlog" else types.SimpleNamespace(path=_sh_path)
+                    assert lw._rollback_uncommitted_journal_event(_sh_log, _short_eid) is True
+                    assert lw._rollback_uncommitted_journal_event(_sh_log, _short_eid) is False
+                    assert lw._rollback_uncommitted_journal_event(_sh_log, _short_eid) is False
+                    _sh_lines = [ln for ln in _sh_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+                    assert len(_sh_lines) == 2
+
+                # 3) R14 Code P1 #3: stale and resurrecting EventRecorded emit zero dependent Source->Event relations.
+                _s9_url = "https://example.com/r15_s9"
+                _s1_url = "https://example.com/r15_s1"
+                _s10_url = "https://example.com/r15_s10"
+                _r15_prov_recs = [
+                    {"type": "SourceCreated", "id": "r15_src_9", "url": _s9_url, "sourceKind": "connector"},
+                    {"type": "SourceCreated", "id": "r15_src_1", "url": _s1_url, "sourceKind": "connector"},
+                    {"type": "SourceCreated", "id": "r15_src_10", "url": _s10_url, "sourceKind": "connector"},
+                    {
+                        "type": "EventRecorded", "id": "r15_prov_ev", "eventId": "r15_prov_ev",
+                        "eventKind": "measurement", "snapshotCoordinate": "coord:r15:prov",
+                        "sourceRevision": 9, "snapshotRunId": "rp|sr=9", "status": "live",
+                        "sourceUrl": _s9_url,
+                    },
+                    {
+                        "type": "EventRecorded", "id": "r15_prov_ev", "eventId": "r15_prov_ev",
+                        "eventKind": "measurement", "snapshotCoordinate": "coord:r15:prov",
+                        "sourceRevision": 1, "snapshotRunId": "rp|sr=1", "status": "live",
+                        "sourceUrl": _s1_url,
+                    },
+                    {
+                        "type": "EntityMutated", "op": "restatus", "label": "Event", "id": "r15_prov_ev",
+                        "state": {"status": "retracted", "retractedByRunId": "rp|sr=9"},
+                    },
+                    {
+                        "type": "EventRecorded", "id": "r15_prov_ev", "eventId": "r15_prov_ev",
+                        "eventKind": "measurement", "snapshotCoordinate": "coord:r15:prov",
+                        "sourceRevision": 10, "snapshotRunId": "rp|sr=10", "status": "live",
+                        "sourceUrl": _s10_url,
+                    },
+                ]
+                _r15_prov_log = EventLog(tmp_path / "r15_prov.jsonl")
+                for _pr in _r15_prov_recs:
+                    _r15_prov_log.append(_pr)
+                _reb_r15p = sdk_factory()
+                try:
+                    _reb_r15p._get_proj().rebuild(_r15_prov_log, confirm_destructive=True)
+                    _g_prov_srcs = sorted(
+                        r[0] for r in _reb_r15p._get_proj().g.ro_query(
+                            "MATCH (s:Source)-[:references]->(e:Event {id:'r15_prov_ev'}) RETURN s.url"
+                        ).result_set
+                    )
+                    assert _g_prov_srcs == [_s9_url]
+                finally:
+                    _reb_r15p.close()
+                _cur_sn.execute(
+                    "SELECT coalesce(max(seq), 0) + 1 FROM public.journal_event WHERE org_id=%s AND graph_id=%s",
+                    (ORG_A, pg_graph),
+                )
+                _prov_seq_row = _cur_sn.fetchone()
+                _prov_start_seq = int(next(iter(_prov_seq_row.values())) if isinstance(_prov_seq_row, dict) else _prov_seq_row[0])
+                for _st in rp.replay_plan(_r15_prov_recs, org_id=ORG_A, graph_id=pg_graph, start_seq=_prov_start_seq):
+                    _cur_sn.execute(_st.sql, _st.params)
+                pg_tx.commit()
+                _cur_sn.execute(
+                    "SELECT node_key FROM public.source WHERE org_id=%s AND graph_id=%s AND node_key IN ('r15_src_9', 'r15_src_1', 'r15_src_10')",
+                    (ORG_A, pg_graph),
+                )
+                _pg_prov_seeded = sorted((r["node_key"] if isinstance(r, dict) else r[0]) for r in _cur_sn.fetchall())
+                assert _pg_prov_seeded == ["r15_src_1", "r15_src_10", "r15_src_9"]
+                _cur_sn.execute(
+                    "SELECT src_key FROM public.relation WHERE org_id=%s AND graph_id=%s "
+                    "AND rel_type='references' AND src_label='Source' AND tgt_label='Event' AND tgt_key='r15_prov_ev'",
+                    (ORG_A, pg_graph),
+                )
+                _pg_prov_keys = sorted((r["src_key"] if isinstance(r, dict) else r[0]) for r in _cur_sn.fetchall())
+                assert _pg_prov_keys == ["r15_src_9"]
+
+                # 4) R14 Code P1 #4: PG/graph timestamp grammar, truncation, and extreme offset parity.
+                _r15_ts_recs = [
+                    {"type": "EventRecorded", "id": "r15_ts_nosec", "eventId": "r15_ts_nosec", "eventKind": "measurement", "snapshotCoordinate": "coord:r15:ts1", "sourceRevision": 1, "observedAt": "2026-12-20T18:00Z", "status": "live"},
+                    {"type": "EntityMutated", "op": "revise", "label": "Event", "id": "r15_ts_nosec", "state": {"sourceRevision": 2, "observedAt": "2026-12-20T09:00:00Z"}},
+                    {"type": "EventRecorded", "id": "r15_ts_tadv", "eventId": "r15_ts_tadv", "eventKind": "measurement", "snapshotCoordinate": "coord:r15:ts2", "sourceRevision": 1, "observedAt": "2026-12-20T18:00:00.1234569Z", "status": "live"},
+                    {"type": "EntityMutated", "op": "revise", "label": "Event", "id": "r15_ts_tadv", "state": {"sourceRevision": 2, "observedAt": "2026-12-20T18:00:00.123457Z"}},
+                    {"type": "EventRecorded", "id": "r15_ts_tkeep", "eventId": "r15_ts_tkeep", "eventKind": "measurement", "snapshotCoordinate": "coord:r15:ts3", "sourceRevision": 1, "observedAt": "2026-12-20T18:00:00.1234569Z", "status": "live"},
+                    {"type": "EntityMutated", "op": "revise", "label": "Event", "id": "r15_ts_tkeep", "state": {"sourceRevision": 2, "observedAt": "2026-12-20T18:00:00.1234561Z"}},
+                    {"type": "EventRecorded", "id": "r15_ts_oadv", "eventId": "r15_ts_oadv", "eventKind": "measurement", "snapshotCoordinate": "coord:r15:ts4", "sourceRevision": 1, "observedAt": "2026-12-20T20:00:00+16:00", "status": "live"},
+                    {"type": "EntityMutated", "op": "revise", "label": "Event", "id": "r15_ts_oadv", "state": {"sourceRevision": 2, "observedAt": "2026-12-20T05:00:00Z"}},
+                    {"type": "EventRecorded", "id": "r15_ts_okeep", "eventId": "r15_ts_okeep", "eventKind": "measurement", "snapshotCoordinate": "coord:r15:ts5", "sourceRevision": 1, "observedAt": "2026-12-20T20:00:00+16:00", "status": "live"},
+                    {"type": "EntityMutated", "op": "revise", "label": "Event", "id": "r15_ts_okeep", "state": {"sourceRevision": 2, "observedAt": "2026-12-20T03:00:00Z"}},
+                    # Isolated entities.py:8651 (pure resurrection & pure stale), 8672, 8680, 8686.
+                    {"type": "EventRecorded", "id": "r15_plain_res", "eventId": "r15_plain_res", "eventKind": "measurement", "snapshotCoordinate": "coord:r15:pr1", "sourceRevision": 5, "status": "retracted"},
+                    {"type": "EventRecorded", "id": "r15_plain_res", "eventId": "r15_plain_res", "eventKind": "measurement", "snapshotCoordinate": "coord:r15:pr1", "sourceRevision": 9, "status": "live"},
+                    {"type": "EventRecorded", "id": "r15_plain_stale", "eventId": "r15_plain_stale", "eventKind": "measurement", "snapshotCoordinate": "coord:r15:pr2", "sourceRevision": 9, "status": "live", "note": "keep9"},
+                    {"type": "EventRecorded", "id": "r15_plain_stale", "eventId": "r15_plain_stale", "eventKind": "measurement", "snapshotCoordinate": "coord:r15:pr2", "sourceRevision": 3, "status": "live", "note": "drop3"},
+                    {"type": "EventRecorded", "id": "r15_plain_obs", "eventId": "r15_plain_obs", "eventKind": "measurement", "snapshotCoordinate": "coord:r15:pr3", "sourceRevision": 5, "observedAt": "2026-12-20T18:00:00Z", "status": "live"},
+                    {"type": "EventRecorded", "id": "r15_plain_obs", "eventId": "r15_plain_obs", "eventKind": "measurement", "snapshotCoordinate": "coord:r15:pr3", "sourceRevision": 6, "observedAt": "2026-12-20T12:00:00Z", "status": "live"},
+                    {"type": "EventRecorded", "id": "r15_plain_rev", "eventId": "r15_plain_rev", "eventKind": "measurement", "snapshotCoordinate": "coord:r15:pr4", "sourceRevision": 5, "lastVerifiedSourceRevision": 9, "status": "live"},
+                    {"type": "EventRecorded", "id": "r15_plain_rev", "eventId": "r15_plain_rev", "eventKind": "measurement", "snapshotCoordinate": "coord:r15:pr4", "sourceRevision": 3, "lastVerifiedSourceRevision": 10, "status": "live"},
+                    {"type": "EventRecorded", "id": "r15_plain_run", "eventId": "r15_plain_run", "eventKind": "measurement", "snapshotCoordinate": "coord:r15:pr5", "sourceRevision": 5, "lastVerifiedSourceRevision": 9, "snapshotRunId": "run_9|sr=9", "status": "live"},
+                    {"type": "EventRecorded", "id": "r15_plain_run", "eventId": "r15_plain_run", "eventKind": "measurement", "snapshotCoordinate": "coord:r15:pr5", "sourceRevision": 5, "lastVerifiedSourceRevision": 10, "snapshotRunId": "run_7|sr=7", "status": "live"},
+                ]
+                _r15_ts_log = EventLog(tmp_path / "r15_ts_par.jsonl")
+                for _tr in _r15_ts_recs:
+                    _r15_ts_log.append(_tr)
+                _reb_r15t = sdk_factory()
+                try:
+                    _reb_r15t._get_proj().rebuild(_r15_ts_log, confirm_destructive=True)
+                    _g_ts = {
+                        _tid: dict(_reb_r15t._get_proj().g.ro_query("MATCH (e:Event {id:$eid}) RETURN properties(e)", params={"eid": _tid}).result_set[0][0])
+                        for _tid in (
+                            "r15_ts_nosec", "r15_ts_tadv", "r15_ts_tkeep", "r15_ts_oadv", "r15_ts_okeep",
+                            "r15_plain_res", "r15_plain_stale", "r15_plain_obs", "r15_plain_rev", "r15_plain_run",
+                        )
+                    }
+                finally:
+                    _reb_r15t.close()
+                for _st in rp.replay_plan(_r15_ts_recs, org_id=ORG_A, graph_id=pg_graph):
+                    _cur_sn.execute(_st.sql, _st.params)
+                pg_tx.commit()
+                _pg_ts: dict[str, dict] = {}
+                for _tid in _g_ts:
+                    _cur_sn.execute(
+                        "SELECT id, event_id, event_status, props FROM public.event WHERE org_id=%s AND graph_id=%s AND node_key=%s",
+                        (ORG_A, pg_graph, _tid),
+                    )
+                    _pg_ts[_tid] = sdk._parse_pg_event_row(_cur_sn.fetchone())
+                for _tid, _exp_obs in (
+                    ("r15_ts_nosec", "2026-12-20T18:00Z"),
+                    ("r15_ts_tadv", "2026-12-20T18:00:00.123457Z"),
+                    ("r15_ts_tkeep", "2026-12-20T18:00:00.1234569Z"),
+                    ("r15_ts_oadv", "2026-12-20T05:00:00Z"),
+                    ("r15_ts_okeep", "2026-12-20T20:00:00+16:00"),
+                ):
+                    assert _g_ts[_tid]["observedAt"] == _exp_obs
+                    assert _pg_ts[_tid]["observedAt"] == _exp_obs
+                for _ev_m in (_g_ts["r15_plain_res"], _pg_ts["r15_plain_res"]):
+                    assert _ev_m["status"] == "retracted"
+                for _ev_m in (_g_ts["r15_plain_stale"], _pg_ts["r15_plain_stale"]):
+                    assert _ev_m["sourceRevision"] == 9 and _ev_m["note"] == "keep9"
+                for _ev_m in (_g_ts["r15_plain_obs"], _pg_ts["r15_plain_obs"]):
+                    assert _ev_m["observedAt"] == "2026-12-20T18:00:00Z"
+                for _ev_m in (_g_ts["r15_plain_rev"], _pg_ts["r15_plain_rev"]):
+                    assert _ev_m["sourceRevision"] == 5 and _ev_m["lastVerifiedSourceRevision"] == 10
+                for _ev_m in (_g_ts["r15_plain_run"], _pg_ts["r15_plain_run"]):
+                    assert _ev_m["snapshotRunId"] == "run_9|sr=9"
+
+                # 5) R14 Code P1 #5 + Test P1/P2: atomic Cypher run-ID SET & isolated _reconcile_pg_event_to_graph guards.
+                orig_gq(
+                    "CREATE (rl:Event {id:'r15_rec_race_live', eventId:'r15_rec_race_live', snapshotCoordinate:'coord:r15:rrl', "
+                    "sourceRevision:1, lastVerifiedSourceRevision:1, snapshotRunId:'run|sr=1', status:'live'}), "
+                    "(rt:Event {id:'r15_rec_race_term', eventId:'r15_rec_race_term', snapshotCoordinate:'coord:r15:rrt', "
+                    "sourceRevision:1, snapshotRunId:'run|sr=1', retractedByRunId:'ret|sr=1', status:'live'})"
+                )
+                for _rc_id, _rc_coord, _rc_post, _rc_inj in (
+                    (
+                        "r15_rec_race_live",
+                        "coord:r15:rrl",
+                        {"id": "r15_rec_race_live", "eventId": "r15_rec_race_live", "snapshotCoordinate": "coord:r15:rrl", "sourceRevision": 1, "lastVerifiedSourceRevision": 10, "snapshotRunId": "run|sr=1", "status": "live"},
+                        "MATCH (e:Event {id:'r15_rec_race_live'}) SET e.sourceRevision = 8, e.snapshotRunId = 'run|sr=8'",
+                    ),
+                    (
+                        "r15_rec_race_term",
+                        "coord:r15:rrt",
+                        {"id": "r15_rec_race_term", "eventId": "r15_rec_race_term", "snapshotCoordinate": "coord:r15:rrt", "sourceRevision": 1, "lastVerifiedSourceRevision": 10, "snapshotRunId": "run|sr=1", "retractedByRunId": "ret|sr=1", "status": "retracted"},
+                        "MATCH (e:Event {id:'r15_rec_race_term'}) SET e.sourceRevision = 8, e.snapshotRunId = 'run|sr=8', e.retractedByRunId = 'ret|sr=8'",
+                    ),
+                ):
+                    _rr_fired = {"done": False}
+
+                    def _inject_rr(cypher, *a, _box=_rr_fired, _target=_rc_id, _inj=_rc_inj, **kw):
+                        _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                        if not _box["done"] and "SET " in cypher and isinstance(_pa, dict) and _pa.get("eid") == _target:
+                            _box["done"] = True
+                            orig_gq(_inj)
+                        return orig_gq(cypher, *a, **kw)
+
+                    with mock.patch.object(raw_g, "query", side_effect=_inject_rr):
+                        sdk._reconcile_pg_event_to_graph(sdk._get_proj(), _rc_id, 1, _rc_post, fencing_coordinate=_rc_coord)
+                    assert _rr_fired["done"] is True
+                    _rr_after = dict(proj_g.ro_query("MATCH (e:Event {id:$eid}) RETURN properties(e)", params={"eid": _rc_id}).result_set[0][0])
+                    assert _rr_after["sourceRevision"] == 8
+                    assert _rr_after["lastVerifiedSourceRevision"] == 10
+                    assert _rr_after["snapshotRunId"] == "run|sr=8"
+                    if _rc_id == "r15_rec_race_term":
+                        assert _rr_after["retractedByRunId"] == "ret|sr=8" and _rr_after["status"] == "retracted"
+
+                # Isolated reconcile guards killing sdk.py:84270, 84271, 84272, 84339, 84391.
+                orig_gq(
+                    "CREATE (d:Event {id:'r15_del_g', eventId:'r15_del_g', snapshotCoordinate:'coord:r15:dg', sourceRevision:5, snapshotRunId:'dg|sr=5', status:'live'}), "
+                    "(tc:Event {id:'r15_tc_g', eventId:'r15_tc_g', snapshotCoordinate:'coord:r15:tcB', sourceRevision:5, status:'live'}), "
+                    "(lc:Event {id:'r15_lc_g', eventId:'r15_lc_g', snapshotCoordinate:'coord:r15:lcB', sourceRevision:5, status:'live'})"
+                )
+                sdk._reconcile_pg_event_to_graph(sdk._get_proj(), "r15_del_g", 1, None, fencing_coordinate="coord:r15:dg", expected_snapshot_run_id="dg|sr=5")
+                assert proj_g.ro_query("MATCH (e:Event {id:'r15_del_g'}) RETURN count(e)").result_set[0][0] == 1
+                sdk._reconcile_pg_event_to_graph(sdk._get_proj(), "r15_del_g", 5, None, fencing_coordinate="coord:r15:dg_other", expected_snapshot_run_id="dg|sr=5")
+                assert proj_g.ro_query("MATCH (e:Event {id:'r15_del_g'}) RETURN count(e)").result_set[0][0] == 1
+                sdk._reconcile_pg_event_to_graph(sdk._get_proj(), "r15_del_g", 5, None, fencing_coordinate="coord:r15:dg", expected_snapshot_run_id="dg|sr=other")
+                assert proj_g.ro_query("MATCH (e:Event {id:'r15_del_g'}) RETURN count(e)").result_set[0][0] == 1
+                sdk._reconcile_pg_event_to_graph(sdk._get_proj(), "r15_del_g", 5, None, fencing_coordinate="coord:r15:dg", expected_snapshot_run_id="dg|sr=5")
+                assert proj_g.ro_query("MATCH (e:Event {id:'r15_del_g'}) RETURN count(e)").result_set[0][0] == 0
+                sdk._reconcile_pg_event_to_graph(
+                    sdk._get_proj(), "r15_tc_g", 5,
+                    {"id": "r15_tc_g", "eventId": "r15_tc_g", "snapshotCoordinate": "coord:r15:tcA", "sourceRevision": 10, "status": "retracted"},
+                    fencing_coordinate="coord:r15:tcA",
+                )
+                assert dict(proj_g.ro_query("MATCH (e:Event {id:'r15_tc_g'}) RETURN properties(e)").result_set[0][0])["status"] == "live"
+                sdk._reconcile_pg_event_to_graph(
+                    sdk._get_proj(), "r15_lc_g", 5,
+                    {"id": "r15_lc_g", "eventId": "r15_lc_g", "snapshotCoordinate": "coord:r15:lcA", "sourceRevision": 10, "status": "live"},
+                    fencing_coordinate="coord:r15:lcA",
+                )
+                assert dict(proj_g.ro_query("MATCH (e:Event {id:'r15_lc_g'}) RETURN properties(e)").result_set[0][0])["sourceRevision"] == 5
+
+                # 6) R14 Code P1 #6 + Test P2 (record_projection.py:5397, 6247): terminal & indexed event_status column protection.
+                for _ek, _est, _eprops in (
+                    ("r15_term_col", "retracted", {"id": "r15_term_col", "eventId": "r15_term_col", "snapshotCoordinate": "coord:r15:tc", "sourceRevision": 5}),
+                    ("r15_idx_col", "indexed", {"id": "r15_idx_col", "eventId": "r15_idx_col", "snapshotCoordinate": "coord:r15:ic", "sourceRevision": 9, "status": "live"}),
+                ):
+                    _cur_sn.execute("INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) VALUES (%s,%s,'Event',%s) ON CONFLICT DO NOTHING", (ORG_A, pg_graph, _ek))
+                    _cur_sn.execute(
+                        "INSERT INTO public.event (org_id, graph_id, node_key, id, event_id, event_status, props) "
+                        "VALUES (%s,%s,%s,%s,%s,%s,%s::jsonb) ON CONFLICT (org_id, graph_id, node_key) DO NOTHING",
+                        (ORG_A, pg_graph, _ek, _ek, _ek, _est, json.dumps(_eprops)),
+                    )
+                pg_tx.commit()
+                for _st in rp.replay_plan(
+                    [
+                        {"type": "EventRecorded", "id": "r15_term_col", "eventId": "r15_term_col", "eventKind": "measurement", "snapshotCoordinate": "coord:r15:tc", "sourceRevision": 9, "status": "live", "eventStatus": "pending"},
+                        {"type": "EntityMutated", "op": "restatus", "label": "Event", "id": "r15_term_col", "state": {"eventStatus": "indexed"}},
+                    ],
+                    org_id=ORG_A, graph_id=pg_graph,
+                ):
+                    _cur_sn.execute(_st.sql, _st.params)
+                pg_tx.commit()
+                _cur_sn.execute("SELECT id, event_id, event_status, props FROM public.event WHERE org_id=%s AND graph_id=%s AND node_key='r15_term_col'", (ORG_A, pg_graph))
+                _tc_row = _cur_sn.fetchone()
+                assert (_tc_row["event_status"] if isinstance(_tc_row, dict) else _tc_row[2]) == "retracted"
+                assert sdk._parse_pg_event_row(_tc_row)["status"] == "retracted"
+
+                for _ic_rec in (
+                    {"type": "EventRecorded", "id": "r15_idx_col", "eventId": "r15_idx_col", "eventKind": "measurement", "snapshotCoordinate": "coord:r15:ic", "sourceRevision": 1, "status": "live", "eventStatus": "pending"},
+                    {"type": "EntityMutated", "op": "revise", "label": "Event", "id": "r15_idx_col", "state": {"eventStatus": "pending", "lastVerifiedSourceRevision": 1}},
+                ):
+                    for _st in rp.replay_plan([_ic_rec], org_id=ORG_A, graph_id=pg_graph):
+                        _cur_sn.execute(_st.sql, _st.params)
+                    pg_tx.commit()
+                    _cur_sn.execute("SELECT event_status FROM public.event WHERE org_id=%s AND graph_id=%s AND node_key='r15_idx_col'", (ORG_A, pg_graph))
+                    _ic_r = _cur_sn.fetchone()
+                    assert (_ic_r["event_status"] if isinstance(_ic_r, dict) else _ic_r[0]) == "indexed"
+
+                # 7) R14 Code P2 #7 + Test entities.py:8746: pre-lookup mismatch, canonical trimming, missing-node coord fallback, direct entities guard.
+                with mock.patch.object(rw, "record_dsn", return_value=None), mock.patch.object(sdk, "_pg_record_scope", return_value=None):
+                    with pytest.raises(StaleSourceRevisionError, match="fenced_repair_coordinate_mismatch"):
+                        sdk._fenced_create_event(
+                            "r15 miss mismatch", "measurement", _server_id="r15_miss_mm",
+                            fencing_coordinate="coord:r15:repA", fencing_revision=1,
+                            allow_same_id_repair=True, snapshotCoordinate="coord:r15:repB",
+                        )
+                    assert proj_g.ro_query("MATCH (e:Event {id:'r15_miss_mm'}) RETURN count(e)").result_set[0][0] == 0
+
+                    orig_gq("CREATE (tr:Event {id:'r15_trim_rep', eventId:'r15_trim_rep', snapshotCoordinate:'coord:r15:repA', sourceRevision:1, status:'live', payloadHash:'htrim'})")
+                    sdk._fenced_create_event(
+                        "r15 trim rep", "measurement", _server_id="r15_trim_rep",
+                        fencing_coordinate="coord:r15:repA", fencing_revision=2,
+                        allow_same_id_repair=True, snapshotCoordinate="  coord:r15:repA  ", sourceRevision=2, payloadHash="htrim",
+                    )
+                    assert dict(proj_g.ro_query("MATCH (e:Event {id:'r15_trim_rep'}) RETURN properties(e)").result_set[0][0])["snapshotCoordinate"] == "coord:r15:repA"
+
+                    sdk._fenced_create_event(
+                        "r15 missing coord fb", "measurement", _server_id="r15_missing_rep",
+                        fencing_coordinate="coord:r15:missing_rep", fencing_revision=1,
+                        allow_same_id_repair=True, sourceRevision=1, payloadHash="hmfb",
+                    )
+                    assert dict(proj_g.ro_query("MATCH (e:Event {id:'r15_missing_rep'}) RETURN properties(e)").result_set[0][0])["snapshotCoordinate"] == "coord:r15:missing_rep"
+
+                from tortoise import sdk as _sdk_mod_r15
+
+                _dir_fence_ok = {"event_id": "r15_ent_dir", "fencing_coordinate": "coord:r15:repDir", "fencing_revision": 2, "allow_same_id_repair": True, "repair_rejected": False}
+                _ent_tok_ok = _sdk_mod_r15._analytic_cache_apply_fence.set(_dir_fence_ok)
+                try:
+                    assert sdk._get_proj()._upsert_event({"id": "r15_ent_dir", "eventId": "r15_ent_dir", "eventKind": "measurement", "name": "orig_ent_dir", "snapshotCoordinate": "  coord:r15:repDir  ", "sourceRevision": 1, "status": "live"}) is None
+                finally:
+                    _sdk_mod_r15._analytic_cache_apply_fence.reset(_ent_tok_ok)
+                assert _dir_fence_ok["repair_rejected"] is False
+                assert dict(proj_g.ro_query("MATCH (e:Event {id:'r15_ent_dir'}) RETURN properties(e)").result_set[0][0])["snapshotCoordinate"] == "coord:r15:repDir"
+
+                _dir_fence_bad = {"event_id": "r15_ent_dir", "fencing_coordinate": "coord:r15:repDir", "fencing_revision": 2, "allow_same_id_repair": True, "repair_rejected": False}
+                _ent_tok_bad = _sdk_mod_r15._analytic_cache_apply_fence.set(_dir_fence_bad)
+                try:
+                    assert sdk._get_proj()._upsert_event({"id": "r15_ent_dir", "eventId": "r15_ent_dir", "eventKind": "measurement", "name": "mutated_ent_dir", "snapshotCoordinate": "coord:r15:repOther", "sourceRevision": 2, "status": "live"}) is None
+                finally:
+                    _sdk_mod_r15._analytic_cache_apply_fence.reset(_ent_tok_bad)
+                assert _dir_fence_bad["repair_rejected"] is True
+                _ent_dir_after = dict(proj_g.ro_query("MATCH (e:Event {id:'r15_ent_dir'}) RETURN properties(e)").result_set[0][0])
+                assert _ent_dir_after["snapshotCoordinate"] == "coord:r15:repDir"
+                assert _ent_dir_after["name"] == "orig_ent_dir"
+
+                # 8) R14 Test P1 #2 (sdk.py:84542, 84545): merged-store hidden adopter on the SAME coordinate.
+                for _ms_dir, _ms_g_val, _ms_p_val in (
+                    ("supersededBy", "TARGET", "other_pg"),
+                    ("supersedesEventId", "unrelated", "TARGET"),
+                ):
+                    _ms_c = f"coord:r15:ms_{_ms_dir}"
+                    _ms_t = f"r15_ms_t_{_ms_dir}"
+                    _ms_a = f"r15_ms_a_{_ms_dir}"
+                    _gv = _ms_t if _ms_g_val == "TARGET" else _ms_g_val
+                    _pv = _ms_t if _ms_p_val == "TARGET" else _ms_p_val
+                    orig_gq(
+                        f"CREATE (t:Event {{id:$tid, eventId:$tid, snapshotCoordinate:$c, sourceRevision:5, status:'live'}}), "
+                        f"(a:Event {{id:$aid, eventId:$aid, snapshotCoordinate:$c, sourceRevision:1, status:'live', {_ms_dir}:$gv}})",
+                        params={"tid": _ms_t, "aid": _ms_a, "c": _ms_c, "gv": _gv},
+                    )
+                    for _nk_ms in (_ms_t, _ms_a):
+                        _cur_sn.execute("INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) VALUES (%s,%s,'Event',%s) ON CONFLICT DO NOTHING", (ORG_A, pg_graph, _nk_ms))
+                    _cur_sn.execute(
+                        "INSERT INTO public.event (org_id, graph_id, node_key, id, event_id, event_status, props) VALUES (%s,%s,%s,%s,%s,'live',%s::jsonb) ON CONFLICT (org_id, graph_id, node_key) DO NOTHING",
+                        (ORG_A, pg_graph, _ms_t, _ms_t, _ms_t, json.dumps({"id": _ms_t, "eventId": _ms_t, "snapshotCoordinate": _ms_c, "sourceRevision": 5, "status": "live"})),
+                    )
+                    _cur_sn.execute(
+                        "INSERT INTO public.event (org_id, graph_id, node_key, id, event_id, event_status, props) VALUES (%s,%s,%s,%s,%s,'live',%s::jsonb) ON CONFLICT (org_id, graph_id, node_key) DO NOTHING",
+                        (ORG_A, pg_graph, _ms_a, _ms_a, _ms_a, json.dumps({"id": _ms_a, "eventId": _ms_a, "snapshotCoordinate": _ms_c, "sourceRevision": 1, "status": "live", _ms_dir: _pv})),
+                    )
+                    pg_tx.commit()
+                    with pytest.raises(StaleSourceRevisionError, match="compensate_orphan_already_adopted"):
+                        sdk._fenced_update_event(
+                            _ms_t, fencing_coordinate=_ms_c, fencing_revision=5,
+                            fencing_mode="compensate_orphan", status="retracted",
+                        )
+                    assert feed._is_event_live(feed._event_props_durable_by_id(_ms_t, coordinate=_ms_c))
     finally:
         sdk._pg_record_scope = orig_pg_scope  # type: ignore[method-assign]
         sdk._scoped_pg_record = orig_scoped_pg  # type: ignore[method-assign]

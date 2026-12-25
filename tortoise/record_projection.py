@@ -5191,11 +5191,16 @@ def _pg_analytic_event_sql(
     inc_p: str,
     *,
     is_event_recorded: bool,
-) -> tuple[str, str]:
+    cur_event_status_sql: str = "event.event_status",
+    inc_event_status_sql: str | None = None,
+    inc_event_status_is_terminal: bool = False,
+) -> tuple[str, str, str]:
     """Build Postgres SQL mirroring graph analytic Event monotonicity and lifecycle rules."""
     from tortoise.live import TERMINAL_EXCLUDED_STATUSES, TERMINAL_STAGE_SLOT
 
-    term_statuses_sql = ", ".join(f"'{s}'" for s in sorted(TERMINAL_EXCLUDED_STATUSES))
+    term_statuses_sql = ", ".join(
+        f"'{s.strip().lower()}'" for s in sorted(TERMINAL_EXCLUDED_STATUSES)
+    )
 
     def _pos_int(p: str, key: str) -> str:
         return (
@@ -5219,9 +5224,21 @@ def _pg_analytic_event_sql(
             f"{_run_sr(p, 'retractedByRunId')})"
         )
 
-    def _term(p: str) -> str:
+    def _term(
+        p: str,
+        *,
+        ev_status_sql: str | None = None,
+        ev_status_const: bool = False,
+    ) -> str:
+        if ev_status_sql is not None:
+            col_term = f"lower(btrim(coalesce({ev_status_sql}, ''))) IN ({term_statuses_sql})"
+        elif ev_status_const:
+            col_term = "TRUE"
+        else:
+            col_term = "FALSE"
         return (
-            f"coalesce((coalesce({p}->>'status', '') IN ({term_statuses_sql}) "
+            f"coalesce((lower(btrim(coalesce({p}->>'status', ''))) IN ({term_statuses_sql}) "
+            f"OR ({col_term}) "
             f"OR (coalesce(jsonb_typeof({p}->'outdated'), '') = 'boolean' AND ({p}->>'outdated')::boolean) "
             f"OR (coalesce(jsonb_typeof({p}->'isClosed'), '') = 'boolean' AND ({p}->>'isClosed')::boolean) "
             f"OR coalesce({p}->>'pipelineSlot', '') = '{TERMINAL_STAGE_SLOT}' "
@@ -5229,22 +5246,70 @@ def _pg_analytic_event_sql(
         )
 
     def _ts_val(p: str, key: str) -> str:
-        txt = f"({p}->>'{key}')"
-        is_fmt = (
-            f"coalesce(jsonb_typeof({p}->'{key}'), '') = 'string' AND {txt} ~ "
-            "'^[0-9]{4}-((0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])|"
-            "(0[469]|11)-(0[1-9]|[12][0-9]|30)|"
-            "02-(0[1-9]|1[0-9]|2[0-9]))"
-            "[T ]([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,9})?"
-            "(Z|[+-]([01][0-9]|2[0-3]):?[0-5][0-9])\\Z'"
-        )
-        yr = f"substring({txt} FROM 1 FOR 4)::int"
-        md = f"substring({txt} FROM 6 FOR 5)"
-        yr_ok = f"({yr} >= 1 AND ({md} <> '02-29' OR (({yr} % 4 = 0 AND {yr} % 100 <> 0) OR {yr} % 400 = 0)))"
+        # Pure-SQL Howard Hinnant UTC-microsecond parser matching
+        # tortoise.connectors.analytic_base._iso_utc_us / _STRICT_ISO_UTC_RE
+        # without `%` (safe under psycopg2 parameter binding) or `$` anchors.
         return (
-            f"(CASE WHEN {is_fmt} THEN "
-            f"(CASE WHEN {yr_ok} THEN {txt}::timestamptz ELSE NULL END) "
-            "ELSE NULL END)"
+            "(SELECT CASE WHEN _c.ts_us >= -62135596800000000::bigint "
+            "AND _c.ts_us <= 253402300799999999::bigint "
+            "THEN _c.ts_us ELSE NULL::bigint END "
+            "FROM (SELECT 1) AS _o "
+            "CROSS JOIN LATERAL ("
+            f"SELECT regexp_match("
+            f"btrim({p}->>'{key}', ' ' || chr(9) || chr(10) || chr(11) || chr(12) || chr(13)), "
+            "'^([0-9]{4})-([0-9]{2})-([0-9]{2})[Tt ]([0-9]{2}):([0-9]{2})"
+            "(?::([0-9]{2})(?:\\.([0-9]+))?)?"
+            "([Zz]|[+-]([0-9]{2})(?::([0-9]{2})(?::([0-9]{2}))?|([0-9]{2})([0-9]{2})?)?)?\\Z'"
+            ") AS m) AS _r "
+            "CROSS JOIN LATERAL ("
+            "SELECT "
+            "(_r.m[1])::int AS y, "
+            "(_r.m[2])::int AS mo, "
+            "(_r.m[3])::int AS d, "
+            "(_r.m[4])::int AS hh, "
+            "(_r.m[5])::int AS mi, "
+            "coalesce((_r.m[6])::int, 0) AS ss, "
+            "CASE WHEN _r.m[7] IS NULL THEN 0::bigint ELSE left(_r.m[7] || '000000', 6)::bigint END AS us, "
+            "coalesce((_r.m[9])::int, 0) AS tzh, "
+            "coalesce((_r.m[10])::int, (_r.m[12])::int, 0) AS tzm, "
+            "coalesce((_r.m[11])::int, (_r.m[13])::int, 0) AS tzs"
+            ") AS _p1 "
+            "CROSS JOIN LATERAL ("
+            "SELECT "
+            "_r.m IS NOT NULL "
+            "AND _p1.y >= 1 AND _p1.y <= 9999 "
+            "AND _p1.mo >= 1 AND _p1.mo <= 12 "
+            "AND _p1.d >= 1 "
+            "AND ((_p1.mo IN (1,3,5,7,8,10,12) AND _p1.d <= 31) "
+            "OR (_p1.mo IN (4,6,9,11) AND _p1.d <= 30) "
+            "OR (_p1.mo = 2 AND _p1.d <= CASE "
+            "WHEN (mod(_p1.y, 4) = 0 AND mod(_p1.y, 100) <> 0) OR mod(_p1.y, 400) = 0 "
+            "THEN 29 ELSE 28 END)) "
+            "AND _p1.hh >= 0 AND _p1.hh <= 23 "
+            "AND _p1.mi >= 0 AND _p1.mi <= 59 "
+            "AND _p1.ss >= 0 AND _p1.ss <= 59 "
+            "AND _p1.tzh >= 0 AND _p1.tzh <= 23 "
+            "AND _p1.tzm >= 0 AND _p1.tzm <= 59 "
+            "AND _p1.tzs >= 0 AND _p1.tzs <= 59 AS ok, "
+            "CASE WHEN _p1.mo <= 2 THEN _p1.y - 1 ELSE _p1.y END AS y2, "
+            "CASE WHEN _p1.mo > 2 THEN _p1.mo - 3 ELSE _p1.mo + 9 END AS mp, "
+            "CASE WHEN _r.m[8] IS NULL OR _r.m[8] IN ('Z', 'z') THEN 0::bigint "
+            "ELSE (CASE WHEN left(_r.m[8], 1) = '-' THEN -1::bigint ELSE 1::bigint END) "
+            "* (_p1.tzh::bigint * 3600::bigint + _p1.tzm::bigint * 60::bigint + _p1.tzs::bigint) END AS offset_s"
+            ") AS _p2 "
+            "CROSS JOIN LATERAL ("
+            "SELECT CASE WHEN _p2.ok THEN "
+            "(((_p2.y2 / 400)::bigint * 146097::bigint "
+            "+ ((_p2.y2 - (_p2.y2 / 400) * 400)::bigint * 365::bigint "
+            "+ ((_p2.y2 - (_p2.y2 / 400) * 400) / 4)::bigint "
+            "- ((_p2.y2 - (_p2.y2 / 400) * 400) / 100)::bigint "
+            "+ ((153 * _p2.mp + 2) / 5 + _p1.d - 1)::bigint) "
+            "- 719468::bigint) * 86400::bigint "
+            "+ _p1.hh::bigint * 3600::bigint + _p1.mi::bigint * 60::bigint + _p1.ss::bigint - _p2.offset_s) "
+            "* 1000000::bigint + _p1.us "
+            "ELSE NULL::bigint END AS ts_us"
+            ") AS _c "
+            f"WHERE coalesce(jsonb_typeof({p}->'{key}'), '') = 'string')"
         )
 
     mono_keys_arr = (
@@ -5264,8 +5329,14 @@ def _pg_analytic_event_sql(
         if is_event_recorded
         else f"({cur_eff} > 0 AND {inc_eff} > 0 AND {inc_eff} < {cur_eff})"
     )
+    cur_term = _term(cur_p, ev_status_sql=cur_event_status_sql)
+    inc_term = _term(
+        inc_p,
+        ev_status_sql=inc_event_status_sql,
+        ev_status_const=inc_event_status_is_terminal,
+    )
     stale_or_resurrect = (
-        f"({is_analytic} AND (({_term(cur_p)} AND NOT {_term(inc_p)}) OR {stale_rev_cond}))"
+        f"({is_analytic} AND (({cur_term} AND NOT {inc_term}) OR {stale_rev_cond}))"
     )
     obs_keys = ("observedAt", "lastVerifiedObservedAt", "retractedObservedAt")
     obs_adv_parts = []
@@ -5305,7 +5376,9 @@ def _pg_analytic_event_sql(
         f"WHEN {stale_or_resurrect} THEN {obs_advance_only} "
         f"ELSE {mono_preserve} END"
     )
-    return (stale_or_resurrect, merged_props_sql)
+    assert "%" not in stale_or_resurrect and "%" not in merged_props_sql and "%" not in is_analytic
+    assert "$" not in stale_or_resurrect and "$" not in merged_props_sql and "$" not in is_analytic
+    return (stale_or_resurrect, merged_props_sql, is_analytic)
 
 
 def _upsert_statement(
@@ -5388,13 +5461,31 @@ def _upsert_statement(
 
     _ev_stale_sql: str | None = None
     _ev_merged_props: str | None = None
+    _ev_is_analytic: str | None = None
+    _ev_term_statuses_sql = ""
     if node.table == "event" and not insert_only:
-        _ev_stale_sql, _ev_merged_props = _pg_analytic_event_sql(
-            "event.props", "EXCLUDED.props", is_event_recorded=True,
+        from tortoise.live import TERMINAL_EXCLUDED_STATUSES
+
+        _ev_term_statuses_sql = ", ".join(
+            f"'{s.strip().lower()}'" for s in sorted(TERMINAL_EXCLUDED_STATUSES)
+        )
+        _ev_stale_sql, _ev_merged_props, _ev_is_analytic = _pg_analytic_event_sql(
+            "event.props",
+            "EXCLUDED.props",
+            is_event_recorded=True,
+            cur_event_status_sql="event.event_status",
+            inc_event_status_sql="EXCLUDED.event_status",
         )
 
     def assignment(column: str) -> str:
         if node.table == "event" and _ev_stale_sql is not None:
+            if column == "event_status" and _ev_is_analytic is not None:
+                return (
+                    f"event_status = CASE WHEN {_ev_stale_sql} OR ({_ev_is_analytic} "
+                    f"AND lower(btrim(coalesce(event.event_status, ''))) IN ({_ev_term_statuses_sql}) "
+                    f"AND lower(btrim(coalesce(EXCLUDED.event_status, ''))) NOT IN ({_ev_term_statuses_sql})) "
+                    "THEN event.event_status ELSE EXCLUDED.event_status END"
+                )
             return f"{column} = CASE WHEN {_ev_stale_sql} THEN event.{column} ELSE EXCLUDED.{column} END"
         if node.table == "session" and column == "actor_user_id":
             # A later commit can update a session without changing who created it.
@@ -6234,9 +6325,26 @@ def _patch_statement(
 ) -> Statement:
     _ev_patch_stale_sql: str | None = None
     _ev_patch_merged_props: str | None = None
+    _ev_patch_is_analytic: str | None = None
+    _ev_patch_term_statuses_sql = ""
+    _ev_patch_inc_ev_term = False
     if node.table == "event" and (col_values or tail):
-        _ev_patch_stale_sql, _ev_patch_merged_props = _pg_analytic_event_sql(
-            "event.props", "_p._inc", is_event_recorded=False,
+        from tortoise.live import TERMINAL_EXCLUDED_STATUSES
+
+        _inc_ev_st_val = col_values.get("event_status")
+        _ev_patch_inc_ev_term = (
+            isinstance(_inc_ev_st_val, str)
+            and _inc_ev_st_val.strip().lower() in TERMINAL_EXCLUDED_STATUSES
+        )
+        _ev_patch_term_statuses_sql = ", ".join(
+            f"'{s.strip().lower()}'" for s in sorted(TERMINAL_EXCLUDED_STATUSES)
+        )
+        _ev_patch_stale_sql, _ev_patch_merged_props, _ev_patch_is_analytic = _pg_analytic_event_sql(
+            "event.props",
+            "_p._inc",
+            is_event_recorded=False,
+            cur_event_status_sql="event.event_status",
+            inc_event_status_is_terminal=_ev_patch_inc_ev_term,
         )
     sets: list[str] = []
     params: list[Any] = []
@@ -6245,7 +6353,18 @@ def _patch_statement(
         fragment, values = _render_value(_jsonb_or_scalar(column, value))
         col_sql = _node_column_sql(column)
         if _ev_patch_stale_sql is not None:
-            sets.append(f"{col_sql} = CASE WHEN {_ev_patch_stale_sql} THEN event.{col_sql} ELSE {fragment} END")
+            if (
+                column == "event_status"
+                and _ev_patch_is_analytic is not None
+                and not _ev_patch_inc_ev_term
+            ):
+                sets.append(
+                    f"{col_sql} = CASE WHEN {_ev_patch_stale_sql} OR ({_ev_patch_is_analytic} "
+                    f"AND lower(btrim(coalesce(event.event_status, ''))) IN ({_ev_patch_term_statuses_sql})) "
+                    f"THEN event.{col_sql} ELSE {fragment} END"
+                )
+            else:
+                sets.append(f"{col_sql} = CASE WHEN {_ev_patch_stale_sql} THEN event.{col_sql} ELSE {fragment} END")
         else:
             sets.append(f"{col_sql} = {fragment}")
         params.extend(values)
@@ -6707,15 +6826,23 @@ def _source_address(
     )
 
 
-def _adopt_source_reference(org_id: str, graph_id: str, ref: str) -> Statement:
+def _adopt_source_reference(
+    org_id: str,
+    graph_id: str,
+    ref: str,
+    *,
+    gate: _SqlExpr | None = None,
+) -> Statement:
     """Persist first-touch adoption so a later normalized reference resolves after restore."""
     normalized = _normalize_source_url(ref)
     owner = _source_address(org_id, graph_id, ref)
+    gate_sql = f" AND {gate.sql}" if gate is not None else ""
+    gate_params = gate.params if gate is not None else ()
     return _SourceAdoption(
         "UPDATE public.source SET canonical_url = CASE WHEN url IN (%s, %s) THEN %s END "
         "WHERE org_id = %s AND graph_id = %s AND canonical_url IS NULL AND url IS NOT NULL "
-        f"AND node_key = {owner.sql} RETURNING node_key, url, canonical_url",
-        (normalized, ref, normalized, org_id, graph_id, *owner.params),
+        f"AND node_key = {owner.sql}{gate_sql} RETURNING node_key, url, canonical_url",
+        (normalized, ref, normalized, org_id, graph_id, *owner.params, *gate_params),
     )
 
 
@@ -6754,6 +6881,7 @@ def _relation_upsert_statement(
     src_match: tuple[str, ...] | None = None,
     src_provenance: bool = False,
     provenance: bool = False,
+    gate: _SqlExpr | None = None,
 ) -> list[Statement]:
     """One `relation` row, with both endpoints resolved from record rows.
 
@@ -6903,6 +7031,9 @@ def _relation_upsert_statement(
         )
         params.extend(label for label in (src_label, tgt_label) if label is not None)
         params.extend((org_id, graph_id))
+    if gate is not None:
+        guard += f"AND {gate.sql} " if guard else f"WHERE {gate.sql} "
+        params.extend(gate.params)
     return [_RelationUpsertStatement(
         f"INSERT INTO public.relation ({', '.join(columns_)}) "
         f"SELECT {select_list} FROM {src_select}, {tgt_select} {guard}"
@@ -7882,11 +8013,37 @@ def _op_dispatch_statements(
         predicate = " OR ".join(f"{c} = %s" for c in match)
         if len(match) > 1:
             predicate = f"({predicate})"
-        src_key_select = (
-            f"SELECT node_key FROM public.{node.table} "
-            f"WHERE org_id = %s AND graph_id = %s AND {predicate}"
-        )
-        src_params: tuple[Any, ...] = (org_id, graph_id, *([key] * len(match)))
+        if node.table == "event" and (col_values or tail):
+            from tortoise.live import TERMINAL_EXCLUDED_STATUSES
+
+            _ev_mut_inc_ev_st = col_values.get("event_status")
+            _ev_mut_inc_term = (
+                isinstance(_ev_mut_inc_ev_st, str)
+                and _ev_mut_inc_ev_st.strip().lower() in TERMINAL_EXCLUDED_STATUSES
+            )
+            _ev_mut_rel_stale, _, _ = _pg_analytic_event_sql(
+                "event.props",
+                "_p._inc",
+                is_event_recorded=False,
+                cur_event_status_sql="event.event_status",
+                inc_event_status_is_terminal=_ev_mut_inc_term,
+            )
+            _ev_mut_pred = " OR ".join(f"event.{c} = %s" for c in match)
+            if len(match) > 1:
+                _ev_mut_pred = f"({_ev_mut_pred})"
+            src_key_select = (
+                "SELECT event.node_key FROM public.event event "
+                "CROSS JOIN (SELECT %s::jsonb AS _inc) AS _p "
+                f"WHERE event.org_id = %s AND event.graph_id = %s AND {_ev_mut_pred} "
+                f"AND NOT ({_ev_mut_rel_stale})"
+            )
+            src_params = (json.dumps(tail), org_id, graph_id, *([key] * len(match)))
+        else:
+            src_key_select = (
+                f"SELECT node_key FROM public.{node.table} "
+                f"WHERE org_id = %s AND graph_id = %s AND {predicate}"
+            )
+            src_params = (org_id, graph_id, *([key] * len(match)))
         # A typed provenance stub has no kind change in the patch, yet
         # the inserted row needs its type edge. Constrain this to the
         # stored assignment so a seed cannot replace a registration's pin.
@@ -8557,6 +8714,8 @@ def _event_source_relation_statements(
     event_key: str,
     columns: Mapping[str, frozenset[str]],
     refused: Mapping[str, frozenset[str]],
+    *,
+    event_gate: _SqlExpr | None = None,
 ) -> list[Statement]:
     """Project durable `(Source)-[:references]->(Event)` for `EventRecorded` provenance."""
     if record_type != "EventRecorded" or not isinstance(record, Mapping):
@@ -8605,7 +8764,7 @@ def _event_source_relation_statements(
             "source_label": "Source",
             "target_label": "Event",
         }
-        statements.append(_adopt_source_reference(org_id, graph_id, source_ref))
+        statements.append(_adopt_source_reference(org_id, graph_id, source_ref, gate=event_gate))
         statements.extend(_relation_upsert_statement(
             org_id,
             graph_id,
@@ -8614,6 +8773,7 @@ def _event_source_relation_statements(
             columns=columns,
             refused=refused,
             src_provenance=True,
+            gate=event_gate,
         ))
     return statements
 
@@ -10816,6 +10976,7 @@ def _declared_mutations(
             # refuses mid-transaction.
             if "id" in columns.get("source", frozenset()):
                 col_values["id"] = resolved_key
+        _ev_rel_gate: _SqlExpr | None = None
         if isinstance(resolved_key, _SqlExpr):
             _node_src_select = (
                 f"SELECT node_key FROM public.{node.table} "
@@ -10825,6 +10986,29 @@ def _declared_mutations(
             _node_src_params: tuple[Any, ...] = (
                 org_id, graph_id, *resolved_key.params,
             )
+        elif node.table == "event":
+            from tortoise.live import TERMINAL_EXCLUDED_STATUSES
+
+            _ev_rel_inc_ev_st = col_values.get("event_status")
+            _ev_rel_inc_term = (
+                isinstance(_ev_rel_inc_ev_st, str)
+                and _ev_rel_inc_ev_st.strip().lower() in TERMINAL_EXCLUDED_STATUSES
+            )
+            _ev_rel_stale, _, _ = _pg_analytic_event_sql(
+                "event.props",
+                "_p._inc",
+                is_event_recorded=True,
+                cur_event_status_sql="event.event_status",
+                inc_event_status_is_terminal=_ev_rel_inc_term,
+            )
+            _node_src_select = (
+                "SELECT event.node_key FROM public.event event "
+                "CROSS JOIN (SELECT %s::jsonb AS _inc) AS _p "
+                "WHERE event.org_id = %s AND event.graph_id = %s AND event.node_key = %s "
+                f"AND NOT ({_ev_rel_stale})"
+            )
+            _node_src_params = (json.dumps(tail), org_id, graph_id, resolved_key)
+            _ev_rel_gate = _SqlExpr(f"EXISTS ({_node_src_select})", _node_src_params)
         else:
             _node_src_select = (
                 f"SELECT node_key FROM public.{node.table} "
@@ -10858,7 +11042,8 @@ def _declared_mutations(
                 snapshot if isinstance(snapshot, Mapping) else None,
                 key, columns, refused),
             *_event_source_relation_statements(
-                org_id, graph_id, record_type, record, key, columns, refused),
+                org_id, graph_id, record_type, record, key, columns, refused,
+                event_gate=_ev_rel_gate),
             # AND the epistemic topology this record's own OPERATOR descriptor
             # derives (R5 class 3): the typed edge, its reverse INPUT, and the
             # canonical mitigated_by mirror. Same ordering rule again, and the
@@ -13477,6 +13662,33 @@ def apply_skos_seed_events(
 _JOURNAL_INSERT_PREFIX = "INSERT INTO public.journal_event"
 
 
+def _resolve_fenced_write_aborts(records: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """Replace records superseded by a later ``FencedWriteAborted`` marker in place."""
+    max_abort_idx: dict[str, int] = {}
+    for idx, rec in enumerate(records):
+        if isinstance(rec, Mapping) and rec.get("type") == "FencedWriteAborted":
+            aid = str(rec.get("aborted_event_id") or "")
+            if aid:
+                max_abort_idx[aid] = idx
+    if not max_abort_idx:
+        return list(records)
+    resolved: list[Mapping[str, Any]] = []
+    for idx, rec in enumerate(records):
+        if isinstance(rec, Mapping) and rec.get("type") != "FencedWriteAborted":
+            eid = str(rec.get("event_id") or "")
+            if eid and idx < max_abort_idx.get(eid, -1):
+                tombstone: dict[str, Any] = {
+                    "type": "FencedWriteAborted",
+                    "aborted_event_id": eid,
+                }
+                if "seq" in rec:
+                    tombstone["seq"] = rec["seq"]
+                resolved.append(tombstone)
+                continue
+        resolved.append(rec)
+    return resolved
+
+
 def replay_plan(records: Sequence[Mapping[str, Any]], *, org_id: str,
                 graph_id: str, start_seq: int = 1,
                 position: bool = True,
@@ -13545,6 +13757,7 @@ def replay_plan(records: Sequence[Mapping[str, Any]], *, org_id: str,
             "allocate=True writes the position rows (that is what the number "
             "is for), so position=False is contradictory"
         )
+    records = _resolve_fenced_write_aborts(records)
     columns = table_columns()
     refused = refused_props_names()
     plan: list[Statement] = []

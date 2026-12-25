@@ -84210,7 +84210,11 @@ class TortoiseSDK:
         q_params: dict[str, Any],
     ) -> tuple[dict[str, Any], list[str]]:
         """Split revision ints and run IDs into monotonic OpenCypher SET clauses."""
-        from .connectors.analytic_base import _parse_run_source_revision
+        from .connectors.analytic_base import (
+            _cypher_pos_int_expr,
+            _cypher_run_sr_expr,
+            _parse_run_source_revision,
+        )
 
         base_props = dict(props)
         rev_set_parts: list[str] = []
@@ -84222,20 +84226,29 @@ class TortoiseSDK:
                 base_props.pop(rev_key, None)
                 pk = f"__rev_{rev_key}"
                 q_params[pk] = rv
+                ex_int_expr = _cypher_pos_int_expr(f"{alias}.{rev_key}")
                 rev_set_parts.append(
-                    f"{alias}.{rev_key} = CASE WHEN {alias}.{rev_key} IS NULL "
-                    f"OR ${pk} > {alias}.{rev_key} THEN ${pk} ELSE {alias}.{rev_key} END"
+                    f"{alias}.{rev_key} = CASE WHEN ({ex_int_expr}) = 0 "
+                    f"OR ${pk} > ({ex_int_expr}) THEN ${pk} ELSE {alias}.{rev_key} END"
                 )
             elif rv is None:
                 base_props.pop(rev_key, None)
-        if ex_props is not None:
-            for run_key in ("snapshotRunId", "retractedByRunId"):
-                if run_key not in base_props:
-                    continue
-                ex_sr = _parse_run_source_revision(ex_props.get(run_key))
-                in_sr = _parse_run_source_revision(base_props.get(run_key))
-                if ex_sr > 0 and in_sr < ex_sr:
-                    base_props.pop(run_key, None)
+        for run_key in ("snapshotRunId", "retractedByRunId"):
+            if run_key not in base_props:
+                continue
+            rv = base_props.pop(run_key)
+            if rv is None:
+                continue
+            in_sr = _parse_run_source_revision(rv)
+            pk = f"__run_{run_key}"
+            pk_sr = f"__run_sr_{run_key}"
+            q_params[pk] = rv
+            q_params[pk_sr] = in_sr
+            ex_sr_expr = _cypher_run_sr_expr(f"{alias}.{run_key}")
+            rev_set_parts.append(
+                f"{alias}.{run_key} = CASE WHEN ({ex_sr_expr}) > 0 "
+                f"AND ${pk_sr} < ({ex_sr_expr}) THEN {alias}.{run_key} ELSE ${pk} END"
+            )
         return base_props, rev_set_parts
 
     def _reconcile_pg_event_to_graph(
@@ -84921,7 +84934,17 @@ class TortoiseSDK:
             raise ValueError(f"fencing_coordinate must be a non-empty string, got {fencing_coordinate!r}")
         if isinstance(fencing_revision, bool) or not isinstance(fencing_revision, int) or fencing_revision < 0:
             raise ValueError(f"fencing_revision must be a non-negative exact int, got {fencing_revision!r}")
+        fencing_coordinate = fencing_coordinate.strip()
         server_id = kwargs.get("_server_id")
+        if "snapshotCoordinate" in kwargs and kwargs["snapshotCoordinate"] is not None:
+            req_coord_clean = str(kwargs["snapshotCoordinate"]).strip()
+            if req_coord_clean != fencing_coordinate:
+                raise StaleSourceRevisionError(
+                    f"fenced_repair_coordinate_mismatch:{server_id or ''}:{fencing_coordinate}"
+                    if allow_same_id_repair
+                    else f"fenced_create_coordinate_mismatch:{server_id or ''}:{fencing_coordinate}"
+                )
+            kwargs["snapshotCoordinate"] = req_coord_clean
         raw_sup = kwargs.get("supersedesEventId")
         supersedes_id = str(raw_sup).strip() if isinstance(raw_sup, str) and raw_sup.strip() else None
         extra_ids = tuple(
