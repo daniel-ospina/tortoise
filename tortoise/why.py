@@ -980,6 +980,10 @@ def _for_pin(template: str, label: str, prop: str) -> str:
         f"MATCH (n:{label} {{{prop}: pair.lookup}}) "
         "WHERE id(n) = pair.gid "
         "AND NOT n:GraphEvent "
+        "AND (pair.pid = pair.lookup OR CASE "
+        "  WHEN coalesce(n.id, '') <> '' THEN n.id "
+        "  WHEN coalesce(n.eventId, '') <> '' THEN n.eventId "
+        "  ELSE n.url END = pair.pid) "
         "WITH pair.pid AS nid, n "
         f"{body}"
     )
@@ -1470,14 +1474,20 @@ def assemble_why_blocks(
             if node_pins:
                 remaining_unpinned: list[str] = []
                 for _pid in unresolved:
-                    _norm = _normalize_pin(_pid, node_pins.get(_pid))
+                    _raw_pin = node_pins.get(_pid)
+                    if _raw_pin is None:
+                        remaining_unpinned.append(_pid)
+                        continue
+                    _norm = _normalize_pin(_pid, _raw_pin)
                     if _norm is not None:
                         _arm, _gid, _lookup = _norm
                         pinned_buckets.setdefault(_arm, []).append(
                             {"pid": _pid, "lookup": _lookup, "gid": _gid}
                         )
-                    else:
-                        remaining_unpinned.append(_pid)
+                    # Explicitly supplied pins that fail _normalize_pin (such as
+                    # non-explainable ("Event", "eventId") pins or non-epistemic
+                    # ("Source", ...) pins) stay excluded instead of falling back
+                    # to unpinned resolution where a colliding node could answer.
                 unresolved = remaining_unpinned
             # ⛔ #11928 review round 5: the probe's `try` is PER LABEL. It used
             #    to wrap this whole sweep and `return {}`, so a failure on any
@@ -1550,6 +1560,9 @@ def assemble_why_blocks(
                     ep_rows.extend(_rows)
                     if unhinted:
                         unhinted = [i for i in unhinted if i not in _found]
+                _resolved_hinted = {i for ids_l in resolved.values() for i in ids_l}
+                if _resolved_hinted:
+                    unresolved = [i for i in unresolved if i not in _resolved_hinted]
             elif unresolved:
                 for _label in EPISTEMIC_LABELS:
                     if not unresolved:

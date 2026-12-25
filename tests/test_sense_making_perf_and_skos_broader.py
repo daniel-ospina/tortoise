@@ -2436,7 +2436,7 @@ def test_neighborhood_alias_collision_keeps_roles_edges_and_linked_entities_cons
             "CREATE (f:Object {id:'nh-focal', name:'Focal', objectKind:'dev:epic', status:'live'}), "
             "(g:Object {id:'nh-alias', name:'Alias Goal', objectKind:'core:goal', status:'live'}), "
             "(tm:Subject {id:'nh-alias', name:'Alias Team', subjectKind:'core:team', status:'live'}) "
-            "CREATE (f)-[:hasPart]->(g), (tm)-[:serves]->(f)",
+            "CREATE (f)-[:hasPart]->(g), (tm)-[:serves]->(f), (f)-[:dependsOn]->(tm)",
         )
         hood = entity_neighborhood_projection(sdk, "nh-focal", edge_roles=["containment"])
         assert [n["id"] for n in hood["nodes"]] == ["nh-alias"], hood["nodes"]
@@ -2445,6 +2445,9 @@ def test_neighborhood_alias_collision_keeps_roles_edges_and_linked_entities_cons
             ("nh-focal", "nh-alias", "hasPart")
         ], hood["edges"]
         assert [lg["id"] for lg in hood["linked_goals"]] == ["nh-alias"], hood["linked_goals"]
+        # Losing Team's dependency role must never leak onto the winning Goal.
+        dep_hood = entity_neighborhood_projection(sdk, "nh-focal", edge_roles=["dependency"])
+        assert dep_hood["nodes"] == [], dep_hood["nodes"]
     finally:
         sdk.close()
 
@@ -2526,6 +2529,58 @@ def test_collect_model_edges_between_rejects_mismatched_target_pin(sdk_factory) 
         triples = {(e["from_id"], e["to_id"], e["predicate"]) for e in edges}
         assert ("me-a", "me-b", "hasPart") in triples, triples
         assert ("me-a", "me-b", "produces") not in triples, triples
+
+        # R2 P2: valid lookup/gid pair belonging to an unrelated public id must be rejected.
+        spoof_edges = _collect_model_edges_between(
+            g,
+            ["me-a", "me-b"],
+            nodes_by_id,
+            caches=caches,
+            registry=registry,
+            meta_cache=meta_cache,
+            catalog=catalog,
+            visibility=None,
+            pinned_nodes={
+                "me-a": (("Object", "id"), int(a_gid), "me-a"),
+                "me-b": (("Subject", "id"), int(c_gid), "me-c"),
+            },
+        )
+        spoof_triples = {(e["from_id"], e["to_id"], e["predicate"]) for e in spoof_edges}
+        assert ("me-a", "me-b", "hasPart") in spoof_triples, spoof_triples
+        assert ("me-a", "me-b", "produces") not in spoof_triples, spoof_triples
+
+        # Same-URL pair: gid comparison must discriminate between two Object {url:'me-dup-b'} nodes.
+        _write(
+            sdk,
+            "MATCH (a:Object {id:'me-a'}) "
+            "CREATE (b1:Object {url:'me-dup-b', name:'Dup1', objectKind:'dev:epic', status:'live'}), "
+            "(b2:Object {url:'me-dup-b', name:'Dup2', objectKind:'dev:epic', status:'live'}) "
+            "CREATE (a)-[:hasPart]->(b1), (a)-[:produces]->(b2)",
+        )
+        b2_gid = g.ro_query(
+            "MATCH (:Object {id:'me-a'})-[:produces]->(b2:Object {url:'me-dup-b'}) RETURN id(b2)"
+        ).result_set[0][0]
+        dup_nodes = {
+            "me-a": {"id": "me-a", "layer": "Object", "kind": "dev:epic", "title": "A"},
+            "me-dup-b": {"id": "me-dup-b", "layer": "Object", "kind": "dev:epic", "title": "Dup2"},
+        }
+        dup_edges = _collect_model_edges_between(
+            g,
+            ["me-a", "me-dup-b"],
+            dup_nodes,
+            caches=caches,
+            registry=registry,
+            meta_cache=meta_cache,
+            catalog=catalog,
+            visibility=None,
+            pinned_nodes={
+                "me-a": (("Object", "id"), int(a_gid), "me-a"),
+                "me-dup-b": (("Object", "url"), int(b2_gid), "me-dup-b"),
+            },
+        )
+        dup_triples = {(e["from_id"], e["to_id"], e["predicate"]) for e in dup_edges}
+        assert ("me-a", "me-dup-b", "produces") in dup_triples, dup_triples
+        assert ("me-a", "me-dup-b", "hasPart") not in dup_triples, dup_triples
     finally:
         sdk.close()
 
@@ -2542,8 +2597,9 @@ def test_pinned_why_block_supersession_hybrid_point_object(sdk_factory) -> None:
             sdk,
             "CREATE (h:Point:Object {id:$h, objectKind:'core:goal', content:'Hybrid', "
             "  status:'superseded', createdAt:'2026-12-11T00:00:00Z'}), "
-            "(hold:Point {id:'hyb-old', content:'Hybrid Older', status:'superseded'}) "
-            "CREATE (h)-[:CORRECTS]->(hold)",
+            "(hold:Point {id:'hyb-old', content:'Hybrid Older', status:'superseded'}), "
+            "(hsup:Point {id:'hyb-sup', content:'Hybrid Support', status:'live'}) "
+            "CREATE (h)-[:CORRECTS]->(hold), (hsup)-[:IMPL]->(h)",
             {"h": hyb},
         )
         hgid = sdk._get_proj().g.ro_query(
@@ -2559,6 +2615,7 @@ def test_pinned_why_block_supersession_hybrid_point_object(sdk_factory) -> None:
         assert hss["supersedes"] == [
             {"point_id": "hyb-old", "content_snippet": "Hybrid Older"}
         ], hss
+        assert [s["point_id"] for s in hblocks[hyb]["support_chain"]] == ["hyb-sup"], hblocks[hyb]
     finally:
         sdk.close()
 
@@ -2699,3 +2756,189 @@ def test_pinned_eventid_only_event_stays_non_explainable(sdk_factory) -> None:
         assert blocks == {}
     finally:
         sdk.close()
+
+
+def test_rejected_eventid_and_source_pins_do_not_inherit_colliding_point_why_block(
+    sdk_factory,
+) -> None:
+    """R2 P1: explicitly supplied pins rejected by _normalize_pin (Event.eventId
+    or Source) must stay excluded rather than falling back to unpinned lookup
+    where a colliding Point could supply another node's why-block."""
+    from tortoise.why import assemble_why_blocks
+
+    sdk = sdk_factory()
+    try:
+        _write(
+            sdk,
+            "CREATE (:Event {eventId:'ev-col-key', url:'ev-col-url', eventKind:'note', "
+            "  name:'The Event', status:'live'}), "
+            "(:Source {id:'src-col-key', name:'The Source', url:'https://ex.test/src-col'}), "
+            "(:Point {id:'ev-col-key', content:'wrong ev pt', ep_alpha:9.0, ep_beta:1.0, status:'live'}), "
+            "(:Point {id:'src-col-key', content:'wrong src pt', ep_alpha:9.0, ep_beta:1.0, status:'live'})",
+        )
+        g = sdk._get_proj().g
+        ev_gid = g.ro_query(
+            "MATCH (e:Event {eventId:'ev-col-key'}) RETURN id(e)"
+        ).result_set[0][0]
+        src_gid = g.ro_query(
+            "MATCH (s:Source {id:'src-col-key'}) RETURN id(s)"
+        ).result_set[0][0]
+
+        ev_blocks = assemble_why_blocks(
+            sdk._get_proj(),
+            ["ev-col-key"],
+            node_pins={"ev-col-key": (("Event", "eventId"), int(ev_gid), "ev-col-key")},
+        )
+        assert ev_blocks == {}, ev_blocks
+
+        src_blocks = assemble_why_blocks(
+            sdk._get_proj(),
+            ["src-col-key"],
+            node_pins={"src-col-key": (("Source", "id"), int(src_gid), "src-col-key")},
+        )
+        assert src_blocks == {}, src_blocks
+
+        cascade = goal_cascade_projection(sdk, "ev-col-url", depth=1)
+        assert cascade["root"]["title"] == "The Event", cascade["root"]
+        assert cascade["root"]["why"] is None, cascade["root"]["why"]
+    finally:
+        sdk.close()
+
+
+def test_decision_participation_counts_pins_hybrid_and_rejects_non_event_collider(
+    sdk_factory,
+) -> None:
+    """Hybrid URL-only :Object:Event decisions resolve via their indexed arm,
+    while pure non-Event pins stay isolated from colliding :Event nodes."""
+    from tortoise.decision_lifecycle import decision_participation_counts
+
+    sdk = sdk_factory()
+    try:
+        hyb_url = "https://ex.test/hyb-dec-u"
+        col_id = "dec-col-subj"
+        _write(
+            sdk,
+            "CREATE (h:Object:Event {url:$u, eventKind:'decision', name:'Hybrid Dec', status:'live'}), "
+            "(ho:Object {id:'hyb-dec-opt', name:'Hybrid Opt', status:'live'}), "
+            "(s:Subject {id:$c, name:'Pure Subject', status:'live'}), "
+            "(e:Event {id:$c, eventKind:'decision', name:'Colliding Event', status:'live'}), "
+            "(eo:Object {id:'col-dec-opt', name:'Colliding Opt', status:'live'}) "
+            "CREATE (ho)-[:selectedIn]->(h), (eo)-[:selectedIn]->(e)",
+            {"u": hyb_url, "c": col_id},
+        )
+        raw_g = sdk._get_proj().g
+        hyb_gid = raw_g.ro_query(
+            "MATCH (h:Object:Event {url:$u}) RETURN id(h)", params={"u": hyb_url}
+        ).result_set[0][0]
+        subj_gid = raw_g.ro_query(
+            "MATCH (s:Subject {id:$c}) RETURN id(s)", params={"c": col_id}
+        ).result_set[0][0]
+
+        rec = _RecordingGraph(raw_g)
+        hyb_counts = decision_participation_counts(
+            rec,
+            [hyb_url],
+            decision_pins={hyb_url: (("Object", "url"), int(hyb_gid), hyb_url)},
+        )
+        assert hyb_counts == {
+            hyb_url: {"selected_count": 1, "option_count": 1}
+        }, hyb_counts
+        _explain_all_arms(raw_g, rec.calls)
+
+        subj_counts = decision_participation_counts(
+            raw_g,
+            [col_id],
+            decision_pins={col_id: (("Subject", "id"), int(subj_gid), col_id)},
+        )
+        assert subj_counts == {
+            col_id: {"selected_count": 0, "option_count": 0}
+        }, subj_counts
+
+        invalid_counts = decision_participation_counts(
+            raw_g,
+            [col_id],
+            decision_pins={col_id: (("Object", "eventId"), int(subj_gid), col_id)},
+        )
+        assert invalid_counts == {
+            col_id: {"selected_count": 0, "option_count": 0}
+        }, invalid_counts
+    finally:
+        sdk.close()
+
+
+def test_source_pin_does_not_leak_colliding_point_state_or_hidden_edges(
+    sdk_factory,
+) -> None:
+    """A pure :Source pin must neither leak a colliding :Point's epistemic state
+    nor mark the Source hidden due to the Point's hidden incoming edge."""
+    from tortoise.ep_visibility import claims_with_hidden_incident_edges
+    from tortoise.search_engine import fetch_point_epistemic_state
+
+    sdk = sdk_factory()
+    try:
+        src_url = "https://ex.test/src-col-u"
+        _write(
+            sdk,
+            "CREATE (s:Source {url:$u, name:'Pure Source'}), "
+            "(p:Point {id:$u, content:'Colliding Point', status:'superseded'}), "
+            "(hid:Point {id:'hidden-src-peer', content:'Hidden Peer', status:'live'}) "
+            "CREATE (hid)-[:IMPL]->(p)",
+            {"u": src_url},
+        )
+        g = sdk._get_proj().g
+        src_gid = g.ro_query(
+            "MATCH (s:Source {url:$u}) RETURN id(s)", params={"u": src_url}
+        ).result_set[0][0]
+        pins = {src_url: (("Source", "url"), int(src_gid), src_url)}
+
+        state = fetch_point_epistemic_state(g, [src_url], node_pins=pins)
+        assert state == {}, state
+
+        hidden = claims_with_hidden_incident_edges(
+            g, [src_url], frozenset({src_url}), node_pins=pins
+        )
+        assert src_url not in hidden, hidden
+    finally:
+        sdk.close()
+
+
+def test_why_blocks_labels_by_id_prunes_resolved_before_url_fallback(
+    sdk_factory,
+) -> None:
+    """When labels_by_id resolves an id-keyed Point, assemble_why_blocks must
+    prune it before the URL fallback so a colliding URL Object is never read."""
+    from tortoise.why import assemble_why_blocks
+
+    sdk = sdk_factory()
+    try:
+        key = "hint-col"
+        _write(
+            sdk,
+            "CREATE (p:Point {id:$k, content:'Real Point', status:'live'}), "
+            "(oldp:Point {id:'hint-old-point', content:'Old Real', status:'superseded'}), "
+            "(o:Object {url:$k, name:'Colliding URL Object', status:'live'}), "
+            "(oldo:Point {id:'hint-old-obj', content:'Old Bad', status:'superseded'}) "
+            "CREATE (p)-[:CORRECTS]->(oldp), (o)-[:CORRECTS]->(oldo)",
+            {"k": key},
+        )
+        proj = sdk._get_proj()
+        raw_g = proj.g
+        rec = _RecordingGraph(raw_g)
+        proj.g = rec
+        try:
+            blocks = assemble_why_blocks(
+                proj, [key], labels_by_id={key: "Point"}
+            )
+        finally:
+            proj.g = raw_g
+        assert key in blocks, blocks
+        assert blocks[key]["supersession"]["supersedes"] == [
+            {"point_id": "hint-old-point", "content_snippet": "Old Real"}
+        ], blocks[key]
+        url_fallback_calls = [
+            c for c in rec.calls if "UNWIND $fallback_ids AS val" in c[0]
+        ]
+        assert url_fallback_calls == [], url_fallback_calls
+    finally:
+        sdk.close()
+

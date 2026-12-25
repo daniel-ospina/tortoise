@@ -596,6 +596,10 @@ def _resolve_entity_pins(
                 f"WHERE id(n) = pair.gid "
                 f"AND {_NON_OPERATOR_CLAUSE} "
                 "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
+                "AND (pair.pid = pair.lookup OR CASE "
+                "  WHEN coalesce(n.id, '') <> '' THEN n.id "
+                "  WHEN coalesce(n.eventId, '') <> '' THEN n.eventId "
+                "  ELSE n.url END = pair.pid) "
                 f"RETURN pair.pid AS pid, '{label}' AS label, '{prop}' AS prop, "
                 "id(n) AS gid, pair.lookup AS lookup"
             )

@@ -171,6 +171,21 @@ def stored_event_lifecycle(graph, event_id: object) -> dict | None:
     return {"endedAt": row[1], "eventKind": row[2], "status": row[3]}
 
 
+_DECISION_PIN_ARMS: frozenset[tuple[str, str]] = frozenset({
+    ("Event", "id"),
+    ("Event", "eventId"),
+    ("Event", "url"),
+    ("Point", "id"),
+    ("Point", "url"),
+    ("Object", "id"),
+    ("Object", "url"),
+    ("Subject", "id"),
+    ("Subject", "url"),
+    ("Source", "id"),
+    ("Source", "url"),
+})
+
+
 def decision_participation_counts(
     graph,
     decision_ids: Iterable[object],
@@ -199,39 +214,47 @@ def decision_participation_counts(
     ))
     if graph is None or not ids:
         return {}
-    pinned_by_prop: dict[str, list[dict[str, object]]] = {}
+    pinned_by_arm: dict[tuple[str, str], list[dict[str, object]]] = {}
     unpinned_ids: list[str] = []
     if decision_pins:
         for did in ids:
             pin = decision_pins.get(did)
+            if pin is None:
+                unpinned_ids.append(did)
+                continue
             if (
                 isinstance(pin, tuple)
                 and len(pin) in (2, 3)
                 and isinstance(pin[0], tuple)
                 and len(pin[0]) == 2
-                and pin[0][0] == "Event"
-                and pin[0][1] in ("id", "eventId", "url")
+                and (str(pin[0][0]), str(pin[0][1])) in _DECISION_PIN_ARMS
                 and pin[1] is not None
             ):
                 lookup = did if len(pin) == 2 else pin[2]
                 if isinstance(lookup, str) and lookup:
-                    pinned_by_prop.setdefault(str(pin[0][1]), []).append(
+                    arm = (str(pin[0][0]), str(pin[0][1]))
+                    pinned_by_arm.setdefault(arm, []).append(
                         {"pid": did, "lookup": lookup, "gid": int(pin[1])}
                     )
-                    continue
-            unpinned_ids.append(did)
+            # Explicitly supplied pins that fail validation stay excluded
+            # instead of falling back to unpinned lookup where a colliding
+            # Event could answer.
     else:
         unpinned_ids = ids
 
     wanted = set(ids)
     buckets: dict[str, dict[str, set[str]]] = {}
-    for prop, pairs in pinned_by_prop.items():
+    for (label, prop), pairs in pinned_by_arm.items():
         prows = graph.ro_query(
             "UNWIND $pairs AS pair "
-            f"MATCH (e:Event {{{prop}: pair.lookup}}) "
-            "WHERE id(e) = pair.gid "
+            f"MATCH (e:{label} {{{prop}: pair.lookup}}) "
+            "WHERE id(e) = pair.gid AND e:Event "
             "AND coalesce(e.is_operator, false) = false AND e.op_type IS NULL "
             "AND NOT e:Concept AND NOT e:ConceptScheme AND NOT e:Tag AND NOT e:GraphEvent "
+            "AND (pair.pid = pair.lookup OR CASE "
+            "  WHEN coalesce(e.id, '') <> '' THEN e.id "
+            "  WHEN coalesce(e.eventId, '') <> '' THEN e.eventId "
+            "  ELSE e.url END = pair.pid) "
             "OPTIONAL MATCH (opt)-[r:consideredIn|selectedIn]->(e) "
             "WHERE coalesce(opt.is_operator, false) = false AND opt.op_type IS NULL "
             "AND NOT opt:Concept AND NOT opt:ConceptScheme AND NOT opt:Tag AND NOT opt:GraphEvent "

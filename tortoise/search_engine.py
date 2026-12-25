@@ -9219,18 +9219,33 @@ def fetch_point_epistemic_state(
 
     out: dict[str, dict] = {}
     try:
+        _PIN_ARMS = frozenset({
+            ("Point", "id"),
+            ("Point", "url"),
+            ("Object", "id"),
+            ("Object", "url"),
+            ("Subject", "id"),
+            ("Subject", "url"),
+            ("Event", "id"),
+            ("Event", "eventId"),
+            ("Event", "url"),
+            ("Source", "id"),
+            ("Source", "url"),
+        })
         pinned_by_arm: dict[tuple[str, str], list[dict[str, object]]] = {}
         unpinned_ids: list[str] = []
         if node_pins:
             for pid in dict.fromkeys(point_ids):
                 pin = node_pins.get(pid)
+                if pin is None:
+                    unpinned_ids.append(pid)
+                    continue
                 if (
                     isinstance(pin, tuple)
                     and len(pin) in (2, 3)
                     and isinstance(pin[0], tuple)
                     and len(pin[0]) == 2
-                    and pin[0][0] in ("Point", "Object", "Event", "Subject")
-                    and pin[0][1] in ("id", "eventId", "url")
+                    and (str(pin[0][0]), str(pin[0][1])) in _PIN_ARMS
                     and pin[1] is not None
                 ):
                     lookup = pid if len(pin) == 2 else pin[2]
@@ -9238,8 +9253,8 @@ def fetch_point_epistemic_state(
                         pinned_by_arm.setdefault((str(pin[0][0]), str(pin[0][1])), []).append(
                             {"pid": pid, "lookup": lookup, "gid": int(pin[1])}
                         )
-                        continue
-                unpinned_ids.append(pid)
+                # Explicitly supplied invalid pins stay excluded so they cannot
+                # fall back to unpinned lookup on a colliding Point.
         else:
             unpinned_ids = list(point_ids)
 
@@ -9269,6 +9284,10 @@ def fetch_point_epistemic_state(
                     "WHERE id(n) = pair.gid AND n:Point "
                     "  AND coalesce(n.is_operator, false) = false AND n.op_type IS NULL "
                     "  AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
+                    "  AND (pair.pid = pair.lookup OR CASE "
+                    "    WHEN coalesce(n.id, '') <> '' THEN n.id "
+                    "    WHEN coalesce(n.eventId, '') <> '' THEN n.eventId "
+                    "    ELSE n.url END = pair.pid) "
                     "WITH pair.pid AS nid, n "
                     "OPTIONAL MATCH (n)-[:aboutSubject]->(s:Subject) "
                     "OPTIONAL MATCH (ev:Event) WHERE ev.eventId = n.eventId "

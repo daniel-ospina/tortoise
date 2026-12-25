@@ -924,6 +924,21 @@ def _for_label(template: str, label: str) -> str:
     return template.replace("{label}", label)
 
 
+_PIN_ARMS: frozenset[tuple[str, str]] = frozenset({
+    ("Point", "id"),
+    ("Point", "url"),
+    ("Object", "id"),
+    ("Object", "url"),
+    ("Subject", "id"),
+    ("Subject", "url"),
+    ("Event", "id"),
+    ("Event", "eventId"),
+    ("Event", "url"),
+    ("Source", "id"),
+    ("Source", "url"),
+})
+
+
 def _normalize_pin(
     cid: str,
     pin: object,
@@ -936,8 +951,7 @@ def _normalize_pin(
     if (
         not isinstance(arm, tuple)
         or len(arm) != 2
-        or arm[0] not in EPISTEMIC_LABELS
-        or arm[1] not in ("id", "eventId", "url")
+        or (str(arm[0]), str(arm[1])) not in _PIN_ARMS
         or gid is None
     ):
         return None
@@ -961,6 +975,11 @@ def _for_pin(template: str, label: str, prop: str) -> str:
         f"MATCH (n:{label} {{{prop}: pair.lookup}}) "
         "WHERE id(n) = pair.gid "
         "AND NOT n:GraphEvent "
+        f"AND {epistemic_disjunction('n')} "
+        "AND (pair.pid = pair.lookup OR CASE "
+        "  WHEN coalesce(n.id, '') <> '' THEN n.id "
+        "  WHEN coalesce(n.eventId, '') <> '' THEN n.eventId "
+        "  ELSE n.url END = pair.pid) "
         "WITH pair.pid AS nid, n "
         f"{body}"
     )
