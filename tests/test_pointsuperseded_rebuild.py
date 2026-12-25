@@ -2326,3 +2326,122 @@ def test_flag_less_operator_edge_stays_on_the_successor_across_the_replay(sup):
     assert _canonical_operator_edges(proj, succ) == pre_new, (
         "the replay dropped or moved a transferred flag-less operator edge: "
         f"{sorted(_canonical_operator_edges(proj, succ))} != {sorted(pre_new)}")
+
+
+def test_supersession_collapse_guard_replays_edge_for_edge(sup):
+    """#14894 — journal replay must reproduce the live graph edge-for-edge
+    across the whole supersession relation-shape matrix: motivating operator
+    NAND/IMPL/coherence corrections (kept on the prior), direct NAND between
+    old and new both ways (deleted), independent third-party refutations
+    (transferred), and multi-hop chains (including a chain whose first hop is
+    skipped by the collapse guard)."""
+    _, events, sdk = sup
+    proj = sdk._get_proj()
+
+    def mk(content):
+        return sdk._create_point("statement", content, status="live")["id"]
+
+    def all_edges():
+        return {tuple(row) for row in _gq(
+            proj,
+            "MATCH (a)-[r]->(b) RETURN a.id, type(r), coalesce(r.idx, -1), "
+            "b.id, coalesce(r.direction, '')")}
+
+    # Multi-hop chain whose first hop is SKIPPED by the collapse guard:
+    # op NAND(source=B, target=A); supersede A→B keeps the edge on A, then
+    # supersede B→C moves the source slot B→C leaving target A intact.
+    a, b, c = mk("chain A"), mk("chain B"), mk("chain C")
+    op_chain = sdk._create_operator("NAND", b, [a], direction="<->")["id"]
+    sdk._supersede_point(a, b)
+    sdk._supersede_point(b, c)
+
+    # Plain chain: transfers all the way to the terminal successor.
+    a2, b2, c2 = mk("plain A"), mk("plain B"), mk("plain C")
+    x2 = mk("plain target")
+    op_plain = sdk._create_operator("IMPL", a2, [x2], direction="->")["id"]
+    sdk._supersede_point(a2, b2)
+    sdk._supersede_point(b2, c2)
+
+    # Motivating operator NAND correction (new is INPUT source).
+    old1, new1 = mk("motivating old"), mk("motivating new")
+    op_mot = sdk._create_operator("NAND", new1, [old1], direction="<->")["id"]
+    sdk._supersede_point(old1, new1)
+
+    # Operator IMPL / coherence with new already on the opposite side.
+    old2, new2 = mk("impl old source"), mk("impl new target")
+    op_impl = sdk._create_operator("IMPL", old2, [new2], direction="->")["id"]
+    sdk._supersede_point(old2, new2)
+    old3, new3 = mk("coh old target"), mk("coh new source")
+    op_coh = sdk._create_operator("coherence", new3, [old3])["id"]
+    sdk._supersede_point(old3, new3)
+
+    # Direct operator-less NAND between old/new both directions -> deleted.
+    old_d1, new_d1 = mk("direct old out"), mk("direct new out")
+    sdk._create_direct_edge("NAND", old_d1, new_d1, direction="->")
+    old_d2, new_d2 = mk("direct old in"), mk("direct new in")
+    sdk._create_direct_edge("NAND", new_d2, old_d2, direction="->")
+    sdk._supersede_point(old_d1, new_d1)
+    sdk._supersede_point(old_d2, new_d2)
+
+    # Independent third-party refutations still transfer to the successor.
+    third = mk("third-party contradiction")
+    old_ind, new_ind = mk("ind old"), mk("ind new")
+    op_ind = sdk._create_operator("NAND", third, [old_ind],
+                                 direction="->")["id"]
+    old_ind_dir, new_ind_dir = mk("ind direct old"), mk("ind direct new")
+    sdk._create_direct_edge("NAND", third, old_ind_dir, direction="->")
+    sdk._supersede_point(old_ind, new_ind)
+    sdk._supersede_point(old_ind_dir, new_ind_dir)
+
+    live_edges = all_edges()
+    # Live topology spot checks (the replay assertion below compares the rest).
+    assert _gq(
+        proj,
+        "MATCH (op:Point {id:$op})-[r]-(p:Point {id:$old}) RETURN count(r)",
+        {"op": op_mot, "old": old1})[0][0] == 2
+    assert _gq(
+        proj,
+        "MATCH (op:Point {id:$op})-[r:NAND]->(p:Point {id:$new}) "
+        "RETURN count(r)", {"op": op_ind, "new": new_ind})[0][0] == 1
+    # Chain: source ended at C, target stayed provenance on A.
+    assert _gq(
+        proj,
+        "MATCH (op:Point {id:$op})-[r:NAND {idx:0}]->(p:Point {id:$c}) "
+        "RETURN count(r)", {"op": op_chain, "c": c})[0][0] == 1
+    assert _gq(
+        proj,
+        "MATCH (op:Point {id:$op})-[r:NAND {idx:1}]->(p:Point {id:$a}) "
+        "RETURN count(r)", {"op": op_chain, "a": a})[0][0] == 1
+    assert _gq(
+        proj,
+        "MATCH (op:Point {id:$op})-[r:IMPL {idx:0}]->(p:Point {id:$c2}) "
+        "RETURN count(r)", {"op": op_plain, "c2": c2})[0][0] == 1
+    assert _gq(
+        proj,
+        "MATCH (op:Point {id:$op})-[r]-(p:Point {id:$old}) RETURN count(r)",
+        {"op": op_impl, "old": old2})[0][0] == 2
+    assert _gq(
+        proj,
+        "MATCH (op:Point {id:$op})-[r]-(p:Point {id:$old}) RETURN count(r)",
+        {"op": op_coh, "old": old3})[0][0] == 2
+
+    _rebuild(sdk, events)
+    assert all_edges() == live_edges, (
+        "journal replay diverged from the live supersession topology: "
+        f"only-live={sorted(live_edges - all_edges())} "
+        f"only-rebuilt={sorted(all_edges() - live_edges)}")
+
+    # No operator slot may collapse onto one endpoint post-replay.
+    slot_rows = _gq(
+        proj,
+        "MATCH (op:Point) "
+        "WHERE (op.is_operator = true OR op.op_type IS NOT NULL) "
+        "MATCH (op)-[r]-(p) "
+        "WHERE type(r) IN ['IMPL','NAND','hasPart','coherence','INPUT'] "
+        "RETURN op.id, p.id, r.idx")
+    slots = {}
+    for op_id, pid, idx in slot_rows:
+        slots.setdefault(op_id, {}).setdefault(pid, set()).add(idx)
+    for op_id, by_point in slots.items():
+        assert all(len(idxs) == 1 for idxs in by_point.values()), (
+            f"rebuilt operator {op_id} collapsed two slots: {by_point}")

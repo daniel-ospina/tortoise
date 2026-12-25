@@ -857,3 +857,67 @@ def test_injected_block_marks_a_superseded_predecessor():
         [{"id": "pt_live", "label": "Tier pricing", "synopsis": "$129"}],
         [{"label": "Tier pricing", "band": "high"}], [""])
     assert "- **Tier pricing** → point/pt_live — $129" in plain
+
+
+def test_superseded_correction_surfaces_only_a_real_counterargument():
+    """#14894 end to end: after a motivating correction supersedes the old
+    claim, the successor keeps its provenance on the prior, names no
+    self-counterargument, and still surfaces a genuinely live third-party
+    dispute at the shipped defaults."""
+    from tortoise.volunteer import run_volunteer_pipeline
+    from tortoise.why import assemble_why_blocks
+
+    sdk = _fresh_sdk()
+    older = _plant_claim(sdk, "the Zephyr retention window is 30 days",
+                         alpha=1.5, beta=2.5)
+    newer = _plant_claim(sdk,
+                         "the Zephyr retention window is 90 days, not 30 days",
+                         alpha=1.5, beta=2.5)
+    sdk._create_operator("NAND", newer["claim"], [older["claim"]])
+    _set_posterior(sdk, older["claim"], 1.5, 2.5)
+    _set_posterior(sdk, newer["claim"], 1.5, 2.5)
+    sdk._supersede_point(older["claim"], newer["claim"])
+    proj = sdk._get_proj()
+
+    block_new = assemble_why_blocks(proj, [newer["claim"]])[newer["claim"]]
+    assert not ((block_new.get("conflicts") or {}).get("nands") or []), (
+        "#14894: the successor names itself as its own counterargument: "
+        f"{block_new.get('conflicts')}")
+    block_old = assemble_why_blocks(proj, [older["claim"]])[older["claim"]]
+    old_peers = {n["point_id"]
+                 for n in (block_old.get("conflicts") or {}).get("nands") or []}
+    assert newer["claim"] in old_peers, (
+        "#14894: the motivating refutation was not kept on the prior as "
+        f"provenance: {block_old.get('conflicts')}")
+
+    # A genuinely live third-party refutation is still surfaced cleanly.
+    rival = _plant_claim(sdk,
+                         "an audit says the Zephyr retention window is 60 days",
+                         alpha=12.0, beta=1.0)
+    sdk._create_operator("NAND", rival["claim"], [newer["claim"]])
+    _set_posterior(sdk, newer["claim"], 2.0, 0.7)  # mean .74, contested
+    block_new = assemble_why_blocks(proj, [newer["claim"]])[newer["claim"]]
+    peers = {n["point_id"]
+             for n in (block_new.get("conflicts") or {}).get("nands") or []}
+    assert peers == {rival["claim"]}, (
+        f"#14894: live dispute peers wrong: {block_new.get('conflicts')}")
+    assert newer["claim"] not in peers
+
+    def stub_search(query, **kwargs):
+        return [{"id": newer["claim"],
+                 "content": "the Zephyr retention window is 90 days, not 30 days",
+                 "point_kind": "statement"}]
+
+    r = run_volunteer_pipeline(
+        proj,
+        [{"role": "user", "content": "How long is the Zephyr retention "
+                                       "window?"}],
+        min_confidence=DEFAULT_MIN_CONFIDENCE,
+        max_pointers=DEFAULT_MAX_POINTERS,
+        why=True, _search_fn=stub_search)
+    assert r["degraded_reason"] is None
+    assert newer["claim"] in [p["id"] for p in r["pointers"]], (
+        r["pointers"])
+    assert "read the counterargument" in r["block"]
+    assert "60 days" in r["block"], (
+        "#14894: a live counterargument must be named: " + r["block"])
