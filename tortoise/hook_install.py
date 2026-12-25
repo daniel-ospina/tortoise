@@ -6980,22 +6980,32 @@ def _advance_one_shell_wrapper_checked(seg: list[str], i: int) -> tuple[int, boo
                 continue
             break
     elif base == "runuser":
+        saw_user_opt = False
         while i < n:
             opt = seg[i]
             if opt == "--":
                 i += 1
                 break
+            if opt in ("-c", "--command", "--session-command") and i + 1 < n:
+                return n, saw_unknown
+            if opt in ("-u", "--user") and i + 1 < n:
+                saw_user_opt = True
+                i += 2
+                continue
             if opt in _RUNUSER_ONE_OPTS:
                 i += 2
                 continue
-            if opt in ("-c", "--command") and i + 1 < n:
-                return n, saw_unknown
             if opt.startswith("-") and opt != "-":
                 if not _is_known_zero_arg(opt, _RUNUSER_ZERO_OPTS, _RUNUSER_ONE_OPTS):
                     saw_unknown = True
                 i += 1
                 continue
             break
+        if not saw_user_opt and i < n:
+            if seg[i] == "-":
+                i += 1
+            if i < n:
+                i += 1  # su-compatible positional user operand
     elif base == "taskset":
         while i < n:
             opt = seg[i]
@@ -7466,6 +7476,9 @@ def _collect_nested_shell_commands(
                             if eopt.startswith("--split-string="):
                                 extracted.append(eopt.split("=", 1)[1])
                                 break
+                            if eopt.startswith("-S") and len(eopt) > 2:
+                                extracted.append(eopt[2:])
+                                break
                             if eopt in ("-u", "-C", "-P", "-a", "--unset", "--chdir", "--argv0") and ek + 1 < len(seg):
                                 ek += 2
                                 continue
@@ -7476,6 +7489,28 @@ def _collect_nested_shell_commands(
                                 ek += 1
                                 continue
                             break
+                    elif w_base == "watch":
+                        wk = w_i + 1
+                        runs_via_exec = False
+                        while wk < len(seg):
+                            wopt = seg[wk]
+                            if wopt == "--":
+                                wk += 1
+                                break
+                            if wopt in _WATCH_ONE_OPTS:
+                                wk += 2
+                                continue
+                            if wopt in ("-x", "--exec"):
+                                runs_via_exec = True
+                                wk += 1
+                                continue
+                            if wopt.startswith("-") and wopt != "-":
+                                wk += 1
+                                continue
+                            break
+                        if not runs_via_exec and wk < len(seg):
+                            # `watch` runs its command operand through `sh -c`.
+                            extracted.append(" ".join(seg[wk:]))
                     next_wi, w_unknown = _advance_one_shell_wrapper_checked(seg, w_i)
                     if next_wi == w_i:
                         break
@@ -7595,7 +7630,7 @@ _ARRAY_REF_RE = re.compile(
     r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?:\[([*@]|[0-9]+)\])?\}"
     r"|\$([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_])",
 )
-_FOR_IN_RE = re.compile(r"\bfor\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\b")
+_FOR_IN_RE = re.compile(r"\b(?:for|select)\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\b")
 
 
 def _subst_array_refs(
@@ -7711,11 +7746,27 @@ def _expand_shell_bindings(
             _add(var)
 
     env_base = dict(base_env) if base_env else {}
-    for cur in list(results):
-        if len(results) >= 16:
-            break
-        # printf -v VAR ... / read [opts] VAR <<< val
+    qi = 0
+    while qi < len(results) and len(results) < 16:
+        cur = results[qi]
+        qi += 1
+        # printf -v VAR ... / read [opts] VAR <<< val / mapfile / readarray /
+        # getopts / `${VAR:=...}` / eval assignments
         bound_vars: dict[str, str] = {}
+        bound_arrays: dict[str, list[str]] = {}
+
+        def _eval_bind_rhs(raw: str, env: dict[str, str]) -> str:
+            return _eval_local_assign_rhs(raw, env, base_env=None)
+
+        for _pm in re.finditer(
+            r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::?=)([^}]*)\}", cur,
+        ):
+            _pname = _pm.group(1)
+            if not _pname.isidentifier():
+                continue
+            _pval = _eval_bind_rhs(_pm.group(2), {**env_base, **bound_vars})
+            if _pval:
+                bound_vars[_pname] = _pval
         for seg, in_redirs, _sep in _shell_simple_segments_ex(cur):
             idx = _advance_shell_exec_index(seg, 0)
             if idx >= len(seg):
@@ -7735,31 +7786,87 @@ def _expand_shell_bindings(
                             "printf " + " ".join(shlex.quote(t) for t in rem_exp),
                         )
                         bound_vars[vname] = approx_val
-            elif base == "read":
-                here_vals = [tgt for op, tgt in in_redirs if op == "<<<"]
-                if here_vals:
-                    rj = idx + 1
-                    while rj < len(seg):
-                        ropt = seg[rj]
-                        if ropt == "--":
-                            rj += 1
-                            break
-                        if ropt in ("-n", "-N", "-d", "-p", "-t", "-u", "-i", "-a") and rj + 1 < len(seg):
-                            rj += 2
-                            continue
-                        if ropt.startswith("-") and ropt != "-":
-                            rj += 1
-                            continue
+            elif base in ("read", "mapfile", "readarray"):
+                here_vals = [tgt for op, tgt in in_redirs if op in ("<<<", "<")]
+                if not here_vals:
+                    continue
+                hval = here_vals[-1]
+                if "$" in hval:
+                    hval = _expand_grok_shell_env(hval, {**env_base, **bound_vars})
+                rj = idx + 1
+                array_target: str | None = None
+                while rj < len(seg):
+                    ropt = seg[rj]
+                    if ropt == "--":
+                        rj += 1
                         break
+                    if ropt == "-a" and rj + 1 < len(seg):
+                        array_target = seg[rj + 1]
+                        rj += 2
+                        continue
+                    if base in ("mapfile", "readarray") and ropt == "-t":
+                        rj += 1
+                        continue
+                    if ropt in ("-n", "-N", "-d", "-p", "-t", "-u", "-i", "-O", "-s", "-c", "-C") and rj + 1 < len(seg):
+                        rj += 2
+                        continue
+                    if ropt.startswith("-") and ropt != "-":
+                        rj += 1
+                        continue
+                    break
+                if array_target is not None and array_target.isidentifier():
+                    bound_arrays[array_target] = [hval]
+                elif base in ("mapfile", "readarray"):
                     if rj < len(seg) and seg[rj].isidentifier():
-                        hval = here_vals[-1]
-                        if "$" in hval:
-                            hval = _expand_grok_shell_env(hval, {**env_base, **bound_vars})
-                        bound_vars[seg[rj]] = hval
+                        bound_arrays[seg[rj]] = [hval]
+                elif rj < len(seg) and seg[rj].isidentifier():
+                    bound_vars[seg[rj]] = hval
+            elif base == "getopts":
+                if idx + 3 < len(seg):
+                    _optstr = seg[idx + 1]
+                    _gargs = seg[idx + 3:]
+                    _gvals: list[str] = []
+                    _gi = 0
+                    while _gi < len(_gargs):
+                        _gtok = _gargs[_gi]
+                        if _gtok == "--":
+                            _gvals.extend(_gargs[_gi + 1:])
+                            break
+                        if _gtok.startswith("-") and len(_gtok) >= 2:
+                            _letters = _gtok[1:]
+                            _accepts = re.search(
+                                rf"(?<!\\){re.escape(_letters[0])}:", _optstr,
+                            ) is not None
+                            if _accepts:
+                                if len(_letters) > 1:
+                                    _gvals.append(_letters[1:])
+                                elif _gi + 1 < len(_gargs):
+                                    _gvals.append(_gargs[_gi + 1])
+                                    _gi += 1
+                            _gi += 1
+                            continue
+                        _gvals.append(_gtok)
+                        _gi += 1
+                    for _gval in _gvals:
+                        if _gval:
+                            bound_vars["OPTARG"] = _gval
+                            _add(_subst_local_shell_vars(
+                                cur, bound_vars, base_env=base_env,
+                            ))
+            elif base == "eval":
+                _eval_text = " ".join(seg[idx + 1:])
+                for _em in re.finditer(
+                    r"(?:^|[;\s])([A-Za-z_][A-Za-z0-9_]*)=([^\s;]+)", _eval_text,
+                ):
+                    _ename = _em.group(1)
+                    if _ename.isidentifier():
+                        bound_vars[_ename] = _eval_bind_rhs(
+                            _em.group(2), {**env_base, **bound_vars},
+                        )
         if bound_vars:
             _add(_subst_local_shell_vars(cur, bound_vars, base_env=base_env))
 
-        # for VAR in words; do body; done
+        # for/select VAR in words; do body; done
         for fm in _FOR_IN_RE.finditer(cur):
             if len(results) >= 16:
                 break
@@ -7776,8 +7883,8 @@ def _expand_shell_bindings(
             for fw in _shell_split_fragments(words_str)[:16]:
                 _add(_subst_local_shell_vars(body, {fvar: fw}, base_env=base_env))
 
-        # Bash array literals: A=(elem1 elem2 ...)
-        arrays: dict[str, list[str]] = {}
+        # Bash array literals and read/mapfile-bound arrays.
+        arrays: dict[str, list[str]] = dict(bound_arrays)
         for am in _ARRAY_ASSIGN_RE.finditer(cur):
             aname = am.group(1)
             j = am.end()
@@ -9735,7 +9842,9 @@ def _decode_ansi_c(text: str) -> str:
             if j >= n:
                 out.append(text[i:])
                 break
-            out.append("".join(decoded))
+            # Preserve the word boundary: an ANSI-C quoted span is one word
+            # even when its decoded value contains spaces or shell syntax.
+            out.append(shlex.quote("".join(decoded)))
             i = j + 1
             continue
         out.append(ch)
@@ -10336,13 +10445,28 @@ def _has_dynamic_shell_script_ref(
                     return True
     if needle not in hay and not mentions_hooks_dir and not mentions_script_leaf:
         if our_lstat is not None and stat.S_ISREG(our_lstat.st_mode):
+            _xargs_exec_bins = _SHELL_BIN_NAMES | {".", "source", "eval"}
             for cand in expanded_cmds:
                 _feeds: list[str] = []
+                _pipe_words: list[str] = []
                 for _seg_af, _redirs_af, _sep_af in _shell_simple_segments_ex(cand):
                     _idx_af = _advance_shell_exec_index(_seg_af, 0)
                     if _idx_af >= len(_seg_af):
+                        if _sep_af != "|":
+                            _pipe_words = []
                         continue
                     _base_af = os.path.basename(_seg_af[_idx_af])
+                    _xargs_pos_af = _find_xargs_exec_pos(_seg_af)
+                    if (
+                        _xargs_pos_af >= 0
+                        and _xargs_segment_can_execute(
+                            _seg_af, _xargs_pos_af, _xargs_exec_bins,
+                        )
+                    ):
+                        for _op_af, _tgt_af in _redirs_af:
+                            if _op_af in ("<", "<>", "<<<"):
+                                _feeds.append(_tgt_af)
+                        _feeds.extend(_pipe_words)
                     if _base_af in _SHELL_BIN_NAMES:
                         for _tok_af in _seg_af:
                             if _tok_af.startswith(("BASH_ENV=", "ENV=")):
@@ -10389,6 +10513,10 @@ def _has_dynamic_shell_script_ref(
                                     _seg_af[_src_j_af], _approx=False,
                                 )[0],
                             )
+                    if _sep_af == "|":
+                        _pipe_words.extend(_seg_af)
+                    else:
+                        _pipe_words = []
                 for _feed in _feeds:
                     for _fw in _shell_split_fragments(_feed):
                         if _alias_path_matches(_fw):
