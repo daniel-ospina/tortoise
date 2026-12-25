@@ -555,12 +555,12 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # pre-write entity name lookups stop Seq Scanning under RLS (`NOBYPASSRLS`)
     # without B-tree entry overflow (54000). Contributes no COLUMN or table;
     # listed for registry closure.
-    "20261224030000_record_entity_name_lookup_indexes.sql",
+    "20261225010000_record_entity_name_lookup_indexes.sql",
     # #17224 — Phase 1 memory-injection feedback loop: compact telemetry
     # (`memory_injection_events`) + judgements (`memory_feedback_judgements`)
     # and the 180-day retention purge helper. Two non-node record tables, listed
     # for the registry closure and the backup/schema/RLS readers.
-    "20261225010000_record_memory_feedback.sql",
+    "20261225030000_record_memory_feedback.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).
