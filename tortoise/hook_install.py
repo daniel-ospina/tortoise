@@ -6915,11 +6915,14 @@ def _pattern_can_match_leaf(
                     has_concrete = True
                     i = j
                     continue
-            out.append(".*")
+                out.append(".*")
+                has_concrete = True
+                i = j
+                continue
+            # An unmatched `{` is a literal character in shell words.
+            out.append(re.escape(ch))
             has_concrete = True
-            if depth != 0:
-                break
-            i = j
+            i += 1
             continue
         if ch == "[":
             j = i + 1
@@ -6941,11 +6944,15 @@ def _pattern_can_match_leaf(
                     j += 1
                     break
                 j += 1
-            out.append(".*")
+            if closed:
+                out.append(".*")
+                has_concrete = True
+                i = j
+                continue
+            # An unmatched `[` is literal in shell words.
+            out.append(re.escape(ch))
             has_concrete = True
-            if not closed:
-                break
-            i = j
+            i += 1
             continue
         if ch in "?*+@!" and i + 1 < n and raw_leaf[i + 1] == "(":
             depth = 1
@@ -14700,7 +14707,11 @@ def _has_dynamic_shell_script_ref(
         _direct_feeds: list[str] = []
         _sub_feeds: list[str] = []
         _pipe_stages_af: list[tuple[list[str], dict[int, tuple[str, str]], str]] = []
+        _persist_fd_af: dict[int, str] = {}
+        _prev_sep_af = ""
         for _seg_af, _fd_map_af, _sep_af in _shell_simple_segments_full(cand):
+            _came_from_pipe_af = _prev_sep_af == "|"
+            _prev_sep_af = _sep_af
             _xargs_pos_af = _find_xargs_exec_pos(_seg_af)
             if (
                 _xargs_pos_af >= 0
@@ -14757,6 +14768,16 @@ def _has_dynamic_shell_script_ref(
                         _append_pipe_feeds_af(
                             _pipe_stages_af, _seg_af, _fd_map_af, _sep_af, _direct_feeds,
                         )
+            if (
+                _seg_af
+                and any(os.path.basename(_tk) == "exec" for _tk in _seg_af)
+                and _advance_shell_exec_index(_seg_af, 0) >= len(_seg_af)
+                and _sep_af not in ("|", "&")
+                and not _came_from_pipe_af
+            ):
+                for _fd_k, (_op_k, _tgt_k) in _fd_map_af.items():
+                    if _op_k in ("<", "<>", "<<<", "<<", "<<-"):
+                        _persist_fd_af[_fd_k] = _tgt_k
             _idx_af = _advance_shell_exec_index(_seg_af, 0)
             if _idx_af >= len(_seg_af):
                 if _sep_af == "|":
@@ -14796,6 +14817,23 @@ def _has_dynamic_shell_script_ref(
                     ):
                         _direct_feeds.append(_fd_map_af[_in_fd_af][1])
                     elif (
+                        _is_rdr_af
+                        and _in_fd_af is not None
+                        and _in_fd_af in _fd_map_af
+                        and _fd_map_af[_in_fd_af][0] == "<&"
+                        and _fd_map_af[_in_fd_af][1].isdigit()
+                        and int(_fd_map_af[_in_fd_af][1]) in _persist_fd_af
+                    ):
+                        _direct_feeds.append(
+                            _persist_fd_af[int(_fd_map_af[_in_fd_af][1])],
+                        )
+                    elif (
+                        _is_rdr_af
+                        and _in_fd_af is not None
+                        and _in_fd_af in _persist_fd_af
+                    ):
+                        _direct_feeds.append(_persist_fd_af[_in_fd_af])
+                    elif (
                         not _saw_c_af
                         and not _saw_s_af
                         and _j_af < len(_seg_af)
@@ -14808,6 +14846,12 @@ def _has_dynamic_shell_script_ref(
                                 _seg_af[_j_af], _approx=False,
                             )[0],
                         )
+                    elif (
+                        not _saw_c_af
+                        and 0 in _persist_fd_af
+                        and (_saw_s_af or _j_af >= len(_seg_af))
+                    ):
+                        _direct_feeds.append(_persist_fd_af[0])
             elif _base_af == "eval":
                 _ev_j_af = _idx_af + 1
                 if _ev_j_af < len(_seg_af) and _seg_af[_ev_j_af] == "--":
@@ -14834,6 +14878,12 @@ def _has_dynamic_shell_script_ref(
                     and _fd_map_af[_in_fd_af][0] in ("<", "<>")
                 ):
                     _direct_feeds.append(_fd_map_af[_in_fd_af][1])
+                elif (
+                    _is_rdr_af
+                    and _in_fd_af is not None
+                    and _in_fd_af in _persist_fd_af
+                ):
+                    _direct_feeds.append(_persist_fd_af[_in_fd_af])
                 else:
                     _src_j_af = _idx_af + 1
                     if _src_j_af < len(_seg_af) and _seg_af[_src_j_af] == "--":
