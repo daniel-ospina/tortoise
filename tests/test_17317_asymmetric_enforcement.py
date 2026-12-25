@@ -1233,3 +1233,76 @@ def test_graph_packs_read_bound_key_allows_asymmetric_secondary_grant(
     with pytest.raises(HTTPException) as excinfo:
         asyncio.run(ha._graph_packs_read(G_SECRET["graph_id"], ORG, bound))
     assert excinfo.value.status_code == 403
+
+
+def test_policy_scope_target_check_does_no_control_plane_io(monkeypatch):
+    """The strict-policy target check uses the stamped default id only."""
+    from tortoise import hosted_api as ha
+
+    def _boom(_org):
+        raise AssertionError("on-loop scope check must not read the control plane")
+
+    monkeypatch.setattr(ha, "_registry_graph_list", _boom)
+    exhausted = {
+        "org_id": ORG, "key_id": "k", "legacy_full_access": False,
+        "scopes": ["graphs:read"], "graph_id": None,
+        "read_scope_mode": "selected", "read_graph_ids": [],
+        "default_graph_id": "g_default",
+    }
+    with pytest.raises(HTTPException):
+        ha._require_scope(exhausted, "graphs:read", "points")
+    granted = dict(exhausted, read_graph_ids=["g_default"])
+    ha._require_scope(granted, "graphs:read", "points")
+
+
+def test_mcp_gate_refuses_malformed_unbound_write_with_asymmetric_read():
+    from fastmcp.exceptions import AuthorizationError
+
+    from tortoise import mcp_server
+
+    policy = normalize_credential_policy({
+        "key_id": "k", "legacy_full_access": False,
+        "scopes": ["graphs:read", "graphs:write"], "graph_id": None,
+        "read_scope_mode": "selected", "read_graph_ids": ["g_a"],
+    })
+    with _policy_context(cred_policy=policy, effective_policy=policy,
+                         graph_id=None, scopes=["graphs:read", "graphs:write"],
+                         legacy_full=False, asymmetric=True), \
+            pytest.raises(AuthorizationError):
+        mcp_server._enforce_mcp_tool_scope("tortoise_create_point")
+
+
+def test_plan_target_short_circuits_when_policy_grants_all(monkeypatch):
+    """An unbound policy whose direction is 'all' needs no rows read."""
+    def _boom(_org_id):
+        raise AssertionError("policy grants all — no control-plane read expected")
+
+    monkeypatch.setattr(mcp_auth, "reachable_graph_rows", _boom)
+    policy = normalize_credential_policy({
+        "key_id": "k", "legacy_full_access": False,
+        "scopes": ["graphs:read"], "graph_id": None,
+        "read_scope_mode": "legacy", "read_graph_ids": [],
+    })
+    with _policy_context(cred_policy=policy, effective_policy=policy,
+                         graph_id=None):
+        assert mcp_auth.plan_graph_target(None, writes=False) is None
+        assert mcp_auth.plan_graph_target("default", writes=False) is None
+
+
+def test_graph_admin_write_all_allows_degraded_default_row(monkeypatch):
+    """write_mode='all' never false-403s on a default row with no real id."""
+    from tortoise import hosted_api as ha
+    from tortoise.key_permissions import intersect_project_narrowing
+
+    async def _degraded(_org_id, _gid):
+        return (f"org_{ORG}", None)
+
+    monkeypatch.setattr(ha, "_resolve_graph_data_target", _degraded)
+    org = {
+        "org_id": ORG, "key_id": None, "session_user_id": "user-1",
+        "legacy_full_access": True, "scopes": [], "graph_id": None,
+    }
+    org["_effective_policy"] = intersect_project_narrowing(
+        ha._effective_policy_for_org(org),
+        read_graphs=(G_A["graph_id"],), read_graphs_present=True)
+    asyncio.run(ha._enforce_graph_admin_target_policy(org, ORG, "default"))

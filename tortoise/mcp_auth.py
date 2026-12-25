@@ -693,6 +693,11 @@ def _plan_omitted_target(policy: object, *, writes: bool) -> dict | None:
         return None
     bound = _current_graph_id.get()
     org_id = _current_org_id.get()
+    # Short-circuit the control-plane read when an unbound policy already
+    # grants the default graph unconditionally for this direction.
+    if not bound and getattr(
+            policy, "write_mode" if writes else "read_mode", "none") == "all":
+        return None
     # Bound credentials stay on their own graph when it is permitted — the
     # common path for every graph-bound key (and a no-op for the target).
     if bound:
@@ -797,6 +802,9 @@ def _plan_explicit_default(policy: object, *, writes: bool) -> dict | None:
         ):
             return None
         raise _retarget_refusal("the workspace default graph")
+    if not bound and getattr(
+            policy, "write_mode" if writes else "read_mode", "none") == "all":
+        return None
     rows = _rows_for_target(policy, org_id)
     default_row, default_id = _default_row_and_id(rows, org_id)
     bound_ns = _current_graph_namespace.get()

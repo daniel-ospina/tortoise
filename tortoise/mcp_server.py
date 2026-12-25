@@ -2324,6 +2324,12 @@ def _enforce_mcp_tool_scope(name: str) -> None:
         if policy.write_mode == "none":
             raise AuthorizationError(
                 f"{_mcp_auth._REFUSAL_AUTHZ_POLICY_WRITE_LEAD}{name}.")
+        if (_mcp_auth._current_cred_bound_graph_id.get() is None
+                and _mcp_auth._current_read_scope_asymmetric.get()):
+            # Mirror of the REST `_require_scope` malformed-row refusal (#17317):
+            # an unbound write + asymmetric read scope must never write.
+            raise AuthorizationError(
+                f"{_mcp_auth._REFUSAL_AUTHZ_POLICY_WRITE_LEAD}{name}.")
     else:
         if "graphs:read" not in have and "graphs:write" not in have:
             raise AuthorizationError(
@@ -13169,6 +13175,13 @@ def tortoise_session_capture(conversation: list[dict],
     limits = _current_org_limits.get() or {}
     org = {"org_id": org_id, "tier": limits.get("tier", "free"),
             "key_id": None}
+    # #17317: carry the effective policy (credential ∩ project headers) into
+    # the synthetic org so the capture pipeline's scope/target checks enforce
+    # the same grant the MCP gate saw.
+    org["_effective_policy"] = _mcp_auth.current_effective_policy()
+    _default_gid = _mcp_auth._current_default_graph_id.get()
+    if _default_gid:
+        org["default_graph_id"] = _default_gid
     # #2600: carry the resolved human actor (set by OrgResolutionMiddleware)
     # into the impl's org dict so the Session MERGE + _data_sdk ContextVar
     # set see it — never depend on the asyncio.run context bridge.

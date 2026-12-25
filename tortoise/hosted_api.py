@@ -14976,14 +14976,15 @@ async def _get_current_org_registry(request: Request, token: str) -> dict:
             "t.max_points, t.max_api_keys, t.max_sessions, t.suspended_at, "
             "t.flagged_at, t.email, t.subscription_status, t.customer_email, "
             "t.grace_until, "
-            "t.graph_name, t.backup_enabled, t.auto_inject, dg.auto_inject",
+            "t.graph_name, t.backup_enabled, t.auto_inject, dg.auto_inject, "
+            "dg.id",
             params={"id": org_id},
         )
         row = org.result_set[0] if org.result_set else None
         if row:
             (tier, mu, mg, mp, mak, _ms, t_suspended, t_flagged, t_email,
              t_sub_status, t_customer_email, t_grace_until, t_graph_name,
-             t_backup_enabled, t_auto_inject, dg_auto_inject) = row
+             t_backup_enabled, t_auto_inject, dg_auto_inject, dg_id) = row
         else:
             tier, mu, mg, mp, mak, _ms = ("free", None, None, None, None, None)
             t_suspended = t_flagged = t_email = None
@@ -14992,6 +14993,7 @@ async def _get_current_org_registry(request: Request, token: str) -> dict:
             t_backup_enabled = None
             t_auto_inject = None
             dg_auto_inject = None
+            dg_id = None
         # #308 (R5): durable suspension check (registry mode — the
         # MemoryAbuseStore registry_write callback wired in
         # supabase_control.get_abuse_store writes these props).
@@ -15100,6 +15102,12 @@ async def _get_current_org_registry(request: Request, token: str) -> dict:
                 # NULL + empty scopes = legacy/owner full-access class.
                 "graph_id": graph_id,
                 "graph_namespace": graph_namespace,
+                # #17317: stamp the default graph's real id so the effective
+                # policy check never needs a synchronous control-plane read on
+                # the event loop (parity with the Supabase/session lanes).
+                "default_graph_id": (
+                    dg_id if isinstance(dg_id, str) and dg_id
+                    and dg_id != "default" else None),
                 "scopes": scopes,
                 "read_scope_mode": read_scope_mode,
                 "read_graph_ids": read_graph_ids,
@@ -16572,8 +16580,10 @@ def _policy_data_target_id(org: dict) -> str | None:
     """The real id a REST data-plane call targets for this credential.
 
     Bound key -> its primary real id. Unbound key/session -> the org's default
-    graph real id (`default_graph_id` when the resolver stamped it, else the
-    kind='default' row resolved on demand for the restricted policy check).
+    graph real id, as stamped by the auth resolver on every lane (`default_graph_id`
+    — Supabase `resolve_api_key`, `_session_user_org`, and the registry lane's
+    `_get_current_org_registry`). No control-plane read here: this runs inside
+    the synchronous on-loop policy check (`_require_scope`) and must stay I/O-free.
     """
     gid = org.get("graph_id")
     if gid:
@@ -16581,16 +16591,6 @@ def _policy_data_target_id(org: dict) -> str | None:
     did = org.get("default_graph_id")
     if isinstance(did, str) and did and did != "default":
         return did
-    org_id = org.get("org_id")
-    if not org_id:
-        return None
-    try:
-        rows = _registry_graph_list(org_id)
-    except Exception:
-        return None
-    for row in rows or []:
-        if isinstance(row, dict) and (row.get("kind") or "") == "default":
-            return _mcp_auth._row_real_id(row)
     return None
 
 
@@ -41850,6 +41850,8 @@ async def _enforce_graph_admin_target_policy(
         return
     from tortoise.key_permissions import can_write_graph
     policy = _effective_policy_for_org(key_ctx)
+    if getattr(policy, "write_mode", "") == "all":
+        return
     target_real_id = graph_id if graph_id != "default" else None
     if graph_id == "default" or not str(graph_id).startswith("g_"):
         try:
