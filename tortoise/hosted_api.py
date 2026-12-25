@@ -61459,7 +61459,6 @@ async def _prepare_github_index_scope(org: dict, gh_org: str,
             raise HTTPException(status_code=400,
                                 detail="graph_id must be a real graph id")
         explicit_ref = graph_id.strip()
-    policy = _effective_policy_for_org(org)
     targets: list[dict] = []
     explicit_target = None
     if explicit_ref is not None:
@@ -61637,10 +61636,8 @@ def _github_selection_for_request(gh_org: str,
                             for r in repos_short})
     if explicit_target is not None:
         target_ref = explicit_target.get("graph_id") or _INDEX_DEFAULT_TARGET_REF
-        if repo_keys is None:
-            pairs = [["*", target_ref]]
-        else:
-            pairs = [[rk, target_ref] for rk in repo_keys]
+        pairs = ([['*', target_ref]] if repo_keys is None
+                 else [[rk, target_ref] for rk in repo_keys])
         return {"repos": repo_keys, "graph_id": target_ref,
                 "pairs": sorted(pairs)}
     if repo_keys is None:
@@ -61988,12 +61985,12 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
     construction, the ``backfill_legacy_closed`` attach, the relink pass and
     the legacy backfill scan remain declared inline residuals (tortoise#7500).
     """
+    from tortoise.graph_identity import GRAPH_ID_PATTERN
     from tortoise.hosted_errors import (
         has_internal_error_markers,
         hosted_index_item_errors,
         hosted_job_failure,
     )
-    from tortoise.graph_identity import GRAPH_ID_PATTERN
     from tortoise.indexer.github_indexer import _INDEX_EXECUTOR, GitHubFetchError, GitHubIndexer
     _detach_request_stages()
     owner = _INDEX_JOB_OWNERS.get(job_id)
@@ -62507,10 +62504,8 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
 
         for gkey, group in groups.items():
             target = group["target"]
-            if target.get("is_default"):
-                sdk = org_sdk
-            else:
-                sdk = _open_custom_index_sdk(org_id, target)
+            sdk = (org_sdk if target.get("is_default")
+                   else _open_custom_index_sdk(org_id, target))
             group_sdks[gkey] = sdk
             _backfill_done = (
                 bool(state.get("github_legacy_backfill_done"))
@@ -62675,10 +62670,9 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                      analysis_tokens_used=totals["analysis_tokens_used"],
                      errors=totals["errors"],
                      error=None)
-                if has_routing:
-                    _relink_targets = [g["target"] for g in groups.values()]
-                else:
-                    _relink_targets = [None]
+                _relink_targets = (
+                    [g["target"] for g in groups.values()]
+                    if has_routing else [None])
                 for _rt in (_relink_targets or [None]):
                     _relink_sessions_after_index(
                         org_id, **({} if _rt is None else {"target": _rt}))

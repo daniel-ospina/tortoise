@@ -10,12 +10,10 @@ os.environ.setdefault("GITHUB_CLIENT_ID", "test-client-id")
 os.environ.setdefault("GITHUB_CLIENT_SECRET", "test-client-secret")
 
 import asyncio
-import json
 import threading
 import time
 import uuid
 from contextlib import suppress
-from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import httpx
@@ -25,7 +23,7 @@ from tests._github_mock import MockGitHubTransport, gh_issue
 from tests._http_fixtures import patched_tortoise_sdk
 from tests._verdict import verdict_client
 from tortoise.crypto import encrypt_token
-from tortoise.hosted_api import app, _INDEX_JOBS, get_current_org
+from tortoise.hosted_api import _INDEX_JOBS, app, get_current_org
 from tortoise.indexer.github_indexer import GitHubIndexer
 from tortoise.sdk import TortoiseSDK
 
@@ -345,9 +343,10 @@ def test_index_credential_permission_checked_against_target(env, monkeypatch):
               json={"repos": ["repo1"], "graph_id": alpha["graph_id"]})
     assert r.status_code == 403, r.text
     # project write-narrowing to alpha permits alpha, denies beta
-    from tortoise import hosted_api as ha
     from tortoise.key_permissions import (
-        can_write_graph, intersect_project_narrowing, normalize_credential_policy,
+        can_write_graph,
+        intersect_project_narrowing,
+        normalize_credential_policy,
     )
     base = _org_dict(env.org_id)  # legacy full
     narrowed = intersect_project_narrowing(

@@ -13663,7 +13663,6 @@ def tortoise_onboarding_github_index(org: str, repo: str | None = None) -> dict:
         _github_token_enc,
         _mcp_prepare_github_index_scope,
         _run_indexing,
-        _start_index_job,
         _start_index_job_scoped,
         _validate_repo_scope,
     )
