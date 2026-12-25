@@ -797,9 +797,16 @@ def test_owner_subject_lifecycle_consistent_and_no_unassigned_leak(sdk_factory):
         sdk.close()
 
 
-def test_custom_semantics_cycle_containment_entity_to_cycle(sdk_factory):
+def test_cycle_operator_semantics_legacy_sprint_and_inverted_rejection(sdk_factory):
     sdk = sdk_factory()
     try:
+        sprint = sdk.create_entity(
+            "object",
+            "Legacy Sprint",
+            objectKind="pm:sprint",
+            validFrom="2027-02-01",
+            validTo="2027-02-14",
+        )["node"]["id"]
         cycle = sdk.create_entity(
             "object",
             "Custom Cycle",
@@ -807,19 +814,190 @@ def test_custom_semantics_cycle_containment_entity_to_cycle(sdk_factory):
             validFrom="2027-02-01",
             validTo="2027-03-31",
         )["node"]["id"]
-        work = sdk.create_entity("object", "Custom Linked Work", objectKind="dev:issue")["node"]["id"]
+        card_legacy = sdk.create_entity("object", "Legacy Sprint Card", objectKind="pm:card")["node"]["id"]
+        w_inv_hp = sdk.create_entity("object", "Inverted HasPart Work", objectKind="dev:issue")["node"]["id"]
+        w_inv_custom = sdk.create_entity("object", "Inverted Custom Work", objectKind="dev:issue")["node"]["id"]
+        w_inv_partof = sdk.create_entity("object", "Inverted PartOf Work", objectKind="dev:issue")["node"]["id"]
+
+        # Declared pm:sprint -> pm:card partOfSprint operator with legacy absent semantics still inherits.
+        sp_op = sdk.link_entities("partOfSprint", sprint, card_legacy, operator=True)
         _write_cypher(
             sdk,
-            "MATCH (w:Object {id: $w}), (c:Object {id: $c}) "
-            "CREATE (op:Point {id: 'op_custom_partof', is_operator: true, op_type: 'coherence', "
-            "label: 'includesGoal', semantics: 'hasPart', direction: '<-', status: 'live'}) "
-            "CREATE (w)-[:INPUT {idx: 0}]->(op)-[:INPUT {idx: 1, label: 'includesGoal', direction: '<-', semantics: 'hasPart'}]->(c)",
-            {"w": work, "c": cycle},
+            "MATCH (op:Point {id: $oid}) REMOVE op.semantics",
+            {"oid": sp_op["id"]},
         )
+
+        # Inverted containment operators must NOT attach a cycle (#16870).
+        _write_cypher(
+            sdk,
+            "MATCH (c:Object {id: $c}), (wh:Object {id: $wh}), (wc:Object {id: $wc}), (wp:Object {id: $wp}) "
+            "CREATE (op1:Point {id: 'op_inv_hp', is_operator: true, op_type: 'coherence', "
+            "label: 'hasPart', semantics: 'hasPart', direction: '->', status: 'live'}) "
+            "CREATE (wh)-[:INPUT {idx: 0}]->(op1)-[:INPUT {idx: 1, label: 'hasPart', direction: '->'}]->(c) "
+            "CREATE (op2:Point {id: 'op_inv_custom', is_operator: true, op_type: 'coherence', "
+            "label: 'includesGoal', semantics: 'hasPart', direction: '<-', status: 'live'}) "
+            "CREATE (wc)-[:INPUT {idx: 0}]->(op2)-[:INPUT {idx: 1, label: 'includesGoal', direction: '<-', semantics: 'hasPart'}]->(c) "
+            "CREATE (op3:Point {id: 'op_inv_partof', is_operator: true, op_type: 'coherence', "
+            "label: 'partOf', semantics: 'hasPart', direction: '->', status: 'live'}) "
+            "CREATE (c)-[:INPUT {idx: 0}]->(op3)-[:INPUT {idx: 1, label: 'partOf', direction: '->'}]->(wp)",
+            {"c": cycle, "wh": w_inv_hp, "wc": w_inv_custom, "wp": w_inv_partof},
+        )
+
         tl = work_cascade_projection(sdk, group_by="owner", view="timeline")
-        item = next(i for i in tl["items"] if i["id"] == work)
-        assert item["schedule"]["source"] == "cycle_inherited"
-        assert item["schedule"]["valid_from"] == "2027-02-01"
+        sched = {i["id"]: i for i in tl["items"]}
+        unsched = {i["id"]: i for i in tl["unscheduled"]["items"]}
+
+        assert sched[card_legacy]["schedule"]["source"] == "cycle_inherited"
+        assert sched[card_legacy]["schedule"]["planning_cycle"]["id"] == sprint
+        for wid in (w_inv_hp, w_inv_custom, w_inv_partof):
+            assert wid in unsched
+            assert unsched[wid]["schedule"]["planning_cycle"] is None
+    finally:
+        sdk.close()
+
+
+def test_r5_same_owner_focus_dedup_preserves_deep_branch(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        owner = sdk.create_entity("subject", "Deep Owner", subjectKind="role")["node"]["id"]
+        prod_p = sdk.create_entity("object", "Focus P", objectKind="product-strategy:product")["node"]["id"]
+        a = sdk.create_entity("object", "Alpha Epic", objectKind="dev:epic")["node"]["id"]
+        b = sdk.create_entity("object", "Beta Story", objectKind="dev:issue")["node"]["id"]
+        c = sdk.create_entity("object", "Gamma Task", objectKind="dev:issue")["node"]["id"]
+
+        for w in (a, b, c):
+            sdk.link_entities("ownedBy", w, owner)
+        sdk.link_entities("hasPart", a, b)
+        sdk.link_entities("hasPart", b, c)
+        sdk.link_entities("related", owner, prod_p)
+        sdk.link_entities("related", c, prod_p)
+
+        top = work_cascade_projection(sdk, group_by="owner", product=prod_p)
+        assert [g["id"] for g in top["groups"]] == [owner]
+        assert top["groups"][0]["child_count"] == 2
+
+        exp_owner = work_cascade_projection(sdk, group_by="owner", parent_id=owner, product=prod_p)
+        by_id = {i["id"]: i for i in exp_owner["items"]}
+        assert set(by_id) == {a, b}
+        assert by_id[a]["child_count"] == 0
+        assert by_id[b]["child_count"] == 1
+
+        exp_a = work_cascade_projection(sdk, group_by="owner", parent_id=a, product=prod_p)
+        assert exp_a["items"] == []
+        exp_b = work_cascade_projection(sdk, group_by="owner", parent_id=b, product=prod_p)
+        assert [i["id"] for i in exp_b["items"]] == [c]
+    finally:
+        sdk.close()
+
+
+def test_r5_structural_stewardship_delegation_and_focus_operator_gates(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        # 1. _batch_work_children validates mechanism, lifecycle, and stored semantics
+        parent = sdk.create_entity("object", "Parent Epic", objectKind="dev:epic")["node"]["id"]
+        good_custom = sdk.create_entity("object", "Valid Custom Part", objectKind="dev:issue")["node"]["id"]
+        bad_closed = sdk.create_entity("object", "Bad Closed Child", objectKind="dev:issue")["node"]["id"]
+        bad_nand = sdk.create_entity("object", "Bad NAND Child", objectKind="dev:issue")["node"]["id"]
+        bad_impl = sdk.create_entity("object", "Bad IMPL Child", objectKind="dev:issue")["node"]["id"]
+        bad_term = sdk.create_entity("object", "Bad Terminal Child", objectKind="dev:issue")["node"]["id"]
+        bad_conflict = sdk.create_entity("object", "Bad Conflict Child", objectKind="dev:issue")["node"]["id"]
+
+        sdk.link_entities("hasPart", parent, good_custom, operator=True, label="customPart")
+        _write_cypher(
+            sdk,
+            "MATCH (p:Object {id: $p}), (c1:Object {id: $c1}), (c2:Object {id: $c2}), "
+            "(c3:Object {id: $c3}), (c4:Object {id: $c4}), (c5:Object {id: $c5}) "
+            "CREATE (o1:Point {id: 'wc_closed', is_operator: true, op_type: 'coherence', label: 'hasPart', direction: '->', status: 'live', isClosed: true}) "
+            "CREATE (p)-[:INPUT {idx: 0}]->(o1)-[:INPUT {idx: 1, label: 'hasPart', direction: '->'}]->(c1) "
+            "CREATE (o2:Point {id: 'wc_nand', is_operator: true, op_type: 'NAND', label: 'hasPart', direction: '->', status: 'live'}) "
+            "CREATE (p)-[:INPUT {idx: 0}]->(o2)-[:INPUT {idx: 1, label: 'hasPart', direction: '->'}]->(c2) "
+            "CREATE (o3:Point {id: 'wc_impl', is_operator: true, op_type: 'IMPL', label: 'hasPart', direction: '->', status: 'live'}) "
+            "CREATE (p)-[:INPUT {idx: 0}]->(o3)-[:INPUT {idx: 1, label: 'hasPart', direction: '->'}]->(c3) "
+            "CREATE (o4:Point {id: 'wc_term', is_operator: true, op_type: 'coherence', label: 'hasPart', direction: '->', status: 'live', pipelineSlot: 'terminal'}) "
+            "CREATE (p)-[:INPUT {idx: 0}]->(o4)-[:INPUT {idx: 1, label: 'hasPart', direction: '->'}]->(c4) "
+            "CREATE (o5:Point {id: 'wc_conflict', is_operator: true, op_type: 'coherence', label: 'hasPart', semantics: 'supports', direction: '->', status: 'live'}) "
+            "CREATE (p)-[:INPUT {idx: 0}]->(o5)-[:INPUT {idx: 1, label: 'hasPart', direction: '->'}]->(c5)",
+            {
+                "p": parent,
+                "c1": bad_closed,
+                "c2": bad_nand,
+                "c3": bad_impl,
+                "c4": bad_term,
+                "c5": bad_conflict,
+            },
+        )
+        for view in ("cascade", "timeline"):
+            exp_p = work_cascade_projection(sdk, view=view, parent_id=parent)
+            assert [i["id"] for i in exp_p["items"]] == [good_custom]
+
+        # Valid IMPL `addresses` operator must still resolve as a structural child of Goal.
+        goal_addr = sdk.create_entity("object", "Addressed Goal", objectKind="core:goal")["node"]["id"]
+        work_addr = sdk.create_entity("object", "Addressing Work", objectKind="dev:issue")["node"]["id"]
+        sdk.link_entities("addresses", work_addr, goal_addr, operator=True)
+        exp_goal = work_cascade_projection(sdk, group_by="goal", parent_id=goal_addr)
+        assert [i["id"] for i in exp_goal["items"]] == [work_addr]
+
+        # 2. Stewardship, owner chips, and owner= focus enforce lifecycle, mechanism, and semantics
+        owner = sdk.create_entity("subject", "Steward Owner", subjectKind="role")["node"]["id"]
+        c_term = sdk.create_entity("object", "Terminal Op Card", objectKind="pm:card")["node"]["id"]
+        c_bad_type = sdk.create_entity("object", "Contains Op Card", objectKind="pm:card")["node"]["id"]
+        c_supports = sdk.create_entity("object", "Supports Labelled OwnedBy", objectKind="pm:card")["node"]["id"]
+        c_related = sdk.create_entity("object", "Direct Related Only", objectKind="pm:card")["node"]["id"]
+        c_custom = sdk.create_entity("object", "Custom Steward Card", objectKind="pm:card")["node"]["id"]
+
+        sdk.link_entities("supports", c_supports, owner, operator=True, label="ownedBy")
+        sdk.link_entities("related", c_related, owner)
+        _write_cypher(
+            sdk,
+            "MATCH (s:Subject {id: $s}), (c1:Object {id: $c1}), (c2:Object {id: $c2}), (c3:Object {id: $c3}) "
+            "CREATE (o1:Point {id: 'ow_term', is_operator: true, op_type: 'IMPL', label: 'assignedTo', semantics: 'managedBy', direction: '->', status: 'live', pipelineSlot: 'terminal'}) "
+            "CREATE (c1)-[:INPUT {idx: 0}]->(o1)-[:INPUT {idx: 1, label: 'assignedTo', direction: '->'}]->(s) "
+            "CREATE (o2:Point {id: 'ow_badtype', is_operator: true, op_type: 'contains', label: 'assignedTo', semantics: 'managedBy', direction: '->', status: 'live'}) "
+            "CREATE (c2)-[:INPUT {idx: 0}]->(o2)-[:INPUT {idx: 1, label: 'assignedTo', direction: '->'}]->(s) "
+            "CREATE (o3:Point {id: 'ow_custom', is_operator: true, op_type: 'IMPL', label: 'customSteward', semantics: 'managedBy', direction: '->', status: 'live'}) "
+            "CREATE (c3)-[:INPUT {idx: 0}]->(o3)-[:INPUT {idx: 1, label: 'customSteward', direction: '->'}]->(s)",
+            {"s": owner, "c1": c_term, "c2": c_bad_type, "c3": c_custom},
+        )
+
+        # 3. Delegation validates stored semantics and allows custom-labelled managedBy
+        bot_bad = sdk.create_entity("subject", "Bad Bot", subjectKind="agent")["node"]["id"]
+        bot_good = sdk.create_entity("subject", "Good Bot", subjectKind="agent")["node"]["id"]
+        _write_cypher(
+            sdk,
+            "MATCH (s:Subject {id: $s}), (bb:Subject {id: $bb}), (bg:Subject {id: $bg}) "
+            "CREATE (od1:Point {id: 'del_bad', is_operator: true, op_type: 'IMPL', label: 'reportsTo', semantics: 'supports', direction: '->', status: 'live'}) "
+            "CREATE (bb)-[:INPUT {idx: 0}]->(od1)-[:INPUT {idx: 1, label: 'reportsTo', direction: '->'}]->(s) "
+            "CREATE (od2:Point {id: 'del_good', is_operator: true, op_type: 'coherence', label: 'delegatedHelper', semantics: 'managedBy', direction: '->', status: 'live'}) "
+            "CREATE (bg)-[:INPUT {idx: 0}]->(od2)-[:INPUT {idx: 1, label: 'delegatedHelper', direction: '->'}]->(s)",
+            {"s": owner, "bb": bot_bad, "bg": bot_good},
+        )
+
+        top = work_cascade_projection(sdk, group_by="owner")
+        assert [g["id"] for g in top["groups"]] == [owner]
+        assert top["groups"][0]["child_count"] == 1
+        unlinked_by_id = {u["id"]: u for u in top["unlinked"]["items"]}
+        for wid in (c_term, c_bad_type, c_supports, c_related):
+            assert wid in unlinked_by_id
+            assert unlinked_by_id[wid]["owners"] == []
+
+        exp_o = work_cascade_projection(sdk, group_by="owner", parent_id=owner)
+        assert [i["id"] for i in exp_o["items"]] == [c_custom]
+        assert [a["id"] for a in exp_o["parent"]["delegated_agents"]] == [bot_good]
+
+        tl = work_cascade_projection(sdk, group_by="owner", view="timeline")
+        tl_by_id = {i["id"]: i for i in [*tl["items"], *tl["unscheduled"]["items"]]}
+        for wid in (c_term, c_bad_type, c_supports, c_related):
+            assert tl_by_id[wid]["owners"] == []
+            assert tl_by_id[wid]["parent_groups"] == []
+        assert [o["id"] for o in tl_by_id[c_custom]["owners"]] == [owner]
+        assert [g["id"] for g in tl_by_id[c_custom]["parent_groups"]] == [owner]
+
+        top_focus = work_cascade_projection(sdk, group_by="owner", owner=owner)
+        assert [g["id"] for g in top_focus["groups"]] == [owner]
+        assert top_focus["groups"][0]["child_count"] == 1
+        assert top_focus["unlinked"]["items"] == []
+        tl_focus = work_cascade_projection(sdk, group_by="owner", view="timeline", owner=owner)
+        assert [i["id"] for i in [*tl_focus["items"], *tl_focus["unscheduled"]["items"]]] == [c_custom]
     finally:
         sdk.close()
 

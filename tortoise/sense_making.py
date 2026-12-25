@@ -2184,18 +2184,30 @@ def _focus_match_ids_for_value(
         )
 
     if target_pins:
-        # Direct edges (either direction, excluding INPUT and SKOS scaffolding)
+        # Direct edges (owner focus requires incoming stewardship; product/segment accepts either)
         dir_params: dict[str, Any] = {}
-        dir_bodies = [
-            (
-                "MATCH (t)-[r]-(e) "
-                f"WHERE type(r) <> 'INPUT' AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
-                "AND coalesce(e.is_operator, false) = false "
-                "AND NOT e:Concept AND NOT e:ConceptScheme AND NOT e:Tag AND NOT e:GraphEvent "
-                "RETURN DISTINCT {id: e.id, eventId: e.eventId, url: e.url} AS ekeys, "
-                "       tid AS tid"
-            )
-        ]
+        if subject_only:
+            dir_bodies = [
+                (
+                    "MATCH (e)-[r]->(t) "
+                    f"WHERE type(r) <> 'INPUT' AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
+                    "AND coalesce(e.is_operator, false) = false "
+                    "AND NOT e:Concept AND NOT e:ConceptScheme AND NOT e:Tag AND NOT e:GraphEvent "
+                    "RETURN DISTINCT {id: e.id, eventId: e.eventId, url: e.url} AS ekeys, "
+                    "       tid AS tid, coalesce(r.label, type(r)) AS pred, r.direction AS dir"
+                )
+            ]
+        else:
+            dir_bodies = [
+                (
+                    "MATCH (t)-[r]-(e) "
+                    f"WHERE type(r) <> 'INPUT' AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
+                    "AND coalesce(e.is_operator, false) = false "
+                    "AND NOT e:Concept AND NOT e:ConceptScheme AND NOT e:Tag AND NOT e:GraphEvent "
+                    "RETURN DISTINCT {id: e.id, eventId: e.eventId, url: e.url} AS ekeys, "
+                    "       tid AS tid, coalesce(r.label, type(r)) AS pred, r.direction AS dir"
+                )
+            ]
         dir_rows = g.ro_query(
             " UNION ".join(
                 _pinned_unwind_arms(
@@ -2204,33 +2216,43 @@ def _focus_match_ids_for_value(
             ),
             params=dir_params,
         ).result_set
-        for ekeys, tid in dir_rows or ():
+        for ekeys, tid, pred, direction in dir_rows or ():
+            if is_neutral_direction(direction):
+                continue
+            if subject_only and str(pred) not in _STEWARDSHIP_PREDS:
+                continue
             eid = _entity_id_of(dict(ekeys or {}))
             if eid and tid and _admit_edge(visibility, eid, tid):
                 matched_ids.add(eid)
 
-        # Operator-mediated live edges (either direction)
+        # Operator-mediated live edges (owner focus requires incoming stewardship)
         op_params: dict[str, Any] = {}
-        op_bodies = [
-            (
-                "MATCH (t)<-[r]-(op:Point {is_operator:true})<-[:INPUT {idx:0}]-(e) "
-                f"WHERE {_live_stewardship_op_pred('op')} "
-                "AND r.idx >= 1 AND coalesce(e.is_operator, false) = false "
-                "AND NOT op:GraphEvent AND NOT op:Concept AND NOT op:ConceptScheme AND NOT op:Tag "
-                "AND NOT e:Concept AND NOT e:ConceptScheme AND NOT e:Tag AND NOT e:GraphEvent "
-                "RETURN DISTINCT {id: e.id, eventId: e.eventId, url: e.url} AS ekeys, "
-                "       tid AS tid, {id: op.id, eventId: op.eventId, url: op.url} AS op_keys"
-            ),
-            (
+        op_in_body = (
+            "MATCH (t)<-[r]-(op:Point {is_operator:true})<-[:INPUT {idx:0}]-(e) "
+            f"WHERE {_live_stewardship_op_pred('op')} "
+            "AND r.idx >= 1 AND coalesce(e.is_operator, false) = false "
+            "AND NOT op:GraphEvent AND NOT op:Concept AND NOT op:ConceptScheme AND NOT op:Tag "
+            "AND NOT e:Concept AND NOT e:ConceptScheme AND NOT e:Tag AND NOT e:GraphEvent "
+            "RETURN DISTINCT {id: e.id, eventId: e.eventId, url: e.url} AS ekeys, "
+            "       tid AS tid, {id: op.id, eventId: op.eventId, url: op.url} AS op_keys, "
+            "       coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
+            "       coalesce(op.direction, r.direction) AS dir, "
+            "       op.label AS op_label, op.semantics AS op_sem"
+        )
+        op_bodies = [op_in_body]
+        if not subject_only:
+            op_bodies.append(
                 "MATCH (t)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(e) "
                 f"WHERE {_live_stewardship_op_pred('op')} "
                 "AND r.idx >= 1 AND coalesce(e.is_operator, false) = false "
                 "AND NOT op:GraphEvent AND NOT op:Concept AND NOT op:ConceptScheme AND NOT op:Tag "
                 "AND NOT e:Concept AND NOT e:ConceptScheme AND NOT e:Tag AND NOT e:GraphEvent "
                 "RETURN DISTINCT {id: e.id, eventId: e.eventId, url: e.url} AS ekeys, "
-                "       tid AS tid, {id: op.id, eventId: op.eventId, url: op.url} AS op_keys"
-            ),
-        ]
+                "       tid AS tid, {id: op.id, eventId: op.eventId, url: op.url} AS op_keys, "
+                "       coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
+                "       coalesce(op.direction, r.direction) AS dir, "
+                "       op.label AS op_label, op.semantics AS op_sem"
+            )
         op_rows = g.ro_query(
             " UNION ".join(
                 _pinned_unwind_arms(
@@ -2239,7 +2261,11 @@ def _focus_match_ids_for_value(
             ),
             params=op_params,
         ).result_set
-        for ekeys, tid, op_keys in op_rows or ():
+        for ekeys, tid, op_keys, pred, direction, op_label, op_sem in op_rows or ():
+            if is_neutral_direction(direction):
+                continue
+            if subject_only and _stewardship_operator_pred(op_label, op_sem, str(pred)) is None:
+                continue
             eid = _entity_id_of(dict(ekeys or {}))
             op_id = _entity_id_of(dict(op_keys or {}))
             if eid and tid and _admit_edge(
@@ -6111,12 +6137,14 @@ def _collect_owners_for_entities(
             "MATCH (n)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(s:Subject) "
             f"WHERE {_live_stewardship_op_pred('op')} "
             "AND r.idx >= 1 AND coalesce(s.is_operator, false) = false "
+            "AND NOT op:GraphEvent AND NOT op:Concept AND NOT op:ConceptScheme AND NOT op:Tag "
             "AND NOT s:Concept AND NOT s:ConceptScheme AND NOT s:Tag AND NOT s:GraphEvent "
             "RETURN eid AS eid, coalesce(s.id, s.eventId, s.url) AS sid, "
             f"labels(s) AS slbls, {subject_map} AS sprops, "
             "coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
             "coalesce(op.direction, r.direction) AS dir, "
-            "{id: op.id, eventId: op.eventId, url: op.url} AS op_keys"
+            "{id: op.id, eventId: op.eventId, url: op.url} AS op_keys, "
+            "op.label AS op_label, op.semantics AS op_sem"
         ],
         params=op_params, prefix="oop",
     )
@@ -6124,7 +6152,7 @@ def _collect_owners_for_entities(
         " UNION ".join(dir_arms), params=dir_params,
     ).result_set
     for eid, sid, slbls, sprops, pred, direction, _op_keys in dir_rows or ():
-        if eid:
+        if eid and not is_neutral_direction(direction):
             sprops_dict = dict(sprops or {})
             sid_eff = _entity_id_of(sprops_dict) or (str(sid) if isinstance(sid, str) and sid else "")
             if sid_eff:
@@ -6133,13 +6161,17 @@ def _collect_owners_for_entities(
     op_rows = g.ro_query(
         " UNION ".join(op_arms), params=op_params,
     ).result_set
-    for eid, sid, slbls, sprops, pred, direction, op_keys in op_rows or ():
-        if eid:
-            sprops_dict = dict(sprops or {})
-            sid_eff = _entity_id_of(sprops_dict) or (str(sid) if isinstance(sid, str) and sid else "")
-            if sid_eff:
-                op_id = _entity_id_of(dict(op_keys or {}))
-                raw_rows.append((eid, sid_eff, list(slbls or ["Subject"]), sprops_dict, pred, direction, op_id, True))
+    for eid, sid, slbls, sprops, pred, direction, op_keys, op_label, op_sem in op_rows or ():
+        if not eid or is_neutral_direction(direction):
+            continue
+        sem_pred = _stewardship_operator_pred(op_label, op_sem, str(pred))
+        if sem_pred is None:
+            continue
+        sprops_dict = dict(sprops or {})
+        sid_eff = _entity_id_of(sprops_dict) or (str(sid) if isinstance(sid, str) and sid else "")
+        if sid_eff:
+            op_id = _entity_id_of(dict(op_keys or {}))
+            raw_rows.append((eid, sid_eff, list(slbls or ["Subject"]), sprops_dict, sem_pred, direction, op_id, True))
 
     out: dict[str, list[dict[str, Any]]] = {}
     seen: set[tuple[str, str, str]] = set()
@@ -7494,7 +7526,7 @@ def _batch_work_children(
     op_in_rows = g.ro_query(
         _arms(
             "MATCH (c)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(p) "
-            f"WHERE {_live_coherence_op_pred()} "
+            f"WHERE {_live_stewardship_op_pred('op')} "
             "AND coalesce(op.direction, r.direction, '->') <> '-' "
             "AND coalesce(c.is_operator, false) = false AND c.op_type IS NULL "
             "AND r.idx >= 1 AND c <> p "
@@ -7503,27 +7535,36 @@ def _batch_work_children(
             "RETURN pid AS pid, coalesce(c.id, c.eventId, c.url) AS cid, labels(c) AS clbls, "
             f"{child_props_map} AS cprops, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
             "coalesce(op.direction, r.direction, '->') AS dir, "
-            "{id: op.id, eventId: op.eventId, url: op.url} AS op_keys, id(c) AS cgid",
+            "{id: op.id, eventId: op.eventId, url: op.url} AS op_keys, id(c) AS cgid, "
+            "op.op_type AS op_type, op.label AS op_label, op.semantics AS op_sem",
         ),
         params=work_params,
     ).result_set
-    for pid, cid, clbls, cprops, pred, direction, op_keys, cgid in op_in_rows or ():
+    for pid, cid, clbls, cprops, pred, direction, op_keys, cgid, op_type, op_label, op_sem in op_in_rows or ():
         cprops_dict = dict(cprops or {})
         cid_eff = _entity_id_of(cprops_dict) or (str(cid) if isinstance(cid, str) and cid else "")
         if not pid or not cid_eff or is_neutral_direction(direction):
             continue
-        if pred not in structural_in:
+        sem_pred = _work_child_operator_pred(
+            op_type,
+            op_label,
+            op_sem,
+            str(pred),
+            is_incoming=True,
+            allowed_preds=structural_in,
+        )
+        if sem_pred is None:
             continue
         op_id = _entity_id_of(dict(op_keys or {}))
         if not _admit_edge(visibility, cid_eff, pid, operator_id=op_id, require_operator_id=True):
             continue
-        _record(str(pid), cid_eff, clbls, cprops_dict, str(pred), direction, int(cgid) if cgid is not None else None)
+        _record(str(pid), cid_eff, clbls, cprops_dict, sem_pred, direction, int(cgid) if cgid is not None else None)
 
     # 4. Operator-mediated outgoing: (parent)-[:INPUT {idx:0}]->(op)-[r]->(child)
     op_out_rows = g.ro_query(
         _arms(
             "MATCH (p)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(c) "
-            f"WHERE {_live_coherence_op_pred()} "
+            f"WHERE {_live_stewardship_op_pred('op')} "
             "AND coalesce(op.direction, r.direction, '->') <> '-' "
             "AND coalesce(c.is_operator, false) = false AND c.op_type IS NULL "
             "AND r.idx >= 1 AND p <> c "
@@ -7532,21 +7573,30 @@ def _batch_work_children(
             "RETURN pid AS pid, coalesce(c.id, c.eventId, c.url) AS cid, labels(c) AS clbls, "
             f"{child_props_map} AS cprops, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
             "coalesce(op.direction, r.direction, '->') AS dir, "
-            "{id: op.id, eventId: op.eventId, url: op.url} AS op_keys, id(c) AS cgid",
+            "{id: op.id, eventId: op.eventId, url: op.url} AS op_keys, id(c) AS cgid, "
+            "op.op_type AS op_type, op.label AS op_label, op.semantics AS op_sem",
         ),
         params=work_params,
     ).result_set
-    for pid, cid, clbls, cprops, pred, direction, op_keys, cgid in op_out_rows or ():
+    for pid, cid, clbls, cprops, pred, direction, op_keys, cgid, op_type, op_label, op_sem in op_out_rows or ():
         cprops_dict = dict(cprops or {})
         cid_eff = _entity_id_of(cprops_dict) or (str(cid) if isinstance(cid, str) and cid else "")
         if not pid or not cid_eff or is_neutral_direction(direction):
             continue
-        if pred not in structural_out:
+        sem_pred = _work_child_operator_pred(
+            op_type,
+            op_label,
+            op_sem,
+            str(pred),
+            is_incoming=False,
+            allowed_preds=structural_out,
+        )
+        if sem_pred is None:
             continue
         op_id = _entity_id_of(dict(op_keys or {}))
         if not _admit_edge(visibility, pid, cid_eff, operator_id=op_id, require_operator_id=True):
             continue
-        _record(str(pid), cid_eff, clbls, cprops_dict, str(pred), direction, int(cgid) if cgid is not None else None)
+        _record(str(pid), cid_eff, clbls, cprops_dict, sem_pred, direction, int(cgid) if cgid is not None else None)
 
     return by_parent
 
@@ -7795,22 +7845,24 @@ def _build_work_schedule(
     }
 
 
-def _live_coherence_op_pred(alias: str = "op") -> str:
-    """Canonical live-coherence operator filter shared by the #17153 reader arms."""
+def _live_op_lifecycle_pred(alias: str = "op") -> str:
+    """Canonical live non-draft, non-terminal, non-outdated, non-closed operator filter."""
     return (
-        f"{alias}.op_type = 'coherence' AND {_live_only(f'{alias}.status')} "
+        f"{_live_only(f'{alias}.status')} "
         f"AND coalesce({alias}.outdated, false) = false "
-        f"AND coalesce({alias}.isClosed, false) = false"
+        f"AND coalesce({alias}.isClosed, false) = false "
+        f"AND toLower(coalesce({alias}.pipelineSlot, '')) <> 'terminal'"
     )
+
+
+def _live_coherence_op_pred(alias: str = "op") -> str:
+    """Canonical live-coherence operator filter shared by coherence-only arms."""
+    return f"{alias}.op_type = 'coherence' AND {_live_op_lifecycle_pred(alias)}"
 
 
 def _live_stewardship_op_pred(alias: str = "op") -> str:
-    """Live non-contradiction operator filter for ownership/delegation arms (`coherence` or `IMPL`)."""
-    return (
-        f"{alias}.op_type IN ['coherence', 'IMPL'] AND {_live_only(f'{alias}.status')} "
-        f"AND coalesce({alias}.outdated, false) = false "
-        f"AND coalesce({alias}.isClosed, false) = false"
-    )
+    """Live non-contradiction operator filter for ownership, delegation, and focus arms (`coherence` or `IMPL`)."""
+    return f"{alias}.op_type IN ['coherence', 'IMPL'] AND {_live_op_lifecycle_pred(alias)}"
 
 
 def _cycle_operator_pred(
@@ -7821,7 +7873,9 @@ def _cycle_operator_pred(
     Semantics wins when stored; the label is only the legacy fallback.
     """
     if entity_is_source:
-        # entity --partOf/partOfSprint--> cycle
+        # entity --partOf/partOfSprint--> cycle (never inverted hasPart)
+        if not (isinstance(op_label, str) and op_label in ("partOf", "partOfSprint")):
+            return None
         if not operator_semantics_matches(
             op_sem,
             wanted="hasPart",
@@ -7829,15 +7883,15 @@ def _cycle_operator_pred(
             fallback_labels=("partOf", "partOfSprint"),
         ):
             return None
-        if isinstance(op_label, str) and op_label in ("partOf", "partOfSprint"):
-            return op_label
-        return "partOf"
-    # cycle --hasPart/decomposesInto--> entity
+        return op_label
+    # cycle --hasPart/decomposesInto/partOfSprint--> entity (never inverted partOf)
+    if isinstance(op_label, str) and op_label == "partOf":
+        return None
     if not operator_semantics_matches(
         op_sem,
         wanted="hasPart",
         stored_label=op_label,
-        fallback_labels=("hasPart", "decomposesInto"),
+        fallback_labels=("hasPart", "decomposesInto", "partOfSprint"),
     ):
         return None
     return "hasPart"
@@ -7853,6 +7907,121 @@ def _dep_operator_pred(op_label: object, op_sem: object, raw_pred: str) -> str |
     ):
         return None
     return raw_pred if raw_pred in _DEPENDENCY_PREDS else "dependsOn"
+
+
+def _stewardship_operator_pred(
+    op_label: object, op_sem: object, raw_pred: str
+) -> str | None:
+    """Resolve an ownership/stewardship operator via stored semantics first."""
+    if op_sem is None or op_sem == "":
+        lbl = op_label if isinstance(op_label, str) and op_label else raw_pred
+        return raw_pred if lbl in _STEWARDSHIP_PREDS else None
+    for wanted in ("ownedBy", "managedBy", "authoredBy"):
+        if operator_semantics_matches(op_sem, wanted=wanted):
+            return raw_pred if raw_pred in _STEWARDSHIP_PREDS else wanted
+    return None
+
+
+def _delegation_operator_pred(
+    op_label: object, op_sem: object, raw_pred: str
+) -> str | None:
+    """Resolve a delegated-agent operator via stored semantics first."""
+    if op_sem is None or op_sem == "":
+        lbl = op_label if isinstance(op_label, str) and op_label else raw_pred
+        return raw_pred if lbl in _DELEGATION_PREDS else None
+    for wanted in ("managedBy", "ownedBy", "participatesIn"):
+        if operator_semantics_matches(op_sem, wanted=wanted):
+            return raw_pred if raw_pred in _DELEGATION_PREDS else "managedBy"
+    return None
+
+
+def _work_child_operator_pred(
+    op_type: object,
+    op_label: object,
+    op_sem: object,
+    raw_pred: str,
+    *,
+    is_incoming: bool,
+    allowed_preds: set[str],
+) -> str | None:
+    """Validate structural child operator mechanism + stored semantics."""
+    if not isinstance(op_type, str) or op_type not in ("coherence", "IMPL"):
+        return None
+    if is_incoming:
+        if op_type == "IMPL":
+            if "addresses" in allowed_preds and operator_semantics_matches(
+                op_sem,
+                wanted="addresses",
+                stored_label=op_label,
+                fallback_labels=allowed_preds & {"addresses"},
+            ):
+                return raw_pred if raw_pred in allowed_preds else "addresses"
+            prod_fb = allowed_preds & {"produces", "producedBy"}
+            if prod_fb and operator_semantics_matches(
+                op_sem, wanted="produces", stored_label=op_label, fallback_labels=prod_fb
+            ):
+                return raw_pred if raw_pred in allowed_preds else "produces"
+        if op_type == "coherence":
+            part_fb = allowed_preds & {"partOf", "partOfSprint"}
+            if (
+                part_fb
+                and isinstance(op_label, str)
+                and op_label in part_fb
+                and operator_semantics_matches(
+                    op_sem,
+                    wanted="hasPart",
+                    stored_label=op_label,
+                    fallback_labels=part_fb,
+                )
+            ):
+                return op_label
+            if "serves" in allowed_preds and operator_semantics_matches(
+                op_sem, wanted="serves", stored_label=op_label, fallback_labels=("serves",)
+            ):
+                return raw_pred if raw_pred in allowed_preds else "serves"
+        if "realises" in allowed_preds and operator_semantics_matches(
+            op_sem, wanted="realises", stored_label=op_label, fallback_labels=("realises",)
+        ):
+            return raw_pred if raw_pred in allowed_preds else "realises"
+        return None
+
+    # Outgoing: parent -> op -> child
+    if op_type == "coherence":
+        hp_fb = allowed_preds & {"hasPart", "decomposesInto", "contains", "partOfSprint"}
+        if (
+            hp_fb
+            and not (isinstance(op_label, str) and op_label == "partOf")
+            and operator_semantics_matches(
+                op_sem, wanted="hasPart", stored_label=op_label, fallback_labels=hp_fb
+            )
+        ):
+            return raw_pred if raw_pred in allowed_preds else "hasPart"
+        if (
+            "dependsOn" in allowed_preds
+            and not (isinstance(op_label, str) and op_label == "blocks")
+            and operator_semantics_matches(
+                op_sem,
+                wanted="dependsOn",
+                stored_label=op_label,
+                fallback_labels=("dependsOn",),
+            )
+        ):
+            return raw_pred if raw_pred in allowed_preds else "dependsOn"
+        if "serves" in allowed_preds and operator_semantics_matches(
+            op_sem, wanted="serves", stored_label=op_label, fallback_labels=("serves",)
+        ):
+            return raw_pred if raw_pred in allowed_preds else "serves"
+    if op_type == "IMPL":
+        prod_fb = allowed_preds & {"produces", "producedBy"}
+        if prod_fb and operator_semantics_matches(
+            op_sem, wanted="produces", stored_label=op_label, fallback_labels=prod_fb
+        ):
+            return raw_pred if raw_pred in allowed_preds else "produces"
+    if "realises" in allowed_preds and operator_semantics_matches(
+        op_sem, wanted="realises", stored_label=op_label, fallback_labels=("realises",)
+    ):
+        return raw_pred if raw_pred in allowed_preds else "realises"
+    return None
 
 
 def _collect_planning_cycles_for_entities(
@@ -8385,23 +8554,26 @@ def _collect_delegated_agents_for_owners(
             f"AND {_live_stewardship_op_pred()} "
             "AND coalesce(op.direction, r.direction, '->') <> '-' "
             "AND NOT op:GraphEvent AND NOT op:Concept AND NOT op:ConceptScheme AND NOT op:Tag "
-            "AND coalesce(op.label, r.label, op.op_type, type(r)) IN $del_preds "
             "RETURN sid AS sid, coalesce(a.id, a.eventId, a.url) AS aid, labels(a) AS albls, "
             f"{agent_map} AS aprops, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
             "coalesce(op.direction, r.direction, '->') AS dir, "
-            "{id: op.id, eventId: op.eventId, url: op.url} AS op_keys",
+            "{id: op.id, eventId: op.eventId, url: op.url} AS op_keys, "
+            "op.label AS op_label, op.semantics AS op_sem",
             "dgo",
         ),
         params=params,
     ).result_set
-    for sid, aid, albls, aprops, pred, direction, op_keys in op_rows or ():
+    for sid, aid, albls, aprops, pred, direction, op_keys, op_label, op_sem in op_rows or ():
+        sem_pred = _delegation_operator_pred(op_label, op_sem, str(pred))
+        if sem_pred is None:
+            continue
         op_id = _entity_id_of(dict(op_keys or {}))
         _record(
             str(sid),
             str(aid) if aid is not None else "",
             albls,
             aprops,
-            str(pred),
+            sem_pred,
             direction,
             op_id,
             is_operator=True,
@@ -8457,7 +8629,7 @@ def _batch_owner_work_children(
         *,
         is_operator: bool,
     ) -> None:
-        if not sid:
+        if not sid or is_neutral_direction(direction):
             return
         props_dict = dict(wprops or {})
         if is_operator_node(props_dict) or _is_work_retracted(props_dict):
@@ -8537,19 +8709,25 @@ def _batch_owner_work_children(
             "RETURN sid AS sid, coalesce(w.id, w.eventId, w.url) AS wid, labels(w) AS wlbls, "
             f"{work_map} AS wprops, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
             "coalesce(op.direction, r.direction) AS dir, "
-            "{id: op.id, eventId: op.eventId, url: op.url} AS op_keys, id(w) AS wgid",
+            "{id: op.id, eventId: op.eventId, url: op.url} AS op_keys, id(w) AS wgid, "
+            "op.label AS op_label, op.semantics AS op_sem",
             "owo",
         ),
         params=params,
     ).result_set
-    for sid, wid, wlbls, wprops, pred, direction, op_keys, wgid in op_rows or ():
+    for sid, wid, wlbls, wprops, pred, direction, op_keys, wgid, op_label, op_sem in op_rows or ():
+        if is_neutral_direction(direction):
+            continue
+        sem_pred = _stewardship_operator_pred(op_label, op_sem, str(pred))
+        if sem_pred is None:
+            continue
         op_id = _entity_id_of(dict(op_keys or {}))
         _record(
             str(sid),
             str(wid) if wid is not None else "",
             wlbls,
             wprops,
-            str(pred),
+            sem_pred,
             direction,
             op_id,
             int(wgid) if wgid is not None else None,
@@ -8623,7 +8801,7 @@ def _collect_owner_roots_from_work(
         is_operator: bool,
     ) -> None:
         wmeta = work_meta.get(wid)
-        if wmeta is None:
+        if wmeta is None or is_neutral_direction(direction):
             return
         sprops_dict = dict(sprops or {})
         if is_operator_node(sprops_dict) or _is_work_retracted(sprops_dict):
@@ -8709,19 +8887,25 @@ def _collect_owner_roots_from_work(
             "RETURN wid AS wid, coalesce(s.id, s.eventId, s.url) AS sid, labels(s) AS slbls, "
             f"{subject_map} AS sprops, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
             "coalesce(op.direction, r.direction) AS dir, "
-            "{id: op.id, eventId: op.eventId, url: op.url} AS op_keys, id(s) AS sgid",
+            "{id: op.id, eventId: op.eventId, url: op.url} AS op_keys, id(s) AS sgid, "
+            "op.label AS op_label, op.semantics AS op_sem",
             "owro",
         ),
         params=params,
     ).result_set
-    for wid, sid, slbls, sprops, pred, direction, op_keys, sgid in op_rows or ():
+    for wid, sid, slbls, sprops, pred, direction, op_keys, sgid, op_label, op_sem in op_rows or ():
+        if is_neutral_direction(direction):
+            continue
+        sem_pred = _stewardship_operator_pred(op_label, op_sem, str(pred))
+        if sem_pred is None:
+            continue
         op_id = _entity_id_of(dict(op_keys or {}))
         _record(
             str(wid),
             str(sid) if sid is not None else "",
             slbls,
             sprops,
-            str(pred),
+            sem_pred,
             direction,
             op_id,
             int(sgid) if sgid is not None else None,
@@ -8818,6 +9002,7 @@ def _dedupe_same_owner_nested(
     raw_children: Sequence[dict[str, Any]],
     work_children_map: Mapping[str, Sequence[Mapping[str, Any]]],
     *,
+    focus_allowed: set[str] | None = None,
     include_drafts: bool,
     include_completed: bool,
 ) -> list[dict[str, Any]]:
@@ -8837,7 +9022,13 @@ def _dedupe_same_owner_nested(
             continue
         targets = [
             gc["child_id"]
-            for gc in work_children_map.get(pid, ())
+            for gc in _visible_work_children(
+                pid,
+                work_children_map.get(pid, ()),
+                focus_allowed=focus_allowed,
+                include_drafts=include_drafts,
+                include_completed=include_completed,
+            )
             if gc["child_id"] in owned_ids and gc["child_id"] != pid
         ]
         if targets:
@@ -8907,12 +9098,14 @@ def _select_owner_children(
     progress_children = _dedupe_same_owner_nested(
         scoped_raw,
         work_children_map,
+        focus_allowed=focus_allowed,
         include_drafts=include_drafts,
         include_completed=include_completed,
     )
     vis_children = _dedupe_same_owner_nested(
         vis_scoped,
         work_children_map,
+        focus_allowed=focus_allowed,
         include_drafts=include_drafts,
         include_completed=include_completed,
     )
