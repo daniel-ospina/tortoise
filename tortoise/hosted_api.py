@@ -15941,7 +15941,8 @@ def _defer_visibility_bind_for_capture(request: Request | None) -> bool:
     The capture route resolves (org, graph, namespace) from project headers first;
     binding visibility in the auth dependency would bind the pre-target graph and
     make the later target re-bind a strict intersection instead of the target's
-    visibility set.
+    visibility set. Matches POST/GET /v1/sessions and GET/DELETE /v1/sessions/{id};
+    every matched handler resolves the deferred bind via _resolve_capture_target_org.
     """
     if request is None:
         return False

@@ -11382,27 +11382,6 @@ def _capture_skip_message(routing) -> str:
 _DEFAULT_CAPTURE_API_URL = "https://api.premiselabs.co"
 
 
-def _keyless_identity_configured() -> bool:
-    """True when a credential_command or stored OAuth token is configured."""
-    try:
-        from tortoise import credential_store
-        cfg = credential_store.load_credential_command_config()
-        if isinstance(cfg, dict) and (cfg.get("credential_command")
-                                      or cfg.get("orgs")):
-            return True
-        if credential_store.list_stored_orgs():
-            return True
-    except Exception:
-        return False
-    return False
-
-
-def _keyless_identity_endpoint() -> str:
-    import os
-    env_url = os.environ.get("TORTOISE_API_URL", "").strip().rstrip("/")
-    return env_url or _DEFAULT_CAPTURE_API_URL
-
-
 def _capture_spool_endpoint(api_url: str | None = None) -> str:
     if isinstance(api_url, str) and api_url.strip():
         return api_url.strip().rstrip("/")
@@ -11412,10 +11391,10 @@ def _capture_spool_endpoint(api_url: str | None = None) -> str:
             return resolved.strip().rstrip("/")
     except Exception:
         pass
-    # A keyless credential_command/OAuth identity declares its host through
-    # TORTOISE_API_URL; with NO identity configured the ambient env is ignored.
-    if _keyless_identity_configured():
-        return _keyless_identity_endpoint()
+    import os
+    env_url = os.environ.get("TORTOISE_API_URL", "").strip()
+    if env_url:
+        return env_url.rstrip("/")
     return _DEFAULT_CAPTURE_API_URL
 
 
@@ -11511,8 +11490,7 @@ def _resolve_destination_credential(destination, *, default_api_key: str | None 
     configured_endpoint = (
         default_api_url.strip()
         if isinstance(default_api_url, str) and default_api_url.strip()
-        else (_keyless_identity_endpoint() if _keyless_identity_configured()
-              else _DEFAULT_CAPTURE_API_URL)
+        else _DEFAULT_CAPTURE_API_URL
     )
     endpoint_trusted = _same_endpoint(endpoint, configured_endpoint) is True
     inferred_org = (isinstance(destination, dict)
@@ -11528,7 +11506,7 @@ def _resolve_destination_credential(destination, *, default_api_key: str | None 
         from tortoise.capture_spool import key_fingerprint
         return key_fingerprint(candidate) == frozen_fp
 
-    if org_id and endpoint_trusted:
+    if org_id:
         try:
             from tortoise import credential_store
             record = credential_store.load_oauth_token(endpoint, org_id)
@@ -11546,25 +11524,23 @@ def _resolve_destination_credential(destination, *, default_api_key: str | None 
                     return token.strip()
         except Exception:
             pass
+    if org_id and endpoint_trusted:
         # The credential-command config carries no endpoint of its own: trust
-        # it only for the configured endpoint (or when a keyless drain has no
-        # configured URL, in which case the frozen destination endpoint is the
-        # only one available). An explicit `orgs[org]` entry is org-scoped; the
-        # top-level command only serves cfg_org (same config record); a repo-
-        # supplied routing org never authorizes it.
-        if endpoint_trusted:
-            try:
-                from tortoise import credential_store
-                cmd_cfg = credential_store.load_credential_command_config()
-                orgs = cmd_cfg.get("orgs") if isinstance(cmd_cfg, dict) else None
-                org_entry = orgs.get(org_id) if isinstance(orgs, dict) else None
-                if isinstance(org_entry, list) or org_id == cfg_org:
-                    secret = credential_store.resolve_credential_command(org_id)
-                    if (isinstance(secret, str) and secret.strip()
-                            and _fingerprint_allows(secret.strip())):
-                        return secret.strip()
-            except Exception:
-                pass
+        # it only for the configured endpoint. An explicit `orgs[org]` entry is
+        # org-scoped; the top-level command serves only cfg_org (same config
+        # record); a repo-supplied routing org never authorizes it.
+        try:
+            from tortoise import credential_store
+            cmd_cfg = credential_store.load_credential_command_config()
+            orgs = cmd_cfg.get("orgs") if isinstance(cmd_cfg, dict) else None
+            org_entry = orgs.get(org_id) if isinstance(orgs, dict) else None
+            if isinstance(org_entry, list) or org_id == cfg_org:
+                secret = credential_store.resolve_credential_command(org_id)
+                if (isinstance(secret, str) and secret.strip()
+                        and _fingerprint_allows(secret.strip())):
+                    return secret.strip()
+        except Exception:
+            pass
     if default_api_key and endpoint_matches:
         if not _fingerprint_allows(default_api_key):
             return None

@@ -3142,11 +3142,11 @@ def test_store_sync_second_sweep_without_default_key_is_not_no_credential(
         lambda **kw: {"ok": True, "errors": [], "files": [], "shipped": 0,
                       "skipped": 0})
     first = run_sweep(spool=True, api_key=None,
-                      api_url="https://api.example.test",
+                      api_url=None,
                       node="/nonexistent/node")
     assert first["spool"]["filed"] == 1
     second = run_sweep(spool=True, api_key=None,
-                       api_url="https://api.example.test",
+                       api_url=None,
                        node="/nonexistent/node")
     assert second["spool"].get("status") != "no_credential"
     assert "attempted" in second["spool"]

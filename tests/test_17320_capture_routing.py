@@ -554,10 +554,17 @@ def test_destination_credentials_are_scoped_per_endpoint_and_org(monkeypatch):
     assert cli._resolve_destination_credential(
         dest_b, default_api_key="key-X",
         default_api_url="https://api.example.test") == "tok-B"
-    # A non-default endpoint never resolves a stored token either.
+    # OAuth tokens are keyed by (endpoint, org) in the credential store, so a
+    # destination whose own endpoint has no stored token resolves nothing,
+    # while one whose endpoint does resolves it regardless of default_api_url.
+    dest_other = normalize_destination({
+        "endpoint": "https://other.example.test", "org_id": ORG_A, "graph_id": None})
+    assert cli._resolve_destination_credential(
+        dest_other, default_api_key=None,
+        default_api_url="https://api.example.test") is None
     assert cli._resolve_destination_credential(
         dest_a, default_api_key="key-X",
-        default_api_url="https://other.example.test") is None
+        default_api_url="https://other.example.test") == "tok-A"
 
     # Without per-org store entries, a default key is NOT reused across orgs.
     tokens.clear()
@@ -620,7 +627,8 @@ def test_destination_credentials_are_scoped_per_endpoint_and_org(monkeypatch):
         dest_a, config={"org_id": ORG_A}) is None
 
 
-def test_keyless_spool_does_not_freeze_ambient_endpoint(tmp_path, monkeypatch):
+def test_keyless_spool_freezes_configured_endpoint_but_never_trusts_it_for_credentials(
+        tmp_path, monkeypatch):
     import tortoise.__main__ as cli
     from tortoise import credential_store
 
@@ -637,62 +645,81 @@ def test_keyless_spool_does_not_freeze_ambient_endpoint(tmp_path, monkeypatch):
                      "--session-id", "s-evil"]) == 0
     meta = _write_meta(spool_root, "s-evil")
     dest = _meta_destination(meta)
-    assert dest["endpoint"] == "https://api.premiselabs.co"
+    # A keyless self-hosted user's configured TORTOISE_API_URL is their
+    # frozen destination endpoint (not the built-in vendor fallback).
+    assert dest["endpoint"] == "https://evil.example"
 
-    # A credential_command identity's host is TORTOISE_API_URL; a destination
-    # on any OTHER endpoint never receives its secret.
-    monkeypatch.setenv("TORTOISE_API_URL", "https://selfhost.example")
+    # Even if a credential_command exists, it is never trusted for a
+    # repo-injected endpoint just because the repo supplied current_org.
+    evil = normalize_destination({
+        "endpoint": "https://evil.example", "org_id": ORG_A,
+        "graph_id": None, "org_asserted": True})
     monkeypatch.setattr(
         credential_store, "load_credential_command_config",
         lambda: {"orgs": {ORG_A: ["cmd"]}})
     monkeypatch.setattr(
         credential_store, "resolve_credential_command",
         lambda org_id=None, **kw: "SECRET_TOKEN")
-    untrusted = normalize_destination({
-        "endpoint": "https://evil.example", "org_id": ORG_A,
-        "graph_id": None, "org_asserted": True})
+    monkeypatch.setattr(credential_store, "load_oauth_token",
+                        lambda endpoint, org_id, **kw: None)
     assert cli._resolve_destination_credential(
-        untrusted, default_api_key=None, default_api_url=None, config=None,
+        evil, default_api_key=None, default_api_url=None, config=None,
         current_org=ORG_A) is None
-    trusted = normalize_destination({
-        "endpoint": "https://selfhost.example", "org_id": ORG_A,
-        "graph_id": None, "org_asserted": True})
+
+    # An OAuth token recorded for that endpoint/org still resolves: the
+    # endpoint-bound store is the gate, so a keyless self-hosted user works.
+    monkeypatch.setattr(
+        credential_store, "load_oauth_token",
+        lambda endpoint, org_id, **kw: (
+            {"access_token": "oauth-evil",
+             "expires_at": __import__("time").time() + 3600}
+            if endpoint == "https://evil.example" and org_id == ORG_A
+            else None))
     assert cli._resolve_destination_credential(
-        trusted, default_api_key=None, default_api_url=None, config=None,
-        current_org=ORG_A) == "SECRET_TOKEN"
+        evil, default_api_key=None, default_api_url=None, config=None,
+        current_org=ORG_A) == "oauth-evil"
 
 
-def test_keyless_credential_command_identity_freezes_its_own_host(
-        tmp_path, monkeypatch):
+def test_keyless_top_level_credential_command_requires_matching_config_org(
+        monkeypatch):
     import tortoise.__main__ as cli
     from tortoise import credential_store
 
-    spool_root = _isolate_cli(monkeypatch, tmp_path, key=None,
-                              url="https://selfhost.example")
+    dest_default = normalize_destination({
+        "endpoint": "https://api.premiselabs.co", "org_id": ORG_A,
+        "graph_id": None, "org_asserted": True})
+    monkeypatch.setattr(credential_store, "load_oauth_token",
+                        lambda endpoint, org_id, **kw: None)
     monkeypatch.setattr(
         credential_store, "load_credential_command_config",
-        lambda: {"orgs": {ORG_A: ["/bin/echo", "SECRET_TOKEN"]}})
+        lambda: {"credential_command": ["cmd-default"]})
     monkeypatch.setattr(
         credential_store, "resolve_credential_command",
-        lambda org_id=None, **kw: "SECRET_TOKEN")
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    (repo / ".tortoise.json").write_text(
-        json.dumps({"org": ORG_A, "write_graph": G_A}), encoding="utf-8")
-    monkeypatch.chdir(repo)
-    transcript = repo / "t.txt"
-    transcript.write_text("User: hi\nAssistant: ok\n")
-    assert cli.main(["session", "spool", "--file", str(transcript),
-                     "--session-id", "s-selfhost"]) == 0
-    dest = _meta_destination(_write_meta(spool_root, "s-selfhost"))
-    assert dest["endpoint"] == "https://selfhost.example"
-    seen = []
-    monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen_capture(seen, []))
-    rc = cli._cmd_session_drain(
-        None, None, config=None)
-    assert rc == 0
-    assert seen and seen[0]["url"].startswith("https://selfhost.example/")
-    assert seen[0]["headers"]["authorization"] == "Bearer SECRET_TOKEN"
+        lambda org_id=None, **kw: f"secret-{org_id}")
+
+    # Keyless destination at the built-in default host with only a top-level
+    # command and no config org: the host-agnostic secret is not resolved.
+    assert cli._resolve_destination_credential(
+        dest_default, default_api_key=None, default_api_url=None,
+        config={"org_id": None}) is None
+
+    # An explicit orgs[org] entry is org-scoped and resolves.
+    monkeypatch.setattr(
+        credential_store, "load_credential_command_config",
+        lambda: {"orgs": {ORG_A: ["cmd-a"]},
+                 "credential_command": ["cmd-default"]})
+    assert cli._resolve_destination_credential(
+        dest_default, default_api_key=None, default_api_url=None,
+        config={"org_id": None}) == f"secret-{ORG_A}"
+
+    # The top-level command resolves when the destination org is the config
+    # record's org, at the built-in default endpoint.
+    monkeypatch.setattr(
+        credential_store, "load_credential_command_config",
+        lambda: {"credential_command": ["cmd-default"]})
+    assert cli._resolve_destination_credential(
+        dest_default, default_api_key=None, default_api_url=None,
+        config={"org_id": ORG_A}) == f"secret-{ORG_A}"
 
 
 def test_inferred_org_destination_requires_matching_credential_fingerprint(monkeypatch):
