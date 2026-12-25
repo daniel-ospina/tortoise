@@ -177,10 +177,13 @@ _DECISION_PIN_ARMS: frozenset[tuple[str, str]] = frozenset({
     ("Event", "url"),
     ("Point", "id"),
     ("Point", "url"),
+    ("Point", "eventId"),
     ("Object", "id"),
     ("Object", "url"),
+    ("Object", "eventId"),
     ("Subject", "id"),
     ("Subject", "url"),
+    ("Subject", "eventId"),
     ("Source", "id"),
     ("Source", "url"),
 })

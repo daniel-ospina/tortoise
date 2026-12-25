@@ -9226,10 +9226,13 @@ def fetch_point_epistemic_state(
         _PIN_ARMS = frozenset({
             ("Point", "id"),
             ("Point", "url"),
+            ("Point", "eventId"),
             ("Object", "id"),
             ("Object", "url"),
+            ("Object", "eventId"),
             ("Subject", "id"),
             ("Subject", "url"),
+            ("Subject", "eventId"),
             ("Event", "id"),
             ("Event", "eventId"),
             ("Event", "url"),
@@ -9325,6 +9328,8 @@ def fetch_point_epistemic_state(
         if unpinned_ids:
             match = (
                 "MATCH (n:Point) WHERE n.id IN $ids "
+                "  AND coalesce(n.is_operator, false) = false AND n.op_type IS NULL "
+                "  AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
                 "OPTIONAL MATCH (n)-[:aboutSubject]->(s:Subject) "
                 # #1417: provenance hop via the point's eventId property (the
                 # provenance surface) — NOT an aboutEvent edge, which is reserved
@@ -9334,7 +9339,11 @@ def fetch_point_epistemic_state(
                 "OPTIONAL MATCH (ev:Event) WHERE ev.eventId = n.eventId "
                 "OPTIONAL MATCH (ev)-[:aboutSubject]->(es:Subject) "
                 "OPTIONAL MATCH (n)-[r:CORRECTS]->(old:Point) "
+                "  WHERE coalesce(old.is_operator, false) = false AND old.op_type IS NULL "
+                "    AND NOT old:GraphEvent "
                 "OPTIONAL MATCH (new:Point)-[r2:CORRECTS]->(n) "
+                "  WHERE coalesce(new.is_operator, false) = false AND new.op_type IS NULL "
+                "    AND NOT new:GraphEvent "
             )
             columns = (
                 "n.id, n.status, "

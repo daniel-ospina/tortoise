@@ -2726,13 +2726,79 @@ def test_neighborhood_edge_for_eventid_only_point_neighbor(sdk_factory) -> None:
             "CREATE (f)-[:related]->(p)",
             {"e": e},
         )
-        hood = entity_neighborhood_projection(sdk, "focal-neighbor")
+        proj = sdk._get_proj()
+        raw_g = proj.g
+        rec = _RecordingGraph(raw_g)
+        proj.g = rec
+        try:
+            hood = entity_neighborhood_projection(sdk, "focal-neighbor")
+        finally:
+            proj.g = raw_g
         edge_pairs = {(x["from_id"], x["to_id"], x["predicate"]) for x in hood["edges"]}
         assert any(
             x["from_id"] == "focal-neighbor" and x["to_id"] == e
             for x in hood["edges"]
         ), edge_pairs
         assert all(x["to_id"] != "collider-event" for x in hood["edges"]), edge_pairs
+        _explain_unwind_arms(raw_g, rec.calls)
+    finally:
+        sdk.close()
+
+
+def test_fetch_point_epistemic_state_pinned_and_unpinned_filter_alike(
+    sdk_factory,
+) -> None:
+    """Pinned and unpinned EP-state reads apply the same eligibility filters to
+    the Point and its CORRECTS neighbours."""
+    from tortoise.search_engine import fetch_point_epistemic_state
+
+    sdk = sdk_factory()
+    try:
+        _write(
+            sdk,
+            "CREATE (p:Point {id:'parity-p', content:'Parity', status:'live'}), "
+            "(ok:Point {id:'parity-old-ok', content:'Old Ok', status:'superseded'}), "
+            "(ge:Point:GraphEvent {id:'parity-old-ge', content:'Old GE', status:'live'}) "
+            "CREATE (p)-[:CORRECTS]->(ok), (p)-[:CORRECTS]->(ge)",
+        )
+        g = sdk._get_proj().g
+        gid = g.ro_query(
+            "MATCH (p:Point {id:'parity-p'}) RETURN id(p)"
+        ).result_set[0][0]
+        unpinned = fetch_point_epistemic_state(g, ["parity-p"])
+        pinned = fetch_point_epistemic_state(
+            g, ["parity-p"], node_pins={"parity-p": (("Point", "id"), int(gid))},
+        )
+        assert [s["id"] for s in unpinned["parity-p"]["supersedes"]] == ["parity-old-ok"]
+        assert [s["id"] for s in pinned["parity-p"]["supersedes"]] == ["parity-old-ok"]
+        assert unpinned["parity-p"]["status"] == pinned["parity-p"]["status"]
+    finally:
+        sdk.close()
+
+
+def test_visibility_fails_closed_on_stale_pin(sdk_factory) -> None:
+    """A shape-valid pin whose lookup no longer matches (gid still right) must
+    count the claim as hidden rather than reporting no hidden incident edges."""
+    from tortoise.ep_visibility import claims_with_hidden_incident_edges
+
+    sdk = sdk_factory()
+    try:
+        _write(
+            sdk,
+            "CREATE (p:Point {id:'stale-pin-p', content:'Stale', status:'live'})",
+        )
+        g = sdk._get_proj().g
+        gid = g.ro_query(
+            "MATCH (p:Point {id:'stale-pin-p'}) RETURN id(p)"
+        ).result_set[0][0]
+        assert claims_with_hidden_incident_edges(
+            g, ["stale-pin-p"], frozenset({"stale-pin-p"}),
+            node_pins={"stale-pin-p": (("Point", "id"), int(gid))},
+        ) == set()
+        assert claims_with_hidden_incident_edges(
+            g, ["stale-pin-p"], frozenset({"stale-pin-p"}),
+            node_pins={"stale-pin-p": (("Point", "id"), int(gid), "wrong-lookup")},
+        ) == {"stale-pin-p"}
     finally:
         sdk.close()
 

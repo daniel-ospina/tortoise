@@ -927,10 +927,13 @@ def _for_label(template: str, label: str) -> str:
 _PIN_ARMS: frozenset[tuple[str, str]] = frozenset({
     ("Point", "id"),
     ("Point", "url"),
+    ("Point", "eventId"),
     ("Object", "id"),
     ("Object", "url"),
+    ("Object", "eventId"),
     ("Subject", "id"),
     ("Subject", "url"),
+    ("Subject", "eventId"),
     ("Event", "id"),
     ("Event", "eventId"),
     ("Event", "url"),
@@ -1133,6 +1136,29 @@ def claims_with_hidden_incident_edges(
                 hidden.add(cid)
     else:
         unpinned_ids = ids
+
+    for (label, prop), pairs in pinned_buckets.items():
+        try:
+            _prows = _graph_ro_query(
+                graph,
+                "UNWIND $pairs AS pair "
+                f"MATCH (n:{label} {{{prop}: pair.lookup}}) "
+                "WHERE id(n) = pair.gid AND NOT n:GraphEvent "
+                "AND (pair.pid = pair.lookup OR CASE "
+                "  WHEN coalesce(n.id, '') <> '' THEN n.id "
+                "  WHEN coalesce(n.eventId, '') <> '' THEN n.eventId "
+                "  ELSE n.url END = pair.pid) "
+                "RETURN pair.pid",
+                {"pairs": pairs},
+            )
+        except Exception as e:
+            logger.debug("ep_visibility pin probe failed (%s.%s): %s", label, prop, e)
+            hidden.update(str(p["pid"]) for p in pairs)
+            continue
+        matched = {row[0] for row in _prows if row and row[0]}
+        for p in pairs:
+            if str(p["pid"]) not in matched:
+                hidden.add(str(p["pid"]))
 
     def _run_checks(
         tag: str,
