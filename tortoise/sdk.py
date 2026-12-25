@@ -75423,7 +75423,8 @@ class TortoiseSDK:
                        _release_entity_lock=None,
                        _provenance_source_url: str | None = None,
                        _provenance_source_kind: str | None = None,
-                       _notify_ep_committed: bool = False) -> dict | tuple[dict, object]:
+                       _notify_ep_committed: bool = False,
+                       _event_rejected_out: list[bool] | None = None) -> dict | tuple[dict, object]:
         """Generic entity creation. Applies to graph via projection
         (FalkorDB); SDK-created Events additionally journal EventRecorded
         via ``_emit_event`` (#2061); SDK-created Objects journal
@@ -75987,10 +75988,27 @@ class TortoiseSDK:
                         _entity_report(id_val)
 
             def _apply_entity_to_cache() -> dict | tuple[dict, object]:
+                _proj_ev_rej = [False]
                 with self._record_tenant_scope(), _live_write_scope("create_entity"):
+                    _apply_kw = {"_event_rejected": _proj_ev_rej} if label == "Event" else {}
                     apply_result = proj.apply(
-                        {**event, "_skos_inferred": inferred} if inferred else event)
-                if _notify_ep_committed:
+                        {**event, "_skos_inferred": inferred} if inferred else event,
+                        **_apply_kw,
+                    )
+                if label == "Event" and _event_rejected_out is not None and _proj_ev_rej[0]:
+                    _event_rejected_out[0] = True
+                _ce_ap_fence = _analytic_cache_apply_fence.get()
+                _ev_apply_rejected = bool(
+                    label == "Event"
+                    and (
+                        _proj_ev_rej[0]
+                        or (
+                            isinstance(_ce_ap_fence, dict)
+                            and (_ce_ap_fence.get("repair_rejected") or _ce_ap_fence.get("create_rejected"))
+                        )
+                    )
+                )
+                if _notify_ep_committed and not _ev_apply_rejected:
                     _entity_report = _ep._QUESTION_EVIDENCE_WRITER.get()
                     if _entity_report is not None and id_val:
                         _entity_report(id_val)
@@ -76021,7 +76039,7 @@ class TortoiseSDK:
                             event["aliases"] = _stored_aliases
                         else:
                             event.pop("aliases", None)
-                if label == "Event" and not _strict_pre_emitted:
+                if label == "Event" and not _strict_pre_emitted and not _ev_apply_rejected:
                     self._emit_event(
                         "EventRecorded",
                         id=event["id"], _skos_inferred=inferred,
@@ -76042,12 +76060,7 @@ class TortoiseSDK:
                         **_journal_record_payload(event),
                     )
                 canonical_id = id_val
-                _ce_ap_fence = _analytic_cache_apply_fence.get()
-                if (
-                    label == "Event"
-                    and isinstance(_ce_ap_fence, dict)
-                    and (_ce_ap_fence.get("repair_rejected") or _ce_ap_fence.get("create_rejected"))
-                ):
+                if _ev_apply_rejected:
                     entity = self._get_entity(canonical_id)
                     if _return_apply_result:
                         return entity, apply_result
@@ -81618,6 +81631,7 @@ class TortoiseSDK:
             # replay fold all carry the same spelling.
             _validate_external_ids(props.get("externalIds"), door="create_entity")
             _encode_entity_json_record_props(props)
+        _event_create_rejected = False
         if t == "subject":
             # #12047: a role Subject may DECLARE who holds it. The prop is a write
             # SHORTHAND for the sanctioned ``holdsRole`` edge (ONTOLOGY §3.6 —
@@ -82210,6 +82224,7 @@ class TortoiseSDK:
                     f"{_provenance_source_kind.__class__.__name__}")
             _defer_applies_ce = _deferred_graph_cache_applies.get()
             if _strict_durable_write_mode.get() and _scope_denial is None and (_about_writes or _defer_applies_ce is not None):
+                _ce_ev_rej = [False]
                 node, _apply_event_cache = self._create_entity(
                     "Event", eid, {
                         "eventId": eid, "name": name, "eventKind": eventKind,
@@ -82220,47 +82235,53 @@ class TortoiseSDK:
                     _provenance_source_url=_provenance_source_url,
                     _provenance_source_kind=_provenance_source_kind,
                     _notify_ep_committed=True,
+                    _event_rejected_out=_ce_ev_rej,
                 )
-                _entity_report = _ep._QUESTION_EVIDENCE_WRITER.get()
-                if _entity_report is not None and eid:
-                    _entity_report(eid)
-                for _rel_or_link, _val in _about_writes:
-                    if not isinstance(_rel_or_link, dict) and isinstance(_val, str):
-                        _tlabel = _REL_LABELS.get(_rel_or_link)
-                        _edge_tgts = [
-                            _t for _t in proj._resolve_entity(
-                                _val, by_id=True, by_eventId=True, by_url=True)
-                            if _tlabel is None or _t["label"] == _tlabel
-                        ]
-                        if not _edge_tgts and _tlabel is not None and (
-                            self._has_unprojected_jsonl_writes()
-                            or self._pg_record_scope() is not None
-                        ):
+
+                def _emit_about_direct_edges(_eid=eid, _aw=tuple(_about_writes)) -> None:
+                    for _rel_or_link, _val in _aw:
+                        if not isinstance(_rel_or_link, dict) and isinstance(_val, str):
+                            _tlabel = _REL_LABELS.get(_rel_or_link)
                             _edge_tgts = [
-                                _t for _t in self._resolve_entity_in_record(_val)
-                                if _t["label"] == _tlabel
+                                _t for _t in proj._resolve_entity(
+                                    _val, by_id=True, by_eventId=True, by_url=True)
+                                if _tlabel is None or _t["label"] == _tlabel
                             ]
-                        for _t in _edge_tgts:
-                            _edge_ws: list = []
-                            _edge_rs: list = []
-                            _edge_ok = self._emit_event(
-                                "DirectEdgeCreated",
-                                id=f"{eid}->{_t['value']}:{_rel_or_link}",
-                                src=eid,
-                                tgt=_t["value"],
-                                edge_type=_rel_or_link,
-                                source_label="Event",
-                                target_label=_t["label"],
-                                write_sink=_edge_ws,
-                                record_sink=_edge_rs,
-                            )
-                            self._verify_strict_durable_outcome(
-                                f"about_edge:{_rel_or_link}",
-                                f"{eid}->{_t['value']}",
-                                _edge_ws,
-                                _edge_rs,
-                                emitted=_edge_ok,
-                            )
+                            if not _edge_tgts and _tlabel is not None and (
+                                self._has_unprojected_jsonl_writes()
+                                or self._pg_record_scope() is not None
+                            ):
+                                _edge_tgts = [
+                                    _t for _t in self._resolve_entity_in_record(_val)
+                                    if _t["label"] == _tlabel
+                                ]
+                            for _t in _edge_tgts:
+                                _edge_ws: list = []
+                                _edge_rs: list = []
+                                _edge_ok = self._emit_event(
+                                    "DirectEdgeCreated",
+                                    id=f"{_eid}->{_t['value']}:{_rel_or_link}",
+                                    src=_eid,
+                                    tgt=_t["value"],
+                                    edge_type=_rel_or_link,
+                                    source_label="Event",
+                                    target_label=_t["label"],
+                                    write_sink=_edge_ws,
+                                    record_sink=_edge_rs,
+                                )
+                                self._verify_strict_durable_outcome(
+                                    f"about_edge:{_rel_or_link}",
+                                    f"{_eid}->{_t['value']}",
+                                    _edge_ws,
+                                    _edge_rs,
+                                    emitted=_edge_ok,
+                                )
+
+                if _defer_applies_ce is not None:
+                    _entity_report = _ep._QUESTION_EVIDENCE_WRITER.get()
+                    if _entity_report is not None and eid:
+                        _entity_report(eid)
+                    _emit_about_direct_edges()
 
                 _ce_live_fence = _analytic_cache_apply_fence.get()
                 _ce_fence_snap = (
@@ -82268,6 +82289,8 @@ class TortoiseSDK:
                     if isinstance(_ce_live_fence, dict)
                     else None
                 )
+
+                _ev_rejected_box = [False]
 
                 def _apply_create_to_cache(
                     _eid=eid,
@@ -82282,6 +82305,9 @@ class TortoiseSDK:
                     _al=tuple(about_links),
                     _cf=_ce_fence_snap,
                     _lf=_ce_live_fence,
+                    _ev_rej=_ce_ev_rej,
+                    _rej_box=_ev_rejected_box,
+                    _was_deferred=(_defer_applies_ce is not None),
                 ):
                     with reading_event_lock_for(_eid):
                         _is_fenced_ev = isinstance(_cf, dict) and _cf.get("event_id") in ("", _eid)
@@ -82305,6 +82331,95 @@ class TortoiseSDK:
                                     or _effective_event_source_revision(_pg_pre) > _f_rev_c
                                 ):
                                     return _pg_pre
+                        _emitted_de_entries: list[tuple[Any, str, dict]] = []
+                        _already_de_rb: set[str] = set()
+                        _ro_rejected = False
+                        if not _was_deferred:
+                            if not (_is_fenced_ev and (_cf.get("allow_same_id_repair") or _cf.get("exclusive_create"))):
+                                _ro_ev_r = proj.g.ro_query(
+                                    "MATCH (e:Event) WHERE e.id = $eid OR e.eventId = $eid "
+                                    "RETURN properties(e) LIMIT 1",
+                                    params={"eid": _eid},
+                                ).result_set
+                                _ro_props = (
+                                    dict(_ro_ev_r[0][0])
+                                    if _ro_ev_r and _ro_ev_r[0] and isinstance(_ro_ev_r[0][0], dict)
+                                    else None
+                                )
+                                if _ro_props is not None:
+                                    _m_keys = (
+                                        "observedAt", "lastVerifiedObservedAt", "retractedObservedAt",
+                                        "sourceRevision", "lastVerifiedSourceRevision",
+                                        "snapshotRunId", "retractedByRunId",
+                                    )
+                                    if (
+                                        _ro_props.get("snapshotCoordinate")
+                                        or props.get("snapshotCoordinate")
+                                        or any(k in _ro_props or k in props for k in _m_keys)
+                                    ):
+                                        from .connectors.analytic_base import (
+                                            _effective_event_source_revision,
+                                        )
+                                        from .live import is_terminal_status
+
+                                        _ro_cur_eff = _effective_event_source_revision(_ro_props)
+                                        _ro_in_eff = _effective_event_source_revision(props)
+                                        _ro_cur_term = bool(
+                                            is_terminal_status(
+                                                _ro_props.get("status"),
+                                                bool(_ro_props.get("outdated")),
+                                                is_closed=_ro_props.get("isClosed"),
+                                                stage_slot=_ro_props.get("pipelineSlot"),
+                                            )
+                                            or is_terminal_status(
+                                                _ro_props.get("eventStatus"),
+                                                False,
+                                                is_closed=_ro_props.get("isClosed"),
+                                                stage_slot=_ro_props.get("pipelineSlot"),
+                                            )
+                                            or _ro_props.get("supersededBy")
+                                        )
+                                        _ro_in_term = bool(
+                                            is_terminal_status(
+                                                props.get("status"),
+                                                bool(props.get("outdated")),
+                                                is_closed=props.get("isClosed"),
+                                                stage_slot=props.get("pipelineSlot"),
+                                            )
+                                            or is_terminal_status(
+                                                props.get("eventStatus"),
+                                                False,
+                                                is_closed=props.get("isClosed"),
+                                                stage_slot=props.get("pipelineSlot"),
+                                            )
+                                            or props.get("supersededBy")
+                                        )
+                                        if (_ro_cur_term and not _ro_in_term) or (_ro_cur_eff > 0 and _ro_in_eff < _ro_cur_eff):
+                                            _ro_rejected = True
+                            if not _ro_rejected:
+                                from . import live_write as _lw_de
+
+                                _prev_de_obs = _lw_de._JOURNAL_APPEND_OBSERVER.get()
+                                _prev_de_rb = _lw_de._JOURNAL_ROLLED_BACK_OBSERVER.get()
+
+                                def _track_de_append(_seq, _ev, _po=_prev_de_obs):
+                                    if _ev.get("type") == "DirectEdgeCreated" and _ev.get("event_id"):
+                                        _emitted_de_entries.append((_seq, str(_ev["event_id"]), dict(_ev)))
+                                    if _po is not None:
+                                        _po(_seq, _ev)
+
+                                def _track_de_rb(_rb_id: str, _pr=_prev_de_rb) -> None:
+                                    _already_de_rb.add(_rb_id)
+                                    if _pr is not None:
+                                        _pr(_rb_id)
+
+                                _de_obs_tok = _lw_de._JOURNAL_APPEND_OBSERVER.set(_track_de_append)
+                                _de_rb_tok = _lw_de._JOURNAL_ROLLED_BACK_OBSERVER.set(_track_de_rb)
+                                try:
+                                    _emit_about_direct_edges(_eid, _aw)
+                                finally:
+                                    _lw_de._JOURNAL_APPEND_OBSERVER.reset(_de_obs_tok)
+                                    _lw_de._JOURNAL_ROLLED_BACK_OBSERVER.reset(_de_rb_tok)
                         _ce_tok = None
                         _active_ce_fence = None
                         if _is_fenced_ev and (_cf.get("allow_same_id_repair") or _cf.get("exclusive_create")):
@@ -82333,9 +82448,17 @@ class TortoiseSDK:
                                     _lf["resolved_event_id"] = str(_active_ce_fence["resolved_event_id"])
                             if _ce_tok is not None:
                                 _analytic_cache_apply_fence.reset(_ce_tok)
-                        if _active_ce_fence is not None and (
-                            _active_ce_fence.get("repair_rejected") or _active_ce_fence.get("create_rejected")
+                        if _ev_rej[0] or (
+                            _active_ce_fence is not None
+                            and (_active_ce_fence.get("repair_rejected") or _active_ce_fence.get("create_rejected"))
                         ):
+                            _rej_box[0] = True
+                            if _emitted_de_entries:
+                                self._rollback_journal_entries_strict(
+                                    _emitted_de_entries,
+                                    RuntimeError("event_apply_rejected"),
+                                    already_rolled_back=_already_de_rb,
+                                )
                             return _applied_node if isinstance(_applied_node, dict) else {}
                         if _has_f_rev_c:
                             _pg_avail_post, _pg_post = self._pg_event_row_for_cache_apply(_eid)
@@ -82352,6 +82475,12 @@ class TortoiseSDK:
                                     return _reconciled_node
                                 if isinstance(_reconciled_node, dict):
                                     _applied_node = _reconciled_node
+                        if not _was_deferred and _ro_rejected:
+                            _emit_about_direct_edges(_eid, _aw)
+                        if not _was_deferred:
+                            _entity_report_sync = _ep._QUESTION_EVIDENCE_WRITER.get()
+                            if _entity_report_sync is not None and _eid:
+                                _entity_report_sync(_eid)
                         for _rel_or_link, _val in _aw:
                             if isinstance(_rel_or_link, dict):
                                 proj.wire_about_link(_eid, _rel_or_link, _val)
@@ -82390,7 +82519,9 @@ class TortoiseSDK:
                     _defer_applies_ce.append(_apply_create_to_cache)
                 else:
                     node = _apply_create_to_cache()
+                    _event_create_rejected = bool(_ev_rejected_box[0])
             else:
+                _else_ev_rej = [False]
                 node = self._create_entity("Event", eid, {
                     "eventId": eid, "name": name, "eventKind": eventKind,
                     "eventStatus": "pending", **props}, "EventRecorded",
@@ -82398,14 +82529,21 @@ class TortoiseSDK:
                     _journal_extra={"aboutLinks": about_links} if about_links else None,
                     _provenance_source_url=_provenance_source_url,
                     _provenance_source_kind=_provenance_source_kind,
-                    _notify_ep_committed=True)
-                _entity_report = _ep._QUESTION_EVIDENCE_WRITER.get()
-                if _entity_report is not None and eid:
-                    _entity_report(eid)
+                    _notify_ep_committed=True,
+                    _event_rejected_out=_else_ev_rej)
                 _else_fence = _analytic_cache_apply_fence.get()
-                _else_repair_rejected = isinstance(_else_fence, dict) and bool(
-                    _else_fence.get("repair_rejected") or _else_fence.get("create_rejected")
+                _else_repair_rejected = bool(
+                    _else_ev_rej[0]
+                    or (
+                        isinstance(_else_fence, dict)
+                        and (_else_fence.get("repair_rejected") or _else_fence.get("create_rejected"))
+                    )
                 )
+                _event_create_rejected = _else_repair_rejected
+                if not _else_repair_rejected:
+                    _entity_report = _ep._QUESTION_EVIDENCE_WRITER.get()
+                    if _entity_report is not None and eid:
+                        _entity_report(eid)
                 if _scope_denial is None and not _else_repair_rejected:
                     for _rel_or_link, _val in _about_writes:
                         if isinstance(_rel_or_link, dict):
@@ -82502,7 +82640,11 @@ class TortoiseSDK:
         # comment must NOT read as a replay-safety guarantee for the document
         # edge, because there is none yet.
         _entity_report = _ep._QUESTION_EVIDENCE_WRITER.get()
-        if _entity_report is not None and (_identity or {}).get("outcome") != "resolved":
+        if (
+            _entity_report is not None
+            and not _event_create_rejected
+            and (_identity or {}).get("outcome") != "resolved"
+        ):
             _created_eid = node.get("id") or node.get("eventId")
             if isinstance(_created_eid, str) and _created_eid:
                 _entity_report(_created_eid)
@@ -82600,7 +82742,7 @@ class TortoiseSDK:
         # attached. A `provenance` block is present exactly when the caller
         # supplied one, so "no provenance" and "provenance that failed" are
         # never the same shape.
-        _provenance = self._wire_inline_source(node, t, _source_spec)
+        _provenance = None if _event_create_rejected else self._wire_inline_source(node, t, _source_spec)
         # ⛔ SILENCE IS EARNED BY A LINK, NOT BY A SPEC (#15163 review F7). This
         # used to read `{} if _source_spec or _source_gap` — suppressing the
         # advisory whenever the caller had PASSED a source, before anything was
@@ -84924,6 +85066,10 @@ class TortoiseSDK:
                 rolled_back = _lw._rollback_uncommitted_journal_event(ev_log, jid)
                 if rolled_back is False:
                     rollback_errors.append(f"not_found:{jid}")
+                else:
+                    _rb_obs = _lw._JOURNAL_ROLLED_BACK_OBSERVER.get()
+                    if _rb_obs is not None:
+                        _rb_obs(jid)
             except Exception as _rb_exc:
                 rollback_errors.append(f"{jid}:{_rb_exc}")
         if rollback_errors:

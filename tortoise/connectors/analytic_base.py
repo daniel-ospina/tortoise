@@ -185,7 +185,7 @@ class StaleSourceRevisionError(RuntimeError):
     """A fenced analytic write was refused because a newer source revision exists."""
 
 
-_RUN_SR_SUFFIX_RE = re.compile(r"\|sr=([1-9][0-9]*)$")
+_RUN_SR_SUFFIX_RE = re.compile(r"\|sr=([1-9][0-9]*)\Z")
 
 
 def _positive_exact_int(value: Any) -> int:
@@ -330,6 +330,170 @@ def _cypher_event_not_terminal(alias: str) -> str:
         f"{alias}.eventStatus <> '{s}'" for s in sorted(TERMINAL_EXCLUDED_STATUSES)
     )
     return f"({_terminal_excluded(f'{alias}.status')} AND ({alias}.eventStatus IS NULL OR ({ev_st_chain})))"
+
+
+def _build_atomic_event_monotonic_cypher(
+    alias: str,
+    props_map: Mapping[str, Any],
+    *,
+    is_replay: bool,
+    allow_zero_in_eff_stale: bool,
+) -> tuple[str, list[str], dict[str, Any]]:
+    """Build single-statement atomic monotonicity WITH/SET clauses and params for an Event node."""
+    from tortoise.live import TERMINAL_EXCLUDED_STATUSES, is_terminal_status
+
+    obs_keys = ("observedAt", "lastVerifiedObservedAt", "retractedObservedAt")
+    rev_keys = ("sourceRevision", "lastVerifiedSourceRevision")
+    run_keys = ("snapshotRunId", "retractedByRunId")
+    in_eff = _effective_event_source_revision(props_map)
+    in_term = bool(
+        is_terminal_status(
+            props_map.get("status"),
+            bool(props_map.get("outdated")),
+            is_closed=props_map.get("isClosed"),
+            stage_slot=props_map.get("pipelineSlot"),
+        )
+        or is_terminal_status(
+            props_map.get("eventStatus"),
+            False,
+            is_closed=props_map.get("isClosed"),
+            stage_slot=props_map.get("pipelineSlot"),
+        )
+        or props_map.get("supersededBy")
+    )
+    in_status_term = bool(
+        "status" in props_map
+        and is_terminal_status(props_map.get("status"), False, is_closed=None, stage_slot=None)
+    )
+    in_ev_status_term = bool(
+        "eventStatus" in props_map
+        and is_terminal_status(props_map.get("eventStatus"), False, is_closed=None, stage_slot=None)
+    )
+    has_mono_key = any(k in props_map for k in (*obs_keys, *rev_keys, *run_keys))
+    in_has_analytic = bool(props_map.get("snapshotCoordinate") or has_mono_key)
+
+    ev_st_chain = " AND ".join(
+        f"{alias}.eventStatus <> '{s}'" for s in sorted(TERMINAL_EXCLUDED_STATUSES)
+    )
+    cur_is_analytic = (
+        f"({alias}.snapshotCoordinate IS NOT NULL "
+        + " ".join(f"OR {alias}.{k} IS NOT NULL" for k in (*obs_keys, *rev_keys, *run_keys))
+        + " OR $__in_has_analytic)"
+    )
+    cur_term_expr = (
+        f"((NOT ({_cypher_event_not_terminal(alias)})) OR coalesce({alias}.supersededBy, '') <> '')"
+    )
+    cur_ev_st_term_expr = f"({alias}.eventStatus IS NOT NULL AND NOT ({ev_st_chain}))"
+    cur_eff_expr = _cypher_effective_event_source_revision(alias)
+    stale_expr = (
+        "(_cur_eff > 0 AND $__in_eff < _cur_eff)"
+        if allow_zero_in_eff_stale
+        else "(_cur_eff > 0 AND $__in_eff > 0 AND $__in_eff < _cur_eff)"
+    )
+    with_clause = (
+        f"WITH {alias}, "
+        f"({cur_is_analytic}) AS _is_analytic, "
+        f"({cur_term_expr}) AS _cur_term, "
+        f"({cur_ev_st_term_expr}) AS _cur_ev_status_term, "
+        f"({cur_eff_expr}) AS _cur_eff "
+        f"WITH {alias}, _cur_term, _cur_ev_status_term, "
+        "(_is_analytic AND ($__is_replay OR $__has_mono_key OR _cur_eff > 0 OR $__in_eff > 0)) AS _guard_active, "
+        f"({stale_expr}) AS _stale_rev "
+        f"WITH {alias}, _cur_term, _cur_ev_status_term, _guard_active, "
+        "((NOT _guard_active) OR ((NOT (_cur_term AND NOT $__in_term)) AND NOT _stale_rev)) AS _allow_full "
+    )
+
+    params: dict[str, Any] = {
+        "__is_replay": bool(is_replay),
+        "__has_mono_key": has_mono_key,
+        "__in_has_analytic": in_has_analytic,
+        "__in_eff": in_eff,
+        "__in_term": in_term,
+        "__in_status_term": in_status_term,
+        "__in_ev_status_term": in_ev_status_term,
+    }
+    plain_props: dict[str, Any] = {}
+    set_clauses: list[str] = []
+
+    for k, v in props_map.items():
+        if k in obs_keys:
+            pk = f"__m_obs_{k}"
+            if v is None:
+                set_clauses.append(
+                    f"{alias}.{k} = CASE WHEN NOT _guard_active THEN NULL ELSE {alias}.{k} END"
+                )
+            else:
+                params[pk] = v
+                in_us = _iso_utc_us(v)
+                if in_us is None:
+                    set_clauses.append(
+                        f"{alias}.{k} = CASE WHEN NOT _guard_active OR {alias}.{k} IS NULL "
+                        f"THEN ${pk} ELSE {alias}.{k} END"
+                    )
+                else:
+                    pk_us = f"__m_obs_us_{k}"
+                    params[pk_us] = in_us
+                    ex_us_expr = _cypher_iso_utc_us_expr(f"{alias}.{k}")
+                    set_clauses.append(
+                        f"{alias}.{k} = CASE WHEN NOT _guard_active OR {alias}.{k} IS NULL "
+                        f"OR ({ex_us_expr}) IS NULL OR ${pk_us} > ({ex_us_expr}) "
+                        f"THEN ${pk} ELSE {alias}.{k} END"
+                    )
+        elif k in rev_keys:
+            pk = f"__m_rev_{k}"
+            params[pk] = v
+            ex_int_expr = _cypher_pos_int_expr(f"{alias}.{k}")
+            if isinstance(v, int) and not isinstance(v, bool) and v > 0:
+                set_clauses.append(
+                    f"{alias}.{k} = CASE WHEN _allow_full AND ((NOT _guard_active) "
+                    f"OR ({ex_int_expr}) = 0 OR ${pk} > ({ex_int_expr})) "
+                    f"THEN ${pk} ELSE {alias}.{k} END"
+                )
+            else:
+                set_clauses.append(
+                    f"{alias}.{k} = CASE WHEN _allow_full AND ((NOT _guard_active) "
+                    f"OR ({ex_int_expr}) = 0) THEN ${pk} ELSE {alias}.{k} END"
+                )
+        elif k in run_keys:
+            pk = f"__m_run_{k}"
+            pk_sr = f"__m_run_sr_{k}"
+            params[pk] = v
+            params[pk_sr] = _parse_run_source_revision(v)
+            ex_sr_expr = _cypher_run_sr_expr(f"{alias}.{k}")
+            set_clauses.append(
+                f"{alias}.{k} = CASE WHEN _allow_full AND ((NOT _guard_active) "
+                f"OR NOT (({ex_sr_expr}) > 0 AND ${pk_sr} < ({ex_sr_expr}))) "
+                f"THEN ${pk} ELSE {alias}.{k} END"
+            )
+        elif k == "status":
+            params["__in_status"] = v
+            set_clauses.append(
+                f"{alias}.status = CASE WHEN _allow_full AND ((NOT _guard_active) "
+                f"OR (NOT _cur_term) OR $__in_status_term) THEN $__in_status ELSE {alias}.status END"
+            )
+        elif k == "eventStatus":
+            params["__in_ev_status"] = v
+            set_clauses.append(
+                f"{alias}.eventStatus = CASE WHEN _allow_full AND ((NOT _guard_active) "
+                f"OR (NOT _cur_ev_status_term) OR $__in_ev_status_term) "
+                f"THEN $__in_ev_status ELSE {alias}.eventStatus END"
+            )
+        else:
+            plain_props[k] = v
+
+    if plain_props:
+        for idx, (k, v) in enumerate(plain_props.items()):
+            pk = f"__m_p_{idx}"
+            params[pk] = v
+            safe_k = (
+                k
+                if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k)
+                else f"`{k.replace('`', '``')}`"
+            )
+            set_clauses.append(
+                f"{alias}.{safe_k} = CASE WHEN _allow_full THEN ${pk} ELSE {alias}.{safe_k} END"
+            )
+    return with_clause, set_clauses, params
 
 
 def _cypher_iso_utc_us_expr(prop: str) -> str:

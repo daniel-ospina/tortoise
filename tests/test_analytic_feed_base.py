@@ -12174,6 +12174,344 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                     assert "r18_src_old" in sorted(
                         r[0] for r in proj_g.ro_query("MATCH (s:Source)-[:references]->(e:Event {id:'r18_prov_ev'}) RETURN s.id").result_set
                     )
+
+                # ── R19: R18 Code P1 #1..#5, R18 Test #1 & #2, and Wave A R33 Code P2 #4 (\Z) ──
+                from tortoise.connectors.analytic_base import (
+                    _parse_run_source_revision as _parse_sr_r19,
+                )
+
+                # R19-0: \Z parity (trailing newline rejected).
+                assert _parse_sr_r19("r|sr=9\n") == 0
+                assert _parse_sr_r19("r|sr=9") == 9
+                assert _parse_sr_r19("r|sr=09") == 0
+                assert _parse_sr_r19("r|sr=9٢") == 0
+
+                # R19-1 (R18 Test #2): multi-log replay_all suppresses stale aboutLinks on rejected EventRecorded.
+                _r19_ab_dir = tmp_path / "r19_ab_logs"
+                _r19_ab_dir.mkdir(exist_ok=True)
+                _r19_ab_log = EventLog(_r19_ab_dir / "events.jsonl")
+                for _ar in _r18_ab_recs:
+                    _r19_ab_log.append(_ar)
+                _reb_r19_all = sdk_factory()
+                try:
+                    _reb_r19_all._get_proj().rebuild_all(str(_r19_ab_dir), confirm_destructive=True)
+                    assert sorted(
+                        r[0] for r in _reb_r19_all._get_proj().g.ro_query("MATCH (e:Event {id:'r18_ab_ev'})-[:aboutObject]->(o:Object) RETURN o.id").result_set
+                    ) == ["r18_ind_new"]
+                finally:
+                    _reb_r19_all.close()
+
+                # R19-2 (R18 Test #1): successful same-ID repair uses ONE guarded Event write and persists base, extra, and mono props;
+                # also accepts same-revision repair when peer is retracted with supersededBy == repair_eid.
+                with mock.patch.object(rw, "record_dsn", return_value=None), mock.patch.object(sdk, "_pg_record_scope", return_value=None):
+                    _r19_rep = _make_reading(
+                        conn["id"], metric_key="m_r19_rep", indicator_slug="m_r19_rep",
+                        value_props=quantity_props(20, unit="people", quantity_exponent=0),
+                        payload_hash="hr19_1", logical_source_key="synthetic_feed:r8_sdk",
+                    )
+                    _r19_rep_id = _r19_rep.snapshot_key.event_id(6)
+                    _r19_coord = _r19_rep.snapshot_key.coordinate()
+                    _r19_old_id = _r19_rep.snapshot_key.event_id(5)
+                    orig_gq(
+                        "CREATE (po:Event {id:$oid, eventId:$oid, snapshotCoordinate:$c, status:'retracted', supersededBy:$eid, sourceRevision:6, lastVerifiedSourceRevision:6}), "
+                        "(pe:Event {id:$eid, eventId:$eid, snapshotCoordinate:$c, status:'live', sourceRevision:5, payloadHash:'hr19_1', observedAt:'2026-12-20T10:00:00Z', snapshotRunId:'r19|sr=5'})",
+                        params={"oid": _r19_old_id, "eid": _r19_rep_id, "c": _r19_coord},
+                    )
+                    _r19_writes: list[str] = []
+
+                    def _spy_r19_rep(cypher, *a, **kw):
+                        _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                        if (
+                            isinstance(_pa, dict)
+                            and _pa.get("eid") == _r19_rep_id
+                            and "SET " in cypher
+                            and "(e:Event {id: $eid})" in cypher
+                        ):
+                            _r19_writes.append(cypher)
+                        return orig_gq(cypher, *a, **kw)
+
+                    with mock.patch.object(raw_g, "query", side_effect=_spy_r19_rep):
+                        sdk._fenced_create_event(
+                            "r19 repair ok", "measurement", _server_id=_r19_rep_id,
+                            fencing_coordinate=_r19_coord, fencing_revision=6,
+                            allow_same_id_repair=True,
+                            snapshotCoordinate=_r19_coord, sourceRevision=6, snapshotRunId="r19|sr=6",
+                            payloadHash="hr19_1", definitionVersion="v1", admissionScope="org:default",
+                            revision=6, startedAt="2026-12-20T09:00:00Z", observedAt="2026-12-20T11:00:00Z",
+                            note="r19_extra_ok", quantityMinor=20, quantityExponent=0, unit="people",
+                        )
+                    assert len(_r19_writes) == 1
+                    _r19_rep_p = dict(proj_g.ro_query("MATCH (e:Event {id:$eid}) RETURN properties(e)", params={"eid": _r19_rep_id}).result_set[0][0])
+                    assert _r19_rep_p["startedAt"] == "2026-12-20T09:00:00Z"
+                    assert _r19_rep_p["note"] == "r19_extra_ok"
+                    assert _r19_rep_p["sourceRevision"] == 6
+                    assert _r19_rep_p["observedAt"] == "2026-12-20T11:00:00Z"
+                    assert _r19_rep_p["snapshotRunId"] == "r19|sr=6"
+
+                    # R19-3 (R18 Code P1 #1): target disappears + concurrent rev-7 -> rev-6 repair rejected with ZERO Event created & journal rolled back.
+                    _r19_dis = _make_reading(
+                        conn["id"], metric_key="m_r19_dis", indicator_slug="m_r19_dis",
+                        value_props=quantity_props(21, unit="people", quantity_exponent=0),
+                        payload_hash="hr19_dis", logical_source_key="synthetic_feed:r8_sdk",
+                    )
+                    _r19_dis_id = _r19_dis.snapshot_key.event_id(6)
+                    _r19_dis_coord = _r19_dis.snapshot_key.coordinate()
+                    orig_gq(
+                        "CREATE (e5:Event {id:$eid, eventId:$eid, snapshotCoordinate:$c, status:'live', sourceRevision:5, payloadHash:'hr19_dis'})",
+                        params={"eid": _r19_dis_id, "c": _r19_dis_coord},
+                    )
+                    _r19_dis_box = {"done": False}
+
+                    def _inj_r19_dis(cypher, *a, **kw):
+                        _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                        if (
+                            not _r19_dis_box["done"]
+                            and isinstance(_pa, dict)
+                            and _pa.get("eid") == _r19_dis_id
+                            and "conflict_cnt = 0" in cypher
+                            and "MATCH (e:Event {id: $eid})" in cypher
+                        ):
+                            _r19_dis_box["done"] = True
+                            orig_gq("MATCH (e:Event {id:$eid}) DETACH DELETE e", params={"eid": _r19_dis_id})
+                            orig_gq(
+                                "CREATE (e7:Event {id:$oid, eventId:$oid, snapshotCoordinate:$c, status:'live', sourceRevision:7, lastVerifiedSourceRevision:7})",
+                                params={"oid": _r19_dis.snapshot_key.event_id(7), "c": _r19_dis_coord},
+                            )
+                        return orig_gq(cypher, *a, **kw)
+
+                    _j_r19_dis = (events_dir / "events.jsonl").read_text(encoding="utf-8").count("FencedWriteAborted")
+                    with mock.patch.object(raw_g, "query", side_effect=_inj_r19_dis), pytest.raises(StaleSourceRevisionError, match="stale_graph_fenced_repair"):
+                        sdk._fenced_create_event(
+                            "r19 dis", "measurement", _server_id=_r19_dis_id,
+                            fencing_coordinate=_r19_dis_coord, fencing_revision=6,
+                            allow_same_id_repair=True,
+                            snapshotCoordinate=_r19_dis_coord, sourceRevision=6, snapshotRunId="r19d|sr=6",
+                            payloadHash="hr19_dis", definitionVersion="v1", admissionScope="org:default",
+                            revision=6, observedAt="2026-12-20T12:00:00Z", note="must_not_exist",
+                            quantityMinor=21, quantityExponent=0, unit="people",
+                        )
+                    assert _r19_dis_box["done"] is True
+                    assert proj_g.ro_query("MATCH (e:Event {id:$eid}) RETURN count(e)", params={"eid": _r19_dis_id}).result_set[0][0] == 0
+                    assert (events_dir / "events.jsonl").read_text(encoding="utf-8").count("FencedWriteAborted") >= _j_r19_dis + 1
+
+                    # R19-4 (R18 Code P1 #2): target exists at rev 5 + concurrent rev-7 successor injected immediately before rev-6 repair MATCH.
+                    _r19_suc = _make_reading(
+                        conn["id"], metric_key="m_r19_suc", indicator_slug="m_r19_suc",
+                        value_props=quantity_props(22, unit="people", quantity_exponent=0),
+                        payload_hash="hr19_suc", logical_source_key="synthetic_feed:r8_sdk",
+                    )
+                    _r19_suc_id = _r19_suc.snapshot_key.event_id(6)
+                    _r19_suc_coord = _r19_suc.snapshot_key.coordinate()
+                    orig_gq(
+                        "CREATE (e5:Event {id:$eid, eventId:$eid, snapshotCoordinate:$c, status:'live', sourceRevision:5, payloadHash:'hr19_suc', note:'orig_r5'})",
+                        params={"eid": _r19_suc_id, "c": _r19_suc_coord},
+                    )
+                    _r19_suc_box = {"done": False}
+
+                    def _inj_r19_succ(cypher, *a, **kw):
+                        _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                        if (
+                            not _r19_suc_box["done"]
+                            and isinstance(_pa, dict)
+                            and _pa.get("eid") == _r19_suc_id
+                            and "conflict_cnt = 0" in cypher
+                            and "MATCH (e:Event {id: $eid})" in cypher
+                        ):
+                            _r19_suc_box["done"] = True
+                            orig_gq(
+                                "CREATE (e7:Event {id:$s7, eventId:$s7, snapshotCoordinate:$c, status:'live', sourceRevision:7})",
+                                params={"s7": _r19_suc.snapshot_key.event_id(7), "c": _r19_suc_coord},
+                            )
+                        return orig_gq(cypher, *a, **kw)
+
+                    _j_r19_suc = (events_dir / "events.jsonl").read_text(encoding="utf-8").count("FencedWriteAborted")
+                    with mock.patch.object(raw_g, "query", side_effect=_inj_r19_succ), pytest.raises(StaleSourceRevisionError, match="stale_graph_fenced_repair"):
+                        sdk._fenced_create_event(
+                            "r19 suc", "measurement", _server_id=_r19_suc_id,
+                            fencing_coordinate=_r19_suc_coord, fencing_revision=6,
+                            allow_same_id_repair=True,
+                            snapshotCoordinate=_r19_suc_coord, sourceRevision=6, snapshotRunId="r19s|sr=6",
+                            payloadHash="hr19_suc", definitionVersion="v1", admissionScope="org:default",
+                            revision=6, observedAt="2026-12-20T12:00:00Z", note="bad_r6",
+                            quantityMinor=22, quantityExponent=0, unit="people",
+                        )
+                    assert _r19_suc_box["done"] is True
+                    _r19_suc_p = dict(proj_g.ro_query("MATCH (e:Event {id:$eid}) RETURN properties(e)", params={"eid": _r19_suc_id}).result_set[0][0])
+                    assert _r19_suc_p["sourceRevision"] == 5 and _r19_suc_p["note"] == "orig_r5"
+                    assert (events_dir / "events.jsonl").read_text(encoding="utf-8").count("FencedWriteAborted") >= _j_r19_suc + 1
+
+                    # R19-5 (R18 Code P1 #3): rejected EventRecorded suppresses SDK-level aboutObject edges & DirectEdgeCreated in BOTH branches.
+                    from tortoise.connectors.analytic_base import (
+                        ReadingSpec,
+                        project_indicator_reading,
+                    )
+
+                    _r19_sdk_ev = "r19_sdk_rej_ev"
+                    _r19_sdk_ind = "r19_sdk_rej_ind"
+                    orig_gq(
+                        "CREATE (i19:Object {id:$iid, name:'R19 Rej Ind', objectKind:'indicator', slug:'r19-rej-ind'}), "
+                        "(e19:Event {id:$eid, eventId:$eid, snapshotCoordinate:'coord:r19:sdk', sourceRevision:9, status:'live'})",
+                        params={"iid": _r19_sdk_ind, "eid": _r19_sdk_ev},
+                    )
+                    _de_before_1 = (events_dir / "events.jsonl").read_text(encoding="utf-8").count('"DirectEdgeCreated"')
+                    _tok_sd_1 = _sdk_mod_r18._strict_durable_write_mode.set(True)
+                    try:
+                        sdk._create_event(
+                            "r19 strict rej", "measurement", _server_id=_r19_sdk_ev,
+                            aboutObject=_r19_sdk_ind, snapshotCoordinate="coord:r19:sdk",
+                            sourceRevision=2, status="live",
+                        )
+                    finally:
+                        _sdk_mod_r18._strict_durable_write_mode.reset(_tok_sd_1)
+                    assert proj_g.ro_query("MATCH (e:Event {id:$eid})-[:aboutObject]->() RETURN count(*)", params={"eid": _r19_sdk_ev}).result_set[0][0] == 0
+                    assert (events_dir / "events.jsonl").read_text(encoding="utf-8").count('"DirectEdgeCreated"') == _de_before_1
+
+                    _tok_sd_0 = _sdk_mod_r18._strict_durable_write_mode.set(False)
+                    try:
+                        sdk._create_event(
+                            "r19 plain rej", "measurement", _server_id=_r19_sdk_ev,
+                            aboutObject=_r19_sdk_ind, snapshotCoordinate="coord:r19:sdk",
+                            sourceRevision=2, status="live",
+                        )
+                    finally:
+                        _sdk_mod_r18._strict_durable_write_mode.reset(_tok_sd_0)
+                    assert proj_g.ro_query("MATCH (e:Event {id:$eid})-[:aboutObject]->() RETURN count(*)", params={"eid": _r19_sdk_ev}).result_set[0][0] == 0
+                    assert (events_dir / "events.jsonl").read_text(encoding="utf-8").count('"DirectEdgeCreated"') == _de_before_1
+
+                    # Also exercise project_indicator_reading directly under strict mode.
+                    _r19_pir_ev = "r19_pir_rej_ev"
+                    orig_gq(
+                        "CREATE (ep19:Event {id:$eid, eventId:$eid, snapshotCoordinate:'coord:r19:pir', sourceRevision:9, status:'live'})",
+                        params={"eid": _r19_pir_ev},
+                    )
+                    _pir_spec = ReadingSpec(
+                        indicator_slug="r19-rej-ind", indicator_name="R19 Rej Ind",
+                        origin_key="coord:r19:pir", definition_version="v1",
+                        period_start="2026-12-01T00:00:00Z", period_end="2026-12-08T00:00:00Z",
+                        started_at="2026-12-08T00:00:00Z", value_props=quantity_props(1, unit="people", quantity_exponent=0),
+                        source_url="https://example.com/r19_pir", source_kind="analytic_snapshot",
+                        admission_scope="org:default",
+                    )
+                    _de_before_pir = (events_dir / "events.jsonl").read_text(encoding="utf-8").count('"DirectEdgeCreated"')
+                    _tok_sd_pir = _sdk_mod_r18._strict_durable_write_mode.set(True)
+                    try:
+                        with (
+                            mock.patch("tortoise.connectors.analytic_base._origin_reading_event_id", return_value=_r19_pir_ev),
+                            pytest.raises(IncompleteFeedProjectionError),
+                        ):
+                            project_indicator_reading(sdk, _pir_spec, org_id=ORG_A)
+                    finally:
+                        _sdk_mod_r18._strict_durable_write_mode.reset(_tok_sd_pir)
+                    assert proj_g.ro_query("MATCH (e:Event {id:$eid})-[:aboutObject]->() RETURN count(*)", params={"eid": _r19_pir_ev}).result_set[0][0] == 0
+                    assert (events_dir / "events.jsonl").read_text(encoding="utf-8").count('"DirectEdgeCreated"') == _de_before_pir
+
+                    # Rejected create_entity with inline source wires 0 references edges yet still advances observedAt.
+                    sdk.create_entity(
+                        "event",
+                        "r19 inline rej",
+                        eventKind="measurement",
+                        _server_id=_r19_sdk_ev,
+                        source={"url": "https://example.com/r19_inline_rej", "sourceKind": "analytic_snapshot"},
+                        sourceRevision=2,
+                        observedAt="2026-12-20T15:00:00Z",
+                    )
+                    assert proj_g.ro_query("MATCH (:Source)-[:references]->(e:Event {id:$eid}) RETURN count(*)", params={"eid": _r19_sdk_ev}).result_set[0][0] == 0
+                    assert proj_g.ro_query("MATCH (e:Event {id:$eid}) RETURN e.observedAt", params={"eid": _r19_sdk_ev}).result_set[0][0] == "2026-12-20T15:00:00Z"
+
+                    # R19-6 (R18 Code P1 #4): atomic FalkorDB replay guards resist concurrent race on BOTH EventRecorded and EntityMutated.
+                    from tortoise.projection import _replay_write_scope as _rws_r19
+
+                    orig_gq(
+                        "CREATE (c19a:Concept {id:'r19_k_orig'}), (c19b:Concept {id:'r19_k_stale'}), "
+                        "(e19r:Event {id:'r19_race_ev', eventId:'r19_race_ev', snapshotCoordinate:'coord:r19:race', sourceRevision:5, observedAt:'2026-12-20T08:00:00Z', status:'live', kindConceptId:'r19_k_orig'})-[:HAS_KIND]->(c19a), "
+                        "(e19m:Event {id:'r19_race_mut', eventId:'r19_race_mut', snapshotCoordinate:'coord:r19:racem', sourceRevision:5, observedAt:'2026-12-20T08:00:00Z', status:'live', kindConceptId:'r19_k_orig'})-[:HAS_KIND]->(c19a)"
+                    )
+                    _r19_ev_box = {"done": False}
+
+                    def _inj_r19_ev_race(cypher, *a, **kw):
+                        _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                        if not _r19_ev_box["done"] and isinstance(_pa, dict) and _pa.get("eid") == "r19_race_ev" and "_allow_full" in cypher:
+                            _r19_ev_box["done"] = True
+                            orig_gq("MATCH (e:Event {id:'r19_race_ev'}) SET e.sourceRevision = 12, e.observedAt = '2026-12-20T10:00:00Z', e.status = 'retracted', e.eventStatus = 'retracted'")
+                        return orig_gq(cypher, *a, **kw)
+
+                    _r19_ev_rej = [False]
+                    with mock.patch.object(raw_g, "query", side_effect=_inj_r19_ev_race), _rws_r19():
+                        sdk._get_proj().apply(
+                            {"type": "EventRecorded", "id": "r19_race_ev", "eventId": "r19_race_ev", "eventKind": "measurement", "snapshotCoordinate": "coord:r19:race", "sourceRevision": 8, "observedAt": "2026-12-20T09:00:00Z", "status": "live", "kindConceptId": "r19_k_stale"},
+                            _event_rejected=_r19_ev_rej,
+                        )
+                    assert _r19_ev_box["done"] is True and _r19_ev_rej[0] is True
+                    _er19_p = dict(proj_g.ro_query("MATCH (e:Event {id:'r19_race_ev'}) RETURN properties(e)").result_set[0][0])
+                    assert _er19_p["sourceRevision"] == 12 and _er19_p["observedAt"] == "2026-12-20T10:00:00Z"
+                    assert _er19_p["status"] == "retracted" and _er19_p["eventStatus"] == "retracted"
+                    assert sorted(r[0] for r in proj_g.ro_query("MATCH (e:Event {id:'r19_race_ev'})-[:HAS_KIND]->(c:Concept) RETURN c.id").result_set) == ["r19_k_orig"]
+
+                    _r19_mut_box = {"done": False}
+
+                    def _inj_r19_mut_race(cypher, *a, **kw):
+                        _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                        if not _r19_mut_box["done"] and isinstance(_pa, dict) and _pa.get("id") == "r19_race_mut" and "_allow_full" in cypher:
+                            _r19_mut_box["done"] = True
+                            orig_gq("MATCH (e:Event {id:'r19_race_mut'}) SET e.sourceRevision = 12, e.observedAt = '2026-12-20T10:00:00Z', e.status = 'retracted', e.eventStatus = 'retracted'")
+                        return orig_gq(cypher, *a, **kw)
+
+                    with mock.patch.object(raw_g, "query", side_effect=_inj_r19_mut_race), _rws_r19():
+                        sdk._get_proj().apply(
+                            {"type": "EntityMutated", "op": "revise", "label": "Event", "id": "r19_race_mut", "state": {"sourceRevision": 8, "observedAt": "2026-12-20T09:00:00Z", "status": "live", "kindConceptId": "r19_k_stale"}},
+                            journal_seq=1,
+                        )
+                    assert _r19_mut_box["done"] is True
+                    _em19_p = dict(proj_g.ro_query("MATCH (e:Event {id:'r19_race_mut'}) RETURN properties(e)").result_set[0][0])
+                    assert _em19_p["sourceRevision"] == 12 and _em19_p["observedAt"] == "2026-12-20T10:00:00Z"
+                    assert _em19_p["status"] == "retracted" and _em19_p["eventStatus"] == "retracted"
+                    assert sorted(r[0] for r in proj_g.ro_query("MATCH (e:Event {id:'r19_race_mut'})-[:HAS_KIND]->(c:Concept) RETURN c.id").result_set) == ["r19_k_orig"]
+
+                # R19-7 (R18 Code P1 #5): PostgreSQL refuses resurrection over legacy non-boolean isClosed/outdated values
+                # for BOTH EventRecorded and EntityMutated, and psycopg2 parameter binding stays clean.
+                _r19_closed_cases = [
+                    ("r19_cl_int", {"isClosed": 1}, False),
+                    ("r19_cl_str", {"isClosed": "closed"}, False),
+                    ("r19_cl_bool", {"isClosed": True}, False),
+                    ("r19_od_int", {"outdated": 1}, False),
+                    ("r19_od_str", {"outdated": "yes"}, False),
+                    ("r19_cl_false", {"isClosed": False}, True),
+                    ("r19_cl_none", {"isClosed": None}, True),
+                ]
+                _r19_pg_recs: list[dict] = []
+                for _ck, _cprops, _should_accept in _r19_closed_cases:
+                    _r19_pg_recs.append({"type": "EventRecorded", "id": _ck, "eventId": _ck, "eventKind": "measurement", "snapshotCoordinate": f"coord:r19:{_ck}", "sourceRevision": 5, "status": "live", "note": "orig", **_cprops})
+                    _r19_pg_recs.append({"type": "EventRecorded", "id": _ck, "eventId": _ck, "eventKind": "measurement", "snapshotCoordinate": f"coord:r19:{_ck}", "sourceRevision": 9, "status": "live", "note": "after"})
+                for _em_id, _em_props in (("r19_em_cl_int", {"isClosed": 1}), ("r19_em_cl_str", {"isClosed": "closed"})):
+                    _r19_pg_recs.append({"type": "EventRecorded", "id": _em_id, "eventId": _em_id, "eventKind": "measurement", "snapshotCoordinate": f"coord:r19:{_em_id}", "sourceRevision": 5, "status": "live", "note": "em_orig", **_em_props})
+                    _r19_pg_recs.append({"type": "EntityMutated", "op": "revise", "label": "Event", "id": _em_id, "state": {"sourceRevision": 9, "status": "live", "note": "em_after"}})
+                _r19_pg_stmts = rp.replay_plan(_r19_pg_recs, org_id=ORG_A, graph_id=pg_graph)
+                for _st in _r19_pg_stmts:
+                    assert _re_r15.findall(r"%(?!%|s\b)", _st.sql) == [], f"stray % in {_st.sql[:200]}"
+                    assert _st.sql.replace("%%", "").count("%s") == len(_st.params)
+                    _quoted_r19 = tuple(
+                        _pg_ext.adapt(_pv).getquoted().decode("utf-8")
+                        for _pv in _st.params
+                    )
+                    assert _st.sql % _quoted_r19
+                _r16_exec_plan(_r19_pg_recs)
+                for _ck, _cprops, _should_accept in _r19_closed_cases:
+                    _cur_sn.execute("SELECT props FROM public.event WHERE org_id=%s AND graph_id=%s AND node_key=%s", (ORG_A, pg_graph, _ck))
+                    _r19_raw = _cur_sn.fetchone()
+                    _r19_d = _r19_raw["props"] if isinstance(_r19_raw, dict) else _r19_raw[0]
+                    if isinstance(_r19_d, str):
+                        _r19_d = json.loads(_r19_d)
+                    if _should_accept:
+                        assert _r19_d["note"] == "after" and _r19_d["sourceRevision"] == 9, (_ck, _r19_d)
+                    else:
+                        assert _r19_d["note"] == "orig" and _r19_d["sourceRevision"] == 5, (_ck, _r19_d)
+                for _em_id in ("r19_em_cl_int", "r19_em_cl_str"):
+                    _cur_sn.execute("SELECT props FROM public.event WHERE org_id=%s AND graph_id=%s AND node_key=%s", (ORG_A, pg_graph, _em_id))
+                    _r19_em_raw = _cur_sn.fetchone()
+                    _r19_em_d = _r19_em_raw["props"] if isinstance(_r19_em_raw, dict) else _r19_em_raw[0]
+                    if isinstance(_r19_em_d, str):
+                        _r19_em_d = json.loads(_r19_em_d)
+                    assert _r19_em_d["note"] == "em_orig" and _r19_em_d["sourceRevision"] == 5, (_em_id, _r19_em_d)
     finally:
         sdk._pg_record_scope = orig_pg_scope  # type: ignore[method-assign]
         sdk._scoped_pg_record = orig_scoped_pg  # type: ignore[method-assign]

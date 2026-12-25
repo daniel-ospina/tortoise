@@ -5239,8 +5239,8 @@ def _pg_analytic_event_sql(
         return (
             f"coalesce((coalesce({p}->>'status', '') IN ({term_statuses_sql}) "
             f"OR ({col_term}) "
-            f"OR (coalesce(jsonb_typeof({p}->'outdated'), '') = 'boolean' AND ({p}->>'outdated')::boolean) "
-            f"OR (coalesce(jsonb_typeof({p}->'isClosed'), '') = 'boolean' AND ({p}->>'isClosed')::boolean) "
+            f"OR coalesce(nullif({p}->'outdated', 'null'::jsonb), 'false'::jsonb) <> 'false'::jsonb "
+            f"OR coalesce(nullif({p}->'isClosed', 'null'::jsonb), 'false'::jsonb) <> 'false'::jsonb "
             f"OR coalesce({p}->>'pipelineSlot', '') = '{TERMINAL_STAGE_SLOT}' "
             f"OR nullif(coalesce({p}->>'supersededBy', ''), '') IS NOT NULL), false)"
         )
