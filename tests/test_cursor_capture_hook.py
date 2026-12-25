@@ -8222,3 +8222,43 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
     assert str(h_sh_a / ".cursor" / "hooks" / "tortoise-session-end.sh") in shared_cmds, shared_cmds
     assert str(h_sh_b / ".cursor" / "hooks" / "tortoise-session-end.sh") in shared_cmds, shared_cmds
     monkeypatch.delenv("GROK_HOME", raising=False)
+
+    # Round-10: removal must not refuse because an unrelated candidate companion
+    # root cannot hold a registration (non-dir ~/.grok or read-only empty root).
+    h_rl1 = tmp_path / "r10-grok-is-file"
+    h_rl1.mkdir()
+    monkeypatch.setenv("HOME", str(h_rl1))
+    (h_rl1 / ".grok").write_text("not a dir", encoding="utf-8")
+    monkeypatch.setenv("GROK_HOME", str(tmp_path / "r10-custom-1"))
+    assert install_capture("cursor", home=h_rl1).ok
+    assert remove_capture("cursor", home=h_rl1, include_inject=True).ok
+    monkeypatch.delenv("GROK_HOME", raising=False)
+
+    h_rl2 = tmp_path / "r10-grok-readonly"
+    h_rl2.mkdir()
+    monkeypatch.setenv("HOME", str(h_rl2))
+    (h_rl2 / ".grok").mkdir()
+    (h_rl2 / ".grok").chmod(0o555)
+    monkeypatch.setenv("GROK_HOME", str(tmp_path / "r10-custom-2"))
+    assert install_capture("cursor", home=h_rl2).ok
+    try:
+        assert remove_capture("cursor", home=h_rl2, include_inject=True).ok
+    finally:
+        (h_rl2 / ".grok").chmod(0o755)
+        monkeypatch.delenv("GROK_HOME", raising=False)
+
+    h_rl3 = tmp_path / "r10-recorded-readonly"
+    h_rl3.mkdir()
+    rec_dir = tmp_path / "r10-recorded-root"
+    monkeypatch.setenv("HOME", str(h_rl3))
+    monkeypatch.setenv("GROK_HOME", str(rec_dir))
+    assert install_capture("cursor", home=h_rl3).ok
+    (rec_dir / "hooks" / "tortoise.json").unlink()
+    (rec_dir / "hooks").rmdir()
+    rec_dir.chmod(0o555)
+    try:
+        assert remove_capture("cursor", home=h_rl3, include_inject=True).ok
+        assert not (h_rl3 / hook_install.COMPANION_ROOTS_RELPATH).exists()
+    finally:
+        rec_dir.chmod(0o755)
+        monkeypatch.delenv("GROK_HOME", raising=False)

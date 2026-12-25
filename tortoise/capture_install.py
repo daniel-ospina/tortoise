@@ -5202,10 +5202,29 @@ def _remove_layout_seam(harness: str, root: Path, *,
             if _rec_err is None:
                 cands.extend(rec_roots)
         for cand_r in cands:
+            # A candidate root that cannot hold a registration needs no target
+            # lock: lock only roots where a companion file (or wrong-case
+            # variant) actually exists, so an unrelated ~/.grok file or a
+            # read-only empty recorded root cannot block removal.
+            cand_comp = layout.companion.registration_path(cand_r)
+            cand_state, _cand_detail = hook_install._companion_path_state(
+                cand_r, cand_comp,
+            )
+            if cand_state == "non_dir_ancestor":
+                continue
+            has_reg = os.path.lexists(cand_comp)
+            if not has_reg and cand_state == "absent":
+                disc_state, _disc_detail = hook_install._companion_dir_discoverability(
+                    cand_comp, file_present=False,
+                )
+                if disc_state != "wrong_case":
+                    continue
             tlock, terr = hook_install._resolve_companion_target_lock_path(
                 cand_r, create=False,
             )
             if terr is not None:
+                if not has_reg:
+                    continue
                 return {}, terr
             if tlock is not None:
                 found[os.path.realpath(str(tlock))] = tlock
