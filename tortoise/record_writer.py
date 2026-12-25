@@ -5612,6 +5612,18 @@ def write_live_record(record: Mapping[str, Any], *,
         )
         _live_conn_for_hook = _active_tx[0] if _borrowed_analytic_tx else connection
 
+        if connection is not None and not _borrowed_analytic_tx:
+            _commit_t0 = time.perf_counter()
+            _commit_outcome = "ok"
+            try:
+                connection.commit()
+            except BaseException:
+                _commit_outcome = "error"
+                raise
+            finally:
+                _record_write_substage(
+                    "record_commit", _commit_t0, outcome=_commit_outcome)
+
         def _run_post_commit() -> None:
             if getattr(write, "seed_cache_key", ""):
                 from .skos_type_seeder import mark_record_type_schemes_seeded
@@ -5643,16 +5655,6 @@ def write_live_record(record: Mapping[str, Any], *,
             _record_written_bytes(org_id, write)
 
         if connection is not None and not _borrowed_analytic_tx:
-            _commit_t0 = time.perf_counter()
-            _commit_outcome = "ok"
-            try:
-                connection.commit()
-            except BaseException:
-                _commit_outcome = "error"
-                raise
-            finally:
-                _record_write_substage(
-                    "record_commit", _commit_t0, outcome=_commit_outcome)
             _run_post_commit()
         elif _borrowed_analytic_tx and write.applied and _active_tx is not None:
             _active_tx[3].append(_run_post_commit)
