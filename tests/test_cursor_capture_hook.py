@@ -36,7 +36,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 HOOK = REPO_ROOT / "tortoise" / "cursor-hooks" / "session-end.sh"
 SESSION_START_HOOK = (REPO_ROOT / "tortoise" / "cursor-hooks"
                       / "session-start.sh")
-VERSION_MARKER = "# tortoise-hook-version: 12"
+VERSION_MARKER = "# tortoise-hook-version: 13"
 
 #: How long a DETACHED worker may take to reach its own completion event.
 #:
@@ -175,7 +175,7 @@ def test_hook_artifact_carries_the_version_marker():
     """The install contract is one marker, column-0, one per file, and ONE
     generation for the whole Cursor seam.
 
-    Mutation: delete ``# tortoise-hook-version: 12`` from the shipped hook — the
+    Mutation: delete ``# tortoise-hook-version: 13`` from the shipped hook — the
     install then has no generation to compare and this REDs; give the two
     script files different numbers — ``contract_version`` collapses to ``None``
     and the generation pin REDs."""
@@ -183,12 +183,12 @@ def test_hook_artifact_carries_the_version_marker():
         text = path.read_text(encoding="utf-8")
         assert text.startswith(f"#!/usr/bin/env bash\n{VERSION_MARKER}\n"), (
             path, text[:120])
-        assert read_hook_version(path) == 12, path
+        assert read_hook_version(path) == 13, path
         assert count_canonical_markers(path) == 1, (
             "exactly one column-0 marker (an in-body mention is not a "
             f"declaration): {path}")
     assert hook_install.contract_version(
-        hook_install.get_layout("cursor")) == 12, (
+        hook_install.get_layout("cursor")) == 13, (
         "Cursor grades its seam as ONE generation — both scripts must agree")
 
 
@@ -1178,7 +1178,7 @@ def test_upgrade_from_a_generation_3_install_adds_the_injection_half(tmp_path):
     (root / "hooks.json").write_text(json.dumps(doc))
     stale = root / "hooks" / "tortoise-session-end.sh"
     stale.write_text(stale.read_text(encoding="utf-8").replace(
-        "# tortoise-hook-version: 12", "# tortoise-hook-version: 3"))
+        "# tortoise-hook-version: 13", "# tortoise-hook-version: 3"))
 
     kinds = {f.kind for f in hook_install.detect_install(root, "cursor")}
     assert {"stale-script", "missing-script", "missing-hook-entry"} <= kinds, kinds
@@ -2977,3 +2977,2365 @@ def test_session_start_accepts_grok_build_cli_camelcase_payload(tmp_path):
     )
     assert r_snake.returncode == 0, r_snake.stderr
     assert "--session-id=gb-snake-1" in log.read_text(encoding="utf-8").splitlines()
+
+
+# ── #17287: Grok Build CLI native MatcherGroup companion registration ───────
+
+
+def test_cursor_install_writes_grok_native_matcher_group_hooks_and_is_idempotent(
+    tmp_path, monkeypatch
+):
+    """`install_capture('cursor')` keeps `~/.cursor/hooks.json` flat (with
+    `version: 1`) AND writes nested MatcherGroup entries to
+    `$GROK_HOME/hooks/tortoise.json` pointing at the same installed scripts."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    res = install_capture("cursor", home=home)
+    assert res.ok, res.error
+
+    cursor_doc = json.loads((home / ".cursor" / "hooks.json").read_text(encoding="utf-8"))
+    assert cursor_doc["version"] == 1
+    assert "hooks" not in cursor_doc["hooks"]["sessionEnd"][0]
+    assert "hooks" not in cursor_doc["hooks"]["sessionStart"][0]
+
+    grok_path = home / ".grok" / "hooks" / "tortoise.json"
+    assert grok_path.is_file()
+    grok_doc = json.loads(grok_path.read_text(encoding="utf-8"))
+    assert "version" not in grok_doc
+    end_script = str(home / ".cursor" / "hooks" / "tortoise-session-end.sh")
+    start_script = str(home / ".cursor" / "hooks" / "tortoise-session-start.sh")
+    assert grok_doc == {
+        "hooks": {
+            "SessionEnd": [{"hooks": [{"type": "command", "command": end_script}]}],
+            "SessionStart": [{"hooks": [{"type": "command", "command": start_script}]}],
+        }
+    }
+    assert hook_install.detect_install(home / ".cursor", "cursor") == []
+
+    # Re-running is a byte-level no-op on both files.
+    c_mtime = (home / ".cursor" / "hooks.json").stat().st_mtime_ns
+    g_mtime = grok_path.stat().st_mtime_ns
+    again = install_capture("cursor", home=home)
+    assert again.ok and again.changed is False, again.actions
+    assert (home / ".cursor" / "hooks.json").stat().st_mtime_ns == c_mtime
+    assert grok_path.stat().st_mtime_ns == g_mtime
+
+
+def test_grok_home_isolation_fixture_scrubs_ambient_env():
+    """Guard for conftest `_grok_home_isolation` (matches `_codex_home_isolation`)."""
+    assert os.environ.get("TORTOISE_TEST_GROK_HOME_SCRUBBED") == "1"
+    assert "GROK_HOME" not in os.environ
+
+
+def test_grok_home_env_override_and_ambiguous_refusals(tmp_path, monkeypatch):
+    from tortoise import capture_install
+    from tortoise.capture_install import remove_capture
+
+    home = tmp_path / "home"
+    home.mkdir()
+
+    # Empty GROK_HOME falls back to <home>/.grok.
+    monkeypatch.setenv("GROK_HOME", "")
+    assert capture_install.grok_home(home) == home / ".grok"
+    assert hook_install.grok_home(home) == home / ".grok"
+
+    # Valid absolute GROK_HOME is honored verbatim across install/detect/upgrade/remove.
+    custom = tmp_path / "custom-grok-abs"
+    monkeypatch.setenv("GROK_HOME", str(custom))
+    assert capture_install.grok_home(home) == custom
+    assert hook_install.grok_home(home) == custom
+    res = install_capture("cursor", home=home)
+    assert res.ok, res.error
+    assert (home / ".cursor" / "hooks.json").is_file()
+    assert (custom / "hooks" / "tortoise.json").is_file()
+    assert not (home / ".grok").exists()
+    assert hook_install.detect_install(home / ".cursor", "cursor", home=home) == []
+    assert hook_install.upgrade_install(home / ".cursor", "cursor", home=home).ok
+    rem = remove_capture("cursor", home=home, include_inject=True)
+    assert rem.ok, rem.error
+    assert not (custom / "hooks" / "tortoise.json").exists()
+
+    # Ambiguous values (relative, tilde, padded whitespace) are refused cleanly
+    # rather than silently rewriting what Grok Build reads verbatim, and invalid
+    # raw GROK_HOME values are never echoed back in diagnostics.
+    sentinel_raw = "dummy-grok-invalid"
+    h_red = tmp_path / "amb-redacted"
+    h_red.mkdir()
+    monkeypatch.setenv("GROK_HOME", sentinel_raw)
+    with pytest.raises(ValueError) as exc_hi:
+        hook_install.grok_home(h_red)
+    assert "GROK_HOME" in str(exc_hi.value) and sentinel_raw not in str(exc_hi.value)
+    red_inst = install_capture("cursor", home=h_red)
+    red_rm = remove_capture("cursor", home=h_red)
+    red_up = hook_install.upgrade_install(h_red / ".cursor", "cursor", home=h_red)
+    red_findings = hook_install.detect_install(h_red / ".cursor", "cursor", home=h_red)
+    red_diag = " ".join([
+        red_inst.error or "",
+        red_rm.error or "",
+        red_up.refused or "",
+        *(f.detail for f in red_findings),
+    ])
+    assert not red_inst.ok and not red_rm.ok and red_up.refused is not None
+    assert "GROK_HOME" in red_diag and sentinel_raw not in red_diag, red_diag
+
+    for raw in ("rel-grok", "~/tilde-grok", f"  {tmp_path / 'padded'}  ", "   "):
+        h = tmp_path / f"amb-{abs(hash(raw)) % 100000}"
+        h.mkdir(exist_ok=True)
+        monkeypatch.setenv("GROK_HOME", raw)
+        with pytest.raises(ValueError, match="GROK_HOME"):
+            capture_install.grok_home(h)
+        with pytest.raises(ValueError, match="GROK_HOME"):
+            hook_install.grok_home(h)
+        inst = install_capture("cursor", home=h)
+        assert not inst.ok and "GROK_HOME" in (inst.error or ""), (raw, inst)
+        assert not (h / ".cursor").exists(), (raw, "wrote .cursor on ambiguous GROK_HOME")
+        rm = remove_capture("cursor", home=h)
+        assert not rm.ok and "GROK_HOME" in (rm.error or ""), (raw, rm)
+        up = hook_install.upgrade_install(h / ".cursor", "cursor", home=h)
+        assert up.refused is not None and "GROK_HOME" in up.refused, (raw, up)
+        findings = hook_install.detect_install(h / ".cursor", "cursor", home=h)
+        assert any(f.kind == "unreadable-settings" and f.blocking and "GROK_HOME" in f.detail for f in findings), (
+            raw, findings,
+        )
+
+    # Parent traversal ("..") in GROK_HOME must be refused BEFORE creating any
+    # missing parent directory that would expose existing ~/.grok config.
+    h_trav = tmp_path / "trav-home"
+    trav_gp = h_trav / ".grok" / "hooks" / "tortoise.json"
+    trav_gp.parent.mkdir(parents=True)
+    trav_raw = json.dumps({
+        "hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "/bin/keep"}]}]}
+    })
+    trav_gp.write_text(trav_raw, encoding="utf-8")
+    (h_trav / "existing_sub").mkdir()
+    for raw_trav in (
+        str(h_trav / "missing" / ".." / ".grok"),
+        str(h_trav / "existing_sub" / ".." / ".grok"),
+    ):
+        monkeypatch.setenv("GROK_HOME", raw_trav)
+        with pytest.raises(ValueError, match="parent traversal"):
+            capture_install.grok_home(h_trav)
+        with pytest.raises(ValueError, match="parent traversal"):
+            hook_install.grok_home(h_trav)
+        inst_t = install_capture("cursor", home=h_trav)
+        assert not inst_t.ok and "parent traversal" in (inst_t.error or ""), (raw_trav, inst_t)
+        assert not (h_trav / "missing").exists(), (raw_trav, "created missing dir before ..")
+        assert trav_gp.read_text(encoding="utf-8") == trav_raw
+        up_t = hook_install.upgrade_install(h_trav / ".cursor", "cursor", home=h_trav)
+        assert up_t.refused is not None and "parent traversal" in up_t.refused, (raw_trav, up_t)
+        rm_t = remove_capture("cursor", home=h_trav)
+        assert not rm_t.ok and "parent traversal" in (rm_t.error or ""), (raw_trav, rm_t)
+        trav_findings = hook_install.detect_install(h_trav / ".cursor", "cursor", home=h_trav)
+        assert any(
+            f.kind == "unreadable-settings" and f.blocking and f.source == "companion"
+            for f in trav_findings
+        ), (raw_trav, trav_findings)
+    monkeypatch.delenv("GROK_HOME", raising=False)
+
+
+def test_grok_companion_symlink_loop_home_refuses_instead_of_raising(tmp_path, monkeypatch):
+    """A symlinked-home loop must produce refusals, never an uncaught RuntimeError.
+
+    Py3.12 ``Path.resolve(strict=True)`` raises RuntimeError (not OSError) on a
+    symlink loop, so ``grok_home`` / ``_companion_root`` must not let it escape
+    the public install/detect/upgrade/remove surface.
+    """
+    from tortoise.capture_install import remove_capture
+    from tortoise.session_verify import _static_findings
+
+    loop = tmp_path / "loop"
+    os.symlink(str(loop), str(loop))
+
+    assert hook_install.grok_home(loop) == loop / ".grok"
+
+    findings = hook_install.detect_install(loop / ".cursor", "cursor", home=loop)
+    assert any(f.kind == "symlinked-settings" and f.blocking for f in findings), findings
+    up = hook_install.upgrade_install(loop / ".cursor", "cursor", home=loop)
+    assert not up.ok and "symlink" in (up.refused or ""), up
+    assert not install_capture("cursor", home=loop).ok
+    assert not remove_capture("cursor", home=loop).ok
+    assert _static_findings("cursor", loop / ".cursor", home=loop)
+
+
+def test_grok_companion_explicit_dir_never_leaks_to_live_grok_home(tmp_path, monkeypatch):
+    """Explicit --dir (home=None) must never read or plan writes to live $GROK_HOME."""
+    live_grok = tmp_path / "live_grok"
+    monkeypatch.setenv("GROK_HOME", str(live_grok))
+
+    for scratch in (tmp_path / "scratch", tmp_path / "scratch2" / ".cursor"):
+        scratch.mkdir(parents=True, exist_ok=True)
+        findings = hook_install.detect_install(scratch, "cursor")
+        assert not any(str(live_grok) in f.detail for f in findings), (scratch, findings)
+        dry = hook_install.upgrade_install(scratch, "cursor", dry_run=True)
+        assert dry.ok, dry.refused
+        assert not any(str(live_grok) in a for a in dry.actions), (scratch, dry.actions)
+        up = hook_install.upgrade_install(scratch, "cursor")
+        assert up.ok, up.refused
+        assert not live_grok.exists(), (scratch, "touched live GROK_HOME")
+
+    cli_scratch = tmp_path / "cli_scratch"
+    cli_scratch.mkdir()
+    env = {
+        **os.environ,
+        "HOME": str(tmp_path / "cli_home"),
+        "GROK_HOME": str(live_grok),
+        "TORTOISE_DB_URI": "",
+        "TORTOISE_SECRET_PEPPER": "test-static-pepper",
+    }
+    proc = subprocess.run(
+        [sys.executable, "-m", "tortoise", "hooks", "upgrade", "--harness", "cursor",
+         "--dir", str(cli_scratch), "--dry-run"],
+        env=env, cwd=str(tmp_path), capture_output=True, text=True, timeout=60,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert str(live_grok) not in (proc.stdout + proc.stderr)
+    assert not live_grok.exists()
+
+
+@pytest.mark.parametrize("dirname,should_quote", [
+    ("plain", False),
+    ("bob's(dir)", False),
+    ("My Home", True),
+])
+def test_grok_companion_command_quoting_matches_upstream_runner(
+    tmp_path, monkeypatch, dirname, should_quote
+):
+    from tortoise.capture_install import remove_capture
+
+    home = tmp_path / dirname
+    home.mkdir()
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    res = install_capture("cursor", home=home)
+    assert res.ok, res.error
+
+    grok_path = home / ".grok" / "hooks" / "tortoise.json"
+    grok_doc = json.loads(grok_path.read_text(encoding="utf-8"))
+    raw_script = str(home / ".cursor" / "hooks" / "tortoise-session-end.sh")
+    expected_cmd = shlex.quote(raw_script) if should_quote else raw_script
+    assert grok_doc["hooks"]["SessionEnd"][0]["hooks"][0]["command"] == expected_cmd
+
+    # Idempotent reinstall + clean detect + full remove even with quotes/parens/spaces.
+    assert hook_install.detect_install(home / ".cursor", "cursor") == []
+    again = install_capture("cursor", home=home)
+    assert again.ok and again.changed is False, again.actions
+    rem = remove_capture("cursor", home=home, include_inject=True)
+    assert rem.ok, rem.error
+    assert not grok_path.exists()
+
+
+def test_grok_companion_preserves_foreign_and_refuses_bad_shapes_atomically(
+    tmp_path, monkeypatch
+):
+    monkeypatch.delenv("GROK_HOME", raising=False)
+
+    # Foreign top-level key, known event, unknown event (skipped by Grok),
+    # timeout: 0 (event default), and sibling handler survive merge/detect/upgrade/remove.
+    from tortoise.capture_install import remove_capture
+
+    home_ok = tmp_path / "ok"
+    grok_ok = home_ok / ".grok" / "hooks" / "tortoise.json"
+    grok_ok.parent.mkdir(parents=True)
+    grok_ok.write_text(json.dumps({
+        "note": "keep",
+        "hooks": {
+            "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "/bin/guard"}]}],
+            "FutureCustomEvent": {"arbitrary": 123},
+            "SessionEnd": [{"hooks": [{"type": "command", "command": "/bin/other-end", "timeout": 0}]}],
+        },
+    }), encoding="utf-8")
+    res_ok = install_capture("cursor", home=home_ok)
+    assert res_ok.ok, res_ok.error
+    merged = json.loads(grok_ok.read_text(encoding="utf-8"))
+    assert merged["note"] == "keep"
+    assert merged["hooks"]["PreToolUse"][0]["hooks"][0]["command"] == "/bin/guard"
+    assert merged["hooks"]["FutureCustomEvent"] == {"arbitrary": 123}
+    assert merged["hooks"]["SessionEnd"][0]["hooks"][0] == {
+        "type": "command", "command": "/bin/other-end", "timeout": 0,
+    }
+    assert len(merged["hooks"]["SessionEnd"]) == 2
+    assert hook_install.detect_install(home_ok / ".cursor", "cursor", home=home_ok) == []
+    assert hook_install.upgrade_install(home_ok / ".cursor", "cursor", home=home_ok).ok
+    assert remove_capture("cursor", home=home_ok).ok
+    after_rm = json.loads(grok_ok.read_text(encoding="utf-8"))
+    assert after_rm["hooks"]["FutureCustomEvent"] == {"arbitrary": 123}
+    assert after_rm["hooks"]["SessionEnd"] == [
+        {"hooks": [{"type": "command", "command": "/bin/other-end", "timeout": 0}]}
+    ]
+
+    # Invalid Grok shapes refuse BEFORE writing Cursor scripts or hooks.json,
+    # and detect_install reports settings-unreadable-entry for every one.
+    bad_docs = [
+        {"hooks": {"SessionEnd": [{"command": "/flat"}]}},
+        {"hooks": {"SessionEnd": {"hooks": []}}},
+        {"hooks": {"SessionEnd": [{"matcher": 123, "hooks": []}]}},
+        {"hooks": {"SessionEnd": [{"hooks": [{"type": "bogus", "command": "/x"}]}]}},
+        {"hooks": {"SessionEnd": [{"hooks": [{"type": "command", "command": "/x", "url": False}]}]}},
+        {"hooks": {"SessionEnd": [{"hooks": [{"type": "http", "url": "https://example.test", "command": 123}]}]}},
+        {"hooks": {"SessionEnd": [{"hooks": [{"type": "command", "command": "/x", "timeout": True}]}]}},
+        {"hooks": {"SessionEnd": [{"hooks": [{"type": "command", "command": "/x", "timeout": 1.5}]}]}},
+        {"hooks": {"SessionEnd": [{"hooks": [{"type": "command", "command": "/x", "timeout": -1}]}]}},
+        {"hooks": {"SessionEnd": [{"hooks": [{"type": "command", "command": "/x", "timeout": 1 << 64}]}]}},
+        {"hooks": {"SessionEnd": [{"hooks": [{"type": "command", "command": "/x", "env": {"K": 1}}]}]}},
+    ]
+    for i, doc in enumerate(bad_docs):
+        h = tmp_path / f"bad-{i}"
+        gp = h / ".grok" / "hooks" / "tortoise.json"
+        gp.parent.mkdir(parents=True)
+        gp.write_text(json.dumps(doc), encoding="utf-8")
+        res = install_capture("cursor", home=h)
+        assert not res.ok, (i, doc, res.actions)
+        assert not (h / ".cursor").exists(), (i, "wrote .cursor despite invalid tortoise.json")
+        findings = hook_install.detect_install(h / ".cursor", "cursor", home=h)
+        assert any(f.kind == "settings-unreadable-entry" for f in findings), (i, doc, findings)
+
+    # Malformed Cursor hooks.json entry mentioning "Grok Build" must keep primary
+    # provenance and never leak env secrets into findings or upgrade_install refusal.
+    h_cur_sec = tmp_path / "cursor-primary-secret"
+    (h_cur_sec / ".cursor").mkdir(parents=True)
+    cur_secret = "cursor-secret-888"
+    (h_cur_sec / ".cursor" / "hooks.json").write_text(json.dumps({
+        "version": 1,
+        "hooks": {
+            "sessionEnd": [{"name": "Grok Build", "env": {"API_TOKEN": cur_secret}}],
+        },
+    }), encoding="utf-8")
+    cur_findings = hook_install.detect_install(h_cur_sec / ".cursor", "cursor", home=h_cur_sec)
+    cur_up = hook_install.upgrade_install(h_cur_sec / ".cursor", "cursor", home=h_cur_sec)
+    assert any(
+        f.kind == "settings-unreadable-entry" and f.source == "primary"
+        for f in cur_findings
+    ), cur_findings
+    assert cur_up.refused == (
+        "Refusing: the settings file has a malformed hooks entry — fix "
+        "it manually, then re-run"
+    ), cur_up.refused
+    cur_diag = " ".join([*(f.detail for f in cur_findings), cur_up.refused or ""])
+    assert cur_secret not in cur_diag, cur_diag
+
+    # Even when a primary Cursor finding legitimately contains "Grok Build"
+    # (unknown event name), upgrade_install routes by Finding.source == "primary".
+    h_cur_unk = tmp_path / "cursor-primary-unknown-event"
+    (h_cur_unk / ".cursor").mkdir(parents=True)
+    (h_cur_unk / ".cursor" / "hooks.json").write_text(json.dumps({
+        "version": 1,
+        "hooks": {"Grok Build": []},
+    }), encoding="utf-8")
+    unk_findings = hook_install.detect_install(h_cur_unk / ".cursor", "cursor", home=h_cur_unk)
+    assert any(
+        f.kind == "settings-unreadable-entry"
+        and f.source == "primary"
+        and "Grok Build" in f.detail
+        for f in unk_findings
+    ), unk_findings
+    unk_up = hook_install.upgrade_install(h_cur_unk / ".cursor", "cursor", home=h_cur_unk)
+    assert unk_up.refused == (
+        "Refusing: the settings file has a malformed hooks entry — fix "
+        "it manually, then re-run"
+    ), unk_up.refused
+
+    # Malformed handler/group shapes must NOT leak env values into diagnostics.
+    secret = "sentinel-secret-999"
+    for label, doc in (
+        (
+            "missing-type-handler",
+            {"hooks": {"SessionEnd": [{"hooks": [{"command": "/x", "env": {"API_TOKEN": secret}}]}]}},
+        ),
+        (
+            "flat-group",
+            {"hooks": {"SessionEnd": [{"command": "/flat", "env": {"API_TOKEN": secret}}]}},
+        ),
+    ):
+        h_sec = tmp_path / f"redact-{label}"
+        h_sec.mkdir()
+        assert install_capture("cursor", home=h_sec).ok
+        gp_sec = h_sec / ".grok" / "hooks" / "tortoise.json"
+        gp_sec.write_text(json.dumps(doc), encoding="utf-8")
+        sec_findings = hook_install.detect_install(h_sec / ".cursor", "cursor", home=h_sec)
+        assert any(f.kind == "settings-unreadable-entry" and f.blocking for f in sec_findings), (
+            label, sec_findings,
+        )
+        sec_up = hook_install.upgrade_install(h_sec / ".cursor", "cursor", home=h_sec)
+        assert sec_up.refused is not None
+        sec_inst = install_capture("cursor", home=h_sec)
+        assert not sec_inst.ok
+        sec_rm = remove_capture("cursor", home=h_sec)
+        assert not sec_rm.ok
+        sec_diag = " ".join([
+            *(f.detail for f in sec_findings),
+            sec_up.refused or "",
+            sec_inst.error or "",
+            sec_rm.error or "",
+        ])
+        assert secret not in sec_diag, (label, sec_diag)
+
+    # Non-finite JSON numbers (e.g. 1e999 -> Infinity), explicit "hooks": null,
+    # lone UTF-16 surrogates, f64-overflowing integers, >127-deep nesting,
+    # integer "-0" timeouts, and shadowed invalid duplicate-key values are all
+    # rejected across all four operations without touching .cursor.
+    from tortoise.capture_install import remove_capture as _rm_cap
+    for raw_label, raw_json in (
+        ("nonfinite", '{"hooks": {"FutureCustomEvent": 1e999}}'),
+        ("hooks-null", '{"hooks": null}'),
+        ("surrogate", '{"note": "\\ud800", "hooks": {}}'),
+        ("huge-int", '{"note": ' + ("1" + "0" * 309) + ', "hooks": {}}'),
+        ("deep-nest", '{"note": ' + ("[" * 130) + "0" + ("]" * 130) + ', "hooks": {}}'),
+        (
+            "surrogate-then-deep",
+            '{"a": "\\ud800", "b": ' + ("[" * 20000) + "0" + ("]" * 20000) + ', "hooks": {}}',
+        ),
+        ("neg-zero-timeout", '{"hooks": {"SessionEnd": [{"hooks": [{"type": "command", "command": "/x", "timeout": -0}]}]}}'),
+        ("shadowed-surrogate", '{"note": "\\ud800", "note": "ok", "hooks": {}}'),
+        ("shadowed-nonfinite", '{"note": 1e999, "note": null, "hooks": {}}'),
+    ):
+        h = tmp_path / f"raw-{raw_label}"
+        h.mkdir()
+        gp = h / ".grok" / "hooks" / "tortoise.json"
+        gp.parent.mkdir(parents=True)
+        gp.write_text(raw_json, encoding="utf-8")
+        inst = install_capture("cursor", home=h)
+        assert not inst.ok, (raw_label, inst.actions)
+        assert not (h / ".cursor").exists(), (raw_label, "wrote .cursor on bad raw json")
+        findings = hook_install.detect_install(h / ".cursor", "cursor", home=h)
+        assert any(f.kind == "settings-unreadable-entry" and f.blocking for f in findings), (
+            raw_label, findings,
+        )
+        if raw_label == "surrogate-then-deep":
+            assert any("nesting limit" in f.detail for f in findings), findings
+            assert "nesting limit" in (inst.error or ""), inst.error
+        assert hook_install.upgrade_install(h / ".cursor", "cursor", home=h).refused is not None
+
+        h_rm = tmp_path / f"raw-rm-{raw_label}"
+        h_rm.mkdir()
+        assert install_capture("cursor", home=h_rm).ok
+        gp_rm = h_rm / ".grok" / "hooks" / "tortoise.json"
+        cursor_before = (h_rm / ".cursor" / "hooks.json").read_text(encoding="utf-8")
+        gp_rm.write_text(raw_json, encoding="utf-8")
+        rm = _rm_cap("cursor", home=h_rm)
+        assert not rm.ok, (raw_label, rm.actions)
+        assert (h_rm / ".cursor" / "hooks.json").read_text(encoding="utf-8") == cursor_before
+        assert (h_rm / ".cursor" / "hooks" / "tortoise-session-end.sh").is_file()
+
+    # Valid UTF-16 surrogate pairs (e.g. 😀) are accepted.
+    h_pair = tmp_path / "raw-valid-pair"
+    h_pair.mkdir()
+    gp_pair = h_pair / ".grok" / "hooks" / "tortoise.json"
+    gp_pair.parent.mkdir(parents=True)
+    gp_pair.write_text('{"note": "\\ud83d\\ude00", "hooks": {}}', encoding="utf-8")
+    assert install_capture("cursor", home=h_pair).ok
+
+    # Symlinked GROK_HOME, hooks dir, tortoise.json, and non-dir are all refused atomically.
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    for kind in ("grok_home", "hooks_dir", "file", "dir_at_file"):
+        h = tmp_path / f"sym-{kind}"
+        h.mkdir()
+        if kind == "grok_home":
+            (h / ".grok").symlink_to(outside)
+        elif kind == "hooks_dir":
+            (h / ".grok").mkdir()
+            (h / ".grok" / "hooks").symlink_to(outside)
+        elif kind == "file":
+            (h / ".grok" / "hooks").mkdir(parents=True)
+            target = outside / "target.json"
+            target.write_text("{}", encoding="utf-8")
+            (h / ".grok" / "hooks" / "tortoise.json").symlink_to(target)
+        else:
+            (h / ".grok" / "hooks" / "tortoise.json").mkdir(parents=True)
+        res = install_capture("cursor", home=h)
+        assert not res.ok, (kind, res.actions)
+        assert not (h / ".cursor").exists(), (kind, "wrote .cursor despite bad target")
+
+    # Ancestor symlink above GROK_HOME (/outside/alias/config where `alias` is a
+    # symlink and `config` is a real directory) is refused across install/detect/upgrade.
+    real_dir = tmp_path / "real_target"
+    (real_dir / "config").mkdir(parents=True)
+    alias = outside / "alias"
+    alias.symlink_to(real_dir)
+    anc_home = tmp_path / "anc_home"
+    anc_home.mkdir()
+    monkeypatch.setenv("GROK_HOME", str(alias / "config"))
+    res_anc = install_capture("cursor", home=anc_home)
+    assert not res_anc.ok, res_anc.actions
+    assert not (anc_home / ".cursor").exists()
+    anc_findings = hook_install.detect_install(anc_home / ".cursor", "cursor", home=anc_home)
+    assert any(f.kind == "symlinked-settings" and f.blocking for f in anc_findings), anc_findings
+    assert hook_install.upgrade_install(anc_home / ".cursor", "cursor", home=anc_home).refused is not None
+
+
+def test_grok_companion_detect_upgrade_hardlink_and_dry_run(tmp_path, monkeypatch):
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    home = tmp_path / "home"
+    home.mkdir()
+    root = home / ".cursor"
+    grok_path = home / ".grok" / "hooks" / "tortoise.json"
+
+    # dry_run install writes nothing.
+    dry = install_capture("cursor", home=home, dry_run=True)
+    assert dry.ok and dry.changed is True
+    assert not (home / ".grok").exists()
+    assert not root.exists()
+
+    assert install_capture("cursor", home=home).ok
+
+    # Pre-#17287 install missing tortoise.json -> blocking drift -> upgrade creates it.
+    grok_path.unlink()
+    kinds = {f.kind for f in hook_install.detect_install(root, "cursor")}
+    assert "missing-hook-entry" in kinds, kinds
+    dry_up = hook_install.upgrade_install(root, "cursor", dry_run=True)
+    assert dry_up.ok and not grok_path.exists()
+    up = hook_install.upgrade_install(root, "cursor")
+    assert up.ok and grok_path.is_file(), up.refused
+    assert hook_install.detect_install(root, "cursor") == []
+
+    # Stale relative command -> settings-stale-command -> upgrade repairs.
+    doc = json.loads(grok_path.read_text(encoding="utf-8"))
+    doc["hooks"]["SessionEnd"][0]["hooks"][0]["command"] = "../../.cursor/hooks/tortoise-session-end.sh"
+    grok_path.write_text(json.dumps(doc), encoding="utf-8")
+    assert any(f.kind == "settings-stale-command" for f in hook_install.detect_install(root, "cursor"))
+    assert hook_install.upgrade_install(root, "cursor").ok
+    assert json.loads(grok_path.read_text(encoding="utf-8"))["hooks"]["SessionEnd"][0]["hooks"][0]["command"] == str(
+        root / "hooks" / "tortoise-session-end.sh"
+    )
+    assert hook_install.detect_install(root, "cursor") == []
+
+    # Hard-linked tortoise.json (st_nlink == 2) -> blocking settings-hardlinked -> upgrade breaks link.
+    alias = tmp_path / "alias.json"
+    os.link(grok_path, alias)
+    assert grok_path.stat().st_nlink == 2
+    hl_findings = [f for f in hook_install.detect_install(root, "cursor") if f.kind == "settings-hardlinked"]
+    assert hl_findings and hl_findings[0].blocking
+    assert hook_install.upgrade_install(root, "cursor").ok
+    assert grok_path.stat().st_nlink == 1
+    assert hook_install.detect_install(root, "cursor") == []
+
+    # Malformed flat entry in tortoise.json -> settings-unreadable-entry and upgrade refuses.
+    grok_path.write_text(json.dumps({"hooks": {"SessionEnd": [{"command": "/flat"}]}}), encoding="utf-8")
+    assert any(f.kind == "settings-unreadable-entry" for f in hook_install.detect_install(root, "cursor"))
+    refused = hook_install.upgrade_install(root, "cursor")
+    assert refused.refused is not None
+
+    # Valid (non-broken) symlink at tortoise.json -> blocking symlinked-settings and upgrade refuses.
+    valid_target = tmp_path / "valid-target.json"
+    valid_target.write_text("{}", encoding="utf-8")
+    grok_path.unlink()
+    grok_path.symlink_to(valid_target)
+    valid_sym_findings = [f for f in hook_install.detect_install(root, "cursor") if f.kind == "symlinked-settings"]
+    assert valid_sym_findings and valid_sym_findings[0].blocking
+    assert hook_install.upgrade_install(root, "cursor").refused is not None
+
+    # Broken symlink at tortoise.json -> blocking symlinked-settings.
+    grok_path.unlink()
+    grok_path.symlink_to(tmp_path / "missing-target.json")
+    sym_findings = [f for f in hook_install.detect_install(root, "cursor") if f.kind == "symlinked-settings"]
+    assert sym_findings and sym_findings[0].blocking
+
+    # Impossible destination (GROK_HOME=/dev/null) refuses on dry_run for BOTH install and upgrade.
+    null_home = tmp_path / "null-home"
+    null_home.mkdir()
+    monkeypatch.setenv("GROK_HOME", "/dev/null")
+    dry_inst_null = install_capture("cursor", home=null_home, dry_run=True)
+    assert not dry_inst_null.ok, dry_inst_null.actions
+    dry_up_null = hook_install.upgrade_install(null_home / ".cursor", "cursor", dry_run=True, home=null_home)
+    assert not dry_up_null.ok and dry_up_null.refused is not None, dry_up_null.actions
+
+    # Listable but read-only hooks/ dir (mode 0555): discoverability passes, so
+    # dry_run refusal must come from _preflight_dir_probe rather than ENOTDIR.
+    if os.geteuid() != 0:
+        ro_home = tmp_path / "ro-hooks-home"
+        ro_home.mkdir()
+        monkeypatch.delenv("GROK_HOME", raising=False)
+        assert install_capture("cursor", home=ro_home).ok
+        ro_hooks_dir = ro_home / ".grok" / "hooks"
+        (ro_hooks_dir / "tortoise.json").unlink()
+        ro_hooks_dir.chmod(0o555)
+        try:
+            dry_up_ro = hook_install.upgrade_install(
+                ro_home / ".cursor", "cursor", dry_run=True, home=ro_home,
+            )
+            assert not dry_up_ro.ok and dry_up_ro.refused is not None, dry_up_ro.actions
+            assert "not writable" in dry_up_ro.refused, dry_up_ro.refused
+        finally:
+            ro_hooks_dir.chmod(0o755)
+
+
+def test_grok_companion_remove_capture_decoupling_and_refusal(tmp_path, monkeypatch):
+    from tortoise.capture_install import remove_capture
+
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    # Remove when tortoise.json does not exist must not create ~/.grok/.
+    empty_home = tmp_path / "empty"
+    empty_home.mkdir()
+    assert remove_capture("cursor", home=empty_home).ok
+    assert not (empty_home / ".grok").exists()
+
+    # record off (include_inject=False): drops SessionEnd, keeps SessionStart.
+    home = tmp_path / "home"
+    home.mkdir()
+    assert install_capture("cursor", home=home).ok
+    grok_path = home / ".grok" / "hooks" / "tortoise.json"
+    dry_rem = remove_capture("cursor", home=home, dry_run=True)
+    assert dry_rem.ok and "SessionEnd" in json.loads(grok_path.read_text(encoding="utf-8"))["hooks"]
+
+    rem = remove_capture("cursor", home=home)
+    assert rem.ok, rem.error
+    doc = json.loads(grok_path.read_text(encoding="utf-8"))
+    assert "SessionEnd" not in doc["hooks"]
+    assert "SessionStart" in doc["hooks"]
+
+    # Full remove with foreign event preserves file; without foreign event unlinks it.
+    doc["hooks"]["PreToolUse"] = [{"hooks": [{"type": "command", "command": "/bin/guard"}]}]
+    grok_path.write_text(json.dumps(doc), encoding="utf-8")
+    assert remove_capture("cursor", home=home, include_inject=True).ok
+    assert grok_path.is_file()
+    kept = json.loads(grok_path.read_text(encoding="utf-8"))
+    assert "SessionStart" not in kept["hooks"]
+    assert "PreToolUse" in kept["hooks"]
+
+    home_clean = tmp_path / "clean"
+    home_clean.mkdir()
+    assert install_capture("cursor", home=home_clean).ok
+    clean_grok = home_clean / ".grok" / "hooks" / "tortoise.json"
+    assert remove_capture("cursor", home=home_clean, include_inject=True).ok
+    assert not clean_grok.exists()
+
+    # Symlinked (even in-root) or malformed tortoise.json refuses BEFORE deleting
+    # session-end script or touching ~/.cursor/hooks.json.
+    for kind in ("symlink", "in_root_symlink", "malformed", "flat", "bad_hooks"):
+        h = tmp_path / f"refuse-{kind}"
+        h.mkdir()
+        assert install_capture("cursor", home=h).ok
+        gp = h / ".grok" / "hooks" / "tortoise.json"
+        cursor_before = (h / ".cursor" / "hooks.json").read_text(encoding="utf-8")
+        if kind == "symlink":
+            outside = tmp_path / "outside-rem.json"
+            outside.write_text("{}", encoding="utf-8")
+            gp.unlink()
+            gp.symlink_to(outside)
+        elif kind == "in_root_symlink":
+            target = h / ".grok" / "other.json"
+            target.write_text("{}", encoding="utf-8")
+            gp.unlink()
+            gp.symlink_to(target)
+        elif kind == "flat":
+            gp.write_text(json.dumps({"hooks": {"SessionEnd": [{"command": "/flat"}]}}), encoding="utf-8")
+        elif kind == "bad_hooks":
+            gp.write_text(json.dumps({"hooks": {"SessionEnd": [{"hooks": "wrong"}]}}), encoding="utf-8")
+        else:
+            gp.write_text('{"hooks": {"SessionEnd": "bad"}}', encoding="utf-8")
+        res = remove_capture("cursor", home=h)
+        assert not res.ok, (kind, res.actions)
+        assert (h / ".cursor" / "hooks" / "tortoise-session-end.sh").is_file()
+        assert (h / ".cursor" / "hooks.json").read_text(encoding="utf-8") == cursor_before
+
+    # References under other known Grok events (e.g. Stop) refuse removal before
+    # deleting the script or modifying ~/.cursor/hooks.json.
+    for ev_label, fmt in (
+        ("stop-compound", "audit && {end}"),
+        ("stop-bare", "{end}"),
+    ):
+        h_ev = tmp_path / ev_label
+        h_ev.mkdir()
+        assert install_capture("cursor", home=h_ev).ok
+        gp_ev = h_ev / ".grok" / "hooks" / "tortoise.json"
+        end_ev = str(h_ev / ".cursor" / "hooks" / "tortoise-session-end.sh")
+        cursor_before_ev = (h_ev / ".cursor" / "hooks.json").read_text(encoding="utf-8")
+        doc_ev = json.loads(gp_ev.read_text(encoding="utf-8"))
+        doc_ev["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": fmt.format(end=end_ev)}]}]
+        gp_ev.write_text(json.dumps(doc_ev), encoding="utf-8")
+        dry_ev = remove_capture("cursor", home=h_ev, dry_run=True)
+        assert not dry_ev.ok, (ev_label, dry_ev.actions)
+        rm_ev = remove_capture("cursor", home=h_ev)
+        assert not rm_ev.ok, (ev_label, rm_ev.actions)
+        assert (h_ev / ".cursor" / "hooks" / "tortoise-session-end.sh").is_file()
+        assert (h_ev / ".cursor" / "hooks.json").read_text(encoding="utf-8") == cursor_before_ev
+
+    # Removing under a DIFFERENT $GROK_HOME still clears the default
+    # <home>/.grok registration the install wrote — no companion file is left
+    # pointing at a deleted script.
+    h_env = tmp_path / "remove-env-changed"
+    h_env.mkdir()
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_env).ok
+    default_comp = h_env / ".grok" / "hooks" / "tortoise.json"
+    assert default_comp.is_file()
+    monkeypatch.setenv("GROK_HOME", str(tmp_path / "other-grok"))
+    assert remove_capture("cursor", home=h_env, include_inject=True).ok
+    assert not (h_env / ".cursor" / "hooks" / "tortoise-session-end.sh").exists()
+    assert not default_comp.exists()
+
+    # Same-root dedup: primary and default roots (and primary + ledger for custom)
+    # resolve to one (parent_dev, parent_ino, name) entry and never double-unlink.
+    h_same = tmp_path / "remove-same-root"
+    h_same.mkdir()
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_same).ok
+    rem_same = remove_capture("cursor", home=h_same, include_inject=True)
+    assert rem_same.ok, rem_same.error
+    assert not (h_same / ".grok" / "hooks" / "tortoise.json").exists()
+    assert not (h_same / ".cursor" / "hooks" / "tortoise-session-end.sh").exists()
+
+    h_same_custom = tmp_path / "remove-same-custom"
+    h_same_custom.mkdir()
+    custom_same = tmp_path / "custom-same-grok"
+    monkeypatch.setenv("GROK_HOME", str(custom_same))
+    assert install_capture("cursor", home=h_same_custom).ok
+    rem_same_custom = remove_capture("cursor", home=h_same_custom, include_inject=True)
+    assert rem_same_custom.ok, rem_same_custom.error
+    assert not (custom_same / "hooks" / "tortoise.json").exists()
+    assert not (h_same_custom / ".tortoise" / "grok-companion-roots.json").exists()
+    monkeypatch.delenv("GROK_HOME", raising=False)
+
+    # Inaccessible (EACCES) second root must refuse removal BEFORE deleting scripts
+    # or touching ~/.cursor/hooks.json (even when running as root).
+    import errno as _errno
+    h_eacces = tmp_path / "remove-eacces"
+    h_eacces.mkdir()
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_eacces).ok
+    eacces_comp = h_eacces / ".grok" / "hooks" / "tortoise.json"
+    eacces_cursor_before = (h_eacces / ".cursor" / "hooks.json").read_text(encoding="utf-8")
+    monkeypatch.setenv("GROK_HOME", str(tmp_path / "other-grok-eacces"))
+    real_lstat = os.lstat
+
+    def deny_lstat(path, *args, **kwargs):
+        if Path(path) == eacces_comp:
+            raise PermissionError(_errno.EACCES, "denied", str(path))
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", deny_lstat)
+    rm_eacces = remove_capture("cursor", home=h_eacces, include_inject=True)
+    assert not rm_eacces.ok, rm_eacces.actions
+    assert (h_eacces / ".cursor" / "hooks" / "tortoise-session-end.sh").is_file()
+    assert (h_eacces / ".cursor" / "hooks.json").read_text(encoding="utf-8") == eacces_cursor_before
+    monkeypatch.setattr(os, "lstat", real_lstat)
+    monkeypatch.delenv("GROK_HOME", raising=False)
+
+    # Switching away from a custom $GROK_HOME (unsetting or changing to another dir)
+    # still removes registrations via the persisted companion-root ledger, pruning
+    # only once the companion file is actually gone.
+    h_ledger = tmp_path / "remove-ledger"
+    h_ledger.mkdir()
+    custom_ledger = tmp_path / "custom-ledger-grok"
+    monkeypatch.setenv("GROK_HOME", str(custom_ledger))
+    assert install_capture("cursor", home=h_ledger).ok
+    ledger_comp = custom_ledger / "hooks" / "tortoise.json"
+    ledger_file = h_ledger / ".tortoise" / "grok-companion-roots.json"
+    assert ledger_comp.is_file() and ledger_file.is_file()
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    rm_cap_only = remove_capture("cursor", home=h_ledger, include_inject=False)
+    assert rm_cap_only.ok, rm_cap_only.error
+    mid_ledger = json.loads(ledger_comp.read_text(encoding="utf-8"))
+    assert "SessionEnd" not in mid_ledger["hooks"]
+    assert "SessionStart" in mid_ledger["hooks"]
+    assert ledger_file.is_file()
+    monkeypatch.setenv("GROK_HOME", str(tmp_path / "third-grok"))
+    rm_full = remove_capture("cursor", home=h_ledger, include_inject=True)
+    assert rm_full.ok, rm_full.error
+    assert not ledger_comp.exists()
+    assert not ledger_file.exists()
+    assert not (h_ledger / ".cursor" / "hooks" / "tortoise-session-end.sh").exists()
+    monkeypatch.delenv("GROK_HOME", raising=False)
+
+
+def test_grok_companion_restrictive_matcher_repaired_preserving_siblings(tmp_path, monkeypatch):
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    for repair in ("upgrade", "install"):
+        home = tmp_path / repair
+        home.mkdir()
+        assert install_capture("cursor", home=home).ok
+        root = home / ".cursor"
+        grok_path = home / ".grok" / "hooks" / "tortoise.json"
+        end_script = str(root / "hooks" / "tortoise-session-end.sh")
+        start_script = str(root / "hooks" / "tortoise-session-start.sh")
+
+        grok_path.write_text(json.dumps({
+            "hooks": {
+                "SessionEnd": [{
+                    "matcher": "^never$",
+                    "hooks": [
+                        {"type": "command", "command": "/bin/foreign"},
+                        {
+                            "type": "command",
+                            "command": end_script,
+                            "timeout": 19,
+                            "env": {"HOME": "/alt/home"},
+                        },
+                    ],
+                }],
+                "SessionStart": [{
+                    "matcher": "^never$",
+                    "hooks": [{"type": "command", "command": start_script}],
+                }],
+            }
+        }), encoding="utf-8")
+
+        findings = hook_install.detect_install(root, "cursor", home=home)
+        missing_events = {f.event for f in findings if f.kind == "missing-hook-entry" and f.blocking}
+        assert missing_events == {"SessionEnd", "SessionStart"}, (repair, findings)
+
+        if repair == "upgrade":
+            up_res = hook_install.upgrade_install(root, "cursor", home=home)
+            assert up_res.ok, up_res.refused
+        else:
+            inst_res = install_capture("cursor", home=home)
+            assert inst_res.ok, inst_res.error
+            assert any(
+                "restrictive matcher" in a or "promoted" in a
+                for a in inst_res.actions
+            ), inst_res.actions
+
+        repaired = json.loads(grok_path.read_text(encoding="utf-8"))
+        assert repaired["hooks"]["SessionEnd"] == [
+            {"matcher": "^never$", "hooks": [{"type": "command", "command": "/bin/foreign"}]},
+            {"hooks": [{
+                "type": "command",
+                "command": end_script,
+                "timeout": 19,
+                "env": {"HOME": "/alt/home"},
+            }]},
+        ], (repair, repaired)
+        assert repaired["hooks"]["SessionStart"] == [
+            {"hooks": [{"type": "command", "command": start_script}]},
+        ], (repair, repaired)
+        assert hook_install.detect_install(root, "cursor", home=home) == []
+        assert install_capture("cursor", home=home).changed is False
+
+    # Empty string and "*" matchers are unconditional (MatcherKind::All).
+    home_all = tmp_path / "all-matcher"
+    home_all.mkdir()
+    assert install_capture("cursor", home=home_all).ok
+    root_all = home_all / ".cursor"
+    gp_all = home_all / ".grok" / "hooks" / "tortoise.json"
+    gp_all.write_text(json.dumps({
+        "hooks": {
+            "SessionEnd": [{"matcher": "", "hooks": [{"type": "command", "command": str(root_all / "hooks" / "tortoise-session-end.sh")}]}],
+            "SessionStart": [{"matcher": "*", "hooks": [{"type": "command", "command": str(root_all / "hooks" / "tortoise-session-start.sh")}]}],
+        }
+    }), encoding="utf-8")
+    assert hook_install.detect_install(root_all, "cursor", home=home_all) == []
+
+
+def test_grok_companion_event_aliases_dedup_and_remove(tmp_path, monkeypatch):
+    from tortoise.capture_install import remove_capture
+
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    home = tmp_path / "home"
+    home.mkdir()
+    root = home / ".cursor"
+    grok_path = home / ".grok" / "hooks" / "tortoise.json"
+    grok_path.parent.mkdir(parents=True)
+    end_script = str(root / "hooks" / "tortoise-session-end.sh")
+    start_script = str(root / "hooks" / "tortoise-session-start.sh")
+
+    grok_path.write_text(json.dumps({
+        "hooks": {
+            "sessionEnd": [{"hooks": [{"type": "command", "command": end_script}]}],
+            "session_start": [{"hooks": [{"type": "command", "command": start_script}]}],
+        }
+    }), encoding="utf-8")
+    assert install_capture("cursor", home=home).ok
+    doc = json.loads(grok_path.read_text(encoding="utf-8"))
+    assert set(doc["hooks"]) == {"sessionEnd", "session_start"}, doc
+    assert hook_install.detect_install(root, "cursor", home=home) == []
+    assert install_capture("cursor", home=home).changed is False
+
+    # Stale relative command under snake_case alias is repaired in place without duplicating.
+    grok_path.write_text(json.dumps({
+        "hooks": {
+            "session_end": [{"hooks": [{"type": "command", "command": "../../.cursor/hooks/tortoise-session-end.sh"}]}],
+            "session_start": [{"hooks": [{"type": "command", "command": start_script}]}],
+        }
+    }), encoding="utf-8")
+    stale = [f for f in hook_install.detect_install(root, "cursor", home=home) if f.kind == "settings-stale-command"]
+    assert stale and stale[0].event == "session_end", stale
+    assert hook_install.upgrade_install(root, "cursor", home=home).ok
+    repaired = json.loads(grok_path.read_text(encoding="utf-8"))
+    assert set(repaired["hooks"]) == {"session_end", "session_start"}, repaired
+    assert repaired["hooks"]["session_end"][0]["hooks"][0]["command"] == end_script
+
+    # Decoupled remove drops session_end alias while preserving session_start; full remove unlinks.
+    assert remove_capture("cursor", home=home).ok
+    mid = json.loads(grok_path.read_text(encoding="utf-8"))
+    assert set(mid["hooks"]) == {"session_start"}, mid
+    assert remove_capture("cursor", home=home, include_inject=True).ok
+    assert not grok_path.exists()
+
+    # Duplicate unconditional entries across aliases with different matchers
+    # (no matcher on SessionEnd vs matcher "*" + stale command on session_end)
+    # are detected as blocking drift and consolidated by both upgrade and install
+    # without touching foreign siblings.
+    for repair in ("upgrade", "install"):
+        h_dup = tmp_path / f"dup-{repair}"
+        h_dup.mkdir()
+        assert install_capture("cursor", home=h_dup).ok
+        r_dup = h_dup / ".cursor"
+        gp_dup = h_dup / ".grok" / "hooks" / "tortoise.json"
+        end_dup = str(r_dup / "hooks" / "tortoise-session-end.sh")
+        start_dup = str(r_dup / "hooks" / "tortoise-session-start.sh")
+        gp_dup.write_text(json.dumps({
+            "hooks": {
+                "SessionEnd": [{"hooks": [{"type": "command", "command": end_dup}]}],
+                "session_end": [{
+                    "matcher": "*",
+                    "hooks": [
+                        {"type": "command", "command": "/bin/foreign-end"},
+                        {"type": "command", "command": "../../.cursor/hooks/tortoise-session-end.sh"},
+                    ],
+                }],
+                "SessionStart": [{"hooks": [{"type": "command", "command": start_dup}]}],
+            }
+        }), encoding="utf-8")
+        dup_findings = hook_install.detect_install(r_dup, "cursor", home=h_dup)
+        assert any(f.kind == "settings-duplicate-entry" and f.blocking for f in dup_findings), (
+            repair, dup_findings,
+        )
+        assert any(f.kind == "settings-stale-command" and f.event == "session_end" for f in dup_findings), (
+            repair, dup_findings,
+        )
+        if repair == "upgrade":
+            assert hook_install.upgrade_install(r_dup, "cursor", home=h_dup).ok
+        else:
+            assert install_capture("cursor", home=h_dup).ok
+        consolidated = json.loads(gp_dup.read_text(encoding="utf-8"))
+        assert consolidated["hooks"]["SessionEnd"] == [
+            {"hooks": [{"type": "command", "command": end_dup}]}
+        ], (repair, consolidated)
+        assert consolidated["hooks"]["session_end"] == [
+            {"matcher": "*", "hooks": [{"type": "command", "command": "/bin/foreign-end"}]}
+        ], (repair, consolidated)
+        assert hook_install.detect_install(r_dup, "cursor", home=h_dup) == []
+
+    # Finding #1 & #2: mixed matchers (no matcher vs ".*" and stale canonical vs
+    # configured alias), disjoint restrictive-handler configs, and conflict refusal.
+    h_cfg = tmp_path / "dup-cfg"
+    h_cfg.mkdir()
+    assert install_capture("cursor", home=h_cfg).ok
+    r_cfg = h_cfg / ".cursor"
+    gp_cfg = h_cfg / ".grok" / "hooks" / "tortoise.json"
+    end_cfg = str(r_cfg / "hooks" / "tortoise-session-end.sh")
+    start_cfg = str(r_cfg / "hooks" / "tortoise-session-start.sh")
+    gp_cfg.write_text(json.dumps({
+        "hooks": {
+            "SessionEnd": [{"hooks": [{"type": "command", "command": "../../.cursor/hooks/tortoise-session-end.sh"}]}],
+            "session_end": [{
+                "matcher": ".*",
+                "hooks": [{
+                    "type": "command",
+                    "command": end_cfg,
+                    "timeout": 19,
+                    "env": {"HOME": "/alt/home"},
+                }],
+            }],
+            "SessionStart": [{"hooks": [{"type": "command", "command": start_cfg}]}],
+        }
+    }), encoding="utf-8")
+    mixed_findings = hook_install.detect_install(r_cfg, "cursor", home=h_cfg)
+    assert any(f.kind == "settings-duplicate-entry" and f.blocking for f in mixed_findings), mixed_findings
+    assert hook_install.upgrade_install(r_cfg, "cursor", home=h_cfg).ok
+    merged_cfg = json.loads(gp_cfg.read_text(encoding="utf-8"))
+    assert "session_end" not in merged_cfg["hooks"]
+    assert merged_cfg["hooks"]["SessionEnd"] == [{
+        "hooks": [{
+            "type": "command",
+            "command": end_cfg,
+            "timeout": 19,
+            "env": {"HOME": "/alt/home"},
+        }],
+    }], merged_cfg
+    assert hook_install.detect_install(r_cfg, "cursor", home=h_cfg) == []
+
+    # Two restrictive handlers with disjoint compatible configs preserve both fields.
+    h_disj = tmp_path / "disjoint-restrict"
+    h_disj.mkdir()
+    assert install_capture("cursor", home=h_disj).ok
+    r_disj = h_disj / ".cursor"
+    gp_disj = h_disj / ".grok" / "hooks" / "tortoise.json"
+    end_disj = str(r_disj / "hooks" / "tortoise-session-end.sh")
+    start_disj = str(r_disj / "hooks" / "tortoise-session-start.sh")
+    gp_disj.write_text(json.dumps({
+        "hooks": {
+            "SessionEnd": [
+                {"matcher": "^exit$", "hooks": [{"type": "command", "command": end_disj, "timeout": 19}]},
+                {"matcher": "^ctrl_c$", "hooks": [{"type": "command", "command": end_disj, "env": {"HOME": "/alt/home"}}]},
+            ],
+            "SessionStart": [{"hooks": [{"type": "command", "command": start_disj}]}],
+        }
+    }), encoding="utf-8")
+    assert hook_install.upgrade_install(r_disj, "cursor", home=h_disj).ok
+    merged_disj = json.loads(gp_disj.read_text(encoding="utf-8"))
+    assert merged_disj["hooks"]["SessionEnd"] == [{
+        "hooks": [{
+            "type": "command",
+            "command": end_disj,
+            "timeout": 19,
+            "env": {"HOME": "/alt/home"},
+        }],
+    }], merged_disj
+
+    # Conflicting duplicate handler configs refuse cleanly without mutating tortoise.json
+    # and never leak environment variable values into diagnostics.
+    for label, h1, h2 in (
+        ("timeout", {"type": "command", "command": end_cfg, "timeout": 10}, {"type": "command", "command": end_cfg, "timeout": 19}),
+        ("env", {"type": "command", "command": end_cfg, "env": {"API_TOKEN": "dummy-val-aaa"}}, {"type": "command", "command": end_cfg, "env": {"API_TOKEN": "dummy-val-bbb"}}),
+    ):
+        h_conf = tmp_path / f"conf-{label}"
+        h_conf.mkdir()
+        assert install_capture("cursor", home=h_conf).ok
+        r_conf = h_conf / ".cursor"
+        gp_conf = h_conf / ".grok" / "hooks" / "tortoise.json"
+        end_c = str(r_conf / "hooks" / "tortoise-session-end.sh")
+        start_c = str(r_conf / "hooks" / "tortoise-session-start.sh")
+        h1_c = {**h1, "command": end_c}
+        h2_c = {**h2, "command": end_c}
+        raw_conf = json.dumps({
+            "hooks": {
+                "SessionEnd": [{"hooks": [h1_c]}],
+                "session_end": [{"matcher": "*", "hooks": [h2_c]}],
+                "SessionStart": [{"hooks": [{"type": "command", "command": start_c}]}],
+            }
+        })
+        gp_conf.write_text(raw_conf, encoding="utf-8")
+        conf_findings = hook_install.detect_install(r_conf, "cursor", home=h_conf)
+        assert any(f.kind == "settings-unreadable-entry" and f.blocking for f in conf_findings), (
+            label, conf_findings,
+        )
+        up_conf = hook_install.upgrade_install(r_conf, "cursor", home=h_conf)
+        assert up_conf.refused is not None
+        inst_conf = install_capture("cursor", home=h_conf)
+        assert not inst_conf.ok
+        if label == "env":
+            diag = " ".join([
+                *(f.detail for f in conf_findings),
+                up_conf.refused or "",
+                inst_conf.error or "",
+            ])
+            assert "API_TOKEN" in diag, diag
+            assert "dummy-val-aaa" not in diag, diag
+            assert "dummy-val-bbb" not in diag, diag
+        assert gp_conf.read_text(encoding="utf-8") == raw_conf
+
+    # Restrictive-only conflicting handlers must emit a manual-fix finding
+    # (never recommend `tortoise hooks upgrade`).
+    h_rconf = tmp_path / "restrict-only-conflict"
+    h_rconf.mkdir()
+    assert install_capture("cursor", home=h_rconf).ok
+    r_rconf = h_rconf / ".cursor"
+    gp_rconf = h_rconf / ".grok" / "hooks" / "tortoise.json"
+    end_rc = str(r_rconf / "hooks" / "tortoise-session-end.sh")
+    start_rc = str(r_rconf / "hooks" / "tortoise-session-start.sh")
+    gp_rconf.write_text(json.dumps({
+        "hooks": {
+            "SessionEnd": [
+                {"matcher": "^exit$", "hooks": [{"type": "command", "command": end_rc, "timeout": 10}]},
+                {"matcher": "^ctrl_c$", "hooks": [{"type": "command", "command": end_rc, "timeout": 19}]},
+            ],
+            "SessionStart": [{"hooks": [{"type": "command", "command": start_rc}]}],
+        }
+    }), encoding="utf-8")
+    rconf_findings = hook_install.detect_install(r_rconf, "cursor", home=h_rconf)
+    manual_conflicts = [
+        f for f in rconf_findings
+        if f.kind == "settings-unreadable-entry" and f.blocking and hook_install.is_manual_fix(f.kind)
+    ]
+    assert manual_conflicts, rconf_findings
+    assert hook_install.upgrade_install(r_rconf, "cursor", home=h_rconf).refused is not None
+
+    # Malformed companion-schema refusals must not echo the raw group/handler
+    # dicts (env values and command strings would leak into diagnostics).
+    h_mal = tmp_path / "malformed-secret"
+    h_mal.mkdir()
+    assert install_capture("cursor", home=h_mal).ok
+    r_mal = h_mal / ".cursor"
+    gp_mal = h_mal / ".grok" / "hooks" / "tortoise.json"
+    gp_mal.write_text(json.dumps({
+        "hooks": {
+            "SessionEnd": [{"command": "/x", "env": {"API_TOKEN": "dummy-aaa-bbb"}}],
+        }
+    }), encoding="utf-8")
+    mal_findings = hook_install.detect_install(r_mal, "cursor", home=h_mal)
+    mal_up = hook_install.upgrade_install(r_mal, "cursor", home=h_mal)
+    mal_inst = install_capture("cursor", home=h_mal)
+    mal_diag = " ".join([
+        *(f.detail for f in mal_findings),
+        mal_up.refused or "",
+        mal_inst.error or "",
+    ])
+    assert any(f.kind == "settings-unreadable-entry" for f in mal_findings), mal_findings
+    assert "dummy-aaa-bbb" not in mal_diag, mal_diag
+
+    # Hard-linked companion files across distinct roots (parent_dev, parent_ino, name)
+    # must BOTH be removed so unlinking the first never leaves a surviving 1-link
+    # copy pointing at deleted hook scripts.
+    h_hl = tmp_path / "remove-cross-root-hardlink"
+    h_hl.mkdir()
+    custom_hl = tmp_path / "custom-hl-grok"
+    monkeypatch.setenv("GROK_HOME", str(custom_hl))
+    assert install_capture("cursor", home=h_hl).ok
+    custom_hl_comp = custom_hl / "hooks" / "tortoise.json"
+    default_hl_comp = h_hl / ".grok" / "hooks" / "tortoise.json"
+    default_hl_comp.parent.mkdir(parents=True)
+    os.link(custom_hl_comp, default_hl_comp)
+    assert custom_hl_comp.stat().st_nlink == 2
+    hl_rem = remove_capture("cursor", home=h_hl, include_inject=True)
+    assert hl_rem.ok, hl_rem.error
+    assert not custom_hl_comp.exists()
+    assert not default_hl_comp.exists()
+    assert not (h_hl / ".cursor" / "hooks" / "tortoise-session-end.sh").exists()
+    monkeypatch.delenv("GROK_HOME", raising=False)
+
+    # A $GROK_HOME whose ancestor is not a directory (e.g. /dev/null) is a
+    # manual fix: status must not advertise an upgrade that refuses.
+    h_nd = tmp_path / "grok-not-a-dir"
+    h_nd.mkdir()
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_nd).ok
+    monkeypatch.setenv("GROK_HOME", "/dev/null")
+    nd_findings = hook_install.detect_install(h_nd / ".cursor", "cursor", home=h_nd)
+    assert any(
+        f.kind == "not-a-regular-file" and hook_install.is_manual_fix(f.kind)
+        for f in nd_findings
+    ), nd_findings
+    assert not any(f.kind == "missing-hook-entry" for f in nd_findings), nd_findings
+
+    # Install under a custom $GROK_HOME, then remove with $GROK_HOME unset: the
+    # recorded root is still cleaned so no file points at a deleted script.
+    h_rev = tmp_path / "remove-reverse"
+    h_rev.mkdir()
+    custom_rev = tmp_path / "custom-grok-rev"
+    monkeypatch.setenv("GROK_HOME", str(custom_rev))
+    assert install_capture("cursor", home=h_rev).ok
+    custom_comp = custom_rev / "hooks" / "tortoise.json"
+    assert custom_comp.is_file()
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    rev_rem = remove_capture("cursor", home=h_rev, include_inject=True)
+    assert rev_rem.ok, rev_rem.error
+    assert not custom_comp.exists()
+
+    # `--dir <real home>/.cursor` is the real install: $GROK_HOME applies there
+    # exactly as it does without --dir.
+    h_dir = tmp_path / "dir-real-home"
+    h_dir.mkdir()
+    custom_dir = tmp_path / "grok-dir-custom"
+    monkeypatch.setenv("HOME", str(h_dir))
+    monkeypatch.setenv("GROK_HOME", str(custom_dir))
+    assert install_capture("cursor", home=h_dir).ok
+    assert (custom_dir / "hooks" / "tortoise.json").is_file()
+    assert hook_install.detect_install(h_dir / ".cursor", "cursor") == []
+    assert hook_install.upgrade_install(h_dir / ".cursor", "cursor").ok
+    assert not (h_dir / ".grok" / "hooks" / "tortoise.json").exists()
+
+    # A symlinked ~/.tortoise (dotfiles) is ordinary state: it must not block
+    # removal, and the companion-root ledger still records/reads through it.
+    h_sym = tmp_path / "symlinked-tortoise-home"
+    h_sym.mkdir()
+    ext_state = tmp_path / "dot-tortoise"
+    ext_state.mkdir()
+    (h_sym / ".tortoise").symlink_to(ext_state)
+    monkeypatch.setenv("HOME", str(h_sym))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_sym).ok
+    sym_rem = remove_capture("cursor", home=h_sym, include_inject=True)
+    assert sym_rem.ok, sym_rem.error
+    assert not (h_sym / ".cursor" / "hooks" / "tortoise-session-end.sh").exists()
+    custom_sym = tmp_path / "grok-sym-custom"
+    monkeypatch.setenv("GROK_HOME", str(custom_sym))
+    assert install_capture("cursor", home=h_sym).ok
+    assert (ext_state / "grok-companion-roots.json").is_file()
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert remove_capture("cursor", home=h_sym, include_inject=True).ok
+    assert not (custom_sym / "hooks" / "tortoise.json").exists()
+
+    # `upgrade --dir <real home>/.cursor` records the custom companion root too,
+    # so a later removal with $GROK_HOME unset cleans it.
+    h_du = tmp_path / "upgrade-dir-record"
+    h_du.mkdir()
+    monkeypatch.setenv("HOME", str(h_du))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_du).ok
+    (h_du / ".grok" / "hooks" / "tortoise.json").unlink()
+    custom_du = tmp_path / "grok-upgrade-dir"
+    monkeypatch.setenv("GROK_HOME", str(custom_du))
+    assert hook_install.upgrade_install(h_du / ".cursor", "cursor").ok
+    assert (custom_du / "hooks" / "tortoise.json").is_file()
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert remove_capture("cursor", home=h_du, include_inject=True).ok
+    assert not (custom_du / "hooks" / "tortoise.json").exists()
+
+    # Our script referenced under another known Grok event (Stop) must not
+    # report clean — removal refuses that state.
+    h_stop = tmp_path / "stop-event-ref"
+    h_stop.mkdir()
+    monkeypatch.setenv("HOME", str(h_stop))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_stop).ok
+    gp_stop = h_stop / ".grok" / "hooks" / "tortoise.json"
+    stop_doc = json.loads(gp_stop.read_text(encoding="utf-8"))
+    stop_doc["hooks"]["Stop"] = [{
+        "hooks": [{
+            "type": "command",
+            "command": str(h_stop / ".cursor" / "hooks" / "tortoise-session-end.sh"),
+        }]
+    }]
+    gp_stop.write_text(json.dumps(stop_doc), encoding="utf-8")
+    stop_findings = hook_install.detect_install(h_stop / ".cursor", "cursor", home=h_stop)
+    assert any(
+        f.kind == "settings-unreadable-entry" and hook_install.is_manual_fix(f.kind)
+        for f in stop_findings
+    ), stop_findings
+
+    # A NUL byte in a handler command is a malformed file: a finding/refusal,
+    # never an uncaught ValueError out of detect/upgrade.
+    h_nul = tmp_path / "nul-command"
+    h_nul.mkdir()
+    monkeypatch.setenv("HOME", str(h_nul))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_nul).ok
+    gp_nul = h_nul / ".grok" / "hooks" / "tortoise.json"
+    gp_nul.write_text(json.dumps({
+        "hooks": {"SessionEnd": [{"hooks": [{
+            "type": "command",
+            "command": "/tmp/a\u0000b/tortoise-session-end.sh",
+        }]}]}
+    }), encoding="utf-8")
+    nul_findings = hook_install.detect_install(h_nul / ".cursor", "cursor", home=h_nul)
+    assert any(f.kind == "settings-unreadable-entry" for f in nul_findings), nul_findings
+    assert hook_install.upgrade_install(h_nul / ".cursor", "cursor", home=h_nul).refused is not None
+
+
+def test_grok_companion_ledger_failures_and_unrelated_symlink(tmp_path, monkeypatch):
+    """Companion-root ledger failures refuse before writes; an unrelated
+    symlinked ``~/.grok`` no longer blocks removal."""
+    from tortoise.capture_install import remove_capture
+
+    # 1. Unwritable ~/.tortoise cannot record a custom root: refuse BEFORE the
+    #    companion file is written (on both install and upgrade, real and dry-run),
+    #    so no later `record off` leaves a dangling registration.
+    if os.geteuid() != 0:
+        h_ro = tmp_path / "ro-tortoise"
+        h_ro.mkdir()
+        monkeypatch.setenv("HOME", str(h_ro))
+        monkeypatch.delenv("GROK_HOME", raising=False)
+        assert install_capture("cursor", home=h_ro).ok
+        (h_ro / ".tortoise").mkdir(exist_ok=True)
+        custom_ro = tmp_path / "custom-ro"
+        monkeypatch.setenv("GROK_HOME", str(custom_ro))
+        os.chmod(h_ro / ".tortoise", 0o555)
+        try:
+            for dry in (True, False):
+                res = install_capture("cursor", home=h_ro, dry_run=dry)
+                assert not res.ok and "grok-companion-roots.json" in (res.error or ""), (dry, res)
+                assert not (custom_ro / "hooks" / "tortoise.json").exists(), dry
+                up_ro = hook_install.upgrade_install(h_ro / ".cursor", "cursor", dry_run=dry, home=h_ro)
+                assert up_ro.refused is not None and "grok-companion-roots.json" in up_ro.refused, (dry, up_ro)
+                assert not (custom_ro / "hooks" / "tortoise.json").exists(), dry
+        finally:
+            os.chmod(h_ro / ".tortoise", 0o755)
+
+    # 1b. Root-proof check: ~/.tortoise is a regular file, so ledger cannot be written.
+    h_file = tmp_path / "file-tortoise"
+    h_file.mkdir()
+    (h_file / ".tortoise").write_text("not a dir", encoding="utf-8")
+    custom_file = tmp_path / "custom-file"
+    monkeypatch.setenv("HOME", str(h_file))
+    monkeypatch.setenv("GROK_HOME", str(custom_file))
+    res_file = install_capture("cursor", home=h_file)
+    assert not res_file.ok and "is not a directory" in (res_file.error or "") and ".tortoise" in (res_file.error or ""), res_file
+    assert not (custom_file / "hooks" / "tortoise.json").exists()
+    assert not (h_file / ".cursor").exists()
+    assert not custom_file.exists()
+    up_file = hook_install.upgrade_install(h_file / ".cursor", "cursor", home=h_file)
+    assert up_file.refused is not None and "is not a directory" in up_file.refused and ".tortoise" in up_file.refused, up_file
+    assert not (custom_file / "hooks" / "tortoise.json").exists()
+    assert not (h_file / ".cursor").exists()
+    assert not custom_file.exists()
+
+    # 2. A corrupt ledger refuses removal with an actionable message and leaves
+    #    the installed scripts untouched.
+    h_bad = tmp_path / "bad-ledger"
+    h_bad.mkdir()
+    monkeypatch.setenv("HOME", str(h_bad))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_bad).ok
+    ledger = h_bad / ".tortoise" / "grok-companion-roots.json"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    ledger.write_text("{corrupt", encoding="utf-8")
+    rm_bad = remove_capture("cursor", home=h_bad, include_inject=True)
+    assert not rm_bad.ok and "grok-companion-roots.json" in (rm_bad.error or ""), rm_bad
+    assert (h_bad / ".cursor" / "hooks" / "tortoise-session-end.sh").exists()
+
+    # 3. A symlinked ~/.grok with NO registration (dotfiles) must not block
+    #    removal of an install that lives under a custom $GROK_HOME; EACCES while
+    #    inspecting inside that symlinked root must still refuse.
+    h_sym = tmp_path / "symlink-grok"
+    h_sym.mkdir()
+    outside = tmp_path / "outside-grok"
+    outside.mkdir()
+    os.symlink(outside, h_sym / ".grok")
+    custom2 = tmp_path / "custom-two"
+    monkeypatch.setenv("HOME", str(h_sym))
+    monkeypatch.setenv("GROK_HOME", str(custom2))
+    assert install_capture("cursor", home=h_sym).ok
+    assert (custom2 / "hooks" / "tortoise.json").is_file()
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    import errno as _errno
+    sym_comp = h_sym / ".grok" / "hooks" / "tortoise.json"
+    real_lstat = os.lstat
+
+    def deny_sym_lstat(path, *args, **kwargs):
+        if Path(path) == sym_comp:
+            raise PermissionError(_errno.EACCES, "denied", str(path))
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", deny_sym_lstat)
+    rm_sym_eacces = remove_capture("cursor", home=h_sym, include_inject=True)
+    assert not rm_sym_eacces.ok, rm_sym_eacces.actions
+    assert (h_sym / ".cursor" / "hooks" / "tortoise-session-end.sh").is_file()
+    monkeypatch.setattr(os, "lstat", real_lstat)
+
+    rm_sym = remove_capture("cursor", home=h_sym, include_inject=True)
+    assert rm_sym.ok, rm_sym.error
+    assert not (custom2 / "hooks" / "tortoise.json").exists()
+
+    # 3b. A dotfiles symlink resolving to the SAME companion file as the
+    #     canonical $GROK_HOME root must not block removal either.
+    h_dedupe = tmp_path / "symlink-dedupe"
+    h_dedupe.mkdir()
+    real_grok = tmp_path / "dotfiles-grok"
+    real_grok.mkdir()
+    os.symlink(real_grok, h_dedupe / ".grok")
+    monkeypatch.setenv("HOME", str(h_dedupe))
+    monkeypatch.setenv("GROK_HOME", str(real_grok))
+    assert install_capture("cursor", home=h_dedupe).ok
+    assert (real_grok / "hooks" / "tortoise.json").is_file()
+    dedupe_rm = remove_capture("cursor", home=h_dedupe, include_inject=True)
+    assert dedupe_rm.ok, dedupe_rm.error
+    assert not (real_grok / "hooks" / "tortoise.json").exists()
+    assert not (h_dedupe / ".cursor" / "hooks" / "tortoise-session-end.sh").exists()
+
+
+def test_grok_companion_refuses_compound_command_across_all_ops(tmp_path, monkeypatch):
+    from tortoise.capture_install import remove_capture
+
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    for label, cmds in (
+        ("compound", ["/usr/local/bin/audit && {end}"]),
+        ("env-prefix", ["FOO=1 {end}"]),
+        ("redirect", ["{end}>/dev/null"]),
+        ("arith", ["{end} $((1 + $(printf 2)))"]),
+        ("canonical-plus-redirect", ["{end}", "{end}>/dev/null"]),
+        ("canonical-plus-dot-alias", ["{end}", "{dot_end}"]),
+    ):
+        home = tmp_path / label
+        home.mkdir()
+        assert install_capture("cursor", home=home).ok
+        root = home / ".cursor"
+        gp = home / ".grok" / "hooks" / "tortoise.json"
+        end_script = str(root / "hooks" / "tortoise-session-end.sh")
+        dot_end_script = f"{root}/./hooks/tortoise-session-end.sh"
+        start_script = str(root / "hooks" / "tortoise-session-start.sh")
+        cursor_before = (root / "hooks.json").read_text(encoding="utf-8")
+        raw_grok = json.dumps({
+            "hooks": {
+                "SessionEnd": [{
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": fmt.format(end=end_script, dot_end=dot_end_script),
+                        }
+                        for fmt in cmds
+                    ]
+                }],
+                "SessionStart": [{"hooks": [{"type": "command", "command": start_script}]}],
+            }
+        })
+        gp.write_text(raw_grok, encoding="utf-8")
+
+        findings = hook_install.detect_install(root, "cursor", home=home)
+        assert findings != [], (label, "must not report clean")
+        assert any(
+            f.kind == "settings-unreadable-entry" and f.blocking and hook_install.is_manual_fix(f.kind)
+            for f in findings
+        ), (label, findings)
+        assert hook_install.upgrade_install(root, "cursor", home=home).refused is not None
+        assert not install_capture("cursor", home=home).ok
+        assert not remove_capture("cursor", home=home).ok
+        assert gp.read_text(encoding="utf-8") == raw_grok
+        assert (root / "hooks.json").read_text(encoding="utf-8") == cursor_before
+        assert (root / "hooks" / "tortoise-session-end.sh").is_file()
+
+    # Quoted path with apostrophe + space + attached redirect (Bob's Home).
+    for q_label, q_cmds in (
+        ("bob-quoted-redirect", ["{q_end}>/dev/null"]),
+        ("bob-canonical-plus-quoted-redirect", ["{q_end}", "{q_end}>/dev/null"]),
+    ):
+        b_home = tmp_path / "Bob's Home" / q_label
+        b_home.mkdir(parents=True)
+        assert install_capture("cursor", home=b_home).ok
+        b_root = b_home / ".cursor"
+        b_gp = b_home / ".grok" / "hooks" / "tortoise.json"
+        b_end = str(b_root / "hooks" / "tortoise-session-end.sh")
+        b_start = shlex.quote(str(b_root / "hooks" / "tortoise-session-start.sh"))
+        b_raw = json.dumps({
+            "hooks": {
+                "SessionEnd": [{
+                    "hooks": [
+                        {"type": "command", "command": fmt.format(q_end=shlex.quote(b_end))}
+                        for fmt in q_cmds
+                    ]
+                }],
+                "SessionStart": [{"hooks": [{"type": "command", "command": b_start}]}],
+            }
+        })
+        b_gp.write_text(b_raw, encoding="utf-8")
+        b_findings = hook_install.detect_install(b_root, "cursor", home=b_home)
+        assert b_findings != [], (q_label, "must not report clean")
+        assert any(
+            f.kind == "settings-unreadable-entry" and f.blocking and hook_install.is_manual_fix(f.kind)
+            for f in b_findings
+        ), (q_label, b_findings)
+        assert hook_install.upgrade_install(b_root, "cursor", home=b_home).refused is not None
+        assert not install_capture("cursor", home=b_home).ok
+        assert not remove_capture("cursor", home=b_home).ok
+        assert b_gp.read_text(encoding="utf-8") == b_raw
+
+
+def test_grok_companion_in_root_script_symlink_preserves_target_handler(tmp_path, monkeypatch):
+    """Resolving a symlinked script leaf must never transfer ownership of its target."""
+    from tortoise.capture_install import remove_capture
+
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    home = tmp_path / "leaf-sym"
+    home.mkdir()
+    assert install_capture("cursor", home=home).ok
+    root = home / ".cursor"
+    hooks_dir = root / "hooks"
+    end_link = hooks_dir / "tortoise-session-end.sh"
+    audit = hooks_dir / "audit.sh"
+    audit.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    audit.chmod(0o755)
+    end_link.unlink()
+    end_link.symlink_to(audit)
+
+    layout = hook_install.get_layout("cursor")
+    end_spec = next(s for s in layout.scripts if s.name == "tortoise-session-end.sh")
+    expected_cmd = hook_install._companion_spec_command(layout, end_spec, root)
+    assert hook_install._classify_companion_handler_command(
+        str(audit), expected_cmd, end_spec, layout, root,
+    ) == "foreign"
+
+    gp = home / ".grok" / "hooks" / "tortoise.json"
+    start_cmd = str(hooks_dir / "tortoise-session-start.sh")
+    gp.write_text(json.dumps({
+        "hooks": {
+            "SessionEnd": [{"hooks": [
+                {"type": "command", "command": str(audit)},
+                {"type": "command", "command": expected_cmd},
+            ]}],
+            "SessionStart": [{"hooks": [{"type": "command", "command": start_cmd}]}],
+        }
+    }), encoding="utf-8")
+
+    # detect_install emits zero companion findings (audit.sh is foreign, not a
+    # duplicate/compound reference to tortoise-session-end.sh); merge preserves
+    # audit.sh untouched; remove_capture deletes only tortoise-session-end.sh.
+    findings = hook_install.detect_install(root, "cursor", home=home)
+    assert not any(f.source == "companion" for f in findings), findings
+
+    doc = json.loads(gp.read_text(encoding="utf-8"))
+    hook_install._merge_companion_settings(layout, doc, [], root, gp)
+    assert any(h.get("command") == str(audit) for h in doc["hooks"]["SessionEnd"][0]["hooks"]), doc
+    assert len(doc["hooks"]["SessionEnd"][0]["hooks"]) == 2, doc
+
+    assert remove_capture("cursor", home=home, include_inject=True).ok
+    assert gp.is_file()
+    after_rm = json.loads(gp.read_text(encoding="utf-8"))
+    assert after_rm == {
+        "hooks": {"SessionEnd": [{"hooks": [{"type": "command", "command": str(audit)}]}]}
+    }, after_rm
+
+
+def test_grok_companion_preserves_workspace_claude_project_dir_command(tmp_path, monkeypatch):
+    """Workspace-owned ``$CLAUDE_PROJECT_DIR/hooks/...`` commands are foreign to
+    Grok Build's user-level ``tortoise.json`` and survive install, upgrade, and remove."""
+    from tortoise.capture_install import remove_capture
+
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    home = tmp_path / "ws-home"
+    home.mkdir()
+    root = home / ".cursor"
+    gp = home / ".grok" / "hooks" / "tortoise.json"
+    gp.parent.mkdir(parents=True)
+    ws_cmd = "$CLAUDE_PROJECT_DIR/hooks/tortoise-session-end.sh"
+    gp.write_text(json.dumps({
+        "hooks": {
+            "SessionEnd": [{"hooks": [{"type": "command", "command": ws_cmd}]}],
+            "Stop": [{"hooks": [{"type": "command", "command": ws_cmd}]}],
+        }
+    }), encoding="utf-8")
+
+    initial = hook_install.detect_install(root, "cursor", home=home)
+    assert any(f.kind == "missing-hook-entry" for f in initial), initial
+    assert not any(f.kind == "settings-unreadable-entry" for f in initial), initial
+
+    inst = install_capture("cursor", home=home)
+    assert inst.ok, inst.error
+    after_inst = json.loads(gp.read_text(encoding="utf-8"))
+    assert after_inst["hooks"]["SessionEnd"][0] == {
+        "hooks": [{"type": "command", "command": ws_cmd}]
+    }, after_inst
+    assert after_inst["hooks"]["Stop"] == [
+        {"hooks": [{"type": "command", "command": ws_cmd}]}
+    ], after_inst
+    assert len(after_inst["hooks"]["SessionEnd"]) == 2
+
+    assert hook_install.detect_install(root, "cursor", home=home) == []
+    up = hook_install.upgrade_install(root, "cursor", home=home)
+    assert up.ok, up.refused
+    after_up = json.loads(gp.read_text(encoding="utf-8"))
+    assert after_up["hooks"]["SessionEnd"][0] == {
+        "hooks": [{"type": "command", "command": ws_cmd}]
+    }, after_up
+    assert after_up["hooks"]["Stop"] == [
+        {"hooks": [{"type": "command", "command": ws_cmd}]}
+    ], after_up
+
+    rem = remove_capture("cursor", home=home, include_inject=True)
+    assert rem.ok, rem.error
+    assert gp.is_file()
+    after_rm = json.loads(gp.read_text(encoding="utf-8"))
+    assert after_rm == {
+        "hooks": {
+            "SessionEnd": [{"hooks": [{"type": "command", "command": ws_cmd}]}],
+            "Stop": [{"hooks": [{"type": "command", "command": ws_cmd}]}],
+        }
+    }, after_rm
+
+
+def test_grok_companion_symlinked_default_home_succeeds_while_symlinked_grok_refused(
+    tmp_path, monkeypatch
+):
+    from tortoise.capture_install import remove_capture
+
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    real_home = tmp_path / "real_home"
+    real_home.mkdir()
+    link_home = tmp_path / "link_home"
+    link_home.symlink_to(real_home)
+
+    inst = install_capture("cursor", home=link_home)
+    assert inst.ok, inst.error
+    assert (real_home / ".grok" / "hooks" / "tortoise.json").is_file()
+    assert hook_install.detect_install(link_home / ".cursor", "cursor", home=link_home) == []
+    assert hook_install.detect_install(link_home / ".cursor", "cursor") == []
+    assert hook_install.upgrade_install(link_home / ".cursor", "cursor", home=link_home).ok
+    assert remove_capture("cursor", home=link_home, include_inject=True).ok
+    assert not (real_home / ".grok" / "hooks" / "tortoise.json").exists()
+
+    # A symlinked .grok directory itself must still be refused.
+    import shutil
+    shutil.rmtree(real_home / ".grok")
+    outside = tmp_path / "outside_grok"
+    outside.mkdir()
+    (real_home / ".grok").symlink_to(outside)
+    refused = install_capture("cursor", home=link_home)
+    assert not refused.ok, refused.actions
+
+
+def test_grok_companion_refuses_dollar_env_var_script_path(tmp_path, monkeypatch):
+    from tortoise.capture_install import remove_capture
+
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    for dirname in ("alice$UNSET", "alice${UNSET}", "alice$$", "alice$名"):
+        home = tmp_path / dirname
+        home.mkdir()
+        inst = install_capture("cursor", home=home)
+        assert not inst.ok and "'$'" in (inst.error or ""), (dirname, inst)
+        assert not (home / ".cursor").exists(), (dirname, "wrote .cursor")
+        assert not (home / ".grok").exists(), (dirname, "wrote .grok")
+
+        findings = hook_install.detect_install(home / ".cursor", "cursor", home=home)
+        assert any(f.kind == "settings-unreadable-entry" and f.blocking for f in findings), (
+            dirname, findings,
+        )
+        up = hook_install.upgrade_install(home / ".cursor", "cursor", home=home)
+        assert up.refused is not None and any(
+            "'$'" in f.detail for f in up.findings_before
+        ), (dirname, up)
+
+        # Removal refuses without deleting scripts when tortoise.json is present.
+        (home / ".cursor" / "hooks").mkdir(parents=True)
+        script = home / ".cursor" / "hooks" / "tortoise-session-end.sh"
+        script.write_text("#!/usr/bin/env bash\n# tortoise-hook-version: 13\n", encoding="utf-8")
+        (home / ".cursor" / "hooks.json").write_text('{"version": 1, "hooks": {}}', encoding="utf-8")
+        gp = home / ".grok" / "hooks" / "tortoise.json"
+        gp.parent.mkdir(parents=True)
+        gp.write_text('{"hooks": {}}', encoding="utf-8")
+        rm = remove_capture("cursor", home=home)
+        assert not rm.ok and "'$'" in (rm.error or ""), (dirname, rm)
+        assert script.is_file()
+
+
+def test_grok_companion_remove_preflight_atomic_on_unwritable_grok_dir(tmp_path, monkeypatch):
+    from tortoise.capture_install import remove_capture
+
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    if os.geteuid() != 0:
+        home = tmp_path / "ro"
+        home.mkdir()
+        assert install_capture("cursor", home=home).ok
+        grok_dir = home / ".grok" / "hooks"
+        cursor_hooks = home / ".cursor" / "hooks.json"
+        cursor_before = cursor_hooks.read_text(encoding="utf-8")
+        grok_dir.chmod(0o555)
+        try:
+            dry = remove_capture("cursor", home=home, dry_run=True)
+            assert not dry.ok, dry.actions
+            res = remove_capture("cursor", home=home)
+            assert not res.ok, res.actions
+            assert cursor_hooks.read_text(encoding="utf-8") == cursor_before
+            assert (home / ".cursor" / "hooks" / "tortoise-session-end.sh").is_file()
+        finally:
+            grok_dir.chmod(0o755)
+
+    # Unexpected failure on the companion unlink preserves already-completed actions.
+    home_err = tmp_path / "err"
+    home_err.mkdir()
+    assert install_capture("cursor", home=home_err).ok
+    grok_err = home_err / ".grok" / "hooks" / "tortoise.json"
+    real_unlink = Path.unlink
+
+    def boom_unlink(self: Path, missing_ok: bool = False) -> None:
+        if self == grok_err:
+            raise OSError("simulated")
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", boom_unlink)
+    res_err = remove_capture("cursor", home=home_err, include_inject=True)
+    assert not res_err.ok
+    assert "simulated" in (res_err.error or "")
+    assert any("hooks.json" in a for a in res_err.actions), res_err.actions
+
+
+def test_grok_companion_cli_accounting(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "TORTOISE_DB_URI": "",
+        "TORTOISE_SECRET_PEPPER": "test-static-pepper",
+    }
+    env.pop("GROK_HOME", None)
+
+    def run_cli(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-m", "tortoise", *args],
+            env=env, cwd=str(tmp_path), capture_output=True, text=True, timeout=60,
+        )
+
+    # No-op `record off` names tortoise.json.
+    r_off = run_cli("record", "off", "--harness", "cursor")
+    assert r_off.returncode == 0, r_off.stdout + r_off.stderr
+    assert "tortoise.json" in r_off.stdout, r_off.stdout
+
+    # `install cursor` announces tortoise.json and creates it.
+    r_inst = run_cli("install", "cursor")
+    assert r_inst.returncode == 0, r_inst.stdout + r_inst.stderr
+    assert "tortoise.json" in r_inst.stdout, r_inst.stdout
+    assert (home / ".grok" / "hooks" / "tortoise.json").is_file()
+
+    # `install cursor --uninstall` names tortoise.json.
+    r_un = run_cli("install", "cursor", "--uninstall")
+    assert r_un.returncode == 0, r_un.stdout + r_un.stderr
+    assert "tortoise.json" in r_un.stdout, r_un.stdout
+
+
+def test_grok_companion_handler_env_expansion_and_source_dir_relative_paths(
+    tmp_path, monkeypatch
+):
+    from tortoise.capture_install import remove_capture
+
+    monkeypatch.delenv("GROK_HOME", raising=False)
+
+    # Handler-level env expansion referencing our script is refused as ambiguous
+    # across all 4 ops without mutating .cursor/ or deleting scripts.
+    for label, cmd_tmpl, env_spec in (
+        ("env-bare", "$MY_HOOK", lambda _h, _r, end: {"MY_HOOK": end}),
+        ("env-braced-dir", "${MY_DIR}/tortoise-session-end.sh", lambda _h, r, _end: {"MY_DIR": str(r / "hooks")}),
+        ("env-modifier-default", "${MY_HOOK:-/bin/false}", lambda _h, _r, end: {"MY_HOOK": end}),
+        ("env-two-pass", "$OUTER", lambda _h, _r, end: {"OUTER": "$INNER", "INNER": end}),
+        ("env-rel", "$REL", lambda _h, _r, _end: {"REL": "../../.cursor/hooks/tortoise-session-end.sh"}),
+    ):
+        home = tmp_path / label
+        home.mkdir()
+        assert install_capture("cursor", home=home).ok
+        root = home / ".cursor"
+        gp = home / ".grok" / "hooks" / "tortoise.json"
+        end_script = str(root / "hooks" / "tortoise-session-end.sh")
+        start_script = str(root / "hooks" / "tortoise-session-start.sh")
+        cursor_before = (root / "hooks.json").read_text(encoding="utf-8")
+        raw_grok = json.dumps({
+            "hooks": {
+                "SessionEnd": [{
+                    "hooks": [{
+                        "type": "command",
+                        "command": cmd_tmpl,
+                        "env": env_spec(home, root, end_script),
+                    }]
+                }],
+                "SessionStart": [{"hooks": [{"type": "command", "command": start_script}]}],
+            }
+        })
+        gp.write_text(raw_grok, encoding="utf-8")
+        findings = hook_install.detect_install(root, "cursor", home=home)
+        assert any(
+            f.kind == "settings-unreadable-entry" and f.blocking and hook_install.is_manual_fix(f.kind)
+            for f in findings
+        ), (label, findings)
+        assert hook_install.upgrade_install(root, "cursor", home=home).refused is not None
+        assert not install_capture("cursor", home=home).ok
+        assert not remove_capture("cursor", home=home).ok
+        assert gp.read_text(encoding="utf-8") == raw_grok
+        assert (root / "hooks.json").read_text(encoding="utf-8") == cursor_before
+        assert (root / "hooks" / "tortoise-session-end.sh").is_file()
+
+    # Non-matching env overrides (HOME / reserved CLAUDE_PROJECT_DIR) stay foreign
+    # and are preserved untouched across detect, install, upgrade, and remove.
+    for label, cmd, env_spec in (
+        ("foreign-dollar-home", "$HOME/.cursor/hooks/tortoise-session-end.sh", lambda _r: {"HOME": "/other/user"}),
+        ("foreign-tilde-home", "~/.cursor/hooks/tortoise-session-end.sh", lambda _r: {"HOME": "/other/user"}),
+        ("foreign-reserved-cpd", "$CLAUDE_PROJECT_DIR/hooks/tortoise-session-end.sh", lambda r: {"CLAUDE_PROJECT_DIR": str(r)}),
+    ):
+        home = tmp_path / label
+        home.mkdir()
+        root = home / ".cursor"
+        gp = home / ".grok" / "hooks" / "tortoise.json"
+        gp.parent.mkdir(parents=True)
+        foreign_handler = {"type": "command", "command": cmd, "env": env_spec(root)}
+        gp.write_text(json.dumps({
+            "hooks": {"SessionEnd": [{"hooks": [foreign_handler]}]}
+        }), encoding="utf-8")
+        initial = hook_install.detect_install(root, "cursor", home=home)
+        assert any(f.kind == "missing-hook-entry" for f in initial), (label, initial)
+        assert not any(f.kind == "settings-unreadable-entry" for f in initial), (label, initial)
+        assert install_capture("cursor", home=home).ok
+        after_inst = json.loads(gp.read_text(encoding="utf-8"))
+        assert after_inst["hooks"]["SessionEnd"][0] == {"hooks": [foreign_handler]}, (label, after_inst)
+        assert len(after_inst["hooks"]["SessionEnd"]) == 2
+        assert hook_install.detect_install(root, "cursor", home=home) == []
+        assert hook_install.upgrade_install(root, "cursor", home=home).ok
+        after_up = json.loads(gp.read_text(encoding="utf-8"))
+        assert after_up["hooks"]["SessionEnd"][0] == {"hooks": [foreign_handler]}, (label, after_up)
+        assert remove_capture("cursor", home=home, include_inject=True).ok
+        assert json.loads(gp.read_text(encoding="utf-8")) == {
+            "hooks": {"SessionEnd": [{"hooks": [foreign_handler]}]}
+        }
+
+    # source_dir-relative "hooks/tortoise-session-end.sh" resolves to
+    # $GROK_HOME/hooks/hooks/tortoise-session-end.sh (NOT ~/.cursor/hooks/...),
+    # so it is foreign and preserved untouched.
+    h_local = tmp_path / "source-dir-foreign-local"
+    h_local.mkdir()
+    r_local = h_local / ".cursor"
+    gp_local = h_local / ".grok" / "hooks" / "tortoise.json"
+    local_script = h_local / ".grok" / "hooks" / "hooks" / "tortoise-session-end.sh"
+    local_script.parent.mkdir(parents=True)
+    local_script.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    local_script.chmod(0o755)
+    local_handler = {"type": "command", "command": "hooks/tortoise-session-end.sh"}
+    gp_local.write_text(json.dumps({
+        "hooks": {"SessionEnd": [{"hooks": [local_handler]}]}
+    }), encoding="utf-8")
+    local_findings = hook_install.detect_install(r_local, "cursor", home=h_local)
+    assert any(f.kind == "missing-hook-entry" for f in local_findings), local_findings
+    assert not any(f.kind == "settings-stale-command" for f in local_findings), local_findings
+    assert install_capture("cursor", home=h_local).ok
+    after_local = json.loads(gp_local.read_text(encoding="utf-8"))
+    assert after_local["hooks"]["SessionEnd"][0] == {"hooks": [local_handler]}, after_local
+    assert len(after_local["hooks"]["SessionEnd"]) == 2
+    assert hook_install.detect_install(r_local, "cursor", home=h_local) == []
+    assert hook_install.upgrade_install(r_local, "cursor", home=h_local).ok
+    assert remove_capture("cursor", home=h_local, include_inject=True).ok
+    assert json.loads(gp_local.read_text(encoding="utf-8")) == {
+        "hooks": {"SessionEnd": [{"hooks": [local_handler]}]}
+    }
+
+    # Canonical source_dir-relative "../../.cursor/hooks/tortoise-session-end.sh"
+    # resolves to our script: detect reports settings-stale-command, install/upgrade
+    # repair in place without duplicating, and remove deletes cleanly.
+    for repair in ("upgrade", "install"):
+        h_rel = tmp_path / f"source-dir-own-{repair}"
+        h_rel.mkdir()
+        assert install_capture("cursor", home=h_rel).ok
+        r_rel = h_rel / ".cursor"
+        gp_rel = h_rel / ".grok" / "hooks" / "tortoise.json"
+        end_rel = str(r_rel / "hooks" / "tortoise-session-end.sh")
+        start_rel = str(r_rel / "hooks" / "tortoise-session-start.sh")
+        gp_rel.write_text(json.dumps({
+            "hooks": {
+                "SessionEnd": [{"hooks": [{"type": "command", "command": "../../.cursor/hooks/tortoise-session-end.sh"}]}],
+                "SessionStart": [{"hooks": [{"type": "command", "command": start_rel}]}],
+            }
+        }), encoding="utf-8")
+        rel_findings = hook_install.detect_install(r_rel, "cursor", home=h_rel)
+        assert any(f.kind == "settings-stale-command" and f.event == "SessionEnd" for f in rel_findings), (
+            repair, rel_findings,
+        )
+        if repair == "upgrade":
+            assert hook_install.upgrade_install(r_rel, "cursor", home=h_rel).ok
+        else:
+            assert install_capture("cursor", home=h_rel).ok
+        repaired_rel = json.loads(gp_rel.read_text(encoding="utf-8"))
+        assert repaired_rel["hooks"]["SessionEnd"] == [
+            {"hooks": [{"type": "command", "command": end_rel}]}
+        ], (repair, repaired_rel)
+        assert hook_install.detect_install(r_rel, "cursor", home=h_rel) == []
+        assert remove_capture("cursor", home=h_rel, include_inject=True).ok
+        assert not gp_rel.exists()
+
+    # Direct remove of canonical source_dir-relative entry leaves no dangling ref.
+    h_rel_rm = tmp_path / "source-dir-own-remove"
+    h_rel_rm.mkdir()
+    assert install_capture("cursor", home=h_rel_rm).ok
+    r_rel_rm = h_rel_rm / ".cursor"
+    gp_rel_rm = h_rel_rm / ".grok" / "hooks" / "tortoise.json"
+    gp_rel_rm.write_text(json.dumps({
+        "hooks": {
+            "SessionEnd": [{"hooks": [{"type": "command", "command": "../../.cursor/hooks/tortoise-session-end.sh"}]}],
+            "SessionStart": [{"hooks": [{"type": "command", "command": str(r_rel_rm / "hooks" / "tortoise-session-start.sh")}]}],
+        }
+    }), encoding="utf-8")
+    assert remove_capture("cursor", home=h_rel_rm, include_inject=True).ok
+    assert not gp_rel_rm.exists()
+
+    # Non-canonical and redirected source_dir-relative commands are refused as ambiguous.
+    for rel_label, rel_cmd in (
+        ("rel-noncanon", "./../../.cursor/hooks/tortoise-session-end.sh"),
+        ("rel-redirect", "../../.cursor/hooks/tortoise-session-end.sh >/dev/null"),
+    ):
+        h_amb = tmp_path / rel_label
+        h_amb.mkdir()
+        assert install_capture("cursor", home=h_amb).ok
+        r_amb = h_amb / ".cursor"
+        gp_amb = h_amb / ".grok" / "hooks" / "tortoise.json"
+        cursor_before_amb = (r_amb / "hooks.json").read_text(encoding="utf-8")
+        raw_amb = json.dumps({
+            "hooks": {
+                "SessionEnd": [{"hooks": [{"type": "command", "command": rel_cmd}]}],
+                "SessionStart": [{"hooks": [{"type": "command", "command": str(r_amb / "hooks" / "tortoise-session-start.sh")}]}],
+            }
+        })
+        gp_amb.write_text(raw_amb, encoding="utf-8")
+        amb_findings = hook_install.detect_install(r_amb, "cursor", home=h_amb)
+        assert any(
+            f.kind == "settings-unreadable-entry" and f.blocking and hook_install.is_manual_fix(f.kind)
+            for f in amb_findings
+        ), (rel_label, amb_findings)
+        assert hook_install.upgrade_install(r_amb, "cursor", home=h_amb).refused is not None
+        assert not install_capture("cursor", home=h_amb).ok
+        assert not remove_capture("cursor", home=h_amb).ok
+        assert gp_amb.read_text(encoding="utf-8") == raw_amb
+        assert (r_amb / "hooks.json").read_text(encoding="utf-8") == cursor_before_amb
+        assert (r_amb / "hooks" / "tortoise-session-end.sh").is_file()
+
+    # Symlinked subdir inside source_dir: "jump/../../.cursor/hooks/..." follows
+    # POSIX resolution (NOT lexical normpath), so it stays foreign and preserved.
+    h_jump = tmp_path / "source-dir-symlink-jump"
+    h_jump.mkdir()
+    r_jump = h_jump / ".cursor"
+    gp_jump = h_jump / ".grok" / "hooks" / "tortoise.json"
+    gp_jump.parent.mkdir(parents=True)
+    deep_target = tmp_path / "a" / "b" / "c"
+    deep_target.mkdir(parents=True)
+    (gp_jump.parent / "jump").symlink_to(deep_target)
+    jump_handler = {"type": "command", "command": "jump/../../.cursor/hooks/tortoise-session-end.sh"}
+    gp_jump.write_text(json.dumps({
+        "hooks": {"SessionEnd": [{"hooks": [jump_handler]}]}
+    }), encoding="utf-8")
+    jump_findings = hook_install.detect_install(r_jump, "cursor", home=h_jump)
+    assert any(f.kind == "missing-hook-entry" for f in jump_findings), jump_findings
+    assert not any(f.kind == "settings-unreadable-entry" for f in jump_findings), jump_findings
+    assert install_capture("cursor", home=h_jump).ok
+    after_jump = json.loads(gp_jump.read_text(encoding="utf-8"))
+    assert after_jump["hooks"]["SessionEnd"][0] == {"hooks": [jump_handler]}, after_jump
+    assert len(after_jump["hooks"]["SessionEnd"]) == 2
+    assert remove_capture("cursor", home=h_jump, include_inject=True).ok
+    assert json.loads(gp_jump.read_text(encoding="utf-8")) == {
+        "hooks": {"SessionEnd": [{"hooks": [jump_handler]}]}
+    }
+
+    # Cross-event references under Stop refuse install_capture BEFORE writing .cursor/.
+    for stop_label, stop_cmd_fn in (
+        ("install-stop-bare", lambda r: str(r / "hooks" / "tortoise-session-end.sh")),
+        ("install-stop-rel", lambda _r: "../../.cursor/hooks/tortoise-session-end.sh"),
+    ):
+        h_stop = tmp_path / stop_label
+        h_stop.mkdir()
+        r_stop = h_stop / ".cursor"
+        gp_stop = h_stop / ".grok" / "hooks" / "tortoise.json"
+        gp_stop.parent.mkdir(parents=True)
+        raw_stop = json.dumps({
+            "hooks": {
+                "Stop": [{"hooks": [{"type": "command", "command": stop_cmd_fn(r_stop)}]}],
+            }
+        })
+        gp_stop.write_text(raw_stop, encoding="utf-8")
+        inst_stop = install_capture("cursor", home=h_stop)
+        assert not inst_stop.ok, (stop_label, inst_stop.actions)
+        assert not r_stop.exists(), (stop_label, "wrote .cursor on cross-event ref")
+        assert gp_stop.read_text(encoding="utf-8") == raw_stop
+
+    # NUL byte in handler["env"] value is refused across all 4 ops without leaking value.
+    h_nenv = tmp_path / "nul-env-value"
+    h_nenv.mkdir()
+    assert install_capture("cursor", home=h_nenv).ok
+    r_nenv = h_nenv / ".cursor"
+    gp_nenv = h_nenv / ".grok" / "hooks" / "tortoise.json"
+    nul_val = "/tmp/a\u0000b-dummy"
+    cursor_before_nenv = (r_nenv / "hooks.json").read_text(encoding="utf-8")
+    gp_nenv.write_text(json.dumps({
+        "hooks": {
+            "SessionEnd": [{"hooks": [{
+                "type": "command",
+                "command": "/bin/true",
+                "env": {"MY_HOOK": nul_val},
+            }]}]
+        }
+    }), encoding="utf-8")
+    nenv_findings = hook_install.detect_install(r_nenv, "cursor", home=h_nenv)
+    assert any(f.kind == "settings-unreadable-entry" and f.blocking for f in nenv_findings), nenv_findings
+    nenv_up = hook_install.upgrade_install(r_nenv, "cursor", home=h_nenv)
+    assert nenv_up.refused is not None
+    nenv_inst = install_capture("cursor", home=h_nenv)
+    assert not nenv_inst.ok
+    nenv_rm = remove_capture("cursor", home=h_nenv)
+    assert not nenv_rm.ok
+    assert (r_nenv / "hooks.json").read_text(encoding="utf-8") == cursor_before_nenv
+    assert (r_nenv / "hooks" / "tortoise-session-end.sh").is_file()
+    nenv_diag = " ".join([
+        *(f.detail for f in nenv_findings),
+        nenv_up.refused or "",
+        nenv_inst.error or "",
+        nenv_rm.error or "",
+    ])
+    assert "b-dummy" not in nenv_diag and "MY_HOOK" not in nenv_diag, nenv_diag
+
+
+def test_grok_companion_round8_symlink_dir_shell_modifiers_process_env_and_case(
+    tmp_path, monkeypatch
+):
+    from tortoise.capture_install import remove_capture
+
+    # Finding #1 (P1): symlinked ~/.cursor -> ~/dotfiles/.cursor with custom
+    # $GROK_HOME keeps the real home-scoped identity for --dir ~/.cursor.
+    h_sym = tmp_path / "r8-sym-dir-home"
+    dotfiles_cur = h_sym / "dotfiles" / ".cursor"
+    dotfiles_cur.mkdir(parents=True)
+    (h_sym / ".cursor").symlink_to(dotfiles_cur)
+    custom_grok = tmp_path / "r8-custom-grok"
+    monkeypatch.setenv("HOME", str(h_sym))
+    monkeypatch.setenv("GROK_HOME", str(custom_grok))
+    layout = hook_install.get_layout("cursor")
+    resolved_explicit = hook_install.explicit_dir_root(layout, h_sym / ".cursor")
+    assert resolved_explicit == h_sym / ".cursor", resolved_explicit
+    env_cli = {
+        **os.environ,
+        "HOME": str(h_sym),
+        "GROK_HOME": str(custom_grok),
+        "TORTOISE_DB_URI": "",
+        "TORTOISE_SECRET_PEPPER": "test-static-pepper",
+    }
+    r_up = subprocess.run(
+        [sys.executable, "-m", "tortoise", "hooks", "upgrade", "--harness", "cursor", "--dir", str(h_sym / ".cursor")],
+        env=env_cli, cwd=str(tmp_path), capture_output=True, text=True, timeout=60,
+    )
+    assert r_up.returncode == 0, r_up.stdout + r_up.stderr
+    assert (custom_grok / "hooks" / "tortoise.json").is_file()
+    assert not (h_sym / "dotfiles" / ".grok").exists()
+    r_st_dir = subprocess.run(
+        [sys.executable, "-m", "tortoise", "hooks", "status", "--harness", "cursor", "--dir", str(h_sym / ".cursor")],
+        env=env_cli, cwd=str(tmp_path), capture_output=True, text=True, timeout=60,
+    )
+    assert r_st_dir.returncode == 0, r_st_dir.stdout + r_st_dir.stderr
+    r_st_ord = subprocess.run(
+        [sys.executable, "-m", "tortoise", "hooks", "status", "--harness", "cursor"],
+        env=env_cli, cwd=str(tmp_path), capture_output=True, text=True, timeout=60,
+    )
+    assert r_st_ord.returncode == 0, r_st_ord.stdout + r_st_ord.stderr
+    assert hook_install.detect_install(resolved_explicit, "cursor") == []
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    rm_sym = remove_capture("cursor", home=h_sym, include_inject=True)
+    assert rm_sym.ok, rm_sym.error
+    assert not (custom_grok / "hooks" / "tortoise.json").exists()
+
+    # Finding #2 (P2): nested shell modifiers and suffix removal under Stop and
+    # SessionEnd are caught across detect, install, upgrade, and remove.
+    for label, ev_name, cmd_fn, env_fn in (
+        (
+            "mod-nested-bare",
+            "Stop",
+            lambda _r: "${HOOK:-$FALLBACK}",
+            lambda end, _r: {"HOOK": "", "FALLBACK": end},
+        ),
+        (
+            "mod-nested-braced",
+            "Stop",
+            lambda _r: "${HOOK:-${FALLBACK}}",
+            lambda end, _r: {"HOOK": "", "FALLBACK": end},
+        ),
+        (
+            "mod-unset-nested",
+            "SessionEnd",
+            lambda _r: "${UNSET_VAR:-$FALLBACK}",
+            lambda end, _r: {"FALLBACK": end},
+        ),
+        (
+            "mod-suffix-strip",
+            "Stop",
+            lambda _r: "${HOOK%/}/tortoise-session-end.sh",
+            lambda _end, r: {"HOOK": str(r / "hooks") + "/"},
+        ),
+    ):
+        home = tmp_path / label
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.delenv("GROK_HOME", raising=False)
+        assert install_capture("cursor", home=home).ok
+        root = home / ".cursor"
+        gp = home / ".grok" / "hooks" / "tortoise.json"
+        end_script = str(root / "hooks" / "tortoise-session-end.sh")
+        start_script = str(root / "hooks" / "tortoise-session-start.sh")
+        cursor_before = (root / "hooks.json").read_text(encoding="utf-8")
+        doc: dict = {
+            "hooks": {
+                "SessionStart": [{"hooks": [{"type": "command", "command": start_script}]}],
+            }
+        }
+        handler = {"type": "command", "command": cmd_fn(root), "env": env_fn(end_script, root)}
+        if ev_name == "Stop":
+            doc["hooks"]["SessionEnd"] = [{"hooks": [{"type": "command", "command": end_script}]}]
+            doc["hooks"]["Stop"] = [{"hooks": [handler]}]
+        else:
+            doc["hooks"]["SessionEnd"] = [{"hooks": [handler]}]
+        raw_doc = json.dumps(doc)
+        gp.write_text(raw_doc, encoding="utf-8")
+        findings = hook_install.detect_install(root, "cursor", home=home)
+        assert any(
+            f.kind == "settings-unreadable-entry" and f.blocking and hook_install.is_manual_fix(f.kind)
+            for f in findings
+        ), (label, findings)
+        assert hook_install.upgrade_install(root, "cursor", home=home).refused is not None, label
+        assert not install_capture("cursor", home=home).ok, label
+        assert not remove_capture("cursor", home=home).ok, label
+        assert gp.read_text(encoding="utf-8") == raw_doc
+        assert (root / "hooks.json").read_text(encoding="utf-8") == cursor_before
+        assert (root / "hooks" / "tortoise-session-end.sh").is_file()
+
+    # Direct balanced-brace check: nested ${HOOK:-${FALLBACK}} must resolve
+    # cleanly without leaving a stray trailing brace for the fallback guard.
+    assert (
+        hook_install._expand_grok_shell_env(
+            "${HOOK:-${FALLBACK}}", {"HOOK": "", "FALLBACK": "/opt/hook.sh"},
+        )
+        == "/opt/hook.sh"
+    )
+
+    # Finding #3 (P2): process env vars and physical $HOME/~/ symlink aliases.
+    h_penv = tmp_path / "r8-proc-env"
+    h_penv.mkdir()
+    monkeypatch.setenv("HOME", str(h_penv))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_penv).ok
+    r_penv = h_penv / ".cursor"
+    gp_penv = h_penv / ".grok" / "hooks" / "tortoise.json"
+    end_penv = str(r_penv / "hooks" / "tortoise-session-end.sh")
+    start_penv = str(r_penv / "hooks" / "tortoise-session-start.sh")
+    monkeypatch.setenv("MY_SCRIPT", end_penv)
+    raw_penv = json.dumps({
+        "hooks": {
+            "SessionEnd": [{"hooks": [
+                {"type": "command", "command": end_penv},
+                {"type": "command", "command": "$MY_SCRIPT"},
+            ]}],
+            "SessionStart": [{"hooks": [{"type": "command", "command": start_penv}]}],
+        }
+    })
+    gp_penv.write_text(raw_penv, encoding="utf-8")
+    penv_findings = hook_install.detect_install(r_penv, "cursor", home=h_penv)
+    assert any(
+        f.kind == "settings-unreadable-entry" and f.blocking and hook_install.is_manual_fix(f.kind)
+        for f in penv_findings
+    ), penv_findings
+    assert hook_install.upgrade_install(r_penv, "cursor", home=h_penv).refused is not None
+    assert not install_capture("cursor", home=h_penv).ok
+    assert not remove_capture("cursor", home=h_penv).ok
+    assert gp_penv.read_text(encoding="utf-8") == raw_penv
+    monkeypatch.delenv("MY_SCRIPT", raising=False)
+
+    for alias_label, alias_cmd in (
+        ("r8-home-alias-dollar", "$HOME/link/../hooks/tortoise-session-end.sh"),
+        ("r8-home-alias-tilde", "~/link/../hooks/tortoise-session-end.sh"),
+    ):
+        h_al = tmp_path / alias_label
+        h_al.mkdir()
+        monkeypatch.setenv("HOME", str(h_al))
+        monkeypatch.delenv("GROK_HOME", raising=False)
+        assert install_capture("cursor", home=h_al).ok
+        r_al = h_al / ".cursor"
+        (h_al / "link").symlink_to(r_al / "hooks")
+        gp_al = h_al / ".grok" / "hooks" / "tortoise.json"
+        raw_al = json.dumps({
+            "hooks": {
+                "SessionEnd": [{"hooks": [{"type": "command", "command": alias_cmd}]}],
+                "SessionStart": [{"hooks": [{"type": "command", "command": str(r_al / "hooks" / "tortoise-session-start.sh")}]}],
+            }
+        })
+        gp_al.write_text(raw_al, encoding="utf-8")
+        al_findings = hook_install.detect_install(r_al, "cursor", home=h_al)
+        assert any(
+            f.kind == "settings-unreadable-entry" and f.blocking and hook_install.is_manual_fix(f.kind)
+            for f in al_findings
+        ), (alias_label, al_findings)
+        assert hook_install.upgrade_install(r_al, "cursor", home=h_al).refused is not None, alias_label
+        assert not install_capture("cursor", home=h_al).ok, alias_label
+        assert not remove_capture("cursor", home=h_al).ok, alias_label
+        assert gp_al.read_text(encoding="utf-8") == raw_al
+
+    # Finding #5 (P2): case-insensitive filesystem spellings reference our script
+    # while distinct-basename symlink targets stay foreign.
+    if hook_install._is_case_insensitive_fs(tmp_path):
+        for ci_label, ci_cmd_fn in (
+            ("r8-ci-abs", lambda r: str(r / "hooks" / "TORTOISE-SESSION-END.SH")),
+            ("r8-ci-rel", lambda _r: "../../.cursor/hooks/TORTOISE-SESSION-END.SH"),
+        ):
+            h_ci = tmp_path / ci_label
+            h_ci.mkdir()
+            monkeypatch.setenv("HOME", str(h_ci))
+            monkeypatch.delenv("GROK_HOME", raising=False)
+            assert install_capture("cursor", home=h_ci).ok
+            r_ci = h_ci / ".cursor"
+            gp_ci = h_ci / ".grok" / "hooks" / "tortoise.json"
+            end_ci = str(r_ci / "hooks" / "tortoise-session-end.sh")
+            raw_ci = json.dumps({
+                "hooks": {
+                    "SessionEnd": [{"hooks": [{"type": "command", "command": end_ci}]}],
+                    "SessionStart": [{"hooks": [{"type": "command", "command": str(r_ci / "hooks" / "tortoise-session-start.sh")}]}],
+                    "Stop": [{"hooks": [{"type": "command", "command": ci_cmd_fn(r_ci)}]}],
+                }
+            })
+            gp_ci.write_text(raw_ci, encoding="utf-8")
+            ci_findings = hook_install.detect_install(r_ci, "cursor", home=h_ci)
+            assert any(
+                f.kind == "settings-unreadable-entry" and f.blocking and hook_install.is_manual_fix(f.kind)
+                for f in ci_findings
+            ), (ci_label, ci_findings)
+            assert hook_install.upgrade_install(r_ci, "cursor", home=h_ci).refused is not None, ci_label
+            assert not install_capture("cursor", home=h_ci).ok, ci_label
+            assert not remove_capture("cursor", home=h_ci).ok, ci_label
+            assert (r_ci / "hooks" / "tortoise-session-end.sh").is_file()
+            assert gp_ci.read_text(encoding="utf-8") == raw_ci
+
+        h_cisym = tmp_path / "r8-ci-leaf-sym"
+        h_cisym.mkdir()
+        monkeypatch.setenv("HOME", str(h_cisym))
+        monkeypatch.delenv("GROK_HOME", raising=False)
+        assert install_capture("cursor", home=h_cisym).ok
+        r_cisym = h_cisym / ".cursor"
+        end_link = r_cisym / "hooks" / "tortoise-session-end.sh"
+        audit = r_cisym / "hooks" / "audit.sh"
+        audit.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        audit.chmod(0o755)
+        end_link.unlink()
+        end_link.symlink_to(audit)
+        end_spec = next(s for s in layout.scripts if s.name == "tortoise-session-end.sh")
+        expected_ci = hook_install._companion_spec_command(layout, end_spec, r_cisym)
+        assert hook_install._classify_companion_handler_command(
+            str(r_cisym / "hooks" / "AUDIT.SH"), expected_ci, end_spec, layout, r_cisym,
+        ) == "foreign"
+
+
+def test_grok_companion_round9_discoverability_modifiers_symlink_ledger_and_nonexistent_home(
+    tmp_path, monkeypatch
+):
+    from tortoise.capture_install import remove_capture
+
+    # Finding #1 (P1): case-insensitive TORTOISE.JSON dirent and non-listable 0311 dir.
+    if hook_install._is_case_insensitive_fs(tmp_path):
+        h_case = tmp_path / "r9-case-filename"
+        h_case.mkdir()
+        monkeypatch.setenv("HOME", str(h_case))
+        monkeypatch.delenv("GROK_HOME", raising=False)
+        assert install_capture("cursor", home=h_case).ok
+        grok_dir = h_case / ".grok" / "hooks"
+        gp_case = grok_dir / "tortoise.json"
+        upper_path = grok_dir / "TORTOISE.JSON"
+        os.rename(gp_case, upper_path)
+        assert "TORTOISE.JSON" in os.listdir(grok_dir)
+        case_findings = hook_install.detect_install(h_case / ".cursor", "cursor", home=h_case)
+        assert any(f.kind == "settings-case-mismatch" and f.blocking for f in case_findings), case_findings
+        re_inst = install_capture("cursor", home=h_case)
+        assert re_inst.ok and re_inst.changed is True, re_inst
+        assert "tortoise.json" in os.listdir(grok_dir), os.listdir(grok_dir)
+        assert hook_install.detect_install(h_case / ".cursor", "cursor", home=h_case) == []
+        os.rename(gp_case, upper_path)
+        up_case = hook_install.upgrade_install(h_case / ".cursor", "cursor", home=h_case)
+        assert up_case.ok and up_case.changed is True, up_case
+        assert "tortoise.json" in os.listdir(grok_dir), os.listdir(grok_dir)
+        assert hook_install.detect_install(h_case / ".cursor", "cursor", home=h_case) == []
+
+    if os.geteuid() != 0:
+        h_0311 = tmp_path / "r9-mode-0311"
+        h_0311.mkdir()
+        monkeypatch.setenv("HOME", str(h_0311))
+        monkeypatch.delenv("GROK_HOME", raising=False)
+        assert install_capture("cursor", home=h_0311).ok
+        grok_0311 = h_0311 / ".grok" / "hooks"
+        grok_0311.chmod(0o311)
+        try:
+            f_0311 = hook_install.detect_install(h_0311 / ".cursor", "cursor", home=h_0311)
+            assert any(
+                f.kind == "unreadable-settings" and f.blocking and hook_install.is_manual_fix(f.kind)
+                for f in f_0311
+            ), f_0311
+            assert not install_capture("cursor", home=h_0311).ok
+            assert hook_install.upgrade_install(h_0311 / ".cursor", "cursor", home=h_0311).refused is not None
+            assert not remove_capture("cursor", home=h_0311).ok
+            assert (h_0311 / ".cursor" / "hooks" / "tortoise-session-end.sh").is_file()
+        finally:
+            grok_0311.chmod(0o755)
+
+    # Finding #2 (P2): runner-reserved env vars are non-empty at runtime.
+    h_res = tmp_path / "r9-runtime-reserved"
+    h_res.mkdir()
+    monkeypatch.setenv("HOME", str(h_res))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_res).ok
+    r_res = h_res / ".cursor"
+    gp_res = h_res / ".grok" / "hooks" / "tortoise.json"
+    end_res = str(r_res / "hooks" / "tortoise-session-end.sh")
+    start_res = str(r_res / "hooks" / "tortoise-session-start.sh")
+    raw_res = json.dumps({
+        "hooks": {
+            "SessionEnd": [{"hooks": [{"type": "command", "command": end_res}]}],
+            "SessionStart": [{"hooks": [{"type": "command", "command": start_res}]}],
+            "Stop": [{"hooks": [{
+                "type": "command",
+                "command": "${GROK_HOOK_EVENT:+$END}",
+                "env": {"END": end_res},
+            }]}],
+        }
+    })
+    gp_res.write_text(raw_res, encoding="utf-8")
+    res_findings = hook_install.detect_install(r_res, "cursor", home=h_res)
+    assert any(f.kind == "settings-unreadable-entry" and f.blocking for f in res_findings), res_findings
+    assert hook_install.upgrade_install(r_res, "cursor", home=h_res).refused is not None
+    assert not install_capture("cursor", home=h_res).ok
+    assert not remove_capture("cursor", home=h_res).ok
+    assert (r_res / "hooks" / "tortoise-session-end.sh").is_file()
+    assert gp_res.read_text(encoding="utf-8") == raw_res
+
+    # Reserved CLAUDE_PROJECT_DIR fallback does not falsely claim $END.
+    layout = hook_install.get_layout("cursor")
+    end_spec = next(s for s in layout.scripts if s.name == "tortoise-session-end.sh")
+    expected_res = hook_install._companion_spec_command(layout, end_spec, r_res)
+    assert hook_install._classify_companion_handler_command(
+        "${CLAUDE_PROJECT_DIR:-$END}",
+        expected_res,
+        end_spec,
+        layout,
+        r_res,
+        handler_env={"END": end_res},
+        source_dir=gp_res.parent,
+    ) == "foreign"
+
+    # Finding #3 (P2): quoted suffix strip, anchored substitutions, nested
+    # substring operand, and conservative unresolved-modifier fallback.
+    for mod_label, mod_cmd, mod_env in (
+        ("quoted-suffix", '${HOOK%".bak"}', lambda e: {"HOOK": f"{e}.bak"}),
+        ("anchor-prefix", "${HOOK/#abc/}", lambda e: {"HOOK": f"abc{e}"}),
+        ("anchor-suffix", "${HOOK/%tmp/sh}", lambda e: {"HOOK": e[:-2] + "tmp"}),
+        ("nested-substr", "${HOOK:1:${LEN}}", lambda e: {"HOOK": f"_{e}.bak", "LEN": str(len(e))}),
+        ("quoted-slash-sub", '${HOOK/"/old/"//hooks/}', lambda e: {"HOOK": e.replace("/hooks/", "/old/", 1)}),
+        ("unsupported-arith", "${HOOK:0:1*200}", lambda e: {"HOOK": e}),
+        ("unresolved-op", "${HOOK@Q}", lambda e: {"HOOK": e}),
+    ):
+        h_mod = tmp_path / f"r9-{mod_label}"
+        h_mod.mkdir()
+        monkeypatch.setenv("HOME", str(h_mod))
+        monkeypatch.delenv("GROK_HOME", raising=False)
+        assert install_capture("cursor", home=h_mod).ok
+        r_mod = h_mod / ".cursor"
+        gp_mod = h_mod / ".grok" / "hooks" / "tortoise.json"
+        end_mod = str(r_mod / "hooks" / "tortoise-session-end.sh")
+        start_mod = str(r_mod / "hooks" / "tortoise-session-start.sh")
+        raw_mod = json.dumps({
+            "hooks": {
+                "SessionEnd": [{"hooks": [{"type": "command", "command": end_mod}]}],
+                "SessionStart": [{"hooks": [{"type": "command", "command": start_mod}]}],
+                "Stop": [{"hooks": [{
+                    "type": "command",
+                    "command": mod_cmd,
+                    "env": mod_env(end_mod),
+                }]}],
+            }
+        })
+        gp_mod.write_text(raw_mod, encoding="utf-8")
+        mod_findings = hook_install.detect_install(r_mod, "cursor", home=h_mod)
+        assert any(
+            f.kind == "settings-unreadable-entry" and f.blocking and hook_install.is_manual_fix(f.kind)
+            for f in mod_findings
+        ), (mod_label, mod_findings)
+        assert hook_install.upgrade_install(r_mod, "cursor", home=h_mod).refused is not None, mod_label
+        assert not install_capture("cursor", home=h_mod).ok, mod_label
+        assert not remove_capture("cursor", home=h_mod).ok, mod_label
+        assert (r_mod / "hooks" / "tortoise-session-end.sh").is_file()
+        assert gp_mod.read_text(encoding="utf-8") == raw_mod
+
+    # Finding #4 (P2): custom $GROK_HOME matching symlinked ~/.grok is still recorded.
+    h_sl = tmp_path / "r9-symlink-default-grok"
+    h_sl.mkdir()
+    custom_sl = tmp_path / "r9-custom-sl"
+    custom_sl.mkdir()
+    (h_sl / ".grok").symlink_to(custom_sl)
+    monkeypatch.setenv("HOME", str(h_sl))
+    monkeypatch.setenv("GROK_HOME", str(custom_sl))
+    assert install_capture("cursor", home=h_sl).ok
+    ledger_sl = h_sl / ".tortoise" / "grok-companion-roots.json"
+    assert ledger_sl.is_file()
+    assert str(custom_sl) in json.loads(ledger_sl.read_text(encoding="utf-8"))["roots"]
+    (h_sl / ".grok").unlink()
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    rm_sl = remove_capture("cursor", home=h_sl, include_inject=True)
+    assert rm_sl.ok, rm_sl.error
+    assert not (custom_sl / "hooks" / "tortoise.json").exists()
+
+    # Same scenario with ~/.grok -> custom_sl still present when $GROK_HOME is
+    # unset: exercises ledger recording (Finding #4) together with symlink dedupe.
+    h_sl2 = tmp_path / "r9-symlink-default-grok-live"
+    h_sl2.mkdir()
+    custom_sl2 = tmp_path / "r9-custom-sl-live"
+    custom_sl2.mkdir()
+    (h_sl2 / ".grok").symlink_to(custom_sl2)
+    monkeypatch.setenv("HOME", str(h_sl2))
+    monkeypatch.setenv("GROK_HOME", str(custom_sl2))
+    assert install_capture("cursor", home=h_sl2).ok
+    ledger_sl2 = h_sl2 / ".tortoise" / "grok-companion-roots.json"
+    assert ledger_sl2.is_file()
+    assert str(custom_sl2) in json.loads(ledger_sl2.read_text(encoding="utf-8"))["roots"]
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    rm_sl2 = remove_capture("cursor", home=h_sl2, include_inject=True)
+    assert rm_sl2.ok, rm_sl2.error
+    assert not (custom_sl2 / "hooks" / "tortoise.json").exists()
+
+    # Finding #5 (P2): explicit --dir with nonexistent HOME still routes to $GROK_HOME.
+    nonexistent_home = tmp_path / "r9-nonexistent-home"
+    custom_ne = tmp_path / "r9-custom-ne"
+    monkeypatch.setenv("HOME", str(nonexistent_home))
+    monkeypatch.setenv("GROK_HOME", str(custom_ne))
+    resolved_ne = hook_install.explicit_dir_root(layout, Path.home() / ".cursor")
+    up_ne = hook_install.upgrade_install(resolved_ne, "cursor")
+    assert up_ne.ok, up_ne.refused
+    assert up_ne.findings_after == [], up_ne.findings_after
+    assert (custom_ne / "hooks" / "tortoise.json").is_file()
+    assert not (nonexistent_home / ".grok").exists()

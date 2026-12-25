@@ -333,7 +333,12 @@ def resolve_install_root(harness: str,
 # ── link 1: installed (present + registered + fired) ───────────────────────
 
 
-def _static_findings(harness: str, root: Path) -> list[dict[str, Any]]:
+def _static_findings(
+    harness: str,
+    root: Path,
+    *,
+    home: Path | None = None,
+) -> list[dict[str, Any]]:
     """The install's on-disk drift, through the shared detector.
 
     Claude/Codex/Cursor delegate to ``hook_install.detect_install`` (the same
@@ -358,7 +363,7 @@ def _static_findings(harness: str, root: Path) -> list[dict[str, Any]]:
     return [
         {"kind": f.kind, "detail": f.detail, "script": f.script,
          "event": f.event, "blocking": f.blocking}
-        for f in hook_install.detect_install(root, harness)
+        for f in hook_install.detect_install(root, harness, home=home)
     ]
 
 
@@ -875,7 +880,11 @@ def verify_session_capture(harness: str,
     }
 
     # ── link 1: installed ────────────────────────────────────────────────
-    findings = _static_findings(harness, root)
+    findings = _static_findings(
+        harness,
+        root,
+        home=(Path(home) if install_dir is None else None),
+    )
     blocking = [f for f in findings if f.get("blocking")]
     if blocking:
         report["links"]["installed"] = _link(
