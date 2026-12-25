@@ -4,6 +4,7 @@ import { act, render, screen, fireEvent, waitFor, cleanup } from '@testing-libra
 import { BusinessModelMap } from './BusinessModelMap.jsx'
 import { MapView } from './MapView.jsx'
 import { WorkCascadeView } from './sense-making-ui/WorkCascadeView.jsx'
+import { WorkTimelineView } from './sense-making-ui/WorkTimelineView.jsx'
 import { clearWorkspaceApiCache } from './workspaceApi.js'
 
 afterEach(() => {
@@ -1911,10 +1912,15 @@ describe('MapView', () => {
 
     await waitFor(() => expect(screen.getByLabelText('Select Solo One')).not.toBeNull())
     const beforePlaceCalls = goalListCalls
-    fireEvent.click(screen.getByLabelText('Select Solo One'))
-    fireEvent.click(screen.getByLabelText('Select Solo Two'))
+    const soloOne = screen.getByLabelText('Select Solo One')
+    const soloTwo = screen.getByLabelText('Select Solo Two')
+    fireEvent.click(soloOne)
+    await waitFor(() => expect(soloOne.checked).toBe(true))
+    fireEvent.click(soloTwo)
+    await waitFor(() => expect(soloTwo.checked).toBe(true))
     fireEvent.change(screen.getByLabelText('Target parent goal'), { target: { value: 'g-parent' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Place 2 selected under North Star 2027' }))
+    const placeBtn = await screen.findByRole('button', { name: 'Place 2 selected under North Star 2027' })
+    fireEvent.click(placeBtn)
 
     await waitFor(() => expect(screen.getAllByText(/Link rejected/i).length).toBeGreaterThan(0))
     await waitFor(() => expect(goalListCalls).toBeGreaterThan(beforePlaceCalls))
@@ -3039,7 +3045,7 @@ describe('MapView', () => {
     fireEvent.change(screen.getByLabelText('Target / end date'), { target: { value: '2027-02-20' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save dates' }))
     await waitFor(() => expect(patchCalls.length).toBe(1))
-    expect(patchCalls[0]).toEqual({ validFrom: '2027-02-01', validTo: '2027-02-20' })
+    expect(patchCalls[0]).toEqual({ validFrom: '2027-02-01', validTo: '2027-02-20', layer: 'Object' })
 
     // Read-only viewer hides Set dates control
     unmount()
@@ -3056,5 +3062,404 @@ describe('MapView', () => {
     fireEvent.click(screen.getByRole('button', { name: /Unscheduled \/ No target date \(1\)/i }))
     await waitFor(() => expect(screen.getByText('Backfill audit logs')).toBeTruthy())
     expect(screen.queryByRole('button', { name: 'Set dates' })).toBeNull()
+  })
+
+  test('disambiguates colliding Subject and Object IDs across selection and PATCH layer', async () => {
+    const onPatchEntity = vi.fn(async () => ({}))
+    const workData = {
+      groups: [
+        {
+          id: 'collision',
+          layer: 'Subject',
+          title: 'Alice Owner',
+          kind_label: 'Person',
+          status: 'live',
+          child_count: 1,
+          has_children: true,
+        },
+      ],
+      total_groups: 1,
+      has_more: false,
+      unlinked: {
+        label: 'Unassigned / No owner',
+        collapsed_by_default: true,
+        items: [
+          {
+            id: 'collision',
+            layer: 'Object',
+            title: 'Collision Initiative',
+            kind_label: 'Initiative',
+            status: 'live',
+            child_count: 0,
+            has_children: false,
+            schedule: {
+              valid_from: '2027-01-10',
+              valid_to: '2027-02-01',
+              own_valid_from: '2027-01-10',
+              own_valid_to: '2027-02-01',
+              source: 'explicit',
+              is_scheduled: true,
+            },
+          },
+        ],
+        total_count: 1,
+        has_more: false,
+      },
+    }
+
+    render(
+      <WorkCascadeView
+        workData={workData}
+        groupBy="owner"
+        canWrite={true}
+        onPatchEntity={onPatchEntity}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /Unassigned \/ No owner \(1\)/i }))
+    const objRow = (await screen.findByText('Collision Initiative')).closest('tr')
+    const subjRow = screen.getByText('Alice Owner').closest('tr')
+    fireEvent.click(objRow)
+    expect(objRow.getAttribute('aria-selected')).toBe('true')
+    expect(subjRow.getAttribute('aria-selected')).toBe('false')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit dates' }))
+    fireEvent.change(screen.getByLabelText('Target / end date'), { target: { value: '2027-03-05' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save dates' }))
+    await waitFor(() => expect(onPatchEntity).toHaveBeenCalledTimes(1))
+    expect(onPatchEntity).toHaveBeenCalledWith('collision', { validTo: '2027-03-05', layer: 'Object' })
+  })
+
+  test('schedule editor tracks dirty fields, preserves raw timestamps, and avoids materializing inherited bounds', async () => {
+    const onPatchEntity = vi.fn(async () => ({}))
+    const workData = {
+      mode: 'timeline',
+      view: 'timeline',
+      group_by: 'goal',
+      items: [
+        {
+          id: 'item-ts',
+          layer: 'Object',
+          title: 'Timestamped Task',
+          kind_label: 'Work item',
+          status: 'live',
+          schedule: {
+            valid_from: '2027-01-10T14:30:00Z',
+            valid_to: '2027-02-01',
+            own_valid_from: '2027-01-10T14:30:00Z',
+            own_valid_to: '2027-02-01',
+            source: 'explicit',
+            is_scheduled: true,
+          },
+        },
+        {
+          id: 'item-inh',
+          layer: 'Object',
+          title: 'Inherited Task',
+          kind_label: 'Work item',
+          status: 'live',
+          schedule: {
+            valid_from: '2027-01-01',
+            valid_to: '2027-03-31',
+            own_valid_from: null,
+            own_valid_to: null,
+            source: 'cycle_inherited',
+            is_scheduled: true,
+            planning_cycle: { id: 'cyc-q1', title: 'Q1 2027', valid_from: '2027-01-01', valid_to: '2027-03-31' },
+          },
+        },
+      ],
+      total_scheduled: 2,
+      unscheduled: { label: 'Unscheduled / No target date', collapsed_by_default: true, items: [], total_count: 0, has_more: false },
+      planning_cycles: [{ id: 'cyc-q1', title: 'Q1 2027', valid_from: '2027-01-01', valid_to: '2027-03-31' }],
+      dependencies: [],
+    }
+
+    render(
+      <WorkTimelineView
+        workData={workData}
+        groupBy="goal"
+        canWrite={true}
+        onPatchEntity={onPatchEntity}
+      />,
+    )
+
+    // Editing only validTo on a timestamped item omits validFrom from PATCH
+    fireEvent.click(screen.getAllByRole('button', { name: /Timestamped Task/i })[0])
+    fireEvent.click(screen.getByRole('button', { name: 'Edit dates' }))
+    fireEvent.change(screen.getByLabelText('Target / end date'), { target: { value: '2027-02-15' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save dates' }))
+    await waitFor(() => expect(onPatchEntity).toHaveBeenCalledTimes(1))
+    expect(onPatchEntity).toHaveBeenNthCalledWith(1, 'item-ts', { validTo: '2027-02-15', layer: 'Object' })
+
+    // Editing only validTo on a cycle-inherited item shows hint, hides Clear dates, and omits validFrom
+    fireEvent.click(screen.getAllByRole('button', { name: /Inherited Task/i })[0])
+    fireEvent.click(screen.getByRole('button', { name: 'Edit dates' }))
+    expect(screen.getByText(/Inherited from Q1 2027/i)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Clear dates' })).toBeNull()
+    expect(screen.getByLabelText('Start date').value).toBe('')
+    expect(screen.getByLabelText('Target / end date').value).toBe('')
+    fireEvent.change(screen.getByLabelText('Target / end date'), { target: { value: '2027-04-20' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save dates' }))
+    await waitFor(() => expect(onPatchEntity).toHaveBeenCalledTimes(2))
+    expect(onPatchEntity).toHaveBeenNthCalledWith(2, 'item-inh', { validTo: '2027-04-20', layer: 'Object' })
+  })
+
+  test('timeline pagination merges and deduplicates dependencies across scheduled and unscheduled pages', async () => {
+    const itemA = {
+      id: 'item-a', layer: 'Object', title: 'Alpha Step', kind_label: 'Work item', status: 'live',
+      schedule: { valid_from: '2027-01-05', valid_to: '2027-01-20', source: 'explicit', is_scheduled: true },
+    }
+    const itemB = {
+      id: 'item-b', layer: 'Object', title: 'Beta Step', kind_label: 'Work item', status: 'live',
+      schedule: { valid_from: '2027-02-05', valid_to: '2027-02-20', source: 'explicit', is_scheduled: true },
+    }
+    const itemC = {
+      id: 'item-c', layer: 'Object', title: 'Gamma Step', kind_label: 'Work item', status: 'live',
+      schedule: { valid_from: '2027-03-05', valid_to: '2027-03-20', source: 'explicit', is_scheduled: true },
+    }
+    const unsched1 = {
+      id: 'un-1', layer: 'Object', title: 'Unsched One', kind_label: 'Work item', status: 'live',
+      schedule: { valid_from: null, valid_to: null, source: 'unscheduled', is_scheduled: false },
+    }
+    const unsched2 = {
+      id: 'un-2', layer: 'Object', title: 'Unsched Two', kind_label: 'Work item', status: 'live',
+      schedule: { valid_from: null, valid_to: null, source: 'unscheduled', is_scheduled: false },
+    }
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) return jsonResponse({ goals: [], edges: [], capabilities: { can_write: true } })
+      if (s.includes('/sense-making/decisions?')) return jsonResponse({ decisions: [], structured_count: 0, logged_notes_count: 0, capabilities: { can_write: true } })
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      if (s.includes('/sense-making/work?') && s.includes('view=timeline')) {
+        if (s.includes('unlinked_offset=1')) {
+          return jsonResponse({
+            mode: 'timeline', view: 'timeline', group_by: 'goal',
+            items: [itemA], total_scheduled: 3, has_more: false,
+            unscheduled: { label: 'Unscheduled / No target date', collapsed_by_default: true, items: [unsched2], total_count: 2, has_more: false },
+            planning_cycles: [],
+            dependencies: [{ blocker_id: 'un-1', blocked_id: 'un-2', predicate: 'blocks', display_label: 'Blocks' }],
+            capabilities: { can_write: true },
+          })
+        }
+        if (s.includes('offset=2')) {
+          return jsonResponse({
+            mode: 'timeline', view: 'timeline', group_by: 'goal',
+            items: [itemC], total_scheduled: 3, has_more: false,
+            unscheduled: { label: 'Unscheduled / No target date', collapsed_by_default: true, items: [unsched1], total_count: 2, has_more: true },
+            planning_cycles: [],
+            dependencies: [{ blocker_id: 'item-b', blocked_id: 'item-c', predicate: 'blocks', display_label: 'Blocks' }],
+            capabilities: { can_write: true },
+          })
+        }
+        return jsonResponse({
+          mode: 'timeline', view: 'timeline', group_by: 'goal',
+          items: [itemA, itemB], total_scheduled: 3, has_more: true,
+          unscheduled: { label: 'Unscheduled / No target date', collapsed_by_default: true, items: [unsched1], total_count: 2, has_more: true },
+          planning_cycles: [],
+          dependencies: [{ blocker_id: 'item-a', blocked_id: 'item-b', predicate: 'blocks', display_label: 'Blocks' }],
+          capabilities: { can_write: true },
+        })
+      }
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-tl-paging-17153"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        initialRoute={{ kind: 'work', id: null, graphId: null, view: 'timeline', groupBy: 'goal' }}
+        fetchImpl={fetchMock}
+      />,
+    )
+
+    await waitFor(() => expect(document.querySelector('[data-dep-edge="item-a->item-b"]')).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: /Load more scheduled \(1 remaining\)/i }))
+    await waitFor(() => expect(document.querySelector('[data-dep-edge="item-b->item-c"]')).toBeTruthy())
+    // Page 1 arrow is preserved after loading page 2
+    expect(document.querySelector('[data-dep-edge="item-a->item-b"]')).toBeTruthy()
+
+    // Unscheduled pagination merges dependencies cleanly and exposes peer chips once loaded
+    fireEvent.click(screen.getByRole('button', { name: /Unscheduled \/ No target date \(2\)/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /Load more unscheduled \(1 remaining\)/i }))
+    await waitFor(() => expect(screen.getByText('Unsched Two')).toBeTruthy())
+    fireEvent.click(screen.getByText('Unsched One'))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Unsched Two' })).toBeTruthy())
+  })
+
+  test('WorkTimelineView scales SVG viewBox and dependency endpoints to measured track width', async () => {
+    const origRO = globalThis.ResizeObserver
+    const roCallbacks = []
+    globalThis.ResizeObserver = class MockResizeObserver {
+      constructor(cb) { this.cb = cb }
+      observe(el) { roCallbacks.push({ cb: this.cb, el }) }
+      disconnect() {}
+    }
+    const clientWidthSpy = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function () {
+      return this.classList?.contains('sm-timeline-track-col') ? 1080 : 0
+    })
+
+    try {
+      const workData = {
+        mode: 'timeline', view: 'timeline', group_by: 'goal',
+        items: [
+          {
+            id: 'w-left', layer: 'Object', title: 'Left Task', kind_label: 'Work item', status: 'live',
+            schedule: { valid_from: '2027-01-01', valid_to: '2027-01-31', source: 'explicit', is_scheduled: true },
+          },
+          {
+            id: 'w-right', layer: 'Object', title: 'Right Task', kind_label: 'Work item', status: 'live',
+            schedule: { valid_from: '2027-02-15', valid_to: '2027-03-15', source: 'explicit', is_scheduled: true },
+          },
+        ],
+        total_scheduled: 2,
+        unscheduled: { label: 'Unscheduled / No target date', collapsed_by_default: true, items: [], total_count: 0, has_more: false },
+        planning_cycles: [],
+        dependencies: [{ blocker_id: 'w-left', blocked_id: 'w-right', predicate: 'blocks', display_label: 'Blocks' }],
+      }
+
+      render(<WorkTimelineView workData={workData} groupBy="goal" />)
+      await waitFor(() => {
+        const svg = document.querySelector('.sm-timeline-deps-svg')
+        expect(svg?.getAttribute('viewBox')).toMatch(/^0 0 1080 /)
+      })
+      const pathD = document.querySelector('[data-dep-edge="w-left->w-right"]')?.getAttribute('d') || ''
+      const match = /,\s*([0-9.]+)\s+[0-9.]+$/.exec(pathD)
+      expect(match).toBeTruthy()
+      expect(Number(match[1])).toBeGreaterThan(600)
+    } finally {
+      clientWidthSpy.mockRestore()
+      globalThis.ResizeObserver = origRO
+    }
+  })
+
+  test('renders all four #7860 D5 goal achievement badges independently of work progress', () => {
+    const workData = {
+      groups: [
+        { id: 'g-met', layer: 'Object', title: 'Goal Met', kind_label: 'Goal', canonical_kind: 'core:goal', status: 'live', measurement_status: 'met', work_progress: { done: 1, active: 2, draft: 0, total: 3 } },
+        { id: 'g-unmet', layer: 'Object', title: 'Goal Unmet', kind_label: 'Goal', canonical_kind: 'core:goal', status: 'live', measurement_status: 'unmet', work_progress: { done: 3, active: 0, draft: 0, total: 3 } },
+        { id: 'g-unk', layer: 'Object', title: 'Goal Pending', kind_label: 'Goal', canonical_kind: 'core:goal', status: 'live', measurement_status: 'unknown', work_progress: { done: 2, active: 2, draft: 0, total: 4 } },
+        { id: 'g-none', layer: 'Object', title: 'Goal Unset', kind_label: 'Goal', canonical_kind: 'core:goal', status: 'live', measurement_status: 'no_target', work_progress: { done: 0, active: 1, draft: 0, total: 1 } },
+      ],
+      total_groups: 4,
+      has_more: false,
+      unlinked: { label: 'Not linked to any Goal', collapsed_by_default: true, items: [], total_count: 0, has_more: false },
+    }
+
+    render(<WorkCascadeView workData={workData} groupBy="goal" />)
+    expect(screen.getByText('On target')).toBeTruthy()
+    expect(screen.getByText('Off target')).toBeTruthy()
+    expect(screen.getByText('Pending reading')).toBeTruthy()
+    expect(screen.getByText('No target yet')).toBeTruthy()
+    expect(screen.getByText('2/4 done')).toBeTruthy()
+    expect(screen.getByText('3/3 done')).toBeTruthy()
+  })
+
+  test('external work route navigation without group_by resets grouping back to Goal', async () => {
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) return jsonResponse({ goals: [], edges: [], capabilities: { can_write: true } })
+      if (s.includes('/sense-making/decisions?')) return jsonResponse({ decisions: [], structured_count: 0, logged_notes_count: 0, capabilities: { can_write: true } })
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      if (s.includes('/sense-making/work?')) {
+        return jsonResponse({
+          mode: 'roots', view: 'cascade', group_by: s.includes('group_by=owner') ? 'owner' : 'goal',
+          groups: [], total_groups: 0, has_more: false,
+          unlinked: { label: 'Unlinked', collapsed_by_default: true, items: [], total_count: 0, has_more: false },
+          capabilities: { can_write: true },
+        })
+      }
+      return jsonResponse({}, 404)
+    })
+
+    const { rerender } = render(
+      <MapView
+        orgId="org-route-back-17153"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        initialRoute={{ kind: 'work', id: null, graphId: null, view: 'cascade', groupBy: 'owner' }}
+        fetchImpl={fetchMock}
+      />,
+    )
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Group by Role / Owner' }).getAttribute('aria-pressed')).toBe('true'),
+    )
+
+    // Back navigation to canonical #/map/work (omitted group_by) resets to 'goal'
+    rerender(
+      <MapView
+        orgId="org-route-back-17153"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        initialRoute={{ kind: 'work', id: null, graphId: null, view: 'cascade', groupBy: null }}
+        fetchImpl={fetchMock}
+      />,
+    )
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Group by Goal' }).getAttribute('aria-pressed')).toBe('true'),
+    )
+    expect(screen.getByRole('button', { name: 'Group by Role / Owner' }).getAttribute('aria-pressed')).toBe('false')
+  })
+
+  test('downgrading canWrite closes open Rename and Schedule editors in Cascade and Timeline views', async () => {
+    const onPatchEntity = vi.fn(async () => ({}))
+    const cascadeData = {
+      groups: [
+        {
+          id: 'g-1', layer: 'Object', title: 'Alpha Goal', kind_label: 'Goal', status: 'live',
+          schedule: { valid_from: '2027-01-01', valid_to: '2027-02-01', own_valid_from: '2027-01-01', own_valid_to: '2027-02-01', source: 'explicit', is_scheduled: true },
+        },
+      ],
+      total_groups: 1,
+      has_more: false,
+      unlinked: { label: 'Not linked', collapsed_by_default: true, items: [], total_count: 0, has_more: false },
+    }
+    const { rerender: rerenderCascade } = render(
+      <WorkCascadeView workData={cascadeData} groupBy="goal" canWrite={true} onPatchEntity={onPatchEntity} />,
+    )
+    fireEvent.click(screen.getByText('Alpha Goal'))
+    fireEvent.click(screen.getByRole('button', { name: 'Rename' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Edit dates' }))
+    expect(screen.getByLabelText('Edit work item title')).toBeTruthy()
+    expect(screen.getByLabelText('Start date')).toBeTruthy()
+
+    rerenderCascade(
+      <WorkCascadeView workData={cascadeData} groupBy="goal" canWrite={false} onPatchEntity={onPatchEntity} />,
+    )
+    await waitFor(() => {
+      expect(screen.queryByLabelText('Edit work item title')).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+      expect(screen.queryByLabelText('Start date')).toBeNull()
+    })
+    cleanup()
+
+    const tlData = {
+      mode: 'timeline', view: 'timeline', group_by: 'goal',
+      items: [
+        {
+          id: 't-1', layer: 'Object', title: 'Timeline Task', kind_label: 'Work item', status: 'live',
+          schedule: { valid_from: '2027-01-01', valid_to: '2027-02-01', own_valid_from: '2027-01-01', own_valid_to: '2027-02-01', source: 'explicit', is_scheduled: true },
+        },
+      ],
+      total_scheduled: 1,
+      unscheduled: { label: 'Unscheduled / No target date', collapsed_by_default: true, items: [], total_count: 0, has_more: false },
+      planning_cycles: [],
+      dependencies: [],
+    }
+    const { rerender: rerenderTl } = render(
+      <WorkTimelineView workData={tlData} groupBy="goal" canWrite={true} onPatchEntity={onPatchEntity} />,
+    )
+    fireEvent.click(screen.getAllByRole('button', { name: /Timeline Task/i })[0])
+    fireEvent.click(screen.getByRole('button', { name: 'Rename' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Edit dates' }))
+    expect(screen.getByLabelText('Edit work item title')).toBeTruthy()
+    expect(screen.getByLabelText('Start date')).toBeTruthy()
+
+    rerenderTl(
+      <WorkTimelineView workData={tlData} groupBy="goal" canWrite={false} onPatchEntity={onPatchEntity} />,
+    )
+    await waitFor(() => {
+      expect(screen.queryByLabelText('Edit work item title')).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+      expect(screen.queryByLabelText('Start date')).toBeNull()
+    })
   })
 })

@@ -46,6 +46,7 @@ from .relation_write import (
     _label_direction,
 )
 from .sense_making import (
+    _INDEXED_ENTITY_LAYER_LABELS,
     PromotionAuthorityPolicy,
     ReadVisibilityPolicy,
     SenseMakingNotFoundError,
@@ -53,6 +54,7 @@ from .sense_making import (
     _admit_node,
     _entity_id_of,
     _ro_resolve_entity,
+    _ro_resolve_entity_matches,
     _safe_registry,
     _valid_temporal_bound,
     build_workspace_url,
@@ -72,6 +74,11 @@ from .sense_making import (
 )
 from .sense_making_health import projection_status as _projection_status
 from .sense_making_health import unavailable_status as _projection_unavailable
+from .validity import (
+    FROM_PRECISION_PROP,
+    TO_PRECISION_PROP,
+    validate_validity_precision,
+)
 from .weights import ANNOTATION_TERM_NEUTRAL, MITIGATION_MODULATOR_LADDER, mitigation_multiplier
 
 logger = logging.getLogger(__name__)
@@ -1120,6 +1127,7 @@ class EntityPatchRequest(BaseModel):
     feedSlug: str | None = None
     validFrom: str | None = None
     validTo: str | None = None
+    layer: Literal["Object", "Point", "Subject", "Event", "Source"] | None = None
     goal_id: str | None = None
     indicator_id: str | None = None
     graph_id: str | None = None
@@ -2508,8 +2516,33 @@ async def patch_sense_making_entity(
 
     def _do(sdk):
         g = sdk._get_proj().g
-        canonical_id, resolved = _resolve_admitted_entity(g, visibility, entity_id, label="Entity")
-        labels_list, orig_props = resolved
+        lookup_labels = (req.layer,) if req.layer else _INDEXED_ENTITY_LAYER_LABELS
+        matches = _ro_resolve_entity_matches(g, entity_id, labels=lookup_labels)
+        admitted_matches = [
+            m for m in matches if _admit_node(visibility, _entity_id_of(m[1]) or entity_id)
+        ]
+        if not admitted_matches:
+            raise SenseMakingNotFoundError(f"Entity not found: {entity_id!r}")
+        if len(admitted_matches) > 1:
+            raise HTTPException(
+                status_code=409,
+                detail="Ambiguous entity ID matches multiple entities across layers; specify 'layer' to disambiguate.",
+            )
+        labels_list, orig_props, _matched_gid, matched_arm_label = admitted_matches[0]
+        canonical_id = _entity_id_of(orig_props) or entity_id
+        target_layer = (
+            req.layer
+            if req.layer
+            else ("Point" if "Point" in labels_list else matched_arm_label)
+        )
+        same_layer_matches = _ro_resolve_entity_matches(
+            g, canonical_id, labels=(target_layer,)
+        )
+        if len({m[2] for m in same_layer_matches}) > 1:
+            raise HTTPException(
+                status_code=409,
+                detail="Ambiguous entity ID matches multiple nodes in the target layer.",
+            )
         if "Point" in labels_list and "name" in updates and "content" not in updates:
             updates_for_sdk = {**updates}
             updates_for_sdk["content"] = updates_for_sdk.pop("name")
@@ -2557,6 +2590,24 @@ async def patch_sense_making_entity(
             else:
                 updates_for_sdk.update(temporal_updates)
 
+            if "Point" in labels_list:
+                eff_vf = (
+                    updates_for_sdk["validFrom"]
+                    if "validFrom" in updates_for_sdk
+                    else orig_props.get("validFrom")
+                )
+                eff_vt = (
+                    updates_for_sdk["validTo"]
+                    if "validTo" in updates_for_sdk
+                    else orig_props.get("validTo")
+                )
+                validate_validity_precision(
+                    eff_vf,
+                    eff_vt,
+                    orig_props.get(FROM_PRECISION_PROP),
+                    orig_props.get(TO_PRECISION_PROP),
+                )
+
         # Resolve explicit parent ids BEFORE mutating, so a 404 cannot happen
         # after the target edit has already landed.
         target_touched = any(k in updates_for_sdk for k in ("comparator", "threshold", "dwell"))
@@ -2570,12 +2621,14 @@ async def patch_sense_making_entity(
         update_snapshot = {k: orig_props.get(k) for k in updates_for_sdk}
         derived_started = False
         try:
-            sdk.update_knowledge(canonical_id, **updates_for_sdk)
+            sdk._update_entity(canonical_id, _target_label=target_layer, **updates_for_sdk)
             # Snapshot the updated entity BEFORE any derived write. A history read
             # failure must roll back the patch without leaving a re-judged target;
             # once derived writes start, the target must not be rolled back under
             # a judgement computed from its new value.
-            hist = entity_history_and_sources(sdk, canonical_id, limit=5, visibility=visibility)
+            hist = entity_history_and_sources(
+                sdk, canonical_id, limit=5, visibility=visibility, layer=target_layer
+            )
 
             # Target edits trigger stale invalidation and re-judgement when goal/indicator pair is known
             judgement = None
@@ -2709,7 +2762,7 @@ async def patch_sense_making_entity(
         except Exception:
             if not derived_started:
                 try:
-                    sdk.update_knowledge(canonical_id, **update_snapshot)
+                    sdk._update_entity(canonical_id, _target_label=target_layer, **update_snapshot)
                 except Exception:
                     logger.warning("failed to restore patched fields for %s", canonical_id)
             else:

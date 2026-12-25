@@ -5,6 +5,7 @@ import {
   formatWorkProgress,
   isGoalEntity,
   nodeBranchKey,
+  parseIsoDayMs,
   scheduleSourceLabel,
   toDateInputValue,
 } from './workScheduleHelpers.js'
@@ -67,15 +68,18 @@ export function WorkCascadeView({
   const [expandedIds, setExpandedIds] = useState(() => new Set())
   const [branchMap, setBranchMap] = useState(() => new Map())
   const [unlinkedOpen, setUnlinkedOpen] = useState(false)
-  const [selectedId, setSelectedId] = useState(focusedItemId || null)
+  const [selectedKey, setSelectedKey] = useState(focusedItemId || null)
 
-  const [editingId, setEditingId] = useState(null)
+  const [editingKey, setEditingKey] = useState(null)
   const [editTitle, setEditTitle] = useState('')
-  const [editingScheduleId, setEditingScheduleId] = useState(null)
+  const [editingScheduleKey, setEditingScheduleKey] = useState(null)
+  const [initialSchedule, setInitialSchedule] = useState(null)
   const [scheduleFrom, setScheduleFrom] = useState('')
   const [scheduleTo, setScheduleTo] = useState('')
+  const [scheduleFromDirty, setScheduleFromDirty] = useState(false)
+  const [scheduleToDirty, setScheduleToDirty] = useState(false)
   const [scheduleError, setScheduleError] = useState('')
-  const [confirmRetractId, setConfirmRetractId] = useState(null)
+  const [confirmRetractKey, setConfirmRetractKey] = useState(null)
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState('')
 
@@ -102,8 +106,13 @@ export function WorkCascadeView({
   }, [projectionKey])
 
   useEffect(() => {
-    setSelectedId(focusedItemId || null)
-  }, [focusedItemId])
+    if (!canWrite) {
+      setEditingKey(null)
+      setEditingScheduleKey(null)
+      setConfirmRetractKey(null)
+      setScheduleError('')
+    }
+  }, [canWrite])
 
   const groups = useMemo(
     () => (Array.isArray(workData?.groups) ? workData.groups : []),
@@ -120,24 +129,39 @@ export function WorkCascadeView({
     'Not linked',
   )
 
-  const allNodesById = useMemo(() => {
-    const map = new Map()
-    for (const g of groups) {
-      if (g?.id) map.set(g.id, g)
+  const { allNodesByKey, firstNodeById } = useMemo(() => {
+    const byKey = new Map()
+    const byId = new Map()
+    const register = (node) => {
+      if (!node?.id) return
+      const key = nodeBranchKey(node.id, node.layer)
+      byKey.set(key, node)
+      if (!byId.has(node.id)) byId.set(node.id, node)
     }
-    for (const u of unlinkedItems) {
-      if (u?.id && !map.has(u.id)) map.set(u.id, u)
-    }
+    for (const g of groups) register(g)
+    for (const u of unlinkedItems) register(u)
     for (const branch of branchMap.values()) {
-      for (const item of branch?.items || []) {
-        if (item?.id) map.set(item.id, item)
-      }
+      for (const item of branch?.items || []) register(item)
     }
-    if (focusedItem?.id && !map.has(focusedItem.id)) {
-      map.set(focusedItem.id, focusedItem)
+    if (focusedItem?.id) {
+      const fKey = nodeBranchKey(focusedItem.id, focusedItem.layer)
+      if (!byKey.has(fKey)) byKey.set(fKey, focusedItem)
+      if (!byId.has(focusedItem.id)) byId.set(focusedItem.id, focusedItem)
     }
-    return map
+    return { allNodesByKey: byKey, firstNodeById: byId }
   }, [groups, unlinkedItems, branchMap, focusedItem])
+
+  useEffect(() => {
+    if (!focusedItemId) {
+      setSelectedKey(null)
+      return
+    }
+    setSelectedKey((prev) => {
+      if (prev && allNodesByKey.get(prev)?.id === focusedItemId) return prev
+      const match = firstNodeById.get(focusedItemId)
+      return match ? nodeBranchKey(match.id, match.layer) : focusedItemId
+    })
+  }, [focusedItemId, allNodesByKey, firstNodeById])
 
   useEffect(() => {
     if (focusedItemId && unlinkedItems.some((u) => u?.id === focusedItemId)) {
@@ -220,24 +244,28 @@ export function WorkCascadeView({
   const handleRowSelect = useCallback(
     (node) => {
       if (!node?.id) return
-      setEditingId(null)
-      setEditingScheduleId(null)
+      setEditingKey(null)
+      setEditingScheduleKey(null)
       setScheduleError('')
-      setConfirmRetractId(null)
+      setConfirmRetractKey(null)
       setActionError('')
-      setSelectedId(node.id)
+      setSelectedKey(nodeBranchKey(node.id, node.layer))
       onSelectItem?.(node.id)
     },
     [onSelectItem],
   )
 
-  const handleSaveRename = async (entityId) => {
-    if (!editTitle.trim() || typeof onPatchEntity !== 'function') return
+  const handleSaveRename = async (node) => {
+    if (!canWrite || !node?.id || !editTitle.trim() || typeof onPatchEntity !== 'function') return
     setBusy(true)
     setActionError('')
     try {
-      await onPatchEntity(entityId, { name: editTitle.trim(), title: editTitle.trim() })
-      setEditingId(null)
+      await onPatchEntity(node.id, {
+        name: editTitle.trim(),
+        title: editTitle.trim(),
+        ...(node.layer ? { layer: node.layer } : {}),
+      })
+      setEditingKey(null)
     } catch (err) {
       setActionError(err?.message || 'Could not rename item.')
     } finally {
@@ -246,26 +274,65 @@ export function WorkCascadeView({
   }
 
   const openScheduleEditor = (node) => {
-    setEditingScheduleId(node.id)
-    setScheduleFrom(toDateInputValue(node.schedule?.own_valid_from || node.schedule?.valid_from || ''))
-    setScheduleTo(toDateInputValue(node.schedule?.own_valid_to || node.schedule?.valid_to || ''))
+    if (!canWrite || typeof onPatchEntity !== 'function') return
+    const sched = node.schedule || null
+    const isInherited = sched?.source === 'cycle_inherited'
+    const rawFrom = sched?.own_valid_from !== undefined
+      ? (sched.own_valid_from || '')
+      : (isInherited ? '' : (sched?.valid_from || ''))
+    const rawTo = sched?.own_valid_to !== undefined
+      ? (sched.own_valid_to || '')
+      : (isInherited ? '' : (sched?.valid_to || ''))
+    const fromDate = toDateInputValue(rawFrom)
+    const toDate = toDateInputValue(rawTo)
+    setEditingScheduleKey(nodeBranchKey(node.id, node.layer))
+    setInitialSchedule({ fromDate, toDate, rawFrom, rawTo, isInherited })
+    setScheduleFrom(fromDate)
+    setScheduleTo(toDate)
+    setScheduleFromDirty(false)
+    setScheduleToDirty(false)
     setScheduleError('')
   }
 
-  const handleSaveSchedule = async (entityId, { clear = false } = {}) => {
-    if (typeof onPatchEntity !== 'function') return
-    const nextFrom = clear ? '' : scheduleFrom.trim()
-    const nextTo = clear ? '' : scheduleTo.trim()
-    if (nextFrom && nextTo && nextFrom > nextTo) {
-      setScheduleError('Start date must be on or before target date.')
-      return
+  const handleSaveSchedule = async (node, { clear = false } = {}) => {
+    if (!canWrite || typeof onPatchEntity !== 'function' || !node?.id) return
+    const layerProp = node.layer ? { layer: node.layer } : {}
+    let patch
+    if (clear) {
+      patch = { validFrom: '', validTo: '', ...layerProp }
+    } else {
+      patch = {}
+      const nextFrom = scheduleFrom.trim()
+      const nextTo = scheduleTo.trim()
+      if (scheduleFromDirty && nextFrom !== (initialSchedule?.fromDate ?? '')) {
+        patch.validFrom = nextFrom
+      }
+      if (scheduleToDirty && nextTo !== (initialSchedule?.toDate ?? '')) {
+        patch.validTo = nextTo
+      }
+      if (Object.keys(patch).length === 0) {
+        setEditingScheduleKey(null)
+        setScheduleError('')
+        return
+      }
+      const effFrom = 'validFrom' in patch ? patch.validFrom : (initialSchedule?.rawFrom || '')
+      const effTo = 'validTo' in patch ? patch.validTo : (initialSchedule?.rawTo || '')
+      const effFromMs = effFrom ? parseIsoDayMs(effFrom, { isEnd: false }) : null
+      const effToMs = effTo ? parseIsoDayMs(effTo, { isEnd: true }) : null
+      if (effFromMs !== null && effToMs !== null && effFromMs > effToMs) {
+        setScheduleError('Start date must be on or before target date.')
+        return
+      }
+      patch = { ...patch, ...layerProp }
     }
     setBusy(true)
     setScheduleError('')
     setActionError('')
     try {
-      await onPatchEntity(entityId, { validFrom: nextFrom, validTo: nextTo })
-      setEditingScheduleId(null)
+      await onPatchEntity(node.id, patch)
+      setEditingScheduleKey(null)
+      setScheduleFromDirty(false)
+      setScheduleToDirty(false)
     } catch (err) {
       setScheduleError(err?.message || 'Could not save dates.')
     } finally {
@@ -274,7 +341,7 @@ export function WorkCascadeView({
   }
 
   const handlePromote = async (entityId) => {
-    if (typeof onPromoteEntity !== 'function') return
+    if (!canWrite || typeof onPromoteEntity !== 'function') return
     setBusy(true)
     setActionError('')
     try {
@@ -287,13 +354,13 @@ export function WorkCascadeView({
   }
 
   const handleRetract = async (entityId) => {
-    if (typeof onRetractEntity !== 'function') return
+    if (!canWrite || typeof onRetractEntity !== 'function') return
     setBusy(true)
     setActionError('')
     try {
       await onRetractEntity(entityId)
-      setConfirmRetractId(null)
-      setSelectedId(null)
+      setConfirmRetractKey(null)
+      setSelectedKey(null)
     } catch (err) {
       setActionError(err?.message || 'Could not retract item.')
     } finally {
@@ -450,7 +517,9 @@ export function WorkCascadeView({
     [buildRows, unlinkedItems, unlinkedOpen],
   )
 
-  const inspectedNode = selectedId ? allNodesById.get(selectedId) || null : null
+  const inspectedNode = selectedKey
+    ? allNodesByKey.get(selectedKey) || firstNodeById.get(selectedKey) || null
+    : null
   const inspectorOpen = Boolean(externalInspector || inspectedNode)
 
   function renderTreeRows(rows) {
@@ -520,7 +589,7 @@ export function WorkCascadeView({
       const goalBadge = isGoalEntity(node) && node.measurement_status
         ? measurementBadgeForNode(node)
         : null
-      const isSelected = selectedId === node.id
+      const isSelected = selectedKey === nodeBranchKey(node.id, node.layer)
       const cleanTitle = sanitizeDisplayText(node.title || node.id, 'Untitled')
       const kindLabel = sanitizeDisplayText(node.kind_label || 'Work item', 'Work item')
 
@@ -638,13 +707,19 @@ export function WorkCascadeView({
     const drift = sched?.drift_advisory || null
     const cleanTitle = sanitizeDisplayText(node.title || node.id, 'Untitled')
     const kindLabel = sanitizeDisplayText(node.kind_label || 'Work item', 'Work item')
+    const nodeKey = nodeBranchKey(node.id, node.layer)
+    const hasOwnSchedule = Boolean(
+      sched?.own_valid_from ||
+        sched?.own_valid_to ||
+        (sched?.source !== 'cycle_inherited' && (sched?.valid_from || sched?.valid_to)),
+    )
 
     return (
       <div className="sm-root" aria-label="Selected work item details">
         <div className="sm-card-header">
           <div style={{ flex: 1, minWidth: 0 }}>
             <span className="sm-kicker">{kindLabel}</span>
-            {editingId === node.id ? (
+            {canWrite && typeof onPatchEntity === 'function' && editingKey === nodeKey ? (
               <div className="sm-pill-group" style={{ marginTop: 6 }}>
                 <input
                   className="sm-input"
@@ -657,11 +732,11 @@ export function WorkCascadeView({
                   type="button"
                   className="sm-btn primary"
                   disabled={busy}
-                  onClick={() => handleSaveRename(node.id)}
+                  onClick={() => handleSaveRename(node)}
                 >
                   Save
                 </button>
-                <button type="button" className="sm-btn" onClick={() => setEditingId(null)}>
+                <button type="button" className="sm-btn" onClick={() => setEditingKey(null)}>
                   Cancel
                 </button>
               </div>
@@ -674,7 +749,8 @@ export function WorkCascadeView({
             className="sm-chip-btn sm-btn-xs"
             aria-label="Close inspector"
             onClick={() => {
-              setSelectedId(null)
+              setSelectedKey(null)
+              setEditingScheduleKey(null)
               onSelectItem?.(null)
             }}
           >
@@ -726,8 +802,14 @@ export function WorkCascadeView({
                 <span>{sanitizeDisplayText(drift.message, 'Dates fall outside the assigned planning cycle.')}</span>
               </div>
             )}
-            {canWrite && typeof onPatchEntity === 'function' && editingScheduleId === node.id ? (
+            {canWrite && typeof onPatchEntity === 'function' && editingScheduleKey === nodeKey ? (
               <div className="sm-schedule-form">
+                {sched?.planning_cycle?.title && sched?.source === 'cycle_inherited' && (
+                  <p className="sm-dim" style={{ margin: 0, fontSize: 11.5 }}>
+                    Inherited from {sanitizeDisplayText(sched.planning_cycle.title, 'planning cycle')}
+                    {schedWindow ? `: ${schedWindow}` : ''}. Leave blank to keep inheriting.
+                  </p>
+                )}
                 <label className="sm-field">
                   <span>Start date</span>
                   <input
@@ -735,7 +817,10 @@ export function WorkCascadeView({
                     className="sm-input"
                     aria-label="Start date"
                     value={scheduleFrom}
-                    onChange={(e) => setScheduleFrom(e.target.value)}
+                    onChange={(e) => {
+                      setScheduleFrom(e.target.value)
+                      setScheduleFromDirty(true)
+                    }}
                   />
                 </label>
                 <label className="sm-field">
@@ -745,7 +830,10 @@ export function WorkCascadeView({
                     className="sm-input"
                     aria-label="Target / end date"
                     value={scheduleTo}
-                    onChange={(e) => setScheduleTo(e.target.value)}
+                    onChange={(e) => {
+                      setScheduleTo(e.target.value)
+                      setScheduleToDirty(true)
+                    }}
                   />
                 </label>
                 {scheduleError && (
@@ -756,16 +844,16 @@ export function WorkCascadeView({
                     type="button"
                     className="sm-btn primary"
                     disabled={busy}
-                    onClick={() => handleSaveSchedule(node.id)}
+                    onClick={() => handleSaveSchedule(node)}
                   >
                     Save dates
                   </button>
-                  {(sched?.own_valid_from || sched?.own_valid_to || sched?.valid_from || sched?.valid_to) && (
+                  {hasOwnSchedule && (
                     <button
                       type="button"
                       className="sm-chip-btn"
                       disabled={busy}
-                      onClick={() => handleSaveSchedule(node.id, { clear: true })}
+                      onClick={() => handleSaveSchedule(node, { clear: true })}
                     >
                       Clear dates
                     </button>
@@ -774,7 +862,7 @@ export function WorkCascadeView({
                     type="button"
                     className="sm-btn"
                     onClick={() => {
-                      setEditingScheduleId(null)
+                      setEditingScheduleKey(null)
                       setScheduleError('')
                     }}
                   >
@@ -855,12 +943,12 @@ export function WorkCascadeView({
               + Connect
             </button>
           )}
-          {canWrite && typeof onPatchEntity === 'function' && editingId !== node.id && (
+          {canWrite && typeof onPatchEntity === 'function' && editingKey !== nodeKey && (
             <button
               type="button"
               className="sm-chip-btn"
               onClick={() => {
-                setEditingId(node.id)
+                setEditingKey(nodeKey)
                 setEditTitle(node.title || '')
               }}
             >
@@ -878,7 +966,7 @@ export function WorkCascadeView({
             </button>
           )}
           {canWrite && typeof onRetractEntity === 'function' && (
-            confirmRetractId === node.id ? (
+            confirmRetractKey === nodeKey ? (
               <button
                 type="button"
                 className="sm-btn danger"
@@ -891,7 +979,7 @@ export function WorkCascadeView({
               <button
                 type="button"
                 className="sm-chip-btn"
-                onClick={() => setConfirmRetractId(node.id)}
+                onClick={() => setConfirmRetractKey(nodeKey)}
               >
                 Retract
               </button>

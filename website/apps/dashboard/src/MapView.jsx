@@ -411,11 +411,13 @@ export function MapView({
       setSelectedModelKind(null)
     } else if (initialKind === 'work') {
       const nextWorkView = initialView === 'timeline' ? 'timeline' : 'cascade'
+      const nextGroupBy =
+        initialGroupBy === 'goal' || initialGroupBy === 'feature' || initialGroupBy === 'owner'
+          ? initialGroupBy
+          : 'goal'
       setMode('work')
       setWorkView(nextWorkView)
-      if (initialGroupBy === 'goal' || initialGroupBy === 'feature' || initialGroupBy === 'owner') {
-        setWorkGroupBy(initialGroupBy)
-      }
+      setWorkGroupBy(nextGroupBy)
       lastGoalsWorkViewRef.current = nextWorkView
       setSelectedWorkId(initialId || null)
       setSelectedSpineId(null)
@@ -1363,6 +1365,19 @@ export function MapView({
     [api, workGroupBy, routeQuery.product, routeQuery.segment, routeQuery.owner, routeQuery.lifecycle],
   )
 
+  const mergeWorkDependencies = (prevDeps, nextDeps) => {
+    const out = []
+    const seen = new Set()
+    for (const dep of [...(Array.isArray(prevDeps) ? prevDeps : []), ...(Array.isArray(nextDeps) ? nextDeps : [])]) {
+      if (!dep?.blocker_id || !dep?.blocked_id) continue
+      const key = `${dep.blocker_id}->${dep.blocked_id}:${dep.predicate || 'blocks'}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push(dep)
+    }
+    return out
+  }
+
   const handleLoadMoreWorkGroups = useCallback(async () => {
     if (!workData || loadingMoreWorkGroups) return
     const seq = loadSeqRef.current
@@ -1398,7 +1413,7 @@ export function MapView({
             items: merged,
             total_scheduled: nextRes?.total_scheduled ?? prev.total_scheduled,
             has_more: Boolean(nextRes?.has_more),
-            dependencies: Array.isArray(nextRes?.dependencies) ? nextRes.dependencies : prev.dependencies,
+            dependencies: mergeWorkDependencies(prev.dependencies, nextRes?.dependencies),
           }
         }
         const seen = new Set((prev.groups || []).map((g) => g.id))
@@ -1453,6 +1468,7 @@ export function MapView({
           ]
           return {
             ...prev,
+            dependencies: mergeWorkDependencies(prev.dependencies, nextRes?.dependencies),
             unscheduled: {
               ...prev.unscheduled,
               items: merged,

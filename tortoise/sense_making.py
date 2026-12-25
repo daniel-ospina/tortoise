@@ -28,7 +28,7 @@ import os
 import re
 import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any, Literal, Protocol, runtime_checkable
 from urllib.parse import quote
 
@@ -1337,6 +1337,48 @@ def _ro_resolve_entity_with_gid(
                 continue
             return lbls, props, gid
     return None
+
+
+def _ro_resolve_entity_matches(
+    g: Any,
+    entity_id: str,
+    *,
+    caches: Sequence[Any] = (),
+    registry: Any = None,
+    labels: Sequence[str] = _INDEXED_ENTITY_LAYER_LABELS,
+) -> list[tuple[list[str], dict[str, Any], int, str]]:
+    """Resolve all distinct non-SKOS, non-operator entity nodes matching ``entity_id``."""
+    extra_fields = _skos_value_fields(caches=caches, registry=registry)
+    scalar_map = _entity_scalar_map("n", extra_fields=extra_fields)
+    queries = _entity_resolution_arms(labels)
+    out: list[tuple[list[str], dict[str, Any], int, str]] = []
+    seen_gids: set[int] = set()
+    for label, prop in queries:
+        if not _SAFE_LABEL_RE.match(label):  # pragma: no cover
+            continue
+        if prop not in _HOP_KEYS:
+            continue
+        rows = g.ro_query(
+            f"MATCH (n:{label} {{{prop}: $eid}}) "
+            f"WHERE {_NON_OPERATOR_CLAUSE} "
+            "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
+            f"RETURN id(n) AS gid, labels(n) AS labels, {scalar_map} AS props "
+            f"ORDER BY {_anchor_secondary_expr('n', prop)} ASC, id(n) ASC",
+            params={"eid": entity_id},
+        ).result_set
+        for row in rows or ():
+            gid = int(row[0])
+            if gid in seen_gids:
+                continue
+            lbls = list(row[1] or [])
+            props = dict(row[2] or {})
+            props.pop("embedding", None)
+            props.pop("text", None)
+            if is_operator_node(props):
+                continue
+            seen_gids.add(gid)
+            out.append((lbls, props, gid, label))
+    return out
 
 
 def _ro_resolve_entity(
@@ -4918,6 +4960,7 @@ def entity_history_and_sources(
     *,
     limit: int = 25,
     visibility: ReadVisibilityPolicy | None = None,
+    layer: str | None = None,
 ) -> dict[str, Any]:
     """Return Sources, ``CORRECTS`` revision chain, readings & confidence history."""
     proj = sdk._get_proj()
@@ -4925,7 +4968,14 @@ def entity_history_and_sources(
     registry = _safe_registry()
     cap = max(1, min(int(limit or 25), 100))
 
-    resolved = _ro_resolve_entity_with_gid(g, entity_id, registry=registry)
+    target_labels = (
+        (layer,)
+        if isinstance(layer, str) and layer in _INDEXED_ENTITY_LAYER_LABELS
+        else _INDEXED_ENTITY_LAYER_LABELS
+    )
+    resolved = _ro_resolve_entity_with_gid(
+        g, entity_id, registry=registry, labels=target_labels
+    )
     if resolved is None:
         raise SenseMakingNotFoundError(f"Entity not found: {entity_id!r}")
     labels_list, raw_props, entity_gid = resolved
@@ -7670,6 +7720,11 @@ def _child_passes_lifecycle(
 
 
 _DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_ISO_TEMPORAL_RE = re.compile(
+    r"^(\d{4})-(\d{2})-(\d{2})"
+    r"(?:[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?"
+    r"(Z|z|([+-])(\d{2}):?(\d{2}))?)?$"
+)
 _FALLBACK_PLANNING_CYCLE_KINDS: frozenset[str] = frozenset({
     "product-strategy:planningCycle",
     "planningCycle",
@@ -7721,18 +7776,34 @@ def _parse_temporal_bound(val: object, *, is_end: bool) -> datetime | None:
     s = _clean_temporal_str(val)
     if s is None:
         return None
+    m = _ISO_TEMPORAL_RE.match(s)
+    if m is None:
+        return None
     try:
-        if _DATE_ONLY_RE.match(s):
-            base = datetime.fromisoformat(s)
+        year = int(m.group(1))
+        month = int(m.group(2))
+        day = int(m.group(3))
+        if m.group(4) is None:
             if is_end:
-                return base.replace(
-                    hour=23, minute=59, second=59, microsecond=999999, tzinfo=UTC
-                )
-            return base.replace(tzinfo=UTC)
-        norm = f"{s[:-1]}+00:00" if s.endswith(("Z", "z")) else s
-        dt = datetime.fromisoformat(norm)
-        if dt.tzinfo is None:
-            return dt.replace(tzinfo=UTC)
+                return datetime(year, month, day, 23, 59, 59, 999999, tzinfo=UTC)
+            return datetime(year, month, day, 0, 0, 0, 0, tzinfo=UTC)
+        hour = int(m.group(4))
+        minute = int(m.group(5))
+        second = int(m.group(6)) if m.group(6) is not None else 0
+        if not (0 <= hour <= 23 and 0 <= minute <= 59 and 0 <= second <= 59):
+            return None
+        frac = m.group(7)
+        microsecond = int(frac[:6].ljust(6, "0")) if frac is not None else 0
+        tz_token = m.group(8)
+        if tz_token is None or tz_token in ("Z", "z"):
+            return datetime(year, month, day, hour, minute, second, microsecond, tzinfo=UTC)
+        sign = 1 if m.group(9) == "+" else -1
+        tz_h = int(m.group(10))
+        tz_m = int(m.group(11))
+        if not (0 <= tz_h <= 23 and 0 <= tz_m <= 59):
+            return None
+        offset = timedelta(hours=tz_h, minutes=tz_m) * sign
+        dt = datetime(year, month, day, hour, minute, second, microsecond, tzinfo=timezone(offset))
         return dt.astimezone(UTC)
     except (ValueError, TypeError, OverflowError):
         return None
@@ -9194,6 +9265,90 @@ def _collect_planning_cycles_summary(
     return out
 
 
+def _goal_measurement_statuses(
+    sdk: Any,
+    g: Any,
+    entries: Sequence[tuple[str, Sequence[Any], Mapping[str, Any]]],
+    *,
+    registry: Any,
+    visibility: ReadVisibilityPolicy | None,
+    include_drafts: bool,
+    pinned_nodes: Mapping[str, tuple] | None,
+) -> dict[str, str]:
+    """Compute authoritative ``measurement_status`` for Goal entries on a page."""
+    if not entries:
+        return {}
+    goal_kinds = (
+        set(registry.read_filter_kinds("goal"))
+        if registry is not None
+        else {"goal", "core:goal"}
+    )
+    goal_kinds.update({"goal", "core:goal"})
+    goal_entries: list[tuple[str, tuple | None]] = []
+    seen_ids: set[str] = set()
+    for nid, lbls, props in entries:
+        if not nid or nid in seen_ids:
+            continue
+        lbl_set = {str(lbl) for lbl in (lbls or ())}
+        is_goal = (
+            ("Object" in lbl_set and props.get("objectKind") in goal_kinds)
+            or ("Point" in lbl_set and props.get("pointKind") in goal_kinds)
+        )
+        if not is_goal:
+            raw_k = str(props.get("objectKind") or props.get("pointKind") or "").lower()
+            is_goal = raw_k in ("goal", "core:goal") or raw_k.endswith(":goal")
+        if not is_goal:
+            continue
+        seen_ids.add(nid)
+        pin = pinned_nodes.get(nid) if pinned_nodes else None
+        goal_entries.append((nid, pin))
+    if not goal_entries:
+        return {}
+
+    goal_pins = {nid: pin for nid, pin in goal_entries if pin is not None}
+    why_map: dict[str, Any] = {}
+    if goal_pins:
+        try:
+            why_map = assemble_why_blocks(
+                sdk._get_proj(), list(goal_pins.keys()), node_pins=goal_pins
+            )
+        except Exception:
+            logger.warning("Failed assemble_why_blocks for work projection goals", exc_info=True)
+            why_map = {}
+
+    out: dict[str, str] = {}
+    for gid, pin in goal_entries:
+        filtered_why = _filter_why_block(why_map.get(gid), gid, visibility)
+        assessments = list((filtered_why or {}).get("assessment") or ())
+        if assessments:
+            latest_state = str(assessments[0].get("state") or "unknown").lower()
+            if latest_state in ("met", "unmet", "unknown"):
+                out[gid] = latest_state
+                continue
+        g_anchor, g_gid, g_lookup = _unpack_pin(pin)
+        if pin is None and not _is_valid_gid(g_gid):
+            out[gid] = "no_target"
+            continue
+        try:
+            inds, orphans = _collect_indicator_surface(
+                sdk,
+                g,
+                gid,
+                registry=registry,
+                visibility=visibility,
+                include_drafts=include_drafts,
+                goal_anchor=g_anchor,
+                goal_gid=g_gid,
+                goal_lookup=g_lookup,
+            )
+        except Exception:
+            logger.warning("Failed indicator surface read for goal %s", gid, exc_info=True)
+            inds, orphans = [], []
+        m_status, _ = _measurement_status_for_goal(filtered_why, inds, orphans)
+        out[gid] = m_status
+    return out
+
+
 def _work_node_payload(
     props: Mapping[str, Any],
     labels: Sequence[str],
@@ -9210,6 +9365,7 @@ def _work_node_payload(
     delegated_agents: list[dict[str, Any]] | None = None,
     is_agent: bool | None = None,
     parent_groups: list[dict[str, Any]] | None = None,
+    measurement_status: str | None = None,
 ) -> dict[str, Any]:
     node = _model_project_node(
         props, labels, caches=caches, registry=registry, meta_cache=meta_cache
@@ -9222,6 +9378,8 @@ def _work_node_payload(
     node["work_progress"] = work_progress or {"done": 0, "active": 0, "draft": 0, "total": 0}
     node["child_count"] = child_count
     node["has_children"] = child_count > 0
+    if measurement_status is not None:
+        node["measurement_status"] = measurement_status
     if edge_predicate is not None:
         node["edge_predicate"] = edge_predicate
     if edge_label is not None:
@@ -9726,6 +9884,21 @@ def work_cascade_projection(
                 layer_groups=_group_ids_by_layer([(canonical_pid, p_labels)]) if parent_pin is not None else None,
                 pinned_nodes={canonical_pid: parent_pin} if parent_pin is not None else None,
             ).get(canonical_pid, [])
+        mode1_goal_pins: dict[str, tuple] = dict(page_child_pins)
+        if parent_pin is not None:
+            mode1_goal_pins[canonical_pid] = parent_pin
+        mode1_goal_statuses = _goal_measurement_statuses(
+            sdk,
+            g,
+            [
+                (canonical_pid, p_labels, p_props),
+                *[(r["child_id"], r["child_labels"], r["child_props"]) for r in page_raw],
+            ],
+            registry=registry,
+            visibility=visibility,
+            include_drafts=eff_drafts,
+            pinned_nodes=mode1_goal_pins or None,
+        )
         items: list[dict[str, Any]] = []
         for rec in page_raw:
             cid = rec["child_id"]
@@ -9762,6 +9935,7 @@ def work_cascade_projection(
                         rec["child_labels"],
                         planning_cycle=child_cycles_map.get(cid),
                     ),
+                    measurement_status=mode1_goal_statuses.get(cid),
                 )
             )
 
@@ -9785,6 +9959,7 @@ def work_cascade_projection(
             ),
             delegated_agents=parent_delegated_agents,
             is_agent=parent_is_agent,
+            measurement_status=mode1_goal_statuses.get(canonical_pid),
         )
         return {
             "mode": "children",
@@ -10086,6 +10261,17 @@ def work_cascade_projection(
         )
         sched_page = scheduled_all[off : off + cap]
         unsched_page = unscheduled_all[u_off : u_off + u_cap]
+        page_entries = [*sched_page, *unsched_page]
+        all_timeline_ids = {e[0] for e in scheduled_all} | {e[0] for e in unscheduled_all}
+        tl_goal_statuses = _goal_measurement_statuses(
+            sdk,
+            g,
+            [(e[0], e[1], e[2]) for e in page_entries],
+            registry=registry,
+            visibility=visibility,
+            include_drafts=eff_drafts,
+            pinned_nodes=work_pins or None,
+        )
 
         def _build_timeline_item(
             entry: tuple[str, list[Any], dict[str, Any], dict[str, Any]],
@@ -10116,12 +10302,11 @@ def work_cascade_projection(
                 child_count=len(sub_vis),
                 schedule=sched,
                 parent_groups=parent_groups_map.get(wid, []),
+                measurement_status=tl_goal_statuses.get(wid),
             )
 
         scheduled_items = [_build_timeline_item(e) for e in sched_page]
         unscheduled_items = [_build_timeline_item(e) for e in unsched_page]
-        page_entries = [*sched_page, *unsched_page]
-        page_ids = {e[0] for e in page_entries}
         dependencies = _collect_work_dependencies(
             g,
             [e[0] for e in page_entries if e[0] in work_pins],
@@ -10130,7 +10315,7 @@ def work_cascade_projection(
                 (e[0], e[1]) for e in page_entries if e[0] in work_pins
             ]),
             pinned_nodes=work_pins or None,
-            within_ids=page_ids,
+            within_ids=all_timeline_ids,
         )
         planning_cycles = _collect_planning_cycles_summary(
             cycle_candidates,
@@ -10450,6 +10635,20 @@ def work_cascade_projection(
         )
         delegated_agents_map = {}
 
+    mode2_goal_pins = {**work_pins, **root_pins}
+    mode2_goal_statuses = _goal_measurement_statuses(
+        sdk,
+        g,
+        [
+            *[(r[0], r[1], r[2]) for r in roots_page_raw],
+            *[(u[0], u[1], u[2]) for u in unlinked_page_raw],
+        ],
+        registry=registry,
+        visibility=visibility,
+        include_drafts=eff_drafts,
+        pinned_nodes=mode2_goal_pins or None,
+    )
+
     groups: list[dict[str, Any]] = []
     for rid, rlbls, rprops, all_children, vis_children in roots_page_raw:
         groups.append(
@@ -10479,6 +10678,7 @@ def work_cascade_projection(
                     if clean_group == "owner"
                     else None
                 ),
+                measurement_status=mode2_goal_statuses.get(rid),
             )
         )
 
@@ -10505,6 +10705,7 @@ def work_cascade_projection(
                 schedule=_build_work_schedule(
                     wprops, wlbls, planning_cycle=cycles_map.get(wid)
                 ),
+                measurement_status=mode2_goal_statuses.get(wid),
             )
         )
 

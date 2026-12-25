@@ -77784,12 +77784,26 @@ class TortoiseSDK:
     @_declares_apply_first_write_lane("_update_entity")
     @_cache_fold_denial_scoped
     def _update_entity(self, id_val: str, *, _reserved_supplied: tuple = (),
+                       _target_label: str | None = None,
                        **props) -> dict:
         if not isinstance(id_val, str):
             # #16297 review 6: a non-`str` id must reach a named refusal, never
             # a silent `{}` no-op (or an `unhashable` TypeError from the lock).
             raise ValueError(
                 f"update_knowledge: id must be a str, got {type(id_val).__name__}")
+        _VALID_TARGET_LABELS = ("Point", "Object", "Subject", "Event", "Source")
+        if _target_label is not None and _target_label not in _VALID_TARGET_LABELS:
+            raise ValueError(
+                f"update_knowledge: _target_label must be one of "
+                f"{_VALID_TARGET_LABELS} or None, got {_target_label!r}")
+        _allowed_labels = (
+            (_target_label,) if _target_label is not None else _VALID_TARGET_LABELS
+        )
+        _active_probes = (
+            tuple(p for p in _entity_identity_probes() if p[0] == f":{_target_label}")
+            if _target_label is not None
+            else _entity_identity_probes()
+        )
         # #2296 review: `_reserved_supplied` is the set of reserved names the
         # CALLER supplied, captured by `update_entity` before it strips them for
         # the relay — it cannot be captured here, because a `self` key raises at
@@ -77826,9 +77840,9 @@ class TortoiseSDK:
         def _ue_record_rows(graph_rows_empty):
             return self._truth_store_value_rows(
                 id_val,
-                labels=("Point", "Object", "Subject", "Event", "Source"),
+                labels=_allowed_labels,
                 graph_rows_empty=graph_rows_empty)
-        if "label" in props:
+        if "Point" in _allowed_labels and "label" in props:
             from .relation_guards import _fold
             if _fold(props["label"]) == "tests":
                 from .navigation import is_operator_node
@@ -77842,7 +77856,7 @@ class TortoiseSDK:
                     raise ValueError("tests is a structural link. Use link_entities('tests', work_id, statement_id).")
         _refuse_reading_value_update(
             self._get_proj().g, props, node_id=id_val,
-            door="update_knowledge", keys=_entity_identity_probes(),
+            door="update_knowledge", keys=_active_probes,
             record_rows=_ue_record_rows)
         props = _sanitize_props(props, reject_id=True,
                                 reject_belief_props=True,
@@ -77850,17 +77864,17 @@ class TortoiseSDK:
                                 money_views=_money_views_for_update(
                                     self._get_proj().g, props,
                                     node_id=id_val,
-                                    keys=_entity_identity_probes(),
+                                    keys=_active_probes,
                                     record_rows=_ue_record_rows),
                                 quantity_views=_quantity_views_for_update(
                                     self._get_proj().g, props,
                                     node_id=id_val,
-                                    keys=_entity_identity_probes(),
+                                    keys=_active_probes,
                                     record_rows=_ue_record_rows),
                                 value_shapes=_stored_value_shapes(
                                     self._get_proj().g, props,
                                     node_id=id_val,
-                                    keys=_entity_identity_probes(),
+                                    keys=_active_probes,
                                     record_rows=_ue_record_rows),
                                 # #13035: the stored half of the goal-ending
                                 # pair — read ONLY if this write names one
@@ -77935,7 +77949,7 @@ class TortoiseSDK:
             # ``#3311`` Point-label precedence the ``status`` arm below applies:
             # the more generous bound preserves wording, and over-refusing it is
             # the loss this dispatch exists to stop.
-            if self._label_reachable_by(self._get_proj().g, "Point", id_val):
+            if "Point" in _allowed_labels and self._label_reachable_by(self._get_proj().g, "Point", id_val):
                 props["aliases"] = _normalize_point_aliases(props["aliases"])
             else:
                 props["aliases"] = _normalize_aliases(
@@ -78011,7 +78025,7 @@ class TortoiseSDK:
             _event_managed = sorted(
                 k for k in props
                 if k in _SERVER_MANAGED_PROPS_BY_LABEL["Event"])
-            if _event_managed and self._label_reachable_by(
+            if "Event" in _allowed_labels and _event_managed and self._label_reachable_by(
                     self._get_proj().g, "Event", id_val):
                 raise ValueError(
                     f"{_event_managed!r} is not a caller-settable property on "
@@ -78020,9 +78034,12 @@ class TortoiseSDK:
                     f"#10000). The key is READ back from a legacy node that "
                     f"still carries it, and refused on every write door."
                 )
-            _is_source = self._source_reachable_by(self._get_proj().g, id_val)
+            _is_source = (
+                "Source" in _allowed_labels
+                and self._source_reachable_by(self._get_proj().g, id_val)
+            )
             _truth_source_props = None
-            _consult_source_truth = (
+            _consult_source_truth = "Source" in _allowed_labels and (
                 self._has_unprojected_jsonl_writes()
                 or _has_pending_cache_fold_denial()
                 or self._pg_record_scope() is not None)
@@ -78203,7 +78220,7 @@ class TortoiseSDK:
         # its `<> 'transcript'` carve-out left a transcript document `:Source`
         # as an open third door.
         _retired_hit = proj._DOC_RETIRED_KEYS.intersection(props)
-        if _retired_hit:
+        if _retired_hit and "Source" in _allowed_labels:
             # Same predicate discipline as the managed-props guard above, and for
             # the same measured reason: the write reaches a url-only `:Source`
             # stub, so the guard must too — otherwise the D10 retired fields land
@@ -78239,7 +78256,7 @@ class TortoiseSDK:
         # semantics, pinned by test_operator_route_point_with_eventid_prop_not
         # _resolvable); the reject fires ONLY when the update targets an Event
         # node (matched by id or eventId).
-        if "eventId" in props:
+        if "eventId" in props and "Event" in _allowed_labels:
             ev_hits = proj.g.query(
                 "MATCH (e:Event) WHERE e.eventId = $id OR e.id = $id "
                 "RETURN count(e)",
@@ -78276,7 +78293,7 @@ class TortoiseSDK:
             and _kind_invisible_char(props.get(_spelling)) is not None
             for _spelling, _kind_prop in _kind_spellings.items()
             if _kind_prop == "pointKind" and _spelling in props)
-        if _padded_point_kind:
+        if _padded_point_kind and "Point" in _allowed_labels:
             # ⛔ LABEL-AGNOSTIC, and before the per-label loop (review cycle 6,
             # P2). Probing inside the `Point` arm left a hole: a node carrying
             # BOTH `:Point` and another canonical label, addressed by the OTHER
@@ -78294,6 +78311,10 @@ class TortoiseSDK:
             if _pt_hits and _pt_hits[0][0]:
                 self._refuse_invisible_point_kinds(
                     props, door="update_entity")
+        # #2350 / #17153: refuse inconsistent validity precision on any Point
+        # update BEFORE the first write (mirroring _update_point).
+        if "Point" in _allowed_labels:
+            _refuse_inconsistent_validity_precision(proj.g, props, point_id=id_val)
         # NOTE (issue #327): like _get_entity, entity mutation covers only the
         # canonical labels (Point/Subject/Object/Document/Source/Event).
         # Session/APIKey/Org/Tag nodes are intentionally NOT updated — legacy
@@ -78407,6 +78428,8 @@ class TortoiseSDK:
         # does not. See `_refuse_bare_lifecycle_carrier` for the mechanism.
         if _lifecycle_carrier_keys(props):
             for _carrier_label in _LIFECYCLE_CARRIER_LABELS:
+                if _carrier_label not in _allowed_labels:
+                    continue
                 _carrier_rows = proj.g.query(
                     f"MATCH (n:{_carrier_label} {{id:$id}}) RETURN n.status",
                     params={"id": id_val}).result_set
@@ -78461,7 +78484,7 @@ class TortoiseSDK:
         # is the sibling `#2104` guard's own text (`e.eventId = $id OR e.id = $id`
         # a few blocks above) — one form for one question, so the two cannot
         # disagree about which nodes are Events.
-        if declares_event_state_key(props):
+        if "Event" in _allowed_labels and declares_event_state_key(props):
             # #15147: the STORED half of the table. The decision table is decided
             # by `(endedAt, word)` and a write may supply only one of them, so the
             # door reads the node's current values and lets the caller's keys
@@ -78563,7 +78586,7 @@ class TortoiseSDK:
             props, _GUARDED_LIFECYCLE_PROPS)
         _lifecycle_fields = sorted(_lifecycle_rendered)
         _lifecycle_ids: list = []
-        if _lifecycle_fields:
+        if _lifecycle_fields and "Point" in _allowed_labels:
             # ── #9649 review F1: resolve the ADDRESS before the verdict ─────────
             # This door binds a Point by `id`, by `eventId` AND by `url` — the
             # three keys the padded-kind probe above documents and the per-label
@@ -78898,7 +78921,7 @@ class TortoiseSDK:
         if isinstance(props.get("name"), str) and props["name"].strip():
             self._refuse_ambiguous_rename(id_val, props["name"])
 
-        if "status" in _lifecycle_rendered:
+        if "status" in _lifecycle_rendered and "Point" in _allowed_labels:
             # ⛔ Review F3-1: this arm is keyed on the ADDRESS the guard resolved,
             # not on `{id: $id}`. With `eventId`/`url` addressing, a `{id:$id}`
             # read found no Point, so BOTH the vocabulary check and the declared
@@ -79481,6 +79504,8 @@ class TortoiseSDK:
                 ("Subject", _SUBJECT_TERMINAL_STATUSES, "§4.2"),
                 ("Object", _OBJECT_TERMINAL_STATUSES, "§4.3"),
             ):
+                if _np_label not in _allowed_labels:
+                    continue
                 _np_carrier_props = _lifecycle_carrier_graph_props(_np_label)
                 _np_carrier_select = "".join(
                     f", collect(DISTINCT n.{_prop}) AS carrier{_i}"
@@ -79833,7 +79858,7 @@ class TortoiseSDK:
         # Point vocabulary and dropped the key from `props` (the Point-
         # precedence rule #3311 established).
         _subject_status_rendered = lifecycle_props_by_rendering(props, {"status"})
-        if _subject_status_rendered:
+        if _subject_status_rendered and "Subject" in _allowed_labels:
             _subj_hits = proj.g.query(
                 "MATCH (n:Subject {id:$id}) RETURN count(n)",
                 params={"id": id_val},
@@ -79999,7 +80024,7 @@ class TortoiseSDK:
                     id_val, by_id=True, by_eventId=True, by_url=True
                 ):
                     _rlbl = _res_hit.get("label")
-                    if _rlbl in ("Point", "Object", "Subject", "Event", "Source") and _rlbl not in _seen_lbls:
+                    if _rlbl in _allowed_labels and _rlbl not in _seen_lbls:
                         _seen_lbls.add(_rlbl)
                         _rprops = dict(_res_hit.get("properties") or {})
                         _rjid = (
@@ -80010,7 +80035,7 @@ class TortoiseSDK:
                         _resolved_targets.append((_rlbl, _rjid, _rprops))
                 for _tr_lbl, _tr_jid, _tr_props in (
                         self._lookup_entity_for_update_in_record(id_val)):
-                    if (_tr_lbl in ("Point", "Object", "Subject", "Event", "Source")
+                    if (_tr_lbl in _allowed_labels
                             and _tr_lbl not in _seen_lbls):
                         _seen_lbls.add(_tr_lbl)
                         _resolved_targets.append(
@@ -80264,6 +80289,8 @@ class TortoiseSDK:
                 return {}
             _matched_labels: set[str] = set()
             for label, _prop in _CANONICAL_ENTITY_ID_PROPS:
+                if label not in _allowed_labels:
+                    continue
                 # ── #13626: the coverage-gated labels' graph vector is retired ──
                 # `embedding` is a caller-settable property on every one of these labels
                 # (`_sanitize_props` deliberately admits it, PR #3018), and this door
@@ -81099,6 +81126,8 @@ class TortoiseSDK:
                 # if the record write does not land, while keeping genuinely
                 # non-existent IDs clean.
                 for _tlbl, _tjid, _tbase in self._lookup_entity_for_update_in_record(id_val):
+                    if _tlbl not in _allowed_labels:
+                        continue
                     _ev_tags = _raw_tags_prop or []
                     _ev_cmap: dict | None = None
                     # Read prior TAGGED rows BEFORE committing entity mutations

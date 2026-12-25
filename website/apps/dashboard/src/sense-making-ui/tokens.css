@@ -2036,6 +2036,7 @@
 
 .sm-timeline-track-col {
   flex: 1 0 720px;
+  min-width: 720px;
   position: relative;
 }
 

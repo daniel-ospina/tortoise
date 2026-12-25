@@ -1,25 +1,62 @@
 const DAY_MS = 24 * 60 * 60 * 1000
 const DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/
+const ISO_TEMPORAL_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|z|([+-])(\d{2}):?(\d{2}))?)?$/
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+function utcMsForParts(year, month, day, hour, minute, second, ms) {
+  const d = new Date(0)
+  d.setUTCFullYear(year, month - 1, day)
+  d.setUTCHours(hour, minute, second, ms)
+  if (
+    d.getUTCFullYear() !== year ||
+    d.getUTCMonth() !== month - 1 ||
+    d.getUTCDate() !== day
+  ) {
+    return null
+  }
+  return d.getTime()
+}
 
 export function parseIsoDayMs(raw, { isEnd = false } = {}) {
   if (typeof raw !== 'string') return null
   const trimmed = raw.trim()
   if (!trimmed) return null
-  const m = DATE_ONLY_RE.exec(trimmed)
-  if (m) {
-    const year = Number(m[1])
-    const month = Number(m[2])
-    const day = Number(m[3])
-    const ms = Date.UTC(year, month - 1, day, isEnd ? 23 : 0, isEnd ? 59 : 0, isEnd ? 59 : 0, isEnd ? 999 : 0)
-    const check = new Date(ms)
-    if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) {
-      return null
-    }
-    return ms
+  const m = ISO_TEMPORAL_RE.exec(trimmed)
+  if (!m) return null
+  const year = Number(m[1])
+  const month = Number(m[2])
+  const day = Number(m[3])
+  if (m[4] === undefined) {
+    return utcMsForParts(
+      year,
+      month,
+      day,
+      isEnd ? 23 : 0,
+      isEnd ? 59 : 0,
+      isEnd ? 59 : 0,
+      isEnd ? 999 : 0,
+    )
   }
-  const parsed = Date.parse(trimmed)
-  return Number.isFinite(parsed) ? parsed : null
+  const hour = Number(m[4])
+  const minute = Number(m[5])
+  const second = m[6] !== undefined ? Number(m[6]) : 0
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) {
+    return null
+  }
+  const fracMs = m[7] !== undefined ? Number(m[7].slice(0, 3).padEnd(3, '0')) : 0
+  const baseMs = utcMsForParts(year, month, day, hour, minute, second, fracMs)
+  if (baseMs === null) return null
+  const tzToken = m[8]
+  if (tzToken === undefined || tzToken === 'Z' || tzToken === 'z') {
+    return baseMs
+  }
+  const sign = m[9] === '+' ? 1 : -1
+  const tzH = Number(m[10])
+  const tzM = Number(m[11])
+  if (tzH < 0 || tzH > 23 || tzM < 0 || tzM > 59) {
+    return null
+  }
+  return baseMs - sign * (tzH * 60 + tzM) * 60_000
 }
 
 export function toDateInputValue(raw) {
@@ -27,9 +64,11 @@ export function toDateInputValue(raw) {
   const trimmed = raw.trim()
   if (!trimmed) return ''
   const m = DATE_ONLY_RE.exec(trimmed)
-  if (m) return trimmed
-  const ms = Date.parse(trimmed)
-  if (!Number.isFinite(ms)) return ''
+  if (m) {
+    return parseIsoDayMs(trimmed, { isEnd: false }) !== null ? trimmed : ''
+  }
+  const ms = parseIsoDayMs(trimmed, { isEnd: false })
+  if (ms === null) return ''
   const d = new Date(ms)
   const y = String(d.getUTCFullYear()).padStart(4, '0')
   const mo = String(d.getUTCMonth() + 1).padStart(2, '0')
@@ -89,6 +128,7 @@ export function computeTimelineBounds(items = [], cycles = [], nowMs = Date.now(
   const consider = (rawFrom, rawTo) => {
     const s = parseIsoDayMs(rawFrom, { isEnd: false })
     const e = parseIsoDayMs(rawTo, { isEnd: true })
+    if (s !== null && e !== null && s > e) return
     if (s !== null) {
       if (s < minMs) minMs = s
       if (s > maxMs) maxMs = s
@@ -177,17 +217,28 @@ export function buildTimelineTicks(startMs, endMs, maxTicks = 6) {
 }
 
 export function barGeometryForSchedule(schedule, startMs, endMs, trackWidth) {
+  if (
+    !Number.isFinite(trackWidth) ||
+    trackWidth <= 0 ||
+    !Number.isFinite(startMs) ||
+    !Number.isFinite(endMs) ||
+    endMs <= startMs
+  ) {
+    return null
+  }
   const spanMs = Math.max(DAY_MS, endMs - startMs)
   const rawStart = parseIsoDayMs(schedule?.valid_from, { isEnd: false })
   const rawEnd = parseIsoDayMs(schedule?.valid_to, { isEnd: true })
   if (rawStart === null && rawEnd === null) return null
+  if (rawStart !== null && rawEnd !== null && rawStart > rawEnd) return null
 
   const clampX = (ms) => Math.max(0, Math.min(trackWidth, ((ms - startMs) / spanMs) * trackWidth))
   if (rawStart !== null && rawEnd !== null) {
     const x1 = clampX(rawStart)
     const x2 = clampX(rawEnd)
-    const width = Math.max(14, x2 - x1)
-    const cappedLeft = Math.min(x1, Math.max(0, trackWidth - width))
+    const minBarWidth = Math.min(14, trackWidth)
+    const width = Math.min(trackWidth, Math.max(minBarWidth, x2 - x1))
+    const cappedLeft = Math.max(0, Math.min(x1, trackWidth - width))
     return {
       isMilestone: false,
       xStart: cappedLeft,
@@ -205,7 +256,7 @@ export function barGeometryForSchedule(schedule, startMs, endMs, trackWidth) {
     milestoneKind: rawStart !== null ? 'start' : 'end',
     xStart: x,
     xEnd: x,
-    width: 14,
+    width: Math.min(14, trackWidth),
     leftPct: (x / trackWidth) * 100,
     widthPct: 0,
   }

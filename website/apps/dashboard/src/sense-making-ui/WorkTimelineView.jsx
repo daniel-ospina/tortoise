@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { measurementBadgeForNode, sanitizeDisplayText, statusBadgeForNode } from './vocabulary.js'
 import {
   barGeometryForSchedule,
@@ -9,6 +9,7 @@ import {
   formatWorkProgress,
   groupTimelineItems,
   isGoalEntity,
+  nodeBranchKey,
   parseIsoDayMs,
   scheduleSourceLabel,
   toDateInputValue,
@@ -59,22 +60,32 @@ export function WorkTimelineView({
 }) {
   const [quickFilter, setQuickFilter] = useState('')
   const [unscheduledOpen, setUnscheduledOpen] = useState(false)
-  const [selectedId, setSelectedId] = useState(focusedItemId || null)
+  const [selectedKey, setSelectedKey] = useState(focusedItemId || null)
   const [hoveredId, setHoveredId] = useState(null)
+  const trackColRef = useRef(null)
+  const [trackWidth, setTrackWidth] = useState(TRACK_WIDTH)
 
-  const [editingId, setEditingId] = useState(null)
+  const [editingKey, setEditingKey] = useState(null)
   const [editTitle, setEditTitle] = useState('')
-  const [editingScheduleId, setEditingScheduleId] = useState(null)
+  const [editingScheduleKey, setEditingScheduleKey] = useState(null)
+  const [initialSchedule, setInitialSchedule] = useState(null)
   const [scheduleFrom, setScheduleFrom] = useState('')
   const [scheduleTo, setScheduleTo] = useState('')
+  const [scheduleFromDirty, setScheduleFromDirty] = useState(false)
+  const [scheduleToDirty, setScheduleToDirty] = useState(false)
   const [scheduleError, setScheduleError] = useState('')
-  const [confirmRetractId, setConfirmRetractId] = useState(null)
+  const [confirmRetractKey, setConfirmRetractKey] = useState(null)
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState('')
 
   useEffect(() => {
-    setSelectedId(focusedItemId || null)
-  }, [focusedItemId])
+    if (!canWrite) {
+      setEditingKey(null)
+      setEditingScheduleKey(null)
+      setConfirmRetractKey(null)
+      setScheduleError('')
+    }
+  }, [canWrite])
 
   const scheduledItems = useMemo(
     () => (Array.isArray(workData?.items) ? workData.items : []),
@@ -107,19 +118,36 @@ export function WorkTimelineView({
     }
   }, [focusedItemId, unscheduledItems])
 
-  const allNodesById = useMemo(() => {
-    const map = new Map()
-    for (const item of scheduledItems) {
-      if (item?.id) map.set(item.id, item)
+  const { allNodesByKey, firstNodeById } = useMemo(() => {
+    const byKey = new Map()
+    const byId = new Map()
+    const register = (node) => {
+      if (!node?.id) return
+      const key = nodeBranchKey(node.id, node.layer)
+      byKey.set(key, node)
+      if (!byId.has(node.id)) byId.set(node.id, node)
     }
-    for (const item of unscheduledItems) {
-      if (item?.id && !map.has(item.id)) map.set(item.id, item)
+    for (const item of scheduledItems) register(item)
+    for (const item of unscheduledItems) register(item)
+    if (focusedItem?.id) {
+      const fKey = nodeBranchKey(focusedItem.id, focusedItem.layer)
+      if (!byKey.has(fKey)) byKey.set(fKey, focusedItem)
+      if (!byId.has(focusedItem.id)) byId.set(focusedItem.id, focusedItem)
     }
-    if (focusedItem?.id && !map.has(focusedItem.id)) {
-      map.set(focusedItem.id, focusedItem)
-    }
-    return map
+    return { allNodesByKey: byKey, firstNodeById: byId }
   }, [scheduledItems, unscheduledItems, focusedItem])
+
+  useEffect(() => {
+    if (!focusedItemId) {
+      setSelectedKey(null)
+      return
+    }
+    setSelectedKey((prev) => {
+      if (prev && allNodesByKey.get(prev)?.id === focusedItemId) return prev
+      const match = firstNodeById.get(focusedItemId)
+      return match ? nodeBranchKey(match.id, match.layer) : focusedItemId
+    })
+  }, [focusedItemId, allNodesByKey, firstNodeById])
 
   const qLower = quickFilter.trim().toLowerCase()
   const filteredScheduled = useMemo(
@@ -153,7 +181,7 @@ export function WorkTimelineView({
         { valid_from: cyc.valid_from, valid_to: cyc.valid_to },
         bounds.startMs,
         bounds.endMs,
-        TRACK_WIDTH,
+        trackWidth,
       )
       if (!geo || geo.isMilestone) continue
       out.push({
@@ -165,7 +193,7 @@ export function WorkTimelineView({
       })
     }
     return out
-  }, [planningCycles, bounds.startMs, bounds.endMs])
+  }, [planningCycles, bounds.startMs, bounds.endMs, trackWidth])
 
   const swimlanes = useMemo(
     () => groupTimelineItems(filteredScheduled, groupBy),
@@ -180,17 +208,41 @@ export function WorkTimelineView({
       rows.push({ type: 'lane', key: `lane:${lane.key}`, lane, top: y, height: LANE_HEADER_HEIGHT })
       y += LANE_HEADER_HEIGHT
       for (const item of lane.items) {
-        const geo = barGeometryForSchedule(item.schedule, bounds.startMs, bounds.endMs, TRACK_WIDTH)
+        const geo = barGeometryForSchedule(item.schedule, bounds.startMs, bounds.endMs, trackWidth)
         const centerY = y + ROW_HEIGHT / 2
         if (item?.id && geo) {
           coords.set(item.id, { ...geo, centerY, item })
         }
-        rows.push({ type: 'item', key: `row:${item.id}`, item, geo, top: y, height: ROW_HEIGHT })
+        rows.push({ type: 'item', key: `row:${nodeBranchKey(item.id, item.layer)}`, item, geo, top: y, height: ROW_HEIGHT })
         y += ROW_HEIGHT
       }
     }
     return { rowLayout: rows, totalBodyHeight: Math.max(ROW_HEIGHT, y), barCoordsById: coords }
-  }, [swimlanes, bounds.startMs, bounds.endMs])
+  }, [swimlanes, bounds.startMs, bounds.endMs, trackWidth])
+
+  const hasTimelineGrid = rowLayout.length > 0
+  useEffect(() => {
+    if (!hasTimelineGrid) return undefined
+    const el = trackColRef.current
+    if (!el) return undefined
+    const measure = () => {
+      const w = Math.round(el.clientWidth || el.getBoundingClientRect?.().width || 0)
+      if (w >= 120) {
+        setTrackWidth((prev) => (prev === w ? prev : w))
+      }
+    }
+    measure()
+    let observer = null
+    if (typeof ResizeObserver === 'function') {
+      observer = new ResizeObserver(measure)
+      observer.observe(el)
+    }
+    window.addEventListener('resize', measure)
+    return () => {
+      if (observer) observer.disconnect()
+      window.removeEventListener('resize', measure)
+    }
+  }, [hasTimelineGrid])
 
   const visibleDependencies = useMemo(() => {
     const out = []
@@ -219,40 +271,61 @@ export function WorkTimelineView({
     return out
   }, [dependencies, barCoordsById])
 
-  const activeHighlightId = hoveredId || selectedId
+  const inspectedNode = selectedKey
+    ? allNodesByKey.get(selectedKey) || firstNodeById.get(selectedKey) || null
+    : null
+  const activeHighlightId = hoveredId || inspectedNode?.id || null
 
   const openScheduleEditor = useCallback((node) => {
-    setEditingScheduleId(node.id)
-    setScheduleFrom(toDateInputValue(node.schedule?.own_valid_from || node.schedule?.valid_from || ''))
-    setScheduleTo(toDateInputValue(node.schedule?.own_valid_to || node.schedule?.valid_to || ''))
+    if (!canWrite || typeof onPatchEntity !== 'function' || !node?.id) return
+    const sched = node.schedule || null
+    const isInherited = sched?.source === 'cycle_inherited'
+    const rawFrom = sched?.own_valid_from !== undefined
+      ? (sched.own_valid_from || '')
+      : (isInherited ? '' : (sched?.valid_from || ''))
+    const rawTo = sched?.own_valid_to !== undefined
+      ? (sched.own_valid_to || '')
+      : (isInherited ? '' : (sched?.valid_to || ''))
+    const fromDate = toDateInputValue(rawFrom)
+    const toDate = toDateInputValue(rawTo)
+    setEditingScheduleKey(nodeBranchKey(node.id, node.layer))
+    setInitialSchedule({ fromDate, toDate, rawFrom, rawTo, isInherited })
+    setScheduleFrom(fromDate)
+    setScheduleTo(toDate)
+    setScheduleFromDirty(false)
+    setScheduleToDirty(false)
     setScheduleError('')
-  }, [])
+  }, [canWrite, onPatchEntity])
 
   const handleSelectRow = useCallback(
     (node, { editDates = false } = {}) => {
       if (!node?.id) return
-      setEditingId(null)
-      setConfirmRetractId(null)
+      setEditingKey(null)
+      setConfirmRetractKey(null)
       setActionError('')
-      setSelectedId(node.id)
+      setSelectedKey(nodeBranchKey(node.id, node.layer))
       onSelectItem?.(node.id)
       if (editDates) {
         openScheduleEditor(node)
       } else {
-        setEditingScheduleId(null)
+        setEditingScheduleKey(null)
         setScheduleError('')
       }
     },
     [onSelectItem, openScheduleEditor],
   )
 
-  const handleSaveRename = async (entityId) => {
-    if (!editTitle.trim() || typeof onPatchEntity !== 'function') return
+  const handleSaveRename = async (node) => {
+    if (!canWrite || !node?.id || !editTitle.trim() || typeof onPatchEntity !== 'function') return
     setBusy(true)
     setActionError('')
     try {
-      await onPatchEntity(entityId, { name: editTitle.trim(), title: editTitle.trim() })
-      setEditingId(null)
+      await onPatchEntity(node.id, {
+        name: editTitle.trim(),
+        title: editTitle.trim(),
+        ...(node.layer ? { layer: node.layer } : {}),
+      })
+      setEditingKey(null)
     } catch (err) {
       setActionError(err?.message || 'Could not rename item.')
     } finally {
@@ -260,20 +333,45 @@ export function WorkTimelineView({
     }
   }
 
-  const handleSaveSchedule = async (entityId, { clear = false } = {}) => {
-    if (typeof onPatchEntity !== 'function') return
-    const nextFrom = clear ? '' : scheduleFrom.trim()
-    const nextTo = clear ? '' : scheduleTo.trim()
-    if (nextFrom && nextTo && parseIsoDayMs(nextFrom, { isEnd: false }) > parseIsoDayMs(nextTo, { isEnd: true })) {
-      setScheduleError('Start date must be on or before target date.')
-      return
+  const handleSaveSchedule = async (node, { clear = false } = {}) => {
+    if (!canWrite || typeof onPatchEntity !== 'function' || !node?.id) return
+    const layerProp = node.layer ? { layer: node.layer } : {}
+    let patch
+    if (clear) {
+      patch = { validFrom: '', validTo: '', ...layerProp }
+    } else {
+      patch = {}
+      const nextFrom = scheduleFrom.trim()
+      const nextTo = scheduleTo.trim()
+      if (scheduleFromDirty && nextFrom !== (initialSchedule?.fromDate ?? '')) {
+        patch.validFrom = nextFrom
+      }
+      if (scheduleToDirty && nextTo !== (initialSchedule?.toDate ?? '')) {
+        patch.validTo = nextTo
+      }
+      if (Object.keys(patch).length === 0) {
+        setEditingScheduleKey(null)
+        setScheduleError('')
+        return
+      }
+      const effFrom = 'validFrom' in patch ? patch.validFrom : (initialSchedule?.rawFrom || '')
+      const effTo = 'validTo' in patch ? patch.validTo : (initialSchedule?.rawTo || '')
+      const effFromMs = effFrom ? parseIsoDayMs(effFrom, { isEnd: false }) : null
+      const effToMs = effTo ? parseIsoDayMs(effTo, { isEnd: true }) : null
+      if (effFromMs !== null && effToMs !== null && effFromMs > effToMs) {
+        setScheduleError('Start date must be on or before target date.')
+        return
+      }
+      patch = { ...patch, ...layerProp }
     }
     setBusy(true)
     setScheduleError('')
     setActionError('')
     try {
-      await onPatchEntity(entityId, { validFrom: nextFrom, validTo: nextTo })
-      setEditingScheduleId(null)
+      await onPatchEntity(node.id, patch)
+      setEditingScheduleKey(null)
+      setScheduleFromDirty(false)
+      setScheduleToDirty(false)
     } catch (err) {
       setScheduleError(err?.message || 'Could not save dates.')
     } finally {
@@ -282,7 +380,7 @@ export function WorkTimelineView({
   }
 
   const handlePromote = async (entityId) => {
-    if (typeof onPromoteEntity !== 'function') return
+    if (!canWrite || typeof onPromoteEntity !== 'function') return
     setBusy(true)
     setActionError('')
     try {
@@ -295,13 +393,13 @@ export function WorkTimelineView({
   }
 
   const handleRetract = async (entityId) => {
-    if (typeof onRetractEntity !== 'function') return
+    if (!canWrite || typeof onRetractEntity !== 'function') return
     setBusy(true)
     setActionError('')
     try {
       await onRetractEntity(entityId)
-      setConfirmRetractId(null)
-      setSelectedId(null)
+      setConfirmRetractKey(null)
+      setSelectedKey(null)
     } catch (err) {
       setActionError(err?.message || 'Could not retract item.')
     } finally {
@@ -309,7 +407,6 @@ export function WorkTimelineView({
     }
   }
 
-  const inspectedNode = selectedId ? allNodesById.get(selectedId) || null : null
   const inspectorOpen = Boolean(externalInspector || inspectedNode)
 
   const incidentDeps = useMemo(() => {
@@ -318,13 +415,15 @@ export function WorkTimelineView({
     const blockedBy = []
     for (const dep of dependencies) {
       if (dep.blocker_id === inspectedNode.id && dep.blocked_id) {
-        blocks.push({ id: dep.blocked_id, peer: allNodesById.get(dep.blocked_id) || null })
+        const peer = firstNodeById.get(dep.blocked_id)
+        if (peer) blocks.push({ id: dep.blocked_id, peer })
       } else if (dep.blocked_id === inspectedNode.id && dep.blocker_id) {
-        blockedBy.push({ id: dep.blocker_id, peer: allNodesById.get(dep.blocker_id) || null })
+        const peer = firstNodeById.get(dep.blocker_id)
+        if (peer) blockedBy.push({ id: dep.blocker_id, peer })
       }
     }
     return { blocks, blockedBy }
-  }, [inspectedNode?.id, dependencies, allNodesById])
+  }, [inspectedNode?.id, dependencies, firstNodeById])
 
   function renderInspector(node) {
     const st = statusBadgeForNode(node)
@@ -339,13 +438,19 @@ export function WorkTimelineView({
     const drift = sched?.drift_advisory || null
     const cleanTitle = sanitizeDisplayText(node.title || node.id, 'Untitled')
     const kindLabel = sanitizeDisplayText(node.kind_label || 'Work item', 'Work item')
+    const nodeKey = nodeBranchKey(node.id, node.layer)
+    const hasOwnSchedule = Boolean(
+      sched?.own_valid_from ||
+        sched?.own_valid_to ||
+        (sched?.source !== 'cycle_inherited' && (sched?.valid_from || sched?.valid_to)),
+    )
 
     return (
       <div className="sm-root" aria-label="Selected work item details">
         <div className="sm-card-header">
           <div style={{ flex: 1, minWidth: 0 }}>
             <span className="sm-kicker">{kindLabel}</span>
-            {editingId === node.id ? (
+            {canWrite && typeof onPatchEntity === 'function' && editingKey === nodeKey ? (
               <div className="sm-pill-group" style={{ marginTop: 6 }}>
                 <input
                   className="sm-input"
@@ -358,11 +463,11 @@ export function WorkTimelineView({
                   type="button"
                   className="sm-btn primary"
                   disabled={busy}
-                  onClick={() => handleSaveRename(node.id)}
+                  onClick={() => handleSaveRename(node)}
                 >
                   Save
                 </button>
-                <button type="button" className="sm-btn" onClick={() => setEditingId(null)}>
+                <button type="button" className="sm-btn" onClick={() => setEditingKey(null)}>
                   Cancel
                 </button>
               </div>
@@ -375,8 +480,8 @@ export function WorkTimelineView({
             className="sm-chip-btn sm-btn-xs"
             aria-label="Close inspector"
             onClick={() => {
-              setSelectedId(null)
-              setEditingScheduleId(null)
+              setSelectedKey(null)
+              setEditingScheduleKey(null)
               onSelectItem?.(null)
             }}
           >
@@ -423,8 +528,14 @@ export function WorkTimelineView({
               <span>{sanitizeDisplayText(drift.message, 'Dates fall outside the assigned planning cycle.')}</span>
             </div>
           )}
-          {canWrite && typeof onPatchEntity === 'function' && editingScheduleId === node.id ? (
+          {canWrite && typeof onPatchEntity === 'function' && editingScheduleKey === nodeKey ? (
             <div className="sm-schedule-form">
+              {sched?.planning_cycle?.title && sched?.source === 'cycle_inherited' && (
+                <p className="sm-dim" style={{ margin: 0, fontSize: 11.5 }}>
+                  Inherited from {sanitizeDisplayText(sched.planning_cycle.title, 'planning cycle')}
+                  {schedWindow ? `: ${schedWindow}` : ''}. Leave blank to keep inheriting.
+                </p>
+              )}
               <label className="sm-field">
                 <span>Start date</span>
                 <input
@@ -432,7 +543,10 @@ export function WorkTimelineView({
                   className="sm-input"
                   aria-label="Start date"
                   value={scheduleFrom}
-                  onChange={(e) => setScheduleFrom(e.target.value)}
+                  onChange={(e) => {
+                    setScheduleFrom(e.target.value)
+                    setScheduleFromDirty(true)
+                  }}
                 />
               </label>
               <label className="sm-field">
@@ -442,7 +556,10 @@ export function WorkTimelineView({
                   className="sm-input"
                   aria-label="Target / end date"
                   value={scheduleTo}
-                  onChange={(e) => setScheduleTo(e.target.value)}
+                  onChange={(e) => {
+                    setScheduleTo(e.target.value)
+                    setScheduleToDirty(true)
+                  }}
                 />
               </label>
               {scheduleError && (
@@ -453,16 +570,16 @@ export function WorkTimelineView({
                   type="button"
                   className="sm-btn primary"
                   disabled={busy}
-                  onClick={() => handleSaveSchedule(node.id)}
+                  onClick={() => handleSaveSchedule(node)}
                 >
                   Save dates
                 </button>
-                {(sched?.own_valid_from || sched?.own_valid_to || sched?.valid_from || sched?.valid_to) && (
+                {hasOwnSchedule && (
                   <button
                     type="button"
                     className="sm-chip-btn"
                     disabled={busy}
-                    onClick={() => handleSaveSchedule(node.id, { clear: true })}
+                    onClick={() => handleSaveSchedule(node, { clear: true })}
                   >
                     Clear dates
                   </button>
@@ -471,7 +588,7 @@ export function WorkTimelineView({
                   type="button"
                   className="sm-btn"
                   onClick={() => {
-                    setEditingScheduleId(null)
+                    setEditingScheduleKey(null)
                     setScheduleError('')
                   }}
                 >
@@ -587,12 +704,12 @@ export function WorkTimelineView({
               + Connect
             </button>
           )}
-          {canWrite && typeof onPatchEntity === 'function' && editingId !== node.id && (
+          {canWrite && typeof onPatchEntity === 'function' && editingKey !== nodeKey && (
             <button
               type="button"
               className="sm-chip-btn"
               onClick={() => {
-                setEditingId(node.id)
+                setEditingKey(nodeKey)
                 setEditTitle(node.title || '')
               }}
             >
@@ -610,7 +727,7 @@ export function WorkTimelineView({
             </button>
           )}
           {canWrite && typeof onRetractEntity === 'function' && (
-            confirmRetractId === node.id ? (
+            confirmRetractKey === nodeKey ? (
               <button
                 type="button"
                 className="sm-btn danger"
@@ -623,7 +740,7 @@ export function WorkTimelineView({
               <button
                 type="button"
                 className="sm-chip-btn"
-                onClick={() => setConfirmRetractId(node.id)}
+                onClick={() => setConfirmRetractKey(nodeKey)}
               >
                 Retract
               </button>
@@ -727,7 +844,7 @@ export function WorkTimelineView({
                       )
                     }
                     const { item } = row
-                    const isSelected = selectedId === item.id
+                    const isSelected = selectedKey === nodeBranchKey(item.id, item.layer)
                     const cleanTitle = sanitizeDisplayText(item.title || item.id, 'Untitled')
                     const kindLabel = sanitizeDisplayText(item.kind_label || 'Work item', 'Work item')
                     const progress = formatWorkProgress(item.work_progress)
@@ -774,7 +891,7 @@ export function WorkTimelineView({
                   })}
                 </div>
 
-                <div className="sm-timeline-track-col" style={{ width: `${TRACK_WIDTH}px` }}>
+                <div ref={trackColRef} className="sm-timeline-track-col">
                   <div className="sm-timeline-axis-header" style={{ height: `${HEADER_HEIGHT}px` }}>
                     <div className="sm-timeline-cycles-row">
                       {cycleBands.map((band) => (
@@ -835,7 +952,7 @@ export function WorkTimelineView({
                     {rowLayout.map((row) => (
                       <div
                         key={`track-${row.key}`}
-                        className={`sm-timeline-track-row ${row.type === 'lane' ? 'is-lane' : ''} ${selectedId === row.item?.id ? 'selected' : ''}`}
+                        className={`sm-timeline-track-row ${row.type === 'lane' ? 'is-lane' : ''} ${row.item && selectedKey === nodeBranchKey(row.item.id, row.item.layer) ? 'selected' : ''}`}
                         style={{ top: `${row.top}px`, height: `${row.height}px` }}
                       />
                     ))}
@@ -843,9 +960,9 @@ export function WorkTimelineView({
                     {visibleDependencies.length > 0 && (
                       <svg
                         className="sm-timeline-deps-svg"
-                        width={TRACK_WIDTH}
+                        width={trackWidth}
                         height={totalBodyHeight}
-                        viewBox={`0 0 ${TRACK_WIDTH} ${totalBodyHeight}`}
+                        viewBox={`0 0 ${trackWidth} ${totalBodyHeight}`}
                         aria-label="Dependency links"
                       >
                         <defs>
@@ -900,12 +1017,12 @@ export function WorkTimelineView({
                       const schedWindow = formatScheduleWindow(item.schedule)
                       const isInherited = item.schedule?.source === 'cycle_inherited'
                       const hasDrift = Boolean(item.schedule?.drift_advisory)
-                      const isSelected = selectedId === item.id
+                      const isSelected = selectedKey === nodeBranchKey(item.id, item.layer)
 
                       if (geo.isMilestone) {
                         return (
                           <button
-                            key={`bar-${item.id}`}
+                            key={`bar-${nodeBranchKey(item.id, item.layer)}`}
                             type="button"
                             className={`sm-timeline-milestone ${hasDrift ? 'has-drift' : ''} ${isInherited ? 'is-inherited' : ''} ${isSelected ? 'selected' : ''}`}
                             style={{ left: `${geo.leftPct}%`, top: `${top + height / 2}px` }}
@@ -1000,10 +1117,10 @@ export function WorkTimelineView({
                             const owners = Array.isArray(item.owners) ? item.owners : []
                             const cleanTitle = sanitizeDisplayText(item.title || item.id, 'Untitled')
                             const kindLabel = sanitizeDisplayText(item.kind_label || 'Work item', 'Work item')
-                            const isSelected = selectedId === item.id
+                            const isSelected = selectedKey === nodeBranchKey(item.id, item.layer)
                             return (
                               <tr
-                                key={item.id}
+                                key={nodeBranchKey(item.id, item.layer)}
                                 className={`sm-work-row ${isSelected ? 'selected' : ''}`}
                                 aria-selected={isSelected}
                                 tabIndex={0}

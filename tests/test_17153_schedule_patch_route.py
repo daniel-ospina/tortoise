@@ -192,3 +192,256 @@ def test_patch_entity_temporal_schedule_lifecycle_and_validation(tmp_path, monke
         assert r_ro.status_code == 403
     finally:
         _teardown_client()
+
+
+def test_patch_entity_layer_disambiguation_and_rollback_isolation(tmp_path, monkeypatch):
+    import tortoise.sense_making_routes as smr
+
+    client, db_file, _role_box = _setup_client(tmp_path, monkeypatch)
+    seed = TortoiseSDK(db_path=db_file, namespace="test_team_17153_patch")
+    try:
+        # Seed a colliding Subject and Object sharing id='collision'
+        _write_cypher(
+            seed,
+            "CREATE (:Subject {id: 'collision', name: 'Alice Owner', subjectKind: 'person', status: 'live'}) "
+            "CREATE (:Object {id: 'collision', name: 'Collision Work', objectKind: 'core:WorkItem', status: 'live', validTo: '2027-04-01'})",
+        )
+    finally:
+        seed.close()
+
+    try:
+        # 1. Bare PATCH without layer is rejected as 409 leaving both untouched
+        r_ambig = client.patch(
+            "/v1/sense-making/entities/collision",
+            json={"validTo": "2027-05-05"},
+        )
+        assert r_ambig.status_code == 409, r_ambig.text
+
+        verify = TortoiseSDK(db_path=db_file, namespace="test_team_17153_patch")
+        try:
+            rows = verify._get_proj().g.ro_query(
+                "MATCH (n) WHERE n.id = 'collision' RETURN labels(n), n.validTo ORDER BY head(labels(n))"
+            ).result_set
+            assert rows == [[["Object"], "2027-04-01"], [["Subject"], None]]
+        finally:
+            verify.close()
+
+        # 2. Layer='Object' mutates ONLY the Object node
+        r_obj = client.patch(
+            "/v1/sense-making/entities/collision",
+            json={"layer": "Object", "validTo": "2027-05-05"},
+        )
+        assert r_obj.status_code == 200, r_obj.text
+        assert r_obj.json()["entity"]["layer"] == "Object"
+
+        verify = TortoiseSDK(db_path=db_file, namespace="test_team_17153_patch")
+        try:
+            rows = verify._get_proj().g.ro_query(
+                "MATCH (n) WHERE n.id = 'collision' RETURN labels(n), n.validTo ORDER BY head(labels(n))"
+            ).result_set
+            assert rows == [[["Object"], "2027-05-05"], [["Subject"], None]]
+        finally:
+            verify.close()
+
+        # 3. Layer='Subject' mutates ONLY the Subject node and returns Subject entity
+        r_subj = client.patch(
+            "/v1/sense-making/entities/collision",
+            json={"layer": "Subject", "validTo": "2027-06-06"},
+        )
+        assert r_subj.status_code == 200, r_subj.text
+        assert r_subj.json()["entity"]["layer"] == "Subject"
+
+        verify = TortoiseSDK(db_path=db_file, namespace="test_team_17153_patch")
+        try:
+            rows = verify._get_proj().g.ro_query(
+                "MATCH (n) WHERE n.id = 'collision' RETURN labels(n), n.validTo ORDER BY head(labels(n))"
+            ).result_set
+            assert rows == [[["Object"], "2027-05-05"], [["Subject"], "2027-06-06"]]
+        finally:
+            verify.close()
+
+        # 4. Injected history-read failure rolls back ONLY the targeted layer
+        def _boom(*_args, **_kwargs):
+            raise RuntimeError("history read boom")
+
+        monkeypatch.setattr(smr, "entity_history_and_sources", _boom)
+        r_fail = client.patch(
+            "/v1/sense-making/entities/collision",
+            json={"layer": "Object", "validTo": "2027-08-08"},
+        )
+        assert r_fail.status_code >= 500
+
+        verify = TortoiseSDK(db_path=db_file, namespace="test_team_17153_patch")
+        try:
+            rows = verify._get_proj().g.ro_query(
+                "MATCH (n) WHERE n.id = 'collision' RETURN labels(n), n.validTo ORDER BY head(labels(n))"
+            ).result_set
+            assert rows == [[["Object"], "2027-05-05"], [["Subject"], "2027-06-06"]]
+        finally:
+            verify.close()
+    finally:
+        _teardown_client()
+
+
+def test_patch_entity_point_validity_precision_and_strict_iso(tmp_path, monkeypatch):
+    client, db_file, _role_box = _setup_client(tmp_path, monkeypatch)
+    seed = TortoiseSDK(db_path=db_file, namespace="test_team_17153_patch")
+    try:
+        pt_unknown = seed._create_point(
+            "statement",
+            "End unknown claim",
+            validFrom="2026-01-01",
+            validToPrecision="unknown",
+        )["id"]
+        pt_day = seed._create_point(
+            "statement",
+            "Day precision end claim",
+            validFrom="2026-01-01",
+            validTo="2027-05-05",
+            validToPrecision="day",
+        )["id"]
+        pt_legacy = seed._create_point(
+            "statement",
+            "Legacy no precision claim",
+            validFrom="2026-01-01",
+        )["id"]
+        item_id = seed.create_entity("object", "ISO checks item", objectKind="core:WorkItem")["node"]["id"]
+    finally:
+        seed.close()
+
+    try:
+        # 1. Point with validToPrecision='unknown' rejects validTo update with 422
+        r_unk = client.patch(
+            f"/v1/sense-making/entities/{pt_unknown}",
+            json={"validTo": "2027-05-05"},
+        )
+        assert r_unk.status_code == 422, r_unk.text
+
+        # 2. Point with validToPrecision='day' rejects clearing validTo with 422
+        r_day_clr = client.patch(
+            f"/v1/sense-making/entities/{pt_day}",
+            json={"validTo": ""},
+        )
+        assert r_day_clr.status_code == 422, r_day_clr.text
+
+        # Verify both Points remained intact
+        verify = TortoiseSDK(db_path=db_file, namespace="test_team_17153_patch")
+        try:
+            u_row = verify._get_proj().g.ro_query(
+                "MATCH (p:Point {id: $id}) RETURN p.validTo, p.validToPrecision",
+                params={"id": pt_unknown},
+            ).result_set
+            assert u_row == [[None, "unknown"]]
+            d_row = verify._get_proj().g.ro_query(
+                "MATCH (p:Point {id: $id}) RETURN p.validTo, p.validToPrecision",
+                params={"id": pt_day},
+            ).result_set
+            assert d_row == [["2027-05-05", "day"]]
+        finally:
+            verify.close()
+
+        # 3. Legacy Point without precision accepts validTo
+        r_leg = client.patch(
+            f"/v1/sense-making/entities/{pt_legacy}",
+            json={"validTo": "2027-05-05"},
+        )
+        assert r_leg.status_code == 200, r_leg.text
+
+        # 4. Strict ISO-8601 boundary parity with workScheduleHelpers.js
+        for bad in ("2027-01-01X12:00", "2027-01-01T12:00+00:99", "2027-02-29", "2027-01-01T24:00:00Z"):
+            r_bad = client.patch(f"/v1/sense-making/entities/{item_id}", json={"validFrom": bad})
+            assert r_bad.status_code == 422, f"{bad} unexpectedly returned {r_bad.status_code}: {r_bad.text}"
+
+        for good in ("2028-02-29", "0001-01-01", "2027-01-01T23:30:00"):
+            r_ok = client.patch(f"/v1/sense-making/entities/{item_id}", json={"validFrom": good})
+            assert r_ok.status_code == 200, f"{good} unexpectedly returned {r_ok.status_code}: {r_ok.text}"
+    finally:
+        _teardown_client()
+
+
+def test_timeline_cross_page_dependencies_and_goal_measurement_statuses(tmp_path, monkeypatch):
+    from tortoise.sense_making import work_cascade_projection
+
+    client, db_file, _role_box = _setup_client(tmp_path, monkeypatch)
+    seed = TortoiseSDK(db_path=db_file, namespace="test_team_17153_patch")
+    try:
+        # Cross-page scheduled + unscheduled dependencies
+        card_a = seed.create_entity("object", "Alpha step", objectKind="pm:card", validFrom="2027-01-05", validTo="2027-01-20")["node"]["id"]
+        card_b = seed.create_entity("object", "Beta step", objectKind="pm:card", validFrom="2027-02-05", validTo="2027-02-20")["node"]["id"]
+        card_u = seed.create_entity("object", "Unscheduled step", objectKind="pm:card")["node"]["id"]
+        seed.link_entities("blocks", card_b, card_a)  # card_a blocks card_b
+        seed.link_entities("blocks", card_u, card_a)  # card_a blocks card_u
+
+        # Goals exercising all 4 authoritative measurement_status values
+        g_met = seed.create_entity("object", "Goal Met", objectKind="core:goal")["node"]["id"]
+        g_unmet = seed.create_entity("object", "Goal Unmet", objectKind="core:goal")["node"]["id"]
+        g_unknown = seed.create_entity("object", "Goal Pending", objectKind="core:goal")["node"]["id"]
+        g_none = seed.create_entity("object", "Goal No Target", objectKind="core:goal")["node"]["id"]
+
+        ind_met = seed.create_entity("object", "Latency Met", objectKind="core:indicator")["node"]["id"]
+        tgt_met = seed.create_entity("object", "Target Met", objectKind="core:target", comparator="<=", threshold=100.0, dwell=1)["node"]["id"]
+        seed.link_entities("measuredBy", g_met, ind_met, direction="->")
+        seed.link_entities("hasTarget", ind_met, tgt_met, direction="->")
+        seed.create_entity(
+            "event",
+            "Met reading",
+            eventKind="measurement",
+            aboutObject=ind_met,
+            value=50.0,
+            unit="ms",
+            startedAt="2027-01-01T00:00:00Z",
+        )
+
+        ind_unmet = seed.create_entity("object", "Latency Unmet", objectKind="core:indicator")["node"]["id"]
+        tgt_unmet = seed.create_entity("object", "Target Unmet", objectKind="core:target", comparator="<=", threshold=100.0, dwell=1)["node"]["id"]
+        seed.link_entities("measuredBy", g_unmet, ind_unmet, direction="->")
+        seed.link_entities("hasTarget", ind_unmet, tgt_unmet, direction="->")
+        seed.create_entity(
+            "event",
+            "Unmet reading",
+            eventKind="measurement",
+            aboutObject=ind_unmet,
+            value=250.0,
+            unit="ms",
+            startedAt="2027-01-01T00:00:00Z",
+        )
+
+        ind_unk = seed.create_entity("object", "Latency Pending", objectKind="core:indicator")["node"]["id"]
+        tgt_unk = seed.create_entity("object", "Target Pending", objectKind="core:target", comparator="<=", threshold=100.0, dwell=1)["node"]["id"]
+        seed.link_entities("measuredBy", g_unknown, ind_unk, direction="->")
+        seed.link_entities("hasTarget", ind_unk, tgt_unk, direction="->")
+
+        # Evaluate judgements for met and unmet goals
+        from tortoise import goal_judgement
+
+        goal_judgement.judge_and_record(
+            seed, goal_id=g_met, indicator_id=ind_met,
+            target=goal_judgement.Target(target_id=tgt_met, comparator="<=", threshold=100.0, dwell=1),
+        )
+        goal_judgement.judge_and_record(
+            seed, goal_id=g_unmet, indicator_id=ind_unmet,
+            target=goal_judgement.Target(target_id=tgt_unmet, comparator="<=", threshold=100.0, dwell=1),
+        )
+
+        # Verify authoritative measurement_status directly on work_cascade_projection
+        res = work_cascade_projection(seed, group_by="goal")
+        by_id = {g["id"]: g.get("measurement_status") for g in res["groups"]}
+        assert by_id[g_met] == "met", by_id
+        assert by_id[g_unmet] == "unmet", by_id
+        assert by_id[g_unknown] == "unknown", by_id
+        assert by_id[g_none] == "no_target", by_id
+    finally:
+        seed.close()
+
+    try:
+        p1 = client.get("/v1/sense-making/work?view=timeline&limit=1&offset=0&unlinked_limit=1&unlinked_offset=0").json()
+        p2 = client.get("/v1/sense-making/work?view=timeline&limit=1&offset=1&unlinked_limit=1&unlinked_offset=0").json()
+        assert [i["id"] for i in p1["items"]] == [card_a]
+        assert [i["id"] for i in p2["items"]] == [card_b]
+        p1_deps = {(d["blocker_id"], d["blocked_id"]) for d in p1["dependencies"]}
+        p2_deps = {(d["blocker_id"], d["blocked_id"]) for d in p2["dependencies"]}
+        assert (card_a, card_b) in p1_deps
+        assert (card_a, card_u) in p1_deps
+        assert (card_a, card_b) in p2_deps
+    finally:
+        _teardown_client()
