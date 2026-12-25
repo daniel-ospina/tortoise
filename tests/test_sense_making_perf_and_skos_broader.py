@@ -2893,6 +2893,29 @@ def test_goal_cascade_preserves_hybrid_and_pure_eventid_children_via_index(
         sdk.close()
 
 
+def test_goal_cascade_parent_contexts_follow_eventid_only_ancestors(sdk_factory) -> None:
+    """R4 P1: an eventId-only parent of the cascade root must keep its pin so
+    the grandparent is reached, and a colliding Event.eventId must not leak an
+    unrelated parent into parent_contexts."""
+    sdk = sdk_factory()
+    try:
+        _write(
+            sdk,
+            "CREATE (r:Object {id:'r4-root', objectKind:'core:goal', name:'Root', status:'live'}), "
+            "(p:Object {eventId:'r4-k', objectKind:'core:goal', name:'EventId Parent', status:'live'}), "
+            "(gp:Object {id:'r4-grand', objectKind:'core:goal', name:'Grandparent', status:'live'}), "
+            "(col:Event {id:'r4-coll', eventId:'r4-k', eventKind:'note', name:'Collider', status:'live'}), "
+            "(wp:Object {id:'r4-wrong', objectKind:'core:goal', name:'Wrong Parent', status:'live'}) "
+            "CREATE (p)-[:hasPart]->(r), (gp)-[:hasPart]->(p), (wp)-[:hasPart]->(col)",
+        )
+        cascade = goal_cascade_projection(sdk, "r4-root", depth=2)
+        parent_ids = {p["id"] for p in cascade["parent_contexts"]}
+        assert {"r4-k", "r4-grand"} <= parent_ids, cascade["parent_contexts"]
+        assert "r4-wrong" not in parent_ids, cascade["parent_contexts"]
+    finally:
+        sdk.close()
+
+
 def test_ep_visibility_and_pin_helpers_reject_malformed_gids(sdk_factory) -> None:
     """R3 P2: malformed gids (non-tuple, string, negative, float, bool) must
     fail closed in ep_visibility and never raise ValueError across any pinned

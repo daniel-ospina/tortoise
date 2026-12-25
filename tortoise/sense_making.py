@@ -3370,20 +3370,18 @@ def _fetch_parent_contexts(
         next_frontier: list[tuple[str, tuple[str, str] | None, int | None, str | None]] = []
         for nid, n_anchor, n_gid, n_lookup in frontier:
             candidates: list[tuple[Any, Any, Any, Any]] = []
-            if (
-                n_gid is None
-                or n_anchor is None
-                or n_anchor not in _GOAL_JUDGEMENT_ANCHOR_ARMS
-            ):
+            if _is_valid_gid(n_gid) and n_anchor is not None and n_anchor in _PINNED_ENTITY_ARMS:
+                n_gid = int(n_gid)
+                n_lookup_val = n_lookup if isinstance(n_lookup, str) and n_lookup else nid
+            elif n_gid is not None:
+                continue
+            else:
                 n_node = _resolve_indexed_anchor_node(g, n_lookup or nid, anchor=n_anchor)
                 if n_node is None:
                     continue
                 n_anchor = (n_node[0], n_node[1])
                 n_gid = n_node[2]
                 n_lookup_val = n_lookup or nid
-            else:
-                n_gid = int(n_gid)
-                n_lookup_val = n_lookup if isinstance(n_lookup, str) and n_lookup else nid
             n_params: dict[str, Any] = {"nid": nid, "_nid_gid": n_gid}
             n_lookup_param: str | None = None
             if n_lookup_val and n_lookup_val != nid:
