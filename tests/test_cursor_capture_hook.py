@@ -3292,6 +3292,27 @@ def test_grok_companion_preserves_foreign_and_refuses_bad_shapes_atomically(
     cur_diag = " ".join([*(f.detail for f in cur_findings), cur_up.refused or ""])
     assert cur_secret not in cur_diag, cur_diag
 
+    # Even when a primary Cursor finding legitimately contains "Grok Build"
+    # (unknown event name), upgrade_install routes by Finding.source == "primary".
+    h_cur_unk = tmp_path / "cursor-primary-unknown-event"
+    (h_cur_unk / ".cursor").mkdir(parents=True)
+    (h_cur_unk / ".cursor" / "hooks.json").write_text(json.dumps({
+        "version": 1,
+        "hooks": {"Grok Build": []},
+    }), encoding="utf-8")
+    unk_findings = hook_install.detect_install(h_cur_unk / ".cursor", "cursor", home=h_cur_unk)
+    assert any(
+        f.kind == "settings-unreadable-entry"
+        and f.source == "primary"
+        and "Grok Build" in f.detail
+        for f in unk_findings
+    ), unk_findings
+    unk_up = hook_install.upgrade_install(h_cur_unk / ".cursor", "cursor", home=h_cur_unk)
+    assert unk_up.refused == (
+        "Refusing: the settings file has a malformed hooks entry — fix "
+        "it manually, then re-run"
+    ), unk_up.refused
+
     # Malformed handler/group shapes must NOT leak env values into diagnostics.
     secret = "sentinel-secret-999"
     for label, doc in (
