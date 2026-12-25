@@ -8450,6 +8450,7 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
     _hexS = "".join(f"\\x{ord(c):02x}" for c in _S_hl)
     _uS = "".join(f"\\u{ord(c):04x}" for c in _S_hl)
     _octS = "".join(f"\\{ord(c):03o}" for c in _S_hl)
+    _oct0S = "".join(f"\\0{ord(c):03o}" for c in _S_hl)
     _q = "'"
     for _esc_cmd in (
         'exec "$(echo -e ' + _q + _hexS + _q + ')"',
@@ -8462,6 +8463,14 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         'printf ' + _q + _octS + '\\n' + _q + ' | sh',
         'printf ' + _q + '%b\\n' + _q + ' ' + _q + _octS + _q + ' | sh',
         'echo -e ' + _q + _hexS + _q + ' | xargs sh',
+        'printf ' + _q + '%b' + _q + ' ' + _q + _oct0S + _q + ' | sh',
+        'eval "echo -e ' + _q + _hexS + _q + ' | sh"',
+        'eval "sh -c $' + _q + _hexS + _q + '"',
+        'for P in ~/mywrap; do sh -c "$P"; done',
+        'P=$(echo ~/mywrap); sh -c "$P"',
+        'read P <<< ~/mywrap; sh -c "$P"',
+        'printf -v P ' + _q + '%s' + _q + ' ~/mywrap; sh -c "$P"',
+        'printf -v P ' + _q + _hexS + _q + '; sh -c "$P"',
     ):
         assert hook_install._classify_companion_handler_command(
             _esc_cmd,

@@ -6996,6 +6996,9 @@ def _collect_nested_shell_commands(
                             )
                             if bound != raw_payload:
                                 extracted.append(bound)
+                elif base == "eval":
+                    if idx + 1 < len(seg):
+                        extracted.append(" ".join(seg[idx + 1:]))
                 elif base == "find":
                     k = idx + 1
                     while k < len(seg):
@@ -8517,6 +8520,13 @@ def _read_shell_escape(text: str, i: int) -> tuple[str, int]:
     if esc in "01234567":
         o = ""
         j = i + 1
+        if esc == "0":
+            # POSIX `\0ddd`: up to three octal digits after the leading `0`.
+            j = i + 2
+            while j < n and len(o) < 3 and text[j] in "01234567":
+                o += text[j]
+                j += 1
+            return (chr(int(o, 8)) if o else "\x00"), j
         while j < n and len(o) < 3 and text[j] in "01234567":
             o += text[j]
             j += 1
@@ -9257,6 +9267,69 @@ def _has_dynamic_shell_script_ref(
                     if found_alias:
                         break
     if needle not in hay and not mentions_hooks_dir and not mentions_script_leaf:
+        binding_ctx = any(_SHELL_BINDING_RE.search(t) for t in trigger_texts)
+        assign_sub_vars: set[str] = set()
+        for raw_cand in (command, effective_load_cmd, *runtime_cmds):
+            for m in re.finditer(
+                r"([A-Za-z_][A-Za-z0-9_]*)=\$\(([^)]*)\)", raw_cand,
+            ):
+                if any(
+                    _alias_path_matches(w)
+                    for w in _shell_split_fragments(m.group(2))
+                ):
+                    assign_sub_vars.add(m.group(1))
+        if binding_ctx:
+            for cand in expanded_cmds:
+                if any(
+                    _alias_path_matches(f)
+                    for f in _shell_split_fragments(cand)
+                ):
+                    return True
+        if assign_sub_vars:
+            raw_frags = _shell_split_fragments(command)
+            for f_i, frag in enumerate(raw_frags):
+                if not any(
+                    f"${v}" in frag or f"${{{v}}}" in frag
+                    for v in assign_sub_vars
+                ):
+                    continue
+                prev_frag = raw_frags[f_i - 1] if f_i > 0 else ""
+                if prev_frag in ("-c", "exec", "sh", "bash", "dash", "zsh"):
+                    return True
+                if f_i == 0:
+                    return True
+        dynamic_ctx = binding_ctx or any(
+            _SHELL_ASSIGN_RE.search(t)
+            or "$" in t
+            or "`" in t
+            for t in trigger_texts
+        )
+        if dynamic_ctx:
+            for cand in expanded_cmds:
+                for frag in _shell_split_fragments(cand):
+                    if _alias_path_matches(frag):
+                        continue
+                    if "\\" not in frag:
+                        continue
+                    decoded_frag = _eval_shell_escapes(frag)
+                    if not (
+                        decoded_frag.startswith(("/", "~"))
+                        or "/" in decoded_frag
+                    ):
+                        continue
+                    if _fragment_matches_companion_script(
+                        decoded_frag,
+                        spec,
+                        HARNESS_LAYOUTS["cursor"],
+                        target_parents,
+                        target_parent_inode,
+                        source_dir=source_dir,
+                        effective_homes=effective_homes,
+                        our_lstat=our_lstat,
+                        fs_case_insensitive=fs_case_insensitive,
+                        check_symlink=True,
+                    ):
+                        return True
         return False
     if relative_home_unresolved and any(
         "~" in c or "HOME" in c
