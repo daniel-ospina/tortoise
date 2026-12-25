@@ -2916,9 +2916,10 @@ def _companion_root(
     When ``home`` is supplied (home-scoped install/remove/status/upgrade),
     delegates to :func:`grok_home` for ``GROK_HOME`` companions so both paths
     share one strict resolver.  When ``home is None`` (explicit ``--dir`` or
-    root-only calls), never consults ambient ``$GROK_HOME`` — it only anchors
-    beside a default-named absolute ``root`` (e.g. ``<home>/.cursor`` →
-    ``<home>/.grok``), returning ``None`` otherwise.
+    root-only calls), an explicit ``--dir`` naming the REAL home's default-named
+    root (e.g. ``~/.cursor``) delegates to :func:`grok_home` as well; any other
+    root anchors only beside a default-named absolute ``root`` (never reading
+    ambient ``$GROK_HOME``), returning ``None`` otherwise.
     """
     companion = layout.companion
     if companion is None:
@@ -4565,10 +4566,20 @@ def _grok_matcher_group_refusal(data: dict) -> str | None:
                     handler["command"], str
                 ):
                     return f'a "{event}" handler "command" must be a string or null'
+                if isinstance(handler.get("command"), str) and "\x00" in handler["command"]:
+                    return (
+                        f'a "{event}" handler at index {g_idx}.{h_idx} has a NUL '
+                        'byte in "command"'
+                    )
                 if "url" in handler and handler["url"] is not None and not isinstance(
                     handler["url"], str
                 ):
                     return f'a "{event}" handler "url" must be a string or null'
+                if isinstance(handler.get("url"), str) and "\x00" in handler["url"]:
+                    return (
+                        f'a "{event}" handler at index {g_idx}.{h_idx} has a NUL '
+                        'byte in "url"'
+                    )
                 if "timeout" in handler and handler["timeout"] is not None:
                     timeout = handler["timeout"]
                     if (
@@ -4843,6 +4854,36 @@ def _companion_settings_findings(
                     f"{inner.get('command')!r}; expected {expected_command!r}",
                     script=spec.name, event=ev_key, source="companion",
                 ))
+    # Our script referenced under any OTHER known Grok event (e.g. Stop) is a
+    # state removal refuses; status must not report it clean.
+    for spec in layout.scripts:
+        mapped = set(companion.event_aliases_for(spec.event))
+        if not mapped:
+            continue
+        try:
+            expected_command = _companion_spec_command(layout, spec, root)
+        except ValueError:
+            continue
+        for other_ev in sorted(comp_hooks):
+            if other_ev not in _GROK_KNOWN_EVENT_KEYS or other_ev in mapped:
+                continue
+            entries = comp_hooks.get(other_ev)
+            if not isinstance(entries, list):
+                continue
+            for entry in entries:
+                exclusive, ambiguous = _companion_entry_handlers(
+                    entry, expected_command, spec, layout, root,
+                )
+                if exclusive or ambiguous:
+                    findings.append(Finding(
+                        "settings-unreadable-entry",
+                        f"{comp_path} also references {spec.name} under "
+                        f"{other_ev} — remove that entry manually",
+                        script=spec.name,
+                        event=other_ev,
+                        source="companion",
+                    ))
+                    break
     return findings
 
 
@@ -6038,18 +6079,31 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
     # a checkout (#4110, #4314).
     if result.ok and not dry_run:
         record_hook_src_dir_for_install(harness, root=root, home=home)
+        record_home = home
+        if record_home is None and layout.companion is not None:
+            # `--dir` naming the real home's cursor root writes the real
+            # companion, so record its root under that home too.
+            dir_home = Path(root).parent
+            with contextlib.suppress(OSError, RuntimeError):
+                dir_home = dir_home.resolve(strict=True)
+            try:
+                real_home: Path | None = Path.home().resolve(strict=True)
+            except (OSError, RuntimeError):
+                real_home = None
+            if real_home is not None and _same_dir_path(dir_home, real_home):
+                record_home = dir_home
         if (
-            home is not None
+            record_home is not None
             and layout.companion is not None
             and companion_root is not None
             and comp_path is not None
             and comp_path.is_file()
         ):
-            default_home = Path(home).expanduser()
+            default_home = Path(record_home).expanduser()
             with contextlib.suppress(OSError, RuntimeError):
                 default_home = default_home.resolve(strict=True)
             _record_companion_root(
-                home,
+                record_home,
                 companion_root,
                 default_home / layout.companion.root_home_default,
             )

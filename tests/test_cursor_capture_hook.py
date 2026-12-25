@@ -4106,6 +4106,62 @@ def test_grok_companion_event_aliases_dedup_and_remove(tmp_path, monkeypatch):
     assert remove_capture("cursor", home=h_sym, include_inject=True).ok
     assert not (custom_sym / "hooks" / "tortoise.json").exists()
 
+    # `upgrade --dir <real home>/.cursor` records the custom companion root too,
+    # so a later removal with $GROK_HOME unset cleans it.
+    h_du = tmp_path / "upgrade-dir-record"
+    h_du.mkdir()
+    monkeypatch.setenv("HOME", str(h_du))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_du).ok
+    (h_du / ".grok" / "hooks" / "tortoise.json").unlink()
+    custom_du = tmp_path / "grok-upgrade-dir"
+    monkeypatch.setenv("GROK_HOME", str(custom_du))
+    assert hook_install.upgrade_install(h_du / ".cursor", "cursor").ok
+    assert (custom_du / "hooks" / "tortoise.json").is_file()
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert remove_capture("cursor", home=h_du, include_inject=True).ok
+    assert not (custom_du / "hooks" / "tortoise.json").exists()
+
+    # Our script referenced under another known Grok event (Stop) must not
+    # report clean — removal refuses that state.
+    h_stop = tmp_path / "stop-event-ref"
+    h_stop.mkdir()
+    monkeypatch.setenv("HOME", str(h_stop))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_stop).ok
+    gp_stop = h_stop / ".grok" / "hooks" / "tortoise.json"
+    stop_doc = json.loads(gp_stop.read_text(encoding="utf-8"))
+    stop_doc["hooks"]["Stop"] = [{
+        "hooks": [{
+            "type": "command",
+            "command": str(h_stop / ".cursor" / "hooks" / "tortoise-session-end.sh"),
+        }]
+    }]
+    gp_stop.write_text(json.dumps(stop_doc), encoding="utf-8")
+    stop_findings = hook_install.detect_install(h_stop / ".cursor", "cursor", home=h_stop)
+    assert any(
+        f.kind == "settings-unreadable-entry" and hook_install.is_manual_fix(f.kind)
+        for f in stop_findings
+    ), stop_findings
+
+    # A NUL byte in a handler command is a malformed file: a finding/refusal,
+    # never an uncaught ValueError out of detect/upgrade.
+    h_nul = tmp_path / "nul-command"
+    h_nul.mkdir()
+    monkeypatch.setenv("HOME", str(h_nul))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_nul).ok
+    gp_nul = h_nul / ".grok" / "hooks" / "tortoise.json"
+    gp_nul.write_text(json.dumps({
+        "hooks": {"SessionEnd": [{"hooks": [{
+            "type": "command",
+            "command": "/tmp/a\u0000b/tortoise-session-end.sh",
+        }]}]}
+    }), encoding="utf-8")
+    nul_findings = hook_install.detect_install(h_nul / ".cursor", "cursor", home=h_nul)
+    assert any(f.kind == "settings-unreadable-entry" for f in nul_findings), nul_findings
+    assert hook_install.upgrade_install(h_nul / ".cursor", "cursor", home=h_nul).refused is not None
+
 
 
 def test_grok_companion_refuses_compound_command_across_all_ops(tmp_path, monkeypatch):
