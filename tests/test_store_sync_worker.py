@@ -1932,7 +1932,9 @@ def test_the_PRODUCTION_spool_call_site_is_wired(monkeypatch, tmp_path):
     _spool_fixture(monkeypatch, tmp_path, session_ids=("sess-prod",))
     cursor = tmp_path / "store-sync"
 
-    receipt = run_sweep(spool=True, api_key="k", node="/nonexistent/node")
+    receipt = run_sweep(spool=True, api_key="k",
+                        api_url="https://api.example",
+                        node="/nonexistent/node")
     assert receipt["spool"]["error"] == "entry_failed", receipt["spool"]
     assert receipt["log"]["ok"] is True, "the premise: the log half is healthy"
     assert receipt["ok"] is False, "a crashed spool leg over a healthy log leg is not a success"

@@ -883,6 +883,11 @@ def verify_session_capture(harness: str,
         _routing = load_project_routing(root)
         _route_headers = (project_routing_headers(_routing)
                           if _routing is not None else {})
+        if _routing is not None and getattr(_routing, "read_only", False):
+            # A read-only project disables WRITES; verify's own reads/deletes
+            # are not project writes, and the `__none__` sentinel would be
+            # refused by the capture route.
+            _route_headers.pop("X-Tortoise-Write-Graph", None)
     except Exception:
         _route_headers = {}
     report: dict[str, Any] = {

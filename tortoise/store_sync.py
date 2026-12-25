@@ -652,6 +652,12 @@ def _summary_dict(summary) -> dict[str, Any]:
             1 for d in (getattr(summary, "discarded", []) or [])
             if isinstance(d, dict) and d.get("reason") in _SPOOL_UNREADABLE_DISCARDS),
         "capacity_stopped": bool(getattr(summary, "capacity_stopped", False)),
+        # #17320: destination-bound entries held for a missing frozen destination
+        # or an unresolvable per-destination credential are still WAITING work.
+        "held_unresolved_destination": int(
+            getattr(summary, "held_unresolved_destination", 0) or 0),
+        "held_unresolved_credential": int(
+            getattr(summary, "held_unresolved_credential", 0) or 0),
     }
 
 
@@ -1197,7 +1203,9 @@ def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
             # counting them pinned the red for ever).
             waiting = (int(spool_half.get("deferred") or 0)
                        + int(spool_half.get("held_by_backoff") or 0)
-                       + max(int(spool_half.get("held_back") or 0) - probes, 0))
+                       + max(int(spool_half.get("held_back") or 0) - probes, 0)
+                       + int(spool_half.get("held_unresolved_destination") or 0)
+                       + int(spool_half.get("held_unresolved_credential") or 0))
         if no_evidence or waiting > 0:
             prior = _prior_failure(target)
             if (prior is not None

@@ -44069,27 +44069,29 @@ async def _resolve_capture_target_org(org: dict, request: Request | None, *,
         org = await _apply_project_narrowing_to_org(org, request)
     if narrow.write_graph_present:
         if narrow.write_graph is None:
-            raise HTTPException(
-                status_code=403,
-                detail={"error_code": "PROJECT_WRITE_DISABLED",
-                        "message": ("X-Tortoise-Write-Graph disables writes for "
-                                    "this request (read-only project).")},
+            if require_write:
+                raise HTTPException(
+                    status_code=403,
+                    detail={"error_code": "PROJECT_WRITE_DISABLED",
+                            "message": ("X-Tortoise-Write-Graph disables writes for "
+                                        "this request (read-only project).")},
+                )
+        else:
+            policy = _effective_policy_for_org(org)
+            if require_write and getattr(policy, "write_mode", "none") == "none":
+                raise HTTPException(
+                    status_code=403,
+                    detail={"error_code": "WRITES_DISABLED",
+                            "message": ("This credential has no write permission "
+                                        "for capture.")},
+                )
+            real_id, namespace = await _resolve_ingest_target(
+                str(org_id or ""), narrow.write_graph, org,
+                require_write=require_write,
             )
-        policy = _effective_policy_for_org(org)
-        if require_write and getattr(policy, "write_mode", "none") == "none":
-            raise HTTPException(
-                status_code=403,
-                detail={"error_code": "WRITES_DISABLED",
-                        "message": ("This credential has no write permission "
-                                    "for capture.")},
-            )
-        real_id, namespace = await _resolve_ingest_target(
-            str(org_id or ""), narrow.write_graph, org,
-            require_write=require_write,
-        )
-        target_org = {**org, "graph_id": real_id, "graph_namespace": namespace}
-        await _bind_http_ep_visibility_async(target_org, request)
-        return target_org
+            target_org = {**org, "graph_id": real_id, "graph_namespace": namespace}
+            await _bind_http_ep_visibility_async(target_org, request)
+            return target_org
     if require_write:
         policy = _effective_policy_for_org(org)
         if getattr(policy, "write_mode", "none") == "none":

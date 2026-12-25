@@ -791,6 +791,11 @@ def test_destination_binds_config_org_and_orgless_is_held(tmp_path, monkeypatch)
         orgless, default_api_key="key-X",
         default_api_url="https://api.example.test",
         config={"api_key": "key-X"}) == "key-X"
+    assert cli._resolve_destination_credential(
+        normalize_destination({"endpoint": "https://other.example.test",
+                               "org_id": ORG_A, "graph_id": G_A}),
+        default_api_key="key-X", default_api_url="",
+        config={"org_id": ORG_A}) is None
 
 
 def test_capture_defers_when_config_org_mismatches_frozen_destination(
@@ -824,3 +829,32 @@ def test_capture_defers_when_config_org_mismatches_frozen_destination(
     assert seen == []
     assert "capture deferred" in capsys.readouterr().err
     assert _write_meta(spool_root, "s-mismatch").get("filed_key") is None
+
+
+def test_read_confirmation_allows_disabled_write_sentinel(monkeypatch):
+    ha = _patch_graph_rows(monkeypatch)
+    monkeypatch.setattr(ha, "_bind_http_ep_visibility_async",
+                        lambda *a, **k: asyncio.sleep(0))
+    out = asyncio.run(ha._resolve_capture_target_org(
+        _server_org(),
+        FakeRequest({"X-Tortoise-Write-Graph": "__none__"},
+                    method="GET", path="/v1/sessions/s1"),
+        require_write=False))
+    assert out["org_id"] == ORG_A
+
+
+def test_unresolved_destination_drain_is_reported_as_waiting(tmp_path, monkeypatch):
+    from tortoise.store_sync import _summary_dict, run_sweep
+
+    spool_root = _isolate_cli(monkeypatch, tmp_path)
+    write_spool_entry(spool_root, _snapshot("s-legacy-sync", text="legacy"))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        "tortoise.store_sync.run_worker",
+        lambda **kw: {"ok": True, "errors": [], "files": [], "shipped": 0,
+                      "skipped": 0})
+    receipt = run_sweep(spool=True, api_key="k",
+                        api_url="https://api.example.test",
+                        node="/nonexistent/node")
+    assert receipt["spool"]["held_unresolved_destination"] == 1
+    assert _summary_dict(SimpleNamespace(held_unresolved_destination=1))

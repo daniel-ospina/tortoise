@@ -11943,3 +11943,23 @@ test("#17320 resolveConfig org falls back to credential config when .tortoise.js
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("#17320 resolveConfig binds config-file org even without .tortoise.json", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tortoise-routing-nojson-"));
+  try {
+    const configPath = join(dir, "tortoise-config.json");
+    writeFileSync(configPath, JSON.stringify({
+      apiKey: "tt_file", apiUrl: "https://api.example", org_id: "orgCfg",
+    }));
+    const cfg = resolveConfig(
+      { TORTOISE_API_KEY: "tt_env", TORTOISE_API_URL: "https://api.example" },
+      configPath,
+      dir,
+    );
+    assert.equal(cfg.org, "orgCfg");
+    assert.equal(cfg.destination?.org_id, "orgCfg");
+    assert.equal(projectRoutingHeaders(cfg)["X-Tortoise-Org"], "orgCfg");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

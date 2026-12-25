@@ -1366,9 +1366,9 @@ export function resolveConfig(
   // declared org so a repo that omits `org` still freezes an org-bound
   // destination (#17320).
   const org = routing?.org ?? _safeRoutingText(file.org_id);
+  if (org) cfg.org = org;
   if (routing) {
     cfg.routing = true;
-    if (org) cfg.org = org;
     if (routing.writeGraphPresent) {
       cfg.writeGraphPresent = true;
       cfg.writeGraph = routing.writeGraph ?? null;
@@ -6212,6 +6212,7 @@ export async function flushSpool(
     budgetClock?: () => number;
   } = {},
 ): Promise<FlushSummary> {
+  if (cfg.readOnly) return emptyFlushSummary();
   if (opts.onlySessionId) {
     return flushSpoolPass(cfg, opts, undefined);
   }

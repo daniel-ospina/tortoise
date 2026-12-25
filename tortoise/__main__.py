@@ -11471,8 +11471,8 @@ def _resolve_destination_credential(destination, *, default_api_key: str | None 
         raw_org = config.get("org_id")
         if isinstance(raw_org, str) and raw_org.strip():
             cfg_org = raw_org.strip()
-    if default_api_key and (
-        not default_api_url or _same_endpoint(endpoint, default_api_url) is True
+    if default_api_key and default_api_url and (
+        _same_endpoint(endpoint, default_api_url) is True
     ):
         if org_id is None:
             # An org-unbound destination has no proof it belongs to the
@@ -14244,7 +14244,6 @@ def _cmd_sessions_import(args) -> int:
                 Snapshot,
                 _backoff_ms,
                 _terminal_marker,
-                capture_key,
                 read_spool_meta,
                 refusal_label,
                 spool_dir,
