@@ -8160,6 +8160,8 @@ def _has_dynamic_shell_script_ref(
     # here-stringed into a stdin-reading shell invocation.
     for text in ansic_cands:
         for stdin_src in _stdin_shell_ansi_c_texts(text):
+            if _ansic_has_script_evidence(stdin_src):
+                return True
             decoded_all = _decode_ansi_c_all(stdin_src)
             if decoded_all != stdin_src and _ansic_has_script_evidence(decoded_all):
                 return True
@@ -10379,9 +10381,14 @@ def _secondary_companion_findings(
         if rec_err is None:
             secondary_roots.extend(recorded_roots)
     seen_roots: set[str] = {os.path.normpath(str(companion_root))}
+    seen_comp_keys: set[tuple[int, int, str]] = set()
+    _primary_key = _companion_hardlink_entry_key(
+        companion.registration_path(companion_root)
+    )
+    if _primary_key is not None:
+        seen_comp_keys.add(_primary_key)
     refusal_kinds = frozenset({
         "settings-unreadable-entry",
-        "settings-hardlinked",
         "not-a-regular-file",
         "unreadable-settings",
         "symlinked-settings",
@@ -10392,15 +10399,26 @@ def _secondary_companion_findings(
             continue
         seen_roots.add(sec_norm)
         sec_comp = companion.registration_path(sec_root)
+        # A dotfiles symlink resolving to the same companion entry the primary
+        # root already covers is not a second registration.
+        sec_key = _companion_hardlink_entry_key(sec_comp)
+        if sec_key is not None:
+            if sec_key in seen_comp_keys:
+                continue
+            seen_comp_keys.add(sec_key)
         sec_state, _sec_detail = _companion_path_state(sec_root, sec_comp)
         if sec_state == "non_dir_ancestor":
             continue
         has_sec_reg = os.path.lexists(sec_comp)
-        if sec_state == "absent" and not has_sec_reg:
-            disc_state, _disc_detail = _companion_dir_discoverability(
-                sec_comp, file_present=False,
-            )
-            if disc_state in ("absent", "ok"):
+        if not has_sec_reg:
+            with contextlib.suppress(OSError, ValueError):
+                disc_state, _disc_detail = _companion_dir_discoverability(
+                    sec_comp, file_present=False,
+                )
+                has_sec_reg = disc_state in (
+                    "wrong_case", "duplicate", "unreadable",
+                )
+            if not has_sec_reg and sec_state != "symlink":
                 continue
         for sec_finding in _companion_settings_findings(
             layout, root, sec_root, home=home, _include_secondary=False,
@@ -11945,6 +11963,16 @@ def _upgrade_install_locked(
         else:
             result.refused = f"Refusing: {bad_settings[0].detail}"
         return result
+    # Secondary-root refusal states must refuse upgrade too (not only detect,
+    # install, and removal).
+    if layout.companion is not None and companion_root is not None:
+        with contextlib.suppress(OSError, ValueError):
+            _sec_findings = _secondary_companion_findings(
+                layout, root, companion_root, home=home,
+            )
+            if _sec_findings:
+                result.refused = f"Refusing: {_sec_findings[0].detail}"
+                return result
     # A directory (or other non-regular file) at a script path must be refused
     # BEFORE the loop writes anything, so a crash cannot leave the install
     # half-repaired (the settings-path sibling is refused above).  An

@@ -5939,6 +5939,8 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
          "find \"$PWD\" -name \"*.sh\" -exec {} \\;", None),
         ("find-claude-project-dir",
          "find \"$CLAUDE_PROJECT_DIR\" -name \"*.sh\" -exec {} \\;", None),
+        ("printf-pipe-sh-reassembly",
+         "printf '%s%s\\\\n' ~/.cursor/hooks/ tortoise-session-end.sh | sh", None),
         ("find-pipe-xargs",
          "find ~/.cursor/hooks -type f -name tortoise-session-end.sh | xargs sh",
          None),
@@ -8320,6 +8322,39 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
     assert install_capture("cursor", home=h_sec).ok
     assert hook_install.upgrade_install(
         h_sec / ".cursor", "cursor", home=h_sec).ok
+
+    # Secondary wrong-case symlink variant and symlinked root parity, plus
+    # the dotfiles ``~/.grok -> $GROK_HOME`` layout staying valid.
+    (dg_sec / "tortoise.json").unlink()
+    tgt_sec = h_sec / "target-sec.json"
+    tgt_sec.write_text(json.dumps({"hooks": {}}), encoding="utf-8")
+    os.symlink(tgt_sec, dg_sec / "Tortoise.json")
+    assert any(
+        f.blocking and f.source == "companion"
+        for f in hook_install.detect_install(h_sec / ".cursor", "cursor", home=h_sec)
+    )
+    assert not install_capture("cursor", home=h_sec).ok
+    assert hook_install.upgrade_install(
+        h_sec / ".cursor", "cursor", home=h_sec).refused is not None
+    (dg_sec / "Tortoise.json").unlink()
+    monkeypatch.delenv("GROK_HOME", raising=False)
+
+    h_df = tmp_path / "r11-dotfiles-grok"
+    h_df.mkdir()
+    real_df = h_df / "realgrok"
+    real_df.mkdir()
+    os.symlink(real_df, h_df / ".grok")
+    monkeypatch.setenv("HOME", str(h_df))
+    monkeypatch.setenv("GROK_HOME", str(real_df))
+    assert install_capture("cursor", home=h_df).ok
+    assert not any(
+        f.blocking and f.source == "companion"
+        for f in hook_install.detect_install(h_df / ".cursor", "cursor", home=h_df)
+    )
+    assert install_capture("cursor", home=h_df).ok
+    assert hook_install.upgrade_install(
+        h_df / ".cursor", "cursor", home=h_df).ok
+    assert remove_capture("cursor", home=h_df, include_inject=True).ok
     monkeypatch.delenv("GROK_HOME", raising=False)
 
     # Resolution of a `~nosuchuser` home never raises out of detect/upgrade.
@@ -8348,6 +8383,9 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
     monkeypatch.setenv("HOME", str(h_r10_ci))
     monkeypatch.delenv("GROK_HOME", raising=False)
     assert install_capture("cursor", home=h_r10_ci).ok
+    # On a case-sensitive FS `.GROK` is a distinct path that must exist for
+    # the probe's non-creating lock spec; on a folding FS this is `.grok`.
+    (h_r10_ci / ".GROK").mkdir(exist_ok=True)
     ci_script = (
         f"import os\n"
         f"from pathlib import Path\n"
