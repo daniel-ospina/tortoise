@@ -9076,6 +9076,7 @@ def _annotator_dims(ev: dict, *, aliases: bool = False) -> dict:
 # mislead the next reader about what is unknown).
 _NO_PROJECTION_FOLD = frozenset({
     "IngestStarted",        # audit-only, no graph effect (pre-existing no-op)
+    "FencedWriteAborted",   # ordinal-preserving rollback tombstone, no graph effect
     "BatchIdStamped",       # JSONL-only; replayed from the batch snapshot
                             # (rebuild_all pass-2b), not via this dispatcher
                             # (#8499: `DirectEdgeCreated` used to be listed

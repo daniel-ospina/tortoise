@@ -67,6 +67,9 @@ __all__ = [
     "SnapshotRowRecord",
     "SnapshotRunSpec",
     "StaleConfigGenerationError",
+    "StaleSourceRevisionError",
+    "_effective_event_source_revision",
+    "_parse_run_source_revision",
     "assert_coordinate_admitted",
     "erase_customer_pii",
     "get_analytic_provider",
@@ -136,6 +139,10 @@ _RESERVED_READING_KEYS: frozenset[str] = frozenset({
     "definitionVersion",
     "admissionScope",
     "snapshotRunId",
+    "retractedByRunId",
+    "retractedReason",
+    "sourceRevision",
+    "lastVerifiedSourceRevision",
     "revision",
     "payloadHash",
     "status",
@@ -146,6 +153,7 @@ _RESERVED_READING_KEYS: frozenset[str] = frozenset({
     "aboutEvent",
     "sourceUrl",
     "sourceKind",
+    "props",
 })
 
 _CAMEL_BOUNDARY_1 = re.compile(r"([a-z0-9])([A-Z])")
@@ -169,6 +177,44 @@ _ALLOWED_PII_TREE_TYPES = (
 
 class StaleConfigGenerationError(RuntimeError):
     """A worker acting on an old ``connectors.config_generation`` was refused."""
+
+
+class StaleSourceRevisionError(RuntimeError):
+    """A fenced analytic write was refused because a newer source revision exists."""
+
+
+_RUN_SR_SUFFIX_RE = re.compile(r"\|sr=([1-9][0-9]*)$")
+
+
+def _positive_exact_int(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        return 0
+    return value
+
+
+def _parse_run_source_revision(run_id: object) -> int:
+    if not isinstance(run_id, str) or not run_id:
+        return 0
+    match = _RUN_SR_SUFFIX_RE.search(run_id)
+    if not match:
+        return 0
+    try:
+        val = int(match.group(1))
+    except ValueError:
+        return 0
+    return val if val >= 1 else 0
+
+
+def _effective_event_source_revision(props: Mapping[str, Any] | None) -> int:
+    """Return the highest positive source revision carried by an Event property map."""
+    if not isinstance(props, Mapping):
+        return 0
+    return max(
+        _positive_exact_int(props.get("sourceRevision")),
+        _positive_exact_int(props.get("lastVerifiedSourceRevision")),
+        _parse_run_source_revision(props.get("snapshotRunId")),
+        _parse_run_source_revision(props.get("retractedByRunId")),
+    )
 
 
 class PiiInSnapshotError(ValueError):
@@ -205,6 +251,12 @@ class IncompleteFeedProjectionError(WriteNotLandedError):
 
 
 # ── value objects ───────────────────────────────────────────────────────────
+
+def _require_exact_positive_int(value: Any, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"{name} must be a positive exact int, got {value!r}")
+    return value
+
 
 def _validate_reading_value_props(value_props: Mapping[str, Any]) -> None:
     """Enforce a single unambiguous value shape and protect reserved props."""
@@ -287,6 +339,9 @@ class SnapshotRunSpec:
     definition_version: str = "v1"
     watermark_cursor_snapshot: dict | None = None
 
+    def __post_init__(self) -> None:
+        _require_exact_positive_int(self.config_generation, "config_generation")
+
 
 @dataclass(frozen=True)
 class SnapshotRowRecord:
@@ -366,6 +421,10 @@ class SnapshotKey:
     definition_version: str = "v1"
     logical_source_key: str | None = None
     config_generation: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.config_generation is not None:
+            _require_exact_positive_int(self.config_generation, "config_generation")
 
     def logical_binding(self) -> str:
         return self.logical_source_key or self.connector_id
@@ -944,7 +1003,7 @@ class AnalyticFeedStore:
         if row is None:
             return None
         generation = row.get("config_generation")
-        return int(generation) if generation is not None else None
+        return _require_exact_positive_int(generation, "config_generation") if generation is not None else None
 
     def _refuse_stale(self, *, org_id: str, connector_id: str,
                       expected: int | None, actual: int | None) -> None:
@@ -953,12 +1012,15 @@ class AnalyticFeedStore:
                 f"connector {connector_id!r} in org {org_id!r} carries no "
                 "config_generation, so a stale worker cannot be distinguished "
                 "from a current one — refusing the write")
-        if expected is not None and int(expected) != int(actual):
-            raise StaleConfigGenerationError(
-                f"connector {connector_id!r} in org {org_id!r} is at "
-                f"config_generation {actual}, but this worker started at "
-                f"{expected} — refusing the write so a stale pass cannot "
-                "advance the cursor over a newer configuration")
+        actual_int = _require_exact_positive_int(actual, "actual_config_generation")
+        if expected is not None:
+            expected_int = _require_exact_positive_int(expected, "expected_config_generation")
+            if expected_int != actual_int:
+                raise StaleConfigGenerationError(
+                    f"connector {connector_id!r} in org {org_id!r} is at "
+                    f"config_generation {actual_int}, but this worker started at "
+                    f"{expected_int} — refusing the write so a stale pass cannot "
+                    "advance the cursor over a newer configuration")
 
     def begin_run(self, spec: SnapshotRunSpec) -> str:
         """Verify the fence and cursor PII rules, then record a ``running`` run."""
@@ -1093,13 +1155,16 @@ class AnalyticFeedStore:
                 f"refusing to commit run {run_id!r} for connector "
                 f"{connector_id!r} in org {org_id!r} — no config_generation "
                 "was supplied")
+        expected_config_generation = _require_exact_positive_int(
+            expected_config_generation, "expected_config_generation"
+        )
         _refuse_pii_in_cursor(new_cursor)
         result = sc.snapshot_run_complete(
             self.cp,
             run_id=run_id,
             org_id=org_id,
             connector_id=connector_id,
-            expected_config_generation=int(expected_config_generation),
+            expected_config_generation=expected_config_generation,
             new_cursor=dict(new_cursor) if new_cursor is not None else None,
         )
         reason = result.get("reason")
@@ -1127,17 +1192,22 @@ class AnalyticFeedStore:
         if expected_config_generation is None:
             row = self._current_connector(org_id, connector_id)
             if row is not None and row.get("config_generation") is not None:
-                expected_config_generation = int(row["config_generation"])
+                expected_config_generation = _require_exact_positive_int(
+                    row["config_generation"], "config_generation"
+                )
         if expected_config_generation is None:
             raise StaleConfigGenerationError(
                 f"refusing fail_run for {connector_id!r} in org {org_id!r} "
                 "without config_generation")
+        expected_config_generation = _require_exact_positive_int(
+            expected_config_generation, "expected_config_generation"
+        )
         result = sc.snapshot_run_fail(
             self.cp,
             run_id=run_id,
             org_id=org_id,
             connector_id=connector_id,
-            expected_config_generation=int(expected_config_generation),
+            expected_config_generation=expected_config_generation,
             error=error_msg,
         )
         reason = result.get("reason")
@@ -1680,6 +1750,8 @@ class AnalyticFeedConnector:
         self.sdk = sdk
         self.org_id = org_id
         self.connector_id = connector_id
+        if expected_generation is not None:
+            _require_exact_positive_int(expected_generation, "expected_generation")
         self.expected_generation = expected_generation
         self._logical_source_key = logical_source_key
         self._store = AnalyticFeedStore(cp)
@@ -1705,10 +1777,12 @@ class AnalyticFeedConnector:
 
     def assert_generation_current(self) -> None:
         """Refresh the fence from the control plane and refuse if it moved."""
+        if self.expected_generation is not None:
+            _require_exact_positive_int(self.expected_generation, "expected_generation")
         row = sc.connector_by_id(self.cp, self.org_id, self.connector_id)
         actual = None
         if row is not None and row.get("config_generation") is not None:
-            actual = int(row["config_generation"])
+            actual = _require_exact_positive_int(row["config_generation"], "config_generation")
         self._store._refuse_stale(
             org_id=self.org_id,
             connector_id=self.connector_id,
@@ -1724,7 +1798,7 @@ class AnalyticFeedConnector:
             raise StaleConfigGenerationError(
                 f"connector {self.connector_id!r} in org {self.org_id!r} "
                 "carries no config_generation — refusing to write")
-        return int(self.expected_generation)
+        return _require_exact_positive_int(self.expected_generation, "expected_generation")
 
     def admit_coordinate(self, external_coordinate: str) -> bool:
         """Check coordinate PII shape and durable tombstones at admission."""
@@ -1852,6 +1926,95 @@ class AnalyticFeedConnector:
             },
         }
 
+    def _before_reconcile_chain(self, coordinate: str) -> None:
+        """Hook invoked before mutating live reading chains during reconciliation."""
+        del coordinate
+
+    def _before_create_reading_event(
+        self,
+        *,
+        reading: AnalyticReading,
+        snapshot_run_id: str,
+        revision: int,
+        supersedes_event_id: str | None,
+    ) -> None:
+        """Hook invoked immediately before creating a reading Event (after Source upsert)."""
+        del reading, snapshot_run_id, revision, supersedes_event_id
+
+    def _after_create_reading_event(
+        self,
+        *,
+        event_id: str,
+        reading: AnalyticReading,
+        snapshot_run_id: str,
+        revision: int,
+        supersedes_event_id: str | None,
+    ) -> None:
+        """Hook invoked immediately after creating a reading Event; raise to compensate."""
+        del event_id, reading, snapshot_run_id, revision, supersedes_event_id
+
+    def _fencing_revision_for_run(self, snapshot_run_id: str) -> int:
+        return _parse_run_source_revision(snapshot_run_id)
+
+    def _active_write_fence(self) -> Callable[[], None] | None:
+        return None
+
+    def _retire_stale_orphan_reading(self, orphan_event_id: str, *, reason: str) -> None:
+        ws: list[Any] = []
+        rs: list[Any] = []
+        with _strict_write_scope(ws, rs):
+            self.sdk.update_knowledge(
+                orphan_event_id,
+                status="retracted",
+                retractedReason=reason,
+            )
+        _assert_write_landed(
+            ws,
+            rs,
+            entity_id=orphan_event_id,
+            operation="retire_stale_orphan_reading",
+            require_non_empty=_has_durable_store(self.sdk),
+        )
+
+    def _fenced_update_event(
+        self,
+        event_id: str,
+        *,
+        coordinate: str,
+        fencing_rev: int,
+        fencing_mode: str = "strict_lt",
+        successor_id: str | None = None,
+        expected_snapshot_run_id: str | None = None,
+        use_active_fence: bool = True,
+        operation: str,
+        props: Mapping[str, Any],
+    ) -> None:
+        if not hasattr(self.sdk, "_fenced_update_event"):
+            raise RuntimeError("sdk lacks _fenced_update_event for fenced analytic write")
+        extra_kw: dict[str, Any] = {}
+        if expected_snapshot_run_id is not None:
+            extra_kw["expected_snapshot_run_id"] = expected_snapshot_run_id
+        ws: list[Any] = []
+        rs: list[Any] = []
+        with _strict_write_scope(ws, rs):
+            self.sdk._fenced_update_event(
+                event_id,
+                fencing_coordinate=coordinate,
+                fencing_revision=fencing_rev,
+                fencing_mode=fencing_mode,
+                successor_id=successor_id,
+                fencing_check=self._active_write_fence() if use_active_fence else None,
+                **extra_kw,
+                **dict(props),
+            )
+        _assert_write_landed(
+            ws,
+            rs,
+            entity_id=event_id,
+            operation=operation,
+            require_non_empty=_has_durable_store(self.sdk),
+        )
+
     def _live_reading_props(
         self, coordinate: str, *, reconcile_chain: bool = False,
     ) -> dict | None:
@@ -1871,6 +2034,23 @@ class AnalyticFeedConnector:
                 pred_id = single["supersedesEventId"]
                 pred_props = self._event_props_by_id(pred_id)
                 if pred_props is not None and self._is_event_live(pred_props):
+                    pred_sr = _effective_event_source_revision(pred_props)
+                    single_sr = _effective_event_source_revision(single)
+                    self._before_reconcile_chain(coordinate)
+                    if pred_sr > single_sr:
+                        self._fenced_update_event(
+                            str(single["id"]),
+                            coordinate=coordinate,
+                            fencing_rev=pred_sr,
+                            fencing_mode="retire_predecessor",
+                            successor_id=pred_id,
+                            operation="retire_stale_orphan_reading",
+                            props={
+                                "status": "retracted",
+                                "retractedReason": "stale_superseded_orphan",
+                            },
+                        )
+                        return pred_props
                     self._retire_predecessor_reading(pred_id, str(single["id"]))
             return single
 
@@ -1913,10 +2093,44 @@ class AnalyticFeedConnector:
                 target_id=coordinate,
                 reason="ambiguous_live_readings",
             )
-        if reconcile_chain:
-            for pred_id, succ_id in reversed(chain_pairs):
-                self._retire_predecessor_reading(pred_id, succ_id)
-        return newest
+        if not reconcile_chain:
+            # Read-only: never mutate; return the highest effective source revision node
+            # (breaking ties in favor of the chain head `newest`).
+            best = newest
+            best_sr = _effective_event_source_revision(newest)
+            for _pred_id, _succ_id in chain_pairs:
+                cand = by_id[_pred_id]
+                cand_sr = _effective_event_source_revision(cand)
+                if cand_sr > best_sr:
+                    best = cand
+                    best_sr = cand_sr
+            return best
+
+        self._before_reconcile_chain(coordinate)
+        if not chain_pairs:
+            return newest
+        oldest_id = chain_pairs[-1][0]
+        active_head_id = oldest_id
+        for _pred_id, succ_id in reversed(chain_pairs):
+            active_sr = _effective_event_source_revision(by_id[active_head_id])
+            succ_sr = _effective_event_source_revision(by_id[succ_id])
+            if active_sr > succ_sr:
+                self._fenced_update_event(
+                    succ_id,
+                    coordinate=coordinate,
+                    fencing_rev=active_sr,
+                    fencing_mode="retire_predecessor",
+                    successor_id=active_head_id,
+                    operation="retire_stale_orphan_reading",
+                    props={
+                        "status": "retracted",
+                        "retractedReason": "stale_superseded_orphan",
+                    },
+                )
+            else:
+                self._retire_predecessor_reading(active_head_id, succ_id)
+                active_head_id = succ_id
+        return by_id[active_head_id]
 
     def _event_props_by_id(self, event_id: str) -> dict[str, Any] | None:
         rows = self.sdk._get_proj().g.ro_query(
@@ -1976,9 +2190,81 @@ class AnalyticFeedConnector:
                 return False
         return True
 
+    @staticmethod
+    def _parse_iso_utc_opt(value: Any) -> datetime | None:
+        if not isinstance(value, str) or not value.strip():
+            return None
+        try:
+            dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        return dt.astimezone(UTC)
+
+    def _next_unused_event_revision(
+        self,
+        snapshot_key: SnapshotKey,
+        start_revision: int,
+        *,
+        allow_live_coordinate: bool = False,
+        allowed_live_event_id: str | None = None,
+    ) -> int:
+        """Find the first unused ``:revN`` event ID across graph and Postgres record."""
+        coord = snapshot_key.coordinate()
+        rev = max(1, int(start_revision))
+        used_ids: set[str] = set()
+        if hasattr(self.sdk, "_analytic_coord_events_snapshot"):
+            for ev in self.sdk._analytic_coord_events_snapshot(coord):
+                ev_id = str(ev.get("id") or ev.get("eventId") or "")
+                if not ev_id:
+                    continue
+                if self._is_event_live(ev) and (
+                    not allow_live_coordinate
+                    or (allowed_live_event_id is not None and ev_id != allowed_live_event_id)
+                ):
+                    raise StaleSourceRevisionError(
+                        f"concurrent_live_reading_exists:{ev_id}:{coord}"
+                    )
+                used_ids.add(ev_id)
+        while True:
+            cand_id = snapshot_key.event_id(rev)
+            if cand_id not in used_ids:
+                cand_props = self._event_props_by_id(cand_id)
+                if cand_props is None:
+                    return rev
+                if self._is_event_live(cand_props) and (
+                    not allow_live_coordinate
+                    or cand_id != allowed_live_event_id
+                ):
+                    raise StaleSourceRevisionError(
+                        f"concurrent_live_reading_exists:{cand_id}:{coord}"
+                    )
+            rev += 1
+
     def _retire_predecessor_reading(
         self, old_event_id: str, new_event_id: str,
     ) -> None:
+        old_props = self._event_props_by_id(old_event_id)
+        old_sr = _effective_event_source_revision(old_props) if old_props is not None else 0
+        new_props = self._event_props_by_id(new_event_id)
+        fencing_rev = _effective_event_source_revision(new_props) if new_props is not None else 0
+        if old_sr > 0 and fencing_rev <= old_sr:
+            raise StaleSourceRevisionError(
+                f"stale_predecessor_retire:{fencing_rev}<={old_sr}:{old_event_id}"
+            )
+        coord = str((new_props or {}).get("snapshotCoordinate") or "")
+        if fencing_rev > 0 and coord:
+            self._fenced_update_event(
+                old_event_id,
+                coordinate=coord,
+                fencing_rev=fencing_rev,
+                fencing_mode="retire_predecessor",
+                successor_id=new_event_id,
+                operation="retire_predecessor_reading",
+                props={"status": "superseded", "supersededBy": new_event_id},
+            )
+            return
         ws: list[Any] = []
         rs: list[Any] = []
         with _strict_write_scope(ws, rs):
@@ -2026,6 +2312,7 @@ class AnalyticFeedConnector:
         supersedes_event_id: str | None,
         indicator_id: str,
         event_id_override: str | None = None,
+        fencing_revision_override: int | None = None,
     ) -> str:
         """Mint the ``:Event`` for one reading revision and verify all writes."""
         _validate_reading_value_props(reading.value_props)
@@ -2040,7 +2327,19 @@ class AnalyticFeedConnector:
             source_kind=reading.source_kind,
         )
 
+        self._before_create_reading_event(
+            reading=reading,
+            snapshot_run_id=snapshot_run_id,
+            revision=revision,
+            supersedes_event_id=supersedes_event_id,
+        )
+
         coord = reading.snapshot_key.coordinate()
+        origin_sr = self._fencing_revision_for_run(snapshot_run_id)
+        if fencing_revision_override is not None and int(fencing_revision_override) > 0:
+            fencing_rev = int(fencing_revision_override)
+        else:
+            fencing_rev = origin_sr
         props: dict[str, Any] = {
             "startedAt": reading.started_at,
             "periodStart": reading.window_start,
@@ -2060,20 +2359,40 @@ class AnalyticFeedConnector:
             "sourceKind": reading.source_kind,
             **_coordinate_prop(reading.external_coordinate),
         }
+        stored_sr = origin_sr if origin_sr > 0 else fencing_rev
+        if stored_sr > 0:
+            props["sourceRevision"] = stored_sr
         if supersedes_event_id:
             props["supersedesEventId"] = supersedes_event_id
-        props = {**props, **dict(reading.value_props)}
+        props = {**dict(reading.value_props), **props}
 
         ws: list[Any] = []
         rs: list[Any] = []
-        with _strict_write_scope(ws, rs):
-            event = self.sdk._create_event(
-                f"{reading.indicator_slug} reading",
-                "measurement",
-                _server_id=event_id_override or reading.snapshot_key.event_id(revision),
-                aboutObject=indicator_id,
-                **props,
-            )
+        target_event_id = event_id_override or reading.snapshot_key.event_id(revision)
+        if fencing_rev > 0:
+            if not hasattr(self.sdk, "_fenced_create_event"):
+                raise RuntimeError("sdk lacks _fenced_create_event for fenced analytic write")
+            with _strict_write_scope(ws, rs):
+                event = self.sdk._fenced_create_event(
+                    f"{reading.indicator_slug} reading",
+                    "measurement",
+                    _server_id=target_event_id,
+                    aboutObject=indicator_id,
+                    fencing_coordinate=coord,
+                    fencing_revision=fencing_rev,
+                    fencing_check=self._active_write_fence(),
+                    allow_same_id_repair=bool(event_id_override),
+                    **props,
+                )
+        else:
+            with _strict_write_scope(ws, rs):
+                event = self.sdk._create_event(
+                    f"{reading.indicator_slug} reading",
+                    "measurement",
+                    _server_id=target_event_id,
+                    aboutObject=indicator_id,
+                    **props,
+                )
         event_id = event.get("id") or event.get("eventId")
         if not event_id:
             raise IncompleteFeedProjectionError(
@@ -2091,6 +2410,33 @@ class AnalyticFeedConnector:
         ):
             _compensate_tombstoned_event(self.sdk, event_id)
             return ""
+        try:
+            self._after_create_reading_event(
+                event_id=event_id,
+                reading=reading,
+                snapshot_run_id=snapshot_run_id,
+                revision=revision,
+                supersedes_event_id=supersedes_event_id,
+            )
+        except BaseException:
+            if fencing_rev > 0:
+                with contextlib.suppress(StaleSourceRevisionError):
+                    self._fenced_update_event(
+                        event_id,
+                        coordinate=coord,
+                        fencing_rev=fencing_rev,
+                        fencing_mode="compensate_orphan",
+                        expected_snapshot_run_id=snapshot_run_id,
+                        use_active_fence=False,
+                        operation="compensate_stale_orphan_reading",
+                        props={
+                            "status": "retracted",
+                            "retractedReason": "stale_fence_compensated",
+                        },
+                    )
+            else:
+                self._retire_stale_orphan_reading(event_id, reason="stale_fence_compensated")
+            raise
         _verify_reading_edges(
             self.sdk,
             source_url=reading.source_uri,
@@ -2128,6 +2474,7 @@ class AnalyticFeedConnector:
                 }
 
         coord = reading.snapshot_key.coordinate()
+        incoming_sr = self._fencing_revision_for_run(snapshot_run_id)
         existing = self._live_reading_props(coord, reconcile_chain=True)
         if existing is not None and existing.get("id"):
             old_event_id = str(existing["id"])
@@ -2149,8 +2496,14 @@ class AnalyticFeedConnector:
                 has_about = _has_about_object_edge(
                     self.sdk, event_id=old_event_id, indicator_id=indicator_id)
                 existing_rev = int(existing.get("revision") or 1)
+                existing_sr = _effective_event_source_revision(existing)
                 if not has_ref:
                     sup_id = existing.get("supersedesEventId")
+                    repair_fencing_rev = (
+                        incoming_sr
+                        if incoming_sr > 0
+                        else (existing_sr if existing_sr > 0 else None)
+                    )
                     repaired = self._create_reading_event(
                         reading=reading,
                         snapshot_run_id=str(existing.get("snapshotRunId") or snapshot_run_id),
@@ -2158,6 +2511,7 @@ class AnalyticFeedConnector:
                         supersedes_event_id=sup_id if isinstance(sup_id, str) and sup_id else None,
                         indicator_id=indicator_id,
                         event_id_override=old_event_id,
+                        fencing_revision_override=repair_fencing_rev,
                     )
                     if not repaired:
                         return {
@@ -2177,6 +2531,30 @@ class AnalyticFeedConnector:
                     event_id=old_event_id,
                     indicator_id=indicator_id,
                 )
+                verify_props: dict[str, Any] = {}
+                if incoming_sr > 0 and incoming_sr > existing_sr:
+                    verify_props["lastVerifiedSourceRevision"] = incoming_sr
+                    incoming_obs_dt = self._parse_iso_utc_opt(reading.observed_at)
+                    if incoming_obs_dt is not None:
+                        existing_obs_dts = [
+                            dt
+                            for dt in (
+                                self._parse_iso_utc_opt(existing.get("observedAt")),
+                                self._parse_iso_utc_opt(existing.get("lastVerifiedObservedAt")),
+                            )
+                            if dt is not None
+                        ]
+                        if not existing_obs_dts or incoming_obs_dt > max(existing_obs_dts):
+                            verify_props["lastVerifiedObservedAt"] = reading.observed_at
+                if verify_props:
+                    self._fenced_update_event(
+                        old_event_id,
+                        coordinate=coord,
+                        fencing_rev=incoming_sr,
+                        fencing_mode="strict_lt",
+                        operation="record_verified_source_revision",
+                        props=verify_props,
+                    )
                 return {
                     "event_id": old_event_id,
                     "indicator_id": indicator_id,
@@ -2191,10 +2569,13 @@ class AnalyticFeedConnector:
             )
 
         indicator_id = _ensure_indicator(self.sdk, self._reading_to_spec(reading))
+        alloc_rev = self._next_unused_event_revision(
+            reading.snapshot_key, revision, allow_live_coordinate=False,
+        )
         event_id = self._create_reading_event(
             reading=reading,
             snapshot_run_id=snapshot_run_id,
-            revision=revision,
+            revision=alloc_rev,
             supersedes_event_id=None,
             indicator_id=indicator_id,
         )
@@ -2210,7 +2591,7 @@ class AnalyticFeedConnector:
         return {
             "event_id": event_id,
             "indicator_id": indicator_id,
-            "revision": revision,
+            "revision": alloc_rev,
             "created": True,
         }
 
@@ -2266,17 +2647,30 @@ class AnalyticFeedConnector:
                 f"reading {old_event_id!r} identity/scope/version does not match "
                 "replacement reading — refusing cross-series supersession")
 
+        old_sr = _effective_event_source_revision(old_props)
+        incoming_sr = self._fencing_revision_for_run(snapshot_run_id)
+        if old_sr > 0 and incoming_sr <= old_sr:
+            raise StaleSourceRevisionError(
+                f"stale_supersede_source_revision:{incoming_sr}<={old_sr}:{coord}"
+            )
+
         indicator_id = self._indicator_of(old_event_id)
         if indicator_id is None:
             raise LookupError(
                 f"reading {old_event_id!r} is not wired to an indicator, so it "
                 "cannot be superseded correctly")
 
+        next_rev = self._next_unused_event_revision(
+            reading.snapshot_key,
+            old_revision + 1,
+            allow_live_coordinate=True,
+            allowed_live_event_id=old_event_id,
+        )
         # Mint and verify the successor BEFORE touching the predecessor.
         new_event_id = self._create_reading_event(
             reading=reading,
             snapshot_run_id=snapshot_run_id,
-            revision=old_revision + 1,
+            revision=next_rev,
             supersedes_event_id=old_event_id,
             indicator_id=indicator_id,
         )
@@ -2294,7 +2688,7 @@ class AnalyticFeedConnector:
         return {
             "event_id": new_event_id,
             "indicator_id": indicator_id,
-            "revision": old_revision + 1,
+            "revision": next_rev,
             "created": True,
         }
 

@@ -157,6 +157,7 @@ for a FRESH tenant: its positions are consumed at write time with no backfill.
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import time as _time
 from collections.abc import Callable, Mapping
@@ -166,6 +167,130 @@ from dataclasses import dataclass
 from typing import Any
 
 LOGGER = logging.getLogger(__name__)
+_ANALYTIC_PRE_WRITE_GUARD: ContextVar[Callable[[Mapping[str, Any]], None] | None] = ContextVar(
+    "tortoise_analytic_pre_write_guard",
+    default=None,
+)
+
+
+@contextlib.contextmanager
+def _use_analytic_pre_write_guard(guard: Callable[[Mapping[str, Any]], None] | None):
+    token = _ANALYTIC_PRE_WRITE_GUARD.set(guard)
+    try:
+        yield
+    finally:
+        _ANALYTIC_PRE_WRITE_GUARD.reset(token)
+
+
+def _rollback_uncommitted_journal_event(log: Any, event_id: Any) -> None:
+    """Remove or neutralize a single just-appended event rejected by the analytic fence."""
+    import io
+    import json
+    import os
+
+    target_id = str(event_id)
+    if not target_id:
+        return
+    rb_method = getattr(log, "_rollback_event", None)
+    if callable(rb_method):
+        rb_method(target_id)
+        return
+    if hasattr(log, "path") and log.path is not None:
+        from pathlib import Path
+
+        path = Path(log.path)
+        if not path.exists():
+            return
+        try:
+            import fcntl
+        except ImportError:
+            fcntl = None  # type: ignore[assignment]
+        with io.FileIO(path, mode="r+b") as f:
+            if fcntl is not None:
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+            try:
+                f.seek(0)
+                data = f.read()
+                spans: list[tuple[int, int, bool]] = []
+                pos = 0
+                total = len(data)
+                while pos < total:
+                    nl = data.find(b"\n", pos)
+                    if nl == -1:
+                        spans.append((pos, total, False))
+                        break
+                    spans.append((pos, nl + 1, True))
+                    pos = nl + 1
+                match_idx: int | None = None
+                for idx in range(len(spans) - 1, -1, -1):
+                    start, end, has_nl = spans[idx]
+                    raw = data[start : end - (1 if has_nl else 0)]
+                    if not raw.strip():
+                        continue
+                    try:
+                        parsed = json.loads(raw.decode("utf-8"))
+                    except Exception:
+                        continue
+                    if isinstance(parsed, Mapping) and str(parsed.get("event_id") or "") == target_id:
+                        match_idx = idx
+                        break
+                if match_idx is None:
+                    return
+                has_later_content = False
+                for later_idx in range(match_idx + 1, len(spans)):
+                    l_start, l_end, l_has_nl = spans[later_idx]
+                    if data[l_start : l_end - (1 if l_has_nl else 0)].strip():
+                        has_later_content = True
+                        break
+                start, end, has_nl = spans[match_idx]
+                if not has_later_content:
+                    f.truncate(start)
+                else:
+                    neutralized = json.dumps(
+                        {"type": "FencedWriteAborted", "aborted_event_id": target_id},
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    ).encode("utf-8")
+                    nl_bytes = b"\n" if has_nl else b""
+                    body_budget = (end - start) - len(nl_bytes)
+                    def _write_all(buf: bytes) -> None:
+                        view = memoryview(buf)
+                        written = 0
+                        while written < len(view):
+                            n = f.write(view[written:])
+                            if not n:
+                                raise OSError("short write during journal rollback")
+                            written += n
+
+                    if len(neutralized) <= body_budget:
+                        f.seek(start)
+                        _write_all(neutralized + b" " * (body_budget - len(neutralized)) + nl_bytes)
+                    else:
+                        rest = data[end:]
+                        chunk = neutralized + nl_bytes + rest
+                        f.seek(start)
+                        _write_all(chunk)
+                        f.truncate(start + len(chunk))
+                os.fsync(f.fileno())
+                for attr in ("_line_count", "_cached_seq"):
+                    if hasattr(log, attr):
+                        setattr(log, attr, None)
+            finally:
+                if fcntl is not None:
+                    with contextlib.suppress(OSError):
+                        fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+        return
+    for list_attr in ("_events", "events"):
+        items = getattr(log, list_attr, None)
+        if isinstance(items, list):
+            for idx in range(len(items) - 1, -1, -1):
+                item = items[idx]
+                if isinstance(item, Mapping) and str(item.get("event_id") or "") == target_id:
+                    if idx == len(items) - 1:
+                        del items[idx]
+                    else:
+                        items[idx] = {"type": "FencedWriteAborted", "aborted_event_id": target_id}
+                    return
 _CACHE_FOLD_OBSERVER: ContextVar[Callable[[dict], None] | None] = ContextVar(
     "tortoise_live_write_cache_fold_observer",
     default=None,
@@ -692,6 +817,9 @@ def write(event: Mapping[str, Any], *,
         durable = getattr(log, "durable", True) if log is not None else True
 
     journal_skipped = _record_owns_position(durable=durable, tenant=tenant)
+    _pre_guard = _ANALYTIC_PRE_WRITE_GUARD.get()
+    if _pre_guard is not None:
+        _pre_guard(event)
 
     # ── 1. THE TRUTH. The append is the commit point (#7951) — unless the
     #      record owns the ordinal, in which case the counter is (#14002).
@@ -801,6 +929,12 @@ def write(event: Mapping[str, Any], *,
                 _session_delivery.reset(session_token)
                 _source_delivery.reset(token)
     except Exception as exc:
+        from .connectors.analytic_base import StaleSourceRevisionError
+
+        if isinstance(exc, StaleSourceRevisionError):
+            if not journal_skipped and log is not None and event.get("event_id"):
+                _rollback_uncommitted_journal_event(log, event["event_id"])
+            raise
         # ⛔ NEVER RAISE AFTER THE APPEND. The line is committed; a raise would
         # hand the producer an exception for a write that persisted, and would
         # skip the cache fold below — losing the write from BOTH derived stores

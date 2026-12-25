@@ -218,6 +218,33 @@ from . import postgres_bytes, record_projection, status_vocabulary
 from .env_truthy import env_flag
 
 _logger = logging.getLogger(__name__)
+_ANALYTIC_PRE_REPLAY_GUARD: contextvars.ContextVar[
+    Callable[[Any, str, str, Sequence[Mapping[str, Any]]], None] | None
+] = contextvars.ContextVar("tortoise_analytic_pre_replay_guard", default=None)
+_ANALYTIC_TX_CONN: contextvars.ContextVar[
+    tuple[Any, str, str, list[Callable[[], None]]] | None
+] = contextvars.ContextVar("tortoise_analytic_tx_conn", default=None)
+
+
+@contextlib.contextmanager
+def _use_analytic_pre_replay_guard(
+    guard: Callable[[Any, str, str, Sequence[Mapping[str, Any]]], None] | None,
+):
+    token = _ANALYTIC_PRE_REPLAY_GUARD.set(guard)
+    try:
+        yield
+    finally:
+        _ANALYTIC_PRE_REPLAY_GUARD.reset(token)
+
+
+@contextlib.contextmanager
+def _use_analytic_tx_conn(conn: Any, org_id: str, graph_id: str):
+    post_commit_hooks: list[Callable[[], None]] = []
+    token = _ANALYTIC_TX_CONN.set((conn, org_id, graph_id, post_commit_hooks))
+    try:
+        yield post_commit_hooks
+    finally:
+        _ANALYTIC_TX_CONN.reset(token)
 
 
 def _record_write_substage(stage: str, started: float, *,
@@ -2386,6 +2413,10 @@ class RecordWriter:
         opened: Any | None = None
         target = conn
         if target is None:
+            active_tx = _ANALYTIC_TX_CONN.get()
+            if active_tx is not None and active_tx[1] == org_id and active_tx[2] == graph_id:
+                target = active_tx[0]
+        if target is None:
             opener = self.connect or _default_connect
             _connect_t0 = time.perf_counter()
             _connect_outcome = "ok"
@@ -2586,6 +2617,9 @@ class RecordWriter:
                 if (statement_timeout_ms is not None
                         and _seed_savepoint_supported(target)):
                     replay_kwargs["adaptive_turn_batches"] = True
+                _pre_replay_guard = _ANALYTIC_PRE_REPLAY_GUARD.get()
+                if _pre_replay_guard is not None:
+                    _pre_replay_guard(target, org_id, graph_id, records)
                 report = record_projection.replay(
                     records, target, org_id=org_id, graph_id=graph_id,
                     start_seq=first_seq, position=position, allocate=allocate,
@@ -2607,6 +2641,15 @@ class RecordWriter:
                     cache_key=seeded_cache_key,
                 )
         except Exception as exc:
+            from .connectors.analytic_base import StaleSourceRevisionError
+
+            if isinstance(exc, StaleSourceRevisionError):
+                if opened is not None:
+                    with contextlib.suppress(Exception):
+                        opened.rollback()
+                    with contextlib.suppress(Exception):
+                        opened.close()
+                raise
             # Totality (an undeclared/refused record type raises before the
             # first statement) and execution failures share one catchable class
             # and one required caller action: roll back, do not claim durability.
@@ -5534,17 +5577,16 @@ def write_live_record(record: Mapping[str, Any], *,
                     _record_identity(record),
                 )
                 return _refused("write_failed", seq)
-        if connection is not None:
-            _commit_t0 = time.perf_counter()
-            _commit_outcome = "ok"
-            try:
-                connection.commit()
-            except BaseException:
-                _commit_outcome = "error"
-                raise
-            finally:
-                _record_write_substage(
-                    "record_commit", _commit_t0, outcome=_commit_outcome)
+        _active_tx = _ANALYTIC_TX_CONN.get()
+        _borrowed_analytic_tx = (
+            _active_tx is not None
+            and _active_tx[1] == org_id
+            and _active_tx[2] == graph_id
+            and (connection is None or connection is _active_tx[0])
+        )
+        _live_conn_for_hook = _active_tx[0] if _borrowed_analytic_tx else connection
+
+        def _run_post_commit() -> None:
             if getattr(write, "seed_cache_key", ""):
                 from .skos_type_seeder import mark_record_type_schemes_seeded
 
@@ -5556,7 +5598,7 @@ def write_live_record(record: Mapping[str, Any], *,
                         dsn=write.seed_cache_key,
                         org_id=org_id,
                         graph_id=graph_id,
-                        live_conn=connection,
+                        live_conn=_live_conn_for_hook,
                     )
             # AFTER the commit, and only when the seam's OWN connection
             # committed: this is the record's positive channel (#9548). Every
@@ -5573,6 +5615,21 @@ def write_live_record(record: Mapping[str, Any], *,
             # merely a missing increment — which `postgres_bytes.reconcile`
             # reports as `unmetered_bytes`, the safe direction.
             _record_written_bytes(org_id, write)
+
+        if connection is not None and not _borrowed_analytic_tx:
+            _commit_t0 = time.perf_counter()
+            _commit_outcome = "ok"
+            try:
+                connection.commit()
+            except BaseException:
+                _commit_outcome = "error"
+                raise
+            finally:
+                _record_write_substage(
+                    "record_commit", _commit_t0, outcome=_commit_outcome)
+            _run_post_commit()
+        elif _borrowed_analytic_tx and write.applied and _active_tx is not None:
+            _active_tx[3].append(_run_post_commit)
         if seq is None and not allocate:
             # No position was consumed, so the watermark must not report one
             # as if it had been (a caller advancing `last_seq + 1` must neither
@@ -5585,6 +5642,13 @@ def write_live_record(record: Mapping[str, Any], *,
             return replace(write, last_seq=write.first_seq - 1)
         return write
     except Exception as exc:
+        from .connectors.analytic_base import StaleSourceRevisionError
+
+        if isinstance(exc, StaleSourceRevisionError):
+            if connection is not None:
+                with contextlib.suppress(Exception):
+                    connection.rollback()
+            raise
         collision = _journal_collision_cause(exc)
         if collision is not None:
             # ⛔ A COLLISION, NOT A LOST WRITE (#9318). The row at this position
@@ -6044,7 +6108,14 @@ def write_live_record(record: Mapping[str, Any], *,
         )
         return _refused("write_failed", seq, cause=write_cause)
     finally:
-        if connection is not None:
+        _active_tx = _ANALYTIC_TX_CONN.get()
+        _borrowed_analytic_tx = (
+            _active_tx is not None
+            and _active_tx[1] == org_id
+            and _active_tx[2] == graph_id
+            and (connection is None or connection is _active_tx[0])
+        )
+        if connection is not None and not _borrowed_analytic_tx:
             # Close AFTER the commit so an armed deployment does not leak one
             # backend slot per journal record; a close failure must not mask a
             # write failure that is already being reported above.
