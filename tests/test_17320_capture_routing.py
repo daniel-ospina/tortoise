@@ -575,7 +575,7 @@ def test_destination_credentials_are_scoped_per_endpoint_and_org(monkeypatch):
         config={"api_key": "key-B"}, current_org=ORG_B) == "key-B"
 
     # credential_command is scoped to the configured endpoint and its own org
-    # (explicit org entry, config org, or current org).
+    # (explicit orgs entry or the same config record's org, never current_org).
     monkeypatch.setattr(
         credential_store, "load_credential_command_config",
         lambda: {"orgs": {ORG_B: ["cmd-b"]}, "credential_command": ["cmd-default"]})

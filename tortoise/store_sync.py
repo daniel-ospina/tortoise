@@ -463,14 +463,27 @@ def run_sweep(
             transport = post
             if transport is None:
                 if not api_key:
-                    receipt["session_events"] = {
-                        "status": "no_credential",
-                        "detail": ("no API key — the session-events leg was not "
-                                   "drained"),
-                    }
-                    # A substrate that was NOT drained is not a success — the
-                    # same verdict the spool leg above records.
-                    receipt["ok"] = False
+                    spool_ran_ok = (
+                        spool
+                        and isinstance(receipt.get("spool"), dict)
+                        and receipt["spool"].get("status") not in
+                        ("no_credential", "declined")
+                    )
+                    if spool_ran_ok:
+                        # Per-destination spool credentials resolved; the
+                        # destination-less events leg is held, not a failure.
+                        receipt["session_events"] = {
+                            "status": "held",
+                            "detail": ("no API key — the session-events leg was "
+                                       "held for a drain that has one"),
+                        }
+                    else:
+                        receipt["session_events"] = {
+                            "status": "no_credential",
+                            "detail": ("no API key — the session-events leg was "
+                                       "not drained"),
+                        }
+                        receipt["ok"] = False
                 else:
                     from tortoise.__main__ import _session_post
 

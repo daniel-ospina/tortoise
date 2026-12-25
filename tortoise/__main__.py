@@ -11550,7 +11550,8 @@ def _resolve_destination_credential(destination, *, default_api_key: str | None 
         # it only for the configured endpoint (or when a keyless drain has no
         # configured URL, in which case the frozen destination endpoint is the
         # only one available). An explicit `orgs[org]` entry is org-scoped; the
-        # top-level command only serves cfg_org/current_org.
+        # top-level command only serves cfg_org (same config record); a repo-
+        # supplied routing org never authorizes it.
         if endpoint_trusted:
             try:
                 from tortoise import credential_store
