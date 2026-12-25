@@ -9146,52 +9146,74 @@ def work_cascade_projection(
             ]),
             pinned_nodes=page_child_pins or None,
         )
-        owner_pins: dict[str, tuple] = dict(page_child_pins)
-        if parent_pin is not None:
-            owner_pins[canonical_pid] = parent_pin
-        pinned_owner_ids = [
-            eid for eid in [canonical_pid, *page_cids] if eid in owner_pins
-        ]
-        all_layer_items = [
-            item
-            for item in [
-                (canonical_pid, p_labels),
-                *[(rec["child_id"], rec["child_labels"]) for rec in page_raw],
-            ]
-            if item[0] in owner_pins
-        ]
-        all_layer_groups = _group_ids_by_layer(all_layer_items)
-        owners_map = _collect_owners_for_entities(
+        # The parent and the page children are distinct nodes that may share one
+        # canonical id across layers, so each resolves against its own pin map —
+        # a merged dict lets the parent pin overwrite a colliding child's pin.
+        child_layer_groups = _group_ids_by_layer([
+            (rec["child_id"], rec["child_labels"])
+            for rec in page_raw
+            if rec["child_id"] in page_child_pins
+        ])
+        parent_layer_groups = _group_ids_by_layer(
+            [(canonical_pid, p_labels)] if parent_pin is not None else []
+        )
+        items_owners_map = _collect_owners_for_entities(
             g,
-            pinned_owner_ids,
+            pinned_page_cids,
             caches=caches,
             registry=registry,
             meta_cache=meta_cache,
             catalog=catalog,
             include_drafts=eff_drafts,
             visibility=visibility,
-            layer_groups=all_layer_groups,
-            pinned_nodes=owner_pins or None,
+            layer_groups=child_layer_groups,
+            pinned_nodes=page_child_pins or None,
         )
-        cycles_map = _collect_planning_cycles_for_entities(
+        items_cycles_map = _collect_planning_cycles_for_entities(
             g,
-            pinned_owner_ids,
+            pinned_page_cids,
             caches=caches,
             registry=registry,
             meta_cache=meta_cache,
             visibility=visibility,
-            layer_groups=all_layer_groups,
-            pinned_nodes=owner_pins or None,
+            layer_groups=child_layer_groups,
+            pinned_nodes=page_child_pins or None,
+        )
+        parent_owners_map = (
+            _collect_owners_for_entities(
+                g,
+                [canonical_pid],
+                caches=caches,
+                registry=registry,
+                meta_cache=meta_cache,
+                catalog=catalog,
+                include_drafts=eff_drafts,
+                visibility=visibility,
+                layer_groups=parent_layer_groups,
+                pinned_nodes={canonical_pid: parent_pin},
+            )
+            if parent_pin is not None
+            else {}
+        )
+        parent_cycles_map = (
+            _collect_planning_cycles_for_entities(
+                g,
+                [canonical_pid],
+                caches=caches,
+                registry=registry,
+                meta_cache=meta_cache,
+                visibility=visibility,
+                layer_groups=parent_layer_groups,
+                pinned_nodes={canonical_pid: parent_pin},
+            )
+            if parent_pin is not None and not is_owner_parent
+            else {}
         )
         dependencies = _collect_work_dependencies(
             g,
             pinned_page_cids,
             visibility=visibility,
-            layer_groups=_group_ids_by_layer([
-                (rec["child_id"], rec["child_labels"])
-                for rec in page_raw
-                if rec["child_id"] in page_child_pins
-            ]),
+            layer_groups=child_layer_groups,
             pinned_nodes=page_child_pins or None,
             within_ids=set(page_cids),
         )
@@ -9230,7 +9252,7 @@ def work_cascade_projection(
                     caches=caches,
                     registry=registry,
                     meta_cache=meta_cache,
-                    owners=owners_map.get(cid, []),
+                    owners=items_owners_map.get(cid, []),
                     work_progress=_summarize_work_progress(gchildren),
                     child_count=len(vis_gchildren),
                     edge_predicate=rec["predicate"],
@@ -9238,7 +9260,7 @@ def work_cascade_projection(
                     schedule=_build_work_schedule(
                         rec["child_props"],
                         rec["child_labels"],
-                        planning_cycle=cycles_map.get(cid),
+                        planning_cycle=items_cycles_map.get(cid),
                     ),
                 )
             )
@@ -9249,7 +9271,7 @@ def work_cascade_projection(
             caches=caches,
             registry=registry,
             meta_cache=meta_cache,
-            owners=owners_map.get(canonical_pid, []),
+            owners=parent_owners_map.get(canonical_pid, []),
             work_progress=_summarize_work_progress(progress_children),
             child_count=len(filtered_children),
             schedule=(
@@ -9258,7 +9280,7 @@ def work_cascade_projection(
                 else _build_work_schedule(
                     p_props,
                     p_labels,
-                    planning_cycle=cycles_map.get(canonical_pid),
+                    planning_cycle=parent_cycles_map.get(canonical_pid),
                 )
             ),
             delegated_agents=parent_delegated_agents,

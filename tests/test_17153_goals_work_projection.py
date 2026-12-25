@@ -684,7 +684,12 @@ def test_r1_non_id_work_and_subject_collision(sdk_factory):
             "CREATE (t)-[:ownedBy]->(s) "
             "CREATE (s2:Subject {url: 'collision2', name: 'Collision Owner 2', subjectKind: 'role'}) "
             "CREATE (w2:Object {id: 'collision2', name: 'Collision Owned Work', objectKind: 'dev:issue'}) "
-            "CREATE (w2)-[:ownedBy]->(s2)",
+            "CREATE (w2)-[:ownedBy]->(s2) "
+            "CREATE (s3:Subject {url: 'collision3', name: 'Collision Owner 3', subjectKind: 'role'}) "
+            "CREATE (w3:Object {id: 'collision3', name: 'Collision Work 3', objectKind: 'dev:issue'}) "
+            "CREATE (sup3:Subject {url: 'super3', name: 'Super Owner 3', subjectKind: 'role'}) "
+            "CREATE (w3)-[:ownedBy]->(s3) "
+            "CREATE (s3)-[:ownedBy]->(sup3)",
         )
 
         tl = work_cascade_projection(sdk, group_by="owner", view="timeline")
@@ -715,6 +720,13 @@ def test_r1_non_id_work_and_subject_collision(sdk_factory):
         exp2 = work_cascade_projection(sdk, group_by="owner", parent_id="collision2")
         assert exp2["parent"]["title"] == "Collision Owner 2"
         assert [i["id"] for i in exp2["items"]] == ["collision2"]
+
+        # A colliding owned work item resolves on its own Object pin, not the owner's
+        exp3 = work_cascade_projection(sdk, group_by="owner", parent_id="collision3")
+        assert exp3["parent"]["title"] == "Collision Owner 3"
+        assert [o["id"] for o in exp3["parent"]["owners"]] == ["super3"]
+        assert [i["id"] for i in exp3["items"]] == ["collision3"]
+        assert [o["id"] for o in exp3["items"][0]["owners"]] == ["collision3"]
     finally:
         sdk.close()
 
