@@ -5930,6 +5930,12 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         ("param-transform-suffix",
          "exec \"${HOOK@Q}-end.sh\"",
          lambda end: {"HOOK": end[:-len("-end.sh")]}),
+        ("find-name-exec",
+         "find ~/.cursor/hooks -name tortoise-session-end.sh -exec {} \\;",
+         None),
+        ("find-pipe-xargs",
+         "find ~/.cursor/hooks -type f -name tortoise-session-end.sh | xargs sh",
+         None),
         ("ifs-hidden-pushd",
          "pushd${IFS}$HOME/.cursor; ./hooks/tortoise-session-end.sh", None),
         ("brace-expanded-cd",
@@ -6777,6 +6783,26 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         "#!/bin/sh\n", encoding="utf-8")
     assert not remove_capture("cursor", home=h_ref, include_inject=True).ok
     assert not (h_ref / ".tortoise").exists(), "refused remove must not write state dir"
+
+    # Refusals from companion state (hardlink alias) leave ~/.tortoise absent too.
+    h_ref_hl = tmp_path / "refused-no-state-dir-hardlink"
+    h_ref_hl.mkdir()
+    monkeypatch.setenv("HOME", str(h_ref_hl))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_ref_hl).ok
+    gp_ref_hl = h_ref_hl / ".grok" / "hooks" / "tortoise.json"
+    os.link(gp_ref_hl, gp_ref_hl.parent / "backup.json")
+    shutil.rmtree(h_ref_hl / ".tortoise")
+    assert not install_capture("cursor", home=h_ref_hl).ok
+    assert not (h_ref_hl / ".tortoise").exists(), (
+        "hardlink-alias install refusal must not write state dir")
+    assert hook_install.upgrade_install(
+        h_ref_hl / ".cursor", "cursor", home=h_ref_hl).refused is not None
+    assert not (h_ref_hl / ".tortoise").exists(), (
+        "hardlink-alias upgrade refusal must not write state dir")
+    assert not remove_capture("cursor", home=h_ref_hl, include_inject=True).ok
+    assert not (h_ref_hl / ".tortoise").exists(), (
+        "hardlink-alias remove refusal must not write state dir")
     h_ref_wc = tmp_path / "refused-wrong-case"
     h_ref_wc.mkdir()
     monkeypatch.setenv("HOME", str(h_ref_wc))

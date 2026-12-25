@@ -5610,6 +5610,11 @@ _SHELL_BINDING_RE = re.compile(
     r"|(?:^|[^A-Za-z0-9_.-])printf\s+-v\b"
     r"|\$\{[A-Za-z_][A-Za-z0-9_]*(?::?=|@[A-Za-z])"
 )
+#: Wrappers that select and execute a file by name/pattern rather than by an
+#: explicit path (`find -name … -exec {} \;`, `find … | xargs`).
+_SHELL_EXEC_WRAPPER_RE = re.compile(
+    r"(?:^|[^A-Za-z0-9_.-])(?:find|xargs)\b"
+)
 
 
 def _has_dynamic_shell_script_ref(
@@ -5745,6 +5750,7 @@ def _has_dynamic_shell_script_ref(
                     or _SHELL_CD_EVAL_RE.search(probe)
                     or _SHELL_SPECIAL_PARAM_RE.search(probe)
                     or _SHELL_BINDING_RE.search(probe)
+                    or _SHELL_EXEC_WRAPPER_RE.search(probe)
                 ):
                     return True
     want_spec = spec.name.casefold() if fs_case_insensitive else spec.name
