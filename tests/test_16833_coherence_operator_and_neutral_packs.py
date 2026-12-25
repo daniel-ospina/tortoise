@@ -4979,3 +4979,434 @@ def test_r15f4_cycle_alias_removal_updates_carrier_lookup(sdk_factory):
             sdk2._ingest(bundle2)
     finally:
         sdk2.close()
+
+
+def test_r16f1_large_integer_updated_at_precision_preserved(sdk_factory):
+    """PR #17128 R16-F1: _cypher_order_key preserves exact int precision above 2^53."""
+    from tortoise.exceptions import BundleValidationError
+
+    claim_text = "Our cash buffer is 31,000 pounds and is committed to the March payments."
+    paraphrase_text = "The 31,000 pound cash buffer is committed to March supplier payments."
+
+    for goal_ts, z_ts in (
+        (9007199254740993, 9007199254740992),
+        ((1 << 62) + 8, (1 << 62) + 7),
+        (10.5, 10),
+    ):
+        sdk = sdk_factory()
+        try:
+            g = sdk._get_proj().g
+            g.query(
+                "UNWIND range(1, 119) AS i "
+                "CREATE (:Point {id:'n'+tostring(i), pointKind:'statement', content:'noise'+tostring(i)})"
+            )
+            g.query(
+                "CREATE (:Point {id:'z', pointKind:'statement', content:'noiseZ', updatedAt:$ts})",
+                params={"ts": z_ts},
+            )
+            g.query(
+                "CREATE (:Point {id:'goal', pointKind:'statement', content:$c, updatedAt:$ts})",
+                params={"c": claim_text, "ts": goal_ts},
+            )
+            bundle = {
+                "points": [
+                    {"ref": "a", "kind": "observation", "content": "anchor"},
+                    {"content": "noiseZ", "status": "draft"},
+                    {"ref": "c", "content": paraphrase_text},
+                ],
+                "connections": [
+                    {"from": "a", "to": "goal", "operator": "IMPL", "reify": True,
+                     "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                    {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                     "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+                ],
+            }
+            viols = sdk._validate_bundle(bundle)
+            assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols), (
+                goal_ts,
+                z_ts,
+                viols,
+            )
+            with pytest.raises(BundleValidationError):
+                sdk._ingest(bundle)
+        finally:
+            sdk.close()
+
+    # Mixed int vs float above 2^53: FalkorDB casts int64_t to double so
+    # a0.updatedAt (17592186044416001 int) ties goal.updatedAt (17592186044416000.0 float),
+    # and tie-break by descending id ranks 'goal' ahead of 'a0'.
+    sdk_mix = sdk_factory()
+    try:
+        gm = sdk_mix._get_proj().g
+        gm.query(
+            "UNWIND range(1, 119) AS i "
+            "CREATE (:Point {id:'n'+tostring(i), pointKind:'statement', content:'noise'+tostring(i)})"
+        )
+        gm.query(
+            "CREATE (:Point {id:'a0', pointKind:'statement', content:'noiseZ', updatedAt:17592186044416001})"
+        )
+        gm.query(
+            "CREATE (:Point {id:'goal', pointKind:'statement', content:$c, updatedAt:toFloat('17592186044416000')})",
+            params={"c": claim_text},
+        )
+        bundle_mix = {
+            "points": [
+                {"ref": "a", "kind": "observation", "content": "anchor"},
+                {"content": "noiseZ", "status": "draft"},
+                {"ref": "c", "content": paraphrase_text},
+            ],
+            "connections": [
+                {"from": "a", "to": "goal", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+            ],
+        }
+        viols_mix = sdk_mix._validate_bundle(bundle_mix)
+        assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols_mix), viols_mix
+        with pytest.raises(BundleValidationError):
+            sdk_mix._ingest(bundle_mix)
+    finally:
+        sdk_mix.close()
+
+
+def test_r16f2_credibility_only_fold_advances_replay_timestamp(sdk_factory):
+    """PR #17128 R16-F2: replay mirrors _create_point _word_applied timestamp advancement."""
+    from tortoise.exceptions import BundleValidationError
+
+    claim_text = "Our cash buffer is 31,000 pounds and is committed to the March payments."
+    paraphrase_text = "The 31,000 pound cash buffer is committed to March supplier payments."
+
+    # Advancing cases: all updatedAt=NULL; applying credibility bumps z and promotes goal into top-120.
+    advancing_cases = [
+        (
+            "CREATE (:Point {id:'z', pointKind:'statement', content:'noiseZ'})",
+            {"content": "noiseZ", "credibility": "high"},
+        ),
+        (
+            "CREATE (:Point {id:'z', pointKind:'statement', content:'noiseZ'})",
+            {"content": "noiseZ", "credibility": True},
+        ),
+        (
+            "CREATE (:Point {id:'z', pointKind:'statement', content:'noiseZ'})",
+            {"content": "noiseZ", "credibility": False},
+        ),
+        (
+            "CREATE (:Point {id:'z', pointKind:'statement', content:'noiseZ'})",
+            {"content": "noiseZ", "credibility": None, "props": {"credibility": "high"}},
+        ),
+        (
+            "CREATE (:Point {id:'z', pointKind:'statement', content:'noiseZ', "
+            "baseline_set:true, baseline_system_default:true})",
+            {"content": "noiseZ", "credibility": "high"},
+        ),
+        (
+            "CREATE (:Point {id:'z', pointKind:'statement', content:'noiseZ', "
+            "baseline_set:true, baseline_source:'inherited-from-source'})",
+            {"content": "noiseZ", "credibility": "high"},
+        ),
+    ]
+    for z_cypher, fold_item in advancing_cases:
+        sdk = sdk_factory()
+        try:
+            g = sdk._get_proj().g
+            g.query(
+                "UNWIND range(1, 119) AS i "
+                "CREATE (:Point {id:'n'+tostring(i), pointKind:'statement', content:'noise'+tostring(i)})"
+            )
+            g.query(z_cypher)
+            g.query(
+                "CREATE (:Point {id:'goal', pointKind:'statement', content:$c})",
+                params={"c": claim_text},
+            )
+            bundle = {
+                "points": [
+                    {"ref": "a", "kind": "observation", "content": "anchor"},
+                    fold_item,
+                    {"ref": "c", "content": paraphrase_text},
+                ],
+                "connections": [
+                    {"from": "a", "to": "goal", "operator": "IMPL", "reify": True,
+                     "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                    {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                     "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+                ],
+            }
+            viols = sdk._validate_bundle(bundle)
+            assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols), (
+                z_cypher,
+                fold_item,
+                viols,
+            )
+            with pytest.raises(BundleValidationError):
+                sdk._ingest(bundle)
+        finally:
+            sdk.close()
+
+    # Non-advancing cases: z already has an authored or manual baseline, so updatedAt stays 2000-01-01
+    # and goal (2001-01-01) stays in top-120.
+    non_advancing_z = [
+        "CREATE (:Point {id:'z', pointKind:'statement', content:'noiseZ', updatedAt:'2000-01-01', "
+        "credibility:'low', baseline_set:true})",
+        "CREATE (:Point {id:'z', pointKind:'statement', content:'noiseZ', updatedAt:'2000-01-01', "
+        "baseline_set:true, baseline_source:'manual'})",
+    ]
+    for z_cypher in non_advancing_z:
+        sdk = sdk_factory()
+        try:
+            g = sdk._get_proj().g
+            g.query(
+                "UNWIND range(1, 119) AS i "
+                "CREATE (:Point {id:'n'+tostring(i), pointKind:'statement', content:'noise'+tostring(i)})"
+            )
+            g.query(z_cypher)
+            g.query(
+                "CREATE (:Point {id:'goal', pointKind:'statement', content:$c, updatedAt:'2001-01-01'})",
+                params={"c": claim_text},
+            )
+            bundle = {
+                "points": [
+                    {"ref": "a", "kind": "observation", "content": "anchor"},
+                    {"content": "noiseZ", "credibility": "high"},
+                    {"ref": "c", "content": paraphrase_text},
+                ],
+                "connections": [
+                    {"from": "a", "to": "goal", "operator": "IMPL", "reify": True,
+                     "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                    {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                     "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+                ],
+            }
+            viols = sdk._validate_bundle(bundle)
+            assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols), (
+                z_cypher,
+                viols,
+            )
+            with pytest.raises(BundleValidationError):
+                sdk._ingest(bundle)
+        finally:
+            sdk.close()
+
+    # Unhashable credibility values ([], {}) must not raise TypeError during Phase-1 validation.
+    for bad_cred in ([], {}):
+        sdk_bad = sdk_factory()
+        try:
+            bundle_bad = {
+                "points": [
+                    {"ref": "a", "kind": "observation", "content": "anchor", "credibility": bad_cred},
+                    {"ref": "c", "kind": "statement", "content": "target claim"},
+                ],
+                "connections": [
+                    {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                     "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                    {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                     "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+                ],
+            }
+            viols_bad = sdk_bad._validate_bundle(bundle_bad)
+            assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols_bad), (
+                bad_cred,
+                viols_bad,
+            )
+            with pytest.raises(BundleValidationError):
+                sdk_bad._ingest(bundle_bad)
+        finally:
+            sdk_bad.close()
+
+
+def test_r16f3_discarded_fold_props_do_not_advance_replay_timestamp(sdk_factory):
+    """PR #17128 R16-F3: discarded/no-op fold props do not bump z.updatedAt in replay."""
+    from tortoise.exceptions import BundleValidationError
+
+    claim_text = "Our cash buffer is 31,000 pounds and is committed to the March payments."
+    paraphrase_text = "The 31,000 pound cash buffer is committed to March supplier payments."
+
+    discarded_cases = [
+        ("CREATE (:Point {id:'z', pointKind:'statement', content:'noiseZ', updatedAt:'2000-01-01'})",
+         {"content": "noiseZ", "mentions": None}),
+        ("CREATE (:Point {id:'z', pointKind:'statement', content:'noiseZ', updatedAt:'2000-01-01'})",
+         {"content": "noiseZ", "mentions": []}),
+        ("CREATE (:Point {id:'z', pointKind:'statement', content:'noiseZ', updatedAt:'2000-01-01'})",
+         {"content": "noiseZ", "goalState": None}),
+        ("CREATE (:Point {id:'z', pointKind:'statement', content:'noiseZ', updatedAt:'2000-01-01', tags:[]})",
+         {"content": "noiseZ", "tags": []}),
+        ("CREATE (z:Point {id:'z', pointKind:'statement', content:'noiseZ', updatedAt:'2000-01-01', tags:['alpha']})"
+         "-[:TAGGED]->(:Concept {id:'c_alpha', prefLabel:'alpha'})",
+         {"content": "noiseZ", "tags": ["alpha"]}),
+        ("CREATE (:Point {id:'z', pointKind:'statement', content:'noiseZ', updatedAt:'2000-01-01'})",
+         {"content": "noiseZ", "amountMinor": None}),
+        ("CREATE (:Point {id:'z', pointKind:'statement', content:'noiseZ', updatedAt:'2000-01-01'})",
+         {"content": "noiseZ", "search_keys": []}),
+        ("CREATE (:Point {id:'z', pointKind:'statement', content:'noiseZ', updatedAt:'2000-01-01'})",
+         {"content": "noiseZ", "owner": "alice"}),
+        ("CREATE (:Point {id:'z', pointKind:'statement', content:'noiseZ', updatedAt:'2000-01-01'})",
+         {"content": "noiseZ", "kindConceptId": None}),
+    ]
+    for z_cypher, fold_item in discarded_cases:
+        sdk = sdk_factory()
+        try:
+            g = sdk._get_proj().g
+            g.query(
+                "UNWIND range(1, 119) AS i "
+                "CREATE (:Point {id:'n'+tostring(i), pointKind:'statement', content:'noise'+tostring(i)})"
+            )
+            g.query(z_cypher)
+            g.query(
+                "CREATE (:Point {id:'goal', pointKind:'statement', content:$c, updatedAt:'2001-01-01'})",
+                params={"c": claim_text},
+            )
+            bundle = {
+                "points": [
+                    {"ref": "a", "kind": "observation", "content": "anchor"},
+                    fold_item,
+                    {"ref": "c", "content": paraphrase_text},
+                ],
+                "connections": [
+                    {"from": "a", "to": "goal", "operator": "IMPL", "reify": True,
+                     "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                    {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                     "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+                ],
+            }
+            viols = sdk._validate_bundle(bundle)
+            assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols), (
+                fold_item,
+                viols,
+            )
+            with pytest.raises(BundleValidationError):
+                sdk._ingest(bundle)
+        finally:
+            sdk.close()
+
+    # Positive control: tags=[] when z.tags is unset (None) IS a real update and promotes goal into top-120.
+    sdk_pos = sdk_factory()
+    try:
+        g_pos = sdk_pos._get_proj().g
+        g_pos.query(
+            "UNWIND range(1, 119) AS i "
+            "CREATE (:Point {id:'n'+tostring(i), pointKind:'statement', content:'noise'+tostring(i)})"
+        )
+        g_pos.query("CREATE (:Point {id:'z', pointKind:'statement', content:'noiseZ'})")
+        g_pos.query(
+            "CREATE (:Point {id:'goal', pointKind:'statement', content:$c})",
+            params={"c": claim_text},
+        )
+        bundle_pos = {
+            "points": [
+                {"ref": "a", "kind": "observation", "content": "anchor"},
+                {"content": "noiseZ", "tags": []},
+                {"ref": "c", "content": paraphrase_text},
+            ],
+            "connections": [
+                {"from": "a", "to": "goal", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+            ],
+        }
+        viols_pos = sdk_pos._validate_bundle(bundle_pos)
+        assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols_pos), viols_pos
+        with pytest.raises(BundleValidationError):
+            sdk_pos._ingest(bundle_pos)
+    finally:
+        sdk_pos.close()
+
+
+def test_r16f4_longer_merge_cycles_new_alias_and_terminal_hop(sdk_factory):
+    """PR #17128 R16-F4: 3/4/5-node merge cycles register newly reachable lookup_tok without KeyError."""
+    from tortoise.exceptions import BundleValidationError
+
+    for n_nodes in (3, 4, 5):
+        node_clauses = []
+        for i in range(n_nodes):
+            nxt = (i + 1) % n_nodes
+            alias_clause = ", aliases:['hammer']" if i == 0 else ", aliases:[]"
+            node_clauses.append(
+                f"(:Object {{id:'e{i}', name:'Name{i}', canonical_name:'name{i}'"
+                f"{alias_clause}, resolved_from:'e{nxt}'}})"
+            )
+        seed_cypher = "CREATE " + ", ".join(node_clauses)
+
+        sdk = sdk_factory()
+        try:
+            sdk._get_proj().g.query(seed_cypher)
+            bundle = _r13_entity_conflict_bundle(
+                [
+                    {"ref": "b", "type": "object", "name": "hammer", "aliases": ["mallet"]},
+                    {"ref": "c", "type": "object", "name": "mallet"},
+                ],
+                to_a="b",
+                to_b="c",
+            )
+            expected_b = f"e{(n_nodes - 2) % n_nodes}"
+            expected_c = f"e{(n_nodes - 4) % n_nodes}"
+            ident = sdk._bundle_endpoint_identities(bundle, {"b", "c"})
+            assert ident["b"] == ("id", expected_b), (n_nodes, ident)
+            assert ident["c"] == ("id", expected_c), (n_nodes, ident)
+            assert sdk._validate_bundle(bundle) == [], n_nodes
+            res = sdk._ingest(bundle)
+            assert res["ids"]["entities"][0] == expected_b, (n_nodes, res["ids"]["entities"])
+            assert res["ids"]["entities"][1] == expected_c, (n_nodes, res["ids"]["entities"])
+            assert res["created"]["connections"] == 2 and res["deduped"]["connections"] == 0, (
+                n_nodes,
+                res,
+            )
+        finally:
+            sdk.close()
+
+        # On a 3/4/5-cycle, 'mallet' lands on e1 (lookup_tok e0) so 'c' resolves to e2.
+        # A third mention 'd' with name='hammer' still matches e0's alias and resolves back to e1,
+        # conflicting with 'b'.
+        sdk_c = sdk_factory()
+        try:
+            sdk_c._get_proj().g.query(seed_cypher)
+            bundle_c = _r13_entity_conflict_bundle(
+                [
+                    {"ref": "b", "type": "object", "name": "hammer", "aliases": ["mallet"]},
+                    {"ref": "c", "type": "object", "name": "mallet"},
+                    {"ref": "d", "type": "object", "name": "hammer"},
+                ],
+                to_a="b",
+                to_b="d",
+            )
+            viols_c = sdk_c._validate_bundle(bundle_c)
+            assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols_c), (
+                n_nodes,
+                viols_c,
+            )
+            with pytest.raises(BundleValidationError):
+                sdk_c._ingest(bundle_c)
+        finally:
+            sdk_c.close()
+
+    # 4-node cycle e0 -> e3(superseded) -> e1 -> e2 -> e0: e1's Pass-1 survivor is terminal e3,
+    # so lookup_tok is None, no KeyError occurs, and c(name='mallet') mints fresh instead of colliding.
+    sdk_term = sdk_factory()
+    try:
+        sdk_term._get_proj().g.query(
+            "CREATE (:Object {id:'e0', name:'Name0', canonical_name:'name0', "
+            "                 aliases:['hammer'], resolved_from:'e3'}), "
+            "       (:Object {id:'e3', name:'Name3', canonical_name:'name3', "
+            "                 aliases:[], status:'superseded', resolved_from:'e1'}), "
+            "       (:Object {id:'e1', name:'Name1', canonical_name:'name1', "
+            "                 aliases:[], resolved_from:'e2'}), "
+            "       (:Object {id:'e2', name:'Name2', canonical_name:'name2', "
+            "                 aliases:[], resolved_from:'e0'})"
+        )
+        bundle_term = _r13_entity_conflict_bundle(
+            [
+                {"ref": "b", "type": "object", "name": "hammer", "aliases": ["mallet"]},
+                {"ref": "c", "type": "object", "name": "mallet"},
+            ],
+            to_a="b",
+            to_b="c",
+        )
+        ident_term = sdk_term._bundle_endpoint_identities(bundle_term, {"b", "c"})
+        assert ident_term["b"] == ("id", "e1"), ident_term
+        assert ident_term["c"][0] == "entity_mint", ident_term
+        assert sdk_term._validate_bundle(bundle_term) == []
+        res_term = sdk_term._ingest(bundle_term)
+        assert res_term["ids"]["entities"][0] == "e1", res_term["ids"]["entities"]
+        assert res_term["ids"]["entities"][1] not in ("e0", "e1", "e2", "e3"), res_term["ids"]["entities"]
+    finally:
+        sdk_term.close()
