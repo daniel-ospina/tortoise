@@ -7446,10 +7446,12 @@ def _advance_one_shell_wrapper_checked(seg: list[str], i: int) -> tuple[int, boo
             break
     elif base == "runuser":
         saw_user_opt = False
+        saw_ddash = False
         while i < n:
             opt = seg[i]
             if opt == "--":
                 i += 1
+                saw_ddash = True
                 break
             if opt in ("-c", "--command", "--session-command") and i + 1 < n:
                 return n, saw_unknown
@@ -7466,7 +7468,7 @@ def _advance_one_shell_wrapper_checked(seg: list[str], i: int) -> tuple[int, boo
                 i += 1
                 continue
             break
-        if not saw_user_opt and i < n:
+        if not saw_user_opt and not saw_ddash and i < n:
             if seg[i] == "-":
                 i += 1
             if i < n:
@@ -7752,6 +7754,18 @@ def _subst_shell_positional_args(script: str, pos_args: list[str]) -> str:
     """Substitute positional args (``$0``, ``$1``, ``$@``, ``$*``) into ``-c`` script."""
     if not pos_args or "$" not in script:
         return script
+    _rest_args = pos_args[1:]
+    if _rest_args:
+        _quoted_rest = " ".join(shlex.quote(a) for a in _rest_args)
+
+        def _add_implicit_loop_args(m: re.Match[str]) -> str:
+            return f"{m.group(1)} {m.group(2)} in {_quoted_rest}{m.group(3)}"
+
+        script = re.sub(
+            r"\b(for|select)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(;|\n)",
+            _add_implicit_loop_args,
+            script,
+        )
     out: list[str] = []
     in_single = False
     in_double = False
@@ -7837,6 +7851,42 @@ def _subst_shell_positional_args(script: str, pos_args: list[str]) -> str:
                         else:
                             out.append(
                                 " ".join(_fmt_one(a) for a in rest) if rest else "",
+                            )
+                        i = close + 1
+                        continue
+                    if inner[:1] in ("@", "*") and inner[1:2] == ":":
+                        _rest = pos_args[1:]
+                        _parts = inner[2:].split(":")
+                        try:
+                            _start = int(_parts[0]) if _parts[0] else 0
+                        except ValueError:
+                            _start = 0
+                        if _start < 0:
+                            _sliced = _rest[_start:]
+                        elif _start >= len(pos_args):
+                            _sliced = []
+                        else:
+                            _sliced = pos_args[_start:]
+                        if len(_parts) > 1 and _parts[1]:
+                            with contextlib.suppress(ValueError):
+                                _sliced = _sliced[: max(0, int(_parts[1]))]
+                        if in_double and inner[0] == "@":
+                            if _sliced:
+                                out.append('" "'.join(_fmt_one(a) for a in _sliced))
+                            elif (
+                                out
+                                and out[-1] == '"'
+                                and close + 1 < n
+                                and script[close + 1] == '"'
+                            ):
+                                out.pop()
+                                in_double = False
+                                i = close + 2
+                                continue
+                        else:
+                            out.append(
+                                " ".join(_fmt_one(a) for a in _sliced)
+                                if _sliced else "",
                             )
                         i = close + 1
                         continue
@@ -8243,6 +8293,32 @@ def _expand_shell_bindings(
         cur = results[qi]
         qi += 1
         unquoted_cur = _unquoted_char_mask(cur)
+        # `set -- args` binds positional parameters for the rest of the command.
+        for s_start, s_end in _split_shell_statements_with_spans(cur):
+            stmt = cur[s_start:s_end]
+            parsed_segs = _shell_simple_segments_ex(stmt)
+            if not parsed_segs:
+                continue
+            sseg, _s_redirs, _ssep = parsed_segs[0]
+            sidx = _advance_shell_exec_index(sseg, 0)
+            if sidx >= len(sseg) or os.path.basename(sseg[sidx]) != "set":
+                continue
+            sj = sidx + 1
+            while sj < len(sseg) and sseg[sj].startswith(("-", "+")):
+                if sseg[sj] == "--":
+                    sj += 1
+                    break
+                if sseg[sj] in ("-o", "+o") and sj + 1 < len(sseg):
+                    sj += 2
+                    continue
+                sj += 1
+            if sj < len(sseg):
+                _set_subst = _subst_shell_positional_args(
+                    cur, ["set", *sseg[sj:]],
+                )
+                if _set_subst != cur:
+                    _add(_set_subst)
+
         # for/select VAR in words; do body; done (only outside quotes)
         for fm in _FOR_IN_RE.finditer(cur):
             if len(results) >= 16:
