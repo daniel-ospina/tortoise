@@ -3216,15 +3216,10 @@ def _allowed_cascade_predicates(registry: Any) -> tuple[set[str], set[str]]:
             continue
         if item.predicate in ("measuredBy", "hasTarget", "consideredIn", "selectedIn"):
             continue
-        if item.predicate in ("addresses", "partOf"):
-            structural_in.add(item.predicate)
-        elif item.predicate == "partOfSprint":
-            structural_out.add(item.predicate)
+        if item.predicate in ("addresses", "partOf", "partOfSprint"):
             structural_in.add(item.predicate)
         else:
             structural_out.add(item.predicate)
-    structural_out.add("partOfSprint")
-    structural_in.add("partOfSprint")
     # Declared relation-catalog predicates carrying the delivery-chain semantics
     # (a pack may declare them under another predicate spelling).
     if registry is not None:
@@ -7380,6 +7375,7 @@ def _work_hierarchy_predicates(
     """Return ``(structural_out, structural_in)`` consuming ``declared_hierarchy(registry)``."""
     structural_out, structural_in = _allowed_cascade_predicates(registry)
     structural_out.add("contains")
+    structural_out.add("partOfSprint")
     structural_in.add("partOfSprint")
     if group_by == "feature":
         structural_in.add("realises")

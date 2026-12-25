@@ -38,6 +38,7 @@ from tortoise.sense_making import (
     _parse_temporal_bound,
     _safe_registry,
     focus_bar_options,
+    goal_cascade_projection,
     work_cascade_projection,
 )
 
@@ -946,6 +947,23 @@ def test_r6_timeline_owner_owned_sprint_and_part_of_sprint_cascade_orientation(s
         assert [i["id"] for i in exp_sprint_legacy["items"]] == [card]
         exp_card_legacy = work_cascade_projection(sdk, parent_id=card)
         assert exp_card_legacy["items"] == []
+
+        # R7 P2: goal_cascade_projection must not traverse partOfSprint into sprints or unrelated cards
+        goal_id = sdk.create_entity("object", "Sprint Scope Goal", objectKind="core:goal")["node"]["id"]
+        addressed_issue = sdk.create_entity("object", "Goal Issue", objectKind="dev:issue")["node"]["id"]
+        unrelated_card = sdk.create_entity("object", "Unrelated Sprint Card", objectKind="pm:card")["node"]["id"]
+        sp_scope = sdk.create_entity(
+            "object",
+            "Scope Sprint",
+            objectKind="pm:sprint",
+            validFrom="2027-04-01",
+            validTo="2027-04-14",
+        )["node"]["id"]
+        sdk.link_entities("addresses", addressed_issue, goal_id, direction="->")
+        sdk.link_entities("partOfSprint", sp_scope, addressed_issue, operator=True)
+        sdk.link_entities("partOfSprint", sp_scope, unrelated_card, operator=True)
+        gc = goal_cascade_projection(sdk, goal_id, depth=3)
+        assert {n["id"] for n in gc["nodes"]} == {addressed_issue}
     finally:
         sdk.close()
 
