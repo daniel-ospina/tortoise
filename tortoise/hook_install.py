@@ -61,6 +61,7 @@ marker would destroy exactly the customizations this migration must protect).
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import json
 import math
@@ -605,6 +606,81 @@ class HookScriptSpec:
         return Path(self.name).with_suffix(".ps1").name
 
 
+#: The companion Grok Build CLI hook registration written alongside Cursor's
+#: flat ``~/.cursor/hooks.json`` (#17287).  Grok discovers ``*.json`` files in
+#: ``$GROK_HOME/hooks/`` directly and requires nested ``MatcherGroup`` entries.
+GROK_HOOKS_SUBDIR = "hooks"
+GROK_HOOK_FILENAME = "tortoise.json"
+#: Characters that cause Grok Build's command runner to invoke ``sh -c`` rather
+#: than executing the path directly (``xai-grok-hooks/src/runner/command.rs``).
+_GROK_SHELL_METACHARS = frozenset(" |&;><$")
+#: Numeric and nesting bounds matching Grok Build's pinned ``serde_json 1.0.149``
+#: parser (default recursion limit 128 decrements before descending, rejecting
+#: depth > 127; integer range covers signed ``i64`` through unsigned ``u64``
+#: with ``f64`` fallback).
+_GROK_I64_MIN = -(1 << 63)
+_GROK_U64_MAX = (1 << 64) - 1
+_GROK_JSON_MAX_DEPTH = 127
+#: macOS firmlinks skipped by upstream ``path_has_symlink_component``
+#: (``xai-grok-config/src/global_hook_sources.rs``).
+_GROK_SYSTEM_FIRMLINKS: frozenset[str] = frozenset({
+    "/tmp", "/var", "/etc", "/private/tmp", "/private/var", "/private/etc",
+})
+#: All 16 upstream Grok Build hook events and their aliases
+#: (``xai-grok-hooks/src/event.rs@2bdd1d6a``).  Unknown event keys are skipped
+#: before group deserialization in ``HooksMap::assemble``.
+_GROK_KNOWN_EVENT_KEYS: frozenset[str] = frozenset({
+    "SessionStart", "session_start", "sessionStart",
+    "UserPromptSubmit", "user_prompt_submit", "beforeSubmitPrompt",
+    "PreToolUse", "pre_tool_use", "preToolUse",
+    "beforeShellExecution", "beforeMCPExecution", "beforeReadFile",
+    "PostToolUse", "post_tool_use", "postToolUse",
+    "afterShellExecution", "afterMCPExecution", "afterFileEdit",
+    "afterAgentResponse", "afterAgentThought",
+    "PostToolUseFailure", "post_tool_use_failure", "postToolUseFailure",
+    "PermissionDenied", "permission_denied", "permissionDenied",
+    "Stop", "stop",
+    "StopFailure", "stop_failure", "stopFailure",
+    "StopCancelled", "stop_cancelled", "stopCancelled",
+    "Notification", "notification",
+    "SubagentStart", "subagent_start", "subagentStart",
+    "SubagentStop", "subagent_stop", "subagentStop",
+    "SubagentEnd", "subagent_end", "subagentEnd",
+    "PreCompact", "pre_compact", "preCompact",
+    "PostCompact", "post_compact", "postCompact",
+    "SessionEnd", "session_end", "sessionEnd",
+})
+
+
+@dataclass(frozen=True)
+class CompanionHookTarget:
+    """A secondary hook registration file that points at the primary scripts.
+
+    Used when a second harness shares the primary scripts on disk but requires
+    a different registration path and/or JSON schema (e.g. Grok Build CLI
+    reads ``$GROK_HOME/hooks/tortoise.json`` in nested ``MatcherGroup`` form
+    while Cursor requires flat entries in ``~/.cursor/hooks.json``, #17287).
+    """
+
+    root_env: str | None
+    root_home_default: str
+    registration_relpath: str
+    event_map: tuple[tuple[str, tuple[str, ...]], ...]
+
+    def event_aliases_for(self, primary_event: str) -> tuple[str, ...]:
+        for src, aliases in self.event_map:
+            if src == primary_event:
+                return aliases
+        return ()
+
+    def event_for(self, primary_event: str) -> str | None:
+        aliases = self.event_aliases_for(primary_event)
+        return aliases[0] if aliases else None
+
+    def registration_path(self, companion_root: Path) -> Path:
+        return companion_root / self.registration_relpath
+
+
 @dataclass(frozen=True)
 class HarnessLayout:
     """Everything harness-specific about a capture-hook install.
@@ -695,6 +771,9 @@ class HarnessLayout:
     #: ``<workspace>/.agents`` — see :func:`workspace_scope_root`. ``None`` (every
     #: other layout) means ``--dir`` IS the root.
     workspace_subdir: str | None = None
+    #: Optional secondary registration file targeting the same installed hook
+    #: scripts in a different harness's schema (e.g. Grok Build CLI, #17287).
+    companion: CompanionHookTarget | None = None
 
     def hooks_root(self, root: Path) -> Path:
         return root / self.hooks_dir
@@ -872,6 +951,17 @@ def _cursor_layout() -> HarnessLayout:
         # cannot parse). Declared explicitly so a flat-shaped harness that has
         # neither — Antigravity — does not inherit them.
         flat_entry_cursor_contract=True,
+        # #17287: Grok Build CLI rejects Cursor's flat hooks.json entries and
+        # discovers nested MatcherGroup files under $GROK_HOME/hooks/*.json.
+        companion=CompanionHookTarget(
+            root_env="GROK_HOME",
+            root_home_default=".grok",
+            registration_relpath=f"{GROK_HOOKS_SUBDIR}/{GROK_HOOK_FILENAME}",
+            event_map=(
+                ("sessionEnd", ("SessionEnd", "session_end", "sessionEnd")),
+                ("sessionStart", ("SessionStart", "session_start", "sessionStart")),
+            ),
+        ),
         scripts=(
             HookScriptSpec(
                 "tortoise-session-end.sh", "sessionEnd", None,
@@ -1693,6 +1783,9 @@ class Finding:
     #: Blocking findings mean "this install is stale and can be repaired";
     #: non-blocking findings are informational (e.g. installed ahead of source).
     blocking: bool = True
+    #: Structured provenance so callers distinguish primary settings findings
+    #: from companion registration findings without matching detail text.
+    source: Literal["primary", "companion"] = "primary"
 
     def line(self) -> str:
         icon = "❌" if self.blocking else "⚠️"
@@ -2762,10 +2855,556 @@ def _invokes_script(command: str, script_name: str,
     return False
 
 
+def grok_home(home: Path) -> Path:
+    """Resolve Grok Build CLI's config root: ``$GROK_HOME`` when non-empty, else ``<home>/.grok``.
+
+    Mirrors ``xai-dirs`` (``resolve_grok_home_from``): upstream uses a non-empty
+    ``GROK_HOME`` verbatim (no whitespace trimming, no ``~`` expansion, and no
+    relative anchoring against ``HOME``), so ambiguous values (including ``..``
+    parent traversals) are refused explicitly instead of writing to a directory
+    Grok Build never scans or creating missing parents that expose existing config.
+    """
+    raw = os.environ.get("GROK_HOME")
+    if raw is not None and raw != "":
+        if raw != raw.strip() or raw.startswith("~") or not Path(raw).is_absolute():
+            raise ValueError(
+                f"GROK_HOME={raw!r} is not an absolute path — Grok Build uses "
+                "$GROK_HOME verbatim without trimming whitespace, expanding '~', "
+                "or resolving relative paths against HOME; set an absolute "
+                "$GROK_HOME or unset it"
+            )
+        if ".." in Path(raw).parts:
+            raise ValueError(
+                f"GROK_HOME={raw!r} contains '..' parent traversal — set a "
+                "canonical absolute $GROK_HOME or unset it"
+            )
+        return Path(raw)
+    try:
+        home_p = Path(home).expanduser()
+    except RuntimeError as e:
+        raise ValueError(
+            f"cannot resolve an absolute Grok home from home {home!r} "
+            "— set an absolute HOME or $GROK_HOME"
+        ) from e
+    if not home_p.is_absolute():
+        raise ValueError(
+            f"cannot resolve an absolute Grok home from home {home!r} "
+            "— set an absolute HOME or $GROK_HOME"
+        )
+    # Py3.12 Path.resolve raises RuntimeError on a symlink loop, not OSError;
+    # keeping the raw path lets the symlink-component refusal handle it.
+    with contextlib.suppress(OSError, RuntimeError):
+        home_p = home_p.resolve(strict=True)
+    if ".." in home_p.parts:
+        raise ValueError(
+            f"cannot resolve an absolute Grok home from home {home!r} "
+            "— contains unresolved '..' parent traversal"
+        )
+    return home_p / ".grok"
+
+
+COMPANION_ROOTS_RELPATH = Path(".tortoise") / "grok-companion-roots.json"
+
+
+def _companion_root(
+    layout: HarnessLayout,
+    root: Path,
+    home: Path | None = None,
+) -> Path | None:
+    """Resolve ``layout.companion``'s root without leaking explicit ``--dir`` calls.
+
+    When ``home`` is supplied (home-scoped install/remove/status/upgrade),
+    delegates to :func:`grok_home` for ``GROK_HOME`` companions so both paths
+    share one strict resolver.  When ``home is None`` (explicit ``--dir`` or
+    root-only calls), never consults ambient ``$GROK_HOME`` — it only anchors
+    beside a default-named absolute ``root`` (e.g. ``<home>/.cursor`` →
+    ``<home>/.grok``), returning ``None`` otherwise.
+    """
+    companion = layout.companion
+    if companion is None:
+        return None
+    if home is not None:
+        if companion.root_env == "GROK_HOME":
+            return grok_home(home)
+        try:
+            base_home = Path(home).expanduser()
+        except RuntimeError as e:
+            raise ValueError(
+                f"cannot resolve companion root from home {home!r}"
+            ) from e
+        if not base_home.is_absolute():
+            return None
+        with contextlib.suppress(OSError, RuntimeError):
+            base_home = base_home.resolve(strict=True)
+        if ".." in base_home.parts:
+            raise ValueError(
+                f"cannot resolve companion root from home {home!r} "
+                "— contains unresolved '..' parent traversal"
+            )
+        return base_home / companion.root_home_default
+    if (
+        layout.root_home_default
+        and root.name == layout.root_home_default
+        and root.parent.is_absolute()
+    ):
+        base_home = root.parent
+        with contextlib.suppress(OSError, RuntimeError):
+            base_home = base_home.resolve(strict=True)
+        if ".." in base_home.parts:
+            raise ValueError(
+                f"cannot resolve companion root from {root!r} "
+                "— contains unresolved '..' parent traversal"
+            )
+        return base_home / companion.root_home_default
+    return None
+
+
+def _companion_path_state(
+    companion_root: Path,
+    comp_path: Path,
+) -> tuple[
+    Literal["absent", "present", "symlink", "non_dir_ancestor", "error"],
+    Path | str | None,
+]:
+    """Inspect ``companion_root`` and ``comp_path`` via explicit ``os.lstat``.
+
+    Distinguishes absence (``ENOENT``) from inspection errors (e.g. ``EACCES``)
+    so Python 3.14's ``Path.exists()``/``is_symlink()`` returning ``False`` on
+    permission errors can never silently skip an inaccessible companion root.
+    """
+    for candidate in (companion_root, comp_path):
+        cur = Path()
+        for part in candidate.parts:
+            cur = cur / part
+            try:
+                st = os.lstat(cur)
+            except OSError as e:
+                if e.errno == errno.ENOENT:
+                    break
+                if e.errno == errno.ENOTDIR:
+                    return "non_dir_ancestor", cur.parent
+                if e.errno == errno.ELOOP:
+                    return "symlink", cur
+                return "error", f"cannot inspect {cur} ({e.__class__.__name__}: {e})"
+            if stat.S_ISLNK(st.st_mode):
+                if str(cur) in _GROK_SYSTEM_FIRMLINKS:
+                    continue
+                return "symlink", cur
+            if cur != comp_path and not stat.S_ISDIR(st.st_mode):
+                return "non_dir_ancestor", cur
+    try:
+        final_st = os.lstat(comp_path)
+    except OSError as e:
+        if e.errno == errno.ENOENT:
+            return "absent", None
+        if e.errno == errno.ENOTDIR:
+            return "non_dir_ancestor", comp_path.parent
+        if e.errno == errno.ELOOP:
+            return "symlink", comp_path
+        return "error", f"cannot inspect {comp_path} ({e.__class__.__name__}: {e})"
+    if stat.S_ISLNK(final_st.st_mode):
+        return "symlink", comp_path
+    return "present", comp_path
+
+
+def _companion_symlink(companion_root: Path, reg_path: Path) -> Path | None:
+    """First non-firmlink symlink component on the path to ``companion_root`` or ``reg_path``.
+
+    Mirrors upstream ``xai-grok-config/src/global_hook_sources.rs``
+    (``path_has_symlink_component``), walking every existing component from
+    ``/`` downward and skipping only macOS system firmlinks.
+    """
+    state, detail = _companion_path_state(companion_root, reg_path)
+    if state == "symlink" and isinstance(detail, Path):
+        return detail
+    return None
+
+
+def _read_recorded_companion_roots(home: Path) -> tuple[list[Path], str | None]:
+    """Read previously recorded custom companion roots from ``home/.tortoise``.
+
+    Resolves ``home`` itself (so a symlinked ``$HOME`` works just as it does in
+    :func:`grok_home`), then walks ``.tortoise/grok-companion-roots.json`` via
+    ``os.lstat`` so symlinks and permission errors below ``home`` fail closed
+    rather than trusting an attacker-redirected ledger.
+    """
+    base = Path(home)
+    with contextlib.suppress(OSError, RuntimeError):
+        base = base.resolve(strict=True)
+    cur = base
+    for part in COMPANION_ROOTS_RELPATH.parts:
+        cur = cur / part
+        try:
+            st = os.lstat(cur)
+        except OSError as e:
+            if e.errno == errno.ENOENT:
+                return [], None
+            if e.errno == errno.ELOOP:
+                return [], f"{cur} is a symlink — refusing to trust companion root ledger"
+            return [], f"cannot inspect {cur} ({e.__class__.__name__}: {e})"
+        if stat.S_ISLNK(st.st_mode):
+            if str(cur) in _GROK_SYSTEM_FIRMLINKS:
+                continue
+            return [], f"{cur} is a symlink — refusing to trust companion root ledger"
+    ledger = base / COMPANION_ROOTS_RELPATH
+    try:
+        st = os.lstat(ledger)
+    except OSError as e:
+        if e.errno == errno.ENOENT:
+            return [], None
+        return [], f"cannot inspect {ledger} ({e.__class__.__name__}: {e})"
+    if not stat.S_ISREG(st.st_mode):
+        return [], f"{ledger} is not a regular file — refusing to trust companion root ledger"
+    try:
+        raw = json.loads(ledger.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError) as e:
+        return [], f"{ledger} could not be parsed ({e.__class__.__name__})"
+    if not isinstance(raw, dict):
+        return [], f"{ledger} top level is not a JSON object"
+    roots = raw.get("roots")
+    if not isinstance(roots, list):
+        return [], f'{ledger} "roots" is not a list'
+    out: list[Path] = []
+    for entry in roots:
+        if (
+            not isinstance(entry, str)
+            or not entry
+            or entry != entry.strip()
+            or entry.startswith("~")
+            or not Path(entry).is_absolute()
+            or ".." in Path(entry).parts
+        ):
+            return [], f"{ledger} contains an invalid companion root entry"
+        out.append(Path(entry))
+    return out, None
+
+
+def _same_dir_path(a: Path, b: Path) -> bool:
+    if a == b:
+        return True
+    try:
+        sa = os.stat(a)
+        sb = os.stat(b)
+    except OSError:
+        return False
+    return (sa.st_dev, sa.st_ino) == (sb.st_dev, sb.st_ino)
+
+
+def _record_companion_root(
+    home: Path,
+    companion_root: Path,
+    default_root: Path | None,
+) -> None:
+    """Best-effort record of a non-default companion root for future removals."""
+    if default_root is not None and _same_dir_path(companion_root, default_root):
+        return
+    existing, err = _read_recorded_companion_roots(home)
+    if err is not None:
+        return
+    want = str(companion_root)
+    existing_strs = [str(p) for p in existing]
+    if want in existing_strs:
+        return
+    ledger = Path(home) / COMPANION_ROOTS_RELPATH
+    try:
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps({"roots": [*existing_strs, want]}, indent=2) + "\n"
+        _atomic_write_text(ledger, payload, mode=0o644)
+    except OSError:
+        return
+
+
+def _prune_recorded_companion_roots(
+    home: Path,
+    companion: CompanionHookTarget,
+) -> None:
+    """Drop recorded custom roots whose companion file is gone; unlink ledger when empty."""
+    existing, err = _read_recorded_companion_roots(home)
+    if err is not None or not existing:
+        return
+    keep: list[str] = []
+    for root in existing:
+        state, _detail = _companion_path_state(root, companion.registration_path(root))
+        if state not in ("absent", "non_dir_ancestor"):
+            keep.append(str(root))
+    if len(keep) == len(existing):
+        return
+    ledger = Path(home) / COMPANION_ROOTS_RELPATH
+    try:
+        if not keep:
+            ledger.unlink(missing_ok=True)
+        else:
+            _atomic_write_text(ledger, json.dumps({"roots": keep}, indent=2) + "\n", mode=0o644)
+    except OSError:
+        return
+
+
+def _companion_spec_command(
+    layout: HarnessLayout,
+    spec: HookScriptSpec,
+    root: Path,
+) -> str:
+    """Command string for a Grok Build companion entry pointing at the primary script.
+
+    Mirrors ``xai-grok-hooks/src/runner/command.rs``: Grok executes commands
+    containing shell metacharacters (or leading ``~``) via ``sh -c`` and all
+    other commands directly via ``Command::new``.
+    """
+    script_str = str(layout.hooks_root(Path(root)) / spec.name)
+    if "$" in script_str:
+        raise ValueError(
+            f"cannot register Grok Build hook for {script_str!r}: Grok Build "
+            "expands '$' / $VAR / $$ sequences in hook commands before shell "
+            "quoting, so script paths containing '$' cannot be invoked safely"
+        )
+    if (any(ch in script_str for ch in _GROK_SHELL_METACHARS)
+            or script_str.startswith("~")):
+        base = shlex.quote(script_str)
+    else:
+        base = script_str
+    if spec.command_args:
+        return " ".join([base, *(shlex.quote(a) for a in spec.command_args)])
+    return base
+
+
+_SHELL_SPLIT_SEPS = frozenset(" \t\r\n|&;><()`")
+
+
+def _shell_split_fragments(text: str, *, _depth: int = 0) -> list[str]:
+    """Split a shell command string into unquoted/dequoted word fragments.
+
+    Handles single quotes, double quotes with POSIX escapes, adjacent mixed
+    quotes (such as ``shlex.quote``'s ``Bob'"'"'s Home``), unquoted backslash
+    escapes, redirects glued to commands (``END>/dev/null``), and one level of
+    nested shell strings (``sh -c '...'``) plus ``KEY=VALUE`` RHS extraction.
+    """
+    raw_frags: list[str] = []
+    buf: list[str] = []
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_single:
+            if ch == "'":
+                in_single = False
+            else:
+                buf.append(ch)
+            i += 1
+            continue
+        if in_double:
+            if ch == "\\":
+                if i + 1 < n and text[i + 1] in '$`"\\\n':
+                    if text[i + 1] != "\n":
+                        buf.append(text[i + 1])
+                    i += 2
+                    continue
+                buf.append(ch)
+                i += 1
+                continue
+            if ch == '"':
+                in_double = False
+            else:
+                buf.append(ch)
+            i += 1
+            continue
+        if ch == "\\":
+            if i + 1 < n:
+                if text[i + 1] != "\n":
+                    buf.append(text[i + 1])
+                i += 2
+                continue
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "'":
+            in_single = True
+            i += 1
+            continue
+        if ch == '"':
+            in_double = True
+            i += 1
+            continue
+        if ch in _SHELL_SPLIT_SEPS:
+            if buf:
+                raw_frags.append("".join(buf))
+                buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    if buf:
+        raw_frags.append("".join(buf))
+    out: list[str] = []
+    for frag in raw_frags:
+        out.append(frag)
+        if _depth < 1:
+            if "=" in frag:
+                rhs = frag.split("=", 1)[1]
+                if rhs:
+                    out.append(rhs)
+            if any(c in _SHELL_SPLIT_SEPS or c in "'\"\\" for c in frag):
+                out.extend(_shell_split_fragments(frag, _depth=_depth + 1))
+    return out
+
+
+def _fragment_matches_companion_script(
+    frag: str,
+    spec: HookScriptSpec,
+    layout: HarnessLayout,
+    target_parents: set[str],
+    target_parent_inode: tuple[int, int] | None,
+) -> bool:
+    """True when ``frag`` names our script by basename under our hooks directory."""
+    if os.path.basename(frag) != spec.name:
+        return False
+    if frag.startswith("/"):
+        raw_parent = os.path.dirname(frag)
+        if os.path.normpath(raw_parent) in target_parents:
+            return True
+        try:
+            st = os.stat(raw_parent)
+        except OSError:
+            st = None
+        if st is not None and target_parent_inode is not None and (
+            st.st_dev, st.st_ino
+        ) == target_parent_inode:
+            return True
+        try:
+            return str(Path(raw_parent).resolve()) in target_parents
+        except (OSError, ValueError, RuntimeError):
+            return False
+    if layout.root_home_default:
+        want_tail = os.path.normpath(
+            f"{layout.root_home_default}/{layout.hooks_dir}/{spec.name}"
+        )
+        for prefix in ("~/", "$HOME/", "${HOME}/"):
+            if frag.startswith(prefix):
+                return os.path.normpath(frag[len(prefix):]) == want_tail
+    if frag.startswith(("$", "~")):
+        return False
+    return os.path.normpath(frag) == os.path.normpath(spec.rel_command)
+
+
+def _classify_companion_handler_command(
+    command: object,
+    expected_command: str,
+    spec: HookScriptSpec,
+    layout: HarnessLayout,
+    root: Path,
+) -> Literal["exclusive", "ambiguous", "foreign"]:
+    """Classify a Grok companion handler command as exclusive, ambiguous, or foreign.
+
+    - ``"exclusive"``: exact ``expected_command``, or (when ``spec.command_args``
+      is empty) a bare/single-quoted/safe-double-quoted spelling of our script
+      path (``abs_str``, parent-resolved ``resolved_str`` without ``$``, or
+      ``spec.rel_command``) with no redirects, wrappers, expansions, or extra
+      arguments. Never resolves the script leaf itself, so an in-root symlink
+      ``tortoise-session-end.sh -> audit.sh`` cannot steal ownership of ``audit.sh``.
+    - ``"ambiguous"``: references our script path (including normalized aliases
+      such as ``./hooks/tortoise-session-end.sh`` and quoted redirects such as
+      ``shlex.quote(script) + ">/dev/null"``) inside a compound command, redirect,
+      arithmetic expansion, wrapper, or with extra arguments.
+    - ``"foreign"``: unrelated command (including workspace-owned
+      ``$CLAUDE_PROJECT_DIR/hooks/tortoise-session-end.sh`` and symlink targets
+      with a different basename such as ``audit.sh``) — leave untouched.
+    """
+    if not isinstance(command, str):
+        return "foreign"
+    if command == expected_command:
+        return "exclusive"
+    abs_path = layout.hooks_root(Path(root)) / spec.name
+    abs_str = str(abs_path)
+    try:
+        resolved_parent = abs_path.parent.resolve()
+        resolved_str = str(resolved_parent / spec.name)
+    except (OSError, ValueError, RuntimeError):
+        resolved_parent = abs_path.parent
+        resolved_str = abs_str
+    exact_targets: list[str] = [abs_str]
+    if resolved_str != abs_str and "$" not in resolved_str:
+        exact_targets.append(resolved_str)
+    if spec.rel_command not in exact_targets:
+        exact_targets.append(spec.rel_command)
+    if not spec.command_args:
+        for cand in exact_targets:
+            if (
+                not any(ch in cand for ch in _GROK_SHELL_METACHARS)
+                and not cand.startswith("~")
+                and command == cand
+            ):
+                return "exclusive"
+            if command == shlex.quote(cand):
+                return "exclusive"
+            if "'" not in cand and command == f"'{cand}'":
+                return "exclusive"
+            if not any(ch in cand for ch in '$`"\\') and command == f'"{cand}"':
+                return "exclusive"
+    boundary_l = r"(?<![A-Za-z0-9_./-])"
+    boundary_r = r"(?![A-Za-z0-9_./-])"
+    path_alts = [re.escape(abs_str)]
+    if resolved_str != abs_str:
+        path_alts.append(re.escape(resolved_str))
+    if layout.root_home_default:
+        home_tail = f"{layout.root_home_default}/{layout.hooks_dir}/{spec.name}"
+        path_alts.append(r"(?:~|\$HOME|\$\{HOME\})/" + re.escape(home_tail))
+    path_alts.append(re.escape(spec.rel_command))
+    pattern = re.compile(f"{boundary_l}(?:{'|'.join(path_alts)}){boundary_r}")
+    target_parents = {
+        os.path.normpath(str(abs_path.parent)),
+        os.path.normpath(str(resolved_parent)),
+    }
+    target_parent_inode: tuple[int, int] | None = None
+    try:
+        pst = os.stat(abs_path.parent)
+        target_parent_inode = (pst.st_dev, pst.st_ino)
+    except OSError:
+        target_parent_inode = None
+    for frag in _shell_split_fragments(command):
+        if _fragment_matches_companion_script(
+            frag, spec, layout, target_parents, target_parent_inode,
+        ) or pattern.search(frag):
+            return "ambiguous"
+    unescaped = re.sub(r"\\(.)", r"\1", command)
+    if pattern.search(command) or pattern.search(unescaped):
+        return "ambiguous"
+    return "foreign"
+
+
+def _companion_entry_handlers(
+    entry: object,
+    expected_command: str,
+    spec: HookScriptSpec,
+    layout: HarnessLayout,
+    root: Path,
+) -> tuple[list[dict], list[dict]]:
+    """Return ``(exclusive_handlers, ambiguous_handlers)`` in a Grok MatcherGroup."""
+    if not isinstance(entry, dict):
+        return [], []
+    children = entry.get("hooks")
+    if not isinstance(children, list):
+        return [], []
+    exclusive: list[dict] = []
+    ambiguous: list[dict] = []
+    for child in children:
+        if not isinstance(child, dict) or child.get("type") != "command":
+            continue
+        cls = _classify_companion_handler_command(
+            child.get("command"), expected_command, spec, layout, root,
+        )
+        if cls == "exclusive":
+            exclusive.append(child)
+        elif cls == "ambiguous":
+            ambiguous.append(child)
+    return exclusive, ambiguous
+
+
 def _entry_command_dicts(entry: object, script_name: str | None = None,
                          hooks_dir: str | None = None,
                          root: str | os.PathLike[str] | None = None,
                          *, flat: bool = False,
+                         exact_command: str | None = None,
                          ) -> list[dict]:
     """EVERY child command dict in ``entry`` that invokes our script.
 
@@ -2796,8 +3435,10 @@ def _entry_command_dicts(entry: object, script_name: str | None = None,
         command = item.get("command")
         if not isinstance(command, str):
             return False
-        return script_name is None or _invokes_script(
-            command, script_name, hooks_dir, root)
+        return script_name is None or (
+            (exact_command is not None and command == exact_command)
+            or _invokes_script(command, script_name, hooks_dir, root)
+        )
 
     if flat:
         # Cursor's schema accepts ``type`` omitted (defaults to "command") or
@@ -2807,8 +3448,10 @@ def _entry_command_dicts(entry: object, script_name: str | None = None,
         command = entry.get("command")
         if not isinstance(command, str):
             return []
-        if script_name is not None and not _invokes_script(
-                command, script_name, hooks_dir, root):
+        if script_name is not None and not (
+            (exact_command is not None and command == exact_command)
+            or _invokes_script(command, script_name, hooks_dir, root)
+        ):
             return []
         return [entry]
 
@@ -3231,10 +3874,10 @@ def _flat_structure_refusal(data: dict) -> str | None:
                     "file on an unknown step")
         if not isinstance(entries, list):
             return f'"{event}" entries are not a list'
-        for entry in entries:
+        for idx, entry in enumerate(entries):
             if not _flat_entry_is_harness_valid(entry):
-                return (f'a "{event}" entry is not a script object Cursor '
-                        f"can parse ({entry!r})")
+                return (f'a "{event}" entry at index {idx} is not a script object Cursor '
+                        "can parse")
     return None
 
 
@@ -3623,10 +4266,732 @@ def _probe_writable(path: Path) -> None:
     os.unlink(name)
 
 
+def _preflight_dir_probe(target: Path) -> str | None:
+    """Write-free check that ``target.parent`` can exist and be written to.
+
+    Walks up to the nearest existing ancestor; refuses if that ancestor is
+    not a directory (e.g. ``GROK_HOME=/dev/null``) or is not writable.
+    Safe to run during ``dry_run=True`` because it creates nothing.
+    """
+    d = target.parent
+    anc = d
+    while not anc.exists() and not anc.is_symlink() and anc != anc.parent:
+        anc = anc.parent
+    if not anc.is_dir():
+        return f"cannot write {d}: {anc} is not a directory"
+    probe = d if (d.exists() or d.is_symlink()) else anc
+    if not os.access(probe, os.W_OK):
+        return f"cannot write {d}: directory is not writable"
+    return None
+
+
+class _GrokJsonCompatError(Exception):
+    """Internal signal for JSON constructs rejected by Grok's ``serde_json`` parser."""
+
+
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+
+
+def _is_hex4(text: str, start: int) -> bool:
+    return (
+        start + 4 <= len(text)
+        and all(ch in _HEX_DIGITS for ch in text[start:start + 4])
+    )
+
+
+def _grok_raw_json_scan_refusal(text: str) -> str | None:
+    """Single-pass raw JSON scan catching defects lost after Python dict decoding.
+
+    Detects nesting beyond ``serde_json``'s default recursion limit and UTF-16
+    lone surrogates (including inside earlier duplicate-key values discarded by
+    ``json.loads``) without allocating a deep AST.
+    """
+    surrogate_err: str | None = None
+    in_string = False
+    escape = False
+    depth = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_string:
+            if escape:
+                escape = False
+                if ch == "u" and _is_hex4(text, i + 1):
+                    code = int(text[i + 1:i + 5], 16)
+                    if 0xD800 <= code <= 0xDBFF:
+                        if (
+                            text[i + 5:i + 7] == "\\u"
+                            and _is_hex4(text, i + 7)
+                            and 0xDC00 <= int(text[i + 7:i + 11], 16) <= 0xDFFF
+                        ):
+                            i += 11
+                            continue
+                        if surrogate_err is None:
+                            surrogate_err = (
+                                "contains an invalid UTF-16 lone surrogate string, "
+                                "which Grok Build rejects"
+                            )
+                        i += 5
+                        continue
+                    if 0xDC00 <= code <= 0xDFFF:
+                        if surrogate_err is None:
+                            surrogate_err = (
+                                "contains an invalid UTF-16 lone surrogate string, "
+                                "which Grok Build rejects"
+                            )
+                        i += 5
+                        continue
+                    i += 5
+                    continue
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_string = False
+            i += 1
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch in "{[":
+            depth += 1
+            if depth > _GROK_JSON_MAX_DEPTH:
+                return f"exceeds Grok Build JSON nesting limit ({_GROK_JSON_MAX_DEPTH})"
+        elif ch in "}]":
+            depth -= 1
+        i += 1
+    return surrogate_err
+
+
+def _load_grok_settings(
+    path: Path | None,
+) -> tuple[dict | None, str | None, str | None]:
+    """Load a Grok Build JSON hook file preserving ``serde_json 1.0.149`` rejections.
+
+    Returns ``(data, error, finding_kind)`` — never raises.  Unlike the generic
+    ``_load_settings``, validates raw tokens before duplicate keys collapse,
+    rejects non-finite floats and ``f64``-overflowing integers during decode,
+    and decodes integer ``-0`` as ``-0.0`` so ``timeout: -0`` fails integer
+    validation just as it does in Grok Build.
+    """
+    if path is None or not path.exists():
+        return {}, None, None
+    if not path.is_file():
+        return None, f"{path} is not a regular file — refusing to touch it", "unreadable-settings"
+    try:
+        raw = path.read_bytes()
+    except OSError as e:
+        return (
+            None,
+            f"{path} could not be read ({e.__class__.__name__}) — refusing to touch it",
+            "unreadable-settings",
+        )
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None, f"{path} is not valid UTF-8 — refusing to touch it", "unreadable-settings"
+
+    def _parse_constant(_c: str) -> float:
+        raise _GrokJsonCompatError(
+            "contains a non-finite JSON number (NaN/Infinity), which Grok Build rejects"
+        )
+
+    def _parse_float(s: str) -> float:
+        val = float(s)
+        if not math.isfinite(val):
+            raise _GrokJsonCompatError(
+                "contains a non-finite JSON number (NaN/Infinity), which Grok Build rejects"
+            )
+        return val
+
+    def _parse_int(s: str) -> int | float:
+        if s == "-0":
+            return -0.0
+        val = int(s)
+        if val < _GROK_I64_MIN or val > _GROK_U64_MAX:
+            try:
+                as_f = float(val)
+            except OverflowError as exc:
+                raise _GrokJsonCompatError(
+                    "contains an out-of-range JSON number, which Grok Build rejects"
+                ) from exc
+            if not math.isfinite(as_f):
+                raise _GrokJsonCompatError(
+                    "contains an out-of-range JSON number, which Grok Build rejects"
+                )
+        return val
+
+    raw_compat = _grok_raw_json_scan_refusal(text)
+    if raw_compat is not None and "nesting limit" in raw_compat:
+        return None, f"{path} {raw_compat}", "settings-unreadable-entry"
+    try:
+        data = json.loads(
+            text,
+            parse_int=_parse_int,
+            parse_float=_parse_float,
+            parse_constant=_parse_constant,
+        )
+    except _GrokJsonCompatError as e:
+        return None, f"{path} {e}", "settings-unreadable-entry"
+    except ValueError:
+        return None, f"{path} is not valid JSON — refusing to touch it", "unreadable-settings"
+    except MemoryError:
+        raise
+    except Exception as e:
+        return (
+            None,
+            f"{path} could not be parsed as JSON ({e.__class__.__name__}) — refusing to touch it",
+            "unreadable-settings",
+        )
+    if raw_compat is not None:
+        return None, f"{path} {raw_compat}", "settings-unreadable-entry"
+    if not isinstance(data, dict):
+        return None, f"{path} top level is not a JSON object — refusing to touch it", "unreadable-settings"
+    return data, None, None
+
+
+def _grok_json_compat_refusal(obj: object) -> str | None:
+    """Reject JSON values accepted by Python but rejected by Grok's ``serde_json`` parser.
+
+    Checks the entire document (including foreign top-level keys and unknown
+    events) for non-finite floats, out-of-range numbers that overflow ``f64``,
+    UTF-16 lone surrogates in keys or string values, and nesting beyond
+    ``serde_json``'s default recursion limit.
+    """
+    stack: list[tuple[object, int]] = [
+        (obj, 1 if isinstance(obj, (dict, list)) else 0),
+    ]
+    while stack:
+        cur, depth = stack.pop()
+        if isinstance(cur, dict):
+            if depth > _GROK_JSON_MAX_DEPTH:
+                return f"exceeds Grok Build JSON nesting limit ({_GROK_JSON_MAX_DEPTH})"
+            for k, v in cur.items():
+                if isinstance(k, str):
+                    try:
+                        k.encode("utf-8")
+                    except UnicodeEncodeError:
+                        return "contains an invalid UTF-16 lone surrogate string, which Grok Build rejects"
+                stack.append((v, depth + 1 if isinstance(v, (dict, list)) else depth))
+        elif isinstance(cur, list):
+            if depth > _GROK_JSON_MAX_DEPTH:
+                return f"exceeds Grok Build JSON nesting limit ({_GROK_JSON_MAX_DEPTH})"
+            for item in cur:
+                stack.append((item, depth + 1 if isinstance(item, (dict, list)) else depth))
+        elif isinstance(cur, str):
+            try:
+                cur.encode("utf-8")
+            except UnicodeEncodeError:
+                return "contains an invalid UTF-16 lone surrogate string, which Grok Build rejects"
+        elif isinstance(cur, float):
+            if not math.isfinite(cur):
+                return "contains a non-finite JSON number (NaN/Infinity), which Grok Build rejects"
+        elif isinstance(cur, int) and not isinstance(cur, bool):
+            if cur < _GROK_I64_MIN or cur > _GROK_U64_MAX:
+                try:
+                    as_float = float(cur)
+                except OverflowError:
+                    return "contains an out-of-range JSON number, which Grok Build rejects"
+                if not math.isfinite(as_float):
+                    return "contains an out-of-range JSON number, which Grok Build rejects"
+    return None
+
+
 # ── detection ───────────────────────────────────────────────────────────
 
 
+def _grok_matcher_group_refusal(data: dict) -> str | None:
+    """Validate Grok Build's nested ``MatcherGroup`` hook file schema.
+
+    Mirrors ``xai-grok-hooks/src/config.rs`` (``HooksMap::assemble`` with
+    ``GroupErrorPolicy::Fail`` and ``RawHandler`` serde deserialization):
+    whole-document ``serde_json`` incompatibilities are rejected before
+    filtering, explicit ``"hooks": null`` is rejected, unknown event names are
+    skipped before group deserialization, all ``RawHandler`` fields are
+    type-checked independently of ``type``, and ``timeout: 0`` is accepted as
+    the event default while negative, boolean, floating-point, and
+    ``u64``-overflowing values are refused.
+    """
+    compat_err = _grok_json_compat_refusal(data)
+    if compat_err is not None:
+        return compat_err
+    if "hooks" not in data:
+        return None
+    hooks = data["hooks"]
+    if not isinstance(hooks, dict):
+        return '"hooks" is not a JSON object'
+    for event, groups in hooks.items():
+        if event not in _GROK_KNOWN_EVENT_KEYS:
+            continue
+        if not isinstance(groups, list):
+            return f'"{event}" entries are not a list'
+        for g_idx, group in enumerate(groups):
+            if not isinstance(group, dict):
+                return f'a "{event}" matcher group at index {g_idx} is not a JSON object'
+            if "matcher" in group and group["matcher"] is not None and not isinstance(
+                group["matcher"], str
+            ):
+                return f'a "{event}" matcher must be a string or null'
+            handlers = group.get("hooks")
+            if not isinstance(handlers, list):
+                return (
+                    f'a "{event}" entry at index {g_idx} is missing the nested "hooks" list '
+                    "required by Grok Build"
+                )
+            for h_idx, handler in enumerate(handlers):
+                if not isinstance(handler, dict):
+                    return f'a "{event}" handler at index {g_idx}.{h_idx} is not a JSON object'
+                htype = handler.get("type")
+                if not isinstance(htype, str):
+                    return (
+                        f'a "{event}" handler at index {g_idx}.{h_idx} is missing '
+                        'string "type"'
+                    )
+                if "command" in handler and handler["command"] is not None and not isinstance(
+                    handler["command"], str
+                ):
+                    return f'a "{event}" handler "command" must be a string or null'
+                if "url" in handler and handler["url"] is not None and not isinstance(
+                    handler["url"], str
+                ):
+                    return f'a "{event}" handler "url" must be a string or null'
+                if "timeout" in handler and handler["timeout"] is not None:
+                    timeout = handler["timeout"]
+                    if (
+                        isinstance(timeout, bool)
+                        or not isinstance(timeout, int)
+                        or timeout < 0
+                        or timeout > _GROK_U64_MAX
+                    ):
+                        return f'a "{event}" handler "timeout" must be an unsigned 64-bit integer'
+                if "env" in handler and handler["env"] is not None:
+                    env = handler["env"]
+                    if not isinstance(env, dict) or not all(
+                        isinstance(k, str) and isinstance(v, str)
+                        for k, v in env.items()
+                    ):
+                        return f'a "{event}" handler "env" must map strings to strings'
+                if htype == "command":
+                    cmd = handler.get("command")
+                    if not isinstance(cmd, str) or not cmd.strip():
+                        return f'a "{event}" command handler needs a non-empty "command"'
+                elif htype == "http":
+                    url = handler.get("url")
+                    if not isinstance(url, str) or not url.strip():
+                        return f'a "{event}" http handler needs a non-empty "url"'
+                else:
+                    return f'a "{event}" handler has unknown type {htype!r}'
+    return None
+
+
+def _is_unconditional_grok_matcher(entry: object) -> bool:
+    """True when a Grok Build ``MatcherGroup`` matches unconditionally.
+
+    Mirrors ``xai-grok-hooks/src/matcher.rs``: absent, ``null``, ``""``, and
+    ``"*"`` compile to ``MatcherKind::All``.
+    """
+    if not isinstance(entry, dict):
+        return False
+    matcher = entry.get("matcher")
+    return matcher is None or matcher in ("", "*")
+
+
+def _merge_owned_companion_handler_configs(
+    handlers: list[dict],
+    expected_command: str,
+) -> tuple[dict | None, str | None]:
+    """Merge compatible config fields across owned companion handlers.
+
+    Returns ``(merged_handler, None)`` when all non-null handler fields agree
+    (unioning disjoint ``env`` keys), or ``(None, conflict_reason)`` when two
+    owned handlers carry incompatible values so callers refuse rather than
+    silently discarding user settings.
+    """
+    merged: dict = {"type": "command", "command": expected_command}
+    merged_env: dict[str, str] = {}
+    saw_env_dict = False
+    for handler in handlers:
+        for k, v in handler.items():
+            if k in ("type", "command") or v is None:
+                continue
+            if k == "env":
+                saw_env_dict = True
+                for ek, ev in v.items():
+                    if ek in merged_env and merged_env[ek] != ev:
+                        return (
+                            None,
+                            f'conflicting "env" value for {ek!r}',
+                        )
+                    merged_env[ek] = ev
+            else:
+                if k in merged and merged[k] != v:
+                    if k == "timeout":
+                        return (
+                            None,
+                            f'conflicting "timeout" values ({merged[k]!r} vs {v!r})',
+                        )
+                    return (
+                        None,
+                        f"conflicting {k!r} values",
+                    )
+                merged[k] = v
+    if merged_env:
+        merged["env"] = merged_env
+    elif saw_env_dict:
+        merged["env"] = {}
+    return merged, None
+
+
+def _companion_settings_findings(
+    layout: HarnessLayout,
+    root: Path,
+    companion_root: Path,
+) -> list[Finding]:
+    """Drift findings for ``layout.companion`` (e.g. ``$GROK_HOME/hooks/tortoise.json``)."""
+    companion = layout.companion
+    assert companion is not None
+    comp_path = companion.registration_path(companion_root)
+    findings: list[Finding] = []
+    state, detail = _companion_path_state(companion_root, comp_path)
+    if state == "symlink":
+        findings.append(Finding(
+            "symlinked-settings",
+            f"{detail} is a symlink — Grok Build rejects symlinked hook paths "
+            "and upgrade leaves symlinks untouched",
+            blocking=True,
+            source="companion",
+        ))
+        return findings
+    if state == "non_dir_ancestor":
+        findings.append(Finding(
+            "not-a-regular-file",
+            f"{comp_path} cannot exist: {detail} is not a directory — "
+            "point $GROK_HOME at a directory or unset it",
+            source="companion",
+        ))
+        return findings
+    if state == "error":
+        findings.append(Finding(
+            "unreadable-settings",
+            str(detail),
+            source="companion",
+        ))
+        return findings
+    if state == "present":
+        try:
+            st = os.lstat(comp_path)
+        except OSError as e:
+            findings.append(Finding(
+                "unreadable-settings",
+                f"cannot inspect {comp_path} ({e.__class__.__name__}: {e})",
+                source="companion",
+            ))
+            return findings
+        if not stat.S_ISREG(st.st_mode):
+            findings.append(Finding(
+                "not-a-regular-file",
+                f"{comp_path} exists and is not a regular file",
+                source="companion",
+            ))
+            return findings
+        if st.st_nlink > 1:
+            findings.append(Finding(
+                "settings-hardlinked",
+                f"{comp_path} has hard-link aliases (st_nlink={st.st_nlink}) — "
+                "Grok Build sandbox rejects hard-linked hook files; run "
+                "`tortoise hooks upgrade` to rewrite atomically",
+                source="companion",
+            ))
+    comp_data, comp_error, comp_err_kind = _load_grok_settings(comp_path)
+    if comp_error is not None:
+        findings.append(Finding(
+            comp_err_kind or "unreadable-settings",
+            comp_error,
+            source="companion",
+        ))
+        return findings
+    data = comp_data or {}
+    refusal = _grok_matcher_group_refusal(data)
+    if refusal is not None:
+        findings.append(Finding(
+            "settings-unreadable-entry",
+            f"{comp_path} {refusal}",
+            source="companion",
+        ))
+        return findings
+    comp_hooks = data.get("hooks") or {}
+    for spec in layout.scripts:
+        if (spec.optional_on_upgrade
+                and not (layout.hooks_root(root) / spec.name).exists()
+                and not (layout.hooks_root(root) / spec.name).is_symlink()):
+            continue
+        aliases = companion.event_aliases_for(spec.event)
+        if not aliases:
+            continue
+        canonical_event = aliases[0]
+        try:
+            expected_command = _companion_spec_command(layout, spec, root)
+        except ValueError as e:
+            findings.append(Finding(
+                "settings-unreadable-entry",
+                str(e),
+                script=spec.name,
+                event=canonical_event,
+                source="companion",
+            ))
+            continue
+        unconditional_ours: list[tuple[str, dict]] = []
+        restricted_ours: list[tuple[str, dict, str]] = []
+        ambiguous_ours: list[dict] = []
+        for ev_key in aliases:
+            entries = comp_hooks.get(ev_key)
+            if not isinstance(entries, list):
+                continue
+            for entry in entries:
+                matched, ambiguous = _companion_entry_handlers(
+                    entry, expected_command, spec, layout, root,
+                )
+                if ambiguous:
+                    ambiguous_ours.extend(ambiguous)
+                if not matched:
+                    continue
+                if _is_unconditional_grok_matcher(entry):
+                    for inner in matched:
+                        unconditional_ours.append((ev_key, inner))
+                else:
+                    matcher_val = str(entry.get("matcher"))
+                    for inner in matched:
+                        restricted_ours.append((ev_key, inner, matcher_val))
+        all_owned = [
+            *(inner for _, inner in unconditional_ours),
+            *(inner for _, inner, _ in restricted_ours),
+        ]
+        if ambiguous_ours:
+            findings.append(Finding(
+                "settings-unreadable-entry",
+                f"{canonical_event} in {comp_path} invokes {spec.name} inside "
+                "a compound or wrapped command — split it into separate "
+                "handlers so Tortoise can manage its registration safely",
+                script=spec.name,
+                event=canonical_event,
+                source="companion",
+            ))
+            continue
+        if len(all_owned) > 1:
+            _merged, conflict = _merge_owned_companion_handler_configs(
+                all_owned, expected_command,
+            )
+            if conflict is not None:
+                findings.append(Finding(
+                    "settings-unreadable-entry",
+                    f"{canonical_event} in {comp_path} has multiple entries for "
+                    f"{spec.name} with {conflict} — resolve the duplicate "
+                    "manually before upgrading",
+                    script=spec.name,
+                    event=canonical_event,
+                    source="companion",
+                ))
+                continue
+        if not unconditional_ours:
+            if restricted_ours:
+                ev_key, _inner, matcher_val = restricted_ours[0]
+                findings.append(Finding(
+                    "missing-hook-entry",
+                    f"{ev_key} in {comp_path} only invokes {spec.name} under "
+                    f"restrictive matcher {matcher_val!r} — Grok Build tests "
+                    f"matchers on {canonical_event} and may skip capture",
+                    script=spec.name, event=canonical_event, source="companion",
+                ))
+            else:
+                findings.append(Finding(
+                    "missing-hook-entry",
+                    f"no {canonical_event} hook entry in {comp_path} (expected "
+                    f'{{"hooks": [{{"type": "command", "command": {expected_command!r}}}]}})',
+                    script=spec.name, event=canonical_event, source="companion",
+                ))
+            continue
+        if len(all_owned) > 1:
+            findings.append(Finding(
+                "settings-duplicate-entry",
+                f"{canonical_event} in {comp_path} has {len(all_owned)} "
+                f"entries invoking {spec.name} across aliases/matchers — "
+                "Grok Build can execute duplicates when matchers differ; "
+                "run `tortoise hooks upgrade` to consolidate",
+                script=spec.name,
+                event=canonical_event,
+                source="companion",
+            ))
+        for ev_key, inner in unconditional_ours:
+            if inner.get("command") != expected_command:
+                findings.append(Finding(
+                    "settings-stale-command",
+                    f"{ev_key} entry for {spec.name} in {comp_path} runs "
+                    f"{inner.get('command')!r}; expected {expected_command!r}",
+                    script=spec.name, event=ev_key, source="companion",
+                ))
+    return findings
+
+
+def _merge_companion_settings(
+    layout: HarnessLayout,
+    data: dict,
+    actions: list[str],
+    root: Path,
+    comp_path: Path,
+    *,
+    skip_missing_specs: frozenset[str] = frozenset(),
+) -> bool:
+    """Merge nested MatcherGroup entries into ``layout.companion``'s document."""
+    companion = layout.companion
+    assert companion is not None
+    changed = False
+    hooks = data.get("hooks")
+    if not isinstance(hooks, dict):
+        hooks = {}
+        data["hooks"] = hooks
+    for spec in layout.scripts:
+        if spec.name in skip_missing_specs:
+            continue
+        aliases = companion.event_aliases_for(spec.event)
+        if not aliases:
+            continue
+        canonical_event = aliases[0]
+        expected_command = _companion_spec_command(layout, spec, root)
+        # Pass 1: collect and validate ALL owned handler configs before mutating.
+        all_owned: list[dict] = []
+        for ev_key in aliases:
+            entries = hooks.get(ev_key)
+            if not isinstance(entries, list):
+                continue
+            for entry in entries:
+                exclusive, ambiguous = _companion_entry_handlers(
+                    entry, expected_command, spec, layout, root,
+                )
+                if ambiguous:
+                    raise ValueError(
+                        f"{comp_path} invokes {spec.name} in {canonical_event} "
+                        "inside a compound or wrapped command — split it into "
+                        "separate handlers before running Tortoise"
+                    )
+                all_owned.extend(exclusive)
+        merged_handler: dict | None = None
+        if all_owned:
+            merged_handler, conflict = _merge_owned_companion_handler_configs(
+                all_owned, expected_command,
+            )
+            if conflict is not None:
+                raise ValueError(
+                    f"{comp_path} has multiple {canonical_event} entries for "
+                    f"{spec.name} with {conflict} — resolve manually"
+                )
+        # Pass 2: consolidate to one unconditional owned handler, preserving foreign siblings.
+        kept_unconditional: tuple[str, dict] | None = None
+        for ev_key in aliases:
+            entries = hooks.get(ev_key)
+            if not isinstance(entries, list):
+                continue
+            kept_entries: list = []
+            list_changed = False
+            for entry in entries:
+                matched, _ambiguous = _companion_entry_handlers(
+                    entry, expected_command, spec, layout, root,
+                )
+                if not matched:
+                    kept_entries.append(entry)
+                    continue
+                children = entry.get("hooks")
+                if _is_unconditional_grok_matcher(entry):
+                    if kept_unconditional is None:
+                        kept_unconditional = (ev_key, matched[0])
+                        if len(matched) > 1 and isinstance(children, list):
+                            extras = matched[1:]
+                            remaining = [
+                                child for child in children
+                                if not any(child is mine for mine in extras)
+                            ]
+                            kept_entries.append({**entry, "hooks": remaining})
+                            actions.append(
+                                f"settings: removed duplicate {ev_key} entry for "
+                                f"{spec.name} in {comp_path}"
+                            )
+                            list_changed = True
+                            changed = True
+                        else:
+                            kept_entries.append(entry)
+                        continue
+                    remaining = (
+                        [child for child in children if not any(child is mine for mine in matched)]
+                        if isinstance(children, list)
+                        else []
+                    )
+                    if remaining:
+                        kept_entries.append({**entry, "hooks": remaining})
+                    actions.append(
+                        f"settings: removed duplicate {ev_key} entry for "
+                        f"{spec.name} in {comp_path}"
+                    )
+                    list_changed = True
+                    changed = True
+                    continue
+                remaining = (
+                    [child for child in children if not any(child is mine for mine in matched)]
+                    if isinstance(children, list)
+                    else []
+                )
+                if remaining:
+                    kept_entries.append({**entry, "hooks": remaining})
+                actions.append(
+                    f"settings: removed {ev_key} entry for {spec.name} from "
+                    f"restrictive matcher {entry.get('matcher')!r} in {comp_path}"
+                )
+                list_changed = True
+                changed = True
+            if list_changed:
+                if kept_entries:
+                    hooks[ev_key] = kept_entries
+                else:
+                    hooks.pop(ev_key, None)
+        # Pass 3: write the merged handler configuration (preserving all compatible fields).
+        if kept_unconditional is None:
+            entries = hooks.get(canonical_event)
+            if not isinstance(entries, list):
+                entries = []
+                hooks[canonical_event] = entries
+            if merged_handler is not None:
+                promoted = merged_handler
+                actions.append(
+                    f"settings: promoted {canonical_event} entry for {spec.name} "
+                    f"to unconditional group in {comp_path}"
+                )
+            else:
+                promoted = {"type": "command", "command": expected_command}
+                actions.append(
+                    f"settings: added {canonical_event} entry for {spec.name} in {comp_path}"
+                )
+            entries.append({"hooks": [promoted]})
+            changed = True
+            continue
+        ev_key, inner = kept_unconditional
+        assert merged_handler is not None
+        if inner != merged_handler:
+            old_cmd = inner.get("command")
+            if old_cmd != expected_command:
+                actions.append(
+                    f"settings: repaired {ev_key} command for {spec.name} "
+                    f"in {comp_path} ({old_cmd!r} -> {expected_command!r})"
+                )
+            else:
+                actions.append(
+                    f"settings: preserved merged config for {ev_key} "
+                    f"{spec.name} in {comp_path}"
+                )
+            inner.clear()
+            inner.update(merged_handler)
+            changed = True
+    return changed
+
+
 def detect_install(root: str | os.PathLike[str], harness: str = "claude",
+                   *, home: Path | None = None,
                    ) -> list[Finding]:
     """Report drift between the shipped hooks and the install at ``root``.
 
@@ -3787,8 +5152,15 @@ def detect_install(root: str | os.PathLike[str], harness: str = "claude",
     data, error = _load_settings(settings_path, layout.hook_container)
     if error is not None:
         findings.append(Finding("unreadable-settings", error))
-        return findings
-    findings.extend(_settings_findings(layout, data or {}, root))
+    else:
+        findings.extend(_settings_findings(layout, data or {}, root))
+    try:
+        companion_root = _companion_root(layout, root, home)
+    except ValueError as e:
+        findings.append(Finding("unreadable-settings", str(e), source="companion"))
+        companion_root = None
+    if companion_root is not None:
+        findings.extend(_companion_settings_findings(layout, root, companion_root))
     return findings
 
 
@@ -4345,7 +5717,7 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
     layout = get_layout(harness)
     root = Path(root)
     result = UpgradeResult(harness=harness)
-    result.findings_before = detect_install(root, harness)
+    result.findings_before = detect_install(root, harness, home=home)
 
     # ── symlink guard: check every target before any write ──────────────
     artifacts = list(_layout_script_artifacts(layout))
@@ -4367,18 +5739,78 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
     if error is not None:
         result.refused = f"Refusing: {error}"
         return result
+    try:
+        companion_root = _companion_root(layout, root, home)
+    except ValueError as e:
+        result.refused = f"Refusing: {e}"
+        return result
+    comp_path = (
+        layout.companion.registration_path(companion_root)
+        if layout.companion is not None and companion_root is not None
+        else None
+    )
+    comp_data: dict | None = None
+    comp_hardlinked = False
+    if companion_root is not None and comp_path is not None:
+        comp_state, comp_detail = _companion_path_state(companion_root, comp_path)
+        if comp_state == "symlink":
+            result.refused = (
+                f"Refusing: {comp_detail} is a symlink — Grok Build rejects "
+                "symlinked hook paths (unlink it first, or point $GROK_HOME "
+                "at the real directory)"
+            )
+            return result
+        if comp_state == "non_dir_ancestor":
+            result.refused = (
+                f"Refusing: cannot write {comp_path.parent}: {comp_detail} "
+                "is not a directory"
+            )
+            return result
+        if comp_state == "error":
+            result.refused = f"Refusing: {comp_detail}"
+            return result
+        if comp_state == "present":
+            if comp_path.exists() and not comp_path.is_file():
+                result.refused = (
+                    f"Refusing: {comp_path} exists and is not a regular file — "
+                    "remove it manually, then re-run"
+                )
+                return result
+            comp_hardlinked = (
+                comp_path.is_file()
+                and not comp_path.is_symlink()
+                and comp_path.stat().st_nlink > 1
+            )
+        comp_data, comp_error, _comp_err_kind = _load_grok_settings(comp_path)
+        if comp_error is not None:
+            result.refused = f"Refusing: {comp_error}"
+            return result
+        grok_refusal = _grok_matcher_group_refusal(comp_data or {})
+        if grok_refusal is not None:
+            result.refused = (
+                f"Refusing: {comp_path} {grok_refusal} — fix it manually, "
+                "then re-run"
+            )
+            return result
     # A malformed event value (e.g. SessionEnd holding an object instead of a
     # list), or — for a flat (Cursor) layout — an entry the harness's own
     # validator would reject, must be refused, never silently replaced by an
     # empty list or merged alongside.  Appending a valid flat entry next to a
     # nested one still leaves a file Cursor rejects, so the repair path must
     # refuse it (the manual fix is to remove the bad entry) (#3819).
-    if any(f.kind in ("unreadable-settings", "settings-unreadable-entry")
-           for f in result.findings_before):
-        result.refused = (
-            "Refusing: the settings file has a malformed hooks entry — fix "
-            "it manually, then re-run"
-        )
+    bad_settings = [
+        f for f in result.findings_before
+        if f.kind in ("unreadable-settings", "settings-unreadable-entry")
+    ]
+    if bad_settings:
+        primary_bad = [f for f in bad_settings if f.source == "primary"]
+        if primary_bad:
+            result.refused = (
+                "Refusing: the settings file has a malformed hooks entry — fix "
+                "it manually, then re-run"
+            )
+        else:
+            result.refused = f"Refusing: {bad_settings[0].detail}"
         return result
     # A directory (or other non-regular file) at a script path must be refused
     # BEFORE the loop writes anything, so a crash cannot leave the install
@@ -4478,6 +5910,32 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
         )
     else:
         settings_changed = False  # scripts-only harness
+    comp_changed = False
+    if comp_path is not None and comp_data is not None:
+        try:
+            comp_changed = _merge_companion_settings(
+                layout, comp_data, result.actions, root, comp_path,
+                skip_missing_specs=frozenset(skip_missing_specs),
+            )
+        except ValueError as e:
+            result.refused = f"Refusing: {e}"
+            return result
+        if comp_hardlinked and not comp_changed:
+            result.actions.append(
+                f"settings: rewrote {comp_path} atomically to break hard-link alias"
+            )
+        comp_changed = comp_changed or comp_hardlinked
+
+    probe_targets = [item[1] for item in plan]
+    if settings_changed and settings_path is not None:
+        probe_targets.append(settings_path)
+    if comp_changed and comp_path is not None:
+        probe_targets.append(comp_path)
+    for target in probe_targets:
+        dir_err = _preflight_dir_probe(target)
+        if dir_err is not None:
+            result.refused = f"Refusing: {dir_err} — nothing was changed"
+            return result
 
     if dry_run:
         for _source, installed, expected, content_differs in plan:
@@ -4489,13 +5947,12 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
                 result.actions.append(f"would make {installed} executable")
         if settings_changed and settings_path is not None:
             result.actions.append(f"would merge settings into {settings_path}")
+        if comp_changed and comp_path is not None:
+            result.actions.append(f"would merge Grok Build hooks into {comp_path}")
         result.actions = [f"[dry-run] {a}" for a in result.actions]
         return result
 
     # ── writability pre-flight: abort ATOMICALLY before any real write ──
-    probe_targets = [item[1] for item in plan]
-    if settings_changed and settings_path is not None:
-        probe_targets.append(settings_path)
     for target in probe_targets:
         try:
             _probe_writable(target)
@@ -4540,6 +5997,14 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
             settings_path.parent.mkdir(parents=True, exist_ok=True)
             _atomic_write_text(settings_path, json.dumps(data, indent=2) + "\n")
             result.actions.append(f"wrote {settings_path}")
+        if comp_changed and comp_path is not None and comp_data is not None:
+            comp_path.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_write_text(
+                comp_path,
+                json.dumps(comp_data, indent=2, allow_nan=False) + "\n",
+                mode=0o644 if not comp_path.exists() else None,
+            )
+            result.actions.append(f"wrote {comp_path}")
     except OSError as e:
         result.refused = (
             f"Refusing: upgrade failed mid-write ({e.__class__.__name__}: "
@@ -4558,6 +6023,21 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
     # a checkout (#4110, #4314).
     if result.ok and not dry_run:
         record_hook_src_dir_for_install(harness, root=root, home=home)
+        if (
+            home is not None
+            and layout.companion is not None
+            and companion_root is not None
+            and comp_path is not None
+            and comp_path.is_file()
+        ):
+            default_home = Path(home).expanduser()
+            with contextlib.suppress(OSError, RuntimeError):
+                default_home = default_home.resolve(strict=True)
+            _record_companion_root(
+                home,
+                companion_root,
+                default_home / layout.companion.root_home_default,
+            )
 
-    result.findings_after = detect_install(root, harness)
+    result.findings_after = detect_install(root, harness, home=home)
     return result

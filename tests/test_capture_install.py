@@ -7162,7 +7162,7 @@ def test_every_capture_artifact_ships_in_the_wheel():
 # (`294aad4`) without updating this table, which is the pre-existing main red
 # tracked by #15876; they are corrected here because this PR touches the Pi seam
 # and this suite is selected for it.
-_EXPECTED_INSTALL_CONTRACT = {"claude": 15, "codex": 8, "cursor": 12,
+_EXPECTED_INSTALL_CONTRACT = {"claude": 15, "codex": 8, "cursor": 13,
                              # #15607: the Antigravity seam's FIRST generation —
                              # both of its scripts carry the same number (the
                              # pair is graded as one contract, like Cursor's).

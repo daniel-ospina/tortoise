@@ -7401,7 +7401,7 @@ def _cmd_inject(args) -> int:
                         if _hi.is_installed(ws_root, h_name):
                             root = ws_root
                             installed = True
-                    findings = _hi.detect_install(root, harness=h_name) if installed else []
+                    findings = _hi.detect_install(root, harness=h_name, home=home_dir) if installed else []
                 blocking = [
                     getattr(f, "kind", str(f))
                     for f in findings
@@ -8154,10 +8154,16 @@ def _cmd_install_hooks(args) -> int:
         scripts = " and ".join(f"~/.cursor/hooks/{s.name}"
                                for s in layout.scripts)
         events = "/".join(s.event for s in layout.scripts)
+        grok_reg = (
+            f" and their Grok Build matcher-group entries in "
+            f"$GROK_HOME/{layout.companion.registration_relpath} "
+            f"(default ~/.grok/{layout.companion.registration_relpath})"
+            if layout.companion is not None else ""
+        )
         print("cursor has no shell-hook read seam — nothing for --uninstall to "
               f"remove. The capture/injection seam is left in place: delete "
               f"{scripts} and their {events} entries in "
-              "~/.cursor/hooks.json to uninstall it.")
+              f"~/.cursor/hooks.json{grok_reg} to uninstall it.")
         return 0
     # `openclaw` (#2120) has no shell-hook read seam either: its per-turn
     # injection IS the native plugin, and the capture installer owns the whole
@@ -8642,8 +8648,9 @@ def _install_capture_seam(args, install_capture) -> int:
         # #3819 (owner ruling): the IDE-only limitation is DISCLOSED where the
         # user chooses Cursor — the install surface — not buried. Cursor's own
         # docs: "Cloud agents have no editor-lifetime session boundary."
-        from tortoise.capture_install import cursor_home
+        from tortoise.capture_install import cursor_home, grok_home
         cursor_root = cursor_home(_P.home())
+        grok_reg_path = grok_home(_P.home()) / "hooks" / "tortoise.json"
         # #2122: the same install registers Cursor's sessionStart injection
         # hook. Say WHAT was registered and on which event — the contract the
         # hook emits is `additional_context`; whether Cursor delivers it to the
@@ -8656,7 +8663,9 @@ def _install_capture_seam(args, install_capture) -> int:
                 "injects the cold-context digest as Cursor's "
                 "`additional_context` (sessionStart is Cursor's only context-"
                 "injection seam — its per-turn beforeSubmitPrompt event can "
-                "observe/block a prompt but cannot inject).")
+                "observe/block a prompt but cannot inject). Grok Build CLI "
+                f"matcher-group hooks are registered in {grok_reg_path} "
+                "pointing at the same installed scripts.")
         # #2122: BOTH hooks miss a HOSTED cloud-agent session — not just capture.
         # HOSTED per #11810: a Self-Hosted Machines worker fires project hooks (plus
         # team/enterprise-managed hooks on Enterprise), so the unscoped version of
@@ -9063,6 +9072,7 @@ def _cmd_record(args) -> int:
                     antigravity_workspace_root,
                     codex_home,
                     cursor_home,
+                    grok_home,
                     hermes_plugin_dir,
                     openclaw_home,
                     pi_home,
@@ -9084,8 +9094,13 @@ def _cmd_record(args) -> int:
                 resolver, hint = {
                     "codex": (lambda: codex_home(Path.home()) / "hooks.json",
                               "set $CODEX_HOME to relocate it"),
-                    "cursor": (lambda: cursor_home(Path.home()) / "hooks.json",
-                               "HOME is what relocates it"),
+                    "cursor": (
+                        lambda: (
+                            f"{cursor_home(Path.home()) / 'hooks.json'} / "
+                            f"{grok_home(Path.home()) / 'hooks' / 'tortoise.json'}"
+                        ),
+                        "HOME / $GROK_HOME relocate them",
+                    ),
                     "pi": (lambda: pi_home(Path.home()),
                            "HOME is what relocates it"),
                     # #15545 stage 2: the plugin DIRECTORY, not a hook file —
@@ -10863,7 +10878,7 @@ def _cmd_hooks(args) -> int:
             if layout is None:
                 findings = detect_artifact_install(root, args.harness)
             else:
-                findings = detect_install(root, args.harness)
+                findings = detect_install(root, args.harness, home=resolved_home)
         except MemoryError:
             raise  # resource exhaustion is not a refusal; the handler allocates
         except Exception as e:
@@ -19589,7 +19604,7 @@ def _cmd_doctor(args):
                         _layout, home if home is not None else Path("."))
                     if not is_installed(_root, _harness):
                         continue
-                    findings = detect_install(_root, _harness)
+                    findings = detect_install(_root, _harness, home=home)
                 else:
                     # No home to anchor an artifact install, so there is
                     # nothing to probe (step 6 already warned that home did not

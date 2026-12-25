@@ -571,6 +571,7 @@ Restart Grok Build (Cursor), open **Settings → Tools & MCP**, and click **Conn
 
 - **Password manager / secret store (required in separate-key mode):** save `TORTOISE_API_KEY` in your password manager (e.g. 1Password) or local secret store and launch Grok Build (Cursor) via `op run --env-file=<file> -- cursor` (where `<file>` maps `TORTOISE_API_KEY=op://<vault>/<item>/<field>`, or read it directly if you already have secret-store access). **Never write `TORTOISE_API_KEY` to `~/.zshrc` or `~/.bashrc`** when in separate-key mode.
 - **CLI credential file for optional local capture:** `tortoise init --api-key <key> --global` (`0600` permissions), leaving the OAuth MCP entry key-free.
+- **Optional local capture hooks:** `tortoise install cursor` installs the capture and session-start scripts once under `~/.cursor/hooks/` and registers them for both Grok Build Desktop (`~/.cursor/hooks.json`, flat format) and Grok Build CLI (`$GROK_HOME/hooks/tortoise.json`, default `~/.grok/hooks/tortoise.json`, nested matcher-group format).
 
 Restart Grok Build (Cursor) so it picks up the config.
 
