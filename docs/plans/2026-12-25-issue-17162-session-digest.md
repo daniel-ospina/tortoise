@@ -3,7 +3,7 @@
 
 # Bound the Session delivery lookup
 
-### Scope + Plan — #17162
+## Scope + Plan — #17162
 
 1. **Confirmed problem** — High confidence for this contributor. The [measured binding probe](https://github.com/daniel-ospina/tortoise/issues/17162#issuecomment-8064278071) filtered 50,808 rows for a dated miss. Reject the change if a precise digest can match solely by alias or if the exact probe still scans that tenant.
 2. **Alternatives considered** — Keep the existing alias test only when the requested digest equals the undated alias. Removing it outright breaks journal retries. A new index adds deployment work when the existing digest index already bounds exact matches.
