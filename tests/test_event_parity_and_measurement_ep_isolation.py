@@ -848,6 +848,18 @@ def test_sup_prefixed_id_source_grounding_and_corroborate_guard(sdk):
     source_grounding, _ = fetch_node_grounding(proj, "doc-1")
     assert source_grounding["distinct_neighbor_kinds"] >= 1
 
+    # A :Source created first must not win a url tie against an epistemic node.
+    shared_url = "https://docs.example.test/order-url"
+    sdk.register_source(shared_url, "document", title="Early source")
+    _graph_query(
+        proj.g,
+        "CREATE (e:Event {id:'ev-order-1', eventKind:'decision', status:'live', "
+        "name:'Ordered decision', url:$u, supersessionLockedIn:true})",
+        {"u": shared_url},
+    )
+    _order_grounding, order_locked = fetch_node_grounding(proj, shared_url)
+    assert order_locked is True
+
     # A superseded predecessor's recorded successor lineage cannot be rewritten.
     a = sdk.create_entity("object", "Corrob A", objectKind="core:goal")["node"]["id"]
     b = sdk.create_entity("object", "Corrob B", objectKind="core:goal")["node"]["id"]
