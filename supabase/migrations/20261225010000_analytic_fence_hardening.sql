@@ -1028,3 +1028,127 @@ REVOKE ALL ON FUNCTION public.complete_connector_snapshot_run(UUID, TEXT, UUID, 
     FROM public, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.complete_connector_snapshot_run(UUID, TEXT, UUID, INTEGER, JSONB)
     TO service_role;
+
+-- Allow a superseded-generation worker to mark its own matching running snapshot
+-- failed without touching public.connectors after a config_generation bump.
+CREATE OR REPLACE FUNCTION public.fail_connector_snapshot_run(
+    p_org_id TEXT,
+    p_connector_id UUID,
+    p_run_id UUID,
+    p_expected_config_generation INTEGER,
+    p_error TEXT DEFAULT ''
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_catalog
+AS $$
+DECLARE
+    v_actual_gen INTEGER;
+    v_run RECORD;
+    v_newer_committed BOOLEAN := false;
+BEGIN
+    IF p_expected_config_generation IS NULL THEN
+        RETURN jsonb_build_object(
+            'failed', false,
+            'reason', 'missing_config_generation'
+        );
+    END IF;
+
+    SELECT config_generation
+      INTO v_actual_gen
+      FROM public.connectors
+     WHERE id = p_connector_id
+       AND org_id = p_org_id
+       FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object(
+            'failed', false,
+            'reason', 'connector_not_found'
+        );
+    END IF;
+
+    SELECT run_id, period_start, period_end, config_generation, status
+      INTO v_run
+      FROM public.connector_snapshot_runs
+     WHERE run_id = p_run_id
+       AND org_id = p_org_id
+       AND connector_id = p_connector_id
+       FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object(
+            'failed', false,
+            'reason', 'run_not_found'
+        );
+    END IF;
+
+    IF v_run.config_generation IS DISTINCT FROM p_expected_config_generation THEN
+        RETURN jsonb_build_object(
+            'failed', false,
+            'reason', 'stale_config_generation',
+            'actual_config_generation', v_actual_gen
+        );
+    END IF;
+
+    IF v_run.status IS DISTINCT FROM 'running' THEN
+        RETURN jsonb_build_object(
+            'failed', false,
+            'reason', 'invalid_run_status',
+            'run_status', v_run.status,
+            'config_generation', v_actual_gen
+        );
+    END IF;
+
+    UPDATE public.connector_snapshot_runs
+       SET status = 'failed',
+           error_summary = COALESCE(p_error, ''),
+           completed_at = now()
+     WHERE run_id = p_run_id
+       AND org_id = p_org_id
+       AND connector_id = p_connector_id;
+
+    IF v_actual_gen IS DISTINCT FROM p_expected_config_generation THEN
+        RETURN jsonb_build_object(
+            'failed', true,
+            'connector_marked_error', false,
+            'stale_config_generation', true,
+            'reason', 'stale_config_generation',
+            'actual_config_generation', v_actual_gen,
+            'config_generation', v_actual_gen
+        );
+    END IF;
+
+    SELECT EXISTS (
+        SELECT 1
+          FROM public.connector_snapshot_runs r
+         WHERE r.org_id = p_org_id
+           AND r.connector_id = p_connector_id
+           AND r.config_generation = p_expected_config_generation
+           AND r.status = 'committed'
+           AND r.run_id <> p_run_id
+           AND r.period_start >= v_run.period_start
+    ) INTO v_newer_committed;
+
+    IF NOT v_newer_committed THEN
+        UPDATE public.connectors
+           SET sync_status = 'error',
+               last_error = COALESCE(p_error, ''),
+               updated_at = now()
+         WHERE id = p_connector_id
+           AND org_id = p_org_id
+           AND config_generation = p_expected_config_generation;
+    END IF;
+
+    RETURN jsonb_build_object(
+        'failed', true,
+        'connector_marked_error', NOT v_newer_committed
+    );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.fail_connector_snapshot_run(TEXT, UUID, UUID, INTEGER, TEXT)
+    FROM public, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.fail_connector_snapshot_run(TEXT, UUID, UUID, INTEGER, TEXT)
+    TO service_role;

@@ -2507,8 +2507,14 @@ class AnalyticFeedConnector:
                         if incoming_sr > 0
                         else (existing_sr if existing_sr > 0 else None)
                     )
+                    repair_reading = reading
+                    ex_obs_raw = existing.get("observedAt")
+                    ex_obs_dt = self._parse_iso_utc_opt(ex_obs_raw)
+                    inc_obs_dt = self._parse_iso_utc_opt(reading.observed_at)
+                    if ex_obs_dt is not None and (inc_obs_dt is None or ex_obs_dt > inc_obs_dt):
+                        repair_reading = replace(reading, observed_at=str(ex_obs_raw))
                     repaired = self._create_reading_event(
-                        reading=reading,
+                        reading=repair_reading,
                         snapshot_run_id=str(existing.get("snapshotRunId") or snapshot_run_id),
                         revision=existing_rev,
                         supersedes_event_id=sup_id if isinstance(sup_id, str) and sup_id else None,

@@ -235,41 +235,32 @@ def _rollback_uncommitted_journal_event(log: Any, event_id: Any) -> bool:
                         break
                 if match_idx is None:
                     return False
-                has_later_content = False
-                for later_idx in range(match_idx + 1, len(spans)):
-                    l_start, l_end, l_has_nl = spans[later_idx]
-                    if data[l_start : l_end - (1 if l_has_nl else 0)].strip():
-                        has_later_content = True
-                        break
                 start, end, has_nl = spans[match_idx]
-                if not has_later_content:
-                    f.truncate(start)
-                else:
-                    neutralized = json.dumps(
-                        {"type": "FencedWriteAborted", "aborted_event_id": target_id},
-                        ensure_ascii=False,
-                        separators=(",", ":"),
-                    ).encode("utf-8")
-                    nl_bytes = b"\n" if has_nl else b""
-                    body_budget = (end - start) - len(nl_bytes)
-                    def _write_all(buf: bytes) -> None:
-                        view = memoryview(buf)
-                        written = 0
-                        while written < len(view):
-                            n = f.write(view[written:])
-                            if not n:
-                                raise OSError("short write during journal rollback")
-                            written += n
-
-                    if len(neutralized) <= body_budget:
-                        f.seek(start)
-                        _write_all(neutralized + b" " * (body_budget - len(neutralized)) + nl_bytes)
+                nl_bytes = b"\n" if has_nl else b""
+                body_budget = (end - start) - len(nl_bytes)
+                neutralized = json.dumps(
+                    {"type": "FencedWriteAborted", "aborted_event_id": target_id},
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+                if len(neutralized) > body_budget:
+                    minimal = b'{"type":"FencedWriteAborted"}'
+                    if len(minimal) <= body_budget:
+                        neutralized = minimal
                     else:
-                        rest = data[end:]
-                        chunk = neutralized + nl_bytes + rest
-                        f.seek(start)
-                        _write_all(chunk)
-                        f.truncate(start + len(chunk))
+                        raise RuntimeError(f"journal_rollback_span_too_small:{target_id}")
+
+                def _write_all(buf: bytes) -> None:
+                    view = memoryview(buf)
+                    written = 0
+                    while written < len(view):
+                        n = f.write(view[written:])
+                        if not n:
+                            raise OSError("short write during journal rollback")
+                        written += n
+
+                f.seek(start)
+                _write_all(neutralized + b" " * (body_budget - len(neutralized)) + nl_bytes)
                 os.fsync(f.fileno())
                 for attr in ("_line_count", "_cached_seq"):
                     if hasattr(log, attr):
@@ -285,10 +276,7 @@ def _rollback_uncommitted_journal_event(log: Any, event_id: Any) -> bool:
             for idx in range(len(items) - 1, -1, -1):
                 item = items[idx]
                 if isinstance(item, Mapping) and str(item.get("event_id") or "") == target_id:
-                    if idx == len(items) - 1:
-                        del items[idx]
-                    else:
-                        items[idx] = {"type": "FencedWriteAborted", "aborted_event_id": target_id}
+                    items[idx] = {"type": "FencedWriteAborted", "aborted_event_id": target_id}
                     return True
     return False
 _CACHE_FOLD_OBSERVER: ContextVar[Callable[[dict], None] | None] = ContextVar(

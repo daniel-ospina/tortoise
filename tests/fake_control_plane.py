@@ -1379,12 +1379,6 @@ class FakeControlPlane:
                 if conn is None:
                     return {"failed": False, "reason": "connector_not_found"}
                 actual_gen = conn.get("config_generation")
-                if actual_gen is None or int(actual_gen) != int(expected_gen):
-                    return {
-                        "failed": False,
-                        "reason": "stale_config_generation",
-                        "actual_config_generation": actual_gen,
-                    }
                 run = next(
                     (
                         r for r in self.tables.get("connector_snapshot_runs", [])
@@ -1413,6 +1407,15 @@ class FakeControlPlane:
                 run["status"] = "failed"
                 run["error_summary"] = "" if error_msg is None else str(error_msg)
                 run["completed_at"] = now_iso
+                if actual_gen is None or int(actual_gen) != int(expected_gen):
+                    return {
+                        "failed": True,
+                        "connector_marked_error": False,
+                        "stale_config_generation": True,
+                        "reason": "stale_config_generation",
+                        "actual_config_generation": actual_gen,
+                        "config_generation": actual_gen,
+                    }
                 newer_committed = any(
                     r.get("org_id") == org_id
                     and str(r.get("connector_id")) == str(connector_id)

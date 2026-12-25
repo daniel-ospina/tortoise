@@ -15305,6 +15305,10 @@ _deferred_graph_cache_applies: contextvars.ContextVar[list | None] = contextvars
     "_deferred_graph_cache_applies", default=None
 )
 
+_analytic_cache_apply_fence: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "_analytic_cache_apply_fence", default=None
+)
+
 
 @contextlib.contextmanager
 def _write_outcome_scope(
@@ -80374,6 +80378,11 @@ class TortoiseSDK:
                         _ue_tags_snap = list(_raw_tags_prop or [])
                         _ue_post_id = post_write_id
                         _ue_landed_tuple = (label, _ue_match_prop, landed_key)
+                        _ue_fence_snap = (
+                            dict(_analytic_cache_apply_fence.get())
+                            if isinstance(_analytic_cache_apply_fence.get(), dict)
+                            else None
+                        )
 
                         def _apply_update_to_cache(
                             _lbl=_ue_target_label,
@@ -80391,16 +80400,106 @@ class TortoiseSDK:
                             _ts=_ue_tags_snap,
                             _pid=_ue_post_id,
                             _lt=_ue_landed_tuple,
+                            _uf=_ue_fence_snap,
                         ):
-                            _wres = proj.g.query(
-                                f"MATCH (n:{_lbl} {{{_mp}:$id}}) "
-                                + (_SOURCE_URL_WRITE if _bu and _ks else "")
-                                + "SET n += $props RETURN [k IN $keys | properties(n)[k]] AS vals"
-                                + (", n.id" if _bu else ""),
-                                params={"id": _tid, "props": _lp, "keys": _ks},
-                            )
-                            if not _wres.result_set:
-                                return {}
+                            if (
+                                isinstance(_uf, dict)
+                                and _lbl == "Event"
+                                and str(_tid) == str(_uf.get("event_id") or "")
+                            ):
+                                from .connectors.analytic_base import (
+                                    AnalyticFeedConnector,
+                                    _effective_event_source_revision,
+                                )
+                                from .live import _terminal_excluded
+
+                                with reading_event_lock_for(str(_tid)):
+                                    _f_mode = str(_uf.get("fencing_mode") or "strict_lt")
+                                    _f_rev = int(_uf.get("fencing_revision") or 0)
+                                    _ex_res = proj.g.ro_query(
+                                        f"MATCH (n:{_lbl} {{{_mp}:$id}}) RETURN properties(n) LIMIT 1",
+                                        params={"id": _tid},
+                                    )
+                                    _ex_props = (
+                                        _ex_res.result_set[0][0]
+                                        if _ex_res.result_set and _ex_res.result_set[0] and isinstance(_ex_res.result_set[0][0], dict)
+                                        else None
+                                    )
+                                    if _ex_props is not None:
+                                        _ex_eff = _effective_event_source_revision(_ex_props)
+                                        _ex_term = self._is_event_terminal_or_superseded(_ex_props)
+                                        if _f_mode == "strict_lt" and (_ex_eff >= _f_rev or _ex_term):
+                                            return self._get_entity(_pid)
+                                        if _f_mode == "retire_predecessor" and _ex_eff >= _f_rev:
+                                            return self._get_entity(_pid)
+                                        if _f_mode == "compensate_orphan" and (_ex_eff > _f_rev or _ex_term):
+                                            return self._get_entity(_pid)
+                                    _obs_keys_present = [
+                                        _ok
+                                        for _ok in ("observedAt", "lastVerifiedObservedAt", "retractedObservedAt")
+                                        if _ok in _lp
+                                    ]
+                                    _base_lp = {k: v for k, v in _lp.items() if k not in _obs_keys_present}
+                                    _obs_set_parts = []
+                                    _q_params: dict[str, Any] = {
+                                        "id": _tid,
+                                        "keys": _ks,
+                                        "__frev": _f_rev,
+                                    }
+                                    for _ok in _obs_keys_present:
+                                        _ov = _lp[_ok]
+                                        if _ov is None:
+                                            _base_lp[_ok] = None
+                                            continue
+                                        if _ex_props is not None:
+                                            _ex_dt = AnalyticFeedConnector._parse_iso_utc_opt(_ex_props.get(_ok))
+                                            _in_dt = AnalyticFeedConnector._parse_iso_utc_opt(_ov)
+                                            if _ex_dt is not None and (_in_dt is None or _ex_dt > _in_dt):
+                                                continue
+                                        _pk = f"__obs_{_ok}"
+                                        _q_params[_pk] = _ov
+                                        _obs_set_parts.append(
+                                            f"n.{_ok} = CASE WHEN n.{_ok} IS NULL OR ${_pk} > n.{_ok} THEN ${_pk} ELSE n.{_ok} END"
+                                        )
+                                    _eff_rev_expr = (
+                                        "CASE WHEN coalesce(n.lastVerifiedSourceRevision, 0) > coalesce(n.sourceRevision, 0) "
+                                        "THEN coalesce(n.lastVerifiedSourceRevision, 0) "
+                                        "ELSE coalesce(n.sourceRevision, 0) END"
+                                    )
+                                    _live_expr = _terminal_excluded("n.status")
+                                    if _f_mode == "strict_lt":
+                                        _guard_where = f"WHERE {_eff_rev_expr} < $__frev AND {_live_expr} AND coalesce(n.supersededBy, '') = '' "
+                                    elif _f_mode == "retire_predecessor":
+                                        _guard_where = f"WHERE {_eff_rev_expr} < $__frev "
+                                    else:
+                                        _guard_where = f"WHERE {_eff_rev_expr} <= $__frev AND {_live_expr} AND coalesce(n.supersededBy, '') = '' "
+                                    _set_clauses = []
+                                    if _base_lp:
+                                        _q_params["props"] = _base_lp
+                                        _set_clauses.append("n += $props")
+                                    _set_clauses.extend(_obs_set_parts)
+                                    _set_stmt = ("SET " + ", ".join(_set_clauses) + " ") if _set_clauses else ""
+                                    _wres = proj.g.query(
+                                        f"MATCH (n:{_lbl} {{{_mp}:$id}}) "
+                                        + _guard_where
+                                        + (_SOURCE_URL_WRITE if _bu and _ks else "")
+                                        + _set_stmt
+                                        + "RETURN [k IN $keys | properties(n)[k]] AS vals"
+                                        + (", n.id" if _bu else ""),
+                                        params=_q_params,
+                                    )
+                                    if not _wres.result_set:
+                                        return self._get_entity(_pid)
+                            else:
+                                _wres = proj.g.query(
+                                    f"MATCH (n:{_lbl} {{{_mp}:$id}}) "
+                                    + (_SOURCE_URL_WRITE if _bu and _ks else "")
+                                    + "SET n += $props RETURN [k IN $keys | properties(n)[k]] AS vals"
+                                    + (", n.id" if _bu else ""),
+                                    params={"id": _tid, "props": _lp, "keys": _ks},
+                                )
+                                if not _wres.result_set:
+                                    return {}
                             if ((isinstance(_kcid, str) and _kcid.strip())
                                     or (isinstance(_gcid, str) and _gcid.strip())):
                                 self._ensure_type_schemes_seeded()
@@ -82162,6 +82261,12 @@ class TortoiseSDK:
                                 emitted=_edge_ok,
                             )
 
+                _ce_fence_snap = (
+                    dict(_analytic_cache_apply_fence.get())
+                    if isinstance(_analytic_cache_apply_fence.get(), dict)
+                    else None
+                )
+
                 def _apply_create_to_cache(
                     _eid=eid,
                     _apply_fn=_apply_event_cache,
@@ -82173,9 +82278,34 @@ class TortoiseSDK:
                     _ek=eventKind,
                     _ao=about_object,
                     _al=tuple(about_links),
+                    _cf=_ce_fence_snap,
                 ):
                     with reading_event_lock_for(_eid):
-                        _applied_node = _apply_fn() if callable(_apply_fn) else None
+                        _skip_ce_apply = False
+                        if (
+                            isinstance(_cf, dict)
+                            and _cf.get("allow_same_id_repair")
+                            and _cf.get("event_id") in ("", _eid)
+                        ):
+                            _cf_rev = int(_cf.get("fencing_revision") or 0)
+                            _cf_res = proj.g.ro_query(
+                                "MATCH (e:Event {id:$id}) RETURN properties(e) LIMIT 1",
+                                params={"id": _eid},
+                            )
+                            if _cf_res.result_set and _cf_res.result_set[0] and isinstance(_cf_res.result_set[0][0], dict):
+                                from .connectors.analytic_base import (
+                                    _effective_event_source_revision,
+                                )
+
+                                _cf_ex = _cf_res.result_set[0][0]
+                                if (
+                                    _effective_event_source_revision(_cf_ex) > _cf_rev
+                                    or self._is_event_terminal_or_superseded(_cf_ex)
+                                ):
+                                    _skip_ce_apply = True
+                                    _applied_node = self._get_entity(_eid)
+                        if not _skip_ce_apply:
+                            _applied_node = _apply_fn() if callable(_apply_fn) else None
                         for _rel_or_link, _val in _aw:
                             if isinstance(_rel_or_link, dict):
                                 proj.wire_about_link(_eid, _rel_or_link, _val)
@@ -83849,36 +83979,151 @@ class TortoiseSDK:
             with contextlib.suppress(Exception):
                 cur.close()
 
+    @staticmethod
+    def _is_definitive_pg_rollback_error(exc: BaseException) -> bool:
+        """Return True only when Postgres reports a SQLSTATE proving rollback."""
+        seen: set[int] = set()
+        cur: BaseException | None = exc
+        while cur is not None and id(cur) not in seen:
+            seen.add(id(cur))
+            code = getattr(cur, "pgcode", None) or getattr(cur, "sqlstate", None)
+            if (
+                isinstance(code, str)
+                and len(code) == 5
+                and code != "40003"
+                and code[:2] in ("22", "23", "25", "40", "42", "44", "P0")
+            ):
+                return True
+            cur = cur.__cause__ or cur.__context__
+        return False
+
     def _reconcile_ambiguous_pg_commit(
         self,
         pg_org_id: str,
         pg_graph_id: str,
         entries: list[tuple[int | None, str, dict[str, Any]]],
+        *,
+        orig_exc: BaseException,
+        target_event_id: str | None = None,
+        expected_event_props: Mapping[str, Any] | None = None,
     ) -> str:
         from . import record_projection
+        from .connectors.analytic_base import AnalyticFeedConnector
+
+        def _norm_json_val(val: Any) -> Any:
+            if isinstance(val, tuple):
+                return [_norm_json_val(x) for x in val]
+            if isinstance(val, list):
+                return [_norm_json_val(x) for x in val]
+            if isinstance(val, dict):
+                return {str(k): _norm_json_val(v) for k, v in val.items()}
+            return val
 
         try:
             with self._scoped_pg_record(pg_org_id) as (_rconn, rcur):
                 for seq, _ev_id, ev_dict in entries:
+                    if not (isinstance(seq, int) and not isinstance(seq, bool)):
+                        continue
                     ev_type = str(ev_dict.get("type") or "")
                     ev_payload = record_projection.journal_payload(ev_dict)
-                    if isinstance(seq, int) and not isinstance(seq, bool):
-                        rcur.execute(
-                            "SELECT 1 FROM public.journal_event "
-                            "WHERE org_id = %s AND graph_id = %s AND seq = %s "
-                            "AND event_type = %s AND payload = %s::jsonb LIMIT 1",
-                            (pg_org_id, pg_graph_id, seq, ev_type, ev_payload),
-                        )
-                    else:
-                        rcur.execute(
-                            "SELECT 1 FROM public.journal_event "
-                            "WHERE org_id = %s AND graph_id = %s "
-                            "AND event_type = %s AND payload = %s::jsonb LIMIT 1",
-                            (pg_org_id, pg_graph_id, ev_type, ev_payload),
-                        )
+                    rcur.execute(
+                        "SELECT 1 FROM public.journal_event "
+                        "WHERE org_id = %s AND graph_id = %s AND seq = %s "
+                        "AND event_type = %s AND payload = %s::jsonb LIMIT 1",
+                        (pg_org_id, pg_graph_id, seq, ev_type, ev_payload),
+                    )
                     if rcur.fetchone() is not None:
                         return "committed"
-            return "uncommitted"
+                if target_event_id:
+                    rcur.execute(
+                        "SELECT event_status, started_at, ended_at, name, summary, captured_at, source_ref, source_file, props "
+                        "FROM public.event WHERE org_id = %s AND graph_id = %s AND node_key = %s LIMIT 1",
+                        (pg_org_id, pg_graph_id, str(target_event_id)),
+                    )
+                    row = rcur.fetchone()
+                    if row is not None:
+                        if isinstance(row, Mapping):
+                            row_event_status = row.get("event_status")
+                            started_at = row.get("started_at")
+                            ended_at = row.get("ended_at")
+                            row_name = row.get("name")
+                            row_summary = row.get("summary")
+                            captured_at = row.get("captured_at")
+                            source_ref = row.get("source_ref")
+                            source_file = row.get("source_file")
+                            row_props = row.get("props")
+                        else:
+                            (
+                                row_event_status,
+                                started_at,
+                                ended_at,
+                                row_name,
+                                row_summary,
+                                captured_at,
+                                source_ref,
+                                source_file,
+                                row_props,
+                            ) = row
+                        if isinstance(row_props, str):
+                            stored = _json.loads(row_props)
+                        elif isinstance(row_props, dict):
+                            stored = dict(row_props)
+                        else:
+                            stored = {}
+                        for _pk, _pv in (
+                            ("startedAt", started_at),
+                            ("endedAt", ended_at),
+                            ("eventStatus", row_event_status),
+                            ("name", row_name),
+                            ("summary", row_summary),
+                            ("capturedAt", captured_at),
+                            ("sourceRef", source_ref),
+                            ("sourceFile", source_file),
+                        ):
+                            if _pv is not None:
+                                stored.setdefault(_pk, _pv)
+                        checked_keys = 0
+                        all_match = True
+                        for k, expected_v in (expected_event_props or {}).items():
+                            if k.startswith("_") or k in ("aboutObject", "aboutLinks", "tags"):
+                                continue
+                            checked_keys += 1
+                            if k == "status":
+                                stored_st = stored.get("status") if stored.get("status") is not None else row_event_status
+                                if stored_st != expected_v and not is_terminal_status(
+                                    stored_st,
+                                    bool(stored.get("outdated")),
+                                    is_closed=stored.get("isClosed"),
+                                    stage_slot=stored.get("pipelineSlot"),
+                                ):
+                                    all_match = False
+                                    break
+                            elif k in ("sourceRevision", "lastVerifiedSourceRevision", "revision"):
+                                if isinstance(expected_v, int) and not isinstance(expected_v, bool):
+                                    sv = stored.get(k)
+                                    if not (isinstance(sv, int) and not isinstance(sv, bool) and sv >= expected_v):
+                                        all_match = False
+                                        break
+                                elif _norm_json_val(stored.get(k)) != _norm_json_val(expected_v):
+                                    all_match = False
+                                    break
+                            elif k in ("observedAt", "lastVerifiedObservedAt", "retractedObservedAt"):
+                                e_dt = AnalyticFeedConnector._parse_iso_utc_opt(expected_v)
+                                if e_dt is not None:
+                                    s_dt = AnalyticFeedConnector._parse_iso_utc_opt(stored.get(k))
+                                    if s_dt is None or s_dt < e_dt:
+                                        all_match = False
+                                        break
+                                elif _norm_json_val(stored.get(k)) != _norm_json_val(expected_v):
+                                    all_match = False
+                                    break
+                            else:
+                                if _norm_json_val(stored.get(k)) != _norm_json_val(expected_v):
+                                    all_match = False
+                                    break
+                        if checked_keys > 0 and all_match:
+                            return "committed"
+            return "uncommitted" if self._is_definitive_pg_rollback_error(orig_exc) else "uncertain"
         except Exception as _rec_exc:
             _logger.warning("ambiguous PG commit reconciliation failed: %s", _rec_exc)
             return "uncertain"
@@ -83931,6 +84176,7 @@ class TortoiseSDK:
         from . import live_write as _lw
         from . import record_writer as _rw
         from .connectors.analytic_base import (
+            AnalyticFeedConnector,
             StaleSourceRevisionError,
             _effective_event_source_revision,
         )
@@ -83997,6 +84243,13 @@ class TortoiseSDK:
                             kw_int = kw_ver if isinstance(kw_ver, int) and not isinstance(kw_ver, bool) else 0
                             if ex_ver > kw_int:
                                 kwargs["lastVerifiedSourceRevision"] = ex_ver
+                        for _obs_k in ("observedAt", "lastVerifiedObservedAt", "retractedObservedAt"):
+                            _best_raw = kwargs.get(_obs_k)
+                            _best_dt = AnalyticFeedConnector._parse_iso_utc_opt(_best_raw)
+                            _ex_raw = ev.get(_obs_k)
+                            _ex_dt = AnalyticFeedConnector._parse_iso_utc_opt(_ex_raw)
+                            if _ex_dt is not None and (_best_dt is None or _ex_dt > _best_dt):
+                                kwargs[_obs_k] = _ex_raw
                     continue
                 if (
                     not allow_same_id_repair
@@ -84060,10 +84313,16 @@ class TortoiseSDK:
                     deferred_applies: list = []
                     post_commit_hooks: list = []
                     commit_attempted = False
+                    res: dict = {}
                     try:
                         _verify_create(pg_conn=pg_tx_conn, pg_cur=pg_tx_cur, pg_org_id=pg_org_id, pg_graph_id=pg_graph_id)
                         strict_tok = _strict_durable_write_mode.set(True)
                         defer_tok = _deferred_graph_cache_applies.set(deferred_applies)
+                        fence_tok = _analytic_cache_apply_fence.set({
+                            "event_id": str(server_id or ""),
+                            "fencing_revision": fencing_revision,
+                            "allow_same_id_repair": allow_same_id_repair,
+                        })
                         obs_tok = _lw._JOURNAL_APPEND_OBSERVER.set(_track_append_create)
                         rb_obs_tok = _lw._JOURNAL_ROLLED_BACK_OBSERVER.set(_track_rb_create)
                         try:
@@ -84076,6 +84335,7 @@ class TortoiseSDK:
                         finally:
                             _lw._JOURNAL_ROLLED_BACK_OBSERVER.reset(rb_obs_tok)
                             _lw._JOURNAL_APPEND_OBSERVER.reset(obs_tok)
+                            _analytic_cache_apply_fence.reset(fence_tok)
                             _deferred_graph_cache_applies.reset(defer_tok)
                             _strict_durable_write_mode.reset(strict_tok)
                         if hasattr(pg_tx_conn, "commit"):
@@ -84089,21 +84349,44 @@ class TortoiseSDK:
                             self._rollback_journal_entries_strict(
                                 appended_journal_entries, orig_exc, already_rolled_back=already_rolled_back_c,
                             )
-                        elif appended_journal_entries:
+                            raise
+                        _target_ev_id = str(
+                            server_id or (res.get("id") or res.get("eventId") if isinstance(res, dict) else "") or ""
+                        )
+                        _expected_props = {
+                            k: v for k, v in kwargs.items()
+                            if not k.startswith("_") and k not in ("aboutObject", "aboutLinks", "tags")
+                        }
+                        if appended_journal_entries or (not allow_same_id_repair and _target_ev_id):
                             commit_state = self._reconcile_ambiguous_pg_commit(
-                                pg_org_id, pg_graph_id, appended_journal_entries,
+                                pg_org_id,
+                                pg_graph_id,
+                                appended_journal_entries,
+                                orig_exc=orig_exc,
+                                target_event_id=(None if allow_same_id_repair else (_target_ev_id or None)),
+                                expected_event_props=_expected_props,
                             )
-                            if commit_state == "uncommitted":
-                                self._rollback_journal_entries_strict(
-                                    appended_journal_entries, orig_exc, already_rolled_back=already_rolled_back_c,
-                                )
-                            else:
-                                _logger.warning(
-                                    "preserving journal entries after %s PG commit (%s)",
-                                    commit_state,
-                                    orig_exc,
-                                )
-                        raise
+                        else:
+                            commit_state = (
+                                "uncommitted" if self._is_definitive_pg_rollback_error(orig_exc) else "uncertain"
+                            )
+                        if commit_state == "committed":
+                            _logger.warning(
+                                "PG commit raised after durable commit (%s); running post-commit hooks and deferred cache apply",
+                                orig_exc,
+                            )
+                        elif commit_state == "uncommitted":
+                            self._rollback_journal_entries_strict(
+                                appended_journal_entries, orig_exc, already_rolled_back=already_rolled_back_c,
+                            )
+                            raise
+                        else:
+                            _logger.warning(
+                                "preserving journal entries after %s PG commit (%s)",
+                                commit_state,
+                                orig_exc,
+                            )
+                            raise
                     for _hook in post_commit_hooks:
                         try:
                             _hook()
@@ -84300,10 +84583,16 @@ class TortoiseSDK:
                     deferred_applies_u: list = []
                     post_commit_hooks_u: list = []
                     commit_attempted_u = False
+                    res: dict = {}
                     try:
                         _verify_update(pg_conn=pg_tx_conn, pg_cur=pg_tx_cur, pg_org_id=pg_org_id, pg_graph_id=pg_graph_id)
                         strict_tok = _strict_durable_write_mode.set(True)
                         defer_tok = _deferred_graph_cache_applies.set(deferred_applies_u)
+                        fence_tok = _analytic_cache_apply_fence.set({
+                            "event_id": str(id),
+                            "fencing_revision": fencing_revision,
+                            "fencing_mode": fencing_mode,
+                        })
                         obs_tok = _lw._JOURNAL_APPEND_OBSERVER.set(_track_append_update)
                         rb_obs_tok = _lw._JOURNAL_ROLLED_BACK_OBSERVER.set(_track_rb_update)
                         try:
@@ -84316,6 +84605,7 @@ class TortoiseSDK:
                         finally:
                             _lw._JOURNAL_ROLLED_BACK_OBSERVER.reset(rb_obs_tok)
                             _lw._JOURNAL_APPEND_OBSERVER.reset(obs_tok)
+                            _analytic_cache_apply_fence.reset(fence_tok)
                             _deferred_graph_cache_applies.reset(defer_tok)
                             _strict_durable_write_mode.reset(strict_tok)
                         if hasattr(pg_tx_conn, "commit"):
@@ -84329,21 +84619,36 @@ class TortoiseSDK:
                             self._rollback_journal_entries_strict(
                                 appended_journal_entries_u, orig_exc, already_rolled_back=already_rolled_back_u,
                             )
-                        elif appended_journal_entries_u:
-                            commit_state = self._reconcile_ambiguous_pg_commit(
-                                pg_org_id, pg_graph_id, appended_journal_entries_u,
+                            raise
+                        _expected_props_u = {
+                            k: v for k, v in effective_props.items()
+                            if not k.startswith("_") and k not in ("aboutObject", "aboutLinks", "tags")
+                        }
+                        commit_state = self._reconcile_ambiguous_pg_commit(
+                            pg_org_id,
+                            pg_graph_id,
+                            appended_journal_entries_u,
+                            orig_exc=orig_exc,
+                            target_event_id=str(id),
+                            expected_event_props=_expected_props_u,
+                        )
+                        if commit_state == "committed":
+                            _logger.warning(
+                                "PG commit raised after durable commit (%s); running post-commit hooks and deferred cache apply",
+                                orig_exc,
                             )
-                            if commit_state == "uncommitted":
-                                self._rollback_journal_entries_strict(
-                                    appended_journal_entries_u, orig_exc, already_rolled_back=already_rolled_back_u,
-                                )
-                            else:
-                                _logger.warning(
-                                    "preserving journal entries after %s PG commit (%s)",
-                                    commit_state,
-                                    orig_exc,
-                                )
-                        raise
+                        elif commit_state == "uncommitted":
+                            self._rollback_journal_entries_strict(
+                                appended_journal_entries_u, orig_exc, already_rolled_back=already_rolled_back_u,
+                            )
+                            raise
+                        else:
+                            _logger.warning(
+                                "preserving journal entries after %s PG commit (%s)",
+                                commit_state,
+                                orig_exc,
+                            )
+                            raise
                     for _hook in post_commit_hooks_u:
                         try:
                             _hook()

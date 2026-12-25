@@ -5426,13 +5426,37 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
     # replay_plan treats FencedWriteAborted as total NoRecordEffect.
     assert rp.replay_plan([{"type": "FencedWriteAborted", "aborted_event_id": "ev_2"}], org_id=ORG_A, graph_id="g_r8") is not None
 
-    # Tail rollback with U+2028 truncates in place and reuses position 5.
+    # Tail rollback writes fixed-size in-place FencedWriteAborted tombstone (never truncates) and preserves sidecar inode.
     assert log.append({"type": "IngestStarted", "event_id": "ev_5", "note": "tail\u2028line"}) == 5
+    size_before_tail_rb = j_path.stat().st_size
     lw._rollback_uncommitted_journal_event(log, "ev_5")
-    assert len(log.read_all()) == 4
+    assert j_path.stat().st_size == size_before_tail_rb
+    tail_recs = log.read_all()
+    assert len(tail_recs) == 5
+    assert tail_recs[4] == {"type": "FencedWriteAborted", "aborted_event_id": "ev_5"}
     assert "tail\u2028line" not in j_path.read_text(encoding="utf-8")
     assert sidecar.stat().st_ino == sidecar_ino
-    assert log.append({"type": "IngestStarted", "event_id": "ev_6", "run_id": "r6"}) == 5
+    assert log.append({"type": "IngestStarted", "event_id": "ev_6", "run_id": "r6"}) == 6
+
+    # Unlocked EOF peer append racing during rollback survives untouched and invalidates _position_memo.
+    import os as _os
+    peer_line = b'{"type":"IngestStarted","event_id":"peer_eof","run_id":"p_eof"}\n'
+    real_fsync = _os.fsync
+    peer_injected = {"done": False}
+
+    def _inject_peer_eof(fd: int) -> None:
+        if not peer_injected["done"]:
+            peer_injected["done"] = True
+            with open(j_path, "ab") as pf:
+                pf.write(peer_line)
+        return real_fsync(fd)
+
+    with mock.patch.object(_os, "fsync", side_effect=_inject_peer_eof):
+        lw._rollback_uncommitted_journal_event(log, "ev_6")
+    assert log._position_memo is None
+    after_peer_ids = [r.get("event_id") for r in log.read_all()]
+    assert "peer_eof" in after_peer_ids
+    assert "ev_6" not in after_peer_ids
 
     # Concurrent append + rollback on real EventLog shares _append_lock: zero lost appends, exact ordinal mapping.
     c_path = tmp_path / "r8_concurrent.jsonl"
@@ -5504,6 +5528,11 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
     orig_scope_conn = rp.scope_connection
     fail_next_commit: dict[str, str | bool] = {"fail": False, "mode": "fail"}
 
+    class _FakePgRollbackError(RuntimeError):
+        def __init__(self, msg: str, pgcode: str = "40001") -> None:
+            super().__init__(msg)
+            self.pgcode = pgcode
+
     class _FlakyCommitConn:
         def __init__(self, inner):
             self._inner = inner
@@ -5521,7 +5550,9 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                     raise RuntimeError("lost_ack_after_commit")
                 if mode == "uncertain":
                     raise RuntimeError("lost_ack_uncertain")
-                raise RuntimeError("simulated_commit_failure_r8")
+                if mode == "generic_fail":
+                    raise RuntimeError("generic_commit_error_r10")
+                raise _FakePgRollbackError("simulated_commit_failure_r8", pgcode="40001")
             return self._inner.commit()
 
         def rollback(self):
@@ -5809,10 +5840,12 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
             assert len(applied_calls) > before_a
             assert len(byte_calls) > before_b
 
-            # Commit-failure rollback on _fenced_update_event: FalkorDB does NOT get lastVerifiedSourceRevision=10; retry succeeds.
+            # Commit-failure rollback on _fenced_update_event (SQLSTATE 40001): neutralizes journal line, skips hooks/cache.
             before_ua, before_ub = len(applied_calls), len(byte_calls)
+            j_before_upd_rb = (events_dir / "events.jsonl").read_text(encoding="utf-8")
             fail_next_commit["fail"] = True
-            with pytest.raises(RuntimeError, match="simulated_commit_failure_r8"):
+            fail_next_commit["mode"] = "fail"
+            with pytest.raises(_FakePgRollbackError, match="simulated_commit_failure_r8"):
                 sdk._fenced_update_event(
                     cf_id,
                     fencing_coordinate=r_cf.snapshot_key.coordinate(),
@@ -5822,8 +5855,60 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                     lastVerifiedObservedAt="2026-12-20T16:00:00Z",
                 )
             assert feed._event_props_by_id(cf_id).get("lastVerifiedSourceRevision") is None
+            j_after_upd_rb = (events_dir / "events.jsonl").read_text(encoding="utf-8")
+            assert j_after_upd_rb.count("FencedWriteAborted") > j_before_upd_rb.count("FencedWriteAborted")
             assert len(applied_calls) == before_ua
             assert len(byte_calls) == before_ub
+
+            # Generic RuntimeError with 0 PG rows treats commit as uncertain (preserves journal, skips hooks/cache, re-raises).
+            r_gen = _make_reading(
+                conn["id"], metric_key="m_r10_gen", indicator_slug="m_r10_gen",
+                value_props=quantity_props(4, unit="people", quantity_exponent=0),
+                payload_hash="hgen-1", logical_source_key="synthetic_feed:r8_sdk",
+            )
+            gen_id = r_gen.snapshot_key.event_id(1)
+            fail_next_commit["fail"] = True
+            fail_next_commit["mode"] = "generic_fail"
+            with pytest.raises(RuntimeError, match="generic_commit_error_r10"):
+                sdk._fenced_create_event(
+                    "gen fail create",
+                    "measurement",
+                    _server_id=gen_id,
+                    aboutObject=ret_ind,
+                    fencing_coordinate=r_gen.snapshot_key.coordinate(),
+                    fencing_revision=1,
+                    snapshotCoordinate=r_gen.snapshot_key.coordinate(),
+                    sourceRevision=1,
+                    snapshotRunId="gen|sr=1",
+                    payloadHash="hgen-1",
+                    quantityMinor=4,
+                    quantityExponent=0,
+                    unit="people",
+                )
+            assert gen_id in (events_dir / "events.jsonl").read_text(encoding="utf-8")
+            assert feed._event_props_by_id(gen_id) is None
+            assert len(applied_calls) == before_ua
+            assert len(byte_calls) == before_ub
+
+            # Generic RuntimeError on update with 0 matching PG changes treats commit as uncertain (preserves journal).
+            j_before_gen_u = (events_dir / "events.jsonl").read_text(encoding="utf-8")
+            fail_next_commit["fail"] = True
+            fail_next_commit["mode"] = "generic_fail"
+            with pytest.raises(RuntimeError, match="generic_commit_error_r10"):
+                sdk._fenced_update_event(
+                    cf_id,
+                    fencing_coordinate=r_cf.snapshot_key.coordinate(),
+                    fencing_revision=10,
+                    fencing_mode="strict_lt",
+                    lastVerifiedSourceRevision=10,
+                    lastVerifiedObservedAt="2026-12-20T16:00:00Z",
+                )
+            j_after_gen_u = (events_dir / "events.jsonl").read_text(encoding="utf-8")
+            assert j_after_gen_u.count("FencedWriteAborted") == j_before_gen_u.count("FencedWriteAborted")
+            assert feed._event_props_by_id(cf_id).get("lastVerifiedSourceRevision") is None
+            assert len(applied_calls) == before_ua
+            assert len(byte_calls) == before_ub
+
             sdk._fenced_update_event(
                 cf_id,
                 fencing_coordinate=r_cf.snapshot_key.coordinate(),
@@ -5868,32 +5953,123 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                     unit="people",
                 )
 
-            # P1 #2a: Ambiguous commit where PG ACTUALLY committed (lost ack) PRESERVES journal entry.
+            # P1 #2a: Ambiguous commit where PG ACTUALLY committed (lost ack) confirms commit,
+            # does NOT raise, preserves journal, runs hooks & deferred cache apply ONCE, and returns res.
             r_ack = _make_reading(
                 conn["id"], metric_key="m_r9_ack", indicator_slug="m_r9_ack",
                 value_props=quantity_props(2, unit="people", quantity_exponent=0),
                 payload_hash="hack-1", logical_source_key="synthetic_feed:r8_sdk",
             )
             ack_id = r_ack.snapshot_key.event_id(1)
+            ack_a, ack_b = len(applied_calls), len(byte_calls)
             fail_next_commit["fail"] = True
             fail_next_commit["mode"] = "lost_ack"
-            with pytest.raises(RuntimeError, match="lost_ack_after_commit"):
-                sdk._fenced_create_event(
-                    "ack lost",
+            ack_res = sdk._fenced_create_event(
+                "ack lost",
+                "measurement",
+                _server_id=ack_id,
+                aboutObject=ret_ind,
+                fencing_coordinate=r_ack.snapshot_key.coordinate(),
+                fencing_revision=1,
+                snapshotCoordinate=r_ack.snapshot_key.coordinate(),
+                sourceRevision=1,
+                snapshotRunId="ack|sr=1",
+                payloadHash="hack-1",
+                quantityMinor=2,
+                quantityExponent=0,
+                unit="people",
+            )
+            assert ack_res.get("id") == ack_id
+            assert ack_id in (events_dir / "events.jsonl").read_text(encoding="utf-8")
+            assert feed._event_props_by_id(ack_id) is not None
+            assert len(applied_calls) == ack_a + 2
+            assert len(byte_calls) == ack_b + 2
+
+            # lost_ack on _fenced_update_event (seq != None) also confirms, runs hooks/cache once, returns res.
+            ack_ua, ack_ub = len(applied_calls), len(byte_calls)
+            fail_next_commit["fail"] = True
+            fail_next_commit["mode"] = "lost_ack"
+            ack_upd_res = sdk._fenced_update_event(
+                ack_id,
+                fencing_coordinate=r_ack.snapshot_key.coordinate(),
+                fencing_revision=2,
+                fencing_mode="strict_lt",
+                lastVerifiedSourceRevision=2,
+                lastVerifiedObservedAt="2026-12-20T17:00:00Z",
+            )
+            assert ack_upd_res.get("lastVerifiedSourceRevision") == 2
+            assert feed._event_props_by_id(ack_id).get("lastVerifiedSourceRevision") == 2
+            assert len(applied_calls) == ack_ua + 1
+            assert len(byte_calls) == ack_ub + 1
+
+            # seq = None lost_ack on BOTH create and update confirms via public.event prop match.
+            orig_reconcile = sdk._reconcile_ambiguous_pg_commit
+
+            def _null_seq_reconcile(oid, gid, entries, **kw):
+                return orig_reconcile(oid, gid, [(None, eid, ev) for _, eid, ev in entries], **kw)
+
+            r_ack_n = _make_reading(
+                conn["id"], metric_key="m_r10_ack_null", indicator_slug="m_r10_ack_null",
+                value_props=quantity_props(5, unit="people", quantity_exponent=0),
+                payload_hash="hack-null", logical_source_key="synthetic_feed:r8_sdk",
+            )
+            ack_null_id = r_ack_n.snapshot_key.event_id(1)
+            with mock.patch.object(sdk, "_reconcile_ambiguous_pg_commit", side_effect=_null_seq_reconcile):
+                n_a, n_b = len(applied_calls), len(byte_calls)
+                fail_next_commit["fail"] = True
+                fail_next_commit["mode"] = "lost_ack"
+                null_c_res = sdk._fenced_create_event(
+                    "ack lost null seq",
                     "measurement",
-                    _server_id=ack_id,
+                    _server_id=ack_null_id,
                     aboutObject=ret_ind,
-                    fencing_coordinate=r_ack.snapshot_key.coordinate(),
+                    fencing_coordinate=r_ack_n.snapshot_key.coordinate(),
                     fencing_revision=1,
-                    snapshotCoordinate=r_ack.snapshot_key.coordinate(),
+                    snapshotCoordinate=r_ack_n.snapshot_key.coordinate(),
                     sourceRevision=1,
-                    snapshotRunId="ack|sr=1",
-                    payloadHash="hack-1",
-                    quantityMinor=2,
+                    snapshotRunId="ackn|sr=1",
+                    payloadHash="hack-null",
+                    startedAt="2026-12-20T00:00:00Z",
+                    quantityMinor=5,
                     quantityExponent=0,
                     unit="people",
                 )
-            assert ack_id in (events_dir / "events.jsonl").read_text(encoding="utf-8")
+                assert null_c_res.get("id") == ack_null_id
+                assert feed._event_props_by_id(ack_null_id) is not None
+                assert len(applied_calls) == n_a + 2 and len(byte_calls) == n_b + 2
+
+                nu_a, nu_b = len(applied_calls), len(byte_calls)
+                fail_next_commit["fail"] = True
+                fail_next_commit["mode"] = "lost_ack"
+                null_u_res = sdk._fenced_update_event(
+                    ack_null_id,
+                    fencing_coordinate=r_ack_n.snapshot_key.coordinate(),
+                    fencing_revision=3,
+                    fencing_mode="strict_lt",
+                    lastVerifiedSourceRevision=3,
+                    lastVerifiedObservedAt="2026-12-20T18:00:00Z",
+                )
+                assert null_u_res.get("lastVerifiedSourceRevision") == 3
+                assert feed._event_props_by_id(ack_null_id).get("lastVerifiedSourceRevision") == 3
+                assert len(applied_calls) == nu_a + 1 and len(byte_calls) == nu_b + 1
+
+            # Verify seq=None reconciliation rejects mismatched props (never falsely reports committed).
+            assert orig_reconcile(
+                ORG_A,
+                pg_graph,
+                [(None, "j_miss", {"type": "EntityMutated"})],
+                orig_exc=RuntimeError("ambiguous"),
+                target_event_id=ack_null_id,
+                expected_event_props={"lastVerifiedSourceRevision": 99},
+            ) == "uncertain"
+            assert orig_reconcile(
+                ORG_A,
+                pg_graph,
+                [(None, "j_miss", {"type": "EntityMutated"})],
+                orig_exc=_FakePgRollbackError("aborted", pgcode="40001"),
+                target_event_id=ack_null_id,
+                expected_event_props={"lastVerifiedSourceRevision": 99},
+            ) == "uncommitted"
 
             # P1 #2b: Uncertain commit (reconciliation DB error) PRESERVES journal entry.
             r_unc = _make_reading(
@@ -5952,6 +6128,27 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                 sdk._scoped_pg_record = _r8_scoped_pg  # type: ignore[method-assign]
             assert unc_id in (events_dir / "events.jsonl").read_text(encoding="utf-8")
             import contextlib as _ctxlib
+            with _ctxlib.suppress(Exception):
+                pg_tx.rollback()
+
+            # Uncertain reconciliation DB error on _fenced_update_event preserves journal line and skips FalkorDB write.
+            unc_in_reconcile["arm"] = False
+            j_before_unc_u = (events_dir / "events.jsonl").read_text(encoding="utf-8")
+            sdk._scoped_pg_record = _r9_uncertain_scoped_pg  # type: ignore[method-assign]
+            try:
+                with pytest.raises(RuntimeError, match="lost_ack_uncertain"):
+                    sdk._fenced_update_event(
+                        ack_null_id,
+                        fencing_coordinate=r_ack_n.snapshot_key.coordinate(),
+                        fencing_revision=4,
+                        fencing_mode="strict_lt",
+                        lastVerifiedSourceRevision=4,
+                        lastVerifiedObservedAt="2026-12-20T19:00:00Z",
+                    )
+            finally:
+                sdk._scoped_pg_record = _r8_scoped_pg  # type: ignore[method-assign]
+            assert (events_dir / "events.jsonl").read_text(encoding="utf-8").count("FencedWriteAborted") == j_before_unc_u.count("FencedWriteAborted")
+            assert feed._event_props_by_id(ack_null_id).get("lastVerifiedSourceRevision") == 3
             with _ctxlib.suppress(Exception):
                 pg_tx.rollback()
 
@@ -6054,6 +6251,121 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
             for reserved_k in ("lastVerifiedObservedAt", "retractedObservedAt"):
                 with pytest.raises(ValueError, match=reserved_k):
                     _validate_reading_value_props({reserved_k: "2026-12-20T16:00:00Z"})
+
+            # ── R10 Code Review regression tests (P1 #4 repair timestamp, P1 #5 deferred cache fence, stale-gen fail RPC) ──
+            # P1 #4: Edge repair with older observedAt (17:00) preserves existing 18:00 timestamp.
+            r_rts_18 = _dc_replace(
+                _make_reading(
+                    conn["id"], metric_key="m_r10_rts", indicator_slug="m_r10_rts",
+                    value_props=quantity_props(15, unit="people", quantity_exponent=0),
+                    payload_hash="hrts-15", logical_source_key="synthetic_feed:r8_sdk",
+                ),
+                observed_at="2026-12-20T18:00:00Z",
+            )
+            with mock.patch("tortoise.connectors.analytic_base._ensure_indicator", return_value=ret_ind):
+                rts_res = feed.project_reading_event(reading=r_rts_18, snapshot_run_id="rts|sr=7", revision=7)
+                rts_id = str(rts_res["event_id"])
+                sdk._get_proj().g.query("MATCH (:Source)-[rel:references]->(e:Event {id: $eid}) DELETE rel", params={"eid": rts_id})
+                r_rts_17 = _dc_replace(r_rts_18, observed_at="2026-12-20T17:00:00Z")
+                feed.project_reading_event(reading=r_rts_17, snapshot_run_id="rts|sr=8", revision=8)
+            rts_after = feed._event_props_by_id(rts_id)
+            assert rts_after.get("observedAt") == "2026-12-20T18:00:00Z"
+
+            # P1 #5a: Cross-process stale deferred _apply_update_to_cache (rev 11 / 17:00) after concurrent rev 12 / 19:00 keeps 12/19:00.
+            r_df = _make_reading(
+                conn["id"], metric_key="m_r10_df", indicator_slug="m_r10_df",
+                value_props=quantity_props(20, unit="people", quantity_exponent=0),
+                payload_hash="hdf-20", logical_source_key="synthetic_feed:r8_sdk",
+            )
+            with mock.patch("tortoise.connectors.analytic_base._ensure_indicator", return_value=ret_ind):
+                df_id = str(feed.project_reading_event(reading=r_df, snapshot_run_id="df|sr=1", revision=1)["event_id"])
+            race_fired = {"done": False}
+
+            def _sim_peer_rev12() -> None:
+                applied_calls.append(1)
+                if not race_fired["done"]:
+                    race_fired["done"] = True
+                    sdk._get_proj().g.query(
+                        "MATCH (e:Event {id: $eid}) SET e.lastVerifiedSourceRevision = 12, e.lastVerifiedObservedAt = '2026-12-20T19:00:00Z'",
+                        params={"eid": df_id},
+                    )
+
+            with mock.patch.object(rw, "_count_write_applied", side_effect=_sim_peer_rev12):
+                sdk._fenced_update_event(
+                    df_id,
+                    fencing_coordinate=r_df.snapshot_key.coordinate(),
+                    fencing_revision=11,
+                    fencing_mode="strict_lt",
+                    lastVerifiedSourceRevision=11,
+                    lastVerifiedObservedAt="2026-12-20T17:00:00Z",
+                )
+            df_after = feed._event_props_by_id(df_id)
+            assert df_after.get("lastVerifiedSourceRevision") == 12
+            assert df_after.get("lastVerifiedObservedAt") == "2026-12-20T19:00:00Z"
+
+            # P1 #5b: Cross-process stale deferred allow_same_id_repair skips _apply_fn() when graph node moved to rev 12.
+            repair_race = {"done": False}
+
+            def _sim_peer_repair_rev12() -> None:
+                applied_calls.append(1)
+                if not repair_race["done"]:
+                    repair_race["done"] = True
+                    sdk._get_proj().g.query(
+                        "MATCH (e:Event {id: $eid}) SET e.lastVerifiedSourceRevision = 12, e.lastVerifiedObservedAt = '2026-12-20T20:00:00Z'",
+                        params={"eid": rts_id},
+                    )
+
+            with mock.patch.object(rw, "_count_write_applied", side_effect=_sim_peer_repair_rev12):
+                sdk._fenced_create_event(
+                    "rts repair race",
+                    "measurement",
+                    _server_id=rts_id,
+                    aboutObject=ret_ind,
+                    fencing_coordinate=r_rts_18.snapshot_key.coordinate(),
+                    fencing_revision=9,
+                    allow_same_id_repair=True,
+                    snapshotCoordinate=r_rts_18.snapshot_key.coordinate(),
+                    sourceRevision=7,
+                    lastVerifiedSourceRevision=9,
+                    observedAt="2026-12-20T17:00:00Z",
+                    lastVerifiedObservedAt="2026-12-20T17:00:00Z",
+                    snapshotRunId="rts|sr=7",
+                    payloadHash="hrts-15",
+                    quantityMinor=15,
+                    quantityExponent=0,
+                    unit="people",
+                )
+            rts_raced_after = feed._event_props_by_id(rts_id)
+            assert rts_raced_after.get("lastVerifiedSourceRevision") == 12
+            assert rts_raced_after.get("lastVerifiedObservedAt") == "2026-12-20T20:00:00Z"
+
+            # Shared Wave A P2 #3: FakeControlPlane fail_connector_snapshot_run cleans up stale-gen running run without touching bumped connector.
+            cp_sg = FakeControlPlane(tables={
+                "connectors": [{
+                    "id": "c_sg_1", "org_id": ORG_A, "source_type": "synthetic_feed",
+                    "config_generation": 4, "sync_status": "idle", "last_error": None,
+                }],
+                "connector_snapshot_runs": [{
+                    "run_id": "run_sg_3", "org_id": ORG_A, "connector_id": "c_sg_1",
+                    "config_generation": 3, "status": "running", "period_start": "2026-12-01T00:00:00Z",
+                }],
+            })
+            forged_sg = cp_sg.rpc("fail_connector_snapshot_run", {
+                "p_org_id": ORG_A, "p_connector_id": "c_sg_1", "p_run_id": "run_sg_3",
+                "p_expected_config_generation": 99, "p_error": "forged",
+            }, representation=True)
+            assert forged_sg["failed"] is False and forged_sg["reason"] == "stale_config_generation"
+            assert cp_sg.tables["connector_snapshot_runs"][0]["status"] == "running"
+            stale_sg = cp_sg.rpc("fail_connector_snapshot_run", {
+                "p_org_id": ORG_A, "p_connector_id": "c_sg_1", "p_run_id": "run_sg_3",
+                "p_expected_config_generation": 3, "p_error": "bumped",
+            }, representation=True)
+            assert stale_sg["failed"] is True and stale_sg["connector_marked_error"] is False
+            assert stale_sg["stale_config_generation"] is True and stale_sg["actual_config_generation"] == 4
+            assert cp_sg.tables["connector_snapshot_runs"][0]["status"] == "failed"
+            assert cp_sg.tables["connectors"][0]["config_generation"] == 4
+            assert cp_sg.tables["connectors"][0]["sync_status"] == "idle"
+            assert cp_sg.tables["connectors"][0]["last_error"] is None
     finally:
         sdk._pg_record_scope = orig_pg_scope  # type: ignore[method-assign]
         sdk._scoped_pg_record = orig_scoped_pg  # type: ignore[method-assign]
