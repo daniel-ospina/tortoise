@@ -76400,24 +76400,14 @@ class TortoiseSDK:
                 matched_hit = hit
                 break
         if matched_hit is None:
-            _cf_u = _analytic_cache_apply_fence.get()
-            if (
-                label == "Event"
-                and isinstance(_cf_u, dict)
-                and str(_cf_u.get("event_id") or "") == str(id_val)
-            ):
-                hprops = {}
-                journal_id = id_val
-            else:
-                return False
-        else:
-            hprops = matched_hit.get("properties") or {}
-            journal_id = (
-                hprops.get("id")
-                or hprops.get("eventId")
-                or matched_hit.get("value")
-                or id_val
-            )
+            return False
+        hprops = matched_hit.get("properties") or {}
+        journal_id = (
+            hprops.get("id")
+            or hprops.get("eventId")
+            or matched_hit.get("value")
+            or id_val
+        )
         sd_ws: list = []
         sd_rs: list = []
         sd_ok = self._journal_entity_mutation(
