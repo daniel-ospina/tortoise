@@ -5958,6 +5958,9 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
          "exec \"$(echo '$HOME/.cursor/hooks/tortoise-session-en')d.sh\"", None),
         ("bracket-dot-parent",
          "exec ~/[.]cursor/hooks/tortoise-session-end.sh", None),
+        ("cmdsub-subwindow",
+         "exec \"$(printf %s \"$HOME\")/.cursor/hooks/$(printf %s tortoi)"
+         "$(printf %s se-sess)$(printf %s ion-end)$(printf %s .sh)\"", None),
         ("find-pipe-xargs",
          "find ~/.cursor/hooks -type f -name tortoise-session-end.sh | xargs sh",
          None),
@@ -8431,6 +8434,19 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         h_hl2 / ".cursor",
         source_dir=h_hl2 / ".grok" / "hooks",
     ) == "ambiguous"
+    for hl_alias_cmd in (
+        "X=~/.cursor/hooks/audit-hard.sh; exec \"$X\"",
+        "bash -c 'exec \"$0\"' ~/.cursor/hooks/audit-hard.sh",
+    ):
+        assert hook_install._classify_companion_handler_command(
+            hl_alias_cmd,
+            hook_install._companion_spec_command(
+                layout, end_spec, h_hl2 / ".cursor"),
+            end_spec,
+            layout,
+            h_hl2 / ".cursor",
+            source_dir=h_hl2 / ".grok" / "hooks",
+        ) == "ambiguous", hl_alias_cmd
 
     # A corrupt target lock in a registration-less secondary root is surfaced
     # by detect like removal refuses it.

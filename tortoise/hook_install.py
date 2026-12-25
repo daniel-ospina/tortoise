@@ -8572,6 +8572,16 @@ def _has_dynamic_shell_script_ref(
             _frag_cmp = _frag.casefold() if fs_case_insensitive else _frag
             if any(_w in _frag_cmp for _w in _name_windows):
                 return True
+        if len(subs) >= 2:
+            # Multiple substitutions can split the script name into short
+            # pieces (<8 chars each); check 4-char windows too.
+            _small_windows = {
+                _name_cmp[i:i + 4] for i in range(max(0, len(_name_cmp) - 3))
+            }
+            for _frag in _pool_frags:
+                _frag_cmp = _frag.casefold() if fs_case_insensitive else _frag
+                if any(_w in _frag_cmp for _w in _small_windows):
+                    return True
     # External symlink aliases invoked in executable position via PATH
     # (e.g. ``PATH="$HOME:/usr/bin" exec wrapper.sh`` where
     # ``wrapper.sh -> ~/.cursor/hooks/tortoise-session-end.sh``).
@@ -9350,6 +9360,11 @@ def _classify_companion_handler_command(
         ):
             return "ambiguous"
         cand_exec_frags = _shell_executable_fragments(cand_cmd)
+        indirect_exec = (
+            bool(_SHELL_ASSIGN_RE.search(cand_cmd))
+            or "$" in cand_cmd
+            or "`" in cand_cmd
+        )
         seen_cfrags: set[str] = set()
         for frag in (*_shell_split_fragments(cand_cmd), *cand_exec_frags):
             if frag in seen_cfrags:
@@ -9366,7 +9381,9 @@ def _classify_companion_handler_command(
                 effective_homes=effective_homes,
                 our_lstat=our_lstat,
                 fs_case_insensitive=fs_case_insensitive,
-                check_symlink=(frag in cand_exec_frags),
+                check_symlink=(
+                    frag in cand_exec_frags or indirect_exec
+                ),
             ) or pattern.search(frag):
                 return "ambiguous"
         unescaped = re.sub(r"\\(.)", r"\1", cand_cmd)
