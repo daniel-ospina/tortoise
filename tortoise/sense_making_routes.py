@@ -2947,6 +2947,7 @@ async def post_promote_decision_option(
 
 
 class SupersessionActionRequest(BaseModel):
+    old_id: str | None = Field(default=None, max_length=256)
     new_id: str | None = Field(default=None, max_length=256)
     reason: str | None = Field(default=None, max_length=1000)
     graph_id: str | None = None
@@ -2979,12 +2980,20 @@ def _resolve_admitted_supersession_target(
     proj: Any,
     visibility: ReadVisibilityPolicy | None,
     raw_identifier: str,
+    *,
+    explicit_old_id: str | None = None,
+    explicit_new_id: str | None = None,
 ):
     """Resolve and admit a supersession predecessor without leaking hidden canonical IDs."""
     from .probabilistic_supersession import resolve_transition_target
 
     try:
-        target = resolve_transition_target(proj, raw_identifier)
+        target = resolve_transition_target(
+            proj,
+            raw_identifier,
+            explicit_old_id=explicit_old_id,
+            explicit_new_id=explicit_new_id,
+        )
     except ValueError:
         raise SenseMakingNotFoundError(f"Entity not found: {raw_identifier!r}") from None
     if not _admit_node(visibility, target.old_id):
@@ -3023,7 +3032,13 @@ async def post_approve_supersession(
         )
 
         proj = sdk._get_proj()
-        target = _resolve_admitted_supersession_target(proj, visibility, transition_id)
+        target = _resolve_admitted_supersession_target(
+            proj,
+            visibility,
+            transition_id,
+            explicit_old_id=(req.old_id if req else None),
+            explicit_new_id=(req.new_id if req else None),
+        )
         canonical_old = target.old_id
         old_props = dict(target.old_props or {})
         current_cand_raw = str(old_props.get("supersessionCandidateId") or "").strip()
@@ -3032,7 +3047,7 @@ async def post_approve_supersession(
             current_cand and not _admit_node(visibility, current_cand)
         ):
             raise SenseMakingNotFoundError(f"Entity not found: {transition_id!r}")
-        target_new = (req.new_id if req else None) or target.new_id
+        target_new = target.new_id
         if target_new:
             target_new = _canonical_node_id(proj, target_new)
             if not _admit_node(visibility, target_new):
@@ -3049,7 +3064,13 @@ async def post_approve_supersession(
                 resolved=target,
             )
         except ValueError as exc:
-            if "does not match the current candidate" in str(exc).lower():
+            msg_low = str(exc).lower()
+            if "already terminal" in msg_low:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Only an active item can be superseded; restore it first",
+                ) from exc
+            if "does not match the current candidate" in msg_low:
                 raise HTTPException(
                     status_code=409,
                     detail="The requested successor is not the current supersession candidate",
@@ -3098,7 +3119,13 @@ async def post_reject_supersession(
         )
 
         proj = sdk._get_proj()
-        target = _resolve_admitted_supersession_target(proj, visibility, transition_id)
+        target = _resolve_admitted_supersession_target(
+            proj,
+            visibility,
+            transition_id,
+            explicit_old_id=(req.old_id if req else None),
+            explicit_new_id=(req.new_id if req else None),
+        )
         canonical_old = target.old_id
         old_props = dict(target.old_props or {})
         current_cand_raw = str(old_props.get("supersessionCandidateId") or "").strip()
@@ -3166,7 +3193,13 @@ async def post_restore_supersession(
         )
 
         proj = sdk._get_proj()
-        target = _resolve_admitted_supersession_target(proj, visibility, entity_id)
+        target = _resolve_admitted_supersession_target(
+            proj,
+            visibility,
+            entity_id,
+            explicit_old_id=(req.old_id if req else None),
+            explicit_new_id=(req.new_id if req else None),
+        )
         canonical_old = target.old_id
         old_props = dict(target.old_props or {})
         current_cand_raw = str(old_props.get("supersessionCandidateId") or "").strip()

@@ -1994,9 +1994,13 @@ export function MapView({
       if (!transitionId) return
       setSupersessionBusy(true)
       try {
-        const body = supObj?.new_id ? { new_id: supObj.new_id } : {}
+        const explicitOldId = supObj?.old_id || entityObj?.id || null
+        const body = {
+          ...(explicitOldId ? { old_id: explicitOldId } : {}),
+          ...(supObj?.new_id ? { new_id: supObj.new_id } : {}),
+        }
         await runWrite(() => api.approveSupersession(transitionId, body))
-        const oldId = supObj?.old_id || entityObj?.id || transitionId
+        const oldId = explicitOldId || transitionId
         const label = entityObj?.name || entityObj?.title || oldId
         showUndoLockInToast(oldId, label)
         if (historyState.data?.entity?.id === oldId) {
@@ -2016,8 +2020,13 @@ export function MapView({
       if (!transitionId) return
       setSupersessionBusy(true)
       try {
-        await runWrite(() => api.rejectSupersession(transitionId, {}))
-        const oldId = supObj?.old_id || entityObj?.id || transitionId
+        const explicitOldId = supObj?.old_id || entityObj?.id || null
+        const body = {
+          ...(explicitOldId ? { old_id: explicitOldId } : {}),
+          ...(supObj?.new_id ? { new_id: supObj.new_id } : {}),
+        }
+        await runWrite(() => api.rejectSupersession(transitionId, body))
+        const oldId = explicitOldId || transitionId
         if (historyState.data?.entity?.id === oldId) {
           handleOpenHistory(oldId)
         }
@@ -2036,7 +2045,7 @@ export function MapView({
       dismissUndoToast()
       setSupersessionBusy(true)
       try {
-        await runWrite(() => api.restoreSupersession(entityId, {}))
+        await runWrite(() => api.restoreSupersession(entityId, { old_id: entityId }))
         if (historyState.data?.entity?.id === entityId) {
           handleOpenHistory(entityId)
         }

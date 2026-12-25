@@ -1677,3 +1677,312 @@ def test_hidden_predecessor_alias_404_never_leaks_canonical_id(
         assert r_succ.json()["detail"] == "Entity not found: 'vis'"
     finally:
         orig_close()
+
+
+def test_transition_shaped_canonical_id_direct_dashboard_actions_and_v2_transition_id(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Direct dashboard actions on a transition-shaped canonical ID must resolve
+    the literal node first (never split into another pair), and generated
+    transition IDs must use unambiguous ``sup2.`` encoding."""
+    sdk = TortoiseSDK(db_path=str(tmp_path / "v2_tid.db"), namespace="v2_tid")
+    orig_close = sdk.close
+    try:
+        graph = sdk._get_proj().g
+        graph.query(
+            "CREATE "
+            "(:Event {id:'hidden', eventId:'hiddenalias', name:'Hidden Decision', eventKind:'decision', status:'live'}), "
+            "(:Event {id:'other', eventId:'otheralias', name:'Other Decision', eventKind:'decision', status:'live'}), "
+            "(:Event {id:'sup__hidden__other', eventId:'public', name:'Public Decision', eventKind:'decision', status:'live'}), "
+            "(:Event {id:'vis-succ', eventId:'vis-succ-alias', name:'Visible Successor', eventKind:'decision', status:'live'})"
+        )
+        vis_holder = {
+            "ids": frozenset({"hidden", "other", "sup__hidden__other", "vis-succ"})
+        }
+
+        async def _vis_auth(org, _mode, _op, graph_id=None):
+            scoped = dict(org)
+            scoped.setdefault("namespace", "v2_tid")
+            return (
+                scoped,
+                {"can_write": True, "can_promote": True, "can_writeback": True},
+                _StaticVisibility(vis_holder["ids"]),
+            )
+
+        monkeypatch.setattr(smr, "_authorize_workspace_access", _vis_auth)
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="v2_tid")
+
+        approve_and_lock_in_supersession(sdk, "hidden", new_id="other", actor_id="u1")
+        approve_and_lock_in_supersession(sdk, "public", new_id="vis-succ", actor_id="u1")
+
+        # 1. All-visible direct restore hits 'sup__hidden__other', leaving 'hidden -> other' untouched.
+        r_mismatch = client.post(
+            "/v1/sense-making/supersessions/sup__hidden__other/restore",
+            json={"old_id": "hidden"},
+        )
+        assert r_mismatch.status_code == 404, r_mismatch.text
+        r_res = client.post(
+            "/v1/sense-making/supersessions/sup__hidden__other/restore",
+            json={},
+        )
+        assert r_res.status_code == 200, r_res.text
+        assert r_res.json()["old_id"] == "sup__hidden__other"
+        assert graph.ro_query(
+            "MATCH (h:Event {id:'hidden'}), (o:Event {id:'other'}), "
+            "      (p:Event {id:'sup__hidden__other'}), (v:Event {id:'vis-succ'}) "
+            "RETURN h.status, o.supersessionLockedIn, p.status, v.supersessionLockedIn"
+        ).result_set == [["superseded", True, "live", False]]
+
+        # 2. Restricted-visibility direct restore & explicit old_id body both succeed.
+        approve_and_lock_in_supersession(sdk, "public", new_id="vis-succ", actor_id="u1")
+        vis_holder["ids"] = frozenset({"sup__hidden__other", "vis-succ"})
+        r_res_vis = client.post(
+            "/v1/sense-making/supersessions/sup__hidden__other/restore",
+            json={},
+        )
+        assert r_res_vis.status_code == 200, r_res_vis.text
+        assert r_res_vis.json()["old_id"] == "sup__hidden__other"
+
+        approve_and_lock_in_supersession(sdk, "public", new_id="vis-succ", actor_id="u1")
+        r_res_exp = client.post(
+            "/v1/sense-making/supersessions/sup__hidden__other/restore",
+            json={"old_id": "sup__hidden__other"},
+        )
+        assert r_res_exp.status_code == 200, r_res_exp.text
+        assert r_res_exp.json()["old_id"] == "sup__hidden__other"
+
+        # 3. Generated transition IDs use unambiguous sup2. encoding across reject & approve.
+        for idx in range(1, 4):
+            graph.query(
+                "MERGE (src:Source {id:$sid}) "
+                "SET src.url=$url, src.credibilityTier='T1', src.sourceKind='document' "
+                "WITH src MATCH (n:Event {id:'sup__hidden__other'}) MERGE (n)-[:references]->(src)",
+                params={"sid": f"v2-t1-{idx}", "url": f"https://ex.test/v2-t1-{idx}"},
+            )
+        should_settle, chal = evaluate_and_record_supersession(
+            sdk,
+            "sup__hidden__other",
+            "vis-succ",
+            label="Event",
+            extra_sources=[{"id": "v2-src-1", "sourceKind": "agentSession"}],
+        )
+        assert should_settle is False
+        assert chal["transition_id"].startswith("sup2."), chal["transition_id"]
+        wrong_tid = make_transition_id("sup__hidden__other", "other")
+        r_wrong_hidden = client.post(
+            f"/v1/sense-making/supersessions/{wrong_tid}/approve",
+            json={"old_id": "sup__hidden__other"},
+        )
+        assert r_wrong_hidden.status_code == 404, r_wrong_hidden.text
+        vis_holder["ids"] = frozenset({"sup__hidden__other", "vis-succ", "other"})
+        r_wrong_omit = client.post(
+            f"/v1/sense-making/supersessions/{wrong_tid}/approve",
+            json={"old_id": "sup__hidden__other"},
+        )
+        assert r_wrong_omit.status_code == 409, r_wrong_omit.text
+        r_wrong_override = client.post(
+            f"/v1/sense-making/supersessions/{wrong_tid}/approve",
+            json={"old_id": "sup__hidden__other", "new_id": "vis-succ"},
+        )
+        assert r_wrong_override.status_code == 404, r_wrong_override.text
+        vis_holder["ids"] = frozenset({"sup__hidden__other", "vis-succ"})
+        assert graph.ro_query(
+            "MATCH (p:Event {id:'sup__hidden__other'}) RETURN p.status"
+        ).result_set == [["live"]]
+        r_rej = client.post(
+            f"/v1/sense-making/supersessions/{chal['transition_id']}/reject",
+            json={},
+        )
+        assert r_rej.status_code == 200, r_rej.text
+
+        should_settle2, chal2 = evaluate_and_record_supersession(
+            sdk,
+            "sup__hidden__other",
+            "vis-succ",
+            label="Event",
+            extra_sources=[{"id": "v2-src-2", "sourceKind": "agentSession"}],
+        )
+        assert should_settle2 is False
+        assert chal2["transition_id"].startswith("sup2.")
+        r_app = client.post(
+            f"/v1/sense-making/supersessions/{chal2['transition_id']}/approve",
+            json={},
+        )
+        assert r_app.status_code == 200, r_app.text
+        assert graph.ro_query(
+            "MATCH (p:Event {id:'sup__hidden__other'}), (v:Event {id:'vis-succ'}), "
+            "      (h:Event {id:'hidden'}), (o:Event {id:'other'}) "
+            "RETURN p.status, v.supersessionLockedIn, h.status, o.supersessionLockedIn"
+        ).result_set == [["superseded", True, "superseded", True]]
+    finally:
+        orig_close()
+
+
+def test_approve_route_refuses_settled_object_and_invalidated_point_with_409(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Route-level approve must return 409 without mutating state for both an
+    already-superseded Object and a live invalidated Point (outdated=true)."""
+    sdk = TortoiseSDK(db_path=str(tmp_path / "app_409.db"), namespace="app_409")
+    orig_close = sdk.close
+    try:
+        graph = sdk._get_proj().g
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="app_409")
+
+        a = sdk.create_entity("object", "Obj A", objectKind="core:goal", status="live")["node"]["id"]
+        b = sdk.create_entity("object", "Obj B", objectKind="core:goal", status="live")["node"]["id"]
+        c = sdk.create_entity("object", "Obj C", objectKind="core:goal", status="live")["node"]["id"]
+        approve_and_lock_in_supersession(sdk, a, new_id=b, actor_id="u1")
+
+        r_stale_obj = client.post(
+            f"/v1/sense-making/supersessions/{make_transition_id(a, c)}/approve",
+            json={},
+        )
+        assert r_stale_obj.status_code == 409, r_stale_obj.text
+        assert graph.ro_query(
+            "MATCH (a:Object {id:$a}), (c:Object {id:$c}) "
+            "RETURN a.supersededBy, a.supersessionCandidateId, "
+            "       c.supersessionLockedIn, c.supersessionTargetId",
+            params={"a": a, "c": c},
+        ).result_set == [["Obj B", b, None, None]]
+
+        p = sdk.create_entity("point", "Point P")["node"]["id"]
+        q = sdk.create_entity("point", "Point Q")["node"]["id"]
+        r = sdk.create_entity("point", "Point R")["node"]["id"]
+        s = sdk.create_entity("point", "Point S")["node"]["id"]
+        sdk.update_knowledge(p, invalid_at="2025-01-01T00:00:00Z", corrected_by_id=q)
+        for idx in range(1, 4):
+            graph.query(
+                "MERGE (src:Source {id:$sid}) "
+                "SET src.url=$url, src.credibilityTier='T1', src.sourceKind='document' "
+                "WITH src MATCH (n {id:$nid}) MERGE (n)-[:references]->(src)",
+                params={"sid": f"p409-s-{idx}", "url": f"https://ex.test/p409-{idx}", "nid": p},
+            )
+        should_settle, _ = evaluate_and_record_supersession(
+            sdk, p, r, label="Point",
+            extra_sources=[{"id": "p409-chal", "sourceKind": "agentSession"}],
+        )
+        assert should_settle is False
+
+        r_mis = client.post(
+            f"/v1/sense-making/supersessions/{make_transition_id(p, s)}/approve",
+            json={},
+        )
+        assert r_mis.status_code == 409, r_mis.text
+        r_match = client.post(
+            f"/v1/sense-making/supersessions/{make_transition_id(p, r)}/approve",
+            json={},
+        )
+        assert r_match.status_code == 409, r_match.text
+        assert graph.ro_query(
+            "MATCH (p:Point {id:$p}) RETURN p.status, p.outdated, p.supersessionCandidateId",
+            params={"p": p},
+        ).result_set == [["live", True, r]]
+        assert graph.ro_query(
+            "MATCH (:Point {id:$q})-[e:CORRECTS]->(:Point {id:$p}) RETURN count(e)",
+            params={"q": q, "p": p},
+        ).result_set == [[1]]
+        r_rest_inv = client.post(
+            f"/v1/sense-making/supersessions/{p}/restore",
+            json={},
+        )
+        assert r_rest_inv.status_code == 409, r_rest_inv.text
+    finally:
+        orig_close()
+
+
+def test_restoring_second_inbound_transition_preserves_existing_approved_lock(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """When both A->B and D->B are approved, restoring D must keep B locked and
+    re-point its inbound target back to A until A itself is restored."""
+    sdk = TortoiseSDK(db_path=str(tmp_path / "multi_in.db"), namespace="multi_in")
+    orig_close = sdk.close
+    try:
+        graph = sdk._get_proj().g
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="multi_in")
+        a = sdk.create_entity("object", "Multi A", objectKind="core:goal", status="live")["node"]["id"]
+        b = sdk.create_entity("object", "Multi B", objectKind="core:goal", status="live")["node"]["id"]
+        c = sdk.create_entity("object", "Multi C", objectKind="core:goal", status="live")["node"]["id"]
+        d = sdk.create_entity("object", "Multi D", objectKind="core:goal", status="live")["node"]["id"]
+
+        # 1. Approve A -> B.
+        approve_and_lock_in_supersession(sdk, a, new_id=b, actor_id="u1")
+
+        # 2. Record weak B -> C challenge (must stay pending under A's lock).
+        should_settle, chal = evaluate_and_record_supersession(
+            sdk, b, c, label="Object",
+            extra_sources=[{"id": "mi-weak-1", "sourceKind": "agentSession"}],
+        )
+        assert should_settle is False
+
+        # 3. Approve D -> B, then restore D; B must stay locked targeting A.
+        approve_and_lock_in_supersession(sdk, d, new_id=b, actor_id="u1")
+        r_rest_d = client.post(f"/v1/sense-making/supersessions/{d}/restore", json={})
+        assert r_rest_d.status_code == 200, r_rest_d.text
+        assert graph.ro_query(
+            "MATCH (b:Object {id:$b}) "
+            "RETURN b.supersessionLockedIn, b.supersessionTargetId, b.supersessionCandidateId",
+            params={"b": b},
+        ).result_set == [[True, a, c]]
+
+        # 4. Reject B -> C; B must remain locked targeting A.
+        r_rej = client.post(
+            f"/v1/sense-making/supersessions/{chal['transition_id']}/reject",
+            json={},
+        )
+        assert r_rej.status_code == 200, r_rej.text
+        assert graph.ro_query(
+            "MATCH (b:Object {id:$b}) "
+            "RETURN b.supersessionLockedIn, b.supersessionTargetId",
+            params={"b": b},
+        ).result_set == [[True, a]]
+
+        # 5. Equivalent weak B -> C challenge must still stay pending.
+        should_settle2, _ = evaluate_and_record_supersession(
+            sdk, b, c, label="Object",
+            extra_sources=[{"id": "mi-weak-2", "sourceKind": "agentSession"}],
+        )
+        assert should_settle2 is False
+
+        # 5b. Evaluating and rejecting an overlapping E -> B pending challenge while
+        # A -> B is locked in must preserve B's lock and target pointing at A.
+        e = sdk.create_entity("object", "Multi E", objectKind="core:goal", status="live")["node"]["id"]
+        for idx in range(1, 4):
+            graph.query(
+                "MERGE (src:Source {id:$sid}) "
+                "SET src.url=$url, src.credibilityTier='T1', src.sourceKind='document' "
+                "WITH src MATCH (n:Object {id:$nid}) MERGE (n)-[:references]->(src)",
+                params={"sid": f"mi-e-t1-{idx}", "url": f"https://ex.test/mi-e-{idx}", "nid": e},
+            )
+        should_settle_eb, chal_eb = evaluate_and_record_supersession(
+            sdk, e, b, label="Object",
+            extra_sources=[{"id": "mi-eb-weak", "sourceKind": "agentSession"}],
+        )
+        assert should_settle_eb is False
+        assert graph.ro_query(
+            "MATCH (b:Object {id:$b}) "
+            "RETURN b.supersessionLockedIn, b.supersessionTargetId",
+            params={"b": b},
+        ).result_set == [[True, a]]
+        r_rej_eb = client.post(
+            f"/v1/sense-making/supersessions/{chal_eb['transition_id']}/reject",
+            json={},
+        )
+        assert r_rej_eb.status_code == 200, r_rej_eb.text
+        assert graph.ro_query(
+            "MATCH (b:Object {id:$b}) "
+            "RETURN b.supersessionLockedIn, b.supersessionTargetId",
+            params={"b": b},
+        ).result_set == [[True, a]]
+
+        # 6. Restoring A finally unlocks B.
+        r_rest_a = client.post(f"/v1/sense-making/supersessions/{a}/restore", json={})
+        assert r_rest_a.status_code == 200, r_rest_a.text
+        assert graph.ro_query(
+            "MATCH (b:Object {id:$b}) "
+            "RETURN b.supersessionLockedIn, b.supersessionTargetId",
+            params={"b": b},
+        ).result_set == [[False, None]]
+    finally:
+        orig_close()

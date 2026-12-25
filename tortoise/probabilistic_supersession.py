@@ -23,6 +23,7 @@ Governance & safety invariants:
 """
 from __future__ import annotations
 
+import base64
 import contextlib
 import json
 import math
@@ -94,13 +95,52 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()  # noqa: UP017
 
 
+def _encode_b64url(value: str) -> str:
+    return base64.urlsafe_b64encode(value.encode("utf-8")).decode("ascii").rstrip("=")
+
+
+def _decode_b64url(raw: str) -> str | None:
+    if not raw:
+        return None
+    try:
+        padded = raw + ("=" * ((-len(raw)) % 4))
+        decoded = base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
+    except Exception:
+        return None
+    return decoded or None
+
+
+def _parse_v2_transition_id(transition_id: str) -> tuple[str, str] | None:
+    """Parse unambiguous ``sup2.<b64url(old_id)>.<b64url(new_id)>`` IDs."""
+    if not isinstance(transition_id, str) or not transition_id.startswith("sup2."):
+        return None
+    parts = transition_id.split(".")
+    if len(parts) != 3 or parts[0] != "sup2":
+        return None
+    old_id = _decode_b64url(parts[1])
+    new_id = _decode_b64url(parts[2])
+    if not old_id or not new_id:
+        return None
+    return old_id, new_id
+
+
 def make_transition_id(old_id: str, new_id: str) -> str:
     """Deterministic URL-safe transition identifier for ``(old_id, new_id)``."""
+    if (
+        "__" in old_id
+        or "__" in new_id
+        or old_id.startswith("sup2.")
+        or new_id.startswith("sup2.")
+    ):
+        return f"sup2.{_encode_b64url(old_id)}.{_encode_b64url(new_id)}"
     return f"sup__{old_id}__{new_id}"
 
 
 def parse_transition_id(transition_id: str) -> tuple[str, str] | None:
-    """Parse ``sup__<old_id>__<new_id>`` into ``(old_id, new_id)`` or ``None``."""
+    """Parse ``sup2.<old>.<new>`` or legacy ``sup__<old_id>__<new_id>``."""
+    v2 = _parse_v2_transition_id(transition_id)
+    if v2 is not None:
+        return v2
     if not isinstance(transition_id, str) or not transition_id.startswith("sup__"):
         return None
     rest = transition_id[len("sup__"):]
@@ -912,8 +952,13 @@ def evaluate_and_record_supersession(
     if new_gid is not None:
         proj.g.query(
             "MATCH (nw) WHERE ID(nw) = $new_gid "
-            "WITH nw, nw.supersessionCandidateId IS NOT NULL AS keeps_own "
-            "SET nw.supersessionTargetId = $old_id, "
+            "WITH nw, (nw.supersessionCandidateId IS NOT NULL "
+            "          OR (coalesce(nw.supersessionLockedIn, false) = true "
+            "              AND nw.supersessionTargetId IS NOT NULL)) AS keeps_own "
+            "SET nw.supersessionTargetId = CASE "
+            "      WHEN coalesce(nw.supersessionLockedIn, false) = true "
+            "           AND nw.supersessionTargetId IS NOT NULL "
+            "      THEN nw.supersessionTargetId ELSE $old_id END, "
             "    nw.supersessionBand = CASE WHEN keeps_own THEN nw.supersessionBand ELSE $band END, "
             "    nw.supersessionChallengeId = CASE WHEN keeps_own THEN nw.supersessionChallengeId ELSE $tid END, "
             "    nw.supersessionSources = CASE WHEN keeps_own THEN nw.supersessionSources ELSE $sources END, "
@@ -997,7 +1042,7 @@ def stamp_settled_supersession(
     old_id = old_res[3] if old_res is not None else str(old_id)
     new_id = new_res[3] if new_res is not None else str(new_id)
     raw_tid = meta.get("transition_id")
-    if not raw_tid or str(raw_tid).startswith("sup__"):
+    if not raw_tid or str(raw_tid).startswith(("sup__", "sup2.")):
         tid = make_transition_id(old_id, new_id)
     else:
         tid = str(raw_tid)
@@ -1213,32 +1258,94 @@ class ResolvedTransitionEndpoints:
 def resolve_transition_target(
     proj: Any,
     transition_or_old_id: str,
+    *,
+    explicit_old_id: str | None = None,
+    explicit_new_id: str | None = None,
 ) -> ResolvedTransitionEndpoints:
-    """Resolve structured endpoints from a ``transition_id`` or ``old_id``."""
-    # An exact node identity wins over transition-id parsing: a canonical id may
-    # itself contain the transition delimiter (e.g. a node named `sup__a__b`).
-    direct = _resolve_node(proj, transition_or_old_id)
-    if direct is not None:
-        old_gid, labels, props, canonical_id = direct
-        cand = props.get("supersessionCandidateId")
-        raw_new = str(cand) if cand else None
-        return ResolvedTransitionEndpoints(
-            old_id=canonical_id,
-            new_id=_canonical_node_id(proj, raw_new) if raw_new else None,
-            label=_supersession_label(labels),
-            explicit_new=False,
-            old_gid=old_gid,
-            old_props=props,
-        )
-    parsed = parse_transition_id(transition_or_old_id)
-    if parsed is not None:
-        raw_old, raw_new = parsed
-        explicit_new = True
+    """Resolve structured endpoints from explicit IDs, ``sup2.`` IDs, a direct
+    node ID, or a legacy ``sup__<old>__<new>`` transition ID."""
+    if explicit_old_id:
+        old_res = _resolve_node(proj, explicit_old_id)
+        if old_res is None:
+            raise ValueError(f"Supersession target not found: {explicit_old_id!r}")
+        raw_old = explicit_old_id
+        old_canon = old_res[3]
+        path_direct = _resolve_node(proj, transition_or_old_id)
+        if (
+            transition_or_old_id in (explicit_old_id, old_canon)
+            or (path_direct is not None and path_direct[0] == old_res[0])
+        ):
+            raw_new = explicit_new_id
+            explicit_new = bool(explicit_new_id)
+        elif explicit_new_id and transition_or_old_id in {
+            make_transition_id(explicit_old_id, explicit_new_id),
+            make_transition_id(old_canon, explicit_new_id),
+            f"sup__{explicit_old_id}__{explicit_new_id}",
+            f"sup__{old_canon}__{explicit_new_id}",
+        }:
+            raw_new = explicit_new_id
+            explicit_new = True
+        elif path_direct is not None:
+            raise ValueError(
+                f"Transition identifier {transition_or_old_id!r} does not match "
+                f"predecessor {explicit_old_id!r}"
+            )
+        else:
+            parsed = parse_transition_id(transition_or_old_id)
+            if parsed is None:
+                raise ValueError(
+                    f"Transition identifier {transition_or_old_id!r} does not match "
+                    f"predecessor {explicit_old_id!r}"
+                )
+            parsed_old_res = _resolve_node(proj, parsed[0])
+            if parsed_old_res is None or parsed_old_res[0] != old_res[0]:
+                raise ValueError(
+                    f"Transition identifier {transition_or_old_id!r} does not match "
+                    f"predecessor {explicit_old_id!r}"
+                )
+            if explicit_new_id and (
+                _canonical_node_id(proj, explicit_new_id)
+                != _canonical_node_id(proj, parsed[1])
+            ):
+                raise ValueError(
+                    f"Transition successor {explicit_new_id!r} does not match "
+                    f"transition path {transition_or_old_id!r}"
+                )
+            raw_new = explicit_new_id or parsed[1]
+            explicit_new = True
     else:
-        raw_old, raw_new = transition_or_old_id, None
-        explicit_new = False
+        if (v2 := _parse_v2_transition_id(transition_or_old_id)) is not None:
+            raw_old, raw_new = v2
+            explicit_new = True
+            old_res = _resolve_node(proj, raw_old)
+        elif (direct := _resolve_node(proj, transition_or_old_id)) is not None:
+            old_res = direct
+            raw_old = transition_or_old_id
+            raw_new = None
+            explicit_new = False
+        else:
+            parsed = parse_transition_id(transition_or_old_id)
+            if parsed is None:
+                raise ValueError(
+                    f"Supersession target not found: {transition_or_old_id!r}"
+                )
+            raw_old, raw_new = parsed
+            explicit_new = True
+            old_res = _resolve_node(proj, raw_old)
+        if explicit_new_id:
+            if explicit_new:
+                if (
+                    _canonical_node_id(proj, explicit_new_id)
+                    != _canonical_node_id(proj, str(raw_new or ""))
+                ):
+                    raise ValueError(
+                        f"Transition successor {explicit_new_id!r} does not match "
+                        f"transition path {transition_or_old_id!r}"
+                    )
+            else:
+                raw_new = explicit_new_id
+                explicit_new = True
 
-    old_res = _resolve_node(proj, raw_old)
     if old_res is None:
         raise ValueError(f"Supersession target not found: {raw_old!r}")
     old_gid, labels, props, canonical_id = old_res
@@ -1266,6 +1373,41 @@ def resolve_transition_endpoints(proj: Any, transition_or_old_id: str) -> tuple[
     """
     target = resolve_transition_target(proj, transition_or_old_id)
     return target.old_id, target.new_id, target.label
+
+
+def _other_approved_inbound_predecessor(
+    proj: Any,
+    nw_canon: str,
+    nw_props: Mapping[str, Any],
+    *,
+    exclude_gid: int,
+) -> tuple[str, str | None] | None:
+    """Return ``(oid, stored_challenge_id)`` for another locked-in settled
+    predecessor targeting ``nw``, if any."""
+    nw_keys = list({
+        k
+        for k in (nw_canon, nw_props.get("id"), nw_props.get("eventId"), nw_props.get("url"))
+        if isinstance(k, str) and k
+    })
+    if not nw_keys:
+        return None
+    rows = proj.g.ro_query(
+        "MATCH (other) "
+        "WHERE ID(other) <> $exclude_gid "
+        "AND (other:Point OR other:Object OR other:Subject OR other:Event) "
+        "AND other.supersessionCandidateId IN $nw_keys "
+        "AND coalesce(other.supersessionLockedIn, false) = true "
+        "AND (toLower(coalesce(other.status, '')) = 'superseded' "
+        "     OR toLower(coalesce(other.supersessionBand, '')) = 'settled') "
+        "RETURN coalesce(other.id, other.eventId, other.url) AS oid, "
+        "       other.supersessionChallengeId AS chal "
+        "ORDER BY ID(other) ASC LIMIT 1",
+        params={"exclude_gid": exclude_gid, "nw_keys": nw_keys},
+    ).result_set
+    if not rows or not rows[0] or not rows[0][0]:
+        return None
+    chal = str(rows[0][1]) if len(rows[0]) > 1 and rows[0][1] else None
+    return str(rows[0][0]), chal
 
 
 def _successor_cleanup_scope(
@@ -1487,7 +1629,39 @@ def reject_supersession_challenge(
             clear_target, clear_shared, _ = _successor_cleanup_scope(
                 proj, nw_props, old_id=old_id, nw_canon=nw_canon
             )
-            if clear_target:
+            remaining_inbound = _other_approved_inbound_predecessor(
+                proj, nw_canon, nw_props, exclude_gid=old_gid
+            )
+            if remaining_inbound is not None:
+                remaining_oid, remaining_chal = remaining_inbound
+                if clear_target:
+                    set_clauses = [
+                        "nw.supersessionTargetId = $remaining_inbound",
+                        "nw.supersessionLockedIn = true",
+                        "nw.supersessionUpdatedAt = $now",
+                    ]
+                    q_params: dict[str, Any] = {
+                        "nw_gid": nw_gid,
+                        "remaining_inbound": remaining_oid,
+                        "now": now,
+                    }
+                    remove_clause = ""
+                    if clear_shared:
+                        set_clauses.extend([
+                            "nw.supersessionBand = $settled_band",
+                            "nw.supersessionChallengeId = $remaining_tid",
+                        ])
+                        q_params["settled_band"] = BAND_SETTLED
+                        q_params["remaining_tid"] = remaining_chal or make_transition_id(
+                            remaining_oid, nw_canon
+                        )
+                        remove_clause = " REMOVE nw.supersessionSources"
+                    proj.g.query(
+                        "MATCH (nw) WHERE ID(nw) = $nw_gid "
+                        f"SET {', '.join(set_clauses)}{remove_clause}",
+                        params=q_params,
+                    )
+            elif clear_target:
                 remove_props = ["nw.supersessionTargetId"]
                 if clear_shared:
                     remove_props.extend([
@@ -1593,27 +1767,59 @@ def restore_superseded_node(
     now = _now_iso()
 
     if label == "Point":
-        proj.g.query(
-            "MATCH (old:Point) WHERE ID(old) = $old_gid "
-            "SET old.status = $status, "
-            "    old.outdated = false, "
-            "    old.supersessionLockedIn = false, "
-            "    old.supersessionRestoredAt = $now, "
-            "    old.supersessionRestoredBy = $actor, "
-            "    old.supersessionUpdatedAt = $now "
-            "REMOVE old.expiredAt, old.validTo, old.validToPrecision, "
-            "       old.supersededBy, old.supersededAt, "
-            "       old.supersessionBand, old.supersessionCandidateId, "
-            "       old.supersessionChallengeId, old.supersessionLLR, "
-            "       old.supersessionConfidence, old.supersessionRatio, "
-            "       old.supersessionSources, old.supersessionVerifications, old.supersessionPriorStatus",
-            params={"old_gid": old_gid, "status": prior_status, "now": now, "actor": actor_id},
-        )
-        # Detach active CORRECTS edge pointing at old_id so it is no longer treated as superseded
-        proj.g.query(
-            "MATCH (nw:Point)-[r:CORRECTS]->(old:Point) WHERE ID(old) = $old_gid DELETE r",
+        # Detach only the supersession CORRECTS edge when the successor is known,
+        # so an independent invalidation CORRECTS edge survives restore.
+        if cand_id:
+            cand_res = _resolve_node(proj, cand_id)
+            if cand_res is not None:
+                proj.g.query(
+                    "MATCH (nw:Point)-[r:CORRECTS]->(old:Point) "
+                    "WHERE ID(nw) = $cand_gid AND ID(old) = $old_gid DELETE r",
+                    params={"cand_gid": cand_res[0], "old_gid": old_gid},
+                )
+        else:
+            proj.g.query(
+                "MATCH (nw:Point)-[r:CORRECTS]->(old:Point) WHERE ID(old) = $old_gid DELETE r",
+                params={"old_gid": old_gid},
+            )
+        rem_rows = proj.g.ro_query(
+            "MATCH (:Point)-[r:CORRECTS]->(old:Point) WHERE ID(old) = $old_gid RETURN count(r)",
             params={"old_gid": old_gid},
-        )
+        ).result_set
+        remaining_corrects = int(rem_rows[0][0]) if rem_rows and rem_rows[0] else 0
+        if remaining_corrects > 0:
+            proj.g.query(
+                "MATCH (old:Point) WHERE ID(old) = $old_gid "
+                "SET old.status = $status, "
+                "    old.outdated = true, "
+                "    old.supersessionLockedIn = false, "
+                "    old.supersessionRestoredAt = $now, "
+                "    old.supersessionRestoredBy = $actor, "
+                "    old.supersessionUpdatedAt = $now "
+                "REMOVE old.supersededBy, old.supersededAt, "
+                "       old.supersessionBand, old.supersessionCandidateId, "
+                "       old.supersessionChallengeId, old.supersessionLLR, "
+                "       old.supersessionConfidence, old.supersessionRatio, "
+                "       old.supersessionSources, old.supersessionVerifications, old.supersessionPriorStatus",
+                params={"old_gid": old_gid, "status": prior_status, "now": now, "actor": actor_id},
+            )
+        else:
+            proj.g.query(
+                "MATCH (old:Point) WHERE ID(old) = $old_gid "
+                "SET old.status = $status, "
+                "    old.outdated = false, "
+                "    old.supersessionLockedIn = false, "
+                "    old.supersessionRestoredAt = $now, "
+                "    old.supersessionRestoredBy = $actor, "
+                "    old.supersessionUpdatedAt = $now "
+                "REMOVE old.expiredAt, old.validTo, old.validToPrecision, "
+                "       old.supersededBy, old.supersededAt, "
+                "       old.supersessionBand, old.supersessionCandidateId, "
+                "       old.supersessionChallengeId, old.supersessionLLR, "
+                "       old.supersessionConfidence, old.supersessionRatio, "
+                "       old.supersessionSources, old.supersessionVerifications, old.supersessionPriorStatus",
+                params={"old_gid": old_gid, "status": prior_status, "now": now, "actor": actor_id},
+            )
     elif label == "Event":
         # Restore an Event cleanly via the Event lifecycle door — never write
         # Point-only CORRECTS/outdated semantics onto it. Clear the endedAt we
@@ -1671,7 +1877,39 @@ def restore_superseded_node(
             clear_target, clear_shared, should_unlock = _successor_cleanup_scope(
                 proj, nw_props, old_id=old_id, nw_canon=nw_canon
             )
-            if clear_target:
+            remaining_inbound = _other_approved_inbound_predecessor(
+                proj, nw_canon, nw_props, exclude_gid=old_gid
+            )
+            if remaining_inbound is not None:
+                remaining_oid, remaining_chal = remaining_inbound
+                if clear_target:
+                    set_clauses = [
+                        "nw.supersessionTargetId = $remaining_inbound",
+                        "nw.supersessionLockedIn = true",
+                        "nw.supersessionUpdatedAt = $now",
+                    ]
+                    q_params: dict[str, Any] = {
+                        "nw_gid": nw_gid,
+                        "remaining_inbound": remaining_oid,
+                        "now": now,
+                    }
+                    remove_clause = ""
+                    if clear_shared:
+                        set_clauses.extend([
+                            "nw.supersessionBand = $settled_band",
+                            "nw.supersessionChallengeId = $remaining_tid",
+                        ])
+                        q_params["settled_band"] = BAND_SETTLED
+                        q_params["remaining_tid"] = remaining_chal or make_transition_id(
+                            remaining_oid, nw_canon
+                        )
+                        remove_clause = " REMOVE nw.supersessionSources"
+                    proj.g.query(
+                        "MATCH (nw) WHERE ID(nw) = $nw_gid "
+                        f"SET {', '.join(set_clauses)}{remove_clause}",
+                        params=q_params,
+                    )
+            elif clear_target:
                 remove_props = ["nw.supersessionTargetId"]
                 if clear_shared:
                     remove_props.extend([
