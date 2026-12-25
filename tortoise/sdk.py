@@ -78366,32 +78366,10 @@ class TortoiseSDK:
                         props, door="update_entity")
         # #2350 / #17153: refuse inconsistent validity precision or inverted
         # validity windows on any Point update BEFORE the first write
-        # (mirroring _update_point).
-        if _target_label is None:
-            _refuse_inconsistent_validity_precision(proj.g, props, point_id=id_val)
-            if "validFrom" in props or "validTo" in props:
-                from tortoise.commit_schema import validate_validity_window as _val_win
-                _vw_rows = proj.g.query(
-                    "MATCH (n:Point {id:$id}) RETURN 1 AS rank, n.validFrom AS vf, n.validTo AS vt "
-                    "UNION "
-                    "MATCH (n:Event {eventId:$id}) WHERE n:Point RETURN 2 AS rank, n.validFrom AS vf, n.validTo AS vt "
-                    "UNION "
-                    "MATCH (n:Source {id:$id}) RETURN 3 AS rank, null AS vf, null AS vt "
-                    "UNION "
-                    "MATCH (n:Point:Source) WHERE n.url = $id RETURN 4 AS rank, n.validFrom AS vf, n.validTo AS vt",
-                    params={"id": id_val},
-                ).result_set
-                _has_src_id = any(r[0] == 3 for r in _vw_rows)
-                for _rank, _svf, _svt in _vw_rows:
-                    if _rank == 3 or (_rank == 4 and _has_src_id):
-                        continue
-                    _val_win(
-                        props.get("validFrom", _svf),
-                        props.get("validTo", _svt),
-                    )
-        elif "Point" in _guard_labels and any(
-            k in props for k in ("validFrom", "validTo", "validFromPrecision", "validToPrecision")
-        ):
+        # (mirroring _update_point), consulting the truth store whenever
+        # unprojected journal writes or Postgres record state are active.
+        _vp_keys = ("validFrom", "validTo", "validFromPrecision", "validToPrecision")
+        if any(k in props for k in _vp_keys) and (_target_label is None or "Point" in _guard_labels):
             from tortoise.commit_schema import validate_validity_window as _val_win
             from tortoise.validity import (
                 FROM_PRECISION_PROP,
@@ -78399,28 +78377,116 @@ class TortoiseSDK:
                 validate_validity_precision,
             )
             _check_win = "validFrom" in props or "validTo" in props
-            for _vp_lbl, _vp_key in _active_probes:
-                _vp_rows = proj.g.query(
-                    f"MATCH (n{_vp_lbl} {{{_vp_key}:$id}}) "
-                    "RETURN labels(n), n.validFrom, n.validTo, "
-                    "n.validFromPrecision, n.validToPrecision",
+
+            def _grade_pt_validity(_svf, _svt, _sfp, _stp):
+                _eff_vf = props.get("validFrom", _svf)
+                _eff_vt = props.get("validTo", _svt)
+                if _check_win:
+                    _val_win(_eff_vf, _eff_vt)
+                validate_validity_precision(
+                    _eff_vf,
+                    _eff_vt,
+                    props.get(FROM_PRECISION_PROP, _sfp),
+                    props.get(TO_PRECISION_PROP, _stp),
+                )
+
+            def _pt_truth(_pid_key, *, empty: bool):
+                if not isinstance(_pid_key, str) or not _pid_key:
+                    return None
+                _tlabels = (
+                    ("Point", _target_label)
+                    if _target_label not in (None, "Point")
+                    else ("Point",)
+                )
+                _trows = self._truth_store_value_rows(
+                    _pid_key, labels=_tlabels, graph_rows_empty=empty
+                )
+                return _trows.get(":Point") or (
+                    _trows.get(f":{_target_label}")
+                    if _target_label not in (None, "Point")
+                    else None
+                )
+
+            if _target_label is None:
+                _vw_rows = proj.g.query(
+                    "MATCH (n:Point {id:$id}) RETURN 1 AS rank, n.id AS pid, "
+                    "n.validFrom AS vf, n.validTo AS vt, "
+                    "n.validFromPrecision AS vfp, n.validToPrecision AS vtp "
+                    "UNION "
+                    "MATCH (n:Event {eventId:$id}) WHERE n:Point RETURN 2 AS rank, n.id AS pid, "
+                    "n.validFrom AS vf, n.validTo AS vt, "
+                    "n.validFromPrecision AS vfp, n.validToPrecision AS vtp "
+                    "UNION "
+                    "MATCH (n:Source {id:$id}) RETURN 3 AS rank, null AS pid, "
+                    "null AS vf, null AS vt, null AS vfp, null AS vtp "
+                    "UNION "
+                    "MATCH (n:Point:Source) WHERE n.url = $id RETURN 4 AS rank, n.id AS pid, "
+                    "n.validFrom AS vf, n.validTo AS vt, "
+                    "n.validFromPrecision AS vfp, n.validToPrecision AS vtp",
                     params={"id": id_val},
                 ).result_set
-                if _vp_rows:
-                    for _vlbls, _svf, _svt, _sfp, _stp in _vp_rows:
-                        if "Point" in (_vlbls or ()):
-                            if _check_win:
-                                _val_win(
-                                    props.get("validFrom", _svf),
-                                    props.get("validTo", _svt),
-                                )
-                            validate_validity_precision(
-                                props.get("validFrom", _svf),
-                                props.get("validTo", _svt),
-                                props.get(FROM_PRECISION_PROP, _sfp),
-                                props.get(TO_PRECISION_PROP, _stp),
-                            )
-                    break
+                _has_src_id = any(r[0] == 3 for r in _vw_rows)
+                _has_rank1 = any(r[0] == 1 for r in _vw_rows)
+                for _rank, _rpid, _svf, _svt, _sfp, _stp in _vw_rows:
+                    if _rank == 3 or (_rank == 4 and _has_src_id):
+                        continue
+                    _tpt = _pt_truth(_rpid, empty=False)
+                    if isinstance(_tpt, dict):
+                        _grade_pt_validity(
+                            _tpt.get("validFrom"),
+                            _tpt.get("validTo"),
+                            _tpt.get(FROM_PRECISION_PROP),
+                            _tpt.get(TO_PRECISION_PROP),
+                        )
+                    else:
+                        _grade_pt_validity(_svf, _svt, _sfp, _stp)
+                if not _has_rank1 and isinstance(id_val, str) and id_val:
+                    _tpt = _pt_truth(id_val, empty=True)
+                    if isinstance(_tpt, dict):
+                        _grade_pt_validity(
+                            _tpt.get("validFrom"),
+                            _tpt.get("validTo"),
+                            _tpt.get(FROM_PRECISION_PROP),
+                            _tpt.get(TO_PRECISION_PROP),
+                        )
+            else:
+                _matched_probe = False
+                for _vp_lbl, _vp_key in _active_probes:
+                    _vp_rows = proj.g.query(
+                        f"MATCH (n{_vp_lbl} {{{_vp_key}:$id}}) "
+                        "RETURN n.id, labels(n), n.validFrom, n.validTo, "
+                        "n.validFromPrecision, n.validToPrecision",
+                        params={"id": id_val},
+                    ).result_set
+                    if _vp_rows:
+                        _matched_probe = True
+                        for _vpid, _vlbls, _svf, _svt, _sfp, _stp in _vp_rows:
+                            if "Point" in (_vlbls or ()):
+                                _tpt = _pt_truth(_vpid or id_val, empty=False)
+                                if isinstance(_tpt, dict):
+                                    _grade_pt_validity(
+                                        _tpt.get("validFrom"),
+                                        _tpt.get("validTo"),
+                                        _tpt.get(FROM_PRECISION_PROP),
+                                        _tpt.get(TO_PRECISION_PROP),
+                                    )
+                                else:
+                                    _grade_pt_validity(_svf, _svt, _sfp, _stp)
+                        break
+                if (
+                    not _matched_probe
+                    and _target_label == "Point"
+                    and isinstance(id_val, str)
+                    and id_val
+                ):
+                    _tpt = _pt_truth(id_val, empty=True)
+                    if isinstance(_tpt, dict):
+                        _grade_pt_validity(
+                            _tpt.get("validFrom"),
+                            _tpt.get("validTo"),
+                            _tpt.get(FROM_PRECISION_PROP),
+                            _tpt.get(TO_PRECISION_PROP),
+                        )
         # NOTE (issue #327): like _get_entity, entity mutation covers only the
         # canonical labels (Point/Subject/Object/Document/Source/Event).
         # Session/APIKey/Org/Tag nodes are intentionally NOT updated — legacy

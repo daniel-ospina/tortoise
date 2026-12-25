@@ -1179,3 +1179,152 @@ def test_r5_out_of_range_numeric_bounds_and_precisions_preserve_replay_parity(tm
             reb.close()
     finally:
         sdk.close()
+
+
+def test_r6_unprojected_journal_writes_enforced_by_patch_and_sdk_validity_guards(
+    tmp_path, monkeypatch
+):
+    from tortoise.allowance_gate import CacheFoldDenial, cache_fold_denial_scope
+    from tortoise.consistency import check_consistency
+
+    events = tmp_path / "events_r6"
+    events.mkdir()
+    log_path = events / "events.jsonl"
+    db_file = str(tmp_path / "schedule_patch_r6.db")
+    monkeypatch.setenv("TORTOISE_DB_PATH", db_file)
+    monkeypatch.setenv("TORTOISE_DASHBOARD_URL", "https://dash.example.com")
+
+    orig_init = TortoiseSDK.__init__
+
+    def _patched_init(self, *args, **kwargs):
+        kwargs["db_path"] = db_file
+        kwargs["event_log_path"] = str(log_path)
+        return orig_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(ha.TortoiseSDK, "__init__", _patched_init)
+
+    async def _noop(*_a, **_kw):
+        return None
+
+    monkeypatch.setattr(ha, "_check_org_limit_off_loop", _noop)
+    monkeypatch.setattr(ha, "_async_audit", _noop)
+    monkeypatch.setattr(ha, "_record_write_op", lambda *a, **kw: None)
+    monkeypatch.setattr(ha, "_enqueue_dream", lambda *a, **kw: None)
+
+    org = {
+        "org_id": "test_team_17153_r6",
+        "key_id": "k-17153-r6",
+        "tier": "pro",
+        "graph_id": None,
+        "graph_namespace": "test_team_17153_r6",
+        "scopes": ["graphs:read", "graphs:write"],
+        "legacy_full_access": False,
+        "delegation_depth": None,
+        "created_by_key_id": None,
+        "actor_user_id": "9f2c1a40-0000-4a00-8000-000000000003",
+        "max_users": 25,
+        "max_graphs": 10,
+        "max_points": 50000,
+        "max_api_keys": 5,
+        "max_sessions": None,
+        "membership_role": "owner",
+    }
+
+    async def _override_org():
+        return dict(org)
+
+    app.dependency_overrides[get_current_org_session_ungated] = _override_org
+    client = TestClient(app)
+    denial = CacheFoldDenial("graph_storage", 200, 150, 100, False, "test")
+
+    def _journal_line_count() -> int:
+        return len([ln for ln in log_path.read_text().splitlines() if ln.strip()])
+
+    seed = TortoiseSDK(db_path=db_file, namespace="test_team_17153_r6", event_log_path=str(log_path))
+    try:
+        g = seed._get_proj().g
+        # (1) Codex R6 exact repro: unprojected Point start bound blocks inverted PATCH & SDK write
+        p1 = seed._create_point("statement", "Undated R6 window")["id"]
+        with cache_fold_denial_scope(denial):
+            seed.update_knowledge(p1, validFrom="2028-01-01")
+        assert g.query(
+            "MATCH (n:Point {id:$id}) RETURN n.validFrom", params={"id": p1}
+        ).result_set[0] == [None]
+
+        # (2) Unprojected validToPrecision='unknown' blocks setting validTo
+        p2 = seed._create_point("statement", "Undated R6 precision")["id"]
+        with cache_fold_denial_scope(denial):
+            seed.update_knowledge(p2, validToPrecision="unknown")
+
+        # (3) Unprojected clear supersedes stale FalkorDB validFrom (allows PATCH validTo)
+        p3 = seed._create_point("statement", "Cleared R6 start", validFrom="2028-01-01")["id"]
+        with cache_fold_denial_scope(denial):
+            seed.update_knowledge(p3, validFrom=None)
+        assert g.query(
+            "MATCH (n:Point {id:$id}) RETURN n.validFrom", params={"id": p3}
+        ).result_set[0] == ["2028-01-01"]
+
+        # (4) Unprojected Object start bound blocks inverted PATCH
+        o1 = seed.create_entity("object", "Undated R6 card", objectKind="pm:card")["node"]["id"]
+        with cache_fold_denial_scope(denial):
+            seed.update_knowledge(o1, validFrom="2028-01-01")
+
+        # Direct SDK refusal on p1 must also leave journal untouched
+        lines_before_sdk = _journal_line_count()
+        with pytest.raises(ValueError, match="after validTo"):
+            seed.update_knowledge(p1, validTo="2027-01-01")
+        assert _journal_line_count() == lines_before_sdk
+    finally:
+        seed.close()
+
+    try:
+        lines_before = _journal_line_count()
+        r_p1 = client.patch(
+            f"/v1/sense-making/entities/{p1}",
+            json={"layer": "Point", "validTo": "2027-01-01"},
+        )
+        assert r_p1.status_code == 422, r_p1.text
+        assert _journal_line_count() == lines_before
+
+        r_p2 = client.patch(
+            f"/v1/sense-making/entities/{p2}",
+            json={"layer": "Point", "validTo": "2027-01-01"},
+        )
+        assert r_p2.status_code == 422, r_p2.text
+        assert _journal_line_count() == lines_before
+
+        r_o1 = client.patch(
+            f"/v1/sense-making/entities/{o1}",
+            json={"layer": "Object", "validTo": "2027-01-01"},
+        )
+        assert r_o1.status_code == 422, r_o1.text
+        assert _journal_line_count() == lines_before
+
+        r_p3 = client.patch(
+            f"/v1/sense-making/entities/{p3}",
+            json={"layer": "Point", "validTo": "2027-01-01"},
+        )
+        assert r_p3.status_code == 200, r_p3.text
+    finally:
+        _teardown_client()
+
+    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r6.db"), namespace="reb_r6")
+    try:
+        reb._get_proj().rebuild_all(str(events), confirm_destructive=True)
+        rg = reb._get_proj().g
+        assert rg.query(
+            "MATCH (n:Point {id:$id}) RETURN n.validFrom, n.validTo", params={"id": p1}
+        ).result_set[0] == ["2028-01-01", None]
+        assert rg.query(
+            "MATCH (n:Point {id:$id}) RETURN n.validTo, n.validToPrecision", params={"id": p2}
+        ).result_set[0] == [None, "unknown"]
+        assert rg.query(
+            "MATCH (n:Point {id:$id}) RETURN n.validFrom, n.validTo", params={"id": p3}
+        ).result_set[0] == [None, "2027-01-01"]
+        assert rg.query(
+            "MATCH (n:Object {id:$id}) RETURN n.validFrom, n.validTo", params={"id": o1}
+        ).result_set[0] == ["2028-01-01", None]
+        cc = check_consistency(str(log_path), reb._get_proj())
+        assert cc["ok"], cc.get("divergent_points")
+    finally:
+        reb.close()

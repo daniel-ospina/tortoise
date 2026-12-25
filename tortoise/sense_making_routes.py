@@ -2600,21 +2600,52 @@ async def patch_sense_making_entity(
 
         if temporal_updates:
             is_event = "Event" in labels_list
+            _rec_labels = tuple(
+                lbl for lbl in labels_list if lbl in _INDEXED_ENTITY_LAYER_LABELS
+            )
+            _rec_rows = (
+                sdk._truth_store_value_rows(
+                    canonical_id,
+                    labels=_rec_labels,
+                    graph_rows_empty=False,
+                )
+                if _rec_labels
+                else {}
+            )
+            _temporal_keys = (
+                "validFrom",
+                "validTo",
+                "startedAt",
+                "endedAt",
+                FROM_PRECISION_PROP,
+                TO_PRECISION_PROP,
+            )
+            _rec_target = _rec_rows.get(f":{target_layer}")
+            if isinstance(_rec_target, dict):
+                auth_props = dict(orig_props)
+                for _tk in _temporal_keys:
+                    auth_props.pop(_tk, None)
+                auth_props.update(_rec_target)
+            else:
+                auth_props = orig_props
+            _rec_pt = _rec_rows.get(":Point") if "Point" in labels_list else None
+            pt_auth_props = _rec_pt if isinstance(_rec_pt, dict) else auth_props
+
             if "validFrom" in temporal_updates:
                 eff_from_raw: Any = temporal_updates["validFrom"]
             elif is_event:
-                s_at, _ = _valid_temporal_bound(orig_props.get("startedAt"), is_end=False)
-                eff_from_raw = s_at if s_at is not None else orig_props.get("validFrom")
+                s_at, _ = _valid_temporal_bound(auth_props.get("startedAt"), is_end=False)
+                eff_from_raw = s_at if s_at is not None else auth_props.get("validFrom")
             else:
-                eff_from_raw = orig_props.get("validFrom")
+                eff_from_raw = auth_props.get("validFrom")
 
             if "validTo" in temporal_updates:
                 eff_to_raw: Any = temporal_updates["validTo"]
             elif is_event:
-                e_at, _ = _valid_temporal_bound(orig_props.get("endedAt"), is_end=True)
-                eff_to_raw = e_at if e_at is not None else orig_props.get("validTo")
+                e_at, _ = _valid_temporal_bound(auth_props.get("endedAt"), is_end=True)
+                eff_to_raw = e_at if e_at is not None else auth_props.get("validTo")
             else:
-                eff_to_raw = orig_props.get("validTo")
+                eff_to_raw = auth_props.get("validTo")
 
             _, eff_start_dt = _valid_temporal_bound(eff_from_raw, is_end=False)
             _, eff_end_dt = _valid_temporal_bound(eff_to_raw, is_end=True)
@@ -2626,14 +2657,20 @@ async def patch_sense_making_entity(
                     updates_for_sdk["startedAt"] = temporal_updates["validFrom"]
                     if (
                         temporal_updates["validFrom"] is None
-                        and orig_props.get("validFrom") is not None
+                        and (
+                            orig_props.get("validFrom") is not None
+                            or auth_props.get("validFrom") is not None
+                        )
                     ):
                         updates_for_sdk["validFrom"] = None
                 if "validTo" in temporal_updates:
                     updates_for_sdk["endedAt"] = temporal_updates["validTo"]
                     if (
                         temporal_updates["validTo"] is None
-                        and orig_props.get("validTo") is not None
+                        and (
+                            orig_props.get("validTo") is not None
+                            or auth_props.get("validTo") is not None
+                        )
                     ):
                         updates_for_sdk["validTo"] = None
             else:
@@ -2645,19 +2682,19 @@ async def patch_sense_making_entity(
                 eff_vf = (
                     updates_for_sdk["validFrom"]
                     if "validFrom" in updates_for_sdk
-                    else orig_props.get("validFrom")
+                    else pt_auth_props.get("validFrom")
                 )
                 eff_vt = (
                     updates_for_sdk["validTo"]
                     if "validTo" in updates_for_sdk
-                    else orig_props.get("validTo")
+                    else pt_auth_props.get("validTo")
                 )
                 validate_validity_window(eff_vf, eff_vt)
                 validate_validity_precision(
                     eff_vf,
                     eff_vt,
-                    orig_props.get(FROM_PRECISION_PROP),
-                    orig_props.get(TO_PRECISION_PROP),
+                    pt_auth_props.get(FROM_PRECISION_PROP),
+                    pt_auth_props.get(TO_PRECISION_PROP),
                 )
 
         # Resolve explicit parent ids BEFORE mutating, so a 404 cannot happen
