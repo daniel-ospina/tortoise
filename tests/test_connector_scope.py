@@ -602,3 +602,74 @@ def test_duplicate_source_type_is_a_409_not_a_500(client) -> None:
     assert dup.status_code == 409, dup.text
     assert len([x for x in cp.tables["connectors"]
                 if x["org_id"] == ORG_A and x["source_type"] == "slack"]) == 1
+
+
+def test_connector_delete_expected_config_generation_is_atomic_and_strict() -> None:
+    """Conditional DELETE uses ONE PostgREST DELETE with select=['id'] and generation filter."""
+    rows = _rows()
+    rows[0]["config_generation"] = 2
+    rows[1]["config_generation"] = 2
+    rec = _RecordingCP(FakeControlPlane(tables={"connectors": rows}))
+
+    # Stale generation returns False and leaves row intact in one DELETE call.
+    assert sc.connector_delete(rec, ORG_A, CONN_A, expected_config_generation=1) is False
+    assert len(rec.calls) == 1
+    table, kw = rec.last()
+    assert table == "connectors"
+    assert kw["method"] == "DELETE"
+    assert kw["select"] == ["id"]
+    assert ("org_id", "eq", ORG_A) in kw["filters"]
+    assert ("id", "eq", CONN_A) in kw["filters"]
+    assert ("config_generation", "eq", 1) in kw["filters"]
+    assert any(r["id"] == CONN_A for r in rec.inner.tables["connectors"])
+
+    # Foreign org returns False and leaves row intact.
+    assert sc.connector_delete(rec, ORG_A, CONN_B, expected_config_generation=2) is False
+    assert any(r["id"] == CONN_B for r in rec.inner.tables["connectors"])
+
+    # Invalid generation values fail closed.
+    for bad in (0, -1, True, "2"):
+        with pytest.raises(ValueError, match="expected_config_generation"):
+            sc.connector_delete(rec, ORG_A, CONN_A, expected_config_generation=bad)  # type: ignore[arg-type]
+
+    # Matching generation deletes atomically and returns True.
+    assert sc.connector_delete(rec, ORG_A, CONN_A, expected_config_generation=2) is True
+    remaining = [r["id"] for r in rec.inner.tables["connectors"]]
+    assert CONN_A not in remaining and CONN_B in remaining
+
+
+def test_delete_prefer_header_matches_select() -> None:
+    """DELETE sends return=representation only when select is supplied."""
+    seen_headers: list[dict] = []
+
+    class _FakeResp:
+        status_code = 200
+        content = b'[{"id":"x"}]'
+
+        def __init__(self) -> None:
+            self.headers: dict = {}
+
+        def json(self):
+            return [{"id": "x"}]
+
+    class _FakeHttp:
+        def delete(self, url, params=None, headers=None, **kwargs):
+            seen_headers.append(dict(headers or {}))
+            return _FakeResp()
+
+    cp = sc.SupabaseControlPlane.__new__(sc.SupabaseControlPlane)
+    cp._url = "https://cp.example.test"
+    cp._key = "service-role-test"
+    cp._http = _FakeHttp()
+    cp._headers = lambda: {}
+
+    rows_rep = cp.query_with_total(
+        "connectors", method="DELETE", select=["id"], filters=[("id", "eq", CONN_A)],
+    )[0]
+    assert rows_rep == [{"id": "x"}]
+    assert seen_headers[-1]["Prefer"] == "return=representation"
+
+    cp.query_with_total(
+        "connectors", method="DELETE", filters=[("id", "eq", CONN_A)],
+    )
+    assert seen_headers[-1]["Prefer"] == "return=minimal"

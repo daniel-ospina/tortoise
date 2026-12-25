@@ -922,8 +922,9 @@ def write(event: Mapping[str, Any], *,
                 _source_delivery.reset(token)
     except Exception as exc:
         from .connectors.analytic_base import StaleSourceRevisionError
+        from .record_writer import _RetryableAnalyticTxError
 
-        if isinstance(exc, StaleSourceRevisionError):
+        if isinstance(exc, (StaleSourceRevisionError, _RetryableAnalyticTxError)):
             if not journal_skipped and log is not None and event.get("event_id"):
                 _rb_ev_id = str(event["event_id"])
                 _rb_ok = _rollback_uncommitted_journal_event(log, _rb_ev_id)

@@ -4792,6 +4792,22 @@ def _close_skos_seed_savepoint(
     return ok
 
 
+class _RetryableAnalyticTxError(RuntimeError):
+    """A retryable PG error occurred on a borrowed analytic transaction.
+
+    Propagated to the transaction owner so it rolls back the aborted
+    transaction and retries the whole fenced unit on a fresh transaction
+    instead of issuing statements on an aborted connection (SQLSTATE 25P02).
+    """
+
+    def __init__(self, reason: str, cause: Exception) -> None:
+        super().__init__(
+            f"retryable error on borrowed analytic transaction ({reason}): {cause}"
+        )
+        self.reason = reason
+        self.cause = cause
+
+
 def _retryable_cause(exc: BaseException | None, depth: int = 4) -> str | None:
     """The RETRYABLE abort buried in this failure, or ``None`` (#14860).
 
@@ -4811,6 +4827,8 @@ def _retryable_cause(exc: BaseException | None, depth: int = 4) -> str | None:
 
     seen = 0
     while exc is not None and seen <= depth:
+        if isinstance(exc, _RetryableAnalyticTxError):
+            return exc.reason
         named = ra.classify(exc)
         if named is not None:
             return named[1]
@@ -4903,6 +4921,12 @@ def _write_records_with_retry(
     ``lost`` only labels the exhaustion warning: the durability class of this
     write is the caller's fact (``journal_skipped``), not this helper's.
     """
+    _active_tx = _ANALYTIC_TX_CONN.get()
+    _borrowing_analytic_tx = (
+        _active_tx is not None
+        and _active_tx[1] == org_id
+        and _active_tx[2] == graph_id
+    )
     retried: str | None = None
     embed_token = _RETRY_DERIVED_EMBEDDING_CACHE.set({})
     try:
@@ -4916,6 +4940,8 @@ def _write_records_with_retry(
                     position=position, first_seq=first_seq, allocate=allocate)
             except Exception as exc:
                 reason = _retryable_cause(exc)
+                if _borrowing_analytic_tx and reason is not None:
+                    raise _RetryableAnalyticTxError(reason, exc) from exc
                 if reason is None or attempt >= LIVE_WRITE_MAX_ATTEMPTS:
                     if reason is not None:
                         # The bound is spent on a class that was expected to clear —
@@ -5644,7 +5670,7 @@ def write_live_record(record: Mapping[str, Any], *,
     except Exception as exc:
         from .connectors.analytic_base import StaleSourceRevisionError
 
-        if isinstance(exc, StaleSourceRevisionError):
+        if isinstance(exc, (StaleSourceRevisionError, _RetryableAnalyticTxError)):
             if connection is not None:
                 with contextlib.suppress(Exception):
                     connection.rollback()

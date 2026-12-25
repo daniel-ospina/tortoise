@@ -224,7 +224,8 @@ _STRICT_ISO_UTC_RE = re.compile(
     r"^(?P<y>\d{4})-(?P<m>\d{2})-(?P<d>\d{2})"
     r"[Tt ](?P<hh>\d{2}):(?P<mi>\d{2})"
     r"(?::(?P<ss>\d{2})(?:\.(?P<frac>\d+))?)?"
-    r"(?P<tz>[Zz]|[+-](?P<tzh>\d{2})(?::(?P<tzm_c>\d{2})(?::(?P<tzs_c>\d{2}))?|(?P<tzm_p>\d{2})(?P<tzs_p>\d{2})?)?)?$"
+    r"(?P<tz>[Zz]|[+-](?P<tzh>\d{2})(?::(?P<tzm_c>\d{2})(?::(?P<tzs_c>\d{2}))?|(?P<tzm_p>\d{2})(?P<tzs_p>\d{2})?)?)?$",
+    re.ASCII,
 )
 
 
@@ -416,20 +417,24 @@ def _cypher_iso_utc_us_expr(prop: str) -> str:
                                                                                                                         "_doe", "_yoe * 365 + _yoe / 4 - _yoe / 100 + _doy",
                                                                                                                         _cypher_let(
                                                                                                                             "_days", "_era * 146097 + _doe - 719468",
-                                                                                                                            "CASE WHEN size(_s) >= 16 "
-                                                                                                                            "AND substring(_s, 4, 1) = '-' AND substring(_s, 7, 1) = '-' "
-                                                                                                                            "AND substring(_s, 10, 1) IN ['T','t',' '] AND substring(_s, 13, 1) = ':' "
-                                                                                                                            "AND _y >= 1 AND _y <= 9999 AND _m >= 1 AND _m <= 12 AND _d >= 1 AND _dok "
-                                                                                                                            "AND _hh >= 0 AND _hh <= 23 AND _mi >= 0 AND _mi <= 59 AND _ss >= 0 AND _ss <= 59 "
-                                                                                                                            "AND toString(10000 + _y) = '1' + substring(_s, 0, 4) "
-                                                                                                                            "AND toString(100 + _m) = '1' + substring(_s, 5, 2) "
-                                                                                                                            "AND toString(100 + _d) = '1' + substring(_s, 8, 2) "
-                                                                                                                            "AND toString(100 + _hh) = '1' + substring(_s, 11, 2) "
-                                                                                                                            "AND toString(100 + _mi) = '1' + substring(_s, 14, 2) "
-                                                                                                                            "AND _us >= 0 AND _tzo IS NOT NULL "
-                                                                                                                            "AND (NOT _hs OR (size(_tl) >= 3 AND toString(100 + _ss) = '1' + substring(_tl, 1, 2))) "
-                                                                                                                            "THEN ((_days * 86400 + _hh * 3600 + _mi * 60 + _ss - _tzo) * 1000000 + _us) "
-                                                                                                                            "ELSE NULL END",
+                                                                                                                            _cypher_let(
+                                                                                                                                "_ts_us", "((_days * 86400 + _hh * 3600 + _mi * 60 + _ss - _tzo) * 1000000 + _us)",
+                                                                                                                                "CASE WHEN size(_s) >= 16 "
+                                                                                                                                "AND substring(_s, 4, 1) = '-' AND substring(_s, 7, 1) = '-' "
+                                                                                                                                "AND substring(_s, 10, 1) IN ['T','t',' '] AND substring(_s, 13, 1) = ':' "
+                                                                                                                                "AND _y >= 1 AND _y <= 9999 AND _m >= 1 AND _m <= 12 AND _d >= 1 AND _dok "
+                                                                                                                                "AND _hh >= 0 AND _hh <= 23 AND _mi >= 0 AND _mi <= 59 AND _ss >= 0 AND _ss <= 59 "
+                                                                                                                                "AND toString(10000 + _y) = '1' + substring(_s, 0, 4) "
+                                                                                                                                "AND toString(100 + _m) = '1' + substring(_s, 5, 2) "
+                                                                                                                                "AND toString(100 + _d) = '1' + substring(_s, 8, 2) "
+                                                                                                                                "AND toString(100 + _hh) = '1' + substring(_s, 11, 2) "
+                                                                                                                                "AND toString(100 + _mi) = '1' + substring(_s, 14, 2) "
+                                                                                                                                "AND _us >= 0 AND _tzo IS NOT NULL "
+                                                                                                                                "AND (NOT _hs OR (size(_tl) >= 3 AND toString(100 + _ss) = '1' + substring(_tl, 1, 2))) "
+                                                                                                                                "AND _ts_us >= -62135596800000000 AND _ts_us <= 253402300799999999 "
+                                                                                                                                "THEN _ts_us "
+                                                                                                                                "ELSE NULL END",
+                                                                                                                            ),
                                                                                                                                 ),
                                                                                                                             ),
                                                                                                                         ),

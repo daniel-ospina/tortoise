@@ -764,8 +764,10 @@ class SupabaseControlPlane:
                                            json=json_body or {}, **req_kwargs)
                 elif method == "DELETE":
                     # PostgREST row delete (service role). Only used by the
-                    # post-grace hard-delete purge (#302) — soft paths PATCH.
-                    headers["Prefer"] = "return=minimal"
+                    # post-grace hard-delete purge (#302) and conditional
+                    # connector deletes — soft paths PATCH.
+                    headers["Prefer"] = ("return=representation" if select
+                                          else "return=minimal")
                     resp = self._http.delete(url, params=params, headers=headers,
                                              **req_kwargs)
                 else:
@@ -3764,16 +3766,46 @@ def oauth_org_and_connector_renew(
     return result
 
 
-def connector_delete(cp, org_id: str, connector_id: str) -> bool:
+def connector_delete(
+    cp,
+    org_id: str,
+    connector_id: str,
+    *,
+    expected_config_generation: int | None = None,
+) -> bool:
     """Delete a connector row, scoped to its owning org.
 
     Returns True when a row in THIS org was deleted and False when none
-    exists (foreign or absent id) — the API maps False to 404. Existence is
-    read FIRST because the control-plane DELETE lane answers
-    ``Prefer: return=minimal`` (no representation), so the affected-row count
-    is otherwise unobservable; the same org+id filter is applied to the
-    DELETE itself, so no cross-org row can be reached even if one appeared
-    between the two calls."""
+    exists (foreign, absent id, or mismatched generation) — the API maps False
+    to 404 (or 409 when the caller checks for a concurrent reconnect).
+
+    When ``expected_config_generation`` is provided, performs ONE atomic
+    conditional ``DELETE ... WHERE org_id = ... AND id = ... AND
+    config_generation = ...`` with ``select=["id"]`` (sending ``Prefer:
+    return=representation``) so a stale disconnect can never delete a newly
+    reconnected row. When omitted, preserves the legacy existence-read +
+    DELETE sequence."""
+    if expected_config_generation is not None:
+        if (
+            isinstance(expected_config_generation, bool)
+            or not isinstance(expected_config_generation, int)
+            or expected_config_generation < 1
+        ):
+            raise ValueError(
+                "expected_config_generation must be a positive exact int, "
+                f"got {expected_config_generation!r}"
+            )
+        deleted = cp.query(
+            "connectors",
+            method="DELETE",
+            select=["id"],
+            filters=[
+                ("org_id", "eq", org_id),
+                ("id", "eq", connector_id),
+                ("config_generation", "eq", expected_config_generation),
+            ],
+        )
+        return bool(deleted)
     if not cp.query(
         "connectors",
         select=["id"],

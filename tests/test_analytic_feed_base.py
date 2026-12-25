@@ -7180,7 +7180,11 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                 ("2026-12-20T18:00:30+00:00:45", "2026-12-20T17:59:45Z"),
                 ("2026-12-20T18:00:30-00:00:45", "2026-12-20T18:01:15Z"),
                 ("2026-12-20T18:00:30+000045", "2026-12-20T17:59:45Z"),
+                ("0001-01-01T00:00:00Z", "0001-01-01T00:00:00+00:00"),
+                ("9999-12-31T23:59:59.999999Z", "9999-12-31T23:59:59.999999+00:00"),
             ]
+            assert _py_iso_us("0001-01-01T00:00:00Z") == -62135596800000000
+            assert _py_iso_us("9999-12-31T23:59:59.999999Z") == 253402300799999999
             for _raw_ts, _utc_ts in _valid_ts_cases:
                 _py_a = _py_iso_us(_raw_ts)
                 _py_b = _py_iso_us(_utc_ts)
@@ -7202,6 +7206,10 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                 "2026-12-20T10:00:00+01:00:60",
                 "2026-12-20T10:00:00.Z",
                 "2026-12-20T10:00.5Z",
+                "0001-01-01T00:00:00+00:01",
+                "9999-12-31T23:59:59-00:01",
+                "\u0662\u0660\u0662\u0666-12-20T10:00:00Z",
+                "\uff12\uff10\uff12\uff16-12-20T10:00:00Z",
             ]
             for _bad_ts in _invalid_ts_cases:
                 assert _py_iso_us(_bad_ts) is None
@@ -7273,6 +7281,498 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
             with mock.patch("tortoise.connectors.analytic_base._ensure_indicator", return_value=ret_ind), mock.patch.object(feed, "_create_reading_event", side_effect=_spy_cre):
                 feed.project_reading_event(reading=_dc_replace(r_ts_ind, observed_at="2026-12-20T17:00:00Z"), snapshot_run_id="ind|sr=9", revision=9)
             assert captured_rep_obs == ["2026-12-20T18:00:00Z"]
+
+            # ── R7 regressions (R6 Code P1 #1..#3, P2 #2 + R6 Test surviving mutants) ──
+            # R6 Test mutants #1 & #3: terminal PG status beats stale live JSON props, and bad JSON fails soft.
+            _parsed_conf = sdk._parse_pg_event_row((
+                "e_conf", "e_conf", "retracted", {"status": "recorded", "sourceRevision": 1},
+            ))
+            assert _parsed_conf["status"] == "retracted"
+            assert sdk._is_event_terminal_or_superseded(_parsed_conf) is True
+            _parsed_badj = sdk._parse_pg_event_row(("e_badj", "e_badj", "retracted", "{not-valid-json"))
+            assert _parsed_badj == {"id": "e_badj", "eventId": "e_badj", "status": "retracted"}
+
+            # Delayed create against conflicting PG row (event_status='retracted', props->>'status'='recorded') refuses materialize.
+            _r_conf = _make_reading(
+                conn["id"], metric_key="m_r7_conf", indicator_slug="m_r7_conf",
+                value_props=quantity_props(10, unit="people", quantity_exponent=0),
+                payload_hash="hconf1", logical_source_key="synthetic_feed:r8_sdk",
+            )
+            _conf_e1 = _r_conf.snapshot_key.event_id(1)
+            _def_conf = _capture_deferred_create(_conf_e1, _r_conf.snapshot_key.coordinate(), 1, "hconf1")
+            with _r8_scoped_pg(ORG_A) as (_cconn, _cc):
+                _cc.execute(
+                    "UPDATE public.event SET event_status = 'retracted', "
+                    "props = jsonb_set(props, '{status}', '\"recorded\"'::jsonb) "
+                    "WHERE org_id = %s AND graph_id = %s AND node_key = %s",
+                    (ORG_A, pg_graph, _conf_e1),
+                )
+                _cconn.commit()
+            for _fn in _def_conf:
+                _fn()
+            assert feed._event_props_by_id(_conf_e1) is None
+
+            # R6 Code P1 #1: Missing PG row pre-apply AND mid-apply prevent delayed graph resurrection + edge wiring.
+            _r_del_pre = _make_reading(
+                conn["id"], metric_key="m_r7_del_pre", indicator_slug="m_r7_del_pre",
+                value_props=quantity_props(10, unit="people", quantity_exponent=0),
+                payload_hash="hdelpre1", logical_source_key="synthetic_feed:r8_sdk",
+            )
+            _del_pre_id = _r_del_pre.snapshot_key.event_id(1)
+            _def_del_pre = _capture_deferred_create(_del_pre_id, _r_del_pre.snapshot_key.coordinate(), 1, "hdelpre1")
+            with _r8_scoped_pg(ORG_A) as (_dconn, _dc):
+                _dc.execute(
+                    "DELETE FROM public.event WHERE org_id = %s AND graph_id = %s AND node_key = %s",
+                    (ORG_A, pg_graph, _del_pre_id),
+                )
+                _dconn.commit()
+            assert [_fn() for _fn in _def_del_pre][-1] == {}
+            assert feed._event_props_by_id(_del_pre_id) is None
+            assert proj_g.ro_query(
+                "MATCH (e:Event {id: $eid})-[:aboutObject]->() RETURN count(*)",
+                params={"eid": _del_pre_id},
+            ).result_set[0][0] == 0
+
+            _r_del_mid = _make_reading(
+                conn["id"], metric_key="m_r7_del_mid", indicator_slug="m_r7_del_mid",
+                value_props=quantity_props(10, unit="people", quantity_exponent=0),
+                payload_hash="hdelmid1", logical_source_key="synthetic_feed:r8_sdk",
+            )
+            _del_mid_id = _r_del_mid.snapshot_key.event_id(1)
+            _del_mid_fired = {"done": False}
+
+            def _inject_mid_delete(cypher, *a, **kw):
+                _res = orig_gq(cypher, *a, **kw)
+                _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                if not _del_mid_fired["done"] and "MERGE (e:Event" in cypher and isinstance(_pa, dict) and _pa.get("eid") == _del_mid_id:
+                    _del_mid_fired["done"] = True
+                    with _r8_scoped_pg(ORG_A) as (_dconn, _dc):
+                        _dc.execute(
+                            "DELETE FROM public.event WHERE org_id = %s AND graph_id = %s AND node_key = %s",
+                            (ORG_A, pg_graph, _del_mid_id),
+                        )
+                        _dconn.commit()
+                return _res
+
+            with mock.patch.object(raw_g, "query", side_effect=_inject_mid_delete):
+                _del_mid_res = sdk._fenced_create_event(
+                    "mid delete", "measurement", _server_id=_del_mid_id, aboutObject=ret_ind,
+                    fencing_coordinate=_r_del_mid.snapshot_key.coordinate(), fencing_revision=1,
+                    snapshotCoordinate=_r_del_mid.snapshot_key.coordinate(), sourceRevision=1, snapshotRunId="dm|sr=1",
+                    payloadHash="hdelmid1", definitionVersion="v1", admissionScope="org:default",
+                    revision=1, observedAt="2026-12-20T15:00:00Z",
+                    quantityMinor=10, quantityExponent=0, unit="people",
+                )
+            assert _del_mid_fired["done"] is True
+            assert _del_mid_res.get("id") is None and _del_mid_res.get("eventId") is None
+            assert feed._event_props_by_id(_del_mid_id) is None
+            assert proj_g.ro_query(
+                "MATCH (e:Event {id: $eid})-[:aboutObject]->() RETURN count(*)",
+                params={"eid": _del_mid_id},
+            ).result_set[0][0] == 0
+
+            # Positive control: no PG backend configured still materializes graph-only create.
+            _r_nopg = _make_reading(
+                conn["id"], metric_key="m_r7_nopg", indicator_slug="m_r7_nopg",
+                value_props=quantity_props(10, unit="people", quantity_exponent=0),
+                payload_hash="hnopg1", logical_source_key="synthetic_feed:r8_sdk",
+            )
+            _nopg_id = _r_nopg.snapshot_key.event_id(1)
+            with mock.patch.object(rw, "record_dsn", return_value=None), mock.patch.object(sdk, "_pg_record_scope", return_value=None):
+                sdk._fenced_create_event(
+                    "nopg create", "measurement", _server_id=_nopg_id, aboutObject=ret_ind,
+                    fencing_coordinate=_r_nopg.snapshot_key.coordinate(), fencing_revision=1,
+                    snapshotCoordinate=_r_nopg.snapshot_key.coordinate(), sourceRevision=1, snapshotRunId="np|sr=1",
+                    payloadHash="hnopg1", definitionVersion="v1", admissionScope="org:default",
+                    revision=1, observedAt="2026-12-20T15:00:00Z",
+                    quantityMinor=10, quantityExponent=0, unit="people",
+                )
+            assert feed._event_props_by_id(_nopg_id) is not None
+
+            # R6 Test mutant #2: mid-apply retraction stamps retractedReason (and sibling fields) and skips aboutObject edges.
+            _r_mret = _make_reading(
+                conn["id"], metric_key="m_r7_mret", indicator_slug="m_r7_mret",
+                value_props=quantity_props(10, unit="people", quantity_exponent=0),
+                payload_hash="hmret1", logical_source_key="synthetic_feed:r8_sdk",
+            )
+            _mret_id = _r_mret.snapshot_key.event_id(1)
+            _mret_fired = {"done": False}
+
+            def _inject_mid_retract_reason(cypher, *a, **kw):
+                _res = orig_gq(cypher, *a, **kw)
+                _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                if not _mret_fired["done"] and "MERGE (e:Event" in cypher and isinstance(_pa, dict) and _pa.get("eid") == _mret_id:
+                    _mret_fired["done"] = True
+                    with _r8_scoped_pg(ORG_A) as (_mconn, _mc):
+                        _mc.execute(
+                            "UPDATE public.event SET event_status = 'retracted', "
+                            "props = props || '{\"status\":\"retracted\",\"retractedReason\":\"mid_apply_withdrawn\","
+                            "\"retractedByRunId\":\"ret|sr=2\",\"retractedObservedAt\":\"2026-12-20T18:30:00Z\","
+                            "\"outdated\":true,\"isClosed\":true}'::jsonb "
+                            "WHERE org_id = %s AND graph_id = %s AND node_key = %s",
+                            (ORG_A, pg_graph, _mret_id),
+                        )
+                        _mconn.commit()
+                return _res
+
+            with mock.patch.object(raw_g, "query", side_effect=_inject_mid_retract_reason):
+                sdk._fenced_create_event(
+                    "mid retract reason", "measurement", _server_id=_mret_id, aboutObject=ret_ind,
+                    fencing_coordinate=_r_mret.snapshot_key.coordinate(), fencing_revision=1,
+                    snapshotCoordinate=_r_mret.snapshot_key.coordinate(), sourceRevision=1, snapshotRunId="mr|sr=1",
+                    payloadHash="hmret1", definitionVersion="v1", admissionScope="org:default",
+                    revision=1, observedAt="2026-12-20T15:00:00Z",
+                    quantityMinor=10, quantityExponent=0, unit="people",
+                )
+            assert _mret_fired["done"] is True
+            _mret_props = feed._event_props_by_id(_mret_id)
+            assert _mret_props is not None
+            assert _mret_props.get("status") == "retracted"
+            assert _mret_props.get("retractedReason") == "mid_apply_withdrawn"
+            assert _mret_props.get("retractedByRunId") == "ret|sr=2"
+            assert _mret_props.get("retractedObservedAt") == "2026-12-20T18:30:00Z"
+            assert _mret_props.get("outdated") is True
+            assert _mret_props.get("isClosed") is True
+            assert proj_g.ro_query(
+                "MATCH (e:Event {id: $eid})-[:aboutObject]->() RETURN count(*)",
+                params={"eid": _mret_id},
+            ).result_set[0][0] == 0
+
+            # R6 Code P1 #2: Newer live revision during create apply is reconciled onto FalkorDB with revision guard + edges.
+            _r_mlive = _make_reading(
+                conn["id"], metric_key="m_r7_mlive", indicator_slug="m_r7_mlive",
+                value_props=quantity_props(10, unit="people", quantity_exponent=0),
+                payload_hash="hmlive1", logical_source_key="synthetic_feed:r8_sdk",
+            )
+            _mlive_id = _r_mlive.snapshot_key.event_id(1)
+            _mlive_fired = {"done": False}
+
+            def _inject_mid_live_bump(cypher, *a, **kw):
+                _res = orig_gq(cypher, *a, **kw)
+                _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                if not _mlive_fired["done"] and "MERGE (e:Event" in cypher and isinstance(_pa, dict) and _pa.get("eid") == _mlive_id:
+                    _mlive_fired["done"] = True
+                    with _r8_scoped_pg(ORG_A) as (_mconn, _mc):
+                        _mc.execute(
+                            "UPDATE public.event SET "
+                            "props = props || '{\"lastVerifiedSourceRevision\":5,"
+                            "\"lastVerifiedObservedAt\":\"2026-12-20T20:00:00Z\","
+                            "\"snapshotRunId\":\"live_mid|sr=5\"}'::jsonb "
+                            "WHERE org_id = %s AND graph_id = %s AND node_key = %s",
+                            (ORG_A, pg_graph, _mlive_id),
+                        )
+                        _mconn.commit()
+                return _res
+
+            with mock.patch.object(raw_g, "query", side_effect=_inject_mid_live_bump):
+                _mlive_res = sdk._fenced_create_event(
+                    "mid live bump", "measurement", _server_id=_mlive_id, aboutObject=ret_ind,
+                    fencing_coordinate=_r_mlive.snapshot_key.coordinate(), fencing_revision=1,
+                    snapshotCoordinate=_r_mlive.snapshot_key.coordinate(), sourceRevision=1, snapshotRunId="ml|sr=1",
+                    payloadHash="hmlive1", definitionVersion="v1", admissionScope="org:default",
+                    revision=1, observedAt="2026-12-20T15:00:00Z",
+                    quantityMinor=10, quantityExponent=0, unit="people",
+                )
+            assert _mlive_fired["done"] is True
+            _mlive_props = feed._event_props_by_id(_mlive_id)
+            assert _mlive_props is not None
+            assert _mlive_props.get("lastVerifiedSourceRevision") == 5
+            assert _mlive_props.get("lastVerifiedObservedAt") == "2026-12-20T20:00:00Z"
+            assert _mlive_props.get("snapshotRunId") == "live_mid|sr=5"
+            assert _mlive_res.get("lastVerifiedSourceRevision") == 5
+            assert proj_g.ro_query(
+                "MATCH (e:Event {id: $eid})-[:aboutObject]->() RETURN count(*)",
+                params={"eid": _mlive_id},
+            ).result_set[0][0] >= 1
+
+            # Revision guard on _reconcile_pg_event_to_graph: rev-5 reconcile never downgrades graph rev-8.
+            orig_gq("MATCH (e:Event {id: $eid}) SET e.lastVerifiedSourceRevision = 8", params={"eid": _mlive_id})
+            _keep_w, _rec_guarded = sdk._reconcile_pg_event_to_graph(
+                sdk._get_proj(),
+                _mlive_id,
+                1,
+                {
+                    "id": _mlive_id,
+                    "eventId": _mlive_id,
+                    "status": "live",
+                    "sourceRevision": 1,
+                    "lastVerifiedSourceRevision": 5,
+                    "lastVerifiedObservedAt": "2026-12-20T19:00:00Z",
+                },
+            )
+            assert _keep_w is True
+            assert _rec_guarded.get("lastVerifiedSourceRevision") == 8
+            assert feed._event_props_by_id(_mlive_id).get("lastVerifiedSourceRevision") == 8
+
+            # R6 Code P1 #3: Graph-only fenced update uses atomic Cypher revision guard and rolls back journal on race.
+            from tortoise.connectors.analytic_base import StaleSourceRevisionError
+
+            _r_go_u = _make_reading(
+                conn["id"], metric_key="m_r7_go_u", indicator_slug="m_r7_go_u",
+                value_props=quantity_props(7, unit="people", quantity_exponent=0),
+                payload_hash="hgou7", logical_source_key="synthetic_feed:r8_sdk",
+            )
+            _go_u_id = _r_go_u.snapshot_key.event_id(7)
+            with mock.patch.object(rw, "record_dsn", return_value=None), mock.patch.object(sdk, "_pg_record_scope", return_value=None):
+                sdk._fenced_create_event(
+                    "go upd base", "measurement", _server_id=_go_u_id, aboutObject=ret_ind,
+                    fencing_coordinate=_r_go_u.snapshot_key.coordinate(), fencing_revision=7,
+                    snapshotCoordinate=_r_go_u.snapshot_key.coordinate(), sourceRevision=7, snapshotRunId="gou|sr=7",
+                    payloadHash="hgou7", definitionVersion="v1", admissionScope="org:default",
+                    revision=7, observedAt="2026-12-20T15:00:00Z",
+                    quantityMinor=7, quantityExponent=0, unit="people",
+                )
+            _go_u_fired = {"done": False}
+
+            def _inject_go_peer_rev12(cypher, *a, **kw):
+                _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                if (
+                    not _go_u_fired["done"]
+                    and "WHERE " in cypher
+                    and isinstance(_pa, dict)
+                    and _pa.get("id") == _go_u_id
+                    and _pa.get("__frev") == 11
+                ):
+                    _go_u_fired["done"] = True
+                    orig_gq("MATCH (e:Event {id: $eid}) SET e.lastVerifiedSourceRevision = 12", params={"eid": _go_u_id})
+                return orig_gq(cypher, *a, **kw)
+
+            _j_before_go_u = (events_dir / "events.jsonl").read_text(encoding="utf-8")
+            with (
+                mock.patch.object(rw, "record_dsn", return_value=None),
+                mock.patch.object(sdk, "_pg_record_scope", return_value=None),
+                mock.patch.object(raw_g, "query", side_effect=_inject_go_peer_rev12),
+                pytest.raises(StaleSourceRevisionError, match="stale_graph_fenced_update"),
+            ):
+                sdk._fenced_update_event(
+                    _go_u_id,
+                    fencing_coordinate=_r_go_u.snapshot_key.coordinate(),
+                    fencing_revision=11,
+                    fencing_mode="strict_lt",
+                    lastVerifiedSourceRevision=11,
+                    lastVerifiedObservedAt="2026-12-20T17:00:00Z",
+                )
+            assert _go_u_fired["done"] is True
+            assert feed._event_props_by_id(_go_u_id).get("lastVerifiedSourceRevision") == 12
+            assert (events_dir / "events.jsonl").read_text(encoding="utf-8").count("FencedWriteAborted") > _j_before_go_u.count("FencedWriteAborted")
+
+            # Positive control: rev-13 graph-only fenced update succeeds.
+            with mock.patch.object(rw, "record_dsn", return_value=None), mock.patch.object(sdk, "_pg_record_scope", return_value=None):
+                sdk._fenced_update_event(
+                    _go_u_id,
+                    fencing_coordinate=_r_go_u.snapshot_key.coordinate(),
+                    fencing_revision=13,
+                    fencing_mode="strict_lt",
+                    lastVerifiedSourceRevision=13,
+                    lastVerifiedObservedAt="2026-12-20T18:00:00Z",
+                )
+            assert feed._event_props_by_id(_go_u_id).get("lastVerifiedSourceRevision") == 13
+
+            # R6 Code P2 #2: Borrowed analytic tx never retries in-place (no 25P02); outer tx rolls back & retries cleanly.
+            import time as _r7_time
+
+            class _AbortingTxCur:
+                def __init__(self, inner_cur, owner):
+                    self._inner = inner_cur
+                    self._owner = owner
+
+                def execute(self, sql, params=None):
+                    self._owner.exec_count += 1
+                    if self._owner.aborted:
+                        self._owner.err_25p02 += 1
+                        raise _FakePgRollbackError("in_failed_sql_transaction", pgcode="25P02")
+                    if (
+                        self._owner.inject_remaining > 0
+                        and isinstance(sql, str)
+                        and ("public.event" in sql or "public.journal_event" in sql)
+                        and sql.lstrip().upper().startswith(("INSERT", "UPDATE"))
+                    ):
+                        self._owner.inject_remaining -= 1
+                        self._owner.aborted = True
+                        raise _FakePgRollbackError("lock_not_available", pgcode="55P03")
+                    if params is None:
+                        return self._inner.execute(sql)
+                    return self._inner.execute(sql, params)
+
+                def executemany(self, *a, **kw):
+                    if self._owner.aborted:
+                        self._owner.err_25p02 += 1
+                        raise _FakePgRollbackError("in_failed_sql_transaction", pgcode="25P02")
+                    return self._inner.executemany(*a, **kw)
+
+                def fetchone(self):
+                    return self._inner.fetchone()
+
+                def fetchall(self):
+                    return self._inner.fetchall()
+
+                @property
+                def rowcount(self):
+                    return self._inner.rowcount
+
+                @property
+                def description(self):
+                    return self._inner.description
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc):
+                    return False
+
+            class _AbortingTxConn:
+                def __init__(self, inner, inject_count: int = 1):
+                    self._inner = inner
+                    self.inject_remaining = inject_count
+                    self.aborted = False
+                    self.exec_count = 0
+                    self.err_25p02 = 0
+                    self.rollbacks = 0
+
+                def cursor(self, *a, **kw):
+                    return _AbortingTxCur(self._inner.cursor(*a, **kw), self)
+
+                def commit(self):
+                    if self.aborted:
+                        self.err_25p02 += 1
+                        raise _FakePgRollbackError("in_failed_sql_transaction", pgcode="25P02")
+                    return self._inner.commit()
+
+                def rollback(self):
+                    self.aborted = False
+                    self.rollbacks += 1
+                    return self._inner.rollback()
+
+                def close(self):
+                    return self._inner.close()
+
+            # (a) Direct _write_records_with_retry inside borrowed analytic tx fails immediately without retrying on aborted tx.
+            _dir_ab = _AbortingTxConn(pg_tx, inject_count=1)
+            with (
+                mock.patch.object(rw, "_bound_live_transaction"),
+                mock.patch.object(
+                    rw,
+                    "write_records",
+                    side_effect=lambda *a, **kw: _dir_ab.cursor().execute("INSERT INTO public.event VALUES (1)"),
+                ),
+                rw._use_analytic_tx_conn(_dir_ab, ORG_A, pg_graph),
+                pytest.raises(rw._RetryableAnalyticTxError) as _rtx_exc,
+            ):
+                rw._write_records_with_retry(
+                    {"type": "EventRecorded", "id": "e_dir_ab"},
+                    org_id=ORG_A,
+                    graph_id=pg_graph,
+                    position=False,
+                    first_seq=1,
+                    allocate=False,
+                    lost=False,
+                )
+            assert _rtx_exc.value.reason == "lock_timeout"
+            assert _dir_ab.exec_count == 1
+            assert _dir_ab.err_25p02 == 0
+            _dir_ab.rollback()
+
+            # (b) End-to-end _fenced_create_event retries outer tx after 55P03 and succeeds on attempt 2 (0 x 25P02).
+            _ab_c = _AbortingTxConn(pg_tx, inject_count=1)
+
+            @contextmanager
+            def _ab_c_scoped(_oid: str):
+                yield _ab_c, _ab_c.cursor()
+
+            _r_ab_c = _make_reading(
+                conn["id"], metric_key="m_r7_ab_c", indicator_slug="m_r7_ab_c",
+                value_props=quantity_props(15, unit="people", quantity_exponent=0),
+                payload_hash="habc1", logical_source_key="synthetic_feed:r8_sdk",
+            )
+            _ab_c_id = _r_ab_c.snapshot_key.event_id(1)
+            _ab_c_a, _ab_c_b = len(applied_calls), len(byte_calls)
+            sdk._scoped_pg_record = _ab_c_scoped  # type: ignore[method-assign]
+            try:
+                with mock.patch.object(_r7_time, "sleep"):
+                    _ab_c_res = sdk._fenced_create_event(
+                        "ab retry create", "measurement", _server_id=_ab_c_id, aboutObject=ret_ind,
+                        fencing_coordinate=_r_ab_c.snapshot_key.coordinate(), fencing_revision=1,
+                        snapshotCoordinate=_r_ab_c.snapshot_key.coordinate(), sourceRevision=1, snapshotRunId="abc|sr=1",
+                        payloadHash="habc1", definitionVersion="v1", admissionScope="org:default",
+                        revision=1, observedAt="2026-12-20T15:00:00Z",
+                        quantityMinor=15, quantityExponent=0, unit="people",
+                    )
+            finally:
+                sdk._scoped_pg_record = _r8_scoped_pg  # type: ignore[method-assign]
+            assert _ab_c_res.get("id") == _ab_c_id
+            assert _ab_c.rollbacks >= 1 and _ab_c.err_25p02 == 0
+            assert feed._event_props_by_id(_ab_c_id) is not None
+            assert len(applied_calls) == _ab_c_a + 2
+            assert len(byte_calls) == _ab_c_b + 2
+
+            # (c) End-to-end _fenced_update_event retries outer tx after 55P03 and succeeds on attempt 2 (0 x 25P02).
+            _ab_u = _AbortingTxConn(pg_tx, inject_count=1)
+
+            @contextmanager
+            def _ab_u_scoped(_oid: str):
+                yield _ab_u, _ab_u.cursor()
+
+            sdk._scoped_pg_record = _ab_u_scoped  # type: ignore[method-assign]
+            try:
+                with mock.patch.object(_r7_time, "sleep"):
+                    _ab_u_res = sdk._fenced_update_event(
+                        _ab_c_id,
+                        fencing_coordinate=_r_ab_c.snapshot_key.coordinate(),
+                        fencing_revision=2,
+                        fencing_mode="strict_lt",
+                        lastVerifiedSourceRevision=2,
+                        lastVerifiedObservedAt="2026-12-20T19:00:00Z",
+                    )
+            finally:
+                sdk._scoped_pg_record = _r8_scoped_pg  # type: ignore[method-assign]
+            assert _ab_u_res.get("lastVerifiedSourceRevision") == 2
+            assert _ab_u.rollbacks >= 1 and _ab_u.err_25p02 == 0
+            assert feed._event_props_by_id(_ab_c_id).get("lastVerifiedSourceRevision") == 2
+
+            # (d) Exhaustion raises IncompleteFeedProjectionError with 55P03 in cause chain, 0 x 25P02, journal rolled back.
+            from tortoise.connectors.analytic_base import IncompleteFeedProjectionError
+
+            _ab_ex = _AbortingTxConn(pg_tx, inject_count=rw.LIVE_WRITE_MAX_ATTEMPTS + 2)
+
+            @contextmanager
+            def _ab_ex_scoped(_oid: str):
+                yield _ab_ex, _ab_ex.cursor()
+
+            _r_ab_ex = _make_reading(
+                conn["id"], metric_key="m_r7_ab_ex", indicator_slug="m_r7_ab_ex",
+                value_props=quantity_props(16, unit="people", quantity_exponent=0),
+                payload_hash="habex1", logical_source_key="synthetic_feed:r8_sdk",
+            )
+            _ab_ex_id = _r_ab_ex.snapshot_key.event_id(1)
+            sdk._scoped_pg_record = _ab_ex_scoped  # type: ignore[method-assign]
+            try:
+                with (
+                    mock.patch.object(_r7_time, "sleep"),
+                    pytest.raises(IncompleteFeedProjectionError) as _ex_err,
+                ):
+                    sdk._fenced_create_event(
+                        "ab exhaust create", "measurement", _server_id=_ab_ex_id, aboutObject=ret_ind,
+                        fencing_coordinate=_r_ab_ex.snapshot_key.coordinate(), fencing_revision=1,
+                        snapshotCoordinate=_r_ab_ex.snapshot_key.coordinate(), sourceRevision=1, snapshotRunId="abx|sr=1",
+                        payloadHash="habex1", definitionVersion="v1", admissionScope="org:default",
+                        revision=1, observedAt="2026-12-20T15:00:00Z",
+                        quantityMinor=16, quantityExponent=0, unit="people",
+                    )
+            finally:
+                sdk._scoped_pg_record = _r8_scoped_pg  # type: ignore[method-assign]
+            assert _ab_ex.err_25p02 == 0
+            assert _ab_ex.rollbacks >= rw.LIVE_WRITE_MAX_ATTEMPTS
+            _cause_cur = _ex_err.value.__cause__
+            _pgcodes: list[str] = []
+            for _ in range(5):
+                if _cause_cur is None:
+                    break
+                if getattr(_cause_cur, "pgcode", None):
+                    _pgcodes.append(str(_cause_cur.pgcode))
+                _cause_cur = _cause_cur.__cause__
+            assert "55P03" in _pgcodes
+            assert feed._event_props_by_id(_ab_ex_id) is None
+            assert _ab_ex_id not in (events_dir / "events.jsonl").read_text(encoding="utf-8")
     finally:
         sdk._pg_record_scope = orig_pg_scope  # type: ignore[method-assign]
         sdk._scoped_pg_record = orig_scoped_pg  # type: ignore[method-assign]

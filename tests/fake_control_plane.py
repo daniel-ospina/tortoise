@@ -3341,6 +3341,8 @@ class FakeControlPlane:
                             r for r in self.tables[child]
                             if str(r.get("connector_id")) not in removed_ids
                         ]
+            if select:
+                return [{k: r.get(k) for k in select} for r in removed_rows]
             return []
         rows = [dict(r) for r in self.tables.get(table, [])]
         for col, op, value in filters or []:
