@@ -78372,11 +78372,19 @@ class TortoiseSDK:
             if "validFrom" in props or "validTo" in props:
                 from tortoise.commit_schema import validate_validity_window as _val_win
                 _vw_rows = proj.g.query(
-                    "MATCH (n:Point) WHERE n.id = $id OR n.eventId = $id "
-                    "OR n.url = $id RETURN n.validFrom, n.validTo",
+                    "MATCH (n:Point {id:$id}) RETURN 1 AS rank, n.validFrom AS vf, n.validTo AS vt "
+                    "UNION "
+                    "MATCH (n:Event {eventId:$id}) WHERE n:Point RETURN 2 AS rank, n.validFrom AS vf, n.validTo AS vt "
+                    "UNION "
+                    "MATCH (n:Source {id:$id}) RETURN 3 AS rank, null AS vf, null AS vt "
+                    "UNION "
+                    "MATCH (n:Point:Source) WHERE n.url = $id RETURN 4 AS rank, n.validFrom AS vf, n.validTo AS vt",
                     params={"id": id_val},
                 ).result_set
-                for _svf, _svt in _vw_rows:
+                _has_src_id = any(r[0] == 3 for r in _vw_rows)
+                for _rank, _svf, _svt in _vw_rows:
+                    if _rank == 3 or (_rank == 4 and _has_src_id):
+                        continue
                     _val_win(
                         props.get("validFrom", _svf),
                         props.get("validTo", _svt),

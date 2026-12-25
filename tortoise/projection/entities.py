@@ -3709,7 +3709,7 @@ class _EntityHandlers:
             if isinstance(v, (list, tuple)) and list_props is not None \
                     and k not in list_props:
                 continue
-            if k == "semantics" and not _store_holds_prop_value(v):
+            if k in ("semantics", "validFromPrecision", "validToPrecision") and not _store_holds_prop_value(v):
                 continue
             extra[k] = v
         if extra or extra_set_clauses:
@@ -4057,6 +4057,8 @@ class _EntityHandlers:
         # the strength, because re-typing a non-operator as an operator is a
         # divergence whether or not that record can rebuild an edge.
         _mitigation_record = is_non_operator_payload(p) and bool(op)
+        _vf_val = p.get("validFrom") if _storable_bound(p.get("validFrom")) else None
+        _vt_val = p.get("validTo") if _storable_bound(p.get("validTo")) else None
         params = {
             "id": p["id"], "content": p.get("content", ""),
             # #8488 scope 1: the enriched text (None for a non-enriched Point —
@@ -4084,7 +4086,7 @@ class _EntityHandlers:
             "ch": point_content_hash,
             "cf": p.get("confidence"),
             "ca": p.get("createdAt") or p.get("created_at"),
-            "vf": p.get("validFrom"), "vt": p.get("validTo"),
+            "vf": _vf_val, "vt": _vt_val,
             "now": _now_iso(),
         }
         # #5256: the extractedFrom read-version transit. Written ONLY when the
@@ -4409,6 +4411,10 @@ class _EntityHandlers:
             extras["pointKind"] = params["pk"]
         if "kcid" in params:
             extras["kindConceptId"] = params["kcid"]
+        if _vf_val is not None:
+            extras["validFrom"] = _vf_val
+        if _vt_val is not None:
+            extras["validTo"] = _vt_val
         return (embedding is not None, point_content_hash is not None,
                 frozenset(extras))
 

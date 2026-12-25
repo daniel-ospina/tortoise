@@ -985,3 +985,197 @@ def test_r4_sparse_point_added_snapshot_preserves_validity_replay_parity(tmp_pat
             reb3.close()
     finally:
         sdk.close()
+
+
+def test_r5_unrelated_point_provenance_does_not_block_event_or_source_update(tmp_path):
+    db_file = str(tmp_path / "r5_event_prov.db")
+    sdk = TortoiseSDK(db_path=db_file, namespace="test_r5_prov")
+    try:
+        g = sdk._get_proj().g
+        ev = sdk.create_entity("event", "Release milestone", eventKind="milestone")
+        ev_id = ev["node"]["eventId"]
+
+        # Ordinary :Point recording provenance via eventId must NOT block Event updates.
+        pt_id = sdk._create_point(
+            "statement", "Claim citing event", validFrom="2028-01-01"
+        )["id"]
+        g.query(
+            "MATCH (p:Point {id: $pid}) SET p.eventId = $eid",
+            params={"pid": pt_id, "eid": ev_id},
+        )
+        sdk.update_knowledge(ev_id, validTo="2027-01-01")
+        ev_row = g.query(
+            "MATCH (e:Event {eventId: $eid}) RETURN e.validTo",
+            params={"eid": ev_id},
+        ).result_set[0]
+        pt_row = g.query(
+            "MATCH (p:Point {id: $pid}) RETURN p.validFrom, p.validTo",
+            params={"pid": pt_id},
+        ).result_set[0]
+        assert ev_row == ["2027-01-01"], ev_row
+        assert pt_row == ["2028-01-01", None], pt_row
+
+        # Hybrid :Point:Event addressed by eventId MUST still refuse inverted windows.
+        g.query(
+            "CREATE (h:Point:Event {id: 'hy-ev-r5-id', eventId: 'hy-ev-r5', "
+            "content: 'Hybrid event', eventKind: 'milestone', status: 'live', "
+            "validFrom: '2028-01-01'})"
+        )
+        with pytest.raises(ValueError, match="after validTo"):
+            sdk.update_knowledge("hy-ev-r5", validTo="2027-01-01")
+        hy_row = g.query(
+            "MATCH (h:Point:Event {eventId: 'hy-ev-r5'}) RETURN h.validFrom, h.validTo"
+        ).result_set[0]
+        assert hy_row == ["2028-01-01", None], hy_row
+
+        # :Point:Source(url) updates carrying validTo are already refused by the
+        # :Source server-managed guard (#3998/D30) before window validation;
+        # confirm neither node is mutated and an ordinary Point's `url`
+        # provenance does not interfere with unrelated Object updates.
+        g.query(
+            "CREATE (s:Source {id: 's-key-r5', name: 'PrimarySource', status: 'live'})"
+        )
+        g.query(
+            "CREATE (ps:Point:Source {id: 'p-s-r5', content: 'Preempted hybrid', "
+            "url: 's-key-r5', status: 'live', validFrom: '2028-01-01'})"
+        )
+        with pytest.raises(ValueError, match="server-managed on a :Source"):
+            sdk._update_entity("s-key-r5", validTo="2027-01-01")
+        assert g.query(
+            "MATCH (ps:Point:Source {id: 'p-s-r5'}) RETURN ps.validTo"
+        ).result_set[0] == [None]
+
+        g.query(
+            "CREATE (ps2:Point:Source {id: 'p-s-only', content: 'URL hybrid only', "
+            "url: 's-url-only-r5', status: 'live', validFrom: '2028-01-01'})"
+        )
+        with pytest.raises(ValueError, match="server-managed on a :Source"):
+            sdk._update_entity("s-url-only-r5", validTo="2027-01-01")
+        assert g.query(
+            "MATCH (ps2:Point:Source {id: 'p-s-only'}) RETURN ps2.validTo"
+        ).result_set[0] == [None]
+
+        obj_id = sdk.create_entity("object", "Card sharing url provenance", objectKind="pm:card")["node"]["id"]
+        pt_url_id = sdk._create_point("statement", "Claim citing url", validFrom="2028-01-01")["id"]
+        g.query(
+            "MATCH (p:Point {id: $pid}) SET p.url = $oid",
+            params={"pid": pt_url_id, "oid": obj_id},
+        )
+        sdk.update_knowledge(obj_id, validTo="2027-01-01")
+        assert g.query(
+            "MATCH (o:Object {id: $oid}) RETURN o.validTo", params={"oid": obj_id}
+        ).result_set[0] == ["2027-01-01"]
+        assert g.query(
+            "MATCH (p:Point {id: $pid}) RETURN p.validFrom, p.validTo", params={"pid": pt_url_id}
+        ).result_set[0] == ["2028-01-01", None]
+    finally:
+        sdk.close()
+
+
+def test_r5_out_of_range_numeric_bounds_and_precisions_preserve_replay_parity(tmp_path):
+    import json
+
+    from tortoise.consistency import check_consistency
+    from tortoise.projection import _replay_write_scope, fold
+
+    events = tmp_path / "events_r5"
+    events.mkdir()
+    log_path = events / "events.jsonl"
+    db_file = str(tmp_path / "r5_numeric.db")
+    sdk = TortoiseSDK(db_path=db_file, namespace="test_r5_numeric", event_log_path=str(log_path))
+    try:
+        proj = sdk._get_proj()
+
+        def _append_and_apply(ev: dict) -> None:
+            with log_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(ev) + "\n")
+            with _replay_write_scope():
+                proj.apply(ev)
+
+        def _read_all(graph, pid: str):
+            return graph.query(
+                "MATCH (n:Point {id:$id}) RETURN n.validFrom, n.validTo, "
+                "n.validFromPrecision, n.validToPrecision",
+                params={"id": pid},
+            ).result_set[0]
+
+        # (1) Existing valid start/precision + same-ID PointAdded with 2**70 bounds/precisions
+        pid1 = sdk._create_point("statement", "Undated base")["id"]
+        sdk._update_point(pid1, validFrom="2027-01-01", validFromPrecision="day")
+        _append_and_apply({
+            "type": "PointAdded",
+            "point": {
+                "id": pid1,
+                "content": "Oversized restate",
+                "status": "live",
+                "validFrom": 2**70,
+                "validTo": 2**70,
+                "validFromPrecision": 2**70,
+                "validToPrecision": 2**70,
+            },
+        })
+        assert _read_all(proj.g, pid1) == ["2027-01-01", None, "day", None]
+        raw1 = [json.loads(line) for line in log_path.read_text().splitlines() if line.strip()]
+        f1 = fold(raw1)[pid1]
+        assert (
+            f1.get("validFrom"),
+            f1.get("validTo"),
+            f1.get("validFromPrecision"),
+            f1.get("validToPrecision"),
+        ) == ("2027-01-01", None, "day", None), f1
+        c1 = check_consistency(str(log_path), proj)
+        assert c1["ok"], c1.get("divergent_points")
+
+        # (2) Fresh PointAdded with oversized ints, NUL bound, and list precision
+        pid2 = "pt-r5-fresh-bad"
+        _append_and_apply({
+            "type": "PointAdded",
+            "point": {
+                "id": pid2,
+                "content": "Fresh malformed",
+                "status": "live",
+                "validFrom": 2**70,
+                "validTo": "a\x00b",
+                "validFromPrecision": 2**70,
+                "validToPrecision": ["day"],
+            },
+        })
+        assert _read_all(proj.g, pid2) == [None, None, None, None]
+        raw2 = [json.loads(line) for line in log_path.read_text().splitlines() if line.strip()]
+        f2 = fold(raw2)[pid2]
+        assert (
+            f2.get("validFrom"),
+            f2.get("validTo"),
+            f2.get("validFromPrecision"),
+            f2.get("validToPrecision"),
+        ) == (None, None, None, None), f2
+        c2 = check_consistency(str(log_path), proj)
+        assert c2["ok"], c2.get("divergent_points")
+
+        # (3) PointRevised with oversized validFromPrecision drops cleanly
+        pid3 = sdk._create_point("statement", "Revise bad precision")["id"]
+        _append_and_apply({
+            "type": "PointRevised",
+            "id": pid3,
+            "validFromPrecision": 2**70,
+        })
+        assert _read_all(proj.g, pid3) == [None, None, None, None]
+        raw3 = [json.loads(line) for line in log_path.read_text().splitlines() if line.strip()]
+        f3 = fold(raw3)[pid3]
+        assert f3.get("validFromPrecision") is None, f3
+        c3 = check_consistency(str(log_path), proj)
+        assert c3["ok"], c3.get("divergent_points")
+
+        # Full rebuild agrees on all three points and passes check_consistency
+        reb = TortoiseSDK(db_path=str(tmp_path / "reb_r5.db"), namespace="reb_r5")
+        try:
+            reb._get_proj().rebuild_all(str(events), confirm_destructive=True)
+            assert _read_all(reb._get_proj().g, pid1) == ["2027-01-01", None, "day", None]
+            assert _read_all(reb._get_proj().g, pid2) == [None, None, None, None]
+            assert _read_all(reb._get_proj().g, pid3) == [None, None, None, None]
+            cr = check_consistency(str(log_path), reb._get_proj())
+            assert cr["ok"], cr.get("divergent_points")
+        finally:
+            reb.close()
+    finally:
+        sdk.close()

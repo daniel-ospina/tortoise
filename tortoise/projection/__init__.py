@@ -11198,29 +11198,36 @@ def _apply_one(points: dict[str, dict], ev: dict,
                         _carried[_qk] = _prev[_qk]
                     elif not _store_holds_prop_value(p[_qk]):
                         _dropped.add(_qk)
-                # #17153: `_upsert_point_props` writes `validFrom`/`validTo`
-                # with `coalesce($vf, n.validFrom)` / `coalesce($vt, n.validTo)`
-                # (degrading non-storable values to null) and writes the two
-                # per-end precision props through `_persist_extra_props`, so a
-                # non-recreate sparse `PointAdded` snapshot preserves any
-                # omitted/null/non-storable validity field on the MERGE'd node.
-                # Carry them forward here so `fold()` agrees with live and
-                # `rebuild_all` (while `journal_recreate` still wipes them).
-                for _vk in ("validFrom", "validTo"):
-                    if not _storable_bound(_prev.get(_vk)):
-                        continue
-                    if not _storable_bound(p.get(_vk)):
-                        _carried[_vk] = _prev[_vk]
-                for _pk in ("validFromPrecision", "validToPrecision"):
-                    if _pk not in _prev or _prev[_pk] is None:
-                        continue
-                    if p.get(_pk) is None or not _is_persistable_prop_value(p[_pk]):
-                        _carried[_pk] = _prev[_pk]
-                    elif not _store_holds_prop_value(p[_pk]):
-                        _dropped.add(_pk)
                 if _carried or _dropped:
                     p = {**{_k: _v for _k, _v in p.items() if _k not in _dropped},
                          **_carried}
+        # #17153: `_upsert_point_props` gates `validFrom`/`validTo` with
+        # `_storable_bound` (and `coalesce`) and `_persist_extra_props` gates
+        # `validFromPrecision`/`validToPrecision` with `_store_holds_prop_value`
+        # (and rejects lists/tuples and `None`). Run on EVERY creation (both
+        # fresh and non-recreate re-emit) so `fold()` matches live storage and
+        # `rebuild_all`, while `journal_recreate` still wipes prior values.
+        _prev_validity = None if journal_recreate else points.get(p["id"])
+        for _vk in ("validFrom", "validTo"):
+            if not _storable_bound(p.get(_vk)):
+                if isinstance(_prev_validity, dict) and _storable_bound(_prev_validity.get(_vk)):
+                    p = {**p, _vk: _prev_validity[_vk]}
+                elif _vk in p:
+                    p = {k: v for k, v in p.items() if k != _vk}
+        for _pk in ("validFromPrecision", "validToPrecision"):
+            _pv = p.get(_pk)
+            if (
+                _pv is None
+                or isinstance(_pv, (list, tuple))
+                or not _store_holds_prop_value(_pv)
+            ):
+                if (
+                    isinstance(_prev_validity, dict)
+                    and _prev_validity.get(_pk) is not None
+                ):
+                    p = {**p, _pk: _prev_validity[_pk]}
+                elif _pk in p:
+                    p = {k: v for k, v in p.items() if k != _pk}
         _prev_sem = None if journal_recreate else points.get(p["id"])
         if "semantics" in p:
             _sem_v = p["semantics"]
@@ -11493,7 +11500,11 @@ def _apply_one(points: dict[str, dict], ev: dict,
                 else:
                     p[_vk] = ev[_vk]
             for _pk in ("validFromPrecision", "validToPrecision"):
-                if _pk in ev and _annotator_value_ok(ev[_pk]):
+                if _pk not in ev:
+                    continue
+                if ev[_pk] is None:
+                    p.pop(_pk, None)
+                elif _store_holds_prop_value(ev[_pk]):
                     p[_pk] = ev[_pk]
             # #9350: fold the capture provenance stamp's four fields. The
             # live write is the capture's own ``PointRevised`` carrier (one
@@ -18533,9 +18544,9 @@ class FalkorProjection(
                         last_vfp_write_by_source[key] = seq
                     if "validToPrecision" in persisted_extras:
                         last_vtp_write_by_source[key] = seq
-                    if _storable_bound(p.get("validFrom")):
+                    if "validFrom" in persisted_extras:
                         last_vf_write_by_source[key] = seq
-                    if _storable_bound(p.get("validTo")):
+                    if "validTo" in persisted_extras:
                         last_vt_write_by_source[key] = seq
                     # #4305: the id-wide counterpart (see the sets'
                     # declaration). A re-creation explicitly cleared both
@@ -27998,11 +28009,13 @@ class FalkorProjection(
                 set_clauses.append("n.validTo = $validTo")
                 params["validTo"] = ev["validTo"]
         if (not skip_valid_from_precision and "validFromPrecision" in ev
-                and _annotator_value_ok(ev["validFromPrecision"])):
+                and (ev["validFromPrecision"] is None
+                     or _store_holds_prop_value(ev["validFromPrecision"]))):
             set_clauses.append("n.validFromPrecision = $validFromPrecision")
             params["validFromPrecision"] = ev["validFromPrecision"]
         if (not skip_valid_to_precision and "validToPrecision" in ev
-                and _annotator_value_ok(ev["validToPrecision"])):
+                and (ev["validToPrecision"] is None
+                     or _store_holds_prop_value(ev["validToPrecision"]))):
             set_clauses.append("n.validToPrecision = $validToPrecision")
             params["validToPrecision"] = ev["validToPrecision"]
 
