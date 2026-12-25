@@ -1386,18 +1386,17 @@ def _headers(connection: Connection, state: dict, payload: Any) -> dict[str, str
     return headers
 
 
-def _inject_graph_argument(payload: Any, graph: str | None) -> Any:
+def _inject_graph_argument(payload: Any, connection: Connection) -> Any:
     """Inject an explicit ``graph`` on eligible ``tools/call`` frames (#17318).
 
-    Only when `.tortoise.json` resolves to a single target, the tool is not in
-    ``GRAPH_ARGUMENT_EXCLUDED`` (#9340), and the caller omitted the argument.
-    Omitted-means-default-with-disclosure (#10084) is untouched when no project
-    graph is set; an explicitly supplied ``graph`` is never overwritten.
+    Writes use only an explicit ``write_graph``; reads use only a lone
+    ``read_graphs`` entry. Only when the tool is not in ``GRAPH_ARGUMENT_EXCLUDED``
+    (#9340) and the caller omitted the argument; omitted-means-default-with-
+    disclosure (#10084) is untouched when no project graph is set, and an
+    explicitly supplied ``graph`` is never overwritten.
     """
-    if not graph:
-        return payload
     if isinstance(payload, list):
-        return [_inject_graph_argument(item, graph) for item in payload]
+        return [_inject_graph_argument(item, connection) for item in payload]
     if not isinstance(payload, dict) or payload.get("method") != "tools/call":
         return payload
     params = payload.get("params")
@@ -1407,6 +1406,12 @@ def _inject_graph_argument(payload: Any, graph: str | None) -> Any:
     if not isinstance(tool_name, str) or not tool_name:
         return payload
     if tool_name in _project_routing.GRAPH_ARGUMENT_EXCLUDED:
+        return payload
+    if tool_name in _project_routing.GRAPH_WRITE_TOOL_NAMES:
+        graph = connection.project_graph
+    else:
+        graph = connection.project_read_graph
+    if not graph:
         return payload
     arguments = params.get("arguments")
     if arguments is None:
@@ -1523,7 +1528,7 @@ def forward(
         return _errors_for(payload, -32001, connection.denial)
     _reset_session_on_identity_change(state, connection)
     url = connection.url
-    body = json.dumps(_inject_graph_argument(payload, connection.project_graph)).encode()
+    body = json.dumps(_inject_graph_argument(payload, connection)).encode()
     hops = 0
     #: The phase bound handed to httpx for the LAST attempt — `min(remaining, cap)`,
     #: not the cap alone. Tracked so an UNDELIVERED timeout can name the bound that
@@ -1636,7 +1641,7 @@ def forward(
                         _reset_session_on_identity_change(state, connection)
                         url = connection.url
                         body = json.dumps(_inject_graph_argument(
-                            payload, connection.project_graph)).encode()
+                            payload, connection)).encode()
                         hops = 0
                         continue
                     return _errors_for(

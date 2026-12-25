@@ -454,6 +454,20 @@ def _logout_targets(args) -> list[tuple[str, str]]:
         return [(base or _DEFAULT_BASE_URL, org)]
     if entries:
         return [(item["api_url"], item["org_id"]) for item in entries]
+    # Keychain records live in the index; if a legacy/older token is not indexed,
+    # fall back to the current checkout's routing/trust org so bare logout can
+    # still find and revoke it.
+    org_hint = None
+    with contextlib.suppress(Exception):
+        routing = project_routing.load_project_routing()
+        org_hint = routing.org if routing is not None else None
+    if not org_hint:
+        with contextlib.suppress(Exception):
+            root = project_routing.canonical_project_root()
+            org_hint = credential_store.trusted_org_for(root) if root else None
+    if org_hint:
+        fallback_base = base or _DEFAULT_BASE_URL
+        return [(fallback_base, org_hint)]
     return []
 
 
@@ -465,6 +479,16 @@ def _cmd_logout(args) -> int:
         _warn(f"Logout failed: {exc}")
         return 2
     if not targets:
+        backend = None
+        with contextlib.suppress(Exception):
+            backend = credential_store.detect_keychain_backend()
+        if backend is not None:
+            # Keychain CLIs are not enumerable; never report a false "logged out"
+            # when a live credential may still exist in the keychain.
+            _warn("Logout could not enumerate keychain credentials. Run "
+                  "`tortoise logout --org <org_id>` (add `--url` for a non-default "
+                  "API URL).")
+            return 1
         payload = {"status": "not_logged_in", "revoked": []}
         _emit_payload(payload, json_mode, ["No stored OAuth credentials to log out."])
         return 0
@@ -531,7 +555,46 @@ def _project_state(cwd: Path) -> dict[str, Any]:
     }
 
 
-def _verify_credential(base: str, connection: Any) -> tuple[dict[str, Any] | None, str | None]:
+def _local_org_metadata() -> tuple[str | None, str | None]:
+    """Best-effort org metadata from the user-owned credential stores."""
+    try:
+        from tortoise import mcp_client
+        paths = mcp_client.trusted_store_paths()
+    except Exception:
+        paths = ()
+    for path in paths:
+        try:
+            raw = path.read_text(encoding="utf-8")
+            data = json.loads(raw)
+        except (OSError, ValueError, RecursionError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        org_id = data.get("org_id")
+        org_name = data.get("org_name")
+        if isinstance(org_id, str) and org_id.strip():
+            return org_id.strip(), org_name if isinstance(org_name, str) else None
+    return None, None
+
+
+def _error_code_from_raw(raw: bytes) -> str | None:
+    try:
+        payload = json.loads(raw.decode("utf-8", "replace"))
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    detail = payload.get("detail")
+    if isinstance(detail, dict) and isinstance(detail.get("error_code"), str):
+        return detail["error_code"]
+    if isinstance(payload.get("error_code"), str):
+        return payload["error_code"]
+    return None
+
+
+def _verify_credential(
+    base: str, connection: Any, *, fallback_org: str | None = None,
+) -> tuple[dict[str, Any] | None, str | None]:
     """Verify the resolved credential against the endpoint; never returns a secret."""
     key = connection.key
     if not key:
@@ -551,7 +614,22 @@ def _verify_credential(base: str, connection: Any) -> tuple[dict[str, Any] | Non
                 headers={"Authorization": f"Bearer {key}"})
         except OAuthCliError as exc:
             return None, str(exc)
+        local_org, local_name = _local_org_metadata()
         if not (200 <= status < 300):
+            # 403 GRAPH_SCOPED_TEAM_SURFACE is a deliberate scope refusal AFTER
+            # successful authentication for graph-bound/asymmetric/project-narrowed
+            # keys; it is not an invalid credential.
+            if status == 403 and _error_code_from_raw(raw) == "GRAPH_SCOPED_TEAM_SURFACE":
+                org_id = local_org or fallback_org or connection.org_id
+                return {
+                    "org_id": org_id,
+                    "org_name": (local_name or org_id) if org_id else None,
+                    "scopes": None,
+                    "expires_at": None,
+                    "token_kind": "api_key",
+                    "verified": True,
+                    "scope_limited": True,
+                }, None
             detail = _error_detail(raw)
             return None, f"team verification failed (HTTP {status})" + (f": {detail}" if detail else "")
         data = _decode_json(raw, "Team verification")
@@ -559,6 +637,8 @@ def _verify_credential(base: str, connection: Any) -> tuple[dict[str, Any] | Non
             return None, "team verification response carried no org_id"
         org_id = str(data["org_id"])
         org_name = data.get("org_name")
+        if not isinstance(org_name, str):
+            org_name = local_name if local_org == org_id else None
         if not isinstance(org_name, str):
             with contextlib.suppress(Exception):
                 record = credential_store.load_oauth_token(base, connection.org_id or org_id)
@@ -605,7 +685,9 @@ def _cmd_whoami(args) -> int:
             error = connection.denial
         else:
             try:
-                org_info, error = _verify_credential(base, connection)
+                org_info, error = _verify_credential(
+                    base, connection,
+                    fallback_org=project.get("org") or connection.org_id)
             except OAuthCliError as exc:
                 error = str(exc)
         if error:
@@ -677,7 +759,11 @@ def _cmd_trust(args) -> int:
     if root is None:
         _warn("Trust failed: cannot resolve the canonical checkout root.")
         return 1
-    if not getattr(args, "yes", False) and sys.stdin is not None and sys.stdin.isatty():
+    if not getattr(args, "yes", False):
+        if sys.stdin is None or not sys.stdin.isatty():
+            _warn("Trust refused: non-interactive input requires --yes to record "
+                  "explicit checkout trust. Nothing was written.")
+            return 2
         print(f"Trust checkout: {root}")
         print(f"Organization: {org_id}")
         try:

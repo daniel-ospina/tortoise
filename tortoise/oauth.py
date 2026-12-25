@@ -1685,16 +1685,15 @@ def _new_pair_material() -> dict:
     }
 
 
-def _minted_token_response(out: dict, cp, org_id: str) -> dict:
+def _minted_token_response(out: dict, org_id: str, org_name: str | None) -> dict:
     """Public token body plus verified org metadata (#17318).
 
-    `org_id` is the org the code/refresh row was bound to and `org_name` is read
-    back from the same control plane so `tortoise login`/`whoami` can verify the
-    authorized workspace without exposing any token or secret field.
+    `org_name` is resolved BEFORE the mint/rotation commits so a control-plane
+    hiccup after the write cannot turn a delivered token into a 500.
     """
     result = {k: v for k, v in out.items() if not k.startswith("_")}
     result["org_id"] = org_id
-    result["org_name"] = _org_name(cp, org_id)
+    result["org_name"] = org_name
     return result
 
 
@@ -1935,6 +1934,7 @@ def exchange_auth_code(cp, body: dict, base: str) -> dict:
                     logger.warning("oauth: refused-code burn failed: %s", exc)
             raise refusal[1]
 
+        org_name = _org_name(cp, observed["org_id"])
         attempted = True
         for attempt in (1, 2):
             outcome = _redeem_code_rpc(cp, observed=observed, code=code, scope=scope)
@@ -1985,7 +1985,7 @@ def exchange_auth_code(cp, body: dict, base: str) -> dict:
         raise OAuthError(400, "invalid_grant",
                          "The authorization code could not be redeemed — re-run "
                          "authorization.") from None
-    return _minted_token_response(out, cp, observed["org_id"])
+    return _minted_token_response(out, observed["org_id"], org_name)
 
 
 def _invalidate_mcp_auth_cache(**kwargs) -> None:
@@ -2105,6 +2105,7 @@ def refresh_grant(cp, body: dict, base: str) -> dict:
             _invalidate_mcp_auth_cache(org_id=row["org_id"], user_id=row["user_id"])
             raise OAuthError(403, "invalid_grant",
                              "Membership in the team has ended — the grant was revoked.")
+        org_name = _org_name(cp, row["org_id"])
     except OAuthError:
         raise
     except Exception as exc:
@@ -2150,7 +2151,7 @@ def refresh_grant(cp, body: dict, base: str) -> dict:
         # orphan pair to unwind — the `not_claimable` result IS the whole signal.
         raise OAuthError(400, "invalid_grant",
                          "Refresh token already revoked (rotated or invalidated).")
-    return _minted_token_response(out, cp, row["org_id"])
+    return _minted_token_response(out, row["org_id"], org_name)
 
 
 def revoke_token(cp, body: dict) -> None:

@@ -291,6 +291,50 @@ def test_oauth_token_org_metadata_and_whoami_have_no_secret_echo(oauth_api):
     assert access not in who.text and refresh not in who.text
     assert "token_hash" not in who.text and "client_secret" not in who.text
 
+    # Post-mint org-name read failure must not consume the code or 500 after mint.
+    consent2 = tc.post("/oauth/consent", json={
+        "client_id": client_id,
+        "redirect_uri": redirect,
+        "response_type": "code",
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+        "state": "st-wave3-orgfail",
+        "scope": "mcp",
+        "resource": None,
+    }, headers={"Authorization": "Bearer session"})
+    assert consent2.status_code == 200, consent2.text
+    original_org_name = oauth._org_name
+    before_rows = len(_cp.tables.get("oauth_access_tokens", []))
+
+    def _boom_org_name(cp, org_id):
+        raise RuntimeError("control plane blip")
+
+    oauth._org_name = _boom_org_name
+    try:
+        failed = tc.post("/oauth/token", data={
+            "grant_type": "authorization_code",
+            "code": consent2.json()["code"],
+            "redirect_uri": redirect,
+            "client_id": client_id,
+            "code_verifier": verifier,
+            "resource": base + "/mcp",
+        })
+    finally:
+        oauth._org_name = original_org_name
+    assert failed.status_code == 503, failed.text
+    assert failed.json()["error"] == "temporarily_unavailable"
+    assert len(_cp.tables.get("oauth_access_tokens", [])) == before_rows
+    # Pre-mint failure left the code redeemable once the blip clears.
+    retried = tc.post("/oauth/token", data={
+        "grant_type": "authorization_code",
+        "code": consent2.json()["code"],
+        "redirect_uri": redirect,
+        "client_id": client_id,
+        "code_verifier": verifier,
+        "resource": base + "/mcp",
+    })
+    assert retried.status_code == 200, retried.text
+
     # Refresh grant carries the same verified org metadata.
     refreshed = tc.post("/oauth/token", data={
         "grant_type": "refresh_token",
@@ -440,13 +484,19 @@ def test_cli_login_whoami_logout_end_to_end(oauth_api, isolated, monkeypatch, ca
         _stop(server)
 
 
-def test_cli_trust_records_exact_root_and_org(isolated, capsys):
+def test_cli_trust_records_exact_root_and_org(isolated, capsys, monkeypatch):
     _write_routing(isolated, {"org": "org-a"})
     from tortoise.__main__ import main
+    # Non-interactive without --yes must fail closed and write nothing.
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False, raising=False)
+    rc = main(["trust", "--dir", str(isolated.project)])
+    assert rc != 0
+    root = project_routing.canonical_project_root(isolated.project)
+    assert not cs.is_project_org_trusted(root, "org-a")
+    capsys.readouterr()
     rc = main(["trust", "--dir", str(isolated.project), "--yes"])
     out = capsys.readouterr()
     assert rc == 0, out.err
-    root = project_routing.canonical_project_root(isolated.project)
     assert str(root) in out.out and "org-a" in out.out
     assert cs.is_project_org_trusted(root, "org-a")
 
@@ -456,7 +506,7 @@ def test_cli_trust_records_exact_root_and_org(isolated, capsys):
 
 def test_bridge_narrowing_headers_and_graph_injection(isolated):
     _write_routing(isolated, {
-        "org": "org-a", "write_graph": "g-main", "read_graphs": ["g1", "g2"],
+        "org": "org-a", "write_graph": "g-main", "read_graphs": ["g-read"],
     })
     cs.trust_project(isolated.project, "org-a")
     _write_global_key(isolated, "tt_proj", "http://upstream.example")
@@ -470,6 +520,7 @@ def test_bridge_narrowing_headers_and_graph_injection(isolated):
         _json_response(200, {"jsonrpc": "2.0", "id": 2, "result": {}}),
         _json_response(200, {"jsonrpc": "2.0", "id": 3, "result": {}}),
         _json_response(200, {"jsonrpc": "2.0", "id": 4, "result": {}}),
+        _json_response(200, {"jsonrpc": "2.0", "id": 5, "result": {}}),
     ])
     state: dict = {}
 
@@ -488,6 +539,10 @@ def test_bridge_narrowing_headers_and_graph_injection(isolated):
         "jsonrpc": "2.0", "id": 4, "method": "tools/call",
         "params": {"name": "tortoise_create_entity", "arguments": {"graph": "g-explicit"}},
     })
+    _forward(client, state, {
+        "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+        "params": {"name": "tortoise_search_knowledge", "arguments": {"query": "x"}},
+    })
 
     injected = client.requests[1]["payload"]["params"]["arguments"]
     assert injected["graph"] == "g-main"
@@ -495,12 +550,34 @@ def test_bridge_narrowing_headers_and_graph_injection(isolated):
     assert "graph" not in excluded
     explicit = client.requests[3]["payload"]["params"]["arguments"]
     assert explicit["graph"] == "g-explicit"
+    read_args = client.requests[4]["payload"]["params"]["arguments"]
+    assert read_args["graph"] == "g-read"
 
     headers = client.requests[0]["headers"]
     assert headers["X-Tortoise-Org"] == "org-a"
     assert headers["X-Tortoise-Write-Graph"] == "g-main"
-    assert headers["X-Tortoise-Read-Graphs"] == "g1,g2"
+    assert headers["X-Tortoise-Read-Graphs"] == "g-read"
     assert headers["Authorization"] == "Bearer tt_proj"
+
+
+def test_read_only_routing_does_not_inject_into_write_tools(isolated):
+    _write_routing(isolated, {"org": "org-a", "read_graphs": ["g-read"]})
+    cs.trust_project(isolated.project, "org-a")
+    _write_global_key(isolated, "tt_proj", "http://upstream.example")
+    client = _RecordingClient([
+        _json_response(200, {"jsonrpc": "2.0", "id": 1, "result": {}}),
+        _json_response(200, {"jsonrpc": "2.0", "id": 2, "result": {}}),
+    ])
+    _forward(client, {}, {
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "tortoise_create_entity", "arguments": {"type": "object"}},
+    })
+    _forward(client, {}, {
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": "tortoise_search_knowledge", "arguments": {"query": "x"}},
+    })
+    assert "graph" not in client.requests[0]["payload"]["params"]["arguments"]
+    assert client.requests[1]["payload"]["params"]["arguments"]["graph"] == "g-read"
 
 
 def test_bridge_emits_sentinel_headers_for_null_and_empty_routing(isolated):
@@ -537,6 +614,14 @@ def test_untrusted_routing_org_switch_fails_closed_until_trust(isolated):
     })
     assert "tortoise trust" in frames[0]["error"]["message"]
     assert client.requests == []
+
+    # Direct mcp_client surfaces classify the denial (not a generic outage).
+    status = mcp_client.status()
+    assert status["status"] == "unconfigured", status
+    assert "tortoise trust" in status["error"]
+    with pytest.raises(mcp_client.MCPProjectTrustError) as caught:
+        mcp_client.list_tools()
+    assert "tortoise trust" in str(caught.value)
 
     cs.trust_project(isolated.project, "org-a")
     ok_client = _RecordingClient([
@@ -704,11 +789,88 @@ def test_oauth_stored_token_refreshes_under_lock_before_expiry(isolated):
         _stop(server)
 
 
-def test_graph_exclusion_set_is_shared_with_tool_registry():
+def test_graph_exclusion_and_write_sets_are_shared_with_tool_registry():
     from tortoise import tool_registry
     assert project_routing.GRAPH_ARGUMENT_EXCLUDED == tool_registry.GRAPH_ARGUMENT_EXCLUDED
+    assert tool_registry.get_write_tool_names() == project_routing.GRAPH_WRITE_TOOL_NAMES
     assert "tortoise_create_entity" not in project_routing.GRAPH_ARGUMENT_EXCLUDED
     assert "tortoise_list_graphs" in project_routing.GRAPH_ARGUMENT_EXCLUDED
+
+
+def test_whoami_accepts_graph_scoped_api_key_scope_refusal(isolated, capsys):
+    base, server, calls = _serve_http(
+        lambda method, path, headers, body: (
+            403,
+            {"Content-Type": "application/json"},
+            json.dumps({"detail": {
+                "error_code": "GRAPH_SCOPED_TEAM_SURFACE",
+                "message": "Graph-scoped keys cannot access team overview.",
+            }}).encode(),
+        ))
+    try:
+        _write_routing(isolated, {"org": "org-a"})
+        cs.trust_project(isolated.project, "org-a")
+        path = isolated.home / ".tortoise" / "credentials.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({
+            "api_key": "tt_graph_scoped",
+            "api_url": base,
+            "org_id": "org-a",
+            "org_name": "Org A",
+        }), encoding="utf-8")
+        from tortoise.__main__ import main
+        rc = main(["whoami", "--json"])
+        out = capsys.readouterr()
+        assert rc == 0, out.err
+        payload = json.loads(out.out)
+        assert payload["org"]["org_id"] == "org-a"
+        assert payload["org"]["verified"] is True
+        assert payload["org"].get("scope_limited") is True
+        assert any(c["path"] == "/v1/team" for c in calls)
+    finally:
+        _stop(server)
+
+
+def test_keychain_index_enables_discovery_and_bare_logout(isolated, monkeypatch, capsys):
+    class FakeKeyring:
+        def __init__(self):
+            self.values = {}
+
+        def get_password(self, service, account):
+            return self.values.get((service, account))
+
+        def set_password(self, service, account, secret):
+            self.values[(service, account)] = secret
+
+        def delete_password(self, service, account):
+            if (service, account) not in self.values:
+                raise KeyError(account)
+            self.values.pop((service, account))
+
+    fake = FakeKeyring()
+    monkeypatch.setattr(cs, "detect_keychain_backend", lambda: "keyring")
+    monkeypatch.setattr(cs, "_keyring_module", lambda: fake)
+
+    base, server, calls = _serve_http(
+        lambda method, path, headers, body: (200, {}, b""))
+    try:
+        cs.save_oauth_token(
+            base, "org-a", "oat_kc", "ort_kc",
+            org_name="Org A", client_id="ct", expires_at=time.time() + 3600,
+        )
+        assert not (isolated.home / ".tortoise" / "oauth.json").exists()
+        listed = cs.list_oauth_orgs()
+        assert [(x["api_url"], x["org_id"]) for x in listed] == [(base, "org-a")]
+        from tortoise.__main__ import main
+        rc = main(["logout"])
+        out = capsys.readouterr()
+        assert rc == 0, out.err
+        assert cs.load_oauth_token(base, "org-a") is None
+        revokes = [c for c in calls if c["path"] == "/oauth/revoke"]
+        hints = {parse_qs(c["body"].decode())["token_type_hint"][0] for c in revokes}
+        assert hints == {"access_token", "refresh_token"}
+    finally:
+        _stop(server)
 
 
 def test_client_build_wheel_ships_oauth_cli(tmp_path):

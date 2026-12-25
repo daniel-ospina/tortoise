@@ -299,6 +299,22 @@ class MCPOAuthError(MCPConnectionDeniedError):
     code = "MCP-OAUTH-UNAVAILABLE"
 
 
+_DENIAL_CODE_RE = re.compile(r"\b(MCP-(?:PROJECT-UNTRUSTED|OAUTH-[A-Z-]+|CREDENTIAL-[A-Z-]+)):")
+
+
+def _denial_error_from_text(text: str) -> MCPConnectionDeniedError | None:
+    """Recover a named denial from a transport wrapper (fastmcp re-wraps)."""
+    match = _DENIAL_CODE_RE.search(text or "")
+    if not match:
+        return None
+    code = match.group(1)
+    if code == MCPProjectTrustError.code:
+        return MCPProjectTrustError(text, code)
+    if code.startswith("MCP-OAUTH"):
+        return MCPOAuthError(text, code)
+    return MCPConnectionDeniedError(text, code)
+
+
 @dataclass(frozen=True)
 class Connection:
     """The endpoint and the credential, resolved as ONE identity.
@@ -346,9 +362,10 @@ class Connection:
     #: Secret-less routing headers from the nearest `.tortoise.json` (order-stable).
     routing_headers: tuple[tuple[str, str], ...] = ()
     routing_path: str | None = None
-    #: Single graph the project routing points at (write_graph, else a lone
-    #: read_graphs entry); None when ambiguous/read-only/absent.
+    #: Write graph from project routing (only an explicit non-null write_graph).
     project_graph: str | None = None
+    #: Read graph from project routing (only a lone non-wildcard read_graphs entry).
+    project_read_graph: str | None = None
     #: Normalized API base (without /mcp) for the connection when known.
     api_url: str | None = None
     #: OAuth expiry epoch seconds, when the credential is an OAuth access token.
@@ -787,12 +804,14 @@ def _denied_connection(
     env_url: str | None = None, routing_org: str | None = None,
     routing_headers: tuple[tuple[str, str], ...] = (),
     routing_path: str | None = None, project_graph: str | None = None,
+    project_read_graph: str | None = None,
 ) -> Connection:
     return Connection(
         env_url or _DEFAULT_URL, None, None, sources,
         declared=bool(env_url), org_id=routing_org,
         routing_headers=routing_headers, routing_path=routing_path,
-        project_graph=project_graph, denial=message, denial_code=code,
+        project_graph=project_graph, project_read_graph=project_read_graph,
+        denial=message, denial_code=code,
     )
 
 
@@ -899,6 +918,7 @@ def _resolve_new_credential_sources(
     *, sources: list[str], env_url: str | None, root: Path | None,
     routing_org: str | None, routing_headers: tuple[tuple[str, str], ...],
     routing_path: str | None, project_graph: str | None = None,
+    project_read_graph: str | None = None,
 ) -> Connection | None:
     """Resolve credential_command and stored OAuth credentials (#17318)."""
     selected_org = routing_org
@@ -917,7 +937,7 @@ def _resolve_new_credential_sources(
                 _trust_denial(root, selected_org), "MCP-PROJECT-UNTRUSTED",
                 sources=tuple(sources), env_url=env_url, routing_org=routing_org,
                 routing_headers=routing_headers, routing_path=routing_path,
-                project_graph=project_graph)
+                project_graph=project_graph, project_read_graph=project_read_graph)
         try:
             secret = _credential_store.resolve_credential_command(selected_org)
         except _credential_store.CredentialCommandError as exc:
@@ -927,7 +947,7 @@ def _resolve_new_credential_sources(
                 "MCP-CREDENTIAL-COMMAND", sources=tuple(sources),
                 env_url=env_url, routing_org=routing_org,
                 routing_headers=routing_headers, routing_path=routing_path,
-                project_graph=project_graph)
+                project_graph=project_graph, project_read_graph=project_read_graph)
         except Exception as exc:
             return _denied_connection(
                 f"MCP-CREDENTIAL-COMMAND: credential_command for "
@@ -935,7 +955,7 @@ def _resolve_new_credential_sources(
                 "MCP-CREDENTIAL-COMMAND", sources=tuple(sources),
                 env_url=env_url, routing_org=routing_org,
                 routing_headers=routing_headers, routing_path=routing_path,
-                project_graph=project_graph)
+                project_graph=project_graph, project_read_graph=project_read_graph)
         if isinstance(secret, str) and secret.strip():
             url = env_url or _DEFAULT_URL
             label = f"credential_command:{selected_org or 'default'}"
@@ -944,7 +964,7 @@ def _resolve_new_credential_sources(
                 declared=bool(env_url), key_source="credential_command",
                 credential_kind="credential_command", org_id=selected_org,
                 routing_headers=routing_headers, routing_path=routing_path,
-                project_graph=project_graph, api_url=_api_base_from_endpoint(url),
+                project_graph=project_graph, project_read_graph=project_read_graph, api_url=_api_base_from_endpoint(url),
             )
 
     # 2) Stored OAuth token (credential_store), refreshed under lock when due.
@@ -954,7 +974,7 @@ def _resolve_new_credential_sources(
             ambiguity, "MCP-OAUTH-ORG-AMBIGUOUS", sources=tuple(sources),
             env_url=env_url, routing_org=routing_org,
             routing_headers=routing_headers, routing_path=routing_path,
-            project_graph=project_graph)
+            project_graph=project_graph, project_read_graph=project_read_graph)
     if record is not None:
         api_url = record["api_url"]
         org_id = record["org_id"]
@@ -976,7 +996,7 @@ def _resolve_new_credential_sources(
                 "to authorize again.",
                 "MCP-OAUTH-EXPIRED", sources=tuple(sources), env_url=env_url,
                 routing_org=routing_org, routing_headers=routing_headers,
-                routing_path=routing_path, project_graph=project_graph)
+                routing_path=routing_path, project_graph=project_graph, project_read_graph=project_read_graph)
         except (_credential_store.TransientRefreshError, _credential_store.RefreshError,
                 _credential_store.CredentialStoreError) as exc:
             return _denied_connection(
@@ -984,7 +1004,7 @@ def _resolve_new_credential_sources(
                 f"credential for {org_id} at {api_url}: {exc}",
                 "MCP-OAUTH-REFRESH", sources=tuple(sources), env_url=env_url,
                 routing_org=routing_org, routing_headers=routing_headers,
-                routing_path=routing_path, project_graph=project_graph)
+                routing_path=routing_path, project_graph=project_graph, project_read_graph=project_read_graph)
         token = record.get("access_token")
         if isinstance(token, str) and token.strip():
             label = f"oauth:{org_id}"
@@ -993,7 +1013,7 @@ def _resolve_new_credential_sources(
                 url, token.strip(), label, (*sources, label),
                 declared=True, key_source="store", credential_kind="oauth",
                 org_id=org_id, routing_headers=routing_headers,
-                routing_path=routing_path, project_graph=project_graph,
+                routing_path=routing_path, project_graph=project_graph, project_read_graph=project_read_graph,
                 api_url=api_url, expires_at=record.get("expires_at"),
             )
     return None
@@ -1032,9 +1052,16 @@ def resolve_connection() -> Connection:
     routing, root, routing_headers, routing_org = _routing_context()
     routing_path = str(routing.path) if routing is not None else None
     project_graph: str | None = None
+    project_read_graph: str | None = None
     if routing is not None:
-        with contextlib.suppress(Exception):
-            project_graph = _project_routing.primary_graph_for_tool(routing)
+        if routing.write_graph_present and routing.write_graph is not None:
+            project_graph = routing.write_graph
+        if (
+            routing.read_graphs_present
+            and len(routing.read_graphs) == 1
+            and routing.read_graphs[0] != "*"
+        ):
+            project_read_graph = routing.read_graphs[0]
     if routing is not None and routing_org:
         sources.append(f".tortoise.json ({routing.path})")
     # Trust gate comes BEFORE any credential source: a repo-controlled
@@ -1045,7 +1072,7 @@ def resolve_connection() -> Connection:
             _trust_denial(root, routing_org), "MCP-PROJECT-UNTRUSTED",
             sources=tuple(sources), env_url=env_url, routing_org=routing_org,
             routing_headers=routing_headers, routing_path=routing_path,
-            project_graph=project_graph)
+            project_graph=project_graph, project_read_graph=project_read_graph)
     for name in _ENV_KEY_NAMES:
         sources.append(name)
         value = os.environ.get(name)
@@ -1056,7 +1083,7 @@ def resolve_connection() -> Connection:
                 declared=bool(env_url), key_source="env",
                 credential_kind="api_key", org_id=routing_org,
                 routing_headers=routing_headers, routing_path=routing_path,
-                project_graph=project_graph, api_url=_api_base_from_endpoint(url),
+                project_graph=project_graph, project_read_graph=project_read_graph, api_url=_api_base_from_endpoint(url),
             )
 
     tried_new_sources = False
@@ -1066,7 +1093,7 @@ def resolve_connection() -> Connection:
             new_conn = _resolve_new_credential_sources(
                 sources=sources, env_url=env_url, root=root,
                 routing_org=routing_org, routing_headers=routing_headers,
-                routing_path=routing_path, project_graph=project_graph)
+                routing_path=routing_path, project_graph=project_graph, project_read_graph=project_read_graph)
             if new_conn is not None:
                 return new_conn
         label = str(path)
@@ -1142,7 +1169,7 @@ def resolve_connection() -> Connection:
             declared=endpoint_declared, key_source="store",
             credential_kind="api_key", org_id=routing_org,
             routing_headers=routing_headers, routing_path=routing_path,
-            project_graph=project_graph,
+            project_graph=project_graph, project_read_graph=project_read_graph,
             api_url=(api_url.strip().rstrip("/") if endpoint_declared
                      else _api_base_from_endpoint(url)),
         )
@@ -1151,14 +1178,14 @@ def resolve_connection() -> Connection:
         new_conn = _resolve_new_credential_sources(
             sources=sources, env_url=env_url, root=root,
             routing_org=routing_org, routing_headers=routing_headers,
-            routing_path=routing_path, project_graph=project_graph)
+            routing_path=routing_path, project_graph=project_graph, project_read_graph=project_read_graph)
         if new_conn is not None:
             return new_conn
 
     return Connection(
         env_url or _DEFAULT_URL, None, None, tuple(sources), declared=bool(env_url),
         org_id=routing_org, routing_headers=routing_headers,
-        routing_path=routing_path, project_graph=project_graph,
+        routing_path=routing_path, project_graph=project_graph, project_read_graph=project_read_graph,
         api_url=_api_base_from_endpoint(env_url or _DEFAULT_URL),
     )
 
@@ -1488,6 +1515,11 @@ def _classify_failure(exc: BaseException, provider: _BearerProvider) -> None:
     set-up-gap bucket (#3805) exactly as the server message this module removes
     moves a set-up gap into the credential-value bucket.
     """
+    if isinstance(exc, MCPConnectionDeniedError):
+        raise exc
+    wrapped_denial = _denial_error_from_text(str(exc))
+    if wrapped_denial is not None:
+        raise wrapped_denial from exc
     is_auth_rejection = _is_auth_rejection(str(exc))
     declined_hop = _redirect_refused(exc)
     if (is_auth_rejection and provider.sent is not None

@@ -34,6 +34,7 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 _OAUTH_VERSION = 1
+_OAUTH_INDEX_VERSION = 1
 _TRUST_VERSION = 1
 _OAUTH_SERVICE = "tortoise-oauth"
 _MAX_STORE_BYTES = 1024 * 1024
@@ -141,6 +142,11 @@ def _warn_no_home(what: str) -> None:
 def oauth_store_path() -> Path | None:
     home = _tortoise_home()
     return None if home is None else home / "oauth.json"
+
+
+def oauth_index_path() -> Path | None:
+    home = _tortoise_home()
+    return None if home is None else home / "oauth-index.json"
 
 
 def credential_command_config_path() -> Path | None:
@@ -481,6 +487,88 @@ def _save_plaintext_entries(entries: dict[str, dict[str, Any]]) -> None:
     _assert_writable_store(path, "OAuth")
     payload = {"version": _OAUTH_VERSION, "entries": entries}
     _atomic_write_private(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
+
+
+def _load_oauth_index() -> dict[str, dict[str, Any]]:
+    """Non-secret metadata index for keychain-backed OAuth records."""
+    path = oauth_index_path()
+    if path is None:
+        return {}
+    if _check_store_safety(path, "OAuth index") != "ok":
+        return {}
+    try:
+        st = path.stat()
+        if st.st_size > _MAX_STORE_BYTES:
+            return {}
+        raw = path.read_bytes()
+        if len(raw) > _MAX_STORE_BYTES:
+            return {}
+        data = json.loads(raw.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError):
+        _warn_once(
+            _WARNED_STORE_ISSUES,
+            f"oauth-index:{path}",
+            f"⚠️  {path}: corrupt OAuth index — ignoring it.",
+        )
+        return {}
+    if (not isinstance(data, dict)
+            or data.get("version") != _OAUTH_INDEX_VERSION
+            or not isinstance(data.get("entries"), dict)):
+        return {}
+    return {
+        key: value
+        for key, value in data["entries"].items()
+        if isinstance(key, str) and isinstance(value, dict)
+    }
+
+
+def _update_oauth_index(record: Mapping[str, Any], *, remove: bool = False) -> None:
+    path = oauth_index_path()
+    lock_path = oauth_store_lock_path()
+    if path is None or lock_path is None:
+        raise CredentialStoreError("cannot resolve the user home directory")
+    norm = normalize_api_url(str(record["api_url"]))
+    org = _validate_org_id(str(record["org_id"]))
+    key = _oauth_entry_key(norm, org)
+    with _refresh_file_lock(lock_path):
+        entries = _load_oauth_index()
+        if remove:
+            entries.pop(key, None)
+        else:
+            entries[key] = {
+                "api_url": norm,
+                "org_id": org,
+                "org_name": record.get("org_name"),
+                "expires_at": record.get("expires_at"),
+                "updated_at": record.get("updated_at"),
+            }
+        _assert_writable_store(path, "OAuth index")
+        payload = {"version": _OAUTH_INDEX_VERSION, "entries": entries}
+        _atomic_write_private(
+            path, json.dumps(payload, indent=2, sort_keys=True) + "\n"
+        )
+
+
+def _remember_oauth_index(record: Mapping[str, Any]) -> None:
+    try:
+        _update_oauth_index(record)
+    except Exception as exc:
+        _warn_once(
+            _WARNED_STORE_ISSUES,
+            f"index-write:{record.get('api_url')}|{record.get('org_id')}",
+            f"⚠️  could not update OAuth index: {type(exc).__name__}",
+        )
+
+
+def _forget_oauth_index(api_url: str, org_id: str) -> None:
+    try:
+        _update_oauth_index({"api_url": api_url, "org_id": org_id}, remove=True)
+    except Exception as exc:
+        _warn_once(
+            _WARNED_STORE_ISSUES,
+            f"index-delete:{api_url}|{org_id}",
+            f"⚠️  could not update OAuth index: {type(exc).__name__}",
+        )
 
 
 def _keyring_module() -> Any | None:
@@ -829,6 +917,7 @@ def _persist_record(record: dict[str, Any], resolved_backend: str) -> None:
         raise CredentialStoreError(
             f"failed to save OAuth token to {resolved_backend} keychain"
         )
+    _remember_oauth_index(record)
 
 
 def save_oauth_token(
@@ -914,8 +1003,12 @@ def delete_oauth_token(
             _save_plaintext_entries(entries)
         return True
     if _keychain_get_secret(resolved, norm, org) is None:
+        _forget_oauth_index(norm, org)
         return False
-    return _keychain_delete_secret(resolved, norm, org)
+    deleted = _keychain_delete_secret(resolved, norm, org)
+    if deleted:
+        _forget_oauth_index(norm, org)
+    return deleted
 
 
 def list_oauth_orgs(
@@ -926,16 +1019,36 @@ def list_oauth_orgs(
 ) -> list[dict[str, Any]]:
     """List non-secret metadata for stored OAuth entries.
 
-    Keychain CLIs expose no portable enumeration, so this enumerates the plaintext
-    store; records are returned without access/refresh tokens.
+    Keychain CLIs expose no portable enumeration, so keychain-backed records are
+    enumerated from the non-secret ``oauth-index.json`` metadata index; records
+    are returned without access/refresh tokens.
     """
     resolved = _resolve_backend(backend, allow_plaintext_fallback)
     if resolved is None:
         return []
-    if resolved != "plaintext":
-        return []
     wanted = normalize_api_url(api_url) if api_url is not None else None
     results: list[dict[str, Any]] = []
+    if resolved != "plaintext":
+        for value in _load_oauth_index().values():
+            entry_api = value.get("api_url")
+            entry_org = value.get("org_id")
+            if not isinstance(entry_api, str) or not isinstance(entry_org, str):
+                continue
+            try:
+                norm_api = normalize_api_url(entry_api)
+            except ValueError:
+                continue
+            if wanted is not None and norm_api != wanted:
+                continue
+            results.append({
+                "api_url": norm_api,
+                "org_id": entry_org,
+                "org_name": value.get("org_name"),
+                "expires_at": value.get("expires_at"),
+                "updated_at": value.get("updated_at"),
+            })
+        results.sort(key=lambda item: (item["api_url"], item["org_id"]))
+        return results
     entries = _load_plaintext_entries()
     if entries is None:
         return []
