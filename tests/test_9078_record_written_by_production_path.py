@@ -607,6 +607,11 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # `REVOKE`/`GRANT`), creates no table (`creates=None`).
     (REPO_ROOT / "supabase" / "migrations"
      / "20261225080000_record_session_parent_correlation.sql", None),
+    # #17402 — bounded 3-phase lexical search RPCs across `point`, `object`,
+    # and `event`. Function-only (`CREATE OR REPLACE FUNCTION` +
+    # `REVOKE`/`GRANT`), re-apply safe, creates no table (`creates=None`).
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261225090000_record_lexical_bounded_all.sql", None),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in

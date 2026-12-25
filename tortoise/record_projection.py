@@ -575,6 +575,10 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # correlate to conversation-level injection events without Seq Scanning
     # under `NOBYPASSRLS`. Contributes no column or table; listed for closure.
     "20261225080000_record_session_parent_correlation.sql",
+    # #17402 — bounded 3-phase lexical search RPCs (`record_lexical_search_point`
+    # Phase 1A single-term cap + `300`-row candidate bounds across `point`,
+    # `object`, and `event`). Function-only; listed for registry closure.
+    "20261225090000_record_lexical_bounded_all.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).

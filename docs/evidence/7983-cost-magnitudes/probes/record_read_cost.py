@@ -257,6 +257,8 @@ MIGRATIONS = [
     # #17224 — bounded md5 parent-session correlation indexes + hardened
     # SECURITY DEFINER `record_child_sessions_by_parent` RPC.
     "20261225080000_record_session_parent_correlation.sql",
+    # #17402 — Bounded lexical search RPCs for point/object/event.
+    "20261225090000_record_lexical_bounded_all.sql",
 ]
 
 #: §17.4.1's published rates, restated so the arithmetic below is auditable and
