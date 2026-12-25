@@ -74616,6 +74616,21 @@ class TortoiseSDK:
                 graph_namespace = (
                     g_rows[0][0] if (g_rows and g_rows[0][0]) else None)
                 graph_is_default = bool(g_rows and g_rows[0][1] == "default")
+            # #17317: stamp the org's active default graph real id — parity
+            # with every other lane's resolver so the effective-policy target
+            # check can resolve an unbound restricted credential's default
+            # target without a control-plane read.
+            _dg_rows = self._get_registry().query(
+                "MATCH (dg:Graph {org_id:$tid, kind:'default'}) "
+                "WHERE coalesce(dg.status, 'active') <> 'deleted' "
+                "RETURN dg.id",
+                params={"tid": m["org_id"]},
+            ).result_set
+            default_graph_id = (
+                _dg_rows[0][0]
+                if (_dg_rows and isinstance(_dg_rows[0][0], str)
+                    and _dg_rows[0][0] and _dg_rows[0][0] != "default")
+                else None)
             from tortoise.key_permissions import normalize_read_scope_fields
             raw_mode = m.get("read_scope_mode", "legacy")
             raw_ids = m.get("read_graph_ids", [])
@@ -74630,6 +74645,7 @@ class TortoiseSDK:
                     "graph_id": graph_id,
                     "graph_namespace": graph_namespace,
                     "graph_is_default": graph_is_default,
+                    "default_graph_id": default_graph_id,
                     "delegation_depth": delegation_depth,
                     "scopes": scopes,
                     "read_scope_mode": read_scope_mode,

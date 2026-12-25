@@ -1675,3 +1675,113 @@ def test_data_graph_name_ignores_falsy_graph_id_on_non_credential_dicts():
 
     name = ha._data_graph_name({"org_id": ORG, "graph_id": ""})
     assert name == ORG
+
+
+def test_delete_lifecycle_key_asymmetric_and_narrowed_shapes():
+    from tortoise import hosted_api as ha
+    from tortoise.key_permissions import intersect_project_narrowing
+
+    ctx = {"org_id": ORG, "key_id": "k", "legacy_full_access": False,
+           "scopes": ["graphs:delete", "graphs:read"], "graph_id": None,
+           "read_scope_mode": "selected", "read_graph_ids": ["g_a"]}
+    # Unbound lifecycle key: org-wide grant (matches the route's auth gate).
+    asyncio.run(ha._enforce_graph_admin_target_policy(
+        ctx, ORG, G_A["graph_id"], required_scope="graphs:delete"))
+    # Bound asymmetric lifecycle key: own graph allowed, sibling refused.
+    bound = dict(ctx, graph_id=G_A["graph_id"])
+    asyncio.run(ha._enforce_graph_admin_target_policy(
+        bound, ORG, G_A["graph_id"], required_scope="graphs:delete"))
+    with pytest.raises(HTTPException):
+        asyncio.run(ha._enforce_graph_admin_target_policy(
+            bound, ORG, G_B["graph_id"], required_scope="graphs:delete"))
+    # Project-narrowed bound key still deletes its own graph.
+    narrowed = dict(bound, _effective_policy=intersect_project_narrowing(
+        ha._effective_policy_for_org(bound), write_graph=None,
+        write_graph_present=True))
+    asyncio.run(ha._enforce_graph_admin_target_policy(
+        narrowed, ORG, G_A["graph_id"], required_scope="graphs:delete"))
+
+
+def test_rotate_read_graph_filter_does_not_drop_on_outage(monkeypatch):
+    from tortoise import hosted_api as ha
+
+    def _missing(_org_id, _gid):
+        raise HTTPException(status_code=404, detail="Unknown graph")
+
+    monkeypatch.setattr(ha, "_ensure_graph_exists", _missing)
+    assert ha._filter_active_graph_ids(ORG, ["g_a", "g_b"]) == []
+
+    def _outage(_org_id, _gid):
+        raise RuntimeError("control plane down")
+
+    monkeypatch.setattr(ha, "_ensure_graph_exists", _outage)
+    with pytest.raises(HTTPException) as excinfo:
+        ha._filter_active_graph_ids(ORG, ["g_a"])
+    assert excinfo.value.status_code == 503
+
+
+def test_registry_mcp_apikey_verify_stamps_default_graph_id(
+        monkeypatch, tmp_path):
+    from tortoise.sdk import TortoiseSDK
+
+    monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
+    monkeypatch.setenv("TORTOISE_DB_PATH", str(tmp_path / "mcp-reg.db"))
+    monkeypatch.setenv("TORTOISE_CONTROL_PLANE", "registry")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "mcp-reg.db"),
+                      namespace="registry")
+    org = sdk._org_create("mcp-reg-team")
+    default = next(r for r in sdk.list_memory_graphs(org["id"])
+                   if (r.get("kind") or "") == "default")
+    created = sdk._apikey_create(org["id"], "user-1")
+    resolved = sdk._apikey_verify(created["api_key"])
+    assert resolved is not None
+    assert resolved["default_graph_id"] == default["graph_id"]
+
+
+def test_narrowed_key_mint_and_rotate_refused_and_discovery_union(monkeypatch):
+    from tortoise import hosted_api as ha
+    from tortoise import mcp_server
+    from tortoise.key_permissions import intersect_project_narrowing
+
+    org = {"org_id": ORG, "key_id": None, "legacy_full_access": True,
+           "scopes": [], "graph_id": None, "_project_narrowed": True,
+           "session_user_id": "u"}
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(ha.create_api_key(None, None, org))
+    assert excinfo.value.status_code == 403
+    assert excinfo.value.detail["error_code"] == "PROJECT_NARROWED_MINT_REFUSED"
+
+    rot_org = {"org_id": ORG, "key_id": "caller", "legacy_full_access": False,
+               "scopes": ["keys:manage"], "graph_id": None,
+               "read_scope_mode": "legacy", "read_graph_ids": [],
+               "delegation_depth": None, "_project_narrowed": True}
+    with pytest.raises(HTTPException) as excinfo2:
+        asyncio.run(ha.rotate_api_key("key-id", None, None, rot_org))
+    assert excinfo2.value.status_code == 403
+    assert excinfo2.value.detail["error_code"] == "PROJECT_NARROWED_MINT_REFUSED"
+
+    # Discovery union: a single write target is discoverable with read grants.
+    base = normalize_credential_policy({
+        "key_id": "k", "legacy_full_access": True, "scopes": [],
+        "graph_id": None, "read_scope_mode": "legacy", "read_graph_ids": [],
+    })
+    policy = intersect_project_narrowing(
+        base, write_graph=G_B["graph_id"], write_graph_present=True,
+        read_graphs=(G_A["graph_id"],), read_graphs_present=True)
+
+    class _Sdk:
+        def _list_graphs(self):
+            return [r["namespace"] for r in ROWS]
+
+    monkeypatch.setattr(mcp_server, "_get_org_sdk", lambda: _Sdk())
+    monkeypatch.setattr(mcp_auth, "reachable_graph_rows",
+                        lambda _org_id: ROWS)
+    tok = mcp_auth._transport_mode.set("http")
+    try:
+        with _policy_context(cred_policy=policy, effective_policy=policy,
+                             graph_id=None):
+            out = mcp_server.tortoise_list_graphs()
+    finally:
+        mcp_auth._transport_mode.reset(tok)
+    assert G_A["namespace"] in out and G_B["namespace"] in out
+    assert G_SECRET["namespace"] not in out

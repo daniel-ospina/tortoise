@@ -28247,8 +28247,13 @@ def _filter_active_graph_ids(org_id: str, ids: list[str]) -> list[str]:
             continue
         try:
             _ensure_graph_exists(org_id, gid)
-        except Exception:
-            continue
+        except HTTPException as exc:
+            if exc.status_code == 404:
+                continue  # soft-deleted / absent — drop from the rotated grant
+            raise
+        except Exception as exc:
+            _raise_503_if_cp_outage(exc)
+            raise
         out.append(gid)
     return out
 
@@ -41945,16 +41950,14 @@ async def _enforce_graph_admin_target_policy(
     if can_write_graph(policy, target_real_id):
         return
     # #17317: lifecycle scopes (`graphs:delete`) are not part of
-    # EffectiveKeyPolicy's data write model, so a graph-bound non-asymmetric
-    # key holding the route's lifecycle scope may still act on its OWN graph
-    # (sibling graphs stay refused).
+    # EffectiveKeyPolicy's data write model, so the lifecycle grant itself
+    # decides: an unbound key's lifecycle scope is org-wide (matching the
+    # route's own auth gate) and a graph-bound key may act on its own graph
+    # only (sibling graphs stay refused).
     if (required_scope in _GRAPH_LIFECYCLE_SCOPES
             and required_scope in set(key_ctx.get("scopes") or [])
-            and key_ctx.get("graph_id") is not None
-            and target_real_id == key_ctx.get("graph_id")
-            and "_effective_policy" not in key_ctx
-            and key_ctx.get("read_scope_mode", "legacy") == "legacy"
-            and not (key_ctx.get("read_graph_ids") or [])):
+            and (key_ctx.get("graph_id") is None
+                 or target_real_id == key_ctx.get("graph_id"))):
         return
     if _legacy_bound_manager_default_target(key_ctx, graph_id):
         return
