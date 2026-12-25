@@ -1829,7 +1829,9 @@ def test_mitigate_explicit_id_arity_direct_edges_and_ambiguity(sense_making_clie
         assert resp.status_code == 200, (mech, resp.text)
         assert resp.json()["operator_id"] == oid
 
-    # Multi-target explicit operator_id is refused (422) with zero mitigations attached
+    # Multi-target explicit operator_id (the exact UI payload) must not mutate the shared
+    # operator; a pair-scoped single-pair bridge is created instead with zero mitigations
+    # attached to the multi-target operator.
     r_mt = client.post(
         "/v1/relations/mitigate",
         json={
@@ -1837,13 +1839,17 @@ def test_mitigate_explicit_id_arity_direct_edges_and_ambiguity(sense_making_clie
             "target_id": mt_b,
             "mechanism": "coherence",
             "operator_id": op_multi_target,
+            "label": "dependsOn",
             "reason": "Must not mutate shared multi-target operator",
             "charge": "decrease",
             "magnitude": "moderate",
         },
     )
-    assert r_mt.status_code == 422, r_mt.text
-    assert "single-pair" in r_mt.text.lower()
+    assert r_mt.status_code == 200, r_mt.text
+    mt_bridge_id = r_mt.json()["operator_id"]
+    assert mt_bridge_id != op_multi_target
+    assert r_mt.json()["operator_created"] is True
+    assert "single-pair" in (r_mt.json().get("note") or "").lower()
 
     # Live + draft coherence operators with distinct labels refuse omitted selectors (422)
     r_ld = client.post(
@@ -1896,6 +1902,17 @@ def test_mitigate_explicit_id_arity_direct_edges_and_ambiguity(sense_making_clie
             params={"oid": op_multi_target},
         ).result_set
         assert mt_mits[0][0] == 0
+        bridge_rows = g.ro_query(
+            "MATCH (op:Point {id:$oid})-[ro]->(t) WHERE ro.idx > 0 "
+            "RETURN op.label, count(ro)",
+            params={"oid": mt_bridge_id},
+        ).result_set
+        assert bridge_rows == [["dependsOn", 1]], bridge_rows
+        bridge_mits = g.ro_query(
+            "MATCH (op:Point {id:$oid})-[:mitigated_by]->(m) RETURN count(m)",
+            params={"oid": mt_bridge_id},
+        ).result_set
+        assert bridge_mits[0][0] == 1
     finally:
         sdk_chk.close()
 

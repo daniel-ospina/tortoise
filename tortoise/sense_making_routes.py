@@ -2789,9 +2789,12 @@ async def post_relations_mitigate(
 
         # 2. Resolve or mint the carrying operator preserving direction via create_kwargs.
         #    When the caller names `operator_id`, bind directly to that operator after
-        #    verifying visibility, endpoints, single-pair arity, mechanism, and (when
-        #    supplied) label so multi-label or multi-target bridges can never silently
-        #    mutate the wrong scope.
+        #    verifying visibility, endpoints, mechanism, and (when supplied) label so
+        #    multi-label bridges can never silently mutate the wrong scope. A multi-target
+        #    operator also claims other pairs, so it is not a pair-scoped bridge — fall
+        #    through to the pair-scoped resolve/create path instead of mutating it.
+        explicit_bind = False
+        shared_scope_note: str | None = None
         if req.operator_id is not None:
             req_op_id = req.operator_id.strip()
             if not req_op_id:
@@ -2817,16 +2820,6 @@ async def post_relations_mitigate(
                 raise ValueError(
                     f"Operator {req_op_id!r} does not link source {source_id!r} to target {target_id!r}."
                 )
-            target_count_rows = g.ro_query(
-                "MATCH (op:Point {id:$oid})-[ro]->() WHERE ro.idx > 0 RETURN count(ro)",
-                params={"oid": req_op_id},
-            ).result_set
-            target_count = int(target_count_rows[0][0]) if target_count_rows else 0
-            if target_count != 1:
-                raise ValueError(
-                    f"Operator {req_op_id!r} connects {target_count} targets; pair-scoped "
-                    "/v1/relations/mitigate requires a single-pair operator."
-                )
             if stored_op_type != req.mechanism:
                 raise ValueError(
                     f"Operator {req_op_id!r} has mechanism {stored_op_type!r}, expected {req.mechanism!r}."
@@ -2835,9 +2828,23 @@ async def post_relations_mitigate(
                 raise ValueError(
                     f"Operator {req_op_id!r} has label {stored_label!r}, expected {op_label!r}."
                 )
-            op_id, reused, err = req_op_id, True, None
-        else:
-            if req.label is None:
+            target_count_rows = g.ro_query(
+                "MATCH (op:Point {id:$oid})-[ro]->() WHERE ro.idx > 0 RETURN count(ro)",
+                params={"oid": req_op_id},
+            ).result_set
+            target_count = int(target_count_rows[0][0]) if target_count_rows else 0
+            if target_count == 1:
+                op_id, reused, err = req_op_id, True, None
+                explicit_bind = True
+            else:
+                shared_scope_note = (
+                    f"Operator {req_op_id!r} connects {target_count} targets and "
+                    "also claims other pairs; a single-pair bridge is used instead."
+                )
+                if op_label is None and stored_label:
+                    op_label = _canonical_mitigate_label(stored_label)
+        if not explicit_bind:
+            if req.operator_id is None and req.label is None:
                 all_matches = decide_wiring.find_operators(
                     sdk._get_proj(), req.mechanism, source_id, target_id, None, any_label=True
                 )
@@ -2897,6 +2904,8 @@ async def post_relations_mitigate(
                 create_kwargs=create_kwargs,
                 admit_node=_visibility_admitter(visibility),
             )
+            if shared_scope_note:
+                err = f"{err} {shared_scope_note}" if err else shared_scope_note
         if not op_id:
             raise ValueError(err or "Could not resolve or create carrying operator")
         if reused and not _admit_node(visibility, op_id):
