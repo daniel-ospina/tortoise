@@ -7326,7 +7326,17 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                     (ORG_A, pg_graph, _del_pre_id),
                 )
                 _dconn.commit()
-            assert [_fn() for _fn in _def_del_pre][-1] == {}
+            _del_pre_queries: list[str] = []
+
+            def _spy_del_pre(cypher, *a, **kw):
+                _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                if isinstance(_pa, dict) and _pa.get("eid") == _del_pre_id:
+                    _del_pre_queries.append(cypher)
+                return orig_gq(cypher, *a, **kw)
+
+            with mock.patch.object(raw_g, "query", side_effect=_spy_del_pre):
+                assert [_fn() for _fn in _def_del_pre][-1] == {}
+            assert not any("MERGE (e:Event" in q for q in _del_pre_queries)
             assert feed._event_props_by_id(_del_pre_id) is None
             assert proj_g.ro_query(
                 "MATCH (e:Event {id: $eid})-[:aboutObject]->() RETURN count(*)",
@@ -7503,6 +7513,73 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
             assert _keep_w is True
             assert _rec_guarded.get("lastVerifiedSourceRevision") == 8
             assert feed._event_props_by_id(_mlive_id).get("lastVerifiedSourceRevision") == 8
+
+            # R7 Test Mutants #13a, #13b, #13c: equal-rev live, retracted lower-rev, superseded lower-rev guards.
+            orig_gq(
+                "MATCH (e:Event {id: $eid}) SET e.status = 'live', e.supersededBy = '', "
+                "e.lastVerifiedSourceRevision = 5, e.payloadHash = 'peer_eq5'",
+                params={"eid": _mlive_id},
+            )
+            _kw_eq, _res_eq = sdk._reconcile_pg_event_to_graph(
+                sdk._get_proj(),
+                _mlive_id,
+                1,
+                {
+                    "id": _mlive_id,
+                    "eventId": _mlive_id,
+                    "status": "live",
+                    "sourceRevision": 1,
+                    "lastVerifiedSourceRevision": 5,
+                    "payloadHash": "from_reconcile",
+                },
+            )
+            assert _kw_eq is True
+            assert _res_eq.get("payloadHash") == "peer_eq5"
+            assert feed._event_props_by_id(_mlive_id).get("payloadHash") == "peer_eq5"
+
+            orig_gq(
+                "MATCH (e:Event {id: $eid}) SET e.status = 'retracted', e.supersededBy = '', "
+                "e.lastVerifiedSourceRevision = 2, e.payloadHash = 'peer_ret2'",
+                params={"eid": _mlive_id},
+            )
+            _kw_ret, _res_ret = sdk._reconcile_pg_event_to_graph(
+                sdk._get_proj(),
+                _mlive_id,
+                1,
+                {
+                    "id": _mlive_id,
+                    "eventId": _mlive_id,
+                    "status": "live",
+                    "sourceRevision": 1,
+                    "lastVerifiedSourceRevision": 5,
+                    "payloadHash": "from_reconcile",
+                },
+            )
+            assert _kw_ret is False
+            assert feed._event_props_by_id(_mlive_id).get("status") == "retracted"
+            assert feed._event_props_by_id(_mlive_id).get("payloadHash") == "peer_ret2"
+
+            orig_gq(
+                "MATCH (e:Event {id: $eid}) SET e.status = 'live', e.supersededBy = 'evt_peer_sup', "
+                "e.lastVerifiedSourceRevision = 2, e.payloadHash = 'peer_sup2'",
+                params={"eid": _mlive_id},
+            )
+            _kw_sup, _res_sup = sdk._reconcile_pg_event_to_graph(
+                sdk._get_proj(),
+                _mlive_id,
+                1,
+                {
+                    "id": _mlive_id,
+                    "eventId": _mlive_id,
+                    "status": "live",
+                    "sourceRevision": 1,
+                    "lastVerifiedSourceRevision": 5,
+                    "payloadHash": "from_reconcile",
+                },
+            )
+            assert _kw_sup is False
+            assert feed._event_props_by_id(_mlive_id).get("payloadHash") == "peer_sup2"
+            assert feed._event_props_by_id(_mlive_id).get("supersededBy") == "evt_peer_sup"
 
             # R6 Code P1 #3: Graph-only fenced update uses atomic Cypher revision guard and rolls back journal on race.
             from tortoise.connectors.analytic_base import StaleSourceRevisionError
@@ -7773,6 +7850,196 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
             assert "55P03" in _pgcodes
             assert feed._event_props_by_id(_ab_ex_id) is None
             assert _ab_ex_id not in (events_dir / "events.jsonl").read_text(encoding="utf-8")
+
+            # ── R8 regressions (R7 Code P1 #1, P1 #2, P2 #1, P2 #2) ──
+            # R7 Code P1 #1: Rollback runs INSIDE _scoped_pg_record before the pooled connection is released.
+            class _StrictPoolConn:
+                def __init__(self, inner):
+                    self._inner = inner
+                    self.released = False
+                    self.rolled_back_before_release = False
+                    self.post_release_rollbacks = 0
+
+                def cursor(self, *a, **kw):
+                    return self._inner.cursor(*a, **kw)
+
+                def commit(self):
+                    return self._inner.commit()
+
+                def rollback(self):
+                    if self.released:
+                        self.post_release_rollbacks += 1
+                        raise RuntimeError("rollback_after_pool_release")
+                    self.rolled_back_before_release = True
+                    return self._inner.rollback()
+
+                def close(self):
+                    return self._inner.close()
+
+            for _rb_mode in ("create", "update"):
+                _sp_conn = _StrictPoolConn(pg_tx)
+
+                @contextmanager
+                def _sp_scoped(_oid: str, _c=_sp_conn):
+                    _c.released = False
+                    try:
+                        yield _c, _c.cursor()
+                    finally:
+                        _c.released = True
+
+                sdk._scoped_pg_record = _sp_scoped  # type: ignore[method-assign]
+                try:
+                    if _rb_mode == "create":
+                        with pytest.raises(StaleSourceRevisionError):
+                            sdk._fenced_create_event(
+                                "stale rb create", "measurement", _server_id=_ab_c_id, aboutObject=ret_ind,
+                                fencing_coordinate=_r_ab_c.snapshot_key.coordinate(), fencing_revision=1,
+                                snapshotCoordinate=_r_ab_c.snapshot_key.coordinate(), sourceRevision=1,
+                                snapshotRunId="srb|sr=1", payloadHash="hsrb1",
+                                quantityMinor=1, quantityExponent=0, unit="people",
+                            )
+                    else:
+                        with pytest.raises(StaleSourceRevisionError):
+                            sdk._fenced_update_event(
+                                _ab_c_id,
+                                fencing_coordinate=_r_ab_c.snapshot_key.coordinate(),
+                                fencing_revision=1,
+                                fencing_mode="strict_lt",
+                                lastVerifiedSourceRevision=1,
+                            )
+                finally:
+                    sdk._scoped_pg_record = _r8_scoped_pg  # type: ignore[method-assign]
+                assert _sp_conn.rolled_back_before_release is True, _rb_mode
+                assert _sp_conn.post_release_rollbacks == 0, _rb_mode
+
+            # R7 Code P1 #2: Graph-only update preserves journal entry if post-mutation readback fails.
+            _j_before_rb_fail = (events_dir / "events.jsonl").read_text(encoding="utf-8")
+            with (
+                mock.patch.object(rw, "record_dsn", return_value=None),
+                mock.patch.object(sdk, "_pg_record_scope", return_value=None),
+                mock.patch.object(sdk, "_get_entity", side_effect=RuntimeError("post_mutation_readback_failed")),
+                pytest.raises(RuntimeError, match="post_mutation_readback_failed"),
+            ):
+                sdk._fenced_update_event(
+                    _go_u_id,
+                    fencing_coordinate=_r_go_u.snapshot_key.coordinate(),
+                    fencing_revision=14,
+                    fencing_mode="strict_lt",
+                    lastVerifiedSourceRevision=14,
+                    lastVerifiedObservedAt="2026-12-20T19:00:00Z",
+                )
+            assert feed._event_props_by_id(_go_u_id).get("lastVerifiedSourceRevision") == 14
+            assert (events_dir / "events.jsonl").read_text(encoding="utf-8").count("FencedWriteAborted") == _j_before_rb_fail.count("FencedWriteAborted")
+
+            # R7 Code P2 #1: Direct 55P03 exhaustion during advisory lock normalizes to IncompleteFeedProjectionError.
+            for _ex_mode in ("create", "update"):
+                _sp_ex = _StrictPoolConn(pg_tx)
+
+                @contextmanager
+                def _sp_ex_scoped(_oid: str, _c=_sp_ex):
+                    _c.released = False
+                    try:
+                        yield _c, _c.cursor()
+                    finally:
+                        _c.released = True
+
+                sdk._scoped_pg_record = _sp_ex_scoped  # type: ignore[method-assign]
+                try:
+                    with (
+                        mock.patch.object(_r7_time, "sleep"),
+                        mock.patch.object(
+                            sdk,
+                            "_acquire_pg_analytic_fence_lock",
+                            side_effect=_FakePgRollbackError("lock_not_available", pgcode="55P03"),
+                        ),
+                        pytest.raises(IncompleteFeedProjectionError) as _dir_ex_err,
+                    ):
+                        if _ex_mode == "create":
+                            sdk._fenced_create_event(
+                                "dir lock exhaust", "measurement", _server_id=_ab_ex_id, aboutObject=ret_ind,
+                                fencing_coordinate=_r_ab_ex.snapshot_key.coordinate(), fencing_revision=1,
+                                snapshotCoordinate=_r_ab_ex.snapshot_key.coordinate(), sourceRevision=1,
+                                snapshotRunId="dlx|sr=1", payloadHash="hdlx1",
+                                quantityMinor=1, quantityExponent=0, unit="people",
+                            )
+                        else:
+                            sdk._fenced_update_event(
+                                _ab_c_id,
+                                fencing_coordinate=_r_ab_c.snapshot_key.coordinate(),
+                                fencing_revision=3,
+                                fencing_mode="strict_lt",
+                                lastVerifiedSourceRevision=3,
+                            )
+                finally:
+                    sdk._scoped_pg_record = _r8_scoped_pg  # type: ignore[method-assign]
+                assert getattr(_dir_ex_err.value.__cause__, "pgcode", None) == "55P03", _ex_mode
+                assert _sp_ex.rolled_back_before_release is True and _sp_ex.post_release_rollbacks == 0
+
+            # R7 Code P2 #2: Rejected graph-only repair (racing peer retires node after _verify_create) skips aboutObject edge wiring.
+            _r_rej_rep = _make_reading(
+                conn["id"], metric_key="m_r8_rej_rep", indicator_slug="m_r8_rej_rep",
+                value_props=quantity_props(12, unit="people", quantity_exponent=0),
+                payload_hash="hrr12", logical_source_key="synthetic_feed:r8_sdk",
+            )
+            _rej_rep_id = _r_rej_rep.snapshot_key.event_id(7)
+            with mock.patch.object(rw, "record_dsn", return_value=None), mock.patch.object(sdk, "_pg_record_scope", return_value=None):
+                sdk._fenced_create_event(
+                    "rej rep base", "measurement", _server_id=_rej_rep_id, aboutObject=ret_ind,
+                    fencing_coordinate=_r_rej_rep.snapshot_key.coordinate(), fencing_revision=7,
+                    snapshotCoordinate=_r_rej_rep.snapshot_key.coordinate(), sourceRevision=7, snapshotRunId="rr|sr=7",
+                    payloadHash="hrr12", definitionVersion="v1", admissionScope="org:default",
+                    revision=7, observedAt="2026-12-20T15:00:00Z",
+                    quantityMinor=12, quantityExponent=0, unit="people",
+                )
+            orig_gq("MATCH (e:Event {id: $eid})-[r:aboutObject]->() DELETE r", params={"eid": _rej_rep_id})
+            _rej_race_fired = {"done": False}
+
+            def _inject_rej_race(cypher, *a, **kw):
+                _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                if (
+                    not _rej_race_fired["done"]
+                    and "RETURN count(e)" in cypher
+                    and isinstance(_pa, dict)
+                    and _pa.get("eid") == _rej_rep_id
+                ):
+                    _rej_race_fired["done"] = True
+                    orig_gq(
+                        "MATCH (e:Event {id: $eid}) SET e.status = 'retracted', e.lastVerifiedSourceRevision = 12",
+                        params={"eid": _rej_rep_id},
+                    )
+                return orig_gq(cypher, *a, **kw)
+
+            _about_edge_calls: list[str] = []
+            _proj_ref = sdk._get_proj()
+            _orig_cae = _proj_ref.create_about_edge
+
+            def _spy_cae(src_eid, *a, **kw):
+                _about_edge_calls.append(str(src_eid))
+                return _orig_cae(src_eid, *a, **kw)
+
+            with (
+                mock.patch.object(rw, "record_dsn", return_value=None),
+                mock.patch.object(sdk, "_pg_record_scope", return_value=None),
+                mock.patch.object(raw_g, "query", side_effect=_inject_rej_race),
+                mock.patch.object(_proj_ref, "create_about_edge", side_effect=_spy_cae),
+            ):
+                sdk._fenced_create_event(
+                    "rej rep stale", "measurement", _server_id=_rej_rep_id, aboutObject=ret_ind,
+                    fencing_coordinate=_r_rej_rep.snapshot_key.coordinate(), fencing_revision=9,
+                    allow_same_id_repair=True,
+                    snapshotCoordinate=_r_rej_rep.snapshot_key.coordinate(), sourceRevision=9, snapshotRunId="rr|sr=9",
+                    payloadHash="hrr12", definitionVersion="v1", admissionScope="org:default",
+                    revision=9, observedAt="2026-12-20T14:00:00Z",
+                    quantityMinor=12, quantityExponent=0, unit="people",
+                )
+            assert _rej_race_fired["done"] is True
+            assert _rej_rep_id not in _about_edge_calls
+            assert proj_g.ro_query(
+                "MATCH (e:Event {id: $eid})-[:aboutObject]->() RETURN count(*)",
+                params={"eid": _rej_rep_id},
+            ).result_set[0][0] == 0
+            assert feed._event_props_by_id(_rej_rep_id).get("status") == "retracted"
+            assert feed._event_props_by_id(_rej_rep_id).get("lastVerifiedSourceRevision") == 12
     finally:
         sdk._pg_record_scope = orig_pg_scope  # type: ignore[method-assign]
         sdk._scoped_pg_record = orig_scoped_pg  # type: ignore[method-assign]

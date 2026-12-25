@@ -8666,6 +8666,8 @@ class _EntityHandlers:
                 params={"eid": eid, "props": props, "embedding": embedding, "__frev": _rf_rev},
             )
             if not _m_res.result_set or int(_m_res.result_set[0][0] or 0) == 0:
+                if isinstance(_repair_fence, dict):
+                    _repair_fence["repair_rejected"] = True
                 return False
         else:
             self.g.query(
