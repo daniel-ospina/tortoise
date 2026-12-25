@@ -5597,7 +5597,9 @@ def _has_dynamic_shell_script_ref(
     path_entries = [p for p in raw_path.split(os.pathsep) if p]
     load_is_shell = (
         any(ch in effective_load_cmd for ch in _GROK_SHELL_METACHARS)
+        or any(ch in command for ch in _GROK_SHELL_METACHARS)
         or effective_load_cmd.startswith("~")
+        or command.startswith("~")
     )
     for rt_cand in runtime_expanded_cmds:
         rt_is_shell = (
@@ -8714,6 +8716,15 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
             tx_state_dir, lock_err = _preflight_companion_tx_lock(tx_home)
             if lock_err is not None:
                 result.refused = f"Refusing: {lock_err} — nothing was changed"
+                return result
+    if not dry_run:
+        pre_settings_path = layout.settings_path(root)
+        if pre_settings_path is not None:
+            _pre_data, _pre_err = _load_settings(
+                pre_settings_path, layout.hook_container,
+            )
+            if _pre_err is not None:
+                result.refused = f"Refusing: {_pre_err}"
                 return result
 
     with contextlib.ExitStack() as tx_stack:

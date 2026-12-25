@@ -1448,6 +1448,11 @@ def _install_home_scoped(harness: str, home: Path, *,
             if lock_err is not None:
                 return InstallResult(harness, error=f"Refusing: {lock_err}")
 
+    if not dry_run:
+        _pre_data, _pre_refusal = _load_settings(settings_path)
+        if _pre_refusal:
+            return InstallResult(harness, error=f"Refusing: {_pre_refusal}")
+
     with contextlib.ExitStack() as tx_stack:
         if not dry_run and tx_state_dir is not None:
             try:
@@ -5139,6 +5144,11 @@ def _remove_layout_seam(harness: str, root: Path, *,
             tx_state_dir, lock_err = hook_install._preflight_companion_tx_lock(home)
             if lock_err is not None:
                 return InstallResult(harness, error=f"Refusing: {lock_err}")
+
+    if not dry_run:
+        _pre_data, _pre_refusal = _load_settings(settings_path)
+        if _pre_refusal:
+            return InstallResult(harness, error=f"Refusing: {_pre_refusal}")
 
     lock_stack = contextlib.ExitStack()
     if not dry_run and tx_state_dir is not None:

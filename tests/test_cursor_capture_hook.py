@@ -5955,6 +5955,8 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         ("path-bare-script", "exec tortoise-session-end.sh", lambda end: {"PATH": str(Path(end).parent)}),
         ("path-param-bare-script",
          "exec tortoise-${UNSET}session-end.sh", lambda end: {"PATH": str(Path(end).parent)}),
+        ("path-shell-var-bare",
+         "$S", lambda end: {"S": Path(end).name, "PATH": str(Path(end).parent)}),
         ("path-brace-bare-script",
          "exec tortoise-session-{end,foo}.sh", lambda end: {"PATH": str(Path(end).parent)}),
         ("path-modifier-bare", "${HOOK:-tortoise-session-end.sh}", lambda end: {"PATH": str(Path(end).parent)}),
@@ -6715,6 +6717,23 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         for a in dry_wrm.actions
     ), dry_wrm.actions
     assert not gp_wrm.exists() and (gp_wrm.parent / "Tortoise.json").is_file()
+
+    h_ref = tmp_path / "refused-no-state-dir"
+    h_ref.mkdir()
+    monkeypatch.setenv("HOME", str(h_ref))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    (h_ref / ".cursor").mkdir()
+    (h_ref / ".cursor" / "hooks.json").write_text("{not-json", encoding="utf-8")
+    assert not install_capture("cursor", home=h_ref).ok
+    assert not (h_ref / ".tortoise").exists(), "refused install must not write state dir"
+    assert hook_install.upgrade_install(
+        h_ref / ".cursor", "cursor", home=h_ref).refused is not None
+    assert not (h_ref / ".tortoise").exists(), "refused upgrade must not write state dir"
+    (h_ref / ".cursor" / "hooks").mkdir()
+    (h_ref / ".cursor" / "hooks" / "tortoise-session-end.sh").write_text(
+        "#!/bin/sh\n", encoding="utf-8")
+    assert not remove_capture("cursor", home=h_ref, include_inject=True).ok
+    assert not (h_ref / ".tortoise").exists(), "refused remove must not write state dir"
 
     # Round-4 #4 (P2): hard-link aliases registered via Grok's hooks-paths
     # (directory target, direct file target, or unreadable hooks-paths) refuse
