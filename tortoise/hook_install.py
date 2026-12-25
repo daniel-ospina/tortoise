@@ -3203,8 +3203,12 @@ def _resolve_companion_ledger_dir(home: Path) -> tuple[Path | None, str | None]:
     fail closed before any read, lock, record, or prune touches the ledger.
     """
     base = Path(home)
-    with contextlib.suppress(OSError, RuntimeError):
+    try:
         base = base.resolve(strict=True)
+    except (OSError, RuntimeError):
+        # Not created yet: still resolve existing ancestors so the path used
+        # before and after mkdir is identical (re-entrancy keys the lock on it).
+        base = Path(os.path.realpath(base))
     state_dir = base / COMPANION_ROOTS_RELPATH.parent
     try:
         st = os.lstat(state_dir)
@@ -4474,10 +4478,10 @@ def _expand_grok_handler_env(
     return load_cmd, extras, runtime_env
 
 
-_SHELL_ASSIGN_RE = re.compile(r"(?:^|[;&|\n\s])[A-Za-z_][A-Za-z0-9_]*=")
+_SHELL_ASSIGN_RE = re.compile(r"(?:^|[^A-Za-z0-9_./-])[A-Za-z_][A-Za-z0-9_]*=")
 _SHELL_CD_EVAL_RE = re.compile(
-    r"(?:^|[^A-Za-z0-9_./-])(?:cd|pushd|eval)(?:\s|$)"
-    r"|(?:^|[^A-Za-z0-9_./-])env\s+(?:.*\s)?(?:-C|--chdir(?:=|\s))"
+    r"(?:^|[^A-Za-z0-9_.-])(?:cd|pushd|eval)(?:\s|$)"
+    r"|(?:^|[^A-Za-z0-9_.-])env\s+(?:.*\s)?(?:-C|--chdir(?:=|\s))"
 )
 _SHELL_SPECIAL_PARAM_RE = re.compile(r"\$(?:[0-9@*#?!$-]|\{[0-9@*#?!$-])")
 
