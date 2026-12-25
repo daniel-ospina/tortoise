@@ -97,6 +97,7 @@ from .ep_visibility import (
     is_id_visible,
     resolve_visible_ids,
 )
+from .goal_judgement import ENTITY_ANCHOR_ARMS
 from .live import (
     EPISTEMIC_LABELS,  # #11928: the ONE label-set declaration (four labels)
     _live_only,  # #9962: the dampener's own predicate
@@ -1145,7 +1146,7 @@ _EP_CYPHER = (
     # claim as current is wrong*. Appended, never inserted, so the 0..12 index
     # map documented in `_assemble_ep_rows` keeps its meaning under the len
     # guards that tolerate the pre-#14796 row shape.
-    "  coalesce(n.isClosed, false), n.pipelineSlot, n.ep_conflict"
+    "  coalesce(n.isClosed, false), n.pipelineSlot, n.ep_conflict, labels(n)"
 )
 # Tradeoffs (decision points): the point is the operator SOURCE (INPUT idx 0)
 # and the alternatives are the operator's IMPL TARGETS at idx > 0 (the
@@ -1434,6 +1435,7 @@ def assemble_why_blocks(
             resolved: dict[str, list[str]] = {}
             resolved_pins: dict[tuple[str, str], list[dict[str, object]]] = {}
             pinned_buckets: dict[tuple[str, str], list[dict[str, object]]] = {}
+            _pin_gates: dict[str, str] = {}
             unresolved = list(dict.fromkeys(ids))
             if node_pins:
                 remaining_unpinned: list[str] = []
@@ -1469,24 +1471,34 @@ def assemble_why_blocks(
             #    still yields `{}`, through the empty `existing_ids` in the final
             #    loop (never by discarding other labels' work).
             _g_query = g.ro_query
-            for (_plabel, _pprop), _pairs in pinned_buckets.items():
-                try:
-                    _rows = _g_query(
-                        _for_pin(_EP_CYPHER, _plabel, _pprop),
-                        params={"pairs": _pairs},
-                    ).result_set
-                except Exception as e:  # noqa: BLE001, RUF100 — per pinned bucket
-                    logger.warning(
-                        "W4 pinned ep probe failed for %s.%s: %s", _plabel, _pprop, e
+
+            def _probe_pins(_buckets: dict[tuple[str, str], list[dict[str, object]]]) -> None:
+                for (_plabel, _pprop), _pairs in _buckets.items():
+                    try:
+                        _rows = _g_query(
+                            _for_pin(_EP_CYPHER, _plabel, _pprop),
+                            params={"pairs": _pairs},
+                        ).result_set
+                    except Exception as e:  # noqa: BLE001, RUF100 — per pinned bucket
+                        logger.warning(
+                            "W4 pinned ep probe failed for %s.%s: %s", _plabel, _pprop, e
+                        )
+                        continue
+                    _found = {r[0] for r in _rows if r and r[0]}
+                    if not _found:
+                        continue
+                    resolved_pins.setdefault((_plabel, _pprop), []).extend(
+                        p for p in _pairs if p["pid"] in _found
                     )
-                    continue
-                _found = {r[0] for r in _rows if r and r[0]}
-                if not _found:
-                    continue
-                resolved_pins[(_plabel, _pprop)] = [
-                    p for p in _pairs if p["pid"] in _found
-                ]
-                ep_rows.extend(_rows)
+                    for _row in _rows:
+                        if _row and _row[0] and len(_row) > 16 and _row[16]:
+                            _lbls = set(_row[16])
+                            _pin_gates[str(_row[0])] = next(
+                                (lbl for lbl in EPISTEMIC_LABELS if lbl in _lbls), _plabel
+                            )
+                    ep_rows.extend(_rows)
+
+            _probe_pins(pinned_buckets)
             if unresolved and labels_by_id:
                 hinted: dict[str, list[str]] = {}
                 unhinted: list[str] = []
@@ -1531,6 +1543,56 @@ def assemble_why_blocks(
                     resolved[_label] = [i for i in unresolved if i in _found]
                     ep_rows.extend(_rows)
                     unresolved = [i for i in unresolved if i not in _found]
+            if unresolved:
+                _fallback_arms: list[tuple[int, str, str, str]] = []
+                for _rank, (_alabel, _aprop) in enumerate(ENTITY_ANCHOR_ARMS):
+                    # URL only: eventId is a coalesced, non-unique key and stays
+                    # non-explainable by recorded decision (see 11928 pin).
+                    if _alabel not in EPISTEMIC_LABELS or _aprop != "url":
+                        continue
+                    _sec = (
+                        "CASE WHEN coalesce(n.id, '') = '' "
+                        "AND coalesce(n.eventId, '') = '' THEN 0 ELSE 1 END"
+                    )
+                    _fallback_arms.append((_rank, _alabel, _aprop, _sec))
+                if _fallback_arms:
+                    _fql = " UNION ".join(
+                        f"UNWIND $fallback_ids AS val "
+                        f"MATCH (n:{_alabel} {{{_aprop}: val}}) "
+                        "WHERE coalesce(n.is_operator, false) = false "
+                        "AND n.op_type IS NULL "
+                        "AND NOT n:Concept AND NOT n:ConceptScheme "
+                        "AND NOT n:Tag AND NOT n:GraphEvent "
+                        f"RETURN val, '{_alabel}' AS label, '{_aprop}' AS prop, "
+                        f"id(n) AS gid, {_sec} AS sec"
+                        for _rank, _alabel, _aprop, _sec in _fallback_arms
+                    )
+                    try:
+                        _frows = _g_query(
+                            _fql, params={"fallback_ids": unresolved}
+                        ).result_set
+                    except Exception as e:  # noqa: BLE001, RUF100 — fail-open
+                        logger.warning("W4 fallback identity probe failed: %s", e)
+                        _frows = []
+                    _rank_map = {(_l, _p): _rk for _rk, _l, _p, _s in _fallback_arms}
+                    _best: dict[str, tuple[tuple[int, int, int], tuple[str, str, int]]] = {}
+                    for _row in _frows or ():
+                        if not _row or len(_row) < 5:
+                            continue
+                        _val = str(_row[0])
+                        _al = str(_row[1])
+                        _ap = str(_row[2])
+                        _gid = int(_row[3])
+                        _secv = int(_row[4]) if _row[4] is not None else 0
+                        _key = (_rank_map.get((_al, _ap), len(_fallback_arms)), _secv, _gid)
+                        if _val not in _best or _key < _best[_val][0]:
+                            _best[_val] = (_key, (_al, _ap, _gid))
+                    _fallback_buckets: dict[tuple[str, str], list[dict[str, object]]] = {}
+                    for _val, (_k, (_al, _ap, _gid)) in _best.items():
+                        _fallback_buckets.setdefault((_al, _ap), []).append(
+                            {"pid": _val, "gid": _gid}
+                        )
+                    _probe_pins(_fallback_buckets)
             existing_ids = {row[0] for row in ep_rows}
             _assemble_ep_rows(ep_rows, blocks)
         except Exception as e:  # noqa: BLE001, RUF100 — whole-assembly fail-open
@@ -1572,13 +1634,23 @@ def assemble_why_blocks(
             *resolved.keys(),
             *(_plabel for (_plabel, _pprop) in resolved_pins),
         ]))
-        _dim_specs: list[tuple[tuple, str, str, list | dict, bool]] = [
-            (("label", _label), _label, "ids", _ids, False)
-            for _label, _ids in resolved.items()
-        ] + [
-            (("pin", _plabel, _pprop), _plabel, "pairs", _pairs, True)
-            for (_plabel, _pprop), _pairs in resolved_pins.items()
-        ]
+        _spec_gate: dict[tuple, str] = {}
+        _dim_specs: list[tuple[tuple, str, str, list | dict, bool]] = []
+        for _label, _ids in resolved.items():
+            _skey = ("label", _label)
+            _spec_gate[_skey] = _label
+            _dim_specs.append((_skey, _label, "ids", _ids, False))
+        for (_plabel, _pprop), _pairs in resolved_pins.items():
+            _by_gate: dict[str, list[dict[str, object]]] = {}
+            for _p in _pairs:
+                _gate = _pin_gates.get(str(_p["pid"]), _plabel)
+                _by_gate.setdefault(_gate, []).append(
+                    {"pid": _p["pid"], "gid": _p["gid"]}
+                )
+            for _gate, _gpairs in _by_gate.items():
+                _skey = ("pin", _plabel, _pprop, _gate)
+                _spec_gate[_skey] = _gate
+                _dim_specs.append((_skey, _plabel, "pairs", _gpairs, True))
 
         _dim_tasks: dict[tuple, object] = {}
         if _parallel_dims and _dim_specs:
@@ -1590,17 +1662,17 @@ def assemble_why_blocks(
                         else (lambda t, lbl=_label: _for_label(t, lbl))
                     )
                     _fn = _fetch_pin_query if _is_pin else _fetch_query
-                    if not (compact_non_point and _label != "Point"):
+                    if not (compact_non_point and _spec_gate.get(_skey, _label) != "Point"):
                         _dim_tasks[("sup_op", _skey)] = _wpool.submit(
                             _fn, _inst(_SUPPORT_OP_CYPHER), _arg)
                         _dim_tasks[("sup_dir", _skey)] = _wpool.submit(
                             _fn, _inst(_SUPPORT_DIRECT_CYPHER), _arg)
                     _dim_tasks[("conf", _skey)] = _wpool.submit(
                         _fn, _inst(_CONFLICTS_CYPHER), _arg)
-                    if not (compact_non_point and _label not in ("Point", "Event")):
+                    if not (compact_non_point and _spec_gate.get(_skey, _label) not in ("Point", "Event")):
                         _dim_tasks[("trade", _skey)] = _wpool.submit(
                             _fn, _inst(_TRADEOFFS_CYPHER), _arg)
-                    if not (compact_non_point and _label not in ("Point", "Object")):
+                    if not (compact_non_point and _spec_gate.get(_skey, _label) not in ("Point", "Object")):
                         _dim_tasks[("assess", _skey)] = _wpool.submit(
                             _fn, _inst(_ASSESSMENTS_CYPHER), _arg)
                 if _unpinned_ss_ids or _pinned_ss_buckets:
@@ -1612,7 +1684,7 @@ def assemble_why_blocks(
                     return fut.result() if fut is not None else fallback_fn()
 
                 for _skey, _label, _pmode, _arg, _is_pin in _dim_specs:
-                    if compact_non_point and _label != "Point":
+                    if compact_non_point and _spec_gate.get(_skey, _label) != "Point":
                         continue
                     _inst = (
                         (lambda t, lbl=_label, pr=_skey[2]: _for_pin(t, lbl, pr))
@@ -1663,7 +1735,7 @@ def assemble_why_blocks(
                     except Exception as e:  # noqa: BLE001, RUF100
                         logger.warning("W4 supersession read failed: %s", e)
                 for _skey, _label, _pmode, _arg, _is_pin in _dim_specs:
-                    if compact_non_point and _label not in ("Point", "Event"):
+                    if compact_non_point and _spec_gate.get(_skey, _label) not in ("Point", "Event"):
                         continue
                     _inst = (
                         (lambda t, lbl=_label, pr=_skey[2]: _for_pin(t, lbl, pr))
@@ -1679,7 +1751,7 @@ def assemble_why_blocks(
                     except Exception as e:  # noqa: BLE001, RUF100
                         logger.warning("W4 tradeoff read failed for %s: %s", _label, e)
                 for _skey, _label, _pmode, _arg, _is_pin in _dim_specs:
-                    if compact_non_point and _label not in ("Point", "Object"):
+                    if compact_non_point and _spec_gate.get(_skey, _label) not in ("Point", "Object"):
                         continue
                     _inst = (
                         (lambda t, lbl=_label, pr=_skey[2]: _for_pin(t, lbl, pr))
@@ -1697,7 +1769,7 @@ def assemble_why_blocks(
         else:
             # 2. Support chain (≤ max_support per point) — single-threaded path.
             for _skey, _label, _pmode, _arg, _is_pin in _dim_specs:
-                if compact_non_point and _label != "Point":
+                if compact_non_point and _spec_gate.get(_skey, _label) != "Point":
                     continue
                 _inst = (
                     (lambda t, lbl=_label, pr=_skey[2]: _for_pin(t, lbl, pr))
@@ -1759,7 +1831,7 @@ def assemble_why_blocks(
                     logger.warning("W4 supersession read failed: %s", e)
             # 5. Tradeoffs — decision points only (≥ 2 alternatives).
             for _skey, _label, _pmode, _arg, _is_pin in _dim_specs:
-                if compact_non_point and _label not in ("Point", "Event"):
+                if compact_non_point and _spec_gate.get(_skey, _label) not in ("Point", "Event"):
                     continue
                 _inst = (
                     (lambda t, lbl=_label, pr=_skey[2]: _for_pin(t, lbl, pr))
@@ -1777,7 +1849,7 @@ def assemble_why_blocks(
                     logger.warning("W4 tradeoff read failed for %s: %s", _label, e)
             # 6. Assessments — the derived judgement that decides the belief.
             for _skey, _label, _pmode, _arg, _is_pin in _dim_specs:
-                if compact_non_point and _label not in ("Point", "Object"):
+                if compact_non_point and _spec_gate.get(_skey, _label) not in ("Point", "Object"):
                     continue
                 _inst = (
                     (lambda t, lbl=_label, pr=_skey[2]: _for_pin(t, lbl, pr))

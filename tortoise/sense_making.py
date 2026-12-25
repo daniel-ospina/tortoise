@@ -4593,17 +4593,20 @@ def entity_history_and_sources(
     if "Point" in labels_list:
         cur: str | None = eid
         cur_gid: int | None = entity_gid
+        cur_prop = _identity_prop_of(raw_props) or "id"
+        cur_anchor = entity_anchor or ("Point", cur_prop)
         seen_gids: set[int] = set()
         for _ in range(min(cap, 32)):
             if cur_gid is None or cur_gid in seen_gids or not cur or not _admit_node(visibility, cur):
                 break
             seen_gids.add(cur_gid)
+            _alabel, _aprop = cur_anchor
             p_rows = g.ro_query(
-                "MATCH (p:Point) WHERE id(p) = $gid "
+                f"MATCH (p:{_alabel} {{{_aprop}: $id}}) WHERE id(p) = $gid AND p:Point "
                 "AND coalesce(p.is_operator, false) = false AND p.op_type IS NULL "
                 "AND NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag AND NOT p:GraphEvent "
                 "RETURN labels(p), properties(p) LIMIT 1",
-                params={"gid": cur_gid},
+                params={"id": cur, "gid": cur_gid},
             ).result_set
             if not p_rows:
                 break
@@ -4631,24 +4634,32 @@ def entity_history_and_sources(
                 **win,
             })
             older_rows = g.ro_query(
-                "MATCH (p:Point)-[:CORRECTS]->(old:Point) WHERE id(p) = $gid "
-                "AND coalesce(old.is_operator, false) = false AND old.op_type IS NULL "
+                f"MATCH (p:{_alabel} {{{_aprop}: $id}}) WHERE id(p) = $gid "
+                "WITH p MATCH (p)-[:CORRECTS]->(old:Point) "
+                "WHERE coalesce(old.is_operator, false) = false AND old.op_type IS NULL "
                 "AND NOT old:Concept AND NOT old:ConceptScheme AND NOT old:Tag AND NOT old:GraphEvent "
-                "RETURN old.id, old.eventId, old.url, id(old) "
+                "RETURN old.id, old.eventId, old.url, id(old), labels(old) "
                 "ORDER BY old.createdAt DESC, id(old) ASC LIMIT 1",
-                params={"gid": cur_gid},
+                params={"id": cur, "gid": cur_gid},
             ).result_set
-            next_cur = (
-                next(
-                    (str(v) for v in older_rows[0][:3] if isinstance(v, str) and v),
-                    None,
-                )
-                if older_rows
-                else None
-            )
+            next_cur = None
+            next_prop = cur_prop
+            next_anchor: tuple[str, str] = cur_anchor
+            if older_rows:
+                for _pname, _v in zip(("id", "eventId", "url"), older_rows[0][:3], strict=False):
+                    if isinstance(_v, str) and _v:
+                        next_cur = _v
+                        next_prop = _pname
+                        break
+                if next_cur:
+                    next_anchor = _anchor_for_node(
+                        list(older_rows[0][4] or []), {next_prop: next_cur}
+                    ) or ("Point", next_prop)
             if next_cur and older_rows[0][3] is not None:
                 cur = next_cur
                 cur_gid = int(older_rows[0][3])
+                cur_prop = next_prop
+                cur_anchor = next_anchor
             else:
                 break
     elif "Object" in labels_list or "Subject" in labels_list:
@@ -4656,17 +4667,20 @@ def entity_history_and_sources(
         fam = "Object" if "Object" in labels_list else "Subject"
         cur_ent: str | None = eid
         cur_gid = entity_gid
+        cur_prop = _identity_prop_of(raw_props) or "id"
+        cur_anchor = entity_anchor or (fam, cur_prop)
         seen_gids = set()
         for _ in range(min(cap, 32)):
             if cur_gid is None or cur_gid in seen_gids or not cur_ent or not _admit_node(visibility, cur_ent):
                 break
             seen_gids.add(cur_gid)
+            _alabel, _aprop = cur_anchor
             erows = g.ro_query(
-                f"MATCH (n:{fam}) WHERE id(n) = $gid "
+                f"MATCH (n:{_alabel} {{{_aprop}: $id}}) WHERE id(n) = $gid AND n:{fam} "
                 "AND coalesce(n.is_operator, false) = false AND n.op_type IS NULL "
                 "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
                 "RETURN labels(n), properties(n) LIMIT 1",
-                params={"gid": cur_gid},
+                params={"id": cur_ent, "gid": cur_gid},
             ).result_set
             if not erows:
                 break
@@ -4692,21 +4706,28 @@ def entity_history_and_sources(
                 f"MATCH (prev:{fam}) WHERE prev.supersededBy = $name AND id(prev) <> $gid "
                 "AND coalesce(prev.is_operator, false) = false AND prev.op_type IS NULL "
                 "AND NOT prev:Concept AND NOT prev:ConceptScheme AND NOT prev:Tag AND NOT prev:GraphEvent "
-                "RETURN prev.id, prev.eventId, prev.url, id(prev) "
+                "RETURN prev.id, prev.eventId, prev.url, id(prev), labels(prev) "
                 "ORDER BY prev.supersededAt DESC, id(prev) ASC LIMIT 1",
                 params={"name": my_name, "gid": cur_gid},
             ).result_set
-            next_ent = (
-                next(
-                    (str(v) for v in prev_rows[0][:3] if isinstance(v, str) and v),
-                    None,
-                )
-                if prev_rows
-                else None
-            )
+            next_ent = None
+            next_prop = cur_prop
+            next_anchor = cur_anchor
+            if prev_rows:
+                for _pname, _v in zip(("id", "eventId", "url"), prev_rows[0][:3], strict=False):
+                    if isinstance(_v, str) and _v:
+                        next_ent = _v
+                        next_prop = _pname
+                        break
+                if next_ent:
+                    next_anchor = _anchor_for_node(
+                        list(prev_rows[0][4] or []), {next_prop: next_ent}
+                    ) or (fam, next_prop)
             if next_ent and prev_rows[0][3] is not None:
                 cur_ent = next_ent
                 cur_gid = int(prev_rows[0][3])
+                cur_prop = next_prop
+                cur_anchor = next_anchor
             else:
                 break
 
@@ -5620,6 +5641,7 @@ def _collect_owners_for_entities(
     include_drafts: bool,
     visibility: ReadVisibilityPolicy | None,
     layer_groups: Mapping[str, Sequence[str]] | None = None,
+    pinned_nodes: Mapping[str, tuple[tuple[str, str] | None, int | None]] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     if not entity_ids:
         return {}
@@ -5629,8 +5651,6 @@ def _collect_owners_for_entities(
         "s", extra_fields=_skos_value_fields(caches=caches, registry=registry)
     )
 
-    dir_arms: list[str] = []
-    op_arms: list[str] = []
     groups: dict[str, list[str]] = {}
     if layer_groups is not None:
         for label, vals in layer_groups.items():
@@ -5639,45 +5659,63 @@ def _collect_owners_for_entities(
             clean = [str(v) for v in vals if isinstance(v, str) and v]
             if clean:
                 groups[label] = clean
-    if not groups:
-        groups = {label: ids for label in _INDEXED_ENTITY_LAYER_LABELS}
-    for label, _vals in groups.items():
-        param = _layer_id_param(label)
-        for prop in _layer_prop_arms(label):
-            dir_arms.append(
-                f"UNWIND ${param} AS eid MATCH (n:{label} {{{prop}: eid}}) WITH eid, n "
-                "MATCH (n)-[r]->(s:Subject) "
-                "WHERE type(r) <> 'INPUT' "
-                "AND coalesce(s.is_operator, false) = false "
-                "AND NOT s:Concept AND NOT s:ConceptScheme AND NOT s:Tag AND NOT s:GraphEvent "
-                "RETURN eid AS eid, coalesce(s.id, s.eventId, s.url) AS sid, "
-                f"labels(s) AS slbls, {subject_map} AS sprops, "
-                "coalesce(r.label, type(r)) AS pred, r.direction AS dir, null AS op_id"
-            )
-            op_arms.append(
-                f"UNWIND ${param} AS eid MATCH (n:{label} {{{prop}: eid}}) WITH eid, n "
-                "MATCH (n)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(s:Subject) "
-                "WHERE coalesce(op.status, 'live') = 'live' "
-                "AND coalesce(op.outdated, false) = false "
-                "AND r.idx >= 1 AND coalesce(s.is_operator, false) = false "
-                "AND NOT s:Concept AND NOT s:ConceptScheme AND NOT s:Tag AND NOT s:GraphEvent "
-                "RETURN eid AS eid, coalesce(s.id, s.eventId, s.url) AS sid, "
-                f"labels(s) AS slbls, {subject_map} AS sprops, "
-                "coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
-                "coalesce(op.direction, r.direction) AS dir, op.id AS op_id"
-            )
-    group_params = {
-        _layer_id_param(label): vals for label, vals in groups.items()
-    }
+    pins: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    if groups:
+        seen_pids: set[str] = set()
+        for label in _INDEXED_ENTITY_LAYER_LABELS:
+            vals = groups.get(label)
+            if not vals:
+                continue
+            for arm, pairs in _resolve_entity_pins(
+                g, vals, labels=(label,), pinned_nodes=pinned_nodes
+            ).items():
+                kept = [p for p in pairs if p["pid"] not in seen_pids]
+                for p in kept:
+                    seen_pids.add(str(p["pid"]))
+                if kept:
+                    pins.setdefault(arm, []).extend(kept)
+    else:
+        pins = _resolve_entity_pins(g, ids, pinned_nodes=pinned_nodes)
+    if not pins:
+        return {}
+
+    dir_params: dict[str, Any] = {}
+    op_params: dict[str, Any] = {}
+    dir_arms = _pinned_unwind_arms(
+        "n", pins, "eid", [
+            "MATCH (n)-[r]->(s:Subject) "
+            "WHERE type(r) <> 'INPUT' "
+            "AND coalesce(s.is_operator, false) = false "
+            "AND NOT s:Concept AND NOT s:ConceptScheme AND NOT s:Tag AND NOT s:GraphEvent "
+            "RETURN eid AS eid, coalesce(s.id, s.eventId, s.url) AS sid, "
+            f"labels(s) AS slbls, {subject_map} AS sprops, "
+            "coalesce(r.label, type(r)) AS pred, r.direction AS dir, null AS op_id"
+        ],
+        params=dir_params, prefix="odir",
+    )
+    op_arms = _pinned_unwind_arms(
+        "n", pins, "eid", [
+            "MATCH (n)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(s:Subject) "
+            "WHERE coalesce(op.status, 'live') = 'live' "
+            "AND coalesce(op.outdated, false) = false "
+            "AND r.idx >= 1 AND coalesce(s.is_operator, false) = false "
+            "AND NOT s:Concept AND NOT s:ConceptScheme AND NOT s:Tag AND NOT s:GraphEvent "
+            "RETURN eid AS eid, coalesce(s.id, s.eventId, s.url) AS sid, "
+            f"labels(s) AS slbls, {subject_map} AS sprops, "
+            "coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
+            "coalesce(op.direction, r.direction) AS dir, op.id AS op_id"
+        ],
+        params=op_params, prefix="oop",
+    )
     dir_rows = g.ro_query(
-        " UNION ".join(dir_arms), params=group_params,
+        " UNION ".join(dir_arms), params=dir_params,
     ).result_set
     for eid, sid, slbls, sprops, pred, direction, op_id in dir_rows or ():
         if eid and sid:
             raw_rows.append((eid, sid, list(slbls or ["Subject"]), dict(sprops or {}), pred, direction, op_id))
 
     op_rows = g.ro_query(
-        " UNION ".join(op_arms), params=group_params,
+        " UNION ".join(op_arms), params=op_params,
     ).result_set
     for eid, sid, slbls, sprops, pred, direction, op_id in op_rows or ():
         if eid and sid:
@@ -6427,6 +6465,7 @@ def model_kind_instances(
         layer_groups=_group_ids_by_layer([
             (n["id"], [n.get("layer") or "Object"]) for n in page_nodes
         ]),
+        pinned_nodes=node_pins,
     )
     for item in page_nodes:
         item["owners"] = owners_map.get(item["id"], [])[:3]
@@ -6722,6 +6761,7 @@ def entity_neighborhood_projection(
             (nid, [neighbors_all[nid].get("layer") or "Object"])
             for nid in selected_ids
         ]),
+        pinned_nodes=node_pins,
     )
     for n in visible_nodes:
         n["owners"] = owners_map.get(n["id"], [])[:3]
@@ -7234,6 +7274,15 @@ def work_cascade_projection(
             ]),
             pinned_nodes=grand_pins or None,
         )
+        owner_pins: dict[str, tuple[tuple[str, str] | None, int | None]] = {
+            canonical_pid: (_anchor_for_node(p_labels, p_props), parent_gid),
+        }
+        for rec in page_raw:
+            if rec.get("child_gid") is not None:
+                owner_pins[rec["child_id"]] = (
+                    _anchor_for_node(rec["child_labels"], rec["child_props"]),
+                    int(rec["child_gid"]),
+                )
         owners_map = _collect_owners_for_entities(
             g,
             [canonical_pid, *page_cids],
@@ -7249,6 +7298,7 @@ def work_cascade_projection(
                     (rec["child_id"], rec["child_labels"]) for rec in page_raw
                 ],
             ]),
+            pinned_nodes=owner_pins,
         )
         items: list[dict[str, Any]] = []
         for rec in page_raw:

@@ -1972,7 +1972,7 @@ def test_shared_url_does_not_blend_related_decisions_model_edges_or_work_childre
         _write(
             sdk,
             "CREATE (good:Object {url:$u, name:'good', objectKind:'core:goal', status:'live'}), "
-            "(other:Object {id:'other', url:$u, name:'bad', objectKind:'core:goal', status:'live'}), "
+            "(other:Object {url:$u, name:'bad', objectKind:'core:goal', status:'live'}), "
             "(gp:Object {id:'goodp0', name:'Good Parent', objectKind:'core:goal', status:'live'}), "
             "(gc:Object {id:'goodc0', name:'Good Child', objectKind:'dev:epic', status:'live'}), "
             "(bc:Object {id:'badc0', name:'Bad Child', objectKind:'dev:epic', status:'live'}), "
@@ -2171,13 +2171,29 @@ def test_entity_history_revisions_work_for_url_only_object_and_point_under_colli
             {"pv2": pv2, "pv1": pv1},
         )
 
-        obj_hist = entity_history_and_sources(sdk, ov2)
-        assert [r["id"] for r in obj_hist["revisions"]] == [ov2, ov1], obj_hist["revisions"]
-        assert [r["title"] for r in obj_hist["revisions"]] == ["Obj V2", "Obj V1"]
+        proj = sdk._get_proj()
+        raw_g = proj.g
+        rec = _RecordingGraph(raw_g)
+        proj.g = rec
+        try:
+            obj_hist = entity_history_and_sources(sdk, ov2)
+            assert [r["id"] for r in obj_hist["revisions"]] == [ov2, ov1], obj_hist["revisions"]
+            assert [r["title"] for r in obj_hist["revisions"]] == ["Obj V2", "Obj V1"]
 
-        pt_hist = entity_history_and_sources(sdk, pv2)
-        assert [r["id"] for r in pt_hist["revisions"]] == [pv2, pv1], pt_hist["revisions"]
-        assert [r["title"] for r in pt_hist["revisions"]] == ["Pt V2", "Pt V1"]
+            pt_hist = entity_history_and_sources(sdk, pv2)
+            assert [r["id"] for r in pt_hist["revisions"]] == [pv2, pv1], pt_hist["revisions"]
+            assert [r["title"] for r in pt_hist["revisions"]] == ["Pt V2", "Pt V1"]
+        finally:
+            proj.g = raw_g
+        # Only the revision reads this change rewrote carry the gid pin; the
+        # generic elided resolver and the supersededBy lookup are pre-existing.
+        rev_calls = [
+            c for c in rec.calls
+            if "WHERE id(p) = $gid" in c[0]
+            or ("WHERE id(n) = $gid" in c[0] and "supersededBy" not in c[0])
+        ]
+        assert len(rev_calls) >= 4, rev_calls
+        _explain_all_arms(raw_g, rev_calls)
     finally:
         sdk.close()
 
@@ -2312,6 +2328,67 @@ def test_work_children_pin_one_parent_per_id_and_grandchildren_by_gid(sdk_factor
         assert len(items) == 1, items
         progress = items[0]["work_progress"]
         assert progress["total"] == 1 and progress["done"] == 0, progress
+    finally:
+        sdk.close()
+
+
+def test_unpinned_why_block_resolves_url_only_entity_through_indexed_fallback(
+    sdk_factory,
+) -> None:
+    """Without node_pins, a URL-only Point still gets its own why block and
+    revision supersession via the indexed identity fallback."""
+    from tortoise.why import assemble_why_blocks
+
+    sdk = sdk_factory()
+    try:
+        u = "https://ex.test/why-unpinned-url-only"
+        _write(
+            sdk,
+            "CREATE (p:Point {url:$u, content:'URL Only Claim', status:'live', "
+            "  createdAt:'2026-12-10T00:00:00Z'}), "
+            "(old:Point {id:'u-old', content:'URL Only Older', status:'superseded'}) "
+            "CREATE (p)-[:CORRECTS]->(old)",
+            {"u": u},
+        )
+        blocks = assemble_why_blocks(sdk._get_proj(), [u])
+        assert u in blocks, blocks
+        assert blocks[u]["point_id"] == u
+        assert blocks[u]["supersession"]["supersedes"] == [
+            {"point_id": "u-old", "content_snippet": "URL Only Older"}
+        ]
+    finally:
+        sdk.close()
+
+
+def test_owners_follow_resolved_node_not_url_collider(sdk_factory) -> None:
+    """_collect_owners_for_entities must pin the resolved node by gid so a
+    colliding node sharing the URL cannot contribute its owner."""
+    from tortoise.sense_making import _collect_owners_for_entities
+
+    sdk = sdk_factory()
+    try:
+        u = "https://ex.test/owner-collision"
+        _write(
+            sdk,
+            "CREATE (good:Object {url:$u, name:'Good Target', objectKind:'core:goal', status:'live'}), "
+            "(bad:Object {id:'owner-bad', url:$u, name:'Bad', objectKind:'core:goal', status:'live'}), "
+            "(owngood:Subject {id:'own-good', name:'Good Owner', subjectKind:'core:team', status:'live'}), "
+            "(ownbad:Subject {id:'own-bad', name:'Bad Owner', subjectKind:'core:team', status:'live'}) "
+            "CREATE (good)-[:ownedBy]->(owngood), (bad)-[:ownedBy]->(ownbad)",
+            {"u": u},
+        )
+        owners = _collect_owners_for_entities(
+            sdk._get_proj().g,
+            [u],
+            caches=(),
+            registry=None,
+            meta_cache={},
+            catalog={},
+            include_drafts=True,
+            visibility=None,
+            layer_groups={"Object": [u]},
+        )
+        assert [o["id"] for o in owners.get(u, [])] == ["own-good"], owners
     finally:
         sdk.close()
 
