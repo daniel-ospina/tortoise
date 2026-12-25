@@ -4163,6 +4163,58 @@ def test_grok_companion_event_aliases_dedup_and_remove(tmp_path, monkeypatch):
     assert hook_install.upgrade_install(h_nul / ".cursor", "cursor", home=h_nul).refused is not None
 
 
+def test_grok_companion_ledger_failures_and_unrelated_symlink(tmp_path, monkeypatch):
+    """Companion-root ledger failures refuse before writes; an unrelated
+    symlinked ``~/.grok`` no longer blocks removal."""
+    from tortoise.capture_install import remove_capture
+
+    # 1. Unwritable ~/.tortoise cannot record a custom root: refuse BEFORE the
+    #    companion file is written, so no later `record off` leaves a dangling
+    #    registration.
+    h_ro = tmp_path / "ro-tortoise"
+    h_ro.mkdir()
+    (h_ro / ".tortoise").mkdir()
+    monkeypatch.setenv("HOME", str(h_ro))
+    monkeypatch.setenv("GROK_HOME", str(tmp_path / "custom-ro"))
+    os.chmod(h_ro / ".tortoise", 0o555)
+    try:
+        res = install_capture("cursor", home=h_ro)
+        assert not res.ok and "grok-companion-roots.json" in (res.error or ""), res
+        assert not (tmp_path / "custom-ro" / "hooks" / "tortoise.json").exists()
+    finally:
+        os.chmod(h_ro / ".tortoise", 0o755)
+
+    # 2. A corrupt ledger refuses removal with an actionable message and leaves
+    #    the installed scripts untouched.
+    h_bad = tmp_path / "bad-ledger"
+    h_bad.mkdir()
+    monkeypatch.setenv("HOME", str(h_bad))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_bad).ok
+    ledger = h_bad / ".tortoise" / "grok-companion-roots.json"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    ledger.write_text("{corrupt", encoding="utf-8")
+    rm_bad = remove_capture("cursor", home=h_bad, include_inject=True)
+    assert not rm_bad.ok and "grok-companion-roots.json" in (rm_bad.error or ""), rm_bad
+    assert (h_bad / ".cursor" / "hooks" / "tortoise-session-end.sh").exists()
+
+    # 3. A symlinked ~/.grok with NO registration (dotfiles) must not block
+    #    removal of an install that lives under a custom $GROK_HOME.
+    h_sym = tmp_path / "symlink-grok"
+    h_sym.mkdir()
+    outside = tmp_path / "outside-grok"
+    outside.mkdir()
+    os.symlink(outside, h_sym / ".grok")
+    custom2 = tmp_path / "custom-two"
+    monkeypatch.setenv("HOME", str(h_sym))
+    monkeypatch.setenv("GROK_HOME", str(custom2))
+    assert install_capture("cursor", home=h_sym).ok
+    assert (custom2 / "hooks" / "tortoise.json").is_file()
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    rm_sym = remove_capture("cursor", home=h_sym, include_inject=True)
+    assert rm_sym.ok, rm_sym.error
+    assert not (custom2 / "hooks" / "tortoise.json").exists()
+
 
 def test_grok_companion_refuses_compound_command_across_all_ops(tmp_path, monkeypatch):
     from tortoise.capture_install import remove_capture

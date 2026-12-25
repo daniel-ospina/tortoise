@@ -1585,6 +1585,27 @@ def _install_home_scoped(harness: str, home: Path, *,
     if unwritable:
         return InstallResult(harness, error=f"Refusing: {unwritable}")
 
+    # Record a custom companion root BEFORE any write: a companion file whose
+    # root could not be recorded would survive a later `record off` with
+    # $GROK_HOME unset as a registration pointing at deleted scripts.
+    if (
+        not dry_run
+        and layout.companion is not None
+        and companion_root is not None
+        and comp_path is not None
+        and comp_data is not None
+    ):
+        default_home = Path(home).expanduser()
+        with contextlib.suppress(OSError, RuntimeError):
+            default_home = default_home.resolve(strict=True)
+        record_err = hook_install._record_companion_root(
+            home,
+            companion_root,
+            default_home / layout.companion.root_home_default,
+        )
+        if record_err is not None:
+            return InstallResult(harness, error=f"Refusing: {record_err}")
+
     actions: list[str] = []
     changed = False
     for _spec, name, payload, _primary in payloads:
@@ -1671,22 +1692,6 @@ def _install_home_scoped(harness: str, home: Path, *,
                 _ins.set_capture_enabled(harness, True, settings_path=sp)
                 actions.append(f"re-enabled {harness} capture in {sp}")
             changed = True
-
-    if (
-        not dry_run
-        and layout.companion is not None
-        and companion_root is not None
-        and comp_path is not None
-        and comp_path.is_file()
-    ):
-        default_home = Path(home).expanduser()
-        with contextlib.suppress(OSError, RuntimeError):
-            default_home = default_home.resolve(strict=True)
-        hook_install._record_companion_root(
-            home,
-            companion_root,
-            default_home / layout.companion.root_home_default,
-        )
 
     return InstallResult(harness, changed=changed, actions=tuple(actions))
 
@@ -4960,7 +4965,10 @@ def _remove_layout_seam(harness: str, root: Path, *,
                 candidate_roots.append(default_home / layout.companion.root_home_default)
             recorded_roots, ledger_err = hook_install._read_recorded_companion_roots(home)
             if ledger_err is not None:
-                return InstallResult(harness, error=f"Refusing: {ledger_err}")
+                return InstallResult(harness, error=(
+                    f"Refusing: {ledger_err} — repair it (valid JSON) or delete "
+                    "it, then re-run; deleting it forgets any recorded custom "
+                    "$GROK_HOME roots"))
             candidate_roots.extend(recorded_roots)
         seen_comp_entries: set[tuple[int, int, str]] = set()
         for companion_root in candidate_roots:
@@ -4971,6 +4979,14 @@ def _remove_layout_seam(harness: str, root: Path, *,
             if comp_state in ("absent", "non_dir_ancestor"):
                 continue
             if comp_state == "symlink":
+                # A symlinked candidate root with NO registration file under it
+                # (e.g. a dotfiles-managed ~/.grok while the install lives under
+                # another $GROK_HOME) has nothing to clean — only refuse when a
+                # registration could be left behind pointing at deleted scripts.
+                try:
+                    os.lstat(comp_path)
+                except OSError:
+                    continue
                 return InstallResult(harness, error=(
                     f"Refusing: {comp_detail} is a symlink — Grok Build rejects "
                     "symlinked hook paths, refusing to touch it so no registration "

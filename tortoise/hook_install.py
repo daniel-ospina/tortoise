@@ -3119,24 +3119,33 @@ def _record_companion_root(
     home: Path,
     companion_root: Path,
     default_root: Path | None,
-) -> None:
-    """Best-effort record of a non-default companion root for future removals."""
+) -> str | None:
+    """Record a non-default companion root for future removals.
+
+    Returns an error string when the root cannot be recorded (an unreadable or
+    unwritable ledger) so a caller can refuse BEFORE writing a companion file
+    that a later removal could not find.
+    """
     if default_root is not None and _same_dir_path(companion_root, default_root):
-        return
+        return None
     existing, err = _read_recorded_companion_roots(home)
     if err is not None:
-        return
+        return f"{err} — repair it (valid JSON) or delete it, then re-run"
     want = str(companion_root)
     existing_strs = [str(p) for p in existing]
     if want in existing_strs:
-        return
+        return None
     ledger = Path(home) / COMPANION_ROOTS_RELPATH
     try:
         ledger.parent.mkdir(parents=True, exist_ok=True)
         payload = json.dumps({"roots": [*existing_strs, want]}, indent=2) + "\n"
         _atomic_write_text(ledger, payload, mode=0o644)
-    except OSError:
-        return
+    except OSError as e:
+        return (
+            f"cannot record companion root {companion_root} in {ledger} "
+            f"({e.__class__.__name__}: {e})"
+        )
+    return None
 
 
 def _prune_recorded_companion_roots(
@@ -6306,6 +6315,44 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
             )
             return result
 
+    # Record a custom companion root BEFORE writing it: a companion file whose
+    # root could not be recorded would survive a later `record off` with
+    # $GROK_HOME unset as a registration pointing at deleted scripts.
+    if (
+        layout.companion is not None
+        and companion_root is not None
+        and comp_path is not None
+        and comp_data is not None
+        and (comp_changed or comp_path.is_file())
+    ):
+        record_home = home
+        if record_home is None:
+            # `--dir` naming the real home's cursor root writes the real
+            # companion, so record its root under that home too.
+            dir_home = Path(root).parent
+            with contextlib.suppress(OSError, RuntimeError):
+                dir_home = dir_home.resolve(strict=True)
+            try:
+                real_home: Path | None = Path.home().resolve(strict=True)
+            except (OSError, RuntimeError):
+                real_home = None
+            if real_home is not None and _same_dir_path(dir_home, real_home):
+                record_home = dir_home
+        if record_home is not None:
+            default_home = Path(record_home).expanduser()
+            with contextlib.suppress(OSError, RuntimeError):
+                default_home = default_home.resolve(strict=True)
+            record_err = _record_companion_root(
+                record_home,
+                companion_root,
+                default_home / layout.companion.root_home_default,
+            )
+            if record_err is not None:
+                result.refused = (
+                    f"Refusing: {record_err} — nothing was changed"
+                )
+                return result
+
     # ── perform the writes ──────────────────────────────────────────────
     try:
         for source, installed, expected, content_differs in plan:
@@ -6366,34 +6413,6 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
     # a checkout (#4110, #4314).
     if result.ok and not dry_run:
         record_hook_src_dir_for_install(harness, root=root, home=home)
-        record_home = home
-        if record_home is None and layout.companion is not None:
-            # `--dir` naming the real home's cursor root writes the real
-            # companion, so record its root under that home too.
-            dir_home = Path(root).parent
-            with contextlib.suppress(OSError, RuntimeError):
-                dir_home = dir_home.resolve(strict=True)
-            try:
-                real_home: Path | None = Path.home().resolve(strict=True)
-            except (OSError, RuntimeError):
-                real_home = None
-            if real_home is not None and _same_dir_path(dir_home, real_home):
-                record_home = dir_home
-        if (
-            record_home is not None
-            and layout.companion is not None
-            and companion_root is not None
-            and comp_path is not None
-            and comp_path.is_file()
-        ):
-            default_home = Path(record_home).expanduser()
-            with contextlib.suppress(OSError, RuntimeError):
-                default_home = default_home.resolve(strict=True)
-            _record_companion_root(
-                record_home,
-                companion_root,
-                default_home / layout.companion.root_home_default,
-            )
 
     result.findings_after = detect_install(root, harness, home=home)
     return result
