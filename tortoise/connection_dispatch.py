@@ -764,6 +764,9 @@ def _tokenise(text: object) -> list[str]:
     return out
 
 
+_NFKC_MARK_STARTERS: frozenset[int] = frozenset({0x0E33, 0x0EB3, 0xFF9E, 0xFF9F})
+
+
 def _tokenise_with_spans(text: object) -> tuple[str, list[str], list[int]]:
     """Canonical tokenizer returning ``(raw_text, expanded_tokens, orig_start_offsets)``."""
     s = str(text or "")
@@ -784,6 +787,7 @@ def _tokenise_with_spans(text: object) -> tuple[str, list[str], list[int]]:
             unicodedata.category(ch)[0] == "M"
             or cp in _CF_TRANS
             or 0x1160 <= cp <= 0x11FF
+            or cp in _NFKC_MARK_STARTERS
         ):
             st, prev = clusters[-1]
             clusters[-1] = (st, prev + ch)
@@ -1744,6 +1748,15 @@ def _has_entitlement_restriction(
     has_curr = bool(raw_text and _has_currency(raw_text))
     for idx, tok in enumerate(seq):
         if tok in _ENTITLEMENT_COST_VERBS:
+            negated_cost = False
+            for prev in reversed(seq[max(0, idx - 3) : idx]):
+                if prev in _ENTITLEMENT_OBJ_BOUNDARIES:
+                    break
+                if prev in ("not", "no", "never"):
+                    negated_cost = True
+                    break
+            if negated_cost:
+                continue
             if has_curr:
                 return True
             for nxt in seq[idx + 1:idx + 5]:
@@ -1963,6 +1976,8 @@ def _sentence_is_contested(
     if _has_zero_quantifier(chunk):
         return True
     stoks = stoks_seq if stoks_seq is not None else _raw_token_seq(chunk)
+    if _has_negative_nothing(stoks):
+        return True
     return any(
         t in _FAST_STOP_WORDS and not (t == "roadmap" and len(stoks) == 1)
         for t in stoks
@@ -2338,15 +2353,40 @@ _OBJ_ANAPHOR_BLOCKED_PREV: frozenset[str] = (
 _OBJ_ANAPHOR_NEG_PREV: frozenset[str] = _OBJ_ANAPHOR_BLOCKED_PREV | (
     _FOLLOWUP_NEGATIONS - {"without"}
 )
-_OBJ_ANAPHOR_TRAILING_ADVS: frozenset[str] = frozenset({
+_OBJ_ANAPHOR_TAIL_WORDS: frozenset[str] = frozenset({
     "anymore", "either", "yet", "today", "now", "too", "here", "there",
+    "as", "out", "without", "except", "unless", "until",
+    "when", "while", "if", "before", "after", "because", "since",
+    "though", "although",
 })
 _OBJ_ANAPHOR_BARE_NEXT: frozenset[str] = (
-    _ENDPOINT_COMPLEMENT_PREPS | _OBJ_ANAPHOR_TRAILING_ADVS
+    _ENDPOINT_COMPLEMENT_PREPS | _OBJ_ANAPHOR_TAIL_WORDS
 )
 _OBJ_ANAPHOR_ONE_NEXT: frozenset[str] = (
-    (_ENDPOINT_COMPLEMENT_PREPS - {"of"}) | _OBJ_ANAPHOR_TRAILING_ADVS
+    (_ENDPOINT_COMPLEMENT_PREPS - {"of"}) | _OBJ_ANAPHOR_TAIL_WORDS
 )
+
+
+_CLAUSE_INTRO_WORDS: frozenset[str] = frozenset({
+    "when", "while", "if", "unless", "until", "because", "since",
+    "before", "after", "although", "though", "whereas", "that",
+    "where", "whenever", "whether", "and", "but", "or", "so", "nor",
+})
+
+
+def _has_negative_nothing(tok_seq: Sequence[str]) -> bool:
+    """True when ``nothing`` acts as a denial (object denial or contested subject)."""
+    for ti, tok in enumerate(tok_seq):
+        if tok != "nothing":
+            continue
+        if ti == 0 or tok_seq[ti - 1] in _CLAUSE_INTRO_WORDS:
+            if any(t in _FOLLOWUP_CONTEST_CUES for t in tok_seq[ti + 1 :]):
+                return True
+            continue
+        if tok_seq[ti - 1] in _ENTITLEMENT_COST_VERBS:
+            continue
+        return True
+    return False
 
 
 def _has_object_anaphor(tok_seq: Sequence[str]) -> bool:
@@ -2362,15 +2402,21 @@ def _has_object_anaphor(tok_seq: Sequence[str]) -> bool:
             if any(nt in _EMBEDDED_SUBJECT_AUX for nt in tok_seq[ti + 1 : ti + 3]):
                 continue
             return True
-        if tok in ("this", "that"):
-            if prev in _OBJ_ANAPHOR_NEG_PREV:
+        if tok in ("anything", "nothing"):
+            if prev in _OBJ_ANAPHOR_NEG_PREV or prev in _CLAUSE_INTRO_WORDS:
                 continue
-            if ti + 1 == n or tok_seq[ti + 1] in _OBJ_ANAPHOR_BARE_NEXT:
-                return True
-            continue
+            if tok == "nothing" and prev in _ENTITLEMENT_COST_VERBS:
+                continue
+            return True
         if prev in _OBJ_ANAPHOR_NEG_PREV:
             continue
-        if ti + 1 == n or tok_seq[ti + 1] in _OBJ_ANAPHOR_ONE_NEXT:
+        allowed_next = _OBJ_ANAPHOR_BARE_NEXT if tok in ("this", "that") else _OBJ_ANAPHOR_ONE_NEXT
+        if ti + 1 == n:
+            return True
+        nxt = tok_seq[ti + 1]
+        if nxt in allowed_next:
+            return True
+        if nxt.endswith("ly") and (ti + 2 == n or tok_seq[ti + 2] in allowed_next):
             return True
     return False
 
@@ -2507,7 +2553,7 @@ def _clause_has_contest_signal(
     )
     has_non_present = any(t in (_POSSESSIVE_NON_PRESENT_AUX | {"did"}) for t in toks)
     has_modal = any(t in _FOLLOWUP_MODAL_HEDGES for t in toks)
-    has_neg = any(t in _FOLLOWUP_NEGATIONS for t in toks)
+    has_neg = any(t in _FOLLOWUP_NEGATIONS for t in toks) or _has_negative_nothing(toks)
     if _has_entitlement_restriction(toks, clause):
         return True
     if has_removal or has_retraction:
@@ -2660,15 +2706,11 @@ def _unowned_followup_clauses(
     )
 
     def _has_pred_starter_after(toks: Sequence[str], pred_i: int) -> bool:
-        if pred_i >= len(toks):
-            return False
-        if toks[pred_i] in embedded_pred_starters:
-            return True
-        for off in (1, 2):
-            if pred_i + off >= len(toks) or toks[pred_i + off - 1] in non_np_mod:
-                break
-            if toks[pred_i + off] in embedded_pred_starters:
+        for j in range(pred_i, len(toks)):
+            if toks[j] in embedded_pred_starters:
                 return True
+            if toks[j] in non_np_mod:
+                return False
         return False
 
     def _entity_np_spans(toks: Sequence[str], norms: Sequence[str]) -> list[tuple[int, int, int]]:
@@ -2767,6 +2809,14 @@ def _unowned_followup_clauses(
             "if", "unless", "until", "as", "than", "about", "like",
         })
     )
+    post_obj_advs = frozenset({
+        "twice", "once", "thrice", "today", "yesterday", "tomorrow",
+        "here", "there", "too", "again", "only", "every",
+    })
+    pre_verb_advs = frozenset({
+        "still", "now", "already", "also", "always", "often",
+        "even", "just", "ever", "seldom", "soon",
+    })
 
     def _embedded_endpoint_subject_start(
         toks: Sequence[str], ep_np_spans: Sequence[tuple[int, int, int]],
@@ -2783,22 +2833,13 @@ def _unowned_followup_clauses(
                 np_s > 0
                 and toks[np_s] == "that"
                 and toks[np_s - 1] not in non_comp_prev
-                and (
-                    (np_s + 1 == bare_s and pred_i == ee)
-                    or (np_s + 1 < bare_s and toks[np_s + 1] in _SUBJECT_LEAD_DETS)
-                )
             )
-            if (
-                has_comp_that
-                and toks[pred_i] not in comp_non_pred
-                and not (
-                    pred_i == len(toks) - 1
-                    and (
-                        toks[pred_i].endswith("ly")
-                        or toks[pred_i] in {"twice", "once", "too", "only"}
-                    )
-                )
-            ):
+            if not has_comp_that:
+                continue
+            k = pred_i
+            while k < len(toks) and (toks[k] in pre_verb_advs or toks[k].endswith("ly")):
+                k += 1
+            if k < len(toks) and toks[k] not in comp_non_pred and toks[k] not in post_obj_advs:
                 return bare_s
         return None
 
@@ -3086,11 +3127,15 @@ def _sentences_match_candidate_clause(
                 saw_cand_clause
                 and (
                     (
-                        (bool(cl_tok_set & _PART_REF_ANAPHORA) or _has_object_anaphor(cl_tok_seq))
+                        (
+                            bool(cl_tok_set & _PART_REF_ANAPHORA)
+                            or _has_object_anaphor(cl_tok_seq)
+                            or _has_negative_nothing(cl_tok_seq)
+                        )
                         and _followup_has_contest_signal(cl, eff_sd, extra_cues)
                     )
                     or (
-                        bool(cl_tok_set & _FOLLOWUP_NEGATIONS)
+                        (bool(cl_tok_set & _FOLLOWUP_NEGATIONS) or _has_negative_nothing(cl_tok_seq))
                         and _has_object_anaphor(cl_tok_seq)
                     )
                 )
@@ -3113,10 +3158,11 @@ def _cand_sentence_relates_to_part(
     stoks_seq: Sequence[str] | None = None,
 ) -> bool:
     """True when a candidate-mentioning sentence anaphorically references/contests the part."""
-    if not (stoks & _PART_REF_ANAPHORA):
-        seq = stoks_seq if stoks_seq is not None else _raw_token_seq(sc)
-        if not _has_object_anaphor(seq):
-            return False
+    seq = stoks_seq if stoks_seq is not None else _raw_token_seq(sc)
+    if not (stoks & _PART_REF_ANAPHORA) and not _has_object_anaphor(seq):
+        return False
+    if _has_negative_nothing(seq):
+        return True
     if _followup_has_contest_signal(sc, sd, extra_cues):
         return True
     return bool(stoks & (_FOLLOWUP_CONTEST_CUES | _FOLLOWUP_NEGATIONS | _FAST_STOP_WORDS))
@@ -3193,7 +3239,7 @@ def _prepare_source_turns(
     if not source_turns:
         return []
     prepared: list[_PreparedTurn] = []
-    turn_anaphora = _PART_REF_ANAPHORA | {"one", "anything"}
+    turn_anaphora = _PART_REF_ANAPHORA | {"one", "anything", "nothing"}
     sent_cache: dict[tuple[str, str], tuple[str, frozenset[str], bool, bool, str]] = {}
     for raw in source_turns:
         raw_turn = str(raw or "")
@@ -3588,28 +3634,32 @@ def _relevant_turns_and_veto(
             ):
                 veto_only_idx.add(j)
                 j += 1
-            elif (
-                _CORRECTION_PREFIX_RE.fullmatch(pturns[j].turn)
-                and j + 1 < len(pturns)
-                and (j + 1) not in selected_idx
-                and (j + 1) not in veto_only_idx
-            ):
-                nxt_raw = pturns[j + 1].raw_turn
-                prefixed = f"{pturns[j].turn} {nxt_raw}"
+            elif _CORRECTION_PREFIX_RE.fullmatch(pturns[j].turn):
+                k = j + 1
+                while (
+                    k < len(pturns)
+                    and k not in selected_idx
+                    and k not in veto_only_idx
+                    and _CORRECTION_PREFIX_RE.fullmatch(pturns[k].turn)
+                ):
+                    k += 1
+                if k >= len(pturns) or k in selected_idx or k in veto_only_idx:
+                    break
+                nxt_raw = pturns[k].raw_turn
+                prefixed = f"{pturns[k - 1].turn} {nxt_raw}"
                 if _is_followup_continuation(
                     prefixed, other_entities, extra_cues, endpoint_norms=endpoint_norms,
                 ):
-                    selected_idx.add(j)
-                    extra_idx.add(j)
-                    selected_idx.add(j + 1)
-                    extra_idx.add(j + 1)
-                    j += 2
+                    for idx_h in range(j, k + 1):
+                        selected_idx.add(idx_h)
+                        extra_idx.add(idx_h)
+                    j = k + 1
                 elif _followup_vetoes_fast_path(
                     prefixed, other_entities, extra_cues, endpoint_norms=endpoint_norms,
                 ):
-                    veto_only_idx.add(j)
-                    veto_only_idx.add(j + 1)
-                    j += 2
+                    for idx_h in range(j, k + 1):
+                        veto_only_idx.add(idx_h)
+                    j = k + 1
                 else:
                     break
             else:
@@ -3686,20 +3736,29 @@ def _anchor_boundary(text: str, start: int, end: int) -> bool:
 
     Same-script adjacency only means "inside a word" for space-delimited
     scripts: Han/Hangul/Kana have no word spaces, so a CJK anchor followed by
-    its particle is still a boundary.
+    its particle is still a boundary. Combining marks belong to their
+    preceding base character: a mark at ``text[start]`` or ``text[end]``
+    splits a grapheme (never a boundary), whereas a mark at ``text[start-1]``
+    or ``text[end-1]`` resolves to its base character's script family.
     """
     if start > 0:
-        lf = _script_family(text[start - 1])
         ff = _script_family(text[start])
-        if lf == "mark" or ff == "mark":
+        if ff == "mark":
             return False
+        k = start - 1
+        while k >= 0 and _script_family(text[k]) == "mark":
+            k -= 1
+        lf = _script_family(text[k]) if k >= 0 else "other"
         if lf != "other" and lf == ff and lf not in _NO_DELIM_FAMILIES:
             return False
     if end < len(text):
         rf = _script_family(text[end])
-        ef = _script_family(text[end - 1])
-        if rf == "mark" or ef == "mark":
+        if rf == "mark":
             return False
+        k = end - 1
+        while k >= start and _script_family(text[k]) == "mark":
+            k -= 1
+        ef = _script_family(text[k]) if k >= start else "other"
         if rf != "other" and rf == ef and rf not in _NO_DELIM_FAMILIES:
             return False
     return True

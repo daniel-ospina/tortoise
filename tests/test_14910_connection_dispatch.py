@@ -10943,3 +10943,287 @@ class TestRound5ArchitecturalGuards:
                 "Fix retry loop" not in p and "Audit cache leak" not in p
                 for p in epic_prompts_pos
             ), (mode, epic_prompts_pos)
+
+    # ── Round 22 (combining-mark D1, NFKC spans, universal nothing, chained headers, predicates) ──
+
+    def test_round22_combining_mark_d1_halfwidth_kana_nothing_chained_headers_and_predicates(self) -> None:
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import (
+            _contains_anchor,
+            _has_object_anaphor,
+            _raw_token_seq,
+            _tokenise,
+            _tokenise_with_spans,
+            containment_proposal_grounding,
+        )
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        basic_sso_ents = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "SSO", "kind": "product-strategy:feature"},
+        ]
+        banks_ents = [
+            *basic_sso_ents,
+            {"name": "Banks", "kind": "product-strategy:customerSegment"},
+        ]
+        payroll_ents = [
+            *basic_sso_ents,
+            {"name": "Payroll", "kind": "product-strategy:feature"},
+        ]
+        banks_tags = (["SSO", "Banks"], ["Basic", "Banks"], [])
+        payroll_tags = (["SSO", "Payroll"], ["Basic", "Payroll"], [])
+
+        def _assert_vetoed(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            container: str = "Basic",
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": [container, part]}]
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (follow, out_src["decisions"])
+            if len(ents) > 2:
+                assert [p for p in self._choice_prompts(m_src.prompts) if f"Element (potential part): {part}" in p] == [], follow
+
+            for tags in tag_sets:
+                m_it = self._rec_model()
+                b_it = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (follow, tags, out_it["decisions"])
+                if len(ents) > 2:
+                    assert [p for p in self._choice_prompts(m_it.prompts) if f"Element (potential part): {part}" in p] == [], (follow, tags)
+                assert containment_proposal_grounding(
+                    b_it, src=container, dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is False, (follow, tags)
+                _gb, receipt = _ground_model_containment_proposals(
+                    {**b_it, "relations": [{"src": container, "dst": part, "predicate": "hasPart"}]},
+                )
+                assert receipt.get("containment_kept", 0) == 0, (follow, tags, receipt)
+                assert receipt.get("containment_refused", 0) >= 1, (follow, tags, receipt)
+
+        def _assert_kept(
+            ents: list[dict],
+            follow: str,
+            tag_sets: Sequence[list[str]],
+        ) -> None:
+            pts0 = [{"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]}]
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[intro, follow],
+            )
+            assert _edges(out_src) == {("Basic", "SSO")}, (follow, out_src["decisions"])
+            for tags in tag_sets:
+                b_kp = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                assert containment_proposal_grounding(
+                    b_kp, src="Basic", dst="SSO", predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is True, (follow, tags)
+                assert _edges(dispatch_connections(b_kp)) == {("Basic", "SSO")}, (follow, tags)
+                _gb, k_rec = _ground_model_containment_proposals(
+                    {**b_kp, "relations": [{"src": "Basic", "dst": "SSO", "predicate": "hasPart"}]},
+                )
+                assert k_rec.get("containment_kept", 0) == 1, (follow, tags, k_rec)
+
+        # 1. R21 P1 #1: D1 disclosure and anchor boundaries for names ending in combining marks.
+        for third_name in ("सुरक्षा", "สวัสดี"):
+            d1_ents = [
+                *basic_sso_ents,
+                {"name": third_name, "kind": "product-strategy:customerSegment"},
+            ]
+            m_d1 = self._rec_model()
+            out_d1 = dispatch_connections(
+                {
+                    "entities": d1_ents,
+                    "points": [{"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]}],
+                    "events": [], "operators": [], "relations": [],
+                },
+                source_turns=[intro, "Correction:", f"SSO is not included for {third_name}."],
+                escalate=llm_choice.as_escalate(model=m_d1),
+            )
+            assert _edges(out_d1) == set(), (third_name, out_d1["decisions"])
+            assert [p for p in self._choice_prompts(m_d1.prompts) if "Element (potential part): SSO" in p] == [], (third_name, m_d1.prompts)
+
+            u_ents = [
+                {"name": third_name, "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+                {"name": "Banks", "kind": "product-strategy:customerSegment"},
+            ]
+            _assert_vetoed(
+                u_ents,
+                f"{third_name} includes SSO.",
+                f"Banks confirmed that {third_name} is active and excludes it.",
+                (["SSO", "Banks"], [third_name, "Banks"], []),
+                container=third_name,
+            )
+
+        assert _contains_anchor("SSO is not included for सुरक्षागार्ड.", "सुरक्षा") is False
+        assert _contains_anchor("cafe\u0301", "cafe") is False
+        assert _contains_anchor("cafe\u0301s", "cafe\u0301") is False
+
+        # 2. R21 P1 #2: universal denial "nothing" and source-prefilter "anything".
+        sec_intro = "Basic includes a Security Key."
+        sec_ents = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "Security Key", "kind": "product-strategy:feature"},
+        ]
+        for follow in (
+            "Basic includes nothing.",
+            "Basic comes with nothing.",
+            "Basic is available but comes with nothing.",
+            "Basic does not include anything.",
+            "Basic is available and nothing is bundled.",
+        ):
+            _assert_vetoed(
+                sec_ents,
+                sec_intro,
+                follow,
+                ([], ["Basic"], ["Security Key"]),
+                part="Security Key",
+            )
+        _assert_kept(basic_sso_ents, "Basic is available and it costs nothing.", (["Basic"], []))
+        _assert_kept(basic_sso_ents, "Basic is available, where nothing changes.", (["Basic"], []))
+
+        # 3. R21 P1 #3 + R21 mutation gaps: trailing modifiers, preceding denial, "of" guard.
+        for follow in (
+            "Basic does not include one automatically.",
+            "Basic does not come with one as standard.",
+            "Basic does not include one automatically by default.",
+        ):
+            _assert_vetoed(
+                sec_ents,
+                sec_intro,
+                follow,
+                ([], ["Basic"], ["Security Key"]),
+                part="Security Key",
+            )
+
+        out_prec = dispatch_connections(
+            {
+                "entities": sec_ents,
+                "points": [{"content": sec_intro, "quote": sec_intro, "about_entities": ["Basic", "Security Key"]}],
+                "events": [], "operators": [], "relations": [],
+            },
+            source_turns=["Basic does not include one. Basic includes a Security Key."],
+        )
+        assert _edges(out_prec) == set(), out_prec["decisions"]
+
+        assert _has_object_anaphor(_raw_token_seq("Basic includes one of the legacy plans.")) is False
+        for benign_one in (
+            "Basic includes one of the legacy plans.",
+            "Basic is available and it does not have one daily limit.",
+        ):
+            _assert_kept(basic_sso_ents, benign_one, (["Basic"], []))
+
+        # 4. R21 P1 #4 & P2 #8: embedded predicates with multi-adverb chains and benign mentions.
+        for follow in (
+            "Banks confirmed that Basic plan works and excludes it.",
+            "Banks confirmed that Basic plan still works and excludes it.",
+            "Banks say Basic still really is active and excludes it.",
+            "Banks say Basic still very much is active and excludes it.",
+            "Banks say under the newly published pricing rules Basic still very much is active and excludes it.",
+        ):
+            _assert_vetoed(banks_ents, intro, follow, banks_tags)
+
+        for keep_follow in (
+            "Banks mention that Basic twice today and it is not included.",
+            "Banks mention that Basic internally today and it is not included.",
+            "Banks mention that Basic every week and it is not included.",
+        ):
+            _assert_kept(banks_ents, keep_follow, banks_tags)
+        _assert_kept(payroll_ents, "Payroll mentions that Basic plan twice and it is not included.", payroll_tags)
+
+        # 5. R21 P1 #5: chained bare headers preserve separate turns and D1 suppression.
+        base_pf = {
+            "entities": basic_sso_ents,
+            "points": [{"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        out_chain_off = dispatch_connections(
+            base_pf,
+            source_turns=[intro, "Note:", "Correction:", "Withdrawn."],
+        )
+        assert _edges(out_chain_off) == set(), out_chain_off["decisions"]
+        m_chain = self._rec_model()
+        out_chain = dispatch_connections(
+            base_pf,
+            source_turns=[intro, "Note:", "Correction:", "Withdrawn."],
+            escalate=llm_choice.as_escalate(model=m_chain),
+        )
+        assert _edges(out_chain) == set(), out_chain["decisions"]
+        chain_prompts = [p for p in self._choice_prompts(m_chain.prompts) if "Element (potential part): SSO" in p]
+        assert chain_prompts, m_chain.prompts
+        assert all(
+            "Note:" in p and "Correction:" in p and "Withdrawn." in p and "Correction: Withdrawn." not in p
+            for p in chain_prompts
+        ), chain_prompts
+
+        m_chain_priv = self._rec_model()
+        out_chain_priv = dispatch_connections(
+            {
+                "entities": banks_ents,
+                "points": base_pf["points"],
+                "events": [], "operators": [], "relations": [],
+            },
+            source_turns=[intro, "Note:", "Correction:", "Banks confirmed that was a mistake."],
+            escalate=llm_choice.as_escalate(model=m_chain_priv),
+        )
+        assert _edges(out_chain_priv) == set(), out_chain_priv["decisions"]
+        assert [p for p in self._choice_prompts(m_chain_priv.prompts) if "Element (potential part): SSO" in p] == []
+
+        out_trailing = dispatch_connections(
+            base_pf,
+            source_turns=[intro, "Note:", "Correction:"],
+        )
+        assert _edges(out_trailing) == {("Basic", "SSO")}, out_trailing["decisions"]
+
+        # 6. R21 P1 #6 + ß offset mutation kill: half-width katakana NFKC parity.
+        assert _tokenise("ｶﾞﾗｽ") == _tokenise_with_spans("ｶﾞﾗｽ")[1] == ["ガラス"]
+        assert _tokenise("ﾊﾟﾝ") == _tokenise_with_spans("ﾊﾟﾝ")[1] == ["パン"]
+        assert _tokenise_with_spans("ß Basic")[2] == [0, 2]
+        hw_ents = [
+            {"name": "ｶﾞﾗｽ", "kind": "product-strategy:product"},
+            {"name": "SSO", "kind": "product-strategy:feature"},
+            {"name": "Banks", "kind": "product-strategy:customerSegment"},
+        ]
+        _assert_vetoed(
+            hw_ents,
+            "ｶﾞﾗｽ includes SSO.",
+            "Banks confirmed that ｶﾞﾗｽ is active and excludes it.",
+            (["SSO", "Banks"], ["ｶﾞﾗｽ", "Banks"], []),
+            container="ｶﾞﾗｽ",
+        )
+
+        # 7. R21 P2 #7: end-to-end benign negated pricing vs affirmative pricing veto.
+        for benign_price in (
+            "Basic is available and it does not cost one dollar.",
+            "Basic is available and it does not charge extra.",
+        ):
+            _assert_kept(basic_sso_ents, benign_price, (["Basic"], []))
+
+        for aff_price in (
+            "It costs $10.",
+            "It does not cost one dollar, it costs $10.",
+        ):
+            out_price = dispatch_connections(
+                base_pf,
+                source_turns=[intro, aff_price],
+            )
+            assert _edges(out_price) == set(), (aff_price, out_price["decisions"])
