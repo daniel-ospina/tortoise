@@ -942,6 +942,10 @@ _PIN_ARMS: frozenset[tuple[str, str]] = frozenset({
 })
 
 
+def _is_valid_gid(gid: object) -> bool:
+    return isinstance(gid, int) and not isinstance(gid, bool) and gid >= 0
+
+
 def _normalize_pin(
     cid: str,
     pin: object,
@@ -955,13 +959,13 @@ def _normalize_pin(
         not isinstance(arm, tuple)
         or len(arm) != 2
         or (str(arm[0]), str(arm[1])) not in _PIN_ARMS
-        or gid is None
+        or not _is_valid_gid(gid)
     ):
         return None
     lookup = cid if len(pin) == 2 else pin[2]
     if not isinstance(lookup, str) or not lookup:
         return None
-    return ((str(arm[0]), str(arm[1])), int(gid), lookup)
+    return ((str(arm[0]), str(arm[1])), gid, lookup)
 
 
 def _for_pin(template: str, label: str, prop: str) -> str:

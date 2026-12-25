@@ -935,6 +935,10 @@ def _for_label(template: str, label: str) -> str:
     return template.replace("{label}", label)
 
 
+def _is_valid_gid(gid: object) -> bool:
+    return isinstance(gid, int) and not isinstance(gid, bool) and gid >= 0
+
+
 def _normalize_pin(
     pid: str,
     pin: object,
@@ -950,13 +954,13 @@ def _normalize_pin(
         or arm[0] not in EPISTEMIC_LABELS
         or arm not in ENTITY_ANCHOR_ARMS
         or arm == ("Event", "eventId")
-        or gid is None
+        or not _is_valid_gid(gid)
     ):
         return None
     lookup = pid if len(pin) == 2 else pin[2]
     if not isinstance(lookup, str) or not lookup:
         return None
-    return ((str(arm[0]), str(arm[1])), int(gid), lookup)
+    return ((str(arm[0]), str(arm[1])), gid, lookup)
 
 
 def _for_pin(template: str, label: str, prop: str) -> str:
@@ -1505,7 +1509,11 @@ def assemble_why_blocks(
             #    loop (never by discarding other labels' work).
             _g_query = g.ro_query
 
-            def _probe_pins(_buckets: dict[tuple[str, str], list[dict[str, object]]]) -> None:
+            def _probe_pins(
+                _buckets: dict[tuple[str, str], list[dict[str, object]]],
+                *,
+                requeue_missing: bool = False,
+            ) -> None:
                 nonlocal unresolved
                 for (_plabel, _pprop), _pairs in _buckets.items():
                     try:
@@ -1519,9 +1527,11 @@ def assemble_why_blocks(
                         )
                         _rows = []
                     _found = {r[0] for r in _rows if r and r[0]}
-                    _missing = [str(p["pid"]) for p in _pairs if p["pid"] not in _found]
-                    if _missing:
-                        unresolved.extend(_missing)
+                    if requeue_missing:
+                        for _p in _pairs:
+                            _mpid = str(_p["pid"])
+                            if _mpid not in _found and _mpid not in unresolved:
+                                unresolved.append(_mpid)
                     if not _found:
                         continue
                     resolved_pins.setdefault((_plabel, _pprop), []).extend(
@@ -1535,7 +1545,7 @@ def assemble_why_blocks(
                             )
                     ep_rows.extend(_rows)
 
-            _probe_pins(pinned_buckets)
+            _probe_pins(pinned_buckets, requeue_missing=True)
             if unresolved and labels_by_id:
                 hinted: dict[str, list[str]] = {}
                 unhinted: list[str] = []

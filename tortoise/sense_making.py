@@ -492,12 +492,19 @@ def _resolve_indexed_anchor_node(
 _EVENTID_INDEXED_LABELS: frozenset[str] = frozenset({
     "Point", "Object", "Subject", "Event",
 })
+_PINNED_ENTITY_ARMS: frozenset[tuple[str, str]] = frozenset(
+    _GOAL_JUDGEMENT_ANCHOR_ARMS
+) | frozenset((lbl, "eventId") for lbl in _EVENTID_INDEXED_LABELS)
+
+
+def _is_valid_gid(gid: object) -> bool:
+    return isinstance(gid, int) and not isinstance(gid, bool) and gid >= 0
 
 
 def _normalize_entity_pin(
     val: str,
     pin: object,
-    allowed_arms: set[tuple[str, str]],
+    allowed_arms: set[tuple[str, str]] | frozenset[tuple[str, str]],
 ) -> tuple[tuple[str, str], int, str] | None:
     """Normalize a 2-tuple ``((label, prop), gid)`` or 3-tuple
     ``((label, prop), gid, lookup)`` entity pin."""
@@ -508,7 +515,7 @@ def _normalize_entity_pin(
     if (
         not isinstance(arm, tuple)
         or len(arm) != 2
-        or gid is None
+        or not _is_valid_gid(gid)
         or not (
             arm in allowed_arms
             or (
@@ -522,7 +529,7 @@ def _normalize_entity_pin(
     lookup = val if len(pin) == 2 else pin[2]
     if not isinstance(lookup, str) or not lookup:
         return None
-    return (arm, int(gid), lookup)
+    return (arm, gid, lookup)
 
 
 def _pin_for_node(
@@ -532,23 +539,33 @@ def _pin_for_node(
 ) -> tuple[tuple[str, str], int, str] | None:
     """Build a canonical ``((label, prop), gid, lookup)`` pin from a resolved node.
 
-    Walks ``_entity_resolution_arms`` for the node's primary layer so a node
-    whose public display key is ``eventId`` (e.g. ``Point {url:'u', eventId:'k'}``)
-    still retains its valid indexed ``('Point', 'url')`` arm and stored lookup
-    value ``'u'`` instead of discarding its ``gid``.
+    Walks ``_entity_resolution_arms`` starting with the node's primary layer and
+    then any remaining indexed labels present on the node so both dual-key nodes
+    (e.g. ``Point {url:'u', eventId:'k'}``) and multi-label nodes
+    (e.g. ``Object:Event {eventId:'k'}``) retain a valid indexed arm and lookup
+    value instead of discarding their ``gid``.
     """
-    if gid is None:
+    if not _is_valid_gid(gid):
         return None
-    layer = _primary_layer(labels)
-    if layer not in _INDEXED_ENTITY_LAYER_LABELS:
+    primary = _primary_layer(labels)
+    candidate_layers: list[str] = []
+    if primary in _INDEXED_ENTITY_LAYER_LABELS:
+        candidate_layers.append(primary)
+    for lbl in labels:
+        if lbl in _INDEXED_ENTITY_LAYER_LABELS and lbl not in candidate_layers:
+            candidate_layers.append(lbl)
+    if not candidate_layers:
         return None
-    for arm_label, arm_prop in _entity_resolution_arms((layer,)):
-        val = props.get(arm_prop)
-        if isinstance(val, str) and val:
-            return ((arm_label, arm_prop), int(gid), val)
+    for cand_layer in candidate_layers:
+        for arm_label, arm_prop in _entity_resolution_arms((cand_layer,)):
+            val = props.get(arm_prop)
+            if isinstance(val, str) and val:
+                return ((arm_label, arm_prop), gid, val)
     ev = props.get("eventId")
-    if isinstance(ev, str) and ev and layer in _EVENTID_INDEXED_LABELS:
-        return ((layer, "eventId"), int(gid), ev)
+    if isinstance(ev, str) and ev:
+        for cand_layer in candidate_layers:
+            if cand_layer in _EVENTID_INDEXED_LABELS:
+                return ((cand_layer, "eventId"), gid, ev)
     return None
 
 
@@ -558,9 +575,9 @@ def _unpack_pin(
     if pin is None:
         return None, None, None
     if len(pin) == 3:
-        return pin[0], int(pin[1]) if pin[1] is not None else None, pin[2]
+        return pin[0], pin[1] if _is_valid_gid(pin[1]) else None, pin[2]
     if len(pin) == 2:
-        return pin[0], int(pin[1]) if pin[1] is not None else None, None
+        return pin[0], pin[1] if _is_valid_gid(pin[1]) else None, None
     return None, None, None
 
 
@@ -586,14 +603,13 @@ def _resolve_entity_pins(
     ordered_arms = _entity_resolution_arms(labels)
     if not ordered_arms:
         return {}
-    allowed_arms = set(ordered_arms)
     buckets: dict[tuple[str, str], list[dict[str, Any]]] = {}
     candidate_pins: dict[tuple[str, str], list[dict[str, Any]]] = {}
     candidate_vals: list[str] = []
     to_resolve: list[str] = []
     for val in vals:
         norm = (
-            _normalize_entity_pin(val, pinned_nodes.get(val), allowed_arms)
+            _normalize_entity_pin(val, pinned_nodes.get(val), _PINNED_ENTITY_ARMS)
             if pinned_nodes is not None
             else None
         )
@@ -749,18 +765,25 @@ def _query_indexed_anchor(
     node_gid: int | None = None,
     lookup_value: str | None = None,
 ) -> list[Any]:
-    if resolved is None or resolved not in _entity_resolution_arms(labels):
+    if resolved is not None and resolved in _PINNED_ENTITY_ARMS:
+        if not _is_valid_gid(node_gid):
+            if resolved not in _entity_resolution_arms(labels):
+                return []
+            node = _resolve_indexed_anchor_node(
+                g, lookup_value or value, labels=labels, anchor=resolved
+            )
+            if node is None:
+                return []
+            node_gid = node[2]
+    elif node_gid is not None:
+        return []
+    else:
         node = _resolve_indexed_anchor_node(g, value, labels=labels)
         if node is None:
             return []
         resolved = (node[0], node[1])
         node_gid = node[2]
         lookup_value = value
-    elif node_gid is None:
-        node = _resolve_indexed_anchor_node(g, lookup_value or value, labels=labels, anchor=resolved)
-        if node is None:
-            return []
-        node_gid = node[2]
     qparams: dict[str, Any] = {param: value, "_anchor_gid": int(node_gid)}
     lookup_param: str | None = None
     if isinstance(lookup_value, str) and lookup_value and lookup_value != value:
@@ -2736,9 +2759,10 @@ def _collect_indicator_surface(
         else {"indicator", "core:indicator", "dev:doraMetric"}
     )
 
-    if goal_gid is not None and goal_anchor is not None and goal_anchor in _GOAL_JUDGEMENT_ANCHOR_ARMS:
-        goal_gid = int(goal_gid)
+    if _is_valid_gid(goal_gid) and goal_anchor is not None and goal_anchor in _PINNED_ENTITY_ARMS:
         goal_lookup_val = goal_lookup if isinstance(goal_lookup, str) and goal_lookup else goal_id
+    elif goal_gid is not None:
+        return [], []
     else:
         goal_node = _resolve_indexed_anchor_node(g, goal_lookup or goal_id, anchor=goal_anchor)
         goal_anchor = (goal_node[0], goal_node[1]) if goal_node is not None else None
@@ -3126,12 +3150,13 @@ def _cascade_children_step(
 
     # 1. Operator-mediated incoming links: (child)-[:INPUT]->(op)-[:IMPL|NAND|hasPart|coherence]->(parent)
     if (
-        parent_gid is not None
+        _is_valid_gid(parent_gid)
         and parent_anchor is not None
-        and parent_anchor in _GOAL_JUDGEMENT_ANCHOR_ARMS
+        and parent_anchor in _PINNED_ENTITY_ARMS
     ):
-        parent_gid = int(parent_gid)
         parent_lookup_val = parent_lookup if isinstance(parent_lookup, str) and parent_lookup else parent_id
+    elif parent_gid is not None:
+        return []
     else:
         p_node = _resolve_indexed_anchor_node(g, parent_lookup or parent_id, anchor=parent_anchor)
         if p_node is None:
@@ -3511,10 +3536,13 @@ def _fetch_parent_contexts(
                     goal_gid=p_gid_int,
                     goal_lookup=p_lookup,
                 )
-                parent_why_pins = {pid: p_pin} if p_pin is not None else None
-                why_map = assemble_why_blocks(
-                    sdk._get_proj(), [pid], node_pins=parent_why_pins
-                )
+                if p_pin is None and p_gid_int is not None:
+                    why_map = {}
+                else:
+                    parent_why_pins = {pid: p_pin} if p_pin is not None else None
+                    why_map = assemble_why_blocks(
+                        sdk._get_proj(), [pid], node_pins=parent_why_pins
+                    )
                 filtered_why = _filter_why_block(why_map.get(pid), pid, visibility)
                 m_status, _ = _measurement_status_for_goal(filtered_why, inds, orphans)
                 parents.append({
@@ -3736,10 +3764,13 @@ def goal_cascade_projection(
         raise SenseMakingNotFoundError(f"Entity not found: {root_id!r}")
 
     root_node = _project_node(root_raw, root_labels, registry=registry)
-    root_why_pins = {canonical_root_id: root_pin} if root_pin is not None else None
-    why_blocks = assemble_why_blocks(
-        proj, [canonical_root_id], node_pins=root_why_pins
-    )
+    if root_pin is None and _is_valid_gid(root_gid):
+        why_blocks = {}
+    else:
+        root_why_pins = {canonical_root_id: root_pin} if root_pin is not None else None
+        why_blocks = assemble_why_blocks(
+            proj, [canonical_root_id], node_pins=root_why_pins
+        )
     root_why = _filter_why_block(why_blocks.get(canonical_root_id), canonical_root_id, visibility)
     indicators, orphan_targets = _collect_indicator_surface(
         sdk,
@@ -3761,6 +3792,9 @@ def goal_cascade_projection(
     node_anchors: dict[str, tuple[tuple[str, str], int, str]] = (
         {canonical_root_id: root_pin} if root_pin is not None else {}
     )
+    node_gids: dict[str, int] = (
+        {canonical_root_id: root_gid} if _is_valid_gid(root_gid) else {}
+    )
     edges: list[dict[str, Any]] = []
     seen_edge_keys: set[tuple[str, str, str, str | None]] = set()
     visited_tree: set[str] = {canonical_root_id}
@@ -3771,6 +3805,8 @@ def goal_cascade_projection(
         if cur_depth >= depth_clamped:
             continue
         p_anc, p_gid, p_lookup = _unpack_pin(node_anchors.get(cur_id))
+        if p_gid is None:
+            p_gid = node_gids.get(cur_id)
         steps = _cascade_children_step(
             g,
             cur_id,
@@ -3833,8 +3869,11 @@ def goal_cascade_projection(
                 cnode["child_count"] = 0
                 cnode["has_more_children"] = False
                 nodes_by_id[cid] = cnode
+                c_gid_val = step.get("child_gid")
+                if _is_valid_gid(c_gid_val):
+                    node_gids[cid] = c_gid_val
                 c_pin = _pin_for_node(
-                    step["child_labels"], step["child_props"], step.get("child_gid")
+                    step["child_labels"], step["child_props"], c_gid_val
                 )
                 if c_pin is not None:
                     node_anchors[cid] = c_pin
@@ -3847,6 +3886,8 @@ def goal_cascade_projection(
     for nid, nitem in nodes_by_id.items():
         if nitem["tier"] == depth_clamped:
             n_anc, n_gid, n_lookup = _unpack_pin(node_anchors.get(nid))
+            if n_gid is None:
+                n_gid = node_gids.get(nid)
             sub_steps = _cascade_children_step(
                 g,
                 nid,
@@ -3921,7 +3962,7 @@ def goal_cascade_projection(
         root_lookup=root_lookup,
     )
     related_decisions = _collect_related_decisions(
-        g, [canonical_root_id, *nodes_by_id.keys()],
+        g, [nid for nid in [canonical_root_id, *nodes_by_id.keys()] if nid in node_anchors],
         visibility=visibility,
         pinned_nodes=node_anchors,
     )
@@ -6700,11 +6741,14 @@ def model_kind_instances(
     page_by_id = {n["id"]: n for n in page_nodes}
     page_ids = list(page_by_id.keys())
 
+    pinned_page_ids = [eid for eid in page_ids if eid in node_pins]
     owners_map = _collect_owners_for_entities(
-        g, page_ids, caches=caches, registry=registry, meta_cache=meta_cache,
+        g, pinned_page_ids, caches=caches, registry=registry, meta_cache=meta_cache,
         catalog=catalog, include_drafts=include_drafts, visibility=visibility,
         layer_groups=_group_ids_by_layer([
-            (n["id"], [n.get("layer") or "Object"]) for n in page_nodes
+            (n["id"], [n.get("layer") or "Object"])
+            for n in page_nodes
+            if n["id"] in node_pins
         ]),
         pinned_nodes=node_pins,
     )
@@ -6712,7 +6756,7 @@ def model_kind_instances(
         item["owners"] = owners_map.get(item["id"], [])[:3]
 
     edges = _collect_model_edges_between(
-        g, page_ids, page_by_id, caches=caches, registry=registry, meta_cache=meta_cache,
+        g, pinned_page_ids, page_by_id, caches=caches, registry=registry, meta_cache=meta_cache,
         catalog=catalog, visibility=visibility,
         pinned_nodes=node_pins,
     )
@@ -7039,12 +7083,13 @@ def entity_neighborhood_projection(
 
     selected_set = set(selected_ids)
     visible_nodes = [neighbors_all[nid] for nid in selected_ids]
+    pinned_selected_ids = [nid for nid in selected_ids if nid in node_pins]
     owners_map = _collect_owners_for_entities(
-        g, selected_ids, caches=caches, registry=registry, meta_cache=meta_cache,
+        g, pinned_selected_ids, caches=caches, registry=registry, meta_cache=meta_cache,
         catalog=catalog, include_drafts=include_drafts, visibility=visibility,
         layer_groups=_group_ids_by_layer([
             (nid, [neighbors_all[nid].get("layer") or "Object"])
-            for nid in selected_ids
+            for nid in pinned_selected_ids
         ]),
         pinned_nodes=node_pins,
     )
@@ -7071,8 +7116,9 @@ def entity_neighborhood_projection(
         canonical_id: focal_node,
         **{n["id"]: n for n in visible_nodes},
     }
+    pinned_edge_ids = [nid for nid in all_visible_map if nid in node_pins]
     edges = _collect_model_edges_between(
-        g, list(all_visible_map.keys()), all_visible_map,
+        g, pinned_edge_ids, all_visible_map,
         caches=caches, registry=registry, meta_cache=meta_cache,
         catalog=catalog, visibility=visibility,
         pinned_nodes=node_pins,
@@ -7511,17 +7557,20 @@ def work_cascade_projection(
             raise SenseMakingNotFoundError(f"Work parent not found: {req_pid!r}")
 
         parent_pin = _pin_for_node(p_labels, p_props, parent_gid)
-        raw_children = _batch_work_children(
-            g,
-            [canonical_pid],
-            structural_out=structural_out,
-            structural_in=structural_in,
-            registry=registry,
-            caches=caches,
-            visibility=visibility,
-            parent_groups=_group_ids_by_layer([(canonical_pid, p_labels)]),
-            pinned_nodes={canonical_pid: parent_pin} if parent_pin is not None else None,
-        ).get(canonical_pid, [])
+        if parent_pin is None and _is_valid_gid(parent_gid):
+            raw_children: list[dict[str, Any]] = []
+        else:
+            raw_children = _batch_work_children(
+                g,
+                [canonical_pid],
+                structural_out=structural_out,
+                structural_in=structural_in,
+                registry=registry,
+                caches=caches,
+                visibility=visibility,
+                parent_groups=_group_ids_by_layer([(canonical_pid, p_labels)]),
+                pinned_nodes={canonical_pid: parent_pin} if parent_pin is not None else None,
+            ).get(canonical_pid, [])
 
         parent_matches_focus = focus_allowed is None or canonical_pid in focus_allowed
         filtered_children: list[dict[str, Any]] = []
@@ -7550,25 +7599,31 @@ def work_cascade_projection(
             )
             if cpin is not None:
                 page_child_pins[rec["child_id"]] = cpin
+        pinned_page_cids = [cid for cid in page_cids if cid in page_child_pins]
         grand_map = _batch_work_children(
             g,
-            page_cids,
+            pinned_page_cids,
             structural_out=structural_out,
             structural_in=structural_in,
             registry=registry,
             caches=caches,
             visibility=visibility,
             parent_groups=_group_ids_by_layer([
-                (rec["child_id"], rec["child_labels"]) for rec in page_raw
+                (rec["child_id"], rec["child_labels"])
+                for rec in page_raw
+                if rec["child_id"] in page_child_pins
             ]),
             pinned_nodes=page_child_pins or None,
         )
         owner_pins: dict[str, tuple] = dict(page_child_pins)
         if parent_pin is not None:
             owner_pins[canonical_pid] = parent_pin
+        pinned_owner_ids = [
+            eid for eid in [canonical_pid, *page_cids] if eid in owner_pins
+        ]
         owners_map = _collect_owners_for_entities(
             g,
-            [canonical_pid, *page_cids],
+            pinned_owner_ids,
             caches=caches,
             registry=registry,
             meta_cache=meta_cache,
@@ -7576,10 +7631,12 @@ def work_cascade_projection(
             include_drafts=eff_drafts,
             visibility=visibility,
             layer_groups=_group_ids_by_layer([
-                (canonical_pid, p_labels),
-                *[
-                    (rec["child_id"], rec["child_labels"]) for rec in page_raw
-                ],
+                item
+                for item in [
+                    (canonical_pid, p_labels),
+                    *[(rec["child_id"], rec["child_labels"]) for rec in page_raw],
+                ]
+                if item[0] in owner_pins
             ]),
             pinned_nodes=owner_pins or None,
         )
@@ -7685,17 +7742,17 @@ def work_cascade_projection(
             if rpin is not None:
                 root_pins[rid_str] = rpin
 
-    root_ids = [r[0] for r in admitted_roots]
+    pinned_root_ids = [r[0] for r in admitted_roots if r[0] in root_pins]
     root_children_map = _batch_work_children(
         g,
-        root_ids,
+        pinned_root_ids,
         structural_out=structural_out,
         structural_in=structural_in,
         registry=registry,
         caches=caches,
         visibility=visibility,
         parent_groups=_group_ids_by_layer([
-            (rid, rlbls) for rid, rlbls, _rprops in admitted_roots
+            (rid, rlbls) for rid, rlbls, _rprops in admitted_roots if rid in root_pins
         ]),
         pinned_nodes=root_pins or None,
     )
@@ -7768,16 +7825,17 @@ def work_cascade_projection(
 
     # Exclude work items that are children of another *visible* work item from the
     # top-level unlinked tray; children of a lifecycle-filtered parent stay reachable.
+    pinned_work_ids = sorted(wid for wid in all_work_ids if wid in work_pins)
     work_children_map = _batch_work_children(
         g,
-        sorted(all_work_ids),
+        pinned_work_ids,
         structural_out=structural_out,
         structural_in=structural_in,
         registry=registry,
         caches=caches,
         visibility=visibility,
         parent_groups=_group_ids_by_layer([
-            (wid, wlbls) for wid, wlbls, _wprops in work_candidates
+            (wid, wlbls) for wid, wlbls, _wprops in work_candidates if wid in work_pins
         ]),
         pinned_nodes=work_pins or None,
     )
@@ -7819,9 +7877,13 @@ def work_cascade_projection(
     unlinked_page_raw = unlinked_candidates[u_off : u_off + u_cap]
     page_unlinked_ids = [u[0] for u in unlinked_page_raw]
 
+    all_owner_pins = {**root_pins, **work_pins}
+    pinned_owner_ids = [
+        oid for oid in [*page_root_ids, *page_unlinked_ids] if oid in all_owner_pins
+    ]
     owners_map = _collect_owners_for_entities(
         g,
-        [*page_root_ids, *page_unlinked_ids],
+        pinned_owner_ids,
         caches=caches,
         registry=registry,
         meta_cache=meta_cache,
@@ -7829,10 +7891,14 @@ def work_cascade_projection(
         include_drafts=eff_drafts,
         visibility=visibility,
         layer_groups=_group_ids_by_layer([
-            *[(r[0], r[1]) for r in roots_page_raw],
-            *[(u[0], u[1]) for u in unlinked_page_raw],
+            item
+            for item in [
+                *[(r[0], r[1]) for r in roots_page_raw],
+                *[(u[0], u[1]) for u in unlinked_page_raw],
+            ]
+            if item[0] in all_owner_pins
         ]),
-        pinned_nodes={**root_pins, **work_pins} or None,
+        pinned_nodes=all_owner_pins or None,
     )
 
     groups: list[dict[str, Any]] = []

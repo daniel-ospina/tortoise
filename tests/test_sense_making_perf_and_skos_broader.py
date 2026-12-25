@@ -2448,9 +2448,9 @@ def test_neighborhood_alias_collision_keeps_roles_edges_and_linked_entities_cons
             ("nh-focal", "nh-alias", "hasPart")
         ], hood["edges"]
         assert [lg["id"] for lg in hood["linked_goals"]] == ["nh-alias"], hood["linked_goals"]
-        # Losing Team's dependency role must never leak onto the winning Goal.
-        dep_hood = entity_neighborhood_projection(sdk, "nh-focal", edge_roles=["dependency"])
-        assert dep_hood["nodes"] == [], dep_hood["nodes"]
+        # Losing Team's gate role (dependsOn) must never leak onto the winning Goal.
+        gate_hood = entity_neighborhood_projection(sdk, "nh-focal", edge_roles=["gate"])
+        assert gate_hood["nodes"] == [], gate_hood["nodes"]
     finally:
         sdk.close()
 
@@ -2803,6 +2803,137 @@ def test_visibility_fails_closed_on_stale_pin(sdk_factory) -> None:
         sdk.close()
 
 
+def test_goal_cascade_preserves_hybrid_and_pure_eventid_children_via_index(
+    sdk_factory,
+) -> None:
+    """R3 P1: hybrid :Object:Event {eventId} and pure :Object {eventId} keep
+    their indexed eventId pins across goal cascade expansion without inheriting
+    a colliding Point's children or decisions, and plan as Node By Index Scan."""
+    sdk = sdk_factory()
+    try:
+        _write(
+            sdk,
+            "CREATE (a:Object {id:'r3-root', objectKind:'core:goal', name:'Root', status:'live'}), "
+            "(b:Object:Event {eventId:'r3-k', objectKind:'core:goal', name:'Actual child', status:'live'}), "
+            "(c:Point {id:'r3-k', content:'Collider', status:'live'}), "
+            "(d:Object {id:'r3-wrong', name:'Wrong grandchild', objectKind:'core:goal', status:'live'}), "
+            "(a)-[:hasPart]->(b), (c)-[:hasPart]->(d)",
+        )
+        c1 = goal_cascade_projection(sdk, "r3-root", depth=1)
+        b_nodes = [n for n in c1["nodes"] if n["id"] == "r3-k"]
+        assert len(b_nodes) == 1, c1["nodes"]
+        assert b_nodes[0]["child_count"] == 0, b_nodes[0]
+        assert b_nodes[0]["has_more_children"] is False, b_nodes[0]
+
+        c2 = goal_cascade_projection(sdk, "r3-root", depth=2)
+        assert "r3-wrong" not in {n["id"] for n in c2["nodes"]}, c2["nodes"]
+
+        _write(
+            sdk,
+            "MATCH (b:Object:Event {eventId:'r3-k'}) "
+            "CREATE (gc:Object {id:'r3-real-gc', name:'Real grandchild', objectKind:'core:goal', status:'live'}) "
+            "CREATE (b)-[:hasPart]->(gc)",
+        )
+        c1_gc = goal_cascade_projection(sdk, "r3-root", depth=1)
+        b_gc = [n for n in c1_gc["nodes"] if n["id"] == "r3-k"]
+        assert b_gc[0]["child_count"] == 1, b_gc[0]
+        assert b_gc[0]["has_more_children"] is True, b_gc[0]
+
+        c2_gc = goal_cascade_projection(sdk, "r3-root", depth=2)
+        c2_gc_ids = {n["id"] for n in c2_gc["nodes"]}
+        assert "r3-real-gc" in c2_gc_ids, c2_gc_ids
+        assert "r3-wrong" not in c2_gc_ids, c2_gc_ids
+
+        # Pure :Object {eventId:'r3-k2'} (indexed via Object.eventId under 14-arm pins).
+        _write(
+            sdk,
+            "CREATE (a2:Object {id:'r3-root2', objectKind:'core:goal', name:'Root2', status:'live'}), "
+            "(b2:Object {eventId:'r3-k2', objectKind:'core:goal', name:'Pure EventId Obj', status:'live'}), "
+            "(c2:Point {id:'r3-k2', content:'Collider2', status:'live'}), "
+            "(d2:Object {id:'r3-wrong2', name:'Wrong2', objectKind:'core:goal', status:'live'}), "
+            "(dec2:Event {id:'r3-wrong-dec2', eventKind:'decision', name:'Wrong Dec', status:'live'}) "
+            "CREATE (a2)-[:hasPart]->(b2), (c2)-[:hasPart]->(d2), (c2)-[:consideredIn]->(dec2)",
+        )
+        p1 = goal_cascade_projection(sdk, "r3-root2", depth=1)
+        b2_nodes = [n for n in p1["nodes"] if n["id"] == "r3-k2"]
+        assert len(b2_nodes) == 1, p1["nodes"]
+        assert b2_nodes[0]["child_count"] == 0, b2_nodes[0]
+        assert b2_nodes[0]["has_more_children"] is False, b2_nodes[0]
+        assert p1["related_decisions"] == [], p1["related_decisions"]
+
+        p2 = goal_cascade_projection(sdk, "r3-root2", depth=2)
+        assert "r3-wrong2" not in {n["id"] for n in p2["nodes"]}, p2["nodes"]
+        assert p2["related_decisions"] == [], p2["related_decisions"]
+
+        _write(
+            sdk,
+            "MATCH (b2:Object {eventId:'r3-k2'}) "
+            "CREATE (gc2:Object {id:'r3-real-gc2', name:'Real GC2', objectKind:'core:goal', status:'live'}) "
+            "CREATE (b2)-[:hasPart]->(gc2)",
+        )
+        proj = sdk._get_proj()
+        raw_g = proj.g
+        rec = _RecordingGraph(raw_g)
+        proj.g = rec
+        try:
+            p2_gc = goal_cascade_projection(sdk, "r3-root2", depth=2)
+        finally:
+            proj.g = raw_g
+        p2_gc_ids = {n["id"] for n in p2_gc["nodes"]}
+        assert "r3-real-gc2" in p2_gc_ids, p2_gc_ids
+        assert "r3-wrong2" not in p2_gc_ids, p2_gc_ids
+        assert p2_gc["related_decisions"] == [], p2_gc["related_decisions"]
+        anchor_calls = [c for c in rec.calls if "id(p) = $_parent_gid" in c[0]]
+        assert anchor_calls, rec.calls
+        _explain_all_arms(raw_g, anchor_calls)
+    finally:
+        sdk.close()
+
+
+def test_ep_visibility_and_pin_helpers_reject_malformed_gids(sdk_factory) -> None:
+    """R3 P2: malformed gids (non-tuple, string, negative, float, bool) must
+    fail closed in ep_visibility and never raise ValueError across any pinned
+    read helper."""
+    from tortoise.decision_lifecycle import decision_participation_counts
+    from tortoise.ep_visibility import claims_with_hidden_incident_edges
+    from tortoise.search_engine import fetch_point_epistemic_state
+    from tortoise.why import assemble_why_blocks
+
+    sdk = sdk_factory()
+    try:
+        _write(
+            sdk,
+            "CREATE (q:Point {id:'vis-q', content:'Q', status:'live'}), "
+            "(hid:Point {id:'hid-p', content:'H', status:'live'}) "
+            "CREATE (hid)-[:IMPL]->(q)",
+        )
+        proj = sdk._get_proj()
+        g = proj.g
+        bad_pins = [
+            "not-a-tuple",
+            (("Point", "id"), "bad", "vis-q"),
+            (("Point", "id"), -1, "vis-q"),
+            (("Point", "id"), 1.5, "vis-q"),
+            (("Point", "id"), True, "vis-q"),
+        ]
+        for bad_pin in bad_pins:
+            hidden = claims_with_hidden_incident_edges(
+                g, ["vis-q"], frozenset({"vis-q"}), node_pins={"vis-q": bad_pin}
+            )
+            assert hidden == {"vis-q"}, (bad_pin, hidden)
+            assert assemble_why_blocks(
+                proj, ["vis-q"], node_pins={"vis-q": bad_pin}
+            ) == {}, bad_pin
+            assert fetch_point_epistemic_state(
+                g, ["vis-q"], node_pins={"vis-q": bad_pin}
+            ) == {}, bad_pin
+            assert decision_participation_counts(
+                g, ["vis-q"], decision_pins={"vis-q": bad_pin}
+            ) == {"vis-q": {"selected_count": 0, "option_count": 0}}, bad_pin
+    finally:
+        sdk.close()
+
+
 def test_unpinned_why_block_ignores_ineligible_id_collider(sdk_factory) -> None:
     """Unpinned why resolution excludes ineligible colliders (GraphEvent) so a
     url-only real node still gets its own block via the indexed URL fallback."""
@@ -2953,7 +3084,7 @@ def test_decision_participation_counts_pins_hybrid_and_rejects_non_event_collide
         invalid_counts = decision_participation_counts(
             raw_g,
             [col_id],
-            decision_pins={col_id: (("Object", "eventId"), int(subj_gid), col_id)},
+            decision_pins={col_id: (("Source", "eventId"), int(subj_gid), col_id)},
         )
         assert invalid_counts == {
             col_id: {"selected_count": 0, "option_count": 0}

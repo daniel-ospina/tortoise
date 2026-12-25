@@ -231,13 +231,15 @@ def decision_participation_counts(
                 and isinstance(pin[0], tuple)
                 and len(pin[0]) == 2
                 and (str(pin[0][0]), str(pin[0][1])) in _DECISION_PIN_ARMS
-                and pin[1] is not None
+                and isinstance(pin[1], int)
+                and not isinstance(pin[1], bool)
+                and pin[1] >= 0
             ):
                 lookup = did if len(pin) == 2 else pin[2]
                 if isinstance(lookup, str) and lookup:
                     arm = (str(pin[0][0]), str(pin[0][1]))
                     pinned_by_arm.setdefault(arm, []).append(
-                        {"pid": did, "lookup": lookup, "gid": int(pin[1])}
+                        {"pid": did, "lookup": lookup, "gid": pin[1]}
                     )
             # Explicitly supplied pins that fail validation stay excluded
             # instead of falling back to unpinned lookup where a colliding

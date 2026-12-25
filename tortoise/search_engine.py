@@ -9253,12 +9253,14 @@ def fetch_point_epistemic_state(
                     and isinstance(pin[0], tuple)
                     and len(pin[0]) == 2
                     and (str(pin[0][0]), str(pin[0][1])) in _PIN_ARMS
-                    and pin[1] is not None
+                    and isinstance(pin[1], int)
+                    and not isinstance(pin[1], bool)
+                    and pin[1] >= 0
                 ):
                     lookup = pid if len(pin) == 2 else pin[2]
                     if isinstance(lookup, str) and lookup:
                         pinned_by_arm.setdefault((str(pin[0][0]), str(pin[0][1])), []).append(
-                            {"pid": pid, "lookup": lookup, "gid": int(pin[1])}
+                            {"pid": pid, "lookup": lookup, "gid": pin[1]}
                         )
                 # Explicitly supplied invalid pins stay excluded so they cannot
                 # fall back to unpinned lookup on a colliding Point.
@@ -9308,7 +9310,7 @@ def fetch_point_epistemic_state(
                 )
                 snap_cols = (
                     ""
-                    if snapshots is None
+                    if not snapshots
                     else f", {_POINT_IDENTITY}, n.content, n.pointKind"
                 )
                 pinned_rows = graph.ro_query(
@@ -9316,11 +9318,11 @@ def fetch_point_epistemic_state(
                     params={"pairs": pairs},
                     timeout=_DECORATION_TIMEOUT_MS,
                 ).result_set
-                if snapshots is None:
+                if not snapshots:
                     all_rows.extend(pinned_rows)
                 else:
                     all_rows.extend(
-                        row for row in pinned_rows
+                        row[:-3] for row in pinned_rows
                         if row[0] not in snapshots
                         or tuple(row[-3:]) == snapshots[row[0]]
                     )
