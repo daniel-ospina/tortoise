@@ -6,7 +6,6 @@ import io
 import json
 import os
 import urllib.error
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -22,7 +21,6 @@ from tortoise.capture_spool import (
     list_spool_metas,
     normalize_destination,
     read_spool_meta,
-    read_spool_turns,
     write_spool_entry,
 )
 
@@ -618,8 +616,8 @@ def test_capture_target_resolution_binds_authenticated_visibility_with_target(
 
 def test_store_sync_spool_leg_honors_frozen_destinations_and_holds_legacy(
         tmp_path, monkeypatch):
-    from tortoise import store_sync
     import tortoise.__main__ as cli
+    from tortoise import store_sync
 
     spool_root = _isolate_cli(monkeypatch, tmp_path)
     write_spool_entry(spool_root, _snapshot(

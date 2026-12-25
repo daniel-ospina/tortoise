@@ -11364,6 +11364,7 @@ def _project_routing_for_capture():
     """#17320: load `.tortoise.json` for capture routing (secret-less)."""
     try:
         from pathlib import Path
+
         from tortoise.project_routing import load_project_routing
         return load_project_routing(Path.cwd())
     except Exception:
@@ -11456,15 +11457,16 @@ def _resolve_destination_credential(destination, *, default_api_key: str | None 
         raw_org = config.get("org_id")
         if isinstance(raw_org, str) and raw_org.strip():
             cfg_org = raw_org.strip()
-    if default_api_key:
-        if not default_api_url or _same_endpoint(endpoint, default_api_url) is True:
-            if org_id is None:
+    if default_api_key and (
+        not default_api_url or _same_endpoint(endpoint, default_api_url) is True
+    ):
+        if org_id is None:
+            return default_api_key
+        if cfg_org is not None:
+            if org_id == cfg_org:
                 return default_api_key
-            if cfg_org is not None:
-                if org_id == cfg_org:
-                    return default_api_key
-            elif current_org is not None and org_id == current_org:
-                return default_api_key
+        elif current_org is not None and org_id == current_org:
+            return default_api_key
     return None
 
 
@@ -11938,7 +11940,7 @@ def _cmd_session_capture(args, api_key: str, api_url: str) -> int:
             return 0
         return 1
 
-    from tortoise.capture_spool import _meta_destination, read_spool_meta
+    from tortoise.capture_spool import _meta_destination
     _frozen_meta = read_spool_meta(root, session_id) or {}
     _dest = _meta_destination(_frozen_meta) or prep.get("destination")
     if _dest:
