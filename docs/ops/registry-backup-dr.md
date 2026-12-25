@@ -1257,10 +1257,15 @@ counterpart is the `PROVIDER_BILLING_EXHAUSTED` incident (triage row below): it
 records the cliff after the provider's own refusal, and it is deliberately not a
 warning ahead of it.
 
-### The automated balance monitor (#16025) — the WARNING ahead of the cliff
+### The automated balance monitor (#16025, #17389) — the WARNING ahead of the cliff
 
 Since #16025 the balance is read on a schedule rather than only by a human, and
-the operator is paged **before** the cliff:
+the operator is paged **before** the cliff. After #16265 migrated hosted
+production off direct DeepSeek to Western ZDR providers (with automatic top-up)
+and removed `DEEPSEEK_API_KEY` from Fly and GitHub secrets, #17389 retired the
+scheduled `deepseek` job from `.github/workflows/provider-balance-watch.yml` so
+the workflow now polls `openrouter` only (`tortoise.provider_balance --provider
+deepseek` remains available in the module for direct-DeepSeek deployments):
 
 - **Venue:** `.github/workflows/provider-balance-watch.yml` (cron `7,37 * * * *`,
   `workflow_dispatch` with a `dry_run` input). Out-of-band on purpose — a monitor
@@ -1308,15 +1313,14 @@ balance, so it re-reads it for you after a top-up. What it cannot do is change
 `TORTOISE_COHORT_COST_CAP_USD` — the STRICTLY BELOW relationship is still an
 operator step at every top-up and every billing-period rollover.
 
-### The OpenRouter backup key allowance (#16060)
+### The OpenRouter backup key allowance (#16060, #17389)
 
-OpenRouter is the automatic backup when DeepSeek refuses on billing exhaustion
-(#16050), so a healthy DeepSeek balance does not mean the safety net is funded.
-The same workflow polls the EXISTING inference key's own metadata and pages the
-same two channels when its remaining allowance crosses the owner-decided line.
-`.github/workflows/provider-balance-watch.yml` runs the monitor as two
-**independent jobs** — one per provider — because Actions steps are fail-fast: a
-revoked DeepSeek credential must not skip the OpenRouter poll.
+OpenRouter is the automatic backup when the primary hosted provider refuses on
+billing exhaustion (#16050, #16265), so a healthy primary does not mean the
+safety net is funded. `.github/workflows/provider-balance-watch.yml` polls the
+EXISTING inference key's own metadata and pages the same two channels when its
+remaining allowance crosses the owner-decided line (the retired `deepseek` job
+was removed in #17389).
 
 - **Reading:** `GET https://openrouter.ai/api/v1/key` → `data.limit_remaining`
   (USD), with `OPENROUTER_API_KEY`; `data.limit` and `data.limit_reset` describe
@@ -1362,7 +1366,7 @@ revoked DeepSeek credential must not skip the OpenRouter poll.
 - **State:** `ops/provider-balance/openrouter.json`, private and separate from
   `deepseek.json`, so neither poll can satisfy, suppress or re-arm the other's tier.
 - **Dedup, channels, blindness and the drill** behave exactly as documented above;
-  `dry_run: true` disarms BOTH jobs.
+  `dry_run: true` disarms the `openrouter` job.
 - **A configuration refusal reaches NO channel.** A bad threshold or a non-USD
   `OPENROUTER_BALANCE_CURRENCY` exits 2 after one metadata-only JSON line: no
   monitor is built, so neither Telegram nor email is attempted. That red run IS

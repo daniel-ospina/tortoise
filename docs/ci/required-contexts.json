@@ -140,12 +140,6 @@
         "dedup-check"
       ]
     ],
-    "deepseek": [
-      [
-        "provider-balance-watch.yml",
-        "deepseek"
-      ]
-    ],
     "dependencies (dependency-review)": [
       [
         "security.yml",
@@ -637,7 +631,7 @@
       ]
     ]
   },
-  "gate_digest": "882c26d710d0db3c52c4309fcf5f7e761888b237c0796518d645e3ac1523cbcd",
+  "gate_digest": "693c3ecd796b6c5bed899515fbda07b8cd8f2ced3182f1aafb6d4ec8bce80d0f",
   "live_checked_at": "2026-12-07T00:39:50Z",
   "live_observed_contexts": [
     "ai-review-gate",
@@ -665,5 +659,5 @@
     "test-isolation"
   ],
   "settings_home_consistent": false,
-  "verified_at": "2026-12-24T21:10:26Z"
+  "verified_at": "2026-12-25T11:23:49Z"
 }
