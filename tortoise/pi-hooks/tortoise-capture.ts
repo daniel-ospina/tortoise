@@ -1233,7 +1233,7 @@ export function loadProjectRouting(cwd: string = process.cwd()): ProjectRoutingF
             const backlink = realpathSync(resolvePath(gitdir, backlinkRaw));
             // Mirror project_routing.checkout_roots: only a real linked
             // worktree (<main>/.git/worktrees/<name>) may redirect routing.
-            if (backlink === resolvePath(marker)
+            if (backlink === realpathSync(marker)
                 && basename(commonDir) === ".git"
                 && dirname(gitdir) === join(commonDir, "worktrees")) {
               mainRoot = dirname(commonDir);
@@ -3897,12 +3897,29 @@ export function writeSpoolEntry(
     ? snapshot.credentialFingerprint : undefined;
   if (priorDest) {
     const priorOrgless = priorDest.org_id === null || priorDest.org_id === undefined;
+    const priorInferred = priorDest.org_asserted === false;
+    const sameEndpoint = !!snapDest && snapDest.endpoint === priorDest.endpoint;
+    const priorGraph = priorDest.graph_id ?? null;
+    const snapGraph = snapDest?.graph_id ?? null;
+    const graphPreserved = priorGraph === null || priorGraph === snapGraph;
+    const fpOk = !priorFp || (!!snapFp && priorFp === snapFp);
     const canUpgradeOrg = priorOrgless
       && !!snapDest
       && snapDest.org_id !== null && snapDest.org_id !== undefined
-      && snapDest.endpoint === priorDest.endpoint
-      && (!priorFp || (!!snapFp && priorFp === snapFp));
-    if (canUpgradeOrg) {
+      && sameEndpoint
+      && graphPreserved
+      && fpOk;
+    const assertionUpgrade = priorInferred
+      && !priorOrgless
+      && !!snapDest
+      && snapDest.org_asserted !== false
+      && sameEndpoint
+      && (snapDest.org_id ?? null) === (priorDest.org_id ?? null)
+      && snapGraph === priorGraph
+      && !!priorFp && !!snapFp && priorFp === snapFp;
+    const fpConflict = (priorOrgless || priorInferred)
+      && !!priorFp && snapFp !== priorFp;
+    if (canUpgradeOrg || assertionUpgrade) {
       destination = snapDest;
     } else {
       destination = priorDest;
@@ -3918,7 +3935,9 @@ export function writeSpoolEntry(
         );
         return { written: false, bytes: spoolEntryBytes(dir, snapshot.sessionId), discards };
       }
-      if (priorOrgless && priorFp && snapFp && priorFp !== snapFp) {
+      if (fpConflict
+          || (priorInferred && !!snapDest
+              && snapDest.org_asserted !== false && !assertionUpgrade)) {
         discards.push(
           recordRefusal(dir, {
             session_id: snapshot.sessionId,

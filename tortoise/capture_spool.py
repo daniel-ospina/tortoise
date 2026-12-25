@@ -3807,14 +3807,42 @@ def write_spool_entry(
         _snap_fp = None
     if _prior_dest is not None:
         _prior_orgless = _prior_dest.get("org_id") is None
+        _prior_inferred = _prior_dest.get("org_asserted") is False
+        _same_endpoint = (
+            _snap_dest is not None
+            and _snap_dest.get("endpoint") == _prior_dest.get("endpoint")
+        )
+        _prior_graph = _prior_dest.get("graph_id")
+        _snap_graph = (_snap_dest.get("graph_id")
+                       if _snap_dest is not None else None)
+        _graph_preserved = _prior_graph is None or _prior_graph == _snap_graph
+        _fp_ok = (not _prior_fp
+                  or (_snap_fp is not None and _prior_fp == _snap_fp))
         _can_upgrade_org = (
             _prior_orgless
             and _snap_dest is not None
             and _snap_dest.get("org_id") is not None
-            and _snap_dest.get("endpoint") == _prior_dest.get("endpoint")
-            and (not _prior_fp or (_snap_fp is not None and _prior_fp == _snap_fp))
+            and _same_endpoint
+            and _graph_preserved
+            and _fp_ok
         )
-        if _can_upgrade_org:
+        _assertion_upgrade = (
+            _prior_inferred
+            and not _prior_orgless
+            and _snap_dest is not None
+            and _snap_dest.get("org_asserted") is not False
+            and _same_endpoint
+            and _snap_dest.get("org_id") == _prior_dest.get("org_id")
+            and _snap_graph == _prior_graph
+            and bool(_prior_fp) and bool(_snap_fp)
+            and _prior_fp == _snap_fp
+        )
+        _fp_conflict = (
+            (_prior_orgless or _prior_inferred)
+            and bool(_prior_fp)
+            and _snap_fp != _prior_fp
+        )
+        if _can_upgrade_org or _assertion_upgrade:
             destination = _snap_dest
         else:
             destination = _prior_dest
@@ -3829,8 +3857,12 @@ def write_spool_entry(
                 }))
                 return {"written": False, "bytes": _entry_bytes(root, snapshot.session_id),
                         "discards": discards}
-            if (_prior_orgless and _prior_fp and _snap_fp
-                    and _prior_fp != _snap_fp):
+            if _fp_conflict or (
+                _prior_inferred
+                and _snap_dest is not None
+                and _snap_dest.get("org_asserted") is not False
+                and not _assertion_upgrade
+            ):
                 discards.append(_record_refusal(root, {
                     "session_id": snapshot.session_id,
                     "capture_key": capture_key(snapshot.session_id, snapshot.turns, _snap_dest),
