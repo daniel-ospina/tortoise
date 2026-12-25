@@ -7609,6 +7609,8 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         """echo "abc$'def'" """,
         """echo "x$'y'" """,
         "grep 'abc$' /tmp/log",
+        "grep 'abc$' /tmp/file; echo tortoise-session-end",
+        """echo "abc$'def'"; echo tortoise-session-end""",
     ):
         assert hook_install._classify_companion_handler_command(
             dq_for.strip(), exp_r7, end_spec, layout, r_r7, source_dir=h_r7 / ".grok" / "hooks",
