@@ -29,7 +29,10 @@ Supported stores:
     the same shape session-end.sh converts, ported to a shared parser.
   - ``cursor``: Cursor agent transcript JSONL
     (``~/.cursor/projects/<mangled-workspace>/agent-transcripts/<id>/<id>.jsonl``
-    or the legacy ``agent-transcripts/<id>.jsonl``).  Records are
+    or the legacy ``agent-transcripts/<id>.jsonl``), plus Grok Build CLI
+    ``updates.jsonl`` (ACP ``session/update`` stream) and ``chat_history.jsonl``
+    (``ConversationItem`` records), which share this harness seam.  Cursor
+    records are
     ``{"role": ..., "message": {"content": [{"type": "text", "text": …}]}}``
     — the shape Cursor's ``Tgd``/``ECf`` emit (verified against the installed
     bundle, Cursor 3.20.21).  The optional ``metadata`` header and the
@@ -244,15 +247,489 @@ def parse_claude_desktop(path: str | Path) -> list[dict]:
     return _walk_codex_records(Path(path), role_key="message")
 
 
-def parse_cursor(path: str | Path) -> list[dict]:
-    """Parse a Cursor agent transcript JSONL into conversation turns.
+_GROK_HUMAN_REASONS = frozenset(
+    {"human", "interjection", "parent_human_message", "agent_message"}
+)
+_GROK_CONTEXT_WRAPPER_RE = re.compile(
+    r"^\s*<(?:fork|resume)-context>[\s\S]*?</(?:fork|resume)-context>"
+)
 
-    #3819: Cursor's agent transcripts use their own shape
-    (``{"role": …, "message": {"content": [parts]}}``, with ``metadata`` and
-    ``turn_ended`` markers interleaved) — a DEDICATED branch, not the Claude
-    parser, whose ``message.role`` lookup returns nothing for Cursor records
-    and would silently file 0 turns for every session."""
-    return _walk_codex_records(Path(path), role_key="cursor")
+
+def _strip_grok_context_wrappers(text: str) -> str:
+    """Strip leading ``<fork-context>`` / ``<resume-context>`` wrappers.
+
+    Only wrappers at the start of the prompt are runtime-injected; a literal
+    tag pair inside the user's own text is preserved.
+    """
+    while True:
+        stripped = _GROK_CONTEXT_WRAPPER_RE.sub("", text, count=1)
+        if stripped == text:
+            return stripped
+        text = stripped
+
+
+_GROK_SYSTEM_TAGS = (
+    "user_info",
+    "project_layout",
+    "git_status",
+    "fork-context",
+    "resume-context",
+    "system-reminder",
+    "agent-memory",
+    "system_reminder",
+    "background_context",
+    "command-name",
+    "command-message",
+    "command-args",
+    "rules",
+)
+_GROK_AUTO_CONTINUE_PROMPT = (
+    "Continue the conversation from where it left off without asking the user any "
+    "further questions. Resume directly - do not acknowledge the summary, do not "
+    "recap what was happening, do not preface with \"I'll continue\" or similar.\n"
+    "Pick up the last task as if the break never happened."
+)
+
+
+def _strip_grok_system_tags(text: str) -> str:
+    """Remove runtime-injected metadata blocks from a Grok user message."""
+    for tag in _GROK_SYSTEM_TAGS:
+        open_tag = f"<{tag}>"
+        close_tag = f"</{tag}>"
+        while True:
+            start = text.find(open_tag)
+            if start == -1:
+                break
+            end = text.find(close_tag, start)
+            if end == -1:
+                break
+            text = text[:start] + text[end + len(close_tag) :]
+    return text.strip()
+
+
+_GROK_QUERY_PREFIXES = (
+    "The user sent a message while you were working:",
+    "The user interrupted the previous turn:",
+)
+
+
+def _strip_grok_envelope_prefixes(text: str) -> str:
+    """Remove leading runtime note / ``<image_files>`` blocks from a prompt."""
+    while True:
+        text = text.lstrip()
+        for prefix in _GROK_QUERY_PREFIXES:
+            # A note-only prompt loses its trailing newline to strip(), so
+            # match the bare sentence too.
+            if text == prefix:
+                return ""
+            if text.startswith(prefix + "\n"):
+                text = text[len(prefix) + 1 :]
+                break
+        else:
+            match = re.match(r"<image_files>[\s\S]*?</image_files>", text)
+            if match is None:
+                return text
+            text = text[match.end() :]
+
+
+_GROK_QUERY_TRAILERS = (
+    "<skill_information>",
+    "<attached_files>",
+    "<focused_files>",
+    "<open_files>",
+    "If the user is asking for a response,",
+)
+
+
+def _grok_user_query_body(text: str) -> str | None:
+    """Return the body of a leading ``<user_query>`` block."""
+    open_tag = "<user_query>"
+    close_tag = "</user_query>"
+    start = text.find(open_tag)
+    if start == -1:
+        return None
+    body_start = start + len(open_tag)
+    first_close = text.find(close_tag, body_start)
+    if first_close == -1:
+        return None
+    fallback = first_close
+    search = first_close
+    while search != -1:
+        suffix = text[search + len(close_tag) :].lstrip()
+        if not suffix or any(suffix.startswith(t) for t in _GROK_QUERY_TRAILERS):
+            return text[body_start:search].strip()
+        search = text.find(close_tag, search + len(close_tag))
+        if search != -1:
+            fallback = search
+    # No close followed only by a known trailing block: use the last close
+    # (nesting) so a literal inner pair does not truncate the query.
+    return text[body_start:fallback].strip()
+
+
+def _strip_leading_system_reminders(text: str) -> str:
+    """Drop leading runtime ``<system-reminder>`` blocks from a prompt."""
+    text = text.lstrip()
+    while True:
+        match = re.match(r"<system-reminder>[\s\S]*?</system-reminder>", text)
+        if match is None:
+            return text
+        text = text[match.end() :].lstrip()
+
+
+def _extract_grok_user_query(text: str) -> str:
+    """Recover the typed query from Grok's model-facing user prompt envelope.
+
+    Peel leading runtime wrappers, reminders and note / ``<image_files>``
+    blocks (anchored at the prompt start only), then unwrap a leading
+    ``<user_query>`` envelope after stripping system tags. Literal tags in
+    unwrapped user text are preserved; a tag-only prompt is synthetic.
+    """
+    cleaned = text
+    while True:
+        before = cleaned
+        cleaned = _strip_grok_context_wrappers(cleaned)
+        cleaned = _strip_leading_system_reminders(cleaned)
+        cleaned = _strip_grok_envelope_prefixes(cleaned)
+        if cleaned == before:
+            break
+    stripped = _strip_grok_system_tags(cleaned)
+    if stripped.startswith("<user_query>"):
+        body = _grok_user_query_body(stripped)
+        if body is not None:
+            return body
+    if not stripped:
+        return ""
+    return cleaned.strip()
+
+
+def _clean_grok_user_text(text: str) -> str:
+    """Normalize a Grok user item and drop synthetic session-internal turns."""
+    text = _extract_grok_user_query(text)
+    if (
+        not text
+        or text == "__auto_continue__"
+        or text == _GROK_AUTO_CONTINUE_PROMPT
+        or text.startswith("I executed a terminal command: `")
+    ):
+        return ""
+    return text
+
+
+def _grok_rewind_turns(
+    turns: list[dict], turn_indices: list[int | None], target_prompt_index: int
+) -> tuple[list[dict], list[int | None]]:
+    """Keep turns belonging to prompt indices strictly before the rewind target."""
+    kept_turns: list[dict] = []
+    kept_indices: list[int | None] = []
+    for turn, idx in zip(turns, turn_indices, strict=True):
+        if idx is not None and idx >= target_prompt_index:
+            break
+        kept_turns.append(turn)
+        kept_indices.append(idx)
+    return kept_turns, kept_indices
+
+
+def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
+    """Parse Cursor desktop agent transcripts and Grok Build CLI JSONL logs.
+
+    Supports all three formats sharing the ``cursor`` harness seam:
+    1. Cursor desktop agent transcripts (``{"role": ..., "message": {"content": [...]}}``);
+    2. Grok Build CLI ``chat_history.jsonl`` (``ConversationItem`` records with
+       allow-listed human ``synthetic_reason`` values);
+    3. Grok Build CLI ``updates.jsonl`` (ACP ``session/update`` stream with
+       ``user_message_chunk`` / ``agent_message_chunk`` delta concatenation and
+       ``rewind_marker`` truncation).
+    """
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError) as e:
+        raise ValueError(f"cannot read session file {path}: {e}") from e
+
+    turns: list[dict] = []
+    turn_indices: list[int | None] = []
+    open_role: str | None = None
+    open_chunks: list[str] = []
+    open_display_text: str | None = None
+    open_prompt_index: int | None = None
+    open_prompt_marked = False
+    open_is_interjection = False
+    last_prompt_index: int | None = None
+    seen_marker = False
+    legacy_index = 0
+
+    def flush() -> None:
+        nonlocal open_role, open_chunks, open_display_text
+        nonlocal open_prompt_index, open_prompt_marked
+        nonlocal open_is_interjection, last_prompt_index
+        if open_role is not None:
+            text = (
+                open_display_text
+                if open_display_text is not None
+                else "".join(open_chunks)
+            )
+            if open_role == "user":
+                # Runtime wrappers and reminders can appear in either order;
+                # strip to a fixed point so a later wrapper is not leaked.
+                while True:
+                    before = text
+                    text = _strip_grok_context_wrappers(text)
+                    text = _strip_leading_system_reminders(text)
+                    if text == before:
+                        break
+            text = text.strip()
+            if (
+                open_role == "user"
+                and text
+                and not _strip_grok_system_tags(text)
+            ):
+                # A turn consisting only of runtime metadata tag blocks
+                # (session prefix, system reminder) is synthetic, even when
+                # the blocks were split across streaming chunks.
+                text = ""
+            if text:
+                turns.append({"role": open_role, "content": text})
+                turn_indices.append(open_prompt_index)
+            if open_role == "user":
+                last_prompt_index = open_prompt_index
+            open_role = None
+            open_chunks = []
+            open_display_text = None
+            open_prompt_index = None
+            open_prompt_marked = False
+            open_is_interjection = False
+
+    for lineno, line in enumerate(lines, 1):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            _logger.debug("skip unparsable line %d in %s", lineno, path)
+            continue
+        if not isinstance(rec, dict):
+            continue
+
+        # ── Grok Build CLI updates.jsonl (ACP / xAI envelope or bare update) ──
+        is_xai = False
+        update = None
+        params = rec.get("params")
+        if isinstance(params, dict) and isinstance(params.get("update"), dict):
+            update = params["update"]
+            is_xai = rec.get("method") == "_x.ai/session/update"
+        elif isinstance(rec.get("update"), dict):
+            update = rec["update"]
+
+        if update is not None and isinstance(update.get("sessionUpdate"), str):
+            tag = update["sessionUpdate"]
+            if tag == "rewind_marker":
+                flush()
+                idx = update.get("target_prompt_index")
+                if idx is None:
+                    idx = update.get("targetPromptIndex")
+                if isinstance(idx, int) and not isinstance(idx, bool) and idx >= 0:
+                    turns, turn_indices = _grok_rewind_turns(turns, turn_indices, idx)
+                    if not seen_marker:
+                        legacy_index = idx
+                continue
+            if is_xai:
+                continue
+            if tag == "user_message_chunk":
+                if open_role == "assistant":
+                    flush()
+                content = update.get("content")
+                c_meta = content.get("_meta") if isinstance(content, dict) else None
+                u_meta = update.get("_meta")
+                if isinstance(u_meta, dict):
+                    p_idx = u_meta.get("promptIndex")
+                    if p_idx is None:
+                        p_idx = u_meta.get("prompt_index")
+                else:
+                    p_idx = None
+                if not (isinstance(p_idx, int) and not isinstance(p_idx, bool)):
+                    p_idx = None
+                if p_idx is not None:
+                    seen_marker = True
+                is_text = (
+                    isinstance(content, dict)
+                    and content.get("type") == "text"
+                    and isinstance(content.get("text"), str)
+                )
+                host_turn = isinstance(u_meta, dict) and (
+                    u_meta.get("hostTurn") is True
+                    or u_meta.get("host_turn") is True
+                )
+                # Grok keeps the typed text in content._meta.displayText when
+                # the wire text is an expanded prompt or a model-facing envelope.
+                display_text = (
+                    c_meta.get("displayText") if isinstance(c_meta, dict) else None
+                )
+                if isinstance(display_text, str):
+                    display_text = display_text.strip() or None
+                else:
+                    display_text = None
+                if isinstance(u_meta, dict) and u_meta.get("interjection") is True:
+                    if not is_text:
+                        continue
+                    # A mid-turn interjection is its own user item.
+                    flush()
+                    open_role = "user"
+                    open_chunks = []
+                    open_display_text = display_text
+                    if display_text is None:
+                        open_chunks = [_extract_grok_user_query(content["text"])]
+                    open_prompt_index = last_prompt_index
+                    open_prompt_marked = False
+                    open_is_interjection = True
+                    continue
+                hidden = (
+                    isinstance(u_meta, dict)
+                    and u_meta.get("hideFromScrollback") is True
+                )
+                user_text = display_text
+                if user_text is None and is_text:
+                    user_text = content["text"]
+                bash_command = isinstance(c_meta, dict) and bool(
+                    c_meta.get("bash_command")
+                )
+                whole_prompt_skip = bash_command or host_turn or hidden or not is_text
+                skipped = whole_prompt_skip or not user_text
+                if not is_text or skipped:
+                    # Skipped prompts still consume a prompt_index: advance it so
+                    # a reply after them is attributed to their index, not the
+                    # previous prompt's.
+                    if p_idx is not None:
+                        if open_role == "user" and open_prompt_index != p_idx:
+                            flush()
+                        if open_role != "user":
+                            last_prompt_index = p_idx
+                    elif not seen_marker and whole_prompt_skip:
+                        # Legacy streams carry no promptIndex; a whole-prompt
+                        # skip (attachment, bash command, host turn, hidden)
+                        # still occupies the next synthetic index. An empty
+                        # text chunk is not a prompt of its own.
+                        if open_role == "user":
+                            flush()
+                        if open_role != "user":
+                            last_prompt_index = legacy_index
+                        legacy_index += 1
+                    continue
+                if open_role == "user" and (
+                    open_is_interjection
+                    or (p_idx is not None) != open_prompt_marked
+                    or (
+                        p_idx is not None
+                        and open_prompt_marked
+                        and p_idx != open_prompt_index
+                    )
+                ):
+                    flush()
+                if open_role != "user":
+                    open_role = "user"
+                    open_chunks = []
+                    open_display_text = None
+                    open_prompt_marked = p_idx is not None
+                    open_is_interjection = False
+                    if p_idx is None and not seen_marker:
+                        open_prompt_index = legacy_index
+                        legacy_index += 1
+                    else:
+                        open_prompt_index = p_idx
+                if display_text is not None:
+                    # displayText is the typed prompt for the whole prompt,
+                    # not a per-delta text; keep it once across chunks.
+                    if open_display_text is None:
+                        open_display_text = display_text
+                else:
+                    open_chunks.append(user_text)
+                continue
+            if tag == "agent_message_chunk":
+                if open_role == "user":
+                    flush()
+                u_meta = update.get("_meta")
+                if isinstance(u_meta, dict) and (
+                    u_meta.get("hostTurn") is True
+                    or u_meta.get("host_turn") is True
+                ):
+                    flush()
+                    continue
+                content = update.get("content")
+                if (
+                    isinstance(content, dict)
+                    and content.get("type") == "text"
+                    and isinstance(content.get("text"), str)
+                ):
+                    if open_role != "assistant":
+                        open_role = "assistant"
+                        open_chunks = []
+                        open_prompt_index = last_prompt_index
+                    open_chunks.append(content["text"])
+                continue
+            if tag == "agent_thought_chunk":
+                continue
+            flush()
+            continue
+
+        # ── Grok Build CLI chat_history.jsonl (ConversationItem) ──────────────
+        rtype = rec.get("type")
+        if isinstance(rtype, str):
+            flush()
+            if rtype == "user":
+                reason = rec.get("synthetic_reason")
+                if reason is None or (isinstance(reason, str) and reason in _GROK_HUMAN_REASONS):
+                    # chat_history stores the model-facing prompt (wrapped query,
+                    # skill blocks, reminders, session prefix); keep the typed
+                    # query only and drop synthetic session-internal turns.
+                    text = _clean_grok_user_text(
+                        _text_from_parts(rec.get("content"))
+                    )
+                    if text:
+                        turns.append({"role": "user", "content": text})
+                        turn_indices.append(None)
+            elif rtype == "assistant":
+                text = _text_from_parts(rec.get("content"))
+                if text:
+                    turns.append({"role": "assistant", "content": text})
+                    turn_indices.append(None)
+            continue
+
+        # ── Grok Build CLI legacy chat_history.jsonl (ChatRequestMessage) ────
+        if "message" not in rec and "role" in rec and "content" in rec:
+            flush()
+            role = rec.get("role")
+            if role in _KEEP_ROLES:
+                text = _text_from_parts(rec.get("content"))
+                if role == "user":
+                    text = _clean_grok_user_text(text)
+                if text:
+                    turns.append({"role": role, "content": text})
+                    turn_indices.append(None)
+            continue
+
+        # ── Cursor desktop agent transcript ───────────────────────────────────
+        flush()
+        role, content = _role_content(rec, "cursor")
+        if role not in _KEEP_ROLES:
+            continue
+        text = _text_from_parts(content)
+        if not text:
+            continue
+        turns.append({"role": role, "content": text})
+        turn_indices.append(None)
+
+    flush()
+    return turns
+
+
+def parse_cursor(path: str | Path) -> list[dict]:
+    """Parse a Cursor desktop or Grok Build CLI transcript JSONL into turns.
+
+    #3819: Cursor's agent transcripts use ``{"role": …, "message": {"content":
+    [parts]}}`` (with ``metadata`` and ``turn_ended`` markers interleaved).
+    Grok Build CLI shares the ``cursor`` hook seam and persists either
+    ``updates.jsonl`` (ACP ``session/update`` stream) or ``chat_history.jsonl``
+    (``ConversationItem`` records)."""
+    return _parse_cursor_and_grok_build(Path(path))
 
 
 # Hermes `state.db` selector separator: ``<state.db>::<session-id>``.

@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
-# tortoise-hook-version: 11
-# Tortoise memory injection + install probe for Cursor — sessionStart hook (#2122, #16781).
+# tortoise-hook-version: 12
+# Tortoise memory injection (Cursor) + install probe for Cursor & Grok Build CLI — sessionStart hook (#2122, #16781).
+#
+# Grok Build CLI's SessionStart is an observe-only gate that discards stdout,
+# so the `additional_context` digest below is injected by Cursor only; under
+# Grok this hook forwards the session id for the install probe.
+# NOTE: Grok's Cursor-compat reader expects matcher-group hooks while Tortoise
+# installs Cursor's flat hooks.json entries, so Grok users need a Grok-native
+# registration (#17287) for this script to be invoked.
 #
 # The `tortoise-hook-version` marker above is the install-contract generation
 # for this hook (see tortoise/hook_install.py): column-0, one per file, bumped
@@ -302,6 +309,7 @@ print(platform.python_version())' 2>/dev/null || true)"
 # ── Read session_id from stdin (#15948) ─────────────────────────────────
 # Cursor hands the sessionStart payload on stdin:
 #   {"session_id": "...", "is_background_agent": bool, "composer_mode": "..."}
+# Grok Build CLI sends the camelCase equivalent (``sessionId``).
 # Guarded on stdin NOT being a terminal so manual runs cannot hang on `cat`.
 STDIN_JSON=""
 if [ ! -t 0 ]; then
@@ -317,7 +325,7 @@ sys.path[:] = [p for p in sys.path if p not in ("", ".")]
 import json
 try:
     d = json.load(sys.stdin)
-    sid = d.get("session_id") if isinstance(d, dict) else ""
+    sid = (d.get("session_id") or d.get("sessionId")) if isinstance(d, dict) else ""
     if isinstance(sid, str):
         sid = sid.replace("\r", "").replace("\n", "").replace("\x00", "").strip()[:256]
     else:
