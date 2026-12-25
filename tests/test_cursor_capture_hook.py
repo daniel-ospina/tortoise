@@ -5472,6 +5472,37 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
     assert hook_install.upgrade_install(r_whl, "cursor", home=h_whl).refused is not None
     assert not remove_capture("cursor", home=h_whl, include_inject=True).ok
 
+    # A symlinked candidate root holding a wrong-case companion must refuse
+    # rather than treat the registration as absent and delete its scripts.
+    import shutil
+    h_wsr = tmp_path / "wc-symlink-root"
+    h_wsr.mkdir()
+    monkeypatch.setenv("HOME", str(h_wsr))
+    assert install_capture("cursor", home=h_wsr).ok
+    r_wsr = h_wsr / ".cursor"
+    real_grok = tmp_path / "dotfiles-grok"
+    (real_grok / "hooks").mkdir(parents=True)
+    end_wsr = str(r_wsr / "hooks" / "tortoise-session-end.sh")
+    gp_wsr = real_grok / "hooks" / "TORTOISE.JSON"
+    gp_wsr.write_text(json.dumps({"hooks": {
+        "SessionEnd": [{"hooks": [{"type": "command", "command": end_wsr}]}],
+    }}), encoding="utf-8")
+    shutil.rmtree(h_wsr / ".grok")
+    (h_wsr / ".grok").symlink_to(real_grok)
+    assert not remove_capture("cursor", home=h_wsr, include_inject=True).ok
+    assert (r_wsr / "hooks" / "tortoise-session-end.sh").is_file()
+    assert gp_wsr.is_file()
+
+    # A wrong-case non-regular leaf is a blocking finding (false-PASS guard).
+    h_wdir = tmp_path / "wc-dir-leaf"
+    (h_wdir / ".grok" / "hooks" / "TORTOISE.JSON").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(h_wdir))
+    wd_findings = hook_install.detect_install(
+        h_wdir / ".cursor", "cursor", home=h_wdir)
+    assert any(
+        f.kind == "not-a-regular-file" and f.blocking for f in wd_findings
+    ), wd_findings
+
     # 2. P2 discoverable sibling hard-link alias (backup.json) refuses across
     #    all four ops; non-discoverable temp names stay repairable.
     h_hl = tmp_path / "hl-sibling"

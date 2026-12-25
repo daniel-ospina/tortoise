@@ -6379,7 +6379,7 @@ def _companion_settings_findings(
             kind, detail = leaf
             findings.append(Finding(
                 kind, detail,
-                blocking=(kind == "symlinked-settings"),
+                blocking=True,
                 source="companion",
             ))
             return findings

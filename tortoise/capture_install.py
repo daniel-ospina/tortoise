@@ -5174,15 +5174,25 @@ def _remove_layout_seam(harness: str, root: Path, *,
                     # (e.g. a dotfiles-managed ~/.grok while the install lives under
                     # another $GROK_HOME) has nothing to clean — only refuse when a
                     # registration could be left behind pointing at deleted scripts.
+                    symlink_entry_name = comp_path.name
                     try:
                         os.lstat(comp_path)
                     except OSError as e:
-                        if e.errno in (errno.ENOENT, errno.ENOTDIR):
+                        if e.errno not in (errno.ENOENT, errno.ENOTDIR):
+                            return InstallResult(harness, error=(
+                                f"Refusing: cannot inspect {comp_path} "
+                                f"({e.__class__.__name__}: {e}) — refusing to touch it so "
+                                "no registration is left pointing at a deleted script."))
+                        disc_state, disc_detail = hook_install._companion_dir_discoverability(
+                            comp_path, file_present=False,
+                        )
+                        if disc_state == "unreadable":
+                            return InstallResult(harness, error=(
+                                f"Refusing: {disc_detail} — refusing to touch it so no "
+                                "registration is left pointing at a deleted script."))
+                        if disc_state != "wrong_case":
                             continue
-                        return InstallResult(harness, error=(
-                            f"Refusing: cannot inspect {comp_path} "
-                            f"({e.__class__.__name__}: {e}) — refusing to touch it so "
-                            "no registration is left pointing at a deleted script."))
+                        symlink_entry_name = str(disc_detail)
                     try:
                         linked_parent_st = os.stat(comp_path.parent)
                     except OSError:
@@ -5190,7 +5200,7 @@ def _remove_layout_seam(harness: str, root: Path, *,
                     if linked_parent_st is not None:
                         linked_key = (
                             linked_parent_st.st_dev, linked_parent_st.st_ino,
-                            comp_path.name,
+                            symlink_entry_name,
                         )
                         if linked_key in seen_comp_entries:
                             # Same companion file a canonical root already covers.
