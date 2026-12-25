@@ -1282,3 +1282,27 @@ test("#17320 store-sync from a read-only project still ships other projects' ses
   assert.equal(seen[0].body.session_id, "sid-foreign");
   assert.equal(seen[0].headers["X-Tortoise-Write-Graph"], undefined);
 });
+
+test("#17320 store-sync dry run reports read-only project files as skipped", async () => {
+  const roRepo = tmp("routing-ro-dry-");
+  writeFileSync(join(roRepo, ".tortoise.json"), JSON.stringify({ org: "orgA", write_graph: null }));
+  const root = tmp("sessions-ro-dry-");
+  sessionFixture(root, "s.jsonl", [
+    HEADER("sid-ro-dry", roRepo),
+    entry("a", null, "user", "hello"),
+  ]);
+  let calls = 0;
+  const noFetch = async () => { calls += 1; return { ok: true, status: 200, json: async () => ({}) }; };
+  const receipt = await runStoreSync({
+    sessionDir: root,
+    cursorDir: tmp("cursor-ro-dry-"),
+    fetchImpl: noFetch,
+    dryRun: true,
+    ...FAST,
+    cwd: roRepo,
+  });
+  assert.equal(receipt.shipped, 0);
+  assert.equal(calls, 0);
+  assert.equal(receipt.files.find((f) => f.sessionId === "sid-ro-dry")?.reason,
+    "read_only_project");
+});

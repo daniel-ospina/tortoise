@@ -751,7 +751,7 @@ export async function runStoreSync(options: SyncOptions): Promise<RunReceipt> {
     const headerEntry = scan.entries[scan.headerIndex] as Record<string, unknown> | undefined;
     const headerCwd = typeof headerEntry?.cwd === "string" ? headerEntry.cwd : undefined;
     const fileRouting = headerCwd ? loadProjectRouting(headerCwd) : undefined;
-    if (!dryRun && fileRouting?.readOnly) {
+    if (fileRouting?.readOnly) {
       receipt.skipped += 1;
       receipt.files.push({
         path,

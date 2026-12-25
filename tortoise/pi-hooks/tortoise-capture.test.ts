@@ -12003,7 +12003,8 @@ test("#17320 extension skips capture cleanly when .tortoise.json write_graph is 
     });
     await run.handlers.session_start(undefined, mockCtx({ entries: [] }) as never);
     await settle();
-    assert.equal(sweeps, 0, "a read-only project must not spawn a store-sync sweep");
+    assert.equal(sweeps, 1,
+      "a read-only project still sweeps the global session log (per-file routing)");
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }

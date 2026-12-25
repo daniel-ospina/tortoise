@@ -11184,7 +11184,7 @@ def _cmd_session(args) -> int:
         # captures are being refused — a health check that refused to run there
         # would hide the state it exists to show.
         return _cmd_session_health()
-    if args.session_cmd == "capture":
+    if args.session_cmd in ("capture", "verify"):
         _routing = _project_routing_for_capture()
         if _routing is not None and getattr(_routing, "read_only", False):
             print(_capture_skip_message(_routing), file=sys.stderr)

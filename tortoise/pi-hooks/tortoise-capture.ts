@@ -10312,7 +10312,9 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
       // `excludeSessionId` is load-bearing for the same reason the spool drain
       // excludes the live session: filing THIS session now would make the
       // server skip extraction for every turn after this point.
-      if (!cfg.readOnly) sweepStoreSync(current || undefined);
+      // Even a read-only project sweeps: the Pi session log is global and
+      // store-sync routes each file by its own header cwd.
+      sweepStoreSync(current || undefined);
     });
   });
 

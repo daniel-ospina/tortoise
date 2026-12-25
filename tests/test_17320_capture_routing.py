@@ -857,14 +857,20 @@ def test_store_sync_skips_cleanly_on_write_graph_null(tmp_path, monkeypatch):
     (repo / ".tortoise.json").write_text(
         json.dumps({"org": ORG_A, "write_graph": None}), encoding="utf-8")
     monkeypatch.chdir(repo)
-    monkeypatch.setattr(
-        store_sync, "run_worker",
-        lambda **kw: (_ for _ in ()).throw(AssertionError("worker ran")))
+    worker_calls = []
+
+    def fake_worker(**kw):
+        worker_calls.append(kw)
+        return {"ok": True, "errors": [], "files": [], "shipped": 0,
+                "skipped": 0}
+
+    monkeypatch.setattr(store_sync, "run_worker", fake_worker)
     receipt = store_sync.run_sweep(
         spool=True, api_key="k", api_url="https://api.example.test",
         node="/nonexistent/node")
     assert receipt["ok"] is True
     assert receipt["spool"]["status"] == "skipped"
+    assert len(worker_calls) == 1, "the per-file routed log half still runs"
 
 
 def test_session_verify_detail_receipt_and_cleanup_send_project_headers(
@@ -1591,3 +1597,18 @@ def test_org_upgrade_preserves_frozen_graph(tmp_path):
         credential_fingerprint=fp))
     assert refused["written"] is False
     assert any(d["reason"] == "destination_mismatch" for d in refused["discards"])
+
+def test_cli_session_verify_skips_readonly_before_credential_gate(
+        tmp_path, monkeypatch, capsys):
+    import tortoise.__main__ as cli
+
+    repo = tmp_path / "ro-verify-cli"
+    repo.mkdir()
+    (repo / ".tortoise.json").write_text(
+        json.dumps({"org": ORG_A, "write_graph": None}), encoding="utf-8")
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(
+        cli, "_resolve_transmit_config",
+        lambda: (_ for _ in ()).throw(AssertionError("credential gate reached")))
+    assert cli.main(["session", "verify", "--harness", "claude"]) == 0
+    assert "capture skipped" in capsys.readouterr().err

@@ -279,11 +279,14 @@ def run_sweep(
         _routing = load_project_routing(Path.cwd())
     except Exception:
         _routing = None
-    if _routing is not None and getattr(_routing, "read_only", False):
-        receipt["spool"] = {"status": "skipped", "detail": "write_graph is null (read-only project)"}
-        receipt["session_events"] = {"status": "skipped", "detail": "write_graph is null (read-only project)"}
-        receipt["log"] = {"ok": True, "status": "skipped", "detail": "write_graph is null (read-only project)", "files": [], "shipped": 0, "skipped": 0}
-        return receipt
+    _routing_read_only = (
+        _routing is not None and getattr(_routing, "read_only", False))
+    if _routing_read_only:
+        # The spool and session-events are destination-less; the Pi session log
+        # is global and routed per file, so its writable-project sessions still
+        # sweep from a read-only checkout.
+        receipt["spool"] = {"status": "skipped",
+                            "detail": "write_graph is null (read-only project)"}
     # `--file` names ONE session file for the LOG half; for the spool half the
     # equivalent is that session's spool entry. Both filters are forwarded so
     # neither flag is silently half-applied (#3515 review: `--exclude-session-id`
@@ -292,7 +295,9 @@ def run_sweep(
     only_session_id: str | None = None
     if files and len(files) == 1:
         only_session_id = _session_id_from_filename(files[0])
-    if spool and dry_run:
+    if spool and _routing_read_only:
+        pass
+    elif spool and dry_run:
         # No transport, no consent read, no spool mutation: a plan-only run must
         # leave the spool byte-identical (`flush_spool` POSTs each entry and then
         # stamps the entry's outcome, so merely "filing nothing on success" is
