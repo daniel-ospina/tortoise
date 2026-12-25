@@ -185,7 +185,7 @@ _GOAL_CASCADE_KINDS = frozenset({
     "valueproposition", "target",
 })
 _RELATED_WORK_KINDS = frozenset({
-    "pullrequest", "issue", "workitem", "feature", "component", "plan", "epic", "project",
+    "pullrequest", "issue", "workitem", "feature", "component", "capability", "plan", "epic", "project",
 })
 
 #: Dense vector similarity floor that can satisfy query relevance even when
@@ -962,6 +962,63 @@ def _fetch_ontology_links(
             or ()
         )
 
+    def _run_labeled_hop1_coherence(label: str, key: str, ids: list[str]) -> list:
+        # #17363: PR #17088 moved `serves` and pack `coherence` verbs onto
+        # `:Point {is_operator: true, op_type: 'coherence'}` wired via `:INPUT` / `:IMPL`.
+        # Enforce the star-topology invariant (`idx=0` <-> `idx>0` for one-way ops;
+        # full clique only when `direction = '<->'`) and status/visibility exclusions
+        # on both the operator and the neighbor while keeping the labeled anchor index.
+        q = (
+            "UNWIND $ids AS aid "
+            f"MATCH (a:{label} {{{key}: aid}}) "
+            "WITH aid, a "
+            "MATCH (a)-[ra:INPUT]->(op:Point)-[rn:IMPL]->(n) "
+            "WHERE op.is_operator = true "
+            "AND op.op_type = 'coherence' "
+            "AND (op.status IS NULL OR NOT op.status IN $excl) "
+            "AND (op.isClosed IS NULL OR op.isClosed = false) "
+            "AND (op.outdated IS NULL OR op.outdated = false) "
+            "AND coalesce(op.direction, '->') <> '-' "
+            "AND (n.status IS NULL OR NOT n.status IN $excl) "
+            "AND (n.isClosed IS NULL OR n.isClosed = false) "
+            "AND (n.outdated IS NULL OR n.outdated = false) "
+            "AND (n.is_operator IS NULL OR n.is_operator = false) "
+            "AND n <> a "
+            "AND ( "
+            "    coalesce(op.direction, '->') = '<->' "
+            "    OR ra.idx IS NULL OR rn.idx IS NULL "
+            "    OR (ra.idx = 0 AND rn.idx > 0) "
+            "    OR (ra.idx > 0 AND rn.idx = 0) "
+            ") "
+            "WITH aid, "
+            "     CASE "
+            "       WHEN op.label IS NOT NULL AND op.label <> '' THEN op.label "
+            "       WHEN op.semantics IS NOT NULL AND op.semantics <> '' THEN op.semantics "
+            "       ELSE 'coherence' "
+            "     END AS edge, "
+            "     CASE "
+            "       WHEN coalesce(op.direction, '->') = '<-' AND ra.idx = 0 AND rn.idx > 0 THEN 'incoming' "
+            "       WHEN coalesce(op.direction, '->') = '<-' AND ra.idx > 0 AND rn.idx = 0 THEN 'outgoing' "
+            "       WHEN ra.idx > 0 AND rn.idx = 0 AND coalesce(op.direction, '->') <> '<->' THEN 'incoming' "
+            "       ELSE 'outgoing' "
+            "     END AS dir, "
+            "     labels(n)[0] AS lbl, "
+            "     coalesce(n.id, n.eventId) AS nid, "
+            "     coalesce(n.objectKind, n.eventKind, n.pointKind, '') AS nkind, "
+            "     coalesce(n.name, n.subject, n.content, '') AS text, "
+            "     op.id AS op_id "
+            "WHERE nid IS NOT NULL AND NOT nid IN $all_ids AND text <> '' "
+            "RETURN aid, edge, dir, lbl, nid, nkind, left(text, 140), op_id "
+            "LIMIT 48"
+        )
+        return list(
+            query_fn(
+                q,
+                params={"ids": ids, "all_ids": anchor_ids, "excl": excl},
+            ).result_set
+            or ()
+        )
+
     queries: list[tuple[str, str, list[str]]] = []
     for lbl, ids in by_label.items():
         dedup = list(dict.fromkeys(ids))
@@ -969,34 +1026,49 @@ def _fetch_ontology_links(
         if lbl == "Event":
             queries.append(("Event", "eventId", dedup))
 
+    hop1_tasks = [
+        (fn, lbl, key, ids)
+        for lbl, key, ids in queries
+        for fn in (_run_labeled_hop1, _run_labeled_hop1_coherence)
+    ]
+
+    def _run_hop1_task(fn, lbl: str, key: str, ids: list[str]) -> list:
+        try:
+            return fn(lbl, key, ids)
+        except Exception as e:  # noqa: BLE001, RUF100 — fail-open per leg
+            logger.debug("volunteer 1-hop ontology leg (%s %s.%s) skipped: %s", fn.__name__, lbl, key, e)
+            return []
+
     rows: list = []
-    try:
-        if len(queries) > 1 and getattr(proj, "_is_embedded", True) is False:
-            with ThreadPoolExecutor(max_workers=min(4, len(queries))) as _pool:
-                futs = [
-                    _pool.submit(
-                        contextvars.copy_context().run, _run_labeled_hop1, lbl, key, ids
-                    )
-                    for lbl, key, ids in queries
-                ]
-                for fut in futs:
-                    rows.extend(fut.result())
-        else:
-            for lbl, key, ids in queries:
-                rows.extend(_run_labeled_hop1(lbl, key, ids))
-    except Exception as e:  # noqa: BLE001, RUF100 — fail-open expansion
-        logger.debug("volunteer 1-hop ontology expansion skipped: %s", e)
-        return {}
+    if len(hop1_tasks) > 1 and getattr(proj, "_is_embedded", True) is False:
+        with ThreadPoolExecutor(max_workers=min(6, len(hop1_tasks))) as _pool:
+            futs = [
+                _pool.submit(
+                    contextvars.copy_context().run, _run_hop1_task, fn, lbl, key, ids
+                )
+                for fn, lbl, key, ids in hop1_tasks
+            ]
+            for fut in futs:
+                rows.extend(fut.result())
+    else:
+        for fn, lbl, key, ids in hop1_tasks:
+            rows.extend(_run_hop1_task(fn, lbl, key, ids))
 
     per_anchor: dict[str, dict[str, tuple[int, str, dict]]] = {}
+    coherence_mids_by_anchor: dict[str, set[str]] = {}
     for row in rows or ():
         if not row or len(row) < 7:
             continue
         aid, edge, direction, lbl, nid, raw_kind, text = row[:7]
+        op_id = row[7] if len(row) >= 8 else None
+        via_coherence = len(row) >= 8
         if not aid or not nid or nid in anchor_set:
             continue
-        if visible_ids is not None and not is_id_visible(nid, visible_ids):
-            continue
+        if visible_ids is not None:
+            if not is_id_visible(nid, visible_ids):
+                continue
+            if op_id and not is_id_visible(op_id, visible_ids):
+                continue
         if _is_mitigation_point(text):
             continue
         lk = _kind_local_name(raw_kind).lower()
@@ -1012,7 +1084,11 @@ def _fetch_ontology_links(
         if lk in ("goal", "objective", "valueproposition"):
             bucket = -1
             role = "goal"
-        elif lk in _GOAL_CASCADE_KINDS and (edge in ("serves", "realises", "dependsOn", "hasPart") or lbl_low == "object"):
+        elif lk in _GOAL_CASCADE_KINDS and (
+            via_coherence
+            or edge in ("serves", "realises", "dependsOn", "hasPart")
+            or lbl_low == "object"
+        ):
             bucket = 0
             role = lk or "rule"
         elif lk in ("pullrequest", "issue", "workitem"):
@@ -1029,6 +1105,8 @@ def _fetch_ontology_links(
             role = "built" if lk in ("feature", "component") else lk
         else:
             continue
+        if via_coherence and lbl_low == "object":
+            coherence_mids_by_anchor.setdefault(aid, set()).add(nid)
         entry = {
             "id": nid,
             "entity_type": lbl_low,
@@ -1049,19 +1127,38 @@ def _fetch_ontology_links(
     out: dict[str, list[dict]] = {}
     # Check if any anchor has intermediate strategy/rule/feature links without a
     # direct top-level goal (`goal`/`objective`/`valueproposition`): climb ONE
-    # extra bounded hop (`serves`/`realises`/`hasPart`) so leaf tasks surface
-    # their higher-level company goal cascade cleanly.
+    # extra bounded hop (`serves`/`realises`/`hasPart` bare edges and `coherence`
+    # operators) so leaf tasks surface their higher-level company goal cascade cleanly.
+    # Never bounce through an incoming `serves`/`realises` child (e.g.
+    # `goal <--serves-- feature --serves--> sibling_goal`), and skip anchors that
+    # are already top-level goals.
+    goal_anchor_ids = {
+        c["id"] for c in selected
+        if c.get("id")
+        and _kind_local_name(c.get("kind") or "").lower()
+        in ("goal", "objective", "valueproposition")
+    }
     anchors_needing_goal: dict[str, list[str]] = {}
     for aid, slot in per_anchor.items():
+        if aid in goal_anchor_ids:
+            continue
         has_direct_goal = any(
             ent["kind"] in ("goal", "objective", "valueproposition")
             for _b, _nid, ent in slot.values()
         )
         if not has_direct_goal:
+            coh_mids = coherence_mids_by_anchor.get(aid, ())
             mid_ids = [
                 nid for _b, nid, ent in slot.values()
                 if ent["entity_type"] == "object"
-                and ent["edge"] in ("serves", "realises", "hasPart", "dependsOn", "aboutObject")
+                and not (
+                    ent["direction"] == "incoming"
+                    and ent["edge"] in ("serves", "realises")
+                )
+                and (
+                    ent["edge"] in ("serves", "realises", "hasPart", "dependsOn", "aboutObject")
+                    or nid in coh_mids
+                )
             ][:4]
             if mid_ids:
                 anchors_needing_goal[aid] = mid_ids
@@ -1072,53 +1169,125 @@ def _fetch_ontology_links(
         for aid, ms in anchors_needing_goal.items():
             for m in ms:
                 mid_to_anchors.setdefault(m, []).append(aid)
-        q2 = (
-            "UNWIND $mids AS mid "
-            "MATCH (m:Object {id: mid}) "
-            "WITH mid, m "
-            "MATCH (m)-[r:serves|realises|hasPart]->(g:Object) "
-            "WHERE (g.status IS NULL OR NOT g.status IN $excl) "
-            "AND (g.isClosed IS NULL OR g.isClosed = false) "
-            "AND (g.outdated IS NULL OR g.outdated = false) "
-            "AND g.id IS NOT NULL AND NOT g.id IN $anchors "
-            "RETURN mid, type(r), g.id, coalesce(g.objectKind, ''), left(coalesce(g.name, ''), 140) "
-            "LIMIT 24"
-        )
-        try:
-            grows = query_fn(
-                q2,
-                params={"mids": all_mids, "excl": excl, "anchors": anchor_ids},
-            ).result_set
-            for grow in grows or ():
-                if not grow or len(grow) < 5:
+
+        def _run_hop2_bare() -> list:
+            q2 = (
+                "UNWIND $mids AS mid "
+                "MATCH (m:Object {id: mid}) "
+                "WITH mid, m "
+                "MATCH (m)-[r:serves|realises|hasPart]->(g:Object) "
+                "WHERE (g.status IS NULL OR NOT g.status IN $excl) "
+                "AND (g.isClosed IS NULL OR g.isClosed = false) "
+                "AND (g.outdated IS NULL OR g.outdated = false) "
+                "AND g.id IS NOT NULL AND NOT g.id IN $anchors "
+                "RETURN mid, type(r), 'outgoing', g.id, coalesce(g.objectKind, ''), left(coalesce(g.name, ''), 140), NULL "
+                "LIMIT 24"
+            )
+            try:
+                return list(
+                    query_fn(
+                        q2,
+                        params={"mids": all_mids, "excl": excl, "anchors": anchor_ids},
+                    ).result_set
+                    or ()
+                )
+            except Exception as e:  # noqa: BLE001, RUF100 — fail-open hop-2 climb
+                logger.debug("volunteer 2-hop bare goal climb skipped: %s", e)
+                return []
+
+        def _run_hop2_coherence() -> list:
+            q2_coh = (
+                "UNWIND $mids AS mid "
+                "MATCH (m:Object {id: mid}) "
+                "WITH mid, m "
+                "MATCH (m)-[rm:INPUT]->(op:Point)-[rg:IMPL]->(g:Object) "
+                "WHERE op.is_operator = true "
+                "AND op.op_type = 'coherence' "
+                "AND (op.status IS NULL OR NOT op.status IN $excl) "
+                "AND (op.isClosed IS NULL OR op.isClosed = false) "
+                "AND (op.outdated IS NULL OR op.outdated = false) "
+                "AND coalesce(op.direction, '->') <> '-' "
+                "AND ( "
+                "    coalesce(op.direction, '->') = '<->' "
+                "    OR rm.idx IS NULL OR rg.idx IS NULL "
+                "    OR (rm.idx = 0 AND rg.idx > 0) "
+                "    OR (rm.idx > 0 AND rg.idx = 0) "
+                ") "
+                "AND (g.status IS NULL OR NOT g.status IN $excl) "
+                "AND (g.isClosed IS NULL OR g.isClosed = false) "
+                "AND (g.outdated IS NULL OR g.outdated = false) "
+                "AND g.id IS NOT NULL AND g <> m AND NOT g.id IN $anchors "
+                "WITH mid, "
+                "     CASE "
+                "       WHEN op.label IS NOT NULL AND op.label <> '' THEN op.label "
+                "       WHEN op.semantics IS NOT NULL AND op.semantics <> '' THEN op.semantics "
+                "       ELSE 'coherence' "
+                "     END AS gedge, "
+                "     CASE "
+                "       WHEN coalesce(op.direction, '->') = '<-' AND rm.idx = 0 AND rg.idx > 0 THEN 'incoming' "
+                "       WHEN coalesce(op.direction, '->') = '<-' AND rm.idx > 0 AND rg.idx = 0 THEN 'outgoing' "
+                "       WHEN rm.idx > 0 AND rg.idx = 0 AND coalesce(op.direction, '->') <> '<->' THEN 'incoming' "
+                "       ELSE 'outgoing' "
+                "     END AS gdir, "
+                "     g, op.id AS op_id "
+                "RETURN mid, gedge, gdir, g.id, coalesce(g.objectKind, ''), left(coalesce(g.name, ''), 140), op_id "
+                "LIMIT 24"
+            )
+            try:
+                return list(
+                    query_fn(
+                        q2_coh,
+                        params={"mids": all_mids, "excl": excl, "anchors": anchor_ids},
+                    ).result_set
+                    or ()
+                )
+            except Exception as e:  # noqa: BLE001, RUF100 — fail-open hop-2 climb
+                logger.debug("volunteer 2-hop coherence goal climb skipped: %s", e)
+                return []
+
+        grows: list = []
+        if getattr(proj, "_is_embedded", True) is False:
+            with ThreadPoolExecutor(max_workers=2) as _pool:
+                f_bare = _pool.submit(contextvars.copy_context().run, _run_hop2_bare)
+                f_coh = _pool.submit(contextvars.copy_context().run, _run_hop2_coherence)
+                grows.extend(f_bare.result())
+                grows.extend(f_coh.result())
+        else:
+            grows.extend(_run_hop2_bare())
+            grows.extend(_run_hop2_coherence())
+
+        for grow in grows or ():
+            if not grow or len(grow) < 6:
+                continue
+            mid, gedge, gdir, gid, graw_kind, gtext = grow[:6]
+            gop_id = grow[6] if len(grow) >= 7 else None
+            if not gid or not gtext or gid in anchor_set:
+                continue
+            if visible_ids is not None:
+                if not is_id_visible(gid, visible_ids):
                     continue
-                mid, gedge, gid, graw_kind, gtext = grow[:5]
-                if not gid or not gtext or gid in anchor_set:
+                if gop_id and not is_id_visible(gop_id, visible_ids):
                     continue
-                if visible_ids is not None and not is_id_visible(gid, visible_ids):
+            glk = _kind_local_name(graw_kind).lower()
+            if glk not in ("goal", "objective", "valueproposition"):
+                continue
+            for aid in mid_to_anchors.get(mid, ()):
+                slot = per_anchor.setdefault(aid, {})
+                if gid in slot:
                     continue
-                glk = _kind_local_name(graw_kind).lower()
-                if glk not in ("goal", "objective", "valueproposition"):
-                    continue
-                for aid in mid_to_anchors.get(mid, ()):
-                    slot = per_anchor.setdefault(aid, {})
-                    if gid in slot:
-                        continue
-                    slot[gid] = (
-                        -1,
-                        gid,
-                        {
-                            "id": gid,
-                            "entity_type": "object",
-                            "edge": gedge,
-                            "direction": "outgoing",
-                            "role": "goal",
-                            "kind": glk,
-                            "text": gtext,
-                        },
-                    )
-        except Exception as e:  # noqa: BLE001, RUF100 — fail-open hop-2 climb
-            logger.debug("volunteer 2-hop goal climb skipped: %s", e)
+                slot[gid] = (
+                    -1,
+                    gid,
+                    {
+                        "id": gid,
+                        "entity_type": "object",
+                        "edge": gedge,
+                        "direction": gdir or "outgoing",
+                        "role": "goal",
+                        "kind": glk,
+                        "text": gtext,
+                    },
+                )
 
     for aid, slot in per_anchor.items():
         items = sorted(
