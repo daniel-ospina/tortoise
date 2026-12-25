@@ -100,6 +100,10 @@ def _cmd_summary(args) -> int:
 def _cmd_judge(args) -> int:
     from tortoise import memory_feedback as mf
 
+    if args.allow_unfiltered_visibility:
+        from tortoise import ep_visibility
+
+        ep_visibility.set_ep_visibility_resolver(lambda context: None)
     conn = _open_record()
     try:
         report = mf.run_tier2_judge(
@@ -176,6 +180,10 @@ def main(argv: list[str] | None = None) -> int:
     p_judge.add_argument("--since-days", type=int, default=30)
     p_judge.add_argument("--max-sessions", type=int, default=50)
     p_judge.add_argument("--model")
+    p_judge.add_argument(
+        "--allow-unfiltered-visibility", action="store_true",
+        help="explicitly declare a single-tenant deployment with no EP "
+             "visibility policy (skip the hidden-node filter)")
     p_judge.set_defaults(func=_cmd_judge)
 
     p_purge = sub.add_parser("purge")

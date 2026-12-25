@@ -4,7 +4,7 @@ Implements the zero-human-burden implicit telemetry loop for automatic memory
 injection:
 
 * **Best-effort Tier-1 telemetry** — compact Postgres rows emitted off the
-  request path via ``monitoring.control_plane_worker("telemetry")``. Never
+  request path via ``monitoring.control_plane_worker("feedback")``. Never
   blocks or fails ``/v1/context``; stores only opaque IDs, closed enums and
   latency/degradation metrics (no transcript prose).
 * **Deterministic Tier-1 correlator** — 0 LLM tokens. Correlates injection
@@ -299,11 +299,13 @@ def surfaced_ids_from_volunteer(result: object) -> list[str]:
 # ── Telemetry schedule (off the request path) ───────────────────────────────
 
 def _submit_telemetry(fn: Callable[[], Any]):
-    """Submit best-effort work to the bounded telemetry pool; never raises."""
+    """Submit best-effort work to the dedicated feedback lane; never raises."""
     try:
         from tortoise.monitoring import control_plane_worker
 
-        fut = control_plane_worker("telemetry").submit(fn)
+        # Own lane: per-request feedback writes must never consume the
+        # telemetry lane that carries unrecoverable billing_notify work.
+        fut = control_plane_worker("feedback").submit(fn)
     except Exception:
         _logger.debug("memory feedback telemetry schedule failed", exc_info=True)
         return None
@@ -549,7 +551,11 @@ def _later_texts(turn_texts: Sequence[tuple[int | None, str, Any]],
         if user_positions:
             if turn_index < 1 or turn_index > len(user_positions):
                 return []
-            candidates = list(indexed[user_positions[turn_index - 1]:])
+            # The injection is served at the current user prompt (turn_index),
+            # so that prompt itself is not a follow-up turn; start at the next
+            # stored message (the assistant reply) to avoid scoring the query
+            # as grounding evidence for the entity it retrieved.
+            candidates = list(indexed[user_positions[turn_index - 1] + 1:])
         else:
             candidates = [
                 (idx, text, created)
@@ -1416,6 +1422,13 @@ def run_tier2_judge(
             onboarding_state=onboarding_state,
             control_plane=control_plane):
         return {"gated": True, "reason": "org_opt_out_or_unavailable"}
+    from tortoise.ep_visibility import get_ep_visibility_resolver
+
+    # Fail closed: with no visibility resolver registered we cannot prove
+    # which EP nodes are visible to the caller, so labels must not reach the
+    # external judge.
+    if get_ep_visibility_resolver() is None:
+        return {"gated": True, "reason": "visibility_unavailable"}
     from tortoise.record_projection import scope_connection
 
     cursor = scope_connection(conn, org_id)

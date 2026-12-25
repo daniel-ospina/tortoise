@@ -22,7 +22,7 @@ from tortoise import monitoring
 def _drain_telemetry_worker():
     yield
     with contextlib.suppress(Exception):
-        monitoring.control_plane_worker("telemetry").drain(timeout=3)
+        monitoring.control_plane_worker("feedback").drain(timeout=3)
 
 
 # ── DB-free unit tests ──────────────────────────────────────────────────────
@@ -159,9 +159,10 @@ def test_later_texts_anchors_or_fails_closed_for_turn_recall():
         narrative, 50, 3, surface="turn_recall") == []
     assert mf._later_texts(
         narrative, None, 3, surface="session_digest") == ["narrative line"]
-    # Unframed indexed turns count as user turns.
+    # Unframed indexed turns count as user turns; the current prompt itself
+    # is not a follow-up turn.
     assert mf._later_texts(turns, 2, 3, surface="turn_recall") == [
-        "middle turn", "new turn"]
+        "new turn"]
 
 
 def test_later_texts_maps_user_turn_index_over_mixed_transcript():
@@ -175,9 +176,9 @@ def test_later_texts_maps_user_turn_index_over_mixed_transcript():
         (5, "[assistant] a3", None),
     ]
     assert mf._later_texts(turns, 3, 3, surface="turn_recall") == [
-        "[user] u3", "[assistant] a3"]
+        "[assistant] a3"]
     assert mf._later_texts(turns, 2, 2, surface="turn_recall") == [
-        "[user] u2", "[assistant] a2"]
+        "[assistant] a2", "[user] u3"]
     assert mf._later_texts(turns, 99, 3, surface="turn_recall") == []
     # A framed non-user role (e.g. [system]) is not a user prompt.
     with_system = [
@@ -188,7 +189,19 @@ def test_later_texts_maps_user_turn_index_over_mixed_transcript():
         (4, "[assistant] a2", None),
     ]
     assert mf._later_texts(with_system, 2, 3, surface="turn_recall") == [
-        "[user] q2", "[assistant] a2"]
+        "[assistant] a2"]
+    # The user prompt that triggered the injection must never ground an entity.
+    query_turns = [
+        (0, "[user] tell me about Harborlight allocation", None),
+        (1, "[assistant] no idea", None),
+    ]
+    later = mf._later_texts(query_turns, 1, 3, surface="turn_recall")
+    assert later == ["[assistant] no idea"]
+    assert mf.deterministic_signals(
+        {"surfaced_ids": ["point/pt_common1234"], "degraded_reason": None},
+        later,
+        {"point/pt_common1234": ["Harborlight allocation"]},
+    ) == []
 
 
 def test_normalize_ref_keeps_typed_ref_within_db_bound():
@@ -507,7 +520,7 @@ def test_degraded_and_policy_disabled_context_paths_still_emit(monkeypatch):
     finally:
         _drop_client(ha)
     # Drain synchronously so the assertion sees the scheduled event.
-    monitoring.control_plane_worker("telemetry").drain(timeout=3)
+    monitoring.control_plane_worker("feedback").drain(timeout=3)
     assert len(captured) == 1
     tenant, event = captured[0]
     assert tenant == ("org_tele2", "graph_tele2")
@@ -529,7 +542,7 @@ def test_degraded_and_policy_disabled_context_paths_still_emit(monkeypatch):
         assert r.status_code == 200
     finally:
         _drop_client(ha)
-    monitoring.control_plane_worker("telemetry").drain(timeout=3)
+    monitoring.control_plane_worker("feedback").drain(timeout=3)
     assert len(captured) == 1
     assert captured[0][1]["surface"] == "session_digest"
     assert captured[0][1]["strategy"] == "session_digest"
@@ -549,7 +562,7 @@ def test_degraded_and_policy_disabled_context_paths_still_emit(monkeypatch):
         assert r.json()["policy_disabled"] is True
     finally:
         _drop_client(ha)
-    monitoring.control_plane_worker("telemetry").drain(timeout=3)
+    monitoring.control_plane_worker("feedback").drain(timeout=3)
     assert len(captured) == 1
     assert captured[0][1]["strategy"] == "policy_disabled"
     assert captured[0][1]["surfaced_ids"] == []
@@ -694,6 +707,43 @@ def _seed_tenant(conn, tag: str) -> tuple[str, str]:
     return org_id, graph_id
 
 
+def test_feedback_telemetry_uses_its_own_pool(monkeypatch):
+    real_worker = monitoring.control_plane_worker
+    # The lane must be distinct from the telemetry pool that carries the
+    # unrecoverable billing_notify work.
+    assert real_worker("feedback") is not real_worker("telemetry")
+    seen: list[str] = []
+
+    class _Pool:
+        def submit(self, fn):
+            fn()
+            return None
+
+    def _worker(pool="auth"):
+        seen.append(pool)
+        return _Pool()
+
+    monkeypatch.setattr(monitoring, "control_plane_worker", _worker)
+    ran: list[int] = []
+    mf._submit_telemetry(lambda: ran.append(1))
+    assert seen == ["feedback"] and ran == [1]
+
+
+def test_tier2_judge_fails_closed_without_a_visibility_resolver(monkeypatch):
+    from tortoise import ep_visibility
+
+    prev = ep_visibility.set_ep_visibility_resolver(None)
+    try:
+        out = mf.run_tier2_judge(
+            None, org_id="org_novis", graph_id="graph_novis",
+            onboarding_state={"session_recording": True,
+                              "capture_extract": True},
+            graph_recording=None)
+        assert out == {"gated": True, "reason": "visibility_unavailable"}
+    finally:
+        ep_visibility.set_ep_visibility_resolver(prev)
+
+
 def test_live_migration_cascade_and_180_day_ttl_purge(live_schema):
     admin = _record_admin()
     app = _app_conn()
@@ -806,9 +856,13 @@ def test_live_migration_cascade_and_180_day_ttl_purge(live_schema):
 
 
 def test_live_correlator_tool_signal_metrics_and_tier2_judge(live_schema):
+    from tortoise import ep_visibility
+
     admin = _record_admin()
     app = _app_conn()
     org_id, graph_id = _seed_tenant(admin, "corr")
+    prev_visibility = ep_visibility.set_ep_visibility_resolver(
+        lambda context: None)
     try:
         with app.cursor() as cur:
             cur.execute(
@@ -981,6 +1035,7 @@ def test_live_correlator_tool_signal_metrics_and_tier2_judge(live_schema):
         with admin.cursor() as cur:
             cur.execute("DELETE FROM public.graphs WHERE org_id=%s", (org_id,))
         admin.close()
+        ep_visibility.set_ep_visibility_resolver(prev_visibility)
 
 
 @pytest.mark.skipif(not HAS_RECORD_DB,

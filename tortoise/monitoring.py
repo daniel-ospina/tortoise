@@ -4901,6 +4901,13 @@ CONTROL_PLANE_METERING_WORKER_NAME = "tortoise-metering"
 CONTROL_PLANE_METERING_WORKERS = 2
 CONTROL_PLANE_METERING_BACKLOG = 128
 
+#: #17224: dedicated lane for best-effort memory-injection feedback writes.
+#: Kept out of ``telemetry`` because that lane carries the unrecoverable
+#: ``billing_notify``; per-request feedback writes must never consume it.
+CONTROL_PLANE_FEEDBACK_WORKER_NAME = "tortoise-feedback"
+CONTROL_PLANE_FEEDBACK_WORKERS = 2
+CONTROL_PLANE_FEEDBACK_BACKLOG = 128
+
 #: #3669: a THIRD pool, for the OAuth client-resolution lane. A CIMD fetch is
 #: attacker-reachable (an unauthenticated ``client_id`` URL), so sharing the
 #: ``auth`` pool would let a fetch flood occupy every auth slot — the same
@@ -5801,6 +5808,10 @@ def control_plane_worker(pool: str = "auth") -> _SingleSlotWorker:
         return daemon_worker(CONTROL_PLANE_METERING_WORKER_NAME,
                              workers=CONTROL_PLANE_METERING_WORKERS,
                              max_backlog=CONTROL_PLANE_METERING_BACKLOG)
+    if pool == "feedback":
+        return daemon_worker(CONTROL_PLANE_FEEDBACK_WORKER_NAME,
+                             workers=CONTROL_PLANE_FEEDBACK_WORKERS,
+                             max_backlog=CONTROL_PLANE_FEEDBACK_BACKLOG)
     if pool == "auth":
         return daemon_worker(CONTROL_PLANE_WORKER_NAME,
                              workers=CONTROL_PLANE_WORKERS,
