@@ -341,6 +341,9 @@ def test_timeline_planning_cycles_drift_dependencies_and_visibility(sdk_factory)
         w_sprint_card = sdk.create_entity(
             "object", "Sprint Assigned Card", objectKind="dev:issue"
         )["node"]["id"]
+        w_sprint_parent = sdk.create_entity(
+            "object", "Sprint Parent Epic", objectKind="dev:epic"
+        )["node"]["id"]
 
         # Containment links inherit the cycle; related and inverted hasPart must NOT.
         sdk.link_entities("addresses", w_inherited, goal, direction="->")
@@ -356,6 +359,7 @@ def test_timeline_planning_cycles_drift_dependencies_and_visibility(sdk_factory)
         sdk.link_entities("hasPart", cycle_q1, w_drift)
         sdk.link_entities("partOfSprint", sprint_1, w_sprint)
         sdk.link_entities("partOfSprint", sprint_1, w_sprint_card)
+        sdk.link_entities("hasPart", w_sprint_parent, w_sprint_card)
         sdk.link_entities("blocks", w_unsched, cycle_q1)
 
         # Dependencies: direct blocks + operator-mediated coherence blocks + operator-mediated dependsOn
@@ -426,6 +430,12 @@ def test_timeline_planning_cycles_drift_dependencies_and_visibility(sdk_factory)
             )
             assert tl_mode1["items"] == []
             assert tl_mode1["parent"]["child_count"] == 0
+            tl_parent_mode1 = work_cascade_projection(
+                sdk, group_by="goal", view="timeline", parent_id=w_sprint_parent
+            )
+            assert [i["id"] for i in tl_parent_mode1["items"]] == [w_sprint_card]
+            assert tl_parent_mode1["items"][0]["child_count"] == 0
+            assert tl_parent_mode1["items"][0]["has_children"] is False
 
             # Planning cycles list contains both Q1 and Sprint 1
             cyc_ids = {c["id"] for c in tl["planning_cycles"]}
@@ -739,6 +749,21 @@ def test_owner_subject_lifecycle_consistent_and_no_unassigned_leak(sdk_factory):
 
         with pytest.raises(SenseMakingNotFoundError):
             work_cascade_projection(sdk, group_by="owner", parent_id=closed)
+
+        top_c = work_cascade_projection(sdk, group_by="owner", include_completed=True)
+        assert [g["id"] for g in top_c["groups"]] == [active]
+        tl_c = work_cascade_projection(
+            sdk, group_by="owner", view="timeline", include_completed=True
+        )
+        by_id_c = {
+            item["id"]: item
+            for item in [*tl_c["items"], *tl_c["unscheduled"]["items"]]
+        }
+        assert by_id_c[w_closed]["parent_groups"] == []
+        with pytest.raises(SenseMakingNotFoundError):
+            work_cascade_projection(
+                sdk, group_by="owner", parent_id=closed, include_completed=True
+            )
 
         # Terminal owners stay hidden even when completed work is included
         top_completed = work_cascade_projection(
@@ -1138,6 +1163,23 @@ def test_operator_semantics_resolved_and_closed_or_non_coherence_ignored(sdk_fac
         }
         assert any({x, y} == {dep_a, dep_b} and p == "dependsOn" for x, y, p in dep_pairs)
         assert not any({x, y} == {closed_a, closed_b} for x, y, _p in dep_pairs)
+
+        # IMPL assignedTo operator resolves across owner Mode 2, Mode 1, and Mode 3.
+        assigned_owner = sdk.create_entity("subject", "Assigned Owner", subjectKind="role")["node"]["id"]
+        assigned_card = sdk.create_entity("object", "Assigned Card", objectKind="pm:card")["node"]["id"]
+        sdk.link_entities("assignedTo", assigned_card, assigned_owner, operator=True)
+
+        top_owner = work_cascade_projection(sdk, group_by="owner")
+        assert assigned_owner in [g["id"] for g in top_owner["groups"]]
+        exp_owner = work_cascade_projection(sdk, group_by="owner", parent_id=assigned_owner)
+        assert [i["id"] for i in exp_owner["items"]] == [assigned_card]
+        tl_owner = work_cascade_projection(sdk, group_by="owner", view="timeline")
+        tl_card = next(
+            i
+            for i in [*tl_owner["items"], *tl_owner["unscheduled"]["items"]]
+            if i["id"] == assigned_card
+        )
+        assert [g["id"] for g in tl_card["parent_groups"]] == [assigned_owner]
     finally:
         sdk.close()
 
@@ -1367,6 +1409,11 @@ def test_http_route_owner_and_timeline(tmp_path, monkeypatch):
 
         r_bad_layer = client.get("/v1/sense-making/work?parent_layer=Bogus")
         assert r_bad_layer.status_code == 422
+
+        r_miss_layer = client.get(
+            f"/v1/sense-making/work?group_by=owner&parent_id={epic}&parent_layer=Point"
+        )
+        assert r_miss_layer.status_code == 404
     finally:
         app.dependency_overrides.pop(get_current_org_session_ungated, None)
         for ns in list(ha._FALLBACK_KEEPALIVE):
@@ -1411,7 +1458,12 @@ def test_r3_parent_layer_disambiguation_and_focused_child_count_parity(sdk_facto
         assert exp_work["total_count"] == 1
         assert [i["id"] for i in exp_work["items"]] == ["leaf_deep"]
 
-        # Focused child_count parity across Mode 1 expansion and Mode 2 unlinked tray
+        with pytest.raises(SenseMakingNotFoundError):
+            work_cascade_projection(
+                sdk, group_by="owner", parent_id="leaf_deep", parent_layer="Point"
+            )
+
+        # Focused child_count parity across Mode 1 expansion, Mode 2 unlinked tray, and Mode 3 timeline
         alice = sdk.create_entity("subject", "Alice", subjectKind="role")["node"]["id"]
         prod_p = sdk.create_entity("object", "Product P", objectKind="product-strategy:product")["node"]["id"]
         prod_p2 = sdk.create_entity("object", "Product P2", objectKind="product-strategy:product")["node"]["id"]
@@ -1421,6 +1473,7 @@ def test_r3_parent_layer_disambiguation_and_focused_child_count_parity(sdk_facto
         u = sdk.create_entity("object", "Unlinked Parent", objectKind="dev:epic")["node"]["id"]
         u1 = sdk.create_entity("object", "Unlinked Focused Child", objectKind="dev:issue")["node"]["id"]
         u2 = sdk.create_entity("object", "Unlinked Other Child", objectKind="dev:issue")["node"]["id"]
+        u3 = sdk.create_entity("object", "Unlinked Deep Focused", objectKind="dev:issue")["node"]["id"]
 
         sdk.link_entities("ownedBy", a, alice)
         sdk.link_entities("ownedBy", b, alice)
@@ -1431,7 +1484,9 @@ def test_r3_parent_layer_disambiguation_and_focused_child_count_parity(sdk_facto
         sdk.link_entities("related", c, prod_p2)
         sdk.link_entities("hasPart", u, u1)
         sdk.link_entities("hasPart", u, u2)
+        sdk.link_entities("hasPart", u2, u3)
         sdk.link_entities("related", u1, prod_p)
+        sdk.link_entities("related", u3, prod_p)
 
         exp_a_p = work_cascade_projection(sdk, group_by="owner", parent_id=a, product=prod_p)
         assert [i["id"] for i in exp_a_p["items"]] == [b]
@@ -1452,9 +1507,20 @@ def test_r3_parent_layer_disambiguation_and_focused_child_count_parity(sdk_facto
         assert [i["id"] for i in exp_b_p2["items"]] == [c]
 
         top_p = work_cascade_projection(sdk, group_by="owner", product=prod_p)
-        u_row = next(i for i in top_p["unlinked"]["items"] if i["id"] == u)
-        assert u_row["child_count"] == 1
+        unlinked_by_id = {i["id"]: i for i in top_p["unlinked"]["items"]}
+        assert u in unlinked_by_id
+        assert u2 in unlinked_by_id
+        assert u1 not in unlinked_by_id
+        assert u3 not in unlinked_by_id
+        assert unlinked_by_id[u]["child_count"] == 1
+        assert unlinked_by_id[u2]["child_count"] == 1
         exp_u_p = work_cascade_projection(sdk, group_by="owner", parent_id=u, product=prod_p)
         assert [i["id"] for i in exp_u_p["items"]] == [u1]
+        exp_u2_p = work_cascade_projection(sdk, group_by="owner", parent_id=u2, product=prod_p)
+        assert [i["id"] for i in exp_u2_p["items"]] == [u3]
+
+        tl_p = work_cascade_projection(sdk, group_by="owner", view="timeline", product=prod_p)
+        tl_u = next(i for i in tl_p["unscheduled"]["items"] if i["id"] == u)
+        assert tl_u["child_count"] == 1
     finally:
         sdk.close()
