@@ -17,6 +17,7 @@ from tortoise.capture_spool import (
     _meta_destination,
     capture_key,
     destination_key,
+    entry_key,
     flush_spool,
     list_spool_metas,
     normalize_destination,
@@ -726,7 +727,7 @@ def test_session_verify_detail_receipt_and_cleanup_send_project_headers(
 
     monkeypatch.setattr(sv, "_api", fake_api)
     report = sv.verify_session_capture(
-        "claude", api_key="tt_key", api_url="https://api.example.test",
+        "codex", api_key="tt_key", api_url="https://api.example.test",
         home=tmp_path / "home", install_dir=repo, timeout=1.0, keep=False)
     assert report["links"]["captured"]["status"] == sv.STATUS_PROVEN
     expected = {"X-Tortoise-Org": ORG_A, "X-Tortoise-Write-Graph": G_A}
@@ -955,3 +956,83 @@ def test_store_sync_uses_oauth_credential_without_default_key(
     assert receipt["spool"]["filed"] == 1, receipt["spool"]
     assert seen_kw and seen_kw[0].get("config") == {"org_id": ORG_A}
     assert calls == [("oauth-token-A", "https://a.example.test", ORG_A, G_A)]
+
+def test_held_destination_counters_ignore_inactive_entries(tmp_path):
+    write_spool_entry(tmp_path, _snapshot("s-filed-legacy"))
+    meta = read_spool_meta(tmp_path, "s-filed-legacy")
+    meta["filed_key"] = meta["capture_key"]
+    (tmp_path / "entries" / f"{entry_key('s-filed-legacy')}.meta.json").write_text(
+        json.dumps(meta), encoding="utf-8")
+    write_spool_entry(tmp_path, _snapshot("s-excluded-legacy"))
+    write_spool_entry(tmp_path, _snapshot("s-live", destination=_dest("a")))
+    write_spool_entry(tmp_path, _snapshot("s-terminal", destination=_dest("a")))
+    tmeta = read_spool_meta(tmp_path, "s-terminal")
+    tmeta["terminal_failure"] = {"reason": "permanent", "detail": "x"}
+    (tmp_path / "entries" / f"{entry_key('s-terminal')}.meta.json").write_text(
+        json.dumps(tmeta), encoding="utf-8")
+    summary = flush_spool(
+        tmp_path,
+        lambda _p: (_ for _ in ()).throw(AssertionError("post called")),
+        exclude_session_id="s-excluded-legacy",
+        destination_resolver=lambda _d: None,
+    )
+    assert summary.held_unresolved_destination == 0
+    assert summary.held_unresolved_credential == 1
+    assert summary.unresolved_credential_sessions == ["s-live"]
+    assert summary.skipped >= 1
+    assert summary.held_back >= 1
+    assert summary.terminal >= 1
+
+
+def test_session_verify_project_scoped_harness_uses_install_root_routing(
+        tmp_path, monkeypatch):
+    from tortoise import session_verify as sv
+
+    cwd_repo = tmp_path / "cwd-repo"
+    root_repo = tmp_path / "root-repo"
+    cwd_repo.mkdir()
+    root_repo.mkdir()
+    (cwd_repo / ".tortoise.json").write_text(
+        json.dumps({"org": ORG_A, "write_graph": G_A}), encoding="utf-8")
+    (root_repo / ".tortoise.json").write_text(
+        json.dumps({"org": ORG_B, "write_graph": G_B}), encoding="utf-8")
+    monkeypatch.chdir(cwd_repo)
+    monkeypatch.setattr(sv, "resolve_install_root", lambda *a, **k: root_repo)
+    monkeypatch.setattr(sv, "_static_findings", lambda *a, **k: [])
+    monkeypatch.setattr(sv, "_registered_capture_command", lambda *a, **k: "true")
+
+    class _Fired:
+        outcome = sv.LaunchOutcome.EXITED
+        succeeded = True
+        detail = "ok"
+        returncode = 0
+
+        def as_dict(self):
+            return {"outcome": "exited", "detail": "ok", "returncode": 0}
+
+    monkeypatch.setattr(sv, "_fire", lambda *a, **k: _Fired())
+    monkeypatch.setattr(sv, "_install_link", lambda *a, **k: {"status": "proven"})
+    receipts = iter(["r-before", "r-after"])
+    monkeypatch.setattr(sv, "_read_receipt",
+                        lambda *a, **k: next(receipts, "r-after"))
+    detail_headers = []
+
+    def fake_detail(api_url, api_key, sid, **kw):
+        detail_headers.append(dict(kw.get("headers") or {}))
+        return {
+            "turn_points": [{"id": "x"}, {"id": "y"}],
+            "source": {"url": f"session:{sid}"},
+            "extracted": 1,
+            "extraction": {"outcome_known": True},
+        }
+
+    monkeypatch.setattr(sv, "_session_detail", fake_detail)
+    deletes = []
+    monkeypatch.setattr(sv, "_api", lambda *a, **k: deletes.append(
+        dict(k.get("headers") or {})) or {"deleted": True})
+    sv.verify_session_capture(
+        "claude", api_key="tt_key", api_url="https://api.example.test",
+        home=tmp_path / "home", install_dir=root_repo, timeout=1.0, keep=False)
+    expected = {"X-Tortoise-Org": ORG_B, "X-Tortoise-Write-Graph": G_B}
+    assert detail_headers and all(h == expected for h in detail_headers)
+    assert deletes and deletes[0] == expected

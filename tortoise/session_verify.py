@@ -878,12 +878,16 @@ def verify_session_capture(harness: str,
 
     root = resolve_install_root(harness, home=home, install_dir=install_dir)
     workdir = Path.cwd()
+    # The probe hook and the verification HTTP calls must read the SAME
+    # project `.tortoise.json`: home-scoped harnesses run from the caller's
+    # project cwd, while project-scoped Claude runs from its install root.
+    run_cwd = workdir if harness in ("codex", "cursor", "pi", "antigravity") else root
     try:
         from tortoise.project_routing import (
             load_project_routing,
             project_routing_headers,
         )
-        _routing = load_project_routing(workdir)
+        _routing = load_project_routing(run_cwd)
         _route_headers = (project_routing_headers(_routing)
                           if _routing is not None else {})
         if _routing is not None and getattr(_routing, "read_only", False):
@@ -956,9 +960,6 @@ def verify_session_capture(harness: str,
     probe_dir = Path(tempfile.mkdtemp(prefix=f"tortoise-verify-{probe_id}-"))
     atexit.register(shutil.rmtree, probe_dir, ignore_errors=True)
     transcript = _write_probe_transcript(harness, probe_dir)
-    # Home-scoped harnesses run their hook from the project cwd; project-scoped
-    # ones (claude) resolve their relative hook path from the install root.
-    run_cwd = workdir if harness in ("codex", "cursor", "pi", "antigravity") else root
     payload = _probe_payload(harness, probe_id, transcript, root, cwd=run_cwd)
 
     receipt_before: str | None

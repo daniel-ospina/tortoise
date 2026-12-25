@@ -31,7 +31,7 @@ import fs, {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
-import { join, dirname } from "node:path";
+import { join, dirname, delimiter } from "node:path";
 import { createHash } from "node:crypto";
 import {
   CAPTURE_LANES,
@@ -10259,6 +10259,43 @@ test("#15002 (defect 2): the MODULE rung's `-m tortoise` prefix reaches the swee
   }
 });
 
+test("#17320 module fallback sweeps from the project cwd with checkout on PYTHONPATH", async () => {
+  const { dir, bin } = cliFixture();
+  const checkout = join(dir, "checkout");
+  mkdirSync(join(checkout, "tortoise"), { recursive: true });
+  writeFileSync(join(checkout, "tortoise", "__init__.py"), "");
+  const project = join(dir, "project");
+  mkdirSync(project, { recursive: true });
+  const marker = join(dir, "module-cwd.txt");
+  const py = join(bin, "python3");
+  writeFileSync(py, `#!/bin/sh\nprintf '%s\\n%s\\n' "$PWD" "$PYTHONPATH" > ${JSON.stringify(marker)}\n`, { mode: 0o755 });
+  const spool = tmpSpool();
+  const pi = mockPi();
+  const { fetchImpl } = mockFetch([]);
+  tortoiseCapture(pi as never, {
+    ...hermeticDeps(fetchImpl, spool),
+    sweepImpl: undefined,
+    cwd: project,
+    home: join(dir, "home"),
+    env: { ...TEST_ENV, PATH: bin, TORTOISE_SRC_DIR: checkout },
+  });
+  await consoleLines(async () => {
+    await pi.handlers.session_start(undefined, mockCtx({ entries: [], sessionId: "sid-cwd" }) as never);
+    await settle();
+  });
+  for (let i = 0; i < 50 && !(existsSync(marker) && readFileSync(marker, "utf8").trim().length > 0); i += 1) {
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  try {
+    const lines = readFileSync(marker, "utf8").trim().split("\n");
+    assert.equal(lines[0], project, "the sweep must run in the user's project, not the checkout");
+    assert.ok((lines[1] ?? "").split(delimiter).includes(checkout),
+      "PYTHONPATH must carry the checkout so `python -m tortoise` still imports");
+  } finally {
+    await _drainRealSweep();
+  }
+});
+
 test("#15002 (defect 2): a recorded path that is NOT a checkout is not a module dir", () => {
   // `isModuleDir` is the only thing stopping rung 3 from resolving a stale or
   // typo'd `$TORTOISE_SRC_DIR` to `python -m tortoise` with a bogus cwd — which then
@@ -11878,6 +11915,32 @@ test("#17320 extension skips capture cleanly when .tortoise.json write_graph is 
     await run.handlers.session_start(undefined, mockCtx({ entries: [] }) as never);
     await settle();
     assert.equal(sweeps, 0, "a read-only project must not spawn a store-sync sweep");
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("#17320 Pi drains a frozen entry with another graph in the same org", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "tortoise-routing-graph-"));
+  try {
+    writeFileSync(join(repo, ".tortoise.json"), JSON.stringify({ org: "orgA", write_graph: "gB" }));
+    const cfg = resolveConfig(TEST_ENV, NO_CONFIG_PATH, repo);
+    const dir = tmpSpool();
+    writeSpoolEntry(dir, {
+      ...snapshot("sess-frozen-graph-a", [{ role: "user", content: "hi" }]),
+      destination: { endpoint: "https://h", org_id: "orgA", graph_id: "gA" },
+    });
+    const seen: Array<Record<string, unknown>> = [];
+    const fetchImpl = async (_url: string, init?: Record<string, unknown>) => {
+      seen.push(init?.headers as Record<string, unknown>);
+      return { ok: true, status: 200, json: async () => ({}) };
+    };
+    const summary = await flushSpool(cfg, { dir, fetchImpl: fetchImpl as never, now: 1 });
+    assert.equal(summary.filed, 1);
+    assert.equal(summary.heldUnresolvedCredential, 0);
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0]["X-Tortoise-Org"], "orgA");
+    assert.equal(seen[0]["X-Tortoise-Write-Graph"], "gA");
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }

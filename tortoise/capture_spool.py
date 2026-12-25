@@ -6470,9 +6470,29 @@ def _flush_claimed(
     queue = sorted(metas, key=_age_key)
     work: list[tuple[dict, dict | None, PostFn | None]] = []
     if destination_resolver is not None:
+        def _needs_destination(meta: dict) -> bool:
+            sid = str(meta.get("session_id") or "")
+            if only_session_id and sid != only_session_id:
+                return False
+            if exclude_session_id and sid == exclude_session_id:
+                return False
+            if not only_session_id and is_probe_session_id(sid):
+                return False
+            if _terminal_marker(meta) is not None:
+                return False
+            return not _entry_is_filed(meta)
+
+        # Only entries that would actually be attempted may be counted as held
+        # for a missing destination/credential. Already-filed, terminal, probe,
+        # excluded or out-of-target entries are passed through to `_flush_one`
+        # with no batch destination so their normal counters still advance.
         groups: dict[tuple, list[dict]] = {}
         group_dest: dict[tuple, dict] = {}
+        plan: list[tuple[dict, tuple | None]] = []
         for meta in queue:
+            if not _needs_destination(meta):
+                plan.append((meta, None))
+                continue
             dest = _meta_destination(meta)
             if dest is None:
                 summary.held_unresolved_destination += 1
@@ -6485,6 +6505,8 @@ def _flush_claimed(
                 groups[key] = []
                 group_dest[key] = dest
             groups[key].append(meta)
+            plan.append((meta, key))
+        resolved_by_key: dict[tuple, tuple[dict, PostFn] | None] = {}
         for key, group_metas in groups.items():
             dest = group_dest[key]
             try:
@@ -6492,13 +6514,22 @@ def _flush_claimed(
             except Exception:
                 resolved_post = None
             if resolved_post is None:
+                resolved_by_key[key] = None
                 for meta in group_metas:
                     summary.held_unresolved_credential += 1
                     summary.unresolved_credential_sessions.append(
                         str(meta.get("session_id") or ""))
+            else:
+                resolved_by_key[key] = (dest, resolved_post)
+        for meta, key in plan:
+            if key is None:
+                work.append((meta, None, post))
                 continue
-            for meta in group_metas:
-                work.append((meta, dest, resolved_post))
+            resolved = resolved_by_key.get(key)
+            if resolved is None:
+                continue
+            dest, resolved_post = resolved
+            work.append((meta, dest, resolved_post))
     else:
         work = [(meta, None, post) for meta in queue]
     # #14700 review (P2): the entries a POLICY `409` parked, counted ONCE over the

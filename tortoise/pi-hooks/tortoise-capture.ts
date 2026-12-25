@@ -2501,6 +2501,14 @@ function destinationKey(dest: SpoolDestination | undefined): string | undefined 
   return JSON.stringify([dest.endpoint, dest.org_id ?? null, dest.graph_id ?? null]);
 }
 
+/** Whether one credential can serve both frozen destinations. The graph is part
+ *  of the entry's identity (dedup/headers), not of the credential's scope: a
+ *  shared spool drained from another repo in the same org may carry a different
+ *  (or absent) graph and still resolve the same credential. */
+function sameCredentialScope(a: SpoolDestination, b: SpoolDestination): boolean {
+  return a.endpoint === b.endpoint && (a.org_id ?? null) === (b.org_id ?? null);
+}
+
 /** sha256 hex of the canonical turns (ordered `{role, content}` objects). */
 export function contentDigest(turns: Turn[]): string {
   return createHash("sha256")
@@ -6425,7 +6433,7 @@ async function flushSpoolPass(
     const cfgDest = normaliseDestination(cfg.destination);
     let effectiveCfg = cfg;
     if (metaDest) {
-      if (!cfgDest || destinationKey(metaDest) !== destinationKey(cfgDest)) {
+      if (!cfgDest || !sameCredentialScope(metaDest, cfgDest)) {
         summary.heldUnresolvedCredential = (summary.heldUnresolvedCredential ?? 0) + 1;
         continue;
       }
@@ -10040,13 +10048,26 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
         }
         return;
       }
+      // A `python -m tortoise` fallback carries the checkout as `cli.cwd` only
+      // so the PACKAGE can be imported; the sweep itself must still run from the
+      // user's project so store_sync and the node worker read THAT project's
+      // `.tortoise.json` routing, never the checkout's.
+      const projectCwd = deps.cwd ?? process.cwd();
+      const spawnCwd = cli.kind === "module" ? projectCwd : cli.cwd;
+      const spawnEnv = cli.kind === "module" && cli.cwd
+        ? {
+            ...process.env,
+            PYTHONPATH: [cli.cwd, process.env.PYTHONPATH].filter(Boolean).join(delimiter),
+          }
+        : undefined;
       const child = spawn(cli.argv[0], spawnArgs, {
         detached: true,
         stdio: "ignore",
         // Only the batch arm needs verbatim arguments: it is the one that hands
         // `cmd` a line this seam already quoted.
         ...(cli.batch ? { windowsVerbatimArguments: true } : {}),
-        ...(cli.cwd ? { cwd: cli.cwd } : {}),
+        ...(spawnCwd ? { cwd: spawnCwd } : {}),
+        ...(spawnEnv ? { env: spawnEnv } : {}),
       });
       _liveSweepChildren.add(child);
       child.on("close", () => { _liveSweepChildren.delete(child); });
