@@ -632,6 +632,9 @@ _GROK_RUNNER_ALWAYS_SET_ENV: frozenset[str] = frozenset({
 _GROK_RUNTIME_RESERVED_ENV: dict[str, str] = {
     k: "__GROK_RUNTIME_SET__" for k in _GROK_RUNNER_ALWAYS_SET_ENV
 }
+#: Shell-set cwd variables: their value belongs to the HOOK's process, not the
+#: installer's, so never resolve them from the installer env (fail closed).
+_GROK_CWD_DYNAMIC_ENV: frozenset[str] = frozenset({"PWD", "OLDPWD"})
 #: Numeric and nesting bounds matching Grok Build's pinned ``serde_json 1.0.149``
 #: parser (default recursion limit 128 decrements before descending, rejecting
 #: depth > 127; integer range covers signed ``i64`` through unsigned ``u64``
@@ -4933,6 +4936,7 @@ def _expand_grok_handler_env(
         k: v
         for k, v in os.environ.items()
         if k not in _GROK_RUNNER_ALWAYS_SET_ENV
+        and k not in _GROK_CWD_DYNAMIC_ENV
     }
     has_handler_home = False
     if isinstance(handler_env, dict):
@@ -4941,6 +4945,7 @@ def _expand_grok_handler_env(
                 isinstance(k, str)
                 and isinstance(v, str)
                 and k not in _GROK_RUNNER_ALWAYS_SET_ENV
+                and k not in _GROK_CWD_DYNAMIC_ENV
             ):
                 effective_env[k] = v
                 if k == "HOME":
@@ -6126,26 +6131,25 @@ def _nested_shell_commands(text: str) -> list[str]:
     if cur_seg:
         segments.append(cur_seg)
     for seg in segments:
-        idx = 0
-        while idx < len(seg):
-            tok = seg[idx]
-            if tok in ("exec", "command", "env") or _SHELL_ASSIGN_RE.fullmatch(tok):
-                idx += 1
-                continue
-            if "=" in tok and tok.split("=", 1)[0].isidentifier():
-                idx += 1
-                continue
-            break
-        if idx >= len(seg):
-            continue
-        if os.path.basename(seg[idx]) not in _SHELL_BIN_NAMES:
+        idx: int | None = None
+        for _k, tok in enumerate(seg):
+            if os.path.basename(tok) in _SHELL_BIN_NAMES:
+                idx = _k
+                break
+        if idx is None:
             continue
         j = idx + 1
         while j < len(seg):
             opt = seg[j]
             if opt == "--":
                 break
-            if opt == "-c" or (
+            if opt in ("-O", "-o", "+O", "+o", "--rcfile", "--init-file"):
+                j += 2
+                continue
+            if opt.startswith(("--rcfile=", "--init-file=")):
+                j += 1
+                continue
+            if opt in ("-c", "+c") or (
                 len(opt) > 1
                 and opt[0] == "-"
                 and opt[1] != "-"
@@ -6155,7 +6159,7 @@ def _nested_shell_commands(text: str) -> list[str]:
                 if j + 1 < len(seg):
                     commands.append(seg[j + 1])
                 break
-            if opt.startswith("-"):
+            if opt.startswith(("-", "+")):
                 j += 1
                 continue
             break
