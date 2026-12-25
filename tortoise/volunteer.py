@@ -785,15 +785,18 @@ def _kind_local_name(raw_kind: object) -> str:
 
 def _explicit_dense_cosine(hit: dict) -> float | None:
     """Return dense cosine similarity ONLY when explicitly present in
-    ``hit["scores"]["vector"]`` on a hybrid/vector search hit (#17309).
+    ``hit["scores"]["vector"]`` on a real search hit (#17309, #17346).
 
-    Unlike ``_dense_cosine_similarity``, never falls back to top-level
-    ``hit["similarity"]`` (which may be a fused RRF score or test stub score),
-    so the low-cosine rejection guard never misreads RRF scores or drops
-    un-embedded rows.
+    Accepts ``"fts"`` hits as well when hybrid search backfilled their exact
+    dense cosine similarity against the cached query vector (``n.embedding IS
+    NOT NULL``), restoring monotonicity for embedded FTS-only survivors that
+    missed vector top-K. Unlike ``_dense_cosine_similarity``, never falls back
+    to top-level ``hit["similarity"]`` (which may be a fused RRF score or test
+    stub score) and never reads ``tfidf``, so un-embedded rows (``scores.vector
+    is None``) are unaffected.
     """
     src = hit.get("match_source") or ""
-    if src not in ("vector", "rrf", "hybrid"):
+    if src not in ("vector", "rrf", "hybrid", "fts"):
         return None
     scores = hit.get("scores")
     if isinstance(scores, dict):
@@ -1627,6 +1630,7 @@ def run_volunteer_pipeline(
         shared_query_vec_cache: dict = {}
         if _is_sdk_hybrid:
             kwargs.setdefault("_query_vec_cache", shared_query_vec_cache)
+            kwargs.setdefault("_score_fts_dense", True)
             shared_query_vec_cache = kwargs["_query_vec_cache"]
 
         def _preencode_shared_query_vec() -> None:

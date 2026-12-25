@@ -9644,3 +9644,83 @@ def fallback_tfidf(query: str, points: list[dict], limit: int = 10,
     except Exception as e:
         logger.error("TF-IDF fallback failed: %s", e)
         return []
+
+
+_FTS_DENSE_LABELS: dict[str, str] = {
+    "point": "Point",
+    "object": "Object",
+    "event": "Event",
+}
+
+
+def score_fts_only_dense_similarity(
+    graph: Any,
+    entity_type: str,
+    ids: list[str] | tuple[str, ...],
+    query_vec: list[float] | tuple[float, ...],
+    *,
+    timeout_ms: int | None = None,
+) -> dict[str, float]:
+    """Compute exact dense cosine similarity for embedded FTS-only survivors (#17346).
+
+    When hybrid search runs both FTS and vector legs, embedded candidates whose
+    cosine similarity falls below vector top-K arrive as FTS-only hits with
+    ``scores.vector = None``. Scoring those few survivors (<= limit) against the
+    already-encoded query vector restores monotonic dense corroboration while
+    leaving truly un-embedded nodes (``n.embedding IS NULL``) absent (``None``).
+    """
+    label = _FTS_DENSE_LABELS.get(entity_type)
+    if label is None or not ids or not query_vec:
+        return {}
+    if entity_type == "event":
+        where_id = "(n.eventId IN $ids OR (n.eventId IS NULL AND n.id IN $ids))"
+        id_ret = "coalesce(n.eventId, n.id)"
+    else:
+        where_id = "n.id IN $ids"
+        id_ret = "n.id"
+    try:
+        qvec = [float(x) for x in query_vec]
+    except (TypeError, ValueError):
+        return {}
+    if not qvec:
+        return {}
+    from .vector_write import stored_embedding_vector_expr
+
+    vec_expr = stored_embedding_vector_expr("n", query_dim=len(qvec))
+    cypher = (
+        f"MATCH (n:{label}) WHERE {where_id} AND n.embedding IS NOT NULL "
+        f"WITH {id_ret} AS eid, {vec_expr} AS emb "
+        "WHERE emb IS NOT NULL "
+        "WITH eid, vec.cosineDistance(emb, vecf32($qvec)) AS dist "
+        "WHERE dist IS NOT NULL "
+        "RETURN eid, dist"
+    )
+    q_kwargs: dict[str, Any] = {"params": {"ids": list(ids), "qvec": qvec}}
+    if timeout_ms is not None:
+        q_kwargs["timeout"] = timeout_ms
+    try:
+        rows = graph.query(cypher, **q_kwargs).result_set
+    except Exception:
+        logger.debug(
+            "score_fts_only_dense_similarity skipped (%s)",
+            entity_type,
+            exc_info=True,
+        )
+        return {}
+    out: dict[str, float] = {}
+    for row in rows or ():
+        if not row or row[0] is None or row[1] is None:
+            continue
+        try:
+            dist = float(row[1])
+        except (TypeError, ValueError):
+            continue
+        if math.isnan(dist) or math.isinf(dist):
+            continue
+        # FalkorDB vec.cosineDistance returns 1 - cosine in [0, 2] (#5583).
+        sim = max(0.0, min(1.0, 1.0 - dist))
+        eid = str(row[0])
+        prev = out.get(eid)
+        if prev is None or sim > prev:
+            out[eid] = sim
+    return out
