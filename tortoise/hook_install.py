@@ -8266,6 +8266,46 @@ def _shell_simple_segments_full(
             buf.append(text[i:j])
             i = j
             continue
+        if (
+            ch in "<>"
+            and i + 1 < n
+            and text[i + 1] == "("
+            and not buf_had_quote
+        ):
+            depth = 1
+            j = i + 2
+            p_s = False
+            p_d = False
+            while j < n and depth > 0:
+                cj = text[j]
+                if p_s:
+                    if cj == "'":
+                        p_s = False
+                    j += 1
+                    continue
+                if p_d:
+                    if cj == "\\" and j + 1 < n and text[j + 1] in '$`"\\\n':
+                        j += 2
+                        continue
+                    if cj == '"':
+                        p_d = False
+                    j += 1
+                    continue
+                if cj == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if cj == "'":
+                    p_s = True
+                elif cj == '"':
+                    p_d = True
+                elif cj == "(":
+                    depth += 1
+                elif cj == ")":
+                    depth -= 1
+                j += 1
+            buf.append(text[i:j])
+            i = j
+            continue
         if ch in "<>":
             explicit_fd: int | None = None
             joined_buf = "".join(buf)
@@ -8392,16 +8432,66 @@ def _shell_simple_segments_ex(
     ]
 
 
+def _extract_process_sub_bodies(text: str) -> list[str]:
+    bodies: list[str] = []
+    i = 0
+    n = len(text)
+    while i + 1 < n:
+        if text[i] in "<>" and text[i + 1] == "(":
+            depth = 1
+            j = i + 2
+            p_s = False
+            p_d = False
+            while j < n and depth > 0:
+                cj = text[j]
+                if p_s:
+                    if cj == "'":
+                        p_s = False
+                    j += 1
+                    continue
+                if p_d:
+                    if cj == "\\" and j + 1 < n and text[j + 1] in '$`"\\\n':
+                        j += 2
+                        continue
+                    if cj == '"':
+                        p_d = False
+                    j += 1
+                    continue
+                if cj == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if cj == "'":
+                    p_s = True
+                elif cj == '"':
+                    p_d = True
+                elif cj == "(":
+                    depth += 1
+                elif cj == ")":
+                    depth -= 1
+                j += 1
+            bodies.append(text[i + 2 : j - 1 if depth == 0 else j])
+            i = j
+            continue
+        i += 1
+    return bodies
+
+
+def _parse_fd_component(raw: str) -> int | None:
+    if _is_ascii_digits(raw):
+        return _safe_int(raw)
+    m = re.fullmatch(r"\[(\d+)\]", raw)
+    if m:
+        return _safe_int(m.group(1))
+    return None
+
+
 def _parse_fd_path(tok: str) -> int | None:
-    """Return the descriptor number for ``/dev/stdin``, ``/dev/fd/N``, or ``/proc/self/fd/N``."""
-    if tok in ("/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"):
+    """Return the descriptor number for ``/dev/stdin``, ``/dev/fd/N``, or ``/proc/.../fd/N``."""
+    if tok in ("/dev/stdin", "/dev/fd/0", "/proc/self/fd/0", "/proc/thread-self/fd/0"):
         return 0
-    if tok.startswith("/dev/fd/"):
-        raw = tok[8:]
-        return _safe_int(raw) if _is_ascii_digits(raw) else None
-    if tok.startswith("/proc/self/fd/"):
-        raw = tok[14:]
-        return _safe_int(raw) if _is_ascii_digits(raw) else None
+    for prefix in ("/dev/fd/", "/proc/self/fd/", "/proc/thread-self/fd/"):
+        if tok.startswith(prefix):
+            return _parse_fd_component(tok[len(prefix):])
     return None
 
 
@@ -8431,6 +8521,13 @@ def _resolve_dev_fd_operand(tgt: str, persist_map: dict[int, str]) -> str:
     fd_num = _parse_fd_path(tgt) if tgt else None
     if fd_num is not None and fd_num in persist_map:
         return persist_map[fd_num]
+    if (
+        tgt
+        and persist_map
+        and any(ch in tgt for ch in "*?[]")
+        and re.match(r"^/(?:dev|proc/(?:self|thread-self))/fd/", tgt)
+    ):
+        return "\n".join(dict.fromkeys(persist_map.values()))
     return tgt
 
 
@@ -9034,6 +9131,20 @@ def _advance_shell_exec_index_checked(seg: list[str], start: int = 0) -> tuple[i
     saw_unknown = False
     while i < n:
         tok = seg[i]
+        if tok == "function":
+            i += 1
+            if i < n:
+                i += 1
+            continue
+        if (
+            "(" in tok
+            and tok.endswith(")")
+            and not tok.startswith("$")
+            and "`" not in tok
+            and "=" not in tok
+        ):
+            i += 1
+            continue
         if tok in _SHELL_PREFIX_KEYWORDS or _is_env_assignment_word(tok):
             i += 1
             continue
@@ -13829,7 +13940,13 @@ def _command_has_dynamic_execution(
                 if tok == "function":
                     k += 2
                     continue
-                if tok in _DYN_EXEC_SKIP_KWS or _is_env_assignment_word(tok):
+                if _is_env_assignment_word(tok):
+                    _aname = tok.split("=", 1)[0]
+                    if _aname in ("PATH", "IFS") and ("$" in tok or "`" in tok):
+                        return True
+                    k += 1
+                    continue
+                if tok in _DYN_EXEC_SKIP_KWS:
                     k += 1
                     continue
                 if (
@@ -14745,6 +14862,32 @@ def _has_dynamic_shell_script_ref(
                 return True
         return False
 
+    def _embedded_feed_hits(
+        text: str,
+        persist_map: dict[int, str],
+    ) -> bool:
+        for _eseg, _efd, _esep in _shell_simple_segments_full(text):
+            for _ew in _eseg:
+                if _feed_matches_our_script(_ew):
+                    return True
+                _efd_num = _parse_fd_path(_ew)
+                if _efd_num is None and "=" in _ew:
+                    _efd_num = _parse_fd_path(_ew.split("=", 1)[1])
+                if _efd_num is not None:
+                    _eres = _resolve_fd_feed_target(_efd_num, _efd, persist_map)
+                    if _eres and _feed_matches_our_script(_eres):
+                        return True
+                for _ebody in _extract_process_sub_bodies(_ew):
+                    if _embedded_feed_hits(_ebody, persist_map):
+                        return True
+            _ers0 = _resolve_fd_feed_target(0, _efd, persist_map)
+            if _ers0 and _feed_matches_our_script(_ers0):
+                return True
+            for _eop, _etgt in _efd.values():
+                if _eop in ("<", "<>") and _feed_matches_our_script(_etgt):
+                    return True
+        return False
+
     def _sub_reads_file_or_execs_alias(sub_body: str) -> bool:
         for sseg, sredirs, _ssep in _shell_simple_segments_ex(sub_body):
             sidx = _advance_shell_exec_index(sseg, 0)
@@ -14781,6 +14924,16 @@ def _has_dynamic_shell_script_ref(
             _p_resolved = _resolve_fd_feed_target(0, _p_fd_af, persist_af)
             if _p_resolved:
                 direct_feeds.append(_p_resolved)
+            for _ptok_af in _p_seg_af:
+                _pfd_af = _parse_fd_path(_ptok_af)
+                if _pfd_af is None and "=" in _ptok_af:
+                    _pfd_af = _parse_fd_path(_ptok_af.split("=", 1)[1])
+                if _pfd_af is not None:
+                    _pres_af = _resolve_fd_feed_target(
+                        _pfd_af, _p_fd_af, persist_af,
+                    )
+                    if _pres_af:
+                        direct_feeds.append(_pres_af)
 
     _xargs_exec_bins = _SHELL_BIN_NAMES | {".", "source", "eval"}
     for cand in expanded_cmds:
@@ -14911,6 +15064,11 @@ def _has_dynamic_shell_script_ref(
                     _pipe_stages_af = []
                 continue
             _base_af = os.path.basename(_seg_af[_idx_af])
+            for _tok_af in _seg_af:
+                if "<(" in _tok_af or ">(" in _tok_af:
+                    for _ps_body_af in _extract_process_sub_bodies(_tok_af):
+                        if _embedded_feed_hits(_ps_body_af, _persist_fd_af):
+                            return True
             if _base_af in _SHELL_BIN_NAMES:
                 for _tok_af in _seg_af:
                     if _tok_af.startswith(("BASH_ENV=", "ENV=")):
@@ -14974,11 +15132,24 @@ def _has_dynamic_shell_script_ref(
                         _direct_feeds.append(_persist_fd_af[0])
                 if _persist_fd_af and _saw_c_af and _j_af < len(_seg_af):
                     _c_text_af = _seg_af[_j_af]
-                    if any(
-                        _m in _c_text_af
-                        for _m in ("<&", "/dev/fd/", "/proc/self/fd/", "/dev/stdin")
-                    ):
+                    _c_markers_af = (
+                        "<&", "/dev/fd/", "/proc/self/fd/",
+                        "/proc/thread-self/fd/", "/dev/stdin",
+                    )
+                    if any(_m in _c_text_af for _m in _c_markers_af):
                         _direct_feeds.extend(_persist_fd_af.values())
+                    elif 0 in _persist_fd_af:
+                        for _c_seg_af, _c_redirs_af, _c_sep_af in _shell_simple_segments_ex(
+                            _c_text_af,
+                        ):
+                            _c_idx_af = _advance_shell_exec_index(_c_seg_af, 0)
+                            if _c_idx_af < len(_c_seg_af):
+                                _c_base_af = os.path.basename(_c_seg_af[_c_idx_af])
+                                if _c_base_af in _SHELL_BIN_NAMES or _c_base_af in (
+                                    ".", "source", "eval",
+                                ):
+                                    _direct_feeds.append(_persist_fd_af[0])
+                                    break
             elif _base_af == "eval":
                 _ev_j_af = _idx_af + 1
                 if _ev_j_af < len(_seg_af) and _seg_af[_ev_j_af] == "--":
@@ -14987,7 +15158,10 @@ def _has_dynamic_shell_script_ref(
                     _ev_text = " ".join(_seg_af[_ev_j_af:])
                     if _persist_fd_af and any(
                         _m in _ev_text
-                        for _m in ("<&", "/dev/fd/", "/proc/self/fd/", "/dev/stdin")
+                        for _m in (
+                            "<&", "/dev/fd/", "/proc/self/fd/",
+                            "/proc/thread-self/fd/", "/dev/stdin",
+                        )
                     ):
                         _direct_feeds.extend(_persist_fd_af.values())
                     for _c_seg, _c_redirs, _c_sep in _shell_simple_segments_ex(_ev_text):
