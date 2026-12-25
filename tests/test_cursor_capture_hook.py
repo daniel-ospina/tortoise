@@ -10202,6 +10202,16 @@ def test_grok_companion_17368_shell_classifier_gaps(tmp_path, monkeypatch):
         (f"exec 0<{h}/mywrap; cat | sh", None),
         (f"exec 3<{h}/mywrap; bash -c 'dd if=/dev/fd/3 | sh'", None),
         (f"exec {{fd}}<{h}/mywrap; bash -c 'sh <&$fd'", None),
+        # `xargs -a -` reads its arg-file from stdin, like /dev/stdin.
+        ("echo ~/mywrap | xargs -a - env", None),
+        ("echo ~/mywrap | xargs -a- env", None),
+        ("echo ~/mywrap | xargs --arg-file=- env", None),
+        ("xargs -a - env <<< ~/mywrap", None),
+        ("xargs -a - env <<EOF\n$HOME/mywrap\nEOF", None),
+        # `~+`/`~-` resolve against the shell cwd, which we do not model.
+        ("cd ~; ~+/mywrap", None),
+        ("cd ~; pushd work; ~+/innerwrap", None),
+        ("cd ~; cd work; ~-/mywrap", None),
     ):
         got = cls(cmd, env)
         assert got == "ambiguous", f"expected ambiguous for {cmd!r} ({env}), got {got!r}"

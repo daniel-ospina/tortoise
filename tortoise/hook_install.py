@@ -8617,6 +8617,11 @@ def _fd_inherits_stdout(fd_map: dict[int, tuple[str, str]]) -> bool:
     )
 
 
+def _xargs_arg_file_fd(tok: str) -> int | None:
+    """Descriptor an ``xargs -a`` arg-file operand reads from (``-`` is stdin)."""
+    return 0 if tok == "-" else _parse_fd_path(tok)
+
+
 def _parse_xargs_arg_files(
     seg: list[str],
     x_pos: int,
@@ -8703,7 +8708,7 @@ def _xargs_reads_pipe_stdin(
     if not saw_arg_file:
         return _fd_inherits_stdin(fd_map, 0)
     for af in arg_files:
-        cfd = _parse_fd_path(af)
+        cfd = _xargs_arg_file_fd(af)
         if cfd is not None and _fd_inherits_stdin(fd_map, cfd):
             return True
     return False
@@ -8722,7 +8727,7 @@ def _xargs_reads_any_live_input(
     for af in arg_files:
         if af == "/dev/null":
             continue
-        cfd = _parse_fd_path(af)
+        cfd = _xargs_arg_file_fd(af)
         if cfd is not None and fd_map.get(cfd) in dead_redirs:
             continue
         return True
@@ -8901,7 +8906,7 @@ def _shell_body_consumed_fds(body: str, *, _depth: int = 0) -> set[int]:
                     cfds.add(0)
                 else:
                     for af in arg_files:
-                        afd = _parse_fd_path(af)
+                        afd = _xargs_arg_file_fd(af)
                         if afd is not None:
                             cfds.add(afd)
                         elif any(ch in af for ch in "*?[]") and _fd_glob_re.match(af):
@@ -12689,7 +12694,7 @@ def _has_cwd_shifted_script_or_symlink_exec(
             _x_pipe_read = False
             if _saw_af_c:
                 for _af_c in _arg_files_c:
-                    _af_fd_c = _parse_fd_path(_af_c)
+                    _af_fd_c = _xargs_arg_file_fd(_af_c)
                     if _af_fd_c is None:
                         continue
                     if _af_fd_c in fd_map and not _fd_inherits_stdin(fd_map, _af_fd_c):
@@ -14749,7 +14754,7 @@ def _command_has_dynamic_execution(
                     for _a_operand in _arg_files:
                         if any(m in _a_operand for m in ("$", "`", "<(", ">(")):
                             return True
-                        _af_fd = _parse_fd_path(_a_operand)
+                        _af_fd = _xargs_arg_file_fd(_a_operand)
                         if _af_fd is not None and (
                             (_fd_inherits_stdin(fd_map, _af_fd) and prev_pipe_dynamic)
                             or (
@@ -14947,6 +14952,12 @@ def _has_dynamic_shell_script_ref(
     ``echo ~/mywrap | grep foo``) continue returning ``False`` (``"foreign"``).
     """
     effective_load_cmd = command if load_cmd is None else load_cmd
+    # ``~+``/``~-``/``~N`` resolve against the shell's cwd, not ``$HOME``; the
+    # resolver does not model them, so any appearance fails closed.
+    if any(
+        _SHELL_TILDE_DYNAMIC_RE.search(c) for c in (command, effective_load_cmd, *runtime_cmds)
+    ):
+        return True
     stem = Path(spec.name).stem
     needle = stem.casefold() if fs_case_insensitive else stem
     expanded_cmds, _exp_nested, exp_overflow = _expand_cmds_with_nested(
@@ -15918,7 +15929,7 @@ def _has_dynamic_shell_script_ref(
                 for _axarg in _arg_files_af:
                     if not _axarg:
                         continue
-                    _af_fd = _parse_fd_path(_axarg)
+                    _af_fd = _xargs_arg_file_fd(_axarg)
                     if _af_fd is not None:
                         _ax_fd_pair = _fd_map_af.get(_af_fd)
                         _ax_resolved: str | None = None
