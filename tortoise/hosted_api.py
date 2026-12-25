@@ -10609,7 +10609,7 @@ _WAIT_BOUND_LONG_ROUTES = (
     # `share 1.0 -> 503` with no other traffic (#12477 review round 9). Its
     # SERVING is already excluded from the denominator, so leaving the refusal in
     # the numerator was one-sided.
-    re.compile(r"^/oauth/(token|authorize|consent|revoke|register)/?.*$"),
+    re.compile(r"^/oauth/(token|authorize|consent|revoke|register|whoami)/?.*$"),
     re.compile(r"^/register/?$"),
     # ⛔ A THIRD PARTY'S ROUTE, AND UNAUTHENTICATED. On the hosted deployment
     # `/v1/invites/info` reads PostgREST (`_hosted_invite`), not the graph, so its
