@@ -15171,6 +15171,9 @@ class TestRound5ArchitecturalGuards:
             "It has no access to backups or to this feature.",
             "It does not ship with backups or with it.",
             "It ships without backups or without it.",
+            "It does not include this or that warranty.",
+            "It offers neither this nor that warranty.",
+            "It does not offer either this or that warranty.",
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
@@ -15182,10 +15185,7 @@ class TestRound5ArchitecturalGuards:
             "It offers no access to backups or with it.",
             "It offers no support for backups or with it.",
             "It offers no support for backups or for dark mode.",
-            "It does not include this or that warranty.",
-            "It offers neither this nor that warranty.",
             "It offers neither that warranty nor backups.",
-            "It does not offer either this or that warranty.",
             "It does not include one or two warranties.",
             "It ships without backups or without dark mode.",
         ):
@@ -15320,7 +15320,6 @@ class TestRound5ArchitecturalGuards:
             "It does not offer either that kind of access to it or backups.",
             "It does not provide just that kind of access to it.",
             "It does not provide only that kind of access to it.",
-            "It does not provide all that kind of access to it.",
             "It offers no support for either that kind of access to it or backups.",
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
@@ -15331,17 +15330,13 @@ class TestRound5ArchitecturalGuards:
             ([], ["Basic"]),
         )
 
-        # 3. R45 P2 #4: shared-head determiner coordination and full-clause no-early-return guard.
-        for keep_follow in (
+        # 3. R45 P2 #4 (Round 47 fail-closed coordinated-demonstrative boundary) and full-clause guard.
+        for follow in (
             "It does not include this or any other warranty.",
             "It does not include this or another warranty.",
             "It does not include this or other warranties.",
             "It does not include this or some other warranty.",
             "It does not include that or this warranty.",
-        ):
-            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
-
-        for follow in (
             "It does not include this or any other feature.",
             "It does not include this or another feature.",
             "It does not include this or other features.",
@@ -15360,3 +15355,137 @@ class TestRound5ArchitecturalGuards:
         assert _is_governed_obj_ref(coord_toks, 3, repeat_prep="to") is False
         elapsed = time.process_time() - t0
         assert elapsed < 0.05, f"expected linear-time coord scan, took {elapsed:.4f}s CPU"
+
+    # ── Round 47 (fail-closed coord demonstratives, drop all-that prefix, O(1) indexed verb test) ──
+
+    def test_round47_fail_closed_coord_demonstratives_all_that_and_indexed_verb_lookup(self) -> None:
+        import time
+
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import (
+            _has_negated_containment_obj_anaphor,
+            _has_object_anaphor,
+            containment_proposal_grounding,
+        )
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        basic_sso_ents = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "SSO", "kind": "product-strategy:feature"},
+        ]
+
+        def _assert_vetoed(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            container: str = "Basic",
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": [container, part]}]
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (follow, out_src["decisions"])
+            for tags in tag_sets:
+                m_it = self._rec_model()
+                b_it = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (follow, tags, out_it["decisions"])
+                assert containment_proposal_grounding(
+                    b_it, src=container, dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is False, (follow, tags)
+                _gb, receipt = _ground_model_containment_proposals(
+                    {**b_it, "relations": [{"src": container, "dst": part, "predicate": "hasPart"}]},
+                )
+                assert receipt.get("containment_kept", 0) == 0, (follow, tags, receipt)
+                assert receipt.get("containment_refused", 0) >= 1, (follow, tags, receipt)
+
+        def _assert_kept(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": ["Basic", part]}]
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+            )
+            assert _edges(out_src) == {("Basic", part)}, (follow, out_src["decisions"])
+            for tags in tag_sets:
+                b_kp = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                assert containment_proposal_grounding(
+                    b_kp, src="Basic", dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is True, (follow, tags)
+                assert _edges(dispatch_connections(b_kp)) == {("Basic", part)}, (follow, tags)
+                _gb, k_rec = _ground_model_containment_proposals(
+                    {**b_kp, "relations": [{"src": "Basic", "dst": part, "predicate": "hasPart"}]},
+                )
+                assert k_rec.get("containment_kept", 0) == 1, (follow, tags, k_rec)
+
+        # 1. R46 P1 #1 & P1 #2: fail-closed coordinated demonstratives (ellipsis, hypernyms, temporal suffixes).
+        for follow in (
+            "It does not include this or any other.",
+            "It does not include this or any other one.",
+            "It does not include this or any other authentication method.",
+            "It does not include this or any other feature starting tomorrow.",
+            "It does not include this or any other feature going forward.",
+            "It does not include this or any other feature effective immediately.",
+            "It does not include this or that authentication method.",
+            "It does not include this or that feature starting tomorrow.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        # 2. R46 P2 #1 (`all that` relative clause) & non-coordinated controls.
+        for keep_follow in (
+            "It offers no support for all that already enjoy access to it.",
+            "It offers no support for all that request access to it.",
+            "It does not include that warranty.",
+            "It offers neither that warranty nor backups.",
+            "It does not include one or two warranties.",
+        ):
+            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+
+        # 3. R46 P2 #2: deterministic O(1) indexed-lookup guards killing both M19 and M20.
+        class _IndexedOnlySeq(Sequence[str]):
+            def __init__(self, items: Sequence[str]) -> None:
+                self._items = tuple(items)
+
+            def __len__(self) -> int:
+                return len(self._items)
+
+            def __getitem__(self, idx: Any) -> Any:
+                return self._items[idx]
+
+            def __iter__(self) -> Any:
+                raise AssertionError("full sequence iteration forbidden")
+
+        assert _has_object_anaphor(_IndexedOnlySeq(["it", "does", "not", "include", "it"]), at_index=4) is True
+        assert _has_negated_containment_obj_anaphor(
+            _IndexedOnlySeq(["it", "does", "not", "ship", "with", "it"]),
+            at_verb_index=3,
+        ) is True
+
+        verb_toks = ["it", "does", "not", "ship", "with", "backups"] + ["or", "backups"] * 2045
+        t0 = time.process_time()
+        assert _has_negated_containment_obj_anaphor(verb_toks, at_verb_index=3) is False
+        elapsed = time.process_time() - t0
+        assert elapsed < 0.05, f"expected linear-time indexed verb scan, took {elapsed:.4f}s CPU"
