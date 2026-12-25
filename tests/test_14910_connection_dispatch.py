@@ -8390,3 +8390,251 @@ class TestRound5ArchitecturalGuards:
             {"content": "Payment is required.", "quote": "Payment is required.", "about_entities": ["SSO"]},
             "SSO", _norm_anchor_key("SSO"), _norm_anchor_key("Banks"), [], frozenset({"addresses"}),
         ) is True
+
+    # ── Round 11 (resolving Round 10 findings 1, 2, 3, 5) ──
+
+    def test_round11_isolation_container_headers_subordinators_and_zero_qty(self) -> None:
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import containment_proposal_grounding
+
+        intro = "Basic includes SSO."
+        singleton_decl = {
+            "addresses": (("product-strategy:feature", "product-strategy:customerSegment"),),
+        }
+
+        # P1 #1: anchored and quote-selected follow-ups mentioning Payroll stay veto-only (zero leak).
+        payroll_pf = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+                {"name": "Payroll", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        payroll_decl = {
+            "entities": [
+                {"name": "SSO", "kind": "product-strategy:feature"},
+                {"name": "Banks", "kind": "product-strategy:customerSegment"},
+                {"name": "Payroll", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": "SSO addresses Banks.", "quote": "SSO addresses Banks.",
+                        "about_entities": ["SSO", "Banks"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        anchored_leak = "SSO is not included and Payroll closes Friday."
+        for with_turns in (True, False):
+            m_p = self._rec_model()
+            b_p = {
+                **payroll_pf,
+                "points": [
+                    *payroll_pf["points"],
+                    {"content": anchored_leak, "quote": anchored_leak, "about_entities": ["SSO"]},
+                ],
+            }
+            kw_p = {"source_turns": [intro, anchored_leak]} if with_turns else {}
+            out_p = dispatch_connections(b_p, escalate=llm_choice.as_escalate(model=m_p), **kw_p)
+            assert _edges(out_p) == set(), (with_turns, out_p["decisions"])
+            sso_p_prompts = [p for p in self._choice_prompts(m_p.prompts) if "Element (potential part): SSO" in p]
+            assert sso_p_prompts == [], (with_turns, sso_p_prompts)
+
+            m_d = self._rec_model()
+            b_d = {
+                **payroll_decl,
+                "points": [
+                    *payroll_decl["points"],
+                    {"content": anchored_leak, "quote": anchored_leak, "about_entities": ["SSO"]},
+                ],
+            }
+            kw_d = {"source_turns": ["SSO addresses Banks.", anchored_leak]} if with_turns else {}
+            out_d = dispatch_connections(
+                b_d, declared=singleton_decl, escalate=llm_choice.as_escalate(model=m_d), **kw_d,
+            )
+            assert _edges(out_d) == set(), (with_turns, out_d["decisions"])
+            decl_d_prompts = [
+                p for p in self._choice_prompts(m_d.prompts)
+                if "SSO (product-strategy:feature) -> Banks" in p
+            ]
+            assert decl_d_prompts == [], (with_turns, decl_d_prompts)
+
+        b_quote_leak = {
+            **payroll_pf,
+            "points": [
+                *payroll_pf["points"],
+                {"content": "Basic excludes it.", "quote": "Basic excludes it.", "about_entities": ["Basic"]},
+            ],
+        }
+        m_q = self._rec_model()
+        out_q = dispatch_connections(
+            b_quote_leak,
+            source_turns=[intro, "Basic excludes it. Payroll closes Friday."],
+            escalate=llm_choice.as_escalate(model=m_q),
+        )
+        assert _edges(out_q) == set(), out_q["decisions"]
+        sso_q_prompts = [p for p in self._choice_prompts(m_q.prompts) if "Element (potential part): SSO" in p]
+        assert sso_q_prompts == [], sso_q_prompts
+
+        # Positive control: clean non-contesting multi-feature turn still binds both.
+        both_clean = "Basic includes SSO and Payroll."
+        out_clean = dispatch_connections(
+            {
+                "entities": payroll_pf["entities"],
+                "points": [{"content": both_clean, "quote": both_clean,
+                            "about_entities": ["Basic", "SSO", "Payroll"]}],
+                "events": [], "operators": [], "relations": [],
+            },
+            source_turns=[both_clean],
+        )
+        assert _edges(out_clean) == {("Basic", "SSO"), ("Basic", "Payroll")}, out_clean["decisions"]
+
+        # P1 #2: container-tagged denials & header-prefixed candidate clauses hold without source_turns.
+        for base_intro, part_name in (
+            (intro, "SSO"),
+            ("Basic's SSO is passwordless.", "Basic's SSO"),
+        ):
+            for denial in ("Basic: It is not included.", "Basic: It requires payment."):
+                b_hdr = {
+                    "entities": [
+                        {"name": "Basic", "kind": "product-strategy:product"},
+                        {"name": part_name, "kind": "product-strategy:feature"},
+                    ],
+                    "points": [
+                        {"content": base_intro, "quote": base_intro, "about_entities": ["Basic", part_name]},
+                        {"content": denial, "quote": denial, "about_entities": ["Basic"]},
+                    ],
+                    "events": [], "operators": [], "relations": [],
+                }
+                assert containment_proposal_grounding(
+                    b_hdr, src="Basic", dst=part_name, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is False, (part_name, denial)
+                assert _edges(dispatch_connections(b_hdr)) == set(), (part_name, denial)
+            b_ok_hdr = {
+                "entities": [
+                    {"name": "Basic", "kind": "product-strategy:product"},
+                    {"name": part_name, "kind": "product-strategy:feature"},
+                ],
+                "points": [
+                    {"content": base_intro, "quote": base_intro, "about_entities": ["Basic", part_name]},
+                    {"content": "Basic: Latency is 20 ms.", "quote": "Basic: Latency is 20 ms.",
+                     "about_entities": ["Basic"]},
+                ],
+                "events": [], "operators": [], "relations": [],
+            }
+            assert _edges(dispatch_connections(b_ok_hdr)) == {("Basic", part_name)}, part_name
+        assert _edges(dispatch_connections(
+            self._pf_batch(intro), source_turns=[intro, "Basic: Payment is required."],
+        )) == set()
+
+        # P1 #3: subordinating conjunctions split denial from unrelated registered entity.
+        for sub_turn in (
+            "It is not included although Payroll is.",
+            "It is not included because Payroll is separate.",
+            "It is not included though Payroll is.",
+            "It is not included even though Payroll is.",
+            "Although Payroll is separate, it is not included.",
+        ):
+            m_sp = self._rec_model()
+            out_sp = dispatch_connections(
+                payroll_pf, source_turns=[intro, sub_turn],
+                escalate=llm_choice.as_escalate(model=m_sp),
+            )
+            assert _edges(out_sp) == set(), (sub_turn, out_sp["decisions"])
+            sso_sp_prompts = [p for p in self._choice_prompts(m_sp.prompts) if "Element (potential part): SSO" in p]
+            assert sso_sp_prompts == [], (sub_turn, sso_sp_prompts)
+
+            m_sd = self._rec_model()
+            out_sd = dispatch_connections(
+                payroll_decl, source_turns=["SSO addresses Banks.", sub_turn],
+                declared=singleton_decl, escalate=llm_choice.as_escalate(model=m_sd),
+            )
+            assert _edges(out_sd) == set(), (sub_turn, out_sd["decisions"])
+            decl_sd_prompts = [
+                p for p in self._choice_prompts(m_sd.prompts)
+                if "SSO (product-strategy:feature) -> Banks" in p
+            ]
+            assert decl_sd_prompts == [], (sub_turn, decl_sd_prompts)
+
+        # Positive control: "Payroll is separate because it is not included." keeps "it" scoped to Payroll.
+        out_non_front = dispatch_connections(
+            payroll_pf, source_turns=[intro, "Payroll is separate because it is not included."],
+        )
+        assert _edges(out_non_front) == {("Basic", "SSO")}, out_non_front["decisions"]
+
+        # P2 #5: separate and possessive zero-quantity items agree between grounding and dispatch.
+        for zero_ch in ("0", "\u0660", "\uff10"):
+            z_sep = f"It includes {zero_ch} licenses."
+            for tag_list in (["SSO"], ["Basic"], []):
+                zb_sep = {
+                    "entities": [
+                        {"name": "Basic", "kind": "product-strategy:product"},
+                        {"name": "SSO", "kind": "product-strategy:feature"},
+                    ],
+                    "points": [
+                        {"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]},
+                        {"content": z_sep, "quote": z_sep, "about_entities": tag_list},
+                    ],
+                    "events": [], "operators": [], "relations": [],
+                }
+                assert containment_proposal_grounding(
+                    zb_sep, src="Basic", dst="SSO", predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is False, (zero_ch, tag_list)
+                assert _edges(dispatch_connections(zb_sep)) == set(), (zero_ch, tag_list)
+
+            z_poss = f"Basic's SSO includes {zero_ch} licenses."
+            zb_poss = {
+                "entities": [
+                    {"name": "Basic", "kind": "product-strategy:product"},
+                    {"name": "Basic's SSO", "kind": "product-strategy:feature"},
+                ],
+                "points": [{"content": z_poss, "quote": z_poss,
+                            "about_entities": ["Basic", "Basic's SSO"]}],
+                "events": [], "operators": [], "relations": [],
+            }
+            assert _edges(dispatch_connections(zb_poss, source_turns=[z_poss])) == set(), zero_ch
+            assert _edges(dispatch_connections(zb_poss)) == set(), zero_ch
+
+            zb_poss_sep = {
+                "entities": [
+                    {"name": "Basic", "kind": "product-strategy:product"},
+                    {"name": "Basic's SSO", "kind": "product-strategy:feature"},
+                ],
+                "points": [
+                    {"content": "Basic's SSO is passwordless.", "quote": "Basic's SSO is passwordless.",
+                     "about_entities": ["Basic", "Basic's SSO"]},
+                    {"content": z_sep, "quote": z_sep, "about_entities": ["Basic's SSO"]},
+                ],
+                "events": [], "operators": [], "relations": [],
+            }
+            assert _edges(dispatch_connections(zb_poss_sep)) == set(), zero_ch
+
+        # Positive controls for zero-quantity scoping.
+        for ok_extra in ("It includes 2 licenses.", "It includes 0\uff3fSSO."):
+            ok_sep = {
+                "entities": [
+                    {"name": "Basic", "kind": "product-strategy:product"},
+                    {"name": "SSO", "kind": "product-strategy:feature"},
+                ],
+                "points": [
+                    {"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]},
+                    {"content": ok_extra, "quote": ok_extra, "about_entities": ["SSO"]},
+                ],
+                "events": [], "operators": [], "relations": [],
+            }
+            assert _edges(dispatch_connections(ok_sep)) == {("Basic", "SSO")}, ok_extra
+            assert containment_proposal_grounding(
+                ok_sep, src="Basic", dst="SSO", predicate="hasPart",
+                src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+            )["grounded"] is True, ok_extra
+        for ok_poss in ("Basic's SSO supports 2 tiers.", "Basic's SSO includes 0\uff3fSSO."):
+            ok_pb = {
+                "entities": [
+                    {"name": "Basic", "kind": "product-strategy:product"},
+                    {"name": "Basic's SSO", "kind": "product-strategy:feature"},
+                ],
+                "points": [{"content": ok_poss, "quote": ok_poss,
+                            "about_entities": ["Basic", "Basic's SSO"]}],
+                "events": [], "operators": [], "relations": [],
+            }
+            assert _edges(dispatch_connections(ok_pb, source_turns=[ok_poss])) == {("Basic", "Basic's SSO")}, ok_poss

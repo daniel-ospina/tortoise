@@ -935,6 +935,53 @@ class TestGroundedChoiceStage2Confirm14910:
         assert len(stale_out["relations"]) == MAX_ESCALATE_CALLS_PER_CAPTURE // 2
         assert stale_out["stats"]["escalate"]["ceiling"]["exhausted"] is True
 
+        # 2b. bind_confirm_budget_context captures caller context once on the submitting
+        #     thread and supports concurrent reuse across a ThreadPoolExecutor without
+        #     "cannot enter context", enforcing the shared 16/8 cap.
+        m_bound = self._model(["Basic", "REASON: ok.\nLABEL: Basic"] * 20)
+        raw_bound = llm_choice.as_escalate(model=m_bound)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            def _bound_esc(i, t, o):
+                bound = llm_choice.bind_confirm_budget_context(raw_bound)
+                futs = [pool.submit(bound, i, t.encode().decode(), o) for _ in range(1)]
+                return futs[0].result()
+
+            bound_out = dispatch_connections(
+                outer_batch, source_turns=[outer_text], escalate=_bound_esc,
+            )
+        assert len(m_bound.calls) == MAX_ESCALATE_CALLS_PER_CAPTURE, len(m_bound.calls)
+        assert len(bound_out["relations"]) == MAX_ESCALATE_CALLS_PER_CAPTURE // 2
+        assert bound_out["stats"]["escalate"]["ceiling"]["exhausted"] is True
+
+        # Reusing a single bound callable concurrently across 4 worker threads shares the gate.
+        conf_calls = 0
+        conf_lock = threading.Lock()
+        allowed_max = 3
+
+        def _reserve() -> bool:
+            nonlocal conf_calls
+            with conf_lock:
+                if conf_calls >= allowed_max:
+                    return False
+                conf_calls += 1
+                return True
+
+        m_conc = self._model(["REASON: ok.\nLABEL: Basic"] * 12)
+        with llm_choice.confirm_budget_gate(_reserve):
+            shared_confirm = llm_choice.bind_confirm_budget_context(
+                lambda: llm_choice.confirm(
+                    "Basic mentions SSO.", ["Basic", "none"], "Basic",
+                    model=m_conc, item_id="part_of:SSO",
+                )
+            )
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                conc_results = list(pool.map(lambda _: shared_confirm(), range(8)))
+        assert sum(1 for r in conc_results if r == "Basic") == allowed_max, conc_results
+        assert len(m_conc.calls) == allowed_max, len(m_conc.calls)
+        # Post-exit call through the captured wrapper is cancelled by _InvocationReservation.
+        assert shared_confirm() is None
+        assert len(m_conc.calls) == allowed_max
+
         m_conf = self._model(["REASON: ok.\nLABEL: Basic"])
         with llm_choice.confirm_budget_gate(lambda: False):
             assert llm_choice.confirm(

@@ -1584,8 +1584,13 @@ _SENT_STRIP_CHARS: str = (
 )
 
 
+_QUESTION_CHARS_RE = re.compile(
+    "[" + "".join(re.escape(ch) for ch in sorted(_QUESTION_CHARS)) + "]"
+)
+
+
 def _is_question_text(text: object) -> bool:
-    return any(ch in _QUESTION_CHARS for ch in str(text or ""))
+    return bool(_QUESTION_CHARS_RE.search(str(text or "")))
 
 _STRICT_CONTAINMENT_VERBS: frozenset[str] = frozenset({
     "contains", "contain", "includes", "include",
@@ -1846,14 +1851,22 @@ def _starts_with_opener(text: str, openers: tuple[str, ...]) -> bool:
     return False
 
 
+_ZERO_CHARS_RE = re.compile(
+    "[" + "".join(re.escape(ch) for ch in sorted(_ZERO_CHARS_SET)) + "]"
+)
+
+
 def _has_zero_quantifier(text: str) -> bool:
     norm = _normalize_width_and_fold(text)
-    return any(ch in _ZERO_CHARS_SET for ch in norm) and bool(
-        _ZERO_QUANTIFIER_RE.search(norm)
-    )
+    return bool(_ZERO_CHARS_RE.search(norm) and _ZERO_QUANTIFIER_RE.search(norm))
 
 
-def _sentence_is_contested(chunk: str, delim: str) -> bool:
+def _sentence_is_contested(
+    chunk: str,
+    delim: str,
+    *,
+    stoks_seq: Sequence[str] | None = None,
+) -> bool:
     """True when one sentence carries a quote, question, retraction, or stop word."""
     if _has_framed_quote(chunk) or _is_question_text(delim) or _is_question_text(chunk):
         return True
@@ -1863,7 +1876,7 @@ def _sentence_is_contested(chunk: str, delim: str) -> bool:
         return True
     if _has_zero_quantifier(chunk):
         return True
-    stoks = _raw_token_seq(chunk)
+    stoks = stoks_seq if stoks_seq is not None else _raw_token_seq(chunk)
     return any(
         t in _FAST_STOP_WORDS and not (t == "roadmap" and len(stoks) == 1)
         for t in stoks
@@ -2080,17 +2093,21 @@ def _possessive_clause_is_contested(
         })
         | _DELIVERY_CONTAINER_NOUNS
     )
-    for sub_idx, sub in enumerate(chunk.split(":")):
+    subs = chunk.split(":")
+    for sub_idx, sub in enumerate(subs):
         sub_toks = _raw_token_seq(sub)
         owns_sub = (
             _contains_anchor(sub, part_name)
             or (lead_cand and _contains_anchor(sub, lead_cand))
         )
-        if sub_idx == 0 and not owns_sub:
+        if sub_idx == 0 and not owns_sub and (
+            len(subs) > 1 or not (set(sub_toks) & _PART_REF_ANAPHORA)
+        ):
             continue
         if owns_sub:
             if (
-                any(
+                _has_zero_quantifier(sub)
+                or any(
                     t in _FAST_STOP_WORDS or t in _POSSESSIVE_NON_PRESENT_AUX or t in _CLAUSE_QUALIFIER_WORDS
                     for t in sub_toks
                 )
@@ -2099,7 +2116,8 @@ def _possessive_clause_is_contested(
                 return True
         else:
             if (
-                any(
+                _has_zero_quantifier(sub)
+                or any(
                     t in (_FAST_STOP_WORDS - {"never"})
                     or t in _POSSESSIVE_NON_PRESENT_AUX
                     or t in _CLAUSE_QUALIFIER_WORDS
@@ -2197,7 +2215,12 @@ _SAFE_SENTENCE_STARTERS: frozenset[str] = frozenset({
     "despite",
 })
 _CLAUSE_SPLIT_RE = re.compile(
-    r"(?:,\s*|\s+)(?:and|but|while|whereas|so)\s+|[,;:\uff1a]|\s*[\u2014\u2013]\s*|\s*--\s*|\(([^()]*)\)",
+    r"(?:,\s*|\s+)(?:and|but|while|whereas|so|even\s+though|although|though|because|since)\s+"
+    r"|[,;:\uff1a]|\s*[\u2014\u2013]\s*|\s*--\s*|\(([^()]*)\)",
+    re.IGNORECASE,
+)
+_FRONTED_SUBORDINATOR_RE = re.compile(
+    r"^(?:even\s+though|although|though|while|whereas)\b",
     re.IGNORECASE,
 )
 _PASSIVE_AUX: frozenset[str] = frozenset({
@@ -2276,6 +2299,8 @@ def _clause_has_contest_signal(
     toks = _raw_token_seq(clause)
     if not toks:
         return False
+    if _has_zero_quantifier(clause):
+        return True
     allowed_after_verb = _OBJECT_ANAPHORS | {"in", "on", "for", "by", "with"}
     if any(
         tok in _FAST_VERB_CUES
@@ -2394,14 +2419,28 @@ def _followup_vetoes_fast_path(
     turn: str,
     other_entities: Sequence[str],
     extra_cues: Sequence[str] | frozenset[str] = (),
+    *,
+    other_norms: Sequence[str] | None = None,
 ) -> bool:
     """True when an unanchored follow-up turn structurally contests the prior turn."""
     raw = str(turn or "").strip()
     if not raw:
         return False
 
-    def _mentions_other(seg: str) -> bool:
-        return any(name and _contains_anchor(seg, name) for name in other_entities)
+    eff_other_norms = (
+        tuple(other_norms)
+        if other_norms is not None
+        else tuple(
+            na for name in other_entities
+            if (na := _norm_anchor_key(name)) and _has_word_char(na)
+        )
+    )
+
+    def _mentions_other(seg: str, seg_norm: str | None = None) -> bool:
+        if not eff_other_norms:
+            return False
+        sn = seg_norm if seg_norm is not None else _norm_ws_fold(seg)
+        return any(_contains_anchor_precomputed(sn, on) for on in eff_other_norms)
 
     def _clauses_after_discourse(sc_clean: str) -> list[str]:
         sc_body = (
@@ -2422,9 +2461,10 @@ def _followup_vetoes_fast_path(
                 if not sc_clean:
                     continue
                 clauses = _clauses_after_discourse(sc_clean)
+                sc_has_other = _mentions_other(sc_clean)
                 seen_other = False
                 for ci, cl in enumerate(clauses):
-                    if _mentions_other(cl):
+                    if sc_has_other and _mentions_other(cl):
                         seen_other = True
                         continue
                     if seen_other:
@@ -2450,13 +2490,21 @@ def _followup_vetoes_fast_path(
                     ):
                         return True
         return False
+    raw_has_other = _mentions_other(raw) if eff_other_norms else False
     for chunk, delim in _split_sentences(raw):
         sc_clean = chunk.strip()
         if not sc_clean:
             continue
         clauses = _clauses_after_discourse(sc_clean)
+        sc_has_other = raw_has_other and _mentions_other(sc_clean)
+        fronted_sub = sc_has_other and bool(_FRONTED_SUBORDINATOR_RE.match(sc_clean))
+        seen_other = False
         for ci, cl in enumerate(clauses):
-            if _mentions_other(cl):
+            if sc_has_other and _mentions_other(cl):
+                if not (ci == 0 and fronted_sub):
+                    seen_other = True
+                continue
+            if seen_other:
                 continue
             eff_delim = delim if ci == len(clauses) - 1 else ("?" if _is_question_text(cl) else "")
             if _sentence_qualifies_followup(
@@ -2571,17 +2619,31 @@ def _sentences_match_candidate_clause(
     other_norms: Sequence[str],
     extra_cues: Sequence[str] | frozenset[str] = (),
 ) -> bool:
+    cand_norm_set = frozenset(cand_norms)
     for sc, sd in sentences:
         clauses = _split_clauses(sc)
+        saw_cand_header = False
         for ci, cl in enumerate(clauses):
             cl_norm = _norm_ws_fold(cl)
             if other_norms and any(_contains_anchor_precomputed(cl_norm, on) for on in other_norms):
+                saw_cand_header = False
                 continue
-            if (
-                any(_contains_anchor_precomputed(cl_norm, cn) for cn in cand_norms)
-                and _cand_sentence_relates_to_part(
-                    cl, sd if ci == len(clauses) - 1 else "",
-                    frozenset(_raw_token_seq(cl)), extra_cues,
+            eff_sd = sd if ci == len(clauses) - 1 else ""
+            if cl_norm.strip(_SENT_STRIP_CHARS) in cand_norm_set:
+                saw_cand_header = True
+                continue
+            if any(_contains_anchor_precomputed(cl_norm, cn) for cn in cand_norms):
+                saw_cand_header = False
+                if _cand_sentence_relates_to_part(
+                    cl, eff_sd, frozenset(_raw_token_seq(cl)), extra_cues,
+                ):
+                    return True
+            elif saw_cand_header and (
+                _cand_sentence_relates_to_part(
+                    cl, eff_sd, frozenset(_raw_token_seq(cl)), extra_cues,
+                )
+                or _sentence_qualifies_followup(
+                    cl, eff_sd, extra_cues, allow_bare_fragment=False,
                 )
             ):
                 return True
@@ -2664,6 +2726,38 @@ class _PreparedTurn:
     sentences: tuple[tuple[str, str, str, frozenset[str]], ...]
     is_contested: bool
     has_turn_anaphora: bool
+    has_qual_or_tense: bool
+    has_followup_hint: bool
+
+
+_QUAL_OR_TENSE_GATE_TOKENS: frozenset[str] = (
+    _CLAUSE_QUALIFIER_WORDS
+    | _POSSESSIVE_NON_PRESENT_AUX
+    | {"used", "did"}
+    | _ENTITLEMENT_STANDALONE_WORDS
+    | _ENTITLEMENT_COST_VERBS
+    | _ENTITLEMENT_REQUIRE_VERBS
+)
+_FOLLOWUP_HINT_TOKENS: frozenset[str] = (
+    _FAST_STOP_WORDS
+    | _FOLLOWUP_CONTEST_CUES
+    | _FOLLOWUP_NEGATIONS
+    | _FOLLOWUP_MODAL_HEDGES
+    | _FOLLOWUP_RETRACTION_WORDS
+    | _ENTITLEMENT_STANDALONE_WORDS
+    | _ENTITLEMENT_COST_VERBS
+    | _ENTITLEMENT_REQUIRE_VERBS
+    | frozenset(
+        tok
+        for phrase in (
+            *_CONTINUATION_OPENERS,
+            *_BARE_ANAPHOR_OPENERS,
+            *_SPEAKER_ANAPHOR_OPENERS,
+            *_BARE_FRAGMENT_PHRASES,
+        )
+        for tok in _raw_token_seq(phrase)
+    )
+)
 
 
 def _prepare_source_turns(
@@ -2674,7 +2768,11 @@ def _prepare_source_turns(
         return []
     prepared: list[_PreparedTurn] = []
     turn_anaphora = _PART_REF_ANAPHORA
-    sent_cache: dict[tuple[str, str], tuple[str, frozenset[str], bool, bool, str]] = {}
+    qual_gate = _QUAL_OR_TENSE_GATE_TOKENS
+    followup_gate = _FOLLOWUP_HINT_TOKENS
+    zero_chars_re = _ZERO_CHARS_RE
+    zero_quant_re = _ZERO_QUANTIFIER_RE
+    sent_cache: dict[tuple[str, str], tuple[str, frozenset[str], bool, bool, str, bool, bool]] = {}
     for raw in source_turns:
         raw_turn = str(raw or "")
         turn = raw_turn.strip()
@@ -2692,6 +2790,8 @@ def _prepare_source_turns(
         sents: list[tuple[str, str, str, frozenset[str]]] = []
         contested = False
         has_anaph = False
+        has_qual = False
+        has_fhint = bool(_CORRECTION_PREFIX_RE.match(turn))
         for chunk, delim in _split_sentences(collapsed):
             if not chunk.strip():
                 continue
@@ -2700,19 +2800,40 @@ def _prepare_source_turns(
             if cached_sent is None:
                 ck = _normalize_sentence_key(chunk)
                 ck_full = (ck + ("?" if _is_question_text(delim) else "")) if ck else ""
-                stoks = frozenset(_raw_token_seq(chunk))
+                stoks_seq = _raw_token_seq(chunk)
+                stoks = frozenset(stoks_seq)
                 s_anaph = bool(stoks & turn_anaphora)
-                s_contested = _sentence_is_contested(chunk, delim)
+                s_contested = _sentence_is_contested(chunk, delim, stoks_seq=stoks_seq)
                 sc_norm = _norm_ws_fold(chunk)
-                cached_sent = (ck_full, stoks, s_contested, s_anaph, sc_norm)
+                s_qual = (
+                    _sentence_qualifies_or_past_tense(chunk, stoks_seq, "")
+                    if stoks & qual_gate
+                    else False
+                )
+                s_fhint = (
+                    _followup_vetoes_fast_path(
+                        chunk + ("?" if _is_question_text(delim) else ""), (), (),
+                    )
+                    if (
+                        s_contested
+                        or (stoks & followup_gate)
+                        or (zero_chars_re.search(sc_norm) and zero_quant_re.search(sc_norm))
+                    )
+                    else False
+                )
+                cached_sent = (ck_full, stoks, s_contested, s_anaph, sc_norm, s_qual, s_fhint)
                 sent_cache[cache_key] = cached_sent
-            ck_full, stoks, s_contested, s_anaph, sc_norm = cached_sent
+            ck_full, stoks, s_contested, s_anaph, sc_norm, s_qual, s_fhint = cached_sent
             if ck_full:
                 keys.add(ck_full)
             if s_anaph:
                 has_anaph = True
             if s_contested:
                 contested = True
+            if s_qual:
+                has_qual = True
+            if s_fhint:
+                has_fhint = True
             sents.append((chunk, delim, sc_norm, stoks))
         prepared.append(_PreparedTurn(
             raw_turn=raw_turn,
@@ -2724,6 +2845,8 @@ def _prepare_source_turns(
             sentences=tuple(sents),
             is_contested=contested,
             has_turn_anaphora=has_anaph,
+            has_qual_or_tense=has_qual,
+            has_followup_hint=has_fhint,
         ))
     return prepared
 
@@ -2784,11 +2907,76 @@ def _turn_has_unsafe_trailing_sentence(
     )
 
 
+def _isolate_contesting_items(
+    evidence_items: set[int],
+    unanchored_followup_items: set[int],
+    veto_only_items: set[int],
+    item_texts: Mapping[int, Mapping],
+    other_names: Sequence[str],
+    other_norms: Sequence[str],
+    anchor_name: str,
+    extra_cues: Sequence[str] | frozenset[str] = (),
+) -> None:
+    """Move contesting evidence items naming another registered entity to ``veto_only_items``."""
+    if not other_norms:
+        return
+    for idx in list(evidence_items):
+        it = item_texts.get(idx)
+        if not it:
+            continue
+        fields = [
+            str(it.get(fn) or "")
+            for fn in ("content", "quote")
+            if str(it.get(fn) or "").strip()
+        ]
+        if not any(
+            _contains_anchor_precomputed(_norm_ws_fold(fv), on)
+            for fv in fields for on in other_norms
+        ):
+            continue
+        if any(
+            _text_is_contested(fv)
+            or _followup_vetoes_fast_path(fv, other_names, extra_cues)
+            or any(
+                _sentence_qualifies_or_past_tense(sc, _raw_token_seq(sc), anchor_name)
+                for sc, _sd in _split_sentences(fv) if sc.strip()
+            )
+            for fv in fields
+        ):
+            evidence_items.discard(idx)
+            unanchored_followup_items.discard(idx)
+            veto_only_items.add(idx)
+
+
+def _turn_is_contesting(
+    pt: _PreparedTurn,
+    other_entities: Sequence[str],
+    extra_cues: Sequence[str] | frozenset[str],
+    anchor_name: str,
+    *,
+    other_norms: Sequence[str] | None = None,
+) -> bool:
+    """True when a turn contests, vetoes, qualifies, or shifts tense on *anchor_name*."""
+    if pt.is_contested:
+        return True
+    if (pt.has_followup_hint or extra_cues) and _followup_vetoes_fast_path(
+        pt.raw_turn, other_entities, extra_cues, other_norms=other_norms,
+    ):
+        return True
+    if pt.has_qual_or_tense:
+        return any(
+            _sentence_qualifies_or_past_tense(sc, _raw_token_seq(sc), anchor_name)
+            for sc, _sd, _sn, _st in pt.sentences
+        )
+    return False
+
+
 def _relevant_turns_and_veto(
     source_turns: Sequence[str] | None,
     anchors: Sequence[str],
     other_entities: Sequence[str],
     *,
+    quote_anchors: Sequence[str] = (),
     exact_anchors: Sequence[str] = (),
     cand_names: Sequence[str] = (),
     extra_cand_names: Sequence[str] = (),
@@ -2805,45 +2993,78 @@ def _relevant_turns_and_veto(
         else _prepare_source_turns(source_turns)
     )
     valid_anchors = [str(a).strip() for a in anchors if str(a or "").strip()]
+    valid_quotes = [str(a).strip() for a in quote_anchors if str(a or "").strip()]
     valid_exact = {
         key for a in exact_anchors
         if (key := _norm_anchor_key(a)) and _has_word_char(key)
     }
-    if not pturns or (not valid_anchors and not valid_exact):
+    if not pturns or (not valid_anchors and not valid_quotes and not valid_exact):
         return [], [], []
     cache = anchor_turn_cache if anchor_turn_cache is not None else {}
-    anchored_set: set[int] = set()
+    other_norms = [
+        na for on in other_entities
+        if (na := _norm_anchor_key(on)) and _has_word_char(na)
+    ]
+    other_hit_set: set[int] = set()
+    for on in other_norms:
+        other_hit_set |= _turns_matching_anchor(on, pturns, cache)
+    primary_anchored_set: set[int] = set()
     for anchor in valid_anchors:
-        anchored_set |= _turns_matching_anchor(_norm_anchor_key(anchor), pturns, cache)
+        primary_anchored_set |= _turns_matching_anchor(_norm_anchor_key(anchor), pturns, cache)
+    quote_anchored_set: set[int] = set()
+    for qa in valid_quotes:
+        quote_anchored_set |= _turns_matching_anchor(_norm_anchor_key(qa), pturns, cache)
     if valid_exact:
         for i, pt in enumerate(pturns):
             if pt.norm_turn.strip() in valid_exact:
-                anchored_set.add(i)
+                quote_anchored_set.add(i)
+    quote_anchored_set -= primary_anchored_set
+    anchored_set: set[int] = set()
+    veto_only_idx: set[int] = set()
+    primary_name = valid_anchors[0] if valid_anchors else ""
+    for i in sorted(primary_anchored_set):
+        pt = pturns[i]
+        if (
+            i in other_hit_set
+            and _turn_is_contesting(
+                pt, other_entities, extra_cues, primary_name, other_norms=other_norms,
+            )
+        ):
+            veto_only_idx.add(i)
+        else:
+            anchored_set.add(i)
+    for i in sorted(quote_anchored_set):
+        if i in other_hit_set:
+            veto_only_idx.add(i)
+        else:
+            anchored_set.add(i)
+    all_selected_or_veto = anchored_set | veto_only_idx
     cand_norms = [na for cn in cand_names if (na := _norm_anchor_key(cn)) and _has_word_char(na)]
-    if extra_cand_names and anchored_set:
+    if extra_cand_names and all_selected_or_veto:
         seen_cn = set(cand_norms)
         for cn in extra_cand_names:
             na = _norm_anchor_key(cn)
             if not na or not _has_word_char(na) or na in seen_cn:
                 continue
-            if _turns_matching_anchor(na, pturns, cache) & anchored_set:
+            if _turns_matching_anchor(na, pturns, cache) & all_selected_or_veto:
                 cand_norms.append(na)
                 seen_cn.add(na)
-    veto_only_idx: set[int] = set()
     if cand_norms:
-        other_norms = [na for on in other_entities if (na := _norm_anchor_key(on)) and _has_word_char(na)]
         cand_hit_idxs: set[int] = set()
         for cn in cand_norms:
             cand_hit_idxs |= _turns_matching_anchor(cn, pturns, cache)
-        for i in sorted(cand_hit_idxs - anchored_set):
+        for i in sorted(cand_hit_idxs - all_selected_or_veto):
             pt = pturns[i]
-            if not pt.has_turn_anaphora:
+            if not pt.has_turn_anaphora and not (
+                (":" in pt.turn or "\uff1a" in pt.turn)
+                and (pt.is_contested or pt.has_followup_hint)
+            ):
                 continue
             if _sentences_match_candidate_clause(
                 [(sc, sd) for sc, sd, _, _ in pt.sentences],
                 cand_norms, other_norms, extra_cues,
             ):
-                if not any(_contains_anchor_precomputed(pt.norm_turn, on) for on in other_norms):
+                if i not in other_hit_set:
                     anchored_set.add(i)
                 else:
                     veto_only_idx.add(i)
@@ -3837,9 +4058,11 @@ def containment_proposal_grounding(
                         stoks = frozenset(stoks_seq)
                         mentions_p = bool(p_norm and _contains_anchor_precomputed(sc_norm, p_norm))
                         mentions_c = bool(c_norm and _contains_anchor_precomputed(sc_norm, c_norm))
+                        tagged_anaphor = bool(item_ents & pair_folds) and bool(stoks & _PART_REF_ANAPHORA)
                         if not (
                             mentions_p
                             or (mentions_c and bool(stoks & _PART_REF_ANAPHORA))
+                            or tagged_anaphor
                         ):
                             continue
                         if _is_other_container_exclusion(stoks_seq, part, container):
@@ -4247,12 +4470,14 @@ def _dispatch_part_of(
             unanchored_followup_items: set[int] = set()
             veto_only_items: set[int] = set()
             for idx, it in item_texts.items():
-                if idx in evidence_items:
+                if idx in evidence_items or idx in veto_only_items:
                     continue
                 blob = f"{it.get('content') or ''} {it.get('quote') or ''}"
                 if any(_contains_anchor(blob, cn) for cn in connected_cand_names):
                     # Only pull a candidate-only item when a sentence naming the
-                    # connected candidate anaphorically references/contests the part.
+                    # connected candidate (or a bare candidate header like "Basic: ...")
+                    # anaphorically references/contests the part; full prose defining the
+                    # candidate keeps intra-item "it" scoped to that candidate (T-cross-sentence).
                     sents = [
                         (sc, sd)
                         for fn in ("quote", "content")
@@ -4290,7 +4515,14 @@ def _dispatch_part_of(
                     unanchored_followup_items.add(idx)
                 elif _item_vetoes_followup(it, other_names):
                     veto_only_items.add(idx)
-            choice_anchors = [str(_part_name or "")]
+            # Symmetric item-level isolation: contesting evidence items that mention
+            # another registered entity become veto-only (never disclosed in prompt).
+            _isolate_contesting_items(
+                evidence_items, unanchored_followup_items, veto_only_items,
+                item_texts, other_names, other_norms, str(_part_name or ""),
+            )
+            primary_choice_anchors = [str(_part_name or "")]
+            quote_choice_anchors: list[str] = []
             exact_choice_anchors: list[str] = []
             required_quotes: list[str] = []
             for idx in sorted(evidence_items):
@@ -4310,16 +4542,18 @@ def _dispatch_part_of(
                 ):
                     if (_contains_anchor(picked_text, _part_name)
                             or any(_contains_anchor(picked_text, cn) for cn in connected_cand_names)):
-                        choice_anchors.append(picked_text)
+                        quote_choice_anchors.append(picked_text)
                     else:
                         exact_choice_anchors.append(picked_text)
                     required_quotes.append(picked_text)
+            choice_anchors = [*primary_choice_anchors, *quote_choice_anchors]
             cand_turn_names = connected_cand_names
             extra_cand_names = [
                 cn for cn in cand_names_list if _fold(cn) not in connected_cand_folds
             ]
             relevant_turns, extra_turns, veto_only_turns = _relevant_turns_and_veto(
-                source_turns, choice_anchors, other_names,
+                source_turns, primary_choice_anchors, other_names,
+                quote_anchors=quote_choice_anchors,
                 exact_anchors=exact_choice_anchors,
                 cand_names=cand_turn_names,
                 extra_cand_names=extra_cand_names,
@@ -5183,7 +5417,17 @@ def _dispatch_declared(
                 unanchored_followup_items.add(idx)
             elif _item_vetoes_followup(it, other_names, declared_cue_tokens):
                 decl_veto_only_items.add(idx)
-        decl_anchors = [src, dst]
+        other_norms = [
+            na for on in other_names
+            if (na := _norm_anchor_key(on)) and _has_word_char(na)
+        ]
+        # Symmetric item-level isolation on declared pairs too.
+        _isolate_contesting_items(
+            evidence_items, unanchored_followup_items, decl_veto_only_items,
+            item_texts, other_names, other_norms, src, declared_cue_tokens,
+        )
+        primary_decl_anchors = [src, dst]
+        quote_decl_anchors: list[str] = []
         exact_decl_anchors: list[str] = []
         decl_required_quotes: list[str] = []
         for idx in sorted(evidence_items):
@@ -5200,12 +5444,14 @@ def _dispatch_declared(
                 continue
             if q_text or _item_is_contested(it, other_names, declared_cue_tokens):
                 if _contains_anchor(picked_text, src) or _contains_anchor(picked_text, dst):
-                    decl_anchors.append(picked_text)
+                    quote_decl_anchors.append(picked_text)
                 else:
                     exact_decl_anchors.append(picked_text)
                 decl_required_quotes.append(picked_text)
+        decl_anchors = [*primary_decl_anchors, *quote_decl_anchors]
         relevant_turns, extra_turns, decl_veto_only_turns = _relevant_turns_and_veto(
-            source_turns, decl_anchors, other_names,
+            source_turns, primary_decl_anchors, other_names,
+            quote_anchors=quote_decl_anchors,
             exact_anchors=exact_decl_anchors,
             extra_cues=declared_cue_tokens,
             prepared_turns=prepared_turns,

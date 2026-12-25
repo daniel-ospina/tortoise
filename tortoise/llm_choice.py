@@ -62,6 +62,7 @@ seam's text is not in force on this path.
 from __future__ import annotations
 
 import contextvars
+import functools
 import os
 import re
 import threading
@@ -514,15 +515,32 @@ _GATE_UNSET = object()
 _GATE_DISPATCH_RESET = object()
 _GATE_ISOLATED = object()
 _BUDGET_UNSET = object()
-def run_in_confirm_budget_context(
-    fn: Callable[..., Any], /, *args: Any, **kwargs: Any,
-) -> Any:
-    """Run ``fn(*args, **kwargs)`` under the caller's confirm-budget context.
+def run_in_confirm_budget_context[T](
+    fn: Callable[..., T], /, *args: Any, **kwargs: Any,
+) -> T:
+    """Run ``fn(*args, **kwargs)`` synchronously under an isolated copy of the current context.
 
-    Use this helper when forwarding a Stage-3 call onto a worker thread or
-    executor so Stage-2 confirmations share the enclosing capture's ceiling.
+    For ``threading.Thread`` or ``Executor.submit(...)`` boundaries, call
+    :func:`bind_confirm_budget_context` on the submitting thread instead so the
+    enclosing confirm-budget context is captured before handing off to a worker.
     """
     return contextvars.copy_context().run(fn, *args, **kwargs)
+
+
+def bind_confirm_budget_context[T](fn: Callable[..., T]) -> Callable[..., T]:
+    """Capture the caller's context once and return a worker-safe wrapped callable.
+
+    Each invocation runs inside a fresh copy of the captured context so multiple
+    worker threads can share the returned callable concurrently while still
+    charging Stage-2 confirmations against the enclosing capture's reservation.
+    """
+    captured = contextvars.copy_context()
+
+    @functools.wraps(fn)
+    def _bound(*args: Any, **kwargs: Any) -> T:
+        return captured.copy().run(fn, *args, **kwargs)
+
+    return _bound
 
 
 class _InvocationReservation:
