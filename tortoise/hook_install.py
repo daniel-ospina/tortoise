@@ -5154,17 +5154,22 @@ def _shell_path_pattern_can_match_script(
             continue
         parent_norm_raw = _normalize_dot_segments(pat_parent)
         parent_cands = [parent_norm_raw]
-        for prefix in ("~/", "$HOME/", "${HOME}/"):
-            if parent_norm_raw == prefix[:-1] and effective_homes:
-                parent_cands = [h for h in effective_homes if h.startswith("/")]
-                break
-            if parent_norm_raw.startswith(prefix) and effective_homes:
-                tail = parent_norm_raw[len(prefix):]
-                parent_cands = [
-                    f"{h.rstrip('/')}/{tail}"
-                    for h in effective_homes if h.startswith("/")
-                ]
-                break
+        if parent_norm_raw.startswith("~") and not parent_norm_raw.startswith("~/"):
+            expanded_tilde = os.path.expanduser(parent_norm_raw)
+            if expanded_tilde.startswith("/"):
+                parent_cands = [expanded_tilde]
+        else:
+            for prefix in ("~/", "$HOME/", "${HOME}/"):
+                if parent_norm_raw == prefix[:-1] and effective_homes:
+                    parent_cands = [h for h in effective_homes if h.startswith("/")]
+                    break
+                if parent_norm_raw.startswith(prefix) and effective_homes:
+                    tail = parent_norm_raw[len(prefix):]
+                    parent_cands = [
+                        f"{h.rstrip('/')}/{tail}"
+                        for h in effective_homes if h.startswith("/")
+                    ]
+                    break
         for p_cand in parent_cands:
             p_norm = _normalize_dot_segments(p_cand)
             if "$" in p_norm:
@@ -5532,6 +5537,25 @@ def _fragment_matches_companion_script(
             target_parent_inode,
             fs_case_insensitive=fs_case_insensitive,
         )
+    if frag.startswith("~") and not frag.startswith("~/"):
+        expanded = os.path.expanduser(frag)
+        if expanded.startswith("/"):
+            expanded = os.path.normpath(expanded)
+            full_cand = Path(expanded)
+            if _leaf_matches_spec(
+                expanded,
+                spec.name,
+                full_candidate_path=full_cand,
+                our_lstat=our_lstat,
+                fs_case_insensitive=fs_case_insensitive,
+            ) and _parent_matches_hooks_dir(
+                os.path.dirname(expanded),
+                target_parents,
+                target_parent_inode,
+                fs_case_insensitive=fs_case_insensitive,
+            ):
+                return True
+        return False
     if frag.startswith("~/"):
         for home_dir in effective_homes:
             if not home_dir.startswith("/"):
@@ -5753,10 +5777,17 @@ def _classify_companion_handler_command(
     for parent in target_parents:
         for home_dir in effective_homes:
             home_norm = os.path.normpath(home_dir)
+            home_name = Path(home_norm).name
+            user_tilde = f"~{home_name}" if home_name else None
             if parent == home_norm:
                 parent_forms.add("~")
+                if user_tilde:
+                    parent_forms.add(user_tilde)
             elif parent.startswith(home_norm + os.sep):
-                parent_forms.add("~/" + parent[len(home_norm) + 1:])
+                rel = parent[len(home_norm) + 1:]
+                parent_forms.add("~/" + rel)
+                if user_tilde:
+                    parent_forms.add(f"{user_tilde}/{rel}")
     if layout.root_home_default:
         rel = os.path.normpath(f"{layout.root_home_default}/{layout.hooks_dir}")
         parent_forms.update({"~/" + rel, "$HOME/" + rel, "${HOME}/" + rel})

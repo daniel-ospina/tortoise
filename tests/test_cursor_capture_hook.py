@@ -6004,6 +6004,17 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         r_ws,
         source_dir=h_ws / ".grok" / "hooks",
     ) == "foreign"
+    root_home = Path(os.path.expanduser("~root"))
+    r_user = root_home / ".cursor"
+    expected_user = hook_install._companion_spec_command(layout, end_spec, r_user)
+    assert hook_install._classify_companion_handler_command(
+        f"~{root_home.name}/.cursor/hooks/tortoise-session-end.sh",
+        expected_user,
+        end_spec,
+        layout,
+        r_user,
+        source_dir=r_user.parent / ".grok" / "hooks",
+    ) == "ambiguous"
 
     # Direct bare command without shell metachars resolves relative to
     # source_dir (upstream runner_command.rs:141-196), never PATH.
