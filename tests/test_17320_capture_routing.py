@@ -1666,4 +1666,18 @@ def test_cli_session_verify_skips_readonly_before_credential_gate(
         cli, "_resolve_transmit_config",
         lambda: (_ for _ in ()).throw(AssertionError("credential gate reached")))
     assert cli.main(["session", "verify", "--harness", "claude"]) == 0
-    assert "capture skipped" in capsys.readouterr().err
+    out = capsys.readouterr().out
+    assert "skipped" in out and "read-only" in out
+    assert cli.main(["session", "verify", "--harness", "claude", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["exit_code"] == 0 and "read-only" in payload["skip"]
+    # --dir naming a writable project is not skipped by a read-only cwd.
+    writable = tmp_path / "writable-verify"
+    writable.mkdir()
+    (writable / ".tortoise.json").write_text(
+        json.dumps({"org": ORG_A, "write_graph": G_A}), encoding="utf-8")
+    monkeypatch.setattr(
+        cli, "_resolve_transmit_config", lambda: (None, {}, None, None))
+    assert cli.main([
+        "session", "verify", "--harness", "claude",
+        "--dir", str(writable)]) == 1

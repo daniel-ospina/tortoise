@@ -11183,13 +11183,31 @@ def _cmd_session(args) -> int:
         # captures are being refused — a health check that refused to run there
         # would hide the state it exists to show.
         return _cmd_session_health()
-    if args.session_cmd in ("capture", "verify"):
+    if args.session_cmd == "capture":
         _routing = _project_routing_for_capture()
         if _routing is not None and getattr(_routing, "read_only", False):
             print(_capture_skip_message(_routing), file=sys.stderr)
-            if args.session_cmd == "verify":
-                return _cmd_session_verify(args, "", "")
             return 0
+    if args.session_cmd == "verify":
+        # A read-only project skips verify before the credential gate so the
+        # documented skipped report (and --json) still renders; resolve the
+        # same project cwd the fired hook would use so --dir is honoured.
+        try:
+            from pathlib import Path as _Path
+
+            from tortoise import session_verify as _sv
+            from tortoise.project_routing import load_project_routing
+            _home = _Path.home()
+            _root = _sv.resolve_install_root(
+                args.harness, home=_home,
+                install_dir=getattr(args, "dir", None))
+            _run_cwd = _sv._verify_project_cwd(
+                args.harness, _root, _Path.cwd(), _home)
+            _vrouting = load_project_routing(_run_cwd)
+        except Exception:
+            _vrouting = None
+        if _vrouting is not None and getattr(_vrouting, "read_only", False):
+            return _cmd_session_verify(args, "", "")
 
     # Transmitting-identity resolver (#2369 D1.2, #3660): this resolver runs
     # BEFORE dispatch, so the uploaders (`capture`) and the read-only
