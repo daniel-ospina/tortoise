@@ -78364,18 +78364,33 @@ class TortoiseSDK:
                 if _pt_hits and _pt_hits[0][0]:
                     self._refuse_invisible_point_kinds(
                         props, door="update_entity")
-        # #2350 / #17153: refuse inconsistent validity precision on any Point
-        # update BEFORE the first write (mirroring _update_point).
+        # #2350 / #17153: refuse inconsistent validity precision or inverted
+        # validity windows on any Point update BEFORE the first write
+        # (mirroring _update_point).
         if _target_label is None:
             _refuse_inconsistent_validity_precision(proj.g, props, point_id=id_val)
+            if "validFrom" in props or "validTo" in props:
+                from tortoise.commit_schema import validate_validity_window as _val_win
+                _vw_rows = proj.g.query(
+                    "MATCH (n:Point) WHERE n.id = $id OR n.eventId = $id "
+                    "OR n.url = $id RETURN n.validFrom, n.validTo",
+                    params={"id": id_val},
+                ).result_set
+                for _svf, _svt in _vw_rows:
+                    _val_win(
+                        props.get("validFrom", _svf),
+                        props.get("validTo", _svt),
+                    )
         elif "Point" in _guard_labels and any(
             k in props for k in ("validFrom", "validTo", "validFromPrecision", "validToPrecision")
         ):
+            from tortoise.commit_schema import validate_validity_window as _val_win
             from tortoise.validity import (
                 FROM_PRECISION_PROP,
                 TO_PRECISION_PROP,
                 validate_validity_precision,
             )
+            _check_win = "validFrom" in props or "validTo" in props
             for _vp_lbl, _vp_key in _active_probes:
                 _vp_rows = proj.g.query(
                     f"MATCH (n{_vp_lbl} {{{_vp_key}:$id}}) "
@@ -78386,6 +78401,11 @@ class TortoiseSDK:
                 if _vp_rows:
                     for _vlbls, _svf, _svt, _sfp, _stp in _vp_rows:
                         if "Point" in (_vlbls or ()):
+                            if _check_win:
+                                _val_win(
+                                    props.get("validFrom", _svf),
+                                    props.get("validTo", _svt),
+                                )
                             validate_validity_precision(
                                 props.get("validFrom", _svf),
                                 props.get("validTo", _svt),

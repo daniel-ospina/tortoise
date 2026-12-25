@@ -1297,12 +1297,18 @@ def test_17153_work_invalid_date_and_mobile_viewport(
         expect(page.locator(".sm-field-error[role='alert']")).to_be_visible(timeout=5_000)
         assert patch_bodies == [], f"Incomplete replacement after Clear start must not PATCH: {patch_bodies}"
 
-        # Clear end + incomplete replacement ('1') in Timeline must also block Save
-        page.get_by_role("button", name="Clear end").click()
+        # Clear end + incomplete replacement ('1') in Timeline from a fresh form
+        # so a stale start-date badInput cannot mask an end-date guard regression.
+        page.get_by_role("button", name="Cancel").click()
+        page.get_by_role("button", name="Edit dates").click()
+        start_input = page.get_by_label("Start date")
         end_input = page.get_by_label("Target / end date")
+        page.get_by_role("button", name="Clear end").click()
+        assert start_input.evaluate("el => el.validity.badInput") is False
         assert end_input.evaluate("el => el.validity.badInput") is False
         end_input.focus()
         page.keyboard.type("1")
+        assert start_input.evaluate("el => el.validity.badInput") is False
         assert end_input.evaluate("el => el.validity.badInput") is True
         page.get_by_role("button", name="Save dates").click()
         expect(page.locator(".sm-field-error[role='alert']")).to_be_visible(timeout=5_000)
@@ -1336,11 +1342,18 @@ def test_17153_work_invalid_date_and_mobile_viewport(
         expect(page.locator(".sm-field-error[role='alert']")).to_be_visible(timeout=5_000)
         assert patch_bodies == [{"validFrom": "", "layer": "Object"}], patch_bodies
 
-        page.get_by_role("button", name="Clear end").click()
+        # Clear end + incomplete replacement ('1') in Cascade from a fresh form
+        # so a stale start-date badInput cannot mask an end-date guard regression.
+        page.get_by_role("button", name="Cancel").click()
+        page.get_by_role("button", name="Edit dates").click()
+        c_start = page.get_by_label("Start date")
         c_end = page.get_by_label("Target / end date")
+        page.get_by_role("button", name="Clear end").click()
+        assert c_start.evaluate("el => el.validity.badInput") is False
         assert c_end.evaluate("el => el.validity.badInput") is False
         c_end.focus()
         page.keyboard.type("1")
+        assert c_start.evaluate("el => el.validity.badInput") is False
         assert c_end.evaluate("el => el.validity.badInput") is True
         page.get_by_role("button", name="Save dates").click()
         expect(page.locator(".sm-field-error[role='alert']")).to_be_visible(timeout=5_000)

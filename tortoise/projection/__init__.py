@@ -11198,6 +11198,26 @@ def _apply_one(points: dict[str, dict], ev: dict,
                         _carried[_qk] = _prev[_qk]
                     elif not _store_holds_prop_value(p[_qk]):
                         _dropped.add(_qk)
+                # #17153: `_upsert_point_props` writes `validFrom`/`validTo`
+                # with `coalesce($vf, n.validFrom)` / `coalesce($vt, n.validTo)`
+                # (degrading non-storable values to null) and writes the two
+                # per-end precision props through `_persist_extra_props`, so a
+                # non-recreate sparse `PointAdded` snapshot preserves any
+                # omitted/null/non-storable validity field on the MERGE'd node.
+                # Carry them forward here so `fold()` agrees with live and
+                # `rebuild_all` (while `journal_recreate` still wipes them).
+                for _vk in ("validFrom", "validTo"):
+                    if not _storable_bound(_prev.get(_vk)):
+                        continue
+                    if not _storable_bound(p.get(_vk)):
+                        _carried[_vk] = _prev[_vk]
+                for _pk in ("validFromPrecision", "validToPrecision"):
+                    if _pk not in _prev or _prev[_pk] is None:
+                        continue
+                    if p.get(_pk) is None or not _is_persistable_prop_value(p[_pk]):
+                        _carried[_pk] = _prev[_pk]
+                    elif not _store_holds_prop_value(p[_pk]):
+                        _dropped.add(_pk)
                 if _carried or _dropped:
                     p = {**{_k: _v for _k, _v in p.items() if _k not in _dropped},
                          **_carried}

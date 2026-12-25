@@ -805,3 +805,183 @@ def test_r3_real_why_block_query_failures_omit_measurement_status(tmp_path, monk
     finally:
         seed.close()
         _teardown_client()
+
+
+def test_r4_patch_rejects_inverted_point_validity_windows(tmp_path, monkeypatch):
+    client, db_file, _role_box = _setup_client(tmp_path, monkeypatch)
+    seed = TortoiseSDK(db_path=db_file, namespace="test_team_17153_patch")
+    try:
+        g = seed._get_proj().g
+        p_from0 = seed._create_point("statement", "From epoch zero")["id"]
+        g.query("MATCH (p:Point {id: $id}) SET p.validFrom = 0", params={"id": p_from0})
+
+        p_to0 = seed._create_point("statement", "To epoch zero")["id"]
+        g.query("MATCH (p:Point {id: $id}) SET p.validTo = 0", params={"id": p_to0})
+
+        p_iso_time = seed._create_point(
+            "statement", "Afternoon start", validFrom="2027-01-01T13:00:00Z"
+        )["id"]
+        p_eq = seed._create_point("statement", "Equal day", validFrom="2027-01-01")["id"]
+
+        hy = "hy-r4-win"
+        g.query(
+            "CREATE (h:Point:Object {id: $id, content: 'Hybrid window', "
+            "objectKind: 'pm:card', status: 'live', validFrom: 0})",
+            params={"id": hy},
+        )
+
+        # Direct SDK _update_entity refuses inverted windows before mutation.
+        with pytest.raises(ValueError, match="after validTo"):
+            seed._update_entity(p_from0, validTo="1969-12-30")
+        with pytest.raises(ValueError, match="after validTo"):
+            seed._update_entity(hy, _target_label="Object", validTo="1969-12-30")
+    finally:
+        seed.close()
+
+    try:
+        r1 = client.patch(f"/v1/sense-making/entities/{p_from0}", json={"layer": "Point", "validTo": "1969-12-30"})
+        assert r1.status_code == 422, r1.text
+        r2 = client.patch(f"/v1/sense-making/entities/{p_to0}", json={"layer": "Point", "validFrom": "1970-01-02"})
+        assert r2.status_code == 422, r2.text
+        r3 = client.patch(f"/v1/sense-making/entities/{p_iso_time}", json={"layer": "Point", "validTo": "2027-01-01"})
+        assert r3.status_code == 422, r3.text
+        r4 = client.patch(f"/v1/sense-making/entities/{hy}", json={"layer": "Object", "validTo": "1969-12-30"})
+        assert r4.status_code == 422, r4.text
+        r_eq = client.patch(f"/v1/sense-making/entities/{p_eq}", json={"layer": "Point", "validTo": "2027-01-01"})
+        assert r_eq.status_code == 200, r_eq.text
+    finally:
+        _teardown_client()
+
+    verify = TortoiseSDK(db_path=db_file, namespace="test_team_17153_patch")
+    try:
+        vg = verify._get_proj().g
+        assert vg.query(
+            "MATCH (p:Point {id: $id}) RETURN p.validFrom, p.validTo", params={"id": p_from0}
+        ).result_set[0] == [0, None]
+        assert vg.query(
+            "MATCH (p:Point {id: $id}) RETURN p.validFrom, p.validTo", params={"id": p_to0}
+        ).result_set[0] == [None, 0]
+        assert vg.query(
+            "MATCH (p:Point {id: $id}) RETURN p.validFrom, p.validTo", params={"id": p_iso_time}
+        ).result_set[0] == ["2027-01-01T13:00:00Z", None]
+        assert vg.query(
+            "MATCH (h:Point:Object {id: $id}) RETURN h.validFrom, h.validTo", params={"id": hy}
+        ).result_set[0] == [0, None]
+        assert vg.query(
+            "MATCH (p:Point {id: $id}) RETURN p.validFrom, p.validTo", params={"id": p_eq}
+        ).result_set[0] == ["2027-01-01", "2027-01-01"]
+    finally:
+        verify.close()
+
+
+def test_r4_sparse_point_added_snapshot_preserves_validity_replay_parity(tmp_path):
+    import json
+
+    from tortoise.consistency import check_consistency
+    from tortoise.projection import _replay_write_scope, fold
+
+    events = tmp_path / "events_r4"
+    events.mkdir()
+    log_path = events / "events.jsonl"
+    db_file = str(tmp_path / "sparse_r4.db")
+    sdk = TortoiseSDK(db_path=db_file, namespace="test_r4_sparse", event_log_path=str(log_path))
+    try:
+        pid = sdk._create_point("statement", "Initial undated")["id"]
+        sdk._update_point(
+            pid,
+            validFrom="2027-02-01",
+            validTo="2027-03-01",
+            validFromPrecision="day",
+            validToPrecision="day",
+        )
+        proj = sdk._get_proj()
+
+        def _append_and_apply(ev: dict) -> None:
+            with log_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(ev) + "\n")
+            with _replay_write_scope():
+                proj.apply(ev)
+
+        # (1) Sparse non-recreate PointAdded omitting all 4 validity fields
+        _append_and_apply({
+            "type": "PointAdded",
+            "point": {"id": pid, "content": "Sparse restate", "status": "live"},
+        })
+        raw1 = [json.loads(line) for line in log_path.read_text().splitlines() if line.strip()]
+        f1 = fold(raw1)[pid]
+        assert (
+            f1.get("validFrom"),
+            f1.get("validTo"),
+            f1.get("validFromPrecision"),
+            f1.get("validToPrecision"),
+        ) == ("2027-02-01", "2027-03-01", "day", "day"), f1
+        c1 = check_consistency(str(log_path), proj)
+        assert c1["ok"], c1.get("divergent_points")
+        reb1 = TortoiseSDK(db_path=str(tmp_path / "reb_r4_1.db"), namespace="reb_r4_1")
+        try:
+            reb1._get_proj().rebuild_all(str(events), confirm_destructive=True)
+            row1 = reb1._get_proj().g.query(
+                "MATCH (n:Point {id:$id}) RETURN n.validFrom, n.validTo, "
+                "n.validFromPrecision, n.validToPrecision",
+                params={"id": pid},
+            ).result_set[0]
+            assert row1 == ["2027-02-01", "2027-03-01", "day", "day"], row1
+        finally:
+            reb1.close()
+
+        # (2) Partial non-recreate PointAdded restating ONLY validTo
+        _append_and_apply({
+            "type": "PointAdded",
+            "point": {"id": pid, "content": "Partial restate", "status": "live", "validTo": "2027-04-01"},
+        })
+        raw2 = [json.loads(line) for line in log_path.read_text().splitlines() if line.strip()]
+        f2 = fold(raw2)[pid]
+        assert (
+            f2.get("validFrom"),
+            f2.get("validTo"),
+            f2.get("validFromPrecision"),
+            f2.get("validToPrecision"),
+        ) == ("2027-02-01", "2027-04-01", "day", "day"), f2
+        c2 = check_consistency(str(log_path), proj)
+        assert c2["ok"], c2.get("divergent_points")
+        reb2 = TortoiseSDK(db_path=str(tmp_path / "reb_r4_2.db"), namespace="reb_r4_2")
+        try:
+            reb2._get_proj().rebuild_all(str(events), confirm_destructive=True)
+            row2 = reb2._get_proj().g.query(
+                "MATCH (n:Point {id:$id}) RETURN n.validFrom, n.validTo, "
+                "n.validFromPrecision, n.validToPrecision",
+                params={"id": pid},
+            ).result_set[0]
+            assert row2 == ["2027-02-01", "2027-04-01", "day", "day"], row2
+        finally:
+            reb2.close()
+
+        # (3) Delete + recreate sparse PointAdded MUST wipe all 4 validity fields
+        _append_and_apply({"type": "EntityMutated", "op": "delete", "label": "Point", "id": pid})
+        _append_and_apply({
+            "type": "PointAdded",
+            "point": {"id": pid, "content": "Recreated bare", "status": "live"},
+        })
+        raw3 = [json.loads(line) for line in log_path.read_text().splitlines() if line.strip()]
+        f3 = fold(raw3)[pid]
+        assert (
+            f3.get("validFrom"),
+            f3.get("validTo"),
+            f3.get("validFromPrecision"),
+            f3.get("validToPrecision"),
+        ) == (None, None, None, None), f3
+        c3 = check_consistency(str(log_path), proj)
+        assert c3["ok"], c3.get("divergent_points")
+        reb3 = TortoiseSDK(db_path=str(tmp_path / "reb_r4_3.db"), namespace="reb_r4_3")
+        try:
+            reb3._get_proj().rebuild_all(str(events), confirm_destructive=True)
+            row3 = reb3._get_proj().g.query(
+                "MATCH (n:Point {id:$id}) RETURN n.validFrom, n.validTo, "
+                "n.validFromPrecision, n.validToPrecision",
+                params={"id": pid},
+            ).result_set[0]
+            assert row3 == [None, None, None, None], row3
+        finally:
+            reb3.close()
+    finally:
+        sdk.close()

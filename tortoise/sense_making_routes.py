@@ -26,6 +26,7 @@ from . import (
     goal_judgement,
     live,
 )
+from .commit_schema import validate_validity_window
 from .demand import demand_tile_inventory
 from .exceptions import CalibrationError, UnaddressableClaimError
 from .pack_registry import bare_edge_refusal
@@ -2638,7 +2639,9 @@ async def patch_sense_making_entity(
             else:
                 updates_for_sdk.update(temporal_updates)
 
-            if "Point" in labels_list:
+            if "Point" in labels_list and (
+                "validFrom" in updates_for_sdk or "validTo" in updates_for_sdk
+            ):
                 eff_vf = (
                     updates_for_sdk["validFrom"]
                     if "validFrom" in updates_for_sdk
@@ -2649,6 +2652,7 @@ async def patch_sense_making_entity(
                     if "validTo" in updates_for_sdk
                     else orig_props.get("validTo")
                 )
+                validate_validity_window(eff_vf, eff_vt)
                 validate_validity_precision(
                     eff_vf,
                     eff_vt,
