@@ -351,6 +351,19 @@ def test_decision_event_keyed_by_event_id_has_real_groundedness(sdk):
     _by_url, locked_by_url = fetch_node_grounding(proj, shared_url)
     assert locked_by_url is True
 
+    # Creation order must not let the :Source win the same url lookup.
+    late_url = "https://docs.example.test/shared-url-late"
+    sdk.register_source(late_url, "document", title="Shared source late")
+    _graph_query(
+        proj.g,
+        "CREATE (e:Event {id: 'late-url-event-1', eventId: 'late-url-event-1', "
+        "  eventKind: 'decision', status: 'live', name: 'Late url decision', "
+        "  altitude: 'spine', url: $u, supersessionLockedIn: true})",
+        {"u": late_url},
+    )
+    _late_by_url, locked_late_by_url = fetch_node_grounding(proj, late_url)
+    assert locked_late_by_url is True
+
 
 # ── 3. Decision Event supersession / Lock-In / Restore ───────────────────────
 

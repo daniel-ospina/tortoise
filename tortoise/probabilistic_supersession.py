@@ -607,9 +607,9 @@ def _resolve_node(
         "  WHEN n.eventId = $nid THEN 2 "
         "  WHEN n.id IS NULL AND n.eventId IS NULL AND n.url = $nid THEN 3 "
         "  ELSE 4 "
-        "END AS prio "
+        "END AS prio, CASE WHEN n:Source THEN 1 ELSE 0 END AS is_source "
         "RETURN ID(n), labels(n), properties(n) "
-        "ORDER BY prio ASC, ID(n) ASC LIMIT 1",
+        "ORDER BY prio ASC, is_source ASC, ID(n) ASC LIMIT 1",
         params={"nid": node_id},
     ).result_set
     if not rows:

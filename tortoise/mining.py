@@ -745,9 +745,17 @@ class ConversationMiner:
                 ).result_set
                 for _cand_id, _target_id in _tc_rows:
                     if _cand_id and _target_id:
-                        evaluate_and_record_supersession(
-                            sdk, str(_target_id), str(_cand_id), label="Point",
-                        )
+                        try:
+                            evaluate_and_record_supersession(
+                                sdk, str(_target_id), str(_cand_id), label="Point",
+                            )
+                        except ValueError:
+                            # One refused candidate (e.g. an already-superseded
+                            # target) must not abort the rest of the sweep.
+                            logger.warning(
+                                "skipping temporal candidate %s -> %s",
+                                _target_id, _cand_id, exc_info=True,
+                            )
             except Exception as exc:
                 # Surface it like the W-2 dedup block does (:337): a sweep that
                 # never ran must not be indistinguishable from "queued nothing".
