@@ -8277,6 +8277,17 @@ def _shell_simple_segments_full(
                     buf_had_quote = False
                 else:
                     _flush_word()
+            elif (
+                buf
+                and not buf_had_quote
+                and re.fullmatch(r"\{[A-Za-z_][A-Za-z0-9_]*\}", joined_buf)
+            ):
+                # `{fd}<file` — bash allocates a descriptor >=10 and assigns its
+                # number to the named variable; represent it with a synthetic
+                # key so persistence still tracks the target.
+                explicit_fd = -1 - len(fd_sources)
+                buf.clear()
+                buf_had_quote = False
             else:
                 _flush_word()
             j = i + 1
@@ -8414,6 +8425,45 @@ def _shell_or_dot_input_fd(seg: list[str], idx: int) -> tuple[bool, int | None]:
             if fd_num is not None:
                 return True, fd_num
     return False, None
+
+
+def _resolve_dev_fd_operand(tgt: str, persist_map: dict[int, str]) -> str:
+    fd_num = _parse_fd_path(tgt) if tgt else None
+    if fd_num is not None and fd_num in persist_map:
+        return persist_map[fd_num]
+    return tgt
+
+
+def _resolve_fd_feed_target(
+    fd_num: int,
+    fd_map: dict[int, tuple[str, str]],
+    persist_map: dict[int, str],
+) -> str | None:
+    if fd_num in fd_map:
+        op, tgt = fd_map[fd_num]
+        if op in ("<", "<>"):
+            return _resolve_dev_fd_operand(tgt, persist_map)
+        if op == "<&":
+            if tgt == "-":
+                return None
+            if tgt.isdigit():
+                src = int(tgt)
+                if src in persist_map:
+                    return persist_map[src]
+                if src in fd_map:
+                    op2, tgt2 = fd_map[src]
+                    if op2 in ("<", "<>", "<<<", "<<", "<<-"):
+                        return _resolve_dev_fd_operand(tgt2, persist_map)
+                    if op2 == "<&" and tgt2.isdigit():
+                        return persist_map.get(int(tgt2))
+                return None
+            if persist_map:
+                return "\n".join(dict.fromkeys(persist_map.values()))
+            return None
+        return None
+    if fd_num in persist_map:
+        return _resolve_dev_fd_operand(persist_map[fd_num], persist_map)
+    return None
 
 
 _NON_STDIN_PIPE_PRODUCERS = frozenset({
@@ -11639,7 +11689,13 @@ def _has_cwd_shifted_script_or_symlink_exec(
                         and "{" not in _raw_target
                     ):
                         dir_stack.append((None, list(cur_cwds), _raw_target))
-                    elif _raw_target != "-":
+                    elif _raw_target == "-":
+                        dir_stack.append((
+                            list(prev_cwds),
+                            list(cur_cwds),
+                            None,
+                        ))
+                    else:
                         dir_stack.append((
                             _resolve_dir_targets(_raw_target, cur_cwds, prev_cwds),
                             list(cur_cwds),
@@ -14715,16 +14771,16 @@ def _has_dynamic_shell_script_ref(
         fd_map_af: dict[int, tuple[str, str]],
         sep_af: str,
         direct_feeds: list[str],
+        persist_af: dict[int, str],
     ) -> None:
         for _p_seg_af, _p_fd_af in _connected_pipe_producers(
             [*pipe_stages_af, (seg_af, fd_map_af, sep_af)],
             len(pipe_stages_af),
         ):
             direct_feeds.extend(_p_seg_af)
-            if 0 in _p_fd_af and _p_fd_af[0][0] in (
-                "<", "<>", "<<<", "<<", "<<-",
-            ):
-                direct_feeds.append(_p_fd_af[0][1])
+            _p_resolved = _resolve_fd_feed_target(0, _p_fd_af, persist_af)
+            if _p_resolved:
+                direct_feeds.append(_p_resolved)
 
     _xargs_exec_bins = _SHELL_BIN_NAMES | {".", "source", "eval"}
     for cand in expanded_cmds:
@@ -14771,49 +14827,52 @@ def _has_dynamic_shell_script_ref(
                     if _axarg:
                         _af_fd = _parse_fd_path(_axarg)
                         if _af_fd is not None:
-                            if _af_fd in _fd_map_af and _fd_map_af[_af_fd][0] in (
+                            _ax_fd_pair = _fd_map_af.get(_af_fd)
+                            _ax_resolved: str | None = None
+                            if _ax_fd_pair and _ax_fd_pair[0] in (
                                 "<", "<>", "<<<", "<<", "<<-",
                             ):
-                                _direct_feeds.append(_fd_map_af[_af_fd][1])
-                            elif (
-                                _af_fd in _fd_map_af
-                                and _fd_map_af[_af_fd][0] == "<&"
-                                and _fd_map_af[_af_fd][1].isdigit()
-                                and int(_fd_map_af[_af_fd][1]) in _persist_fd_af
-                            ):
-                                _direct_feeds.append(
-                                    _persist_fd_af[int(_fd_map_af[_af_fd][1])]
+                                _direct_feeds.append(_ax_fd_pair[1])
+                                _ax_pf = _parse_fd_path(_ax_fd_pair[1])
+                                if _ax_pf is not None and _ax_pf in _persist_fd_af:
+                                    _direct_feeds.append(_persist_fd_af[_ax_pf])
+                                _ax_resolved = ""
+                            else:
+                                _ax_resolved = _resolve_fd_feed_target(
+                                    _af_fd, _fd_map_af, _persist_fd_af,
                                 )
-                            elif _af_fd in _persist_fd_af:
-                                _direct_feeds.append(_persist_fd_af[_af_fd])
-                            elif _af_fd == 0 and 0 not in _fd_map_af and _pipe_stages_af:
+                            if _ax_resolved:
+                                _direct_feeds.append(_ax_resolved)
+                            elif _ax_resolved is None and _af_fd == 0 and _pipe_stages_af:
                                 _append_pipe_feeds_af(
-                                    _pipe_stages_af, _seg_af, _fd_map_af, _sep_af, _direct_feeds,
+                                    _pipe_stages_af, _seg_af, _fd_map_af, _sep_af,
+                                    _direct_feeds, _persist_fd_af,
                                 )
                         else:
                             _direct_feeds.append(_axarg)
                             if _axarg.startswith(("<(", ">(")) and _axarg.endswith(")"):
                                 _direct_feeds.append(_axarg[2:-1])
                 if not _saw_arg_file_af:
-                    if 0 in _fd_map_af and _fd_map_af[0][0] in (
+                    _ax_stdin_pair = _fd_map_af.get(0)
+                    _ax_stdin_resolved: str | None = None
+                    if _ax_stdin_pair and _ax_stdin_pair[0] in (
                         "<", "<>", "<<<", "<<", "<<-",
                     ):
-                        _direct_feeds.append(_fd_map_af[0][1])
-                        _pf0 = _parse_fd_path(_fd_map_af[0][1])
-                        if _pf0 is not None and _pf0 in _persist_fd_af:
-                            _direct_feeds.append(_persist_fd_af[_pf0])
-                    elif (
-                        0 in _fd_map_af
-                        and _fd_map_af[0][0] == "<&"
-                        and _fd_map_af[0][1].isdigit()
-                        and int(_fd_map_af[0][1]) in _persist_fd_af
-                    ):
-                        _direct_feeds.append(_persist_fd_af[int(_fd_map_af[0][1])])
-                    elif 0 in _persist_fd_af and 0 not in _fd_map_af:
-                        _direct_feeds.append(_persist_fd_af[0])
-                    elif 0 not in _fd_map_af and _pipe_stages_af:
+                        _direct_feeds.append(_ax_stdin_pair[1])
+                        _ax_pf0 = _parse_fd_path(_ax_stdin_pair[1])
+                        if _ax_pf0 is not None and _ax_pf0 in _persist_fd_af:
+                            _direct_feeds.append(_persist_fd_af[_ax_pf0])
+                        _ax_stdin_resolved = ""
+                    else:
+                        _ax_stdin_resolved = _resolve_fd_feed_target(
+                            0, _fd_map_af, _persist_fd_af,
+                        )
+                    if _ax_stdin_resolved:
+                        _direct_feeds.append(_ax_stdin_resolved)
+                    elif _ax_stdin_resolved is None and _pipe_stages_af:
                         _append_pipe_feeds_af(
-                            _pipe_stages_af, _seg_af, _fd_map_af, _sep_af, _direct_feeds,
+                            _pipe_stages_af, _seg_af, _fd_map_af, _sep_af,
+                            _direct_feeds, _persist_fd_af,
                         )
             if (
                 _seg_af
@@ -14824,15 +14883,24 @@ def _has_dynamic_shell_script_ref(
             ):
                 for _fd_k, (_op_k, _tgt_k) in _fd_map_af.items():
                     if _op_k in ("<", "<>", "<<<", "<<", "<<-"):
-                        _persist_fd_af[_fd_k] = _tgt_k
+                        _persist_fd_af[_fd_k] = _resolve_dev_fd_operand(
+                            _tgt_k, _persist_fd_af,
+                        )
                     elif _op_k == "<&":
                         if _tgt_k == "-":
                             _persist_fd_af.pop(_fd_k, None)
-                        elif _tgt_k.isdigit() and int(_tgt_k) in _persist_fd_af:
-                            # `exec 0<&3` / `exec 3<&0` carries the persisted feed.
-                            _persist_fd_af[_fd_k] = _persist_fd_af[int(_tgt_k)]
-                        else:
-                            _persist_fd_af.pop(_fd_k, None)
+                        elif _tgt_k.isdigit():
+                            _src_res = _resolve_fd_feed_target(
+                                int(_tgt_k), _fd_map_af, _persist_fd_af,
+                            )
+                            if _src_res:
+                                _persist_fd_af[_fd_k] = _src_res
+                            else:
+                                _persist_fd_af.pop(_fd_k, None)
+                        elif _persist_fd_af:
+                            _persist_fd_af[_fd_k] = "\n".join(
+                                dict.fromkeys(_persist_fd_af.values()),
+                            )
                     else:
                         _persist_fd_af.pop(_fd_k, None)
             _idx_af = _advance_shell_exec_index(_seg_af, 0)
@@ -14866,33 +14934,25 @@ def _has_dynamic_shell_script_ref(
                             )
                 else:
                     _is_rdr_af, _in_fd_af = _shell_or_dot_input_fd(_seg_af, _idx_af)
-                    if (
-                        _is_rdr_af
-                        and _in_fd_af is not None
-                        and _in_fd_af in _fd_map_af
-                        and _fd_map_af[_in_fd_af][0] in ("<", "<>")
-                    ):
-                        _direct_feeds.append(_fd_map_af[_in_fd_af][1])
-                        _pf_sh = _parse_fd_path(_fd_map_af[_in_fd_af][1])
-                        if _pf_sh is not None and _pf_sh in _persist_fd_af:
-                            _direct_feeds.append(_persist_fd_af[_pf_sh])
-                    elif (
-                        _is_rdr_af
-                        and _in_fd_af is not None
-                        and _in_fd_af in _fd_map_af
-                        and _fd_map_af[_in_fd_af][0] == "<&"
-                        and _fd_map_af[_in_fd_af][1].isdigit()
-                        and int(_fd_map_af[_in_fd_af][1]) in _persist_fd_af
-                    ):
-                        _direct_feeds.append(
-                            _persist_fd_af[int(_fd_map_af[_in_fd_af][1])],
+                    _resolved_feed_af: str | None = None
+                    if _is_rdr_af and _in_fd_af is not None:
+                        _resolved_feed_af = _resolve_fd_feed_target(
+                            _in_fd_af, _fd_map_af, _persist_fd_af,
                         )
+                        if _resolved_feed_af:
+                            _direct_feeds.append(_resolved_feed_af)
+                    if _resolved_feed_af:
+                        pass
                     elif (
                         _is_rdr_af
-                        and _in_fd_af is not None
-                        and _in_fd_af in _persist_fd_af
+                        and _in_fd_af == 0
+                        and 0 not in _fd_map_af
+                        and _pipe_stages_af
                     ):
-                        _direct_feeds.append(_persist_fd_af[_in_fd_af])
+                        _append_pipe_feeds_af(
+                            _pipe_stages_af, _seg_af, _fd_map_af, _sep_af,
+                            _direct_feeds, _persist_fd_af,
+                        )
                     elif (
                         not _saw_c_af
                         and not _saw_s_af
@@ -14912,12 +14972,24 @@ def _has_dynamic_shell_script_ref(
                         and (_saw_s_af or _j_af >= len(_seg_af))
                     ):
                         _direct_feeds.append(_persist_fd_af[0])
+                if _persist_fd_af and _saw_c_af and _j_af < len(_seg_af):
+                    _c_text_af = _seg_af[_j_af]
+                    if any(
+                        _m in _c_text_af
+                        for _m in ("<&", "/dev/fd/", "/proc/self/fd/", "/dev/stdin")
+                    ):
+                        _direct_feeds.extend(_persist_fd_af.values())
             elif _base_af == "eval":
                 _ev_j_af = _idx_af + 1
                 if _ev_j_af < len(_seg_af) and _seg_af[_ev_j_af] == "--":
                     _ev_j_af += 1
                 if _ev_j_af < len(_seg_af):
                     _ev_text = " ".join(_seg_af[_ev_j_af:])
+                    if _persist_fd_af and any(
+                        _m in _ev_text
+                        for _m in ("<&", "/dev/fd/", "/proc/self/fd/", "/dev/stdin")
+                    ):
+                        _direct_feeds.extend(_persist_fd_af.values())
                     for _c_seg, _c_redirs, _c_sep in _shell_simple_segments_ex(_ev_text):
                         _c_idx = _advance_shell_exec_index(_c_seg, 0)
                         if _c_idx < len(_c_seg) and any(
@@ -14931,33 +15003,13 @@ def _has_dynamic_shell_script_ref(
                             )
             elif _base_af in (".", "source"):
                 _is_rdr_af, _in_fd_af = _shell_or_dot_input_fd(_seg_af, _idx_af)
-                if (
-                    _is_rdr_af
-                    and _in_fd_af is not None
-                    and _in_fd_af in _fd_map_af
-                    and _fd_map_af[_in_fd_af][0] in ("<", "<>")
-                ):
-                    _direct_feeds.append(_fd_map_af[_in_fd_af][1])
-                    _pf_src = _parse_fd_path(_fd_map_af[_in_fd_af][1])
-                    if _pf_src is not None and _pf_src in _persist_fd_af:
-                        _direct_feeds.append(_persist_fd_af[_pf_src])
-                elif (
-                    _is_rdr_af
-                    and _in_fd_af is not None
-                    and _in_fd_af in _fd_map_af
-                    and _fd_map_af[_in_fd_af][0] == "<&"
-                    and _fd_map_af[_in_fd_af][1].isdigit()
-                    and int(_fd_map_af[_in_fd_af][1]) in _persist_fd_af
-                ):
-                    _direct_feeds.append(
-                        _persist_fd_af[int(_fd_map_af[_in_fd_af][1])],
+                _dot_resolved_af: str | None = None
+                if _is_rdr_af and _in_fd_af is not None:
+                    _dot_resolved_af = _resolve_fd_feed_target(
+                        _in_fd_af, _fd_map_af, _persist_fd_af,
                     )
-                elif (
-                    _is_rdr_af
-                    and _in_fd_af is not None
-                    and _in_fd_af in _persist_fd_af
-                ):
-                    _direct_feeds.append(_persist_fd_af[_in_fd_af])
+                if _dot_resolved_af:
+                    _direct_feeds.append(_dot_resolved_af)
                 else:
                     _src_j_af = _idx_af + 1
                     if _src_j_af < len(_seg_af) and _seg_af[_src_j_af] == "--":
