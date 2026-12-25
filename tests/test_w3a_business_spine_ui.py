@@ -1538,6 +1538,93 @@ def test_post_reject_clears_pending_challenge_on_invalidated_point(
         orig_close()
 
 
+def test_literal_sup2_shaped_node_id_beats_v2_transition_parsing(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """An empty-body restore of a node whose literal id looks like a sup2.
+    transition id must restore that node, not the decoded pair."""
+    sdk = TortoiseSDK(db_path=str(tmp_path / "sup2_literal.db"), namespace="sup2_literal")
+    orig_close = sdk.close
+    try:
+        graph = sdk._get_proj().g
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="sup2_literal")
+        graph.query(
+            "CREATE (a:Point {id:'a_', content:'Decoded old', status:'live'}), "
+            "(b:Point {id:'b', content:'Decoded new', status:'live'})"
+        )
+        literal_id = make_transition_id("a_", "b")
+        assert literal_id.startswith("sup2.")
+        graph.query(
+            "CREATE (:Point {id:$id, content:'Literal node', status:'superseded', "
+            "supersededBy:'Real successor'})",
+            params={"id": literal_id},
+        )
+        r = client.post(
+            f"/v1/sense-making/supersessions/{literal_id}/restore", json={}
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["old_id"] == literal_id
+        rows = graph.ro_query(
+            "MATCH (p:Point {id:$lit}), (a:Point {id:'a_'}) RETURN p.status, a.status",
+            params={"lit": literal_id},
+        ).result_set
+        assert rows == [["live", "live"]]
+    finally:
+        orig_close()
+
+
+def test_restore_point_with_second_inbound_corrects_keeps_invalidation(
+    tmp_path: Path,
+) -> None:
+    """Restoring a Point deletes only the successor's CORRECTS edge; an independent
+    invalidating CORRECTS edge keeps the restored Point outdated and its windows."""
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "selective_corrects.db"), namespace="selective_corrects"
+    )
+    orig_close = sdk.close
+    try:
+        graph = sdk._get_proj().g
+        p_id = sdk.create_entity("point", "Superseded claim")["node"]["id"]
+        q_id = sdk.create_entity("point", "Successor claim")["node"]["id"]
+        r_id = sdk.create_entity("point", "Independent invalidation")["node"]["id"]
+        sdk.supersede_knowledge(p_id, q_id)
+        graph.query(
+            "MATCH (rp:Point {id:$r}), (pp:Point {id:$p}) "
+            "MERGE (rp)-[:CORRECTS]->(pp)",
+            params={"r": r_id, "p": p_id},
+        )
+        before = graph.ro_query(
+            "MATCH (p:Point {id:$p}) RETURN properties(p)", params={"p": p_id}
+        ).result_set[0][0]
+
+        restore_superseded_node(sdk, p_id, actor_id="u1")
+
+        after = graph.ro_query(
+            "MATCH (p:Point {id:$p}) RETURN properties(p)", params={"p": p_id}
+        ).result_set[0][0]
+        assert after.get("status") == "live"
+        assert after.get("outdated") is True
+        assert after.get("supersededBy") is None
+        assert after.get("supersessionBand") is None
+        assert after.get("supersessionCandidateId") is None
+        assert after.get("supersessionChallengeId") is None
+        assert after.get("expiredAt") == before.get("expiredAt")
+        assert after.get("validTo") == before.get("validTo")
+        edges = graph.ro_query(
+            "MATCH (src:Point)-[:CORRECTS]->(p:Point {id:$p}) "
+            "RETURN collect(src.id)",
+            params={"p": p_id},
+        ).result_set[0][0]
+        assert edges == [r_id]
+        q_props = graph.ro_query(
+            "MATCH (q:Point {id:$q}) RETURN q.supersessionTargetId, q.supersessionBand",
+            params={"q": q_id},
+        ).result_set[0]
+        assert q_props == [None, None]
+    finally:
+        orig_close()
+
+
 def test_transition_shaped_canonical_id_cannot_redirect_supersession_routes_to_hidden_nodes(
     tmp_path: Path, monkeypatch
 ) -> None:

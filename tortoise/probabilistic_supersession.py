@@ -1330,15 +1330,15 @@ def resolve_transition_target(
             raw_new = explicit_new_id or parsed[1]
             explicit_new = True
     else:
-        if (v2 := _parse_v2_transition_id(transition_or_old_id)) is not None:
-            raw_old, raw_new = v2
-            explicit_new = True
-            old_res = _resolve_node(proj, raw_old)
-        elif (direct := _resolve_node(proj, transition_or_old_id)) is not None:
+        if (direct := _resolve_node(proj, transition_or_old_id)) is not None:
             old_res = direct
             raw_old = transition_or_old_id
             raw_new = None
             explicit_new = False
+        elif (v2 := _parse_v2_transition_id(transition_or_old_id)) is not None:
+            raw_old, raw_new = v2
+            explicit_new = True
+            old_res = _resolve_node(proj, raw_old)
         else:
             parsed = parse_transition_id(transition_or_old_id)
             if parsed is None:
@@ -2118,7 +2118,13 @@ def read_visible_supersession_state(
         return None
 
     stored_sources = _parse_stored_sources(node_props.get("supersessionSources"))
-    locked_in = bool(node_props.get("supersessionLockedIn"))
+    # An inbound approval marks a successor supersessionLockedIn while its own
+    # outgoing challenge can still be pending; only a settled band's lock is
+    # the outgoing transition's explicit approval.
+    outgoing_locked = (
+        bool(node_props.get("supersessionLockedIn"))
+        and band_str == BAND_SETTLED
+    )
     verifications = int(node_props.get("supersessionVerifications") or 0)
 
     if has_scope and stored_sources:
@@ -2129,7 +2135,7 @@ def read_visible_supersession_state(
         if len(visible_sources) < len(stored_sources):
             # Restricted sources contributed to this transition!
             # Re-evaluate strictly on caller-visible sources (or suppress if none visible).
-            if not visible_sources and not locked_in:
+            if not visible_sources and not outgoing_locked:
                 return None
             if precomputed_grounding is not None:
                 grounding, target_locked = precomputed_grounding
@@ -2144,7 +2150,7 @@ def read_visible_supersession_state(
                 target_locked_in=target_locked,
                 challenge_sources=visible_sources,
                 challenge_verifications=verifications,
-                explicit_lock_in=locked_in,
+                explicit_lock_in=outgoing_locked,
                 force_guarded=(band_str != BAND_SETTLED),
             )
             band_str = re_eval["band"]
@@ -2176,7 +2182,7 @@ def read_visible_supersession_state(
         "ratio": ratio,
         "corroboration_count": corr_count,
         "verifications": verifications,
-        "locked_in": locked_in,
+        "locked_in": outgoing_locked,
         "should_stop_verifying": band_str == BAND_SETTLED,
         "needs_verification": band_str != BAND_SETTLED,
         "updated_at": node_props.get("supersessionUpdatedAt"),

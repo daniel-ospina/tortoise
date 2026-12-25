@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+from pathlib import Path
 
 os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
 os.environ.setdefault("RATE_LIMIT_DISABLED", "1")
@@ -637,3 +638,52 @@ def test_r1_visibility_stripping_route_non_interference_and_restore_cleanup(tmp_
             if anchor is not None:
                 with contextlib.suppress(Exception):
                     anchor.close()
+
+
+def test_visibility_projection_ignores_inbound_lock_for_pending_outgoing_challenge(
+    tmp_path: Path,
+):
+    """An inbound approval's supersessionLockedIn on B must not be passed as the
+    outgoing approval when re-evaluating B's own restricted pending B->C challenge."""
+    from tortoise.probabilistic_supersession import (
+        approve_and_lock_in_supersession,
+        evaluate_and_record_supersession,
+    )
+
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "inbound_lock_vis.db"),
+        namespace="inbound_lock_vis",
+    )
+    try:
+        a = sdk.create_entity("object", "Inbound A", objectKind="core:goal", status="live")["node"]["id"]
+        b = sdk.create_entity("object", "Inbound B", objectKind="core:goal", status="live")["node"]["id"]
+        c = sdk.create_entity("object", "Inbound C", objectKind="core:goal", status="live")["node"]["id"]
+        restricted_id = _attach_source(
+            sdk, c, "https://secret.example.test/inbound-restricted",
+            tier="T4", kind="agentSession",
+        )
+        for idx in range(1, 4):
+            _attach_source(
+                sdk, b, f"https://docs.example.test/inbound-{idx}",
+                tier="T1", kind="document",
+            )
+        should_settle, chal = evaluate_and_record_supersession(
+            sdk, b, c, label="Object",
+            extra_sources=[{"id": "vis-restricted-1", "sourceKind": "agentSession"}],
+        )
+        assert should_settle is False
+        assert chal["band"] == BAND_UNVERIFIED_CHALLENGE
+
+        approve_and_lock_in_supersession(sdk, a, new_id=b, actor_id="u1")
+        props_b = sdk._get_proj().g.ro_query(
+            "MATCH (b:Object {id:$id}) RETURN properties(b)", params={"id": b}
+        ).result_set[0][0]
+        assert props_b.get("supersessionLockedIn") is True
+        assert props_b.get("supersessionBand") == BAND_UNVERIFIED_CHALLENGE
+
+        vis = _StaticVisibility({b, c})
+        assert restricted_id not in vis.allowed_ids
+        state = read_visible_supersession_state(sdk._get_proj(), props_b, visibility=vis)
+        assert state is None or state["band"] != BAND_SETTLED
+    finally:
+        sdk.close()

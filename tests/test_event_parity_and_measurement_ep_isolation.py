@@ -878,6 +878,18 @@ def test_sup_prefixed_id_source_grounding_and_corroborate_guard(sdk):
     _order_grounding, order_locked = fetch_node_grounding(proj, shared_url)
     assert order_locked is True
 
+    # A URL-only :Source (no id) must not outrank an epistemic node sharing the url.
+    url_only = "https://docs.example.test/url-only-order"
+    _graph_query(
+        proj.g,
+        "CREATE (s:Source {url:$u, sourceKind:'document', credibilityTier:'T1'}) "
+        "CREATE (e:Event {id:'ev-order-2', eventKind:'decision', status:'live', "
+        "name:'Ordered URL only', url:$u, supersessionLockedIn:true})",
+        {"u": url_only},
+    )
+    _url_only_grounding, url_only_locked = fetch_node_grounding(proj, url_only)
+    assert url_only_locked is True
+
     # A superseded predecessor's recorded successor lineage cannot be rewritten.
     a = sdk.create_entity("object", "Corrob A", objectKind="core:goal")["node"]["id"]
     b = sdk.create_entity("object", "Corrob B", objectKind="core:goal")["node"]["id"]
