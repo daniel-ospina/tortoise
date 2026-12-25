@@ -9005,7 +9005,7 @@ def _turn_row_statements(
             org_id, graph_id, node,
             keys[start:start + _TURN_IDENTITY_BATCH_SIZE]))
     statements.extend(_batch_turn_rows_statements(
-        org_id, graph_id, node, rows))
+        org_id, graph_id, node, rows, columns[node.table]))
     # AFTER every identity + row upsert: the session endpoint must already be
     # in `node_identity` and the turn rows in `public.point`.
     statements.extend(_batch_turn_relation_statements(
@@ -9114,9 +9114,49 @@ def _batch_identity_statement(
     )
 
 
+def _turn_update_condition(
+    col_names: tuple[str, ...], tail_expr: str, schema: frozenset[str],
+) -> str:
+    """Avoid rewriting unchanged turn rows and their indexes (#17162).
+
+    Compare the locked row to the SET expressions, including merged props.
+    Leave historical schemas and explicit kind assignments on the original
+    update path. INSERT triggers already resolved EXCLUDED's kind and search
+    vector. An unknown kind retains an existing inferred ID on UPDATE.
+    """
+    if ("point_kind" not in col_names or "kind_concept_id" in col_names
+            or not {"kind_concept_id", "_skos_kind_auto", "search_tsv"} <= schema):
+        return ""
+    changed = [
+        f"point.{col} IS DISTINCT FROM EXCLUDED.{col}"
+        for col in map(_node_column_sql, col_names)
+    ]
+    # The INSERT vector only represents the UPDATE when an omitted
+    # search input does not survive from the old row.
+    changed.extend(f"point.{col} IS NOT NULL"
+                   for col in ("content", "search_keys", "quote") if col not in col_names)
+    changed.extend((
+        f"point.props IS DISTINCT FROM ({tail_expr})",
+        "(point.props->>'_aliasText') IS DISTINCT FROM (EXCLUDED.props->>'_aliasText')",
+        "point.search_tsv IS DISTINCT FROM EXCLUDED.search_tsv",
+        "point._skos_kind_auto IS NOT TRUE",
+        "(EXCLUDED.kind_concept_id IS NOT NULL AND "
+        "point.kind_concept_id IS DISTINCT FROM EXCLUDED.kind_concept_id)",
+        # _skos_sync_relation removes stale targets and restores the idx=0
+        # edge. Probe by source only: a popular target can span the graph.
+        "(SELECT count(*) FILTER (WHERE r.tgt_key IS DISTINCT FROM point.kind_concept_id) > 0 "
+        "OR (point.kind_concept_id IS NOT NULL AND count(*) FILTER (WHERE r.idx = 0) = 0) "
+        "FROM public.relation r WHERE r.org_id = point.org_id AND r.graph_id = point.graph_id "
+        "AND r.src_label = point.node_label AND r.src_key = point.node_key "
+        "AND r.rel_type = 'HAS_KIND' AND r.tgt_label = 'Concept')",
+    ))
+    return " WHERE " + " OR ".join(changed)
+
+
 def _batch_turn_rows_statements(
     org_id: str, graph_id: str, node: Node,
     rows: list[tuple[str, Mapping[str, Any], Mapping[str, Any]]],
+    schema: frozenset[str],
 ) -> list[Statement]:
     """Batch the turn `public.point` upserts by column shape.
 
@@ -9137,6 +9177,7 @@ def _batch_turn_rows_statements(
             for c in col_names
         )
         updates += (", " if updates else "") + f"props = {tail_expr}"
+        updates += _turn_update_condition(col_names, tail_expr, schema)
         for chunk in _iter_turn_row_chunks(group):
             statements.append(_render_turn_row_chunk_statement(
                 org_id, graph_id, node, col_names, updates, chunk))
