@@ -301,8 +301,9 @@ def test_no_sync_sdk_leg_runs_on_the_event_loop_during_a_capture(
     Which entries the census Actually OBSERVES on the path this test drives is
     not restated here as a count. The declared set below is about OWNERSHIP
     (which issue removes the leg); the only membership this file asserts is
-    `_get_registry` — the instrument-liveness row — plus the negative rule that
-    no UNDECLARED leg may appear at all. ⛔ An earlier cut of this paragraph
+    `_get_event_log` — the instrument-liveness row — plus the negative rule that
+    no UNDECLARED leg may appear at all (and `_get_registry` must stay off the
+    loop since #4451). ⛔ An earlier cut of this paragraph
     said "ONE on-loop leg, `_get_registry`", and the table two screens up
     contradicted it in the same file ("measured 2.50 ms + 4.11 ms on the loop"
     for `_graph_write_with_retry`, a row #13722 has since deleted — see the
@@ -317,8 +318,9 @@ def test_no_sync_sdk_leg_runs_on_the_event_loop_during_a_capture(
     same leg where the author's box read 81 ms for it. (An earlier cut of this
     docstring and of `_ON_LOOP_RESIDUAL` stated the same measurement twice with
     different call counts, which is what a duplicated figure does.) What IS
-    pinned is membership: `_get_registry` must appear in `totals` (the
-    instrument-liveness assert below), and no UNDECLARED leg may appear at all.
+    pinned is membership: `_get_event_log` must appear in `totals` (the
+    instrument-liveness assert below), `_get_registry` must not, and no
+    UNDECLARED leg may appear at all.
     """
     rows: list[dict] = []
     depth = threading.local()
@@ -351,8 +353,8 @@ def test_no_sync_sdk_leg_runs_on_the_event_loop_during_a_capture(
     #: shape a first cut shipped and this lane's VGATE reproduced.
     #: ⚠️ WHAT THE CAPTURE THIS TEST DRIVES ACTUALLY REACHES, measured rather
     #: than assumed: nothing on this surface. The record write is not armed here
-    #: (the only SDK legs observed are `_emit_event`, `_graph_write_with_retry`,
-    #: `_get_registry` and `_probe_embedded_busy`), so wrapping the readers alone
+    #: (historically `_emit_event`, `_graph_write_with_retry`, `_get_registry`,
+    #: and `_probe_embedded_busy`), so wrapping the readers alone
     #: would leave a SILENT instrument — which is why the wrap is proven live by
     #: the self-check below instead of by this capture.
     #: ⛔ SO THIS SURFACE IS NOT #4625's FALSIFIER, and must not be read as one.

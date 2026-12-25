@@ -17625,13 +17625,12 @@ def _record_write_op(org: dict, nodes_written: int = 0) -> None:
     endpoint passes the reconciled net-new delta; hold commits bill 0 and
     skip this entirely).
 
-    ⚠️ CALLER NOTE (#4451): this is SYNCHRONOUS — in registry/embedded mode
-    ``record_write_ops`` runs a blocking ``MERGE (m:MeteringRecord …)`` plus a
-    ``MATCH``, and in Supabase mode a blocking control-plane RPC, on whatever
-    thread calls it. The write handlers call it inline on the event loop (a
-    post-write residual #3773 out-scoped) — with ONE exception since #3718:
-    ``commit_session``'s call now rides inside its off-loaded commit region.
-    Off-loading the rest is tracked by #4451.
+    ⚠️ CALLER NOTE (#4451): this helper itself is SYNCHRONOUS — in
+    registry/embedded mode ``record_write_ops`` runs a blocking
+    ``MERGE (m:MeteringRecord …)`` plus a ``MATCH``, and in Supabase mode a
+    blocking control-plane RPC, on whatever thread calls it. Every async write
+    handler now calls :func:`_async_record_write_op` (and ``commit_session``'s
+    call rides inside its off-loaded sync ``_commit_region``).
     """
     org_id = org.get("org_id", "")
     try:
@@ -17642,15 +17641,26 @@ def _record_write_op(org: dict, nodes_written: int = 0) -> None:
         _alert_unmetered("write_op", org_id, e)
 
 
-async def _async_record_write_op(org: dict, nodes_written: int = 0) -> None:
+_NODES_WRITTEN_UNSET = object()
+
+
+async def _async_record_write_op(
+    org: dict, nodes_written: int | object = _NODES_WRITTEN_UNSET
+) -> None:
     """Off-loop wrapper for :func:`_record_write_op` (#4451).
 
     Calls ``_record_write_op`` by module global name inside
     ``asyncio.to_thread`` so synchronous registry/Supabase control-plane HTTP
     bookkeeping never blocks the single uvicorn event loop, while preserving
-    monkeypatching on ``hosted_api._record_write_op``.
+    both call shapes (one-arg ``_record_write_op(org)`` vs keyword
+    ``nodes_written=...``) for existing monkeypatches on
+    ``hosted_api._record_write_op``.
     """
-    await asyncio.to_thread(_record_write_op, org, nodes_written)
+    if nodes_written is _NODES_WRITTEN_UNSET:
+        await asyncio.to_thread(_record_write_op, org)
+    else:
+        await asyncio.to_thread(
+            _record_write_op, org, nodes_written=nodes_written)
 
 
 async def _emit_capture_ledger(org_id: str, session_id: str, meta: dict,

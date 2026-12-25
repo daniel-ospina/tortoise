@@ -704,6 +704,17 @@ def test_async_record_write_op_runs_off_loop_and_preserves_monkeypatch(monkeypat
     assert org_id == "org-4451"
     assert nodes_written == 3
 
+    # One-arg call shape must be preserved so existing `lambda _o: None`
+    # monkeypatches do not fail with TypeError.
+    one_arg_seen: list[str] = []
+
+    def _one_arg_record(org: dict) -> None:
+        one_arg_seen.append(org["org_id"])
+
+    monkeypatch.setattr(ha, "_record_write_op", _one_arg_record)
+    asyncio.run(ha._async_record_write_op({"org_id": "org-4451-1arg"}))
+    assert one_arg_seen == ["org-4451-1arg"]
+
 
 def test_no_async_def_in_hosted_api_calls_record_write_op_synchronously():
     """#4451: every direct `_record_write_op(...)` call in `tortoise/hosted_api.py`
