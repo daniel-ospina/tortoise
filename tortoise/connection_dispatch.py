@@ -2658,13 +2658,52 @@ def _is_anaphor_tail_boundary(
     tok = toks[i]
     if tok in boundaries:
         return True
-    if tok in ("longer", "more") and i > 0 and toks[i - 1] in ("any", "no"):
-        nxt = i + 1
-        n = len(toks)
-        while nxt < n and (toks[nxt].endswith("ly") or toks[nxt] in _OBJ_ANAPHOR_MOD_PREF):
-            nxt += 1
-        return nxt == n or toks[nxt] in _OBJ_NP_BOUNDARIES
+    if tok in ("longer", "more") and i > 0:
+        prev = toks[i - 1]
+        if prev == "any":
+            return True
+        if prev == "no":
+            nxt = i + 1
+            n = len(toks)
+            while nxt < n and (toks[nxt].endswith("ly") or toks[nxt] in _OBJ_ANAPHOR_MOD_PREF):
+                nxt += 1
+            return nxt == n or toks[nxt] in _OBJ_NP_BOUNDARIES
     return False
+
+
+_SHARED_HEAD_DETS: frozenset[str] = frozenset({
+    "this", "that", "any", "another", "other", "some",
+})
+
+
+def _np_head_before(toks: Sequence[str], det_i: int, end_i: int, n: int) -> str | None:
+    head_i = end_i - 1
+    while head_i > det_i and (
+        toks[head_i].endswith("ly")
+        or toks[head_i] == "free"
+        or ((end_i < n or head_i < end_i - 1) and toks[head_i] in _OBJ_ANAPHOR_MOD_PREF)
+    ):
+        head_i -= 1
+    return toks[head_i] if head_i > det_i else None
+
+
+def _np_head_token(toks: Sequence[str], det_i: int) -> str | None:
+    """Return the NP head token after determiner ``toks[det_i]`` before an NP boundary, or None."""
+    n = len(toks)
+    end_i = det_i + 1
+    while end_i < n:
+        if _is_anaphor_tail_boundary(toks, end_i, _OBJ_NP_BOUNDARIES):
+            break
+        if (
+            toks[end_i] in ("longer", "more")
+            and end_i > det_i + 1
+            and toks[end_i - 1] == "no"
+        ):
+            head = _np_head_before(toks, det_i, end_i, n)
+            if head is not None and head in _GENERIC_PART_NOUNS:
+                return head
+        end_i += 1
+    return _np_head_before(toks, det_i, end_i, n)
 
 
 def _has_object_anaphor(
@@ -2674,10 +2713,12 @@ def _has_object_anaphor(
 ) -> bool:
     """True when ``tok_seq`` contains a non-subject object/complement anaphor."""
     n = len(tok_seq)
-    for ti, tok in enumerate(tok_seq):
-        if at_index is not None and ti != at_index:
+    indices = (at_index,) if at_index is not None else range(1, n)
+    for ti in indices:
+        if ti <= 0 or ti >= n:
             continue
-        if ti == 0 or tok not in _OBJECT_ANAPHORS:
+        tok = tok_seq[ti]
+        if tok not in _OBJECT_ANAPHORS:
             continue
         prev = tok_seq[ti - 1]
         if tok in ("it", "them"):
@@ -2719,12 +2760,19 @@ def _has_object_anaphor(
             tail_tok = tok_seq[k]
             if _is_anaphor_tail_boundary(tok_seq, k, allowed_next):
                 return True
-            if (
-                tail_tok in ("or", "nor")
-                and (tok in ("this", "that") or tok_seq[ti - 1] in ("this", "that"))
-                and (k + 1 >= n or tok_seq[k + 1] not in ("this", "that"))
-            ):
-                return True
+            if tail_tok in ("or", "nor"):
+                if tok == "one" and tok_seq[ti - 1] in ("this", "that"):
+                    return True
+                if tok in ("this", "that"):
+                    if k + 1 < n and tok_seq[k + 1] in _SHARED_HEAD_DETS:
+                        shared_head = _np_head_token(tok_seq, k + 1)
+                        if shared_head is not None:
+                            if shared_head in _GENERIC_PART_NOUNS:
+                                return True
+                        elif tok_seq[k + 1] not in ("this", "that"):
+                            return True
+                    else:
+                        return True
             if tail_tok == "free":
                 m = k + 1
                 while m < n and (tok_seq[m].endswith("ly") or tok_seq[m] in _OBJ_ANAPHOR_MOD_PREF):
@@ -2753,7 +2801,7 @@ _OBJ_MOD_STOP_WORDS: frozenset[str] = (
 )
 _OBJ_NP_BOUNDARIES: frozenset[str] = _OBJ_MOD_STOP_WORDS | _OBJ_ANAPHOR_TAIL_WORDS
 _DET_THAT_PREVS: frozenset[str] = frozenset({
-    "of", "or", "nor", "neither", "even",
+    "of", "or", "nor", "neither", "either", "even", "just", "only", "all",
 })
 _OBJ_COORD_STOP: frozenset[str] = (
     _OBJ_MOD_STOP_WORDS - {"of", "this", "that", "one", "or", "nor"}
@@ -2781,17 +2829,8 @@ def _is_single_governed_obj_ref(toks: Sequence[str], obj_i: int) -> bool:
     if obj_i >= n:
         return False
     if toks[obj_i] in ("this", "that", "the"):
-        end_i = obj_i + 1
-        while end_i < n and not _is_anaphor_tail_boundary(toks, end_i, _OBJ_NP_BOUNDARIES):
-            end_i += 1
-        head_i = end_i - 1
-        while head_i > obj_i and (
-            toks[head_i].endswith("ly")
-            or toks[head_i] == "free"
-            or ((end_i < n or head_i < end_i - 1) and toks[head_i] in _OBJ_ANAPHOR_MOD_PREF)
-        ):
-            head_i -= 1
-        if head_i > obj_i and toks[head_i] in _GENERIC_PART_NOUNS:
+        head = _np_head_token(toks, obj_i)
+        if head is not None and head in _GENERIC_PART_NOUNS:
             return True
     if (
         toks[obj_i] in ("this", "that")
@@ -2900,9 +2939,11 @@ def _has_negated_containment_obj_anaphor(
         | {"without"}
     )
     n = len(toks)
-    for idx, tok in enumerate(toks):
-        if at_verb_index is not None and idx != at_verb_index:
+    indices = (at_verb_index,) if at_verb_index is not None else range(n)
+    for idx in indices:
+        if idx < 0 or idx >= n:
             continue
+        tok = toks[idx]
         repeat_prep: str | None = None
         if tok in ("have", "has", "had"):
             obj_i = idx + 1
@@ -2914,8 +2955,6 @@ def _has_negated_containment_obj_anaphor(
             repeat_prep = toks[idx + 1]
         elif tok in ("support", "supports", "without"):
             obj_i = idx + 1
-            if tok == "without":
-                repeat_prep = "without"
         elif tok in prep_verbs:
             allowed_preps = prep_verbs[tok]
             obj_i = -1

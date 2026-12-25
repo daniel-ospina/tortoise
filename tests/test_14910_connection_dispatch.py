@@ -15206,3 +15206,157 @@ class TestRound5ArchitecturalGuards:
         assert _has_negated_containment_obj_anaphor(long_toks) is True
         elapsed = time.process_time() - t0
         assert elapsed < 0.1, f"expected linear-time scan, took {elapsed:.4f}s CPU"
+
+    # ── Round 46 (unconditional any-tail, shared-head dets, O(1) index lookup, det-that prefixes) ──
+
+    def test_round46_temporal_any_tail_det_that_linear_coord_and_shared_head(self) -> None:
+        import time
+
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import (
+            _has_object_anaphor,
+            _is_governed_obj_ref,
+            containment_proposal_grounding,
+        )
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        basic_sso_ents = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "SSO", "kind": "product-strategy:feature"},
+        ]
+
+        def _assert_vetoed(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            container: str = "Basic",
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": [container, part]}]
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (follow, out_src["decisions"])
+            for tags in tag_sets:
+                m_it = self._rec_model()
+                b_it = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (follow, tags, out_it["decisions"])
+                assert containment_proposal_grounding(
+                    b_it, src=container, dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is False, (follow, tags)
+                _gb, receipt = _ground_model_containment_proposals(
+                    {**b_it, "relations": [{"src": container, "dst": part, "predicate": "hasPart"}]},
+                )
+                assert receipt.get("containment_kept", 0) == 0, (follow, tags, receipt)
+                assert receipt.get("containment_refused", 0) >= 1, (follow, tags, receipt)
+
+        def _assert_kept(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": ["Basic", part]}]
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+            )
+            assert _edges(out_src) == {("Basic", part)}, (follow, out_src["decisions"])
+            for tags in tag_sets:
+                b_kp = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                assert containment_proposal_grounding(
+                    b_kp, src="Basic", dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is True, (follow, tags)
+                assert _edges(dispatch_connections(b_kp)) == {("Basic", part)}, (follow, tags)
+                _gb, k_rec = _ground_model_containment_proposals(
+                    {**b_kp, "relations": [{"src": "Basic", "dst": part, "predicate": "hasPart"}]},
+                )
+                assert k_rec.get("containment_kept", 0) == 1, (follow, tags, k_rec)
+
+        # 1. R45 P1 #1: unconditional `any + longer/more`, `no`-lookahead, and inner `no longer/more` head.
+        for follow in (
+            "It does not include this feature any longer due to licensing.",
+            "It does not include this feature any more these days.",
+            "It does not include this feature any longer starting today.",
+            "It does not include that any longer due to licensing.",
+            "It does not include that any more these days.",
+            "It includes this feature no longer due to licensing.",
+            "It includes this feature no more these days.",
+            "It includes this feature free no longer starting today.",
+            "It includes that no more today.",
+            "It includes that no more right now.",
+            "It includes that no longer currently.",
+            "It does not include that optional no longer available feature.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        for keep_follow in (
+            "It does not include the optional service agreement any longer due to licensing.",
+            "It does not include the optional service agreement no longer due to licensing.",
+        ):
+            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+
+        # 2. R45 P1 #2: `_DET_THAT_PREVS` determiner prefixes vs noun ending in `-ly`.
+        for follow in (
+            "It does not offer either that kind of access to it or backups.",
+            "It does not provide just that kind of access to it.",
+            "It does not provide only that kind of access to it.",
+            "It does not provide all that kind of access to it.",
+            "It offers no support for either that kind of access to it or backups.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        _assert_kept(
+            basic_sso_ents, intro,
+            "It offers no support for an ally that already enjoys access to it.",
+            ([], ["Basic"]),
+        )
+
+        # 3. R45 P2 #4: shared-head determiner coordination and full-clause no-early-return guard.
+        for keep_follow in (
+            "It does not include this or any other warranty.",
+            "It does not include this or another warranty.",
+            "It does not include this or other warranties.",
+            "It does not include this or some other warranty.",
+            "It does not include that or this warranty.",
+        ):
+            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+
+        for follow in (
+            "It does not include this or any other feature.",
+            "It does not include this or another feature.",
+            "It does not include this or other features.",
+            "It does not include this or some other feature.",
+            "It does not include this or that feature.",
+            "It does not include that or any of those warranties.",
+            "It does not include that one or any other warranty.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        assert _has_object_anaphor(["for", "this", "or", "any", "other", "warranty", "without", "it"]) is True
+
+        # 4. R45 P2 #3: linear O(n) complexity guard on 4,096 coordinated tokens.
+        coord_toks = ["no", "access", "to", "backups"] + ["or", "backups"] * 2046
+        t0 = time.process_time()
+        assert _is_governed_obj_ref(coord_toks, 3, repeat_prep="to") is False
+        elapsed = time.process_time() - t0
+        assert elapsed < 0.05, f"expected linear-time coord scan, took {elapsed:.4f}s CPU"
