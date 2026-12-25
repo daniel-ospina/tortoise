@@ -1082,7 +1082,8 @@ def _flag_enabled(value: object, default: bool = False) -> bool:
     if isinstance(value, bool):
         return value
     if isinstance(value, str):
-        return value.strip().lower() in ("1", "true", "yes", "on")
+        from tortoise.env_truthy import TRUTHY
+        return value.strip().lower() in TRUTHY
     return bool(value)
 
 
