@@ -13428,16 +13428,13 @@ class TestRound5ArchitecturalGuards:
             (["SSO", "Banks", "Payroll"], ["Basic", "Banks", "Payroll"], []),
         )
 
-        # 4. R34 P2 #1: fail-closed third-party report exclusions vs real scope/entitlement/evidential denials.
-        for keep_follow in (
+        # 4. R34 P2 #1 (conservative fail-closed boundary, R38): explicit part-noun
+        # exclusions veto rather than using lexical report-attachment heuristics.
+        for follow in (
             "Banks sent Basic to them, but this feature was excluded from their report.",
             "Banks sent Basic to them, but this feature is not included in their report.",
             "Banks sent Basic to them, but this feature was omitted from their summary.",
             "Banks sent Basic to them, but this feature was left out of their notes.",
-        ):
-            _assert_kept(banks_ents, intro, keep_follow, banks_tags)
-
-        for follow in (
             "Banks sent Basic to them, but this feature is not included in their region.",
             "Banks sent Basic to them, but this feature is not included in their account.",
             "Banks sent Basic to them, but this feature is not included in their deployment.",
@@ -13565,14 +13562,16 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(banks_ents, intro, follow, banks_tags, check_d1_banks=True)
 
-        for keep_follow in (
+        # Conservative fail-closed boundary (R38): explicit part-noun exclusions veto
+        # rather than attempting lexical report-attachment exemptions.
+        for follow in (
             "Banks sent Basic to them, but this feature was excluded from their own report.",
             "Banks sent Basic to them, but this feature was excluded from their most recent quarterly report.",
             "Banks sent Basic to them, but this feature was excluded from their report yesterday.",
             "Banks sent Basic to them, but this feature has not been included in their report.",
             "Banks sent Basic to them, but this feature is missing from their report.",
         ):
-            _assert_kept(banks_ents, intro, keep_follow, banks_tags)
+            _assert_vetoed(banks_ents, intro, follow, banks_tags, check_d1_banks=True)
 
         # 2. R35 P1 #2: shared present-tense coordinated relative denials vs matrix actions.
         for follow in (
@@ -13781,11 +13780,16 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(banks_ents, intro, follow, banks_tags, check_d1_banks=True)
 
-        _assert_kept(
-            banks_ents, intro,
+        # Conservative fail-closed boundary (R38): explicit part-noun exclusions and
+        # plural-ambiguous active VPs veto rather than using report-noun heuristics.
+        for follow in (
             "Banks sent Basic to them, but this feature was excluded from their report and their summary.",
-            banks_tags,
-        )
+            "Banks sent Basic to them, but this feature was excluded from their report by mistake.",
+            "Banks sent Basic to them, but this feature was excluded from their report for clarity.",
+            "Banks sent Basic to them, but this feature was excluded from their report with approval.",
+            "Banks sent Basic to them, but this feature was excluded from their report last week.",
+        ):
+            _assert_vetoed(banks_ents, intro, follow, banks_tags, check_d1_banks=True)
 
         # 4. R36 P2 #4: registered entity name ending in `-ly`.
         grammarly_tags = (["SSO", "Grammarly"], ["Basic", "Grammarly"], [])
@@ -13795,28 +13799,15 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_kept(grammarly_ents, intro, keep_follow, grammarly_tags)
 
-        # 5. R36 P2 #5: report exclusions with ordinary adjuncts.
-        for keep_follow in (
-            "Banks sent Basic to them, but this feature was excluded from their report by mistake.",
-            "Banks sent Basic to them, but this feature was excluded from their report for clarity.",
-            "Banks sent Basic to them, but this feature was excluded from their report with approval.",
-            "Banks sent Basic to them, but this feature was excluded from their report last week.",
-        ):
-            _assert_kept(banks_ents, intro, keep_follow, banks_tags)
-
-        # 6. R36 P2 #6: active matrix report actions with plural Basic plans.
-        for keep_follow in (
+        # 6. R36 P2 #6 (conservative fail-closed boundary, R38): plural-ambiguous active
+        # VPs coordinated with an open plural relative clause veto.
+        for follow in (
             "Banks reviewed the Basic plans which are available to them and do not include it in their report.",
             "Banks reviewed the Basic plans which are available to them and exclude it from their report.",
             "Banks reviewed the Basic plans which are available to them and do not include this feature in their report.",
-        ):
-            _assert_kept(banks_ents, intro, keep_follow, banks_tags)
-
-        _assert_vetoed(
-            banks_ents, intro,
             "Banks reviewed the Basic plans which are available to them but do not include it in their account per their report.",
-            banks_tags, check_d1_banks=True,
-        )
+        ):
+            _assert_vetoed(banks_ents, intro, follow, banks_tags, check_d1_banks=True)
 
         # 7. R36 P2 #7: negated possession with unrelated objects vs direct object anaphors.
         for keep_follow in (
@@ -13838,4 +13829,170 @@ class TestRound5ArchitecturalGuards:
             banks_ents, intro,
             "Banks reviewed the Basic plan which is available to them but is missing the feature.",
             banks_tags, check_d1_banks=True,
+        )
+
+    # ── Round 38 (fail-closed report boundary, governed containment objects, rel negation, contrast complements) ──
+
+    def test_round38_fail_closed_report_boundary_governed_objects_rel_negation_and_contrast_complements(self) -> None:
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import containment_proposal_grounding
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        basic_sso_ents = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "SSO", "kind": "product-strategy:feature"},
+        ]
+        banks_ents = [
+            *basic_sso_ents,
+            {"name": "Banks", "kind": "product-strategy:customerSegment"},
+        ]
+        banks_payroll_ents = [
+            *banks_ents,
+            {"name": "Payroll", "kind": "product-strategy:feature"},
+        ]
+        banks_tags = (["SSO", "Banks"], ["Basic", "Banks"], [])
+        payroll_tags = (["SSO", "Banks", "Payroll"], ["Basic", "Banks", "Payroll"], [])
+
+        def _assert_vetoed(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            container: str = "Basic",
+            part: str = "SSO",
+            check_d1_banks: bool = False,
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": [container, part]}]
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (follow, out_src["decisions"])
+            if len(ents) > 2:
+                assert [p for p in self._choice_prompts(m_src.prompts) if f"Element (potential part): {part}" in p] == [], follow
+            if check_d1_banks:
+                assert all("Banks" not in p for p in self._choice_prompts(m_src.prompts)), follow
+
+            for tags in tag_sets:
+                m_it = self._rec_model()
+                b_it = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (follow, tags, out_it["decisions"])
+                if len(ents) > 2:
+                    assert [p for p in self._choice_prompts(m_it.prompts) if f"Element (potential part): {part}" in p] == [], (follow, tags)
+                if check_d1_banks:
+                    assert all("Banks" not in p for p in self._choice_prompts(m_it.prompts)), (follow, tags)
+                assert containment_proposal_grounding(
+                    b_it, src=container, dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is False, (follow, tags)
+                _gb, receipt = _ground_model_containment_proposals(
+                    {**b_it, "relations": [{"src": container, "dst": part, "predicate": "hasPart"}]},
+                )
+                assert receipt.get("containment_kept", 0) == 0, (follow, tags, receipt)
+                assert receipt.get("containment_refused", 0) >= 1, (follow, tags, receipt)
+
+        def _assert_kept(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": ["Basic", part]}]
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+            )
+            assert _edges(out_src) == {("Basic", part)}, (follow, out_src["decisions"])
+            for tags in tag_sets:
+                b_kp = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                assert containment_proposal_grounding(
+                    b_kp, src="Basic", dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is True, (follow, tags)
+                assert _edges(dispatch_connections(b_kp)) == {("Basic", part)}, (follow, tags)
+                _gb, k_rec = _ground_model_containment_proposals(
+                    {**b_kp, "relations": [{"src": "Basic", "dst": part, "predicate": "hasPart"}]},
+                )
+                assert k_rec.get("containment_kept", 0) == 1, (follow, tags, k_rec)
+
+        # 1. R37 P1 #1: modifiers, partitive quantifiers, and access/support complements.
+        for follow in (
+            "It does not come standard with it.",
+            "It does not come free with it.",
+            "It does not come with any of it.",
+            "It does not have any of it.",
+            "It does not have access to it.",
+            "It does not have support for it.",
+            "It does not ship standard with it.",
+            "It does not include any of it.",
+            "It does not provide access to it.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        # 2. R37 P1 #2 + fail-closed report boundary vs pure-syntax third-party matrix controls.
+        for follow in (
+            "Banks sent Basic to them, but this feature was excluded from their report by mistake and was never included in their plan.",
+            "Banks sent Basic to them, but this feature was excluded from their report by mistake and is not available in their plan.",
+            "Banks sent Basic to them, but this feature was excluded from their report with approval and is missing from their plan.",
+            "Banks sent Basic to them, but this feature was excluded from their report by mistake and not in their plan.",
+            "Banks sent Basic to them, but this feature was excluded from their report by mistake and all plans.",
+            "Banks sent Basic to them, but this feature was excluded from their report and was never included in their plan.",
+            "Banks sent Basic to them, but this feature was excluded from their report and their summary and their plan.",
+        ):
+            _assert_vetoed(banks_ents, intro, follow, banks_tags, check_d1_banks=True)
+
+        for keep_follow in (
+            "Banks sent Basic to them and excluded it from their report.",
+            "Banks sent Basic to them and they excluded it from their report.",
+            "Banks reviewed the Basic plans which are available to them and excluded it from their report.",
+            "Banks reviewed the Basic plan which is available to them and do not include it in the report.",
+        ):
+            _assert_kept(banks_ents, intro, keep_follow, banks_tags)
+
+        # 3. R37 P2 #3: benign negated relative clauses.
+        for keep_follow in (
+            "Banks reviewed the Basic plan which does not expire for them.",
+            "Banks reviewed the Basic plan which was not delayed for them.",
+            "Banks reviewed the Basic plan which never failed them.",
+            "Banks reviewed the Basic plan which does not have that problem.",
+        ):
+            _assert_kept(banks_ents, intro, keep_follow, banks_tags)
+
+        # 4. R37 P2 #4: unrelated objects of support / have support for / provide access to / include.
+        for keep_follow in (
+            "It does not support backups.",
+            "It does not support password resets.",
+            "It does not have support for dark mode.",
+            "It does not provide access to backups.",
+            "It does not include backups.",
+        ):
+            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+
+        # 5. R37 P2 #5: contrast/separation complements vs positive membership.
+        for keep_follow in (
+            "Payroll is sold separately from Basic, and it does not include this feature.",
+            "Payroll is not part of Basic, and it does not include this feature.",
+            "Payroll sits outside Basic, and it does not include this feature.",
+        ):
+            _assert_kept(banks_payroll_ents, intro, keep_follow, payroll_tags)
+
+        _assert_vetoed(
+            banks_payroll_ents, intro,
+            "Payroll is part of Basic, and it does not include this feature.",
+            payroll_tags, check_d1_banks=True,
         )
