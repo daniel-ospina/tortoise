@@ -1311,7 +1311,8 @@ async def post_sense_making_goal(
 
 @router.get("/sense-making/work")
 async def get_sense_making_work(
-    group_by: Literal["goal", "feature"] = Query(default="goal"),
+    group_by: Literal["goal", "feature", "owner"] = Query(default="goal"),
+    view: Literal["cascade", "timeline"] = Query(default="cascade"),
     parent_id: str | None = Query(default=None),
     product: str | None = Query(default=None),
     segment: str | None = Query(default=None),
@@ -1334,6 +1335,7 @@ async def get_sense_making_work(
         lambda sdk: work_cascade_projection(
             sdk,
             group_by=group_by,
+            view=view,
             parent_id=parent_id,
             product=product,
             segment=segment,

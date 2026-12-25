@@ -28,6 +28,7 @@ import os
 import re
 import threading
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from typing import Any, Literal, Protocol, runtime_checkable
 from urllib.parse import quote
 
@@ -5966,27 +5967,37 @@ def _row_is_active(
     return not (not include_drafts and status_as_reported(status) == "draft")
 
 
-def _collect_owners_for_entities(
-    g: Any,
-    entity_ids: Sequence[str],
+def _is_agent_subject(
+    props: Mapping[str, Any],
+    labels: Sequence[str],
     *,
-    caches: tuple[Any, ...],
-    registry: Any,
-    meta_cache: dict[tuple[str, str], dict[str, Any]],
-    catalog: Mapping[str, Any],
-    include_drafts: bool,
-    visibility: ReadVisibilityPolicy | None,
+    caches: tuple[Any, ...] = (),
+    registry: Any = None,
+    meta_cache: dict[tuple[str, str], dict[str, Any]] | None = None,
+) -> bool:
+    raw_kind = str(props.get("subjectKind") or "").strip().lower()
+    if raw_kind in ("agent", "core:agent") or raw_kind.endswith(":agent"):
+        return True
+    if "Subject" in labels and props.get("subjectKind"):
+        meta = _resolve_kind_metadata(
+            props.get("subjectKind"),
+            "Subject",
+            caches=caches,
+            registry=registry,
+            meta_cache=meta_cache,
+        )
+        slug = str(meta.get("canonical_slug") or "").strip().lower()
+        return slug == "core:agent" or slug.endswith(":agent")
+    return False
+
+
+def _resolve_entity_pins_for_groups(
+    g: Any,
+    ids: Sequence[str],
+    *,
     layer_groups: Mapping[str, Sequence[str]] | None = None,
     pinned_nodes: Mapping[str, tuple] | None = None,
-) -> dict[str, list[dict[str, Any]]]:
-    if not entity_ids:
-        return {}
-    ids = list(dict.fromkeys(entity_ids))
-    raw_rows: list[tuple[str, str, list[Any], dict[str, Any], str, str | None, str | None]] = []
-    subject_map = _entity_scalar_map(
-        "s", extra_fields=_skos_value_fields(caches=caches, registry=registry)
-    )
-
+) -> dict[tuple[str, str], list[dict[str, Any]]]:
     groups: dict[str, list[str]] = {}
     if layer_groups is not None:
         for label, vals in layer_groups.items():
@@ -6010,8 +6021,34 @@ def _collect_owners_for_entities(
                     seen_pids.add(str(p["pid"]))
                 if kept:
                     pins.setdefault(arm, []).extend(kept)
-    else:
-        pins = _resolve_entity_pins(g, ids, pinned_nodes=pinned_nodes)
+        return pins
+    return _resolve_entity_pins(g, ids, pinned_nodes=pinned_nodes)
+
+
+def _collect_owners_for_entities(
+    g: Any,
+    entity_ids: Sequence[str],
+    *,
+    caches: tuple[Any, ...],
+    registry: Any,
+    meta_cache: dict[tuple[str, str], dict[str, Any]],
+    catalog: Mapping[str, Any],
+    include_drafts: bool,
+    visibility: ReadVisibilityPolicy | None,
+    layer_groups: Mapping[str, Sequence[str]] | None = None,
+    pinned_nodes: Mapping[str, tuple] | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    if not entity_ids:
+        return {}
+    ids = list(dict.fromkeys(entity_ids))
+    raw_rows: list[tuple[str, str, list[Any], dict[str, Any], str, str | None, str | None]] = []
+    subject_map = _entity_scalar_map(
+        "s", extra_fields=_skos_value_fields(caches=caches, registry=registry)
+    )
+
+    pins = _resolve_entity_pins_for_groups(
+        g, ids, layer_groups=layer_groups, pinned_nodes=pinned_nodes
+    )
     if not pins:
         return {}
 
@@ -6090,6 +6127,10 @@ def _collect_owners_for_entities(
             "id": sid,
             "title": s_node["title"],
             "kind_label": s_node["kind_label"],
+            "canonical_kind": s_node.get("canonical_kind"),
+            "is_agent": _is_agent_subject(
+                sprops, slbls, caches=caches, registry=registry, meta_cache=meta_cache
+            ),
             "predicate": pred,
             "display_label": edge_info["display_label"],
         })
@@ -7492,6 +7533,750 @@ def _child_passes_lifecycle(
     return True
 
 
+_DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_FALLBACK_PLANNING_CYCLE_KINDS: frozenset[str] = frozenset({
+    "product-strategy:planningCycle",
+    "planningCycle",
+    "pm:sprint",
+    "sprint",
+})
+_CYCLE_LINK_EXCLUDED_PREDS: frozenset[str] = frozenset({"blocks", "dependsOn"})
+_DEPENDENCY_PREDS: frozenset[str] = frozenset({"blocks", "dependsOn"})
+_DELEGATION_PREDS: frozenset[str] = frozenset({
+    "reportsTo",
+    "managedBy",
+    "ownedBy",
+    "memberOf",
+    "holdsRole",
+    "actsFor",
+})
+_AGENT_SUBJECT_KINDS: tuple[str, ...] = ("agent", "core:agent")
+
+
+def _planning_cycle_kinds_for_registry(registry: Any) -> set[str]:
+    return _expand_filter_kinds(
+        registry,
+        ("product-strategy:planningCycle", "pm:sprint"),
+        _FALLBACK_PLANNING_CYCLE_KINDS,
+    )
+
+
+def _clean_temporal_str(val: object) -> str | None:
+    if not isinstance(val, str):
+        return None
+    s = val.strip()
+    return s or None
+
+
+def _parse_temporal_bound(val: object, *, is_end: bool) -> datetime | None:
+    s = _clean_temporal_str(val)
+    if s is None:
+        return None
+    try:
+        if _DATE_ONLY_RE.match(s):
+            base = datetime.fromisoformat(s)
+            if is_end:
+                return base.replace(
+                    hour=23, minute=59, second=59, microsecond=999999, tzinfo=UTC
+                )
+            return base.replace(tzinfo=UTC)
+        norm = f"{s[:-1]}+00:00" if s.endswith(("Z", "z")) else s
+        dt = datetime.fromisoformat(norm)
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=UTC)
+        return dt.astimezone(UTC)
+    except (ValueError, TypeError):
+        return None
+
+
+def _node_own_temporal_bounds(
+    props: Mapping[str, Any],
+    labels: Sequence[str],
+) -> tuple[str | None, str | None]:
+    if "Event" in labels:
+        start = _clean_temporal_str(props.get("startedAt")) or _clean_temporal_str(
+            props.get("validFrom")
+        )
+        end = _clean_temporal_str(props.get("endedAt")) or _clean_temporal_str(
+            props.get("validTo")
+        )
+        return start, end
+    return _clean_temporal_str(props.get("validFrom")), _clean_temporal_str(
+        props.get("validTo")
+    )
+
+
+def _build_work_schedule(
+    props: Mapping[str, Any],
+    labels: Sequence[str],
+    *,
+    planning_cycle: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    own_from, own_to = _node_own_temporal_bounds(props, labels)
+    cycle_summary: dict[str, Any] | None = None
+    cycle_from: str | None = None
+    cycle_to: str | None = None
+    if planning_cycle is not None:
+        cycle_from = _clean_temporal_str(planning_cycle.get("valid_from"))
+        cycle_to = _clean_temporal_str(planning_cycle.get("valid_to"))
+        cycle_summary = {
+            "id": planning_cycle.get("id"),
+            "title": planning_cycle.get("title"),
+            "kind": planning_cycle.get("kind"),
+            "kind_label": planning_cycle.get("kind_label"),
+            "valid_from": cycle_from,
+            "valid_to": cycle_to,
+        }
+    eff_from = own_from or cycle_from
+    eff_to = own_to or cycle_to
+    if own_from or own_to:
+        source = "explicit"
+    elif cycle_from or cycle_to:
+        source = "cycle_inherited"
+    else:
+        source = "unscheduled"
+
+    drift_advisory: dict[str, Any] | None = None
+    if cycle_summary is not None:
+        own_start_dt = _parse_temporal_bound(own_from, is_end=False)
+        own_end_dt = _parse_temporal_bound(own_to, is_end=True)
+        cyc_start_dt = _parse_temporal_bound(cycle_from, is_end=False)
+        cyc_end_dt = _parse_temporal_bound(cycle_to, is_end=True)
+        reasons: list[str] = []
+        if own_start_dt is not None and cyc_start_dt is not None and own_start_dt < cyc_start_dt:
+            reasons.append(
+                f"starts before planning cycle '{cycle_summary['title']}' ({cycle_from})"
+            )
+        if own_end_dt is not None and cyc_end_dt is not None and own_end_dt > cyc_end_dt:
+            reasons.append(
+                f"ends after planning cycle '{cycle_summary['title']}' ({cycle_to})"
+            )
+        if reasons:
+            drift_advisory = {
+                "code": "outside_planning_cycle",
+                "message": "Override window " + " and ".join(reasons) + ".",
+                "cycle_id": cycle_summary["id"],
+                "cycle_title": cycle_summary["title"],
+                "cycle_valid_from": cycle_from,
+                "cycle_valid_to": cycle_to,
+            }
+    return {
+        "valid_from": eff_from,
+        "valid_to": eff_to,
+        "own_valid_from": own_from,
+        "own_valid_to": own_to,
+        "source": source,
+        "is_scheduled": bool(eff_from or eff_to),
+        "planning_cycle": cycle_summary,
+        "drift_advisory": drift_advisory,
+    }
+
+
+def _collect_planning_cycles_for_entities(
+    g: Any,
+    entity_ids: Sequence[str],
+    *,
+    caches: tuple[Any, ...],
+    registry: Any,
+    meta_cache: dict[tuple[str, str], dict[str, Any]],
+    visibility: ReadVisibilityPolicy | None,
+    layer_groups: Mapping[str, Sequence[str]] | None = None,
+    pinned_nodes: Mapping[str, tuple] | None = None,
+) -> dict[str, dict[str, Any]]:
+    ids = [eid for eid in dict.fromkeys(entity_ids) if isinstance(eid, str) and eid]
+    if not ids:
+        return {}
+    pins = _resolve_entity_pins_for_groups(
+        g, ids, layer_groups=layer_groups, pinned_nodes=pinned_nodes
+    )
+    if not pins:
+        return {}
+    cycle_kinds = sorted(_planning_cycle_kinds_for_registry(registry))
+    cycle_map = _entity_scalar_map(
+        "c", extra_fields=_skos_value_fields(caches=caches, registry=registry)
+    )
+    params: dict[str, Any] = {"cycle_kinds": cycle_kinds}
+
+    def _arms(body: str, prefix: str) -> str:
+        return " UNION ".join(
+            _pinned_unwind_arms("e", pins, "eid", [body], params=params, prefix=prefix)
+        )
+
+    candidates: dict[str, list[dict[str, Any]]] = {}
+    seen_pairs: set[tuple[str, str]] = set()
+
+    def _record(
+        eid: str,
+        cid: str,
+        clbls: Sequence[Any],
+        cprops: Mapping[str, Any],
+        pred: str,
+        direction: str | None,
+        op_id: str | None,
+        *,
+        entity_is_source: bool,
+    ) -> None:
+        if not eid or not cid or eid == cid:
+            return
+        if direction == "-" or pred in _CYCLE_LINK_EXCLUDED_PREDS:
+            return
+        props_dict = dict(cprops or {})
+        if is_operator_node(props_dict) or _is_work_retracted(props_dict):
+            return
+        cid_eff = _entity_id_of(props_dict) or str(cid)
+        if not _admit_node(visibility, cid_eff):
+            return
+        src_id, dst_id = (eid, cid_eff) if entity_is_source else (cid_eff, eid)
+        if not _admit_edge(visibility, src_id, dst_id, operator_id=op_id):
+            return
+        if (eid, cid_eff) in seen_pairs:
+            return
+        seen_pairs.add((eid, cid_eff))
+        lbl_list = list(clbls or ["Object"])
+        c_node = _model_project_node(
+            props_dict, lbl_list, caches=caches, registry=registry, meta_cache=meta_cache
+        )
+        c_from, c_to = _node_own_temporal_bounds(props_dict, lbl_list)
+        candidates.setdefault(eid, []).append({
+            "id": cid_eff,
+            "title": c_node["title"],
+            "kind": c_node.get("canonical_kind") or c_node.get("kind"),
+            "kind_label": c_node.get("kind_label") or "Planning Cycle",
+            "valid_from": c_from,
+            "valid_to": c_to,
+        })
+
+    c_where = (
+        "c.objectKind IN $cycle_kinds "
+        "AND coalesce(c.is_operator, false) = false AND c.op_type IS NULL "
+        "AND NOT c:Concept AND NOT c:ConceptScheme AND NOT c:Tag AND NOT c:GraphEvent "
+    )
+    dir_out = g.ro_query(
+        _arms(
+            "MATCH (e)-[r]->(c:Object) "
+            f"WHERE {c_where} AND type(r) <> 'INPUT' AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
+            "RETURN eid AS eid, coalesce(c.id, c.eventId, c.url) AS cid, labels(c) AS clbls, "
+            f"{cycle_map} AS cprops, coalesce(r.label, type(r)) AS pred, r.direction AS dir, null AS op_id",
+            "cyco",
+        ),
+        params=params,
+    ).result_set
+    for eid, cid, clbls, cprops, pred, direction, op_id in dir_out or ():
+        _record(str(eid), str(cid), clbls, cprops, str(pred), direction, op_id, entity_is_source=True)
+
+    dir_in = g.ro_query(
+        _arms(
+            "MATCH (c:Object)-[r]->(e) "
+            f"WHERE {c_where} AND type(r) <> 'INPUT' AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
+            "RETURN eid AS eid, coalesce(c.id, c.eventId, c.url) AS cid, labels(c) AS clbls, "
+            f"{cycle_map} AS cprops, coalesce(r.label, type(r)) AS pred, r.direction AS dir, null AS op_id",
+            "cyci",
+        ),
+        params=params,
+    ).result_set
+    for eid, cid, clbls, cprops, pred, direction, op_id in dir_in or ():
+        _record(str(eid), str(cid), clbls, cprops, str(pred), direction, op_id, entity_is_source=False)
+
+    op_out = g.ro_query(
+        _arms(
+            "MATCH (e)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(c:Object) "
+            f"WHERE {c_where} AND r.idx >= 1 AND e <> c "
+            "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
+            "AND coalesce(op.direction, r.direction, '->') <> '-' "
+            "AND NOT op:GraphEvent AND NOT op:Concept AND NOT op:ConceptScheme AND NOT op:Tag "
+            "RETURN eid AS eid, coalesce(c.id, c.eventId, c.url) AS cid, labels(c) AS clbls, "
+            f"{cycle_map} AS cprops, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
+            "coalesce(op.direction, r.direction, '->') AS dir, op.id AS op_id",
+            "cycoo",
+        ),
+        params=params,
+    ).result_set
+    for eid, cid, clbls, cprops, pred, direction, op_id in op_out or ():
+        _record(str(eid), str(cid), clbls, cprops, str(pred), direction, op_id, entity_is_source=True)
+
+    op_in = g.ro_query(
+        _arms(
+            "MATCH (c:Object)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(e) "
+            f"WHERE {c_where} AND r.idx >= 1 AND e <> c "
+            "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
+            "AND coalesce(op.direction, r.direction, '->') <> '-' "
+            "AND NOT op:GraphEvent AND NOT op:Concept AND NOT op:ConceptScheme AND NOT op:Tag "
+            "RETURN eid AS eid, coalesce(c.id, c.eventId, c.url) AS cid, labels(c) AS clbls, "
+            f"{cycle_map} AS cprops, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
+            "coalesce(op.direction, r.direction, '->') AS dir, op.id AS op_id",
+            "cycoi",
+        ),
+        params=params,
+    ).result_set
+    for eid, cid, clbls, cprops, pred, direction, op_id in op_in or ():
+        _record(str(eid), str(cid), clbls, cprops, str(pred), direction, op_id, entity_is_source=False)
+
+    chosen: dict[str, dict[str, Any]] = {}
+    for eid, items in candidates.items():
+        items.sort(
+            key=lambda c: (
+                c["valid_from"] or "9999",
+                c["valid_to"] or "9999",
+                str(c["id"]),
+            )
+        )
+        chosen[eid] = items[0]
+    return chosen
+
+
+def _collect_work_dependencies(
+    g: Any,
+    entity_ids: Sequence[str],
+    *,
+    visibility: ReadVisibilityPolicy | None,
+    layer_groups: Mapping[str, Sequence[str]] | None = None,
+    pinned_nodes: Mapping[str, tuple] | None = None,
+    within_ids: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    ids = [eid for eid in dict.fromkeys(entity_ids) if isinstance(eid, str) and eid]
+    if not ids:
+        return []
+    pins = _resolve_entity_pins_for_groups(
+        g, ids, layer_groups=layer_groups, pinned_nodes=pinned_nodes
+    )
+    if not pins:
+        return []
+    params: dict[str, Any] = {"dep_preds": sorted(_DEPENDENCY_PREDS)}
+    peer_props = "{id: o.id, eventId: o.eventId, url: o.url, status: o.status, outdated: o.outdated, is_operator: o.is_operator, op_type: o.op_type}"
+
+    def _arms(body: str, prefix: str) -> str:
+        return " UNION ".join(
+            _pinned_unwind_arms("e", pins, "eid", [body], params=params, prefix=prefix)
+        )
+
+    out_edges: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+
+    def _record(
+        eid: str,
+        oid: str,
+        oprops: Mapping[str, Any],
+        pred: str,
+        direction: str | None,
+        op_id: str | None,
+        *,
+        entity_is_source: bool,
+    ) -> None:
+        if pred not in _DEPENDENCY_PREDS or direction == "-":
+            return
+        op_props = dict(oprops or {})
+        if is_operator_node(op_props) or _is_work_retracted(op_props):
+            return
+        oid_eff = _entity_id_of(op_props) or str(oid)
+        if not eid or not oid_eff or eid == oid_eff:
+            return
+        a_id, b_id = (eid, oid_eff) if entity_is_source else (oid_eff, eid)
+        if not _admit_edge(visibility, a_id, b_id, operator_id=op_id):
+            return
+        if pred == "blocks":
+            blocker_id, blocked_id, display_label = a_id, b_id, "Blocks"
+        else:
+            blocker_id, blocked_id, display_label = b_id, a_id, "Depends on"
+        if within_ids is not None and (blocker_id not in within_ids or blocked_id not in within_ids):
+            return
+        key = (blocker_id, blocked_id, pred)
+        if key in seen:
+            return
+        seen.add(key)
+        out_edges.append({
+            "from_id": a_id,
+            "to_id": b_id,
+            "blocker_id": blocker_id,
+            "blocked_id": blocked_id,
+            "predicate": pred,
+            "display_label": display_label,
+            "operator_id": op_id,
+        })
+
+    o_filter = (
+        "coalesce(o.is_operator, false) = false AND o.op_type IS NULL "
+        "AND NOT o:Concept AND NOT o:ConceptScheme AND NOT o:Tag AND NOT o:GraphEvent "
+        "AND o <> e "
+    )
+    dir_out = g.ro_query(
+        _arms(
+            "MATCH (e)-[r]->(o) "
+            f"WHERE {o_filter} AND type(r) <> 'INPUT' AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
+            "AND coalesce(r.label, type(r)) IN $dep_preds "
+            "RETURN eid AS eid, coalesce(o.id, o.eventId, o.url) AS oid, "
+            f"{peer_props} AS oprops, coalesce(r.label, type(r)) AS pred, r.direction AS dir, null AS op_id",
+            "depo",
+        ),
+        params=params,
+    ).result_set
+    for eid, oid, oprops, pred, direction, op_id in dir_out or ():
+        _record(str(eid), str(oid), oprops, str(pred), direction, op_id, entity_is_source=True)
+
+    dir_in = g.ro_query(
+        _arms(
+            "MATCH (o)-[r]->(e) "
+            f"WHERE {o_filter} AND type(r) <> 'INPUT' AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
+            "AND coalesce(r.label, type(r)) IN $dep_preds "
+            "RETURN eid AS eid, coalesce(o.id, o.eventId, o.url) AS oid, "
+            f"{peer_props} AS oprops, coalesce(r.label, type(r)) AS pred, r.direction AS dir, null AS op_id",
+            "depi",
+        ),
+        params=params,
+    ).result_set
+    for eid, oid, oprops, pred, direction, op_id in dir_in or ():
+        _record(str(eid), str(oid), oprops, str(pred), direction, op_id, entity_is_source=False)
+
+    op_out = g.ro_query(
+        _arms(
+            "MATCH (e)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(o) "
+            f"WHERE {o_filter} AND r.idx >= 1 "
+            "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
+            "AND coalesce(op.direction, r.direction, '->') <> '-' "
+            "AND NOT op:GraphEvent AND NOT op:Concept AND NOT op:ConceptScheme AND NOT op:Tag "
+            "AND coalesce(op.label, r.label, op.op_type, type(r)) IN $dep_preds "
+            "RETURN eid AS eid, coalesce(o.id, o.eventId, o.url) AS oid, "
+            f"{peer_props} AS oprops, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
+            "coalesce(op.direction, r.direction, '->') AS dir, op.id AS op_id",
+            "depoo",
+        ),
+        params=params,
+    ).result_set
+    for eid, oid, oprops, pred, direction, op_id in op_out or ():
+        _record(str(eid), str(oid), oprops, str(pred), direction, op_id, entity_is_source=True)
+
+    op_in = g.ro_query(
+        _arms(
+            "MATCH (o)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(e) "
+            f"WHERE {o_filter} AND r.idx >= 1 "
+            "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
+            "AND coalesce(op.direction, r.direction, '->') <> '-' "
+            "AND NOT op:GraphEvent AND NOT op:Concept AND NOT op:ConceptScheme AND NOT op:Tag "
+            "AND coalesce(op.label, r.label, op.op_type, type(r)) IN $dep_preds "
+            "RETURN eid AS eid, coalesce(o.id, o.eventId, o.url) AS oid, "
+            f"{peer_props} AS oprops, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
+            "coalesce(op.direction, r.direction, '->') AS dir, op.id AS op_id",
+            "depoi",
+        ),
+        params=params,
+    ).result_set
+    for eid, oid, oprops, pred, direction, op_id in op_in or ():
+        _record(str(eid), str(oid), oprops, str(pred), direction, op_id, entity_is_source=False)
+
+    out_edges.sort(key=lambda e: (e["blocker_id"], e["blocked_id"], e["predicate"]))
+    return out_edges
+
+
+def _collect_delegated_agents_for_owners(
+    g: Any,
+    owner_ids: Sequence[str],
+    *,
+    caches: tuple[Any, ...],
+    registry: Any,
+    meta_cache: dict[tuple[str, str], dict[str, Any]],
+    include_drafts: bool,
+    visibility: ReadVisibilityPolicy | None,
+    layer_groups: Mapping[str, Sequence[str]] | None = None,
+    pinned_nodes: Mapping[str, tuple] | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    ids = [oid for oid in dict.fromkeys(owner_ids) if isinstance(oid, str) and oid]
+    if not ids:
+        return {}
+    pins = _resolve_entity_pins_for_groups(
+        g, ids, layer_groups=layer_groups, pinned_nodes=pinned_nodes
+    )
+    if not pins:
+        return {}
+    agent_map = _entity_scalar_map(
+        "a", extra_fields=_skos_value_fields(caches=caches, registry=registry)
+    )
+    params: dict[str, Any] = {
+        "agent_kinds": list(_AGENT_SUBJECT_KINDS),
+        "del_preds": sorted(_DELEGATION_PREDS),
+    }
+
+    def _arms(body: str, prefix: str) -> str:
+        return " UNION ".join(
+            _pinned_unwind_arms("s", pins, "sid", [body], params=params, prefix=prefix)
+        )
+
+    out: dict[str, list[dict[str, Any]]] = {}
+    seen: set[tuple[str, str]] = set()
+    a_where = (
+        "a.subjectKind IN $agent_kinds "
+        "AND coalesce(a.is_operator, false) = false AND a.op_type IS NULL "
+        "AND NOT a:Concept AND NOT a:ConceptScheme AND NOT a:Tag AND NOT a:GraphEvent "
+        "AND a <> s "
+    )
+
+    def _record(
+        sid: str,
+        aid: str,
+        albls: Sequence[Any],
+        aprops: Mapping[str, Any],
+        pred: str,
+        direction: str | None,
+        op_id: str | None,
+    ) -> None:
+        if not sid or not aid or sid == aid or direction == "-" or pred not in _DELEGATION_PREDS:
+            return
+        props_dict = dict(aprops or {})
+        if is_operator_node(props_dict) or _is_work_retracted(props_dict):
+            return
+        aid_eff = _entity_id_of(props_dict) or str(aid)
+        if not _admit_edge(visibility, aid_eff, sid, operator_id=op_id):
+            return
+        if (sid, aid_eff) in seen:
+            return
+        a_node = _model_project_node(
+            props_dict, list(albls or ["Subject"]), caches=caches, registry=registry, meta_cache=meta_cache
+        )
+        if a_node["is_terminal"] or (not include_drafts and a_node["is_draft"]):
+            return
+        seen.add((sid, aid_eff))
+        out.setdefault(sid, []).append({
+            "id": aid_eff,
+            "title": a_node["title"],
+            "kind_label": a_node.get("kind_label") or "Agent",
+            "predicate": pred,
+        })
+
+    dir_rows = g.ro_query(
+        _arms(
+            "MATCH (a:Subject)-[r]->(s) "
+            f"WHERE {a_where} AND type(r) <> 'INPUT' AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
+            "AND coalesce(r.label, type(r)) IN $del_preds "
+            "RETURN sid AS sid, coalesce(a.id, a.eventId, a.url) AS aid, labels(a) AS albls, "
+            f"{agent_map} AS aprops, coalesce(r.label, type(r)) AS pred, r.direction AS dir, null AS op_id",
+            "dgd",
+        ),
+        params=params,
+    ).result_set
+    for sid, aid, albls, aprops, pred, direction, op_id in dir_rows or ():
+        _record(str(sid), str(aid), albls, aprops, str(pred), direction, op_id)
+
+    op_rows = g.ro_query(
+        _arms(
+            "MATCH (a:Subject)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(s) "
+            f"WHERE {a_where} AND r.idx >= 1 "
+            "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
+            "AND coalesce(op.direction, r.direction, '->') <> '-' "
+            "AND NOT op:GraphEvent AND NOT op:Concept AND NOT op:ConceptScheme AND NOT op:Tag "
+            "AND coalesce(op.label, r.label, op.op_type, type(r)) IN $del_preds "
+            "RETURN sid AS sid, coalesce(a.id, a.eventId, a.url) AS aid, labels(a) AS albls, "
+            f"{agent_map} AS aprops, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
+            "coalesce(op.direction, r.direction, '->') AS dir, op.id AS op_id",
+            "dgo",
+        ),
+        params=params,
+    ).result_set
+    for sid, aid, albls, aprops, pred, direction, op_id in op_rows or ():
+        _record(str(sid), str(aid), albls, aprops, str(pred), direction, op_id)
+
+    for items in out.values():
+        items.sort(key=lambda a: (str(a["title"]).lower(), str(a["id"])))
+    return out
+
+
+def _batch_owner_work_children(
+    g: Any,
+    owner_ids: Sequence[str],
+    *,
+    registry: Any,
+    caches: tuple[Any, ...],
+    meta_cache: dict[tuple[str, str], dict[str, Any]],
+    catalog: Mapping[str, Any],
+    visibility: ReadVisibilityPolicy | None,
+    layer_groups: Mapping[str, Sequence[str]] | None = None,
+    pinned_nodes: Mapping[str, tuple] | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    ids = [oid for oid in dict.fromkeys(owner_ids) if isinstance(oid, str) and oid]
+    if not ids:
+        return {}
+    by_owner: dict[str, list[dict[str, Any]]] = {oid: [] for oid in ids}
+    pins = _resolve_entity_pins_for_groups(
+        g, ids, layer_groups=layer_groups, pinned_nodes=pinned_nodes
+    )
+    if not pins:
+        return by_owner
+    work_kinds = _work_kinds_for_registry(registry)
+    work_map = _entity_scalar_map(
+        "w", extra_fields=_skos_value_fields(caches=caches, registry=registry)
+    )
+    params: dict[str, Any] = {"work_kinds": sorted(work_kinds)}
+    seen_pairs: set[tuple[str, str]] = set()
+
+    def _arms(body: str, prefix: str) -> str:
+        return " UNION ".join(
+            _pinned_unwind_arms("s", pins, "sid", [body], params=params, prefix=prefix)
+        )
+
+    def _record(
+        sid: str,
+        wid: str,
+        wlbls: Sequence[Any],
+        wprops: Mapping[str, Any],
+        pred: str,
+        direction: str | None,
+        op_id: str | None,
+        wgid: int | None,
+    ) -> None:
+        if not sid or not wid or sid == wid:
+            return
+        props_dict = dict(wprops or {})
+        if is_operator_node(props_dict) or _is_work_retracted(props_dict):
+            return
+        child_kind = props_dict.get("objectKind") or props_dict.get("pointKind")
+        if not isinstance(child_kind, str) or child_kind not in work_kinds:
+            return
+        wid_eff = _entity_id_of(props_dict) or str(wid)
+        if not _admit_edge(visibility, wid_eff, sid, operator_id=op_id):
+            return
+        if (sid, wid_eff) in seen_pairs:
+            return
+        edge_info = _classify_model_edge(
+            predicate=pred,
+            mechanism=None,
+            direction=direction,
+            qualifier=None,
+            from_meta={"canonical_slug": "", "family": "work"},
+            to_meta={"canonical_slug": "", "family": "actor"},
+            to_layer="Subject",
+            catalog=catalog,
+            registry=registry,
+        )
+        if edge_info["visual_role"] != "stewardship":
+            return
+        seen_pairs.add((sid, wid_eff))
+        by_owner.setdefault(sid, []).append({
+            "child_id": wid_eff,
+            "child_gid": int(wgid) if wgid is not None else None,
+            "child_labels": list(wlbls or ["Object"]),
+            "child_props": props_dict,
+            "predicate": pred,
+            "direction": direction or "->",
+            "display_label": edge_info["display_label"],
+        })
+
+    w_where = (
+        "w.objectKind IN $work_kinds "
+        "AND coalesce(w.is_operator, false) = false AND w.op_type IS NULL "
+        "AND NOT w:Concept AND NOT w:ConceptScheme AND NOT w:Tag AND NOT w:GraphEvent "
+    )
+    dir_rows = g.ro_query(
+        _arms(
+            "MATCH (w:Object)-[r]->(s) "
+            f"WHERE {w_where} AND type(r) <> 'INPUT' "
+            "RETURN sid AS sid, coalesce(w.id, w.eventId, w.url) AS wid, labels(w) AS wlbls, "
+            f"{work_map} AS wprops, coalesce(r.label, type(r)) AS pred, r.direction AS dir, "
+            "null AS op_id, id(w) AS wgid",
+            "owd",
+        ),
+        params=params,
+    ).result_set
+    for sid, wid, wlbls, wprops, pred, direction, op_id, wgid in dir_rows or ():
+        _record(str(sid), str(wid), wlbls, wprops, str(pred), direction, op_id, int(wgid) if wgid is not None else None)
+
+    op_rows = g.ro_query(
+        _arms(
+            "MATCH (w:Object)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(s) "
+            f"WHERE {w_where} AND r.idx >= 1 "
+            "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
+            "AND NOT op:GraphEvent AND NOT op:Concept AND NOT op:ConceptScheme AND NOT op:Tag "
+            "RETURN sid AS sid, coalesce(w.id, w.eventId, w.url) AS wid, labels(w) AS wlbls, "
+            f"{work_map} AS wprops, coalesce(op.label, r.label, op.op_type, type(r)) AS pred, "
+            "coalesce(op.direction, r.direction) AS dir, op.id AS op_id, id(w) AS wgid",
+            "owo",
+        ),
+        params=params,
+    ).result_set
+    for sid, wid, wlbls, wprops, pred, direction, op_id, wgid in op_rows or ():
+        _record(str(sid), str(wid), wlbls, wprops, str(pred), direction, op_id, int(wgid) if wgid is not None else None)
+
+    return by_owner
+
+
+def _dedupe_same_owner_nested(
+    raw_children: Sequence[dict[str, Any]],
+    work_children_map: Mapping[str, Sequence[Mapping[str, Any]]],
+    *,
+    include_drafts: bool,
+    include_completed: bool,
+) -> list[dict[str, Any]]:
+    """Hide a work item directly under an owner only when another *visible* work item
+    owned by the same owner already contains it structurally."""
+    owned_ids = {rec["child_id"] for rec in raw_children}
+    nested_ids: set[str] = set()
+    for rec in raw_children:
+        pid = rec["child_id"]
+        if not _child_passes_lifecycle(
+            rec["child_props"], include_drafts=include_drafts, include_completed=include_completed
+        ):
+            continue
+        for gc in work_children_map.get(pid, ()):
+            gc_id = gc["child_id"]
+            if gc_id in owned_ids and gc_id != pid:
+                nested_ids.add(gc_id)
+    return [rec for rec in raw_children if rec["child_id"] not in nested_ids]
+
+
+def _collect_planning_cycles_summary(
+    g: Any,
+    *,
+    caches: tuple[Any, ...],
+    registry: Any,
+    meta_cache: dict[tuple[str, str], dict[str, Any]],
+    include_drafts: bool,
+    include_completed: bool,
+    visibility: ReadVisibilityPolicy | None,
+    referenced_ids: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    cycle_kinds = sorted(_planning_cycle_kinds_for_registry(registry))
+    cycle_map = _entity_scalar_map(
+        "n", extra_fields=_skos_value_fields(caches=caches, registry=registry)
+    )
+    rows = g.ro_query(
+        "MATCH (n:Object) WHERE n.objectKind IN $kinds "
+        "AND coalesce(n.is_operator, false) = false AND n.op_type IS NULL "
+        "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
+        f"RETURN coalesce(n.id, n.eventId, n.url) AS eid, labels(n) AS labels, {cycle_map} AS props",
+        params={"kinds": cycle_kinds},
+    ).result_set
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for eid, lbls, raw_props in rows or ():
+        if not eid:
+            continue
+        props_dict = dict(raw_props or {})
+        cid = _entity_id_of(props_dict) or str(eid)
+        if cid in seen or not _admit_node(visibility, cid) or _is_work_retracted(props_dict):
+            continue
+        lbl_list = list(lbls or ["Object"])
+        c_from, c_to = _node_own_temporal_bounds(props_dict, lbl_list)
+        if not (c_from or c_to):
+            continue
+        is_referenced = referenced_ids is not None and cid in referenced_ids
+        if not is_referenced and not _child_passes_lifecycle(
+            props_dict, include_drafts=include_drafts, include_completed=include_completed
+        ):
+            continue
+        seen.add(cid)
+        c_node = _model_project_node(
+            props_dict, lbl_list, caches=caches, registry=registry, meta_cache=meta_cache
+        )
+        out.append({
+            "id": cid,
+            "title": c_node["title"],
+            "kind": c_node.get("canonical_kind") or c_node.get("kind"),
+            "kind_label": c_node.get("kind_label") or "Planning Cycle",
+            "valid_from": c_from,
+            "valid_to": c_to,
+            "status": c_node.get("status"),
+            "is_done": _is_work_done(props_dict),
+        })
+    out.sort(key=lambda c: (c["valid_from"] or "9999", c["valid_to"] or "9999", c["title"].lower(), c["id"]))
+    return out
+
+
 def _work_node_payload(
     props: Mapping[str, Any],
     labels: Sequence[str],
@@ -7504,6 +8289,10 @@ def _work_node_payload(
     child_count: int = 0,
     edge_predicate: str | None = None,
     edge_label: str | None = None,
+    schedule: dict[str, Any] | None = None,
+    delegated_agents: list[dict[str, Any]] | None = None,
+    is_agent: bool | None = None,
+    parent_groups: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     node = _model_project_node(
         props, labels, caches=caches, registry=registry, meta_cache=meta_cache
@@ -7520,13 +8309,30 @@ def _work_node_payload(
         node["edge_predicate"] = edge_predicate
     if edge_label is not None:
         node["edge_label"] = edge_label
+    if schedule is not None:
+        node["schedule"] = schedule
+    if delegated_agents is not None:
+        node["delegated_agents"] = list(delegated_agents)[:5]
+    if is_agent is not None:
+        node["is_agent"] = bool(is_agent)
+    if parent_groups is not None:
+        node["parent_groups"] = list(parent_groups)[:3]
     return node
+
+
+def _work_unlinked_label(clean_group: str) -> str:
+    if clean_group == "feature":
+        return "Not linked to any Feature"
+    if clean_group == "owner":
+        return "Unassigned / No owner"
+    return "Not linked to any Goal"
 
 
 def work_cascade_projection(
     sdk: Any,
     *,
-    group_by: Literal["goal", "feature"] = "goal",
+    group_by: Literal["goal", "feature", "owner"] = "goal",
+    view: Literal["cascade", "timeline"] = "cascade",
     parent_id: str | None = None,
     product: str | None = None,
     segment: str | None = None,
@@ -7540,16 +8346,25 @@ def work_cascade_projection(
     unlinked_offset: int = 0,
     visibility: ReadVisibilityPolicy | None = None,
 ) -> dict[str, Any]:
-    """Lazy-expandable Work Cascade read projection (#16666).
+    """Lazy-expandable Work Cascade & Timeline read projection (#16666, #17153).
 
-    Consumes ``declared_hierarchy(registry)`` dynamically, supports ``group_by=goal|feature``,
-    lazy ``parent_id`` child expansion, pagination for the collapsed-by-default unlinked tray,
-    and Focus Bar slicing while keeping Work progress strictly separate from ``Goal.goalState``
-    (``#7860`` D5).
+    Consumes ``declared_hierarchy(registry)`` dynamically, supports
+    ``group_by=goal|feature|owner``, ``view=cascade|timeline``, lazy ``parent_id``
+    child expansion, planning-cycle inheritance with non-blocking drift advisories,
+    ``blocks``/``dependsOn`` dependencies, pagination for unlinked/unscheduled trays,
+    and Focus Bar slicing while keeping Work progress strictly separate from
+    ``Goal.goalState`` (``#7860`` D5).
     """
     clean_group = (group_by or "goal").strip().lower()
-    if clean_group not in ("goal", "feature"):
-        raise ValueError(f"Unsupported group_by: {group_by!r} (expected 'goal' or 'feature')")
+    if clean_group not in ("goal", "feature", "owner"):
+        raise ValueError(
+            f"Unsupported group_by: {group_by!r} (expected 'goal', 'feature', or 'owner')"
+        )
+    clean_view = (view or "cascade").strip().lower()
+    if clean_view not in ("cascade", "timeline"):
+        raise ValueError(
+            f"Unsupported view: {view!r} (expected 'cascade' or 'timeline')"
+        )
 
     proj = sdk._get_proj()
     g = proj.g
@@ -7572,13 +8387,34 @@ def work_cascade_projection(
         "include_completed": eff_completed,
     }
     if not (isinstance(parent_id, str) and parent_id.strip()) and _graph_is_empty(g):
-        unlinked_label = (
-            "Not linked to any Goal"
-            if clean_group == "goal"
-            else "Not linked to any Feature"
-        )
+        if clean_view == "timeline":
+            return {
+                "mode": "timeline",
+                "view": "timeline",
+                "group_by": clean_group,
+                "filters": filters_meta,
+                "items": [],
+                "total_scheduled": 0,
+                "limit": cap,
+                "offset": off,
+                "has_more": False,
+                "unscheduled": {
+                    "label": "Unscheduled / No target date",
+                    "collapsed_by_default": True,
+                    "items": [],
+                    "total_count": 0,
+                    "limit": u_cap,
+                    "offset": u_off,
+                    "has_more": False,
+                },
+                "planning_cycles": [],
+                "dependencies": [],
+                "hierarchy_predicates": sorted(structural_out | structural_in),
+                "focus_options": _empty_focus_options(),
+            }
         return {
             "mode": "roots",
+            "view": clean_view,
             "group_by": clean_group,
             "filters": filters_meta,
             "groups": [],
@@ -7587,7 +8423,7 @@ def work_cascade_projection(
             "offset": off,
             "has_more": False,
             "unlinked": {
-                "label": unlinked_label,
+                "label": _work_unlinked_label(clean_group),
                 "collapsed_by_default": True,
                 "items": [],
                 "total_count": 0,
@@ -7595,6 +8431,7 @@ def work_cascade_projection(
                 "offset": u_off,
                 "has_more": False,
             },
+            "dependencies": [],
             "hierarchy_predicates": sorted(structural_out | structural_in),
             "focus_options": _empty_focus_options(),
         }
@@ -7619,8 +8456,49 @@ def work_cascade_projection(
             raise SenseMakingNotFoundError(f"Work parent not found: {req_pid!r}")
 
         parent_pin = _pin_for_node(p_labels, p_props, parent_gid)
+        is_owner_parent = clean_group == "owner" and "Subject" in p_labels
         if parent_pin is None and _is_valid_gid(parent_gid):
             raw_children: list[dict[str, Any]] = []
+        elif is_owner_parent:
+            owned_raw = _batch_owner_work_children(
+                g,
+                [canonical_pid],
+                registry=registry,
+                caches=caches,
+                meta_cache=meta_cache,
+                catalog=catalog,
+                visibility=visibility,
+                layer_groups=_group_ids_by_layer([(canonical_pid, p_labels)]),
+                pinned_nodes={canonical_pid: parent_pin} if parent_pin is not None else None,
+            ).get(canonical_pid, [])
+            owned_pins: dict[str, tuple] = {}
+            for rec in owned_raw:
+                opin = _pin_for_node(
+                    rec["child_labels"], rec["child_props"], rec.get("child_gid")
+                )
+                if opin is not None:
+                    owned_pins[rec["child_id"]] = opin
+            owned_grand = _batch_work_children(
+                g,
+                [rec["child_id"] for rec in owned_raw if rec["child_id"] in owned_pins],
+                structural_out=structural_out,
+                structural_in=structural_in,
+                registry=registry,
+                caches=caches,
+                visibility=visibility,
+                parent_groups=_group_ids_by_layer([
+                    (rec["child_id"], rec["child_labels"])
+                    for rec in owned_raw
+                    if rec["child_id"] in owned_pins
+                ]),
+                pinned_nodes=owned_pins or None,
+            )
+            raw_children = _dedupe_same_owner_nested(
+                owned_raw,
+                owned_grand,
+                include_drafts=eff_drafts,
+                include_completed=eff_completed,
+            )
         else:
             raw_children = _batch_work_children(
                 g,
@@ -7683,6 +8561,15 @@ def work_cascade_projection(
         pinned_owner_ids = [
             eid for eid in [canonical_pid, *page_cids] if eid in owner_pins
         ]
+        all_layer_items = [
+            item
+            for item in [
+                (canonical_pid, p_labels),
+                *[(rec["child_id"], rec["child_labels"]) for rec in page_raw],
+            ]
+            if item[0] in owner_pins
+        ]
+        all_layer_groups = _group_ids_by_layer(all_layer_items)
         owners_map = _collect_owners_for_entities(
             g,
             pinned_owner_ids,
@@ -7692,16 +8579,48 @@ def work_cascade_projection(
             catalog=catalog,
             include_drafts=eff_drafts,
             visibility=visibility,
-            layer_groups=_group_ids_by_layer([
-                item
-                for item in [
-                    (canonical_pid, p_labels),
-                    *[(rec["child_id"], rec["child_labels"]) for rec in page_raw],
-                ]
-                if item[0] in owner_pins
-            ]),
+            layer_groups=all_layer_groups,
             pinned_nodes=owner_pins or None,
         )
+        cycles_map = _collect_planning_cycles_for_entities(
+            g,
+            pinned_owner_ids,
+            caches=caches,
+            registry=registry,
+            meta_cache=meta_cache,
+            visibility=visibility,
+            layer_groups=all_layer_groups,
+            pinned_nodes=owner_pins or None,
+        )
+        dependencies = _collect_work_dependencies(
+            g,
+            pinned_page_cids,
+            visibility=visibility,
+            layer_groups=_group_ids_by_layer([
+                (rec["child_id"], rec["child_labels"])
+                for rec in page_raw
+                if rec["child_id"] in page_child_pins
+            ]),
+            pinned_nodes=page_child_pins or None,
+            within_ids=set(page_cids),
+        )
+        parent_delegated_agents: list[dict[str, Any]] | None = None
+        parent_is_agent: bool | None = None
+        if is_owner_parent:
+            parent_is_agent = _is_agent_subject(
+                p_props, p_labels, caches=caches, registry=registry, meta_cache=meta_cache
+            )
+            parent_delegated_agents = _collect_delegated_agents_for_owners(
+                g,
+                [canonical_pid] if parent_pin is not None else [],
+                caches=caches,
+                registry=registry,
+                meta_cache=meta_cache,
+                include_drafts=eff_drafts,
+                visibility=visibility,
+                layer_groups=_group_ids_by_layer([(canonical_pid, p_labels)]) if parent_pin is not None else None,
+                pinned_nodes={canonical_pid: parent_pin} if parent_pin is not None else None,
+            ).get(canonical_pid, [])
         items: list[dict[str, Any]] = []
         for rec in page_raw:
             cid = rec["child_id"]
@@ -7725,6 +8644,11 @@ def work_cascade_projection(
                     child_count=len(vis_gchildren),
                     edge_predicate=rec["predicate"],
                     edge_label=rec["display_label"],
+                    schedule=_build_work_schedule(
+                        rec["child_props"],
+                        rec["child_labels"],
+                        planning_cycle=cycles_map.get(cid),
+                    ),
                 )
             )
 
@@ -7737,9 +8661,21 @@ def work_cascade_projection(
             owners=owners_map.get(canonical_pid, []),
             work_progress=_summarize_work_progress(raw_children),
             child_count=len(filtered_children),
+            schedule=(
+                None
+                if is_owner_parent
+                else _build_work_schedule(
+                    p_props,
+                    p_labels,
+                    planning_cycle=cycles_map.get(canonical_pid),
+                )
+            ),
+            delegated_agents=parent_delegated_agents,
+            is_agent=parent_is_agent,
         )
         return {
             "mode": "children",
+            "view": clean_view,
             "group_by": clean_group,
             "parent_id": canonical_pid,
             "parent": parent_payload,
@@ -7749,75 +8685,404 @@ def work_cascade_projection(
             "limit": cap,
             "offset": off,
             "has_more": (off + len(items)) < len(filtered_children),
+            "dependencies": dependencies,
             "hierarchy_predicates": sorted(structural_out | structural_in),
         }
 
     root_node_map = _entity_scalar_map("n", extra_fields=extra_value_fields)
-    # Mode 2: Top-level grouped Work Cascade (roots + collapsed-by-default unlinked tray)
-    if clean_group == "goal":
-        root_kinds = (
-            sorted(set(registry.read_filter_kinds("goal")))
-            if registry is not None
-            else ["goal", "core:goal"]
-        )
-        root_rows = g.ro_query(
+
+    def _load_work_candidates(
+        exclude_ids: set[str] | None = None,
+    ) -> tuple[
+        list[tuple[str, list[Any], dict[str, Any]]],
+        dict[str, tuple],
+        set[str],
+        dict[str, list[dict[str, Any]]],
+        set[str],
+        set[str],
+    ]:
+        work_kinds = sorted(_work_kinds_for_registry(registry))
+        work_rows = g.ro_query(
             "MATCH (n:Object) WHERE n.objectKind IN $kinds "
             "AND coalesce(n.is_operator, false) = false AND n.op_type IS NULL "
             "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
-            f"RETURN n.id AS eid, labels(n) AS labels, {root_node_map} AS props, id(n) AS ngid "
-            "UNION ALL "
-            "MATCH (n:Point) WHERE n.pointKind IN $kinds "
-            "AND coalesce(n.is_operator, false) = false AND n.op_type IS NULL "
-            "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
             f"RETURN n.id AS eid, labels(n) AS labels, {root_node_map} AS props, id(n) AS ngid",
-            params={"kinds": root_kinds},
+            params={"kinds": work_kinds},
         ).result_set
-    else:
-        root_kinds = sorted(
-            _expand_filter_kinds(
-                registry,
-                ("product-strategy:feature", "product-strategy:capability"),
-                _FALLBACK_FEATURE_KINDS,
+        work_candidates: list[tuple[str, list[Any], dict[str, Any]]] = []
+        work_pins: dict[str, tuple] = {}
+        seen_work: set[str] = set()
+        all_work_ids: set[str] = set()
+        excluded = exclude_ids or set()
+        for wid, wlbls, wprops, ngid in work_rows or ():
+            if not wid or wid in seen_work or wid in excluded or not _admit_node(visibility, wid):
+                continue
+            props_dict = dict(wprops or {})
+            if _is_work_retracted(props_dict):
+                continue
+            wlbl_list = list(wlbls or ["Object"])
+            wid_str = str(wid)
+            seen_work.add(wid_str)
+            all_work_ids.add(wid_str)
+            work_candidates.append((wid_str, wlbl_list, props_dict))
+            if ngid is not None:
+                wpin = _pin_for_node(wlbl_list, props_dict, int(ngid))
+                if wpin is not None:
+                    work_pins[wid_str] = wpin
+
+        pinned_work_ids = sorted(wid for wid in all_work_ids if wid in work_pins)
+        work_children_map = _batch_work_children(
+            g,
+            pinned_work_ids,
+            structural_out=structural_out,
+            structural_in=structural_in,
+            registry=registry,
+            caches=caches,
+            visibility=visibility,
+            parent_groups=_group_ids_by_layer([
+                (wid, wlbls) for wid, wlbls, _wprops in work_candidates if wid in work_pins
+            ]),
+            pinned_nodes=work_pins or None,
+        )
+        visible_work_ids: set[str] = {
+            wid
+            for wid, _wlbls, wprops in work_candidates
+            if _child_passes_lifecycle(
+                wprops, include_drafts=eff_drafts, include_completed=eff_completed
+            )
+        }
+        nested_work_ids: set[str] = set()
+        for pid, children in work_children_map.items():
+            if pid not in visible_work_ids:
+                continue
+            for rec in children:
+                if rec["child_id"] in all_work_ids:
+                    nested_work_ids.add(rec["child_id"])
+        return (
+            work_candidates,
+            work_pins,
+            all_work_ids,
+            work_children_map,
+            visible_work_ids,
+            nested_work_ids,
+        )
+
+    def _load_roots_for_group(
+        target_group: str,
+    ) -> tuple[list[tuple[str, list[Any], dict[str, Any]]], dict[str, tuple], set[str]]:
+        if target_group == "goal":
+            root_kinds = (
+                sorted(set(registry.read_filter_kinds("goal")))
+                if registry is not None
+                else ["goal", "core:goal"]
+            )
+            root_rows = g.ro_query(
+                "MATCH (n:Object) WHERE n.objectKind IN $kinds "
+                "AND coalesce(n.is_operator, false) = false AND n.op_type IS NULL "
+                "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
+                f"RETURN n.id AS eid, labels(n) AS labels, {root_node_map} AS props, id(n) AS ngid "
+                "UNION ALL "
+                "MATCH (n:Point) WHERE n.pointKind IN $kinds "
+                "AND coalesce(n.is_operator, false) = false AND n.op_type IS NULL "
+                "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
+                f"RETURN n.id AS eid, labels(n) AS labels, {root_node_map} AS props, id(n) AS ngid",
+                params={"kinds": root_kinds},
+            ).result_set
+        elif target_group == "feature":
+            root_kinds = sorted(
+                _expand_filter_kinds(
+                    registry,
+                    ("product-strategy:feature", "product-strategy:capability"),
+                    _FALLBACK_FEATURE_KINDS,
+                )
+            )
+            root_rows = g.ro_query(
+                "MATCH (n:Object) WHERE n.objectKind IN $kinds "
+                "AND coalesce(n.is_operator, false) = false AND n.op_type IS NULL "
+                "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
+                f"RETURN n.id AS eid, labels(n) AS labels, {root_node_map} AS props, id(n) AS ngid",
+                params={"kinds": root_kinds},
+            ).result_set
+        else:
+            root_rows = g.ro_query(
+                "MATCH (n:Subject) "
+                "WHERE coalesce(n.is_operator, false) = false AND n.op_type IS NULL "
+                "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
+                f"RETURN coalesce(n.id, n.eventId, n.url) AS eid, labels(n) AS labels, {root_node_map} AS props, id(n) AS ngid"
+            ).result_set
+
+        admitted_roots: list[tuple[str, list[Any], dict[str, Any]]] = []
+        root_pins: dict[str, tuple] = {}
+        seen_roots: set[str] = set()
+        for eid, lbls, raw_props, ngid in root_rows or ():
+            if not eid or not _admit_node(visibility, eid):
+                continue
+            rprops_dict = dict(raw_props or {})
+            if target_group == "owner" and _is_work_retracted(rprops_dict):
+                continue
+            rid_str = _entity_id_of(rprops_dict) or str(eid)
+            if rid_str in seen_roots:
+                continue
+            lbl_list = list(lbls or [])
+            seen_roots.add(rid_str)
+            admitted_roots.append((rid_str, lbl_list, rprops_dict))
+            if ngid is not None:
+                rpin = _pin_for_node(lbl_list, rprops_dict, int(ngid))
+                if rpin is not None:
+                    root_pins[rid_str] = rpin
+        return admitted_roots, root_pins, seen_roots
+
+    # Mode 3: Timeline view (dated bars + planning cycles + dependency arrows + unscheduled tray)
+    if clean_view == "timeline":
+        (
+            work_candidates,
+            work_pins,
+            _all_work_ids,
+            work_children_map,
+            _visible_work_ids,
+            _nested_work_ids,
+        ) = _load_work_candidates()
+        vis_candidates: list[tuple[str, list[Any], dict[str, Any]]] = []
+        for wid, wlbls, wprops in work_candidates:
+            if not _child_passes_lifecycle(
+                wprops, include_drafts=eff_drafts, include_completed=eff_completed
+            ):
+                continue
+            if focus_allowed is not None:
+                sub_children = work_children_map.get(wid, [])
+                if wid not in focus_allowed and not any(
+                    c["child_id"] in focus_allowed for c in sub_children
+                ):
+                    continue
+            vis_candidates.append((wid, wlbls, wprops))
+
+        vis_pinned_ids = [w[0] for w in vis_candidates if w[0] in work_pins]
+        vis_layer_groups = _group_ids_by_layer([
+            (w[0], w[1]) for w in vis_candidates if w[0] in work_pins
+        ])
+        owners_map = _collect_owners_for_entities(
+            g,
+            vis_pinned_ids,
+            caches=caches,
+            registry=registry,
+            meta_cache=meta_cache,
+            catalog=catalog,
+            include_drafts=eff_drafts,
+            visibility=visibility,
+            layer_groups=vis_layer_groups,
+            pinned_nodes=work_pins or None,
+        )
+        cycles_map = _collect_planning_cycles_for_entities(
+            g,
+            vis_pinned_ids,
+            caches=caches,
+            registry=registry,
+            meta_cache=meta_cache,
+            visibility=visibility,
+            layer_groups=vis_layer_groups,
+            pinned_nodes=work_pins or None,
+        )
+
+        # Build grouping labels for each timeline item matching group_by
+        parent_groups_map: dict[str, list[dict[str, Any]]] = {}
+        if clean_group in ("goal", "feature"):
+            t_roots, t_root_pins, _t_seen_roots = _load_roots_for_group(clean_group)
+            t_pinned_rids = [r[0] for r in t_roots if r[0] in t_root_pins]
+            t_root_children = _batch_work_children(
+                g,
+                t_pinned_rids,
+                structural_out=structural_out,
+                structural_in=structural_in,
+                registry=registry,
+                caches=caches,
+                visibility=visibility,
+                parent_groups=_group_ids_by_layer([
+                    (rid, rlbls) for rid, rlbls, _rp in t_roots if rid in t_root_pins
+                ]),
+                pinned_nodes=t_root_pins or None,
+            )
+            for rid, rlbls, rprops in t_roots:
+                if _is_work_retracted(rprops):
+                    continue
+                r_node = _model_project_node(
+                    rprops, rlbls, caches=caches, registry=registry, meta_cache=meta_cache
+                )
+                entry = {
+                    "id": rid,
+                    "title": r_node["title"],
+                    "kind_label": r_node.get("kind_label") or clean_group.title(),
+                }
+                for rec in t_root_children.get(rid, ()):
+                    parent_groups_map.setdefault(rec["child_id"], []).append(entry)
+        else:
+            for wid, _wl, _wp in vis_candidates:
+                if owners_map.get(wid):
+                    parent_groups_map[wid] = [
+                        {
+                            "id": o["id"],
+                            "title": o["title"],
+                            "kind_label": o.get("kind_label") or "Owner",
+                            "is_agent": bool(o.get("is_agent")),
+                        }
+                        for o in owners_map[wid]
+                    ]
+
+        scheduled_all: list[tuple[str, list[Any], dict[str, Any], dict[str, Any]]] = []
+        unscheduled_all: list[tuple[str, list[Any], dict[str, Any], dict[str, Any]]] = []
+        referenced_cycle_ids: set[str] = set()
+        for wid, wlbls, wprops in vis_candidates:
+            cyc = cycles_map.get(wid)
+            sched = _build_work_schedule(wprops, wlbls, planning_cycle=cyc)
+            if sched["planning_cycle"] and sched["planning_cycle"].get("id"):
+                referenced_cycle_ids.add(str(sched["planning_cycle"]["id"]))
+            if sched["is_scheduled"]:
+                scheduled_all.append((wid, wlbls, wprops, sched))
+            else:
+                unscheduled_all.append((wid, wlbls, wprops, sched))
+
+        scheduled_all.sort(
+            key=lambda item: (
+                item[3]["valid_from"] or item[3]["valid_to"] or "9999",
+                item[3]["valid_to"] or "9999",
+                str(item[2].get("name") or item[0]).lower(),
+                item[0],
             )
         )
-        root_rows = g.ro_query(
-            "MATCH (n:Object) WHERE n.objectKind IN $kinds "
-            "AND coalesce(n.is_operator, false) = false AND n.op_type IS NULL "
-            "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
-            f"RETURN n.id AS eid, labels(n) AS labels, {root_node_map} AS props, id(n) AS ngid",
-            params={"kinds": root_kinds},
-        ).result_set
+        unscheduled_all.sort(
+            key=lambda item: (
+                1 if _is_work_done(item[2]) else 0,
+                str(item[2].get("name") or item[0]).lower(),
+                item[0],
+            )
+        )
+        sched_page = scheduled_all[off : off + cap]
+        unsched_page = unscheduled_all[u_off : u_off + u_cap]
 
-    admitted_roots: list[tuple[str, list[Any], dict[str, Any]]] = []
-    root_pins: dict[str, tuple] = {}
-    seen_roots: set[str] = set()
-    for eid, lbls, raw_props, ngid in root_rows or ():
-        if not eid or eid in seen_roots or not _admit_node(visibility, eid):
-            continue
-        lbl_list = list(lbls or [])
-        rprops_dict = dict(raw_props or {})
-        rid_str = str(eid)
-        seen_roots.add(rid_str)
-        admitted_roots.append((rid_str, lbl_list, rprops_dict))
-        if ngid is not None:
-            rpin = _pin_for_node(lbl_list, rprops_dict, int(ngid))
-            if rpin is not None:
-                root_pins[rid_str] = rpin
+        def _build_timeline_item(
+            entry: tuple[str, list[Any], dict[str, Any], dict[str, Any]],
+        ) -> dict[str, Any]:
+            wid, wlbls, wprops, sched = entry
+            sub_all = work_children_map.get(wid, [])
+            sub_vis = [
+                c
+                for c in sub_all
+                if _child_passes_lifecycle(
+                    c["child_props"], include_drafts=eff_drafts, include_completed=eff_completed
+                )
+            ]
+            return _work_node_payload(
+                wprops,
+                wlbls,
+                caches=caches,
+                registry=registry,
+                meta_cache=meta_cache,
+                owners=owners_map.get(wid, []),
+                work_progress=_summarize_work_progress(sub_all),
+                child_count=len(sub_vis),
+                schedule=sched,
+                parent_groups=parent_groups_map.get(wid, []),
+            )
+
+        scheduled_items = [_build_timeline_item(e) for e in sched_page]
+        unscheduled_items = [_build_timeline_item(e) for e in unsched_page]
+        page_entries = [*sched_page, *unsched_page]
+        page_ids = {e[0] for e in page_entries}
+        dependencies = _collect_work_dependencies(
+            g,
+            [e[0] for e in page_entries if e[0] in work_pins],
+            visibility=visibility,
+            layer_groups=_group_ids_by_layer([
+                (e[0], e[1]) for e in page_entries if e[0] in work_pins
+            ]),
+            pinned_nodes=work_pins or None,
+            within_ids=page_ids,
+        )
+        planning_cycles = _collect_planning_cycles_summary(
+            g,
+            caches=caches,
+            registry=registry,
+            meta_cache=meta_cache,
+            include_drafts=eff_drafts,
+            include_completed=eff_completed,
+            visibility=visibility,
+            referenced_ids=referenced_cycle_ids,
+        )
+        return {
+            "mode": "timeline",
+            "view": "timeline",
+            "group_by": clean_group,
+            "filters": filters_meta,
+            "items": scheduled_items,
+            "total_scheduled": len(scheduled_all),
+            "limit": cap,
+            "offset": off,
+            "has_more": (off + len(scheduled_items)) < len(scheduled_all),
+            "unscheduled": {
+                "label": "Unscheduled / No target date",
+                "collapsed_by_default": True,
+                "items": unscheduled_items,
+                "total_count": len(unscheduled_all),
+                "limit": u_cap,
+                "offset": u_off,
+                "has_more": (u_off + len(unscheduled_items)) < len(unscheduled_all),
+            },
+            "planning_cycles": planning_cycles,
+            "dependencies": dependencies,
+            "hierarchy_predicates": sorted(structural_out | structural_in),
+            "focus_options": focus_bar_options(
+                sdk, include_drafts=eff_drafts, visibility=visibility
+            ),
+        }
+
+    # Mode 2: Top-level grouped Work Cascade (roots + collapsed-by-default unlinked tray)
+    admitted_roots, root_pins, seen_roots = _load_roots_for_group(clean_group)
+    (
+        work_candidates,
+        work_pins,
+        _all_work_ids,
+        work_children_map,
+        _visible_work_ids,
+        nested_work_ids,
+    ) = _load_work_candidates(exclude_ids=seen_roots)
 
     pinned_root_ids = [r[0] for r in admitted_roots if r[0] in root_pins]
-    root_children_map = _batch_work_children(
-        g,
-        pinned_root_ids,
-        structural_out=structural_out,
-        structural_in=structural_in,
-        registry=registry,
-        caches=caches,
-        visibility=visibility,
-        parent_groups=_group_ids_by_layer([
-            (rid, rlbls) for rid, rlbls, _rprops in admitted_roots if rid in root_pins
-        ]),
-        pinned_nodes=root_pins or None,
-    )
+    if clean_group == "owner":
+        raw_owner_children = _batch_owner_work_children(
+            g,
+            pinned_root_ids,
+            registry=registry,
+            caches=caches,
+            meta_cache=meta_cache,
+            catalog=catalog,
+            visibility=visibility,
+            layer_groups=_group_ids_by_layer([
+                (rid, rlbls) for rid, rlbls, _rprops in admitted_roots if rid in root_pins
+            ]),
+            pinned_nodes=root_pins or None,
+        )
+        root_children_map = {
+            oid: _dedupe_same_owner_nested(
+                children,
+                work_children_map,
+                include_drafts=eff_drafts,
+                include_completed=eff_completed,
+            )
+            for oid, children in raw_owner_children.items()
+        }
+    else:
+        root_children_map = _batch_work_children(
+            g,
+            pinned_root_ids,
+            structural_out=structural_out,
+            structural_in=structural_in,
+            registry=registry,
+            caches=caches,
+            visibility=visibility,
+            parent_groups=_group_ids_by_layer([
+                (rid, rlbls) for rid, rlbls, _rprops in admitted_roots if rid in root_pins
+            ]),
+            pinned_nodes=root_pins or None,
+        )
 
     filtered_roots: list[tuple[str, list[Any], dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]] = []
     linked_to_root_ids: set[str] = set()
@@ -7837,6 +9102,9 @@ def work_cascade_projection(
                 continue
             if not root_hit:
                 vis_children = child_hits
+        # For owner grouping, omit owners with zero visible work so empty unrelated Subjects do not crowd the table.
+        if clean_group == "owner" and not vis_children:
+            continue
         # A root filtered by lifecycle is still kept when it has visible work
         # children, so active work is never orphaned or mislabeled as unlinked.
         if not _child_passes_lifecycle(
@@ -7854,67 +9122,6 @@ def work_cascade_projection(
         )
     )
     roots_page_raw = filtered_roots[off : off + cap]
-    page_root_ids = [r[0] for r in roots_page_raw]
-
-    # Collect unlinked root work items (collapsed-by-default tray)
-    work_kinds = sorted(_work_kinds_for_registry(registry))
-    work_rows = g.ro_query(
-        "MATCH (n:Object) WHERE n.objectKind IN $kinds "
-        "AND coalesce(n.is_operator, false) = false AND n.op_type IS NULL "
-        "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
-        f"RETURN n.id AS eid, labels(n) AS labels, {root_node_map} AS props, id(n) AS ngid",
-        params={"kinds": work_kinds},
-    ).result_set
-    work_candidates: list[tuple[str, list[Any], dict[str, Any]]] = []
-    work_pins: dict[str, tuple] = {}
-    seen_work: set[str] = set()
-    all_work_ids: set[str] = set()
-    for wid, wlbls, wprops, ngid in work_rows or ():
-        if not wid or wid in seen_work or wid in seen_roots or not _admit_node(visibility, wid):
-            continue
-        props_dict = dict(wprops or {})
-        if _is_work_retracted(props_dict):
-            continue
-        wlbl_list = list(wlbls or ["Object"])
-        wid_str = str(wid)
-        seen_work.add(wid_str)
-        all_work_ids.add(wid_str)
-        work_candidates.append((wid_str, wlbl_list, props_dict))
-        if ngid is not None:
-            wpin = _pin_for_node(wlbl_list, props_dict, int(ngid))
-            if wpin is not None:
-                work_pins[wid_str] = wpin
-
-    # Exclude work items that are children of another *visible* work item from the
-    # top-level unlinked tray; children of a lifecycle-filtered parent stay reachable.
-    pinned_work_ids = sorted(wid for wid in all_work_ids if wid in work_pins)
-    work_children_map = _batch_work_children(
-        g,
-        pinned_work_ids,
-        structural_out=structural_out,
-        structural_in=structural_in,
-        registry=registry,
-        caches=caches,
-        visibility=visibility,
-        parent_groups=_group_ids_by_layer([
-            (wid, wlbls) for wid, wlbls, _wprops in work_candidates if wid in work_pins
-        ]),
-        pinned_nodes=work_pins or None,
-    )
-    visible_work_ids: set[str] = {
-        wid
-        for wid, _wlbls, wprops in work_candidates
-        if _child_passes_lifecycle(
-            wprops, include_drafts=eff_drafts, include_completed=eff_completed
-        )
-    }
-    nested_work_ids: set[str] = set()
-    for parent_id, children in work_children_map.items():
-        if parent_id not in visible_work_ids:
-            continue
-        for rec in children:
-            if rec["child_id"] in all_work_ids:
-                nested_work_ids.add(rec["child_id"])
 
     unlinked_candidates: list[tuple[str, list[Any], dict[str, Any]]] = []
     for wid, wlbls, wprops in work_candidates:
@@ -7937,12 +9144,18 @@ def work_cascade_projection(
         )
     )
     unlinked_page_raw = unlinked_candidates[u_off : u_off + u_cap]
-    page_unlinked_ids = [u[0] for u in unlinked_page_raw]
 
     all_owner_pins = {**root_pins, **work_pins}
-    pinned_owner_ids = [
-        oid for oid in [*page_root_ids, *page_unlinked_ids] if oid in all_owner_pins
+    pinned_page_items = [
+        item
+        for item in [
+            *[(r[0], r[1]) for r in roots_page_raw],
+            *[(u[0], u[1]) for u in unlinked_page_raw],
+        ]
+        if item[0] in all_owner_pins
     ]
+    pinned_owner_ids = [item[0] for item in pinned_page_items]
+    pinned_page_groups = _group_ids_by_layer(pinned_page_items)
     owners_map = _collect_owners_for_entities(
         g,
         pinned_owner_ids,
@@ -7952,16 +9165,46 @@ def work_cascade_projection(
         catalog=catalog,
         include_drafts=eff_drafts,
         visibility=visibility,
-        layer_groups=_group_ids_by_layer([
-            item
-            for item in [
-                *[(r[0], r[1]) for r in roots_page_raw],
-                *[(u[0], u[1]) for u in unlinked_page_raw],
-            ]
-            if item[0] in all_owner_pins
-        ]),
+        layer_groups=pinned_page_groups,
         pinned_nodes=all_owner_pins or None,
     )
+    non_owner_page_items = [
+        item
+        for item in pinned_page_items
+        if clean_group != "owner" or item[0] in work_pins
+    ]
+    cycles_map = _collect_planning_cycles_for_entities(
+        g,
+        [item[0] for item in non_owner_page_items],
+        caches=caches,
+        registry=registry,
+        meta_cache=meta_cache,
+        visibility=visibility,
+        layer_groups=_group_ids_by_layer(non_owner_page_items),
+        pinned_nodes=all_owner_pins or None,
+    )
+    dependencies = _collect_work_dependencies(
+        g,
+        [item[0] for item in non_owner_page_items],
+        visibility=visibility,
+        layer_groups=_group_ids_by_layer(non_owner_page_items),
+        pinned_nodes=all_owner_pins or None,
+        within_ids={item[0] for item in non_owner_page_items},
+    )
+    delegated_agents_map: dict[str, list[dict[str, Any]]] = {}
+    if clean_group == "owner":
+        pinned_root_items = [(r[0], r[1]) for r in roots_page_raw if r[0] in root_pins]
+        delegated_agents_map = _collect_delegated_agents_for_owners(
+            g,
+            [item[0] for item in pinned_root_items],
+            caches=caches,
+            registry=registry,
+            meta_cache=meta_cache,
+            include_drafts=eff_drafts,
+            visibility=visibility,
+            layer_groups=_group_ids_by_layer(pinned_root_items),
+            pinned_nodes=root_pins or None,
+        )
 
     groups: list[dict[str, Any]] = []
     for rid, rlbls, rprops, all_children, vis_children in roots_page_raw:
@@ -7975,6 +9218,23 @@ def work_cascade_projection(
                 owners=owners_map.get(rid, []),
                 work_progress=_summarize_work_progress(all_children),
                 child_count=len(vis_children),
+                schedule=(
+                    None
+                    if clean_group == "owner"
+                    else _build_work_schedule(
+                        rprops, rlbls, planning_cycle=cycles_map.get(rid)
+                    )
+                ),
+                delegated_agents=(
+                    delegated_agents_map.get(rid, []) if clean_group == "owner" else None
+                ),
+                is_agent=(
+                    _is_agent_subject(
+                        rprops, rlbls, caches=caches, registry=registry, meta_cache=meta_cache
+                    )
+                    if clean_group == "owner"
+                    else None
+                ),
             )
         )
 
@@ -7998,14 +9258,15 @@ def work_cascade_projection(
                 owners=owners_map.get(wid, []),
                 work_progress=_summarize_work_progress(sub_all),
                 child_count=len(sub_vis),
+                schedule=_build_work_schedule(
+                    wprops, wlbls, planning_cycle=cycles_map.get(wid)
+                ),
             )
         )
 
-    unlinked_label = (
-        "Not linked to any Goal" if clean_group == "goal" else "Not linked to any Feature"
-    )
     return {
         "mode": "roots",
+        "view": clean_view,
         "group_by": clean_group,
         "filters": filters_meta,
         "groups": groups,
@@ -8014,7 +9275,7 @@ def work_cascade_projection(
         "offset": off,
         "has_more": (off + len(groups)) < len(filtered_roots),
         "unlinked": {
-            "label": unlinked_label,
+            "label": _work_unlinked_label(clean_group),
             "collapsed_by_default": True,
             "items": unlinked_items,
             "total_count": len(unlinked_candidates),
@@ -8022,6 +9283,7 @@ def work_cascade_projection(
             "offset": u_off,
             "has_more": (u_off + len(unlinked_items)) < len(unlinked_candidates),
         },
+        "dependencies": dependencies,
         "hierarchy_predicates": sorted(structural_out | structural_in),
         "focus_options": focus_bar_options(
             sdk, include_drafts=eff_drafts, visibility=visibility
