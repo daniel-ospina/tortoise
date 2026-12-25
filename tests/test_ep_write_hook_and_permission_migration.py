@@ -3721,6 +3721,107 @@ def test_r9_m2_pre_upsert_overwrite_failure_preserves_both_nodes(hook_store, mon
         ]
 
 
+@pytest.mark.parametrize("hooked", [False, True])
+def test_r10_m2_post_merge_kind_concept_failure_preserves_updated_node(hook_store, monkeypatch, hooked):
+    from tortoise.api import provenance
+
+    sdk, events = hook_store
+    if not hooked:
+        ep.set_ep_write_hook(None)
+    proj = sdk._get_proj()
+    orig_sync = proj._sync_entity_kind_concept_edges
+
+    class Extractor:
+        version = "sample"
+
+        def run(self, transcript, source_id, api):
+            a_id = api.add_point("Monday", provenance(source_id, [0, 6], "Monday"))
+            b_id = api.add_point("Monday", provenance(source_id, [0, 6], "Monday"))
+            assert a_id != b_id
+
+            def fail_after_merge(*args, **kwargs):
+                raise RuntimeError("kind concept sync failed after merge")
+
+            monkeypatch.setattr(proj, "_sync_entity_kind_concept_edges", fail_after_merge)
+            api.add_point("Friday", provenance(source_id, [0, 6], "Friday"), id=b_id)
+
+    try:
+        extracted, meta = _run_m2(sdk, monkeypatch, Extractor())
+    finally:
+        monkeypatch.setattr(proj, "_sync_entity_kind_concept_edges", orig_sync)
+
+    assert "kind concept sync failed after merge" in str(meta["errors"])
+    graph_rows = dict(proj.g.query("MATCH (p:Point) RETURN p.content, p.id").result_set)
+    assert set(graph_rows) == {"Monday", "Friday"}
+    assert [(r["id"], r["text"], r["dedup"]) for r in extracted] == [
+        (graph_rows["Monday"], "Monday", "new"),
+        (graph_rows["Friday"], "Friday", "new"),
+    ]
+    if hooked:
+        assert _reports(events) == [
+            (graph_rows["Monday"], "Monday", "other"),
+            (graph_rows["Friday"], "Friday", "point"),
+        ]
+
+
+@pytest.mark.parametrize("hooked", [False, True])
+def test_r10_skipped_invalid_point_id_emits_no_receipt_or_notification(hook_store, monkeypatch, hooked):
+    from tortoise.api import EventAPI, provenance
+    from tortoise.mining import ConversationMiner
+    from tortoise.sdk import _InMemoryEventLog
+
+    sdk, events = hook_store
+    if not hooked:
+        ep.set_ep_write_hook(None)
+    proj = sdk._get_proj()
+
+    class BadIdExtractor:
+        version = "sample"
+
+        def run(self, transcript, source_id, api):
+            api.add_point("Friday", provenance(source_id, [0, 6], "Friday"), id="bad\x00id")
+
+    extracted, meta = _run_m2(sdk, monkeypatch, BadIdExtractor())
+    assert meta["errors"] == []
+    assert proj.g.query("MATCH (p:Point) RETURN p.id").result_set == []
+    assert extracted == []
+    assert _reports(events) == []
+
+    events.clear()
+    miner = ConversationMiner()
+    monkeypatch.setattr(miner, "_make_extractor", BadIdExtractor)
+    api = EventAPI(_InMemoryEventLog(), initiated_by="extractor", projection=proj)
+    seen = []
+    miner.mine("Friday", "sample", api, extract_entities=False, on_point_written=seen.append)
+    assert proj.g.query("MATCH (p:Point) RETURN p.id").result_set == []
+    assert "bad\x00id" not in seen
+    assert [r for r in _reports(events) if r[0] == "bad\x00id"] == []
+
+
+def test_r10_skipped_falkor_event_recorded_does_not_notify_cache_fold_observer(hook_store):
+    from tortoise import live_write
+    from tortoise.sdk import _InMemoryEventLog
+
+    sdk, _events = hook_store
+    proj = sdk._get_proj()
+    log = _InMemoryEventLog()
+    observed = []
+    ev = {"type": "EventRecorded", "event": {"eventId": "bad\x00ev", "name": "Bad"}}
+    tok = live_write._CACHE_FOLD_OBSERVER.set(observed.append)
+    try:
+        live_write.write(
+            ev,
+            append=lambda: log.append(ev),
+            projection=proj,
+            scope_label="test_r10_skip",
+            durable=False,
+        )
+    finally:
+        live_write._CACHE_FOLD_OBSERVER.reset(tok)
+    assert observed == []
+    assert proj.g.query("MATCH (e:Event) RETURN e.eventId").result_set == []
+
+
 def test_r3_scratch_overwrite_reports_persisted_status_change(hook_store, monkeypatch):
     from tortoise.api import EventAPI, provenance
     from tortoise.mining import ConversationMiner

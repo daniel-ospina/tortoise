@@ -14826,6 +14826,10 @@ class FalkorProjection(
                 _REPLAY_SEQ.reset(token)
         if wrote[0]:
             note_live_write_target(self)
+        else:
+            from tortoise.projection.entities import _live_write_note_fold_skipped
+
+            _live_write_note_fold_skipped(event)
         return result
 
     def _apply_event(self, event: dict, *, journal_object_surviving=None,

@@ -985,17 +985,39 @@ def write(event: Mapping[str, Any], *,
                         session_delivery.projection = projection
                     session_token = _session_delivery.set(session_delivery)
                 _fold_t0 = _time.perf_counter()
-                from .projection.entities import _POINT_PROPS_PERSISTED_OBSERVER
+                from .projection.entities import (
+                    _FOLD_SKIPPED_OBSERVER,
+                    _POINT_PROPS_PERSISTED_OBSERVER,
+                )
 
                 _obs = _CACHE_FOLD_OBSERVER.get()
+                _is_falkor = isinstance(projection, FalkorProjection)
+                _falkor_point = (
+                    _is_falkor
+                    and isinstance(event, dict)
+                    and event.get("type") == "PointAdded"
+                )
                 _pt_persisted = False
+                _fold_skipped = False
                 _pt_tok = None
-                if _obs is not None and isinstance(event, dict) and event.get("type") == "PointAdded":
-                    def _mark_pt_persisted() -> None:
+                _skip_tok = None
+                if _obs is not None and _falkor_point:
+                    _pt_obj = event.get("point") if isinstance(event.get("point"), dict) else {}
+                    _expected_pid = _pt_obj.get("id") or event.get("id")
+
+                    def _mark_pt_persisted(pid: str) -> None:
                         nonlocal _pt_persisted
-                        _pt_persisted = True
+                        if pid == _expected_pid:
+                            _pt_persisted = True
 
                     _pt_tok = _POINT_PROPS_PERSISTED_OBSERVER.set(_mark_pt_persisted)
+                if _obs is not None and _is_falkor:
+                    def _mark_fold_skipped(skipped_ev: object) -> None:
+                        nonlocal _fold_skipped
+                        if skipped_ev is event:
+                            _fold_skipped = True
+
+                    _skip_tok = _FOLD_SKIPPED_OBSERVER.set(_mark_fold_skipped)
                 try:
                     projection.apply(event, **fold_args)
                 except BaseException:
@@ -1004,13 +1026,15 @@ def write(event: Mapping[str, Any], *,
                     _record_stage("cache_fold", _fold_t0, outcome="error")
                     raise
                 finally:
+                    if _skip_tok is not None:
+                        _FOLD_SKIPPED_OBSERVER.reset(_skip_tok)
                     if _pt_tok is not None:
                         _POINT_PROPS_PERSISTED_OBSERVER.reset(_pt_tok)
                     if session_token is not None:
                         _session_delivery.reset(session_token)
                     if source_token is not None:
                         _source_delivery.reset(source_token)
-                if _obs is not None:
+                if _obs is not None and not _fold_skipped and (not _falkor_point or _pt_persisted):
                     _obs(event)
                 _record_stage("cache_fold", _fold_t0)
                 if source_token is not None and deferred and capture is not None:
