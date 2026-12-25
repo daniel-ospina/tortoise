@@ -2022,7 +2022,16 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
              "is a node property of that exact name, never aliased)",
     ),
     "OperatorAnnotated": Mutation(
-        NodePatch(Node("point", "Point", "id"), key_from="id"),
+        NodePatch(
+            Node("point", "Point", "id"),
+            key_from="id",
+            from_payload=frozenset({
+                "annotator_bias",
+                "annotator_precision",
+                "annotator_consistency",
+                "annotator_directness",
+            }),
+        ),
         note="#3689 — the JSONL line carries the canonical `annotator_*` names; "
              "the `:GraphEvent` payload's SHORT aliases never reach this door",
     ),
@@ -4683,12 +4692,11 @@ def _split_properties(
     `EntityMutated` patch arm, so EIGHT record types reach it — `PointRevised`,
     `EntityMutated`, `OperatorAnnotated`, `BatchIdStamped`, `PointRetracted`,
     `PointSuperseded`, `PointInvalidated`, `ObjectSuperseded`. Only THREE can
-    carry a MAPPING-valued flatten key: `PointRevised` and `OperatorAnnotated`
-    (both `from_payload=None`, so the caller's props ride verbatim) and
-    `EntityMutated` (the whole applied `state` map).
-    `OperatorAnnotated` rides the same `from_payload is None` branch but its
-    fold writes annotator dims by direct `SET`, so there this CLEARS what the
-    node keeps; the other five declare their keys (`from_payload` / `renames` /
+    carry a MAPPING-valued flatten key: `PointRevised` (`from_payload=None`,
+    so the caller's props ride verbatim) and `EntityMutated` (the whole
+    applied `state` map). `OperatorAnnotated` is allowlisted to the four
+    canonical annotator dims (`from_payload`), matching graph replay; the
+    other five declare their keys (`from_payload` / `renames` /
     `literals`) and none of them is a flatten column.
     """
     if table == "point":
@@ -4876,7 +4884,7 @@ def _record_column_value(table: str, column: str, value: Any, *,
     derivation. But a `search_keys`-only revision carries no content, so there the
     fold keeps the old alias and this IS the missing-prop case. So the two stores
     disagree — pre-existing WITHOUT this arm, and `#2946`'s question. This arm
-    guarantees the narrower thing: the record holds what the write left behind — for `PointRevised`/`EntityMutated`, NOT for `OperatorAnnotated`, which shares `patch=True` but folds annotator dims only (see `_split_properties`).
+    guarantees the narrower thing: the record holds what the write left behind — for `PointRevised`/`EntityMutated` (and `OperatorAnnotated`, which is allowlisted to the four canonical annotator dims).
     """
     if table == "point" and column in _POINT_FLATTEN_COLUMNS and isinstance(
             value, Mapping):
@@ -10778,10 +10786,10 @@ def _declared_mutations(
             props.update({k: v for k, v in record.items()
                           if k not in _keys and k in effect.from_payload})
         elif effect.from_payload is None:
-            # `PointRevised` / `OperatorAnnotated`: the extras ride the flat
-            # payload VERBATIM, so every non-record key is a node property —
-            # except a key that is the rename's own source (`new_content`
-            # names the revised `content`; it is not a property of its own).
+            # `PointRevised`: the extras ride the flat payload VERBATIM, so
+            # every non-record key is a node property — except a key that is
+            # the rename's own source (`new_content` names the revised
+            # `content`; it is not a property of its own).
             renamed_sources = {src for _, src in effect.renames}
             props.update({k: v for k, v in record.items()
                           if k not in _keys
@@ -10801,7 +10809,7 @@ def _declared_mutations(
                                             # Mapping degrades to null there and
                                             # a null in a map-merge REMOVES the
                                             # property, so the column must
-                                            # clear too (#11783, measured). ⛔ `OperatorAnnotated` ALSO rides this branch but folds annotator dims only — on it the column clears while the node keeps its value (round 27 P3).
+                                            # clear too (#11783, measured). `OperatorAnnotated` is allowlisted to the four canonical annotator dims.
                                             patch=True)
         _bind_derived_columns(node, col_values, derived, columns)
         if record_type == "PointRevised":

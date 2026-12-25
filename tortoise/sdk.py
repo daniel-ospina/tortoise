@@ -52582,11 +52582,7 @@ class TortoiseSDK:
 
         import json as _json
 
-        from .projection import (
-            _is_persistable_prop_value,
-            _store_holds_prop_value,
-            _writable_id,
-        )
+        from .projection import _store_holds_prop_value, _writable_id
         from .record_projection import (
             _OPERATOR_REL_TYPES,
             _operator_descriptor,
@@ -52624,9 +52620,9 @@ class TortoiseSDK:
                         if pt.get(k) is not None:
                             if k == "semantics":
                                 _sem_v = pt[k]
-                                if isinstance(_sem_v, (list, tuple)) or not _is_persistable_prop_value(_sem_v):
+                                if isinstance(_sem_v, (list, tuple)) or not _store_holds_prop_value(_sem_v):
                                     continue
-                                cur[k] = _sem_v if _store_holds_prop_value(_sem_v) else None
+                                cur[k] = _sem_v
                             else:
                                 cur[k] = pt[k]
                     descriptor = _operator_descriptor(etype, pt)
@@ -52672,13 +52668,9 @@ class TortoiseSDK:
                             )
                         else:
                             cur[k] = ev[k]
-            elif etype == "OperatorAnnotated":
-                pid = ev.get("id")
-                if isinstance(pid, str) and (pid in point_state or pid in live_cached):
-                    cur = point_state.setdefault(pid, {})
-                    for k in _op_fields:
-                        if k != "semantics" and k in ev:
-                            cur[k] = ev[k]
+            # `OperatorAnnotated` carries annotator dims only across graph
+            # replay, `fold()`, and `record_projection` — never operator
+            # identity, status, direction, or semantics.
             elif etype == "PointRetracted":
                 pid = ev.get("id")
                 if isinstance(pid, str) and (pid in point_state or pid in live_cached):

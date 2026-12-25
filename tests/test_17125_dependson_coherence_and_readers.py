@@ -1233,3 +1233,286 @@ def test_r5_p2_2_point_revised_semantics_rebuild_boundaries(tmp_path):
         assert check_consistency(str(log_file), proj)["ok"] is True
     finally:
         inst.close()
+
+
+def test_r6_p2_1_entity_mutated_semantics_rebuild_boundaries(tmp_path):
+    import json
+
+    from tortoise.consistency import check_consistency
+    from tortoise.projection import fold
+
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    log_file = log_dir / "events.jsonl"
+    inst = TortoiseSDK(
+        db_path=str(tmp_path / "r6p21.db"),
+        namespace="ns-17125-r6p21",
+        event_log_path=str(log_file),
+    )
+    try:
+        def _pt_ev(pid: str, sem: str | None = None, *, include_sem: bool = True) -> dict:
+            pt = {
+                "id": pid,
+                "content": f"point({pid})",
+                "pointKind": "statement",
+                "status": "live",
+            }
+            if include_sem:
+                pt["semantics"] = sem
+            return {"type": "PointAdded", "point": pt}
+
+        events = [
+            # Case 1: EntityMutated revise -> later PointAdded omitting semantics preserves "hasPart"
+            _pt_ev("pt-em1", "dependsOn"),
+            {"type": "EntityMutated", "label": "Point", "id": "pt-em1", "op": "revise", "state": {"semantics": "hasPart"}},
+            _pt_ev("pt-em1", include_sem=False),
+            # Case 2: EntityMutated clear (None) -> later PointAdded omitting semantics keeps None
+            _pt_ev("pt-em2", "dependsOn"),
+            {"type": "EntityMutated", "label": "Point", "id": "pt-em2", "op": "revise", "state": {"semantics": None}},
+            _pt_ev("pt-em2", include_sem=False),
+            # Case 3: EntityMutated revise -> later PointAdded writing "serves" wins
+            _pt_ev("pt-em3", "dependsOn"),
+            {"type": "EntityMutated", "label": "Point", "id": "pt-em3", "op": "revise", "state": {"semantics": "hasPart"}},
+            _pt_ev("pt-em3", "serves"),
+            # Case 4: EntityMutated revise -> delete -> recreate omitting semantics wipes to None
+            _pt_ev("pt-em4", "dependsOn"),
+            {"type": "EntityMutated", "label": "Point", "id": "pt-em4", "op": "revise", "state": {"semantics": "hasPart"}},
+            {"type": "EntityMutated", "label": "Point", "id": "pt-em4", "op": "delete"},
+            _pt_ev("pt-em4", include_sem=False),
+        ]
+        log_file.write_text(
+            "".join(json.dumps(ev) + "\n" for ev in events),
+            encoding="utf-8",
+        )
+        folded = fold(events)
+        inst._get_proj()._rebuild_all_replay(str(log_dir), confirm_destructive=True)
+        proj = inst._get_proj()
+        g = proj.g
+
+        expected = {
+            "pt-em1": "hasPart",
+            "pt-em2": None,
+            "pt-em3": "serves",
+            "pt-em4": None,
+        }
+        for pid, exp in expected.items():
+            got = g.ro_query(
+                "MATCH (n:Point {id:$pid}) RETURN n.semantics", params={"pid": pid},
+            ).result_set[0][0]
+            assert got == exp, (pid, got, exp)
+            assert folded[pid].get("semantics") == exp, (pid, folded[pid], exp)
+
+        assert check_consistency(str(log_file), proj)["ok"] is True
+    finally:
+        inst.close()
+
+
+def test_r6_p2_2_operator_annotated_never_hides_live_operator(tmp_path, monkeypatch):
+    import json
+
+    from tortoise.consistency import check_consistency
+    from tortoise.projection import fold
+
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    log_file = log_dir / "events.jsonl"
+    inst = TortoiseSDK(
+        db_path=str(tmp_path / "r6p22.db"),
+        namespace="ns-17125-r6p22",
+        event_log_path=str(log_file),
+    )
+    try:
+        a = inst.create_entity("event", "A R6P22", eventKind="decision", status="live")["node"]["id"]
+        b = inst.create_entity("event", "B R6P22", eventKind="decision", status="live")["node"]["id"]
+        op_id = inst.link_entities("dependsOn", a, b)["id"]
+
+        ann_ev = {
+            "type": "OperatorAnnotated",
+            "id": op_id,
+            "status": "retracted",
+            "direction": None,
+            "is_operator": None,
+            "semantics": "hasPart",
+        }
+        with log_file.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(ann_ev) + "\n")
+
+        monkeypatch.setattr(inst, "_has_unprojected_jsonl_writes", lambda: True)
+        assert inst._find_live_binary_operator(
+            "coherence", a, b, label="dependsOn", direction=None, semantics="dependsOn",
+        ) == op_id
+        monkeypatch.undo()
+
+        events = [
+            json.loads(line)
+            for line in log_file.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        folded = fold(events)
+        inst._get_proj()._rebuild_all_replay(str(log_dir), confirm_destructive=True)
+        proj = inst._get_proj()
+        assert inst._find_live_binary_operator(
+            "coherence", a, b, label="dependsOn", direction=None, semantics="dependsOn",
+        ) == op_id
+        assert proj.g.ro_query(
+            "MATCH (o:Point {id:$oid}) RETURN o.status, o.direction, o.is_operator, o.semantics",
+            params={"oid": op_id},
+        ).result_set == [["live", "<-", True, "dependsOn"]]
+        assert folded[op_id].get("status") == "live"
+        assert folded[op_id].get("semantics") == "dependsOn"
+        assert check_consistency(str(log_file), proj)["ok"] is True
+    finally:
+        inst.close()
+
+
+def test_r6_p2_3_record_projection_operator_annotated_allows_only_annotator_dims():
+    from tortoise import record_projection as rp
+
+    records = [
+        {
+            "type": "OperatorAnnotated",
+            "ts": "2026-12-25T00:00:00+00:00",
+            "id": "op-r6p23-1",
+            "semantics": "hasPart",
+            "annotator_confidence": 0.8,
+            "status": "retracted",
+        },
+        {
+            "type": "OperatorAnnotated",
+            "ts": "2026-12-25T00:00:01+00:00",
+            "id": "op-r6p23-2",
+            "annotator_bias": 0.5,
+            "semantics": "hasPart",
+        },
+    ]
+
+    for rec in records:
+        stmts = rp.mutations_for(rec, org_id="org-1", graph_id="g-1")
+        for st in stmts:
+            rendered = f"{st.sql} {st.params!r}"
+            assert "semantics" not in rendered, rendered
+            assert "annotator_confidence" not in rendered, rendered
+            assert "retracted" not in rendered, rendered
+            assert "status" not in st.sql, st.sql
+
+    plan = rp.replay_plan(records, org_id="org-1", graph_id="g-1")
+    point_stmts = [st for st in plan if not st.sql.startswith("INSERT INTO public.journal_event ")]
+    assert point_stmts
+    for st in point_stmts:
+        rendered = f"{st.sql} {st.params!r}"
+        assert "semantics" not in rendered, rendered
+        assert "annotator_confidence" not in rendered, rendered
+        assert "retracted" not in rendered, rendered
+        assert "status" not in st.sql, st.sql
+    assert any("annotator_bias" in st.sql and 0.5 in st.params for st in point_stmts)
+
+
+def test_r6_p2_4_and_5_unwritable_semantics_creation_and_mutation_parity(tmp_path, monkeypatch):
+    import json
+
+    from tortoise.consistency import check_consistency
+    from tortoise.projection import fold
+
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    log_file = log_dir / "events.jsonl"
+    inst = TortoiseSDK(
+        db_path=str(tmp_path / "r6p245.db"),
+        namespace="ns-17125-r6p245",
+        event_log_path=str(log_file),
+    )
+    try:
+        def _pt_ev(pid: str, sem: object) -> dict:
+            return {
+                "type": "PointAdded",
+                "point": {
+                    "id": pid,
+                    "content": f"point({pid})",
+                    "pointKind": "statement",
+                    "status": "live",
+                    "semantics": sem,
+                },
+            }
+
+        def _op_ev(oid: str, sem: object) -> dict:
+            return {
+                "type": "OperatorAdded",
+                "point": {
+                    "id": oid,
+                    "content": f"coherence({oid})",
+                    "pointKind": "operator",
+                    "is_operator": True,
+                    "op_type": "coherence",
+                    "direction": "<-",
+                    "label": "hasPart",
+                    "status": "live",
+                    "semantics": sem,
+                    "operator": {"op_type": "coherence", "inputs": ["s-r6", "t-r6"]},
+                },
+            }
+
+        events = [
+            _pt_ev("s-r6", "metadata"),
+            _pt_ev("t-r6", "metadata"),
+            # Fresh creations with unwritable semantics -> omitted on graph and fold()
+            _pt_ev("pt-nul", "x\u0000"),
+            _pt_ev("pt-sur", "\ud800"),
+            _pt_ev("pt-big", 2**70),
+            # Re-emits over valid "dependsOn" -> preserved on graph and fold()
+            _pt_ev("pt-re-nul", "dependsOn"),
+            _pt_ev("pt-re-nul", "x\u0000"),
+            _pt_ev("pt-re-sur", "dependsOn"),
+            _pt_ev("pt-re-sur", "\ud800"),
+            _pt_ev("pt-re-big", "dependsOn"),
+            _pt_ev("pt-re-big", 2**70),
+            # EntityMutated with unwritable semantics -> cleared to None on graph and fold()
+            _pt_ev("pt-mut-nul", "dependsOn"),
+            {"type": "EntityMutated", "label": "Point", "id": "pt-mut-nul", "op": "revise", "state": {"semantics": "x\u0000"}},
+            _pt_ev("pt-mut-big", "dependsOn"),
+            {"type": "EntityMutated", "label": "Point", "id": "pt-mut-big", "op": "revise", "state": {"semantics": 2**70}},
+            # Operators with unwritable creation/re-emit semantics
+            _op_ev("op-big", 2**70),
+            _op_ev("op-re-big", "dependsOn"),
+            _op_ev("op-re-big", 2**70),
+        ]
+        log_file.write_text(
+            "".join(json.dumps(ev) + "\n" for ev in events),
+            encoding="utf-8",
+        )
+        folded = fold(events)
+        inst._get_proj()._rebuild_all_replay(str(log_dir), confirm_destructive=True)
+        proj = inst._get_proj()
+        g = proj.g
+
+        expected = {
+            "pt-nul": None,
+            "pt-sur": None,
+            "pt-big": None,
+            "pt-re-nul": "dependsOn",
+            "pt-re-sur": "dependsOn",
+            "pt-re-big": "dependsOn",
+            "pt-mut-nul": None,
+            "pt-mut-big": None,
+            "op-big": None,
+            "op-re-big": "dependsOn",
+        }
+        for pid, exp in expected.items():
+            got = g.ro_query(
+                "MATCH (n:Point {id:$pid}) RETURN n.semantics", params={"pid": pid},
+            ).result_set[0][0]
+            assert got == exp, (pid, got, exp)
+            assert folded[pid].get("semantics") == exp, (pid, folded[pid], exp)
+
+        assert check_consistency(str(log_file), proj)["ok"] is True
+
+        # Reconciliation agrees with rebuild for both operators (fresh unwritable & re-emit preserved).
+        monkeypatch.setattr(inst, "_has_unprojected_jsonl_writes", lambda: True)
+        assert inst._find_live_binary_operator(
+            "coherence", "s-r6", "t-r6", label="hasPart", direction=None, semantics="dependsOn",
+        ) == "op-re-big"
+        monkeypatch.undo()
+        assert inst._find_live_binary_operator(
+            "coherence", "s-r6", "t-r6", label="hasPart", direction=None, semantics="dependsOn",
+        ) == "op-re-big"
+    finally:
+        inst.close()

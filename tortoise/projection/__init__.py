@@ -11197,19 +11197,23 @@ def _apply_one(points: dict[str, dict], ev: dict,
                         _carried[_qk] = _prev[_qk]
                     elif not _store_holds_prop_value(p[_qk]):
                         _dropped.add(_qk)
-                if "semantics" in _prev:
-                    _sem_v = p.get("semantics")
-                    if (
-                        _sem_v is None
-                        or isinstance(_sem_v, (list, tuple))
-                        or not _is_persistable_prop_value(_sem_v)
-                    ):
-                        _carried["semantics"] = _prev["semantics"]
-                    elif not _store_holds_prop_value(_sem_v):
-                        _dropped.add("semantics")
                 if _carried or _dropped:
                     p = {**{_k: _v for _k, _v in p.items() if _k not in _dropped},
                          **_carried}
+        _prev_sem = None if journal_recreate else points.get(p["id"])
+        if "semantics" in p:
+            _sem_v = p["semantics"]
+            if (
+                _sem_v is None
+                or isinstance(_sem_v, (list, tuple))
+                or not _store_holds_prop_value(_sem_v)
+            ):
+                if isinstance(_prev_sem, dict) and "semantics" in _prev_sem:
+                    p = {**p, "semantics": _prev_sem["semantics"]}
+                else:
+                    p = {k: v for k, v in p.items() if k != "semantics"}
+        elif isinstance(_prev_sem, dict) and "semantics" in _prev_sem:
+            p = {**p, "semantics": _prev_sem["semantics"]}
         # #11239: DM1's mention record — the one `_POINT_JSON_RECORD_PROPS` key,
         # whose writer is the open-set passthrough AFTER
         # `encode_json_record_props`. The DISPOSITION is folded for EVERY
@@ -11770,6 +11774,12 @@ def _apply_one(points: dict[str, dict], ev: dict,
                             patch["kindConceptId"] = cid
                 if derived_kcid_ids is not None and "kindConceptId" in patch:
                     derived_kcid_ids.discard(_srid)
+                if (
+                    "semantics" in patch
+                    and patch["semantics"] is not None
+                    and not _store_holds_prop_value(patch["semantics"])
+                ):
+                    patch["semantics"] = None
                 for _k, _v in patch.items():
                     if _v is None:
                         points[_srid].pop(_k, None)
@@ -18768,6 +18778,19 @@ class FalkorProjection(
             return {field: write for field in source_fields
                     if (write := last_prov_write_by_source.get((key, field), -1)) > seq}
 
+        def semantics_superseded(rid: str, seq: int) -> bool:
+            ann_anchor = last_ann_drop_seq.get(("Point", rid))
+            if ann_anchor is not None and seq <= ann_anchor:
+                return True
+            src = event_source[seq]
+            if src is None:
+                return False
+            key = (("Point", rid), src)
+            return (
+                last_recreate_seq_by_source.get(key, -1) > seq
+                or last_semantics_write_by_source.get(key, -1) > seq
+            )
+
         def promotion_source_overrides(rid: str, seq: int) -> dict:
             # A promotion can itself recreate a Point before a later Add,
             # so only a subsequent hard delete ends its lifetime.
@@ -19102,11 +19125,15 @@ class FalkorProjection(
                     if not (_del_label == "Point" and ev.get("op") in _ENTITY_MUTATION_STATE_OPS
                             and isinstance(ev.get("state"), dict)):
                         continue
-                    type_state = {k: v for k, v in ev["state"].items()
-                                  if k in ("pointKind", "point_kind", "kindConceptId", "kind_concept_id")}
-                    if not type_state:
+                    preserved_state = {
+                        k: v for k, v in ev["state"].items()
+                        if k in ("pointKind", "point_kind", "kindConceptId", "kind_concept_id")
+                    }
+                    if "semantics" in ev["state"] and isinstance(rid, str) and not semantics_superseded(rid, seq):
+                        preserved_state["semantics"] = ev["state"]["semantics"]
+                    if not preserved_state:
                         continue
-                    ev = {**ev, "state": type_state}
+                    ev = {**ev, "state": preserved_state}
                 # #3585 review: the delete's KIND is tagged by
                 # `hard_deleted_pairs` (hoisted above) and only AFTER this
                 # anchor gate — a delete that a same-kind re-creation already
@@ -19134,15 +19161,17 @@ class FalkorProjection(
                         if not source_fields.isdisjoint(patch):
                             for field in later_source_writes(rid, seq):
                                 patch.pop(field, None)
+                        if "semantics" in patch and semantics_superseded(rid, seq):
+                            patch.pop("semantics", None)
                         ev = {**ev, "state": patch}
                         if inferred is not None:
                             ev["_skos_inferred"] = inferred
                     # A supersession pass may reapply ordinary state later.
-                    # Reapplying its type would undo subsequent revisions.
+                    # Reapplying its type or semantics would undo subsequent revisions.
                     restamp = ev
                     if ev.get("label") == "Point" and isinstance(ev.get("state"), dict):
                         restamp = {**ev, "state": {k: v for k, v in ev["state"].items()
-                                  if k not in ("pointKind", "point_kind", "kindConceptId", "kind_concept_id")}}
+                                  if k not in ("pointKind", "point_kind", "kindConceptId", "kind_concept_id", "semantics")}}
                     if restamp.get("state"):
                         _state_folds.setdefault((ev.get("label"), rid), []).append(
                             (seq, restamp))
@@ -19209,7 +19238,7 @@ class FalkorProjection(
                 skip_mitigation_strength = False
                 skip_tags = False
                 skip_mentions = False
-                skip_semantics = ann_anchor is not None and seq <= ann_anchor
+                skip_semantics = semantics_superseded(rid, seq) if isinstance(rid, str) else False
                 skip_quantity_fields: frozenset[str] = frozenset()
                 skip_valid_from_precision = False
                 skip_valid_to_precision = False
@@ -19265,10 +19294,6 @@ class FalkorProjection(
                         skip_mentions = (
                             last_recreate_seq_by_source.get(key, -1) > seq
                             or last_mentions_write_by_source.get(key, -1) > seq)
-                        skip_semantics = (
-                            skip_semantics
-                            or last_recreate_seq_by_source.get(key, -1) > seq
-                            or last_semantics_write_by_source.get(key, -1) > seq)
                         # #16297: the SAME open-set conditional-write rule as
                         # `tags`/`mentions`, PER FIELD (matching the provenance
                         # props). A later same-file creation that actually WROTE
@@ -28305,6 +28330,13 @@ class FalkorProjection(
             # node that already carried one has it REMOVED by the same map
             # merge (#16207).
             normalize_kind_aliases(state, clear_alias=True)
+            if (
+                label == "Point"
+                and "semantics" in state
+                and state["semantics"] is not None
+                and not _store_holds_prop_value(state["semantics"])
+            ):
+                state["semantics"] = None
             # ``aliases[]`` and its derived flat mirror. A record written before
             # #15708 (an `#12047` merge journal, say) carries the array and no
             # mirror, so the DERIVATION here is what makes an existing graph's

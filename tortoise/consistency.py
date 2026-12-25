@@ -1740,6 +1740,14 @@ def _fold_journal(events: list[dict], retracted_out: dict | None = None,
                     p = {k: v for k, v in p.items() if k not in _kind_aliases}
                 if t == "OperatorPromoted":
                     p = _promotion_point_with_operator(p)
+                if "semantics" in p:
+                    _sem_v = p["semantics"]
+                    if (
+                        _sem_v is None
+                        or isinstance(_sem_v, (list, tuple))
+                        or not _store_holds_prop_value(_sem_v)
+                    ):
+                        p = {k: v for k, v in p.items() if k != "semantics"}
                 entry = by_id.get(p["id"])
                 if isinstance(entry, dict):
                     merged = dict(entry)

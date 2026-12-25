@@ -3709,6 +3709,8 @@ class _EntityHandlers:
             if isinstance(v, (list, tuple)) and list_props is not None \
                     and k not in list_props:
                 continue
+            if k == "semantics" and not _store_holds_prop_value(v):
+                continue
             extra[k] = v
         if extra or extra_set_clauses:
             self.g.query(

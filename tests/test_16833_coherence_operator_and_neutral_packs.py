@@ -862,14 +862,24 @@ def test_find_live_binary_operator_entity_mutated_scoping(tmp_path, monkeypatch)
         # must reject stale cached reuse.
         for clear_ev in (
             {"type": "PointRevised", "id": op_id, "op_type": None},
-            {"type": "OperatorAnnotated", "id": op_id, "direction": None},
+            {"type": "EntityMutated", "label": "Point", "op": "revise", "id": op_id, "state": {"direction": None}},
             {"type": "PointRevised", "id": op_id, "is_operator": False},
-            {"type": "OperatorAnnotated", "id": op_id, "is_operator": None},
+            {"type": "EntityMutated", "label": "Point", "op": "revise", "id": op_id, "state": {"is_operator": None}},
         ):
             ev_log.write_text(json.dumps(clear_ev) + "\n", encoding="utf-8")
             assert sdk._find_live_binary_operator(
                 "coherence", prov, cons, label="serves", direction="->", semantics="serves"
             ) is None, clear_ev
+
+        for ann_ev in (
+            {"type": "OperatorAnnotated", "id": op_id, "direction": None},
+            {"type": "OperatorAnnotated", "id": op_id, "is_operator": None},
+            {"type": "OperatorAnnotated", "id": op_id, "status": "retracted"},
+        ):
+            ev_log.write_text(json.dumps(ann_ev) + "\n", encoding="utf-8")
+            assert sdk._find_live_binary_operator(
+                "coherence", prov, cons, label="serves", direction="->", semantics="serves"
+            ) == op_id, ann_ev
 
         # Codex R5-F2: partial OperatorAdded re-emission omitting is_operator/op_type must merge outdated=True.
         ev_log.write_text(
@@ -978,9 +988,9 @@ def test_find_live_binary_operator_entity_mutated_scoping(tmp_path, monkeypatch)
         }
         for clear_ev in (
             {"type": "PointRevised", "id": partial_id, "op_type": None},
-            {"type": "OperatorAnnotated", "id": partial_id, "direction": None},
+            {"type": "EntityMutated", "label": "Point", "op": "revise", "id": partial_id, "state": {"direction": None}},
             {"type": "PointRevised", "id": partial_id, "is_operator": False},
-            {"type": "OperatorAnnotated", "id": partial_id, "is_operator": None},
+            {"type": "EntityMutated", "label": "Point", "op": "revise", "id": partial_id, "state": {"is_operator": None}},
         ):
             ev_log_j.write_text(
                 json.dumps({"type": "OperatorAdded", "point": partial_pt}) + "\n"
@@ -990,6 +1000,20 @@ def test_find_live_binary_operator_entity_mutated_scoping(tmp_path, monkeypatch)
             assert j_sdk._find_live_binary_operator(
                 "coherence", j_prov, j_cons, label="serves", direction="->", semantics="serves"
             ) is None, clear_ev
+
+        for ann_ev in (
+            {"type": "OperatorAnnotated", "id": partial_id, "direction": None},
+            {"type": "OperatorAnnotated", "id": partial_id, "is_operator": None},
+            {"type": "OperatorAnnotated", "id": partial_id, "status": "retracted"},
+        ):
+            ev_log_j.write_text(
+                json.dumps({"type": "OperatorAdded", "point": partial_pt}) + "\n"
+                + json.dumps(ann_ev) + "\n",
+                encoding="utf-8",
+            )
+            assert j_sdk._find_live_binary_operator(
+                "coherence", j_prov, j_cons, label="serves", direction="->", semantics="serves"
+            ) == partial_id, ann_ev
 
         ev_log_j.write_text(
             json.dumps({"type": "OperatorAdded", "point": partial_pt}) + "\n"
