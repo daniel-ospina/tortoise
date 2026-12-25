@@ -5961,6 +5961,12 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         ("cmdsub-subwindow",
          "exec \"$(printf %s \"$HOME\")/.cursor/hooks/$(printf %s tortoi)"
          "$(printf %s se-sess)$(printf %s ion-end)$(printf %s .sh)\"", None),
+        ("tiny-cmdsub",
+         "exec $HOME$(printf %s /.)$(printf %s cu)$(printf %s rs)$(printf %s or)"
+         "$(printf %s /h)$(printf %s oo)$(printf %s ks)$(printf %s /t)"
+         "$(printf %s or)$(printf %s to)$(printf %s is)$(printf %s e-)"
+         "$(printf %s se)$(printf %s ss)$(printf %s io)$(printf %s n-)"
+         "$(printf %s en)$(printf %s d.)$(printf %s sh)", None),
         ("find-pipe-xargs",
          "find ~/.cursor/hooks -type f -name tortoise-session-end.sh | xargs sh",
          None),
@@ -7290,6 +7296,8 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
     for rc_foreign in (
         "exec ~/.cursor/hooks/audit-[[:digit:]].sh",
         "exec /opt/foreign/audit-{1..3}.sh",
+        'notify-send "tortoise $(date)"',
+        'echo "$(date) tortoise"',
     ):
         assert hook_install._classify_companion_handler_command(
             rc_foreign, exp_rc, end_spec, layout, r_rc,
@@ -8434,9 +8442,17 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         h_hl2 / ".cursor",
         source_dir=h_hl2 / ".grok" / "hooks",
     ) == "ambiguous"
+    os.symlink(
+        h_hl2 / ".cursor" / "hooks" / "tortoise-session-end.sh",
+        h_hl2 / "mywrap",
+    )
     for hl_alias_cmd in (
         "X=~/.cursor/hooks/audit-hard.sh; exec \"$X\"",
         "bash -c 'exec \"$0\"' ~/.cursor/hooks/audit-hard.sh",
+        "echo ~/mywrap | sh",
+        "echo ~/mywrap | xargs sh",
+        "find ~ -maxdepth 1 -name mywrap -exec {} \\;",
+        "D=$HOME; X=mywrap; exec \"$D/$X\"",
     ):
         assert hook_install._classify_companion_handler_command(
             hl_alias_cmd,

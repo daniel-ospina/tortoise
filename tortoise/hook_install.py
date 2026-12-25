@@ -8130,6 +8130,182 @@ def _command_substitution_texts(text: str) -> list[str]:
     return out
 
 
+def _eval_shell_escapes(text: str) -> str:
+    """Decode simple backslash escapes (printf %b / ANSI-C subset)."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and i + 1 < n:
+            esc = text[i + 1]
+            if esc == "x":
+                h = text[i + 2:i + 4]
+                if len(h) == 2 and all(c in "0123456789abcdefABCDEF" for c in h):
+                    out.append(chr(int(h, 16)))
+                    i += 4
+                    continue
+            if esc in "01234567":
+                o = text[i + 1:i + 4]
+                k = 0
+                while k < len(o) and o[k] in "01234567":
+                    k += 1
+                out.append(chr(int(o[:k], 8)))
+                i += 1 + k
+                continue
+            simple = {
+                "n": "\n", "t": "\t", "r": "\r", "a": "\a",
+                "b": "\b", "f": "\f", "v": "\v", "\\": "\\",
+            }
+            if esc in simple:
+                out.append(simple[esc])
+                i += 2
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _substitution_spans(text: str) -> list[tuple[int, int, str]]:
+    """Return ``(start, end, inner)`` for ``$(...)``, ``<(...)``/``>(...)``, backticks."""
+    spans: list[tuple[int, int, str]] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch == "`":
+            end = text.find("`", i + 1)
+            if end == -1:
+                spans.append((i, n, text[i + 1:]))
+                break
+            spans.append((i, end + 1, text[i + 1:end]))
+            i = end + 1
+            continue
+        if (
+            (ch == "$" and i + 1 < n and text[i + 1] == "(")
+            or (ch in "<>" and i + 1 < n and text[i + 1] == "(")
+        ):
+            j = i + 2
+            depth = 1
+            while j < n and depth > 0:
+                if text[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if text[j] == "(":
+                    depth += 1
+                elif text[j] == ")":
+                    depth -= 1
+                j += 1
+            spans.append((i, j, text[i + 2:max(i + 2, j - 1)]))
+            i = j
+            continue
+        i += 1
+    return spans
+
+
+def _eval_simple_command_output(text: str, *, depth: int = 0) -> str | None:
+    """Evaluate literal ``printf``/``echo`` output; ``None`` when not decidable."""
+    if depth > 6:
+        return None
+    expanded = _expand_command_substitutions(text, depth=depth + 1)
+    words = _shell_split_fragments(expanded)
+    idx = 0
+    while (
+        idx < len(words)
+        and "=" in words[idx]
+        and words[idx].split("=", 1)[0].isidentifier()
+    ):
+        idx += 1
+    if idx >= len(words):
+        return None
+    cmd = os.path.basename(words[idx])
+    args = words[idx + 1:]
+    if cmd == "echo":
+        while args and args[0] in ("-n", "-e", "-ne", "-en"):
+            args = args[1:]
+        return " ".join(args)
+    if cmd != "printf" or not args:
+        return None
+    fmt = args[0]
+    rest = args[1:]
+    out: list[str] = []
+    arg_i = 0
+    i = 0
+    n = len(fmt)
+    while i < n:
+        ch = fmt[i]
+        if ch == "\\" and i + 1 < n:
+            esc = fmt[i + 1]
+            if esc == "x":
+                h = fmt[i + 2:i + 4]
+                if len(h) == 2 and all(c in "0123456789abcdefABCDEF" for c in h):
+                    out.append(chr(int(h, 16)))
+                    i += 4
+                    continue
+            if esc in "01234567":
+                o = fmt[i + 1:i + 4]
+                k = 0
+                while k < len(o) and o[k] in "01234567":
+                    k += 1
+                out.append(chr(int(o[:k], 8)))
+                i += 1 + k
+                continue
+            simple = {
+                "n": "\n", "t": "\t", "r": "\r", "a": "\a",
+                "b": "\b", "f": "\f", "v": "\v", "\\": "\\",
+            }
+            out.append(simple.get(esc, esc))
+            i += 2
+            continue
+        if ch == "%" and i + 1 < n:
+            conv = fmt[i + 1]
+            if conv == "%":
+                out.append("%")
+                i += 2
+                continue
+            if conv == "s":
+                out.append(rest[arg_i] if arg_i < len(rest) else "")
+                arg_i += 1
+                i += 2
+                continue
+            if conv == "b":
+                val = rest[arg_i] if arg_i < len(rest) else ""
+                arg_i += 1
+                out.append(_eval_shell_escapes(val))
+                i += 2
+                continue
+            if conv in "di":
+                arg_i += 1
+                out.append("0")
+                i += 2
+                continue
+            return None
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _expand_command_substitutions(text: str, *, depth: int = 0) -> str:
+    """Replace evaluable ``printf``/``echo`` substitutions with their literal output."""
+    if depth > 6:
+        return text
+    spans = _substitution_spans(text)
+    if not spans:
+        return text
+    out: list[str] = []
+    pos = 0
+    for start, end, inner in spans:
+        out.append(text[pos:start])
+        val = _eval_simple_command_output(inner, depth=depth + 1)
+        out.append(val if val is not None else text[start:end])
+        pos = end
+    out.append(text[pos:])
+    return "".join(out)
+
+
 def _decode_ansi_c(text: str) -> str:
     """Best-effort decode of unquoted shell ``$'...'`` ANSI-C quoted segments."""
     out: list[str] = []
@@ -8323,6 +8499,129 @@ def _has_dynamic_shell_script_ref(
     )
     if rt_overflow:
         return True
+
+    def _alias_path_matches(raw_frag: str) -> bool:
+        """True when ``raw_frag`` resolves to a symlink/hard-link of our script."""
+        if our_lstat is None or not stat.S_ISREG(our_lstat.st_mode):
+            return False
+        if not raw_frag or "\x00" in raw_frag or len(raw_frag) > 4096:
+            return False
+        frag = raw_frag
+        if "$" in frag:
+            with contextlib.suppress(OSError, ValueError, RuntimeError, UnicodeError):
+                frag = _expand_grok_shell_env(frag, runtime_env)
+        if "$" in frag or "\x00" in frag:
+            return False
+        cands: list[str] = []
+        if frag.startswith("/"):
+            cands.append(frag)
+        elif frag.startswith("~"):
+            with contextlib.suppress(RuntimeError, OSError, UnicodeError, ValueError):
+                exp = os.path.expanduser(frag)
+                if exp.startswith("/"):
+                    cands.append(exp)
+            if frag == "~" or frag.startswith("~/"):
+                for h in effective_homes:
+                    if h.startswith("/"):
+                        cands.append(h.rstrip("/") + frag[1:])
+        elif source_dir is not None and frag:
+            cands.append(str(source_dir / frag))
+        for c in cands:
+            try:
+                if _is_symlink_to_owned_script(
+                    Path(c),
+                    our_lstat,
+                    target_parents,
+                    target_parent_inode,
+                    spec.name,
+                    fs_case_insensitive=fs_case_insensitive,
+                ):
+                    return True
+            except (OSError, ValueError, UnicodeEncodeError):
+                continue
+        return False
+
+    # Alias paths (symlinks/hard links to our script) in commands that can
+    # execute them indirectly: stdin producers, pipelines/xargs, substitutions,
+    # assignments, or find -name -> -exec.
+    if our_lstat is not None and stat.S_ISREG(our_lstat.st_mode):
+        for cand in expanded_cmds:
+            if not (
+                "|" in cand
+                or "`" in cand
+                or "$" in cand
+                or _SHELL_ASSIGN_RE.search(cand)
+                or "xargs" in cand
+                or "find" in cand
+            ):
+                continue
+            for frag in _shell_split_fragments(cand):
+                if _alias_path_matches(frag):
+                    return True
+            for seg in _shell_simple_segments(cand):
+                idx = _advance_shell_exec_index(seg, 0)
+                if idx >= len(seg) or os.path.basename(seg[idx]) != "find":
+                    continue
+                has_exec = any(t in _SHELL_FIND_EXEC_FLAGS for t in seg[idx + 1:])
+                if not has_exec:
+                    continue
+                names: list[str] = []
+                roots: list[str] = []
+                k = idx + 1
+                while k < len(seg) and not seg[k].startswith("-"):
+                    roots.append(seg[k])
+                    k += 1
+                while k < len(seg) - 1:
+                    if seg[k] in _SHELL_FIND_NAME_FLAGS:
+                        names.append(seg[k + 1])
+                        k += 2
+                        continue
+                    k += 1
+                if not names:
+                    continue
+                for r in roots or ["."]:
+                    dirs: list[Path] = []
+                    if r.startswith("/"):
+                        dirs.append(Path(r))
+                    elif r.startswith("~"):
+                        with contextlib.suppress(
+                            RuntimeError, OSError, UnicodeError, ValueError,
+                        ):
+                            exp = os.path.expanduser(r)
+                            if exp.startswith("/"):
+                                dirs.append(Path(exp))
+                        for h in effective_homes:
+                            if h.startswith("/") and (r == "~" or r.startswith("~/")):
+                                dirs.append(Path(h.rstrip("/") + r[1:]))
+                    elif r.startswith("$"):
+                        exp = _expand_grok_shell_env(r, runtime_env)
+                        if exp.startswith("/"):
+                            dirs.append(Path(exp))
+                    elif source_dir is not None:
+                        dirs.append(Path(source_dir) / r)
+                    for d in dirs:
+                        try:
+                            entries = os.listdir(d)
+                        except OSError as e:
+                            if e.errno in (errno.ENOENT, errno.ENOTDIR):
+                                continue
+                            return True
+                        for entry in entries[:256]:
+                            if any(
+                                _pattern_can_match_leaf(
+                                    nm, entry,
+                                    fs_case_insensitive=fs_case_insensitive,
+                                )
+                                for nm in names
+                            ) and _is_symlink_to_owned_script(
+                                Path(d) / entry,
+                                our_lstat,
+                                target_parents,
+                                target_parent_inode,
+                                spec.name,
+                                fs_case_insensitive=fs_case_insensitive,
+                            ):
+                                return True
     if "PATH" in runtime_env:
         raw_path = runtime_env["PATH"]
     elif isinstance(handler_env, dict) and isinstance(handler_env.get("PATH"), str):
@@ -8531,6 +8830,9 @@ def _has_dynamic_shell_script_ref(
         for stdin_src in _stdin_shell_ansi_c_texts(text):
             if _ansic_has_script_evidence(stdin_src):
                 return True
+            for _sw in _shell_split_fragments(stdin_src):
+                if _alias_path_matches(_sw):
+                    return True
             # Producer args can be reassembled into the script path
             # (`printf '%s%s' dir/tortoise- session-end.sh | sh`).
             _words = _shell_split_fragments(stdin_src)
@@ -8543,45 +8845,16 @@ def _has_dynamic_shell_script_ref(
             if decoded_all != stdin_src and _ansic_has_script_evidence(decoded_all):
                 return True
     # Command/process substitution can reassemble the script path across
-    # quoted words and adjacent substitutions. Check both each substitution's
-    # own fragments and the combined command+substitution fragment pool.
+    # quoted words and adjacent substitutions. Evaluate simple printf/echo
+    # substitutions back into the command text and check the reassembled form.
     for text in expanded_cmds:
-        subs = _command_substitution_texts(text)
-        if not subs:
+        if not _command_substitution_texts(text):
             continue
-        for sub_text in subs:
-            _sub_words = _shell_split_fragments(sub_text)
-            for _joined in (
-                sub_text,
-                "".join(_sub_words),
-                "/".join(_sub_words),
-                " ".join(_sub_words),
-            ):
-                if _ansic_has_script_evidence(_joined):
-                    return True
-        _name_cmp = spec.name.casefold() if fs_case_insensitive else spec.name
-        _name_windows = {
-            _name_cmp[i:i + 8] for i in range(max(0, len(_name_cmp) - 7))
-        }
-        _pool_frags = [
-            *_shell_split_fragments(text),
-            *[w for s in subs for w in _shell_split_fragments(s)],
-            text,
-        ]
-        for _frag in _pool_frags:
-            _frag_cmp = _frag.casefold() if fs_case_insensitive else _frag
-            if any(_w in _frag_cmp for _w in _name_windows):
+        if _ansic_has_script_evidence(_expand_command_substitutions(text)):
+            return True
+        for sub_text in _command_substitution_texts(text):
+            if _ansic_has_script_evidence(sub_text):
                 return True
-        if len(subs) >= 2:
-            # Multiple substitutions can split the script name into short
-            # pieces (<8 chars each); check 4-char windows too.
-            _small_windows = {
-                _name_cmp[i:i + 4] for i in range(max(0, len(_name_cmp) - 3))
-            }
-            for _frag in _pool_frags:
-                _frag_cmp = _frag.casefold() if fs_case_insensitive else _frag
-                if any(_w in _frag_cmp for _w in _small_windows):
-                    return True
     # External symlink aliases invoked in executable position via PATH
     # (e.g. ``PATH="$HOME:/usr/bin" exec wrapper.sh`` where
     # ``wrapper.sh -> ~/.cursor/hooks/tortoise-session-end.sh``).
