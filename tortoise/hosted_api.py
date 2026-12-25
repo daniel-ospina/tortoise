@@ -16522,7 +16522,8 @@ async def _apply_project_narrowing_to_org(org: dict, request: Request) -> dict:
     Returns the SAME dict when no headers are present; otherwise a shallow COPY
     carrying `_effective_policy` (never mutating a cached/shared org dict).
     """
-    if not isinstance(org, dict):
+    if not isinstance(org, dict) or request is None:
+        # Direct in-process callers/tests have no HTTP request headers to parse.
         return org
     try:
         from tortoise.project_routing import parse_project_narrowing_headers
