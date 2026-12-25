@@ -219,6 +219,199 @@ def _effective_event_source_revision(props: Mapping[str, Any] | None) -> int:
     )
 
 
+_UNIX_EPOCH_UTC = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+def _iso_utc_us(raw: object) -> int | None:
+    """Parse an ISO-8601 timestamp into integer UTC microseconds since Unix epoch."""
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    dt = dt.astimezone(UTC)
+    delta = dt - _UNIX_EPOCH_UTC
+    return (delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds
+
+
+def _cypher_let(var: str, expr: str, body: str) -> str:
+    return f"[{var} IN [{expr}] | {body}][0]"
+
+
+def _cypher_run_sr_expr(prop: str) -> str:
+    return _cypher_let(
+        "_rs",
+        f"CASE WHEN {prop} IS NULL THEN '' ELSE toString({prop}) END",
+        _cypher_let(
+            "_ps",
+            "split(_rs, '|sr=')",
+            _cypher_let(
+                "_ls",
+                "_ps[size(_ps) - 1]",
+                _cypher_let(
+                    "_li",
+                    "toInteger(_ls)",
+                    "CASE WHEN _rs <> '' AND _rs CONTAINS '|sr=' "
+                    "AND size(_ps) >= 2 AND size(_ls) > 0 "
+                    "AND left(_ls, 1) IN ['1','2','3','4','5','6','7','8','9'] "
+                    "AND toString(_li) = _ls AND _li >= 1 "
+                    "THEN _li ELSE 0 END",
+                ),
+            ),
+        ),
+    )
+
+
+def _cypher_pos_int_expr(prop: str) -> str:
+    return _cypher_let(
+        "_pi",
+        f"toInteger({prop})",
+        f"CASE WHEN {prop} IS NOT NULL AND {prop} <> true AND {prop} <> false "
+        f"AND _pi = {prop} AND NOT (toString({prop}) CONTAINS '.') "
+        f"AND NOT (toString({prop}) CONTAINS 'e') AND NOT (toString({prop}) CONTAINS 'E') "
+        "AND _pi >= 1 THEN _pi ELSE 0 END",
+    )
+
+
+def _cypher_effective_event_source_revision(alias: str = "n") -> str:
+    """OpenCypher expression matching :func:`_effective_event_source_revision` (no regex)."""
+    r1 = _cypher_pos_int_expr(f"{alias}.sourceRevision")
+    r2 = _cypher_pos_int_expr(f"{alias}.lastVerifiedSourceRevision")
+    r3 = _cypher_run_sr_expr(f"{alias}.snapshotRunId")
+    r4 = _cypher_run_sr_expr(f"{alias}.retractedByRunId")
+    return f"reduce(_mx = 0, _rv IN [{r1}, {r2}, {r3}, {r4}] | CASE WHEN _rv > _mx THEN _rv ELSE _mx END)"
+
+
+def _cypher_iso_utc_us_expr(prop: str) -> str:
+    """OpenCypher Howard Hinnant UTC-microsecond parser matching :func:`_iso_utc_us` (no regex/datetime())."""
+    body = _cypher_let(
+        "_y", "coalesce(toInteger(substring(_s, 0, 4)), 0)",
+        _cypher_let(
+            "_m", "coalesce(toInteger(substring(_s, 5, 2)), 0)",
+            _cypher_let(
+                "_d", "coalesce(toInteger(substring(_s, 8, 2)), 0)",
+                _cypher_let(
+                    "_hh", "coalesce(toInteger(substring(_s, 11, 2)), -1)",
+                    _cypher_let(
+                        "_mi", "coalesce(toInteger(substring(_s, 14, 2)), -1)",
+                        _cypher_let(
+                            "_tl", "substring(_s, 16)",
+                            _cypher_let(
+                                "_hs", "left(_tl, 1) = ':'",
+                                _cypher_let(
+                                    "_ss", "CASE WHEN _hs THEN coalesce(toInteger(substring(_tl, 1, 2)), -1) ELSE 0 END",
+                                    _cypher_let(
+                                        "_as", "CASE WHEN _hs THEN substring(_tl, 3) ELSE _tl END",
+                                        _cypher_let(
+                                            "_hd", "left(_as, 1) = '.'",
+                                            _cypher_let(
+                                                "_nd", "substring(_as, 1)",
+                                                _cypher_let(
+                                                    "_fl",
+                                                    "size(split(replace(replace(replace(_nd, 'z', 'Z'), '+', 'Z'), '-', 'Z'), 'Z')[0])",
+                                                    _cypher_let(
+                                                        "_fs", "substring(_nd, 0, _fl)",
+                                                        _cypher_let(
+                                                            "_us",
+                                                            "CASE WHEN _hd THEN (CASE WHEN _fl = 0 THEN 0 "
+                                                            "WHEN _fl >= 1 AND reduce(_fok = true, _fi IN range(0, _fl - 1) | "
+                                                            "_fok AND substring(_fs, _fi, 1) IN ['0','1','2','3','4','5','6','7','8','9']) "
+                                                            "THEN toInteger(left(_fs + '000000', 6)) ELSE -1 END) ELSE 0 END",
+                                                            _cypher_let(
+                                                                "_tzp", "CASE WHEN _hd THEN substring(_nd, _fl) ELSE _as END",
+                                                                _cypher_let(
+                                                                    "_tzs", "left(_tzp, 1)",
+                                                                    _cypher_let(
+                                                                        "_tzb", "substring(_tzp, 1)",
+                                                                        _cypher_let(
+                                                                            "_tzh", "coalesce(toInteger(substring(_tzb, 0, 2)), -1)",
+                                                                            _cypher_let(
+                                                                                "_tzms",
+                                                                                "CASE WHEN substring(_tzb, 2, 1) = ':' "
+                                                                                "THEN substring(_tzb, 3, 2) ELSE substring(_tzb, 2, 2) END",
+                                                                                _cypher_let(
+                                                                                    "_tzm", "coalesce(toInteger(_tzms), -1)",
+                                                                                    _cypher_let(
+                                                                                        "_tzo",
+                                                                                        "CASE WHEN _tzp = '' OR _tzp IN ['Z','z'] THEN 0 "
+                                                                                        "WHEN (_tzs IN ['+','-']) "
+                                                                                        "AND ((size(_tzb) = 5 AND substring(_tzb, 2, 1) = ':') OR size(_tzb) = 4) "
+                                                                                        "AND _tzh >= 0 AND _tzh <= 23 AND _tzm >= 0 AND _tzm <= 59 "
+                                                                                        "AND toString(100 + _tzh) = '1' + substring(_tzb, 0, 2) "
+                                                                                        "AND toString(100 + _tzm) = '1' + _tzms "
+                                                                                        "THEN (CASE WHEN _tzs = '-' THEN -1 ELSE 1 END) * (_tzh * 3600 + _tzm * 60) "
+                                                                                        "ELSE NULL END",
+                                                                                        _cypher_let(
+                                                                                            "_lp", "((_y % 4 = 0 AND _y % 100 <> 0) OR _y % 400 = 0)",
+                                                                                            _cypher_let(
+                                                                                                "_dok",
+                                                                                                "((_m IN [1,3,5,7,8,10,12] AND _d <= 31) "
+                                                                                                "OR (_m IN [4,6,9,11] AND _d <= 30) "
+                                                                                                "OR (_m = 2 AND _d <= CASE WHEN _lp THEN 29 ELSE 28 END))",
+                                                                                                _cypher_let(
+                                                                                                    "_y2", "CASE WHEN _m <= 2 THEN _y - 1 ELSE _y END",
+                                                                                                    _cypher_let(
+                                                                                                        "_era", "_y2 / 400",
+                                                                                                        _cypher_let(
+                                                                                                            "_yoe", "_y2 - _era * 400",
+                                                                                                            _cypher_let(
+                                                                                                                "_mp", "CASE WHEN _m > 2 THEN _m - 3 ELSE _m + 9 END",
+                                                                                                                _cypher_let(
+                                                                                                                    "_doy", "(153 * _mp + 2) / 5 + _d - 1",
+                                                                                                                    _cypher_let(
+                                                                                                                        "_doe", "_yoe * 365 + _yoe / 4 - _yoe / 100 + _doy",
+                                                                                                                        _cypher_let(
+                                                                                                                            "_days", "_era * 146097 + _doe - 719468",
+                                                                                                                            "CASE WHEN size(_s) >= 16 "
+                                                                                                                            "AND substring(_s, 4, 1) = '-' AND substring(_s, 7, 1) = '-' "
+                                                                                                                            "AND substring(_s, 10, 1) IN ['T','t',' '] AND substring(_s, 13, 1) = ':' "
+                                                                                                                            "AND _y >= 1 AND _y <= 9999 AND _m >= 1 AND _m <= 12 AND _d >= 1 AND _dok "
+                                                                                                                            "AND _hh >= 0 AND _hh <= 23 AND _mi >= 0 AND _mi <= 59 AND _ss >= 0 AND _ss <= 59 "
+                                                                                                                            "AND toString(10000 + _y) = '1' + substring(_s, 0, 4) "
+                                                                                                                            "AND toString(100 + _m) = '1' + substring(_s, 5, 2) "
+                                                                                                                            "AND toString(100 + _d) = '1' + substring(_s, 8, 2) "
+                                                                                                                            "AND toString(100 + _hh) = '1' + substring(_s, 11, 2) "
+                                                                                                                            "AND toString(100 + _mi) = '1' + substring(_s, 14, 2) "
+                                                                                                                            "AND _us >= 0 AND _tzo IS NOT NULL "
+                                                                                                                            "AND (NOT _hs OR (size(_tl) >= 3 AND toString(100 + _ss) = '1' + substring(_tl, 1, 2))) "
+                                                                                                                            "THEN ((_days * 86400 + _hh * 3600 + _mi * 60 + _ss - _tzo) * 1000000 + _us) "
+                                                                                                                            "ELSE NULL END",
+                                                                                                                        ),
+                                                                                                                    ),
+                                                                                                                ),
+                                                                                                            ),
+                                                                                                        ),
+                                                                                                    ),
+                                                                                                ),
+                                                                                            ),
+                                                                                        ),
+                                                                                    ),
+                                                                                ),
+                                                                            ),
+                                                                        ),
+                                                                    ),
+                                                                ),
+                                                            ),
+                                                        ),
+                                                    ),
+                                                ),
+                                            ),
+                                        ),
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    )
+    return _cypher_let("_s", f"CASE WHEN {prop} IS NULL THEN '' ELSE trim(toString({prop})) END", body)
+
+
 class PiiInSnapshotError(ValueError):
     """A snapshot row, coordinate, or cursor carried raw PII and was refused."""
 

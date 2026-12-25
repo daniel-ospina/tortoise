@@ -7955,9 +7955,13 @@ class _EntityHandlers:
             # on every line IT writes — so a replay reads the value the live
             # write recorded instead of re-stamping a replay clock (#5024's
             # rule for `updatedAt`, applied to the same slot).
-            self._event_plain_merge(eid, props, embedding, inner,
-                                    record_ts=event.get("ts"),
-                                    encode_attempted=_encode_attempted)
+            _merged = self._event_plain_merge(
+                eid, props, embedding, inner,
+                record_ts=event.get("ts"),
+                encode_attempted=_encode_attempted,
+            )
+            if _merged is False:
+                return None
             self._sync_entity_kind_concept_edges(
                 "Event", "id", eid, kind_concept_id=_ev_kcid,
                 supplied=inner, inferred=event.get("_skos_inferred"),
@@ -8496,7 +8500,7 @@ class _EntityHandlers:
     def _event_plain_merge(self, eid: str, props: dict, embedding,
                            inner: dict,
                            record_ts: str | None = None,
-                           *, encode_attempted: bool = False) -> None:
+                           *, encode_attempted: bool = False) -> bool:
         """The legacy single-statement Event MERGE (+ edges + extra props).
 
         ``encode_attempted`` is `_upsert_event`'s own record of whether it TRIED to
@@ -8574,7 +8578,20 @@ class _EntityHandlers:
         # property in a separate query first. Emitted ONLY when a new embedding
         # is being written, leaving the ``ELSE e.embedding`` preserve branch
         # untouched.
-        clear_embedding(self.g, "(e:Event {eventId: $eid})", "e", {"eid": eid}, embedding)
+        import sys as _sys_fence
+        _sdk_mod = _sys_fence.modules.get("tortoise.sdk")
+        _repair_fence = (
+            _sdk_mod._analytic_cache_apply_fence.get()
+            if _sdk_mod is not None and hasattr(_sdk_mod, "_analytic_cache_apply_fence")
+            else None
+        )
+        _is_guarded_repair = bool(
+            isinstance(_repair_fence, dict)
+            and _repair_fence.get("allow_same_id_repair")
+            and _repair_fence.get("event_id") in ("", eid)
+        )
+        if not _is_guarded_repair:
+            clear_embedding(self.g, "(e:Event {eventId: $eid})", "e", {"eid": eid}, embedding)
         # ── #13451: the STALE-vector guard ──
         # The `ON MATCH` clause below hands `set_embedding_clause` a NULL vector inside a
         # cold window (the bounded encode declined), and that clause PRESERVES the stored
@@ -8607,7 +8624,7 @@ class _EntityHandlers:
         # below writes "" over the stored parts — so a partial re-emit that WIPES
         # subject/eventKind/object still keeps the old vector. Measured, and #15945 (not
         # covered here) is that arm; do not read this guard as closing the whole class.
-        if encode_attempted:
+        if encode_attempted and not _is_guarded_repair:
             clear_stale_embedding(
                 self.g, "(e:Event {eventId: $eid})", "e",
                 {"eid": eid, "subj": props.get("subject"),
@@ -8623,12 +8640,40 @@ class _EntityHandlers:
         # above stays on `eventId` on purpose: that alias is present on every
         # node of either vintage, so the clear reaches the same node the MERGE
         # will, including across the heal boundary.
-        self.g.query(
-            "MERGE (e:Event {id: $eid}) "
-            "ON CREATE SET e += $props, " + set_embedding_clause("e", preserve_on_null=False) + " "
-            "ON MATCH SET e += $props, " + set_embedding_clause("e"),
-            params={"eid": eid, "props": props, "embedding": embedding},
-        )
+        if _is_guarded_repair:
+            from tortoise.connectors.analytic_base import (
+                _cypher_effective_event_source_revision,
+                _cypher_iso_utc_us_expr,
+                _iso_utc_us,
+            )
+            from tortoise.live import _terminal_excluded
+
+            _rf_rev = int(_repair_fence.get("fencing_revision") or 0)
+            _rf_where_e = (
+                f"WHERE {_cypher_effective_event_source_revision('e')} <= $__frev "
+                f"AND {_terminal_excluded('e.status')} "
+                "AND coalesce(e.supersededBy, '') = '' "
+            )
+            self.g.query(
+                "MERGE (e:Event {id: $eid}) "
+                "ON CREATE SET e += $props, " + set_embedding_clause("e", preserve_on_null=False),
+                params={"eid": eid, "props": props, "embedding": embedding},
+            )
+            _m_res = self.g.query(
+                "MATCH (e:Event {id: $eid}) " + _rf_where_e
+                + "SET e += $props, " + set_embedding_clause("e")
+                + " RETURN count(e)",
+                params={"eid": eid, "props": props, "embedding": embedding, "__frev": _rf_rev},
+            )
+            if not _m_res.result_set or int(_m_res.result_set[0][0] or 0) == 0:
+                return False
+        else:
+            self.g.query(
+                "MERGE (e:Event {id: $eid}) "
+                "ON CREATE SET e += $props, " + set_embedding_clause("e", preserve_on_null=False) + " "
+                "ON MATCH SET e += $props, " + set_embedding_clause("e"),
+                params={"eid": eid, "props": props, "embedding": embedding},
+            )
         # ── Auto-create structural edges (#122) ──
         # Subject -[:performs]-> Event
         subj = inner.get("subject", "")
@@ -9016,10 +9061,62 @@ class _EntityHandlers:
                 "raised and nothing is stored for the key, so a caller that "
                 "reads it back of this Event gets None.",
                 eid, _managed_dropped)
-        self._persist_extra_props(
-            "MATCH (n:Event {eventId: $eid})", {"eid": eid},
-            inner, self._EVENT_HANDLED,
-        )
+        if _is_guarded_repair:
+            _skip_ext = self._META_KEYS | self._EVENT_HANDLED
+            _obs_names = ("observedAt", "lastVerifiedObservedAt", "retractedObservedAt")
+            _base_ext: dict = {}
+            _obs_ext_parts: list[str] = []
+            _ext_params: dict = {"eid": eid, "__frev": _rf_rev}
+            for _k, _v in inner.items():
+                if (_k in _skip_ext or str(_k) in _skip_ext) or _v is None or not _is_persistable_prop_value(_v):
+                    continue
+                if _k in _obs_names:
+                    _in_us = _iso_utc_us(_v)
+                    _pk = f"__obs_{_k}"
+                    _ext_params[_pk] = _v
+                    if _in_us is None:
+                        _obs_ext_parts.append(
+                            f"n.{_k} = CASE WHEN n.{_k} IS NULL THEN ${_pk} ELSE n.{_k} END"
+                        )
+                    else:
+                        _pk_us = f"__obs_us_{_k}"
+                        _ext_params[_pk_us] = _in_us
+                        _ex_us_expr = _cypher_iso_utc_us_expr(f"n.{_k}")
+                        _obs_ext_parts.append(
+                            f"n.{_k} = CASE WHEN n.{_k} IS NULL OR ({_ex_us_expr}) IS NULL "
+                            f"OR ${_pk_us} > ({_ex_us_expr}) THEN ${_pk} ELSE n.{_k} END"
+                        )
+                elif _k == "lastVerifiedSourceRevision" and isinstance(_v, int) and not isinstance(_v, bool):
+                    _ext_params["__lvsr"] = _v
+                    _obs_ext_parts.append(
+                        "n.lastVerifiedSourceRevision = CASE WHEN n.lastVerifiedSourceRevision IS NULL "
+                        "OR $__lvsr > n.lastVerifiedSourceRevision THEN $__lvsr ELSE n.lastVerifiedSourceRevision END"
+                    )
+                else:
+                    _base_ext[_k] = _v
+            _ext_clauses: list[str] = []
+            if _base_ext:
+                _ext_params["extra"] = _base_ext
+                _ext_clauses.append("n += $extra")
+            _ext_clauses.extend(_obs_ext_parts)
+            if _ext_clauses:
+                _rf_where_n = (
+                    f"WHERE {_cypher_effective_event_source_revision('n')} <= $__frev "
+                    f"AND {_terminal_excluded('n.status')} "
+                    "AND coalesce(n.supersededBy, '') = '' "
+                )
+                _ext_res = self.g.query(
+                    "MATCH (n:Event {id: $eid}) " + _rf_where_n + "SET " + ", ".join(_ext_clauses) + " RETURN count(n)",
+                    params=_ext_params,
+                )
+                if not _ext_res.result_set or int(_ext_res.result_set[0][0] or 0) == 0:
+                    return False
+        else:
+            self._persist_extra_props(
+                "MATCH (n:Event {eventId: $eid})", {"eid": eid},
+                inner, self._EVENT_HANDLED,
+            )
+        return True
 
     def _materialize_provenance_source(
         self,

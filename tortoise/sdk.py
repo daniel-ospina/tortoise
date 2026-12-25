@@ -368,17 +368,33 @@ import threading
 from datetime import UTC
 
 _ANALYTIC_FENCING_LOCKS_GUARD = threading.Lock()
-_ANALYTIC_FENCING_LOCKS: dict[tuple[str, str], threading.Lock] = {}
+_ANALYTIC_FENCING_LOCKS: dict[tuple[str, str], tuple[threading.Lock, int]] = {}
 
 
-def _analytic_fencing_lock(graph_key: str, coordinate: str) -> threading.Lock:
+@contextlib.contextmanager
+def _analytic_fencing_lock(graph_key: str, coordinate: str):
     key = (graph_key, coordinate)
     with _ANALYTIC_FENCING_LOCKS_GUARD:
-        lock = _ANALYTIC_FENCING_LOCKS.get(key)
-        if lock is None:
+        entry = _ANALYTIC_FENCING_LOCKS.get(key)
+        if entry is None:
             lock = threading.Lock()
-            _ANALYTIC_FENCING_LOCKS[key] = lock
-        return lock
+            _ANALYTIC_FENCING_LOCKS[key] = (lock, 1)
+        else:
+            lock, refs = entry
+            _ANALYTIC_FENCING_LOCKS[key] = (lock, refs + 1)
+    lock.acquire()
+    try:
+        yield lock
+    finally:
+        lock.release()
+        with _ANALYTIC_FENCING_LOCKS_GUARD:
+            cur = _ANALYTIC_FENCING_LOCKS.get(key)
+            if cur is not None:
+                cur_lock, refs = cur
+                if refs <= 1:
+                    _ANALYTIC_FENCING_LOCKS.pop(key, None)
+                else:
+                    _ANALYTIC_FENCING_LOCKS[key] = (cur_lock, refs - 1)
 
 
 class _QueryVecDeclined:
@@ -80409,7 +80425,10 @@ class TortoiseSDK:
                             ):
                                 from .connectors.analytic_base import (
                                     AnalyticFeedConnector,
+                                    _cypher_effective_event_source_revision,
+                                    _cypher_iso_utc_us_expr,
                                     _effective_event_source_revision,
+                                    _iso_utc_us,
                                 )
                                 from .live import _terminal_excluded
 
@@ -80451,6 +80470,7 @@ class TortoiseSDK:
                                         if _ov is None:
                                             _base_lp[_ok] = None
                                             continue
+                                        _in_us = _iso_utc_us(_ov)
                                         if _ex_props is not None:
                                             _ex_dt = AnalyticFeedConnector._parse_iso_utc_opt(_ex_props.get(_ok))
                                             _in_dt = AnalyticFeedConnector._parse_iso_utc_opt(_ov)
@@ -80458,14 +80478,19 @@ class TortoiseSDK:
                                                 continue
                                         _pk = f"__obs_{_ok}"
                                         _q_params[_pk] = _ov
-                                        _obs_set_parts.append(
-                                            f"n.{_ok} = CASE WHEN n.{_ok} IS NULL OR ${_pk} > n.{_ok} THEN ${_pk} ELSE n.{_ok} END"
-                                        )
-                                    _eff_rev_expr = (
-                                        "CASE WHEN coalesce(n.lastVerifiedSourceRevision, 0) > coalesce(n.sourceRevision, 0) "
-                                        "THEN coalesce(n.lastVerifiedSourceRevision, 0) "
-                                        "ELSE coalesce(n.sourceRevision, 0) END"
-                                    )
+                                        if _in_us is None:
+                                            _obs_set_parts.append(
+                                                f"n.{_ok} = CASE WHEN n.{_ok} IS NULL THEN ${_pk} ELSE n.{_ok} END"
+                                            )
+                                        else:
+                                            _pk_us = f"__obs_us_{_ok}"
+                                            _q_params[_pk_us] = _in_us
+                                            _ex_us_expr = _cypher_iso_utc_us_expr(f"n.{_ok}")
+                                            _obs_set_parts.append(
+                                                f"n.{_ok} = CASE WHEN n.{_ok} IS NULL OR ({_ex_us_expr}) IS NULL "
+                                                f"OR ${_pk_us} > ({_ex_us_expr}) THEN ${_pk} ELSE n.{_ok} END"
+                                            )
+                                    _eff_rev_expr = _cypher_effective_event_source_revision("n")
                                     _live_expr = _terminal_excluded("n.status")
                                     if _f_mode == "strict_lt":
                                         _guard_where = f"WHERE {_eff_rev_expr} < $__frev AND {_live_expr} AND coalesce(n.supersededBy, '') = '' "
@@ -82281,31 +82306,18 @@ class TortoiseSDK:
                     _cf=_ce_fence_snap,
                 ):
                     with reading_event_lock_for(_eid):
-                        _skip_ce_apply = False
+                        _ce_tok = None
                         if (
                             isinstance(_cf, dict)
                             and _cf.get("allow_same_id_repair")
                             and _cf.get("event_id") in ("", _eid)
                         ):
-                            _cf_rev = int(_cf.get("fencing_revision") or 0)
-                            _cf_res = proj.g.ro_query(
-                                "MATCH (e:Event {id:$id}) RETURN properties(e) LIMIT 1",
-                                params={"id": _eid},
-                            )
-                            if _cf_res.result_set and _cf_res.result_set[0] and isinstance(_cf_res.result_set[0][0], dict):
-                                from .connectors.analytic_base import (
-                                    _effective_event_source_revision,
-                                )
-
-                                _cf_ex = _cf_res.result_set[0][0]
-                                if (
-                                    _effective_event_source_revision(_cf_ex) > _cf_rev
-                                    or self._is_event_terminal_or_superseded(_cf_ex)
-                                ):
-                                    _skip_ce_apply = True
-                                    _applied_node = self._get_entity(_eid)
-                        if not _skip_ce_apply:
+                            _ce_tok = _analytic_cache_apply_fence.set(_cf)
+                        try:
                             _applied_node = _apply_fn() if callable(_apply_fn) else None
+                        finally:
+                            if _ce_tok is not None:
+                                _analytic_cache_apply_fence.reset(_ce_tok)
                         for _rel_or_link, _val in _aw:
                             if isinstance(_rel_or_link, dict):
                                 proj.wire_about_link(_eid, _rel_or_link, _val)
@@ -83997,6 +84009,18 @@ class TortoiseSDK:
             cur = cur.__cause__ or cur.__context__
         return False
 
+    @staticmethod
+    def _bounded_analytic_db_error(exc: BaseException) -> str:
+        cur: BaseException | None = exc
+        seen: set[int] = set()
+        while cur is not None and id(cur) not in seen:
+            seen.add(id(cur))
+            code = getattr(cur, "pgcode", None) or getattr(cur, "sqlstate", None)
+            if isinstance(code, str) and code.strip():
+                return f"{type(exc).__name__}(sqlstate={code.strip()[:16]})"
+            cur = cur.__cause__ or cur.__context__
+        return type(exc).__name__
+
     def _reconcile_ambiguous_pg_commit(
         self,
         pg_org_id: str,
@@ -84007,6 +84031,8 @@ class TortoiseSDK:
         target_event_id: str | None = None,
         expected_event_props: Mapping[str, Any] | None = None,
     ) -> str:
+        if self._is_definitive_pg_rollback_error(orig_exc):
+            return "uncommitted"
         from . import record_projection
         from .connectors.analytic_base import AnalyticFeedConnector
 
@@ -84021,9 +84047,13 @@ class TortoiseSDK:
 
         try:
             with self._scoped_pg_record(pg_org_id) as (_rconn, rcur):
+                int_entries = False
+                has_null_seq = False
                 for seq, _ev_id, ev_dict in entries:
                     if not (isinstance(seq, int) and not isinstance(seq, bool)):
+                        has_null_seq = True
                         continue
+                    int_entries = True
                     ev_type = str(ev_dict.get("type") or "")
                     ev_payload = record_projection.journal_payload(ev_dict)
                     rcur.execute(
@@ -84034,7 +84064,9 @@ class TortoiseSDK:
                     )
                     if rcur.fetchone() is not None:
                         return "committed"
-                if target_event_id:
+                if int_entries and not has_null_seq:
+                    return "uncertain"
+                if (has_null_seq or not entries) and target_event_id:
                     rcur.execute(
                         "SELECT event_status, started_at, ended_at, name, summary, captured_at, source_ref, source_file, props "
                         "FROM public.event WHERE org_id = %s AND graph_id = %s AND node_key = %s LIMIT 1",
@@ -84090,18 +84122,13 @@ class TortoiseSDK:
                             checked_keys += 1
                             if k == "status":
                                 stored_st = stored.get("status") if stored.get("status") is not None else row_event_status
-                                if stored_st != expected_v and not is_terminal_status(
-                                    stored_st,
-                                    bool(stored.get("outdated")),
-                                    is_closed=stored.get("isClosed"),
-                                    stage_slot=stored.get("pipelineSlot"),
-                                ):
+                                if stored_st != expected_v:
                                     all_match = False
                                     break
                             elif k in ("sourceRevision", "lastVerifiedSourceRevision", "revision"):
                                 if isinstance(expected_v, int) and not isinstance(expected_v, bool):
                                     sv = stored.get(k)
-                                    if not (isinstance(sv, int) and not isinstance(sv, bool) and sv >= expected_v):
+                                    if not (isinstance(sv, int) and not isinstance(sv, bool) and sv == expected_v):
                                         all_match = False
                                         break
                                 elif _norm_json_val(stored.get(k)) != _norm_json_val(expected_v):
@@ -84111,7 +84138,7 @@ class TortoiseSDK:
                                 e_dt = AnalyticFeedConnector._parse_iso_utc_opt(expected_v)
                                 if e_dt is not None:
                                     s_dt = AnalyticFeedConnector._parse_iso_utc_opt(stored.get(k))
-                                    if s_dt is None or s_dt < e_dt:
+                                    if s_dt is None or s_dt != e_dt:
                                         all_match = False
                                         break
                                 elif _norm_json_val(stored.get(k)) != _norm_json_val(expected_v):
@@ -84123,9 +84150,12 @@ class TortoiseSDK:
                                     break
                         if checked_keys > 0 and all_match:
                             return "committed"
-            return "uncommitted" if self._is_definitive_pg_rollback_error(orig_exc) else "uncertain"
+            return "uncertain"
         except Exception as _rec_exc:
-            _logger.warning("ambiguous PG commit reconciliation failed: %s", _rec_exc)
+            _logger.warning(
+                "ambiguous PG commit reconciliation failed: %s",
+                self._bounded_analytic_db_error(_rec_exc),
+            )
             return "uncertain"
 
     def _rollback_journal_entries_strict(
@@ -84373,7 +84403,7 @@ class TortoiseSDK:
                         if commit_state == "committed":
                             _logger.warning(
                                 "PG commit raised after durable commit (%s); running post-commit hooks and deferred cache apply",
-                                orig_exc,
+                                self._bounded_analytic_db_error(orig_exc),
                             )
                         elif commit_state == "uncommitted":
                             self._rollback_journal_entries_strict(
@@ -84384,7 +84414,7 @@ class TortoiseSDK:
                             _logger.warning(
                                 "preserving journal entries after %s PG commit (%s)",
                                 commit_state,
-                                orig_exc,
+                                self._bounded_analytic_db_error(orig_exc),
                             )
                             raise
                     for _hook in post_commit_hooks:
@@ -84635,7 +84665,7 @@ class TortoiseSDK:
                         if commit_state == "committed":
                             _logger.warning(
                                 "PG commit raised after durable commit (%s); running post-commit hooks and deferred cache apply",
-                                orig_exc,
+                                self._bounded_analytic_db_error(orig_exc),
                             )
                         elif commit_state == "uncommitted":
                             self._rollback_journal_entries_strict(
@@ -84646,7 +84676,7 @@ class TortoiseSDK:
                             _logger.warning(
                                 "preserving journal entries after %s PG commit (%s)",
                                 commit_state,
-                                orig_exc,
+                                self._bounded_analytic_db_error(orig_exc),
                             )
                             raise
                     for _hook in post_commit_hooks_u:

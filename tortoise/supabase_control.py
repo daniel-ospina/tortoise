@@ -3819,7 +3819,7 @@ def connector_list_by_sync_eligible(cp) -> list[dict]:
 
 _SNAPSHOT_RUN_SELECT = [
     "run_id", "org_id", "graph_id", "connector_id", "config_generation",
-    "provider", "period_start", "period_end", "observed_at",
+    "logical_source_key", "provider", "period_start", "period_end", "observed_at",
     "definition_version", "status", "watermark_cursor_snapshot",
     "payload_hash", "error_summary", "completed_at", "created_at",
 ]
