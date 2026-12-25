@@ -5263,6 +5263,31 @@ def _fragment_leaf_can_match_spec(
     return False
 
 
+_SHELL_IFS_REF_RE = re.compile(r"\$(?:\{IFS(?::?[-=+?][^}]*)?\}|IFS(?![A-Za-z0-9_]))")
+
+
+def _shell_trigger_variants(text: str) -> list[str] | None:
+    """Spellings of ``text`` with IFS/brace word-boundary tricks normalized.
+
+    Returns ``None`` when a construct (ANSI-C quoting, unresolvable brace) cannot
+    be evaluated — the caller must fail closed.
+    """
+    if "$'" in text:
+        return None
+    bases = [text]
+    if _SHELL_IFS_REF_RE.search(text):
+        bases.append(_SHELL_IFS_REF_RE.sub(" ", text))
+    out: list[str] = []
+    for base in bases:
+        expanded = _expand_shell_braces(base, limit=16)
+        if expanded is None:
+            return None
+        for item in expanded:
+            if item not in out:
+                out.append(item)
+    return out
+
+
 _SHELL_CD_EVAL_RE = re.compile(
     r"(?:^|[^A-Za-z0-9_.-])(?:cd|pushd|eval)(?:\s|$|[)'\";&|])"
     r"|(?:^|[^A-Za-z0-9_.-])env\s+(?:.*\s)?(?:-C|--chdir(?:=|\s))"
@@ -5365,15 +5390,19 @@ def _has_dynamic_shell_script_ref(
         return False
     for cand in expanded_cmds:
         for text in (cand, *_shell_split_fragments(cand)):
-            if (
-                _SHELL_ASSIGN_RE.search(text)
-                or "$(" in text
-                or "`" in text
-                or _SHELL_CD_EVAL_RE.search(text)
-                or _SHELL_CD_EVAL_RE.search(_unquote_shell_word(text))
-                or _SHELL_SPECIAL_PARAM_RE.search(text)
-            ):
+            variants = _shell_trigger_variants(text)
+            if variants is None:
                 return True
+            for variant in variants:
+                for probe in (variant, _unquote_shell_word(variant)):
+                    if (
+                        _SHELL_ASSIGN_RE.search(probe)
+                        or "$(" in probe
+                        or "`" in probe
+                        or _SHELL_CD_EVAL_RE.search(probe)
+                        or _SHELL_SPECIAL_PARAM_RE.search(probe)
+                    ):
+                        return True
     want_spec = spec.name.casefold() if fs_case_insensitive else spec.name
     load_is_shell = (
         any(ch in effective_load_cmd for ch in _GROK_SHELL_METACHARS)
