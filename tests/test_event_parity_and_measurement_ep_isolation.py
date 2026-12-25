@@ -364,6 +364,24 @@ def test_decision_event_keyed_by_event_id_has_real_groundedness(sdk):
     _late_by_url, locked_late_by_url = fetch_node_grounding(proj, late_url)
     assert locked_late_by_url is True
 
+    # A legacy url-keyed :Source (id = url) must not win either.
+    legacy_url = "https://docs.example.test/shared-url-legacy"
+    _graph_query(
+        proj.g,
+        "CREATE (s:Source {id: $u, url: $u, credibilityTier: 'T2', "
+        "  sourceKind: 'document'})",
+        {"u": legacy_url},
+    )
+    _graph_query(
+        proj.g,
+        "CREATE (e:Event {id: 'legacy-url-event-1', eventId: 'legacy-url-event-1', "
+        "  eventKind: 'decision', status: 'live', name: 'Legacy url decision', "
+        "  altitude: 'spine', url: $u, supersessionLockedIn: true})",
+        {"u": legacy_url},
+    )
+    _legacy_by_url, locked_legacy_by_url = fetch_node_grounding(proj, legacy_url)
+    assert locked_legacy_by_url is True
+
 
 # ── 3. Decision Event supersession / Lock-In / Restore ───────────────────────
 

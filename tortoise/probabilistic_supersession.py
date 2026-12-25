@@ -612,7 +612,7 @@ def _resolve_node(
         "  ELSE 4 "
         "END AS prio, CASE WHEN n:Source THEN 1 ELSE 0 END AS is_source "
         "RETURN ID(n), labels(n), properties(n) "
-        "ORDER BY prio ASC, is_source ASC, ID(n) ASC LIMIT 1",
+        "ORDER BY is_source ASC, prio ASC, ID(n) ASC LIMIT 1",
         params={"nid": node_id},
     ).result_set
     if not rows:
