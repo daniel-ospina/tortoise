@@ -845,6 +845,10 @@ def _oauth_refresher(api_url: str, org_id: str, client_id: str | None):
             "client_id": client_id,
             "resource": resource,
         }).encode("utf-8")
+        class _NoRedirect(_urlrequest.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                return None
+
         try:
             request = _urlrequest.Request(
                 api_url.rstrip("/") + "/oauth/token",
@@ -854,7 +858,8 @@ def _oauth_refresher(api_url: str, org_id: str, client_id: str | None):
                     "Accept": "application/json",
                 },
             )
-            with _urlrequest.urlopen(request, timeout=10) as response:
+            opener = _urlrequest.build_opener(_NoRedirect())
+            with opener.open(request, timeout=10) as response:
                 payload = json.loads(response.read().decode("utf-8", "replace"))
         except _urlerror.HTTPError as exc:
             body = ""
@@ -873,7 +878,7 @@ def _oauth_refresher(api_url: str, org_id: str, client_id: str | None):
             raise _credential_store.TransientRefreshError(
                 f"OAuth refresh failed (HTTP {exc.code})") from None
         except (_urlerror.URLError, OSError, TimeoutError, ValueError,
-                http.client.HTTPException) as exc:
+                RecursionError, http.client.HTTPException) as exc:
             raise _credential_store.TransientRefreshError(
                 f"OAuth refresh transport failure: {type(exc).__name__}") from None
         if not isinstance(payload, dict):
@@ -909,14 +914,17 @@ def _select_oauth_record(
                         return record, None
             return None, None
         entries = _credential_store.list_oauth_orgs(base_hint)
-        if len(entries) == 1:
-            record = _credential_store.load_oauth_token(
-                entries[0]["api_url"], entries[0]["org_id"])
-            if record and record.get("access_token"):
-                return record, None
-            return None, None
-        if len(entries) > 1:
-            orgs = ", ".join(item["org_id"] for item in entries)
+        live: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        for item in entries:
+            with contextlib.suppress(Exception):
+                record = _credential_store.load_oauth_token(
+                    item["api_url"], item["org_id"])
+                if record and record.get("access_token"):
+                    live.append((item, record))
+        if len(live) == 1:
+            return live[0][1], None
+        if len(live) > 1:
+            orgs = ", ".join(item["org_id"] for item, _record in live)
             return None, (
                 "MCP-OAUTH-ORG-AMBIGUOUS: multiple stored OAuth organizations "
                 f"exist for this endpoint ({orgs}). Set \"org\" in "
@@ -1011,11 +1019,10 @@ def _resolve_new_credential_sources(
                 "MCP-OAUTH-EXPIRED", sources=tuple(sources), env_url=env_url,
                 routing_org=routing_org, routing_headers=routing_headers,
                 routing_path=routing_path, project_graph=project_graph, project_read_graph=project_read_graph)
-        except (_credential_store.TransientRefreshError, _credential_store.RefreshError,
-                _credential_store.CredentialStoreError) as exc:
+        except Exception as exc:
             return _denied_connection(
                 f"MCP-OAUTH-REFRESH: could not refresh the stored OAuth "
-                f"credential for {org_id} at {api_url}: {exc}",
+                f"credential for {org_id} at {api_url}: {type(exc).__name__}: {exc}",
                 "MCP-OAUTH-REFRESH", sources=tuple(sources), env_url=env_url,
                 routing_org=routing_org, routing_headers=routing_headers,
                 routing_path=routing_path, project_graph=project_graph, project_read_graph=project_read_graph)

@@ -94,13 +94,19 @@ def _request(
         data = json.dumps(json_body).encode("utf-8")
         req_headers.setdefault("Content-Type", "application/json")
     req_headers.setdefault("Accept", "application/json")
+
+    class _NoRedirect(_urlrequest.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
     try:
         parsed_url = _urlparse.urlsplit(url)
         if parsed_url.scheme not in ("http", "https") or not parsed_url.netloc:
             raise OAuthCliError(
                 f"URL must be an absolute http(s) URL: {_printable(url)}")
         request = _urlrequest.Request(url, data=data, method=method, headers=req_headers)
-        with _urlrequest.urlopen(request, timeout=timeout) as response:
+        opener = _urlrequest.build_opener(_NoRedirect())
+        with opener.open(request, timeout=timeout) as response:
             return response.status, response.read()
     except _urlerror.HTTPError as exc:
         raw = b""
@@ -522,8 +528,23 @@ def _cmd_logout(args) -> int:
         except Exception:
             record = None
         if not record:
-            if (backend is not None or store_unreadable
-                    or (base, org_id) in indexed):
+            # Attempt cleanup so a stale index entry (keychain entry removed
+            # out-of-band) is cleared; a transient backend failure keeps it.
+            with contextlib.suppress(Exception):
+                credential_store.delete_oauth_token(base, org_id)
+            still_indexed = False
+            with contextlib.suppress(Exception):
+                still_indexed = any(
+                    item["api_url"] == base and item["org_id"] == org_id
+                    for item in credential_store.list_oauth_orgs())
+            if store_unreadable or still_indexed:
+                failures.append(
+                    f"{org_id} at {base}: stored credential could not be read; "
+                    "not logged out.")
+            elif backend is not None and (base, org_id) in indexed:
+                # Confirmed absent from keychain (stale index cleaned above).
+                continue
+            elif backend is not None and (base, org_id) not in indexed:
                 failures.append(
                     f"{org_id} at {base}: stored credential could not be read; "
                     "not logged out.")
@@ -694,18 +715,39 @@ def _verify_credential(
     return None, "credential format cannot be verified by this endpoint"
 
 
+def _whoami_path_error(message: str, json_mode: bool) -> int:
+    if json_mode:
+        print(json.dumps({"endpoint": None, "credential": None, "org": None,
+                          "routing": None, "error": message}, indent=2))
+    else:
+        print(f"whoami failed: {message}", file=sys.stderr)
+    return 1
+
+
 def _cmd_whoami(args) -> int:
     json_mode = bool(getattr(args, "json", False))
-    old_cwd = None
+    old_cwd: Path | None = None
+    old_cwd_text: str | None = None
     target_dir = getattr(args, "dir", None)
     try:
-        cwd = Path(target_dir).expanduser().resolve() if target_dir else Path.cwd()
-    except (OSError, RuntimeError):
-        cwd = Path.cwd()
+        cwd = (Path(target_dir).expanduser().resolve() if target_dir
+               else Path.cwd())
+        if not cwd.is_dir():
+            raise OSError("directory does not exist")
+    except (OSError, RuntimeError) as exc:
+        return _whoami_path_error(
+            f"cannot resolve the working directory: {type(exc).__name__}", json_mode)
     if target_dir:
-        with contextlib.suppress(OSError):
+        try:
             old_cwd = Path.cwd()
+            old_cwd_text = str(old_cwd)
+        except (OSError, RuntimeError):
+            old_cwd = None
+        try:
             os.chdir(cwd)
+        except (OSError, RuntimeError) as exc:
+            return _whoami_path_error(
+                f"cannot enter {cwd}: {type(exc).__name__}", json_mode)
     try:
         from tortoise import mcp_client
 
@@ -767,9 +809,9 @@ def _cmd_whoami(args) -> int:
                 print(f"Error: {error}", file=sys.stderr)
         return 0 if org_info and org_info.get("verified") else 1
     finally:
-        if old_cwd is not None:
-            with contextlib.suppress(OSError):
-                os.chdir(old_cwd)
+        if old_cwd_text is not None:
+            with contextlib.suppress(OSError, RuntimeError):
+                os.chdir(old_cwd_text)
 
 
 def _cmd_trust(args) -> int:

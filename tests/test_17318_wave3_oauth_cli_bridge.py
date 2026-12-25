@@ -800,10 +800,13 @@ def test_oauth_refresh_truncated_response_denies_without_raising(isolated, monke
         expires_at=time.time() - 5.0, scope="mcp",
     )
 
-    def _truncated(*args, **kwargs):
-        raise http.client.IncompleteRead(b"19 bytes", 100)
+    class _TruncatedOpener:
+        def open(self, *args, **kwargs):
+            raise http.client.IncompleteRead(b"19 bytes", 100)
 
-    monkeypatch.setattr(mcp_client._urlrequest, "urlopen", _truncated)
+    monkeypatch.setattr(
+        mcp_client._urlrequest, "build_opener",
+        lambda *args, **kwargs: _TruncatedOpener())
     connection = mcp_client.resolve_connection()  # must not raise
     assert connection.denial_code == "MCP-OAUTH-REFRESH"
     assert "OAuth refresh transport failure" in connection.denial
@@ -811,10 +814,13 @@ def test_oauth_refresh_truncated_response_denies_without_raising(isolated, monke
     assert status["status"] == "tortoise_unavailable", status
     assert "MCP-OAUTH-REFRESH" in status["error"]
 
-    def _truncated_cli(*args, **kwargs):
-        raise http.client.IncompleteRead(b"x", 10)
+    class _TruncatedCliOpener:
+        def open(self, *args, **kwargs):
+            raise http.client.IncompleteRead(b"x", 10)
 
-    monkeypatch.setattr(oauth_cli._urlrequest, "urlopen", _truncated_cli)
+    monkeypatch.setattr(
+        oauth_cli._urlrequest, "build_opener",
+        lambda *args, **kwargs: _TruncatedCliOpener())
     with pytest.raises(oauth_cli.OAuthCliError):
         oauth_cli._request("GET", base + "/oauth/whoami")
 
@@ -827,6 +833,55 @@ def test_oauth_refresh_truncated_response_denies_without_raising(isolated, monke
         oauth_cli.normalize_base_url("not-a-url")
     from tortoise.__main__ import main
     assert main(["login", "--url", "not-a-url"]) == 2
+
+
+def test_cli_and_refresh_refuse_cross_origin_redirects(isolated, monkeypatch):
+    target_base, target_server, target_calls = _serve_http(
+        lambda method, path, headers, body: (200, {"Content-Type": "application/json"}, b"{}"))
+    redirect_base, redirect_server, _ = _serve_http(
+        lambda method, path, headers, body: (
+            302, {"Location": target_base + "/oauth/whoami"}, b""))
+    try:
+        status, _raw = oauth_cli._request(
+            "GET", redirect_base + "/oauth/whoami",
+            headers={"Authorization": "Bearer oat_secret"})
+        assert status == 302
+        assert target_calls == []
+        monkeypatch.setattr(cs, "detect_keychain_backend", lambda: None)
+        cs.save_oauth_token(
+            redirect_base, "org-a", "oat_old", "ort_old",
+            org_name="Org A", client_id="ct",
+            expires_at=time.time() - 10,
+        )
+        _write_routing(isolated, {"org": "org-a"})
+        cs.trust_project(isolated.project, "org-a")
+        connection = mcp_client.resolve_connection()
+        assert connection.denial_code == "MCP-OAUTH-REFRESH"
+        assert target_calls == []
+    finally:
+        _stop(redirect_server)
+        _stop(target_server)
+
+
+def test_whoami_invalid_dir_and_missing_cwd_fail_cleanly(isolated, capsys):
+    from tortoise.__main__ import main
+    rc = main(["whoami", "--dir", str(isolated.tmp / "does-not-exist"), "--json"])
+    out = capsys.readouterr()
+    assert rc == 1
+    assert json.loads(out.out)["error"]
+    # Removed cwd must not traceback.
+    gone = isolated.tmp / "gone"
+    gone.mkdir()
+    old = os.getcwd()
+    try:
+        os.chdir(gone)
+        os.rmdir(gone)
+        rc = main(["whoami", "--json"])
+        out = capsys.readouterr()
+        assert rc == 1
+        assert json.loads(out.out)["error"]
+    finally:
+        os.chdir(old)
 
 
 def test_logout_with_corrupt_plaintext_store_is_not_false_success(isolated, capsys):
@@ -945,15 +1000,20 @@ def test_keychain_logout_read_failure_is_not_reported_as_success(
     class FakeKeyring:
         def __init__(self):
             self.values = {}
+            self.fail = False
 
         def get_password(self, service, account):
+            if self.fail:
+                raise RuntimeError("keychain locked")
             return self.values.get((service, account))
 
         def set_password(self, service, account, secret):
             self.values[(service, account)] = secret
 
         def delete_password(self, service, account):
-            self.values.pop((service, account))
+            if self.fail:
+                raise RuntimeError("keychain locked")
+            self.values.pop((service, account), None)
 
     fake = FakeKeyring()
     monkeypatch.setattr(cs, "detect_keychain_backend", lambda: "keyring")
@@ -963,7 +1023,7 @@ def test_keychain_logout_read_failure_is_not_reported_as_success(
         base, "org-a", "oat_kc", "ort_kc",
         org_name="Org A", client_id="ct", expires_at=time.time() + 3600,
     )
-    fake.values.clear()  # simulate a locked/unreadable keychain entry
+    fake.fail = True  # simulate a locked/unreadable keychain backend
     from tortoise.__main__ import main
     rc = main(["logout", "--org", "org-a", "--url", base])
     out = capsys.readouterr()
@@ -971,6 +1031,15 @@ def test_keychain_logout_read_failure_is_not_reported_as_success(
     assert "could not be read" in out.err
     # The discovery index entry must survive a transient read failure.
     assert [item["org_id"] for item in cs.list_oauth_orgs()] == ["org-a"]
+
+    # If the keychain entry was removed out-of-band, logout clears the stale
+    # index entry instead of failing forever.
+    fake.fail = False
+    fake.values.clear()
+    rc = main(["logout", "--org", "org-a", "--url", base])
+    out = capsys.readouterr()
+    assert rc == 0, out.err
+    assert cs.list_oauth_orgs() == []
 
 
 def test_client_build_wheel_ships_oauth_cli(tmp_path):

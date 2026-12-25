@@ -1002,10 +1002,56 @@ def delete_oauth_token(
             entries.pop(key, None)
             _save_plaintext_entries(entries)
         return True
-    if _keychain_get_secret(resolved, norm, org) is None:
-        # A failed/locked keychain lookup also returns None — never drop the
-        # discovery index entry on a transient read failure.
+    if resolved == "macos-security":
+        program = _resolve_keychain_program("security")
+        if program is None:
+            return False
+        account = _keychain_account(norm, org)
+        completed = _run_backend_command(
+            [program, "delete-generic-password", "-s", _OAUTH_SERVICE,
+             "-a", account]
+        )
+        if completed is None:
+            return False
+        if completed.returncode == 0:
+            _forget_oauth_index(norm, org)
+            return True
+        if completed.returncode == 44:  # confirmed absent — safe to prune index
+            _forget_oauth_index(norm, org)
         return False
+    if resolved == "secret-tool":
+        program = _resolve_keychain_program("secret-tool")
+        if program is None:
+            return False
+        account = _keychain_account(norm, org)
+        completed = _run_backend_command(
+            [program, "clear", "service", _OAUTH_SERVICE, "account", account]
+        )
+        if completed is None:
+            return False
+        if completed.returncode == 0:
+            _forget_oauth_index(norm, org)
+            return True
+        return False
+    if resolved == "keyring":
+        keyring = _keyring_module()
+        if keyring is None:
+            return False
+        account = _keychain_account(norm, org)
+        try:
+            keyring.delete_password(_OAUTH_SERVICE, account)
+        except Exception as exc:
+            if type(exc).__name__ in ("PasswordDeleteError", "KeyError"):
+                _forget_oauth_index(norm, org)
+                return False
+            _warn_once(
+                _WARNED_BACKEND_ERRORS,
+                f"keyring-delete:{type(exc).__name__}",
+                f"⚠️  keyring delete failed: {type(exc).__name__}",
+            )
+            return False
+        _forget_oauth_index(norm, org)
+        return True
     deleted = _keychain_delete_secret(resolved, norm, org)
     if deleted:
         _forget_oauth_index(norm, org)
