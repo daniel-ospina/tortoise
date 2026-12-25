@@ -212,7 +212,8 @@ def namespace_from_control_plane(org_id: str, graph_id: str, *,
             return confirmed
         rows = get_control_plane().query(
             "graphs", select=["id", "namespace"],
-            filters=[("id", "eq", graph_id), ("org_id", "eq", org_id)])
+            filters=[("id", "eq", graph_id), ("org_id", "eq", org_id),
+                     ("status", "eq", "active")])
     except Exception:  # noqa: BLE001, RUF100 — see the docstring's "every failure"
         return None
     if not rows:

@@ -668,3 +668,24 @@ class TestChargeBucketResilience:
 
     def _limiter_on(self, monkeypatch):
         monkeypatch.delenv("RATE_LIMIT_DISABLED", raising=False)
+
+
+class TestAsymmetricKeyLoginRefusal:
+    """#17316: asymmetric read-scope credentials are never session-exchangeable."""
+
+    def test_selected_read_scope_key_403(self, client, fake):
+        _seed_team(fake)
+        key = _mint_key(fake, prefix="tk_", delegation_depth=None,
+                        graph_id="g_primary", scopes=["graphs:read"],
+                        read_scope_mode="selected", read_graph_ids=[])
+        r = _exchange(client, key)
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"]["error_code"] == "KEY_NOT_USER_MINTED"
+
+    def test_all_read_scope_key_403(self, client, fake):
+        _seed_team(fake)
+        key = _mint_key(fake, prefix="tk_", delegation_depth=None,
+                        read_scope_mode="all", read_graph_ids=[])
+        r = _exchange(client, key)
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"]["error_code"] == "KEY_NOT_USER_MINTED"

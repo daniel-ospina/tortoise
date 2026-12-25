@@ -14818,7 +14818,8 @@ async def _get_current_org_registry(request: Request, token: str) -> dict:
             "AND k.revoked_at IS NULL "
             "AND (k.expires_at IS NULL OR k.expires_at > $now) "
             "RETURN k.org_id, k.id, k.key_hash, k.created_by, "
-            "k.graph_id, k.scopes, k.delegation_depth, k.created_by_key_id",
+            "k.graph_id, k.scopes, k.delegation_depth, k.created_by_key_id, "
+            "k.read_scope_mode, k.read_graph_ids",
             params={"prefix": token[:10], "now": now_iso},
         ).result_set
         if not key_result:
@@ -14826,7 +14827,8 @@ async def _get_current_org_registry(request: Request, token: str) -> dict:
                 "MATCH (k:APIKey) WHERE k.revoked_at IS NULL "
                 "AND (k.expires_at IS NULL OR k.expires_at > $now) "
                 "RETURN k.org_id, k.id, k.key_hash, k.created_by, "
-                "k.graph_id, k.scopes, k.delegation_depth, k.created_by_key_id",
+                "k.graph_id, k.scopes, k.delegation_depth, k.created_by_key_id, "
+                "k.read_scope_mode, k.read_graph_ids",
                 params={"now": now_iso},
             ).result_set
         from tortoise.auth import verify_api_key
@@ -14838,14 +14840,18 @@ async def _get_current_org_registry(request: Request, token: str) -> dict:
         scopes = []
         delegation_depth = None
         created_by_key_id = None
+        raw_read_scope_mode = None
+        raw_read_graph_ids = None
         # key_result already holds the prefix-filtered (+ expiry-filtered, #742)
         # candidate keys from the lookup above — verify each against the token.
-        for k_org_id, k_id, stored_hash, k_created_by, k_gid, k_sc, k_dd, k_cbk in key_result:
+        for (k_org_id, k_id, stored_hash, k_created_by, k_gid, k_sc, k_dd,
+             k_cbk, k_rsm, k_rgi) in key_result:
             if verify_api_key(token, stored_hash):
                 org_id, key_id = k_org_id, k_id
                 created_by = k_created_by
                 graph_id, scopes, delegation_depth, created_by_key_id = (
                     k_gid, k_sc or [], k_dd, k_cbk)
+                raw_read_scope_mode, raw_read_graph_ids = k_rsm, k_rgi
                 break
         # Fallback: legacy provision_tenant keys (key_prefix=org_id[:8])
         # won't match the token[:10] prefix. In that case scan all keys.
@@ -14859,19 +14865,31 @@ async def _get_current_org_registry(request: Request, token: str) -> dict:
                 "MATCH (k:APIKey) WHERE k.revoked_at IS NULL "
                 "AND (k.expires_at IS NULL OR k.expires_at > $now) "
                 "RETURN k.org_id, k.id, k.key_hash, k.created_by, "
-                "k.graph_id, k.scopes, k.delegation_depth, k.created_by_key_id",
+                "k.graph_id, k.scopes, k.delegation_depth, k.created_by_key_id, "
+                "k.read_scope_mode, k.read_graph_ids",
                 params={"now": now_iso},
             ).result_set
-            for k_org_id, k_id, stored_hash, k_created_by, k_gid, k_sc, k_dd, k_cbk in key_result:
+            for (k_org_id, k_id, stored_hash, k_created_by, k_gid, k_sc, k_dd,
+                 k_cbk, k_rsm, k_rgi) in key_result:
                 if verify_api_key(token, stored_hash):
                     org_id, key_id = k_org_id, k_id
                     created_by = k_created_by
                     graph_id, scopes, delegation_depth, created_by_key_id = (
                         k_gid, k_sc or [], k_dd, k_cbk)
+                    raw_read_scope_mode, raw_read_graph_ids = k_rsm, k_rgi
                     break
         if org_id is None:
             await _audit_auth_failure(request, "invalid_key")
             raise HTTPException(status_code=401, detail="Invalid API key")
+        from tortoise.key_permissions import normalize_read_scope_fields
+        try:
+            read_scope_mode, read_graph_ids = normalize_read_scope_fields(
+                raw_read_scope_mode if raw_read_scope_mode is not None else "legacy",
+                raw_read_graph_ids if raw_read_graph_ids is not None else [],
+            )
+        except ValueError:
+            await _audit_auth_failure(request, "invalid_key")
+            raise HTTPException(status_code=401, detail="Invalid API key") from None
         # #8694: a DELEGATED (deleg=0) key holds INHERITED authority, so it is
         # only as live as the key it was minted from — a revoked parent takes
         # the child down with it, AT RESOLUTION (never merely out of a list).
@@ -15065,6 +15083,8 @@ async def _get_current_org_registry(request: Request, token: str) -> dict:
                 "graph_id": graph_id,
                 "graph_namespace": graph_namespace,
                 "scopes": scopes,
+                "read_scope_mode": read_scope_mode,
+                "read_graph_ids": read_graph_ids,
                 "legacy_full_access": legacy_full_access,
                 "delegation_depth": delegation_depth,
                 "created_by_key_id": created_by_key_id}
@@ -15682,7 +15702,9 @@ def _require_legacy_login_credential(org: dict) -> None:
     if (org.get("delegation_depth") == 0
             or not org.get("legacy_full_access")
             or org.get("graph_id") is not None
-            or bool(org.get("scopes"))):
+            or bool(org.get("scopes"))
+            or org.get("read_scope_mode", "legacy") != "legacy"
+            or bool(org.get("read_graph_ids") or [])):
         message = (
             "Minted keys cannot be used to sign in."
             if org.get("delegation_depth") == 0
@@ -15715,7 +15737,8 @@ def _assert_graph_owned(org: dict, graph_id: str,
             rows = get_control_plane().query(
                 "graphs", select=["id", "namespace"],
                 filters=[("id", "eq", graph_id),
-                         ("org_id", "eq", org["org_id"])])
+                         ("org_id", "eq", org["org_id"]),
+                         ("status", "eq", "active")])
             if not rows:
                 raise HTTPException(
                     status_code=404,
@@ -15734,6 +15757,7 @@ def _assert_graph_owned(org: dict, graph_id: str,
         # carry the resolved namespace (fail-closed on any drift).
         rows = _make_sdk(namespace="registry")._get_registry().query(
             "MATCH (g:Graph {id:$gid, org_id:$tid}) "
+            "WHERE coalesce(g.status, 'active') = 'active' "
             "RETURN g.namespace",
             params={"gid": graph_id, "tid": org["org_id"]},
         ).result_set
@@ -28101,7 +28125,8 @@ def _rotatable_key_row(org_id: str, key_id: str) -> dict | None:
     rows = sdk._get_registry().query(
         "MATCH (k:APIKey {id: $id}) RETURN k.org_id, k.name, k.graph_id, "
         "k.scopes, k.delegation_depth, k.created_by_key_id, k.created_via, "
-        "k.expires_at, k.revoked_at, k.created_by",
+        "k.expires_at, k.revoked_at, k.created_by, k.read_scope_mode, "
+        "k.read_graph_ids",
         params={"id": key_id},
     ).result_set
     if not rows:
@@ -28112,6 +28137,8 @@ def _rotatable_key_row(org_id: str, key_id: str) -> dict | None:
         "created_by_key_id": rows[0][5], "created_via": rows[0][6],
         "expires_at": rows[0][7], "revoked_at": rows[0][8],
         "created_by": rows[0][9],
+        "read_scope_mode": rows[0][10] or "legacy",
+        "read_graph_ids": rows[0][11] or [],
     }
 
 
@@ -28977,6 +29004,8 @@ async def list_api_keys(graph_id: str | None = None,
                     "scopes": row.get("scopes") or [],
                     "delegation_depth": row.get("delegation_depth"),
                     "created_by_key_id": row.get("created_by_key_id"),
+                    "read_scope_mode": row.get("read_scope_mode") or "legacy",
+                    "read_graph_ids": row.get("read_graph_ids") or [],
                     # #2380 (P2): the minting USER (created_by, additive)
                     # rides the rows so owners can identify + revoke legacy
                     # member-minted owner-class keys. created_by_key_id
@@ -29000,7 +29029,7 @@ async def list_api_keys(graph_id: str | None = None,
                     "RETURN k.id, k.key_prefix, k.created_at, k.last_used_at, "
                     "k.revoked_at, k.name, k.created_via, k.expires_at, "
                     "k.graph_id, k.scopes, k.delegation_depth, k.created_by_key_id, "
-                    "k.created_by "
+                    "k.created_by, k.read_scope_mode, k.read_graph_ids "
                     "ORDER BY k.created_at DESC",
                     params={"tid": org["org_id"], "gid": graph_id},
                 ))
@@ -29011,7 +29040,7 @@ async def list_api_keys(graph_id: str | None = None,
                     "RETURN k.id, k.key_prefix, k.created_at, k.last_used_at, k.revoked_at, "
                     "k.name, k.created_via, k.expires_at, "
                     "k.graph_id, k.scopes, k.delegation_depth, k.created_by_key_id, "
-                    "k.created_by "
+                    "k.created_by, k.read_scope_mode, k.read_graph_ids "
                     "ORDER BY k.created_at DESC",
                     params={"tid": org["org_id"]},
                 ))
@@ -29047,6 +29076,8 @@ async def list_api_keys(graph_id: str | None = None,
                 # minted before created_by existed lack the prop → JSON
                 # null, no error.
                 "created_by": row[12],
+                "read_scope_mode": row[13] or "legacy",
+                "read_graph_ids": row[14] or [],
             }
             for row in keys.result_set
         ]
