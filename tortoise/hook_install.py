@@ -66,6 +66,7 @@ import hashlib
 import json
 import math
 import os
+import posixpath
 import re
 import shlex
 import shutil
@@ -6239,13 +6240,20 @@ def _decode_ansi_c(text: str) -> str:
                             continue
                     elif esc in "uU":
                         width = 4 if esc == "u" else 8
-                        hex_digits = text[j + 2:j + 2 + width]
-                        if len(hex_digits) == width and all(c in "0123456789abcdefABCDEF" for c in hex_digits):
+                        hex_digits = ""
+                        k = j + 2
+                        while (
+                            k < n and len(hex_digits) < width
+                            and text[k] in "0123456789abcdefABCDEF"
+                        ):
+                            hex_digits += text[k]
+                            k += 1
+                        if hex_digits:
                             try:
                                 decoded.append(chr(int(hex_digits, 16)))
                             except (ValueError, OverflowError):
                                 decoded.append("\\" + esc)
-                            j += 2 + width
+                            j = k
                             continue
                     elif esc in "01234567":
                         oct_digits = text[j + 1:j + 4]
@@ -6514,43 +6522,28 @@ def _has_dynamic_shell_script_ref(
         decoded_all = _decode_ansi_c_all(text)
         if decoded_all != text and _ansic_has_script_evidence(decoded_all):
             return True
-    # An unknown-root path (``$CLAUDE_PROJECT_DIR/.cursor/hooks/<script>`` or
-    # ``${PWD:-…}/.cursor/hooks/<script>``) can resolve to our hooks dir when
-    # the unknown root is $HOME; only the exact home-relative hooks layout
-    # counts (`$CLAUDE_PROJECT_DIR/hooks/<script>`` stays foreign).
-    _sent_roots: list[str] = []
-    for _home in effective_homes:
-        if not _home:
-            continue
-        _home_norm = _normalize_dot_segments(_home).rstrip("/")
-        for _tp in target_parents:
-            _tp_norm = _normalize_dot_segments(_tp)
-            if _tp_norm.startswith(_home_norm + "/"):
-                _rel = _tp_norm[len(_home_norm) + 1:]
-                if _rel and _rel not in _sent_roots:
-                    _sent_roots.append(_rel)
-    if _sent_roots:
-        for cmd in expanded_cmds:
-            for frag in (cmd, *_shell_split_fragments(cmd)):
-                if "/" not in frag:
-                    continue
-                _parent = frag.rsplit("/", 1)[0]
-                _parent_norm = _normalize_dot_segments(_parent)
-                if not _parent_norm.startswith("__GROK_RUNTIME_SET__"):
-                    continue
-                _tail = _parent_norm[len("__GROK_RUNTIME_SET__"):].lstrip("/")
-                if not _tail:
-                    continue
-                if not any(
-                    _tail == _rel or _tail.endswith("/" + _rel)
-                    for _rel in _sent_roots
-                ):
-                    continue
-                if _fragment_leaf_can_match_spec(
-                    frag, spec.name,
-                    fs_case_insensitive=fs_case_insensitive,
-                ):
-                    return True
+    # An unknown-root path (``$CLAUDE_PROJECT_DIR/…/<script>`` or
+    # ``${PWD:-…}/…/<script>``) can resolve to our hooks dir when the unknown
+    # root is $HOME. Fail closed for any such fragment whose leaf can name our
+    # script, except the pinned workspace-relative ``…/hooks/<script>`` form.
+    for cmd in expanded_cmds:
+        for frag in (cmd, *_shell_split_fragments(cmd)):
+            if "/" not in frag:
+                continue
+            _parent, _leaf = frag.rsplit("/", 1)
+            _parent_norm = _normalize_dot_segments(_parent)
+            if not _parent_norm.startswith("__GROK_RUNTIME_SET__"):
+                continue
+            if not _fragment_leaf_can_match_spec(
+                frag, spec.name,
+                fs_case_insensitive=fs_case_insensitive,
+            ):
+                continue
+            _tail = _parent_norm[len("__GROK_RUNTIME_SET__"):].strip("/")
+            _tail_norm = posixpath.normpath(_tail) if _tail else ""
+            if _tail_norm == "hooks":
+                continue
+            return True
     if not mentions_hooks_dir and not mentions_script_leaf and needle not in hay:
         has_wrapper = any(_SHELL_EXEC_WRAPPER_RE.search(t) for t in trigger_texts)
         has_cd_eval = any(_SHELL_CD_EVAL_RE.search(t) for t in trigger_texts)

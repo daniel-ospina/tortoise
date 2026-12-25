@@ -5970,6 +5970,13 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         ("ansic-piped-to-shell",
          "printf '%s\\n' \"$'/tmp/h/.cursor/hooks/tortoise-session-en\\x64.sh'\" | bash",
          None),
+        ("ansic-short-u",
+         "$'/tmp/h/.cursor/hooks/tortoise-session-en\\u64.sh'", None),
+        ("workspace-root-dotdot",
+         "exec \"$CLAUDE_PROJECT_DIR/.cursor/hooks/../hooks/"
+         "tortoise-session-end.sh\"", None),
+        ("pwd-bare-script",
+         "exec $PWD/tortoise-session-end.sh", None),
         ("ifs-hidden-pushd",
          "pushd${IFS}$HOME/.cursor; ./hooks/tortoise-session-end.sh", None),
         ("brace-expanded-cd",
