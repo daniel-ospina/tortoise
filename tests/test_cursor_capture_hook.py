@@ -5889,6 +5889,9 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         ("quoted-glob-modifier", '${HOOK%%"*"}', lambda end: {"HOOK": end + "*"}),
         ("glob-replace-all-modifier", '${HOOK//*/{end}}', lambda end: {"HOOK": "anything"}),
         ("anchor-empty-prefix-modifier", '${HOOK/#//}', lambda end: {"HOOK": end.lstrip("/")}),
+        ("parent-glob-rel-script", "{home}/.cursor/hook?/tortoise-session-end.sh", None),
+        ("parent-brace-rel-script",
+         "{home}/.cursor/{hooks,other}/tortoise-session-end.sh", None),
         ("eval-script", 'eval "{end}"', None),
         ("cd-rel-script", "cd {hooks}; ./tortoise-session-end.sh", None),
         ("subshell-cd", "(cd {hooks} && ./tortoise-session-end.sh)", None),
@@ -5947,7 +5950,11 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         cursor_before = (r_sh / "hooks.json").read_text(encoding="utf-8")
         handler: dict = {
             "type": "command",
-            "command": cmd.replace("{hooks}", str(r_sh / "hooks")).replace("{end}", end_sh),
+            "command": (
+                cmd.replace("{hooks}", str(r_sh / "hooks"))
+                .replace("{end}", end_sh)
+                .replace("{home}", str(h_sh))
+            ),
         }
         if handler_env is not None:
             handler["env"] = handler_env(end_sh)

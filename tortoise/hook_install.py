@@ -4910,6 +4910,8 @@ def _has_dynamic_shell_script_ref(
             # be assembled or glob/brace-expanded at runtime (`tortoise-$S.sh`,
             # `tortoise-session-en?.sh`, `*.sh`), so the full stem need not
             # appear literally.
+            if any(ch in frag for ch in "*?[]{}") and needle in frag_cmp:
+                return True
             if any(ch in frag for ch in "$*?[]{}") and any(
                 p in frag_cmp for p in parents
             ):
