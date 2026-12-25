@@ -432,8 +432,10 @@ def test_lookup_entity_ids_by_name_in_record_targets_single_table():
     scoped_orgs.clear()
     sdk._lookup_entity_ids_by_name_in_record("Subject", "Alice")
     assert scoped_orgs == ["org-1"]
-    assert len(executed) == 1
-    sub_sql, _ = executed[0]
-    assert "FROM public.subject" in sub_sql
+    sub_selects = [(s, p) for s, p in executed if s.startswith("SELECT ")]
+    assert len(sub_selects) == 1
+    sub_sql, sub_params = sub_selects[0]
+    assert "FROM public.record_subject_ids_by_name(" in sub_sql
     assert "public.object" not in sub_sql
     assert "UNION ALL" not in sub_sql
+    assert "org-1" not in sub_params

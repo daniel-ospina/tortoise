@@ -548,6 +548,12 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # restarts and re-accumulating graph vectors (#16052). Listed here so the
     # wheel, backup/schema checks, and `test_9231` stay closed.
     "20261224010000_record_vector_coverage.sql",
+    # #17300 — B-tree canonical_name index on `public.object`, partial
+    # expression index on `public.subject (props->>'canonical_name')`, and
+    # hardened SECURITY DEFINER `record_subject_ids_by_name` RPC so pre-write
+    # entity name lookups stop Seq Scanning under RLS (`NOBYPASSRLS`).
+    # Contributes no COLUMN or table; listed for registry closure.
+    "20261224030000_record_entity_name_lookup_indexes.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).

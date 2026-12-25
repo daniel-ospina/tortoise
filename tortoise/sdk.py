@@ -17227,6 +17227,82 @@ def _serialized_reading_event_write(fn):
     return _locked
 
 
+_SUBJECT_NAME_RPC_NAME = "record_subject_ids_by_name"
+_SUBJECT_NAME_RPC_SQL = (
+    "SELECT node_key, name, props FROM public.record_subject_ids_by_name(%s, %s, %s)"
+)
+_SUBJECT_NAME_RPC_SAVEPOINT = "tortoise_subject_name_rpc"
+
+
+def _is_subject_name_rpc_missing_error(exc: BaseException) -> bool:
+    """True ONLY for outer PostgreSQL UndefinedFunction (42883) on the RPC."""
+    if getattr(exc, "pgcode", None) != "42883":
+        return False
+    missing_name = f"{_SUBJECT_NAME_RPC_NAME}("
+    diag = getattr(exc, "diag", None)
+    if diag is not None:
+        if getattr(diag, "context", None):
+            return False
+        primary = getattr(diag, "message_primary", None) or ""
+        return missing_name in primary and "does not exist" in primary
+    text = str(exc)
+    if "CONTEXT:" in text or "PL/pgSQL function" in text:
+        return False
+    return missing_name in text and "does not exist" in text
+
+
+def _query_subject_rows_by_name(
+    conn: Any,
+    cur: Any,
+    *,
+    graph_id: str,
+    name: str,
+    folded: str,
+    org_id: str,
+) -> list[tuple]:
+    """Query Subject rows via the hardened #17300 RPC with 42883-only fallback."""
+    use_savepoint = conn is not None and not bool(getattr(conn, "autocommit", False))
+    rpc_params = (graph_id, name, folded or None)
+    if use_savepoint:
+        cur.execute(f"SAVEPOINT {_SUBJECT_NAME_RPC_SAVEPOINT}")
+    try:
+        cur.execute(_SUBJECT_NAME_RPC_SQL, rpc_params)
+        rows = cur.fetchall()
+    except Exception as rpc_exc:
+        if not _is_subject_name_rpc_missing_error(rpc_exc):
+            if use_savepoint:
+                with contextlib.suppress(Exception):
+                    cur.execute(f"ROLLBACK TO SAVEPOINT {_SUBJECT_NAME_RPC_SAVEPOINT}")
+                    cur.execute(f"RELEASE SAVEPOINT {_SUBJECT_NAME_RPC_SAVEPOINT}")
+            raise
+        if use_savepoint:
+            cur.execute(f"ROLLBACK TO SAVEPOINT {_SUBJECT_NAME_RPC_SAVEPOINT}")
+            cur.execute(f"RELEASE SAVEPOINT {_SUBJECT_NAME_RPC_SAVEPOINT}")
+        _logger.warning(
+            "%s RPC unavailable (migration 20261224030000 not applied); "
+            "falling back to direct RLS public.subject query",
+            _SUBJECT_NAME_RPC_NAME,
+        )
+        if folded:
+            cur.execute(
+                "SELECT node_key, name, props FROM public.subject "
+                "WHERE org_id = %s AND graph_id = %s "
+                "AND (name = %s OR props->>'canonical_name' = %s)",
+                (org_id, graph_id, name, folded),
+            )
+        else:
+            cur.execute(
+                "SELECT node_key, name, props FROM public.subject "
+                "WHERE org_id = %s AND graph_id = %s "
+                "AND name = %s",
+                (org_id, graph_id, name),
+            )
+        return cur.fetchall()
+    if use_savepoint:
+        cur.execute(f"RELEASE SAVEPOINT {_SUBJECT_NAME_RPC_SAVEPOINT}")
+    return rows
+
+
 class TortoiseSDK:
     """Layer 1 facade for Tortoise epistemic graph interaction.
 
@@ -23336,7 +23412,7 @@ class TortoiseSDK:
         return merged_state
 
     def _lookup_entity_ids_by_name_in_record(self, label: str, name: str) -> list[str]:
-        """Resolve all live ``:Subject`` / ``:Object`` ids matching *name* in the truth store (#16385)."""
+        """Resolve all live ``:Subject`` / ``:Object`` ids matching *name* in the truth store (#16385, #17300)."""
         if label not in ("Subject", "Object") or not isinstance(name, str) or not name.strip():
             return []
         from .entity_resolver import normalize_entity_name
@@ -23346,23 +23422,28 @@ class TortoiseSDK:
         pg_scope = self._pg_record_scope()
         if pg_scope is not None:
             org_id, graph_id = pg_scope
-            with self._scoped_pg_record(org_id) as (_conn, cur):
+            with self._scoped_pg_record(org_id) as (conn, cur):
                 if label == "Subject":
-                    cur.execute(
-                        "SELECT node_key, name, props FROM public.subject "
-                        "WHERE org_id = %s AND graph_id = %s "
-                        "AND (name = %s OR props->>'canonical_name' = %s)",
-                        (org_id, graph_id, name, folded),
+                    rows = _query_subject_rows_by_name(
+                        conn, cur, graph_id=graph_id, name=name, folded=folded,
+                        org_id=org_id,
                     )
                 else:
-                    cur.execute(
-                        "SELECT node_key, name, props FROM public.object "
-                        "WHERE org_id = %s AND graph_id = %s "
-                        "AND (name = %s OR canonical_name = %s "
-                        "OR props->>'canonical_name' = %s)",
-                        (org_id, graph_id, name, folded, folded),
-                    )
-                rows = cur.fetchall()
+                    if folded:
+                        cur.execute(
+                            "SELECT node_key, name, props FROM public.object "
+                            "WHERE org_id = %s AND graph_id = %s "
+                            "AND (name = %s OR canonical_name = %s)",
+                            (org_id, graph_id, name, folded),
+                        )
+                    else:
+                        cur.execute(
+                            "SELECT node_key, name, props FROM public.object "
+                            "WHERE org_id = %s AND graph_id = %s "
+                            "AND name = %s",
+                            (org_id, graph_id, name),
+                        )
+                    rows = cur.fetchall()
             live_ids: list[str] = []
             for nkey, _nm, props_val in rows:
                 props_d = props_val if isinstance(props_val, dict) else {}
