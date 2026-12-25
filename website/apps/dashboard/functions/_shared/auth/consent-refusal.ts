@@ -11,14 +11,15 @@
  * (*"both as raw JSON"*); #10865 covers the `503` store arms and #10865 arm B the `403` refusal, and
  * they are ONE root: **the refusal states of the carriage were never given a user-facing face.**
  *
- * ⛔ "REFUSAL", not "hard failure": `start.ts` still returns JSON from TWO places — the `400`
- * caller error and the terminal `200` flow state — and both reach a browser. A summary that claimed
- * otherwise would be FALSE, and it is the more dangerous kind of false: #10865's owner comment
- * records the terminal `200` as a DIFFERENT CONTRACT, so a reader who believed the absolute would
- * "finish" the job by converting an arm whose retirement is the OWNER'S DECISION (that comment
- * offers it as an option and calls it "an owner-visible API decision, not a review fix" — it does
- * not rule it out, and this comment must not say it does). The two survivors are counted and
- * classified in `tests/test_oauth_consent_bff_routes.py`.
+ * ⛔ "REFUSAL", not "hard failure": the five refusal arms in `start.ts` render this page. The `400
+ * invalid_request` caller error and the terminal `200` flow state are a DIFFERENT CONTRACT (a
+ * caller error and a decided outcome, not refusals), and under #10865's owner decision (Option A)
+ * they are CONTENT-NEGOTIATED: when the request's `Accept` prefers `text/html`, `start.ts` answers
+ * with `consentNegotiatedPage(...)` from this module (the same safe page shell, status preserved,
+ * reason in `x-consent-refusal`); otherwise it preserves the exact JSON body and status for API
+ * callers byte-for-byte. Those two `json(...)` returns therefore still exist, conditionally, and
+ * must not be removed unconditionally. They are counted and classified in
+ * `tests/test_oauth_consent_bff_routes.py`.
  *
  * WHAT THIS PAGE DELIBERATELY DOES
  * --------------------------------
@@ -131,13 +132,158 @@ const FLOW_NOT_YOURS: Copy = {
     "it leads back to the same place.",
 };
 
+const INVALID_REQUEST: Copy = {
+  title: "Connection not completed — start again",
+  heading: "This approval link is incomplete",
+  what:
+    "The link that opened this page is missing something the connection needs, so nothing was " +
+    "approved, and no access was granted.",
+  next:
+    "Go back to your MCP client and start the connection again — that opens a fresh attempt with " +
+    "a complete link.",
+};
+
+const TERMINAL: Copy = {
+  title: "Sign-in not completed — start again",
+  heading: "We couldn't confirm your sign-in",
+  what:
+    "The sign-in step did not finish with a signed-in session, so nothing was approved, and no " +
+    "access was granted.",
+  next:
+    "Go back to your MCP client and start the connection again. Reloading this page will not help — " +
+    "it stops in the same place.",
+};
+
+/** The machine reason this page can render. Every value is a compile-time constant. */
+export type ConsentPageReason = ConsentRefusalReason | "invalid_request" | "terminal";
+
+function pageCopy(reason: ConsentPageReason): Copy {
+  if (reason === "flow_not_yours") return FLOW_NOT_YOURS;
+  if (reason === "invalid_request") return INVALID_REQUEST;
+  if (reason === "terminal") return TERMINAL;
+  return STORE_FAULT;
+}
+
 /**
- * The page for one refusal. Status is the CALLER's (never this module's): the route decides what it
- * refuses, this renders it, and a page builder that chose its own status could disagree with the
- * refusal it is describing.
+ * RFC 9110 §12.5.1 content negotiation, one question: does this request PREFER a browser page
+ * (`text/html`) over the JSON representation (`application/json`)? The most specific matching media
+ * range supplies each type's quality value (exact > type partial > full wildcard, media
+ * parameters break ties), and only a STRICTLY higher positive quality for `text/html` selects the
+ * page. Missing `Accept`, a full wildcard, a tie, and `application/json` all keep the existing JSON
+ * response for API callers.
  */
-export function consentRefusalPage(reason: ConsentRefusalReason, status: number): Response {
-  const copy = reason === "flow_not_yours" ? FLOW_NOT_YOURS : STORE_FAULT;
+interface MediaRange {
+  type: string;
+  subtype: string;
+  q: number;
+  params: number;
+}
+
+function splitHeader(value: string, delimiter: string): string[] {
+  const parts: string[] = [];
+  let current = "";
+  let quoted = false;
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if (quoted) {
+      current += ch;
+      if (ch === "\\" && i + 1 < value.length) {
+        current += value[++i];
+      } else if (ch === '"') {
+        quoted = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      quoted = true;
+      current += ch;
+    } else if (ch === delimiter) {
+      parts.push(current);
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  parts.push(current);
+  return parts;
+}
+
+const TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+const QVALUE = /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/;
+
+function parseMediaRange(raw: string): MediaRange | null {
+  const parts = splitHeader(raw, ";");
+  const media = (parts.shift() ?? "").trim();
+  const slash = media.indexOf("/");
+  if (slash <= 0 || slash !== media.lastIndexOf("/")) return null;
+  const type = media.slice(0, slash).trim().toLowerCase();
+  const subtype = media.slice(slash + 1).trim().toLowerCase();
+  if (!TOKEN.test(type) || !TOKEN.test(subtype)) return null;
+  if (type === "*" && subtype !== "*") return null;
+  let q = 1;
+  let params = 0;
+  for (const part of parts) {
+    const eq = part.indexOf("=");
+    if (eq <= 0) continue;
+    const name = part.slice(0, eq).trim().toLowerCase();
+    const value = part.slice(eq + 1).trim();
+    if (name === "q") {
+      if (!QVALUE.test(value)) return null;
+      q = Number(value);
+    } else {
+      params++;
+    }
+  }
+  return { type, subtype, q, params };
+}
+
+function qualityFor(ranges: MediaRange[], type: string, subtype: string): number {
+  let best: MediaRange | null = null;
+  let bestTypeExact = -1;
+  let bestSubtypeExact = -1;
+  let bestParams = -1;
+  for (const range of ranges) {
+    if (range.type !== "*" && range.type !== type) continue;
+    if (range.subtype !== "*" && range.subtype !== subtype) continue;
+    const typeExact = range.type === "*" ? 0 : 1;
+    const subtypeExact = range.subtype === "*" ? 0 : 1;
+    const better =
+      best === null ||
+      typeExact > bestTypeExact ||
+      (typeExact === bestTypeExact && subtypeExact > bestSubtypeExact) ||
+      (typeExact === bestTypeExact && subtypeExact === bestSubtypeExact &&
+        range.params > bestParams) ||
+      (typeExact === bestTypeExact && subtypeExact === bestSubtypeExact &&
+        range.params === bestParams && range.q > best.q);
+    if (better) {
+      best = range;
+      bestTypeExact = typeExact;
+      bestSubtypeExact = subtypeExact;
+      bestParams = range.params;
+    }
+  }
+  return best ? best.q : 0;
+}
+
+/** True only when the request's `Accept` strictly prefers `text/html` over `application/json`. */
+export function acceptPrefersPage(request: Request): boolean {
+  const accept = request.headers.get("Accept");
+  if (accept === null) return false;
+  const ranges = splitHeader(accept, ",")
+    .map(parseMediaRange)
+    .filter((range): range is MediaRange => range !== null);
+  const pageQ = qualityFor(ranges, "text", "html");
+  const dataQ = qualityFor(ranges, "application", "json");
+  return pageQ > dataQ && pageQ > 0;
+}
+
+/**
+ * One page builder for both refusal and negotiated faces. Status is the CALLER's (never this
+ * module's): the route decides what it answers, this renders it, and a page builder that chose its
+ * own status could disagree with the outcome it is describing.
+ */
+function consentPage(reason: ConsentPageReason, status: number): Response {
+  const copy = pageCopy(reason);
   // No template interpolation anywhere: every value is a constant from the table above.
   const html =
     "<!DOCTYPE html>\n" +
@@ -164,7 +310,7 @@ export function consentRefusalPage(reason: ConsentRefusalReason, status: number)
     "</main>\n</body>\n</html>\n";
   const headers = new Headers({
     "Content-Type": "text/html; charset=utf-8",
-    // The route's own no-store discipline: a refusal is never cacheable, and this one describes a
+    // The route's own no-store discipline: this page is never cacheable, and it describes a
     // request whose URL carried a per-attempt key.
     "Cache-Control": "no-store, no-cache, must-revalidate, private",
     // The machine-readable half. The token is the SAME reason the JSON body used to carry, so a
@@ -178,4 +324,17 @@ export function consentRefusalPage(reason: ConsentRefusalReason, status: number)
     "Content-Security-Policy": CONSENT_REFUSAL_CSP,
   });
   return new Response(html, { status, headers });
+}
+
+/** A refusal page: status preserved, machine reason in `x-consent-refusal`. */
+export function consentRefusalPage(reason: ConsentRefusalReason, status: number): Response {
+  return consentPage(reason, status);
+}
+
+/** The negotiated page for the two non-refusal arms (`400 invalid_request`, terminal `200`). */
+export function consentNegotiatedPage(
+  reason: "invalid_request" | "terminal",
+  status: number,
+): Response {
+  return consentPage(reason, status);
 }

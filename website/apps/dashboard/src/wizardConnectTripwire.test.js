@@ -1963,8 +1963,8 @@ test('#3218: the prompt-card labels describe the prompt, never a rival step numb
   // the duplicate `role="region"` name this discriminator exists to prevent.
   assert.match(owner, /label=\{WIZARD_CAPTIONS\.workflowsLabel\} region=\{displayName\}/,
     'the Claude Web/Desktop block-3 card names the workflows prompt AND carries the per-group region')
-  assert.equal((owner.match(/label=\{WIZARD_CAPTIONS\.workflowsLabel\} region=\{displayName\}/g) || []).length, 2,
-    'BOTH branches that render the workflows card (keyless Claude and ChatGPT) carry the region — '
+  assert.equal((owner.match(/label=\{WIZARD_CAPTIONS\.workflowsLabel\} region=\{displayName\}/g) || []).length, 3,
+    'ALL THREE branches that render the workflows card (keyless Claude, ChatGPT, and Grok Bot) carry the region — '
     + 'one is not enough, and the card is the one a two-Claude-leaves tick renders twice')
   assert.match(owner, /label=\{WIZARD_CAPTIONS\.localSetupLabel\} region=\{displayName\}/,
     'the optional local-capture card carries the per-group region too')

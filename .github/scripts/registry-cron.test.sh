@@ -420,6 +420,20 @@ case "$op" in
     [ "${STUB_412:-0}" = "1" ] && exit 1 || exit 0 ;;
   head-object)  [ "${STUB_HEAD_EXISTS:-${STUB_412:-0}}" = "1" ] && exit 0 || exit 1 ;;
   get-object)
+    # Mirror the real CLI: the BODY goes to the outfile argument (the last arg),
+    # while the CLI's response-metadata JSON is printed on stdout. A caller that
+    # writes the body to /dev/stdout gets body + metadata concatenated on stdout
+    # — the #17259 defect this stub previously hid by printing only the body.
+    emit_get_body() { # <body>
+      local body="$1" out_pos
+      out_pos="${args[$((${#args[@]}-1))]}"
+      if [ "$out_pos" = "/dev/stdout" ]; then
+        printf '%s' "$body"
+      else
+        printf '%s' "$body" > "$out_pos"
+      fi
+      printf '%s' '{"ContentLength":0,"ContentType":"application/json","Metadata":{}}'
+    }
     # #11154: the durable ride-along skip state has its own knob so a case can
     # seed BOTH an incident sentinel (STUB_GET_BODY) and the skip counter, and
     # model an absent object as NoSuchKey (exit 254) or an unreadable one.
@@ -429,7 +443,7 @@ case "$op" in
         exit 1
       fi
       if [ "${STUB_RIDE_ALONG_STATE+x}" = "x" ]; then
-        printf '%s' "$STUB_RIDE_ALONG_STATE"
+        emit_get_body "$STUB_RIDE_ALONG_STATE"
         exit 0
       fi
       echo "An error occurred (NoSuchKey) when calling the GetObject operation: The specified key does not exist." >&2
@@ -448,7 +462,7 @@ case "$op" in
     # #3402: a DIFFERENT body for the legacy alias spelling, so a case can hold
     # one incident's object on each of the two spellings (the cross-talk shape).
     if [ -n "${STUB_GET_BODY_ALIAS:-}" ] && ! grep -q '/_\.json' <<<"${args[*]}"; then
-      printf '%s' "$STUB_GET_BODY_ALIAS"
+      emit_get_body "$STUB_GET_BODY_ALIAS"
       exit 0
     fi
     if [ "${STUB_GET_ONLY_CANONICAL:-0}" = "1" ] && ! grep -q '/_\.json' <<<"${args[*]}"; then
@@ -464,7 +478,7 @@ case "$op" in
       fi
       exit 254
     fi
-    printf '%s' "${STUB_GET_BODY:-}" ;;
+    emit_get_body "${STUB_GET_BODY:-}" ;;
   delete-object) exit 0 ;;
   *) exit 0 ;;
 esac
@@ -618,6 +632,13 @@ case "$url" in
     # empty body models the empty_response shape. Without this the driver's
     # driver_timeout / empty_response arms are unreachable and any assertion
     # about them is vacuous (#5028).
+    call_file="${STUB_LOG}.sweep_calls"
+    call_n=0
+    if [ -f "$call_file" ]; then call_n="$(wc -l < "$call_file" | tr -d ' ')"; fi
+    printf 'call\n' >> "$call_file"
+    if [ "${STUB_SWEEP_FAIL_FIRST:-0}" = "1" ] && [ "$call_n" = "0" ]; then
+      printf ''; exit "${STUB_SWEEP_FAIL_FIRST_RC:-0}"
+    fi
     if [ -n "${STUB_SWEEP_RC:-}" ]; then printf ''; exit "$STUB_SWEEP_RC"; fi
     sbody="${STUB_SWEEP_BODY:-$DEFAULT_SWEEP}"; emit "$sbody" ;;
   *"/v1/internal/backups/purge"*)
@@ -637,7 +658,13 @@ esac
 exit 0
 CURL_EOF
 
-chmod +x "$BIN/aws" "$BIN/date" "$BIN/curl"
+# Sweep retry backoff sleeps only in production; the test harness is synchronous.
+cat > "$BIN/sleep" <<'SLEEP_EOF'
+#!/usr/bin/env bash
+exit 0
+SLEEP_EOF
+
+chmod +x "$BIN/aws" "$BIN/date" "$BIN/curl" "$BIN/sleep"
 # The REAL PATH, captured before the stub dir is prepended: case 118 has to run
 # the driver on a PATH where `aws` genuinely does not exist.
 BASE_PATH="$PATH"
@@ -664,10 +691,13 @@ export GITHUB_TOKEN="test-token"
 export BACKUP_STALE_THRESHOLD_MIN="90"
 export BACKUP_DRIVER_DOWN_THRESHOLD_MIN="240"
 unset TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID || true
+export SWEEP_RETRY_DELAY_S=0
 
 reset_case() {
   : > "$LOG"
-  unset STUB_STATUS_BODY STUB_SWEEP_BODY STUB_SWEEP_RC STUB_PURGE_BODY STUB_PURGE_CODE \
+  rm -f "${LOG}.sweep_calls"
+  unset STUB_STATUS_BODY STUB_SWEEP_BODY STUB_SWEEP_RC STUB_SWEEP_FAIL_FIRST STUB_SWEEP_FAIL_FIRST_RC \
+        STUB_PURGE_BODY STUB_PURGE_CODE \
         STUB_PURGE_RC STUB_RECONCILE_CODE STUB_RECONCILE_RC STUB_412 STUB_APP_DOWN STUB_R2_DOWN STUB_GET_BODY \
         SIMULATE_APP_DOWN STUB_GH_LIST_FAIL STUB_GH_LIST_BODY \
         STUB_NO_IFNONEMATCH STUB_HEAD_EXISTS STUB_PUT_FAIL STUB_PUT_412_SUBSTRING \
@@ -6502,6 +6532,141 @@ set -e
 assert_eq "$NOAWSSUCCESSRC" 1 "160. a CLI-less both-leg success stays RED"
 assert_contains "$NOAWSSUCCESSOUT" "skip counter NOT reset and RIDE_ALONG_UNVERIFIED left unchanged" "160. the CLI-missing arm defers the close instead of resolving"
 assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/91" "160. it never resolves RIDE_ALONG_UNVERIFIED with the aws CLI missing"
+
+# ── 161. #17259: a transient no-report sweep is retried within the budget ───
+# A deploy restart cancels the in-flight POST and answers empty/plain-500.
+# The retry must complete the sweep, run the ride-alongs, and file NOTHING.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 1 "$TS_STALE")"
+export STUB_SWEEP_FAIL_FIRST=1
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+export STUB_RIDE_ALONG_STATE='{"version":1,"consecutive_skips":1,"first_skipped_at":"2026-12-20T00:00:00Z","last_skipped_at":"2026-12-20T01:00:00Z","last_skip_status":"already_running","last_confirmed_at":null,"last_confirmed_purge_at":null,"last_confirmed_reconcile_at":null}'
+run_driver
+assert_eq "$RC" 0 "161. a transient sweep failure recovered by retry is GREEN"
+assert_contains "$OUT" "sweep attempt 1/4 returned no readable report" "161. the retry is auditable"
+assert_contains "$OUT" "sweep status: backed_up" "161. the successful retry report is read"
+assert_not_contains "$(cat "$LOG")" "SWEEP_NO_COVERAGE" "161. no SWEEP_NO_COVERAGE incident is fabricated"
+assert_contains "$OUT" "purge ride-along OK" "161. the retried sweep reaches the purge ride-along"
+assert_contains "$OUT" "reconcile ride-along OK" "161. the retried sweep reaches the reconcile ride-along"
+assert_contains "$OUT" "ride-along confirmed" "161. the skip state is readable/writable on success"
+assert_eq "$(wc -l < "${LOG}.sweep_calls" | tr -d ' ')" 2 "161. exactly two sweep attempts were made"
+
+# ── 162. #17259: a persistent no-report still fails CLOSED after retries ────
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 1 "$TS_RECENT")"
+export STUB_SWEEP_BODY='Internal Server Error'
+run_driver
+assert_eq "$RC" 1 "162. a persistent 500 still reds the run"
+assert_filed "$(cat "$LOG")" SWEEP_NO_COVERAGE "162. a persistent no-report still files SWEEP_NO_COVERAGE"
+assert_contains "$OUT" "sweep attempt 3/4 returned no readable report" "162. retries are bounded"
+assert_contains "$OUT" "sweep returned no readable report" "162. the final verdict names the unreadable report"
+assert_eq "$(wc -l < "${LOG}.sweep_calls" | tr -d ' ')" 4 "162. the attempt ceiling is respected"
+
+# ── 163. #17259: get-object metadata on stdout is not read as state body ────
+# The stub mirrors the real CLI (body to outfile, metadata JSON on stdout);
+# a valid state must read cleanly and increment, never report CORRUPT.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 1 "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"already_running"}'
+export STUB_RIDE_ALONG_STATE='{"version":1,"consecutive_skips":1,"first_skipped_at":"2026-12-20T00:00:00Z","last_skipped_at":"2026-12-20T01:00:00Z","last_skip_status":"already_running","last_confirmed_at":null,"last_confirmed_purge_at":null,"last_confirmed_reconcile_at":null}'
+run_driver
+assert_eq "$RC" 0 "163. a valid skip-state reads cleanly despite CLI stdout metadata"
+assert_not_contains "$OUT" "UNREADABLE/CORRUPT" "163. the state is not misreported as corrupt"
+assert_contains "$OUT" "consecutive skipped runs: 2" "163. the counter increments from the read state"
+assert_match "$(cat "$LOG")" 'AWS put-object body=.*"consecutive_skips":2' "163. the incremented counter is persisted"
+
+# ── 164. #17259 review: retry does not hide/convert fail-closed shapes ─────
+# rc=28 (our own ceiling) is terminal: never retried.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 1 "$TS_RECENT")"
+export STUB_SWEEP_RC=28
+run_driver
+assert_eq "$(wc -l < "${LOG}.sweep_calls" | tr -d ' ')" 1 "164. rc=28 is never retried"
+assert_not_contains "$OUT" "retrying in" "164. no retry was attempted for rc=28"
+assert_contains "$OUT" "sweep status: driver_timeout" "164. rc=28 keeps its driver_timeout shape"
+
+# A readable app report is terminal (even status=error): never retried.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 1 "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"error"}'
+run_driver
+assert_eq "$(wc -l < "${LOG}.sweep_calls" | tr -d ' ')" 1 "164. a readable error report is never retried"
+assert_not_contains "$OUT" "retrying in" "164. no retry was attempted for a readable report"
+assert_filed "$(cat "$LOG")" SWEEP_NO_COVERAGE "164. a readable error still files SWEEP_NO_COVERAGE"
+
+# A retry that ends in rc=28 preserves the earlier transport failure rather
+# than letting driver_timeout soften the classification.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 1 "$TS_RECENT")"
+export STUB_SWEEP_FAIL_FIRST=1
+export STUB_SWEEP_FAIL_FIRST_RC=56
+export STUB_SWEEP_RC=28
+run_driver
+assert_eq "$RC" 1 "164. transport failure then retry-timeout stays RED"
+assert_eq "$(wc -l < "${LOG}.sweep_calls" | tr -d ' ')" 2 "164. one retry ran before the budget timeout"
+assert_contains "$OUT" "preserving the earlier no-readable-report failure" "164. the earlier failure is preserved"
+assert_contains "$OUT" "sweep status: transport_error" "164. the final shape is the earlier transport_error, not driver_timeout"
+assert_not_contains "$OUT" "sweep status: driver_timeout" "164. retry timeout does not downgrade the shape"
+assert_filed "$(cat "$LOG")" SWEEP_NO_COVERAGE "164. the preserved failure still files SWEEP_NO_COVERAGE"
+
+# Malformed/overflowing retry knobs fall back safely (no bash test overflow).
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 1 "$TS_RECENT")"
+export STUB_SWEEP_BODY='Internal Server Error'
+export SWEEP_MAX_ATTEMPTS=99999999999999999999
+export SWEEP_RETRY_DELAY_S=99999999999999999999
+export SWEEP_RETRY_MIN_REMAINING_S=bogus
+run_driver
+assert_eq "$RC" 1 "164. malformed retry knobs still fail closed"
+assert_eq "$(wc -l < "${LOG}.sweep_calls" | tr -d ' ')" 4 "164. an overflowing attempts knob falls back to 4"
+assert_contains "$OUT" "retrying in 15s" "164. an overflowing delay knob falls back to 15s"
+assert_filed "$(cat "$LOG")" SWEEP_NO_COVERAGE "164. malformed retry knobs still file SWEEP_NO_COVERAGE"
+unset SWEEP_MAX_ATTEMPTS SWEEP_RETRY_DELAY_S SWEEP_RETRY_MIN_REMAINING_S
+
+# A transport failure followed by soft empty responses must not downgrade to
+# empty_response (which can be green on a fresh completion stamp).
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 1 "$TS_RECENT")"
+export STUB_SWEEP_FAIL_FIRST=1
+export STUB_SWEEP_FAIL_FIRST_RC=56
+export STUB_SWEEP_BODY='   '
+run_driver
+assert_eq "$RC" 1 "164. transport then empty responses stays RED"
+assert_eq "$(wc -l < "${LOG}.sweep_calls" | tr -d ' ')" 4 "164. all retry attempts ran"
+assert_contains "$OUT" "preserving the earlier no-readable-report failure" "164. the more severe earlier failure is preserved"
+assert_contains "$OUT" "sweep status: transport_error" "164. transport_error is not masked by empty_response"
+assert_not_contains "$OUT" "sweep status: empty_response" "164. soft shape does not replace transport_error"
+assert_filed "$(cat "$LOG")" SWEEP_NO_COVERAGE "164. the preserved transport failure files SWEEP_NO_COVERAGE"
+
+# Leading-zero budget values are normalized before arithmetic (bash octal trap).
+# 0900 is not valid octal, so an unstripped value aborts the driver.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 1 "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+export SWEEP_TIMEOUT_S=0900
+run_driver
+assert_eq "$RC" 0 "165. a leading-zero SWEEP_TIMEOUT_S still runs cleanly"
+assert_contains "$OUT" "sweep status: backed_up" "165. leading-zero budget reaches a normal sweep report"
+assert_not_contains "$OUT" "value too great for base" "165. no octal arithmetic error"
+unset SWEEP_TIMEOUT_S
 
 echo ""
 echo "registry-cron.test.sh: $PASS passed, $FAIL failed"

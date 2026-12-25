@@ -7,6 +7,11 @@ wait-bound breaches and `record_write` tail at production DB latency.
 """
 from __future__ import annotations
 
+import re
+from types import SimpleNamespace
+
+import pytest
+
 from tests.test_record_writer_seam import FakeConnection
 from tortoise import monitoring
 from tortoise import record_projection as rp
@@ -274,3 +279,170 @@ def test_mixed_vectorless_and_embedded_turns_never_exceed_embedded_cap():
     assert [k for s in ws_point_inserts for k in _node_keys(s)] == [
         f"{_SESSION}_t{i}" for i in range(40)
     ]
+
+
+class _QueryCanceled(Exception):
+    def __init__(self, message: str = "canceling statement due to statement timeout"):
+        super().__init__(message)
+        self.pgcode = "57014"
+
+
+class _NonTimeout(Exception):
+    def __init__(self, pgcode: str = "23505"):
+        super().__init__("not a statement timeout")
+        self.pgcode = pgcode
+
+
+class _AbortedTransaction(Exception):
+    pass
+
+
+class _SplittingCursor:
+    def __init__(self, conn: _SplittingConnection) -> None:
+        self._conn = conn
+
+    def __enter__(self) -> _SplittingCursor:
+        return self
+
+    def __exit__(self, *exc_info: object) -> bool:
+        return False
+
+    def fetchone(self):
+        if self._conn.last_sql == rp.TENANT_SCOPE_SQL:
+            return (self._conn.guc, False)
+        if self._conn.last_sql == rp.CURSOR_PRESENCE_SQL:
+            return None
+        return (self._conn.guc,)
+
+    def execute(self, sql: str, params=None) -> None:
+        self._conn.executed.append((sql, params))
+        self._conn.last_sql = sql
+        if sql == rp.TENANT_GUC_SQL:
+            self._conn.guc = params[0] if params else None
+            return
+        if sql.startswith("ROLLBACK TO SAVEPOINT "):
+            self._conn.aborted = False
+            return
+        if sql.startswith(("SAVEPOINT ", "RELEASE SAVEPOINT ")):
+            return
+        if sql.startswith("SELECT set_config("):
+            return
+        if self._conn.aborted:
+            raise _AbortedTransaction("current transaction is aborted")
+        match = re.match(r"^INSERT INTO public\.point \(([^)]*)\)", sql)
+        if match is None:
+            return
+        columns = [c.strip().strip('"') for c in match.group(1).split(",")]
+        width = len(columns)
+        rows = [list(params[i:i + width])
+                for i in range(0, len(params), width)]
+        self._conn.point_attempts.append(len(rows))
+        error = self._conn.fail_point_row_count(len(rows))
+        if error is not None:
+            self._conn.aborted = True
+            raise error
+        key_index = columns.index("node_key")
+        self._conn.point_keys.extend(row[key_index] for row in rows)
+        self._conn.point_max_succeeded = max(
+            self._conn.point_max_succeeded, len(rows))
+
+
+class _SplittingConnection:
+    """Driver-shaped fake that can fail a point batch with a real SQLSTATE."""
+
+    def __init__(self, *, fail_point_row_count) -> None:
+        self.info = SimpleNamespace(transaction_status=0)
+        self.autocommit = False
+        self.fail_point_row_count = fail_point_row_count
+        self.executed: list[tuple[str, object]] = []
+        self.last_sql: str | None = None
+        self.guc = None
+        self.aborted = False
+        self.point_attempts: list[int] = []
+        self.point_keys: list[str] = []
+        self.point_max_succeeded = 0
+
+    def cursor(self) -> _SplittingCursor:
+        return _SplittingCursor(self)
+
+    def close(self) -> None:
+        pass
+
+
+def test_record_writer_adaptive_split_recovers_timed_out_turn_batch(monkeypatch):
+    from tortoise import skos_type_seeder as seeder
+
+    monkeypatch.setattr(
+        seeder, "record_type_schemes_seeded", lambda *a, **kw: True)
+    carrier = _carrier(100)
+    for turn in carrier["turns"]:
+        turn["embedding"] = [0.1, 0.2]
+    conn = _SplittingConnection(
+        fail_point_row_count=(
+            lambda rows: _QueryCanceled() if rows > 8 else None))
+    writer = rw.RecordWriter(
+        dsn="postgresql://u:p@127.0.0.1:5432/db",
+        connect=lambda _dsn: conn,
+    )
+    result = writer.write(
+        [carrier], org_id=_ORG, graph_id=_GRAPH,
+        position=False, statement_timeout_ms=5000,
+    )
+    assert result.applied is True, result
+    assert conn.point_attempts[0] == 15, conn.point_attempts
+    assert conn.point_attempts.count(15) == 1, conn.point_attempts
+    assert conn.point_max_succeeded <= 8, conn.point_attempts
+    assert conn.point_keys == [
+        f"{_SESSION}_t{i}" for i in range(100)
+    ]
+    assert any(
+        sql == f"SAVEPOINT {rp._ADAPTIVE_TURN_SAVEPOINT}"
+        for sql, _ in conn.executed)
+    assert any(
+        sql == f"ROLLBACK TO SAVEPOINT {rp._ADAPTIVE_TURN_SAVEPOINT}"
+        for sql, _ in conn.executed)
+
+
+def test_adaptive_split_bounds_timeouts_and_stays_retryable_for_the_live_door():
+    carrier = _carrier(15)
+    for turn in carrier["turns"]:
+        turn["embedding"] = [0.1, 0.2]
+    conn = _SplittingConnection(
+        fail_point_row_count=lambda rows: _QueryCanceled())
+    with pytest.raises(rp.RecordStatementError) as caught:
+        rp.replay(
+            [carrier], conn, org_id=_ORG, graph_id=_GRAPH,
+            position=False, adaptive_turn_batches=True,
+        )
+    assert len(conn.point_attempts) == (
+        rp._ADAPTIVE_TURN_SPLIT_MAX_TIMEOUTS + 1)
+    assert rw._retryable_cause(caught.value) == "query_cancelled"
+
+
+def test_adaptive_split_is_off_for_backfill_and_never_splits_non_timeouts():
+    carrier = _carrier(15)
+    for turn in carrier["turns"]:
+        turn["embedding"] = [0.1, 0.2]
+
+    default_conn = _SplittingConnection(
+        fail_point_row_count=(
+            lambda rows: _QueryCanceled() if rows > 8 else None))
+    with pytest.raises(rp.RecordStatementError):
+        rp.replay(
+            [carrier], default_conn, org_id=_ORG, graph_id=_GRAPH,
+            position=False,
+        )
+    assert default_conn.point_attempts == [15]
+    assert not any(
+        sql.startswith(("SAVEPOINT", "ROLLBACK TO SAVEPOINT"))
+        for sql, _ in default_conn.executed)
+
+    other_conn = _SplittingConnection(
+        fail_point_row_count=lambda rows: _NonTimeout("23505"))
+    with pytest.raises(rp.RecordStatementError) as other_caught:
+        rp.replay(
+            [carrier], other_conn, org_id=_ORG, graph_id=_GRAPH,
+            position=False, adaptive_turn_batches=True,
+        )
+    assert other_conn.point_attempts == [15]
+    assert rw._retryable_cause(other_caught.value) is None

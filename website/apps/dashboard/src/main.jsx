@@ -4,6 +4,13 @@ import './index.css'
 import { parseMapHash, buildMapHash, savePendingMapHash, resolveInitialMapRoute } from './workspaceRoute.js'
 import { MapView } from './MapView.jsx'
 import { PermissionsPanel, withIssuedKey } from './PermissionsPanel.jsx'
+import { HostedConnectorsPanel } from './HostedConnectorsPanel.jsx'
+import {
+  parseHostedConnectorReturn,
+  peekHostedOAuthTx,
+  stripHostedConnectorHash,
+  stripHostedConnectorParams,
+} from './hostedConnectors.js'
 // #1623: plan display data (build-time import of product/pricing.json).
 // #4336: TIER_LABELS is the display-name map; its parity against
 // product.html's `labels` map is pinned by tests/test_website_static.py.
@@ -672,7 +679,7 @@ function SettingsTab(props) {
     // had (every per-graph affordance lived on the Graphs tab); the home needs
     // it for the graph selector. `packs` bundles the summary read + handlers so
     // the home renders ONE state and the App stays the single owner of it.
-    graphs, packs, permissions,
+    graphs, packs, permissions, hostedConnectors,
   } = props
   const settingsReposCount = displayedReposCount({
     reposLoaded: reposCount != null,
@@ -847,6 +854,7 @@ function SettingsTab(props) {
         <h3 id="settings-memory-heading" tabIndex={-1}>Data sources</h3>
         <p className="dim small">Choose what Tortoise should remember for this Organization. Session recording is allowed by default unless you switch it off here, and machines still opt in separately before sending sessions (<code>{CAPTURE_OPT_IN_LINE}</code>; on Pi, installing the extension is the opt-in).</p>
         <MemorySources {...memorySourcesProps} />
+        {hostedConnectors && <HostedConnectorsPanel key={hostedConnectors.orgId || 'org'} graphs={graphs} {...hostedConnectors} />}
       </section>
 
       {/* ── Home 4: Captured sessions (DE2E-11 home). W6 consumer seam:
@@ -2004,10 +2012,43 @@ function claimIntentInFlight() {
   // dedicated slot means the dialog can never render another surface's remedy,
   // and the tab keeps its existing banner lifecycle untouched.
   const [keyModalCapNotice, setKeyModalCapNotice] = React.useState('')
+  // Hosted connector OAuth return context is captured BEFORE welcomeMode/wizardStep
+  // so reloading from either Settings or Wizard step 3 restores the initiating
+  // surface and organization, and strips the URL fragment immediately on mount.
+  const [hostedConnectorReturn, setHostedConnectorReturn] = React.useState(() => {
+    if (typeof window === 'undefined') return null
+    return parseHostedConnectorReturn(window.location.search, window.location.hash)
+  })
+  const [hostedOAuthReturnCtx] = React.useState(() => {
+    if (typeof window === 'undefined' || !hostedConnectorReturn?.sourceType) return null
+    try {
+      return peekHostedOAuthTx(window.sessionStorage, hostedConnectorReturn.sourceType)
+    } catch {
+      return null
+    }
+  })
+  const hostedOAuthReturnCtxRef = React.useRef(hostedOAuthReturnCtx)
+  const clearHostedConnectorReturn = React.useCallback(() => {
+    setHostedConnectorReturn(null)
+    if (typeof window !== 'undefined' && window.history?.replaceState) {
+      const cleaned = stripHostedConnectorParams(window.location.search)
+      const cleanedHash = stripHostedConnectorHash(window.location.hash)
+      window.history.replaceState({}, '', `${window.location.pathname}${cleaned}${cleanedHash}`)
+    }
+  }, [])
+  React.useEffect(() => {
+    if (!hostedConnectorReturn || typeof window === 'undefined' || !window.history?.replaceState) return
+    const cleaned = stripHostedConnectorParams(window.location.search)
+    const cleanedHash = stripHostedConnectorHash(window.location.hash)
+    if (cleaned !== window.location.search || cleanedHash !== window.location.hash) {
+      window.history.replaceState({}, '', `${window.location.pathname}${cleaned}${cleanedHash}`)
+    }
+  }, [hostedConnectorReturn])
   // #1287: welcome-as-dashboard-subpage — first-time users land on
   // /welcome (key reveal + MCP/SDK chooser); returning users get home.
   const [welcomeMode, setWelcomeMode] = React.useState(
-    () => window.location.pathname === '/welcome'
+    () => hostedOAuthReturnCtx?.surface === 'wizard'
+      || window.location.pathname === '/welcome'
       || window.location.pathname === '/welcome/'
       || window.location.hash === SETUP_HASH
   )
@@ -2055,7 +2096,9 @@ function claimIntentInFlight() {
   // integrations → skills → seed → done). For first-timers it follows the
   // key reveal; for returning empty-graph users it re-opens at step 0
   // (harness); step-0 Back returns to the orientation card.
-  const [wizardStep, setWizardStepRaw] = React.useState(0)
+  const [wizardStep, setWizardStepRaw] = React.useState(
+    () => (hostedOAuthReturnCtx?.surface === 'wizard' ? 3 : 0),
+  )
   const [wizardDecideOption, setWizardDecideOption] = React.useState('product')
   const setWizardStep = React.useCallback((n) => { setWizardStepRaw(n); setWizardCopied((c) => (c === 'harness' ? '' : c)); setCopiedStep('') }, [])
   // #14907: NO harness is pre-selected. This used to start as 'claude' (and
@@ -3078,6 +3121,9 @@ function claimIntentInFlight() {
 
   const [initialMapRoute] = React.useState(() => resolveInitialMapRoute(initialHash))
   const initialTab = (() => {
+    if (hostedConnectorReturn && hostedOAuthReturnCtx?.surface !== 'wizard') {
+      return 'settings'
+    }
     const h = initialHash
     if (h.startsWith('#/')) {
       const candidate = h.slice(2)
@@ -6115,6 +6161,8 @@ function claimIntentInFlight() {
         if (mapOrg && !mapTeam) {
           throw new Error('This account doesn’t have access to that organization’s map.')
         }
+        const oauthOrg = hostedOAuthReturnCtxRef.current?.orgId
+        const oauthTeam = oauthOrg && teamsList.find((t) => t.org_id === oauthOrg && !t.suspended_at)
 
         // #2323 (Option B): a first-timer (valid session, NO teams) is NOT
         // provisioned at mount — a display-name phantom org would exist
@@ -6159,7 +6207,7 @@ function claimIntentInFlight() {
         // the appeal card there (round-2 reviewer F1) — the teams-fetch catch
         // above is that mechanism; no probe belt is needed.
         if (!orgIdRef.current && teamsList.length) {
-          const firstHealthy = mapTeam || teamsList.find((t) => !t.suspended_at) || teamsList[0]
+          const firstHealthy = mapTeam || oauthTeam || teamsList.find((t) => !t.suspended_at) || teamsList[0]
           if (firstHealthy) {
             setCurrentOrgId(firstHealthy.org_id)
             orgIdRef.current = firstHealthy.org_id
@@ -10648,6 +10696,33 @@ function claimIntentInFlight() {
                                   onCopied={() => wizardBeacon(leaf, 'prompt')} />
                               </WizardBlock>
                             </>
+                          ) : leaf === 'grokbot' ? (
+                            <>
+                              <WizardBlock step={nextBlockStep()} title="Add Tortoise to Grok Bot">
+                                <p className="wizard-caption">
+                                  Open <code>grok.com/connectors</code> → <strong>New Connector</strong> → <strong>Custom</strong>, then fill in:
+                                </p>
+                                <ul className="wizard-fields">
+                                  <li>Name: <strong>Tortoise</strong></li>
+                                  <li>Server URL: <code>{CANONICAL_MCP_URL}</code>
+                                    <button type="button" className="ghost small" style={{ marginLeft: '0.5rem' }}
+                                      onClick={(e) => copyInline(e, CANONICAL_MCP_URL, 'Copy URL')}>Copy URL</button>
+                                  </li>
+                                  <li>Authentication: <strong>OAuth</strong> (OAuth 2.1 with PKCE/CIMD — no API key needed)</li>
+                                </ul>
+                                <p className="wizard-caption">
+                                  Sign in to Tortoise, pick the Organization you are onboarding, and click <strong>Authorize</strong>. Connectors apply account-wide across your Grok Bots.
+                                </p>
+                                <p className="wizard-note">
+                                  Grok Bot supports interactive MCP Apps (<code>ui://</code>), so Tortoise decision and goal cards render alongside the <code>tortoise_*</code> tools once authorized.
+                                </p>
+                              </WizardBlock>
+                              <WizardBlock step={nextBlockStep()} title="Give Grok Bot the Tortoise workflows">
+                                <p className="wizard-caption">{WIZARD_CAPTIONS.workflows}</p>
+                                <WizardPromptCard text={wizardPromptText('grokbot', 1, '', 'included', currentOrgId)} label={WIZARD_CAPTIONS.workflowsLabel} region={displayName}
+                                  onCopied={() => wizardBeacon(leaf, 'prompt')} />
+                              </WizardBlock>
+                            </>
                           ) : wizardKeyless ? (
                             /* #2865: a key-less OAuth leaf renders NO "1 Get
                                your API key" block — its recipe needs no
@@ -12081,6 +12156,20 @@ function claimIntentInFlight() {
                         surface={DEMAND_SURFACE_WIZARD}
                         wizardHarness={harnessPickEstablished ? wizardHarness : null}
                       />
+                      {isOwnerAdmin && (
+                        <HostedConnectorsPanel
+                          key={`wiz-${currentOrgId || team?.org_id || team?.id || 'org'}`}
+                          api={api}
+                          orgId={currentOrgId || team?.org_id || team?.id}
+                          graphs={graphs}
+                          surface="wizard"
+                          initialOpenSource={hostedConnectorReturn?.sourceType || null}
+                          initialReturnStatus={hostedConnectorReturn?.status || null}
+                          initialReturnReason={hostedConnectorReturn?.reason || null}
+                          initialOAuthPayload={hostedConnectorReturn?.status === 'oauth_callback' ? { code: hostedConnectorReturn.code, state: hostedConnectorReturn.state } : null}
+                          onClearReturn={clearHostedConnectorReturn}
+                        />
+                      )}
                       <div className="wizard-nav">
                         <button type="button" className="ghost" onClick={() => setWizardStep(2)}>← Back</button>
                         <div className="wizard-nav-actions">
@@ -13411,6 +13500,16 @@ function claimIntentInFlight() {
               onRetryGraphs: () => loadGraphs(currentOrgId),
               issued: permissionsOrgId ? publicApiKeysByOrg[permissionsOrgId] ?? null : null,
               setIssued: next => setPublicApiKeysByOrg(prev => withIssuedKey(prev, permissionsOrgId, next)),
+            } : null}
+            hostedConnectors={isOwnerAdmin ? {
+              api,
+              orgId: permissionsOrgId,
+              surface: 'settings',
+              initialOpenSource: hostedConnectorReturn?.sourceType || null,
+              initialReturnStatus: hostedConnectorReturn?.status || null,
+              initialReturnReason: hostedConnectorReturn?.reason || null,
+              initialOAuthPayload: hostedConnectorReturn?.status === 'oauth_callback' ? { code: hostedConnectorReturn.code, state: hostedConnectorReturn.state } : null,
+              onClearReturn: clearHostedConnectorReturn,
             } : null}
             packs={{
               graphId: packsHomeGraphId,

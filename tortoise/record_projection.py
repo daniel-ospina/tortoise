@@ -144,6 +144,7 @@ and `test_two_tenants_through_the_seam_never_cross_write`.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -4058,6 +4059,12 @@ class Statement:
     #: declines to state the pairing (#10620, `_statement_attribution`), and a
     #: failure line names the columns without inventing their values.
     columns: tuple[str, ...] | None = None
+
+    #: Adaptive split metadata for a `TurnsRecorded` `public.point` batch
+    #: (#17162). Excluded from equality/repr so the plan contract stays the
+    #: SQL + params pair; only `replay(..., adaptive_turn_batches=True)` reads it.
+    adaptive: _AdaptiveTurnPointBatch | None = field(
+        default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         """Normalize `param_columns=None` to `()` — see that field's note.
@@ -9001,6 +9008,14 @@ _TURN_IDENTITY_BATCH_SIZE = 1000
 _TURN_POINT_EMBEDDED_BATCH_SIZE = 15
 _TURN_POINT_TEXT_BATCH_MAX_CHARS = 32_000
 _TURN_POINT_TEXT_COLUMNS = ("content", "search_keys", "quote")
+#: Savepoint for one turn-point batch statement (#17162). Released after every
+#: statement, so reusing the name across batches is safe.
+_ADAPTIVE_TURN_SAVEPOINT = "tortoise_turn_batch"
+#: How many 57014 split events one replay attempt may spend (#17162). A normal
+#: spike costs one (split once, remember the smaller chunk for the rest of this
+#: write); a persistent single-row timeout still raises for the live writer's
+#: bounded whole-write retry instead of looping.
+_ADAPTIVE_TURN_SPLIT_MAX_TIMEOUTS = 3
 
 
 def _turn_row_has_embedding(col_values: Mapping[str, Any]) -> bool:
@@ -9103,49 +9118,90 @@ def _batch_turn_rows_statements(
         )
         updates += (", " if updates else "") + f"props = {tail_expr}"
         for chunk in _iter_turn_row_chunks(group):
-            params: list[Any] = []
-            param_columns: list[str] = []
-            values_sql: list[str] = []
-            exact = True
-            for key, col_values, tail in chunk:
-                fragments: list[str] = []
-                for name, fragment, values in (
-                    ("org_id", "%s", [org_id]),
-                    ("graph_id", "%s", [graph_id]),
-                    ("node_label", "%s", [node.label]),
-                    ("node_key", *_render_value(key)),
-                ):
-                    fragments.append(fragment)
-                    params.extend(values)
-                    param_columns.extend([name] * len(values))
-                    if name == "node_key" and len(values) != 1:
-                        exact = False
-                for column in col_names:
-                    fragment, values = _render_value(
-                        _jsonb_or_scalar(column, col_values[column]))
-                    fragments.append(fragment)
-                    params.extend(values)
-                    param_columns.extend([column] * len(values))
-                    if len(values) != 1:
-                        exact = False
-                fragments.append("%s")
-                params.append(json.dumps(tail))
-                param_columns.append("props")
-                values_sql.append("(" + ", ".join(fragments) + ")")
-            columns_sql = ", ".join(map(_node_column_sql, [
-                "org_id", "graph_id", "node_label", "node_key",
-                *col_names, "props",
-            ]))
-            statements.append(Statement(
-                f"INSERT INTO public.point ({columns_sql}) "
-                f"VALUES {', '.join(values_sql)} "
-                "ON CONFLICT (org_id, graph_id, node_key) DO UPDATE SET "
-                + updates,
-                tuple(params),
-                param_columns=tuple(param_columns),
-                columns=tuple(param_columns) if exact else None,
-            ))
+            statements.append(_render_turn_row_chunk_statement(
+                org_id, graph_id, node, col_names, updates, chunk))
     return statements
+
+
+@dataclass(frozen=True)
+class _AdaptiveTurnPointBatch:
+    """Re-buildable metadata for one turn `public.point` batch (#17162).
+
+    A fixed row/char cap still cannot bound one statement's wall-clock cost:
+    HNSW/GIN maintenance, TOAST/IO, and triggers vary with cache and load. So a
+    batch that hits the live 5 s `statement_timeout` is split instead of losing
+    the whole carrier to the per-turn FalkorDB fallback.
+    """
+
+    org_id: str
+    graph_id: str
+    node: Node
+    col_names: tuple[str, ...]
+    updates: str
+    rows: tuple[tuple[str, Mapping[str, Any], Mapping[str, Any]], ...]
+
+    def statements(self, max_rows: int) -> list[Statement]:
+        size = max(1, int(max_rows))
+        return [
+            _render_turn_row_chunk_statement(
+                self.org_id, self.graph_id, self.node, self.col_names,
+                self.updates, list(self.rows[start:start + size]))
+            for start in range(0, len(self.rows), size)
+        ]
+
+
+def _render_turn_row_chunk_statement(
+    org_id: str, graph_id: str, node: Node,
+    col_names: tuple[str, ...], updates: str,
+    chunk: Sequence[tuple[str, Mapping[str, Any], Mapping[str, Any]]],
+) -> Statement:
+    params: list[Any] = []
+    param_columns: list[str] = []
+    values_sql: list[str] = []
+    exact = True
+    for key, col_values, tail in chunk:
+        fragments: list[str] = []
+        for name, fragment, values in (
+            ("org_id", "%s", [org_id]),
+            ("graph_id", "%s", [graph_id]),
+            ("node_label", "%s", [node.label]),
+            ("node_key", *_render_value(key)),
+        ):
+            fragments.append(fragment)
+            params.extend(values)
+            param_columns.extend([name] * len(values))
+            if name == "node_key" and len(values) != 1:
+                exact = False
+        for column in col_names:
+            fragment, values = _render_value(
+                _jsonb_or_scalar(column, col_values[column]))
+            fragments.append(fragment)
+            params.extend(values)
+            param_columns.extend([column] * len(values))
+            if len(values) != 1:
+                exact = False
+        fragments.append("%s")
+        params.append(json.dumps(tail))
+        param_columns.append("props")
+        values_sql.append("(" + ", ".join(fragments) + ")")
+    columns_sql = ", ".join(map(_node_column_sql, [
+        "org_id", "graph_id", "node_label", "node_key",
+        *col_names, "props",
+    ]))
+    return Statement(
+        f"INSERT INTO public.point ({columns_sql}) "
+        f"VALUES {', '.join(values_sql)} "
+        "ON CONFLICT (org_id, graph_id, node_key) DO UPDATE SET "
+        + updates,
+        tuple(params),
+        param_columns=tuple(param_columns),
+        columns=tuple(param_columns) if exact else None,
+        adaptive=_AdaptiveTurnPointBatch(
+            org_id=org_id, graph_id=graph_id, node=node,
+            col_names=col_names, updates=updates,
+            rows=tuple(chunk),
+        ),
+    )
 
 
 def _batch_turn_relation_statements(
@@ -12707,12 +12763,113 @@ def _journal_is_export(cursor: Any, org_id: str, graph_id: str, *,
     return str(mode) == MODE_ACTIVE
 
 
+@dataclass
+class _AdaptiveSplitState:
+    """Per-replay memory for `_execute_adaptive_turn_statement` (#17162)."""
+
+    learned_limit: int | None = None
+    timeouts: int = 0
+
+
+def _is_statement_timeout(exc: BaseException, depth: int = 4) -> bool:
+    """Whether the failure chain carries PostgreSQL `57014`."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and depth > 0 and id(current) not in seen:
+        seen.add(id(current))
+        state = (getattr(current, "pgcode", None)
+                 or getattr(current, "sqlstate", None))
+        if state == "57014":
+            return True
+        current = current.__cause__ or current.__context__
+        depth -= 1
+    return False
+
+
+def _statement_error(
+    statement: Statement, exc: BaseException, index: int, total: int,
+) -> RecordStatementError:
+    return RecordStatementError(
+        _failure_line(
+            _statement_attribution(statement, index, total),
+            _driver_fault(exc),
+        )
+    )
+
+
+def _execute_adaptive_turn_statement(
+    cursor: Any,
+    statement: Statement,
+    *,
+    index: int,
+    total: int,
+    state: _AdaptiveSplitState,
+) -> None:
+    """Execute a turn `public.point` batch, splitting it on `57014` (#17162).
+
+    A fixed chunk cap bounds rows, not wall-clock: HNSW/GIN maintenance and
+    cold-buffer IO still vary per statement. Wrapping each attempt in a
+    savepoint lets one timed-out batch roll back alone and retry as two smaller
+    batches, instead of aborting the whole carrier transaction (which the live
+    writer can only retry identically, then lose to the per-turn fallback).
+    """
+    pending = [statement]
+    while pending:
+        current = pending.pop(0)
+        spec = current.adaptive
+        if (spec is not None and state.learned_limit is not None
+                and len(spec.rows) > state.learned_limit):
+            pending[0:0] = list(spec.statements(state.learned_limit))
+            continue
+        try:
+            cursor.execute(f"SAVEPOINT {_ADAPTIVE_TURN_SAVEPOINT}")
+            cursor.execute(current.sql, current.params)
+        except Exception as exc:
+            if (spec is not None and len(spec.rows) > 1
+                    and _is_statement_timeout(exc)
+                    and state.timeouts < _ADAPTIVE_TURN_SPLIT_MAX_TIMEOUTS):
+                rows = len(spec.rows)
+                half = max(1, (rows + 1) // 2)
+                state.learned_limit = (
+                    half if state.learned_limit is None
+                    else min(state.learned_limit, half))
+                state.timeouts += 1
+                _LOGGER.warning(
+                    "record turn batch of %d rows hit the statement timeout — "
+                    "splitting into %d-row chunks and continuing this write "
+                    "(#17162)", rows, state.learned_limit)
+                try:
+                    cursor.execute(
+                        f"ROLLBACK TO SAVEPOINT {_ADAPTIVE_TURN_SAVEPOINT}")
+                    cursor.execute(
+                        f"RELEASE SAVEPOINT {_ADAPTIVE_TURN_SAVEPOINT}")
+                except Exception as cleanup_exc:
+                    raise _statement_error(
+                        current, cleanup_exc, index, total,
+                    ) from cleanup_exc
+                pending[0:0] = list(spec.statements(state.learned_limit))
+                continue
+            with contextlib.suppress(Exception):
+                cursor.execute(
+                    f"ROLLBACK TO SAVEPOINT {_ADAPTIVE_TURN_SAVEPOINT}")
+                cursor.execute(
+                    f"RELEASE SAVEPOINT {_ADAPTIVE_TURN_SAVEPOINT}")
+            raise _statement_error(current, exc, index, total) from exc
+        else:
+            try:
+                cursor.execute(
+                    f"RELEASE SAVEPOINT {_ADAPTIVE_TURN_SAVEPOINT}")
+            except Exception as exc:
+                raise _statement_error(current, exc, index, total) from exc
+
+
 def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
            graph_id: str, start_seq: int = 1,
            position: bool = True,
            allocate: bool = False,
            carried_positions: bool = False,
            derived: Mapping[int, Mapping[str, Any]] | None = None,
+           adaptive_turn_batches: bool = False,
            ) -> ReplayReport:
     """Replay a journal into the record, on the CALLER's transaction.
 
@@ -12927,8 +13084,19 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
     allocated: list[int] = []
     decisions: list[tuple[int, str, str | None]] = []
     session_decisions: list[tuple[Any, ...]] = []
+    adaptive_enabled = (
+        bool(adaptive_turn_batches)
+        and not bool(getattr(conn, "autocommit", False))
+        and callable(getattr(conn, "cursor", None))
+    )
+    adaptive_state = _AdaptiveSplitState()
     for index, statement in enumerate(plan, start=1):
         is_allocation = statement.sql.startswith(ALLOCATION_STATEMENT_PREFIX)
+        if adaptive_enabled and statement.adaptive is not None:
+            _execute_adaptive_turn_statement(
+                cursor, statement, index=index, total=total,
+                state=adaptive_state)
+            continue
         try:
             cursor.execute(statement.sql, statement.params)
             if is_allocation:

@@ -170,6 +170,10 @@ _CACHE_FOLD_OBSERVER: ContextVar[Callable[[dict], None] | None] = ContextVar(
     "tortoise_live_write_cache_fold_observer",
     default=None,
 )
+_JOURNAL_APPEND_OBSERVER: ContextVar[Callable[[int | None, Mapping[str, Any]], None] | None] = ContextVar(
+    "tortoise_live_write_journal_append_observer",
+    default=None,
+)
 
 
 def _record_stage(stage: str, started: float, *, outcome: str = "ok") -> None:
@@ -709,6 +713,10 @@ def write(event: Mapping[str, Any], *,
             raise
     _record_stage("live_append", _append_t0,
                   outcome="skipped" if journal_skipped else "ok")
+    if not journal_skipped:
+        _append_obs = _JOURNAL_APPEND_OBSERVER.get()
+        if _append_obs is not None:
+            _append_obs(seq, event)
 
     # ── 2. THE RECORD, on ONE transaction, after the append. ───────────────
     deferred = False
@@ -977,19 +985,33 @@ def write(event: Mapping[str, Any], *,
                         session_delivery.projection = projection
                     session_token = _session_delivery.set(session_delivery)
                 _fold_t0 = _time.perf_counter()
+                from .projection.entities import _POINT_PROPS_PERSISTED_OBSERVER
+
+                _obs = _CACHE_FOLD_OBSERVER.get()
+                _pt_persisted = False
+                _pt_tok = None
+                if _obs is not None and isinstance(event, dict) and event.get("type") == "PointAdded":
+                    def _mark_pt_persisted() -> None:
+                        nonlocal _pt_persisted
+                        _pt_persisted = True
+
+                    _pt_tok = _POINT_PROPS_PERSISTED_OBSERVER.set(_mark_pt_persisted)
                 try:
                     projection.apply(event, **fold_args)
-                    _obs = _CACHE_FOLD_OBSERVER.get()
-                    if _obs is not None:
-                        _obs(event)
                 except BaseException:
+                    if _pt_persisted and _obs is not None:
+                        _obs(event)
                     _record_stage("cache_fold", _fold_t0, outcome="error")
                     raise
                 finally:
+                    if _pt_tok is not None:
+                        _POINT_PROPS_PERSISTED_OBSERVER.reset(_pt_tok)
                     if session_token is not None:
                         _session_delivery.reset(session_token)
                     if source_token is not None:
                         _source_delivery.reset(source_token)
+                if _obs is not None:
+                    _obs(event)
                 _record_stage("cache_fold", _fold_t0)
                 if source_token is not None and deferred and capture is not None:
                     # Either side can finish first. Only attach metadata

@@ -1,0 +1,22 @@
+{
+  "name": "tortoise",
+  "version": "0.2.1",
+  "description": "Persistent, epistemically-weighted memory for AI coding agents: the hosted OAuth Tortoise MCP server and the three Tortoise skills in one installable unit.",
+  "author": {
+    "name": "Premise Labs",
+    "url": "https://premiselabs.co"
+  },
+  "homepage": "https://premiselabs.co/tortoise",
+  "repository": "https://github.com/daniel-ospina/tortoise",
+  "license": "BUSL-1.1",
+  "keywords": [
+    "memory",
+    "knowledge-graph",
+    "mcp",
+    "decision-support",
+    "epistemics"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "hooks": {}
+}

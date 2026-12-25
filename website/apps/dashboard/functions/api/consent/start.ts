@@ -33,17 +33,17 @@
  *    moves to the `x-consent-refusal` header, and the body is prose a visitor can act on. The
  *    reader of this file should NOT "restore" the `json(...)` bodies — they are the defect those
  *    issues were filed for.
- *    TWO `json(...)` returns deliberately survive, and "refusal" is the word that keeps this
- *    sentence true of them: the `400 invalid_request` at the top and the terminal `200` flow state
- *    (a decided outcome, not a refusal — #10865's owner comment records it as a different contract).
- *    ⛔ Neither body is "for a program only", and saying so would be false: this route is
- *    NAVIGATION-only (`src/authBounce.js` admits it to `APP_RETURN_ROUTES`, and nothing fetches it),
- *    so the person in the browser is a reader of both. The `400`'s message is worded for the caller
- *    that BUILT the URL, but a browser can land on it — `state` over the 512-char bound below is
- *    refused with it, and the AS does not bound `state` at all (`tortoise/oauth.py` validates its
- *    presence, never its length). Both arms therefore stay OPEN residuals on #10865 rather
- *    than changed here: retiring a body a caller may read is a contract change (an owner decision),
- *    not a presentation fix.
+ *    The `400 invalid_request` at the top and the terminal `200` flow state are NOT refusals, and
+ *    under #10865's owner decision (Option A) they are CONTENT-NEGOTIATED: when the request's
+ *    `Accept` prefers `text/html`, they answer `consentNegotiatedPage(...)` with the same status,
+ *    the machine reason in `x-consent-refusal`, no echoed request bytes, and the no-outbound CSP;
+ *    otherwise (an API caller sending `Accept: application/json`, no `Accept`, or any non-HTML
+ *    preference) they preserve the exact JSON body and status byte-for-byte. A browser can reach
+ *    either arm — this route is NAVIGATION-only (`src/authBounce.js` admits it to
+ *    `APP_RETURN_ROUTES`, and nothing fetches it), and `state` over the 512-char bound below is
+ *    refused with the `400` because the AS does not bound `state` at all (`tortoise/oauth.py`
+ *    validates its presence, never its length). The JSON bodies stay for API callers and must not
+ *    be removed unconditionally.
  *
  * RE-VALIDATION IS NOT SKIPPED ON THE RETURN LEG, even though the params arrive from our own
  * redirect: they arrive from a BROWSER, so they are untrusted input every time. `validate()`
@@ -71,7 +71,11 @@ import {
   redirectUriProblem,
   verifyAttemptKey,
 } from "../../_shared/auth/consent-bridge";
-import { consentRefusalPage } from "../../_shared/auth/consent-refusal";
+import {
+  acceptPrefersPage,
+  consentNegotiatedPage,
+  consentRefusalPage,
+} from "../../_shared/auth/consent-refusal";
 
 /** The authorize params this route accepts. `response_type` is implied (`code`). */
 export interface ValidatedParams {
@@ -204,6 +208,11 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
   const params = new URLSearchParams(url.search);
   const validated = validate(params);
   if (typeof validated === "string") {
+    // Caller error, not a refusal — content-negotiated per #10865 Option A: browser page when
+    // `Accept` prefers text/html, exact JSON body for API/non-HTML callers.
+    if (acceptPrefersPage(request)) {
+      return consentNegotiatedPage("invalid_request", 400);
+    }
     return json({ error: "invalid_request", message: validated }, { status: 400 });
   }
 
@@ -373,13 +382,14 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
     return consentRefusalPage("session_store_unavailable", 503);
   }
   if (decision.action === "terminal") {
-    // ⛔ A BROWSER RECEIVES JSON HERE. There is NO page on this path.
-    // This comment used to claim "the page renders the refusal copy + retry affordance (#5734)" and
-    // that page was never built, so it told the next reader a face existed. #10865's owner comment
-    // rules the false comment must not survive as-is, so it says what the code does instead.
-    // Giving this arm a page is NOT a review fix: the `200 terminal` is a DECIDED flow state, not a
-    // refusal, so `{action, reason}` is a contract some caller may read — retiring it is an owner
-    // decision (#10865 records both options). The retry affordance #5734 intended is unbuilt here.
+    // The `200 terminal` is a DECIDED flow state, not a refusal. Under #10865's owner decision
+    // (Option A) it is CONTENT-NEGOTIATED: a browser that prefers text/html gets the shared safe
+    // retry page with the status preserved at 200 and the machine reason in `x-consent-refusal`;
+    // every other caller (Accept: application/json, no Accept, non-HTML) keeps the exact
+    // `{action, reason}` JSON contract unchanged.
+    if (acceptPrefersPage(request)) {
+      return consentNegotiatedPage("terminal", 200);
+    }
     return json({ action: "terminal", reason: decision.reason }, { status: 200 });
   }
   // `advance` and `sign_in` are both navigations, and both are 302s to a rebuilt target.

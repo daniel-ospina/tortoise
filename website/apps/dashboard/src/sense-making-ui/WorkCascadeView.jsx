@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { sanitizeDisplayText, statusBadgeForNode } from './vocabulary.js'
 
 function formatProgress(workProgress) {
@@ -74,7 +74,12 @@ export function WorkCascadeView({
     ].join('|')
   }, [groupBy, workData?.filters, workData?.workspace_url, cacheRevision])
 
+  // Bumped whenever the projection changes, so a branch request that was already in
+  // flight cannot write pre-change children into the freshly cleared cache.
+  const branchGenerationRef = useRef(0)
+
   useEffect(() => {
+    branchGenerationRef.current += 1
     setExpandedIds(new Set())
     setBranchMap(new Map())
     setUnlinkedOpen(false)
@@ -128,6 +133,7 @@ export function WorkCascadeView({
   const fetchBranch = useCallback(
     async (parentId, { offset = 0, append = false } = {}) => {
       if (typeof onLoadChildren !== 'function') return
+      const generation = branchGenerationRef.current
       setBranchMap((prev) => {
         const next = new Map(prev)
         const existing = next.get(parentId) || { items: [], total_count: 0, has_more: false }
@@ -136,6 +142,7 @@ export function WorkCascadeView({
       })
       try {
         const res = await onLoadChildren(parentId, { offset })
+        if (branchGenerationRef.current !== generation) return
         const incoming = Array.isArray(res?.items) ? res.items : []
         setBranchMap((prev) => {
           const next = new Map(prev)
@@ -154,6 +161,7 @@ export function WorkCascadeView({
           return next
         })
       } catch (err) {
+        if (branchGenerationRef.current !== generation) return
         setBranchMap((prev) => {
           const next = new Map(prev)
           const existing = next.get(parentId) || { items: [], total_count: 0, has_more: false }
@@ -270,11 +278,11 @@ export function WorkCascadeView({
             const nextAncestors = new Set(ancestors)
             nextAncestors.add(node.id)
             for (const child of branch.items) {
-              const nested = []
               const collect = (c, d, anc) => {
-                if (!c?.id || anc.has(c.id)) return
+                if (!c?.id || anc.has(c.id)) return []
                 const cBranch = branchMap.get(c.id)
                 const cOpen = expandedIds.has(c.id)
+                const descendants = []
                 const sub = []
                 if (cOpen) {
                   if (cBranch?.loading && (!cBranch.items || cBranch.items.length === 0)) {
@@ -285,9 +293,9 @@ export function WorkCascadeView({
                     const nextAnc = new Set(anc)
                     nextAnc.add(c.id)
                     for (const gc of cBranch.items) {
-                      collect(gc, d + 1, nextAnc)
+                      descendants.push(...collect(gc, d + 1, nextAnc))
                     }
-                    if (cBranch.has_more) {
+                    if (cBranch.has_more && !cBranch.error) {
                       sub.push({
                         type: 'load_more',
                         key: `more:${c.id}`,
@@ -298,17 +306,23 @@ export function WorkCascadeView({
                         depth: d + 1,
                       })
                     }
+                    if (cBranch.error) {
+                      sub.push({ type: 'error', key: `error:${c.id}`, parentId: c.id, message: cBranch.error, depth: d + 1, offset: cBranch.items.length })
+                    }
                   }
                 }
-                if (!qLower || matchesQuickFilter(c, qLower) || sub.some((r) => r.type === 'node')) {
-                  nested.push({ type: 'node', key: `node:${c.id}`, node: c, depth: d, isExpanded: cOpen })
-                  nested.push(...sub)
+                if (!qLower || matchesQuickFilter(c, qLower) || descendants.length > 0) {
+                  return [
+                    { type: 'node', key: `node:${c.id}`, node: c, depth: d, isExpanded: cOpen },
+                    ...descendants,
+                    ...sub,
+                  ]
                 }
+                return []
               }
-              collect(child, depth + 1, nextAncestors)
-              childRows.push(...nested)
+              childRows.push(...collect(child, depth + 1, nextAncestors))
             }
-            if (branch.has_more) {
+            if (branch.has_more && !branch.error) {
               childRows.push({
                 type: 'load_more',
                 key: `more:${node.id}`,
@@ -317,6 +331,19 @@ export function WorkCascadeView({
                 offset: branch.items.length,
                 loading: Boolean(branch.loading),
                 depth: depth + 1,
+              })
+            }
+            // A failed "Load more" keeps the already-loaded items, so the error row
+            // must render BESIDE them — otherwise the failure is silent and no Retry
+            // button ever appears.
+            if (branch.error) {
+              childRows.push({
+                type: 'error',
+                key: `error:${node.id}`,
+                parentId: node.id,
+                message: branch.error,
+                depth: depth + 1,
+                offset: branch.items.length,
               })
             }
           }
@@ -364,7 +391,7 @@ export function WorkCascadeView({
               <button
                 type="button"
                 className="sm-chip-btn sm-btn-xs"
-                onClick={() => fetchBranch(row.parentId, { offset: 0, append: false })}
+                onClick={() => fetchBranch(row.parentId, { offset: row.offset ?? 0, append: Boolean(row.offset) })}
               >
                 Retry
               </button>
@@ -403,7 +430,14 @@ export function WorkCascadeView({
           key={row.key}
           className={`sm-work-row ${isSelected ? 'selected' : ''}`}
           aria-selected={isSelected}
+          tabIndex={0}
           onClick={() => handleRowSelect(node)}
+          onKeyDown={(ev) => {
+            if (ev.target === ev.currentTarget && (ev.key === 'Enter' || ev.key === ' ')) {
+              ev.preventDefault()
+              handleRowSelect(node)
+            }
+          }}
         >
           <td>
             <div className="sm-work-item-cell" style={{ paddingLeft: `${depth * 20}px` }}>

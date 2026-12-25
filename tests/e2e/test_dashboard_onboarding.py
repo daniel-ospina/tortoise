@@ -92,8 +92,8 @@ def _local_preview_servers() -> None:
 # #2698: ChatGPT is key-less OAuth — deliberately NOT a wizard harness choice.
 # #2912: level 1 = the harness family, level 2 = the surface (only Claude and
 # Codex have one).
-WIZARD_HARNESS_FAMILIES = ["Claude", "Codex", "Cursor", "Pi", "Hermes", "Antigravity",
-                           "ChatGPT"]
+WIZARD_HARNESS_FAMILIES = ["Claude", "Codex", "Grok Build (Cursor)", "Pi", "Hermes", "Antigravity",
+                           "ChatGPT", "Grok Bot"]
 WIZARD_CLAUDE_SURFACES = ["Claude Code", "Claude Desktop", "Claude Web"]
 WIZARD_CODEX_SURFACES = ["Codex CLI", "Codex Desktop"]
 
@@ -869,11 +869,11 @@ def test_first_timer_wizard_human_steps(page: Page) -> None:
     _pick_only(page, "Pi")
     # #2865: the chooser is no longer owner/admin-only — a member reaches every
     # harness family (the OAuth leaves need no mint). #9660 added the ChatGPT
-    # family, #15545 the Hermes one and #15607 the Antigravity one, so this is
-    # SEVEN; the count is asserted
+    # family, #15545 the Hermes one, #15607 the Antigravity one, and Grok Bot
+    # makes EIGHT; the count is asserted
     # against the rendered row rather than derived, so a family disappearing is
     # a failure here.
-    assert page.locator(".harness-family").count() == 7, \
+    assert page.locator(".harness-family").count() == 8, \
         "members must reach the harness chooser (#2865 removed the role gate)"
     # #2912 (test-review P2): the member LEDE, measured rather than inferred.
     # Pi is KEYED, so the member paste lede stays.
@@ -2152,7 +2152,7 @@ def test_antigravity_oauth_survives_a_key_limit_and_cancelled_local_setup(page: 
     desktop = page.get_by_role("button", name="Codex Desktop")
     desktop.click()
     expect(desktop).to_have_attribute("aria-pressed", "true")
-    cursor = page.get_by_role("button", name="Cursor", exact=True)
+    cursor = page.get_by_role("button", name="Grok Build (Cursor)", exact=True)
     cursor.click()
     expect(cursor).to_have_attribute("aria-pressed", "true")
     # The Codex picker collapses when Cursor opens. Both sets of instructions remain.
@@ -2171,7 +2171,7 @@ def test_antigravity_oauth_survives_a_key_limit_and_cancelled_local_setup(page: 
     # Untick the OAuth-first leaves so Pi is the sole (keyed-only) selection.
     page.get_by_role("button", name="Codex", exact=True).click()
     page.get_by_role("button", name="Codex Desktop").click()
-    page.get_by_role("button", name="Cursor", exact=True).click()
+    page.get_by_role("button", name="Grok Build (Cursor)", exact=True).click()
     page.get_by_role("button", name="Antigravity", exact=True).click()
     expect(paste).to_be_visible()
     expect(page.get_by_role("button", name="Skip for now")).to_be_visible()
@@ -2324,9 +2324,9 @@ def test_member_without_key_reaches_keyless_claude_connectors(
     _walk_to_connect(page)
 
     # (a) The chooser itself is reachable for a member — the #2865 gate change.
-    # Seven families since #9660 added ChatGPT, #15545 added Hermes and #15607
-    # added Antigravity.
-    expect(page.locator(".harness-family")).to_have_count(7, timeout=10_000)
+    # Eight families since #9660 added ChatGPT, #15545 added Hermes, #15607
+    # added Antigravity, and Grok Bot joined as the eighth.
+    expect(page.locator(".harness-family")).to_have_count(8, timeout=10_000)
     expect(page.get_by_role("button", name="Claude", exact=True)).to_be_visible(timeout=5_000)
 
     # Level 1 → level 2: Claude is already the active family; pick the surface.
@@ -3186,11 +3186,11 @@ def test_several_harnesses_in_one_pass_with_a_checkmark_each(page: Page) -> None
 
     # …then Cursor, whose family row IS its surface (single-surface family), so
     # that one click both reveals and ticks it.
-    page.get_by_role("button", name="Cursor", exact=True).click()
+    page.get_by_role("button", name="Grok Build (Cursor)", exact=True).click()
     expect(page.locator(".harness-connect-group")).to_have_count(2, timeout=10_000)
     titles = page.locator(".harness-group-title")
     expect(titles).to_have_count(2)
-    assert [t.strip().lower() for t in titles.all_inner_texts()] == ["claude code", "cursor"], \
+    assert [t.strip().lower() for t in titles.all_inner_texts()] == ["claude code", "grok build (cursor)"], \
         "each group is named, in TICK order, so the page reads 1..n then 1..m"
 
     # each group carries its own status line and its own Re-check once its
@@ -3202,19 +3202,19 @@ def test_several_harnesses_in_one_pass_with_a_checkmark_each(page: Page) -> None
     strips = page.locator(".harness-connect-status")
     expect(strips).to_have_count(2)
     expect(strips.nth(0)).to_contain_text("Success. Claude Code just called Tortoise.")
-    expect(strips.nth(1)).to_contain_text("We haven't seen Cursor call Tortoise yet.")
+    expect(strips.nth(1)).to_contain_text("We haven't seen Grok Build (Cursor) call Tortoise yet.")
     assert strips.nth(0).get_by_role("button", name="Re-check connection").count() == 1
     assert strips.nth(1).get_by_role("button", name="Re-check connection").count() == 1
 
     # the checkmarks: ONLY the harness with evidence, in its own bubble
     claude = page.get_by_role("button", name=re.compile(r"^Claude\b"))
-    cursor = page.get_by_role("button", name=re.compile(r"^Cursor"))
+    cursor = page.get_by_role("button", name=re.compile(r"^Grok Build \(Cursor\)"))
     expect(claude).to_contain_text("✓")
     assert "✓" not in cursor.inner_text(), \
         "#14907: a checkmark is evidence for THAT harness — never inferred from another"
 
     # un-ticking a harness removes its group and its blocks
-    page.get_by_role("button", name="Cursor", exact=True).click()
+    page.get_by_role("button", name="Grok Build (Cursor)", exact=True).click()
     expect(page.locator(".harness-connect-group")).to_have_count(1, timeout=10_000)
     expect(page.locator(".harness-group-title")).to_have_count(0)
 
