@@ -8446,6 +8446,28 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         h_hl2 / ".cursor" / "hooks" / "tortoise-session-end.sh",
         h_hl2 / "mywrap",
     )
+    _S_hl = str(h_hl2 / ".cursor" / "hooks" / "tortoise-session-end.sh")
+    _hexS = "".join(f"\\x{ord(c):02x}" for c in _S_hl)
+    _uS = "".join(f"\\u{ord(c):04x}" for c in _S_hl)
+    _octS = "".join(f"\\{ord(c):03o}" for c in _S_hl)
+    _q = "'"
+    for _esc_cmd in (
+        'exec "$(echo -e ' + _q + _hexS + _q + ')"',
+        'exec "$(echo -en ' + _q + _octS + _q + ')"',
+        'exec "$(printf ' + _q + _uS + _q + ')"',
+        'exec "$(printf \'%b\' ' + _q + _uS + _q + ')"',
+        'exec "$(printf \'%s\' $' + _q + _hexS + _q + ')"',
+        'exec "$(echo $' + _q + _hexS + _q + ')"',
+    ):
+        assert hook_install._classify_companion_handler_command(
+            _esc_cmd,
+            hook_install._companion_spec_command(
+                layout, end_spec, h_hl2 / ".cursor"),
+            end_spec,
+            layout,
+            h_hl2 / ".cursor",
+            source_dir=h_hl2 / ".grok" / "hooks",
+        ) == "ambiguous", _esc_cmd
     for hl_alias_cmd in (
         "X=~/.cursor/hooks/audit-hard.sh; exec \"$X\"",
         "bash -c 'exec \"$0\"' ~/.cursor/hooks/audit-hard.sh",

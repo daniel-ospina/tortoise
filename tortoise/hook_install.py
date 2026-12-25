@@ -8130,38 +8130,63 @@ def _command_substitution_texts(text: str) -> list[str]:
     return out
 
 
+_SIMPLE_SHELL_ESCAPES = {
+    "n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b",
+    "f": "\f", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?",
+}
+
+
+def _read_shell_escape(text: str, i: int) -> tuple[str, int]:
+    """Decode the backslash escape at ``text[i]``; return ``(decoded, next_i)``."""
+    n = len(text)
+    if i + 1 >= n:
+        return "\\", i + 1
+    esc = text[i + 1]
+    if esc == "x":
+        h = ""
+        j = i + 2
+        while j < n and len(h) < 2 and text[j] in "0123456789abcdefABCDEF":
+            h += text[j]
+            j += 1
+        if h:
+            return chr(int(h, 16)), j
+    if esc in "uU":
+        width = 4 if esc == "u" else 8
+        h = ""
+        j = i + 2
+        while j < n and len(h) < width and text[j] in "0123456789abcdefABCDEF":
+            h += text[j]
+            j += 1
+        if h:
+            try:
+                return chr(int(h, 16)), j
+            except (ValueError, OverflowError):
+                return "", j
+    if esc in "01234567":
+        o = ""
+        j = i + 1
+        while j < n and len(o) < 3 and text[j] in "01234567":
+            o += text[j]
+            j += 1
+        return chr(int(o, 8)), j
+    if esc == "c":
+        return "", i + 2
+    if esc in _SIMPLE_SHELL_ESCAPES:
+        return _SIMPLE_SHELL_ESCAPES[esc], i + 2
+    return esc, i + 2
+
+
 def _eval_shell_escapes(text: str) -> str:
-    """Decode simple backslash escapes (printf %b / ANSI-C subset)."""
+    """Decode C-style backslash escapes (printf %b / echo -e / ANSI-C subset)."""
     out: list[str] = []
     i = 0
     n = len(text)
     while i < n:
-        ch = text[i]
-        if ch == "\\" and i + 1 < n:
-            esc = text[i + 1]
-            if esc == "x":
-                h = text[i + 2:i + 4]
-                if len(h) == 2 and all(c in "0123456789abcdefABCDEF" for c in h):
-                    out.append(chr(int(h, 16)))
-                    i += 4
-                    continue
-            if esc in "01234567":
-                o = text[i + 1:i + 4]
-                k = 0
-                while k < len(o) and o[k] in "01234567":
-                    k += 1
-                out.append(chr(int(o[:k], 8)))
-                i += 1 + k
-                continue
-            simple = {
-                "n": "\n", "t": "\t", "r": "\r", "a": "\a",
-                "b": "\b", "f": "\f", "v": "\v", "\\": "\\",
-            }
-            if esc in simple:
-                out.append(simple[esc])
-                i += 2
-                continue
-        out.append(ch)
+        if text[i] == "\\" and i + 1 < n:
+            decoded, i = _read_shell_escape(text, i)
+            out.append(decoded)
+            continue
+        out.append(text[i])
         i += 1
     return "".join(out)
 
@@ -8210,7 +8235,9 @@ def _eval_simple_command_output(text: str, *, depth: int = 0) -> str | None:
     """Evaluate literal ``printf``/``echo`` output; ``None`` when not decidable."""
     if depth > 6:
         return None
-    expanded = _expand_command_substitutions(text, depth=depth + 1)
+    expanded = _decode_ansi_c_all(
+        _expand_command_substitutions(text, depth=depth + 1)
+    )
     words = _shell_split_fragments(expanded)
     idx = 0
     while (
@@ -8224,9 +8251,9 @@ def _eval_simple_command_output(text: str, *, depth: int = 0) -> str | None:
     cmd = os.path.basename(words[idx])
     args = words[idx + 1:]
     if cmd == "echo":
-        while args and args[0] in ("-n", "-e", "-ne", "-en"):
+        while args and args[0] in ("-n", "-e", "-ne", "-en", "-E"):
             args = args[1:]
-        return " ".join(args)
+        return _eval_shell_escapes(" ".join(args))
     if cmd != "printf" or not args:
         return None
     fmt = args[0]
@@ -8238,27 +8265,8 @@ def _eval_simple_command_output(text: str, *, depth: int = 0) -> str | None:
     while i < n:
         ch = fmt[i]
         if ch == "\\" and i + 1 < n:
-            esc = fmt[i + 1]
-            if esc == "x":
-                h = fmt[i + 2:i + 4]
-                if len(h) == 2 and all(c in "0123456789abcdefABCDEF" for c in h):
-                    out.append(chr(int(h, 16)))
-                    i += 4
-                    continue
-            if esc in "01234567":
-                o = fmt[i + 1:i + 4]
-                k = 0
-                while k < len(o) and o[k] in "01234567":
-                    k += 1
-                out.append(chr(int(o[:k], 8)))
-                i += 1 + k
-                continue
-            simple = {
-                "n": "\n", "t": "\t", "r": "\r", "a": "\a",
-                "b": "\b", "f": "\f", "v": "\v", "\\": "\\",
-            }
-            out.append(simple.get(esc, esc))
-            i += 2
+            decoded, i = _read_shell_escape(fmt, i)
+            out.append(decoded)
             continue
         if ch == "%" and i + 1 < n:
             conv = fmt[i + 1]
