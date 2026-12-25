@@ -1407,3 +1407,49 @@ def test_org_upgrade_requires_matching_credential_fingerprint(tmp_path):
         "s-fp-upgrade", text="two", destination=orgbound,
         credential_fingerprint=fp))
     assert upgraded["written"] is True
+
+
+def test_configured_org_id_refuses_repo_controlled_store(monkeypatch, tmp_path):
+    from tortoise import credential_store, mcp_client
+
+    home = tmp_path / "home"
+    (home / ".tortoise").mkdir(parents=True)
+    (home / ".tortoise" / "credentials.json").write_text(
+        json.dumps({"org_id": ORG_A}), encoding="utf-8")
+    monkeypatch.setattr(credential_store, "_tortoise_home",
+                        lambda: home / ".tortoise")
+    assert credential_store.configured_org_id() == ORG_A
+    monkeypatch.setattr(mcp_client, "_is_repo_controlled",
+                        lambda path, repo_controlled: True)
+    assert credential_store.configured_org_id() is None
+
+
+def test_session_events_drain_leg_honors_project_routing(tmp_path, monkeypatch):
+    from tortoise import session_events_drain, store_sync
+
+    _isolate_cli(monkeypatch, tmp_path)
+    repo = tmp_path / "routed-events"
+    repo.mkdir()
+    (repo / ".tortoise.json").write_text(
+        json.dumps({"org": ORG_A, "write_graph": G_A}), encoding="utf-8")
+    monkeypatch.chdir(repo)
+    captured = {}
+
+    def fake_drain(transport, **kw):
+        captured["transport"] = transport
+        return {"status": "ok", "posts": 0, "consumed": 0}
+
+    monkeypatch.setattr(session_events_drain, "drain_session_events", fake_drain)
+    monkeypatch.setattr(store_sync, "run_worker", lambda **kw: {
+        "ok": True, "errors": [], "files": [], "shipped": 0, "skipped": 0})
+    store_sync.run_sweep(spool=True, api_key="k",
+                         api_url="https://api.example.test",
+                         node="/nonexistent/node")
+    seen = []
+    monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen_capture(seen, []))
+    from tortoise.capture_spool import PostOutcome
+    outcome = captured["transport"]({"session_id": "s-evt", "harness": "pi",
+                                     "conversation": _turns("hi")})
+    assert isinstance(outcome, PostOutcome)
+    assert seen and seen[0]["headers"]["x-tortoise-org"] == ORG_A
+    assert seen[0]["headers"]["x-tortoise-write-graph"] == G_A

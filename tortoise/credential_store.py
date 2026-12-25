@@ -155,6 +155,16 @@ def configured_org_id() -> str | None:
             return None
         if st.st_size > _MAX_CONFIG_BYTES:
             return None
+    except OSError:
+        return None
+    try:
+        from tortoise import mcp_client as _mcp_client
+        if _mcp_client._is_repo_controlled(path, False):
+            _mcp_client._warn_if_store_is_git_tracked(path)
+            return None
+    except Exception:
+        return None
+    try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError, RecursionError):
         return None

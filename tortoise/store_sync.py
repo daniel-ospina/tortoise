@@ -458,7 +458,20 @@ def run_sweep(
                 else:
                     from tortoise.__main__ import _session_post
 
-                    transport = _session_post(api_key, api_url or "")
+                    _ev_org = (getattr(_routing, "org", None)
+                               if _routing is not None
+                               and not getattr(_routing, "read_only", False)
+                               else None)
+                    _ev_graph = (getattr(_routing, "write_graph", None)
+                                 if _routing is not None
+                                 and not getattr(_routing, "read_only", False)
+                                 and getattr(_routing, "write_graph_present", False)
+                                 else None)
+                    transport = (
+                        _session_post(api_key, api_url or "",
+                                      org_id=_ev_org, graph_id=_ev_graph)
+                        if (_ev_org or _ev_graph)
+                        else _session_post(api_key, api_url or ""))
             if transport is not None:
                 summary_events = drain_session_events(
                     transport,

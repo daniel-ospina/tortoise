@@ -12193,3 +12193,20 @@ test("#17320 resolveConfig reads the credential-store org hint without asserting
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("#17320 vault org reader rejects a symlinked credential store", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tortoise-routing-vaultlink-"));
+  try {
+    const real = join(dir, "real.json");
+    writeFileSync(real, JSON.stringify({ api_key: "tt_x", api_url: "https://h", org_id: "orgVault" }));
+    const link = join(dir, "credentials.json");
+    symlinkSync(real, link);
+    writeFileSync(join(dir, ".tortoise.json"), JSON.stringify({ write_graph: "gA" }));
+    const cfg = resolveConfig(
+      { TORTOISE_API_KEY: "tt_env", TORTOISE_API_URL: "https://h" },
+      NO_CONFIG_PATH, dir, link);
+    assert.equal(cfg.destination?.org_id, null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

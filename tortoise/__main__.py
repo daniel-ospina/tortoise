@@ -12867,8 +12867,20 @@ def _cmd_session_drain(api_key: str | None, api_url: str | None,
             format_progress,
         )
 
+        _ev_org = (getattr(_routing, "org", None)
+                   if _routing is not None and not getattr(_routing, "read_only", False)
+                   else None)
+        _ev_graph = (getattr(_routing, "write_graph", None)
+                     if _routing is not None
+                     and not getattr(_routing, "read_only", False)
+                     and getattr(_routing, "write_graph_present", False)
+                     else None)
+        _ev_post = (_session_post(api_key, api_url, org_id=_ev_org,
+                                  graph_id=_ev_graph)
+                    if (_ev_org or _ev_graph)
+                    else _session_post(api_key, api_url))
         events = drain_session_events(
-            _session_post(api_key, api_url),
+            _ev_post,
             exclude_session_id=exclude_session_id,
         )
         # Print whenever ANYTHING is worth saying — including the states that

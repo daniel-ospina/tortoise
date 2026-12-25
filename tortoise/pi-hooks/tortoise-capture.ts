@@ -1203,6 +1203,8 @@ function _safeRoutingText(value: unknown): string | undefined {
 function _vaultOrgId(vaultPath: string | null): string | undefined {
   if (!vaultPath) return undefined;
   try {
+    const st = lstatSync(vaultPath);
+    if (st.isSymbolicLink() || !st.isFile() || st.size > 64 * 1024) return undefined;
     const parsed: unknown = JSON.parse(readFileSync(vaultPath, "utf-8"));
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       return _safeRoutingText((parsed as Record<string, unknown>).org_id);
