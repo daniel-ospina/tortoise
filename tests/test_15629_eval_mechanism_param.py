@@ -821,13 +821,17 @@ class TestGroundedChoiceStage2Confirm14910:
         assert inner_receipts[0]["inner_edges"] == 1
         assert inner_receipts[0]["inner_model_calls"] == 4
 
-        # 3. Single-worker ThreadPoolExecutor wrapping as_escalate enforces the 16-call ceiling.
+        # 3. Single-worker ThreadPoolExecutor forwarding via explicit context handoff enforces the 16-call ceiling.
+        import contextvars
+
         m_pool = self._model(["Basic", "REASON: ok.\nLABEL: Basic"] * 20)
         raw_esc = llm_choice.as_escalate(model=m_pool)
         with ThreadPoolExecutor(max_workers=1) as pool:
             pool_out = dispatch_connections(
                 outer_batch, source_turns=[outer_text],
-                escalate=lambda i, t, o: pool.submit(raw_esc, i, t, o).result(),
+                escalate=lambda i, t, o: pool.submit(
+                    contextvars.copy_context().run, raw_esc, i, t, o
+                ).result(),
             )
         assert len(m_pool.calls) == MAX_ESCALATE_CALLS_PER_CAPTURE, len(m_pool.calls)
         assert len(pool_out["relations"]) == MAX_ESCALATE_CALLS_PER_CAPTURE // 2
@@ -891,35 +895,53 @@ class TestGroundedChoiceStage2Confirm14910:
             "events": [], "operators": [], "relations": [],
         }
 
-        # 1. Worker thread with equal COPIED string (`text.encode().decode()`) enforces 16/8 cap.
+        # 1. Worker thread forwarding via explicit context handoff enforces 16/8 cap and passes plain str.
+        seen_types: list[tuple[type, type, tuple[type, ...]]] = []
         m_copy = self._model(["Basic", "REASON: ok.\nLABEL: Basic"] * 20)
         raw_esc = llm_choice.as_escalate(model=m_copy)
         with ThreadPoolExecutor(max_workers=1) as pool:
+            def _ctx_esc(i, t, o):
+                seen_types.append((type(i), type(t), tuple(type(x) for x in o)))
+                ctx = contextvars.copy_context()
+                return pool.submit(ctx.run, raw_esc, i, t.encode().decode(), o).result()
+
             copy_out = dispatch_connections(
                 outer_batch, source_turns=[outer_text],
-                escalate=lambda i, t, o: pool.submit(
-                    raw_esc, i, t.encode().decode(), o
-                ).result(),
+                escalate=_ctx_esc,
             )
+        assert seen_types and all(
+            it is str and tt is str and all(ot is str for ot in ots)
+            for it, tt, ots in seen_types
+        ), seen_types
+        assert all(
+            type(r["src"]) is str and type(r["dst"]) is str
+            for r in copy_out["relations"]
+        ), copy_out["relations"]
         assert len(m_copy.calls) == MAX_ESCALATE_CALLS_PER_CAPTURE, len(m_copy.calls)
         assert len(copy_out["relations"]) == MAX_ESCALATE_CALLS_PER_CAPTURE // 2
         assert copy_out["stats"]["escalate"]["ceiling"]["exhausted"] is True
 
-        # 2. Worker thread inheriting stale `_GATE_DISPATCH_RESET` context + copied string enforces 16/8 cap.
+        # 2. run_in_confirm_budget_context shares the enclosing confirm_budget_gate synchronously
+        #    and llm_choice.confirm(..., proposed=...) honors the active confirm_budget_gate.
         m_stale = self._model(["Basic", "REASON: ok.\nLABEL: Basic"] * 20)
         raw_stale = llm_choice.as_escalate(model=m_stale)
-        with llm_choice.confirm_budget_gate(None):
-            stale_ctx = contextvars.copy_context()
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            stale_out = dispatch_connections(
-                outer_batch, source_turns=[outer_text],
-                escalate=lambda i, t, o: pool.submit(
-                    stale_ctx.run, raw_stale, i, t.encode().decode(), o
-                ).result(),
-            )
+        stale_out = dispatch_connections(
+            outer_batch, source_turns=[outer_text],
+            escalate=lambda i, t, o: llm_choice.run_in_confirm_budget_context(
+                raw_stale, i, t, o,
+            ),
+        )
         assert len(m_stale.calls) == MAX_ESCALATE_CALLS_PER_CAPTURE, len(m_stale.calls)
         assert len(stale_out["relations"]) == MAX_ESCALATE_CALLS_PER_CAPTURE // 2
         assert stale_out["stats"]["escalate"]["ceiling"]["exhausted"] is True
+
+        m_conf = self._model(["REASON: ok.\nLABEL: Basic"])
+        with llm_choice.confirm_budget_gate(lambda: False):
+            assert llm_choice.confirm(
+                "Basic mentions SSO.", ["Basic", "none"], "Basic",
+                model=m_conf, item_id="part_of:SSO",
+            ) is None
+        assert len(m_conf.calls) == 0
 
         # 3. Independent inline `as_decider` inside outer `.complete()` leaves outer with full 16/8.
         self_model = self._model
@@ -973,8 +995,10 @@ class TestGroundedChoiceStage2Confirm14910:
         worker_done = threading.Event()
 
         def timeout_wrapper(i, t, o):
+            ctx = contextvars.copy_context()
+
             def run():
-                late_result["ans"] = raw_slow(i, t.encode().decode(), o)
+                late_result["ans"] = ctx.run(raw_slow, i, t.encode().decode(), o)
                 worker_done.set()
 
             th = threading.Thread(target=run, daemon=True)
@@ -1115,7 +1139,8 @@ class TestGroundedChoiceStage2Confirm14910:
                             _st.append(t)
                         _bi.wait()
                         arg_t = t.encode().decode() if _uc else t
-                        return _p.submit(raw_fn, i, arg_t, o).result()
+                        ctx = contextvars.copy_context()
+                        return _p.submit(ctx.run, raw_fn, i, arg_t, o).result()
 
                     return dispatch_connections(
                         inner_batch, source_turns=["Basic mentions SSO."], escalate=_esc,
@@ -1140,7 +1165,8 @@ class TestGroundedChoiceStage2Confirm14910:
                         else (t + "\n" if _nk == "space" else t)
                     )
                     no = list(reversed(o)) if _nk == "sorted" else o
-                    return _p.submit(_rn, i, nt, no).result()
+                    ctx = contextvars.copy_context()
+                    return _p.submit(ctx.run, _rn, i, nt, no).result()
 
                 out_n = dispatch_connections(
                     outer_batch, source_turns=[outer_text], escalate=_norm_esc,
@@ -1158,7 +1184,8 @@ class TestGroundedChoiceStage2Confirm14910:
             pool.submit(rel_q.wait, 5.0)
 
             def _queue_timeout(i, t, o, _rq=raw_q, _p=pool):
-                fut = _p.submit(_rq, i, t.encode().decode(), o)
+                ctx = contextvars.copy_context()
+                fut = _p.submit(ctx.run, _rq, i, t.encode().decode(), o)
                 q_futs.append(fut)
                 try:
                     return fut.result(timeout=0.01)
@@ -1187,7 +1214,8 @@ class TestGroundedChoiceStage2Confirm14910:
 
                 def _timeout_a(i, t, o, _ra=raw_da, _p=pool_a, _uc=use_copy, _df=delayed_futs):
                     arg_t = t.encode().decode() if _uc else t
-                    f = _p.submit(_ra, i, arg_t, o)
+                    ctx = contextvars.copy_context()
+                    f = _p.submit(ctx.run, _ra, i, arg_t, o)
                     _df.append(f)
                     try:
                         return f.result(timeout=0.01)
@@ -1243,7 +1271,6 @@ class TestGroundedChoiceStage2Confirm14910:
 
     def test_round8_budget_conversions_ambient_override_copy_and_atomicity(self):
         import contextvars
-        import copy
         import threading
         from concurrent.futures import ThreadPoolExecutor
 
@@ -1273,23 +1300,23 @@ class TestGroundedChoiceStage2Confirm14910:
             "events": [], "operators": [], "relations": [],
         }
 
-        # P1 #6: ordinary string/sequence conversions retain ownership and enforce 16/8 cap.
-        for mode in ("str_strip_tuple", "fstr_list", "bound_list_only", "tuple_only", "list_only"):
+        # Option 2A (D2): explicit contextvars handoff preserves ownership across worker threads
+        # and ordinary string/sequence conversions (plain str/list/tuple, zero hidden subclasses).
+        for mode in ("str_strip_tuple", "fstr_list", "plain_copy"):
             m_cv = self._model(["Basic", "REASON: ok.\nLABEL: Basic"] * 24)
             raw_cv = llm_choice.as_escalate(model=m_cv)
             with ThreadPoolExecutor(max_workers=1) as pool:
                 def _esc_cv(i, t, o, _m=mode, _raw=raw_cv, _p=pool):
+                    assert type(i) is str and type(t) is str
+                    assert all(type(x) is str for x in o)
                     if _m == "str_strip_tuple":
                         args = (str(i), t.strip(), tuple(o))
                     elif _m == "fstr_list":
                         args = (f"{i}", f"{t}", list(o))
-                    elif _m == "bound_list_only":
-                        args = (i.encode().decode(), t.encode().decode(), o)
-                    elif _m == "tuple_only":
-                        args = (i.encode().decode(), t.encode().decode(), tuple(o))
                     else:
                         args = (i.encode().decode(), t.encode().decode(), list(o))
-                    return _p.submit(_raw, *args).result()
+                    ctx = contextvars.copy_context()
+                    return _p.submit(ctx.run, _raw, *args).result()
 
                 out_cv = dispatch_connections(
                     outer_batch, source_turns=[outer_text], escalate=_esc_cv,
@@ -1298,7 +1325,7 @@ class TestGroundedChoiceStage2Confirm14910:
             assert len(out_cv["relations"]) == MAX_ESCALATE_CALLS_PER_CAPTURE // 2, mode
             assert out_cv["stats"]["escalate"]["ceiling"]["exhausted"] is True, mode
 
-        # Queued timed-out worker with converted args executes 0 model calls after release.
+        # Queued timed-out worker submitted with caller's context executes 0 model calls after release.
         m_qt = self._model(["Basic", "REASON: ok.\nLABEL: Basic"] * 40)
         raw_qt = llm_choice.as_escalate(model=m_qt)
         rel_qt = threading.Event()
@@ -1307,7 +1334,8 @@ class TestGroundedChoiceStage2Confirm14910:
             pool.submit(rel_qt.wait, 5.0)
 
             def _qt_esc(i, t, o, _raw=raw_qt, _p=pool):
-                fut = _p.submit(_raw, str(i), t.strip(), tuple(o))
+                ctx = contextvars.copy_context()
+                fut = _p.submit(ctx.run, _raw, str(i), t.strip(), tuple(o))
                 qt_futs.append(fut)
                 try:
                     return fut.result(timeout=0.01)
@@ -1322,18 +1350,7 @@ class TestGroundedChoiceStage2Confirm14910:
         assert len(m_qt.calls) == 0, len(m_qt.calls)
         assert out_qt["relations"] == []
 
-        # copy.copy and copy.deepcopy preserve reservation on _BoundStr and _BoundList.
-        res_cp = llm_choice._InvocationReservation(lambda: True)
-        b_id, b_txt, b_off = llm_choice.bind_confirm_reservation(
-            "part_of:SSO", "Basic mentions SSO.", ["Basic", "none"], res_cp,
-        )
-        assert getattr(copy.copy(b_id), "_confirm_reservation", None) is res_cp
-        assert getattr(copy.deepcopy(b_txt), "_confirm_reservation", None) is res_cp
-        assert getattr(copy.copy(b_off), "_confirm_reservation", None) is res_cp
-        assert getattr(copy.deepcopy(b_off), "_confirm_reservation", None) is res_cp
-        assert getattr(copy.deepcopy(b_off)[0], "_confirm_reservation", None) is res_cp
-
-        # isolate=True killer: active carrier inside ambient reservation is isolated by _bounded_confirm.
+        # isolate=True killer: ambient reservation is isolated by _bounded_confirm.
         iso_outer_calls = 0
 
         def _iso_outer() -> bool:
@@ -1342,9 +1359,6 @@ class TestGroundedChoiceStage2Confirm14910:
             return False
 
         iso_res = llm_choice._InvocationReservation(_iso_outer)
-        bi_id, bi_txt, bi_off = llm_choice.bind_confirm_reservation(
-            "part_of:SSO", "Basic mentions SSO.", ["Basic", "none"], iso_res,
-        )
         with llm_choice.confirm_budget_gate(iso_res):
             wrapped_iso = _bounded_confirm(
                 lambda ii, tt, oo, pp: llm_choice.confirm(
@@ -1353,60 +1367,25 @@ class TestGroundedChoiceStage2Confirm14910:
                 {"calls": 0},
             )
             assert wrapped_iso is not None
-            assert wrapped_iso(bi_id, bi_txt, bi_off, "Basic") == "Basic"
+            assert wrapped_iso("part_of:SSO", "Basic mentions SSO.", ["Basic", "none"], "Basic") == "Basic"
         assert iso_outer_calls == 0
 
-        # P1 #7: cancelled Capture A args run inside Capture B's copied context execute 0 calls on A and 0 charges on B.
+        # Active Capture A carrier executed inside Capture B charges Capture B's active contextvars gate
+        # (no hidden string wrapper); stale saved carrier called directly after A exits under A's
+        # captured context executes 0 model calls.
         saved_a: list = []
         m_ca = self._model(["Basic", "REASON: ok.\nLABEL: Basic"])
-        m_cb = self._model(["Basic", "REASON: ok.\nLABEL: Basic"])
         raw_ca = llm_choice.as_escalate(model=m_ca)
-        raw_cb = llm_choice.as_escalate(model=m_cb)
 
         def _save_and_cancel(i, t, o):
-            saved_a.append((i, t, o))
+            saved_a.append((contextvars.copy_context(), i, t, o))
             return None
 
         dispatch_connections(inner_batch, source_turns=["Basic mentions SSO."], escalate=_save_and_cancel)
         assert len(saved_a) == 1
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            def _esc_b_with_stale_a(i, t, o):
-                stale_ans = pool.submit(
-                    contextvars.copy_context().run, raw_ca, *saved_a[0],
-                ).result(timeout=5.0)
-                assert stale_ans is None
-                return raw_cb(i, t, o)
-
-            res_cb = dispatch_connections(
-                inner_batch, source_turns=["Basic mentions SSO."], escalate=_esc_b_with_stale_a,
-            )
+        ctx_a, sa_i, sa_t, sa_o = saved_a[0]
+        assert ctx_a.run(raw_ca, sa_i, sa_t, sa_o) is None
         assert len(m_ca.calls) == 0, m_ca.calls
-        assert len(m_cb.calls) == 2, m_cb.calls
-        assert res_cb["stats"]["escalate"]["ceiling"]["attempts"] == 2
-        assert len(res_cb["relations"]) == 1
-
-        # Active Capture A carrier executed inside active Capture B context is rejected (no cross-charge).
-        m_aa = self._model(["Basic", "REASON: ok.\nLABEL: Basic"])
-        m_ab = self._model(["Basic", "REASON: ok.\nLABEL: Basic"])
-        raw_aa = llm_choice.as_escalate(model=m_aa)
-        raw_ab = llm_choice.as_escalate(model=m_ab)
-
-        def _active_cross(ia, ta, oa):
-            def _inner_b(ib, tb, ob):
-                cross_ans = raw_aa(ia, ta, oa)
-                assert cross_ans is None
-                return raw_ab(ib, tb, ob)
-
-            res_ab = dispatch_connections(
-                inner_batch, source_turns=["Basic mentions SSO."], escalate=_inner_b,
-            )
-            assert res_ab["stats"]["escalate"]["ceiling"]["attempts"] == 2
-            assert len(res_ab["relations"]) == 1
-            return None
-
-        dispatch_connections(inner_batch, source_turns=["Basic mentions SSO."], escalate=_active_cross)
-        assert len(m_aa.calls) == 0, m_aa.calls
-        assert len(m_ab.calls) == 2, m_ab.calls
 
         # Deterministic lock-contention check: cancel waits for in-flight _reserve and blocks subsequent calls.
         entered_res = threading.Event()

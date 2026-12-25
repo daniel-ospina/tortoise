@@ -66,7 +66,7 @@ import os
 import re
 import threading
 import unicodedata
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Sequence
 from contextlib import contextmanager
 from typing import Any
 
@@ -514,6 +514,17 @@ _GATE_UNSET = object()
 _GATE_DISPATCH_RESET = object()
 _GATE_ISOLATED = object()
 _BUDGET_UNSET = object()
+def run_in_confirm_budget_context(
+    fn: Callable[..., Any], /, *args: Any, **kwargs: Any,
+) -> Any:
+    """Run ``fn(*args, **kwargs)`` under the caller's confirm-budget context.
+
+    Use this helper when forwarding a Stage-3 call onto a worker thread or
+    executor so Stage-2 confirmations share the enclosing capture's ceiling.
+    """
+    return contextvars.copy_context().run(fn, *args, **kwargs)
+
+
 class _InvocationReservation:
     """Thread-safe, cancellable Stage-2 reservation bound to one invocation."""
 
@@ -536,99 +547,6 @@ class _InvocationReservation:
             if self._cancelled:
                 return False
             return self._reserve()
-
-
-_DENIED_RESERVATION = _InvocationReservation(lambda: False)
-_DENIED_RESERVATION.cancel()
-
-
-def _unwrap_bound_str(value: object) -> str:
-    return str.__str__(value) if isinstance(value, _BoundStr) else str(value)
-
-
-class _BoundStr(str):
-    __slots__ = ("_confirm_reservation",)
-
-    def __new__(cls, value: str, reservation: _InvocationReservation):
-        obj = super().__new__(cls, value)
-        obj._confirm_reservation = reservation
-        return obj
-
-    def __str__(self) -> str:
-        return self
-
-    def __format__(self, format_spec: str) -> str:
-        if not format_spec:
-            return self
-        return _BoundStr(super().__format__(format_spec), self._confirm_reservation)
-
-    def __getitem__(self, key: Any) -> str:
-        return _BoundStr(super().__getitem__(key), self._confirm_reservation)
-
-    def __add__(self, other: object) -> str:
-        if not isinstance(other, str):
-            return NotImplemented
-        res = (
-            _DENIED_RESERVATION
-            if isinstance(other, _BoundStr) and other._confirm_reservation is not self._confirm_reservation
-            else self._confirm_reservation
-        )
-        return _BoundStr(str.__add__(self, other), res)
-
-    def __radd__(self, other: object) -> str:
-        if not isinstance(other, str):
-            return NotImplemented
-        res = (
-            _DENIED_RESERVATION
-            if isinstance(other, _BoundStr) and other._confirm_reservation is not self._confirm_reservation
-            else self._confirm_reservation
-        )
-        return _BoundStr(str.__add__(other, self), res)
-
-    def strip(self, chars: str | None = None) -> str:
-        return _BoundStr(super().strip(chars), self._confirm_reservation)
-
-    def lstrip(self, chars: str | None = None) -> str:
-        return _BoundStr(super().lstrip(chars), self._confirm_reservation)
-
-    def rstrip(self, chars: str | None = None) -> str:
-        return _BoundStr(super().rstrip(chars), self._confirm_reservation)
-
-    def replace(self, old: str, new: str, count: int = -1) -> str:
-        return _BoundStr(super().replace(old, new, count), self._confirm_reservation)
-
-    def __copy__(self) -> _BoundStr:
-        return self
-
-    def __deepcopy__(self, _memo: Any) -> _BoundStr:
-        return self
-
-
-class _BoundList(list):
-    __slots__ = ("_confirm_reservation",)
-
-    def __init__(self, items: Iterable[str], reservation: _InvocationReservation) -> None:
-        super().__init__(_BoundStr(_unwrap_bound_str(x), reservation) for x in items)
-        self._confirm_reservation = reservation
-
-    def __copy__(self) -> _BoundList:
-        return _BoundList(self, self._confirm_reservation)
-
-    def __deepcopy__(self, _memo: Any) -> _BoundList:
-        return _BoundList(self, self._confirm_reservation)
-
-
-def bind_confirm_reservation(
-    item_id: str,
-    text: str,
-    offered: Sequence[str],
-    reservation: _InvocationReservation,
-) -> tuple[str, str, list[str]]:
-    return (
-        _BoundStr(_unwrap_bound_str(item_id), reservation),
-        _BoundStr(_unwrap_bound_str(text), reservation),
-        _BoundList(offered, reservation),
-    )
 
 
 _confirm_budget_gate: contextvars.ContextVar[object] = (
@@ -661,36 +579,8 @@ def confirm_budget_gate(
         _confirm_budget_gate.reset(token)
 
 
-def _resolve_confirm_budget_gate(
-    item_id: object,
-    text: object,
-    labels: Sequence[str],
-) -> Callable[[], bool] | None:
-    carriers: list[_InvocationReservation] = []
-
-    def _add(obj: object) -> None:
-        res = getattr(obj, "_confirm_reservation", None)
-        if isinstance(res, _InvocationReservation) and not any(c is res for c in carriers):
-            carriers.append(res)
-
-    _add(item_id)
-    _add(text)
-    _add(labels)
-    if isinstance(labels, Sequence) and not isinstance(labels, (str, bytes)):
-        for item in labels:
-            _add(item)
-    if len(carriers) > 1:
-        return _DENIED_RESERVATION
+def _resolve_confirm_budget_gate() -> Callable[[], bool] | None:
     ctx = _confirm_budget_gate.get()
-    if len(carriers) == 1:
-        res = carriers[0]
-        if res.is_cancelled:
-            return res
-        if ctx is _GATE_ISOLATED:
-            return None
-        if ctx not in (_GATE_UNSET, _GATE_DISPATCH_RESET, _GATE_ISOLATED) and ctx is not res:
-            return _DENIED_RESERVATION
-        return res
     if ctx in (_GATE_UNSET, _GATE_DISPATCH_RESET, _GATE_ISOLATED):
         return None
     return ctx  # type: ignore[return-value]
@@ -1076,16 +966,14 @@ def confirm(text: str, offered: Sequence[str], proposed: object, *, model: Any,
     """
     raw_offered = offered if isinstance(offered, (list, tuple)) else list(offered)
     gate = (
-        _resolve_confirm_budget_gate(
-            item_id, text, offered if isinstance(offered, _BoundList) else raw_offered,
-        )
+        _resolve_confirm_budget_gate()
         if _confirm_budget is _BUDGET_UNSET
         else _confirm_budget
     )
-    plain_id = _unwrap_bound_str(item_id) if item_id is not None else None
-    plain_text = _unwrap_bound_str(text)
-    plain_proposed = _unwrap_bound_str(proposed) if proposed is not None else None
-    labels = [_unwrap_bound_str(x) for x in raw_offered]
+    plain_id = str(item_id) if item_id is not None else None
+    plain_text = str(text)
+    plain_proposed = str(proposed) if proposed is not None else None
+    labels = [str(x) for x in raw_offered]
     if len(labels) < 2 or proposed is None:
         return None
     matched = _offered_in(plain_proposed, labels)
@@ -1213,15 +1101,13 @@ def ask(text: str, offered: Sequence[str], *, model: Any,
     """
     raw_offered = offered if isinstance(offered, (list, tuple)) else list(offered)
     resolved_budget = (
-        _resolve_confirm_budget_gate(
-            item_id, text, offered if isinstance(offered, _BoundList) else raw_offered,
-        )
+        _resolve_confirm_budget_gate()
         if _confirm_budget is _BUDGET_UNSET
         else _confirm_budget
     )
-    plain_id = _unwrap_bound_str(item_id) if item_id is not None else None
-    plain_text = _unwrap_bound_str(text)
-    labels = [_unwrap_bound_str(x) for x in raw_offered]
+    plain_id = str(item_id) if item_id is not None else None
+    plain_text = str(text)
+    labels = [str(x) for x in raw_offered]
     if len(labels) < 2:
         # A one-element choice is not a choice; the caller already has the answer.
         return None
