@@ -65,6 +65,9 @@ def normalize_base_url(url: str) -> str:
         raise OAuthCliError("URL must be a non-empty string")
     value = url.strip().rstrip("/")
     parsed = _urlparse.urlsplit(value)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise OAuthCliError(
+            f"URL must be an absolute http(s) URL: {_printable(value)}")
     path = parsed.path.rstrip("/")
     if path.endswith("/mcp"):
         path = path[: -len("/mcp")]
@@ -91,8 +94,12 @@ def _request(
         data = json.dumps(json_body).encode("utf-8")
         req_headers.setdefault("Content-Type", "application/json")
     req_headers.setdefault("Accept", "application/json")
-    request = _urlrequest.Request(url, data=data, method=method, headers=req_headers)
     try:
+        parsed_url = _urlparse.urlsplit(url)
+        if parsed_url.scheme not in ("http", "https") or not parsed_url.netloc:
+            raise OAuthCliError(
+                f"URL must be an absolute http(s) URL: {_printable(url)}")
+        request = _urlrequest.Request(url, data=data, method=method, headers=req_headers)
         with _urlrequest.urlopen(request, timeout=timeout) as response:
             return response.status, response.read()
     except _urlerror.HTTPError as exc:
@@ -582,26 +589,28 @@ def _project_state(cwd: Path) -> dict[str, Any]:
     }
 
 
-def _local_org_metadata() -> tuple[str | None, str | None]:
-    """Best-effort org metadata from the user-owned credential stores."""
+def _stored_org_name(org_id: str) -> str | None:
+    """Look up the display name for EXACTLY ``org_id`` in trusted stores."""
+    if not isinstance(org_id, str) or not org_id.strip():
+        return None
     try:
         from tortoise import mcp_client
         paths = mcp_client.trusted_store_paths()
     except Exception:
-        paths = ()
+        return None
     for path in paths:
         try:
-            raw = path.read_text(encoding="utf-8")
-            data = json.loads(raw)
+            data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError, RecursionError):
             continue
         if not isinstance(data, dict):
             continue
-        org_id = data.get("org_id")
-        org_name = data.get("org_name")
-        if isinstance(org_id, str) and org_id.strip():
-            return org_id.strip(), org_name if isinstance(org_name, str) else None
-    return None, None
+        stored_org = data.get("org_id")
+        if isinstance(stored_org, str) and stored_org.strip() == org_id.strip():
+            name = data.get("org_name")
+            if isinstance(name, str) and name.strip():
+                return name
+    return None
 
 
 def _error_code_from_raw(raw: bytes) -> str | None:
@@ -620,7 +629,7 @@ def _error_code_from_raw(raw: bytes) -> str | None:
 
 
 def _verify_credential(
-    base: str, connection: Any, *, fallback_org: str | None = None,
+    base: str, connection: Any,
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Verify the resolved credential against the endpoint; never returns a secret."""
     key = connection.key
@@ -641,16 +650,24 @@ def _verify_credential(
                 headers={"Authorization": f"Bearer {key}"})
         except OAuthCliError as exc:
             return None, str(exc)
-        local_org, local_name = _local_org_metadata()
         if not (200 <= status < 300):
             # 403 GRAPH_SCOPED_TEAM_SURFACE is a deliberate scope refusal AFTER
             # successful authentication for graph-bound/asymmetric/project-narrowed
-            # keys; it is not an invalid credential.
+            # keys; it is not an invalid credential. It carries no org metadata,
+            # so report verified only when the connection itself resolved a
+            # trustworthy org (trusted routing/trust binding or store metadata).
             if status == 403 and _error_code_from_raw(raw) == "GRAPH_SCOPED_TEAM_SURFACE":
-                org_id = local_org or fallback_org or connection.org_id
+                org_id = connection.org_id
+                if not isinstance(org_id, str) or not org_id.strip():
+                    return None, (
+                        "credential authenticated but graph-scoped; no organization "
+                        "could be verified from .tortoise.json trust or the local "
+                        "credential store. Set org in .tortoise.json and run "
+                        "`tortoise trust`, or store org_id with the credential.")
+                org_name = connection.org_name or _stored_org_name(org_id) or org_id
                 return {
                     "org_id": org_id,
-                    "org_name": (local_name or org_id) if org_id else None,
+                    "org_name": org_name,
                     "scopes": None,
                     "expires_at": None,
                     "token_kind": "api_key",
@@ -664,16 +681,11 @@ def _verify_credential(
             return None, "team verification response carried no org_id"
         org_id = str(data["org_id"])
         org_name = data.get("org_name")
-        if not isinstance(org_name, str):
-            org_name = local_name if local_org == org_id else None
-        if not isinstance(org_name, str):
-            with contextlib.suppress(Exception):
-                record = credential_store.load_oauth_token(base, connection.org_id or org_id)
-                if record and isinstance(record.get("org_name"), str):
-                    org_name = record["org_name"]
+        if not isinstance(org_name, str) or not org_name.strip():
+            org_name = _stored_org_name(org_id) or org_id
         return {
             "org_id": org_id,
-            "org_name": org_name or org_id,
+            "org_name": org_name,
             "scopes": data.get("scopes") if isinstance(data.get("scopes"), list) else None,
             "expires_at": None,
             "token_kind": "api_key",
@@ -712,9 +724,7 @@ def _cmd_whoami(args) -> int:
             error = connection.denial
         else:
             try:
-                org_info, error = _verify_credential(
-                    base, connection,
-                    fallback_org=project.get("org") or connection.org_id)
+                org_info, error = _verify_credential(base, connection)
             except OAuthCliError as exc:
                 error = str(exc)
         if error:

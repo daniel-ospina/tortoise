@@ -295,9 +295,15 @@ class MCPProjectTrustError(MCPConnectionDeniedError):
 
 
 class MCPOAuthError(MCPConnectionDeniedError):
-    """A stored OAuth credential could not be used (expired/refresh failed)."""
+    """A stored OAuth credential could not be used (terminal/expired)."""
 
     code = "MCP-OAUTH-UNAVAILABLE"
+
+
+class MCPOAuthTransientError(MCPConnectionDeniedError):
+    """OAuth refresh failed transiently — an outage, not an unconfigured client."""
+
+    code = "MCP-OAUTH-REFRESH"
 
 
 _DENIAL_CODE_RE = re.compile(r"\b(MCP-(?:PROJECT-UNTRUSTED|OAUTH-[A-Z-]+|CREDENTIAL-[A-Z-]+)):")
@@ -311,6 +317,8 @@ def _denial_error_from_text(text: str) -> MCPConnectionDeniedError | None:
     code = match.group(1)
     if code == MCPProjectTrustError.code:
         return MCPProjectTrustError(text, code)
+    if code == MCPOAuthTransientError.code:
+        return MCPOAuthTransientError(text, code)
     if code.startswith("MCP-OAUTH"):
         return MCPOAuthError(text, code)
     return MCPConnectionDeniedError(text, code)
@@ -360,6 +368,8 @@ class Connection:
     credential_kind: Literal["api_key", "oauth", "credential_command"] | None = None
     #: Selected organization (routing org, trusted project binding, or OAuth org).
     org_id: str | None = None
+    #: Verified org name from the credential store/OAuth record when known.
+    org_name: str | None = None
     #: Secret-less routing headers from the nearest `.tortoise.json` (order-stable).
     routing_headers: tuple[tuple[str, str], ...] = ()
     routing_path: str | None = None
@@ -401,6 +411,8 @@ class Connection:
         code = self.denial_code or "MCP-CREDENTIAL-DENIED"
         if code == MCPProjectTrustError.code:
             raise MCPProjectTrustError(self.denial, code)
+        if code == MCPOAuthTransientError.code:
+            raise MCPOAuthTransientError(self.denial, code)
         if code.startswith("MCP-OAUTH"):
             raise MCPOAuthError(self.denial, code)
         raise MCPConnectionDeniedError(self.denial, code)
@@ -833,15 +845,15 @@ def _oauth_refresher(api_url: str, org_id: str, client_id: str | None):
             "client_id": client_id,
             "resource": resource,
         }).encode("utf-8")
-        request = _urlrequest.Request(
-            api_url.rstrip("/") + "/oauth/token",
-            data=data, method="POST",
-            headers={
-                "Content-Type": "application/x-www-form-urlencoded",
-                "Accept": "application/json",
-            },
-        )
         try:
+            request = _urlrequest.Request(
+                api_url.rstrip("/") + "/oauth/token",
+                data=data, method="POST",
+                headers={
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "Accept": "application/json",
+                },
+            )
             with _urlrequest.urlopen(request, timeout=10) as response:
                 payload = json.loads(response.read().decode("utf-8", "replace"))
         except _urlerror.HTTPError as exc:
@@ -1014,7 +1026,10 @@ def _resolve_new_credential_sources(
             return Connection(
                 url, token.strip(), label, (*sources, label),
                 declared=True, key_source="store", credential_kind="oauth",
-                org_id=org_id, routing_headers=routing_headers,
+                org_id=org_id,
+                org_name=(record.get("org_name")
+                          if isinstance(record.get("org_name"), str) else None),
+                routing_headers=routing_headers,
                 routing_path=routing_path, project_graph=project_graph, project_read_graph=project_read_graph,
                 api_url=api_url, expires_at=record.get("expires_at"),
             )
@@ -1154,6 +1169,13 @@ def resolve_connection() -> Connection:
         key = config.get("api_key") if isinstance(config, dict) else None
         if not (isinstance(key, str) and key.strip()):
             continue  # an empty key is "no config here": the next candidate wins
+        store_org = (config.get("org_id") if isinstance(config, dict) else None)
+        store_org = (store_org.strip() if isinstance(store_org, str)
+                     and store_org.strip() else None)
+        store_org_name = (config.get("org_name") if isinstance(config, dict)
+                          else None)
+        store_org_name = (store_org_name if isinstance(store_org_name, str)
+                          and store_org_name.strip() else None)
 
         _warn_if_store_is_readable(path)
         api_url = config.get("api_url")
@@ -1166,10 +1188,13 @@ def resolve_connection() -> Connection:
         # does want a stored key at a non-default host records that host IN the
         # store — `tortoise init` writes it.)
         url = (api_url.strip().rstrip("/") + "/mcp/") if endpoint_declared else _DEFAULT_URL
+        effective_org = routing_org or store_org
         return Connection(
             url, key.strip(), label, tuple(sources),
             declared=endpoint_declared, key_source="store",
-            credential_kind="api_key", org_id=routing_org,
+            credential_kind="api_key", org_id=effective_org,
+            org_name=(store_org_name if store_org and store_org == effective_org
+                      else None),
             routing_headers=routing_headers, routing_path=routing_path,
             project_graph=project_graph, project_read_graph=project_read_graph,
             api_url=(api_url.strip().rstrip("/") if endpoint_declared
@@ -1795,6 +1820,11 @@ def status() -> dict[str, Any]:
 
     try:
         return _run_guarded(_probe(), provider)
+    except MCPOAuthTransientError as exc:
+        # A configured OAuth client whose refresh endpoint is temporarily
+        # unreachable is an OUTAGE, not an unconfigured client.
+        _logger.debug("tortoise unavailable: %s", exc)
+        return {"status": _UNAVAILABLE, "url": _url(provider), "error": str(exc)}
     except (MCPKeyEmptyError, MCPCredentialHostMismatchError,
             MCPCredentialNotCarriedError, MCPConnectionDeniedError) as exc:
         # Both are CONFIGURATION facts, not outages: report them under the recorded

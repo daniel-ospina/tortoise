@@ -807,6 +807,9 @@ def test_oauth_refresh_truncated_response_denies_without_raising(isolated, monke
     connection = mcp_client.resolve_connection()  # must not raise
     assert connection.denial_code == "MCP-OAUTH-REFRESH"
     assert "OAuth refresh transport failure" in connection.denial
+    status = mcp_client.status()
+    assert status["status"] == "tortoise_unavailable", status
+    assert "MCP-OAUTH-REFRESH" in status["error"]
 
     def _truncated_cli(*args, **kwargs):
         raise http.client.IncompleteRead(b"x", 10)
@@ -814,6 +817,16 @@ def test_oauth_refresh_truncated_response_denies_without_raising(isolated, monke
     monkeypatch.setattr(oauth_cli._urlrequest, "urlopen", _truncated_cli)
     with pytest.raises(oauth_cli.OAuthCliError):
         oauth_cli._request("GET", base + "/oauth/whoami")
+
+    # Malformed stored/bad URLs must raise the classified error, not ValueError.
+    with pytest.raises(cs.TransientRefreshError):
+        mcp_client._oauth_refresher("not-a-url", "org-a", "ct") ("ort_old")
+    with pytest.raises(oauth_cli.OAuthCliError):
+        oauth_cli._request("GET", "not-a-url")
+    with pytest.raises(oauth_cli.OAuthCliError):
+        oauth_cli.normalize_base_url("not-a-url")
+    from tortoise.__main__ import main
+    assert main(["login", "--url", "not-a-url"]) == 2
 
 
 def test_logout_with_corrupt_plaintext_store_is_not_false_success(isolated, capsys):
@@ -836,7 +849,7 @@ def test_graph_exclusion_and_write_sets_are_shared_with_tool_registry():
     assert "tortoise_list_graphs" in project_routing.GRAPH_ARGUMENT_EXCLUDED
 
 
-def test_whoami_accepts_graph_scoped_api_key_scope_refusal(isolated, capsys):
+def test_whoami_accepts_graph_scoped_api_key_scope_refusal(isolated, capsys, monkeypatch):
     base, server, calls = _serve_http(
         lambda method, path, headers, body: (
             403,
@@ -866,6 +879,20 @@ def test_whoami_accepts_graph_scoped_api_key_scope_refusal(isolated, capsys):
         assert payload["org"]["verified"] is True
         assert payload["org"].get("scope_limited") is True
         assert any(c["path"] == "/v1/team" for c in calls)
+
+        # An env key with no trustworthy org metadata must NOT claim verified.
+        monkeypatch.delenv("TORTOISE_MCP_URL", raising=False)
+        (isolated.home / ".tortoise" / "credentials.json").unlink()
+        (isolated.project / ".tortoise.json").unlink()
+        monkeypatch.setenv("TORTOISE_API_KEY", "tk_env_graph_scoped")
+        monkeypatch.setenv("TORTOISE_MCP_URL", base + "/mcp")
+        capsys.readouterr()
+        rc = main(["whoami", "--json"])
+        out = capsys.readouterr()
+        assert rc == 1
+        payload = json.loads(out.out)
+        assert payload["org"] is None
+        assert "no organization could be verified" in payload["error"]
     finally:
         _stop(server)
 
