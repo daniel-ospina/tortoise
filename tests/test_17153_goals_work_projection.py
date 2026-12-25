@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 from operator import methodcaller
 
 os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
@@ -263,10 +264,11 @@ def test_owner_grouping_agents_nesting_parity_and_visibility(sdk_factory):
             assert [g["id"] for g in by_prod["groups"]] == [alice]
             assert by_prod["groups"][0]["child_count"] == 1
 
-            # Focus matching a nested child must not be hidden by its same-owner parent
+            # Focus matching a nested child must not be hidden by its same-owner parent or leak parent to Unassigned
             by_child_prod = work_cascade_projection(sdk, group_by="owner", product=prod_child)
             assert [g["id"] for g in by_child_prod["groups"]] == [alice]
             assert by_child_prod["groups"][0]["child_count"] == 1
+            assert epic_alice not in [u["id"] for u in by_child_prod["unlinked"]["items"]]
             child_mode = work_cascade_projection(
                 sdk, group_by="owner", parent_id=alice, product=prod_child
             )
@@ -430,6 +432,29 @@ def test_timeline_planning_cycles_drift_dependencies_and_visibility(sdk_factory)
         sdk.close()
 
 
+def _explain_unwind_arms(orig_g, queries: list[tuple[str, dict | None]]) -> int:
+    checked = 0
+    for q, params in queries:
+        if "UNWIND " not in q:
+            continue
+        for arm in re.split(r"\s+UNION(?:\s+ALL)?\s+", q):
+            arm_s = arm.strip()
+            if "UNWIND " not in arm_s:
+                continue
+            plan = [str(line).strip() for line in orig_g.explain(arm_s, params=params)]
+            assert not any("All Node Scan" in line for line in plan), (
+                f"All Node Scan in:\n{arm_s}\nPLAN: {plan}"
+            )
+            assert not any("Node By Label Scan" in line for line in plan), (
+                f"Node By Label Scan in:\n{arm_s}\nPLAN: {plan}"
+            )
+            assert any("Node By Index Scan" in line for line in plan), (
+                f"Expected Node By Index Scan in:\n{arm_s}\nPLAN: {plan}"
+            )
+            checked += 1
+    return checked
+
+
 def test_explain_no_full_scans_on_new_pinned_helpers(sdk_factory):
     sdk = sdk_factory()
     try:
@@ -468,19 +493,355 @@ def test_explain_no_full_scans_on_new_pinned_helpers(sdk_factory):
             capture, [alice], registry=registry, caches=caches, meta_cache=meta_cache, catalog=catalog, visibility=None
         )
 
-        # Every captured pinned query starts with UNWIND + indexed MATCH; verify EXPLAIN plans have zero scans
-        pinned_queries = [
-            (q, p) for (q, p) in capture.queries if "UNWIND $" in q
-        ]
-        assert len(pinned_queries) >= 8
-        for q, params in pinned_queries:
-            plan_rows = orig_g.ro_query(f"EXPLAIN {q}", params=params).result_set
-            plan_text = "\n".join(
-                row[0].decode() if isinstance(row[0], bytes) else str(row[0])
-                for row in plan_rows
-            )
-            assert "All Node Scan" not in plan_text, f"All Node Scan in:\n{q}\n{plan_text}"
-            assert "Node By Label Scan" not in plan_text, f"Node By Label Scan in:\n{q}\n{plan_text}"
+        # Arm-by-arm FalkorDB EXPLAIN must positively assert Node By Index Scan on every UNWIND arm
+        helper_arms = _explain_unwind_arms(orig_g, capture.queries)
+        assert helper_arms >= 8
+
+        # Full group_by="owner" cascade & timeline must also avoid Subject label scans and keep all UNWIND arms indexed
+        owner_capture = _ExplainCapturingGraph(orig_g)
+        proj.g = owner_capture
+        try:
+            owner_res = work_cascade_projection(sdk, group_by="owner")
+            assert [g["id"] for g in owner_res["groups"]] == [alice]
+            tl_res = work_cascade_projection(sdk, group_by="owner", view="timeline")
+            assert [i["id"] for i in tl_res["items"]] == [w1]
+        finally:
+            proj.g = orig_g
+
+        assert not any("MATCH (n:Subject)" in q for q, _p in owner_capture.queries)
+        proj_arms = _explain_unwind_arms(orig_g, owner_capture.queries)
+        assert proj_arms >= 10
+    finally:
+        sdk.close()
+
+
+def test_r1_operator_visibility_non_id_and_unidentified(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        alice = sdk.create_entity("subject", "Alice", subjectKind="role")["node"]["id"]
+        agent = sdk.create_entity("subject", "Bot", subjectKind="agent")["node"]["id"]
+        w1 = sdk.create_entity("object", "Task A", objectKind="dev:issue")["node"]["id"]
+        w2 = sdk.create_entity("object", "Task B", objectKind="dev:issue")["node"]["id"]
+        cyc = sdk.create_entity(
+            "object",
+            "Q1 Cycle",
+            objectKind="product-strategy:planningCycle",
+            validFrom="2027-01-01",
+            validTo="2027-03-31",
+        )["node"]["id"]
+
+        # Create operators keyed only by eventId, only by url, and with no identity at all
+        _write_cypher(
+            sdk,
+            "MATCH (a:Object {id: $a}), (b:Object {id: $b}), (s:Subject {id: $s}), "
+            "(ag:Subject {id: $ag}), (c:Object {id: $c}) "
+            "CREATE (op_ev:Point {eventId: 'hidden_dep_ev', is_operator: true, op_type: 'coherence', "
+            "label: 'blocks', direction: '->', status: 'live'}) "
+            "CREATE (a)-[:INPUT {idx: 0}]->(op_ev)-[:INPUT {idx: 1, label: 'blocks', direction: '->'}]->(b) "
+            "CREATE (op_url:Point {url: 'https://example.test/op-url', is_operator: true, op_type: 'coherence', "
+            "label: 'blocks', direction: '->', status: 'live'}) "
+            "CREATE (b)-[:INPUT {idx: 0}]->(op_url)-[:INPUT {idx: 1, label: 'blocks', direction: '->'}]->(a) "
+            "CREATE (op_none:Point {is_operator: true, op_type: 'coherence', "
+            "label: 'dependsOn', direction: '->', status: 'live'}) "
+            "CREATE (a)-[:INPUT {idx: 0}]->(op_none)-[:INPUT {idx: 1, label: 'dependsOn', direction: '->'}]->(b) "
+            "CREATE (op_cyc:Point {eventId: 'hidden_cyc_ev', is_operator: true, op_type: 'coherence', "
+            "label: 'related', direction: '->', status: 'live'}) "
+            "CREATE (a)-[:INPUT {idx: 0}]->(op_cyc)-[:INPUT {idx: 1, label: 'related', direction: '->'}]->(c) "
+            "CREATE (op_own:Point {url: 'https://example.test/op-own', is_operator: true, op_type: 'coherence', "
+            "label: 'ownedBy', direction: '->', status: 'live'}) "
+            "CREATE (a)-[:INPUT {idx: 0}]->(op_own)-[:INPUT {idx: 1, label: 'ownedBy', direction: '->'}]->(s) "
+            "CREATE (op_del:Point {eventId: 'hidden_del_ev', is_operator: true, op_type: 'coherence', "
+            "label: 'reportsTo', direction: '->', status: 'live'}) "
+            "CREATE (ag)-[:INPUT {idx: 0}]->(op_del)-[:INPUT {idx: 1, label: 'reportsTo', direction: '->'}]->(s)",
+            {"a": w1, "b": w2, "s": alice, "ag": agent, "c": cyc},
+        )
+
+        # Unfiltered read keeps identified operators with canonical operator_id
+        deps_all = _collect_work_dependencies(sdk._get_proj().g, [w1, w2], visibility=None)
+        by_key = {(d["blocker_id"], d["blocked_id"], d["predicate"]): d for d in deps_all}
+        assert by_key[(w1, w2, "blocks")]["operator_id"] == "hidden_dep_ev"
+        assert by_key[(w2, w1, "blocks")]["operator_id"] == "https://example.test/op-url"
+
+        # Visibility policy hiding eventId/url operators must drop ALL of them AND the unidentified operator
+        policy = _DenySetPolicy({"hidden_dep_ev", "https://example.test/op-url", "hidden_cyc_ev", "https://example.test/op-own", "hidden_del_ev"})
+        deps_vis = _collect_work_dependencies(sdk._get_proj().g, [w1, w2], visibility=policy)
+        assert deps_vis == []
+
+        tl_vis = work_cascade_projection(sdk, group_by="owner", view="timeline", visibility=policy)
+        assert tl_vis["items"] == []
+        assert {i["id"] for i in tl_vis["unscheduled"]["items"]} == {w1, w2}
+        assert tl_vis["dependencies"] == []
+
+        owner_vis = work_cascade_projection(sdk, group_by="owner", visibility=policy)
+        assert owner_vis["groups"] == []
+        assert {i["id"] for i in owner_vis["unlinked"]["items"]} == {w1, w2}
+
+        proj = sdk._get_proj()
+        registry = _safe_registry()
+        caches = _concept_caches_for_proj(proj, registry)
+        agents_vis = _collect_delegated_agents_for_owners(
+            proj.g, [alice], caches=caches, registry=registry, meta_cache={}, include_drafts=False, visibility=policy
+        )
+        assert agents_vis == {}
+        # Admitting alice and hiding only hidden_own url also blocks Mode 1 _batch_owner_work_children
+        meta_cache: dict[tuple[str, str], dict] = {}
+        catalog = _build_relation_catalog(registry, caches=caches, meta_cache=meta_cache)
+        owned_vis = _batch_owner_work_children(
+            proj.g, [alice], registry=registry, caches=caches, meta_cache=meta_cache, catalog=catalog, visibility=policy
+        )
+        assert owned_vis[alice] == []
+    finally:
+        sdk.close()
+
+
+def test_dependency_mutual_and_padded_neutral_direction(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        a = sdk.create_entity("object", "Item A", objectKind="dev:issue")["node"]["id"]
+        b = sdk.create_entity("object", "Item B", objectKind="dev:issue")["node"]["id"]
+        c = sdk.create_entity("object", "Item C", objectKind="dev:issue")["node"]["id"]
+        _write_cypher(
+            sdk,
+            "MATCH (a:Object {id: $a}), (b:Object {id: $b}), (c:Object {id: $c}) "
+            "CREATE (op_m:Point {id: 'op_mutual_dep', is_operator: true, op_type: 'coherence', "
+            "label: 'dependsOn', direction: '<->', status: 'live'}) "
+            "CREATE (a)-[:INPUT {idx: 0}]->(op_m)-[:INPUT {idx: 1, label: 'dependsOn', direction: '<->'}]->(b) "
+            "CREATE (op_n:Point {id: 'op_neutral_dep', is_operator: true, op_type: 'coherence', "
+            "label: 'blocks', direction: ' - ', status: 'live'}) "
+            "CREATE (a)-[:INPUT {idx: 0}]->(op_n)-[:INPUT {idx: 1, label: 'blocks', direction: ' - '}]->(c)",
+            {"a": a, "b": b, "c": c},
+        )
+        deps = _collect_work_dependencies(sdk._get_proj().g, [a, b, c], visibility=None)
+        keys = {(d["blocker_id"], d["blocked_id"], d["predicate"]) for d in deps}
+        assert (a, b, "dependsOn") in keys
+        assert (b, a, "dependsOn") in keys
+        assert not any(c in (d["blocker_id"], d["blocked_id"]) for d in deps)
+    finally:
+        sdk.close()
+
+
+def test_r1_product_focus_same_owner_child_and_no_unassigned_leak(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        alice = sdk.create_entity("subject", "Alice", subjectKind="role")["node"]["id"]
+        prod_a = sdk.create_entity("object", "Product A", objectKind="product-strategy:product")["node"]["id"]
+        epic = sdk.create_entity("object", "Parent Epic", objectKind="dev:epic")["node"]["id"]
+        child = sdk.create_entity("object", "Focused Child", objectKind="dev:issue")["node"]["id"]
+        unowned_child = sdk.create_entity("object", "Unowned Focused", objectKind="dev:issue")["node"]["id"]
+
+        sdk.link_entities("ownedBy", epic, alice)
+        sdk.link_entities("ownedBy", child, alice)
+        sdk.link_entities("hasPart", epic, child)
+        sdk.link_entities("hasPart", epic, unowned_child)
+        sdk.link_entities("related", child, prod_a)
+        sdk.link_entities("related", unowned_child, prod_a)
+
+        top = work_cascade_projection(sdk, group_by="owner", product=prod_a)
+        assert [g["id"] for g in top["groups"]] == [alice]
+        assert top["groups"][0]["child_count"] == 1
+
+        exp = work_cascade_projection(sdk, group_by="owner", parent_id=alice, product=prod_a)
+        assert exp["parent"]["child_count"] == 1
+        assert exp["parent"]["work_progress"] == top["groups"][0]["work_progress"]
+        assert [i["id"] for i in exp["items"]] == [child]
+
+        # epic is owned by Alice (never Unassigned); unowned_child remains visible in Unassigned
+        unassigned_ids = [u["id"] for u in top["unlinked"]["items"]]
+        assert epic not in unassigned_ids
+        assert unowned_child in unassigned_ids
+    finally:
+        sdk.close()
+
+
+def test_r1_non_id_work_and_subject_collision(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        _write_cypher(
+            sdk,
+            "CREATE (:Object {url: 'https://example.test/work-url', name: 'URL Work', objectKind: 'dev:issue', validFrom: '2027-02-01'}) "
+            "CREATE (:Object {eventId: 'ev_work_only', name: 'EventId Work', objectKind: 'dev:issue', validFrom: '2027-02-02'}) "
+            "CREATE (:Object {eventId: 'ev_dual_work', url: 'https://example.test/work-dual', name: 'Dual Work', objectKind: 'dev:issue', validFrom: '2027-02-03'}) "
+            "CREATE (s:Subject {url: 'collision', name: 'Collision Owner', subjectKind: 'role'}) "
+            "CREATE (w:Object {id: 'collision', name: 'Collision Work', objectKind: 'dev:issue'}) "
+            "CREATE (t:Object {id: 'task_owned_by_collision', name: 'Owned Task', objectKind: 'dev:issue'}) "
+            "CREATE (t)-[:ownedBy]->(s) "
+            "CREATE (s2:Subject {url: 'collision2', name: 'Collision Owner 2', subjectKind: 'role'}) "
+            "CREATE (w2:Object {id: 'collision2', name: 'Collision Owned Work', objectKind: 'dev:issue'}) "
+            "CREATE (w2)-[:ownedBy]->(s2)",
+        )
+
+        tl = work_cascade_projection(sdk, group_by="owner", view="timeline")
+        sched_ids = {i["id"] for i in tl["items"]}
+        assert {
+            "https://example.test/work-url",
+            "ev_work_only",
+            "ev_dual_work",
+        }.issubset(sched_ids)
+
+        top = work_cascade_projection(sdk, group_by="owner")
+        grp_by_id = {g["id"]: g for g in top["groups"]}
+        assert grp_by_id["collision"]["child_count"] == 1
+        assert grp_by_id["collision2"]["child_count"] == 1
+        unlinked_ids = {u["id"] for u in top["unlinked"]["items"]}
+        assert "collision" in unlinked_ids
+        assert {
+            "https://example.test/work-url",
+            "ev_work_only",
+            "ev_dual_work",
+        }.issubset(unlinked_ids)
+
+        # Mode 1 expansion resolves Subject owner, not colliding Object work
+        exp1 = work_cascade_projection(sdk, group_by="owner", parent_id="collision")
+        assert exp1["parent"]["title"] == "Collision Owner"
+        assert [i["id"] for i in exp1["items"]] == ["task_owned_by_collision"]
+
+        exp2 = work_cascade_projection(sdk, group_by="owner", parent_id="collision2")
+        assert exp2["parent"]["title"] == "Collision Owner 2"
+        assert [i["id"] for i in exp2["items"]] == ["collision2"]
+    finally:
+        sdk.close()
+
+
+def test_r1_cyclic_nesting_preserves_representative(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        alice = sdk.create_entity("subject", "Alice", subjectKind="role")["node"]["id"]
+        a = sdk.create_entity("object", "Alpha Cycle", objectKind="dev:issue")["node"]["id"]
+        b = sdk.create_entity("object", "Beta Cycle", objectKind="dev:issue")["node"]["id"]
+        c = sdk.create_entity("object", "Gamma Unassigned", objectKind="dev:issue")["node"]["id"]
+        d = sdk.create_entity("object", "Delta Unassigned", objectKind="dev:issue")["node"]["id"]
+
+        sdk.link_entities("ownedBy", a, alice)
+        sdk.link_entities("ownedBy", b, alice)
+        sdk.link_entities("hasPart", a, b)
+        sdk.link_entities("hasPart", b, a)
+        sdk.link_entities("hasPart", c, d)
+        sdk.link_entities("hasPart", d, c)
+
+        top = work_cascade_projection(sdk, group_by="owner")
+        assert [g["id"] for g in top["groups"]] == [alice]
+        assert top["groups"][0]["child_count"] == 1
+        assert [u["id"] for u in top["unlinked"]["items"]] == [d]
+
+        exp = work_cascade_projection(sdk, group_by="owner", parent_id=alice)
+        assert [i["id"] for i in exp["items"]] == [a]
+        peer = work_cascade_projection(sdk, group_by="owner", parent_id=a)
+        assert [i["id"] for i in peer["items"]] == [b]
+    finally:
+        sdk.close()
+
+
+def test_r1_temporal_utc_sort_partial_drift_invalid_and_overflow(sdk_factory):
+    cycle = {
+        "id": "cyc_q1",
+        "title": "Q1 2027",
+        "kind": "product-strategy:planningCycle",
+        "kind_label": "Planning Cycle",
+        "valid_from": "2027-01-01",
+        "valid_to": "2027-03-31",
+    }
+
+    # Partial start after cycle end must NOT inherit inverted valid_to and MUST emit drift
+    after = _build_work_schedule({"validFrom": "2027-04-02"}, ["Object"], planning_cycle=cycle)
+    assert after["valid_from"] == "2027-04-02"
+    assert after["valid_to"] is None
+    assert after["drift_advisory"] is not None
+    assert after["drift_advisory"]["code"] == "outside_planning_cycle"
+    assert "starts after" in after["drift_advisory"]["message"]
+
+    # Symmetric: partial end before cycle start must NOT inherit inverted valid_from and MUST emit drift
+    before = _build_work_schedule({"validTo": "2026-12-20"}, ["Object"], planning_cycle=cycle)
+    assert before["valid_from"] is None
+    assert before["valid_to"] == "2026-12-20"
+    assert before["drift_advisory"] is not None
+    assert before["drift_advisory"]["code"] == "outside_planning_cycle"
+    assert "ends before" in before["drift_advisory"]["message"]
+
+    # Invalid & overflowing dates must not crash or schedule
+    assert _parse_temporal_bound("9999-12-31T23:59:59-07:00", is_end=False) is None
+    invalid = _build_work_schedule({"validFrom": "not-a-date"}, ["Object"])
+    assert invalid["is_scheduled"] is False
+    assert invalid["source"] == "unscheduled"
+    assert invalid["valid_from"] is None
+
+    overflow_with_cycle = _build_work_schedule(
+        {"validFrom": "9999-12-31T23:59:59-07:00"}, ["Object"], planning_cycle=cycle
+    )
+    assert overflow_with_cycle["source"] == "cycle_inherited"
+    assert overflow_with_cycle["valid_from"] == "2027-01-01"
+    assert overflow_with_cycle["valid_to"] == "2027-03-31"
+
+    sdk = sdk_factory()
+    try:
+        alice = sdk.create_entity("subject", "Alice", subjectKind="role")["node"]["id"]
+        bob = sdk.create_entity("subject", "Bob", subjectKind="role")["node"]["id"]
+        w_later = sdk.create_entity(
+            "object",
+            "Offset Later",
+            objectKind="dev:issue",
+            validFrom="2027-01-01T00:00:00-08:00",  # 08:00Z
+        )["node"]["id"]
+        w_earlier = sdk.create_entity(
+            "object",
+            "UTC Earlier",
+            objectKind="dev:issue",
+            validFrom="2027-01-01T05:00:00Z",  # 05:00Z
+        )["node"]["id"]
+        w_bad = sdk.create_entity(
+            "object",
+            "Invalid Date",
+            objectKind="dev:issue",
+            validFrom="not-a-date",
+        )["node"]["id"]
+        cyc_q1 = sdk.create_entity(
+            "object",
+            "Cycle Q1",
+            objectKind="product-strategy:planningCycle",
+            validFrom="2027-02-01",
+            validTo="2027-03-31",
+        )["node"]["id"]
+        w_overflow = sdk.create_entity(
+            "object",
+            "Overflow Date",
+            objectKind="dev:issue",
+            validFrom="9999-12-31T23:59:59-07:00",
+        )["node"]["id"]
+        sdk.create_entity(
+            "object",
+            "Cycle Offset Later",
+            objectKind="product-strategy:planningCycle",
+            validFrom="2027-01-01T00:00:00-08:00",
+        )
+        sdk.create_entity(
+            "object",
+            "Cycle UTC Earlier",
+            objectKind="product-strategy:planningCycle",
+            validFrom="2027-01-01T05:00:00Z",
+        )
+        sdk.link_entities("related", w_overflow, cyc_q1)
+        sdk.link_entities("ownedBy", w_earlier, alice)
+        sdk.link_entities("managedBy", w_earlier, alice)
+        sdk.link_entities("ownedBy", w_earlier, bob)
+
+        tl = work_cascade_projection(sdk, group_by="owner", view="timeline")
+        sched_ids = [i["id"] for i in tl["items"]]
+        assert sched_ids.index(w_earlier) < sched_ids.index(w_later)
+        assert w_bad in [i["id"] for i in tl["unscheduled"]["items"]]
+        assert w_overflow in sched_ids
+
+        # limit=1 pagination returns 05:00Z item first
+        p1 = work_cascade_projection(sdk, group_by="owner", view="timeline", limit=1, offset=0)
+        assert [i["id"] for i in p1["items"]] == [w_earlier]
+
+        # Planning cycles sorted by UTC instant
+        cyc_titles = [c["title"] for c in tl["planning_cycles"]]
+        assert cyc_titles.index("Cycle UTC Earlier") < cyc_titles.index("Cycle Offset Later")
+
+        # Duplicate owner edges (ownedBy + managedBy) deduplicated in timeline parent_groups
+        earlier_item = next(i for i in tl["items"] if i["id"] == w_earlier)
+        parent_ids = [g["id"] for g in earlier_item["parent_groups"]]
+        assert len(parent_ids) == 2
+        assert set(parent_ids) == {alice, bob}
     finally:
         sdk.close()
 
