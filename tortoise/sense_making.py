@@ -4740,7 +4740,8 @@ def entity_history_and_sources(
     labels_list, raw_props, entity_gid = resolved
     eid = _entity_id_of(raw_props) or entity_id
     entity_pin = _pin_for_node(labels_list, raw_props, entity_gid)
-    entity_anchor, _, entity_lookup = _unpack_pin(entity_pin)
+    resolved_anchor, _, entity_lookup = _unpack_pin(entity_pin)
+    entity_anchor = _anchor_for_node(labels_list, raw_props)
     if not _admit_node(visibility, eid):
         raise SenseMakingNotFoundError(f"Entity not found: {entity_id!r}")
 
@@ -4762,7 +4763,7 @@ def entity_history_and_sources(
                 f"RETURN DISTINCT coalesce(s.id, s.url) AS sid, {entity_src_map} AS sprops"
             ),
         ],
-        resolved=entity_anchor,
+        resolved=resolved_anchor,
         node_gid=entity_gid,
         lookup_value=entity_lookup,
     )
@@ -4797,7 +4798,7 @@ def entity_history_and_sources(
         cur: str | None = eid
         cur_gid: int | None = entity_gid
         cur_prop = _identity_prop_of(raw_props) or "id"
-        cur_anchor = entity_anchor or ("Point", cur_prop)
+        cur_anchor = resolved_anchor or ("Point", cur_prop)
         cur_lookup = entity_lookup or cur
         seen_gids: set[int] = set()
         for _ in range(min(cap, 32)):
@@ -4863,12 +4864,11 @@ def entity_history_and_sources(
                 old_pin = _pin_for_node(
                     list(older_rows[0][4] or ["Point"]), old_props_min, int(older_rows[0][3])
                 )
+                if old_pin is None:
+                    break
                 cur = next_cur
                 cur_gid = int(older_rows[0][3])
-                if old_pin is not None:
-                    cur_anchor, _, cur_lookup = old_pin
-                else:
-                    cur_anchor, cur_lookup = ("Point", "id"), next_cur
+                cur_anchor, _, cur_lookup = old_pin
             else:
                 break
     elif "Object" in labels_list or "Subject" in labels_list:
@@ -4877,7 +4877,7 @@ def entity_history_and_sources(
         cur_ent: str | None = eid
         cur_gid = entity_gid
         cur_prop = _identity_prop_of(raw_props) or "id"
-        cur_anchor = entity_anchor or (fam, cur_prop)
+        cur_anchor = resolved_anchor or (fam, cur_prop)
         cur_lookup = entity_lookup or cur_ent
         seen_gids = set()
         for _ in range(min(cap, 32)):
@@ -4937,12 +4937,11 @@ def entity_history_and_sources(
                 prev_pin = _pin_for_node(
                     list(prev_rows[0][4] or [fam]), prev_props_min, int(prev_rows[0][3])
                 )
+                if prev_pin is None:
+                    break
                 cur_ent = next_ent
                 cur_gid = int(prev_rows[0][3])
-                if prev_pin is not None:
-                    cur_anchor, _, cur_lookup = prev_pin
-                else:
-                    cur_anchor, cur_lookup = (fam, "id"), next_ent
+                cur_anchor, _, cur_lookup = prev_pin
             else:
                 break
 

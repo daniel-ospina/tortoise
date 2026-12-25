@@ -1633,6 +1633,8 @@ def test_definition_boundary_excludes_hybrid_labels_and_matches_eligible_anchor(
         )
         assert definition_boundary(sdk, col_id) == "2026-12-15T00:00:00Z"
         hist_col = entity_history_and_sources(sdk, obj_u)
+        assert hist_col["boundary_unreadable"] is False
+        assert hist_col["readings_unavailable"] is False
         assert hist_col["readings"] == []
         j_col = judge(
             sdk,
@@ -2173,7 +2175,16 @@ def test_entity_history_revisions_work_for_url_only_object_and_point_under_colli
 
         proj = sdk._get_proj()
         raw_g = proj.g
-        rec = _RecordingGraph(raw_g)
+
+        class _RevisionRecordingGraph(_RecordingGraph):
+            def ro_query(self, cypher: str, *args: Any, **kwargs: Any) -> Any:
+                import sys
+
+                if sys._getframe(1).f_code.co_name == "entity_history_and_sources":
+                    self.calls.append((str(cypher), kwargs.get("params")))
+                return self._inner.ro_query(cypher, *args, **kwargs)
+
+        rec = _RevisionRecordingGraph(raw_g)
         proj.g = rec
         try:
             obj_hist = entity_history_and_sources(sdk, ov2)
@@ -2185,13 +2196,8 @@ def test_entity_history_revisions_work_for_url_only_object_and_point_under_colli
             assert [r["title"] for r in pt_hist["revisions"]] == ["Pt V2", "Pt V1"]
         finally:
             proj.g = raw_g
-        rev_calls = [
-            c for c in rec.calls
-            if "WHERE id(p) = $gid" in c[0]
-            or ("WHERE id(n) = $gid" in c[0] and "supersededBy" not in c[0])
-        ]
-        assert len(rev_calls) >= 4, rev_calls
-        _explain_all_arms(raw_g, rev_calls)
+        assert len(rec.calls) >= 4, rec.calls
+        _explain_all_arms(raw_g, rec.calls)
     finally:
         sdk.close()
 
@@ -2640,6 +2646,32 @@ def test_owners_follow_resolved_node_not_url_collider(sdk_factory) -> None:
             layer_groups={"Object": [u]},
         )
         assert [o["id"] for o in owners.get(u, [])] == ["own-good"], owners
+    finally:
+        sdk.close()
+
+
+def test_unpinned_why_block_ignores_ineligible_id_collider(sdk_factory) -> None:
+    """Unpinned why resolution excludes ineligible colliders (GraphEvent) so a
+    url-only real node still gets its own block via the indexed URL fallback."""
+    from tortoise.why import assemble_why_blocks
+
+    sdk = sdk_factory()
+    try:
+        u = "https://ex.test/why-ineligible-collider"
+        _write(
+            sdk,
+            "CREATE (bad:Point:GraphEvent {id:$u, content:'Bad Collider', status:'live'}), "
+            "(good:Point {url:$u, content:'Good Real', status:'live'}), "
+            "(oldbad:Point {id:'old-bad-collider', content:'Old Bad', status:'superseded'}), "
+            "(oldgood:Point {id:'old-good-real', content:'Old Good', status:'superseded'}) "
+            "CREATE (bad)-[:CORRECTS]->(oldbad), (good)-[:CORRECTS]->(oldgood)",
+            {"u": u},
+        )
+        blocks = assemble_why_blocks(sdk._get_proj(), [u])
+        assert u in blocks, blocks
+        assert blocks[u]["supersession"]["supersedes"] == [
+            {"point_id": "old-good-real", "content_snippet": "Old Good"}
+        ]
     finally:
         sdk.close()
 

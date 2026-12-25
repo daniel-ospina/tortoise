@@ -1136,8 +1136,13 @@ _CONFLICTS_CYPHER = (
 # epistemic nodes (a non-existent id never gets a fabricated block). #11928: run
 # once per PRESENT label (``assemble_why_blocks``), which is also what narrows
 # the dependent reads.
+_ELIGIBLE_ENTITY_CLAUSE = (
+    "coalesce(n.is_operator, false) = false AND n.op_type IS NULL "
+    "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent"
+)
 _EP_CYPHER = (
     "UNWIND $ids AS nid MATCH (n:{label} {id: nid}) "
+    f"WHERE {_ELIGIBLE_ENTITY_CLAUSE} "
     "RETURN n.id, "
     "  coalesce(n.posterior_alpha, n.ep_alpha, 1.0), "
     "  coalesce(n.posterior_beta, n.ep_beta, 1.0), "
