@@ -2374,11 +2374,101 @@ _OBJ_ANAPHOR_ONE_NEXT: frozenset[str] = (
 _NOTHING_ADDITIVE_MODS: frozenset[str] = frozenset({
     "else", "more", "further",
 })
+_NOTHING_EXC_PREPS: frozenset[str] = frozenset({
+    "than", "except", "but", "besides", "beyond",
+})
+_NOTHING_AFFIRM_VERBS: frozenset[str] = (
+    _FAST_VERB_CUES
+    | frozenset({
+        "included", "contained", "bundled", "shipped", "offered",
+        "provided", "delivered", "embedded", "part", "member",
+        "comes", "come",
+    })
+)
+_NOTHING_AFFIRM_RIGHT_OK: frozenset[str] = frozenset({
+    "and", "is", "are", "comes", "come", "ships", "ship",
+    "belongs", "belong", "lives", "live", "sits", "sit",
+})
+_NOTHING_PREP_BUT_RE = re.compile(
+    r"\bnothing(?:\s+(?:else|more|further))?$",
+    re.IGNORECASE,
+)
+_BARE_BUT_DELIM_RE = re.compile(r"^\s+but\s+$", re.IGNORECASE)
 _CLAUSE_INTRO_WORDS: frozenset[str] = frozenset({
     "when", "while", "if", "unless", "until", "because", "since",
     "before", "after", "although", "though", "whereas", "that",
     "where", "whenever", "whether", "and", "but", "or", "so", "nor",
 })
+_REPORTING_THAT_VERBS: frozenset[str] = frozenset({
+    "confirm", "confirms", "confirmed",
+    "say", "says", "said",
+    "state", "states", "stated",
+    "report", "reports", "reported",
+    "note", "notes", "noted",
+    "claim", "claims", "claimed",
+    "explain", "explains", "explained",
+    "clarify", "clarifies", "clarified",
+    "warn", "warns", "warned",
+    "announce", "announces", "announced",
+    "verify", "verifies", "verified",
+    "indicate", "indicates", "indicated",
+    "add", "adds", "added",
+    "write", "writes", "wrote",
+    "tell", "tells", "told",
+    "inform", "informs", "informed",
+    "remind", "reminds", "reminded",
+    "assure", "assures", "assured",
+    "admit", "admits", "admitted",
+    "argue", "argues", "argued",
+    "assert", "asserts", "asserted",
+    "acknowledge", "acknowledges", "acknowledged",
+    "conclude", "concludes", "concluded",
+    "insist", "insists", "insisted",
+    "reveal", "reveals", "revealed",
+    "disclose", "discloses", "disclosed",
+    "reply", "replies", "replied",
+    "answer", "answers", "answered",
+    "suggest", "suggests", "suggested",
+    "believe", "believes", "believed",
+    "know", "knows", "knew",
+    "think", "thinks", "thought",
+    "notice", "notices", "noticed",
+    "observe", "observes", "observed",
+    "realize", "realizes", "realized",
+    "learn", "learns", "learned",
+    "hear", "hears", "heard",
+    "discover", "discovers", "discovered",
+    "prove", "proves", "proved",
+    "agree", "agrees", "agreed",
+    "declare", "declares", "declared",
+    "promise", "promises", "promised",
+    "stress", "stresses", "stressed",
+    "emphasize", "emphasizes", "emphasized",
+    "reiterate", "reiterates", "reiterated",
+    "expect", "expects", "expected",
+    "assume", "assumes", "assumed",
+    "suspect", "suspects", "suspected",
+    "understand", "understands", "understood",
+})
+
+
+def _nothing_exception_complement_start(tok_seq: Sequence[str], ti: int) -> int | None:
+    """Return the token index after an exclusive exception marker following ``nothing`` at ``ti``."""
+    j = ti + 1
+    has_mod = j < len(tok_seq) and tok_seq[j] in _NOTHING_ADDITIVE_MODS
+    if has_mod:
+        j += 1
+    if j >= len(tok_seq):
+        return None
+    if tok_seq[j] == "other" and j + 1 < len(tok_seq) and tok_seq[j + 1] == "than":
+        return j + 2
+    if tok_seq[j] in ("apart", "aside") and j + 1 < len(tok_seq) and tok_seq[j + 1] == "from":
+        return j + 2
+    if tok_seq[j] == "except":
+        return j + 2 if (j + 1 < len(tok_seq) and tok_seq[j + 1] == "for") else j + 1
+    if tok_seq[j] in _NOTHING_EXC_PREPS and (tok_seq[j] != "than" or has_mod):
+        return j + 1
+    return None
 
 
 def _nothing_is_benign(tok_seq: Sequence[str], ti: int) -> bool:
@@ -2386,8 +2476,82 @@ def _nothing_is_benign(tok_seq: Sequence[str], ti: int) -> bool:
     if ti > 0 and tok_seq[ti - 1] in _ENTITLEMENT_COST_VERBS:
         return True
     if ti + 1 < len(tok_seq) and tok_seq[ti + 1] in _NOTHING_ADDITIVE_MODS:
-        return not (ti + 2 < len(tok_seq) and tok_seq[ti + 2] in ("than", "except", "but"))
+        return _nothing_exception_complement_start(tok_seq, ti) is None
     return list(tok_seq[ti + 1 : ti + 3]) == ["to", "do"]
+
+
+def _nothing_exception_affirms_part(
+    sc: str,
+    sd: str,
+    stoks_seq: Sequence[str],
+    part_name: object,
+) -> bool:
+    """True when a clean sentence's only ``nothing`` denial is an exclusive exception naming ``part_name``."""
+    if "nothing" not in stoks_seq or not _raw_token_seq(part_name):
+        return False
+    if _has_framed_quote(sc) or _is_question_text(sd) or _is_question_text(sc):
+        return False
+    if _MULTICLAUSE_COORD_RE.search(sc) or _has_zero_quantifier(sc):
+        return False
+    clow = _normalize_width_and_fold(sc).replace("\u2019", "'").strip()
+    if (
+        _starts_with_opener(clow, _CONTINUATION_OPENERS)
+        or clow.strip(_SENT_STRIP_CHARS) in _BARE_FRAGMENT_PHRASES
+    ):
+        return False
+    stoks = frozenset(stoks_seq)
+    if not (stoks & _NOTHING_AFFIRM_VERBS):
+        return False
+    if _has_entitlement_restriction(stoks_seq, sc):
+        return False
+    if (
+        (stoks & (_POSSESSIVE_NON_PRESENT_AUX | {"used", "did"}))
+        and (stoks & (_FOLLOWUP_CONTEST_CUES | _FAST_VERB_CUES))
+    ):
+        return False
+    exc_marker_idxs: set[int] = set()
+    found_exc = False
+    for ti, tok in enumerate(stoks_seq):
+        if tok != "nothing" or _nothing_is_benign(stoks_seq, ti):
+            continue
+        comp_start = _nothing_exception_complement_start(stoks_seq, ti)
+        if comp_start is None:
+            return False
+        comp = stoks_seq[comp_start:]
+        p_spans = _contiguous_entity_spans(comp, part_name)
+        affirms_here = any(
+            (
+                ps == 0
+                or (ps == 1 and comp[0] in ("a", "an", "the"))
+                or (
+                    not any(t in _ENDPOINT_COMPLEMENT_PREPS for t in comp[:ps])
+                    and (
+                        comp[ps - 1] == "and"
+                        or (
+                            ps >= 2
+                            and comp[ps - 1] in ("a", "an", "the")
+                            and comp[ps - 2] == "and"
+                        )
+                    )
+                )
+            )
+            and (pe == len(comp) or comp[pe] in _NOTHING_AFFIRM_RIGHT_OK)
+            for ps, pe in p_spans
+        )
+        if not affirms_here:
+            return False
+        for mk in range(ti + 1, comp_start):
+            if stoks_seq[mk] in ("except", "but"):
+                exc_marker_idxs.add(mk)
+        found_exc = True
+    if not found_exc:
+        return False
+    for idx, tok in enumerate(stoks_seq):
+        if tok in _FAST_STOP_WORDS and not (idx in exc_marker_idxs and tok == "except"):
+            return False
+        if tok in _CLAUSE_QUALIFIER_WORDS and not (idx in exc_marker_idxs and tok == "but"):
+            return False
+    return True
 
 
 def _has_negative_nothing(tok_seq: Sequence[str]) -> bool:
@@ -2463,7 +2627,30 @@ def _has_object_anaphor(tok_seq: Sequence[str]) -> bool:
 
 def _split_clauses(text: str) -> list[str]:
     """Split a sentence into independent clauses across commas, parens, colons, dashes, semicolons, and coordinators."""
-    return [c.strip() for c in _CLAUSE_SPLIT_RE.split(str(text or "")) if c and c.strip()]
+    s = str(text or "")
+    folded = s.casefold() if s.isascii() else _normalize_width_and_fold(s)
+    if "nothing" not in folded:
+        return [c.strip() for c in _CLAUSE_SPLIT_RE.split(s) if c and c.strip()]
+    out: list[str] = []
+    pos = 0
+    for m in _CLAUSE_SPLIT_RE.finditer(s):
+        if m.group(1) is None and _BARE_BUT_DELIM_RE.fullmatch(m.group(0)):
+            prefix = s[pos : m.start()]
+            prefix_fold = prefix.casefold() if prefix.isascii() else _normalize_width_and_fold(prefix)
+            if _NOTHING_PREP_BUT_RE.search(prefix_fold.rstrip()):
+                continue
+        seg = s[pos : m.start()].strip()
+        if seg:
+            out.append(seg)
+        if m.group(1) is not None:
+            inner = m.group(1).strip()
+            if inner:
+                out.append(inner)
+        pos = m.end()
+    tail = s[pos:].strip()
+    if tail:
+        out.append(tail)
+    return out
 
 
 def _has_currency(text: str) -> bool:
@@ -2848,8 +3035,12 @@ def _unowned_followup_clauses(
             for np_s, _bs, ee in ep_np_spans
         )
 
+    anaph_subj_followers = (
+        subj_followers | _ENTITLEMENT_COST_VERBS | _ENTITLEMENT_REQUIRE_VERBS
+    )
+
     def _has_following_coordinated_denial(ci: int) -> bool:
-        """True when a following clause (before another third-party entity) is a subjectless VP or active object-anaphor denial."""
+        """True when a following clause (before another third-party entity) is a subjectless VP or anaphoric denial."""
         for cj in range(ci + 1, len(clauses)):
             nxt_cl = clauses[cj]
             nxt_norm = _norm_ws_fold(nxt_cl)
@@ -2866,6 +3057,22 @@ def _unowned_followup_clauses(
                 or _has_negative_nothing(nxt_toks)
             ):
                 return True
+            nxt_subj = (
+                _raw_token_seq(_DISCOURSE_STRIP_RE.sub("", nxt_cl).strip())
+                if _starts_with_opener(_normalize_width_and_fold(nxt_cl), _DISCOURSE_OPENERS)
+                else nxt_toks
+            )
+            if (
+                nxt_subj
+                and nxt_subj[0] in _PART_REF_ANAPHORA
+                and not (
+                    nxt_subj[0] in ("this", "that")
+                    and len(nxt_subj) >= 2
+                    and nxt_subj[1] not in anaph_subj_followers
+                )
+                and _followup_has_contest_signal(nxt_cl)
+            ):
+                return True
         return False
 
     def _embedded_endpoint_subject_start(
@@ -2879,12 +3086,24 @@ def _unowned_followup_clauses(
             pred_i = ee + 1 if ee < len(toks) and toks[ee] in entity_head_nouns else ee
             if _has_pred_starter_after(toks, pred_i):
                 return bare_s
-            has_comp_that = (
+            has_reporting_that = (
                 np_s > 0
                 and toks[np_s] == "that"
-                and toks[np_s - 1] not in non_comp_prev
+                and (
+                    toks[np_s - 1] in _REPORTING_THAT_VERBS
+                    or (
+                        np_s >= 2
+                        and toks[np_s - 1] in ("us", "me", "them", "him", "her", "you")
+                        and toks[np_s - 2] in _REPORTING_THAT_VERBS
+                    )
+                )
             )
-            if has_comp_that and ee < len(toks) and _has_following_coordinated_denial(ci):
+            if (
+                has_reporting_that
+                and pred_i < len(toks)
+                and toks[pred_i] not in _ENDPOINT_COMPLEMENT_PREPS
+                and _has_following_coordinated_denial(ci)
+            ):
                 return bare_s
         return None
 
@@ -3484,6 +3703,8 @@ def _item_contests_part_containment(
                 container_for_other_excl is not None
                 and _is_other_container_exclusion(stoks_seq, part_name, container_for_other_excl)
             ):
+                continue
+            if _nothing_exception_affirms_part(sc, sd, stoks_seq, part_name):
                 continue
             is_contested = _sentence_is_contested(sc, sd, stoks_seq=stoks_seq)
             is_qual_or_tense = (not is_contested) and _sentence_qualifies_or_past_tense(
