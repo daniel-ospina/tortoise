@@ -444,6 +444,7 @@ _STOPWORDS: frozenset[str] = frozenset({
 })
 
 _TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9'\-]+")
+_TOKEN_UNICODE_RE = re.compile(r"[^\W_](?:[^\W_]|[\u0300-\u036f'\-])+")
 
 #: Contracted forms expanded at TOKENISATION — before ANY cue reader sees the tokens
 #: (#15645 class (vi), the reported harm). *"…hasn't changed in substance but now covers
@@ -755,8 +756,10 @@ def _tokenise(text: object) -> list[str]:
     :func:`_raw_token_seq` keeps it whole for the declared cue sets and for the
     clause reads below.
     """
+    folded = _fold_for_tokenise(text)
+    tok_re = _TOKEN_RE if folded.isascii() else _TOKEN_UNICODE_RE
     out: list[str] = []
-    for token in _TOKEN_RE.findall(_fold_for_tokenise(text)):
+    for token in tok_re.findall(folded):
         out.extend(_expand_contraction(token))
     return out
 
@@ -764,9 +767,10 @@ def _tokenise(text: object) -> list[str]:
 def _tokenise_with_spans(text: object) -> tuple[str, list[str], list[int]]:
     """Canonical tokenizer returning ``(folded_text, expanded_tokens, start_offsets)``."""
     folded = _fold_for_tokenise(text)
+    tok_re = _TOKEN_RE if folded.isascii() else _TOKEN_UNICODE_RE
     toks: list[str] = []
     starts: list[int] = []
-    for m in _TOKEN_RE.finditer(folded):
+    for m in tok_re.finditer(folded):
         start = m.start()
         for piece in _expand_contraction(m.group(0)):
             toks.append(piece)
@@ -1549,10 +1553,10 @@ _FAST_STOP_WORDS: frozenset[str] = frozenset({
     "restrict", "restricts", "restricted",
     "formerly", "former", "left", "planned", "roadmap",
     "add-on", "addon", "exclude", "excludes", "excluded", "excluding",
-    "lacks", "lack", "missing", "removed", "deprecated", "discontinued",
+    "lacks", "lack", "missing", "remove", "removed", "deprecated", "discontinued",
     "unavailable", "unsupported", "absent", "canceled", "cancelled",
-    "disabled", "deleted", "dropped", "retired", "mistake",
-    "rumor", "allegedly",
+    "disabled", "deleted", "drop", "drops", "dropped", "retired", "mistake",
+    "omit", "omits", "omitted", "rumor", "allegedly",
 })
 _POSSESSIVE_NON_PRESENT_AUX: frozenset[str] = frozenset({
     "was", "were", "had", "been", "will", "shall",
@@ -2200,7 +2204,8 @@ _FOLLOWUP_CONTEST_CUES: frozenset[str] = (
     | _FAST_PREP_SINGLE
     | _GENERIC_PART_NOUNS
     | frozenset({
-        "included", "contained", "part", "member",
+        "included", "contained", "bundled", "shipped", "offered", "provided",
+        "delivered", "embedded", "part", "member",
         "true", "right", "correct", "available", "supported",
         "longer", "anymore", "case", "mistake", "apply", "applies",
         "exist", "exists", "belongs", "belong",
@@ -2259,14 +2264,17 @@ _PASSIVE_AUX: frozenset[str] = frozenset({
     "is", "are", "was", "were", "be", "been", "being", "get", "gets", "got",
 })
 _CORRECTION_PREFIX_RE = re.compile(r"^(?:correction|update|note)\s*:\s*", re.IGNORECASE)
-_TRANSITIVE_CONTEST_VERBS: frozenset[str] = frozenset({
-    "canceled", "cancelled", "removed", "dropped", "deleted", "disabled",
-    "deprecated", "discontinued", "retired", "excluded", "exclude", "excludes",
-    "rejected", "reject", "rejects", "refuted", "refute", "refutes",
-    "denied", "deny", "denies", "retracted", "retract", "disputed",
-    "dispute", "disputes", "forbid", "forbids", "prohibit", "prohibits",
-    "withdrew", "lacks", "lack",
-})
+_TRANSITIVE_CONTEST_VERBS: frozenset[str] = (
+    frozenset({
+        "canceled", "cancelled", "removed", "dropped", "deleted", "disabled",
+        "deprecated", "discontinued", "retired", "excluded", "exclude", "excludes",
+        "rejected", "reject", "rejects", "refuted", "refute", "refutes",
+        "denied", "deny", "denies", "retracted", "retract", "disputed",
+        "dispute", "disputes", "forbid", "forbids", "prohibit", "prohibits",
+        "withdrew", "lacks", "lack", "omitted",
+    })
+    | _NEG_EXCLUSION_VERBS
+)
 
 
 def _split_clauses(text: str) -> list[str]:
@@ -2516,9 +2524,13 @@ def _unowned_followup_clauses(
         | _ENDPOINT_COMPLEMENT_PREPS
     )
 
+    pure_aux_modals = frozenset({
+        "is", "are", "was", "were", "be", "been", "being",
+        "has", "have", "had", "does", "do", "did",
+        "can", "cannot", "could", "will", "would", "shall", "should", "may", "might",
+    })
     non_np_mod = (
-        _EMBEDDED_SUBJECT_AUX
-        | _PASSIVE_AUX
+        pure_aux_modals
         | _FOLLOWUP_NEGATIONS
         | _TRANSITIVE_CONTEST_VERBS
         | _FAST_VERB_CUES
@@ -2541,9 +2553,12 @@ def _unowned_followup_clauses(
         | _NEG_EXCLUSION_VERBS
         | _FAST_VERB_CUES
     )
-    non_pred_after_ep = (
-        _ENDPOINT_COMPLEMENT_PREPS
-        | frozenset({"before", "after", "when", "while", "because", "since", "if", "unless"})
+    embedded_pred_starters = (
+        _EMBEDDED_SUBJECT_AUX
+        | _PASSIVE_AUX
+        | _FOLLOWUP_NEGATIONS
+        | _TRANSITIVE_CONTEST_VERBS
+        | _FAST_VERB_CUES
     )
 
     def _entity_np_spans(toks: Sequence[str], norms: Sequence[str]) -> list[tuple[int, int, int]]:
@@ -2556,18 +2571,16 @@ def _unowned_followup_clauses(
                         np_s -= 1
                         continue
                     matched_det: int | None = None
-                    for k in range(1, min(4, np_s)):
+                    for k in range(1, np_s):
                         if toks[np_s - k] in non_np_mod:
                             break
                         cand_d = np_s - k - 1
                         if toks[cand_d] in _SUBJECT_LEAD_DETS:
                             if toks[cand_d] in ("this", "that"):
-                                in_pp = cand_d > 0 and toks[cand_d - 1] in _ENDPOINT_COMPLEMENT_PREPS
-                                has_np_tail = e < len(toks) and (
+                                if e < len(toks) and (
                                     toks[e] in det_np_followers
                                     or any(t in _PART_REF_ANAPHORA for t in toks[e:])
-                                )
-                                if in_pp or has_np_tail:
+                                ):
                                     matched_det = cand_d
                             else:
                                 matched_det = cand_d
@@ -2634,7 +2647,7 @@ def _unowned_followup_clauses(
             if np_s > 0 and toks[np_s - 1] in _ENDPOINT_COMPLEMENT_PREPS:
                 continue
             pred_i = ee + 1 if ee < len(toks) and toks[ee] in _DELIVERY_CONTAINER_NOUNS else ee
-            if pred_i < len(toks) and toks[pred_i] not in non_pred_after_ep:
+            if pred_i < len(toks) and toks[pred_i] in embedded_pred_starters:
                 return bare_s
         return None
 
@@ -2909,17 +2922,30 @@ def _sentences_match_candidate_clause(
                 saw_cand_header = True
                 saw_cand_clause = True
                 continue
+            cl_tok_seq = _raw_token_seq(cl)
+            cl_tok_set = frozenset(cl_tok_seq)
             if any(_contains_anchor_precomputed(cl_norm, cn) for cn in cand_norms):
                 saw_cand_header = False
                 saw_cand_clause = True
-                if _cand_sentence_relates_to_part(
-                    cl, eff_sd, frozenset(_raw_token_seq(cl)), extra_cues,
-                ):
+                if _cand_sentence_relates_to_part(cl, eff_sd, cl_tok_set, extra_cues):
                     return True
             elif (
                 saw_cand_clause
-                and bool(frozenset(_raw_token_seq(cl)) & _PART_REF_ANAPHORA)
-                and _followup_has_contest_signal(cl, eff_sd, extra_cues)
+                and bool(cl_tok_set & _PART_REF_ANAPHORA)
+                and (
+                    _followup_has_contest_signal(cl, eff_sd, extra_cues)
+                    or (
+                        bool(cl_tok_set & _FOLLOWUP_NEGATIONS)
+                        and any(
+                            t in _OBJECT_ANAPHORS
+                            and (
+                                ti + 1 >= len(cl_tok_seq)
+                                or cl_tok_seq[ti + 1] not in _EMBEDDED_SUBJECT_AUX
+                            )
+                            for ti, t in enumerate(cl_tok_seq)
+                        )
+                    )
+                )
             ) or (
                 saw_cand_header
                 and _sentence_qualifies_followup(
@@ -3409,6 +3435,29 @@ def _relevant_turns_and_veto(
             ):
                 veto_only_idx.add(j)
                 j += 1
+            elif (
+                _CORRECTION_PREFIX_RE.fullmatch(pturns[j].turn)
+                and j + 1 < len(pturns)
+                and (j + 1) not in selected_idx
+                and (j + 1) not in veto_only_idx
+            ):
+                nxt_raw = pturns[j + 1].raw_turn
+                if _is_followup_continuation(
+                    nxt_raw, other_entities, extra_cues, endpoint_norms=endpoint_norms,
+                ):
+                    selected_idx.add(j)
+                    extra_idx.add(j)
+                    selected_idx.add(j + 1)
+                    extra_idx.add(j + 1)
+                    j += 2
+                elif _followup_vetoes_fast_path(
+                    nxt_raw, other_entities, extra_cues, endpoint_norms=endpoint_norms,
+                ):
+                    veto_only_idx.add(j)
+                    veto_only_idx.add(j + 1)
+                    j += 2
+                else:
+                    break
             else:
                 break
     ordered = sorted(selected_idx)
@@ -4870,81 +4919,6 @@ def _dispatch_part_of(
                         _kind_matches(part_kind, other_ent.get("kind")),
                     ))
 
-            child_filter_safe = False
-            if downward_children:
-                watched_folds = (
-                    {_fold(_part_name)}
-                    | cand_folds
-                    | {cf for _, cf, _, _ in downward_children}
-                )
-                watched_norms = [
-                    n for n in (
-                        part_norm, *cand_norms, *(cn for _, _, cn, _ in downward_children),
-                    )
-                    if n
-                ]
-                watched_norm_set = set(watched_norms)
-                unwatched_other_norms = [
-                    on for on in other_norms if on not in watched_norm_set
-                ]
-
-                def _text_is_hierarchy_contest(text: str) -> bool:
-                    raw = str(text or "").strip()
-                    if not raw:
-                        return False
-                    if _CORRECTION_PREFIX_RE.match(raw) or _followup_vetoes_fast_path(raw, ()):
-                        return True
-                    for sc, sd in _split_sentences(raw):
-                        if not sc.strip():
-                            continue
-                        if (
-                            _sentence_is_contested(sc, sd)
-                            or _sentence_qualifies_or_past_tense(sc, _raw_token_seq(sc), _part_name)
-                        ):
-                            return True
-                    return False
-
-                def _item_blocks_child_filter(idx: int, it: Mapping) -> bool:
-                    if idx in unanchored_followup_items or idx in veto_only_items:
-                        return True
-                    fields = [
-                        str(it.get(fn) or "").strip()
-                        for fn in ("content", "quote")
-                        if str(it.get(fn) or "").strip()
-                    ]
-                    if not fields or not any(_text_is_hierarchy_contest(f) for f in fields):
-                        return False
-                    item_ents = {_fold(raw) for raw in _iter_names(it.get("about_entities"))}
-                    if not item_ents or (item_ents & watched_folds):
-                        return True
-                    blob_norm = _norm_ws_fold(" ".join(fields))
-                    if any(_contains_anchor_precomputed(blob_norm, wn) for wn in watched_norms):
-                        return True
-                    return not any(
-                        _contains_anchor_precomputed(blob_norm, on)
-                        for on in unwatched_other_norms
-                    )
-
-                def _turn_blocks_child_filter(pt: _PreparedTurn) -> bool:
-                    is_contest = (
-                        pt.is_contested
-                        or bool(_CORRECTION_PREFIX_RE.match(pt.turn))
-                        or _text_is_hierarchy_contest(pt.raw_turn)
-                    )
-                    if not is_contest:
-                        return False
-                    if any(_contains_anchor_precomputed(pt.norm_turn, wn) for wn in watched_norms):
-                        return True
-                    return not any(
-                        _contains_anchor_precomputed(pt.norm_turn, on)
-                        for on in unwatched_other_norms
-                    )
-
-                child_filter_safe = (
-                    not any(_item_blocks_child_filter(idx, it) for idx, it in item_texts.items())
-                    and not any(_turn_blocks_child_filter(pt) for pt in (prepared_turns or ()))
-                )
-
             def _matched_downward_child_folds(text: str) -> set[str]:
                 raw = str(text or "").strip()
                 if not raw or not downward_children or _LINE_BREAK_RE.search(raw):
@@ -5034,23 +5008,75 @@ def _dispatch_part_of(
                 allowed_folds = {_fold(_part_name)} | c_matched | q_matched
                 return item_ents <= allowed_folds
 
-            if downward_children and child_filter_safe and len(part_items_ev) > 1:
+            def _text_has_contest_or_tense(text: str) -> bool:
+                raw = str(text or "").strip()
+                if not raw:
+                    return False
+                if _followup_vetoes_fast_path(raw, ()):
+                    return True
+                return any(
+                    _sentence_is_contested(sc, sd)
+                    or _sentence_qualifies_or_past_tense(sc, _raw_token_seq(sc), _part_name)
+                    for sc, sd in _split_sentences(raw)
+                    if sc.strip()
+                )
+
+            filterable_child_folds: set[str] = set()
+            if downward_children:
+                part_items_clean = (
+                    not unanchored_followup_items
+                    and not veto_only_items
+                    and not any(
+                        _text_has_contest_or_tense(str(item_texts[idx].get(fn) or ""))
+                        for idx in evidence_items
+                        if idx in item_texts
+                        for fn in ("content", "quote")
+                    )
+                )
+                if part_items_clean:
+                    disqualified_children: set[str] = set()
+                    for idx, it in item_texts.items():
+                        item_ents = {_fold(raw) for raw in _iter_names(it.get("about_entities"))}
+                        blob_norm = _norm_ws_fold(f"{it.get('content') or ''} {it.get('quote') or ''}")
+                        touched = {
+                            cf for _, cf, cn_norm, _ in downward_children
+                            if cf in item_ents or _contains_anchor_precomputed(blob_norm, cn_norm)
+                        }
+                        if not touched:
+                            continue
+                        if (idx in part_items_ev and not _is_pure_downward_child_item(idx)) or any(
+                            _text_has_contest_or_tense(str(it.get(fn) or ""))
+                            for fn in ("content", "quote")
+                        ):
+                            disqualified_children |= touched
+                    if prepared_turns:
+                        for _, cf, cn_norm, _ in downward_children:
+                            if cf in disqualified_children:
+                                continue
+                            for ti in _turns_matching_anchor(cn_norm, prepared_turns, anchor_turn_cache):
+                                pt_c = prepared_turns[ti]
+                                if pt_c.is_contested or _text_has_contest_or_tense(pt_c.raw_turn):
+                                    disqualified_children.add(cf)
+                                    break
+                    filterable_child_folds = {
+                        cf for _, cf, _, _ in downward_children
+                    } - disqualified_children
+
+            if filterable_child_folds and len(part_items_ev) > 1:
                 pure_child_items = {
-                    idx for idx in part_items_ev if _is_pure_downward_child_item(idx)
+                    idx for idx in part_items_ev
+                    if _is_pure_downward_child_item(idx)
+                    and (
+                        (
+                            _matched_downward_child_folds(str(item_texts[idx].get("content") or ""))
+                            | _matched_downward_child_folds(str(item_texts[idx].get("quote") or ""))
+                        )
+                        <= filterable_child_folds
+                    )
                 }
                 if pure_child_items and (part_items_ev - pure_child_items):
                     evidence_items -= pure_child_items
                     part_items_ev -= pure_child_items
-            retained_item_norms: list[str] = []
-            if downward_children and child_filter_safe:
-                for idx in part_items_ev:
-                    it = item_texts.get(idx)
-                    if not it:
-                        continue
-                    for fn in ("content", "quote"):
-                        nv = _norm_ws_fold(str(it.get(fn) or "").strip())
-                        if nv and nv != part_norm and _has_word_char(nv):
-                            retained_item_norms.append(nv)
             primary_choice_anchors = [str(_part_name or "")]
             quote_choice_anchors: list[str] = []
             exact_choice_anchors: list[str] = []
@@ -5090,26 +5116,18 @@ def _dispatch_part_of(
                 prepared_turns=prepared_turns,
                 anchor_turn_cache=anchor_turn_cache)
             if (
-                downward_children
-                and child_filter_safe
+                filterable_child_folds
                 and not extra_turns
                 and not veto_only_turns
                 and len(relevant_turns) > 1
+                and not any(_text_has_contest_or_tense(rt) for rt in relevant_turns)
             ):
-                def _turn_protected_by_retained_item(raw_turn: str) -> bool:
-                    rt_norm = _norm_ws_fold(raw_turn)
-                    rt_stripped = rt_norm.strip(_SENT_STRIP_CHARS)
-                    return any(
-                        rt_norm == rn
-                        or rt_stripped == rn.strip(_SENT_STRIP_CHARS)
-                        or _contains_anchor_precomputed(rt_norm, rn)
-                        or _contains_anchor_precomputed(rn, rt_norm)
-                        for rn in retained_item_norms
-                    )
-
                 kept_turns = [
                     rt for rt in relevant_turns
-                    if _turn_protected_by_retained_item(rt) or not _matched_downward_child_folds(rt)
+                    if not (
+                        (matched_rt := _matched_downward_child_folds(rt))
+                        and matched_rt <= filterable_child_folds
+                    )
                 ]
                 if kept_turns:
                     relevant_turns = kept_turns

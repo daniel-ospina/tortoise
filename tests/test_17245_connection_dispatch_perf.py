@@ -649,3 +649,62 @@ def test_dispatch_connections_declared_300_turns_under_2s():
     assert res["stats"]["entities"] == n_feat + 1
     assert res["stats"]["held"] > 0
     assert res["warnings"] == []
+
+
+def test_dispatch_connections_hierarchy_300_turns_under_2s():
+    stored_theme = {"id": "obj-theme-1", "name": "Reliability Theme", "kind": "dev:theme"}
+    entities = [
+        {"name": "Fix retry loop", "kind": "dev:issue"},
+        {"name": "Retry Hardening Epic", "kind": "dev:epic"},
+    ]
+    child_pt = {
+        "content": "Fix retry loop belongs to Retry Hardening Epic.",
+        "pointKind": "statement",
+        "about_entities": ["Fix retry loop", "Retry Hardening Epic"],
+        "quote": "belongs to Retry Hardening Epic",
+    }
+    epic_pt = {
+        "content": "Retry Hardening Epic advances Reliability Theme.",
+        "pointKind": "statement",
+        "about_entities": ["Retry Hardening Epic"],
+        "quote": "advances Reliability Theme",
+    }
+    embed_list = {
+        "entities": entities,
+        "points": [child_pt, epic_pt],
+        "events": [],
+        "relations": [],
+        "operators": [],
+    }
+    filler = "Alpha beta gamma — delta epsilon · note → check. " * 60
+    turns = [
+        child_pt["content"],
+        epic_pt["content"],
+        *[f"Turn {i} — {filler}" for i in range(298)],
+    ]
+    prompts: list[str] = []
+
+    def _decider(items):
+        ans = {}
+        for item_id, text, offered in items:
+            prompts.append(text)
+            ans[item_id] = (
+                "Reliability Theme" if "Reliability Theme" in offered else offered[0]
+            )
+        return ans, {"calls": 1, "cost_usd": 0.0001, "cost_reported": True}
+
+    declared_relation_pairs()
+    t0 = time.perf_counter()
+    res = dispatch_connections(
+        embed_list,
+        decider=_decider,
+        store_entities={"reliability theme": dict(stored_theme)},
+        source_turns=turns,
+    )
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 2.0, f"hierarchy dispatch_connections took {elapsed:.3f}s on 300 turns x 3KB"
+    rels = {(r["src"], r["dst"]) for r in res["relations"]}
+    assert ("Reliability Theme", "Retry Hardening Epic") in rels
+    epic_prompts = [p for p in prompts if "Element (potential part): Retry Hardening Epic" in p]
+    assert epic_prompts
+    assert all("Fix retry loop" not in p for p in epic_prompts)

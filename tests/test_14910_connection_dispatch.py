@@ -10331,3 +10331,290 @@ class TestRound5ArchitecturalGuards:
                 ]
                 assert epic_prompts_pos, (mode, use_turns, prompts_pos)
                 assert all("Fix retry loop" not in p for p in epic_prompts_pos), epic_prompts_pos
+
+    # ── Round 20 (Unicode tokens, positive predicates, object-anaphor denials, O(1) entity hierarchy) ──
+
+    def test_round20_unicode_tokens_positive_predicates_object_anaphor_and_entity_hierarchy(self) -> None:
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import containment_proposal_grounding
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        payroll_pf = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+                {"name": "Payroll", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        basic_sso_ents = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "SSO", "kind": "product-strategy:feature"},
+        ]
+        payroll_tags = (["SSO", "Payroll"], ["Basic", "Payroll"], [])
+
+        def _assert_vetoed(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            container: str = "Basic",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": [container, "SSO"]}]
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (follow, out_src["decisions"])
+            if len(ents) > 2:
+                assert [p for p in self._choice_prompts(m_src.prompts) if "Element (potential part): SSO" in p] == [], follow
+
+            for tags in tag_sets:
+                m_it = self._rec_model()
+                b_it = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (follow, tags, out_it["decisions"])
+                if len(ents) > 2:
+                    assert [p for p in self._choice_prompts(m_it.prompts) if "Element (potential part): SSO" in p] == [], (follow, tags)
+                assert containment_proposal_grounding(
+                    b_it, src=container, dst="SSO", predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is False, (follow, tags)
+                _gb, receipt = _ground_model_containment_proposals(
+                    {**b_it, "relations": [{"src": container, "dst": "SSO", "predicate": "hasPart"}]},
+                )
+                assert receipt.get("containment_kept", 0) == 0, (follow, tags, receipt)
+                assert receipt.get("containment_refused", 0) >= 1, (follow, tags, receipt)
+
+        def _assert_kept(
+            ents: list[dict],
+            follow: str,
+            tag_sets: Sequence[list[str]],
+        ) -> None:
+            out_src = dispatch_connections(
+                {"entities": ents, "points": payroll_pf["points"],
+                 "events": [], "operators": [], "relations": []},
+                source_turns=[intro, follow],
+            )
+            assert _edges(out_src) == {("Basic", "SSO")}, (follow, out_src["decisions"])
+            for tags in tag_sets:
+                b_kp = {
+                    "entities": ents,
+                    "points": [
+                        *payroll_pf["points"],
+                        {"content": follow, "quote": follow, "about_entities": tags},
+                    ],
+                    "events": [], "operators": [], "relations": [],
+                }
+                assert containment_proposal_grounding(
+                    b_kp, src="Basic", dst="SSO", predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is True, (follow, tags)
+                assert _edges(dispatch_connections(b_kp)) == {("Basic", "SSO")}, (follow, tags)
+                _gb, k_rec = _ground_model_containment_proposals(
+                    {**b_kp, "relations": [{"src": "Basic", "dst": "SSO", "predicate": "hasPart"}]},
+                )
+                assert k_rec.get("containment_kept", 0) == 1, (follow, tags, k_rec)
+
+        # 1. R19 P1 #1 + omits + surviving mutant C2.
+        for follow in (
+            "Basic is active but does not come with it.",
+            "Basic is available and it is not bundled.",
+            "Basic omits it.",
+            "Basic is available and it is not shipped.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, (["Basic"], []))
+        _assert_vetoed(
+            payroll_pf["entities"],
+            intro,
+            "Payroll is separate, but this updated Basic omits it.",
+            payroll_tags,
+        )
+
+        for benign in (
+            "Basic is active and the report is wrong.",  # C2
+            "Basic is the product we sell and it is not free.",
+            "Basic is available and it is not expensive.",
+            "Basic is available and really it is not free.",
+        ):
+            _assert_kept(basic_sso_ents, benign, (["Basic"], []))
+
+        # 2. R19 P1 #2: non-ASCII entity names preserve full anchor during embedded-subject slicing.
+        for name in ("Élite", "Básic"):
+            u_ents = [
+                {"name": name, "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+                {"name": "Banks", "kind": "product-strategy:customerSegment"},
+            ]
+            _assert_vetoed(
+                u_ents,
+                f"{name} includes SSO.",
+                f"Banks confirmed that {name} is active and excludes it.",
+                (["SSO", "Banks"], [name, "Banks"], []),
+                container=name,
+            )
+
+        # 3. R19 P1 #3: multi-word modifiers containing "cost" and 4+ modifiers (kills N3).
+        for follow in (
+            "Payroll is separate, but this low cost Basic plan excludes it.",
+            "Payroll is separate, but this new low cost Basic plan excludes it.",
+            "Payroll is separate, but this new standard enterprise Basic plan excludes it.",
+        ):
+            _assert_vetoed(payroll_pf["entities"], intro, follow, payroll_tags)
+
+        # 4. R19 P2 #6 + E2: positive predicate evidence for embedded endpoints.
+        for keep_follow in (
+            "Payroll mentions Basic twice and it is not included.",
+            "Payroll uses Basic internally and it is not included.",
+            "Payroll mentions Basic frequently and it is not included.",
+            "Payroll works in Basic daily and it is not included.",
+            "Payroll says what is in Basic is fine and it is not included.",  # E2
+        ):
+            _assert_kept(payroll_pf["entities"], keep_follow, payroll_tags)
+
+        # 5. General bare "Correction:" turn bridging + privacy control.
+        for follow_c, expect_suppressed in (
+            ("Actually, it is not included.", False),
+            ("Payroll closes Friday. It is not included.", True),
+        ):
+            m_corr = self._rec_model()
+            out_corr = dispatch_connections(
+                payroll_pf,
+                source_turns=[intro, "Correction:", follow_c],
+                escalate=llm_choice.as_escalate(model=m_corr),
+            )
+            assert _edges(out_corr) == set(), (follow_c, out_corr["decisions"])
+            corr_prompts = [p for p in self._choice_prompts(m_corr.prompts) if "Element (potential part): SSO" in p]
+            if expect_suppressed:
+                assert corr_prompts == [], (follow_c, corr_prompts)
+            else:
+                assert corr_prompts and all("Payroll" not in p for p in corr_prompts), (follow_c, corr_prompts)
+
+        # 6. R19 P1 #4, P1 #5, P2 #7 + T3: entity-identity hierarchy filtering.
+        stored_theme = {"id": "obj-theme-1", "name": "Reliability Theme", "kind": "dev:theme"}
+        ents_issue_first = [
+            {"name": "Fix retry loop", "kind": "dev:issue"},
+            {"name": "Retry Hardening Epic", "kind": "dev:epic"},
+        ]
+        child_pt = {
+            "content": "Fix retry loop belongs to Retry Hardening Epic.",
+            "pointKind": "statement",
+            "about_entities": ["Fix retry loop", "Retry Hardening Epic"],
+            "quote": "belongs to Retry Hardening Epic",
+        }
+        epic_pt = {
+            "content": "Retry Hardening Epic advances Reliability Theme.",
+            "pointKind": "statement",
+            "about_entities": ["Retry Hardening Epic"],
+            "quote": "advances Reliability Theme",
+        }
+
+        def _make_theme_decider(prompts_out: list[str]):
+            def _decider(items):
+                ans = {}
+                for item_id, text, offered in items:
+                    prompts_out.append(text)
+                    ans[item_id] = (
+                        "Reliability Theme" if "Reliability Theme" in offered else offered[0]
+                    )
+                return ans, {"calls": 1, "cost_usd": 0.0001, "cost_reported": True}
+            return _decider
+
+        def _run_hier(mode: str, ents_base: list[dict], pts: list[dict], kw: dict):
+            ents_m = (
+                ents_base
+                if mode == "store"
+                else [*ents_base, {"name": "Reliability Theme", "kind": "dev:theme"}]
+            )
+            extra_kw = {"store_entities": {"reliability theme": dict(stored_theme)}} if mode == "store" else {}
+            prompts_out: list[str] = []
+            res = dispatch_connections(
+                {"entities": ents_m, "points": pts, "events": [], "relations": []},
+                decider=_make_theme_decider(prompts_out),
+                **extra_kw,
+                **kw,
+            )
+            rels = {(r["src"], r["dst"]) for r in res["relations"]}
+            epic_prompts = [
+                p for p in prompts_out if "Element (potential part): Retry Hardening Epic" in p
+            ]
+            return rels, epic_prompts
+
+        # P1 #4: paraphrased source turns with extra-tagged empty-quote child item stay held.
+        child_extra = {
+            "content": "Fix retry loop belongs to Retry Hardening Epic.",
+            "pointKind": "statement",
+            "about_entities": ["Fix retry loop", "Retry Hardening Epic", "Payroll"],
+            "quote": "",
+        }
+        ents_with_payroll = [*ents_issue_first, {"name": "Payroll", "kind": "product-strategy:feature"}]
+        for mode in ("store", "in_batch"):
+            for first_turn in (
+                "Fix retry loop belongs to the Retry Hardening Epic.",
+                "Fix retry loop is part of Retry Hardening Epic.",
+            ):
+                rels, ep = _run_hier(
+                    mode, ents_with_payroll, [child_extra, epic_pt],
+                    {"source_turns": [first_turn, epic_pt["content"]]},
+                )
+                assert ("Reliability Theme", "Retry Hardening Epic") not in rels, (mode, first_turn, rels)
+                assert ep == [], (mode, first_turn, ep)
+
+        # P1 #5: unrelated question and untagged unrelated-entity contest do NOT disable filtering.
+        for mode in ("store", "in_batch"):
+            for use_turns in (False, True):
+                q_pt = {"content": "When is lunch?", "pointKind": "statement", "about_entities": [], "quote": "When is lunch?"}
+                tk = {"source_turns": ["When is lunch?", child_pt["content"], epic_pt["content"]]} if use_turns else {}
+                rels, ep = _run_hier(mode, ents_issue_first, [q_pt, child_pt, epic_pt], tk)
+                assert ("Reliability Theme", "Retry Hardening Epic") in rels, (mode, use_turns, rels)
+                assert ep and all("Fix retry loop" not in p for p in ep), (mode, use_turns, ep)
+
+                p_untag = {
+                    "content": "Payroll is not supported.",
+                    "pointKind": "statement",
+                    "about_entities": [],
+                    "quote": "Payroll is not supported.",
+                }
+                tk_p = (
+                    {"source_turns": [child_pt["content"], p_untag["content"], epic_pt["content"]]}
+                    if use_turns else {}
+                )
+                rels_p, ep_p = _run_hier(mode, ents_with_payroll, [child_pt, p_untag, epic_pt], tk_p)
+                assert ("Reliability Theme", "Retry Hardening Epic") in rels_p, (mode, use_turns, rels_p)
+                assert ep_p and all("Fix retry loop" not in p for p in ep_p), (mode, use_turns, ep_p)
+
+        # P2 #7: short epic quotes never protect the downward child turn.
+        for mode in ("store", "in_batch"):
+            for short_q in ("Retry Hardening", "Retry", "Epic"):
+                epic_short = {**epic_pt, "quote": short_q}
+                rels_s, ep_s = _run_hier(
+                    mode, ents_issue_first, [child_pt, epic_short],
+                    {"source_turns": [child_pt["content"], epic_pt["content"]]},
+                )
+                assert ("Reliability Theme", "Retry Hardening Epic") in rels_s, (mode, short_q, rels_s)
+                assert ep_s and all("Fix retry loop" not in p for p in ep_s), (mode, short_q, ep_s)
+
+        # T3: source-turn-only child contest disables filtering for that child.
+        ents_legacy = [*ents_issue_first, {"name": "Legacy Billing", "kind": "product-strategy:feature"}]
+        for mode in ("store", "in_batch"):
+            rels_t3, ep_t3 = _run_hier(
+                mode, ents_legacy, [child_pt, epic_pt],
+                {
+                    "source_turns": [
+                        child_pt["content"],
+                        "Fix retry loop is not supported by Legacy Billing.",
+                        epic_pt["content"],
+                    ],
+                },
+            )
+            assert ("Reliability Theme", "Retry Hardening Epic") not in rels_t3, (mode, rels_t3)
+            assert ep_t3 == [], (mode, ep_t3)
