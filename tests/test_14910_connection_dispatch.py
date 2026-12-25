@@ -8721,14 +8721,18 @@ class TestRound5ArchitecturalGuards:
             assert _edges(out_id) == set(), (leak, out_id["decisions"])
             assert [p for p in self._choice_prompts(m_id.prompts) if "SSO (product-strategy:feature) -> Banks" in p] == [], leak
 
-        # Single-turn multi-sentence source without candidate also refuses disclosure.
+        # Single-turn multi-sentence source mentioning both endpoints and Payroll refuses disclosure.
         m_one = self._rec_model()
         out_one = dispatch_connections(
             {
                 **payroll_pf,
-                "points": [{"content": "Basic mentions SSO.", "quote": "Basic mentions SSO.", "about_entities": ["Basic", "SSO"]}],
+                "points": [{
+                    "content": "Basic mentions SSO. Payroll closes Friday.",
+                    "quote": "Basic mentions SSO. Payroll closes Friday.",
+                    "about_entities": ["Basic", "SSO"],
+                }],
             },
-            source_turns=["SSO is passwordless. Payroll closes Friday."],
+            source_turns=["Basic mentions SSO. Payroll closes Friday."],
             escalate=llm_choice.as_escalate(model=m_one),
         )
         assert _edges(out_one) == set(), out_one["decisions"]
@@ -8793,3 +8797,208 @@ class TestRound5ArchitecturalGuards:
             self._pf_batch(intro),
             source_turns=[intro, "Weather is sunny today.", "Basic: Payment is required."],
         )) == set()
+
+    # ── Round 13 (unified prompt-unit disclosure, shared ownership, narrowed extraposed-it) ──
+
+    def test_round13_unified_disclosure_ownership_and_retraction_infinitive(self) -> None:
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import containment_proposal_grounding
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        decl_intro = "SSO addresses Banks."
+        singleton_decl = {
+            "addresses": (("product-strategy:feature", "product-strategy:customerSegment"),),
+        }
+        payroll_pf = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+                {"name": "Payroll", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        payroll_decl = {
+            "entities": [
+                {"name": "SSO", "kind": "product-strategy:feature"},
+                {"name": "Banks", "kind": "product-strategy:customerSegment"},
+                {"name": "Payroll", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": decl_intro, "quote": decl_intro, "about_entities": ["SSO", "Banks"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+
+        # P1 #1: split content/quote or tag-only endpoint coverage never discloses Payroll item-only.
+        for item_p in (
+            {"content": "Basic mentions SSO.", "quote": "Payroll was included.", "about_entities": ["Basic", "SSO"]},
+            {"content": "Payroll was included.", "quote": "Payroll was included.", "about_entities": ["Basic", "SSO"]},
+        ):
+            m_p = self._rec_model()
+            out_p = dispatch_connections(
+                {**payroll_pf, "points": [item_p]},
+                escalate=llm_choice.as_escalate(model=m_p),
+            )
+            assert _edges(out_p) == set(), (item_p, out_p["decisions"])
+            sso_prompts = [p for p in self._choice_prompts(m_p.prompts) if "Element (potential part): SSO" in p]
+            assert sso_prompts == [], (item_p, sso_prompts)
+        for item_d in (
+            {"content": "SSO relates to Banks.", "quote": "Payroll was included.", "about_entities": ["SSO", "Banks"]},
+            {"content": "Payroll was included.", "quote": "Payroll was included.", "about_entities": ["SSO", "Banks"]},
+        ):
+            m_d = self._rec_model()
+            out_d = dispatch_connections(
+                {**payroll_decl, "points": [item_d]},
+                declared=singleton_decl, escalate=llm_choice.as_escalate(model=m_d),
+            )
+            assert _edges(out_d) == set(), (item_d, out_d["decisions"])
+            decl_prompts = [p for p in self._choice_prompts(m_d.prompts) if "SSO (product-strategy:feature) -> Banks" in p]
+            assert decl_prompts == [], (item_d, decl_prompts)
+
+        # P1 #2: qualifier entity ("for Banks") never steals ownership of tagged anaphor across
+        # grounding, dispatch, and downstream extractor proposal grounding.
+        for qual_text, qual_tags in (
+            ("Basic excludes it for Banks.", ["SSO", "Banks"]),
+            ("It is not included for Banks.", ["SSO", "Banks"]),
+            ("It is only included for Banks.", ["SSO", "Banks"]),
+            ("Basic had included it for Banks.", ["SSO", "Banks"]),
+            ("Basic excludes it for Banks.", ["Basic", "Banks"]),
+        ):
+            b_qual = {
+                "entities": [
+                    {"name": "Basic", "kind": "product-strategy:product"},
+                    {"name": "SSO", "kind": "product-strategy:feature"},
+                    {"name": "Banks", "kind": "product-strategy:customerSegment"},
+                ],
+                "points": [
+                    {"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]},
+                    {"content": qual_text, "quote": qual_text, "about_entities": qual_tags},
+                ],
+                "events": [], "operators": [],
+                "relations": [{"src": "Basic", "dst": "SSO", "predicate": "hasPart"}],
+            }
+            assert containment_proposal_grounding(
+                b_qual, src="Basic", dst="SSO", predicate="hasPart",
+                src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+            )["grounded"] is False, (qual_text, qual_tags)
+            assert _edges(dispatch_connections(b_qual)) == set(), (qual_text, qual_tags)
+            _gb, g_receipt = _ground_model_containment_proposals(b_qual)
+            assert g_receipt.get("containment_kept", 0) == 0, (qual_text, qual_tags, g_receipt)
+            assert g_receipt.get("containment_refused", 0) >= 1, (qual_text, qual_tags, g_receipt)
+
+        # P2 #3: narrowed extraposed dummy-it stops passive/anaphoric/demonstrative retractions
+        # while keeping the unrelated salary privacy control offline.
+        for ret_turn in (
+            "It was retracted to comply.",
+            "It was withdrawn to comply.",
+            "It was a mistake to say so.",
+            "That was wrong to begin with.",
+            "It was wrong to begin with.",
+        ):
+            assert _edges(dispatch_connections(
+                self._pf_batch(intro), source_turns=[intro, ret_turn],
+            )) == set(), ret_turn
+        m_sal = self._rec_model()
+        out_sal = dispatch_connections(
+            self._pf_batch(intro),
+            source_turns=[intro, "It was a mistake to reveal her salary of \u20b9190000."],
+            escalate=llm_choice.as_escalate(model=m_sal),
+        )
+        assert _edges(out_sal) == {("Basic", "SSO")}
+        assert [p for p in self._choice_prompts(m_sal.prompts) if "Element (potential part): SSO" in p] == []
+
+        # Discriminating checks killing Round 12 surviving mutants M09–M12, M16, M18, M21, M22, M25–M27.
+        # M09 & M10: endpoint-group coverage in source and item modes.
+        for with_turns in (True, False):
+            m_ep = self._rec_model()
+            b_ep = {
+                **payroll_pf,
+                "points": [{
+                    "content": "SSO and Payroll are features.",
+                    "quote": "SSO and Payroll are features.",
+                    "about_entities": ["SSO", "Payroll"],
+                }],
+            }
+            kw_ep = {"source_turns": ["SSO and Payroll are features."]} if with_turns else {}
+            dispatch_connections(b_ep, escalate=llm_choice.as_escalate(model=m_ep), **kw_ep)
+            assert [p for p in self._choice_prompts(m_ep.prompts) if "Element (potential part): SSO" in p] == [], with_turns
+
+            m_ed = self._rec_model()
+            b_ed = {
+                **payroll_decl,
+                "points": [{
+                    "content": "SSO and Payroll are features.",
+                    "quote": "SSO and Payroll are features.",
+                    "about_entities": ["SSO", "Payroll"],
+                }],
+            }
+            kw_ed = {"source_turns": ["SSO and Payroll are features."]} if with_turns else {}
+            dispatch_connections(
+                b_ed, declared=singleton_decl, escalate=llm_choice.as_escalate(model=m_ed), **kw_ed,
+            )
+            assert [p for p in self._choice_prompts(m_ed.prompts) if "SSO (product-strategy:feature) -> Banks" in p] == [], with_turns
+
+        # M11, M12, M26, M27: single-sentence disclosure guard in both source and item modes.
+        two_sent = "Basic mentions SSO. Payroll closes Friday."
+        for with_turns in (True, False):
+            m_ss = self._rec_model()
+            b_ss = {
+                **payroll_pf,
+                "points": [{"content": two_sent, "quote": two_sent, "about_entities": ["Basic", "SSO"]}],
+            }
+            kw_ss = {"source_turns": [two_sent]} if with_turns else {}
+            dispatch_connections(b_ss, escalate=llm_choice.as_escalate(model=m_ss), **kw_ss)
+            assert [p for p in self._choice_prompts(m_ss.prompts) if "Element (potential part): SSO" in p] == [], with_turns
+
+        # M16: separate untagged source turn with non-present cue.
+        assert _edges(dispatch_connections(
+            self._pf_batch(intro), source_turns=[intro, "It was included."],
+        )) == set()
+
+        # M18 & M25: Basic-tagged past-tense candidate clause without source_turns.
+        b_past_cand = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [
+                {"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]},
+                {"content": "Basic had included it.", "quote": "Basic had included it.", "about_entities": ["Basic"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        assert containment_proposal_grounding(
+            b_past_cand, src="Basic", dst="SSO", predicate="hasPart",
+            src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+        )["grounded"] is False
+        assert _edges(dispatch_connections(b_past_cand)) == set()
+
+        # M21: stacked discourse openers before fronted subordinator.
+        m_stk = self._rec_model()
+        out_stk = dispatch_connections(
+            payroll_pf,
+            source_turns=[intro, "Wait, actually, although Payroll is separate, it is not included."],
+            escalate=llm_choice.as_escalate(model=m_stk),
+        )
+        assert _edges(out_stk) == set()
+        assert [p for p in self._choice_prompts(m_stk.prompts) if "Element (potential part): SSO" in p] == []
+
+        # M22: independent clean offline fast path still binds even when disclosure is blocked.
+        m_fp_p = self._rec_model()
+        out_fp_p = dispatch_connections(
+            payroll_pf,
+            source_turns=["Payroll closes Friday. Basic includes SSO."],
+            escalate=llm_choice.as_escalate(model=m_fp_p),
+        )
+        assert _edges(out_fp_p) == {("Basic", "SSO")}, out_fp_p["decisions"]
+        assert [p for p in self._choice_prompts(m_fp_p.prompts) if "Element (potential part): SSO" in p] == []
+
+        m_fp_d = self._rec_model()
+        out_fp_d = dispatch_connections(
+            payroll_decl,
+            declared=singleton_decl,
+            source_turns=["Payroll closes Friday. SSO addresses Banks."],
+            escalate=llm_choice.as_escalate(model=m_fp_d),
+        )
+        assert _edges(out_fp_d) == {("SSO", "Banks")}, out_fp_d["decisions"]
+        assert [p for p in self._choice_prompts(m_fp_d.prompts) if "SSO (product-strategy:feature) -> Banks" in p] == []
