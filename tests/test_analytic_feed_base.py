@@ -6852,50 +6852,57 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
             assert fired_ptc["done"] is True
             assert feed._event_props_by_id(ptc_id).get("observedAt") == "2026-12-20T19:00:00+00"
 
-            # 5c) R5 Code P1 #1: Provenance link AND sweep races AFTER both property writes succeed (kills edges.py and entities.py:9424 independently!).
+            # 5c) R5/R6 Code P1 #1: Provenance link AND sweep races AFTER both property writes succeed
+            # (independent revision, terminal-status, and supersededBy races kill all 6 predicates!).
             for _tag, _peer_url, _trigger_sub in (
                 ("link", "https://peer-rev12a.example.test/snap/12", "MERGE (s)-[r:references]->(e)"),
                 ("sweep", "https://peer-rev12b.example.test/snap/12", "DELETE r"),
             ):
-                _r_pv = _dc_replace(
-                    _make_reading(conn["id"], metric_key=f"m_r5_pv_{_tag}", indicator_slug=f"m_r5_pv_{_tag}", value_props=quantity_props(1, unit="people", quantity_exponent=0), payload_hash=f"hpv-{_tag}", logical_source_key="synthetic_feed:r8_sdk"),
-                    observed_at="2026-12-20T15:00:00Z",
-                )
-                with mock.patch("tortoise.connectors.analytic_base._ensure_indicator", return_value=ret_ind):
-                    _pv_id = str(feed.project_reading_event(reading=_r_pv, snapshot_run_id=f"pv{_tag}|sr=7", revision=7)["event_id"])
-                _old_url = f"https://old-rev9-{_tag}.example.test/snap/9"
-                _fired_pv = {"done": False}
-
-                def _inject_prov_race(cypher, *a, _tr=_trigger_sub, _pid=_pv_id, _purl=_peer_url, _fr=_fired_pv, **kw):
-                    _p_arg = kw.get("params") if "params" in kw else (a[0] if a else {})
-                    if not _fr["done"] and _tr in cypher and isinstance(_p_arg, dict) and _p_arg.get("eid") == _pid:
-                        _fr["done"] = True
-                        orig_gq("MATCH (e:Event {id: $eid}) SET e.lastVerifiedSourceRevision = 12", params={"eid": _pid})
-                        orig_gq("MERGE (ps:Source {url: $u}) ON CREATE SET ps.id = $u, ps.sourceKind = 'analytic_feed'", params={"u": _purl})
-                        orig_gq("MATCH (ps:Source {url: $u}), (e:Event {eventId: $eid}) MERGE (ps)-[:references]->(e)", params={"u": _purl, "eid": _pid})
-                    return orig_gq(cypher, *a, **kw)
-
-                with mock.patch.object(raw_g, "query", side_effect=_inject_prov_race):
-                    sdk._fenced_create_event(
-                        f"pv repair {_tag}", "measurement", _server_id=_pv_id, aboutObject=ret_ind,
-                        fencing_coordinate=_r_pv.snapshot_key.coordinate(), fencing_revision=9,
-                        allow_same_id_repair=True,
-                        snapshotCoordinate=_r_pv.snapshot_key.coordinate(),
-                        sourceRevision=7, sourceUrl=_old_url, sourceKind="synthetic_feed",
-                        observedAt="2026-12-20T16:00:00Z",
-                        snapshotRunId=f"pv{_tag}|sr=7", payloadHash=f"hpv-{_tag}",
-                        quantityMinor=1, quantityExponent=0, unit="people",
+                for _race_kind, _race_cypher in (
+                    ("rev", "MATCH (e:Event {id: $eid}) SET e.lastVerifiedSourceRevision = 12"),
+                    ("term", "MATCH (e:Event {id: $eid}) SET e.status = 'retracted'"),
+                    ("sup", "MATCH (e:Event {id: $eid}) SET e.supersededBy = 'evt_sup_peer'"),
+                ):
+                    _r_pv = _dc_replace(
+                        _make_reading(conn["id"], metric_key=f"m_r5_pv_{_tag}_{_race_kind}", indicator_slug=f"m_r5_pv_{_tag}_{_race_kind}", value_props=quantity_props(1, unit="people", quantity_exponent=0), payload_hash=f"hpv-{_tag}-{_race_kind}", logical_source_key="synthetic_feed:r8_sdk"),
+                        observed_at="2026-12-20T15:00:00Z",
                     )
-                assert _fired_pv["done"] is True
-                _pv_urls = [
-                    r[0] for r in proj_g.ro_query(
-                        "MATCH (s:Source)-[:references]->(e:Event {id: $eid}) RETURN s.url",
-                        params={"eid": _pv_id},
-                    ).result_set
-                ]
-                assert _peer_url in _pv_urls
-                if _tag == "link":
-                    assert _old_url not in _pv_urls
+                    with mock.patch("tortoise.connectors.analytic_base._ensure_indicator", return_value=ret_ind):
+                        _pv_id = str(feed.project_reading_event(reading=_r_pv, snapshot_run_id=f"pv{_tag}{_race_kind}|sr=7", revision=7)["event_id"])
+                    _old_url = f"https://old-rev9-{_tag}-{_race_kind}.example.test/snap/9"
+                    _purl = f"{_peer_url}/{_race_kind}"
+                    _fired_pv = {"done": False}
+
+                    def _inject_prov_race(cypher, *a, _tr=_trigger_sub, _pid=_pv_id, _rc=_race_cypher, _purl=_purl, _fr=_fired_pv, **kw):
+                        _p_arg = kw.get("params") if "params" in kw else (a[0] if a else {})
+                        if not _fr["done"] and _tr in cypher and isinstance(_p_arg, dict) and _p_arg.get("eid") == _pid:
+                            _fr["done"] = True
+                            orig_gq(_rc, params={"eid": _pid})
+                            orig_gq("MERGE (ps:Source {url: $u}) ON CREATE SET ps.id = $u, ps.sourceKind = 'analytic_feed'", params={"u": _purl})
+                            orig_gq("MATCH (ps:Source {url: $u}), (e:Event {eventId: $eid}) MERGE (ps)-[:references]->(e)", params={"u": _purl, "eid": _pid})
+                        return orig_gq(cypher, *a, **kw)
+
+                    with mock.patch.object(raw_g, "query", side_effect=_inject_prov_race):
+                        sdk._fenced_create_event(
+                            f"pv repair {_tag} {_race_kind}", "measurement", _server_id=_pv_id, aboutObject=ret_ind,
+                            fencing_coordinate=_r_pv.snapshot_key.coordinate(), fencing_revision=9,
+                            allow_same_id_repair=True,
+                            snapshotCoordinate=_r_pv.snapshot_key.coordinate(),
+                            sourceRevision=7, sourceUrl=_old_url, sourceKind="synthetic_feed",
+                            observedAt="2026-12-20T16:00:00Z",
+                            snapshotRunId=f"pv{_tag}{_race_kind}|sr=7", payloadHash=f"hpv-{_tag}-{_race_kind}",
+                            quantityMinor=1, quantityExponent=0, unit="people",
+                        )
+                    assert _fired_pv["done"] is True
+                    _pv_urls = [
+                        r[0] for r in proj_g.ro_query(
+                            "MATCH (s:Source)-[:references]->(e:Event {id: $eid}) RETURN s.url",
+                            params={"eid": _pv_id},
+                        ).result_set
+                    ]
+                    assert _purl in _pv_urls
+                    if _tag == "link":
+                        assert _old_url not in _pv_urls
 
             # 5d) R5 Code P1 #2: PG-only committed Event retry (same-content repair AND changed-content supersede)!
             _r_pgo_same = _make_reading(conn["id"], metric_key="m_r5_pgo_same", indicator_slug="m_r5_pgo_same", value_props=quantity_props(11, unit="people", quantity_exponent=0), payload_hash="hpgo-same", logical_source_key="synthetic_feed:r8_sdk")
@@ -6922,42 +6929,311 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
             _old_pgo_dur = feed._event_props_durable_by_id(_pgo_sup1, coordinate=_r_pgo_sup.snapshot_key.coordinate())
             assert _old_pgo_dur is not None and not feed._is_event_live(_old_pgo_dur)
 
-            # 5e) R5 Code P2 #1: Legacy revisionless live reading missing :Source edge repaired cleanly with new|sr=9 (no self-conflict!).
-            _r_leg = _make_reading(conn["id"], metric_key="m_r5_leg", indicator_slug="m_r5_leg", value_props=quantity_props(33, unit="people", quantity_exponent=0), payload_hash="hleg-33", logical_source_key="synthetic_feed:r8_sdk")
-            _leg_id = _r_leg.snapshot_key.event_id(1)
-            with rw._use_analytic_tx_conn(flaky_tx, ORG_A, pg_graph):
-                sdk._create_event(
-                    "legacy revless", "measurement", _server_id=_leg_id, aboutObject=ret_ind,
-                    snapshotCoordinate=_r_leg.snapshot_key.coordinate(), snapshotRunId="legacy_no_sr",
-                    payloadHash="hleg-33", definitionVersion=_r_leg.definition_version,
-                    admissionScope=_r_leg.admission_scope, revision=1, observedAt="2026-12-20T14:00:00Z",
-                    quantityMinor=33, quantityExponent=0, unit="people",
+            # 5e) R5/R6 Code P2 #1 + P2 #2: Legacy revisionless live reading (with AND without snapshotRunId) repaired cleanly with new|sr=9.
+            for _ltag, _l_run in (("with_run", "legacy_no_sr"), ("no_run", None)):
+                _r_leg = _dc_replace(
+                    _make_reading(conn["id"], metric_key=f"m_r5_leg_{_ltag}", indicator_slug=f"m_r5_leg_{_ltag}", value_props=quantity_props(33, unit="people", quantity_exponent=0), payload_hash=f"hleg-{_ltag}", logical_source_key="synthetic_feed:r8_sdk"),
+                    observed_at="2026-12-20T16:00:00Z",
                 )
-            flaky_tx.commit()
-            with mock.patch("tortoise.connectors.analytic_base._ensure_indicator", return_value=ret_ind):
-                _leg_rep = feed.project_reading_event(reading=_r_leg, snapshot_run_id="new|sr=9", revision=9)
-            assert _leg_rep["event_id"] == _leg_id and _leg_rep["created"] is False
-            _leg_after = feed._event_props_by_id(_leg_id)
-            assert _leg_after.get("sourceRevision") == 9
-            assert _leg_after.get("lastVerifiedSourceRevision") == 9
-            assert proj_g.ro_query("MATCH (:Source)-[:references]->(e:Event {id: $eid}) RETURN count(*)", params={"eid": _leg_id}).result_set[0][0] >= 1
+                _leg_id = _r_leg.snapshot_key.event_id(1)
+                _leg_kw: dict = {
+                    "_server_id": _leg_id, "aboutObject": ret_ind,
+                    "snapshotCoordinate": _r_leg.snapshot_key.coordinate(),
+                    "payloadHash": f"hleg-{_ltag}", "definitionVersion": _r_leg.definition_version,
+                    "admissionScope": _r_leg.admission_scope, "revision": 1, "observedAt": "2026-12-20T14:00:00Z",
+                    "quantityMinor": 33, "quantityExponent": 0, "unit": "people",
+                }
+                if _l_run is not None:
+                    _leg_kw["snapshotRunId"] = _l_run
+                with rw._use_analytic_tx_conn(flaky_tx, ORG_A, pg_graph):
+                    sdk._create_event("legacy revless", "measurement", **_leg_kw)
+                flaky_tx.commit()
+                with mock.patch("tortoise.connectors.analytic_base._ensure_indicator", return_value=ret_ind):
+                    _leg_rep = feed.project_reading_event(reading=_r_leg, snapshot_run_id="new|sr=9", revision=9)
+                assert _leg_rep["event_id"] == _leg_id and _leg_rep["created"] is False
+                _leg_after = feed._event_props_by_id(_leg_id)
+                assert _leg_after.get("sourceRevision") == 9
+                assert _leg_after.get("lastVerifiedSourceRevision") == 9
+                assert _leg_after.get("lastVerifiedObservedAt") == "2026-12-20T16:00:00Z"
+                assert proj_g.ro_query("MATCH (:Source)-[:references]->(e:Event {id: $eid}) RETURN count(*)", params={"eid": _leg_id}).result_set[0][0] >= 1
 
-            # Cypher edge-case assertions: trailing non-digits in fractional seconds -> None; non-string snapshotRunId=42 -> 0.
+            # 5f) R6: String rprops JSON parsing in _analytic_coord_events_snapshot (kills sdk.py:83892 mutant).
+            import json as _r6_json
+
+            class _StrRpropsCur:
+                def execute(self, _sql, _params=None):
+                    pass
+
+                def fetchall(self):
+                    return [(
+                        "evt_str_rprops",
+                        "evt_str_rprops",
+                        "live",
+                        _r6_json.dumps({"snapshotCoordinate": "coord_str_rprops", "sourceRevision": 4, "payloadHash": "hstr"}),
+                    )]
+
+            _str_rows = sdk._analytic_coord_events_snapshot(
+                "coord_str_rprops",
+                pg_conn=object(),
+                pg_cur=_StrRpropsCur(),
+                pg_org_id=ORG_A,
+                pg_graph_id=pg_graph,
+            )
+            _str_hit = next(ev for ev in _str_rows if ev.get("id") == "evt_str_rprops")
+            assert _str_hit.get("sourceRevision") == 4
+            assert _str_hit.get("payloadHash") == "hstr"
+
+            # 5g) R6 P1 #1: Delayed create PG revalidation (pre-apply retirement, pre-apply newer rev, mid-apply retirement) + PG-only deferred update scheduling!
+            from tortoise import sdk as _r6_sdk_mod
+
+            _orig_defer_ctx = _r6_sdk_mod._deferred_graph_cache_applies
+
+            class _SpyCtxVar:
+                def __init__(self, inner, spy_list):
+                    self._inner = inner
+                    self._spy_list = spy_list
+
+                def set(self, _value):
+                    return self._inner.set(self._spy_list)
+
+                def get(self, *a, **kw):
+                    return self._inner.get(*a, **kw)
+
+                def reset(self, tok):
+                    return self._inner.reset(tok)
+
+            def _capture_deferred_create(ev_id: str, coord: str, sr: int, payload_h: str):
+                _captured: list = []
+
+                class _SpyList(list):
+                    def append(self, item):
+                        _captured.append(item)
+
+                with mock.patch.object(_r6_sdk_mod, "_deferred_graph_cache_applies", _SpyCtxVar(_orig_defer_ctx, _SpyList())):
+                    sdk._fenced_create_event(
+                        f"paused create {ev_id}", "measurement", _server_id=ev_id, aboutObject=ret_ind,
+                        fencing_coordinate=coord, fencing_revision=sr,
+                        snapshotCoordinate=coord, sourceRevision=sr, snapshotRunId=f"pc|sr={sr}",
+                        orgId=ORG_A, connectorId=conn["id"], logicalSourceKey="synthetic_feed:r8_sdk",
+                        payloadHash=payload_h, definitionVersion="v1", admissionScope="org:default",
+                        revision=sr, observedAt="2026-12-20T15:00:00Z",
+                        quantityMinor=10, quantityExponent=0, unit="people",
+                    )
+                assert len(_captured) >= 1
+                return _captured
+
+            # (i) Pre-apply retirement: Worker A commits rev-1 to PG & pauses; Worker B supersedes E1 with E2 -> resuming A must NOT resurrect E1!
+            _r_res = _make_reading(conn["id"], metric_key="m_r6_res", indicator_slug="m_r6_res", value_props=quantity_props(10, unit="people", quantity_exponent=0), payload_hash="hres1", logical_source_key="synthetic_feed:r8_sdk")
+            _res_e1 = _r_res.snapshot_key.event_id(1)
+            _deferred_a = _capture_deferred_create(_res_e1, _r_res.snapshot_key.coordinate(), 1, "hres1")
+            assert feed._event_props_by_id(_res_e1) is None
+            _r_res2 = _dc_replace(_r_res, value_props=quantity_props(20, unit="people", quantity_exponent=0), payload_hash="hres2")
+            with mock.patch("tortoise.connectors.analytic_base._ensure_indicator", return_value=ret_ind):
+                _res_e2 = str(feed.project_reading_event(reading=_r_res2, snapshot_run_id="res|sr=2", revision=2)["event_id"])
+            for _fn in _deferred_a:
+                _fn()
+            assert feed._event_props_by_id(_res_e1) is None
+            assert feed._event_props_by_id(_res_e2) is not None
+
+            # (ii) Pre-apply newer revision: Worker A commits rev-1 & pauses; PG advances lastVerifiedSourceRevision to 5 -> resuming A must NOT materialize rev-1!
+            _r_nr = _make_reading(conn["id"], metric_key="m_r6_nr", indicator_slug="m_r6_nr", value_props=quantity_props(10, unit="people", quantity_exponent=0), payload_hash="hnr1", logical_source_key="synthetic_feed:r8_sdk")
+            _nr_e1 = _r_nr.snapshot_key.event_id(1)
+            _deferred_nr = _capture_deferred_create(_nr_e1, _r_nr.snapshot_key.coordinate(), 1, "hnr1")
+            with _r8_scoped_pg(ORG_A) as (_uconn, _uc):
+                _uc.execute(
+                    "UPDATE public.event SET props = jsonb_set(props, '{lastVerifiedSourceRevision}', '5'::jsonb) "
+                    "WHERE org_id = %s AND graph_id = %s AND node_key = %s",
+                    (ORG_A, pg_graph, _nr_e1),
+                )
+                _uconn.commit()
+            for _fn in _deferred_nr:
+                _fn()
+            assert feed._event_props_by_id(_nr_e1) is None
+
+            # (iii) Mid-apply cross-process retirement: inject PG retirement during MERGE (e:Event -> post-check stamps superseded/supersededBy!
+            _r_mid = _make_reading(conn["id"], metric_key="m_r6_mid", indicator_slug="m_r6_mid", value_props=quantity_props(10, unit="people", quantity_exponent=0), payload_hash="hmid1", logical_source_key="synthetic_feed:r8_sdk")
+            _mid_e1 = _r_mid.snapshot_key.event_id(1)
+            _mid_fired = {"done": False}
+
+            def _inject_mid_retire(cypher, *a, **kw):
+                _res = orig_gq(cypher, *a, **kw)
+                _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                if not _mid_fired["done"] and "MERGE (e:Event" in cypher and isinstance(_pa, dict) and _pa.get("eid") == _mid_e1:
+                    _mid_fired["done"] = True
+                    with _r8_scoped_pg(ORG_A) as (_mconn, _mc):
+                        _mc.execute(
+                            "UPDATE public.event SET event_status = 'superseded', "
+                            "props = props || '{\"status\":\"superseded\",\"supersededBy\":\"evt_mid_peer\"}'::jsonb "
+                            "WHERE org_id = %s AND graph_id = %s AND node_key = %s",
+                            (ORG_A, pg_graph, _mid_e1),
+                        )
+                        _mconn.commit()
+                return _res
+
+            with mock.patch.object(raw_g, "query", side_effect=_inject_mid_retire):
+                sdk._fenced_create_event(
+                    "mid retire", "measurement", _server_id=_mid_e1, aboutObject=ret_ind,
+                    fencing_coordinate=_r_mid.snapshot_key.coordinate(), fencing_revision=1,
+                    snapshotCoordinate=_r_mid.snapshot_key.coordinate(), sourceRevision=1, snapshotRunId="mid|sr=1",
+                    payloadHash="hmid1", definitionVersion="v1", admissionScope="org:default",
+                    revision=1, observedAt="2026-12-20T15:00:00Z",
+                    quantityMinor=10, quantityExponent=0, unit="people",
+                )
+            assert _mid_fired["done"] is True
+            _mid_props = feed._event_props_by_id(_mid_e1)
+            assert _mid_props is not None and not feed._is_event_live(_mid_props)
+            assert _mid_props.get("status") == "superseded" and _mid_props.get("supersededBy") == "evt_mid_peer"
+
+            # (iv) PG-only deferred update scheduling: retire PG-only E_upd paused before apply, materialize E_upd in graph, resume update -> retires in graph!
+            _r_upd = _make_reading(conn["id"], metric_key="m_r6_upd", indicator_slug="m_r6_upd", value_props=quantity_props(10, unit="people", quantity_exponent=0), payload_hash="hupd1", logical_source_key="synthetic_feed:r8_sdk")
+            _upd_e1 = _r_upd.snapshot_key.event_id(1)
+            _upd_succ = _r_upd.snapshot_key.event_id(2)
+            _deferred_u_create = _capture_deferred_create(_upd_e1, _r_upd.snapshot_key.coordinate(), 1, "hupd1")
+            sdk._fenced_create_event(
+                "upd succ", "measurement", _server_id=_upd_succ, aboutObject=ret_ind,
+                fencing_coordinate=_r_upd.snapshot_key.coordinate(), fencing_revision=2,
+                supersedesEventId=_upd_e1, orgId=ORG_A, connectorId=conn["id"], logicalSourceKey="synthetic_feed:r8_sdk",
+                snapshotCoordinate=_r_upd.snapshot_key.coordinate(), sourceRevision=2, snapshotRunId="upd|sr=2",
+                payloadHash="hupd2", definitionVersion="v1", admissionScope="org:default",
+                revision=2, observedAt="2026-12-20T16:00:00Z",
+                quantityMinor=20, quantityExponent=0, unit="people",
+            )
+            _captured_u: list = []
+
+            class _SpyUList(list):
+                def append(self, item):
+                    _captured_u.append(item)
+
+            with mock.patch.object(_r6_sdk_mod, "_deferred_graph_cache_applies", _SpyCtxVar(_orig_defer_ctx, _SpyUList())):
+                sdk._fenced_update_event(
+                    _upd_e1,
+                    fencing_coordinate=_r_upd.snapshot_key.coordinate(),
+                    fencing_revision=2,
+                    fencing_mode="retire_predecessor",
+                    successor_id=_upd_succ,
+                    status="superseded",
+                    supersededBy=_upd_succ,
+                )
+            assert len(_captured_u) >= 1
+            for _fn in _deferred_u_create:
+                _fn()
+            # Force graph-only live copy to prove deferred update retires it on resume.
+            orig_gq("MERGE (e:Event {id: $eid}) SET e.eventId = $eid, e.status = 'live', e.sourceRevision = 1, e.snapshotCoordinate = $c", params={"eid": _upd_e1, "c": _r_upd.snapshot_key.coordinate()})
+            for _fn in _captured_u:
+                _fn()
+            _upd_after = feed._event_props_by_id(_upd_e1)
+            assert _upd_after is not None and _upd_after.get("status") == "superseded" and _upd_after.get("supersededBy") == _upd_succ
+
+            # 5h) R6 P1 #2: Graph-only repair (_pg_record_scope() -> None) installs repair fence around provenance link!
+            _r_go = _dc_replace(
+                _make_reading(conn["id"], metric_key="m_r6_go", indicator_slug="m_r6_go", value_props=quantity_props(1, unit="people", quantity_exponent=0), payload_hash="hgo-1", logical_source_key="synthetic_feed:r8_sdk"),
+                observed_at="2026-12-20T15:00:00Z",
+            )
+            with mock.patch("tortoise.connectors.analytic_base._ensure_indicator", return_value=ret_ind):
+                _go_id = str(feed.project_reading_event(reading=_r_go, snapshot_run_id="go|sr=7", revision=7)["event_id"])
+            _go_old_url = "https://old-go-rev9.example.test/snap/9"
+            _go_peer_url = "https://peer-go-rev12.example.test/snap/12"
+            _go_fired = {"done": False}
+
+            def _inject_go_race(cypher, *a, **kw):
+                _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                if not _go_fired["done"] and "MERGE (s)-[r:references]->(e)" in cypher and isinstance(_pa, dict) and _pa.get("eid") == _go_id:
+                    _go_fired["done"] = True
+                    orig_gq("MATCH (e:Event {id: $eid}) SET e.lastVerifiedSourceRevision = 12", params={"eid": _go_id})
+                    orig_gq("MERGE (ps:Source {url: $u}) ON CREATE SET ps.id = $u, ps.sourceKind = 'analytic_feed'", params={"u": _go_peer_url})
+                    orig_gq("MATCH (ps:Source {url: $u}), (e:Event {eventId: $eid}) MERGE (ps)-[:references]->(e)", params={"u": _go_peer_url, "eid": _go_id})
+                return orig_gq(cypher, *a, **kw)
+
+            with mock.patch.object(rw, "record_dsn", return_value=None), mock.patch.object(sdk, "_pg_record_scope", return_value=None), mock.patch.object(raw_g, "query", side_effect=_inject_go_race):
+                sdk._fenced_create_event(
+                    "go repair", "measurement", _server_id=_go_id, aboutObject=ret_ind,
+                    fencing_coordinate=_r_go.snapshot_key.coordinate(), fencing_revision=9,
+                    allow_same_id_repair=True,
+                    snapshotCoordinate=_r_go.snapshot_key.coordinate(),
+                    sourceRevision=7, sourceUrl=_go_old_url, sourceKind="synthetic_feed",
+                    observedAt="2026-12-20T16:00:00Z",
+                    snapshotRunId="go|sr=7", payloadHash="hgo-1",
+                    quantityMinor=1, quantityExponent=0, unit="people",
+                )
+            assert _go_fired["done"] is True
+            _go_urls = [
+                r[0] for r in proj_g.ro_query(
+                    "MATCH (s:Source)-[:references]->(e:Event {id: $eid}) RETURN s.url",
+                    params={"eid": _go_id},
+                ).result_set
+            ]
+            assert _go_peer_url in _go_urls
+            assert _go_old_url not in _go_urls
+
+            # R6 P2 #1 + mutant #8: Strict Python == Cypher ISO timestamp parity (lowercase z, nonzero offset seconds, invalid strings).
             from tortoise.connectors.analytic_base import (
                 _cypher_effective_event_source_revision as _c_eff_rev,
             )
             from tortoise.connectors.analytic_base import (
                 _cypher_iso_utc_us_expr as _c_iso_us,
             )
-            orig_gq("CREATE (n:R4Probe {id: 'bad_frac', ts: '2026-12-20T17:00:00.123456abc', snapshotRunId: 42})")
-            try:
-                _bad_ts_val = proj_g.ro_query(
-                    f"MATCH (n:R4Probe {{id: 'bad_frac'}}) RETURN {_c_iso_us('n.ts')}, {_c_eff_rev('n')}"
-                ).result_set[0]
-                assert _bad_ts_val[0] is None
-                assert _bad_ts_val[1] == 0
-            finally:
-                orig_gq("MATCH (n:R4Probe {id: 'bad_frac'}) DELETE n")
+            from tortoise.connectors.analytic_base import (
+                _iso_utc_us as _py_iso_us,
+            )
+            _valid_ts_cases = [
+                ("2026-12-20T19:00:00z", "2026-12-20T19:00:00Z"),
+                ("2026-12-20T18:00:30+00:00:45", "2026-12-20T17:59:45Z"),
+                ("2026-12-20T18:00:30-00:00:45", "2026-12-20T18:01:15Z"),
+                ("2026-12-20T18:00:30+000045", "2026-12-20T17:59:45Z"),
+            ]
+            for _raw_ts, _utc_ts in _valid_ts_cases:
+                _py_a = _py_iso_us(_raw_ts)
+                _py_b = _py_iso_us(_utc_ts)
+                assert _py_a is not None and _py_a == _py_b
+                assert feed._parse_iso_utc_opt(_raw_ts) == feed._parse_iso_utc_opt(_utc_ts)
+                orig_gq("CREATE (n:R6TsProbe {id: 'v', ts: $ts})", params={"ts": _raw_ts})
+                try:
+                    _cy_a = proj_g.ro_query(f"MATCH (n:R6TsProbe {{id: 'v'}}) RETURN {_c_iso_us('n.ts')}").result_set[0][0]
+                    assert _cy_a == _py_a
+                finally:
+                    orig_gq("MATCH (n:R6TsProbe {id: 'v'}) DELETE n")
+            assert _py_iso_us("2026-12-20T18:00:30+00:00:45") < _py_iso_us("2026-12-20T18:00:00Z")
+            assert _py_iso_us("2026-12-20T18:00:30-00:00:45") > _py_iso_us("2026-12-20T18:00:00Z")
+
+            _invalid_ts_cases = [
+                "2026-12-20T17:00:00.123456abc",
+                "2026-12-20T17:00:00.123456abcZ",
+                "2026-12-20T10:00:00+01:60",
+                "2026-12-20T10:00:00+01:00:60",
+                "2026-12-20T10:00:00.Z",
+                "2026-12-20T10:00.5Z",
+            ]
+            for _bad_ts in _invalid_ts_cases:
+                assert _py_iso_us(_bad_ts) is None
+                assert feed._parse_iso_utc_opt(_bad_ts) is None
+                orig_gq("CREATE (n:R4Probe {id: 'bad_ts', ts: $ts, snapshotRunId: 42})", params={"ts": _bad_ts})
+                try:
+                    _bad_ts_val = proj_g.ro_query(
+                        f"MATCH (n:R4Probe {{id: 'bad_ts'}}) RETURN {_c_iso_us('n.ts')}, {_c_eff_rev('n')}"
+                    ).result_set[0]
+                    assert _bad_ts_val[0] is None
+                    assert _bad_ts_val[1] == 0
+                finally:
+                    orig_gq("MATCH (n:R4Probe {id: 'bad_ts'}) DELETE n")
+
+            # Lowercase z repair probe keeps 19:00:00z over incoming 17:00:00Z!
+            _r_lz = _dc_replace(
+                _make_reading(conn["id"], metric_key="m_r6_lz", indicator_slug="m_r6_lz", value_props=quantity_props(6, unit="people", quantity_exponent=0), payload_hash="hlz-6", logical_source_key="synthetic_feed:r8_sdk"),
+                observed_at="2026-12-20T19:00:00z",
+            )
+            with mock.patch("tortoise.connectors.analytic_base._ensure_indicator", return_value=ret_ind):
+                _lz_id = str(feed.project_reading_event(reading=_r_lz, snapshot_run_id="lz|sr=7", revision=7)["event_id"])
+            sdk._fenced_create_event(
+                "lz repair", "measurement", _server_id=_lz_id, aboutObject=ret_ind,
+                fencing_coordinate=_r_lz.snapshot_key.coordinate(), fencing_revision=8,
+                allow_same_id_repair=True,
+                snapshotCoordinate=_r_lz.snapshot_key.coordinate(),
+                sourceRevision=7, lastVerifiedSourceRevision=8,
+                observedAt="2026-12-20T17:00:00Z", lastVerifiedObservedAt="2026-12-20T17:00:00Z",
+                snapshotRunId="lz|sr=7", payloadHash="hlz-6",
+                quantityMinor=6, quantityExponent=0, unit="people",
+            )
+            assert feed._event_props_by_id(_lz_id).get("observedAt") == "2026-12-20T19:00:00z"
 
             # 6) Independent SDK and connector observedAt maximum tests (kills both individual timestamp max mutants!).
             r_ts_ind = _dc_replace(

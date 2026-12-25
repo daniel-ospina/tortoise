@@ -30,7 +30,7 @@ import math
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -220,19 +220,55 @@ def _effective_event_source_revision(props: Mapping[str, Any] | None) -> int:
 
 
 _UNIX_EPOCH_UTC = datetime(1970, 1, 1, tzinfo=UTC)
+_STRICT_ISO_UTC_RE = re.compile(
+    r"^(?P<y>\d{4})-(?P<m>\d{2})-(?P<d>\d{2})"
+    r"[Tt ](?P<hh>\d{2}):(?P<mi>\d{2})"
+    r"(?::(?P<ss>\d{2})(?:\.(?P<frac>\d+))?)?"
+    r"(?P<tz>[Zz]|[+-](?P<tzh>\d{2})(?::(?P<tzm_c>\d{2})(?::(?P<tzs_c>\d{2}))?|(?P<tzm_p>\d{2})(?P<tzs_p>\d{2})?)?)?$"
+)
+
+
+def _parse_strict_iso_utc(raw: object) -> datetime | None:
+    """Parse ISO-8601 timestamps strictly, matching :func:`_cypher_iso_utc_us_expr`."""
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    if not s:
+        return None
+    m = _STRICT_ISO_UTC_RE.match(s)
+    if m is None:
+        return None
+    y, mo, d = int(m.group("y")), int(m.group("m")), int(m.group("d"))
+    hh, mi = int(m.group("hh")), int(m.group("mi"))
+    ss = int(m.group("ss")) if m.group("ss") is not None else 0
+    frac = m.group("frac")
+    us = int((frac + "000000")[:6]) if frac else 0
+    if not (0 <= hh <= 23 and 0 <= mi <= 59 and 0 <= ss <= 59):
+        return None
+    tz = m.group("tz") or ""
+    offset_s = 0
+    if tz and tz not in ("Z", "z"):
+        tzh = int(m.group("tzh"))
+        tzm_raw = m.group("tzm_c") if m.group("tzm_c") is not None else m.group("tzm_p")
+        tzs_raw = m.group("tzs_c") if m.group("tzs_c") is not None else m.group("tzs_p")
+        tzm = int(tzm_raw) if tzm_raw is not None else 0
+        tzs = int(tzs_raw) if tzs_raw is not None else 0
+        if not (0 <= tzh <= 23 and 0 <= tzm <= 59 and 0 <= tzs <= 59):
+            return None
+        sign = -1 if tz.startswith("-") else 1
+        offset_s = sign * (tzh * 3600 + tzm * 60 + tzs)
+    try:
+        dt = datetime(y, mo, d, hh, mi, ss, us, tzinfo=UTC) - timedelta(seconds=offset_s)
+    except (ValueError, OverflowError):
+        return None
+    return dt
 
 
 def _iso_utc_us(raw: object) -> int | None:
     """Parse an ISO-8601 timestamp into integer UTC microseconds since Unix epoch."""
-    if not isinstance(raw, str) or not raw.strip():
+    dt = _parse_strict_iso_utc(raw)
+    if dt is None:
         return None
-    try:
-        dt = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=UTC)
-    dt = dt.astimezone(UTC)
     delta = dt - _UNIX_EPOCH_UTC
     return (delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds
 
@@ -316,8 +352,7 @@ def _cypher_iso_utc_us_expr(prop: str) -> str:
                                                         "_fs", "substring(_nd, 0, _fl)",
                                                         _cypher_let(
                                                             "_us",
-                                                            "CASE WHEN _hd THEN (CASE WHEN _fl = 0 THEN 0 "
-                                                            "WHEN _fl >= 1 AND reduce(_fok = true, _fi IN range(0, _fl - 1) | "
+                                                            "CASE WHEN _hd THEN (CASE WHEN _hs AND _fl >= 1 AND reduce(_fok = true, _fi IN range(0, _fl - 1) | "
                                                             "_fok AND substring(_fs, _fi, 1) IN ['0','1','2','3','4','5','6','7','8','9']) "
                                                             "THEN toInteger(left(_fs + '000000', 6)) ELSE -1 END) ELSE 0 END",
                                                             _cypher_let(
@@ -2439,15 +2474,7 @@ class AnalyticFeedConnector:
 
     @staticmethod
     def _parse_iso_utc_opt(value: Any) -> datetime | None:
-        if not isinstance(value, str) or not value.strip():
-            return None
-        try:
-            dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
-        except ValueError:
-            return None
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=UTC)
-        return dt.astimezone(UTC)
+        return _parse_strict_iso_utc(value)
 
     def _next_unused_event_revision(
         self,
@@ -2760,9 +2787,8 @@ class AnalyticFeedConnector:
                     if ex_obs_dt is not None and (inc_obs_dt is None or ex_obs_dt > inc_obs_dt):
                         repair_reading = replace(reading, observed_at=str(ex_obs_raw))
                     repair_extra: dict[str, Any] = {}
-                    origin_run_sr = self._fencing_revision_for_run(
-                        str(existing.get("snapshotRunId") or snapshot_run_id)
-                    )
+                    origin_run_id = str(existing.get("snapshotRunId") or "")
+                    origin_run_sr = self._fencing_revision_for_run(origin_run_id) if origin_run_id else 0
                     if incoming_sr > 0 and incoming_sr > existing_sr and origin_run_sr <= 0:
                         repair_extra["lastVerifiedSourceRevision"] = incoming_sr
                         _obs_cands: list[tuple[datetime, str]] = []

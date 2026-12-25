@@ -80377,16 +80377,16 @@ class TortoiseSDK:
                                 _ue_match_prop = match_prop
                                 _ue_ro_vals = _ro_res.result_set[0]
                                 break
-                        if not keys or not _ue_found:
-                            _cf_ue = _analytic_cache_apply_fence.get()
-                            if (
-                                keys
-                                and _sd_update_pre_emitted
-                                and label == "Event"
-                                and isinstance(_cf_ue, dict)
-                                and str(_cf_ue.get("event_id") or "") == str(id_val)
-                            ):
-                                _matched_labels.add(label)
+                        _cf_ue = _analytic_cache_apply_fence.get()
+                        _is_pg_only_fenced_ev = bool(
+                            keys
+                            and not _ue_found
+                            and _sd_update_pre_emitted
+                            and label == "Event"
+                            and isinstance(_cf_ue, dict)
+                            and str(_cf_ue.get("event_id") or "") == str(id_val)
+                        )
+                        if not keys or (not _ue_found and not _is_pg_only_fenced_ev):
                             continue
                         _matched_labels.add(label)
                         _ue_by_url = label == "Source" and _ue_match_prop == "url"
@@ -82325,18 +82325,48 @@ class TortoiseSDK:
                     _cf=_ce_fence_snap,
                 ):
                     with reading_event_lock_for(_eid):
+                        _is_fenced_ev = isinstance(_cf, dict) and _cf.get("event_id") in ("", _eid)
+                        _f_rev_c = int(_cf.get("fencing_revision") or 0) if _is_fenced_ev else 0
+                        if _is_fenced_ev and _f_rev_c > 0:
+                            from .connectors.analytic_base import _effective_event_source_revision
+
+                            _pg_pre = self._pg_event_row_for_cache_apply(_eid)
+                            if _pg_pre is not None and (
+                                self._is_event_terminal_or_superseded(_pg_pre)
+                                or _effective_event_source_revision(_pg_pre) > _f_rev_c
+                            ):
+                                return _pg_pre
                         _ce_tok = None
-                        if (
-                            isinstance(_cf, dict)
-                            and _cf.get("allow_same_id_repair")
-                            and _cf.get("event_id") in ("", _eid)
-                        ):
+                        if _is_fenced_ev and _cf.get("allow_same_id_repair"):
                             _ce_tok = _analytic_cache_apply_fence.set(_cf)
                         try:
                             _applied_node = _apply_fn() if callable(_apply_fn) else None
                         finally:
                             if _ce_tok is not None:
                                 _analytic_cache_apply_fence.reset(_ce_tok)
+                        if _is_fenced_ev and _f_rev_c > 0:
+                            _pg_post = self._pg_event_row_for_cache_apply(_eid)
+                            if _pg_post is not None and self._is_event_terminal_or_superseded(_pg_post):
+                                _retire_p = {
+                                    _rk: _pg_post[_rk]
+                                    for _rk in (
+                                        "status",
+                                        "supersededBy",
+                                        "retractedByRunId",
+                                        "retractedReason",
+                                        "retractedObservedAt",
+                                        "outdated",
+                                        "isClosed",
+                                        "pipelineSlot",
+                                    )
+                                    if _rk in _pg_post and _pg_post[_rk] is not None
+                                }
+                                if _retire_p:
+                                    proj.g.query(
+                                        "MATCH (e:Event {id: $eid}) SET e += $props",
+                                        params={"eid": _eid, "props": _retire_p},
+                                    )
+                                return _pg_post
                         for _rel_or_link, _val in _aw:
                             if isinstance(_rel_or_link, dict):
                                 proj.wire_about_link(_eid, _rel_or_link, _val)
@@ -83808,6 +83838,53 @@ class TortoiseSDK:
             return f"g:{g_name}"
         return f"obj:{id(getattr(proj, 'g', proj))}"
 
+    @staticmethod
+    def _parse_pg_event_row(prow) -> dict:
+        from collections.abc import Mapping
+
+        if isinstance(prow, Mapping):
+            rid = prow.get("id")
+            reid = prow.get("event_id")
+            rstatus = prow.get("event_status")
+            rprops = prow.get("props")
+        else:
+            rid, reid, rstatus, rprops = prow[0], prow[1], prow[2], prow[3]
+        if isinstance(rprops, str):
+            try:
+                _parsed_rp = _json.loads(rprops)
+            except ValueError:
+                _parsed_rp = {}
+            merged = dict(_parsed_rp) if isinstance(_parsed_rp, Mapping) else {}
+        else:
+            merged = dict(rprops) if isinstance(rprops, Mapping) else {}
+        if rid and not merged.get("id"):
+            merged["id"] = rid
+        if reid and not merged.get("eventId"):
+            merged["eventId"] = reid
+        if (
+            rstatus is not None
+            and str(rstatus).strip()
+            and ("status" not in merged or is_terminal_status(rstatus, False))
+        ):
+            merged["status"] = rstatus
+        return merged
+
+    def _pg_event_row_for_cache_apply(self, event_id: str) -> dict | None:
+        pg_scope = self._pg_record_scope()
+        if pg_scope is None or not event_id:
+            return None
+        pg_org_id, pg_graph_id = pg_scope
+        with self._scoped_pg_record(pg_org_id) as (_conn, _cur):
+            _cur.execute(
+                "SELECT id, event_id, event_status, props FROM public.event "
+                "WHERE org_id = %s AND graph_id = %s AND node_key = %s LIMIT 1",
+                (pg_org_id, pg_graph_id, str(event_id)),
+            )
+            prow = _cur.fetchone()
+        if prow is None:
+            return None
+        return self._parse_pg_event_row(prow)
+
     def _analytic_coord_events_snapshot(
         self,
         coordinate: str,
@@ -83882,31 +83959,7 @@ class TortoiseSDK:
                 with self._scoped_pg_record(org_id) as (_conn, _cur):
                     pg_rows = _fetch_pg_rows(_cur)
             for prow in pg_rows:
-                if isinstance(prow, Mapping):
-                    rid = prow.get("id")
-                    reid = prow.get("event_id")
-                    rstatus = prow.get("event_status")
-                    rprops = prow.get("props")
-                else:
-                    rid, reid, rstatus, rprops = prow[0], prow[1], prow[2], prow[3]
-                if isinstance(rprops, str):
-                    try:
-                        _parsed_rp = _json.loads(rprops)
-                    except ValueError:
-                        _parsed_rp = {}
-                    merged = dict(_parsed_rp) if isinstance(_parsed_rp, Mapping) else {}
-                else:
-                    merged = dict(rprops) if isinstance(rprops, Mapping) else {}
-                if rid and not merged.get("id"):
-                    merged["id"] = rid
-                if reid and not merged.get("eventId"):
-                    merged["eventId"] = reid
-                if (
-                    rstatus is not None
-                    and str(rstatus).strip()
-                    and ("status" not in merged or is_terminal_status(rstatus, False))
-                ):
-                    merged["status"] = rstatus
+                merged = self._parse_pg_event_row(prow)
                 ev_id = str(merged.get("id") or merged.get("eventId") or "")
                 if not ev_id:
                     continue
@@ -84469,6 +84522,11 @@ class TortoiseSDK:
 
             _verify_create()
             strict_tok = _strict_durable_write_mode.set(True)
+            fence_tok = _analytic_cache_apply_fence.set({
+                "event_id": str(server_id or ""),
+                "fencing_revision": fencing_revision,
+                "allow_same_id_repair": allow_same_id_repair,
+            })
             try:
                 with (
                     _lw._use_analytic_pre_write_guard(_pre_write_create),
@@ -84476,6 +84534,7 @@ class TortoiseSDK:
                 ):
                     return self._create_event(name, eventKind, **kwargs)
             finally:
+                _analytic_cache_apply_fence.reset(fence_tok)
                 _strict_durable_write_mode.reset(strict_tok)
 
     def _fenced_update_event(
