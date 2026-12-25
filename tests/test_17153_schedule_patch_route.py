@@ -9,6 +9,7 @@ from operator import methodcaller
 os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
 os.environ.setdefault("RATE_LIMIT_DISABLED", "1")
 
+import pytest
 from fastapi.testclient import TestClient
 
 import tortoise.hosted_api as ha
@@ -443,5 +444,180 @@ def test_timeline_cross_page_dependencies_and_goal_measurement_statuses(tmp_path
         assert (card_a, card_b) in p1_deps
         assert (card_a, card_u) in p1_deps
         assert (card_a, card_b) in p2_deps
+    finally:
+        _teardown_client()
+
+
+def test_r2_excluded_node_fanout_hybrid_point_promote_retract_and_aliases(tmp_path, monkeypatch):
+    from tortoise.exceptions import NameAlreadyHeld
+
+    client, db_file, _role_box = _setup_client(tmp_path, monkeypatch)
+    seed = TortoiseSDK(db_path=db_file, namespace="test_team_17153_patch")
+    try:
+        g = seed._get_proj().g
+        # R2 P1-2: :Object + :Object:Tag sharing id='tagdup'
+        g.query("CREATE (n:Object {id: 'tagdup', name: 'WorkItem', objectKind: 'pm:card', status: 'live'})")
+        g.query("CREATE (t:Object:Tag {id: 'tagdup', name: 'TagTwin', status: 'live'})")
+
+        # R2 P1-3: Hybrid :Point:Object with validToPrecision='unknown'
+        g.query(
+            "CREATE (h:Point:Object {id: 'hy', content: 'Hybrid', objectKind: 'pm:card', "
+            "status: 'live', validToPrecision: 'unknown'})"
+        )
+        # Public intake rejects _target_label directly and inside nested props
+        with pytest.raises(ValueError, match="_target_label"):
+            seed.update_knowledge("hy", _target_label="Object", validTo="2027-08-01")
+        with pytest.raises(ValueError, match="_target_label"):
+            seed.update_knowledge("hy", props={"_target_label": "Object", "validTo": "2027-08-01"})
+        # Internal _target_label='Object' still enforces hybrid :Point precision guard
+        with pytest.raises(ValueError, match="unknown"):
+            seed._update_entity("hy", _target_label="Object", validTo="2027-08-01")
+        hy_vt = g.query("MATCH (h:Point:Object {id: 'hy'}) RETURN h.validTo").result_set[0][0]
+        assert hy_vt is None
+
+        # R2 P1-4: Colliding :Subject and :Object sharing id='colpr'
+        g.query("CREATE (s:Subject {id: 'colpr', name: 'OwnerX', subjectKind: 'person', status: 'draft'})")
+        g.query("CREATE (o:Object {id: 'colpr', name: 'CardX', objectKind: 'pm:card', status: 'draft'})")
+        # R2 P2-7: Another :Subject holds 'Taken', rename Object colpr -> 'Taken' succeeds
+        g.query("CREATE (s2:Subject {id: 'other-subj', name: 'Taken', subjectKind: 'person', status: 'live'})")
+        # Hybrid :Object:Subject renaming to 'Taken' MUST still refuse
+        g.query("CREATE (hs:Object:Subject {id: 'hy-os', name: 'HyOS', objectKind: 'pm:card', subjectKind: 'person', status: 'live'})")
+        with pytest.raises(NameAlreadyHeld):
+            seed._update_entity("hy-os", _target_label="Object", name="Taken")
+
+        # R2 P1-5: Alias-only :Object nodes (eventId only, url only, HTTPS URL only)
+        g.query("CREATE (a1:Object {eventId: 'ev-only-obj', name: 'EvOnly', objectKind: 'pm:card', status: 'live'})")
+        g.query("CREATE (a2:Object {url: 'urlonly', name: 'UrlOnly', objectKind: 'pm:card', status: 'live'})")
+        g.query("CREATE (a3:Object {url: 'https://example.com/item/1', name: 'HttpsOnly', objectKind: 'pm:card', status: 'live'})")
+        # :Object with canonical id + slash URL alias
+        g.query(
+            "CREATE (a4:Object {id: 'obj-slash', url: 'https://example.com/item/2', "
+            "name: 'HasIdAndUrl', objectKind: 'pm:card', status: 'live'})"
+        )
+        # :Source with url only (writable via secondary probe)
+        g.query("CREATE (src:Source {url: 'https://example.com/doc/1', title: 'Doc', status: 'live'})")
+        # :Event with eventId only
+        g.query("CREATE (ev:Event {eventId: 'ev-only-evt', name: 'Ev', eventKind: 'milestone', status: 'live'})")
+    finally:
+        seed.close()
+
+    try:
+        # P1-2: PATCH on tagdup with layer=Object returns 409 and mutates neither node
+        r_tag = client.patch("/v1/sense-making/entities/tagdup", json={"layer": "Object", "validTo": "2027-05-01"})
+        assert r_tag.status_code == 409, r_tag.text
+
+        # P1-4: promote & retract without layer return 409; with layer=Object update ONLY Object
+        assert client.post("/v1/sense-making/entities/colpr/promote", json={}).status_code == 409
+        assert client.post("/v1/sense-making/entities/colpr/retract", json={}).status_code == 409
+
+        r_prom = client.post("/v1/sense-making/entities/colpr/promote", json={"layer": "Object"})
+        assert r_prom.status_code == 200, r_prom.text
+        r_ren = client.patch("/v1/sense-making/entities/colpr", json={"layer": "Object", "name": "Taken"})
+        assert r_ren.status_code == 200, r_ren.text
+        r_ret = client.post("/v1/sense-making/entities/colpr/retract", json={"layer": "Object"})
+        assert r_ret.status_code == 200, r_ret.text
+
+        # P1-5: alias-only :Object nodes refuse with 422 instead of fake 200
+        assert client.patch("/v1/sense-making/entities/ev-only-obj", json={"validTo": "2027-06-01"}).status_code == 422
+        assert client.patch("/v1/sense-making/entities/urlonly", json={"validTo": "2027-06-01"}).status_code == 422
+        assert client.patch("/v1/sense-making/entities/https://example.com/item/1", json={"validTo": "2027-06-01"}).status_code == 422
+        # Canonical id + slash URL alias works both raw and %2F-encoded
+        r_raw = client.patch("/v1/sense-making/entities/https://example.com/item/2", json={"validTo": "2027-06-01"})
+        assert r_raw.status_code == 200, r_raw.text
+        r_enc = client.patch("/v1/sense-making/entities/https%3A%2F%2Fexample.com%2Fitem%2F2", json={"validTo": "2027-06-02"})
+        assert r_enc.status_code == 200, r_enc.text
+        # Slash-URL Source (secondary writable probe, using writable `name` prop per #3998/D30) and eventId-only Event succeed
+        r_src = client.patch("/v1/sense-making/entities/https://example.com/doc/1", json={"name": "Doc Updated"})
+        assert r_src.status_code == 200, r_src.text
+        r_ev = client.patch("/v1/sense-making/entities/ev-only-evt", json={"validTo": "2027-06-04"})
+        assert r_ev.status_code == 200, r_ev.text
+    finally:
+        _teardown_client()
+
+    verify = TortoiseSDK(db_path=db_file, namespace="test_team_17153_patch")
+    try:
+        vg = verify._get_proj().g
+        tag_rows = vg.query("MATCH (n:Object {id: 'tagdup'}) RETURN labels(n), n.validTo").result_set
+        assert all(row[1] is None for row in tag_rows), tag_rows
+        subj_status = vg.query("MATCH (s:Subject {id: 'colpr'}) RETURN s.status, s.name").result_set[0]
+        obj_status = vg.query("MATCH (o:Object {id: 'colpr'}) RETURN o.status, o.name").result_set[0]
+        assert subj_status == ["draft", "OwnerX"], subj_status
+        assert obj_status == ["deprecated", "Taken"], obj_status
+        for q in (
+            "MATCH (n:Object {eventId: 'ev-only-obj'}) RETURN n.validTo",
+            "MATCH (n:Object {url: 'urlonly'}) RETURN n.validTo",
+            "MATCH (n:Object {url: 'https://example.com/item/1'}) RETURN n.validTo",
+        ):
+            assert vg.query(q).result_set[0][0] is None
+        assert vg.query("MATCH (n:Object {id: 'obj-slash'}) RETURN n.validTo").result_set[0][0] == "2027-06-02"
+        assert vg.query("MATCH (n:Source {url: 'https://example.com/doc/1'}) RETURN n.name").result_set[0][0] == "Doc Updated"
+        assert vg.query("MATCH (n:Event {eventId: 'ev-only-evt'}) RETURN n.endedAt").result_set[0][0] == "2027-06-04"
+    finally:
+        verify.close()
+
+
+def test_r2_iso_parity_and_goal_measurement_failure_omission(tmp_path, monkeypatch):
+    from tortoise import sense_making
+    from tortoise.sense_making import _parse_temporal_bound, work_cascade_projection
+
+    bad_iso_cases = (
+        "0001-01-01T00:00:00+05:00",
+        "0000-01-01",
+        "9999-12-31T23:59:00-04:00",
+        "２０２７-01-01",
+        "\ufeff2027-01-01",
+    )
+    for bad in bad_iso_cases:
+        assert _parse_temporal_bound(bad, is_end=False) is None, f"Should reject {bad!r}"
+
+    client, db_file, _role_box = _setup_client(tmp_path, monkeypatch)
+    seed = TortoiseSDK(db_path=db_file, namespace="test_team_17153_patch")
+    try:
+        item_id = seed.create_entity("object", "ISO parity item", objectKind="pm:card")["node"]["id"]
+        goal_id = seed.create_entity("object", "Timeline Goal", objectKind="core:goal")["node"]["id"]
+        child_id = seed.create_entity(
+            "object", "Timeline Child", objectKind="pm:card",
+            validFrom="2027-02-01", validTo="2027-02-15",
+        )["node"]["id"]
+        seed.link_entities("addresses", child_id, goal_id, direction="->")
+        ind_id = seed.create_entity("object", "Ind", objectKind="core:indicator")["node"]["id"]
+        tgt_id = seed.create_entity("object", "Tgt", objectKind="core:target", comparator="<=", threshold=10.0, dwell=1)["node"]["id"]
+        seed.link_entities("measuredBy", goal_id, ind_id, direction="->")
+        seed.link_entities("hasTarget", ind_id, tgt_id, direction="->")
+
+        # Timeline parent_groups carries authoritative measurement_status
+        tl_ok = work_cascade_projection(seed, group_by="goal", view="timeline")
+        child_row = next(i for i in tl_ok["items"] if i["id"] == child_id)
+        pg = next(p for p in child_row["parent_groups"] if p["id"] == goal_id)
+        assert pg.get("measurement_status") == "unknown", pg
+
+        # Reader failure MUST omit measurement_status (never fabricate no_target)
+        def _boom_why(*args, **kwargs):
+            raise RuntimeError("why boom")
+
+        monkeypatch.setattr(sense_making, "assemble_why_blocks", _boom_why)
+        res_why_err = work_cascade_projection(seed, group_by="goal")
+        g_why_err = next(g for g in res_why_err["groups"] if g["id"] == goal_id)
+        assert "measurement_status" not in g_why_err, g_why_err
+
+        monkeypatch.undo()
+
+        def _boom_ind(*args, **kwargs):
+            raise RuntimeError("ind boom")
+
+        monkeypatch.setattr(sense_making, "_collect_indicator_surface", _boom_ind)
+        res_ind_err = work_cascade_projection(seed, group_by="goal")
+        g_ind_err = next(g for g in res_ind_err["groups"] if g["id"] == goal_id)
+        assert "measurement_status" not in g_ind_err, g_ind_err
+        monkeypatch.undo()
+    finally:
+        seed.close()
+
+    try:
+        for bad in bad_iso_cases:
+            r = client.patch(f"/v1/sense-making/entities/{item_id}", json={"validFrom": bad})
+            assert r.status_code == 422, f"{bad!r} returned {r.status_code}: {r.text}"
+        # BOM alone must also NOT act as a whitespace clear
+        assert client.patch(f"/v1/sense-making/entities/{item_id}", json={"validFrom": "\ufeff"}).status_code == 422
     finally:
         _teardown_client()

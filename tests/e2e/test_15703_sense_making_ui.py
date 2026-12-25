@@ -1173,3 +1173,133 @@ def test_spine_inline_website_seed_degraded_banner_and_search_placeholder(
         assert errors == [], f"Unexpected console/page errors: {errors}"
     finally:
         context.close()
+
+
+def test_17153_work_invalid_date_and_mobile_viewport(
+    browser: Browser, e2e_server: dict
+) -> None:
+    """Real Chromium check for R2 P2-10 (invalid date never clears validFrom)
+    and 360x800 narrow-viewport layout for Work Cascade & Timeline."""
+    import json as _json
+
+    base_url = e2e_server["base_url"]
+    context = browser.new_context(viewport={"width": 360, "height": 800})
+    page = context.new_page()
+    errors: list[str] = []
+    patch_bodies: list[dict] = []
+    page.on("pageerror", lambda err: errors.append(str(err)))
+    page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+
+    work_item = {
+        "id": "wk-e2e-1",
+        "layer": "Object",
+        "title": "Mobile Timeline Feature with a Reasonably Long Title",
+        "kind_label": "Work item",
+        "status": "live",
+        "parent_groups": [
+            {
+                "id": "g-e2e-1",
+                "title": "Growth Goal",
+                "kind_label": "Goal",
+                "measurement_status": "met",
+            }
+        ],
+        "schedule": {
+            "valid_from": "2027-01-10",
+            "valid_to": "2027-01-25",
+            "own_valid_from": "2027-01-10",
+            "own_valid_to": "2027-01-25",
+            "source": "explicit",
+            "is_scheduled": True,
+        },
+    }
+
+    def _handle_work(route):
+        if "view=timeline" in route.request.url:
+            body = {
+                "mode": "timeline",
+                "view": "timeline",
+                "group_by": "goal",
+                "items": [work_item],
+                "total_scheduled": 1,
+                "has_more": False,
+                "unscheduled": {
+                    "label": "Unscheduled / No target date",
+                    "collapsed_by_default": True,
+                    "items": [],
+                    "total_count": 0,
+                    "has_more": False,
+                },
+                "planning_cycles": [],
+                "dependencies": [],
+                "capabilities": {"can_write": True},
+            }
+        else:
+            body = {
+                "groups": [work_item],
+                "total_groups": 1,
+                "has_more": False,
+                "unlinked": {
+                    "label": "Not linked",
+                    "collapsed_by_default": True,
+                    "items": [],
+                    "total_count": 0,
+                    "has_more": False,
+                },
+                "capabilities": {"can_write": True},
+            }
+        route.fulfill(status=200, content_type="application/json", body=_json.dumps(body))
+
+    def _handle_patch(route):
+        patch_bodies.append(_json.loads(route.request.post_data or "{}"))
+        route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=_json.dumps({"entity": {"id": "wk-e2e-1"}}),
+        )
+
+    page.route("**/api/v1/sense-making/work**", _handle_work)
+    page.route("**/api/v1/sense-making/entities/wk-e2e-1**", _handle_patch)
+
+    try:
+        page.goto(f"{base_url}/#/map/work?view=timeline", wait_until="domcontentloaded", timeout=20_000)
+        expect(page.get_by_text("On target")).to_be_visible(timeout=15_000)
+
+        overflow_tl = page.evaluate(
+            "document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1"
+        )
+        assert overflow_tl, "Timeline caused horizontal document overflow at 360px"
+
+        page.get_by_role("button", name="Mobile Timeline Feature with a Reasonably Long Title").first.click()
+        page.get_by_role("button", name="Edit dates").click()
+
+        # Clear a single segment of the existing date via Backspace in real Chromium
+        # so native validity.badInput becomes true and input_value() becomes "" across locales.
+        start_input = page.get_by_label("Start date")
+        start_input.focus()
+        page.keyboard.press("Backspace")
+        assert start_input.evaluate("el => el.validity.badInput") is True, (
+            f"Expected badInput=True, got value={start_input.input_value()!r}"
+        )
+        assert start_input.input_value() == ""
+        page.get_by_role("button", name="Save dates").click()
+        expect(page.locator(".sm-field-error[role='alert']")).to_be_visible(timeout=5_000)
+        assert patch_bodies == [], f"Invalid date must not PATCH: {patch_bodies}"
+
+        # Explicit Clear start resets the stuck badInput segment and removes validFrom cleanly
+        page.get_by_role("button", name="Clear start").click()
+        assert start_input.evaluate("el => el.validity.badInput") is False
+        page.get_by_role("button", name="Save dates").click()
+        expect(page.locator(".sm-schedule-form")).to_have_count(0, timeout=10_000)
+        assert patch_bodies == [{"validFrom": "", "layer": "Object"}], patch_bodies
+
+        # Verify Cascade at 360px too
+        page.goto(f"{base_url}/#/map/work", wait_until="domcontentloaded", timeout=20_000)
+        expect(page.get_by_text("Mobile Timeline Feature with a Reasonably Long Title")).to_be_visible(timeout=15_000)
+        overflow_cascade = page.evaluate(
+            "document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1"
+        )
+        assert overflow_cascade, "Cascade caused horizontal document overflow at 360px"
+        assert errors == [], f"Unexpected console/page errors: {errors}"
+    finally:
+        context.close()

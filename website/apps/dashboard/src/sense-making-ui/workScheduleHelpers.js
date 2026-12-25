@@ -1,9 +1,17 @@
 const DAY_MS = 24 * 60 * 60 * 1000
-const DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/
-const ISO_TEMPORAL_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|z|([+-])(\d{2}):?(\d{2}))?)?$/
+const ASCII_TRIM_RE = /^[ \t\r\n]+|[ \t\r\n]+$/g
+const DATE_ONLY_RE = /^([0-9]{4})-([0-9]{2})-([0-9]{2})$/
+const ISO_TEMPORAL_RE = /^([0-9]{4})-([0-9]{2})-([0-9]{2})(?:[Tt ]([0-9]{2}):([0-9]{2})(?::([0-9]{2})(?:\.([0-9]{1,9}))?)?(Z|z|([+-])([0-9]{2}):?([0-9]{2}))?)?$/
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
+function trimAsciiWhitespace(raw) {
+  return raw.replace(ASCII_TRIM_RE, '')
+}
+
 function utcMsForParts(year, month, day, hour, minute, second, ms) {
+  if (year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return null
+  }
   const d = new Date(0)
   d.setUTCFullYear(year, month - 1, day)
   d.setUTCHours(hour, minute, second, ms)
@@ -19,7 +27,7 @@ function utcMsForParts(year, month, day, hour, minute, second, ms) {
 
 export function parseIsoDayMs(raw, { isEnd = false } = {}) {
   if (typeof raw !== 'string') return null
-  const trimmed = raw.trim()
+  const trimmed = trimAsciiWhitespace(raw)
   if (!trimmed) return null
   const m = ISO_TEMPORAL_RE.exec(trimmed)
   if (!m) return null
@@ -56,12 +64,17 @@ export function parseIsoDayMs(raw, { isEnd = false } = {}) {
   if (tzH < 0 || tzH > 23 || tzM < 0 || tzM > 59) {
     return null
   }
-  return baseMs - sign * (tzH * 60 + tzM) * 60_000
+  const utcMs = baseMs - sign * (tzH * 60 + tzM) * 60_000
+  const utcYear = new Date(utcMs).getUTCFullYear()
+  if (utcYear < 1 || utcYear > 9999) {
+    return null
+  }
+  return utcMs
 }
 
 export function toDateInputValue(raw) {
   if (typeof raw !== 'string') return ''
-  const trimmed = raw.trim()
+  const trimmed = trimAsciiWhitespace(raw)
   if (!trimmed) return ''
   const m = DATE_ONLY_RE.exec(trimmed)
   if (m) {
@@ -147,8 +160,9 @@ export function computeTimelineBounds(items = [], cycles = [], nowMs = Date.now(
   }
 
   if (!Number.isFinite(minMs) || !Number.isFinite(maxMs)) {
-    const start = nowMs - 7 * DAY_MS
-    const end = nowMs + 28 * DAY_MS
+    const safeNowMs = Number.isFinite(nowMs) ? nowMs : Date.now()
+    const start = safeNowMs - 7 * DAY_MS
+    const end = safeNowMs + 28 * DAY_MS
     return { startMs: start, endMs: end, spanMs: end - start }
   }
 
@@ -282,6 +296,7 @@ export function groupTimelineItems(items = [], groupBy = 'goal') {
         id: primary?.id || null,
         title: primary?.title || fallbackLabel,
         isAgent: Boolean(primary?.is_agent),
+        measurementStatus: primary?.measurement_status || null,
         isFallback: key === fallbackKey,
         items: [],
       })

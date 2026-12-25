@@ -73,7 +73,13 @@ export function WorkTimelineView({
   const [scheduleTo, setScheduleTo] = useState('')
   const [scheduleFromDirty, setScheduleFromDirty] = useState(false)
   const [scheduleToDirty, setScheduleToDirty] = useState(false)
+  const [clearFromIntent, setClearFromIntent] = useState(false)
+  const [clearToIntent, setClearToIntent] = useState(false)
+  const [fromInputKey, setFromInputKey] = useState(0)
+  const [toInputKey, setToInputKey] = useState(0)
   const [scheduleError, setScheduleError] = useState('')
+  const fromInputRef = useRef(null)
+  const toInputRef = useRef(null)
   const [confirmRetractKey, setConfirmRetractKey] = useState(null)
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState('')
@@ -294,6 +300,8 @@ export function WorkTimelineView({
     setScheduleTo(toDate)
     setScheduleFromDirty(false)
     setScheduleToDirty(false)
+    setClearFromIntent(false)
+    setClearToIntent(false)
     setScheduleError('')
   }, [canWrite, onPatchEntity])
 
@@ -340,14 +348,45 @@ export function WorkTimelineView({
     if (clear) {
       patch = { validFrom: '', validTo: '', ...layerProp }
     } else {
-      patch = {}
-      const nextFrom = scheduleFrom.trim()
-      const nextTo = scheduleTo.trim()
-      if (scheduleFromDirty && nextFrom !== (initialSchedule?.fromDate ?? '')) {
-        patch.validFrom = nextFrom
+      if (!clearFromIntent && fromInputRef.current?.validity?.badInput) {
+        setScheduleError('Enter a valid start date (YYYY-MM-DD).')
+        return
       }
-      if (scheduleToDirty && nextTo !== (initialSchedule?.toDate ?? '')) {
-        patch.validTo = nextTo
+      if (!clearToIntent && toInputRef.current?.validity?.badInput) {
+        setScheduleError('Enter a valid target / end date (YYYY-MM-DD).')
+        return
+      }
+      patch = {}
+      const trimAscii = (s) => s.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '')
+      const nextFrom = trimAscii(scheduleFrom)
+      const nextTo = trimAscii(scheduleTo)
+      const initFrom = initialSchedule?.fromDate ?? ''
+      const initTo = initialSchedule?.toDate ?? ''
+      if (scheduleFromDirty) {
+        if (nextFrom !== '' && parseIsoDayMs(nextFrom, { isEnd: false }) === null) {
+          setScheduleError('Enter a valid start date (YYYY-MM-DD).')
+          return
+        }
+        if (nextFrom === '' && initFrom !== '' && !clearFromIntent) {
+          setScheduleError('Enter a valid start date (YYYY-MM-DD), or use "Clear start" / "Clear dates" to remove it.')
+          return
+        }
+        if (nextFrom !== initFrom) {
+          patch.validFrom = nextFrom
+        }
+      }
+      if (scheduleToDirty) {
+        if (nextTo !== '' && parseIsoDayMs(nextTo, { isEnd: true }) === null) {
+          setScheduleError('Enter a valid target / end date (YYYY-MM-DD).')
+          return
+        }
+        if (nextTo === '' && initTo !== '' && !clearToIntent) {
+          setScheduleError('Enter a valid target / end date (YYYY-MM-DD), or use "Clear end" / "Clear dates" to remove it.')
+          return
+        }
+        if (nextTo !== initTo) {
+          patch.validTo = nextTo
+        }
       }
       if (Object.keys(patch).length === 0) {
         setEditingScheduleKey(null)
@@ -372,6 +411,8 @@ export function WorkTimelineView({
       setEditingScheduleKey(null)
       setScheduleFromDirty(false)
       setScheduleToDirty(false)
+      setClearFromIntent(false)
+      setClearToIntent(false)
     } catch (err) {
       setScheduleError(err?.message || 'Could not save dates.')
     } finally {
@@ -379,12 +420,12 @@ export function WorkTimelineView({
     }
   }
 
-  const handlePromote = async (entityId) => {
-    if (!canWrite || typeof onPromoteEntity !== 'function') return
+  const handlePromote = async (node) => {
+    if (!canWrite || typeof onPromoteEntity !== 'function' || !node?.id) return
     setBusy(true)
     setActionError('')
     try {
-      await onPromoteEntity(entityId)
+      await onPromoteEntity(node.id, node.layer ? { layer: node.layer } : {})
     } catch (err) {
       setActionError(err?.message || 'Could not publish draft.')
     } finally {
@@ -392,12 +433,12 @@ export function WorkTimelineView({
     }
   }
 
-  const handleRetract = async (entityId) => {
-    if (!canWrite || typeof onRetractEntity !== 'function') return
+  const handleRetract = async (node) => {
+    if (!canWrite || typeof onRetractEntity !== 'function' || !node?.id) return
     setBusy(true)
     setActionError('')
     try {
-      await onRetractEntity(entityId)
+      await onRetractEntity(node.id, node.layer ? { layer: node.layer } : {})
       setConfirmRetractKey(null)
       setSelectedKey(null)
     } catch (err) {
@@ -538,29 +579,75 @@ export function WorkTimelineView({
               )}
               <label className="sm-field">
                 <span>Start date</span>
-                <input
-                  type="date"
-                  className="sm-input"
-                  aria-label="Start date"
-                  value={scheduleFrom}
-                  onChange={(e) => {
-                    setScheduleFrom(e.target.value)
-                    setScheduleFromDirty(true)
-                  }}
-                />
+                <div className="sm-pill-group">
+                  <input
+                    key={`from-${fromInputKey}`}
+                    ref={fromInputRef}
+                    type="date"
+                    className="sm-input"
+                    aria-label="Start date"
+                    value={scheduleFrom}
+                    onChange={(e) => {
+                      const val = e.target.value
+                      setScheduleFrom(val)
+                      setScheduleFromDirty(true)
+                      if (val) setClearFromIntent(false)
+                      if (scheduleError) setScheduleError('')
+                    }}
+                  />
+                  {initialSchedule?.fromDate && !clearFromIntent && (
+                    <button
+                      type="button"
+                      className="sm-chip-btn sm-btn-xs"
+                      disabled={busy}
+                      onClick={() => {
+                        setScheduleFrom('')
+                        setScheduleFromDirty(true)
+                        setClearFromIntent(true)
+                        setFromInputKey((k) => k + 1)
+                        setScheduleError('')
+                      }}
+                    >
+                      Clear start
+                    </button>
+                  )}
+                </div>
               </label>
               <label className="sm-field">
                 <span>Target / end date</span>
-                <input
-                  type="date"
-                  className="sm-input"
-                  aria-label="Target / end date"
-                  value={scheduleTo}
-                  onChange={(e) => {
-                    setScheduleTo(e.target.value)
-                    setScheduleToDirty(true)
-                  }}
-                />
+                <div className="sm-pill-group">
+                  <input
+                    key={`to-${toInputKey}`}
+                    ref={toInputRef}
+                    type="date"
+                    className="sm-input"
+                    aria-label="Target / end date"
+                    value={scheduleTo}
+                    onChange={(e) => {
+                      const val = e.target.value
+                      setScheduleTo(val)
+                      setScheduleToDirty(true)
+                      if (val) setClearToIntent(false)
+                      if (scheduleError) setScheduleError('')
+                    }}
+                  />
+                  {initialSchedule?.toDate && !clearToIntent && (
+                    <button
+                      type="button"
+                      className="sm-chip-btn sm-btn-xs"
+                      disabled={busy}
+                      onClick={() => {
+                        setScheduleTo('')
+                        setScheduleToDirty(true)
+                        setClearToIntent(true)
+                        setToInputKey((k) => k + 1)
+                        setScheduleError('')
+                      }}
+                    >
+                      Clear end
+                    </button>
+                  )}
+                </div>
               </label>
               {scheduleError && (
                 <p className="sm-field-error" role="alert">{scheduleError}</p>
@@ -721,7 +808,7 @@ export function WorkTimelineView({
               type="button"
               className="sm-btn primary"
               disabled={busy}
-              onClick={() => handlePromote(node.id)}
+              onClick={() => handlePromote(node)}
             >
               Publish
             </button>
@@ -732,7 +819,7 @@ export function WorkTimelineView({
                 type="button"
                 className="sm-btn danger"
                 disabled={busy}
-                onClick={() => handleRetract(node.id)}
+                onClick={() => handleRetract(node)}
               >
                 Confirm retract
               </button>
@@ -831,6 +918,10 @@ export function WorkTimelineView({
                   </div>
                   {rowLayout.map((row) => {
                     if (row.type === 'lane') {
+                      const laneGoalBadge =
+                        groupBy === 'goal' && row.lane.measurementStatus
+                          ? measurementBadgeForNode({ measurement_status: row.lane.measurementStatus })
+                          : null
                       return (
                         <div
                           key={row.key}
@@ -838,6 +929,9 @@ export function WorkTimelineView({
                           style={{ height: `${row.height}px` }}
                         >
                           <span className="sm-kicker">{sanitizeDisplayText(row.lane.title, 'Lane')}</span>
+                          {laneGoalBadge && (
+                            <span className={`sm-pill ${laneGoalBadge.tone}`}>{laneGoalBadge.label}</span>
+                          )}
                           {row.lane.isAgent && <span className="sm-pill accent">AI agent</span>}
                           <span className="sm-dim" style={{ fontSize: 11 }}>({row.lane.items.length})</span>
                         </div>

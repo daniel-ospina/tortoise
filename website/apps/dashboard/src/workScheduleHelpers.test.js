@@ -5,6 +5,7 @@ import {
   barGeometryForSchedule,
   computeTimelineBounds,
   formatShortDate,
+  groupTimelineItems,
   parseIsoDayMs,
   toDateInputValue,
 } from './sense-making-ui/workScheduleHelpers.js'
@@ -84,4 +85,35 @@ test('barGeometryForSchedule and computeTimelineBounds reject invalid widths and
   assert.equal(narrow.width, 8)
   assert.equal(narrow.widthPct, 100)
   assert.ok(narrow.xStart >= 0 && narrow.xEnd <= 8)
+})
+
+test('R2 P2-9, P2-8, P3-11: ISO parity edge cases, non-finite fallback bounds, and Goal lane measurementStatus', () => {
+  for (const bad of [
+    '0001-01-01T00:00:00+05:00',
+    '0000-01-01',
+    '9999-12-31T23:59:00-04:00',
+    '２０２７-01-01',
+    '\ufeff2027-01-01',
+  ]) {
+    assert.equal(parseIsoDayMs(bad, { isEnd: false }), null, `Should reject ${JSON.stringify(bad)}`)
+    assert.equal(toDateInputValue(bad), '', `toDateInputValue should reject ${JSON.stringify(bad)}`)
+  }
+
+  const nanBounds = computeTimelineBounds([], [], Number.NaN)
+  assert.ok(Number.isFinite(nanBounds.startMs))
+  assert.ok(Number.isFinite(nanBounds.endMs))
+  assert.ok(Number.isFinite(nanBounds.spanMs))
+  assert.ok(nanBounds.endMs > nanBounds.startMs)
+
+  const lanes = groupTimelineItems(
+    [
+      {
+        id: 'w1',
+        parent_groups: [{ id: 'g1', title: 'Growth', measurement_status: 'unmet' }],
+      },
+    ],
+    'goal',
+  )
+  assert.equal(lanes.length, 1)
+  assert.equal(lanes[0].measurementStatus, 'unmet')
 })

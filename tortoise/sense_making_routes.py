@@ -1134,11 +1134,13 @@ class EntityPatchRequest(BaseModel):
 
 
 class PromoteEntityRequest(BaseModel):
+    layer: Literal["Object", "Point", "Subject", "Event", "Source"] | None = None
     graph_id: str | None = None
 
 
 class RetractEntityRequest(BaseModel):
     reason: str | None = None
+    layer: Literal["Object", "Point", "Subject", "Event", "Source"] | None = None
     graph_id: str | None = None
 
 
@@ -1525,7 +1527,7 @@ async def get_sense_making_decision_graph(
     return res
 
 
-@router.get("/sense-making/entities/{entity_id}/history")
+@router.get("/sense-making/entities/{entity_id:path}/history")
 async def get_entity_history(
     entity_id: str,
     limit: int = Query(default=25, ge=1, le=100),
@@ -1622,7 +1624,7 @@ async def get_sense_making_model_kind_instances(
     return res
 
 
-@router.get("/sense-making/entities/{entity_id}/neighborhood")
+@router.get("/sense-making/entities/{entity_id:path}/neighborhood")
 async def get_entity_neighborhood(
     entity_id: str,
     edge_roles: str | None = Query(default=None),
@@ -2474,7 +2476,75 @@ async def post_goal_target(
     )
 
 
-@router.patch("/sense-making/entities/{entity_id}")
+def _sdk_write_match_gids(g: Any, target_layer: str, canonical_id: str) -> set[int]:
+    """Return every graph node ID matching the unfiltered SDK write probe."""
+    from .sdk import _entity_identity_probes
+
+    if target_layer not in _INDEXED_ENTITY_LAYER_LABELS:
+        return set()
+    id_keys = tuple(
+        key
+        for probe_label, key in _entity_identity_probes()
+        if probe_label == f":{target_layer}"
+    ) or ("id",)
+    for match_prop in id_keys:
+        if match_prop not in ("id", "eventId", "url"):
+            continue
+        rows = g.ro_query(
+            f"MATCH (n:{target_layer} {{{match_prop}: $eid}}) RETURN id(n)",
+            params={"eid": canonical_id},
+        ).result_set
+        if rows:
+            return {int(r[0]) for r in rows}
+    return set()
+
+
+def _resolve_unique_writable_entity(
+    g: Any,
+    visibility: ReadVisibilityPolicy | None,
+    entity_id: str,
+    *,
+    layer: str | None = None,
+    label: str = "Entity",
+) -> tuple[str, list[str], dict[str, Any], int, str]:
+    """Resolve one admitted entity and confirm the SDK write set matches only it."""
+    lookup_labels = (layer,) if layer else _INDEXED_ENTITY_LAYER_LABELS
+    matches = _ro_resolve_entity_matches(g, entity_id, labels=lookup_labels)
+    admitted_matches = [
+        m for m in matches if _admit_node(visibility, _entity_id_of(m[1]) or entity_id)
+    ]
+    if not admitted_matches:
+        raise SenseMakingNotFoundError(f"{label} not found: {entity_id!r}")
+    if len(admitted_matches) > 1:
+        raise HTTPException(
+            status_code=409,
+            detail="Ambiguous entity ID matches multiple entities across layers; specify 'layer' to disambiguate.",
+        )
+    labels_list, orig_props, matched_gid, matched_arm_label = admitted_matches[0]
+    canonical_id = _entity_id_of(orig_props) or entity_id
+    target_layer = (
+        layer
+        if layer
+        else ("Point" if "Point" in labels_list else matched_arm_label)
+    )
+    sdk_gids = _sdk_write_match_gids(g, target_layer, canonical_id)
+    if not sdk_gids:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Entity {entity_id!r} cannot be updated in place because this "
+                f"{target_layer} lacks a canonical writable identifier."
+            ),
+        )
+    if sdk_gids != {matched_gid}:
+        raise HTTPException(
+            status_code=409,
+            detail="Ambiguous entity ID matches additional graph nodes in the target layer.",
+        )
+    return canonical_id, labels_list, orig_props, matched_gid, target_layer
+
+
+@router.patch("/sense-making/entities/{entity_id:path}")
 async def patch_sense_making_entity(
     entity_id: str,
     req: EntityPatchRequest,
@@ -2496,7 +2566,7 @@ async def patch_sense_making_entity(
         if field not in raw:
             continue
         val = raw[field]
-        if val is None or (isinstance(val, str) and val.strip() == ""):
+        if val is None or (isinstance(val, str) and val.strip(" \t\r\n") == ""):
             temporal_updates[field] = None
         else:
             clean_val, parsed_dt = _valid_temporal_bound(val, is_end=(field == "validTo"))
@@ -2516,33 +2586,11 @@ async def patch_sense_making_entity(
 
     def _do(sdk):
         g = sdk._get_proj().g
-        lookup_labels = (req.layer,) if req.layer else _INDEXED_ENTITY_LAYER_LABELS
-        matches = _ro_resolve_entity_matches(g, entity_id, labels=lookup_labels)
-        admitted_matches = [
-            m for m in matches if _admit_node(visibility, _entity_id_of(m[1]) or entity_id)
-        ]
-        if not admitted_matches:
-            raise SenseMakingNotFoundError(f"Entity not found: {entity_id!r}")
-        if len(admitted_matches) > 1:
-            raise HTTPException(
-                status_code=409,
-                detail="Ambiguous entity ID matches multiple entities across layers; specify 'layer' to disambiguate.",
+        canonical_id, labels_list, orig_props, _matched_gid, target_layer = (
+            _resolve_unique_writable_entity(
+                g, visibility, entity_id, layer=req.layer, label="Entity"
             )
-        labels_list, orig_props, _matched_gid, matched_arm_label = admitted_matches[0]
-        canonical_id = _entity_id_of(orig_props) or entity_id
-        target_layer = (
-            req.layer
-            if req.layer
-            else ("Point" if "Point" in labels_list else matched_arm_label)
         )
-        same_layer_matches = _ro_resolve_entity_matches(
-            g, canonical_id, labels=(target_layer,)
-        )
-        if len({m[2] for m in same_layer_matches}) > 1:
-            raise HTTPException(
-                status_code=409,
-                detail="Ambiguous entity ID matches multiple nodes in the target layer.",
-            )
         if "Point" in labels_list and "name" in updates and "content" not in updates:
             updates_for_sdk = {**updates}
             updates_for_sdk["content"] = updates_for_sdk.pop("name")
@@ -2621,7 +2669,14 @@ async def patch_sense_making_entity(
         update_snapshot = {k: orig_props.get(k) for k in updates_for_sdk}
         derived_started = False
         try:
-            sdk._update_entity(canonical_id, _target_label=target_layer, **updates_for_sdk)
+            patch_res = sdk._update_entity(
+                canonical_id, _target_label=target_layer, **updates_for_sdk
+            )
+            if updates_for_sdk and not patch_res:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Entity update did not match a writable {target_layer} node.",
+                )
             # Snapshot the updated entity BEFORE any derived write. A history read
             # failure must roll back the patch without leaving a re-judged target;
             # once derived writes start, the target must not be rolled back under
@@ -2776,7 +2831,7 @@ async def patch_sense_making_entity(
     return await _run_write(request, scoped_org, _do, op="sense_making.entity_patch", check_limit=True)
 
 
-@router.post("/sense-making/entities/{entity_id}/promote")
+@router.post("/sense-making/entities/{entity_id:path}/promote")
 async def post_promote_entity(
     entity_id: str,
     request: Request,
@@ -2790,10 +2845,28 @@ async def post_promote_entity(
 
     def _do(sdk):
         g = sdk._get_proj().g
-        canonical_id, resolved = _resolve_admitted_entity(g, visibility, entity_id, label="Entity")
-        labels_list, _props = resolved
+        canonical_id, labels_list, _props, matched_gid, target_layer = (
+            _resolve_unique_writable_entity(
+                g,
+                visibility,
+                entity_id,
+                layer=req.layer if req else None,
+                label="Entity",
+            )
+        )
         nodes_written = 0
         if "Point" in labels_list:
+            point_gids = _sdk_write_match_gids(g, "Point", canonical_id)
+            if not point_gids:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Entity {entity_id!r} lacks a canonical writable Point identifier.",
+                )
+            if point_gids != {matched_gid}:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Ambiguous entity ID matches additional Point nodes.",
+                )
             res = sdk._promote_point(canonical_id)
             if res.get("blocked"):
                 status_code = 409 if res.get("reason") == "batch_quarantined" else 422
@@ -2801,7 +2874,14 @@ async def post_promote_entity(
             status_val = res.get("status", "live")
             nodes_written = len(res.get("operator_nodes_promoted") or []) if isinstance(res, Mapping) else 0
         else:
-            res = sdk.update_knowledge(canonical_id, status="live")
+            res = sdk._update_entity(
+                canonical_id, _target_label=target_layer, status="live"
+            )
+            if not res:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Entity promote did not match a writable {target_layer} node.",
+                )
             status_val = "live"
         return (
             {"entity_id": canonical_id, "status": status_val, "result": _strip_denied_ids(res, visibility)},
@@ -2814,7 +2894,7 @@ async def post_promote_entity(
     return await _run_write(request, scoped_org, _do, op="sense_making.entity_promote", check_limit=True)
 
 
-@router.post("/sense-making/entities/{entity_id}/retract")
+@router.post("/sense-making/entities/{entity_id:path}/retract")
 async def post_retract_entity(
     entity_id: str,
     request: Request,
@@ -2828,8 +2908,15 @@ async def post_retract_entity(
 
     def _do(sdk):
         g = sdk._get_proj().g
-        canonical_id, resolved = _resolve_admitted_entity(g, visibility, entity_id, label="Entity")
-        labels_list, props = resolved
+        canonical_id, labels_list, props, matched_gid, target_layer = (
+            _resolve_unique_writable_entity(
+                g,
+                visibility,
+                entity_id,
+                layer=req.layer if req else None,
+                label="Entity",
+            )
+        )
         raw_kind = str(props.get("objectKind") or props.get("subjectKind") or props.get("pointKind") or "")
         reg = _safe_registry()
         goal_kinds = set(reg.read_filter_kinds("goal")) if reg is not None else {"goal", "core:goal"}
@@ -2845,7 +2932,17 @@ async def post_retract_entity(
 
         if is_goal_obj:
             # #13035 atomic goal coherence: archive & mark abandoned in one call
-            sdk.update_knowledge(canonical_id, status="archived", goalState="abandoned")
+            res = sdk._update_entity(
+                canonical_id,
+                _target_label=target_layer,
+                status="archived",
+                goalState="abandoned",
+            )
+            if not res:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Entity retract did not match a writable {target_layer} node.",
+                )
             derived_invalidation.invalidate_stale(
                 sdk, goal_id=canonical_id, admit_node=_visibility_admitter(visibility)
             )
@@ -2857,6 +2954,17 @@ async def post_retract_entity(
                 {"reason": req.reason if req else None},
             )
         if "Point" in labels_list:
+            point_gids = _sdk_write_match_gids(g, "Point", canonical_id)
+            if not point_gids:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Entity {entity_id!r} lacks a canonical writable Point identifier.",
+                )
+            if point_gids != {matched_gid}:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Ambiguous entity ID matches additional Point nodes.",
+                )
             now_iso = datetime.now(UTC).isoformat()
             sdk.update_knowledge(canonical_id, valid_until=now_iso)
             return (
@@ -2867,7 +2975,14 @@ async def post_retract_entity(
                 {"reason": req.reason if req else None},
             )
 
-        sdk.update_knowledge(canonical_id, status="archived")
+        res = sdk._update_entity(
+            canonical_id, _target_label=target_layer, status="archived"
+        )
+        if not res:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Entity retract did not match a writable {target_layer} node.",
+            )
         # `live_judgements` ANDs every dimension it is given, so one id in all
         # three fields matches no judgement; scope the sweep per dimension
         # instead so an archived indicator/target retires the derived state it

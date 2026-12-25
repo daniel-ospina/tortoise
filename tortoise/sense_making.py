@@ -7719,11 +7719,12 @@ def _child_passes_lifecycle(
     return True
 
 
-_DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_ASCII_WS = " \t\r\n"
+_DATE_ONLY_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 _ISO_TEMPORAL_RE = re.compile(
-    r"^(\d{4})-(\d{2})-(\d{2})"
-    r"(?:[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?"
-    r"(Z|z|([+-])(\d{2}):?(\d{2}))?)?$"
+    r"^([0-9]{4})-([0-9]{2})-([0-9]{2})"
+    r"(?:[Tt ]([0-9]{2}):([0-9]{2})(?::([0-9]{2})(?:\.([0-9]{1,9}))?)?"
+    r"(Z|z|([+-])([0-9]{2}):?([0-9]{2}))?)?$"
 )
 _FALLBACK_PLANNING_CYCLE_KINDS: frozenset[str] = frozenset({
     "product-strategy:planningCycle",
@@ -7768,7 +7769,7 @@ _MAX_UTC_DT = datetime.max.replace(tzinfo=UTC)
 def _clean_temporal_str(val: object) -> str | None:
     if not isinstance(val, str):
         return None
-    s = val.strip()
+    s = val.strip(_ASCII_WS)
     return s or None
 
 
@@ -7783,6 +7784,8 @@ def _parse_temporal_bound(val: object, *, is_end: bool) -> datetime | None:
         year = int(m.group(1))
         month = int(m.group(2))
         day = int(m.group(3))
+        if not (1 <= year <= 9999):
+            return None
         if m.group(4) is None:
             if is_end:
                 return datetime(year, month, day, 23, 59, 59, 999999, tzinfo=UTC)
@@ -7804,7 +7807,10 @@ def _parse_temporal_bound(val: object, *, is_end: bool) -> datetime | None:
             return None
         offset = timedelta(hours=tz_h, minutes=tz_m) * sign
         dt = datetime(year, month, day, hour, minute, second, microsecond, tzinfo=timezone(offset))
-        return dt.astimezone(UTC)
+        utc_dt = dt.astimezone(UTC)
+        if not (1 <= utc_dt.year <= 9999):
+            return None
+        return utc_dt
     except (ValueError, TypeError, OverflowError):
         return None
 
@@ -9307,6 +9313,7 @@ def _goal_measurement_statuses(
 
     goal_pins = {nid: pin for nid, pin in goal_entries if pin is not None}
     why_map: dict[str, Any] = {}
+    why_failed = False
     if goal_pins:
         try:
             why_map = assemble_why_blocks(
@@ -9315,6 +9322,7 @@ def _goal_measurement_statuses(
         except Exception:
             logger.warning("Failed assemble_why_blocks for work projection goals", exc_info=True)
             why_map = {}
+            why_failed = True
 
     out: dict[str, str] = {}
     for gid, pin in goal_entries:
@@ -9325,9 +9333,10 @@ def _goal_measurement_statuses(
             if latest_state in ("met", "unmet", "unknown"):
                 out[gid] = latest_state
                 continue
+        if why_failed and gid in goal_pins:
+            continue
         g_anchor, g_gid, g_lookup = _unpack_pin(pin)
         if pin is None and not _is_valid_gid(g_gid):
-            out[gid] = "no_target"
             continue
         try:
             inds, orphans = _collect_indicator_surface(
@@ -9343,7 +9352,7 @@ def _goal_measurement_statuses(
             )
         except Exception:
             logger.warning("Failed indicator surface read for goal %s", gid, exc_info=True)
-            inds, orphans = [], []
+            continue
         m_status, _ = _measurement_status_for_goal(filtered_why, inds, orphans)
         out[gid] = m_status
     return out
@@ -10187,17 +10196,35 @@ def work_cascade_projection(
                 ]),
                 pinned_nodes=t_root_pins or None,
             )
+            t_goal_statuses: dict[str, str] = {}
+            if clean_group == "goal":
+                t_live_roots = [
+                    (rid, rlbls, rprops)
+                    for rid, rlbls, rprops in t_roots
+                    if not _is_work_retracted(rprops)
+                ]
+                t_goal_statuses = _goal_measurement_statuses(
+                    sdk,
+                    g,
+                    t_live_roots,
+                    registry=registry,
+                    visibility=visibility,
+                    include_drafts=eff_drafts,
+                    pinned_nodes=t_root_pins or None,
+                )
             for rid, rlbls, rprops in t_roots:
                 if _is_work_retracted(rprops):
                     continue
                 r_node = _model_project_node(
                     rprops, rlbls, caches=caches, registry=registry, meta_cache=meta_cache
                 )
-                entry = {
+                entry: dict[str, Any] = {
                     "id": rid,
                     "title": r_node["title"],
                     "kind_label": r_node.get("kind_label") or clean_group.title(),
                 }
+                if clean_group == "goal" and rid in t_goal_statuses:
+                    entry["measurement_status"] = t_goal_statuses[rid]
                 stack = [rec["child_id"] for rec in t_root_children.get(rid, ())]
                 visited: set[str] = set()
                 while stack:

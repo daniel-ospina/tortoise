@@ -3462,4 +3462,236 @@ describe('MapView', () => {
       expect(screen.queryByLabelText('Start date')).toBeNull()
     })
   })
+
+  test('R2 P1-1: stale schedule write completion after switching graphs or orgs does not restore old rows or write controls', async () => {
+    let resolvePatch
+    const patchDeferred = new Promise((resolve) => { resolvePatch = resolve })
+    const makeFetchFor = (rowsByGraph, canWriteByGraph) =>
+      vi.fn(async (url, init = {}) => {
+        const u = String(url)
+        const method = (init?.method || 'GET').toUpperCase()
+        const parsed = new URL(u, 'http://localhost')
+        const gParam = parsed.searchParams.get('graph_id') || 'g-a'
+        if (method === 'PATCH' && u.includes('/sense-making/entities/item-a')) {
+          return patchDeferred
+        }
+        if (u.includes('/sense-making/goals')) {
+          return { ok: true, status: 200, json: async () => ({ goals: [], edges: [], capabilities: { can_write: Boolean(canWriteByGraph[gParam]) } }) }
+        }
+        if (u.includes('/sense-making/decisions')) {
+          return { ok: true, status: 200, json: async () => ({ decisions: [], structured_count: 0, logged_notes_count: 0, capabilities: { can_write: Boolean(canWriteByGraph[gParam]) } }) }
+        }
+        if (u.includes('/sense-making/indicators/feeds')) {
+          return { ok: true, status: 200, json: async () => ({ connected: [], catalog: [] }) }
+        }
+        if (u.includes('/sense-making/model/blueprint')) {
+          return { ok: true, status: 200, json: async () => ({ kinds: [], capabilities: { can_write: Boolean(canWriteByGraph[gParam]) } }) }
+        }
+        if (u.includes('/sense-making/focus-options')) {
+          return { ok: true, status: 200, json: async () => ({ products: [], segments: [], owners: [] }) }
+        }
+        if (u.includes('/sense-making/drift')) {
+          return { ok: true, status: 200, json: async () => ({ items: [], total: 0 }) }
+        }
+        if (u.includes('/sense-making/clarify')) {
+          return { ok: true, status: 200, json: async () => ({ items: [], count: 0, total_open: 0 }) }
+        }
+        if (u.includes('/sense-making/work')) {
+          const items = rowsByGraph[gParam] || []
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              mode: 'timeline',
+              view: 'timeline',
+              group_by: 'goal',
+              items,
+              total_scheduled: items.length,
+              has_more: false,
+              unscheduled: { label: 'Unscheduled / No target date', collapsed_by_default: true, items: [], total_count: 0, has_more: false },
+              planning_cycles: [],
+              dependencies: [],
+              capabilities: { can_write: Boolean(canWriteByGraph[gParam]) },
+            }),
+          }
+        }
+        return { ok: true, status: 200, json: async () => ({}) }
+      })
+
+    const graphItems = {
+      'g-a': [{
+        id: 'item-a', layer: 'Object', title: 'Graph A Task', kind_label: 'Work item', status: 'live',
+        schedule: { valid_from: '2027-01-05', valid_to: '2027-01-20', own_valid_from: '2027-01-05', own_valid_to: '2027-01-20', source: 'explicit', is_scheduled: true },
+      }],
+      'g-b': [{
+        id: 'item-b', layer: 'Object', title: 'Graph B Readonly Task', kind_label: 'Work item', status: 'live',
+        schedule: { valid_from: '2027-02-05', valid_to: '2027-02-20', own_valid_from: '2027-02-05', own_valid_to: '2027-02-20', source: 'explicit', is_scheduled: true },
+      }],
+    }
+    const fetchMock = makeFetchFor(graphItems, { 'g-a': true, 'g-b': false })
+    const { rerender } = render(
+      <MapView
+        orgId="org-r2-1"
+        graphs={[
+          { graph_id: 'g-a', name: 'Graph A', is_default: true },
+          { graph_id: 'g-b', name: 'Graph B', is_default: false },
+        ]}
+        initialRoute={{ kind: 'work', id: null, graphId: 'g-a', view: 'timeline', groupBy: 'goal' }}
+        fetchImpl={fetchMock}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getAllByRole('button', { name: /Graph A Task/i }).length).toBeGreaterThan(0))
+    fireEvent.click(screen.getAllByRole('button', { name: /Graph A Task/i })[0])
+    fireEvent.click(screen.getByRole('button', { name: 'Edit dates' }))
+    fireEvent.change(screen.getByLabelText('Target / end date'), { target: { value: '2027-01-25' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save dates' }))
+
+    // Switch to read-only graph B while PATCH for graph A is still in flight
+    rerender(
+      <MapView
+        orgId="org-r2-1"
+        graphs={[
+          { graph_id: 'g-a', name: 'Graph A', is_default: true },
+          { graph_id: 'g-b', name: 'Graph B', is_default: false },
+        ]}
+        initialRoute={{ kind: 'work', id: null, graphId: 'g-b', view: 'timeline', groupBy: 'goal' }}
+        fetchImpl={fetchMock}
+      />,
+    )
+    await waitFor(() => expect(screen.getAllByRole('button', { name: /Graph B Readonly Task/i }).length).toBeGreaterThan(0))
+    expect(screen.getByText(/Read-only view/i)).toBeTruthy()
+
+    // Now resolve the stale PATCH from graph A
+    resolvePatch({ ok: true, status: 200, json: async () => ({ entity: { id: 'item-a' } }) })
+    await new Promise((r) => setTimeout(r, 40))
+
+    expect(screen.getAllByRole('button', { name: /Graph B Readonly Task/i }).length).toBeGreaterThan(0)
+    expect(screen.queryByText('Graph A Task')).toBeNull()
+    expect(screen.getByText(/Read-only view/i)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Edit dates' })).toBeNull()
+  })
+
+  test('R2 P2-6 & P2-8: selecting an item loaded on timeline page 2 preserves loaded rows and dependency arrow, and Goal lanes show achievement badges', async () => {
+    const itemA = {
+      id: 'item-1', layer: 'Object', title: 'Step A', kind_label: 'Work item', status: 'live',
+      parent_groups: [{ id: 'g-1', title: 'Growth Goal', kind_label: 'Goal', measurement_status: 'met' }],
+      schedule: { valid_from: '2027-01-01', valid_to: '2027-01-10', source: 'explicit', is_scheduled: true },
+    }
+    const itemB = {
+      id: 'item-2', layer: 'Object', title: 'Step B', kind_label: 'Work item', status: 'live',
+      parent_groups: [{ id: 'g-1', title: 'Growth Goal', kind_label: 'Goal', measurement_status: 'met' }],
+      schedule: { valid_from: '2027-01-12', valid_to: '2027-01-20', source: 'explicit', is_scheduled: true },
+    }
+    const itemC = {
+      id: 'item-3', layer: 'Object', title: 'Step C', kind_label: 'Work item', status: 'live',
+      parent_groups: [{ id: 'g-1', title: 'Growth Goal', kind_label: 'Goal', measurement_status: 'met' }],
+      schedule: { valid_from: '2027-01-22', valid_to: '2027-01-30', source: 'explicit', is_scheduled: true },
+    }
+    const workCalls = []
+    const fetchMock = vi.fn(async (url) => {
+      const u = String(url)
+      if (u.includes('/sense-making/goals')) return { ok: true, status: 200, json: async () => ({ goals: [], edges: [], capabilities: { can_write: false } }) }
+      if (u.includes('/sense-making/decisions')) return { ok: true, status: 200, json: async () => ({ decisions: [], structured_count: 0, logged_notes_count: 0 }) }
+      if (u.includes('/sense-making/indicators/feeds')) return { ok: true, status: 200, json: async () => ({ connected: [], catalog: [] }) }
+      if (u.includes('/sense-making/model/blueprint')) return { ok: true, status: 200, json: async () => ({ kinds: [] }) }
+      if (u.includes('/sense-making/focus-options')) return { ok: true, status: 200, json: async () => ({ products: [], segments: [], owners: [] }) }
+      if (u.includes('/sense-making/drift')) return { ok: true, status: 200, json: async () => ({ items: [], total: 0 }) }
+      if (u.includes('/sense-making/clarify')) return { ok: true, status: 200, json: async () => ({ items: [], count: 0, total_open: 0 }) }
+      if (u.includes('/sense-making/work')) {
+        const parsed = new URL(u, 'http://localhost')
+        const offset = Number(parsed.searchParams.get('offset') || 0)
+        workCalls.push(offset)
+        if (offset === 0) {
+          return {
+            ok: true, status: 200,
+            json: async () => ({
+              mode: 'timeline', view: 'timeline', group_by: 'goal',
+              items: [itemA, itemB], total_scheduled: 3, has_more: true,
+              unscheduled: { label: 'Unscheduled', collapsed_by_default: true, items: [], total_count: 0, has_more: false },
+              planning_cycles: [], dependencies: [], capabilities: { can_write: false },
+            }),
+          }
+        }
+        return {
+          ok: true, status: 200,
+          json: async () => ({
+            mode: 'timeline', view: 'timeline', group_by: 'goal',
+            items: [itemC], total_scheduled: 3, has_more: false,
+            unscheduled: { label: 'Unscheduled', collapsed_by_default: true, items: [], total_count: 0, has_more: false },
+            planning_cycles: [],
+            dependencies: [{ blocker_id: 'item-2', blocked_id: 'item-3', predicate: 'blocks', display_label: 'Blocks' }],
+            capabilities: { can_write: false },
+          }),
+        }
+      }
+      return { ok: true, status: 200, json: async () => ({}) }
+    })
+
+    render(
+      <MapView
+        orgId="org-r2-page2"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        initialRoute={{ kind: 'work', id: null, graphId: null, view: 'timeline', groupBy: 'goal' }}
+        fetchImpl={fetchMock}
+      />,
+    )
+    await waitFor(() => expect(screen.getAllByRole('button', { name: /Step A/i }).length).toBeGreaterThan(0))
+    expect(screen.getByText('On target')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /Load more scheduled/i }))
+    await waitFor(() => expect(document.querySelector('[data-dep-edge="item-2->item-3"]')).toBeTruthy())
+
+    const callsBeforeSelect = workCalls.length
+    fireEvent.click(screen.getAllByRole('button', { name: /Step C/i })[0])
+    await waitFor(() => expect(screen.getByText('Step C', { selector: 'h3' })).toBeTruthy())
+    expect(document.querySelector('[data-dep-edge="item-2->item-3"]')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Load more scheduled/i })).toBeNull()
+    expect(workCalls.length).toBe(callsBeforeSelect)
+  })
+
+  test('R2 P1-4 & P2-10: promote/retract forward layer, and invalid date input never becomes destructive clear', async () => {
+    const onPatchEntity = vi.fn(async () => ({}))
+    const onPromoteEntity = vi.fn(async () => ({}))
+    const onRetractEntity = vi.fn(async () => ({}))
+    const data = {
+      groups: [
+        {
+          id: 'dup-id', layer: 'Object', title: 'Draft Object', kind_label: 'Work item', status: 'draft', is_draft: true,
+          schedule: { valid_from: '2027-01-10', valid_to: '2027-01-20', own_valid_from: '2027-01-10', own_valid_to: '2027-01-20', source: 'explicit', is_scheduled: true },
+        },
+      ],
+      total_groups: 1,
+      has_more: false,
+      unlinked: { label: 'Not linked', collapsed_by_default: true, items: [], total_count: 0, has_more: false },
+    }
+    render(
+      <WorkCascadeView
+        workData={data}
+        groupBy="goal"
+        canWrite={true}
+        onPatchEntity={onPatchEntity}
+        onPromoteEntity={onPromoteEntity}
+        onRetractEntity={onRetractEntity}
+      />,
+    )
+    fireEvent.click(screen.getByText('Draft Object'))
+    fireEvent.click(screen.getByRole('button', { name: 'Publish' }))
+    await waitFor(() => expect(onPromoteEntity).toHaveBeenCalledWith('dup-id', { layer: 'Object' }))
+
+    // Invalid date normalized to '' by jsdom/browser must NOT silently clear validFrom
+    fireEvent.click(screen.getByRole('button', { name: 'Edit dates' }))
+    fireEvent.change(screen.getByLabelText('Start date'), { target: { value: '2027-02-29' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save dates' }))
+    expect(await screen.findByText(/Clear start/i, { selector: '[role="alert"]' })).toBeTruthy()
+    expect(onPatchEntity).not.toHaveBeenCalled()
+
+    // Explicit Clear start permits clearing validFrom cleanly
+    fireEvent.click(screen.getByRole('button', { name: 'Clear start' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save dates' }))
+    await waitFor(() => expect(onPatchEntity).toHaveBeenCalledWith('dup-id', { validFrom: '', layer: 'Object' }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retract' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm retract' }))
+    await waitFor(() => expect(onRetractEntity).toHaveBeenCalledWith('dup-id', { layer: 'Object' }))
+  })
 })
