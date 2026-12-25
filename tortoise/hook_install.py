@@ -9550,9 +9550,20 @@ _ARRAY_REF_RE = re.compile(
     rf"\$\{{([A-Za-z_][A-Za-z0-9_]*)(?:\[([*@]|{_ARITH_SUBSCRIPT_EXPR})\])?(?::(-?[0-9]+)(?::([0-9]+))?)?\}}"
     r"|\$([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_])",
 )
-#: Sentinel key for an array element whose subscript cannot be evaluated
-#: statically. Reads include its value so an undecidable index fails closed.
+#: Sentinel key family for array elements whose subscript cannot be evaluated
+#: statically (keys ``<= _ARRAY_UNKNOWN_INDEX``). Each undecidable element gets
+#: its own slot so candidate values stay separate; reads include them all so an
+#: undecidable index fails closed.
 _ARRAY_UNKNOWN_INDEX = -(1 << 60)
+
+
+def _is_unknown_array_key(key: int) -> bool:
+    return key <= _ARRAY_UNKNOWN_INDEX
+
+
+def _next_unknown_array_key(arr: dict[int, str]) -> int:
+    unknown = [k for k in arr if _is_unknown_array_key(k)]
+    return (min(unknown) - 1) if unknown else _ARRAY_UNKNOWN_INDEX
 
 _ARITH_TOKEN_RE = re.compile(
     r"\s*(?:(0[xX][0-9a-fA-F]+|\d+)|([A-Za-z_][A-Za-z0-9_]*)"
@@ -9804,10 +9815,10 @@ def _subst_array_refs(
         if not elems:
             return []
         unknown_vals = [
-            v for k, v in elems.items() if k == _ARRAY_UNKNOWN_INDEX and v
+            v for k, v in elems.items() if _is_unknown_array_key(k) and v
         ]
         items = sorted(
-            (k, v) for k, v in elems.items() if k != _ARRAY_UNKNOWN_INDEX
+            (k, v) for k, v in elems.items() if not _is_unknown_array_key(k)
         )
         if sl_start is not None:
             st = _safe_int(sl_start)
@@ -9837,6 +9848,10 @@ def _subst_array_refs(
             ln = _safe_int(sl_len)
             res = res[: max(0, ln)] if ln is not None else ""
         return res
+
+    def _tail_after(pos: int) -> str:
+        m2 = re.match(r"[A-Za-z0-9_.\-/]*", text[pos:])
+        return m2.group(0) if m2 else ""
 
     while i < n:
         ch = text[i]
@@ -9873,8 +9888,13 @@ def _subst_array_refs(
                 sl_len = m.group(4)
                 if name in arrays:
                     elems = arrays[name]
+                    _tail = ""
                     if sub == "@":
                         sliced = _slice_sparse(elems, sl_start, sl_len)
+                        if any(_is_unknown_array_key(k) and v for k, v in elems.items()):
+                            _tail = _tail_after(m.end())
+                            if _tail:
+                                sliced = [f"{e}{_tail}" for e in sliced]
                         if in_double:
                             if sliced:
                                 out.append('" "'.join(_fmt_one(e) for e in sliced))
@@ -9892,40 +9912,63 @@ def _subst_array_refs(
                             out.append(" ".join(shlex.quote(e) for e in sliced))
                     elif sub == "*":
                         sliced = _slice_sparse(elems, sl_start, sl_len)
+                        if any(_is_unknown_array_key(k) and v for k, v in elems.items()):
+                            _tail = _tail_after(m.end())
+                            if _tail:
+                                sliced = [f"{e}{_tail}" for e in sliced]
                         out.append(_fmt_one(ifs_sep.join(sliced)))
                     elif sub is not None:
                         k_opt = _eval_array_subscript(sub, scalars)
-                        real_keys = [k for k in elems if k != _ARRAY_UNKNOWN_INDEX]
+                        real_keys = [k for k in elems if not _is_unknown_array_key(k)]
                         unknown_vals = [
                             v for k, v in elems.items()
-                            if k == _ARRAY_UNKNOWN_INDEX and v
+                            if _is_unknown_array_key(k) and v
                         ]
+                        multi = False
                         if k_opt is None:
                             # Undecidable subscript: fail closed by emitting every
                             # candidate value the array holds.
-                            val = " ".join(v for v in elems.values() if v)
+                            cands = [v for v in elems.values() if v]
+                            multi = True
                         elif not real_keys:
-                            val = " ".join(unknown_vals) if unknown_vals else ""
+                            cands = list(unknown_vals)
+                            multi = True
                         elif k_opt < 0:
                             eff_k = max(real_keys) + 1 + k_opt
-                            val = elems.get(eff_k, "")
+                            cands = [elems.get(eff_k, "")]
                         else:
-                            val = elems.get(k_opt, "")
+                            cands = [elems.get(k_opt, "")]
                         if unknown_vals and k_opt is not None and real_keys:
-                            _extra = " ".join(unknown_vals)
-                            val = f"{val} {_extra}" if val else _extra
-                        out.append(_fmt_one(_slice_str(val, sl_start, sl_len)))
+                            cands.extend(v for v in unknown_vals if v not in cands)
+                            multi = True
+                        cands = [_slice_str(c, sl_start, sl_len) for c in cands]
+                        cands = [c for c in cands if c]
+                        if multi and cands:
+                            _tail = _tail_after(m.end())
+                            if _tail:
+                                cands = [f"{c}{_tail}" for c in cands]
+                            out.append(_fmt_one(" ".join(cands)))
+                        else:
+                            out.append(_fmt_one(cands[0] if cands else ""))
                     else:
-                        val = elems.get(0, "")
+                        val0 = elems.get(0, "")
                         _unknown_vals = [
                             v for k, v in elems.items()
-                            if k == _ARRAY_UNKNOWN_INDEX and v
+                            if _is_unknown_array_key(k) and v
                         ]
-                        if _unknown_vals:
-                            _extra = " ".join(_unknown_vals)
-                            val = f"{val} {_extra}" if val else _extra
-                        out.append(_fmt_one(_slice_str(val, sl_start, sl_len)))
-                    i = m.end()
+                        cands = ([val0] if val0 else []) + [
+                            v for v in _unknown_vals if v != val0
+                        ]
+                        cands = [_slice_str(c, sl_start, sl_len) for c in cands]
+                        cands = [c for c in cands if c]
+                        if (len(cands) > 1 or _unknown_vals) and cands:
+                            _tail = _tail_after(m.end())
+                            if _tail:
+                                cands = [f"{c}{_tail}" for c in cands]
+                            out.append(_fmt_one(" ".join(cands)))
+                        else:
+                            out.append(_fmt_one(cands[0] if cands else ""))
+                    i = m.end() + len(_tail) if _tail else m.end()
                     continue
         out.append(ch)
         i += 1
@@ -10199,16 +10242,13 @@ def _expand_arrays_scoped(
                     assert isinstance(payload, list)
                     if is_append:
                         arr = dict(cur_arrays.get(ename, {}))
-                        if _ARRAY_UNKNOWN_INDEX in arr:
+                        if any(_is_unknown_array_key(k) for k in arr):
                             # An unknown-index element exists: the append base
-                            # index is undecidable too, so keep appended values
-                            # under the unknown bucket.
-                            _prev = arr.get(_ARRAY_UNKNOWN_INDEX, "")
-                            _added = " ".join(v for v in payload if v)
-                            arr[_ARRAY_UNKNOWN_INDEX] = (
-                                f"{_prev} {_added}" if _prev and _added
-                                else (_prev or _added)
-                            )
+                            # index is undecidable too, so keep each appended
+                            # value in its own unknown slot.
+                            for val in payload:
+                                if val:
+                                    arr[_next_unknown_array_key(arr)] = val
                         else:
                             base_k = (max(arr) + 1) if arr else 0
                             for offset, val in enumerate(payload):
@@ -10225,16 +10265,13 @@ def _expand_arrays_scoped(
                     elem_val = _eval_local_assign_rhs(raw_rhs, cur_scalars, base_env=env_base)
                     arr = dict(cur_arrays.get(ename, {}))
                     if idx_k is None:
-                        # Undecidable subscript: fail closed by storing under the
-                        # unknown-index bucket so references still see a candidate.
-                        arr[_ARRAY_UNKNOWN_INDEX] = (
-                            (arr.get(_ARRAY_UNKNOWN_INDEX, "") + elem_val)
-                            if is_append else elem_val
-                        )
+                        # Undecidable subscript: fail closed by storing in its own
+                        # unknown slot so references still see a candidate.
+                        arr[_next_unknown_array_key(arr)] = elem_val
                         cur_arrays[ename] = arr
                         saw_change = True
                     elif idx_k < 0:
-                        real_keys = [k for k in arr if k != _ARRAY_UNKNOWN_INDEX]
+                        real_keys = [k for k in arr if not _is_unknown_array_key(k)]
                         if real_keys:
                             target_k = max(real_keys) + 1 + idx_k
                             if target_k >= 0:
@@ -11049,8 +11086,10 @@ def _iter_unmodelled_wrapper_operands(text: str) -> Iterable[str]:
                     if _part and _part != _val:
                         yield _part
             elif _sw.startswith("-") and not _sw.startswith("--") and len(_sw) > 2:
-                # Attached short-option argument (e.g. tar -I/program).
-                yield _sw[2:]
+                # Attached short-option argument; a flag cluster may precede the
+                # operand-taking letter (e.g. tar -cI/program, -cvI/program).
+                for _k in range(2, min(len(_sw), 128)):
+                    yield _sw[_k:]
 
 
 def _has_cwd_shifted_script_or_symlink_exec(
