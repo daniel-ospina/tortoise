@@ -9323,13 +9323,17 @@ def fetch_point_epistemic_state(
                     pinned_packed = (
                         pinned_match
                         + f"WITH nid, n, collect([{snap_columns}]) AS decorations "
-                        "RETURN nid, decorations"
+                        "RETURN count(nid) AS cnt, collect([nid, decorations]) AS batch"
                     )
-                    for nid, decorations in graph.ro_query(
+                    packed_rows = graph.ro_query(
                         pinned_packed,
                         params={"pairs": pairs},
                         timeout=_DECORATION_TIMEOUT_MS,
-                    ).result_set:
+                    ).result_set
+                    ((cnt, batch),) = packed_rows
+                    if not isinstance(batch, list) or len(batch) != cnt:
+                        raise ValueError("Incomplete Point signal lookup")
+                    for nid, decorations in batch:
                         if not isinstance(decorations, list):
                             raise ValueError("Incomplete Point signal lookup")
                         for dec in decorations:

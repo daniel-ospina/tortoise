@@ -608,19 +608,18 @@ def _resolve_entity_pins(
     candidate_vals: list[str] = []
     to_resolve: list[str] = []
     for val in vals:
-        norm = (
-            _normalize_entity_pin(val, pinned_nodes.get(val), _PINNED_ENTITY_ARMS)
-            if pinned_nodes is not None
-            else None
-        )
-        if norm is not None:
-            arm, gid, lookup = norm
-            candidate_pins.setdefault(arm, []).append(
-                {"pid": val, "lookup": lookup, "gid": gid}
-            )
-            candidate_vals.append(val)
-        else:
-            to_resolve.append(val)
+        raw_pin = pinned_nodes.get(val) if pinned_nodes is not None else None
+        if pinned_nodes is not None and raw_pin is not None:
+            norm = _normalize_entity_pin(val, raw_pin, _PINNED_ENTITY_ARMS)
+            if norm is not None:
+                arm, gid, lookup = norm
+                candidate_pins.setdefault(arm, []).append(
+                    {"pid": val, "lookup": lookup, "gid": gid}
+                )
+                candidate_vals.append(val)
+            # Explicitly supplied but invalid/mismatched pins fail closed.
+            continue
+        to_resolve.append(val)
     if candidate_pins:
         vparams: dict[str, Any] = {}
         varms: list[str] = []
@@ -654,9 +653,8 @@ def _resolve_entity_pins(
             buckets.setdefault((r_lbl, r_prop), []).append(
                 {"pid": r_pid, "lookup": r_lookup, "gid": r_gid}
             )
-        for val in candidate_vals:
-            if val not in verified_vals:
-                to_resolve.append(val)
+        # Shape-valid supplied pins that fail verification fail closed: never
+        # fall back to raw-key resolution a colliding node could answer.
     if not to_resolve:
         return buckets
     arm_rank = {arm: idx for idx, arm in enumerate(ordered_arms)}
@@ -1342,10 +1340,12 @@ def _ro_resolve_batch(
     extra_fields = _skos_value_fields(caches=caches, registry=registry)
     scalar_map = _entity_scalar_map("n", extra_fields=extra_fields)
     all_arms = _entity_resolution_arms(_INDEXED_ENTITY_LAYER_LABELS)
-    tiers = (
-        tuple(a for a in all_arms if a[1] != "url" or a[0] == "Source"),
-        tuple(a for a in all_arms if a[1] == "url" and a[0] != "Source"),
+    arm_rank = {arm: idx for idx, arm in enumerate(all_arms)}
+    split_at = next(
+        (i for i, arm in enumerate(all_arms) if arm[1] == "url" and arm[0] != "Source"),
+        len(all_arms),
     )
+    tiers = (all_arms[:split_at], all_arms[split_at:])
     for tier_arms in tiers:
         if not pending or not tier_arms:
             continue
@@ -1354,9 +1354,10 @@ def _ro_resolve_batch(
             f"UNWIND $ids AS rid MATCH (n:{label} {{{prop}: rid}}) WITH rid, n "
             f"WHERE {_NON_OPERATOR_CLAUSE} "
             "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
-            f"RETURN rid, {arm_idx} AS arm_idx, {_anchor_secondary_expr('n', prop)} AS sec, "
+            f"RETURN rid, {arm_rank[(label, prop)]} AS arm_idx, "
+            f"{_anchor_secondary_expr('n', prop)} AS sec, "
             f"id(n) AS gid, labels(n), {scalar_map} AS props"
-            for arm_idx, (label, prop) in enumerate(tier_arms)
+            for (label, prop) in tier_arms
         ]
         rows = g.ro_query(
             " UNION ".join(arms),
@@ -1375,7 +1376,7 @@ def _ro_resolve_batch(
             canonical = _entity_id_of(props_dict)
             if not canonical or not _admit_node(visibility, canonical):
                 continue
-            label = tier_arms[int(arm_idx)][0]
+            label = all_arms[int(arm_idx)][0]
             node = _project_node(props_dict, list(lbls or [label]), registry=registry)
             out[req] = node
             out.setdefault(canonical, node)

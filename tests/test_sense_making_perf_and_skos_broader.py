@@ -2506,6 +2506,7 @@ def test_collect_model_edges_between_rejects_mismatched_target_pin(sdk_factory) 
         proj = sdk._get_proj()
         g = proj.g
         a_gid = g.ro_query("MATCH (a:Object {id:'me-a'}) RETURN id(a)").result_set[0][0]
+        b_gid = g.ro_query("MATCH (b:Object {url:'me-b'}) RETURN id(b)").result_set[0][0]
         c_gid = g.ro_query("MATCH (c:Subject {id:'me-c'}) RETURN id(c)").result_set[0][0]
         registry = _safe_registry()
         caches = _concept_caches_for_proj(proj, registry)
@@ -2526,7 +2527,7 @@ def test_collect_model_edges_between_rejects_mismatched_target_pin(sdk_factory) 
             visibility=None,
             pinned_nodes={
                 "me-a": (("Object", "id"), int(a_gid), "me-a"),
-                "me-b": (("Object", "url"), int(c_gid), "me-b"),
+                "me-b": (("Object", "url"), int(b_gid), "me-b"),
             },
         )
         triples = {(e["from_id"], e["to_id"], e["predicate"]) for e in edges}
@@ -2549,8 +2550,24 @@ def test_collect_model_edges_between_rejects_mismatched_target_pin(sdk_factory) 
             },
         )
         spoof_triples = {(e["from_id"], e["to_id"], e["predicate"]) for e in spoof_edges}
-        assert ("me-a", "me-b", "hasPart") in spoof_triples, spoof_triples
-        assert ("me-a", "me-b", "produces") not in spoof_triples, spoof_triples
+        assert spoof_triples == set(), spoof_triples
+
+        # Shape-valid pin with wrong gid fails closed instead of raw re-resolution.
+        stale_edges = _collect_model_edges_between(
+            g,
+            ["me-a", "me-b"],
+            nodes_by_id,
+            caches=caches,
+            registry=registry,
+            meta_cache=meta_cache,
+            catalog=catalog,
+            visibility=None,
+            pinned_nodes={
+                "me-a": (("Object", "id"), int(a_gid), "me-a"),
+                "me-b": (("Object", "url"), int(c_gid), "me-b"),
+            },
+        )
+        assert stale_edges == [], stale_edges
 
         # Same-URL pair: gid comparison must discriminate between two Object {url:'me-dup-b'} nodes.
         _write(
@@ -3184,6 +3201,37 @@ def test_decision_participation_counts_pins_hybrid_and_rejects_non_event_collide
         assert invalid_counts == {
             col_id: {"selected_count": 0, "option_count": 0}
         }, invalid_counts
+    finally:
+        sdk.close()
+
+
+def test_decision_participation_unpinned_filters_match_pinned(sdk_factory) -> None:
+    """The unpinned decision read applies the same eligibility filters as the
+    pinned read, so an operator option is excluded on both paths."""
+    from tortoise.decision_lifecycle import decision_participation_counts
+
+    sdk = sdk_factory()
+    try:
+        did = "dec-parity-elig"
+        _write(
+            sdk,
+            "CREATE (e:Event {id:$d, eventKind:'decision', name:'Parity Dec', status:'live'}), "
+            "(good:Object {id:'dec-par-opt', name:'Good Opt', status:'live'}), "
+            "(op:Point {id:'dec-par-op', is_operator:true, status:'live'}) "
+            "CREATE (good)-[:selectedIn]->(e), (op)-[:selectedIn]->(e)",
+            {"d": did},
+        )
+        g = sdk._get_proj().g
+        gid = g.ro_query(
+            "MATCH (e:Event {id:$d}) RETURN id(e)", params={"d": did},
+        ).result_set[0][0]
+        unpinned = decision_participation_counts(g, [did])
+        pinned = decision_participation_counts(
+            g, [did], decision_pins={did: (("Event", "id"), int(gid), did)},
+        )
+        assert unpinned == pinned == {
+            did: {"selected_count": 1, "option_count": 1}
+        }, (unpinned, pinned)
     finally:
         sdk.close()
 

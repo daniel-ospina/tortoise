@@ -284,8 +284,12 @@ def decision_participation_counts(
 
     if unpinned_ids:
         rows = graph.ro_query(
-            "MATCH (e:Event) WHERE e.eventId IN $ids OR e.id IN $ids "
+            "MATCH (e:Event) WHERE (e.eventId IN $ids OR e.id IN $ids) "
+            "AND coalesce(e.is_operator, false) = false AND e.op_type IS NULL "
+            "AND NOT e:Concept AND NOT e:ConceptScheme AND NOT e:Tag AND NOT e:GraphEvent "
             "OPTIONAL MATCH (opt)-[r:consideredIn|selectedIn]->(e) "
+            "WHERE coalesce(opt.is_operator, false) = false AND opt.op_type IS NULL "
+            "AND NOT opt:Concept AND NOT opt:ConceptScheme AND NOT opt:Tag AND NOT opt:GraphEvent "
             "RETURN e.eventId AS evid, e.id AS eid, type(r) AS rtype, "
             "       coalesce(opt.id, opt.eventId, opt.url) AS oid",
             params={"ids": unpinned_ids},
