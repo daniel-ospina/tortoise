@@ -9958,23 +9958,40 @@ def test_grok_companion_17368_shell_classifier_gaps(tmp_path, monkeypatch):
         # 2. exact installed path fed via heredoc / xargs stdin
         (f"sh <<EOF\n{end}\nEOF", None),
         ('xargs env <<< "$P"', {"P": end}),
-        # 3. xargs -a / --arg-file process substitution
+        # 3. xargs -a / --arg-file process substitution (separated and attached)
         ('P=~/mywrap; xargs -a <(printf \'%s\\n\' "$P") env', None),
         ("xargs -a <(printf '%s\\n' ~/mywrap) env", None),
         ("xargs --arg-file=<(printf '%s\\n' ~/mywrap) env", None),
-        # 4. dynamic operands to wrappers / coproc
+        ('P=~/mywrap; xargs -a<(echo $P) env', None),
+        ("xargs -a<(printf '%s\\n' ~/mywrap) env", None),
+        ('P=~/mywrap; xargs -n1 -a<(echo $P) env', None),
+        (f"xargs -a<(printf '%s\\n' {end}) env", None),
+        # 4. dynamic operands to wrappers / coproc / tar exec options
         ('P=~/mywrap; coproc "$P"', None),
         ('P=~/mywrap; systemd-run -- "$P"', None),
         ('P=~/mywrap; chroot / "$P"', None),
         ('P=~/mywrap; strace "$P"', None),
         ('P=~/mywrap; script -c "$P"', None),
-        # 5. arithmetic array subscripts beyond +/-
+        ("tar -I ~/mywrap -cf /dev/null /dev/null", None),
+        ("tar --use-compress-program ~/mywrap -cf /dev/null /dev/null", None),
+        ("tar --checkpoint=1 --checkpoint-action=exec=~/mywrap -cf /dev/null /dev/null", None),
+        ("tar --to-command=~/mywrap -xf arch.tar", None),
+        # 5. arithmetic array subscripts beyond +/-, including unevaluable ones
         ('k=2; A[k*2]=~/my; "${A[k*2]}wrap"', None),
         ('k=2; A[k/2]=~/my; "${A[k/2]}wrap"', None),
         ('k=2; A[k%3]=~/my; "${A[k%3]}wrap"', None),
         ('k=2; A[k<<1]=~/my; "${A[k<<1]}wrap"', None),
         ('k=2; A[(k+1)]=~/my; "${A[(k+1)]}wrap"', None),
         ('k=3; A[k++]=~/my; "${A[3]}wrap"', None),
+        ('k=2; A[2]=~/my; "${A[$k]}wrap"', None),
+        ('k=2; A[2]=~/my; "${A[${k}]}wrap"', None),
+        ('A["2"]=~/my; "${A[2]}wrap"', None),
+        ('k=2; A["k"]=~/my; "${A[2]}wrap"', None),
+        ('k=2; A[k**1]=~/my; "${A[2]}wrap"', None),
+        ('k=2; A[k>1?2:0]=~/my; "${A[2]}wrap"', None),
+        ('k=2; A[k=2]=~/my; "${A[2]}wrap"', None),
+        ('k=2; A[2#10]=~/my; "${A[2]}wrap"', None),
+        ('k=2; A[2]=~/my; "${A[k**1]}wrap"', None),
         # 6. bare `in` word must not corrupt following statement spans
         ('echo in\n(P=~/my; "${P}wrap")', None),
         # 7. `&>` redirection keeps `cd` in the current shell

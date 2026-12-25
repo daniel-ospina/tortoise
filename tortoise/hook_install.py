@@ -9550,6 +9550,9 @@ _ARRAY_REF_RE = re.compile(
     rf"\$\{{([A-Za-z_][A-Za-z0-9_]*)(?:\[([*@]|{_ARITH_SUBSCRIPT_EXPR})\])?(?::(-?[0-9]+)(?::([0-9]+))?)?\}}"
     r"|\$([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_])",
 )
+#: Sentinel key for an array element whose subscript cannot be evaluated
+#: statically. Reads include its value so an undecidable index fails closed.
+_ARRAY_UNKNOWN_INDEX = -(1 << 60)
 
 _ARITH_TOKEN_RE = re.compile(
     r"\s*(?:(0[xX][0-9a-fA-F]+|\d+)|([A-Za-z_][A-Za-z0-9_]*)"
@@ -9866,16 +9869,33 @@ def _subst_array_refs(
                         out.append(_fmt_one(ifs_sep.join(sliced)))
                     elif sub is not None:
                         k_opt = _eval_array_subscript(sub, scalars)
-                        if k_opt is None or not elems:
-                            val = ""
+                        real_keys = [k for k in elems if k != _ARRAY_UNKNOWN_INDEX]
+                        unknown_vals = [
+                            v for k, v in elems.items()
+                            if k == _ARRAY_UNKNOWN_INDEX and v
+                        ]
+                        if k_opt is None:
+                            # Undecidable subscript: fail closed by emitting every
+                            # candidate value the array holds.
+                            val = " ".join(v for v in elems.values() if v)
+                        elif not real_keys:
+                            val = " ".join(unknown_vals) if unknown_vals else ""
                         elif k_opt < 0:
-                            eff_k = max(elems) + 1 + k_opt
+                            eff_k = max(real_keys) + 1 + k_opt
                             val = elems.get(eff_k, "")
                         else:
                             val = elems.get(k_opt, "")
+                        if unknown_vals and k_opt is not None and real_keys:
+                            _extra = " ".join(unknown_vals)
+                            val = f"{val} {_extra}" if val else _extra
                         out.append(_fmt_one(_slice_str(val, sl_start, sl_len)))
                     else:
                         val = elems.get(0, "")
+                        if not val:
+                            val = " ".join(
+                                v for k, v in elems.items()
+                                if k == _ARRAY_UNKNOWN_INDEX and v
+                            )
                         out.append(_fmt_one(_slice_str(val, sl_start, sl_len)))
                     i = m.end()
                     continue
@@ -10163,16 +10183,27 @@ def _expand_arrays_scoped(
                     assert isinstance(payload, tuple)
                     raw_idx, raw_rhs = payload
                     idx_k = _eval_array_subscript(raw_idx, cur_scalars)
-                    if idx_k is not None:
-                        elem_val = _eval_local_assign_rhs(raw_rhs, cur_scalars, base_env=env_base)
-                        arr = dict(cur_arrays.get(ename, {}))
-                        if idx_k < 0:
-                            if arr:
-                                target_k = max(arr) + 1 + idx_k
-                                if target_k >= 0:
-                                    arr[target_k] = (arr.get(target_k, "") + elem_val) if is_append else elem_val
-                        elif idx_k in arr or len(arr) < 256:
-                            arr[idx_k] = (arr.get(idx_k, "") + elem_val) if is_append else elem_val
+                    elem_val = _eval_local_assign_rhs(raw_rhs, cur_scalars, base_env=env_base)
+                    arr = dict(cur_arrays.get(ename, {}))
+                    if idx_k is None:
+                        # Undecidable subscript: fail closed by storing under the
+                        # unknown-index bucket so references still see a candidate.
+                        arr[_ARRAY_UNKNOWN_INDEX] = (
+                            (arr.get(_ARRAY_UNKNOWN_INDEX, "") + elem_val)
+                            if is_append else elem_val
+                        )
+                        cur_arrays[ename] = arr
+                        saw_change = True
+                    elif idx_k < 0:
+                        real_keys = [k for k in arr if k != _ARRAY_UNKNOWN_INDEX]
+                        if real_keys:
+                            target_k = max(real_keys) + 1 + idx_k
+                            if target_k >= 0:
+                                arr[target_k] = (arr.get(target_k, "") + elem_val) if is_append else elem_val
+                        cur_arrays[ename] = arr
+                        saw_change = True
+                    elif idx_k in arr or len(arr) < 256:
+                        arr[idx_k] = (arr.get(idx_k, "") + elem_val) if is_append else elem_val
                         cur_arrays[ename] = arr
                         saw_change = True
                 elif ekind == "arr_read":
@@ -10941,7 +10972,7 @@ _SAFE_ARG_EXES = (
         # Filesystem / data utilities that never execute an operand.
         "cksum", "od", "xxd", "hexdump", "nl", "expand",
         "unexpand", "fold", "fmt", "paste", "join", "shuf",
-        "gzip", "gunzip", "zcat", "bzip2", "xz", "tar",
+        "gzip", "gunzip", "zcat", "bzip2", "xz",
         "mktemp", "umask", "ulimit", "type", "hash", "which",
     }
 )
@@ -10972,7 +11003,12 @@ def _iter_unmodelled_wrapper_operands(text: str) -> Iterable[str]:
                 continue
             yield _sw
             if _sw.startswith("-") and "=" in _sw:
-                yield _sw.split("=", 1)[1]
+                _val = _sw.split("=", 1)[1]
+                yield _val
+                # Nested `opt=prefix=value` (e.g. tar --checkpoint-action=exec=CMD).
+                for _part in _val.split("="):
+                    if _part and _part != _val:
+                        yield _part
 
 
 def _has_cwd_shifted_script_or_symlink_exec(
@@ -13151,6 +13187,18 @@ def _command_has_dynamic_execution(
                             return True
                         xj += 2
                         continue
+                    if xopt.startswith("-a") and len(xopt) > 2 and not xopt.startswith("--"):
+                        _a_operand = xopt[2:]
+                        if (
+                            any(m in _a_operand for m in ("$", "`", "<(", ">("))
+                            and _xargs_segment_can_execute(
+                                seg, x_pos, _SHELL_BIN_NAMES | {".", "source", "eval"},
+                                _depth=_depth + 1,
+                            )
+                        ):
+                            return True
+                        xj += 1
+                        continue
                     if xopt.startswith("--arg-file=") and any(
                         m in xopt.split("=", 1)[1] for m in ("$", "`", "<(", ">(")
                     ):
@@ -14023,6 +14071,33 @@ def _has_dynamic_shell_script_ref(
                     if _op_af in ("<", "<>", "<<<", "<<", "<<-"):
                         _direct_feeds.append(_tgt_af)
                 _direct_feeds.extend(_pipe_words)
+                _axj = _xargs_pos_af + 1
+                while _axj < len(_seg_af):
+                    _axopt = _seg_af[_axj]
+                    if _axopt == "--":
+                        break
+                    _axarg = ""
+                    if _axopt in ("-a", "--arg-file") and _axj + 1 < len(_seg_af):
+                        _axarg = _seg_af[_axj + 1]
+                        _axj += 2
+                    elif _axopt.startswith("--arg-file="):
+                        _axarg = _axopt.split("=", 1)[1]
+                        _axj += 1
+                    elif _axopt.startswith("-a") and len(_axopt) > 2 and not _axopt.startswith("--"):
+                        _axarg = _axopt[2:]
+                        _axj += 1
+                    elif _axopt in _XARGS_ONE_OPTS and _axj + 1 < len(_seg_af):
+                        _axj += 2
+                        continue
+                    elif _axopt.startswith("-") and _axopt != "-":
+                        _axj += 1
+                        continue
+                    else:
+                        break
+                    if _axarg:
+                        _direct_feeds.append(_axarg)
+                        if _axarg.startswith(("<(", ">(")) and _axarg.endswith(")"):
+                            _direct_feeds.append(_axarg[2:-1])
             _idx_af = _advance_shell_exec_index(_seg_af, 0)
             if _idx_af >= len(_seg_af):
                 if _sep_af == "|":
