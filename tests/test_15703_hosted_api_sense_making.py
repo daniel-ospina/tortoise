@@ -2597,6 +2597,196 @@ def test_mitigate_and_candidates_reject_neutral_carriers(sense_making_client):
         sdk_chk.close()
 
 
+def test_mitigate_r9_neutral_predicates_legacy_dir_nonstring_and_padded_dir(sense_making_client):
+    """#17362 R9: close neutral predicates, legacy bidirectional, non-string dir, and padded '-' parity."""
+    client, org_state, seed_sdk = sense_making_client
+    org_state["org"] = _base_org(membership_role="owner")
+
+    sdk = seed_sdk()
+    try:
+        from tortoise import decide_wiring, live
+
+        a = sdk.create_entity("object", "R9 Alpha", objectKind="dev:service")["node"]["id"]
+        b = sdk.create_entity("object", "R9 Beta", objectKind="dev:service")["node"]["id"]
+        c = sdk.create_entity("object", "R9 Gamma", objectKind="dev:service")["node"]["id"]
+        d = sdk.create_entity("object", "R9 Delta", objectKind="dev:service")["node"]["id"]
+        e = sdk.create_entity("object", "R9 Epsilon", objectKind="dev:service")["node"]["id"]
+        f = sdk.create_entity("object", "R9 Zeta", objectKind="dev:service")["node"]["id"]
+        h = sdk.create_entity("object", "R9 Eta", objectKind="dev:service")["node"]["id"]
+        i = sdk.create_entity("object", "R9 Theta", objectKind="dev:service")["node"]["id"]
+
+        # R9-F1: explicit single-target and multi-target operators labelled 'related' with direction='->'
+        op_rel_st = sdk._create_operator("coherence", c, [d], label="related", direction="->")["id"]
+        op_rel_mt = sdk._create_operator("coherence", c, [d, e], label="related", direction="->")["id"]
+        # R9-F1: single-pair 'transacts' operator with direction='->' (for omitted-label resolution)
+        op_tx_st = sdk._create_operator("coherence", d, [e], label="transacts", direction="->")["id"]
+        g = sdk._get_proj().g
+        # R9-F2: multi-target coherence operator with stored legacy 'bidirectional'
+        op_bidi_mt = sdk._create_operator(
+            "coherence", e, [f, h], direction="bidirectional"
+        )["id"]
+        g.query(
+            "MATCH (op:Point {id:$oid}) SET op.direction = 'bidirectional'",
+            params={"oid": op_bidi_mt},
+        )
+        # R9-F3: decomposesInto coherence operator with raw-written non-string direction ['-']
+        op_list_dir = sdk._create_operator(
+            "coherence", f, [h], label="decomposesInto", direction="<-"
+        )["id"]
+        g.query(
+            "MATCH (op:Point {id:$oid}) SET op.direction = ['-']",
+            params={"oid": op_list_dir},
+        )
+        # R9-F4: whitespace-padded ' - ' on both single-target and multi-target coherence operators
+        op_pad_st = sdk._create_operator("coherence", h, [i], direction="->")["id"]
+        op_pad_mt = sdk._create_operator("coherence", h, [i, a], direction="->")["id"]
+        g.query(
+            "MATCH (op:Point) WHERE op.id IN [$s, $m] SET op.direction = ' - '",
+            params={"s": op_pad_st, "m": op_pad_mt},
+        )
+    finally:
+        sdk.close()
+
+    # R9-F1: fresh pair with neutral predicates across mechanisms -> 422, zero operators created
+    for mech, lbl in (("coherence", "transacts"), ("IMPL", "transacts"), ("coherence", "funds")):
+        resp = client.post(
+            "/v1/relations/mitigate",
+            json={
+                "source_id": a,
+                "target_id": b,
+                "mechanism": mech,
+                "label": lbl,
+                "reason": "Neutral declared predicate",
+                "charge": "decrease",
+                "magnitude": "moderate",
+            },
+        )
+        assert resp.status_code == 422, (mech, lbl, resp.text)
+        assert "neutral" in resp.text.lower()
+
+    # R9-F1: explicit single-target and multi-target 'related' (direction='->') -> 422 on mitigate & candidates
+    for opid in (op_rel_st, op_rel_mt):
+        r_m = client.post(
+            "/v1/relations/mitigate",
+            json={
+                "source_id": c,
+                "target_id": d,
+                "operator_id": opid,
+                "mechanism": "coherence",
+                "reason": "Explicit related carrier",
+                "charge": "decrease",
+                "magnitude": "moderate",
+            },
+        )
+        assert r_m.status_code == 422, (opid, r_m.text)
+        assert "neutral predicate" in r_m.text.lower()
+        r_c = client.post(
+            "/v1/relations/candidates",
+            json={"from_id": c, "to_id": d, "target_operator_id": opid},
+        )
+        assert r_c.status_code == 422, (opid, r_c.text)
+        assert "neutral predicate" in r_c.text.lower()
+
+    # R9-F1: omitted-label mitigation against single-pair 'transacts' operator -> 422
+    r_tx_omit = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": d,
+            "target_id": e,
+            "mechanism": "coherence",
+            "reason": "Omitted label on transacts",
+            "charge": "decrease",
+            "magnitude": "moderate",
+        },
+    )
+    assert r_tx_omit.status_code == 422, r_tx_omit.text
+    assert "neutral" in r_tx_omit.text.lower()
+
+    # R9-F2: legacy 'bidirectional' multi-target coherence preserves (True, True) as '<->'
+    r_bidi = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": e,
+            "target_id": f,
+            "operator_id": op_bidi_mt,
+            "mechanism": "coherence",
+            "reason": "Preserve reverse propagation",
+            "charge": "decrease",
+            "magnitude": "moderate",
+        },
+    )
+    assert r_bidi.status_code == 200, r_bidi.text
+    new_bidi_id = r_bidi.json()["operator_id"]
+    assert new_bidi_id != op_bidi_mt
+    assert r_bidi.json()["operator_created"] is True
+
+    # R9-F3: non-string stored direction ['-'] does not HTTP 500
+    r_list = client.post(
+        "/v1/relations/mitigate",
+        json={
+            "source_id": f,
+            "target_id": h,
+            "mechanism": "coherence",
+            "label": "decomposesInto",
+            "reason": "Non-string direction resilience",
+            "charge": "decrease",
+            "magnitude": "moderate",
+        },
+    )
+    assert r_list.status_code == 200, r_list.text
+    assert r_list.json()["operator_id"] == op_list_dir
+    assert r_list.json()["operator_created"] is False
+    dict_note = decide_wiring.direction_note({"id": "x", "direction": {"a": 1}}, "->")
+    assert isinstance(dict_note, str) and "keeps its stored direction" in dict_note
+
+    # R9-F4: whitespace-padded ' - ' is consistently admitted (matching live.direction_flows(' - ') == (True, True))
+    for opid in (op_pad_st, op_pad_mt):
+        r_cp = client.post(
+            "/v1/relations/candidates",
+            json={"from_id": h, "to_id": i, "target_operator_id": opid},
+        )
+        assert r_cp.status_code == 200, (opid, r_cp.text)
+        r_mp = client.post(
+            "/v1/relations/mitigate",
+            json={
+                "source_id": h,
+                "target_id": i,
+                "operator_id": opid,
+                "mechanism": "coherence",
+                "reason": "Consistent padded direction handling",
+                "charge": "decrease",
+                "magnitude": "moderate",
+            },
+        )
+        assert r_mp.status_code == 200, (opid, r_mp.text)
+
+    sdk_chk = seed_sdk()
+    try:
+        proj = sdk_chk._get_proj()
+        g = proj.g
+        for mech in ("coherence", "IMPL"):
+            assert decide_wiring.find_operators(proj, mech, a, b, None, any_label=True) == []
+        for untouched in (op_rel_st, op_rel_mt, op_tx_st, op_bidi_mt):
+            mits = g.ro_query(
+                "MATCH (op:Point {id:$oid})-[:mitigated_by]->(m) RETURN count(m)",
+                params={"oid": untouched},
+            ).result_set
+            assert mits == [[0]], (untouched, mits)
+        cd_singles = decide_wiring.single_pair(
+            decide_wiring.find_operators(proj, "coherence", c, d, None, any_label=True)
+        )
+        assert [row["id"] for row in cd_singles] == [op_rel_st], cd_singles
+        new_bidi_dir = g.ro_query(
+            "MATCH (op:Point {id:$oid}) RETURN op.direction",
+            params={"oid": new_bidi_id},
+        ).result_set[0][0]
+        assert new_bidi_dir == "<->", new_bidi_dir
+        assert live.direction_flows(new_bidi_dir) == (True, True)
+    finally:
+        sdk_chk.close()
+
+
+
 
 
 

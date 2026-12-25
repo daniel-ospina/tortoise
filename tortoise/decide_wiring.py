@@ -551,16 +551,18 @@ def direction_note(row: dict, requested: str | None) -> str | None:
     """
     if requested is None:
         return None
-    from tortoise.live import direction_spellings
+    from tortoise.live import canonical_direction, direction_spellings
 
-    if not row.get("direction"):
+    stored = row.get("direction")
+    if not stored:
         return (f"elected operator {row['id']} records NO direction — the "
                 f"requested {requested!r} is NOT applied in place (a second "
                 "operator would duplicate the bridge, #6671)")
-    if row["direction"] in direction_spellings(requested):
+    stored_canon = canonical_direction(stored)
+    if stored_canon is not None and stored_canon in direction_spellings(requested):
         return None
     return (f"elected operator {row['id']} keeps its stored direction "
-            f"{row['direction']!r} — the requested {requested!r} is NOT applied "
+            f"{stored!r} — the requested {requested!r} is NOT applied "
             "in place (a second operator would duplicate the bridge, #6671)")
 
 

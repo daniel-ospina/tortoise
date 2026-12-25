@@ -14,14 +14,20 @@ from typing import Any
 from . import llm_choice, s2_decision_seam
 from .decision_lifecycle import names_a_decision
 from .live import _terminal_excluded, direction_flows
-from .pack_registry import CORE_ALIASED_KINDS, bare_edge_refusal
+from .pack_registry import CORE_ALIASED_KINDS, SEMANTICS_DIRECTIONS, bare_edge_refusal
 from .relation_guards import (
     PLAN_AMBIGUOUS,
+    canonical_predicate,
     declared_write_plan,
     orient_declared_pair,
     relation_pair_verdict,
 )
-from .relation_write import RELATION_DIRECT, RELATION_STRUCTURAL, _direction_for
+from .relation_write import (
+    RELATION_DIRECT,
+    RELATION_STRUCTURAL,
+    _declared_direction_for,
+    _direction_for,
+)
 from .sense_making import (
     ReadVisibilityPolicy,
     SenseMakingNotFoundError,
@@ -365,7 +371,7 @@ def _edge_mitigation_candidates(
         "WHERE coalesce(op.is_operator, false) = true "
         "OPTIONAL MATCH (src)-[:INPUT {idx:0}]->(op)-[r]->(dst) "
         "WHERE r.idx >= 1 "
-        "RETURN op.id, op.op_type, op.direction, coalesce(src.id, src.eventId, src.url) AS sid, labels(src), properties(src), "
+        "RETURN op.id, op.op_type, op.direction, coalesce(op.label, ''), coalesce(src.id, src.eventId, src.url) AS sid, labels(src), properties(src), "
         "       coalesce(dst.id, dst.eventId, dst.url) AS did, labels(dst), properties(dst)",
         params={"opid": target_operator_id},
     ).result_set
@@ -373,36 +379,46 @@ def _edge_mitigation_candidates(
         raise SenseMakingNotFoundError(f"Operator not found: {target_operator_id!r}")
 
     for row in op_rows:
-        if row and len(row) > 3 and row[3] and not _admit_node(visibility, row[3]):
-            raise SenseMakingNotFoundError(f"Endpoint not accessible: {row[3]!r}")
-        if row and len(row) > 6 and row[6] and not _admit_node(visibility, row[6]):
-            raise SenseMakingNotFoundError(f"Endpoint not accessible: {row[6]!r}")
-    connected_rows = [r for r in op_rows if r and r[3] and r[6]]
+        if row and len(row) > 4 and row[4] and not _admit_node(visibility, row[4]):
+            raise SenseMakingNotFoundError(f"Endpoint not accessible: {row[4]!r}")
+        if row and len(row) > 7 and row[7] and not _admit_node(visibility, row[7]):
+            raise SenseMakingNotFoundError(f"Endpoint not accessible: {row[7]!r}")
+    connected_rows = [r for r in op_rows if r and r[4] and r[7]]
     if resolved_from and resolved_to:
-        matching = [r for r in connected_rows if r[3] == resolved_from and r[6] == resolved_to]
+        matching = [r for r in connected_rows if r[4] == resolved_from and r[7] == resolved_to]
         if not matching:
             raise ValueError(
                 f"Operator {target_operator_id!r} does not link source {resolved_from!r} to target {resolved_to!r}."
             )
     elif resolved_from:
-        matching = [r for r in connected_rows if r[3] == resolved_from]
+        matching = [r for r in connected_rows if r[4] == resolved_from]
         if not matching:
             raise ValueError(
                 f"Operator {target_operator_id!r} does not link source {resolved_from!r}."
             )
     elif resolved_to:
-        matching = [r for r in connected_rows if r[6] == resolved_to]
+        matching = [r for r in connected_rows if r[7] == resolved_to]
         if not matching:
             raise ValueError(
                 f"Operator {target_operator_id!r} does not link target {resolved_to!r}."
             )
     else:
         matching = op_rows
-    _opid, op_type, op_dir, sid, slbls, sprops, did, dlbls, dprops = matching[0]
+    _opid, op_type, op_dir, op_label, sid, slbls, sprops, did, dlbls, dprops = matching[0]
     if not any(direction_flows(op_dir)):
         raise ValueError(
             f"Operator {target_operator_id!r} has neutral direction '-' and does not propagate confidence; it cannot be mitigated."
         )
+    op_label_text = str(op_label or "")
+    op_label_canon = canonical_predicate(op_label_text) or op_label_text
+    if op_label_canon:
+        op_decl_dir = _declared_direction_for(op_label_canon) or SEMANTICS_DIRECTIONS.get(
+            op_label_canon
+        )
+        if op_decl_dir is not None and not any(direction_flows(op_decl_dir)):
+            raise ValueError(
+                f"Operator {target_operator_id!r} carries neutral predicate {op_label_text!r} and cannot be mitigated."
+            )
 
     x_title = (
         _project_node(dict(sprops or {}), list(slbls or []), registry=registry)["title"]

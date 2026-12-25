@@ -23,7 +23,8 @@ export function isEpistemicEdge(edge) {
 }
 
 const NON_MITIGABLE_PREDICATES = new Set([
-  'related', 'ownedBy', 'managedBy', 'authoredBy', 'participatesIn', 'realises', 'transacts',
+  'related', 'ownedBy', 'managedBy', 'authoredBy', 'participatesIn', 'realises',
+  'transacts', 'marks', 'funds', 'protects',
 ])
 
 // `/v1/relations/mitigate` accepts mechanism Literal["IMPL", "NAND", "coherence"]
@@ -33,7 +34,7 @@ const NON_MITIGABLE_PREDICATES = new Set([
 // (`direction === '-'`) edges (which EP skips across all mechanisms);
 // IMPL/NAND/absent-mechanism edges still require `isEpistemicEdge(edge)`.
 export function isMitigableEdge(edge) {
-  if (edge?.isRelated || String(edge?.direction ?? '').trim() === '-') return false
+  if (edge?.isRelated || edge?.direction === '-') return false
   if (edge?.predicate && NON_MITIGABLE_PREDICATES.has(edge.predicate)) return false
   const mechanism = edge?.mechanism
   if (mechanism === 'coherence') return true

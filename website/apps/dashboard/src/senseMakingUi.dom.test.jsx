@@ -9,6 +9,7 @@ import {
   ConnectComposer,
   HistoryDrawer,
   SpatialEdges,
+  isMitigableEdge,
   DecisionRankingCard,
   GoalCascadeCard,
   EntitySummaryCard,
@@ -485,6 +486,7 @@ describe('SpatialEdges', () => {
           { id: 'e-rel', from_id: 'a', to_id: 'g', mechanism: 'related', predicate: 'related', display_label: 'Related', mitigations: [] },
           { id: 'e-neutral-coh', operator_id: 'op-neut-coh', from_id: 'a', to_id: 'j', predicate: 'coherence', mechanism: 'coherence', direction: '-', display_label: 'Neutral coherence', mitigations: [] },
           { id: 'e-neutral-impl', operator_id: 'op-neut-impl', from_id: 'a', to_id: 'k', mechanism: 'IMPL', direction: '-', display_label: 'Neutral IMPL', mitigations: [] },
+          { id: 'e-funds-coh', operator_id: 'op-funds-coh', from_id: 'a', to_id: 'l', predicate: 'funds', mechanism: 'coherence', direction: '->', display_label: 'Funds coherence', mitigations: [] },
         ]}
         positions={{
           a: { x: 10, y: 10 },
@@ -498,6 +500,7 @@ describe('SpatialEdges', () => {
           i: { x: 200, y: 360 },
           j: { x: 200, y: 410 },
           k: { x: 200, y: 460 },
+          l: { x: 200, y: 510 },
         }}
         canWrite={true}
         onMitigateEdge={onMitigateEdge}
@@ -511,6 +514,10 @@ describe('SpatialEdges', () => {
     expect(screen.getByText('Related coherence')).toBeTruthy()
     expect(screen.getByText('Neutral coherence')).toBeTruthy()
     expect(screen.getByText('Neutral IMPL')).toBeTruthy()
+    expect(screen.getByText('Funds coherence')).toBeTruthy()
+    expect(isMitigableEdge({ mechanism: 'coherence', direction: ' - ' })).toBe(true)
+    expect(isMitigableEdge({ mechanism: 'coherence', direction: '-' })).toBe(false)
+    expect(isMitigableEdge({ mechanism: 'coherence', predicate: 'transacts', direction: '->' })).toBe(false)
     const buttons = screen.getAllByRole('button', { name: /Adjust relevance/i })
     expect(buttons).toHaveLength(4)
     fireEvent.click(buttons[0])

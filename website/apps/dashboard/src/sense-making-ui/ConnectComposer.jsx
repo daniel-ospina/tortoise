@@ -272,7 +272,7 @@ export function ConnectComposer({
     if (!selectedCand || !mitigationReason.trim() || typeof onMitigate !== 'function') return
     const mechanism = targetEdge?.mechanism
     if (
-      String(targetEdge?.direction ?? '').trim() === '-'
+      targetEdge?.direction === '-'
       || (mechanism != null && mechanism !== 'IMPL' && mechanism !== 'NAND' && mechanism !== 'coherence')
     ) {
       setErrorMsg('This relationship does not support a relevance adjustment.')

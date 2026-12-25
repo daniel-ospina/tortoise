@@ -2755,6 +2755,15 @@ async def post_relations_mitigate(
                 return "serves"
             return canonical_predicate(text) or text
 
+        from .pack_registry import SEMANTICS_DIRECTIONS, SEMANTICS_MECHANISMS
+
+        def _is_neutral_declared_label(raw: Any) -> bool:
+            canon = _canonical_mitigate_label(raw)
+            if not canon:
+                return False
+            decl_dir = _declared_direction_for(canon) or SEMANTICS_DIRECTIONS.get(canon)
+            return decl_dir is not None and not any(live.direction_flows(decl_dir))
+
         # 1. Inspect existing direct edge only when the caller is NOT binding to
         #    an explicit `operator_id`, so explicit IDs never neutralize an
         #    unrelated direct edge. `coherence` has no bare edge type.
@@ -2833,6 +2842,10 @@ async def post_relations_mitigate(
                 raise ValueError(
                     f"Operator {req_op_id!r} has neutral direction '-' and does not propagate confidence; it cannot be mitigated."
                 )
+            if _is_neutral_declared_label(stored_label) or _is_neutral_declared_label(op_label):
+                raise ValueError(
+                    f"Operator {req_op_id!r} carries neutral predicate {stored_label or op_label!r} and cannot be mitigated."
+                )
             target_count_rows = g.ro_query(
                 "MATCH (op:Point {id:$oid})-[ro]->() WHERE ro.idx > 0 RETURN count(ro)",
                 params={"oid": req_op_id},
@@ -2850,9 +2863,7 @@ async def post_relations_mitigate(
                 # fallthrough never hijacks a labelled single-pair sibling.
                 if op_label is None:
                     op_label = _canonical_mitigate_label(stored_label)
-                stored_dir_fallback = (
-                    stored_dir.strip() if isinstance(stored_dir, str) and stored_dir.strip() else None
-                )
+                stored_dir_fallback = live.canonical_direction(stored_dir)
         if not explicit_bind:
             if req.operator_id is None and req.label is None:
                 all_matches = decide_wiring.find_operators(
@@ -2872,14 +2883,17 @@ async def post_relations_mitigate(
                         "pass operator_id or label to disambiguate."
                     )
 
+            if _is_neutral_declared_label(op_label):
+                raise ValueError(
+                    f"Relationship {op_label!r} has neutral direction '-' and does not propagate confidence; it cannot be mitigated."
+                )
+
             # Never pass `sdk._canonical_direction("coherence", None)` in `create_kwargs`
             # unconditionally: only supply canonical direction/semantics when `op_label`
             # declares them so existing `->` / `<-` coherence operators stay intact with
             # no spurious direction warning.
             if req.mechanism == "coherence":
                 if op_label:
-                    from .pack_registry import SEMANTICS_DIRECTIONS, SEMANTICS_MECHANISMS
-
                     coh_sem = op_label if SEMANTICS_MECHANISMS.get(op_label) == "coherence" else None
                     coh_dir = _declared_direction_for(op_label) or (
                         SEMANTICS_DIRECTIONS.get(coh_sem) if coh_sem else None
@@ -2901,9 +2915,12 @@ async def post_relations_mitigate(
                         {"direction": stored_dir_fallback} if stored_dir_fallback else {}
                     )
             else:
+                raw_orig_dir = (
+                    active_direct_rows[0][0] if should_neutralize_direct else stored_dir_fallback
+                )
                 orig_dir = sdk._canonical_direction(
                     req.mechanism,
-                    active_direct_rows[0][0] if should_neutralize_direct else stored_dir_fallback,
+                    live.canonical_direction(raw_orig_dir),
                 )
                 create_kwargs = {"direction": orig_dir}
 
@@ -2934,19 +2951,20 @@ async def post_relations_mitigate(
         if reused and not _admit_node(visibility, op_id):
             raise SenseMakingNotFoundError("Operator not accessible")
         if not explicit_bind:
-            resolved_dir_rows = g.ro_query(
-                "MATCH (op:Point {id:$oid}) RETURN op.direction LIMIT 1",
+            resolved_rows = g.ro_query(
+                "MATCH (op:Point {id:$oid}) RETURN op.direction, coalesce(op.label, '') LIMIT 1",
                 params={"oid": op_id},
             ).result_set
-            resolved_dir = resolved_dir_rows[0][0] if resolved_dir_rows else None
-            if not any(live.direction_flows(resolved_dir)):
+            resolved_dir = resolved_rows[0][0] if resolved_rows else None
+            resolved_label = resolved_rows[0][1] if resolved_rows else ""
+            if not any(live.direction_flows(resolved_dir)) or _is_neutral_declared_label(resolved_label):
                 if not reused:
                     try:
                         sdk.delete_knowledge(op_id)
                     except Exception:
                         logger.warning("failed to roll back newly minted neutral operator %s", op_id)
                 raise ValueError(
-                    f"Operator {op_id!r} has neutral direction '-' and does not propagate confidence; it cannot be mitigated."
+                    f"Operator {op_id!r} has neutral direction '-' or neutral predicate {resolved_label!r} and cannot be mitigated."
                 )
         mit_kw: dict[str, Any] = {}
         if req.charge is not None:
