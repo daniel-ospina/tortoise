@@ -11423,3 +11423,165 @@ class TestRound5ArchitecturalGuards:
         assert _has_negative_nothing(["where", "nothing", "changes"]) is False
         assert _has_negative_nothing(["nothing", "changes"]) is False
         assert _has_object_anaphor(["if", "anything", "changes"]) is False
+
+    # ── Round 24 (irregular past predicates, exclusive nothing, unified free tails, plural/ago guards) ──
+
+    def test_round24_irregular_predicates_exclusive_nothing_modified_free_and_plural_nouns(self) -> None:
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import containment_proposal_grounding
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        basic_sso_ents = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "SSO", "kind": "product-strategy:feature"},
+        ]
+        banks_ents = [
+            *basic_sso_ents,
+            {"name": "Banks", "kind": "product-strategy:customerSegment"},
+        ]
+        banks_tags = (["SSO", "Banks"], ["Basic", "Banks"], [])
+        sec_intro = "Basic includes a Security Key."
+        sec_ents = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "Security Key", "kind": "product-strategy:feature"},
+        ]
+        sec_tags = ([], ["Basic"], ["Security Key"])
+
+        def _assert_vetoed(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            container: str = "Basic",
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": [container, part]}]
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (follow, out_src["decisions"])
+            if len(ents) > 2:
+                assert [p for p in self._choice_prompts(m_src.prompts) if f"Element (potential part): {part}" in p] == [], follow
+
+            for tags in tag_sets:
+                m_it = self._rec_model()
+                b_it = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (follow, tags, out_it["decisions"])
+                if len(ents) > 2:
+                    assert [p for p in self._choice_prompts(m_it.prompts) if f"Element (potential part): {part}" in p] == [], (follow, tags)
+                assert containment_proposal_grounding(
+                    b_it, src=container, dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is False, (follow, tags)
+                _gb, receipt = _ground_model_containment_proposals(
+                    {**b_it, "relations": [{"src": container, "dst": part, "predicate": "hasPart"}]},
+                )
+                assert receipt.get("containment_kept", 0) == 0, (follow, tags, receipt)
+                assert receipt.get("containment_refused", 0) >= 1, (follow, tags, receipt)
+
+        def _assert_kept(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": ["Basic", part]}]
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+            )
+            assert _edges(out_src) == {("Basic", part)}, (follow, out_src["decisions"])
+            for tags in tag_sets:
+                b_kp = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                assert containment_proposal_grounding(
+                    b_kp, src="Basic", dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is True, (follow, tags)
+                assert _edges(dispatch_connections(b_kp)) == {("Basic", part)}, (follow, tags)
+                _gb, k_rec = _ground_model_containment_proposals(
+                    {**b_kp, "relations": [{"src": "Basic", "dst": part, "predicate": "hasPart"}]},
+                )
+                assert k_rec.get("containment_kept", 0) == 1, (follow, tags, k_rec)
+
+        # 1. R23 P1 #1: irregular past-tense embedded predicates.
+        for follow in (
+            "Banks confirmed that Basic plan grew and excludes it.",
+            "Banks confirmed that Basic plan went live and excludes it.",
+            "Banks confirmed that Basic plan sold well and excludes it.",
+            "Banks confirmed that Basic grew and excludes it.",
+        ):
+            _assert_vetoed(banks_ents, intro, follow, banks_tags)
+
+        # 2. R23 P1 #2: exclusive "nothing other than" / "nothing beyond" denials.
+        for follow in (
+            "Basic includes nothing other than support.",
+            "Basic includes nothing beyond support.",
+            "Basic includes nothing other than payroll.",
+        ):
+            _assert_vetoed(sec_ents, sec_intro, follow, sec_tags, part="Security Key")
+
+        # 3. R23 P1 #3 + R23 mutation survivors: modified "free" tails, "away", "any".
+        for follow in (
+            "Basic does not include one completely free of charge.",
+            "Basic does not include one absolutely free of charge.",
+            "Basic does not include one entirely free.",
+            "Basic does not include one right away.",
+            "Basic does not include one any longer.",
+        ):
+            _assert_vetoed(sec_ents, sec_intro, follow, sec_tags, part="Security Key")
+        _assert_kept(
+            basic_sso_ents, intro,
+            "Basic is available and it does not have one completely free seat.",
+            (["Basic"], []),
+        )
+
+        # 4. R23 P2 #4: plural entity head nouns and "<unit> ago" temporal adjuncts.
+        for keep_follow in (
+            "Banks mention that Basic plans twice and it is not included.",
+            "Banks mention that Basic features twice and it is not included.",
+            "Banks mention that Basic plan weeks ago and it is not included.",
+            "Banks mention that Basic plan months ago and it is not included.",
+            "Banks mention that Basic plan days ago and it is not included.",
+        ):
+            _assert_kept(banks_ents, intro, keep_follow, banks_tags)
+
+        # 5. R23 P2 #5 + R23 mutation survivor: additive subject "Nothing else/more" and object "nothing more".
+        for benign_nothing in (
+            "Nothing else is included in Basic.",
+            "Nothing more is included in Basic.",
+            "Basic includes nothing more.",
+        ):
+            _assert_kept(sec_ents, sec_intro, benign_nothing, (["Basic"], []), part="Security Key")
+
+        assert containment_proposal_grounding(
+            {
+                "entities": basic_sso_ents,
+                "points": [
+                    {"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]},
+                    {
+                        "content": "Basic includes nothing else besides SSO.",
+                        "quote": "Basic includes nothing else besides SSO.",
+                        "about_entities": ["Basic", "SSO"],
+                    },
+                ],
+                "events": [], "operators": [], "relations": [],
+            },
+            src="Basic", dst="SSO", predicate="hasPart",
+            src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+        )["grounded"] is True

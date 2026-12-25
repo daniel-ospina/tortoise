@@ -2372,7 +2372,7 @@ _OBJ_ANAPHOR_ONE_NEXT: frozenset[str] = (
     (_ENDPOINT_COMPLEMENT_PREPS - {"of"}) | _OBJ_ANAPHOR_TAIL_WORDS
 )
 _NOTHING_ADDITIVE_MODS: frozenset[str] = frozenset({
-    "else", "more", "further", "beyond", "other",
+    "else", "more", "further",
 })
 _CLAUSE_INTRO_WORDS: frozenset[str] = frozenset({
     "when", "while", "if", "unless", "until", "because", "since",
@@ -2381,8 +2381,8 @@ _CLAUSE_INTRO_WORDS: frozenset[str] = frozenset({
 })
 
 
-def _nothing_is_benign_object(tok_seq: Sequence[str], ti: int) -> bool:
-    """True when object ``nothing`` is benign pricing, additive exclusion, or idiomatic ``nothing to do``."""
+def _nothing_is_benign(tok_seq: Sequence[str], ti: int) -> bool:
+    """True when ``nothing`` is benign pricing, additive (``nothing else/more/further``), or ``nothing to do``."""
     if ti > 0 and tok_seq[ti - 1] in _ENTITLEMENT_COST_VERBS:
         return True
     if ti + 1 < len(tok_seq) and tok_seq[ti + 1] in _NOTHING_ADDITIVE_MODS:
@@ -2395,6 +2395,8 @@ def _has_negative_nothing(tok_seq: Sequence[str]) -> bool:
     for ti, tok in enumerate(tok_seq):
         if tok != "nothing":
             continue
+        if _nothing_is_benign(tok_seq, ti):
+            continue
         if ti == 0 or tok_seq[ti - 1] in _CLAUSE_INTRO_WORDS:
             tail = tok_seq[ti + 1 :]
             if any(t in _FOLLOWUP_CONTEST_CUES for t in tail):
@@ -2406,8 +2408,6 @@ def _has_negative_nothing(tok_seq: Sequence[str]) -> bool:
                 for j in range(len(tail))
             ):
                 return True
-            continue
-        if _nothing_is_benign_object(tok_seq, ti):
             continue
         return True
     return False
@@ -2431,7 +2431,7 @@ def _has_object_anaphor(tok_seq: Sequence[str]) -> bool:
                 continue
             if prev in _ENTITLEMENT_COST_VERBS:
                 continue
-            if tok == "nothing" and _nothing_is_benign_object(tok_seq, ti):
+            if tok == "nothing" and _nothing_is_benign(tok_seq, ti):
                 continue
             return True
         if prev in _OBJ_ANAPHOR_NEG_PREV:
@@ -2439,18 +2439,19 @@ def _has_object_anaphor(tok_seq: Sequence[str]) -> bool:
         allowed_next = _OBJ_ANAPHOR_BARE_NEXT if tok in ("this", "that") else _OBJ_ANAPHOR_ONE_NEXT
         if ti + 1 == n:
             return True
-        nxt = tok_seq[ti + 1]
-        if nxt in allowed_next:
-            return True
-        if nxt == "free" and (ti + 2 == n or tok_seq[ti + 2] in _ENDPOINT_COMPLEMENT_PREPS):
-            return True
         k = ti + 1
         while k < n and (tok_seq[k].endswith("ly") or tok_seq[k] in _OBJ_ANAPHOR_MOD_PREF):
             k += 1
-        if k > ti + 1:
-            if k == n and tok_seq[k - 1].endswith("ly"):
+        if k == n:
+            if k > ti + 1 and tok_seq[k - 1].endswith("ly"):
                 return True
-            if k < n and tok_seq[k] in allowed_next:
+        else:
+            tail_tok = tok_seq[k]
+            if tail_tok in allowed_next:
+                return True
+            if tail_tok == "free" and (
+                k + 1 == n or tok_seq[k + 1] in _ENDPOINT_COMPLEMENT_PREPS
+            ):
                 return True
     return False
 
@@ -2722,8 +2723,27 @@ def _unowned_followup_clauses(
             "before", "after", "while", "since", "than", "as", "about", "like",
         })
     )
-    det_np_followers = (
+    entity_head_nouns = (
         _DELIVERY_CONTAINER_NOUNS
+        | _GENERIC_PART_NOUNS
+        | frozenset({
+            "plans", "tiers", "editions", "packages", "bundles",
+            "suites", "platforms", "lineups", "stacks", "cores",
+        })
+    )
+    irregular_past_verbs = frozenset({
+        "went", "grew", "sold", "ran", "came", "became", "kept", "held",
+        "left", "lost", "made", "met", "fell", "broke", "built", "sent",
+        "paid", "gave", "took", "saw", "knew", "told", "wrote", "spoke",
+        "chose", "rose", "began", "spent", "won", "led", "found", "brought",
+        "bought", "caught", "taught", "thought", "meant", "felt", "dealt",
+        "shrank", "sank", "drew", "drove", "flew", "threw", "stood", "sat",
+        "forgave", "forgot", "froze", "stole", "woke", "rode", "blew",
+        "shook", "wore", "tore", "fed", "hid", "slid", "hung", "dug",
+        "stuck", "struck", "swung",
+    })
+    det_np_followers = (
+        entity_head_nouns
         | _EMBEDDED_SUBJECT_AUX
         | _PASSIVE_AUX
         | _FOLLOWUP_NEGATIONS
@@ -2754,7 +2774,7 @@ def _unowned_followup_clauses(
                 np_s = s
                 pred_i = (
                     e + 1
-                    if e < len(toks) and toks[e] in _DELIVERY_CONTAINER_NOUNS
+                    if e < len(toks) and toks[e] in entity_head_nouns
                     else e
                 )
                 heads_pred = _has_pred_starter_after(toks, pred_i)
@@ -2858,7 +2878,7 @@ def _unowned_followup_clauses(
         for np_s, bare_s, ee in ep_np_spans:
             if np_s > 0 and toks[np_s - 1] in _ENDPOINT_COMPLEMENT_PREPS:
                 continue
-            pred_i = ee + 1 if ee < len(toks) and toks[ee] in _DELIVERY_CONTAINER_NOUNS else ee
+            pred_i = ee + 1 if ee < len(toks) and toks[ee] in entity_head_nouns else ee
             if pred_i >= len(toks):
                 continue
             if _has_pred_starter_after(toks, pred_i):
@@ -2878,8 +2898,11 @@ def _unowned_followup_clauses(
             w = toks[k]
             if w in comp_non_pred:
                 continue
+            if k + 1 < len(toks) and toks[k + 1] == "ago":
+                continue
             if (
-                (
+                w in irregular_past_verbs
+                or (
                     len(w) >= 3
                     and w.endswith("s")
                     and not w.endswith(("ss", "us", "is", "as", "ous"))
