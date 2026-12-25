@@ -2467,6 +2467,18 @@ def _scoped_followup_clauses(sc_clean: str) -> tuple[list[str], bool]:
     return _split_clauses(body or sc_clean), fronted_sub
 
 
+def _slice_from_token(cl: str, tok_idx: int) -> str:
+    """Return the original tail of *cl* starting at expanded token index *tok_idx*."""
+    s = str(cl or "")
+    pos = 0
+    for m in _TOKEN_RE.finditer(s.translate(_APOSTROPHES)):
+        expanded = _expand_contraction(m.group(0).casefold())
+        if pos <= tok_idx < pos + len(expanded):
+            return s[m.start():]
+        pos += len(expanded)
+    return " ".join(_raw_token_seq(cl)[tok_idx:])
+
+
 def _unowned_followup_clauses(
     sc: str,
     other_norms: Sequence[str],
@@ -2489,21 +2501,40 @@ def _unowned_followup_clauses(
             continue
         cl_norm = _norm_ws_fold(cl)
         cl_other_norms = [on for on in other_norms if _contains_anchor_precomputed(cl_norm, on)]
+        has_endpoint = bool(
+            endpoint_norms and any(_contains_anchor_precomputed(cl_norm, en) for en in endpoint_norms)
+        )
         is_fronted = ci == 0 and fronted_sub
         if cl_other_norms:
-            anaph_idxs = [i for i, t in enumerate(cl_toks) if t in _PART_REF_ANAPHORA]
+            if is_fronted and not has_endpoint:
+                continue
             other_subj_spans = [
                 (os, oe)
                 for on in cl_other_norms
                 for os, oe in _contiguous_entity_spans(cl_toks, on)
                 if all(t in _SUBJECT_LEAD_DETS for t in cl_toks[:os])
             ]
+            anaph_idxs = [
+                i for i, t in enumerate(cl_toks)
+                if t in _PART_REF_ANAPHORA and not any(i < oe for _os, oe in other_subj_spans)
+            ]
             if anaph_idxs:
-                first_anaph = anaph_idxs[0]
-                anaph_starts_embedded = (
-                    (first_anaph + 1 < len(cl_toks) and cl_toks[first_anaph + 1] in _EMBEDDED_SUBJECT_AUX)
-                    or cl_toks[first_anaph] in {"it's", "that's", "they're"}
+                embedded_anaph = next(
+                    (
+                        ai for ai in anaph_idxs
+                        if not (
+                            cl_toks[ai] == "that"
+                            and ai + 1 < len(cl_toks)
+                            and cl_toks[ai + 1] in _PART_REF_ANAPHORA
+                        )
+                        and (
+                            (ai + 1 < len(cl_toks) and cl_toks[ai + 1] in _EMBEDDED_SUBJECT_AUX)
+                            or cl_toks[ai] in {"it's", "that's", "they're"}
+                        )
+                    ),
+                    None,
                 )
+                first_anaph = embedded_anaph if embedded_anaph is not None else anaph_idxs[0]
                 endpoint_between = any(
                     oe <= es and ee <= first_anaph
                     for _os, oe in other_subj_spans
@@ -2511,20 +2542,28 @@ def _unowned_followup_clauses(
                     for es, ee in _contiguous_entity_spans(cl_toks, en)
                 )
                 same_clause_other_owns = (
-                    not is_fronted
-                    and not anaph_starts_embedded
+                    bool(other_subj_spans)
+                    and embedded_anaph is None
                     and not endpoint_between
-                    and any(oe <= first_anaph for _os, oe in other_subj_spans)
                 )
+                if has_endpoint and not same_clause_other_owns:
+                    seen_other_subj = False
                 if seen_other_subj or same_clause_other_owns:
                     if same_clause_other_owns:
                         seen_other_subj = True
                     continue
-                eligible.append((ci, cl))
+                out_cl = (
+                    _slice_from_token(cl, embedded_anaph)
+                    if embedded_anaph is not None and embedded_anaph > 0 and not has_endpoint
+                    else cl
+                )
+                eligible.append((ci, out_cl))
                 continue
-            if other_subj_spans and not is_fronted:
+            if other_subj_spans:
                 seen_other_subj = True
             continue
+        if has_endpoint:
+            seen_other_subj = False
         if seen_other_subj:
             continue
         eligible.append((ci, cl))
@@ -3068,6 +3107,9 @@ def _item_contests_part_containment(
     return False
 
 
+_LINE_BREAK_RE = re.compile(r"[\r\n\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
+
+
 def _passage_disclosable_for_other_entities(
     selected_texts: Sequence[str],
     other_norms: Sequence[str],
@@ -3091,9 +3133,11 @@ def _passage_disclosable_for_other_entities(
     if len(selected_texts) != 1:
         return False
     sole = selected_texts[0]
+    if _LINE_BREAK_RE.search(sole.strip()):
+        return False
     pt_only = lookup.get(sole)
     if pt_only is not None:
-        if pt_only.is_contested or len(pt_only.sentences) != 1 or "\n" in sole.strip():
+        if pt_only.is_contested or len(pt_only.sentences) != 1:
             return False
         sn = pt_only.norm_turn
     else:
