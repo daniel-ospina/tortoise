@@ -1589,8 +1589,7 @@ def _install_home_scoped(harness: str, home: Path, *,
     # root could not be recorded would survive a later `record off` with
     # $GROK_HOME unset as a registration pointing at deleted scripts.
     if (
-        not dry_run
-        and layout.companion is not None
+        layout.companion is not None
         and companion_root is not None
         and comp_path is not None
         and comp_data is not None
@@ -1598,11 +1597,18 @@ def _install_home_scoped(harness: str, home: Path, *,
         default_home = Path(home).expanduser()
         with contextlib.suppress(OSError, RuntimeError):
             default_home = default_home.resolve(strict=True)
-        record_err = hook_install._record_companion_root(
-            home,
-            companion_root,
-            default_home / layout.companion.root_home_default,
-        )
+        if dry_run:
+            record_err = hook_install._preflight_record_companion_root(
+                home,
+                companion_root,
+                default_home / layout.companion.root_home_default,
+            )
+        else:
+            record_err = hook_install._record_companion_root(
+                home,
+                companion_root,
+                default_home / layout.companion.root_home_default,
+            )
         if record_err is not None:
             return InstallResult(harness, error=f"Refusing: {record_err}")
 
@@ -4985,8 +4991,9 @@ def _remove_layout_seam(harness: str, root: Path, *,
                 # registration could be left behind pointing at deleted scripts.
                 try:
                     os.lstat(comp_path)
-                except OSError:
-                    continue
+                except OSError as e:
+                    if e.errno in (errno.ENOENT, errno.ENOTDIR):
+                        continue
                 return InstallResult(harness, error=(
                     f"Refusing: {comp_detail} is a symlink — Grok Build rejects "
                     "symlinked hook paths, refusing to touch it so no registration "

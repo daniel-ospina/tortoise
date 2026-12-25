@@ -62,6 +62,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import fnmatch
 import hashlib
 import json
 import math
@@ -71,6 +72,7 @@ import shlex
 import shutil
 import stat
 import tempfile
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -1651,7 +1653,8 @@ def explicit_dir_root(layout: HarnessLayout,
     path = Path(os.path.abspath(Path(directory).expanduser()))
     subdir = layout.workspace_subdir
     try:
-        global_root = default_root(layout, Path.home()).resolve()
+        default_global = default_root(layout, Path.home())
+        global_root = default_global.resolve()
     except Exception:
         # `default_root` raises on an unresolvable $HOME (a literal `~`, a
         # relative one); that cannot be the row this guard is about, and a
@@ -1663,7 +1666,7 @@ def explicit_dir_root(layout: HarnessLayout,
     # reads while the real global seam stayed stale (#16054 review round 8).
     seam = path.parent if subdir is not None and path.name == subdir else path
     if seam.resolve() == global_root:
-        return global_root
+        return default_global if default_global.is_absolute() else global_root
     return workspace_scope_root(layout, path)
 
 
@@ -2915,6 +2918,31 @@ def grok_home(home: Path) -> Path:
 COMPANION_ROOTS_RELPATH = Path(".tortoise") / "grok-companion-roots.json"
 
 
+def _real_home_for_companion_root(layout: HarnessLayout, root: Path) -> Path | None:
+    """Return resolved ``Path.home()`` when ``root`` names the real home's default install."""
+    try:
+        real_home = Path.home().resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    if (
+        layout.root_home_default
+        and root.name == layout.root_home_default
+        and root.parent.is_absolute()
+    ):
+        base_home = root.parent
+        with contextlib.suppress(OSError, RuntimeError):
+            base_home = base_home.resolve(strict=True)
+        if _same_dir_path(base_home, real_home):
+            return real_home
+    try:
+        real_default = default_root(layout, Path.home())
+    except Exception:
+        return None
+    if real_default.is_absolute() and _same_dir_path(root, real_default):
+        return real_home
+    return None
+
+
 def _companion_root(
     layout: HarnessLayout,
     root: Path,
@@ -2952,6 +2980,9 @@ def _companion_root(
                 "— contains unresolved '..' parent traversal"
             )
         return base_home / companion.root_home_default
+    real_home = _real_home_for_companion_root(layout, root)
+    if real_home is not None and companion.root_env == "GROK_HOME":
+        return grok_home(real_home)
     if (
         layout.root_home_default
         and root.name == layout.root_home_default
@@ -2965,18 +2996,6 @@ def _companion_root(
                 f"cannot resolve companion root from {root!r} "
                 "— contains unresolved '..' parent traversal"
             )
-        # An explicit `--dir` naming the REAL home's cursor root IS the real
-        # install, so $GROK_HOME applies exactly as it does without --dir.
-        try:
-            real_home: Path | None = Path.home().resolve(strict=True)
-        except (OSError, RuntimeError):
-            real_home = None
-        if (
-            companion.root_env == "GROK_HOME"
-            and real_home is not None
-            and _same_dir_path(base_home, real_home)
-        ):
-            return grok_home(base_home)
         return base_home / companion.root_home_default
     return None
 
@@ -3113,6 +3132,30 @@ def _same_dir_path(a: Path, b: Path) -> bool:
     except OSError:
         return False
     return (sa.st_dev, sa.st_ino) == (sb.st_dev, sb.st_ino)
+
+
+def _preflight_record_companion_root(
+    home: Path,
+    companion_root: Path,
+    default_root: Path | None,
+) -> str | None:
+    """Write-free check that a non-default companion root can be recorded."""
+    if default_root is not None and _same_dir_path(companion_root, default_root):
+        return None
+    existing, err = _read_recorded_companion_roots(home)
+    if err is not None:
+        return f"{err} — repair it (valid JSON) or delete it, then re-run"
+    want = str(companion_root)
+    if want in [str(p) for p in existing]:
+        return None
+    ledger = Path(home) / COMPANION_ROOTS_RELPATH
+    dir_err = _preflight_dir_probe(ledger)
+    if dir_err is not None:
+        return (
+            f"cannot record companion root {companion_root} in {ledger} "
+            f"({dir_err})"
+        )
+    return None
 
 
 def _record_companion_root(
@@ -3287,17 +3330,14 @@ def _expand_grok_env_pass(
     text: str,
     effective_env: dict[str, str],
     *,
-    expand_modifiers: bool,
     max_len: int = 65536,
 ) -> str:
-    """Single-pass ``$VAR`` / ``${VAR}`` expansion mirroring Grok Build.
+    """Single-pass load-time ``$VAR`` / ``${VAR}`` expansion mirroring Grok Build.
 
     Mirrors ``xai-grok-hooks/src/env_expand.rs``: plain ``$NAME`` and
-    ``${NAME}`` expand from ``effective_env`` while unset references,
-    unterminated braces, shell specials, and empty identifiers survive verbatim.
-    When ``expand_modifiers`` is true (modeling the runtime ``sh -c`` pass),
-    basic POSIX modifier forms (``:-``, ``:=``, ``:?``, ``:+``, ``-``, ``=``,
-    ``?``, ``+``) are resolved against ``effective_env``.
+    ``${NAME}`` expand from ``effective_env`` while modifier forms, unset
+    references, unterminated braces, shell specials, and empty identifiers
+    survive verbatim for the runtime shell pass.
     """
     parts: list[str] = []
     out_len = 0
@@ -3338,27 +3378,7 @@ def _expand_grok_env_pass(
                 continue
             name = text[body_start:name_end]
             raw_ref = text[i:close + 1]
-            if not name:
-                emit = raw_ref
-            elif name_end == close:
-                emit = effective_env.get(name, raw_ref)
-            elif expand_modifiers and name in effective_env:
-                mod = text[name_end:close]
-                val = effective_env[name]
-                if mod.startswith((":-", ":=")):
-                    emit = val if val != "" else mod[2:]
-                elif mod.startswith(":?"):
-                    emit = val if val != "" else raw_ref
-                elif mod.startswith(":+"):
-                    emit = mod[2:] if val != "" else ""
-                elif mod.startswith(("-", "=", "?")):
-                    emit = val
-                elif mod.startswith("+"):
-                    emit = mod[1:]
-                else:
-                    emit = raw_ref
-            else:
-                emit = raw_ref
+            emit = effective_env.get(name, raw_ref) if name and name_end == close else raw_ref
             out_len += len(emit)
             if out_len > max_len:
                 return text
@@ -3372,7 +3392,260 @@ def _expand_grok_env_pass(
             ):
                 end_id += 1
             name = text[i + 1:end_id]
-            emit = effective_env[name] if name in effective_env else text[i:end_id]
+            emit = effective_env.get(name, text[i:end_id])
+            out_len += len(emit)
+            if out_len > max_len:
+                return text
+            parts.append(emit)
+            i = end_id
+            continue
+        chunk = text[i:i + 2]
+        out_len += len(chunk)
+        if out_len > max_len:
+            return text
+        parts.append(chunk)
+        i += 2
+    return "".join(parts)
+
+
+def _shell_glob_to_regex(pat: str) -> re.Pattern[str]:
+    """Translate a basic POSIX shell glob (``*``, ``?``, ``[...]``) to regex."""
+    out: list[str] = []
+    i = 0
+    n = len(pat)
+    while i < n:
+        ch = pat[i]
+        if ch == "\\" and i + 1 < n:
+            out.append(re.escape(pat[i + 1]))
+            i += 2
+        elif ch == "*":
+            out.append(".*")
+            i += 1
+        elif ch == "?":
+            out.append(".")
+            i += 1
+        elif ch == "[":
+            end = pat.find("]", i + 1)
+            if end == -1:
+                out.append(re.escape(ch))
+                i += 1
+            else:
+                body = pat[i + 1:end]
+                if body.startswith("!"):
+                    body = "^" + body[1:]
+                out.append(f"[{body}]")
+                i = end + 1
+        else:
+            out.append(re.escape(ch))
+            i += 1
+    return re.compile("".join(out), re.DOTALL)
+
+
+def _find_balanced_brace(text: str, start: int) -> int:
+    """Return index of the ``}`` matching ``${`` opened at ``start - 2``, or ``-1``."""
+    depth = 1
+    i = start
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "$" and i + 1 < n and text[i + 1] == "{":
+            depth += 1
+            i += 2
+            continue
+        if ch == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def _split_unescaped_slash(body: str) -> tuple[str, str]:
+    """Split ``${VAR/pat/rep}`` body on the first unescaped ``/``."""
+    i = 0
+    n = len(body)
+    while i < n:
+        if body[i] == "\\":
+            i += 2
+            continue
+        if body[i] == "/":
+            return body[:i], body[i + 1:]
+        i += 1
+    return body, ""
+
+
+def _expand_grok_shell_env(
+    text: str,
+    effective_env: dict[str, str],
+    *,
+    _depth: int = 0,
+    max_depth: int = 8,
+    max_len: int = 65536,
+) -> str:
+    """Expand runtime ``sh -c`` parameter expressions against ``effective_env``."""
+    def _sub(expr: str) -> str:
+        if _depth >= max_depth:
+            return expr
+        return _expand_grok_shell_env(
+            expr,
+            effective_env,
+            _depth=_depth + 1,
+            max_depth=max_depth,
+            max_len=max_len,
+        )
+
+    parts: list[str] = []
+    out_len = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch != "$":
+            nxt = text.find("$", i)
+            chunk = text[i:] if nxt == -1 else text[i:nxt]
+            out_len += len(chunk)
+            if out_len > max_len:
+                return text
+            parts.append(chunk)
+            i = n if nxt == -1 else nxt
+            continue
+        if i + 1 >= n:
+            out_len += 1
+            if out_len > max_len:
+                return text
+            parts.append("$")
+            break
+        nxt_ch = text[i + 1]
+        if nxt_ch == "{":
+            body_start = i + 2
+            close = _find_balanced_brace(text, body_start)
+            if close == -1:
+                out_len += 1
+                if out_len > max_len:
+                    return text
+                parts.append("$")
+                i += 1
+                continue
+            name_end = body_start
+            while name_end < close and text[name_end].isascii() and (
+                text[name_end].isalnum() or text[name_end] == "_"
+            ):
+                name_end += 1
+            name = text[body_start:name_end]
+            raw_ref = text[i:close + 1]
+            if not name:
+                emit = raw_ref
+            elif name_end == close:
+                emit = effective_env.get(name, raw_ref)
+            else:
+                is_set = name in effective_env
+                val = effective_env.get(name, "")
+                mod = text[name_end:close]
+                if mod.startswith((":-", ":=")):
+                    emit = val if val != "" else _sub(mod[2:])
+                elif mod.startswith(":?"):
+                    emit = val if val != "" else raw_ref
+                elif mod.startswith(":+"):
+                    emit = _sub(mod[2:]) if val != "" else ""
+                elif mod.startswith(("-", "=")):
+                    emit = val if is_set else _sub(mod[1:])
+                elif mod.startswith("?"):
+                    emit = val if is_set else raw_ref
+                elif mod.startswith("+"):
+                    emit = _sub(mod[1:]) if is_set else ""
+                elif mod.startswith(("%%", "%", "##", "#")):
+                    if not is_set:
+                        emit = ""
+                    elif len(val) > 4096:
+                        emit = raw_ref
+                    else:
+                        op = mod[:2] if mod.startswith(("%%", "##")) else mod[0]
+                        pat = _sub(mod[len(op):])
+                        if op == "%":
+                            emit = val
+                            for idx in range(len(val), -1, -1):
+                                if fnmatch.fnmatchcase(val[idx:], pat):
+                                    emit = val[:idx]
+                                    break
+                        elif op == "%%":
+                            emit = val
+                            for idx in range(0, len(val) + 1):
+                                if fnmatch.fnmatchcase(val[idx:], pat):
+                                    emit = val[:idx]
+                                    break
+                        elif op == "#":
+                            emit = val
+                            for idx in range(0, len(val) + 1):
+                                if fnmatch.fnmatchcase(val[:idx], pat):
+                                    emit = val[idx:]
+                                    break
+                        else:
+                            emit = val
+                            for idx in range(len(val), -1, -1):
+                                if fnmatch.fnmatchcase(val[:idx], pat):
+                                    emit = val[idx:]
+                                    break
+                elif mod.startswith("/"):
+                    if not is_set:
+                        emit = ""
+                    else:
+                        replace_all = mod.startswith("//")
+                        body = mod[2:] if replace_all else mod[1:]
+                        pat_raw, rep_raw = _split_unescaped_slash(body)
+                        pat = _sub(pat_raw)
+                        rep = _sub(rep_raw)
+                        if not pat:
+                            emit = val
+                        elif any(g in pat for g in "*?["):
+                            try:
+                                emit = _shell_glob_to_regex(pat).sub(
+                                    lambda _m, _rep=rep: _rep,
+                                    val,
+                                    count=0 if replace_all else 1,
+                                )
+                            except re.error:
+                                emit = raw_ref
+                        else:
+                            emit = (
+                                val.replace(pat, rep)
+                                if replace_all
+                                else val.replace(pat, rep, 1)
+                            )
+                elif mod.startswith(":"):
+                    slice_parts = mod[1:].split(":")
+                    if len(slice_parts) in (1, 2):
+                        try:
+                            off = int(slice_parts[0].strip())
+                            if off < 0:
+                                off = max(len(val) + off, 0)
+                            if len(slice_parts) == 1:
+                                emit = val[off:]
+                            else:
+                                length = int(slice_parts[1].strip())
+                                emit = val[off:length] if length < 0 else val[off:off + length]
+                        except ValueError:
+                            emit = raw_ref
+                    else:
+                        emit = raw_ref
+                else:
+                    emit = raw_ref
+            out_len += len(emit)
+            if out_len > max_len:
+                return text
+            parts.append(emit)
+            i = close + 1
+            continue
+        if nxt_ch.isascii() and (nxt_ch.isalpha() or nxt_ch == "_"):
+            end_id = i + 2
+            while end_id < n and text[end_id].isascii() and (
+                text[end_id].isalnum() or text[end_id] == "_"
+            ):
+                end_id += 1
+            name = text[i + 1:end_id]
+            emit = effective_env.get(name, text[i:end_id])
             out_len += len(emit)
             if out_len > max_len:
                 return text
@@ -3391,39 +3664,56 @@ def _expand_grok_env_pass(
 def _expand_grok_handler_env(
     command: str,
     handler_env: dict[str, str] | None,
-) -> tuple[str, str | None]:
-    """Expand handler-level ``env`` entries matching Grok Build load + shell passes.
+    *,
+    fallback_home: str | None = None,
+) -> tuple[str, list[str]]:
+    """Expand handler ``env`` over process env matching Grok Build load + shell passes.
 
-    Returns ``(load_expanded, runtime_expanded_or_none)``.  Runner-reserved keys
-    in :data:`_GROK_RUNNER_ALWAYS_SET_ENV` are ignored and ambient process env
-    is never consulted.
+    Returns ``(load_expanded, extra_candidates)``.  Runner-reserved keys in
+    :data:`_GROK_RUNNER_ALWAYS_SET_ENV` are stripped so they never expand.
     """
-    if not isinstance(handler_env, dict) or "$" not in command:
-        return command, None
+    if "$" not in command:
+        return command, []
     effective_env = {
         k: v
-        for k, v in handler_env.items()
-        if isinstance(k, str)
-        and isinstance(v, str)
-        and k not in _GROK_RUNNER_ALWAYS_SET_ENV
+        for k, v in os.environ.items()
+        if k not in _GROK_RUNNER_ALWAYS_SET_ENV
     }
-    if not effective_env:
-        return command, None
-    load_expanded = _expand_grok_env_pass(
-        command, effective_env, expand_modifiers=False,
-    )
-    if "$" in load_expanded and len(load_expanded) <= 65536:
-        rt = _expand_grok_env_pass(
-            load_expanded, effective_env, expand_modifiers=True,
-        )
-        runtime_expanded = rt if rt != load_expanded else None
-    else:
-        runtime_expanded = None
-    return load_expanded, runtime_expanded
+    has_handler_home = False
+    if isinstance(handler_env, dict):
+        for k, v in handler_env.items():
+            if (
+                isinstance(k, str)
+                and isinstance(v, str)
+                and k not in _GROK_RUNNER_ALWAYS_SET_ENV
+            ):
+                effective_env[k] = v
+                if k == "HOME":
+                    has_handler_home = True
+
+    def _expand_pair(env_map: dict[str, str]) -> tuple[str, str]:
+        ld = _expand_grok_env_pass(command, env_map)
+        rt = _expand_grok_shell_env(ld, env_map) if "$" in ld and len(ld) <= 65536 else ld
+        return ld, rt
+
+    load_cmd, rt_cmd = _expand_pair(effective_env)
+    extras: list[str] = []
+    if rt_cmd != load_cmd:
+        extras.append(rt_cmd)
+    if (
+        not has_handler_home
+        and fallback_home is not None
+        and effective_env.get("HOME") != fallback_home
+    ):
+        alt_ld, alt_rt = _expand_pair({**effective_env, "HOME": fallback_home})
+        for cand in (alt_ld, alt_rt):
+            if cand != load_cmd and cand not in extras:
+                extras.append(cand)
+    return load_cmd, extras
 
 
 def _path_leaf_is_spec(raw_path: str, spec_name: str) -> bool:
-    """True when ``raw_path`` names ``spec_name`` without a trailing slash."""
+    """True when ``raw_path`` names ``spec_name`` exactly without a trailing slash."""
     return (
         bool(raw_path)
         and not raw_path.endswith("/")
@@ -3431,10 +3721,63 @@ def _path_leaf_is_spec(raw_path: str, spec_name: str) -> bool:
     )
 
 
+def _is_case_insensitive_fs(path: Path) -> bool:
+    """Write-free probe whether ``path`` sits on a case-insensitive filesystem."""
+    cur = path
+    while True:
+        name = cur.name
+        swapped_name = name.swapcase()
+        if swapped_name and swapped_name != name:
+            try:
+                st_orig = os.lstat(cur)
+            except OSError:
+                st_orig = None
+            if st_orig is not None:
+                try:
+                    st_swap = os.lstat(cur.parent / swapped_name)
+                except OSError:
+                    return False
+                return (st_orig.st_dev, st_orig.st_ino) == (st_swap.st_dev, st_swap.st_ino)
+        if cur.parent == cur:
+            return False
+        cur = cur.parent
+
+
+def _leaf_matches_spec(
+    raw_path: str,
+    spec_name: str,
+    *,
+    full_candidate_path: Path | None = None,
+    our_lstat: os.stat_result | None = None,
+    fs_case_insensitive: bool = False,
+) -> bool:
+    """True when ``raw_path`` names ``spec_name`` (or a same-inode case variant)."""
+    if not raw_path or raw_path.endswith("/"):
+        return False
+    leaf = raw_path.rsplit("/", 1)[-1]
+    if leaf == spec_name:
+        return True
+    if unicodedata.normalize("NFD", leaf).casefold() != unicodedata.normalize(
+        "NFD", spec_name,
+    ).casefold():
+        return False
+    if our_lstat is not None and full_candidate_path is not None:
+        try:
+            cand_lstat = os.lstat(full_candidate_path)
+        except (OSError, ValueError):
+            return False
+        return (cand_lstat.st_dev, cand_lstat.st_ino) == (
+            our_lstat.st_dev, our_lstat.st_ino,
+        )
+    return fs_case_insensitive
+
+
 def _parent_matches_hooks_dir(
     raw_parent: str | Path,
     target_parents: set[str],
     target_parent_inode: tuple[int, int] | None,
+    *,
+    fs_case_insensitive: bool = False,
 ) -> bool:
     """True when ``raw_parent`` refers to the same directory as our hooks dir.
 
@@ -3455,13 +3798,29 @@ def _parent_matches_hooks_dir(
         and (st.st_dev, st.st_ino) == target_parent_inode
     ):
         return True
+    folded_targets = (
+        {unicodedata.normalize("NFD", p).casefold() for p in target_parents}
+        if fs_case_insensitive
+        else None
+    )
     try:
-        if str(Path(raw_parent).resolve()) in target_parents:
+        resolved_str = str(Path(raw_parent).resolve())
+        if resolved_str in target_parents:
+            return True
+        if folded_targets is not None and (
+            unicodedata.normalize("NFD", resolved_str).casefold() in folded_targets
+        ):
             return True
     except (OSError, ValueError, RuntimeError):
         pass
     if ".." not in Path(raw_parent).parts:
-        return os.path.normpath(parent_str) in target_parents
+        normed = os.path.normpath(parent_str)
+        if normed in target_parents:
+            return True
+        if folded_targets is not None and (
+            unicodedata.normalize("NFD", normed).casefold() in folded_targets
+        ):
+            return True
     return False
 
 
@@ -3474,30 +3833,53 @@ def _fragment_matches_companion_script(
     *,
     source_dir: Path | None = None,
     override_home: str | None = None,
+    effective_homes: tuple[str, ...] = (),
+    our_lstat: os.stat_result | None = None,
+    fs_case_insensitive: bool = False,
 ) -> bool:
-    """True when ``frag`` names our script by basename under our hooks directory."""
-    if not _path_leaf_is_spec(frag, spec.name):
+    """True when ``frag`` names our script under our hooks directory."""
+    if not frag or frag.endswith("/"):
         return False
     if frag.startswith("/"):
-        return _parent_matches_hooks_dir(
-            os.path.dirname(frag), target_parents, target_parent_inode,
+        full_cand = Path(frag)
+        return _leaf_matches_spec(
+            frag,
+            spec.name,
+            full_candidate_path=full_cand,
+            our_lstat=our_lstat,
+            fs_case_insensitive=fs_case_insensitive,
+        ) and _parent_matches_hooks_dir(
+            os.path.dirname(frag),
+            target_parents,
+            target_parent_inode,
+            fs_case_insensitive=fs_case_insensitive,
         )
     if frag.startswith("~/"):
-        if override_home is not None:
-            if override_home.startswith("/"):
-                return _parent_matches_hooks_dir(
-                    os.path.dirname(f"{override_home.rstrip('/')}/{frag[2:]}"),
-                    target_parents,
-                    target_parent_inode,
-                )
-            return False
-        if layout.root_home_default:
+        for home_dir in effective_homes:
+            if not home_dir.startswith("/"):
+                continue
+            full_str = f"{home_dir.rstrip('/')}/{frag[2:]}"
+            full_cand = Path(full_str)
+            if _leaf_matches_spec(
+                frag,
+                spec.name,
+                full_candidate_path=full_cand,
+                our_lstat=our_lstat,
+                fs_case_insensitive=fs_case_insensitive,
+            ) and _parent_matches_hooks_dir(
+                os.path.dirname(full_str),
+                target_parents,
+                target_parent_inode,
+                fs_case_insensitive=fs_case_insensitive,
+            ):
+                return True
+        if not effective_homes and override_home is None and layout.root_home_default:
             want_tail = os.path.normpath(
                 f"{layout.root_home_default}/{layout.hooks_dir}/{spec.name}"
             )
             return os.path.normpath(frag[2:]) == want_tail
         return False
-    if override_home is None and layout.root_home_default:
+    if override_home is None and not effective_homes and layout.root_home_default:
         want_tail = os.path.normpath(
             f"{layout.root_home_default}/{layout.hooks_dir}/{spec.name}"
         )
@@ -3507,10 +3889,18 @@ def _fragment_matches_companion_script(
     if frag.startswith(("$", "~")):
         return False
     if source_dir is not None:
-        return _parent_matches_hooks_dir(
-            (source_dir / frag).parent,
+        full_cand = source_dir / frag
+        return _leaf_matches_spec(
+            frag,
+            spec.name,
+            full_candidate_path=full_cand,
+            our_lstat=our_lstat,
+            fs_case_insensitive=fs_case_insensitive,
+        ) and _parent_matches_hooks_dir(
+            full_cand.parent,
             target_parents,
             target_parent_inode,
+            fs_case_insensitive=fs_case_insensitive,
         )
     return False
 
@@ -3535,11 +3925,11 @@ def _classify_companion_handler_command(
       arguments. Never resolves the script leaf itself, so an in-root symlink
       ``tortoise-session-end.sh -> audit.sh`` cannot steal ownership of ``audit.sh``.
     - ``"ambiguous"``: references our script path (including normalized aliases
-      such as ``./hooks/tortoise-session-end.sh``, handler-level ``env``
-      expansions, non-canonical ``source_dir``-relative paths, and quoted
-      redirects such as ``shlex.quote(script) + ">/dev/null"``) inside a
-      compound command, redirect, arithmetic expansion, wrapper, or with extra
-      arguments.
+      such as ``./hooks/tortoise-session-end.sh``, handler-level or process
+      ``env`` expansions, shell modifier forms, non-canonical ``source_dir``-relative
+      paths, same-inode case variants, and quoted redirects such as
+      ``shlex.quote(script) + ">/dev/null"``) inside a compound command,
+      redirect, arithmetic expansion, wrapper, or with extra arguments.
     - ``"foreign"``: unrelated command (including workspace-owned
       ``$CLAUDE_PROJECT_DIR/hooks/tortoise-session-end.sh``, Grok-local
       ``hooks/tortoise-session-end.sh`` under ``$GROK_HOME/hooks/``, and symlink
@@ -3547,16 +3937,36 @@ def _classify_companion_handler_command(
     """
     if not isinstance(command, str):
         return "foreign"
+    root_path = Path(root)
     override_home = (
         handler_env.get("HOME")
         if isinstance(handler_env, dict) and isinstance(handler_env.get("HOME"), str)
         else None
     )
-    load_cmd, runtime_cmd = _expand_grok_handler_env(command, handler_env)
+    fallback_home = (
+        str(root_path.parent)
+        if (
+            layout.root_home_default
+            and root_path.name == layout.root_home_default
+            and root_path.parent.is_absolute()
+        )
+        else None
+    )
+    if override_home is not None:
+        effective_homes: tuple[str, ...] = (override_home,)
+    else:
+        homes: list[str] = []
+        for h in (os.environ.get("HOME"), fallback_home):
+            if h and h not in homes:
+                homes.append(h)
+        effective_homes = tuple(homes)
+    load_cmd, extra_cmds = _expand_grok_handler_env(
+        command, handler_env, fallback_home=fallback_home,
+    )
     env_expanded = load_cmd != command
     if not env_expanded and command == expected_command:
         return "exclusive"
-    abs_path = layout.hooks_root(Path(root)) / spec.name
+    abs_path = layout.hooks_root(root_path) / spec.name
     abs_str = str(abs_path)
     try:
         resolved_parent = abs_path.parent.resolve()
@@ -3574,6 +3984,11 @@ def _classify_companion_handler_command(
         target_parent_inode = (pst.st_dev, pst.st_ino)
     except OSError:
         target_parent_inode = None
+    try:
+        our_lstat: os.stat_result | None = os.lstat(abs_path)
+    except (OSError, ValueError):
+        our_lstat = None
+    fs_case_insensitive = _is_case_insensitive_fs(abs_path)
     exact_targets: list[str] = [abs_str]
     if resolved_str != abs_str and "$" not in resolved_str:
         exact_targets.append(resolved_str)
@@ -3602,6 +4017,7 @@ def _classify_companion_handler_command(
                 (source_dir / load_cmd).parent,
                 target_parents,
                 target_parent_inode,
+                fs_case_insensitive=fs_case_insensitive,
             )
         ):
             return "exclusive"
@@ -3613,10 +4029,11 @@ def _classify_companion_handler_command(
     if override_home is None and layout.root_home_default:
         home_tail = f"{layout.root_home_default}/{layout.hooks_dir}/{spec.name}"
         path_alts.append(r"(?:~|\$HOME|\$\{HOME\})/" + re.escape(home_tail))
-    pattern = re.compile(f"{boundary_l}(?:{'|'.join(path_alts)}){boundary_r}")
-    candidates = [load_cmd]
-    if runtime_cmd is not None:
-        candidates.append(runtime_cmd)
+    pattern = re.compile(
+        f"{boundary_l}(?:{'|'.join(path_alts)}){boundary_r}",
+        re.IGNORECASE if fs_case_insensitive else 0,
+    )
+    candidates = [load_cmd, *extra_cmds]
     for cand_cmd in candidates:
         if (
             not any(ch in cand_cmd for ch in _GROK_SHELL_METACHARS)
@@ -3629,6 +4046,9 @@ def _classify_companion_handler_command(
                 target_parent_inode,
                 source_dir=source_dir,
                 override_home=override_home,
+                effective_homes=effective_homes,
+                our_lstat=our_lstat,
+                fs_case_insensitive=fs_case_insensitive,
             )
         ):
             return "ambiguous"
@@ -3641,6 +4061,9 @@ def _classify_companion_handler_command(
                 target_parent_inode,
                 source_dir=source_dir,
                 override_home=override_home,
+                effective_homes=effective_homes,
+                our_lstat=our_lstat,
+                fs_case_insensitive=fs_case_insensitive,
             ) or pattern.search(frag):
                 return "ambiguous"
         unescaped = re.sub(r"\\(.)", r"\1", cand_cmd)
@@ -6289,6 +6712,35 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
             result.refused = f"Refusing: {dir_err} — nothing was changed"
             return result
 
+    record_home: Path | None = None
+    record_default_root: Path | None = None
+    should_record_companion = (
+        layout.companion is not None
+        and companion_root is not None
+        and comp_path is not None
+        and comp_data is not None
+        and (comp_changed or comp_path.is_file())
+    )
+    if should_record_companion and layout.companion is not None and companion_root is not None:
+        record_home = home
+        if record_home is None:
+            record_home = _real_home_for_companion_root(layout, root)
+        if record_home is not None:
+            default_home = Path(record_home).expanduser()
+            with contextlib.suppress(OSError, RuntimeError):
+                default_home = default_home.resolve(strict=True)
+            record_default_root = default_home / layout.companion.root_home_default
+            record_err = _preflight_record_companion_root(
+                record_home,
+                companion_root,
+                record_default_root,
+            )
+            if record_err is not None:
+                result.refused = (
+                    f"Refusing: {record_err} — nothing was changed"
+                )
+                return result
+
     if dry_run:
         for _source, installed, expected, content_differs in plan:
             if content_differs or not installed.exists():
@@ -6318,40 +6770,17 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
     # Record a custom companion root BEFORE writing it: a companion file whose
     # root could not be recorded would survive a later `record off` with
     # $GROK_HOME unset as a registration pointing at deleted scripts.
-    if (
-        layout.companion is not None
-        and companion_root is not None
-        and comp_path is not None
-        and comp_data is not None
-        and (comp_changed or comp_path.is_file())
-    ):
-        record_home = home
-        if record_home is None:
-            # `--dir` naming the real home's cursor root writes the real
-            # companion, so record its root under that home too.
-            dir_home = Path(root).parent
-            with contextlib.suppress(OSError, RuntimeError):
-                dir_home = dir_home.resolve(strict=True)
-            try:
-                real_home: Path | None = Path.home().resolve(strict=True)
-            except (OSError, RuntimeError):
-                real_home = None
-            if real_home is not None and _same_dir_path(dir_home, real_home):
-                record_home = dir_home
-        if record_home is not None:
-            default_home = Path(record_home).expanduser()
-            with contextlib.suppress(OSError, RuntimeError):
-                default_home = default_home.resolve(strict=True)
-            record_err = _record_companion_root(
-                record_home,
-                companion_root,
-                default_home / layout.companion.root_home_default,
+    if should_record_companion and record_home is not None and companion_root is not None:
+        record_err = _record_companion_root(
+            record_home,
+            companion_root,
+            record_default_root,
+        )
+        if record_err is not None:
+            result.refused = (
+                f"Refusing: {record_err} — nothing was changed"
             )
-            if record_err is not None:
-                result.refused = (
-                    f"Refusing: {record_err} — nothing was changed"
-                )
-                return result
+            return result
 
     # ── perform the writes ──────────────────────────────────────────────
     try:
