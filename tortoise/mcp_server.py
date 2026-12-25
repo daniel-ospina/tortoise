@@ -12651,7 +12651,21 @@ def _set_source_state(source: str, enable: bool) -> dict:
             })
         kind = "docs" if source == "github_documents" else "github"
         runner = _run_docs_indexing if kind == "docs" else _run_indexing
-        job_id, is_new = _start_index_job(org_id, kind=kind)
+        if kind == "github":
+            from tortoise.hosted_api import (
+                _mcp_prepare_github_index_scope,
+                _start_index_job_scoped,
+            )
+            _scope = _mcp_prepare_github_index_scope(
+                org_id, gh_org, None)
+            job_id, is_new = _start_index_job_scoped(
+                org_id, kind=kind,
+                selection=_scope["selection"],
+                target_graphs=_scope["target_graphs"],
+                routing_snapshot=_scope["routing_map"],
+                explicit_graph_id=_scope["explicit_graph_id"])
+        else:
+            job_id, is_new = _start_index_job(org_id, kind=kind)
         if is_new and not _spawn_index_runner(runner, job_id, org_id, gh_org,
                                              None):
             # Evict the claim we just minted: leaving it makes the ORG's next
@@ -13647,8 +13661,10 @@ def tortoise_onboarding_github_index(org: str, repo: str | None = None) -> dict:
 
     from tortoise.hosted_api import (
         _github_token_enc,
+        _mcp_prepare_github_index_scope,
         _run_indexing,
         _start_index_job,
+        _start_index_job_scoped,
         _validate_repo_scope,
     )
     try:
@@ -13664,14 +13680,19 @@ def tortoise_onboarding_github_index(org: str, repo: str | None = None) -> dict:
     # #1725 + P1-1 (PR #1792): single-flight — an in-flight started job for
     # the org is reused AND the run is spawned ONLY when the job was
     # freshly minted (never two concurrent walks on one job).
-    job_id, is_new = _start_index_job(org_id)
+    _repos = _validate_repo_scope([repo] if repo else None)
+    _scope = _mcp_prepare_github_index_scope(org_id, org, _repos)
+    job_id, is_new = _start_index_job_scoped(
+        org_id, selection=_scope["selection"],
+        target_graphs=_scope["target_graphs"],
+        routing_snapshot=_scope["routing_map"],
+        explicit_graph_id=_scope["explicit_graph_id"])
     if is_new and not _spawn_index_runner(
             # #1845: `_run_indexing` takes a repo LIST (None = all); the single
             # optional repo is wrapped into a one-item list through the same
             # allowlist validator as the REST re-poll — a bare str would be
             # iterated character-by-character by the list contract.
-            _run_indexing, job_id, org_id, org,
-            _validate_repo_scope([repo] if repo else None)):
+            _run_indexing, job_id, org_id, org, _repos):
         # Never leave the minted claim behind: it would make the org's next
         # start a silent 30-minute no-op.
         from tortoise.hosted_api import _INDEX_JOB_OWNERS, _INDEX_JOBS

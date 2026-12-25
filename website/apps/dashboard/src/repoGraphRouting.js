@@ -4,15 +4,26 @@
 // canonical-key map updates the Data sources GitHub panel sends to
 // PUT /v1/onboarding/github/repo-routing. A graph option value is always the
 // real bindable id (`stable_id || graph_id`), never the literal "default"
-// sentinel (server rejects it per #10180); only active graphs are offered.
-import { keyGraphOptions } from './keyScope.js'
+// sentinel (server rejects it per #10180); only non-default active graphs are
+// offered because the select's empty option already means "Default graph".
+import { keyApiGraphId } from './keyScope.js'
 
 export function repoRoutingGraphOptions(graphs) {
-  return keyGraphOptions(graphs)
+  const rows = Array.isArray(graphs) ? graphs : []
+  return rows
+    .filter((g) => g && (g.status || 'active') === 'active'
+      && g.kind !== 'default')
+    .map((g) => ({
+      id: keyApiGraphId(g),
+      name: g.name || keyApiGraphId(g) || g.graph_id || '',
+    }))
+    .filter((g) => g.id && g.id !== 'default')
 }
 
 export function repoRoutingEnabled(graphs) {
-  return repoRoutingGraphOptions(graphs).length > 1
+  const rows = Array.isArray(graphs) ? graphs : []
+  const active = rows.filter((g) => g && (g.status || 'active') === 'active')
+  return active.length > 1 && repoRoutingGraphOptions(graphs).length >= 1
 }
 
 function normalizeMap(map) {

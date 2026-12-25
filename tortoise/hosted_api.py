@@ -61505,6 +61505,96 @@ async def _prepare_github_index_scope(org: dict, gh_org: str,
     }
 
 
+def _mcp_prepare_github_index_scope(org_id: str, gh_org: str,
+                                      repos_short: list[str] | None) -> dict:
+    """Sync twin of `_prepare_github_index_scope` for FastMCP worker threads."""
+    try:
+        state = _get_onboarding_state(org_id)
+    except Exception:
+        state = {}
+    routing_map = _normalize_repo_graph_map(
+        (state or {}).get("github_repo_graph_map"))
+    try:
+        moved, tenant = _org_default_graph(org_id)
+    except Exception:
+        moved, tenant = None, None
+    try:
+        rows = _active_graph_rows(_registry_graph_list(org_id), org_id)
+    except Exception:
+        rows = []
+    default_target = _build_index_default_target(
+        org_id, rows, moved, tenant)
+
+    def _resolve_ref(ref: str) -> dict:
+        if default_target.get("graph_id") and ref == default_target["graph_id"]:
+            return default_target
+        for row in rows:
+            gid = row.get("graph_id")
+            sid = row.get("stable_id")
+            if gid == ref or (isinstance(sid, str) and sid == ref):
+                real = _mcp_auth._row_real_id(row)
+                if not real and gid != "default":
+                    real = gid
+                if ((row.get("kind") or "") == "default"
+                        or (default_target.get("graph_id")
+                            and real == default_target["graph_id"])):
+                    return default_target
+                ns = _openable_data_namespace(
+                    row.get("namespace"), org_id=org_id, graph_id=ref)
+                if real and ns:
+                    return {"is_default": False, "partition_id": real,
+                            "graph_id": real, "namespace": ns}
+                break
+        return {"is_default": False, "partition_id": ref,
+                "graph_id": ref, "namespace": None}
+
+    targets: list[dict] = []
+    if repos_short:
+        for _r in repos_short:
+            _ref = routing_map.get(_canonical_github_repo_key(gh_org, _r))
+            _t = _resolve_ref(_ref) if _ref else default_target
+            if not any(_index_target_identity(_t)
+                       == _index_target_identity(_x) for _x in targets):
+                targets.append(_t)
+    else:
+        for _ref in sorted(set(routing_map.values())):
+            _t = _resolve_ref(_ref)
+            if not any(_index_target_identity(_t)
+                       == _index_target_identity(_x) for _x in targets):
+                targets.append(_t)
+        if not any(_t.get("is_default") for _t in targets):
+            targets.append(default_target)
+    return {
+        "routing_map": routing_map,
+        "selection": _github_selection_for_request(
+            gh_org, repos_short, routing_map, None),
+        "target_graphs": _job_target_graphs(targets),
+        "explicit_graph_id": None,
+    }
+
+
+def _start_index_job_scoped(org_id: str, *, kind: str = "github",
+                            **scope) -> tuple[str, bool]:
+    """Call `_start_index_job` with scope metadata, tolerating legacy 2-arg
+    test doubles that predate the Wave 4A scope fields."""
+    import inspect
+    fn = _start_index_job
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        params = {}
+    accepts = (
+        any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        or all(k in params for k in scope)
+    )
+    if accepts:
+        return fn(org_id, kind=kind, **scope)
+    try:
+        return fn(org_id, kind=kind)
+    except TypeError:
+        return fn(org_id)
+
+
 def _authorize_index_targets(org: dict, targets: list[dict],
                              surface: str) -> None:
     from tortoise.key_permissions import can_write_graph
@@ -63221,7 +63311,8 @@ async def index_job_status(job_id: str, org: dict = Depends(get_current_org_sess
     # the job targets (never another graph's job status).
     if not _can_inspect_index_job(org, job):
         raise HTTPException(status_code=404, detail="Job not found")
-    return {"job_id": job_id, **job}
+    return {"job_id": job_id,
+            **{k: v for k, v in job.items() if k != "routing_snapshot"}}
 
 
 # ── GitHub docs indexing endpoints (#1726 Slice 1) ───────────────

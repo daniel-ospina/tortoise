@@ -18,7 +18,6 @@ const rows = [
 test('#17319 repo routing offers only active real-id graphs and enables on >1', () => {
   const options = repoRoutingGraphOptions(rows)
   assert.deepEqual(options, [
-    { id: 'g_aaaaaaaaaaaaaaaa', name: 'Default' },
     { id: 'g_bbbbbbbbbbbbbbbb', name: 'Research' },
   ])
   assert.equal(repoRoutingEnabled(rows), true)

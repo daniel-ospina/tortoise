@@ -384,7 +384,9 @@ def test_index_job_status_guard_blocks_cross_graph_restricted_polling(
         env.org_id, key_id="k-beta-read", legacy_full_access=False,
         scopes=["graphs:read"], read_scope_mode="selected",
         read_graph_ids=[beta["graph_id"]])
-    assert env.tc.get(f"/v1/index/github/{job_id}").status_code == 200
+    r_ok = env.tc.get(f"/v1/index/github/{job_id}")
+    assert r_ok.status_code == 200, r_ok.text
+    assert "routing_snapshot" not in r_ok.json(), r_ok.json()
     env.current["org"] = _org_dict(env.org_id)
     _poll(env.tc, job_id)
 
@@ -575,6 +577,30 @@ def test_job_snapshot_prevents_enqueue_to_run_remap_redirect(env, monkeypatch):
     state = _state(env.tc)
     assert "acme/repo1" in state["github_index_cursor"]
     assert f"{beta['graph_id']}::acme/repo1" not in state["github_index_cursor"]
+
+
+def test_mcp_scope_helper_snapshots_routing_and_targets(env):
+    import tortoise.hosted_api as ha
+    beta = _make_graph(env.db_path, env.org_id, "Beta")
+    r = env.tc.put("/v1/onboarding/github/repo-routing", json={
+        "map": {"repo1": beta["graph_id"]}})
+    assert r.status_code == 200, r.text
+    scope = ha._mcp_prepare_github_index_scope(env.org_id, ORG, None)
+    assert scope["routing_map"] == {"acme/repo1": beta["graph_id"]}
+    job_id, is_new = ha._start_index_job_scoped(
+        env.org_id, selection=scope["selection"],
+        target_graphs=scope["target_graphs"],
+        routing_snapshot=scope["routing_map"],
+        explicit_graph_id=scope["explicit_graph_id"])
+    assert is_new
+    try:
+        job = _INDEX_JOBS[job_id]
+        assert job["routing_snapshot"] == {"acme/repo1": beta["graph_id"]}
+        assert any(t["graph_id"] == beta["graph_id"]
+                   for t in job["target_graphs"])
+    finally:
+        _INDEX_JOBS.pop(job_id, None)
+        ha._INDEX_JOB_OWNERS.pop(job_id, None)
 
 
 def test_connection_auto_index_honors_repo_routing_map(env, monkeypatch):

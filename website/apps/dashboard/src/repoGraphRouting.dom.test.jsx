@@ -103,7 +103,7 @@ test('#17319: Settings GitHub panel saves a per-repo target graph', async () => 
   assert.ok(select, 'per-repo target graph dropdown renders')
   assert.equal(select.value, 'g_bbbbbbbbbbbbbbbb', 'existing stored target is selected')
   const options = [...select.querySelectorAll('option')].map((o) => o.textContent)
-  assert.deepEqual(options, ['Default graph', 'Default', 'Research'])
+  assert.deepEqual(options, ['Default graph', 'Research'])
 
   const second = container.querySelector('select[aria-label="Target graph for repo2"]')
   assert.equal(second.value, '')

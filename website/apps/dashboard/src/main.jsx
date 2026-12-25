@@ -183,6 +183,7 @@ import {
 // #17319 (Wave 4A): per-repository target-graph routing helpers (pure).
 import {
   nextRepoRoutingMap,
+  repoRoutingEnabled,
   repoRoutingGraphOptions,
   repoRoutingTargetForShort,
 } from './repoGraphRouting.js'
@@ -15548,7 +15549,7 @@ function MemorySources(props) {
   const repoRoutingOptions = repoRoutingGraphOptions(graphs)
   const repoRoutingVisible = surface !== DEMAND_SURFACE_WIZARD
     && reposList.length > 0
-    && repoRoutingOptions.length > 1
+    && repoRoutingEnabled(graphs)
   const handleRepoRoutingChange = async (repo, graphId) => {
     if (typeof onRepoRoutingChange !== 'function' || repoRoutingBusy) return
     setRepoRoutingError('')
