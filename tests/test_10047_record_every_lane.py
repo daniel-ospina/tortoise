@@ -339,7 +339,15 @@ _INSTALLING_OPENERS = frozenset({"_data_sdk", "_data_sdk_offloaded",
                                  # #15703: the sense-making route wrapper delegates
                                  # to `_data_sdk_offloaded`, which installs the
                                  # request's record tenant before returning.
-                                 "_data_sdk_for_route"})
+                                 "_data_sdk_for_route",
+                                 # #17319: opens a resolved custom graph SDK and
+                                 # binds that graph's real record tenant before
+                                 # returning.
+                                 "_open_custom_index_sdk",
+                                 # #16727 review R2 (present on main): the
+                                 # detached drain builds its own SDK and binds
+                                 # the captured effective tenant when usable.
+                                 "_build_owned_background_sdk"})
 #: The openers that return an SDK with NO record tenant installed on it. Every
 #: one of these is a real SDK handle, so a write through it without a later
 #: `_TENANT_INSTALLERS` call is exactly the unbound write this file exists to
@@ -400,6 +408,9 @@ _TENANT_INSTALLERS = frozenset({
 #: request has no tenant and this scan cannot tell.
 _AMBIENT_OPENERS = frozenset({
     "_get_org_sdk",               # request-scoped; tenant = the ambient scope
+    # #17319: the uncached builder behind `_get_org_sdk`; same request-scoped
+    # ambient tenant model.
+    "_get_org_sdk_uncached",
 })
 #: SDK-shaped names that are NOT org-scoped lane construction sites: the
 #: registry/base/probe accessors, their caches, and the plain helpers that take
@@ -431,6 +442,10 @@ _NOT_A_LANE_OPENER = frozenset({
     # #13173: takes an SDK handle and returns a graph-identity string — it
     # opens nothing, so it is a by-name-match helper, not an opener.
     "graph_identity_for_sdk",
+    # helpers that take a handle / return no SDK (present on main)
+    "org_sdk_memo",
+    "_invalidate_sdk_pack_cache",
+    "_sdk_org_id",
 })
 
 #: The same, for CLASS-SCOPED opener methods. A method is scoped to its class, so

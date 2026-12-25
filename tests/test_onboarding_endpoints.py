@@ -1620,6 +1620,8 @@ def test_cross_surface_harness_vocab_contract():
 _OPERATIONAL_SERVER_OWNED_KEYS: dict[str, str] = {
     "github_index_cursor": "github_index_cursor",
     "github_legacy_backfill_done": "github_legacy_backfill_done",
+    "github_legacy_backfill_done_by_graph": "github_legacy_backfill_done_by_graph",
+    "github_repo_graph_map": "github_repo_graph_map",
     "github_issues_analysis_pending": "github_issues_analysis_pending",
 }
 
@@ -1683,6 +1685,12 @@ def test_operational_keys_not_client_writable(client):
                          "attempts": 0}]
             sample = [{"repo": "acme/sample", "number": 2,
                        "attempts": 0}]
+        elif state_key == "github_repo_graph_map":
+            sentinel = {"acme/sentinel": "g_0000000000000001"}
+            sample = {"acme/sample": "g_0000000000000002"}
+        elif state_key == "github_legacy_backfill_done_by_graph":
+            sentinel = {"g_0000000000000001": True}
+            sample = {"g_0000000000000002": True}
         else:
             sentinel = True
             sample = False

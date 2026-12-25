@@ -18664,6 +18664,8 @@ DEFAULT_ONBOARDING_STATE = {
     "github_index_job_id": None,
     "github_index_cursor": None,          # #1725: per-repo composite (updated_at, number) diff cursor
     "github_legacy_backfill_done": False,  # #1725: one-time legacy `-closed` backfill marker
+    "github_legacy_backfill_done_by_graph": {},
+    "github_repo_graph_map": {},
     "github_docs_indexed": False,         # #1726: docs staged + ingested (Slice 1)
     "github_docs_indexed_at": None,       # #1894: last docs index completion (ISO, parity with github_docs_indexed)
     "session_recording": True,            # #1927: default-ON (ToS-covered) — optional off-switch, not a consent gate
@@ -53972,6 +53974,8 @@ _ONBOARDING_DEFAULT_STATE = {
     # drops them (the plan's STATE-KEY REGISTRATION TABLE, cycle-3 P1-2).
     "github_index_cursor": None,           # per-repo composite (updated_at, number)
     "github_legacy_backfill_done": False,  # one-time legacy `-closed` backfill marker
+    "github_legacy_backfill_done_by_graph": {},
+    "github_repo_graph_map": {},
     # #1727 (Slice 2, Task 11) STATE-KEY REGISTRATION TABLE — every key below
     # is an EXPLICIT member in BOTH default-state dicts + _ALLOWED_STATE_KEYS
     # (derived) + the live PATCH model, and is pinned by the parametrized
@@ -56058,6 +56062,8 @@ class OnboardingStatePatchRequest(BaseModel):
     # them back — not so a client can write them.
     github_index_cursor: dict | None = None
     github_legacy_backfill_done: bool | None = None
+    github_legacy_backfill_done_by_graph: dict | None = None
+    github_repo_graph_map: dict | None = None
     # #1727 (Slice 2, Task 11): capture-surface registration-table members —
     # the server writes receipts/probes; the fields exist so every registered
     # key round-trips through the PATCH surface (parametrized registration
@@ -56292,6 +56298,8 @@ _CAPTURE_SERVER_OWNED_KEYS = _capture_server_owned_keys()
 _OPERATIONAL_SERVER_OWNED_KEYS = {
     "github_index_cursor",
     "github_legacy_backfill_done",
+    "github_legacy_backfill_done_by_graph",
+    "github_repo_graph_map",
     "github_issues_analysis_pending",
 }
 _PATCH_SERVER_OWNED_KEYS = {
@@ -59983,11 +59991,35 @@ async def github_callback(code: str | None = None, state: str | None = None,
     # job poll, never the redirect (the user lands on welcome.html either
     # way). P1-1 (PR #1792): spawn the run ONLY when the job was
     # freshly minted — a reused in-flight job is already being walked.
-    job_id, is_new = _start_index_job(org_id)
+    try:
+        _cb_state = await _get_onboarding_state_off_loop(org_id)
+    except Exception:
+        _cb_state = {}
+    _cb_routing = _normalize_repo_graph_map(
+        (_cb_state or {}).get("github_repo_graph_map"))
+    if _cb_routing:
+        _cb_selection = _github_selection_for_request(
+            org, None, _cb_routing, None)
+        _cb_targets = [{"graph_id": _ref, "is_default": False}
+                       for _ref in sorted(set(_cb_routing.values()))]
+        _cb_targets.append({"graph_id": None, "is_default": True})
+        try:
+            job_id, is_new = _start_index_job(
+                org_id, selection=_cb_selection,
+                target_graphs=_job_target_graphs(_cb_targets))
+        except IndexJobSelectionConflict:
+            job_id, is_new = None, False
+    else:
+        job_id, is_new = _start_index_job(org_id)
     if is_new:
         import asyncio as _asyncio
-        _asyncio.get_event_loop().create_task(
-            _run_indexing(job_id, org_id, org, None))
+        if _cb_routing:
+            _asyncio.get_event_loop().create_task(
+                _run_indexing(job_id, org_id, org, None,
+                              routing_snapshot=_cb_routing))
+        else:
+            _asyncio.get_event_loop().create_task(
+                _run_indexing(job_id, org_id, org, None))
     await _emit_analytics_off_loop(
         org_id, "question_answered",
         {"question_id": "github_connect", "answer": "yes"})
@@ -60910,6 +60942,93 @@ def _cleanup_legacy_docs_corpus(org_id: str,
             pass  # best-effort
 
 
+class GitHubRepoRoutingRequest(BaseModel):
+    """#17319: full desired per-repo -> graph-id routing map."""
+    map: dict[str, str] | None = None
+    github_repo_graph_map: dict[str, str] | None = None
+
+
+@app.put("/v1/onboarding/github/repo-routing")
+async def put_github_repo_routing(
+        body: GitHubRepoRoutingRequest,
+        org: dict = Depends(get_current_org_session_ungated)):  # noqa: B008
+    """#17319: set the per-repository target-graph map (owner/admin only).
+
+    Every mapped value must be a REAL active ``g_<hex>`` graph in this org —
+    the literal ``"default"`` sentinel is refused (#10180), and a short name
+    and its full ``owner/repo`` form are canonicalized to one key (conflicting
+    targets for the same repository are refused). The map is SERVER-OWNED:
+    generic onboarding PATCH cannot mutate or clear it.
+    """
+    surface = "github repo routing"
+    _reject_graph_bound_org_surface(org, surface)
+    org_id = org["org_id"]
+    if org.get("session_user_id"):
+        await _require_owner_admin_if_session(org)
+    else:
+        scopes = org.get("scopes") or []
+        _legacy_full = (
+            bool(org.get("legacy_full_access"))
+            or (not scopes
+                and org.get("graph_id") is None
+                and org.get("read_scope_mode", "legacy") == "legacy"
+                and not (org.get("read_graph_ids") or [])))
+        if not _legacy_full and "team:manage" not in scopes:
+            raise HTTPException(status_code=403,
+                                detail="Missing team:manage scope")
+        _ensure_not_suspended(await _org_node(org_id))
+    if (body.map is not None and body.github_repo_graph_map is not None
+            and body.map != body.github_repo_graph_map):
+        raise HTTPException(
+            status_code=400,
+            detail="Provide map or github_repo_graph_map, not both differing")
+    raw_map = body.map if body.map is not None else body.github_repo_graph_map
+    if raw_map is None:
+        raise HTTPException(
+            status_code=400, detail="github_repo_graph_map is required")
+    encrypted, gh_org = await _github_credentials_off_loop(org_id)
+    if not encrypted:
+        raise HTTPException(status_code=400,
+                            detail="GitHub not connected. Run connect first.")
+    gh_org = await _heal_github_org(org_id, encrypted, gh_org)
+    if not gh_org:
+        raise HTTPException(status_code=400,
+                            detail="GitHub org unknown. Re-connect.")
+    from tortoise.graph_identity import GRAPH_ID_PATTERN
+    canonical: dict[str, str] = {}
+    for raw_repo, raw_graph in raw_map.items():
+        repo_key = _canonical_github_repo_key(gh_org, raw_repo)
+        if not isinstance(raw_graph, str):
+            raise HTTPException(status_code=400,
+                                detail="graph_id must be a real graph id")
+        graph_id = raw_graph.strip()
+        if (not graph_id or graph_id == "default"
+                or not GRAPH_ID_PATTERN.match(graph_id)):
+            raise HTTPException(status_code=400,
+                                detail="graph_id must be a real graph id")
+        if repo_key in canonical and canonical[repo_key] != graph_id:
+            raise HTTPException(
+                status_code=400,
+                detail=("Conflicting target graphs for repository "
+                        f"{repo_key}"))
+        canonical[repo_key] = graph_id
+
+    def _validate_targets() -> None:
+        for gid in sorted(set(canonical.values())):
+            _ensure_graph_exists(org_id, gid)
+
+    try:
+        await asyncio.to_thread(_validate_targets)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        _raise_503_if_cp_outage(exc)
+        raise
+    await _update_onboarding_state_off_loop(
+        org_id, _echo=False, github_repo_graph_map=canonical)
+    return {"github_repo_graph_map": canonical}
+
+
 @app.get("/v1/onboarding/github/status")
 async def github_status(org: dict = Depends(get_current_org_session_ungated)):  # noqa: B008
     """Return GitHub connection status + repo count.
@@ -60924,14 +61043,19 @@ async def github_status(org: dict = Depends(get_current_org_session_ungated)):  
     # never observe the org's GitHub org.
     _reject_graph_bound_org_surface(org, "github status")
     _org_id = org["org_id"]
+    _state = await _get_onboarding_state_off_loop(_org_id)
+    _repo_graph_map = _normalize_repo_graph_map(
+        (_state or {}).get("github_repo_graph_map"))
     encrypted, gh_org = await _github_credentials_off_loop(_org_id)
     if not encrypted:
-        return {"connected": False, "org": None, "repos_count": None}
+        return {"connected": False, "org": None, "repos_count": None,
+                "github_repo_graph_map": _repo_graph_map}
     from tortoise.crypto import decrypt_token
     try:
         token = decrypt_token(encrypted)
     except ValueError:
-        return {"connected": False, "org": None, "repos_count": None}
+        return {"connected": False, "org": None, "repos_count": None,
+                "github_repo_graph_map": _repo_graph_map}
     gh_org = await _heal_github_org(_org_id, encrypted, gh_org)
     # #3498 (the audit's §A1 item 9): _github_repos_count is a BLOCKING
     # httpx.Client call to api.github.com — off the loop.
@@ -60943,7 +61067,8 @@ async def github_status(org: dict = Depends(get_current_org_session_ungated)):  
         # client-visible outcome for this display-only count (``None``)
         # instead of leaking the seam's sentinel into the JSON body.
         repos_count = None
-    return {"connected": True, "org": gh_org, "repos_count": repos_count}
+    return {"connected": True, "org": gh_org, "repos_count": repos_count,
+            "github_repo_graph_map": _repo_graph_map}
 
 
 @app.get("/v1/onboarding/github/repos")
@@ -61128,6 +61253,345 @@ def _heartbeat_index_job(job_id: str, owner: str | None) -> None:
         job["heartbeat_at"] = time.time()
 
 
+# ── #17319 (Wave 4A): per-graph GitHub repository routing ───────────────
+#: Internal selection token for the org's DEFAULT graph (never a graph id —
+#: bindings use the real ``g_<hex>`` id per #10180; this only names the
+#: default partition inside an in-flight job's selection identity).
+_INDEX_DEFAULT_TARGET_REF = "__default_graph__"
+
+
+def _canonical_github_repo_key(gh_org: str, raw_repo: object) -> str:
+    """Canonical lower-case ``owner/repo`` key for the connected GitHub org.
+
+    GitHub owner/repo names are case-insensitive. A short name is prefixed
+    with the connected org; a full name must belong to that org. Both forms
+    therefore collapse to one key, which is what makes conflicting short/full
+    mappings detectable at the repo-routing PUT boundary.
+    """
+    if not isinstance(raw_repo, str):
+        raise HTTPException(status_code=400, detail="Invalid repository name")
+    raw = raw_repo.strip()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Invalid repository name")
+    org = (gh_org or "").strip()
+    if not org:
+        raise HTTPException(status_code=400, detail="GitHub org unknown. Re-connect.")
+    if "/" in raw:
+        if not _is_safe_full_repo_name(raw):
+            raise HTTPException(status_code=400, detail="Invalid repository name")
+        owner, name = raw.split("/", 1)
+        if owner.lower() != org.lower():
+            raise HTTPException(
+                status_code=400,
+                detail=("Repository does not belong to the connected GitHub "
+                        "organization"))
+        return f"{org}/{name}".lower()
+    if not _SHORT_REPO_NAME_RE.match(raw):
+        raise HTTPException(status_code=400, detail="Invalid repository name")
+    return f"{org}/{raw}".lower()
+
+
+def _routing_key_for_repo(gh_org: str, repo_full: str) -> str:
+    raw = str(repo_full or "").strip()
+    if "/" in raw:
+        return raw.lower()
+    return f"{gh_org}/{raw}".lower()
+
+
+def _normalize_repo_graph_map(raw: object) -> dict[str, str]:
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, str] = {}
+    for key, value in raw.items():
+        if (isinstance(key, str) and key.strip()
+                and isinstance(value, str) and value.strip()):
+            out[key.strip().lower()] = value.strip()
+    return out
+
+
+def _active_graph_rows(rows: object, org_id: str) -> list[dict]:
+    if not isinstance(rows, list):
+        return []
+    return [r for r in rows if isinstance(r, dict)
+            and r.get("org_id") in (None, org_id)
+            and (r.get("status") or "active") == "active"]
+
+
+def _build_index_default_target(org_id: str, rows: list[dict],
+                                moved: str | None,
+                                tenant: str | None) -> dict:
+    default_row = next((r for r in rows
+                        if (r.get("kind") or "") == "default"), None)
+    row_real = _mcp_auth._row_real_id(default_row) if default_row else None
+    row_ns = default_row.get("namespace") if default_row else None
+    return {
+        "is_default": True,
+        "partition_id": None,
+        "graph_id": tenant or row_real,
+        "namespace": moved or row_ns or f"org_{org_id}",
+        "moved": moved,
+        "tenant": tenant or row_real,
+    }
+
+
+async def _resolve_index_target_ref(org_id: str, rows: list[dict],
+                                    ref: object,
+                                    default_target: dict) -> dict:
+    from tortoise.graph_identity import GRAPH_ID_PATTERN
+    if not isinstance(ref, str):
+        raise HTTPException(status_code=400,
+                            detail="graph_id must be a real graph id")
+    ref = ref.strip()
+    if not ref or ref == "default" or not GRAPH_ID_PATTERN.match(ref):
+        raise HTTPException(status_code=400,
+                            detail="graph_id must be a real graph id")
+    if default_target.get("graph_id") and ref == default_target["graph_id"]:
+        return default_target
+    for row in rows:
+        gid = row.get("graph_id")
+        sid = row.get("stable_id")
+        if gid == ref or (isinstance(sid, str) and sid == ref):
+            real = _mcp_auth._row_real_id(row)
+            if not real and gid != "default":
+                real = gid
+            if not real:
+                continue
+            if ((row.get("kind") or "") == "default"
+                    or (default_target.get("graph_id")
+                        and real == default_target["graph_id"])):
+                return default_target
+            ns = _openable_data_namespace(
+                row.get("namespace"), org_id=org_id, graph_id=ref)
+            if not ns:
+                raise HTTPException(status_code=404, detail="Unknown graph")
+            return {"is_default": False, "partition_id": real,
+                    "graph_id": real, "namespace": ns}
+    try:
+        ns, real = await _resolve_graph_data_target(org_id, ref)
+    except Exception as exc:
+        _raise_503_if_cp_outage(exc)
+        raise
+    if not ns or not real:
+        raise HTTPException(status_code=404, detail="Unknown graph")
+    if default_target.get("graph_id") and real == default_target["graph_id"]:
+        return default_target
+    return {"is_default": False, "partition_id": real,
+            "graph_id": real, "namespace": ns}
+
+
+async def _load_index_routing_context(org_id: str, *,
+                                      with_rows: bool = True) -> dict:
+    moved, tenant = await _cp_offload(
+        lambda: _org_default_graph(org_id), op="org_sdk")
+    rows: list[dict] = []
+    if with_rows:
+        rows = _active_graph_rows(
+            await asyncio.to_thread(_registry_graph_list, org_id), org_id)
+    return {
+        "rows": rows,
+        "moved": moved,
+        "tenant": tenant,
+        "default_target": _build_index_default_target(
+            org_id, rows, moved, tenant),
+    }
+
+
+def _open_custom_index_sdk(org_id: str, target: dict):
+    """Open the SDK for a resolved non-default target graph and bind its record
+    tenant from the same (org_id, real graph_id) pair."""
+    sdk = _make_sdk(graph_name=target["namespace"])
+    _bind_record_tenant(sdk, {"org_id": org_id,
+                              "graph_id": target.get("graph_id")})
+    return sdk
+
+
+def _index_cursor_key(repo_full: str, target: dict) -> str:
+    """Partitioned cursor key: default graph keeps the legacy flat repo key;
+    every other graph gets its own ``<real_graph_id>::repo`` namespace."""
+    if target.get("is_default"):
+        return repo_full
+    return f"{target.get('partition_id')}::{repo_full}"
+
+
+def _partition_pending_record(rec: dict, target: dict) -> dict:
+    out = dict(rec)
+    if target.get("is_default"):
+        out.pop("graph_id", None)
+    else:
+        out["graph_id"] = target.get("partition_id")
+    return out
+
+
+def _partition_pending_list(recs: list[dict], target: dict) -> list[dict]:
+    return [_partition_pending_record(r, target) for r in recs]
+
+
+def _index_target_identity(target: dict) -> tuple:
+    return (target.get("graph_id"), target.get("namespace"),
+            bool(target.get("is_default")))
+
+
+async def _prepare_github_index_scope(org: dict, gh_org: str,
+                                      repos_short: list[str] | None,
+                                      graph_id: str | None,
+                                      surface: str) -> dict:
+    """Resolve + validate the request's route snapshot, single-flight
+    selection and target-graph metadata before minting an index job."""
+    org_id = org["org_id"]
+    state = await _get_onboarding_state_off_loop(org_id)
+    routing_map = _normalize_repo_graph_map(
+        (state or {}).get("github_repo_graph_map"))
+    explicit_ref = None
+    if graph_id is not None:
+        if not isinstance(graph_id, str) or not graph_id.strip():
+            raise HTTPException(status_code=400,
+                                detail="graph_id must be a real graph id")
+        explicit_ref = graph_id.strip()
+    policy = _effective_policy_for_org(org)
+    targets: list[dict] = []
+    explicit_target = None
+    if explicit_ref is not None:
+        ctx = await _load_index_routing_context(org_id, with_rows=True)
+        explicit_target = await _resolve_index_target_ref(
+            org_id, ctx["rows"], explicit_ref, ctx["default_target"])
+        targets = [explicit_target]
+    elif routing_map:
+        ctx = await _load_index_routing_context(org_id, with_rows=True)
+        rows = ctx["rows"]
+        default_target = ctx["default_target"]
+        if repos_short:
+            for _r in repos_short:
+                _rk = _canonical_github_repo_key(gh_org, _r)
+                _ref = routing_map.get(_rk)
+                _target = (await _resolve_index_target_ref(
+                    org_id, rows, _ref, default_target) if _ref
+                    else default_target)
+                if not any(_index_target_identity(_target)
+                           == _index_target_identity(_t) for _t in targets):
+                    targets.append(_target)
+        else:
+            for _ref in sorted(set(routing_map.values())):
+                _target = await _resolve_index_target_ref(
+                    org_id, rows, _ref, default_target)
+                if not any(_index_target_identity(_target)
+                           == _index_target_identity(_t) for _t in targets):
+                    targets.append(_target)
+            if not any(_t.get("is_default") for _t in targets):
+                targets.append(default_target)
+    else:
+        if (getattr(policy, "write_mode", "none") != "all"
+                or getattr(policy, "is_restricted", False)):
+            ctx = await _load_index_routing_context(org_id, with_rows=True)
+            default_target = ctx["default_target"]
+        else:
+            default_target = {
+                "is_default": True, "partition_id": None,
+                "graph_id": org.get("default_graph_id"),
+                "namespace": None, "moved": None,
+                "tenant": org.get("default_graph_id")}
+        targets = [default_target]
+    _authorize_index_targets(org, targets, surface)
+    selection = _github_selection_for_request(
+        gh_org, repos_short, routing_map, explicit_target)
+    return {
+        "routing_map": routing_map,
+        "selection": selection,
+        "target_graphs": _job_target_graphs(targets),
+        "explicit_graph_id": explicit_ref,
+    }
+
+
+def _authorize_index_targets(org: dict, targets: list[dict],
+                             surface: str) -> None:
+    from tortoise.key_permissions import can_write_graph
+    policy = _effective_policy_for_org(org)
+    if getattr(policy, "write_mode", "none") == "all":
+        return
+    for target in targets:
+        gid = target.get("graph_id")
+        ok = bool(gid) and can_write_graph(policy, gid)
+        if (not ok and target.get("is_default")
+                and not org.get("graph_id")):
+            fallback = _policy_data_target_id(org)
+            ok = bool(fallback) and can_write_graph(policy, fallback)
+        if not ok:
+            raise _scope_denied(
+                surface, "graphs:write",
+                f"This credential cannot write the graph targeted by {surface}.")
+
+
+def _job_target_graphs(targets: list[dict]) -> list[dict]:
+    out: list[dict] = []
+    seen: set[tuple[str | None, bool]] = set()
+    for target in targets:
+        entry = {"graph_id": target.get("graph_id"),
+                 "is_default": bool(target.get("is_default"))}
+        key = (entry["graph_id"], entry["is_default"])
+        if key not in seen:
+            seen.add(key)
+            out.append(entry)
+    return out
+
+
+def _github_selection_for_request(gh_org: str,
+                                  repos_short: list[str] | None,
+                                  routing_map: dict[str, str],
+                                  explicit_target: dict | None) -> dict:
+    repo_keys = None
+    if repos_short:
+        repo_keys = sorted({_canonical_github_repo_key(gh_org, r)
+                            for r in repos_short})
+    if explicit_target is not None:
+        target_ref = explicit_target.get("graph_id") or _INDEX_DEFAULT_TARGET_REF
+        if repo_keys is None:
+            pairs = [["*", target_ref]]
+        else:
+            pairs = [[rk, target_ref] for rk in repo_keys]
+        return {"repos": repo_keys, "graph_id": target_ref,
+                "pairs": sorted(pairs)}
+    if repo_keys is None:
+        pairs = [[k, v] for k, v in sorted(routing_map.items())]
+        pairs.append(["*", _INDEX_DEFAULT_TARGET_REF])
+        return {"repos": None, "graph_id": None, "pairs": sorted(pairs)}
+    pairs = []
+    for rk in repo_keys:
+        pairs.append([rk, routing_map.get(rk) or _INDEX_DEFAULT_TARGET_REF])
+    return {"repos": repo_keys, "graph_id": None, "pairs": sorted(pairs)}
+
+
+def _can_inspect_index_job(org: dict, job: dict) -> bool:
+    """Org equality is the first gate; a RESTRICTED credential must also have
+    read access to every graph the job targets (never another graph's status)."""
+    if job.get("org_id") != org.get("org_id"):
+        return False
+    try:
+        policy = _effective_policy_for_org(org)
+    except HTTPException:
+        return False
+    if not getattr(policy, "is_restricted", False):
+        return True
+    from tortoise.key_permissions import can_read_graph
+    targets = job.get("target_graphs")
+    if not targets:
+        return getattr(policy, "read_mode", "none") == "all"
+    for target in targets:
+        if not isinstance(target, dict):
+            return False
+        gid = target.get("graph_id")
+        if gid:
+            if not can_read_graph(policy, gid):
+                return False
+            continue
+        if getattr(policy, "read_mode", "none") == "all":
+            continue
+        if not org.get("graph_id"):
+            fallback = _policy_data_target_id(org)
+            if fallback and can_read_graph(policy, fallback):
+                continue
+        return False
+    return True
+
+
 class IndexJobSelectionConflict(Exception):
     """A live index job holds the same (org, kind) with a DIFFERENT selection.
 
@@ -61151,7 +61615,8 @@ class IndexJobSelectionConflict(Exception):
 
 
 def _start_index_job(org_id: str, *, kind: str = "github",
-                     selection: dict | None = None) -> tuple[str, bool]:
+                     selection: dict | None = None,
+                     target_graphs: list[dict] | None = None) -> tuple[str, bool]:
     """Per-org single-flight job creation (T2-P2, ordered algorithm).
 
     Returns ``(job_id, is_new)``: ``is_new=False`` means an in-flight
@@ -61198,8 +61663,10 @@ def _start_index_job(org_id: str, *, kind: str = "github",
                 or job.get("created_at") or now
             if now - beat < _INDEX_JOB_STALE_S:
                 if selection is not None:
-                    in_flight = {"path_scopes": job.get("path_scopes"),
-                                 "scopes": job.get("scopes")}
+                    in_flight = job.get("selection")
+                    if in_flight is None:
+                        in_flight = {"path_scopes": job.get("path_scopes"),
+                                     "scopes": job.get("scopes")}
                     if in_flight != selection:
                         raise IndexJobSelectionConflict(
                             jid, in_flight, selection)
@@ -61219,8 +61686,11 @@ def _start_index_job(org_id: str, *, kind: str = "github",
                    "started_at": now,
                    "heartbeat_at": now}
     if selection is not None:
+        entry["selection"] = selection
         entry["path_scopes"] = selection.get("path_scopes")
         entry["scopes"] = selection.get("scopes")
+    if target_graphs is not None:
+        entry["target_graphs"] = target_graphs
     _INDEX_JOBS[job_id] = entry
     _INDEX_JOB_OWNERS[job_id] = secrets.token_hex(8)
     return job_id, True
@@ -61229,6 +61699,7 @@ def _start_index_job(org_id: str, *, kind: str = "github",
 class GitHubIndexRequest(BaseModel):
     org: str
     repo: str | None = None
+    graph_id: str | None = None
 
 
 class GitHubRepollRequest(BaseModel):
@@ -61243,6 +61714,7 @@ class GitHubRepollRequest(BaseModel):
     """
     repos: list[str] | None = None
     repo: str | None = None
+    graph_id: str | None = None
 
 
 # #1893: the SHORT-repo-name charset is shared between the persisted-scope
@@ -61395,123 +61867,47 @@ def _is_safe_branch(branch: object) -> bool:
 
 @_embed_metered
 async def _run_indexing(job_id: str, org_id: str, org: str,
-                        repos: list[str] | None) -> None:
+                        repos: list[str] | None, *,
+                        routing_snapshot: dict | None = None,
+                        explicit_graph_id: str | None = None) -> None:
     """Background indexing job: GitHub issues/PRs → entities/events.
 
-    #1725 Slice 0 rework: cursor-correct (composite (updated_at, number)
-    per-repo cursors persisted to onboarding jsonb), ONE-repo bounded first
-    run, one-time legacy `-closed` backfill (marker-gated), honest status
-    ("N issues beyond window", quota_hit, errors, partial completion).
-    #1844: OBJECT-ONLY — zero non-episodic :Point writes, so no points-quota
-    gate (see the pre-walk comment; the #1843 statement-write resurrection
-    #1845: ``repos`` is a list of SHORT repo names (None/empty = ALL repos,
-    org-wide diff). The first-run ONE-repo bound applies to the org-wide
-    path only — an explicit repos list walks exactly those repos even on
-    the first run (the user scoped them deliberately).
-    would re-add it).
+    #1725 Slice 0: cursor-correct per-repo composite cursors, ONE-repo bounded
+    first run, one-time legacy ``-closed`` backfill (marker-gated), honest
+    status, OBJECT-ONLY writes.
 
-    P1-1 / P2 (PR #1792): every caller spawns this task ONLY when
-    `_start_index_job` reports is_new; as a belt-and-suspenders guard this
-    function ALSO aborts when it no longer owns the job entry
-    (liveness-evicted / replaced by a newer run) — a stale run must never keep
-    writing status or resurrect a live walk.
+    #17319 (Wave 4A): repositories may route to per-graph targets from
+    ``github_repo_graph_map`` (or an explicit request ``graph_id``). Targets are
+    resolved & snapshotted up front per repo; repos are grouped by resolved
+    ``(graph_id, namespace)`` and each group opens its own SDK bound to that
+    graph's real record tenant. Cursors, deferred analysis queue, legacy
+    backfill markers and the completion relink all stay partitioned per graph.
 
-    ⚠️ #4709 — the WALK and the ONBOARDING WRITES are now off the loop; the
-    SDK construction / attach sites are deliberately LEFT ON it, and the
-    relink pass is a declared residual.
-
-    * ``indexer.index_repo``'s synchronous projection walk (the per-item
-      ``proj.apply``/``proj.g.query`` loop AND the cursor/truncation/DRAIN
-      mint) runs in ONE worker hand-off INSIDE ``index_repo``
-      (``_project_items``). The 600-item fixture that could not complete
-      within the 10 s transport bound now leaves the loop free.
-    * all ``_update_onboarding_state`` writes (the legacy-backfill marker, and
-      the single cursor persist shared by EVERY walk exit — `completed`,
-      `failed`, and the `BaseException` exits that skip both `except` arms)
-      ride the index job's OWN pool (``_run_off_loop(_INDEX_EXECUTOR, ...)`` — NOT the
-      loop's shared default executor, whose few workers the walk would
-      otherwise hold against every other tenant) with ``_echo=False`` (their
-      return is discarded — the write-only contract #4625 added) and with NO
-      BOUND: a bounded ``wait_for`` cancels only the await, never the worker
-      (CPython #87185), so it would abandon a worker MID-WRITE — the #2863
-      hazard #4625's bounded-mutation rule names. That is the explicit
-      bound/no-bound decision this issue requires. The persist and the
-      terminal status write both live in the walk try's ``finally`` (so a
-      cancelled run still persists its cursors, #1792 P2), and a RAISING
-      persist is caught and folded into the terminal status — never allowed to
-      wedge the job at ``started``.
-    * WHAT STAYS ON THE LOOP, and why it is not an omission: the
-      ``_org_sdk_from_name`` SDK construction and the single
-      ``org_sdk._get_proj()`` attach
-      handed to ``backfill_legacy_closed``; ``index_repo``'s own attach too
-      (it attaches on ITS caller's loop before handing the handle to the
-      worker). Off-loading those resolves the store path from a POOLED worker
-      thread, whose inherited test-module stamp is stale once the pool thread
-      is reused across tests — the job then writes where the test's reader
-      never looks (tortoise#7500; measured as 3 reds under #4645, which is why
-      its hand-offs were reverted). They can move only once #7500 lands.
-      What IS off-loaded is the #10180 default-graph NAME read
-      (``_org_default_namespace``): one control-plane round trip, taken in a
-      worker and handed to a construction that stays here.
-    * ``backfill_legacy_closed``'s OWN SCAN is ALSO still inline, and it is a
-      declared residual too — but NOT a #7500 site. It runs two full-:Event
-      reads plus one journaled ``apply`` per mint (``github_indexer.py``), all
-      synchronously on the loop. It takes the same ``proj`` handle the attach
-      does, so it CAN be off-loaded to the index pool; it is left inline
-      because it is a ONE-TIME cost, gated on the
-      ``github_legacy_backfill_done`` marker (set only on success), so it runs
-      at most once per org and never on a re-walk. Named here because the
-      pre-#4709 docstring named it, and the first revision of this bullet
-      dropped it — an exhaustive-sounding list with a hole is how a real
-      residual goes invisible.
-    * ``_relink_sessions_after_index`` (the completion relink pass) is ALSO
-      still inline: it is a sync helper that constructs its own SDK and
-      attaches, so it carries the same #7500 constraint, and as of #1843
-      Slice 1a(ii) its per-session record turn reads run on the same loop.
-      Declared, not silently absorbed.
-
-    Consequence for the guard: this body stays declared in
-    ``_KNOWN_INLINE_HELPER_RESIDUAL``. Both remaining sites are one level
-    down (helper/other-module) or are an SDK construction, and
-    ``_OFFLOADED_ASYNC_BODIES`` asserts NO construction and NO graph seam in
-    the body — so membership there would be the vacuous declaration the
-    round-4 review removed. ``test_run_indexing_residual_is_named_head_on`` in
-    ``tests/test_read_routes_loop_responsiveness.py`` pins the exact remaining
-    sites so this cannot drift back into a silent claim.
+    #4709: the walk and onboarding writes are off the loop; the SDK
+    construction, the ``backfill_legacy_closed`` attach, the relink pass and
+    the legacy backfill scan remain declared inline residuals (tortoise#7500).
     """
-    # #16026: the hosted job boundary — this job's `error`/`errors` fields are a
-    # customer-polled surface (``GET /v1/index/github/{job_id}``), so a foreign
-    # exception's text is logged with a ref and never published.
     from tortoise.hosted_errors import (
         has_internal_error_markers,
         hosted_index_item_errors,
         hosted_job_failure,
     )
+    from tortoise.graph_identity import GRAPH_ID_PATTERN
     from tortoise.indexer.github_indexer import _INDEX_EXECUTOR, GitHubFetchError, GitHubIndexer
     _detach_request_stages()
-    # P2: generation/owner token stamped at mint. A liveness-evicted entry
-    # (presumed-dead, replaced by a newer run) must not let THIS run keep
-    # writing status — it aborts silently at the next status-write or
-    # repo boundary.
     owner = _INDEX_JOB_OWNERS.get(job_id)
 
     def _beat() -> None:
-        """Progress beat handed to the walk (#3539 §D)."""
         _heartbeat_index_job(job_id, owner)
 
     def _job(**fields) -> None:
-        """Update the job entry ONLY while this run still owns it."""
         if _INDEX_JOB_OWNERS.get(job_id) != owner:
-            return  # entry evicted/replaced — abort silently
+            return
         job = _INDEX_JOBS.get(job_id)
         if job is not None:
             job.update(fields)
-            # #3539 §D: every status write is also a liveness beat — the
-            # heartbeat IS the run's last status write, so the single-flight
-            # guard can tell a LONG run from a DEAD one.
             _heartbeat_index_job(job_id, owner)
 
-    # #1843 (Slice 2a): stamp honest zeroed analysis counters up front.
     _job(issues_analyzed=0, issues_skipped_window=0,
          issues_skipped_filter=0, issues_skipped_unchanged=0,
          issues_pending_budget=0, analysis_tokens_used=0, issues_failed=0)
@@ -61519,8 +61915,6 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
     try:
         encrypted, _gh_org = await _github_credentials_off_loop(org_id)
     except Exception:
-        # Fail-closed: a control-plane outage must not leave the job stuck at
-        # "started" — mark it failed so the poller reports a real error.
         _job(status="failed", error="Control plane unavailable")
         return
     if not encrypted:
@@ -61532,11 +61926,9 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
     except ValueError:
         _job(status="failed", error="Token undecryptable")
         return
-    # State + cursors loaded BEFORE the walk try: the shared tail persists
-    # them back, so a pre-walk failure (resolve_repos 404, pre-walk raise) must
-    # never WIPE previously-persisted cursors (P2, PR #1792).
     state = await _get_onboarding_state_off_loop(org_id)
-    cursors: dict[str, dict] = state.get("github_index_cursor") or {}
+    raw_cursors = state.get("github_index_cursor")
+    cursors: dict[str, dict] = dict(raw_cursors) if isinstance(raw_cursors, dict) else {}
     totals = {"points_created": 0, "statements_superseded": 0,
               "events_minted": 0, "issues_beyond_window": 0,
               "repos_processed": 0, "errors": [], "quota_hit": False,
@@ -61544,33 +61936,7 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
               "issues_analyzed": 0, "issues_skipped_window": 0,
               "issues_skipped_filter": 0, "issues_skipped_unchanged": 0,
               "issues_pending_budget": 0, "analysis_tokens_used": 0,
-              "issues_failed": 0,
-              "analysis_pending": []}
-    _raw_pending = state.get("github_issues_analysis_pending") or []
-    _seen_pending: set[tuple[str, int]] = set()
-    for _p in (_raw_pending if isinstance(_raw_pending, list) else []):
-        if not isinstance(_p, dict):
-            continue
-        _repo = _p.get("repo")
-        _num = _p.get("number")
-        if not _is_safe_full_repo_name(_repo):
-            continue
-        if type(_num) is not int or not (1 <= _num <= 10_000_000):
-            continue
-        if (_repo, _num) in _seen_pending:
-            continue
-        _seen_pending.add((_repo, _num))
-        _attempts = _p.get("attempts")
-        total_attempts = (_attempts if type(_attempts) is int and _attempts >= 0
-                          else 0)
-        _queued_at = _p.get("queued_at")
-        totals["analysis_pending"].append({
-            "repo": _repo, "number": _num, "attempts": total_attempts,
-            "queued_at": (_queued_at if isinstance(_queued_at, str)
-                          and _queued_at else datetime.now(UTC).isoformat())})
-    analysis_pending = list(totals["analysis_pending"])
-    _prev_pending = {
-        (_p["repo"], _p["number"]): _p for _p in analysis_pending}
+              "issues_failed": 0, "analysis_pending": []}
 
     def _with_queued_at(rec: dict, prev: dict | None = None) -> dict:
         ts = (prev.get("queued_at")
@@ -61580,10 +61946,47 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
             ts = rec["queued_at"]
         rec["queued_at"] = ts or datetime.now(UTC).isoformat()
         return rec
-    analysis_issues: list[dict] = []
-    analysis_completed = False
+
     analysis_enabled, analysis_window_mode, analysis_window_days = (
         _issue_analysis_settings(state))
+
+    # Partition the persisted deferred-analysis queue per graph. Legacy entries
+    # without a ``graph_id`` belong ONLY to the default graph; a non-default
+    # target never reads or inherits them.
+    pending_by_partition: dict[object, list[dict]] = {}
+    _raw_pending = state.get("github_issues_analysis_pending") or []
+    _seen_pending: set[tuple[object, str, int]] = set()
+    for _p in (_raw_pending if isinstance(_raw_pending, list) else []):
+        if not isinstance(_p, dict):
+            continue
+        _repo = _p.get("repo")
+        _num = _p.get("number")
+        if not _is_safe_full_repo_name(_repo):
+            continue
+        if type(_num) is not int or not (1 <= _num <= 10_000_000):
+            continue
+        _gid = _p.get("graph_id")
+        if _gid in ("", None):
+            _part = None
+        elif (isinstance(_gid, str) and _gid != "default"
+              and GRAPH_ID_PATTERN.match(_gid)):
+            _part = _gid
+        else:
+            continue
+        if (_part, _repo, _num) in _seen_pending:
+            continue
+        _seen_pending.add((_part, _repo, _num))
+        _attempts = _p.get("attempts")
+        total_attempts = (_attempts if type(_attempts) is int and _attempts >= 0
+                          else 0)
+        _queued_at = _p.get("queued_at")
+        _rec = {
+            "repo": _repo, "number": _num, "attempts": total_attempts,
+            "queued_at": (_queued_at if isinstance(_queued_at, str)
+                          and _queued_at else datetime.now(UTC).isoformat())}
+        if _part is not None:
+            _rec["graph_id"] = _part
+        pending_by_partition.setdefault(_part, []).append(_rec)
 
     def _analyzable_issue(repo: str, iss: dict) -> bool:
         try:
@@ -61595,53 +61998,40 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
         except Exception:
             return False
 
-    def _retain_walked_analysis_issues() -> None:
-        """Queue already-walked issues when analysis could not run."""
-        if not analysis_issues:
-            return
-        _by_key = {(_p["repo"], _p["number"]): _p
-                   for _p in totals["analysis_pending"]}
-        for _entry in analysis_issues:
-            _iss = _entry.get("issue") if isinstance(_entry, dict) else None
-            if not isinstance(_iss, dict):
-                continue
-            _repo = str(_entry.get("repo") or "")
-            _num = _iss.get("number")
-            if not _is_safe_full_repo_name(_repo):
-                continue
-            if type(_num) is not int or not (1 <= _num <= 10_000_000):
-                continue
-            if not _analyzable_issue(_repo, _iss):
-                continue
-            _by_key.setdefault(
-                (_repo, _num),
-                _with_queued_at({"repo": _repo, "number": _num,
-                                 "attempts": 0}))
-        totals["analysis_pending"] = [
-            _by_key[k] for k in sorted(_by_key)]
-    # #4709: the terminal status is DECIDED in the walk try/except and WRITTEN
-    # in that try's `finally`, AFTER the single state persist — so no terminal
-    # status (`completed` or `failed`) is ever observable before the cursor is
-    # durable. It stays `None` until the walk RETURNS or an `except` arm sets
-    # it: a `BaseException` exit (`asyncio.CancelledError`) reaches the
-    # `finally` with `None`, persists the accumulated cursors, and invents NO
-    # status — the pre-#4709 shape (the job stayed `started`).
     terminal_status: str | None = None
     terminal_error: str | None = None
-    org_sdk = None
-    _walked_retained = False
+    analysis_completed = False
+    walk_repos: list[str] = []
+    groups: dict[tuple, dict] = {}
+    group_sdks: dict[tuple, object] = {}
+    walked_by_group: dict[tuple, list[dict]] = {}
+    pending_in_by_group: dict[tuple, list[dict]] = {}
+    pending_out_by_partition: dict[object, list[dict]] = {}
+    analyzed_groups: set[tuple] = set()
+    retained_groups: set[tuple] = set()
+    backfill_markers = (
+        dict(state.get("github_legacy_backfill_done_by_graph"))
+        if isinstance(state.get("github_legacy_backfill_done_by_graph"), dict)
+        else {})
 
-    async def _classify_pending(entries: list[dict]) -> list[dict] | None:
-        """Classify candidate issues for the retry queue off the loop."""
+    def _combined_pending() -> list[dict]:
+        out: list[dict] = []
+        for _recs in pending_by_partition.values():
+            out.extend(_recs)
+        for _recs in pending_out_by_partition.values():
+            out.extend(_recs)
+        return out
+
+    async def _classify_pending_with(sdk, entries: list[dict]) -> list[dict] | None:
         if not entries:
             return []
-        if org_sdk is None:
+        if sdk is None:
             return None
         try:
             from tortoise.indexer.github_impact import classify_issue_entries
             _eligible = await _run_off_loop(
                 _INDEX_EXECUTOR, classify_issue_entries,
-                org_sdk, entries, window_mode=analysis_window_mode,
+                sdk, entries, window_mode=analysis_window_mode,
                 window_days=analysis_window_days)
         except Exception as _class_exc:
             _logger.warning(
@@ -61663,174 +62053,65 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
             out.append({"repo": _repo, "number": _num})
         return out
 
-    async def _retain_walked_analysis_issues_async() -> None:
-        nonlocal _walked_retained
-        if not analysis_issues or _walked_retained:
-            return
-        _classified = await _classify_pending(analysis_issues)
-        if _classified is None:
-            return
+    def _merge_retained_pending(target: dict, walked_issues: list[dict],
+                                pending_in: list[dict],
+                                classified: list[dict] | None) -> list[dict]:
+        _prev = {(_p["repo"], _p["number"]): _p for _p in pending_in}
         _by_key = {(_p["repo"], _p["number"]): dict(_p)
-                   for _p in totals["analysis_pending"]}
-        _prev_attempts = {
-            (_p["repo"], _p["number"]): int(_p.get("attempts") or 0)
-            for _p in analysis_pending}
-        for _p in _classified:
-            _key = (_p["repo"], _p["number"])
-            _by_key[_key] = _with_queued_at(
-                {"repo": _key[0], "number": _key[1],
-                 "attempts": int(_prev_attempts.get(_key, 0))},
-                _prev_pending.get(_key))
-        totals["analysis_pending"] = [
-            _by_key[k] for k in sorted(_by_key)]
-        _walked_retained = True
-
-    try:
-        # The default-graph answers are resolved in a worker (one control-plane
-        # round trip, which must not run on the loop), but the SDK is
-        # CONSTRUCTED back here, ON the loop — ``_make_sdk`` in a pooled worker
-        # resolves the store path from that thread's stale stamp (#7500).
-        # `_org_default_graph` returns the NAME to open AND the record tenant to
-        # file under from that ONE read: two reads would straddle a promotion
-        # (the walk then writes the demoted graph while its rows name the
-        # promoted one — #10180 review).
-        moved, tenant = await _cp_offload(
-            lambda: _org_default_graph(org_id), op="org_sdk")
-        org_sdk = _org_sdk_from_name(org_id, moved)
-        # #10047: the walk is a DETACHED task carrying only `org_id`, so it
-        # cannot see the credential that started it; it opens the org's DEFAULT
-        # graph, so that graph's record tenant is the answer for every Object /
-        # Event / `-closed` row it mints.
-        _bind_default_graph_record_tenant(org_sdk, org_id,
-                                         default_graph_id=tenant)
-
-        # #1844: the deterministic index job writes zero non-episodic :Point
-        # nodes, so it never trips the POINT arm of the "points" resource.
-        #
-        # #1975: that is no longer the whole count. Since #1911 the points resource
-        # ALSO counts Object/Subject nodes unconditionally (quota.py), and this job
-        # MINTS objects. So the gate decision below is unchanged but its reason is
-        # NOT "this job mints nothing countable". The deterministic walk is
-        # deliberately left UNGATED, and the accepted consequence is that an
-        # indexing-heavy org CAN be pushed past max_points by the objects it
-        # mints, after which its points-gated writes 402 until an upgrade. That is
-        # a recorded DECISION, not an oversight: an org at its points cap must
-        # still be able to index issues. The #1843 extraction below mints
-        # non-episodic :Point nodes, so it enforces the points gate per issue in
-        # `github_impact.extract_issue_batch`.
-        indexer = GitHubIndexer(token)
-
-        # ── One-time legacy `-closed` backfill (T1-P1 + T2-P3). Gated on the
-        # persisted marker; scans PRE-EXISTING events ONLY (before the walk
-        # mints fresh ones) so fresh first-runs never double-mint; normal diff
-        # never mints `-closed` for closed-without-`-closed` on re-runs. The
-        # marker is set ONLY on success — a transient failure must not skip
-        # the one-time migration forever (P2, PR #1792). ──
-        if not state.get("github_legacy_backfill_done"):
-            try:
-                totals["backfill_minted"] = indexer.backfill_legacy_closed(
-                    org_sdk._get_proj(), sdk=org_sdk)
-            except Exception as e:
-                _logger.warning(
-                    "legacy -closed backfill failed (team=%s): %s", org_id, e)
-            else:
-                # #4709: the write is OFF the loop, on the index job's OWN
-                # pool (``_INDEX_EXECUTOR`` — not the loop's shared default
-                # executor), with NO BOUND — the bound decision #4625 requires,
-                # recorded here. This write MUTATES the jsonb state via a
-                # compare-and-set, and a bounded `wait_for` cancels only the
-                # await, never the worker thread (CPython #87185): it would
-                # abandon a worker MID-WRITE and claim a retryable state it
-                # cannot observe (#2863). So the answer is an unbounded
-                # `_run_off_loop` hand-off (waits for completion).
-                # `_echo=False`: the return is DISCARDED here, which is the
-                # documented WRITE-ONLY contract (#4625) — it skips
-                # `_get_onboarding_projection`'s blocking registry probes
-                # without changing what is written.
-                await _run_off_loop(
-                    _INDEX_EXECUTOR, _update_onboarding_state, org_id,
-                    _echo=False, github_legacy_backfill_done=True)
-
-        # ── Cursor + repo scope (Tasks 2/4). First-run scope = ONE repo
-        # regardless of org size (P2-4 pre-decided fallback) with the honest
-        # "index more" affordance (re-poll re-runs with the cursor).
-        # #1845: an explicit ``repos`` list (SHORT names) scopes the walk to
-        # exactly those repos; None/empty = org-wide (resolve, then bound
-        # the first run to ONE repo). ──
-        first_run = not bool(state.get("github_indexed"))
-        if repos:
-            walk_repos = [f"{org}/{r}" for r in repos]
+                   for _p in pending_in}
+        if classified is None:
+            for _entry in walked_issues:
+                _iss = _entry.get("issue") if isinstance(_entry, dict) else None
+                if not isinstance(_iss, dict):
+                    continue
+                _repo = str(_entry.get("repo") or "")
+                _num = _iss.get("number")
+                if not _is_safe_full_repo_name(_repo):
+                    continue
+                if type(_num) is not int or not (1 <= _num <= 10_000_000):
+                    continue
+                if not _analyzable_issue(_repo, _iss):
+                    continue
+                _key = (_repo, _num)
+                _by_key.setdefault(
+                    _key,
+                    _with_queued_at({"repo": _repo, "number": _num,
+                                     "attempts": 0}))
         else:
-            # Review (deep bug scan): the org-wide WALK path must fail
-            # honestly on a 404 org, never silently walk the token user's
-            # personal namespace — only the selector keeps the /user/repos
-            # fallback (allow_user_fallback=False).
-            walk_repos = await indexer.resolve_repos(
-                org, allow_user_fallback=False)
-            if first_run:
-                walk_repos = walk_repos[:1]
+            _prev_attempts = {
+                (_p["repo"], _p["number"]): int(_p.get("attempts") or 0)
+                for _p in pending_in}
+            for _p in classified:
+                _key = (_p["repo"], _p["number"])
+                _by_key[_key] = _with_queued_at(
+                    {"repo": _key[0], "number": _key[1],
+                     "attempts": int(_prev_attempts.get(_key, 0))},
+                    _prev.get(_key))
+        _out = [_by_key[k] for k in sorted(_by_key)]
+        return _partition_pending_list(_out, target)
 
-        for repo_name in walk_repos:
-            if _INDEX_JOB_OWNERS.get(job_id) != owner:
-                break  # lost ownership (entry evicted/replaced) — abort
-            result = await indexer.index_repo(
-                org_sdk, repo_name, cursor=cursors.get(repo_name) or None,
-                on_progress=_beat)
-            totals["points_created"] += result["points_created"]
-            totals["statements_superseded"] += result["statements_superseded"]
-            totals["events_minted"] += result["events_minted"]
-            totals["issues_beyond_window"] += result["issues_beyond_window"]
-            totals["errors"].extend(hosted_index_item_errors(
-                result["errors"], org_id=org_id, job_id=job_id))
-            if result.get("cursor"):
-                cursors[repo_name] = result["cursor"]
-            for _raw_item in (result.get("analysis_items") or []):
-                if isinstance(_raw_item, dict):
-                    analysis_issues.append({
-                        "repo": repo_name, "issue": _raw_item})
-            if result.get("quota_hit"):
-                totals["quota_hit"] = True
-                break
-            totals["repos_processed"] += 1
-            # #1989 review round 2: surface the DRAIN→DIFF heal so an
-            # operator can distinguish a fully-drained backlog from a stuck
-            # one (the job body would otherwise only show an inflated
-            # issues_beyond_window estimate with no per-repo signal).
-            if result.get("cleared_truncated"):
-                totals["cleared_truncated"] = True
-            # #1894: live per-repo progress — the poll surfaces honest
-            # mid-walk state (progress/repos/points) so the dashboard can
-            # render an ETA from REAL signal (never fabricated). Written
-            # AFTER the increment so the quota-hit repo (which breaks BEFORE
-            # it) is never counted as processed.
-            _job(progress=round(totals["repos_processed"] * 100
-                                / max(len(walk_repos), 1)),
-                 points_created=totals["points_created"],
-                 repos_processed=totals["repos_processed"],
-                 repos_total=len(walk_repos))
-
-        # #1843 (Slice 2a): optional issue impact analysis runs AFTER the
-        # deterministic sync (which is never gated by extraction tokens) and
-        # never fails the walk or drops its cursor.
-        _analysis_limits: dict = {}
-        if analysis_enabled:
-            try:
-                _analysis_limits = await _resolve_org_limits_off_loop(org_id)
-            except Exception as _lim_exc:
-                _logger.warning(
-                    "issue analysis limits resolve failed (team=%s): %s",
-                    org_id, _lim_exc)
-                _analysis_limits = {}
+    async def _analyze_target(target: dict, sdk, walked_issues: list[dict],
+                              pending_in: list[dict],
+                              limits_in: dict) -> tuple[list[dict], dict, dict]:
+        stats = {"issues_analyzed": 0, "issues_skipped_window": 0,
+                 "issues_skipped_filter": 0, "issues_skipped_unchanged": 0,
+                 "issues_pending_budget": 0, "issues_failed": 0,
+                 "analysis_tokens_used": 0}
+        analysis_issues: list[dict] = list(walked_issues)
+        _prev_pending = {
+            (_p["repo"], _p["number"]): _p for _p in pending_in}
         _retry_pending: dict[tuple[str, int], dict] = {}
+        limits = limits_in
+        pending_out = [dict(_p) for _p in pending_in]
         _MAX_PENDING_ATTEMPTS = 3
         _MAX_FETCH_ATTEMPTS = 30
-        if analysis_enabled and analysis_pending:
+        if analysis_enabled and pending_in:
             from tortoise.indexer.github_impact import analysis_preflight
             try:
-                _can_spend, _pre_quota_hit, _analysis_limits, _ = (
+                _can_spend, _pre_quota_hit, limits, _ = (
                     await _run_off_loop(
-                        _INDEX_EXECUTOR, analysis_preflight, org_sdk,
-                        org_id=org_id, limits=_analysis_limits))
+                        _INDEX_EXECUTOR, analysis_preflight, sdk,
+                        org_id=org_id, limits=limits))
             except Exception as _pre_exc:
                 _logger.warning(
                     "issue analysis preflight failed (team=%s): %s",
@@ -61839,18 +62120,13 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
             if _pre_quota_hit:
                 totals["quota_hit"] = True
             if not _can_spend:
-                # Nothing can be spent this run (budget 0 / no key / points or
-                # cohort cap): keep the queue untouched and skip the per-issue
-                # GitHub fetches that would only be deferred again.
-                for _p in analysis_pending:
+                for _p in pending_in:
                     _retry_pending[(_p["repo"], _p["number"])] = (
                         _with_queued_at({
                             "repo": _p["repo"], "number": _p["number"],
                             "attempts": int(_p.get("attempts") or 0)}, _p))
             else:
-                # Retry deferred issues individually by number (no 500-item
-                # cap loss and no raw bodies in state, #3998).
-                for _p in analysis_pending:
+                for _p in pending_in:
                     _pending_repo = _p["repo"]
                     _pending_num = _p["number"]
                     if not _is_safe_full_repo_name(_pending_repo):
@@ -61862,9 +62138,6 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                         _raw_item = await indexer.fetch_issue(
                             _pending_repo, _pending_num, on_progress=_beat)
                     except Exception as _fetch_exc:
-                        # Transient/auth/rate-limit failures keep the entry
-                        # (the walk cursor has moved past it), bounded by a
-                        # higher fetch-attempt cap than extraction failures.
                         _attempts = int(_p.get("attempts") or 0) + 1
                         if _attempts >= _MAX_FETCH_ATTEMPTS:
                             _logger.warning(
@@ -61894,9 +62167,7 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                         analysis_issues.append({
                             "repo": _pending_repo, "issue": _raw_item})
             if not analysis_issues:
-                # Only deferred entries were attempted: keep/advance their
-                # retry state even when nothing needs extraction this run.
-                totals["analysis_pending"] = [
+                pending_out = [
                     _with_queued_at(_retry_pending[k], _prev_pending.get(k))
                     for k in sorted(_retry_pending)]
         if analysis_issues:
@@ -61911,12 +62182,11 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                 _seen_analysis.add(_key)
                 _deduped_analysis.append(_entry)
             analysis_issues = _deduped_analysis
-            limits = _analysis_limits
             try:
                 from tortoise.indexer.github_impact import extract_issue_batch
                 _analysis = await _run_off_loop(
                     _INDEX_EXECUTOR, extract_issue_batch,
-                    org_sdk, analysis_issues,
+                    sdk, analysis_issues,
                     org_id=org_id, limits=limits,
                     enabled=analysis_enabled,
                     window_mode=analysis_window_mode,
@@ -61934,21 +62204,21 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                 _analysis = None
             _prev_attempts = {
                 (_p["repo"], _p["number"]): int(_p.get("attempts") or 0)
-                for _p in analysis_pending}
+                for _p in pending_in}
             if isinstance(_analysis, dict):
-                totals["issues_analyzed"] = int(
+                stats["issues_analyzed"] = int(
                     _analysis.get("issues_analyzed") or 0)
-                totals["issues_skipped_window"] = int(
+                stats["issues_skipped_window"] = int(
                     _analysis.get("issues_skipped_window") or 0)
-                totals["issues_skipped_filter"] = int(
+                stats["issues_skipped_filter"] = int(
                     _analysis.get("issues_skipped_filter") or 0)
-                totals["issues_skipped_unchanged"] = int(
+                stats["issues_skipped_unchanged"] = int(
                     _analysis.get("issues_skipped_unchanged") or 0)
-                totals["issues_pending_budget"] = int(
+                stats["issues_pending_budget"] = int(
                     _analysis.get("issues_pending_budget") or 0)
-                totals["issues_failed"] = int(
+                stats["issues_failed"] = int(
                     _analysis.get("issues_failed") or 0)
-                totals["analysis_tokens_used"] = int(
+                stats["analysis_tokens_used"] = int(
                     _analysis.get("analysis_tokens_used") or 0)
                 if _analysis.get("quota_hit"):
                     totals["quota_hit"] = True
@@ -61957,9 +62227,9 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                     totals["errors"].extend(hosted_index_item_errors(
                         [str(_e) for _e in _analysis_errors],
                         org_id=org_id, job_id=job_id))
-                elif totals["issues_failed"] > 0:
+                elif stats["issues_failed"] > 0:
                     totals["errors"].append(
-                        f"{totals['issues_failed']} GitHub issue(s) could not "
+                        f"{stats['issues_failed']} GitHub issue(s) could not "
                         "be analyzed; re-run indexing to retry")
                 _new_pending: dict[tuple[str, int], dict] = {}
                 for _p in (_analysis.get("pending_issues") or []):
@@ -61990,7 +62260,7 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                             _prev_pending.get(_key))
                 _new_pending.update(_retry_pending)
                 if not analysis_enabled:
-                    for _p in analysis_pending:
+                    for _p in pending_in:
                         _new_pending.setdefault(
                             (_p["repo"], _p["number"]),
                             _with_queued_at(
@@ -62000,15 +62270,12 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                 for _key, _rec in list(_new_pending.items()):
                     _new_pending[_key] = _with_queued_at(
                         _rec, _prev_pending.get(_key))
-                totals["analysis_pending"] = [
+                pending_out = [
                     _new_pending[k] for k in sorted(_new_pending)]
             else:
-                # Wholesale analysis failure: retain pending entries the retry
-                # loop carried (with its computed attempts) plus eligible
-                # walked items (filters PRs, bots, trivial, window, unchanged).
                 _seen_fail: dict[tuple[str, int], dict] = {}
                 _seen_fail.update(_retry_pending)
-                _classified = await _classify_pending(analysis_issues)
+                _classified = await _classify_pending_with(sdk, analysis_issues)
                 if _classified is None:
                     for _entry in analysis_issues:
                         _iss = (_entry.get("issue")
@@ -62040,8 +62307,192 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                                 {"repo": _key[0], "number": _key[1],
                                  "attempts": int(_prev_attempts.get(_key, 0))},
                                 _prev_pending.get(_key)))
-                totals["analysis_pending"] = [
+                pending_out = [
                     _seen_fail[k] for k in sorted(_seen_fail)]
+        return _partition_pending_list(pending_out, target), stats, limits
+
+    async def _retain_unprocessed_async() -> None:
+        for gkey, group in groups.items():
+            if gkey in analyzed_groups or gkey in retained_groups:
+                continue
+            target = group["target"]
+            part = target.get("partition_id")
+            pending_in = pending_in_by_group.get(gkey)
+            if pending_in is None:
+                pending_in = pending_by_partition.pop(part, [])
+                pending_in_by_group[gkey] = pending_in
+            walked = walked_by_group.get(gkey, [])
+            if walked:
+                classified = await _classify_pending_with(
+                    group_sdks.get(gkey), walked)
+                pending_out_by_partition[part] = _merge_retained_pending(
+                    target, walked, pending_in, classified)
+            else:
+                pending_out_by_partition[part] = _partition_pending_list(
+                    pending_in, target)
+            retained_groups.add(gkey)
+
+    def _retain_unprocessed_sync() -> None:
+        for gkey, group in groups.items():
+            if gkey in analyzed_groups or gkey in retained_groups:
+                continue
+            target = group["target"]
+            part = target.get("partition_id")
+            pending_in = pending_in_by_group.get(gkey)
+            if pending_in is None:
+                pending_in = pending_by_partition.pop(part, [])
+                pending_in_by_group[gkey] = pending_in
+            walked = walked_by_group.get(gkey, [])
+            pending_out_by_partition[part] = _merge_retained_pending(
+                target, walked, pending_in, None)
+            retained_groups.add(gkey)
+
+    try:
+        moved, tenant = await _cp_offload(
+            lambda: _org_default_graph(org_id), op="org_sdk")
+        org_sdk = _org_sdk_from_name(org_id, moved)
+        _bind_default_graph_record_tenant(org_sdk, org_id,
+                                         default_graph_id=tenant)
+
+        indexer = GitHubIndexer(token)
+
+        routing_map = (
+            _normalize_repo_graph_map(routing_snapshot)
+            if routing_snapshot is not None
+            else _normalize_repo_graph_map(state.get("github_repo_graph_map")))
+        explicit_ref = explicit_graph_id
+        has_routing = bool(routing_map) or explicit_ref is not None
+        rows: list[dict] = []
+        if has_routing:
+            rows = _active_graph_rows(
+                await asyncio.to_thread(_registry_graph_list, org_id), org_id)
+        default_target = _build_index_default_target(
+            org_id, rows, moved, tenant)
+
+        first_run = not bool(state.get("github_indexed"))
+        if repos:
+            walk_repos = [f"{org}/{r}" for r in repos]
+        else:
+            walk_repos = await indexer.resolve_repos(
+                org, allow_user_fallback=False)
+            if first_run:
+                walk_repos = walk_repos[:1]
+
+        explicit_target = None
+        if explicit_ref is not None:
+            explicit_target = await _resolve_index_target_ref(
+                org_id, rows, explicit_ref, default_target)
+        for repo_name in walk_repos:
+            if explicit_target is not None:
+                target = explicit_target
+            else:
+                ref = routing_map.get(_routing_key_for_repo(org, repo_name))
+                target = (await _resolve_index_target_ref(
+                    org_id, rows, ref, default_target) if ref
+                    else default_target)
+            gkey = (target.get("graph_id"), target.get("namespace"))
+            if gkey not in groups:
+                groups[gkey] = {"target": target, "repos": []}
+            groups[gkey]["repos"].append(repo_name)
+
+        for gkey, group in groups.items():
+            target = group["target"]
+            if target.get("is_default"):
+                sdk = org_sdk
+            else:
+                sdk = _open_custom_index_sdk(org_id, target)
+            group_sdks[gkey] = sdk
+            _backfill_done = (
+                bool(state.get("github_legacy_backfill_done"))
+                if target.get("is_default")
+                else bool(backfill_markers.get(target.get("partition_id"))))
+            if not _backfill_done:
+                try:
+                    _minted = indexer.backfill_legacy_closed(
+                        sdk._get_proj(), sdk=sdk)
+                except Exception as e:
+                    _logger.warning(
+                        "legacy -closed backfill failed (team=%s): %s",
+                        org_id, e)
+                else:
+                    totals["backfill_minted"] += _minted
+                    if target.get("is_default"):
+                        _marker_updates = {"github_legacy_backfill_done": True}
+                    else:
+                        backfill_markers[target["partition_id"]] = True
+                        _marker_updates = {
+                            "github_legacy_backfill_done_by_graph":
+                                {**backfill_markers}}
+                    await _run_off_loop(
+                        _INDEX_EXECUTOR, _update_onboarding_state, org_id,
+                        _echo=False, **_marker_updates)
+
+        stop_walk = False
+        for gkey, group in groups.items():
+            if stop_walk:
+                break
+            target = group["target"]
+            sdk = group_sdks[gkey]
+            for repo_name in group["repos"]:
+                if _INDEX_JOB_OWNERS.get(job_id) != owner:
+                    stop_walk = True
+                    break
+                cursor_key = _index_cursor_key(repo_name, target)
+                result = await indexer.index_repo(
+                    sdk, repo_name,
+                    cursor=cursors.get(cursor_key) or None,
+                    on_progress=_beat)
+                totals["points_created"] += result["points_created"]
+                totals["statements_superseded"] += result["statements_superseded"]
+                totals["events_minted"] += result["events_minted"]
+                totals["issues_beyond_window"] += result["issues_beyond_window"]
+                totals["errors"].extend(hosted_index_item_errors(
+                    result["errors"], org_id=org_id, job_id=job_id))
+                if result.get("cursor"):
+                    cursors[cursor_key] = result["cursor"]
+                for _raw_item in (result.get("analysis_items") or []):
+                    if isinstance(_raw_item, dict):
+                        walked_by_group.setdefault(gkey, []).append({
+                            "repo": repo_name, "issue": _raw_item})
+                if result.get("quota_hit"):
+                    totals["quota_hit"] = True
+                    stop_walk = True
+                    break
+                totals["repos_processed"] += 1
+                if result.get("cleared_truncated"):
+                    totals["cleared_truncated"] = True
+                _job(progress=round(totals["repos_processed"] * 100
+                                    / max(len(walk_repos), 1)),
+                     points_created=totals["points_created"],
+                     repos_processed=totals["repos_processed"],
+                     repos_total=len(walk_repos))
+
+        _analysis_limits: dict = {}
+        if analysis_enabled:
+            try:
+                _analysis_limits = await _resolve_org_limits_off_loop(org_id)
+            except Exception as _lim_exc:
+                _logger.warning(
+                    "issue analysis limits resolve failed (team=%s): %s",
+                    org_id, _lim_exc)
+                _analysis_limits = {}
+        for gkey, group in groups.items():
+            target = group["target"]
+            sdk = group_sdks[gkey]
+            walked = walked_by_group.get(gkey, [])
+            part = target.get("partition_id")
+            pending_in = pending_by_partition.pop(part, [])
+            pending_in_by_group[gkey] = pending_in
+            if not walked and not pending_in:
+                pending_out_by_partition[part] = []
+                analyzed_groups.add(gkey)
+                continue
+            pending_out, stats, _analysis_limits = await _analyze_target(
+                target, sdk, walked, pending_in, _analysis_limits)
+            for _stat_key, _stat_val in stats.items():
+                totals[_stat_key] += _stat_val
+            pending_out_by_partition[part] = pending_out
+            analyzed_groups.add(gkey)
             _job(issues_analyzed=totals["issues_analyzed"],
                  issues_skipped_window=totals["issues_skipped_window"],
                  issues_skipped_filter=totals["issues_skipped_filter"],
@@ -62050,38 +62501,13 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                  analysis_tokens_used=totals["analysis_tokens_used"],
                  issues_failed=totals["issues_failed"],
                  quota_hit=totals["quota_hit"])
-
-
-        # The terminal status is DECIDED here (a normal return) and written in
-        # the `finally` below, AFTER the single state persist — see that
-        # block's comment for the ordering and the exit coverage.
+        totals["analysis_pending"] = _combined_pending()
         analysis_completed = True
         terminal_status = "completed"
     except GitHubFetchError as e:
-        await _retain_walked_analysis_issues_async()
-        if not _walked_retained:
-            _retain_walked_analysis_issues()
-        # Mid-walk 401/429 / unresolved org (T1-P13 + P2): honest "failed"
-        # status with a readable error; the cursor was NOT advanced past
-        # unprocessed items (the indexer only returns it for processed
-        # items) — a re-run resumes without gaps/dupes (idempotent writes
-        # make overlap harmless). The status itself is written in the
-        # `finally`, AFTER the persist.
-        #
-        # #16026: a GitHubFetchError is CUSTOMER-ACTIONABLE when it describes
-        # their own connection (401/403/404/429 on their token, an org it cannot
-        # see) — those stay readable, byte-identical to before. It stops being
-        # customer-actionable when the indexer WRAPPED a server-side fault in it
-        # (`docs staging failed for …`) or when its text carries a server fact;
-        # then it fails closed through the shared job boundary.
-        #
-        # ⛔ `ignore_url_and_path_shapes=True` IS LOAD-BEARING (review cycle 1,
-        # P2): every message this class raises about a customer's connection
-        # quotes the API URL it called ("GitHub auth failed (401) for
-        # https://api.github.com/repos/acme/api — token may be expired or lack
-        # repo scope"), so a bare URL must not disqualify it — otherwise the one
-        # actionable sentence in the class is destroyed and the customer is told
-        # to retry work that can never succeed.
+        await _retain_unprocessed_async()
+        _retain_unprocessed_sync()
+        totals["analysis_pending"] = _combined_pending()
         terminal_status = "failed"
         if ("docs staging failed for " in str(e)
                 or has_internal_error_markers(
@@ -62091,72 +62517,22 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
         else:
             terminal_error = str(e)
     except Exception as e:
-        await _retain_walked_analysis_issues_async()
-        if not _walked_retained:
-            _retain_walked_analysis_issues()
-        # #16026: an UNEXPECTED exception is by definition not something we worded
-        # for the customer — fail closed with a ref the operator can correlate.
+        await _retain_unprocessed_async()
+        _retain_unprocessed_sync()
+        totals["analysis_pending"] = _combined_pending()
         terminal_status = "failed"
         terminal_error = hosted_job_failure(
             "index_job_unexpected", e, org_id=org_id, job_id=job_id)
     finally:
-        if not analysis_completed and not _walked_retained:
-            _retain_walked_analysis_issues()
-        # ── #4709: THE single state persist, then the terminal status. ──
-        #
-        # Persisting BEFORE the status write makes `completed` AND `failed`
-        # truthful "the run is over AND its resume point is durable" signals.
-        # The persist used to live only in a `finally` — i.e. AFTER the status
-        # was already visible to a poller — and that window was masked only
-        # because the write ran ON the loop (it blocked the poller's GET).
-        # With the write off the loop (`_run_off_loop(_INDEX_EXECUTOR, ...)`)
-        # the window is real for BOTH statuses: a client that reads state on
-        # `completed` (the dashboard, `tests/test_github_index_lifecycle.py`)
-        # or on `failed` (`test_midwalk_fetch_error_stamps_indexed_at`) can
-        # observe the PREVIOUS cursor and re-walk the whole backlog.
-        # `_index_state_updates` is the same computation the old `finally`
-        # used, so the fields persisted are byte-identical.
-        #
-        # The persist AND the status write are in this `finally` — a `finally`
-        # runs on EVERY exit, including the `BaseException` exits
-        # (`asyncio.CancelledError` at shutdown) that neither `except` arm
-        # catches. That is exactly the coverage the pre-#4709 `finally`
-        # persist had (#1792 P2): a cancelled run still persists the cursors
-        # it accumulated and schedules its own eviction. `terminal_status` is
-        # `None` on that exit, so no terminal status is invented (the job
-        # stays `started`, as it did pre-#4709).
-        #
-        # A RAISING persist must not withhold the terminal status —
-        # `_update_onboarding_state` is fail-loud by contract
-        # (`OnboardingStateConflictError` after CAS exhaustion, plus any
-        # control-plane/store error), and `ThreadPoolExecutor.submit` raises
-        # once the pool is shut down. Pre-#4709 the status was written FIRST
-        # and the persist lived in the `finally`; the ordering fix inverted
-        # that, so the raise is caught here and folded into the terminal
-        # status instead of escaping a fire-and-forget task and wedging the
-        # job at `started` for `_INDEX_JOB_STALE_S` (which also blocks the
-        # org's next run via the single-flight claim).
-        #
-        # The write is OFF the loop, on the index job's OWN pool
-        # (`_INDEX_EXECUTOR` — not the loop's shared default executor), with NO
-        # BOUND — the bound decision #4625 requires, recorded here. This write
-        # MUTATES the jsonb state via a compare-and-set, and a bounded
-        # `wait_for` cancels only the await, never the worker thread (CPython
-        # #87185): it would abandon a worker MID-WRITE and claim a retryable
-        # state it cannot observe (#2863). So the answer is an unbounded
-        # `_run_off_loop` hand-off (waits for completion). `_echo=False`: the
-        # return is DISCARDED here, which is the documented WRITE-ONLY
-        # contract (#4625) — it skips `_get_onboarding_projection`'s blocking
-        # registry probes without changing what is written.
+        if not analysis_completed:
+            _retain_unprocessed_sync()
+            totals["analysis_pending"] = _combined_pending()
         try:
             try:
                 await _run_off_loop(
                     _INDEX_EXECUTOR, _update_onboarding_state, org_id,
                     _echo=False, **_index_state_updates(cursors, totals))
             except Exception as e:
-                # Do NOT mask a `BaseException` exit (a propagating
-                # `CancelledError` leaves `terminal_status` None): the persist
-                # failure is only folded into a status that actually exists.
                 if terminal_status is not None:
                     if terminal_status == "completed":
                         terminal_status = "failed"
@@ -62189,24 +62565,16 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                      analysis_tokens_used=totals["analysis_tokens_used"],
                      errors=totals["errors"],
                      error=None)
-                # #1727 Slice 2 (Task 12, T1-P15): re-run the entity-linking
-                # pass on index COMPLETION — sessions captured before their
-                # entities materialized now resolve (the capture-time links
-                # were honest no-matches then). Owned by the completion hook,
-                # never a separate endpoint.
-                _relink_sessions_after_index(org_id)
+                if has_routing:
+                    _relink_targets = [g["target"] for g in groups.values()]
+                else:
+                    _relink_targets = [None]
+                for _rt in (_relink_targets or [None]):
+                    _relink_sessions_after_index(
+                        org_id, **({} if _rt is None else {"target": _rt}))
             elif terminal_status == "failed":
                 _job(status="failed", error=terminal_error)
         finally:
-            # Evict after an hour (T1-P14: eviction-expired polls render
-            # honestly). P2: the persist above runs for EVERY exit — partial
-            # and mid-walk raises (`except` arms) AND the `BaseException`
-            # exits that skip them (a cancelled run) — so the accumulated
-            # cursors are never lost, and github_indexed flips True ONLY on
-            # real progress (>=1 repo processed): a 0-repo failure
-            # (resolve_repos 404, pre-walk raise) leaves it untouched so the
-            # next run keeps the ONE-repo bounded first-run pacing (P2, PR
-            # #1792).
             import asyncio as _asyncio
             _asyncio.get_running_loop().call_later(
                 _INDEX_JOB_EVICT_S,
@@ -62227,6 +62595,7 @@ def _index_state_updates(cursors: dict, totals: dict) -> dict:
     ``github_indexed_at`` is stamped in the SAME branch (#1894 parity:
     "last time indexing ran and made progress").
     """
+    from tortoise.graph_identity import GRAPH_ID_PATTERN
     _now_iso = datetime.now(UTC).isoformat()
     _pending_out = []
     for _p in (totals.get("analysis_pending") or []):
@@ -62234,11 +62603,20 @@ def _index_state_updates(cursors: dict, totals: dict) -> dict:
                 and type(_p.get("number")) is int
                 and 1 <= _p["number"] <= 10_000_000):
             _qa = _p.get("queued_at")
-            _pending_out.append({
+            _rec = {
                 "repo": _p["repo"], "number": _p["number"],
                 "attempts": int(_p.get("attempts") or 0),
-                "queued_at": _qa if isinstance(_qa, str) and _qa else _now_iso})
-    _pending_out.sort(key=lambda p: (p["queued_at"], p["repo"], p["number"]))
+                "queued_at": _qa if isinstance(_qa, str) and _qa else _now_iso}
+            _gid = _p.get("graph_id")
+            if _gid not in (None, ""):
+                if (isinstance(_gid, str) and _gid != "default"
+                        and GRAPH_ID_PATTERN.match(_gid)):
+                    _rec["graph_id"] = _gid
+                else:
+                    continue
+            _pending_out.append(_rec)
+    _pending_out.sort(key=lambda p: (p["queued_at"], p["repo"],
+                                     p["number"], p.get("graph_id") or ""))
     if len(_pending_out) > _MAX_ANALYSIS_PENDING:
         _drop = len(_pending_out) - _MAX_ANALYSIS_PENDING
         _logger.warning(
@@ -62345,9 +62723,15 @@ def _turn_id_above(turn_id: object, mark: int) -> bool:
         return False
 
 
-def _relink_sessions_after_index(org_id: str) -> None:
+def _relink_sessions_after_index(org_id: str, *,
+                                 target: dict | None = None) -> None:
     """#1727 Slice 2 (Task 12, T1-P15): re-run the entity-linking pass for
     the org's captured sessions after an index completes.
+
+    #17319: ``target`` carries the EXACT resolved (graph_id, namespace) the
+    indexing job wrote — the same snapshot, never re-resolved — so a routed
+    job relinks the graph it actually indexed. Omitted = legacy default-graph
+    resolution.
 
     Sessions captured BEFORE their entities materialized carried honest
     no-match links; once the index lands (entities minted), the pass resolves
@@ -62391,10 +62775,20 @@ def _relink_sessions_after_index(org_id: str) -> None:
         # journals are refused `no_tenant`. Both the name it opens and the
         # tenant it files under come from ONE `public.graphs` read, so a
         # promotion committing in between cannot split them (#10180 review).
-        moved, tenant = _org_default_graph(org_id)
-        _link_sdk = _org_sdk_from_name(org_id, moved)
-        _bind_default_graph_record_tenant(_link_sdk, org_id,
-                                          default_graph_id=tenant)
+        if target is None:
+            moved, tenant = _org_default_graph(org_id)
+            _link_sdk = _org_sdk_from_name(org_id, moved)
+            _bind_default_graph_record_tenant(_link_sdk, org_id,
+                                              default_graph_id=tenant)
+        elif target.get("is_default"):
+            moved = target.get("moved")
+            tenant = target.get("tenant")
+            _link_sdk = _org_sdk_from_name(org_id, moved)
+            _bind_default_graph_record_tenant(_link_sdk, org_id,
+                                              default_graph_id=tenant)
+        else:
+            tenant = target.get("graph_id")
+            _link_sdk = _open_custom_index_sdk(org_id, target)
         proj = _link_sdk._get_proj()
 
         # Whether the record can even hold turns for this org right now — the
@@ -62696,26 +63090,38 @@ async def index_github(body: GitHubIndexRequest, org: dict = Depends(get_current
     for a freshly-minted job — concurrent POSTs can never run two walks
     (duplicate statement ids, version inflation, job-status races).
     """
-    # C5 #2114 (re-review P1): indexing WRITES entities/events/sources into
-    # the org's DEFAULT graph via a background job (invisible to the
-    # endpoint-body _make_sdk inventory). Write scope required + graph-bound
-    # keys rejected (cross-graph write prevention).
-    _require_scope(org, "graphs:write", "github index")
-    _reject_graph_bound_org_surface(org, "github index")
+    # #17319: write scope + per-target credential permission validated below
+    # (the default target pre-check is deferred to the resolved target(s)).
+    _require_scope(org, "graphs:write", "github index", skip_policy_target=True)
     gh_org = (body.org or "").strip()
     if not gh_org:
         raise HTTPException(status_code=400, detail="org is required")
-    # Verify GitHub connected first (seam-aware read — Supabase orgs in
-    # Supabase mode, registry for selfhost)
     encrypted, _gh_org = await _github_credentials_off_loop(org["org_id"])
     if not encrypted:
         raise HTTPException(status_code=400, detail="GitHub not connected. Run connect first.")
-    job_id, is_new = _start_index_job(org["org_id"])
+    _repos = _validate_repo_scope([body.repo] if body.repo else None)
+    _scope = await _prepare_github_index_scope(
+        org, gh_org, _repos, body.graph_id, "github index")
+    try:
+        job_id, is_new = _start_index_job(
+            org["org_id"], selection=_scope["selection"],
+            target_graphs=_scope["target_graphs"])
+    except IndexJobSelectionConflict as e:
+        raise HTTPException(
+            status_code=409,
+            detail=("A different GitHub indexing selection is already in "
+                    f"flight for this organization (job {e.job_id}). "
+                    "Retry after that job finishes."),
+            headers={"Retry-After": "30"},
+        ) from e
     if is_new:
         import asyncio as _asyncio
+        _kw = {}
+        if _scope["routing_map"] or _scope["explicit_graph_id"] is not None:
+            _kw = {"routing_snapshot": _scope["routing_map"],
+                   "explicit_graph_id": _scope["explicit_graph_id"]}
         _asyncio.get_event_loop().create_task(
-            _run_indexing(job_id, org["org_id"], gh_org,
-                          _validate_repo_scope([body.repo] if body.repo else None)))
+            _run_indexing(job_id, org["org_id"], gh_org, _repos, **_kw))
     return {"job_id": job_id, "status": "started"}
 
 
@@ -62737,10 +63143,8 @@ async def github_reindex(body: GitHubRepollRequest | None = None,
     is the legacy single-repo field (equivalent to ``repos=[repo]``). org is
     still read from the stored credentials, never the client.
     """
-    # C5 #2114 (re-review P1): reindex WRITES into the DEFAULT graph — write
-    # scope + graph-bound rejection (see index_github).
-    _require_scope(org, "graphs:write", "github reindex")
-    _reject_graph_bound_org_surface(org, "github reindex")
+    _require_scope(org, "graphs:write", "github reindex",
+                   skip_policy_target=True)
     _org_id = org["org_id"]
     encrypted, gh_org = await _github_credentials_off_loop(_org_id)
     if not encrypted:
@@ -62764,11 +63168,29 @@ async def github_reindex(body: GitHubRepollRequest | None = None,
         repos = _validate_repo_scope([legacy]) if legacy else None
     else:
         repos = None
-    job_id, is_new = _start_index_job(_org_id)
+    _scope = await _prepare_github_index_scope(
+        org, gh_org, repos, body.graph_id if body else None,
+        "github reindex")
+    try:
+        job_id, is_new = _start_index_job(
+            _org_id, selection=_scope["selection"],
+            target_graphs=_scope["target_graphs"])
+    except IndexJobSelectionConflict as e:
+        raise HTTPException(
+            status_code=409,
+            detail=("A different GitHub indexing selection is already in "
+                    f"flight for this organization (job {e.job_id}). "
+                    "Retry after that job finishes."),
+            headers={"Retry-After": "30"},
+        ) from e
     if is_new:
         import asyncio as _asyncio
+        _kw = {}
+        if _scope["routing_map"] or _scope["explicit_graph_id"] is not None:
+            _kw = {"routing_snapshot": _scope["routing_map"],
+                   "explicit_graph_id": _scope["explicit_graph_id"]}
         _asyncio.get_event_loop().create_task(
-            _run_indexing(job_id, _org_id, gh_org, repos))
+            _run_indexing(job_id, _org_id, gh_org, repos, **_kw))
     return {"job_id": job_id, "status": "started"}
 
 
@@ -62778,8 +63200,10 @@ async def index_job_status(job_id: str, org: dict = Depends(get_current_org_sess
     job = _INDEX_JOBS.get(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
-    # Cross-tenant isolation (P2 review fix): only the owning org can poll
-    if job.get("org_id") != org["org_id"]:
+    # Cross-tenant isolation (P2 review fix): only the owning org can poll;
+    # #17319: a restricted credential must also be able to read every graph
+    # the job targets (never another graph's job status).
+    if not _can_inspect_index_job(org, job):
         raise HTTPException(status_code=404, detail="Job not found")
     return {"job_id": job_id, **job}
 

@@ -180,6 +180,12 @@ import {
   trashDaysLeft,
   trashEraseLabel,
 } from './graphs.js'
+// #17319 (Wave 4A): per-repository target-graph routing helpers (pure).
+import {
+  nextRepoRoutingMap,
+  repoRoutingGraphOptions,
+  repoRoutingTargetForShort,
+} from './repoGraphRouting.js'
 // #17295 (Wave 0): key access/graph scope derivations (pure, node --test).
 import {
   KEY_ACCESS_READWRITE,
@@ -5499,6 +5505,20 @@ function claimIntentInFlight() {
     } finally {
       setIndexBusy(false)
     }
+  }
+
+  // #17319 (Wave 4A): persist the per-repo target-graph map (owner/admin).
+  async function updateGithubRepoRouting(nextMap) {
+    const _teamAtCall = orgIdRef.current
+    const res = await api(`/v1/onboarding/github/repo-routing${onboardingTeamQ()}`, {
+      method: 'PUT',
+      useSession: true,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ github_repo_graph_map: nextMap }),
+    })
+    if (orgIdRef.current !== _teamAtCall) return res
+    await refreshOnboarding()
+    return res
   }
 
   async function indexDocs() {
@@ -11333,6 +11353,8 @@ function claimIntentInFlight() {
     reposLoaded,
     reposLoadFailed,
     branchLists,
+    graphs,
+    onRepoRoutingChange: updateGithubRepoRouting,
     docsScope,
     issuesScope,
     issueAnalysis,
@@ -15149,6 +15171,8 @@ function MemorySources(props) {
     indexJob, docsJob,
     memoryBusy, memoryErrors,
     reposList, reposLoaded, reposLoadFailed, docsScope, issuesScope, branchLists,
+    graphs = [],
+    onRepoRoutingChange = null,
     onToggleIssues, onToggleDocs, onToggleSessions,
     // #4258: optional — the byte-pinned ARCHIVED wizard block (#2361 rollback)
     // shares this component and must stay untouched, so its call site omits the
@@ -15440,6 +15464,9 @@ function MemorySources(props) {
   const resolvedIssueAnalysisChoice = issueAnalysisChoice || windowChoiceFor(resolvedIssueAnalysis)
   const [customDaysDraft, setCustomDaysDraft] = React.useState(
     () => String(resolvedIssueAnalysis.windowDays))
+  // #17319: per-repo target-graph save state (row while saving + inline error).
+  const [repoRoutingBusy, setRepoRoutingBusy] = React.useState('')
+  const [repoRoutingError, setRepoRoutingError] = React.useState('')
   // Reset the draft on any settings/team change so an uncommitted draft never
   // survives a switch (including Custom <-> Lifetime remounts with the same days).
   React.useEffect(() => {
@@ -15512,6 +15539,31 @@ function MemorySources(props) {
     reposListLength: reposList.length,
     statusReposCount: github.repos,
   })
+  // #17319: per-repo target graph selector (Settings surface only, when the
+  // Organization has more than one active bindable graph).
+  const repoRoutingMap = (state.github_repo_graph_map
+    && typeof state.github_repo_graph_map === 'object'
+    && !Array.isArray(state.github_repo_graph_map))
+    ? state.github_repo_graph_map : {}
+  const repoRoutingOptions = repoRoutingGraphOptions(graphs)
+  const repoRoutingVisible = surface !== DEMAND_SURFACE_WIZARD
+    && reposList.length > 0
+    && repoRoutingOptions.length > 1
+  const handleRepoRoutingChange = async (repo, graphId) => {
+    if (typeof onRepoRoutingChange !== 'function' || repoRoutingBusy) return
+    setRepoRoutingError('')
+    setRepoRoutingBusy(String(repo || ''))
+    const next = nextRepoRoutingMap(repoRoutingMap, {
+      repo, org: github && github.org, graphId,
+    })
+    try {
+      await onRepoRoutingChange(next)
+    } catch (e) {
+      setRepoRoutingError((e && e.message) || 'Could not update repository target graph — try again.')
+    } finally {
+      setRepoRoutingBusy('')
+    }
+  }
 
   // #4915: `status` / `lastError` moved into `HarnessStatusCard` with the rows
   // that read them: the derivations are only ever consumed by a row, and keeping
@@ -15992,6 +16044,45 @@ function MemorySources(props) {
                       reposLoaded,
                     })}
                   </span>
+                </div>
+              )}
+              {repoRoutingVisible && (
+                <div className="scope-selector repo-routing-selector">
+                  <fieldset className="scope-fieldset">
+                    <legend className="dim small">Target graph per repo</legend>
+                    <p className="dim small" style={{ marginTop: 0 }}>
+                      Route each repository&apos;s issues into a specific graph. Leave a repository on Default graph to use this Organization&apos;s default graph.
+                    </p>
+                    <div className="scope-repo-list">
+                      {reposList.map((r) => {
+                        const current = repoRoutingTargetForShort(repoRoutingMap, r, github && github.org)
+                        const selectValue = repoRoutingOptions.some((g) => g.id === current) ? current : ''
+                        return (
+                          <label key={r} className="scope-repo-row">
+                            <span>{r}</span>
+                            <span className="scope-branch">
+                              <span className="dim small">graph</span>
+                              <select
+                                aria-label={`Target graph for ${r}`}
+                                value={selectValue}
+                                disabled={!!repoRoutingBusy || typeof onRepoRoutingChange !== 'function'}
+                                onChange={(e) => handleRepoRoutingChange(r, e.target.value)}
+                              >
+                                <option value="">Default graph</option>
+                                {repoRoutingOptions.map((g) => (
+                                  <option key={g.id} value={g.id}>{g.name || g.id}</option>
+                                ))}
+                              </select>
+                            </span>
+                          </label>
+                        )
+                      })}
+                    </div>
+                  </fieldset>
+                  <span className="dim small" aria-live="polite">
+                    {repoRoutingBusy ? 'Saving target graph…' : ''}
+                  </span>
+                  {repoRoutingError && <p className="error" role="alert">{repoRoutingError}</p>}
                 </div>
               )}
             </>
