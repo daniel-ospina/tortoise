@@ -7,7 +7,7 @@ status: live
 tags: [tortoise, graph, epistemology, knowledge-graph, operations, search, entity-type, pack, decision-comparison, discovery]
 summary: "Safe Tortoise graph write operations — teaches edge semantics (IMPL, NAND, and coherence), the charge/magnitude modulation ladder, supersession cleanup, sourceKind taxonomy, SKOS domain kinds and topics, annotation rules, decision comparison workflow, structural discovery, and ingest workflows. Routed for hosted (MCP tools) and self-hosted (SDK) invocation."
 created: 2026-07-14
-updated: 2026-12-18
+updated: 2026-12-25
 allowed-tools: read write edit bash grep find
 ---
 
@@ -38,6 +38,8 @@ The write operations appear once in this skill (by operation name). Invoke them 
 | Create entity / point | `tortoise_create_entity(type="point"\|"object"\|"subject"\|"event"\|"document"\|"diary", name=..., props={...})` (`document` creates a `:Source` with `sourceKind="document"`) | `sdk.create_entity(type, name, **props)` |
 | Ingest a DOCUMENT or note (extract → Points) | `tortoise_ingest_knowledge(text=..., title=..., source_url=..., source_kind=..., date=..., domain=...)` | `sdk.ingest_knowledge(text=..., title=..., source_url=..., source_kind=..., date=..., domain=...)` |
 | Create operator (IMPL / NAND / coherence edge) | `tortoise_link_entities(relation="IMPL"\|"NAND"\|"coherence", from_id=..., target_ids=[...], operator=True, semantics=...)` | `sdk.link_entities("IMPL"\|"NAND", from_id, to_id, operator=True)` — ONE target per call (`to_id` is a single id; there is no `target_ids` on the SDK) and no `semantics` parameter: name `"supports"`/`"refutes"` as the relation and the meaning sets the storage (`"coherence"` operators are MCP-only today) |
+| Record/edit a choice set (alternatives / collaborators / arena) | `tortoise_choices(operation=..., source=..., word=..., members=[...])` | `sdk._choice_set_write(...)` (private — use the MCP tool) |
+| Read choice sets | `tortoise_graph_overview(section="choices", read=...)` | `sdk._choice_set_read(...)` (private — use the MCP tool) |
 | Add relevance modifier on operator | `tortoise_adjust_relationship(id=..., reason=..., magnitude=..., charge="decrease"\|"increase", credibility=...)` | NOT exposed on the SDK — `sdk.adjust_relationship(operator_id, bias=, precision=, consistency=, directness=)` moves the four graded dimensions, which is the **Rate** row below, not a relevance modifier |
 | Rate / annotate operator (SUPPORT) | `tortoise_adjust_relationship(id=..., bias=..., precision=..., consistency=..., directness=...)` | `sdk.adjust_relationship(id, bias=..., precision=..., consistency=..., directness=...)` |
 | Supersede node | `tortoise_supersede_knowledge(old_id=..., new_id=...)` | `sdk.supersede_knowledge(old_id, new_id)` |
@@ -54,7 +56,7 @@ Some clients refuse a write before it reaches Tortoise. ChatGPT currently blocks
 
 ## Hard Gate
 
-**Any graph write** (`tortoise_create_entity`, `tortoise_link_entities`, `tortoise_ingest_knowledge`, `tortoise_adjust_relationship`, `tortoise_supersede_knowledge`, `tortoise_delete_knowledge`, `tortoise_update_knowledge`) **MUST** go through this skill. Bypassing it risks:
+**Any graph write** (`tortoise_create_entity`, `tortoise_link_entities`, `tortoise_choices`, `tortoise_ingest_knowledge`, `tortoise_adjust_relationship`, `tortoise_supersede_knowledge`, `tortoise_delete_knowledge`, `tortoise_update_knowledge`) **MUST** go through this skill. Bypassing it risks:
 
 - EP weights nuked by batch-connected relevance modifiers
 - Orphaned NAND edges with no cleanup
@@ -102,7 +104,7 @@ When a claim faces challenge, you have two tools. They address different things:
 - An option is an entity; a criterion is a `statement` claim — **never NAND an option or criterion for being a bad fit.** A bad fit is a relevance problem, not a truth problem.
 - If a FINDING is factually untrue → NAND the finding Point directly (truth attack).
 - If a finding is TRUE but bears LESS or MORE on the option/criterion → add a relevance modifier on the OPERATOR with `tortoise_adjust_relationship(id=<op_id>, reason=..., magnitude=..., charge="decrease"|"increase")`, or NAND the operator if irrelevant.
-- If an OPTION doesn't satisfy a CRITERION well → NAND or attach a relevance modifier on the IMPL OPERATOR between them — never NAND the option or criterion themselves.
+- If an OPTION doesn't satisfy a CRITERION well → attach a signed relevance modifier (`tortoise_adjust_relationship(id=<op_id>, reason=..., charge="decrease", magnitude=...)`) on the IMPL OPERATOR between them; use `NAND` on the operator only when the relationship is genuinely irrelevant or directly counter-indicated — never NAND the option or criterion themselves.
 
 ### Worked Example: Option ↔ Criterion
 
@@ -113,7 +115,7 @@ When a claim faces challenge, you have two tools. They address different things:
 | "Finding:agpl-osi" says AGPLv3 is OSI-approved (TRUE) | Create IMPL from finding → option entity | Truth + relevance both correct |
 | "Finding:agpl-enterprise-risk" says enterprises ban AGPL (TRUE) | Create NAND from finding → option entity | True fact that COUNTERS the option — NAND operator from finding to option |
 | "Finding:bsl-osi-gap" says BSL is OSI-approved (FALSE — it's not) | NAND the finding Point directly | The finding is factually wrong — truth attack on the Point |
-| Option doesn't fit Criterion:stack-compat well (Apache 2.0 compat question) | NAND the operator between criterion and option, or modulate it (`charge="decrease"`, `magnitude="moderate"`) | Both are true; the RELATIONSHIP is weaker — relevance attack on the operator |
+| Option doesn't fit Criterion:stack-compat well (Apache 2.0 compat question) | Modulate the operator between criterion and option (`charge="decrease"`, `magnitude="moderate"`); use `NAND` on the operator only if directly counter-indicated or irrelevant | Both are true; the RELATIONSHIP is weaker — signed relevance adjustment on the operator, not direct opposition |
 
 ### Quick Decision Tree
 
@@ -123,7 +125,7 @@ Challenge received:
 ├─ Claim is TRUE but OVERSTATED / WEAK FIT? → tortoise_adjust_relationship(id=<op>, reason=..., magnitude=..., charge="decrease")
 ├─ Claim is TRUE and BEARS STRONGLY? → tortoise_adjust_relationship(id=<op>, reason=..., magnitude=..., charge="increase") or rate via bias/precision/consistency/directness
 ├─ Claim is TRUE but IRRELEVANT to what it's connected to? → NAND the operator (relevance attack)
-└─ Option is a BAD FIT for a criterion? → NAND/modulate the operator between them, never the option or criterion
+└─ Option is a WEAK FIT for a criterion? → tortoise_adjust_relationship(id=<op>, reason=..., charge="decrease", magnitude="moderate") on the operator (reserve NAND on the operator for genuinely irrelevant or counter-indicated links); never NAND the option or criterion
 ```
 
 **Original example (argument↔option):** "A1: Provider cannot read content" supports Option A via IMPL.
@@ -209,7 +211,10 @@ The most common high-value agent operation: comparing candidate options against 
 ```text
 1. Create a decision Event: tortoise_create_entity(type="event", name=..., props={"eventKind": "decision"})
 2. Create/reference options as ordinary entities (draft Objects if not yet real; existing entities as-is)
-   and link each to the decision via consideredIn (or tortoise_choices)
+   and wire an individual `consideredIn` edge for EVERY ranked candidate:
+   `tortoise_link_entities(relation="consideredIn", from_id=<option_id>, to_id=<decision_id>)`
+   (`tortoise_rank_options` reads `consideredIn`). Use `tortoise_choices(word="mutuallyExclusive", ...)`
+   in addition when modeling pick-one / competitor exclusivity — never in place of `consideredIn`.
 3. File criteria and findings as statement Points (with credibility and Source provenance)
 4. Wire criteria/findings → options via IMPL (supports) or NAND (opposes) using tortoise_link_entities(..., operator=True)
 5. Modulate/rate operators with tortoise_adjust_relationship where fit or quality varies
@@ -241,13 +246,13 @@ Generic decision comparison tool — accepts options/criteria/findings as struct
 ## Decision Comparison Checklist
 
 - [ ] Decision created as an `Event` (`eventKind: "decision"`)
-- [ ] Options are ordinary entities (`draft` if new candidates, existing id if real) linked via `consideredIn` — never `pointKind: "option"`
+- [ ] Options are ordinary entities (`draft` if new candidates, existing id if real) linked via an individual `consideredIn` edge for every ranked candidate (with `tortoise_choices` used only in addition for exclusivity) — never `pointKind: "option"`
 - [ ] Criteria and findings created as `statement` Points with `credibility` and `:Source` provenance — never `pointKind: "criterion"` or `"evidence"`
 - [ ] Each edge wired: finding/criterion → option via `IMPL` or `NAND` (`tortoise_link_entities(..., operator=True)`), never targeting the decision Event
 - [ ] Ranked read-only via `tortoise_rank_options(decision=<decision_id>)`
 - [ ] Structure verified with `tortoise_graph_overview(section="structure_check")`
-- [ ] ✅ CORRECT: NAND or modulate the operator when an option opposes or weakly fits a criterion
-- [ ] ❌ WRONG: NAND on option/criterion themselves for bad fit
+- [ ] ✅ CORRECT: modulate the operator (`charge="decrease"` / `"increase"`) when an option weakly or strongly fits a criterion; reserve `NAND` on the operator for genuinely irrelevant or directly opposing relationships
+- [ ] ❌ WRONG: NAND on option/criterion themselves for bad fit, or `NAND` as the default for weak relevance
 
 ---
 
@@ -262,8 +267,8 @@ Tortoise supports two search modes for different use cases.
 
 | mode | What it answers | Notes |
 |------|-----------------|-------|
-| `hybrid` (default) | meaning-ranked retrieval: RRF fusion of the full-text, vector and structural legs, EP-annotated | omit `query` and set `kind` to ENUMERATE that kind; takes `entity_type`, `min_confidence`, `order_by`, `threshold`, `relationship_filter`, `traversal_path` |
-| `full_text` | exact `pointKind`/property matching, **no ranking**, paged over a total order → `{results,total,hasMore}` | an ENUMERATION, not a search: `query=` is REFUSED here; a property filter goes in as the property's own keyword (`status="live"`), never as `filters=` |
+| `hybrid` (default) | meaning-ranked retrieval: RRF fusion of the full-text, vector and structural legs, EP-annotated | omit `query` and set `kind` to ENUMERATE that kind; takes `scope`, `entity_type`, `min_confidence`, `order_by`, `threshold`, `relationship_filter`, `traversal_path` |
+| `full_text` | exact `pointKind` matching, **no ranking**, paged over a total order → `{results,total,hasMore}` | an ENUMERATION, not a search: `query=` is REFUSED here; over MCP it accepts only its declared schema parameters (`kind`, `entity_type`, `limit`, `offset`, `include_retracted`) — arbitrary property-keyword filters such as `status="live"` are SDK-only and rejected by MCP's `additionalProperties: false` schema |
 | `tag` | the Points reachable through one `tag=` | sliced from a full scan, so a walked page is APPROXIMATE; `include_retracted=True` to see ended rows |
 | `sessions` | indexed agent sessions | needs `query=`; narrows by `agent`, `topics`, `after`, `before` |
 | `entry_points` | entity resolution: a natural-language `query` → matching entities | needs `query=` |
@@ -273,11 +278,17 @@ Tortoise supports two search modes for different use cases.
 (`hybrid` with `kind=` and no `query`) returns the low-confidence points too, and that is what a reviewer needs to
 see. Narrowing is always YOUR call: `min_confidence=0.5`, or `order_by="confidence"`, on the `hybrid` read.
 
+`scope` names the population: `current` (the live graph — the advertised default; naming it explicitly stops a
+history-shaped question from being routed), `history` (the ended records, enumerated — takes no `query`), `all`
+(both). Omit `scope` for the default read, which still routes a history-shaped question in `mode="hybrid"`.
+`include_retracted=True` is the deprecated spelling of `scope="all"` in `mode="hybrid"`, and the only ended-rows
+switch on the enumeration arms (`full_text`/`tag`), which refuse `scope="history"` and `scope="all"`.
+
 ⛔ **An argument the selected arm cannot apply is REFUSED, never dropped.** The error tells you which
-mode applies it, so read the error instead of retrying the same call: `query=` and the ranking/filter knobs belong
-to `hybrid`; a property filter belongs to `full_text`; `agent`/`topics`/`after`/`before` to `sessions`;
-`title`/`body`/`repo` to `issue_insight`. `include_retracted` is this door's only ended-rows switch — the read's
-other knobs (`ended_scope`, `include_terminal`, `fusion_*`, `time_aware`) are SDK-only and are not declared here.
+mode applies it, so read the error instead of retrying the same call: `query=`, `scope=`, and the ranking/filter knobs
+belong to `hybrid`; `agent`/`topics`/`after`/`before` to `sessions`; `title`/`body`/`repo` to `issue_insight`.
+The read's other knobs (`ended_scope`, `include_terminal`, `fusion_*`, `time_aware`, and arbitrary property-keyword
+filters on `full_text`) are SDK-only and are not declared on MCP.
 
 ## State questions — which wordings reach the ended population
 
@@ -292,8 +303,9 @@ is published in the Tortoise repo alongside the detector it describes:
 
 **→ [`docs/ax/state-question-routing.md`](https://github.com/daniel-ospina/tortoise/blob/main/docs/ax/state-question-routing.md)**
 
-Read it before relying on a state question; `include_retracted=True` is the switch that keeps a relevance read
-from being routed.
+Read it before relying on a state question. In `mode="hybrid"`, passing `scope="current"` explicitly stops a
+history-shaped question from being routed (`include_retracted=True` is the deprecated spelling of `scope="all"`,
+which searches both populations rather than restricting to ended records).
 
 ## EP Breakdown Fields
 
@@ -393,6 +405,18 @@ op = sdk.link_entities("supports", feature_id, need_id,
                        operator=True, label="implements")
 ```
 
+### Choice sets (`tortoise_choices`)
+
+When several items stand in the same relationship to one source entity, record a set with `tortoise_choices` — never a bare `hasMember` edge on `tortoise_link_entities` (which is refused because it carries no set record):
+
+| `word` | charge | Use When |
+|--------|--------|----------|
+| `mutuallyExclusive` | `NAND` | Competitors/rivals or pick-one alternatives for a decision (synonyms `competesWith` / `options` normalize here) |
+| `hasPart` | `IMPL` | The source is made of these members |
+| `hasMember` | `none` | Collaborators or arena participants (synonyms `participants` / `partner` normalize here) |
+
+`chosen` is NOT a `word` — record what a decision settled with `tortoise_link_entities(relation="selectedIn", from_id=<winner_id>, to_id=<decision_id>)`. Read sets back via `tortoise_graph_overview(section="choices", read=...)`. When comparing options in a decision, still wire an individual `consideredIn` edge for every ranked candidate; use `tortoise_choices` only in addition to model exclusivity.
+
 ---
 
 # Discovery
@@ -454,15 +478,17 @@ sdk.graph_overview(section="tags")
 
 | Source | URI resolution | Behavior when unset |
 |--------|----------------|---------------------|
-| **MCP server (self-hosted / stdio)** | `TORTOISE_DB_URI` on the **daemon's own environment** — a **stdio** `.mcp.json` entry sets it in its `env` block, and the compose daemon resolves it from its own env; a repo-root `.env` fills only the keys that entry does **not** set (useful for SDK scripts / direct launches — an entry's own `env` always wins). Canonical local form `docker://:falkordb@localhost:6379/tortoise` (compose publishes `127.0.0.1:6379`; `.env.example`) — code defaults still fall back to the legacy port `16379`, env-overridable | Fails loud on startup (exit 1) — never silently connects to an empty embedded graph (`TORTOISE_ALLOW_EMBEDDED=1` is the test-only escape hatch) |
+| **MCP server (self-hosted / stdio)** | `TORTOISE_DB_URI` on the **daemon's own environment** — a **stdio** `.mcp.json` entry sets it in its `env` block, and the compose daemon resolves it from its own env; a repo-root `.env` fills only the keys that entry does **not** set (useful for SDK scripts / direct launches — an entry's own `env` always wins). Canonical local form `docker://:falkordb@127.0.0.1:6379/tortoise` (compose publishes `127.0.0.1:6379`; `.env.example`) — code defaults still fall back to the legacy `127.0.0.1:16379`, env-overridable | Fails loud on startup (exit 1) — never silently connects to an empty embedded graph (`TORTOISE_ALLOW_EMBEDDED=1` is the test-only escape hatch) |
 | **SDK / graph-scripts** | `os.environ["TORTOISE_DB_URI"]` (or `FalkorProjection.from_uri`) | Embedded redislite (dev/test only) |
 | **Hosted API** | `FALKORDB_CLOUD_URI` secret → `TORTOISE_DB_URI` via entrypoint | Refuses to start without it |
 
 Supported URI schemes: `docker://` (local), `redis://` / `rediss://` (accepted so the hosted API can consume cloud connection strings).
 
+> ❗ **Use `127.0.0.1`, never `localhost`, for local FalkorDB (`tortoise#6666`).** On macOS `localhost` resolves IPv6-first (`::1` before `127.0.0.1`). If a second FalkorDB listens on `::1`, `localhost` silently connects and writes to that decoy instead of the canonical instance. Always bind to `127.0.0.1`, and verify by reading back a known point — never by a bare connection check.
+
 ## Always Verify First
 
-Before any graph operation, confirm you're on the right database:
+Before any graph write, confirm you are targeting the intended workspace and graph:
 
 ```python
 # Via SDK — `status` is the right-database check; `pointkinds` lists the kinds
@@ -475,10 +501,12 @@ sdk.graph_overview(section="status")
 sdk.graph_overview(section="pointkinds")
 ```
 
-Or via MCP:
+Or via hosted MCP — verify the active graph target first, then confirm its contents (and read back a known anchor point when one must exist, rather than trusting a bare connection):
 
 ```text
-tortoise_graph_overview(section="structure")  # returns {total, operators, gateN_*, gate_total}; zero total on an empty/wrong graph
+tortoise_graph_overview(section="graphs")   # confirm which graph target this credential reaches
+tortoise_graph_overview(section="status")   # confirm counts / total_entities (zero on an empty/wrong graph)
+tortoise_graph_overview(section="structure")  # returns {total, operators, gateN_*, gate_total}
 ```
 
 ## Common Failure Mode
@@ -495,7 +523,7 @@ Agent: "The graph has no licensing data. I'll create evidence from scratch."
 
 ```bash
 # .env (repo root, gitignored) — LOCAL target only, self-hosted/stdio path
-TORTOISE_DB_URI=docker://:falkordb@localhost:6379/tortoise
+TORTOISE_DB_URI=docker://:falkordb@127.0.0.1:6379/tortoise
 ```
 
 Restart the MCP server after changing the URI — the connection is resolved once at startup. Do **not** point local tooling at the hosted (cloud) instance — the committed repo-root `.mcp.json` is the deliberate hosted default described above, not local tooling re-pointed at the cloud DB.
