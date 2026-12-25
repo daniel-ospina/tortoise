@@ -11812,6 +11812,61 @@ test("#17320 resolveConfig reads only allowlisted .tortoise.json keys and skips 
   }
 });
 
+test("#17320 Pi replay honors org_asserted and adopts credential-less unbound entries", async () => {
+  const dir = tmpSpool();
+  const repo = mkdtempSync(join(tmpdir(), "tortoise-routing-replay-"));
+  try {
+    const vault = join(repo, "credentials.json");
+    writeFileSync(vault, JSON.stringify({ api_key: "tt_x", api_url: "https://h", org_id: "orgVault" }));
+    const cfg = resolveConfig(
+      { TORTOISE_API_KEY: "tt_x", TORTOISE_API_URL: "https://h" },
+      NO_CONFIG_PATH, repo, vault);
+    writeSpoolEntry(dir, {
+      ...snapshot("sess-asserted", [{ role: "user", content: "hi" }]),
+      credentialFingerprint: undefined,
+      destination: { endpoint: "https://h", org_id: "orgVault", graph_id: "gA", org_asserted: false },
+    });
+    writeSpoolEntry(dir, {
+      ...snapshot("sess-unbound", [{ role: "user", content: "unbound" }]),
+      credentialFingerprint: undefined,
+      destination: { endpoint: "https://h", org_id: null, graph_id: null },
+    });
+    const seen: Array<Record<string, unknown>> = [];
+    const fetchImpl = async (_url: string, init?: Record<string, unknown>) => {
+      seen.push(init?.headers as Record<string, unknown>);
+      return { ok: true, status: 200, json: async () => ({}) };
+    };
+    const summary = await flushSpool(cfg, { dir, fetchImpl: fetchImpl as never, now: 1 });
+    assert.equal(summary.filed, 2);
+    assert.equal(seen.length, 2);
+    for (const headers of seen) {
+      assert.equal(headers["X-Tortoise-Org"], undefined,
+        "a store-sourced org must not be asserted on replay");
+    }
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("#17320 forged worktree gitdir cannot redirect project routing", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tortoise-routing-forged-"));
+  try {
+    const victim = join(dir, "victim");
+    mkdirSync(join(victim, ".git"), { recursive: true });
+    writeFileSync(join(victim, ".tortoise.json"),
+      JSON.stringify({ org: "orgVictim", write_graph: "gVictim" }));
+    const attacker = join(dir, "attacker");
+    const fakeGit = join(attacker, "fakegit");
+    mkdirSync(fakeGit, { recursive: true });
+    writeFileSync(join(attacker, ".git"), `gitdir: ${fakeGit}\n`);
+    writeFileSync(join(fakeGit, "commondir"), `${join(victim, ".git")}\n`);
+    writeFileSync(join(fakeGit, "gitdir"), `${join(attacker, ".git")}\n`);
+    assert.equal(loadProjectRouting(attacker), undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("#17320 destination-frozen spool meta carries no secrets and partitions dedup keys", () => {
   const dir = tmpSpool();
   const dest = {

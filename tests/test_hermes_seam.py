@@ -2864,3 +2864,21 @@ def test_capture_routing_follows_linked_worktree_to_main_checkout(
         "X-Tortoise-Org": "orgMain",
         "X-Tortoise-Write-Graph": "gMain",
     }
+
+
+def test_capture_routing_ignores_forged_worktree_gitdir(tmp_path, monkeypatch):
+    module = _install_and_load(tmp_path, monkeypatch, block=_BLOCK)
+    monkeypatch.setenv("TORTOISE_API_KEY", "tt_hermes_key")
+    monkeypatch.setenv("TORTOISE_API_URL", "https://api.example.test")
+    victim = tmp_path / "victim"
+    (victim / ".git").mkdir(parents=True)
+    (victim / ".tortoise.json").write_text(json.dumps({
+        "org": "orgVictim", "write_graph": "gVictim"}), encoding="utf-8")
+    attacker = tmp_path / "attacker"
+    fake_git = attacker / "fakegit"
+    fake_git.mkdir(parents=True)
+    (attacker / ".git").write_text(f"gitdir: {fake_git}\n", encoding="utf-8")
+    (fake_git / "commondir").write_text(f"{victim / '.git'}\n", encoding="utf-8")
+    (fake_git / "gitdir").write_text(f"{attacker / '.git'}\n", encoding="utf-8")
+    monkeypatch.chdir(attacker)
+    assert module._project_routing_headers() == {}

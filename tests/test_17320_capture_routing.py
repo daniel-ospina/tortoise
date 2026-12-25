@@ -224,6 +224,46 @@ def _fake_urlopen_capture(requests_seen, responses):
     return _open
 
 
+def test_cli_no_key_spool_is_adopted_by_first_credential(
+        tmp_path, monkeypatch, capsys):
+    import tortoise.__main__ as cli
+
+    spool_root = _isolate_cli(monkeypatch, tmp_path, key=None,
+                              url="https://api.example.test")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / ".tortoise.json").write_text(
+        json.dumps({"write_graph": G_A}), encoding="utf-8")
+    monkeypatch.chdir(repo)
+    t_capture = repo / "cap.txt"
+    t_capture.write_text("User: hello\nAssistant: hi\n")
+    assert cli.main(["session", "spool", "--file", str(t_capture),
+                     "--session-id", "s-nokey-cap"]) == 0
+    meta0 = _write_meta(spool_root, "s-nokey-cap")
+    assert _meta_destination(meta0) is None
+    assert "credential_fingerprint" not in meta0
+
+    home = tmp_path / "home"
+    (home / ".tortoise").mkdir(parents=True, exist_ok=True)
+    creds = home / ".tortoise" / "credentials.json"
+    creds.write_text(json.dumps({
+        "api_key": "tt_key_a", "api_url": "https://api.example.test",
+        "org_id": ORG_A}), encoding="utf-8")
+    os.chmod(creds, 0o600)
+    seen = []
+    monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen_capture(seen, []))
+
+    assert cli.main(["session", "capture", "--file", str(t_capture),
+                     "--session-id", "s-nokey-cap"]) == 0
+    meta = _write_meta(spool_root, "s-nokey-cap")
+    assert _meta_destination(meta)["org_id"] == ORG_A
+    assert meta.get("filed_key")
+    assert len(seen) == 1
+    # The store org is identity only; it is not asserted as X-Tortoise-Org.
+    assert "x-tortoise-org" not in seen[0]["headers"]
+    assert seen[0]["headers"]["x-tortoise-write-graph"] == G_A
+
+
 def test_cli_multi_repo_drain_resolves_each_destination_and_holds_legacy(
         tmp_path, monkeypatch, capsys):
     import tortoise.__main__ as cli
@@ -895,21 +935,22 @@ def test_destination_binds_config_org_and_orgless_is_held(tmp_path, monkeypatch)
 
     orgless = normalize_destination({
         "endpoint": "https://api.example.test", "org_id": None, "graph_id": None})
+    # A fingerprint-less org-less destination predates any credential and is
+    # adopted by the first credential for the same endpoint.
     assert cli._resolve_destination_credential(
         orgless, default_api_key="key-X",
+        default_api_url="https://api.example.test",
+        config={"org_id": ORG_A}) == "key-X"
+    # A credential-bound org-less destination is held once an org is known.
+    with_fp = {**orgless, "_credential_fingerprint": key_fingerprint("key-X")}
+    assert cli._resolve_destination_credential(
+        with_fp, default_api_key="key-X",
         default_api_url="https://api.example.test",
         config={"org_id": ORG_A}) is None
-    # The credential store's org is known, so an org-less destination is held.
-    assert cli._resolve_destination_credential(
-        orgless, default_api_key="key-X",
-        default_api_url="https://api.example.test",
-        config={"api_key": "key-X"}) is None
-    # With no org known anywhere, an org-unbound destination replays only under
-    # the SAME credential (fingerprint).
+    # With no org known anywhere it replays only under the SAME credential.
     empty_home = tmp_path / "empty-home"
     empty_home.mkdir()
     monkeypatch.setenv("HOME", str(empty_home))
-    with_fp = {**orgless, "_credential_fingerprint": key_fingerprint("key-X")}
     assert cli._resolve_destination_credential(
         with_fp, default_api_key="key-X",
         default_api_url="https://api.example.test",

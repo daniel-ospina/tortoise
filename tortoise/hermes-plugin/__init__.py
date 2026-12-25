@@ -555,7 +555,9 @@ def _load_project_routing(cwd: str | None = None) -> dict | None:
                         common_dir = (gitdir / common_raw).resolve(strict=True)
                         backlink = (gitdir / "gitdir").read_text(
                             encoding="utf-8").strip()
-                        if (gitdir / backlink).resolve(strict=True) == marker.resolve():
+                        if ((gitdir / backlink).resolve(strict=True) == marker.resolve()
+                                and common_dir.name == ".git"
+                                and gitdir.parent == common_dir / "worktrees"):
                             main_root = common_dir.parent
                 except (OSError, UnicodeDecodeError, ValueError):
                     main_root = None

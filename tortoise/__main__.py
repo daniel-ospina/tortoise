@@ -11522,14 +11522,18 @@ def _resolve_destination_credential(destination, *, default_api_key: str | None 
                 pass
     if default_api_key and endpoint_matches:
         if org_id is None:
-            # An org-unbound destination has no org proof: it replays only under
-            # the SAME capture credential, otherwise it is held.
-            if cfg_org is not None or current_org is not None:
-                return None
+            # An org-unbound destination has no org proof: a credential-bound
+            # one replays only under the SAME credential; a fingerprint-less
+            # one was captured before any credential and is adopted by the
+            # first credential that resolves for the endpoint.
             from tortoise.capture_spool import key_fingerprint
             frozen_fp = (destination.get("_credential_fingerprint")
                          if isinstance(destination, dict) else None)
-            if frozen_fp and frozen_fp == key_fingerprint(default_api_key):
+            if not frozen_fp:
+                return default_api_key
+            if cfg_org is not None or current_org is not None:
+                return None
+            if frozen_fp == key_fingerprint(default_api_key):
                 return default_api_key
             return None
         if cfg_org is not None:

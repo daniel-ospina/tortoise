@@ -1238,13 +1238,16 @@ export function loadProjectRouting(cwd: string = process.cwd()): ProjectRoutingF
         try {
           const raw = readFileSync(marker, "utf8").trim();
           if (raw.startsWith("gitdir: ")) {
-            const gitdir = resolvePath(cur, raw.slice("gitdir: ".length).trim());
-            const commonFile = join(gitdir, "commondir");
-            const commonRaw = readFileSync(commonFile, "utf8").trim();
-            const commonDir = resolvePath(gitdir, commonRaw);
+            const gitdir = realpathSync(resolvePath(cur, raw.slice("gitdir: ".length).trim()));
+            const commonRaw = readFileSync(join(gitdir, "commondir"), "utf8").trim();
+            const commonDir = realpathSync(resolvePath(gitdir, commonRaw));
             const backlinkRaw = readFileSync(join(gitdir, "gitdir"), "utf8").trim();
-            const backlink = resolvePath(gitdir, backlinkRaw);
-            if (backlink === resolvePath(marker)) {
+            const backlink = realpathSync(resolvePath(gitdir, backlinkRaw));
+            // Mirror project_routing.checkout_roots: only a real linked
+            // worktree (<main>/.git/worktrees/<name>) may redirect routing.
+            if (backlink === resolvePath(marker)
+                && basename(commonDir) === ".git"
+                && dirname(gitdir) === join(commonDir, "worktrees")) {
               mainRoot = dirname(commonDir);
             }
           }
@@ -6509,15 +6512,24 @@ async function flushSpoolPass(
     const cfgDest = normaliseDestination(cfg.destination);
     let effectiveCfg = cfg;
     if (metaDest) {
-      if (!cfgDest || !sameCredentialScope(metaDest, cfgDest)) {
+      const metaFp = typeof meta.credential_fingerprint === "string" && meta.credential_fingerprint
+        ? meta.credential_fingerprint : undefined;
+      const cfgFp = cfg.apiKey ? keyFingerprint(cfg.apiKey) : undefined;
+      const orgUnbound = metaDest.org_id === null || metaDest.org_id === undefined;
+      // An org-less, fingerprint-less entry predates any credential and is
+      // adopted by the first credential for the same endpoint.
+      const unboundMeta = orgUnbound && !metaFp;
+      if (!cfgDest || cfgDest.endpoint !== metaDest.endpoint
+          || (!unboundMeta && !sameCredentialScope(metaDest, cfgDest))) {
         summary.heldUnresolvedCredential = (summary.heldUnresolvedCredential ?? 0) + 1;
         continue;
       }
-      if (metaDest.org_id === null || metaDest.org_id === undefined) {
-        const metaFp = typeof meta.credential_fingerprint === "string" && meta.credential_fingerprint
-          ? meta.credential_fingerprint : undefined;
-        const cfgFp = cfg.apiKey ? keyFingerprint(cfg.apiKey) : undefined;
-        if (!metaFp || !cfgFp || metaFp !== cfgFp) {
+      if (orgUnbound && metaFp) {
+        if ((cfgDest.org_id ?? null) !== null) {
+          summary.heldUnresolvedCredential = (summary.heldUnresolvedCredential ?? 0) + 1;
+          continue;
+        }
+        if (!cfgFp || metaFp !== cfgFp) {
           summary.heldUnresolvedCredential = (summary.heldUnresolvedCredential ?? 0) + 1;
           continue;
         }
