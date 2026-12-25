@@ -379,21 +379,27 @@ def _strip_leading_system_reminders(text: str) -> str:
 def _extract_grok_user_query(text: str) -> str:
     """Recover the typed query from Grok's model-facing user prompt envelope.
 
-    Strip runtime system tags, then peel leading note / ``<image_files>``
-    blocks. A leading ``<user_query>`` envelope is unwrapped by matching the
-    outer close tag; literal tags in unwrapped user text are preserved.
+    Peel leading runtime wrappers, reminders and note / ``<image_files>``
+    blocks (anchored at the prompt start only), then unwrap a leading
+    ``<user_query>`` envelope after stripping system tags. Literal tags in
+    unwrapped user text are preserved; a tag-only prompt is synthetic.
     """
-    stripped = _strip_grok_system_tags(text)
-    lead = _strip_grok_envelope_prefixes(stripped)
-    if lead.startswith("<user_query>"):
-        body = _grok_user_query_body(lead)
+    cleaned = text
+    while True:
+        before = cleaned
+        cleaned = _strip_grok_context_wrappers(cleaned)
+        cleaned = _strip_leading_system_reminders(cleaned)
+        cleaned = _strip_grok_envelope_prefixes(cleaned)
+        if cleaned == before:
+            break
+    stripped = _strip_grok_system_tags(cleaned)
+    if stripped.startswith("<user_query>"):
+        body = _grok_user_query_body(stripped)
         if body is not None:
             return body
-    if lead != stripped:
-        return lead.strip()
     if not stripped:
         return ""
-    return text.strip()
+    return cleaned.strip()
 
 
 def _clean_grok_user_text(text: str) -> str:
@@ -443,6 +449,7 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
     turn_indices: list[int | None] = []
     open_role: str | None = None
     open_chunks: list[str] = []
+    open_display_text: str | None = None
     open_prompt_index: int | None = None
     open_prompt_marked = False
     open_is_interjection = False
@@ -451,10 +458,15 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
     legacy_index = 0
 
     def flush() -> None:
-        nonlocal open_role, open_chunks, open_prompt_index, open_prompt_marked
+        nonlocal open_role, open_chunks, open_display_text
+        nonlocal open_prompt_index, open_prompt_marked
         nonlocal open_is_interjection, last_prompt_index
         if open_role is not None:
-            text = "".join(open_chunks)
+            text = (
+                open_display_text
+                if open_display_text is not None
+                else "".join(open_chunks)
+            )
             if open_role == "user":
                 # Runtime wrappers and reminders can appear in either order;
                 # strip to a fixed point so a later wrapper is not leaked.
@@ -481,6 +493,7 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                 last_prompt_index = open_prompt_index
             open_role = None
             open_chunks = []
+            open_display_text = None
             open_prompt_index = None
             open_prompt_marked = False
             open_is_interjection = False
@@ -561,10 +574,10 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                     # A mid-turn interjection is its own user item.
                     flush()
                     open_role = "user"
-                    open_chunks = [
-                        display_text
-                        or _extract_grok_user_query(content["text"])
-                    ]
+                    open_chunks = []
+                    open_display_text = display_text
+                    if display_text is None:
+                        open_chunks = [_extract_grok_user_query(content["text"])]
                     open_prompt_index = last_prompt_index
                     open_prompt_marked = False
                     open_is_interjection = True
@@ -614,6 +627,7 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                 if open_role != "user":
                     open_role = "user"
                     open_chunks = []
+                    open_display_text = None
                     open_prompt_marked = p_idx is not None
                     open_is_interjection = False
                     if p_idx is None and not seen_marker:
@@ -621,7 +635,13 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                         legacy_index += 1
                     else:
                         open_prompt_index = p_idx
-                open_chunks.append(user_text)
+                if display_text is not None:
+                    # displayText is the typed prompt for the whole prompt,
+                    # not a per-delta text; keep it once across chunks.
+                    if open_display_text is None:
+                        open_display_text = display_text
+                else:
+                    open_chunks.append(user_text)
                 continue
             if tag == "agent_message_chunk":
                 if open_role == "user":

@@ -1623,6 +1623,35 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
                 }
             },
         },
+        # displayText on a chunk-split prompt yields the typed text once.
+        {
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "user_message_chunk",
+                    "_meta": {"promptIndex": 16},
+                    "content": {
+                        "type": "text",
+                        "text": "expanded part one ",
+                        "_meta": {"displayText": "typed question"},
+                    },
+                }
+            },
+        },
+        {
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "user_message_chunk",
+                    "_meta": {"promptIndex": 16},
+                    "content": {
+                        "type": "text",
+                        "text": "expanded part two",
+                        "_meta": {"displayText": "typed question"},
+                    },
+                }
+            },
+        },
     ]
     updates.write_text(
         "\n".join(json.dumps(r) for r in records) + "\n{bad json\n",
@@ -1645,6 +1674,7 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
         {"role": "user", "content": "Double wrapped"},
         {"role": "user", "content": "run the job"},
         {"role": "user", "content": "run"},
+        {"role": "user", "content": "typed question"},
     ]
 
 
@@ -2222,6 +2252,15 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
         {"type": "user", "content": [{"type": "text", "text": (
             "<rules>\nAlways use uv\n</rules>\nplease explain"
         )}], "synthetic_reason": "human"},
+        # A leading runtime prefix must not eat literal tags later in the text.
+        {"type": "user", "content": [{"type": "text", "text": (
+            "The user interrupted the previous turn:\n"
+            "Why does <system-reminder>x</system-reminder> work?"
+        )}], "synthetic_reason": "human"},
+        # A leading unwrapped context wrapper is stripped like updates.jsonl.
+        {"type": "user", "content": [{"type": "text", "text": (
+            "<fork-context>old summary</fork-context>\nHow do we ship in CI?"
+        )}], "synthetic_reason": "human"},
         # Literal <user_query> tags in user text are preserved, and a wrapped
         # query keeps them intact.
         {"type": "user", "content": [{"type": "text", "text": (
@@ -2349,6 +2388,10 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
         {"role": "user", "content": (
             "<rules>\nAlways use uv\n</rules>\nplease explain"
         )},
+        {"role": "user", "content": (
+            "Why does <system-reminder>x</system-reminder> work?"
+        )},
+        {"role": "user", "content": "How do we ship in CI?"},
         {"role": "user", "content": "a <user_query>x</user_query> b"},
         {"role": "user", "content": "a <user_query>x</user_query> b"},
         {"role": "user", "content": "describe this"},
