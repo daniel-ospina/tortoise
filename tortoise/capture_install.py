@@ -1625,12 +1625,15 @@ def _install_home_scoped_locked(
                     f"Refusing: cannot inspect {comp_load_path} "
                     f"({e.__class__.__name__}: {e})."))
             if stat.S_ISREG(comp_st.st_mode) and comp_st.st_nlink > 1:
+                extra_dirs, extra_files, unreadable_sources = (
+                    hook_install._known_companion_hooks_sources(layout, root, home)
+                )
                 sib_aliases = hook_install._companion_discoverable_hardlink_aliases(
                     comp_load_path,
                     comp_st,
-                    extra_dirs=hook_install._known_companion_hooks_dirs(
-                        layout, root, home,
-                    ),
+                    extra_dirs=extra_dirs,
+                    extra_files=extra_files,
+                    unreadable_sources=unreadable_sources,
                 )
                 if sib_aliases:
                     return InstallResult(harness, error=(
@@ -5299,18 +5302,12 @@ def _remove_layout_seam(harness: str, root: Path, *,
                         if disc_state != "wrong_case":
                             continue
                         symlink_entry_name = str(disc_detail)
-                    try:
-                        linked_parent_st = os.stat(comp_path.parent)
-                    except OSError:
-                        linked_parent_st = None
-                    if linked_parent_st is not None:
-                        linked_key = (
-                            linked_parent_st.st_dev, linked_parent_st.st_ino,
-                            symlink_entry_name,
-                        )
-                        if linked_key in seen_comp_entries:
-                            # Same companion file a canonical root already covers.
-                            continue
+                    linked_key = hook_install._companion_hardlink_entry_key(
+                        comp_path.parent / symlink_entry_name,
+                    )
+                    if linked_key is not None and linked_key in seen_comp_entries:
+                        # Same companion file a canonical root already covers.
+                        continue
                     return InstallResult(harness, error=(
                         f"Refusing: {comp_detail} is a symlink — Grok Build rejects "
                         "symlinked hook paths, refusing to touch it so no registration "
@@ -5351,11 +5348,16 @@ def _remove_layout_seam(harness: str, root: Path, *,
                 non_regular = _refuse_non_regular(comp_src_path)
                 if non_regular:
                     return InstallResult(harness, error=non_regular)
+                extra_dirs, extra_files, unreadable_sources = (
+                    hook_install._known_companion_hooks_sources(
+                        layout, root, home, extra_roots=candidate_roots,
+                    )
+                )
                 sib_aliases = hook_install._companion_discoverable_hardlink_aliases(
                     comp_src_path,
-                    extra_dirs=hook_install._known_companion_hooks_dirs(
-                        layout, root, home, extra_roots=candidate_roots,
-                    ),
+                    extra_dirs=extra_dirs,
+                    extra_files=extra_files,
+                    unreadable_sources=unreadable_sources,
                     covered_entries=covered_comp_entries,
                 )
                 if sib_aliases:
@@ -5373,7 +5375,9 @@ def _remove_layout_seam(harness: str, root: Path, *,
                         f"({e.__class__.__name__}: {e}) — refusing to touch it so no "
                         "registration is left pointing at a deleted script."
                     ))
-                entry_key = (parent_st.st_dev, parent_st.st_ino, comp_src_path.name)
+                entry_key = hook_install._companion_hardlink_entry_key(comp_src_path)
+                if entry_key is None:
+                    entry_key = (parent_st.st_dev, parent_st.st_ino, comp_src_path.name)
                 if entry_key in seen_comp_entries:
                     continue
                 seen_comp_entries.add(entry_key)

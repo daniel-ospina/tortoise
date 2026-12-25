@@ -3205,17 +3205,22 @@ def _is_grok_discoverable_json_name(name: str) -> bool:
     )
 
 
-def _known_companion_hooks_dirs(
+def _known_companion_hooks_sources(
     layout: HarnessLayout,
     root: Path,
     home: Path | None,
     *,
     extra_roots: Iterable[Path] = (),
-) -> list[Path]:
-    """Return deduplicated Grok hooks dirs across resolved, default, and recorded roots."""
+) -> tuple[list[Path], list[Path], list[str]]:
+    """Return ``(hook_dirs, hook_files, unreadable_sources)`` across Grok roots.
+
+    Includes each root's ``hooks/`` directory plus absolute entries declared in
+    ``<root>/hooks-paths`` (matching upstream ``global_hook_sources.rs:494-524``
+    and ``discovery.rs:317-359``).
+    """
     companion = layout.companion
     if companion is None:
-        return []
+        return [], [], []
     roots: list[Path] = []
     with contextlib.suppress(ValueError):
         resolved = _companion_root(layout, root, home)
@@ -3234,16 +3239,79 @@ def _known_companion_hooks_dirs(
         recorded_roots, _ledger_err = _read_recorded_companion_roots(base_home)
         roots.extend(recorded_roots)
     roots.extend(extra_roots)
-    out: list[Path] = []
-    seen: set[Path] = set()
+    dedup_roots: list[Path] = []
+    seen_roots: set[Path] = set()
     for r in roots:
-        hooks_dir = companion.registration_path(r).parent
-        norm = Path(os.path.normpath(str(hooks_dir)))
-        if norm in seen:
+        norm_r = Path(os.path.normpath(str(r)))
+        if norm_r in seen_roots:
             continue
-        seen.add(norm)
-        out.append(hooks_dir)
-    return out
+        seen_roots.add(norm_r)
+        dedup_roots.append(r)
+    dirs: list[Path] = []
+    seen_dirs: set[Path] = set()
+    files: list[Path] = []
+    seen_files: set[Path] = set()
+    unreadable: list[str] = []
+    seen_unreadable: set[str] = set()
+
+    def _add_dir(p: Path) -> None:
+        norm = Path(os.path.normpath(str(p)))
+        if norm not in seen_dirs:
+            seen_dirs.add(norm)
+            dirs.append(p)
+
+    def _add_file(p: Path) -> None:
+        norm = Path(os.path.normpath(str(p)))
+        if norm not in seen_files:
+            seen_files.add(norm)
+            files.append(p)
+
+    def _add_unreadable(msg: str) -> None:
+        if msg not in seen_unreadable:
+            seen_unreadable.add(msg)
+            unreadable.append(msg)
+
+    for r in dedup_roots:
+        _add_dir(companion.registration_path(r).parent)
+        hp = r / "hooks-paths"
+        try:
+            content = hp.read_text(encoding="utf-8")
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except (OSError, UnicodeDecodeError) as e:
+            _add_unreadable(f"{hp} (unreadable: {e.__class__.__name__})")
+            continue
+        for line in content.splitlines():
+            trimmed = line.strip()
+            if not trimmed or "\x00" in trimmed:
+                continue
+            cand = Path(trimmed)
+            if not cand.is_absolute():
+                continue
+            try:
+                cand_st = os.stat(cand)
+            except OSError as e:
+                if e.errno not in (errno.ENOENT, errno.ENOTDIR):
+                    _add_unreadable(f"{cand} (unreadable: {e.__class__.__name__})")
+                continue
+            if stat.S_ISDIR(cand_st.st_mode):
+                _add_dir(cand)
+            else:
+                _add_file(cand)
+    return dirs, files, unreadable
+
+
+def _known_companion_hooks_dirs(
+    layout: HarnessLayout,
+    root: Path,
+    home: Path | None,
+    *,
+    extra_roots: Iterable[Path] = (),
+) -> list[Path]:
+    """Return deduplicated Grok hooks dirs across resolved, default, and recorded roots."""
+    return _known_companion_hooks_sources(
+        layout, root, home, extra_roots=extra_roots,
+    )[0]
 
 
 def _companion_hardlink_entry_key(comp_path: Path) -> tuple[int, int, str] | None:
@@ -3265,20 +3333,23 @@ def _companion_discoverable_hardlink_aliases(
     st: os.stat_result | None = None,
     *,
     extra_dirs: Iterable[Path] = (),
+    extra_files: Iterable[Path] = (),
+    unreadable_sources: Iterable[str] = (),
     covered_entries: Iterable[tuple[int, int, str]] = (),
 ) -> list[str]:
     """Sorted discoverable ``*.json`` names sharing ``comp_path``'s inode.
 
     Scans ``comp_path.parent`` plus any additional Grok hooks directories in
-    ``extra_dirs``.  External hard-links (outside all known Grok hooks
-    directories) are repairable by rewriting ``comp_path`` atomically;
-    discoverable aliases in any known Grok hooks directory would remain active
-    after rewrite or removal.  Entries listed in ``covered_entries`` (canonical
-    non-symlink companion files that removal is already clearing in the same
-    transaction) are skipped for cross-directory scans.  If an extra Grok hooks
-    directory cannot be listed while ``st_nlink > 1``, it is reported as
-    unreadable so callers fail closed.  Same-directory aliases are returned as
-    basenames; cross-directory aliases are returned as full paths.
+    ``extra_dirs`` and configured files from ``hooks-paths`` in ``extra_files``.
+    External hard-links (outside all known Grok hooks sources) are repairable
+    by rewriting ``comp_path`` atomically; discoverable aliases in any known
+    Grok hooks source would remain active after rewrite or removal.  Entries
+    listed in ``covered_entries`` (canonical non-symlink companion files that
+    removal is already clearing in the same transaction) are skipped for
+    cross-source scans.  If an extra Grok hooks source cannot be read while
+    ``st_nlink > 1``, it is reported as unreadable so callers fail closed.
+    Same-directory aliases are returned as basenames; cross-source aliases are
+    returned as full paths.
     """
     if st is None:
         try:
@@ -3302,7 +3373,7 @@ def _companion_discoverable_hardlink_aliases(
         if comp_parent_key is not None
         else Path(os.path.normpath(str(comp_path.parent)))
     }
-    aliases: list[str] = []
+    aliases: list[str] = list(unreadable_sources)
     seen_norm_dirs: set[Path] = {Path(os.path.normpath(str(comp_path.parent)))}
     for extra_dir in extra_dirs:
         norm_extra = Path(os.path.normpath(str(extra_dir)))
@@ -3373,6 +3444,22 @@ def _companion_discoverable_hardlink_aliases(
                 and (sib_st.st_dev, sib_st.st_ino) == (st.st_dev, st.st_ino)
             ):
                 aliases.append(name if is_same_dir else str(cand))
+    self_key = _companion_hardlink_entry_key(comp_path) if extra_files else None
+    for extra_file in extra_files:
+        file_key = _companion_hardlink_entry_key(extra_file)
+        if file_key is not None and (file_key == self_key or file_key in covered):
+            continue
+        try:
+            fst = os.lstat(extra_file)
+        except OSError as e:
+            if e.errno not in (errno.ENOENT, errno.ENOTDIR):
+                aliases.append(f"{extra_file} (unreadable: {e.__class__.__name__})")
+            continue
+        if (
+            stat.S_ISREG(fst.st_mode)
+            and (fst.st_dev, fst.st_ino) == (st.st_dev, st.st_ino)
+        ):
+            aliases.append(str(extra_file))
     return sorted(aliases)
 
 
@@ -3658,9 +3745,13 @@ def _preflight_record_companion_root(
     companion_root: Path,
     default_root: Path | None,
 ) -> tuple[bool, str | None]:
-    """Write-free check returning ``(needs_record, error)`` for a custom root."""
-    if _is_same_non_symlink_default_root(companion_root, default_root):
-        return False, None
+    """Write-free check returning ``(needs_record, error)`` for a custom root.
+
+    Validates the ledger directory, lockfile, and JSON contents even when
+    ``companion_root`` is the default root so a corrupt ledger is refused
+    consistently across install, detect, upgrade, and remove.
+    """
+    is_default = _is_same_non_symlink_default_root(companion_root, default_root)
     state_dir, err = _resolve_companion_ledger_dir(home)
     if err is not None or state_dir is None:
         return False, f"{err} — repair it (valid JSON) or delete it, then re-run"
@@ -3670,6 +3761,8 @@ def _preflight_record_companion_root(
     existing, err = _read_recorded_companion_roots_in_dir(state_dir)
     if err is not None:
         return False, f"{err} — repair it (valid JSON) or delete it, then re-run"
+    if is_default:
+        return False, None
     want = str(companion_root)
     if want in [str(p) for p in existing]:
         return False, None
@@ -3694,11 +3787,17 @@ def _record_companion_root(
     so concurrent installs with distinct custom ``$GROK_HOME`` roots never lose
     each other's entry.
     """
-    if _is_same_non_symlink_default_root(companion_root, default_root):
-        return False, None
+    is_default = _is_same_non_symlink_default_root(companion_root, default_root)
     state_dir, err = _resolve_companion_ledger_dir(home)
     if err is not None or state_dir is None:
         return False, f"{err} — repair it (valid JSON) or delete it, then re-run"
+    if is_default:
+        _existing, read_err = _read_recorded_companion_roots_in_dir(state_dir)
+        if read_err is not None:
+            return False, (
+                f"{read_err} — repair it (valid JSON) or delete it, then re-run"
+            )
+        return False, None
     ledger = state_dir / COMPANION_ROOTS_RELPATH.name
     try:
         state_dir.mkdir(parents=True, exist_ok=True)
@@ -4399,6 +4498,7 @@ def _expand_grok_shell_env(
     text: str,
     effective_env: dict[str, str],
     *,
+    empty_glob_replaces: bool = True,
     _depth: int = 0,
     max_depth: int = 8,
     max_len: int = 65536,
@@ -4410,6 +4510,7 @@ def _expand_grok_shell_env(
         return _expand_grok_shell_env(
             expr,
             effective_env,
+            empty_glob_replaces=empty_glob_replaces,
             _depth=_depth + 1,
             max_depth=max_depth,
             max_len=max_len,
@@ -4557,6 +4658,11 @@ def _expand_grok_shell_env(
                                     if replace_all
                                     else val.replace(pat, rep, 1)
                                 )
+                        elif not val and not empty_glob_replaces:
+                            # macOS Bash 3.2 returns "" when replacing a glob
+                            # pattern against an empty value (Linux Bash 5.2
+                            # matches and emits `rep`).
+                            emit = ""
                         elif anchor_prefix:
                             if len(val) > 4096:
                                 emit = raw_ref
@@ -4674,23 +4780,29 @@ def _expand_grok_handler_env(
                     has_handler_home = True
     runtime_env = {**effective_env, **_GROK_RUNTIME_RESERVED_ENV}
 
-    def _expand_pair(env_map: dict[str, str]) -> tuple[str, str]:
+    def _expand_pair(env_map: dict[str, str]) -> tuple[str, list[str]]:
         ld = _expand_grok_env_pass(command, env_map)
         rt_map = {**env_map, **_GROK_RUNTIME_RESERVED_ENV}
-        rt = _expand_grok_shell_env(ld, rt_map) if "$" in ld and len(ld) <= 65536 else ld
-        return ld, rt
+        if "$" not in ld or len(ld) > 65536:
+            return ld, []
+        rt_cands: list[str] = []
+        rt_bash5 = _expand_grok_shell_env(ld, rt_map, empty_glob_replaces=True)
+        if rt_bash5 != ld:
+            rt_cands.append(rt_bash5)
+        rt_bash3 = _expand_grok_shell_env(ld, rt_map, empty_glob_replaces=False)
+        if rt_bash3 != ld and rt_bash3 not in rt_cands:
+            rt_cands.append(rt_bash3)
+        return ld, rt_cands
 
-    load_cmd, rt_cmd = _expand_pair(effective_env)
-    extras: list[str] = []
-    if rt_cmd != load_cmd:
-        extras.append(rt_cmd)
+    load_cmd, rt_cands = _expand_pair(effective_env)
+    extras: list[str] = list(rt_cands)
     if (
         not has_handler_home
         and fallback_home is not None
         and effective_env.get("HOME") != fallback_home
     ):
-        alt_ld, alt_rt = _expand_pair({**effective_env, "HOME": fallback_home})
-        for cand in (alt_ld, alt_rt):
+        alt_ld, alt_rts = _expand_pair({**effective_env, "HOME": fallback_home})
+        for cand in (alt_ld, *alt_rts):
             if cand != load_cmd and cand not in extras:
                 extras.append(cand)
     return load_cmd, extras, runtime_env
@@ -4706,17 +4818,34 @@ _SHELL_VAR_REF_RE = re.compile(
 )
 
 
-def _subst_local_shell_vars(text: str, assigns: dict[str, str]) -> str:
-    """Substitute known shell-local ``$VAR`` / ``${VAR}`` references in one pass."""
+def _subst_local_shell_vars(
+    text: str,
+    assigns: dict[str, str],
+    *,
+    base_env: dict[str, str] | None = None,
+    empty_glob_replaces: bool = True,
+) -> str:
+    """Substitute shell-local ``VAR`` uses including parameter modifiers."""
     if not assigns or "$" not in text:
         return text
+    merged_env = {**base_env, **assigns} if base_env else assigns
+    if len(text) <= 65536:
+        return _expand_grok_shell_env(
+            text, merged_env, empty_glob_replaces=empty_glob_replaces,
+        )
     return _SHELL_VAR_REF_RE.sub(
-        lambda m: assigns[name] if (name := (m.group(1) or m.group(2))) in assigns else m.group(0),
+        lambda m: merged_env[name] if (name := (m.group(1) or m.group(2))) in merged_env else m.group(0),
         text,
     )
 
 
-def _eval_local_assign_rhs(raw_rhs: str, env: dict[str, str]) -> str:
+def _eval_local_assign_rhs(
+    raw_rhs: str,
+    env: dict[str, str],
+    *,
+    base_env: dict[str, str] | None = None,
+    empty_glob_replaces: bool = True,
+) -> str:
     """Evaluate a simple shell assignment RHS left-to-right honoring quoting."""
     out: list[str] = []
     i = 0
@@ -4744,7 +4873,12 @@ def _eval_local_assign_rhs(raw_rhs: str, env: dict[str, str]) -> str:
                 i += 1
             if i < n and raw_rhs[i] == '"':
                 i += 1
-            out.append(_subst_local_shell_vars("".join(buf), env))
+            out.append(_subst_local_shell_vars(
+                "".join(buf),
+                env,
+                base_env=base_env,
+                empty_glob_replaces=empty_glob_replaces,
+            ))
             continue
         if ch == "\\" and i + 1 < n:
             if raw_rhs[i + 1] != "\n":
@@ -4754,18 +4888,28 @@ def _eval_local_assign_rhs(raw_rhs: str, env: dict[str, str]) -> str:
         start = i
         while i < n and raw_rhs[i] not in "'\"\\":
             i += 1
-        out.append(_subst_local_shell_vars(raw_rhs[start:i], env))
+        out.append(_subst_local_shell_vars(
+            raw_rhs[start:i],
+            env,
+            base_env=base_env,
+            empty_glob_replaces=empty_glob_replaces,
+        ))
     return "".join(out)
 
 
-def _expand_local_shell_assignments_variants(cmd: str) -> list[str]:
+def _expand_local_shell_assignments_variants(
+    cmd: str,
+    *,
+    base_env: dict[str, str] | None = None,
+) -> list[str]:
     """Expand shell-local ``VAR=...`` left-to-right plus bounded reassignment variants.
 
     Grok runs handler commands through ``sh -c``; a local variable can split
-    our script stem (``A=.../tortoise-session; $A-end.sh``) or be reassigned
-    later (``S=session; ...$S...; S=other``) or inside branches.  Sequential
+    our script stem (``A=.../tortoise-session; $A-end.sh``), feed a parameter
+    modifier (``S=sessionX; tortoise-${S%X}-end.sh``), or be reassigned later
+    (``S=session; ...$S...; S=other``) or inside branches.  Sequential
     expansion preserves each use's in-scope value; bounded alternates cover
-    earlier/other branch values without losing the assignment syntax itself.
+    earlier/other branch values and macOS Bash 3.2 empty-glob replacement.
     """
     segments: list[tuple[bool, str, str | None, str | None, str | None]] = []
     pos = 0
@@ -4778,27 +4922,47 @@ def _expand_local_shell_assignments_variants(cmd: str) -> list[str]:
         return [cmd]
     if pos < len(cmd):
         segments.append((False, cmd[pos:], None, None, None))
-    cur: dict[str, str] = {}
-    history: dict[str, list[str]] = {}
-    seq_parts: list[str] = []
-    saw_assign = False
-    for is_assign, raw, name, plus, rhs in segments:
-        if not is_assign:
-            seq_parts.append(_subst_local_shell_vars(raw, cur))
-            continue
-        saw_assign = True
-        assert name is not None and rhs is not None
-        val = _eval_local_assign_rhs(rhs, cur)
-        new_val = (cur.get(name, "") + val) if plus else val
-        cur[name] = new_val
-        hist = history.setdefault(name, [])
-        if new_val not in hist and len(hist) < 8:
-            hist.append(new_val)
-        seq_parts.append(raw)
+
+    def _run_sequential(empty_glob_replaces: bool) -> tuple[str, dict[str, str], dict[str, list[str]], bool]:
+        cur: dict[str, str] = {}
+        history: dict[str, list[str]] = {}
+        seq_parts: list[str] = []
+        saw_assign = False
+        for is_assign, raw, name, plus, rhs in segments:
+            if not is_assign:
+                seq_parts.append(_subst_local_shell_vars(
+                    raw,
+                    cur,
+                    base_env=base_env,
+                    empty_glob_replaces=empty_glob_replaces,
+                ))
+                continue
+            saw_assign = True
+            assert name is not None and rhs is not None
+            val = _eval_local_assign_rhs(
+                rhs,
+                cur,
+                base_env=base_env,
+                empty_glob_replaces=empty_glob_replaces,
+            )
+            new_val = (cur.get(name, "") + val) if plus else val
+            cur[name] = new_val
+            hist = history.setdefault(name, [])
+            if new_val not in hist and len(hist) < 8:
+                hist.append(new_val)
+            seq_parts.append(raw)
+        return "".join(seq_parts), cur, history, saw_assign
+
+    seq_text, cur, history, saw_assign = _run_sequential(True)
     if not saw_assign:
         return [cmd]
-    variants: list[str] = ["".join(seq_parts)]
-    seen = {variants[0]}
+    variants: list[str] = [seq_text]
+    seen = {seq_text}
+    if "${" in cmd and "/" in cmd:
+        seq_bash3, _cur3, _hist3, _saw3 = _run_sequential(False)
+        if seq_bash3 not in seen:
+            seen.add(seq_bash3)
+            variants.append(seq_bash3)
     for name, vals in history.items():
         if len(vals) <= 1:
             continue
@@ -4807,7 +4971,7 @@ def _expand_local_shell_assignments_variants(cmd: str) -> list[str]:
                 return variants
             alt_env = {**cur, name: v}
             cand = "".join(
-                raw if is_assign else _subst_local_shell_vars(raw, alt_env)
+                raw if is_assign else _subst_local_shell_vars(raw, alt_env, base_env=base_env)
                 for is_assign, raw, _n, _p, _r in segments
             )
             if cand not in seen:
@@ -4819,6 +4983,229 @@ def _expand_local_shell_assignments_variants(cmd: str) -> list[str]:
 def _expand_local_shell_assignments(cmd: str) -> str:
     """Substitute simple shell-local ``VAR=...`` values into later uses."""
     return _expand_local_shell_assignments_variants(cmd)[0]
+
+
+def _normalize_dot_segments(path_str: str) -> str:
+    """Collapse duplicate ``/`` and ``.`` segments without collapsing ``..``."""
+    if not path_str:
+        return path_str
+    leading_slash = path_str.startswith("/")
+    trailing_slash = path_str.endswith("/") and len(path_str) > 1
+    out: list[str] = []
+    for part in path_str.split("/"):
+        if not part or part == ".":
+            continue
+        out.append(part)
+    if not out:
+        return "/" if leading_slash else "."
+    joined = ("/" if leading_slash else "") + "/".join(out)
+    if trailing_slash and not joined.endswith("/"):
+        joined += "/"
+    return joined
+
+
+def _expand_shell_braces(text: str, *, limit: int = 32) -> list[str] | None:
+    """Expand shell ``{a,b}`` brace lists up to ``limit``; ``None`` if ambiguous."""
+    if "{" not in text and "}" not in text:
+        return [text]
+    out: list[str] = [""]
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and i + 1 < n:
+            lit = text[i:i + 2]
+            out = [p + lit for p in out]
+            i += 2
+            continue
+        if ch == "$" and i + 1 < n and text[i + 1] == "{":
+            close = _find_balanced_brace(text, i + 2)
+            if close == -1:
+                return None
+            lit = text[i:close + 1]
+            out = [p + lit for p in out]
+            i = close + 1
+            continue
+        if ch == "{":
+            depth = 1
+            j = i + 1
+            commas: list[int] = []
+            while j < n and depth > 0:
+                cj = text[j]
+                if cj == "\\":
+                    j += 2
+                    continue
+                if cj == "$" and j + 1 < n and text[j + 1] == "{":
+                    inner_close = _find_balanced_brace(text, j + 2)
+                    if inner_close == -1:
+                        return None
+                    j = inner_close + 1
+                    continue
+                if cj == "{":
+                    depth += 1
+                elif cj == "}":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                elif cj == "," and depth == 1:
+                    commas.append(j)
+                j += 1
+            if depth != 0:
+                return None
+            body = text[i + 1:j]
+            if not commas:
+                if ".." in body:
+                    return None
+                lit = text[i:j + 1]
+                out = [p + lit for p in out]
+                i = j + 1
+                continue
+            alts: list[str] = []
+            start = i + 1
+            for c_pos in (*commas, j):
+                sub = _expand_shell_braces(text[start:c_pos], limit=limit)
+                if sub is None:
+                    return None
+                alts.extend(sub)
+                start = c_pos + 1
+            if len(out) * len(alts) > limit:
+                return None
+            out = [p + a for p in out for a in alts]
+            i = j + 1
+            continue
+        out = [p + ch for p in out]
+        i += 1
+    return out
+
+
+_DOLLAR_EXPR_RE = re.compile(r"\$\{[^}]*\}|\$[A-Za-z0-9_@*#?!$-]+")
+
+
+def _shell_path_pattern_can_match_script(
+    frag: str,
+    spec_name: str,
+    target_parents: set[str],
+    target_parent_inode: tuple[int, int] | None,
+    *,
+    effective_homes: tuple[str, ...] = (),
+    source_dir: Path | None = None,
+    fs_case_insensitive: bool = False,
+) -> bool:
+    """True when glob/brace/dynamic path fragment ``frag`` can resolve to ``spec_name``."""
+    if not frag or not any(ch in frag for ch in "$*?[]{}"):
+        return False
+    expanded = _expand_shell_braces(frag)
+    if expanded is None:
+        if "/" not in frag:
+            return (
+                source_dir is not None
+                and _parent_matches_hooks_dir(
+                    source_dir,
+                    target_parents,
+                    target_parent_inode,
+                    fs_case_insensitive=fs_case_insensitive,
+                )
+            )
+        # Range/overflow/unclosed brace: fail closed unless the fixed leaf
+        # after the last `/` (when brace-free) rules out `spec_name`.
+        brace_idx = frag.find("{")
+        slash_idx = frag.rfind("/")
+        if brace_idx != -1 and brace_idx < slash_idx:
+            tail = frag[slash_idx + 1:]
+            if not any(ch in tail for ch in "{}"):
+                leaf_pat = _DOLLAR_EXPR_RE.sub("*", tail)
+                if "$" in leaf_pat:
+                    leaf_pat = "*"
+                want_leaf = spec_name.casefold() if fs_case_insensitive else spec_name
+                cmp_leaf_pat = leaf_pat.casefold() if fs_case_insensitive else leaf_pat
+                leaf_re, _ = _shell_modifier_pattern_regex(cmp_leaf_pat, anchored=True)
+                if leaf_re is not None and leaf_re.fullmatch(want_leaf) is None:
+                    return False
+        return True
+    want_leaf = spec_name.casefold() if fs_case_insensitive else spec_name
+    norm_targets = [
+        _normalize_dot_segments(tp).casefold() if fs_case_insensitive
+        else _normalize_dot_segments(tp)
+        for tp in target_parents if tp
+    ]
+    for pat in expanded:
+        if not pat or pat.endswith("/"):
+            continue
+        if "/" in pat:
+            pat_parent, pat_leaf = pat.rsplit("/", 1)
+            if not pat_parent:
+                pat_parent = "/"
+        else:
+            if source_dir is None or not _parent_matches_hooks_dir(
+                source_dir,
+                target_parents,
+                target_parent_inode,
+                fs_case_insensitive=fs_case_insensitive,
+            ):
+                continue
+            pat_parent = str(source_dir)
+            pat_leaf = pat
+        leaf_pat = _DOLLAR_EXPR_RE.sub("*", pat_leaf)
+        if "$" in leaf_pat:
+            leaf_pat = "*"
+        cmp_leaf_pat = leaf_pat.casefold() if fs_case_insensitive else leaf_pat
+        leaf_re, _ = _shell_modifier_pattern_regex(cmp_leaf_pat, anchored=True)
+        if leaf_re is not None and leaf_re.fullmatch(want_leaf) is None:
+            continue
+        parent_norm_raw = _normalize_dot_segments(pat_parent)
+        parent_cands = [parent_norm_raw]
+        for prefix in ("~/", "$HOME/", "${HOME}/"):
+            if parent_norm_raw == prefix[:-1] and effective_homes:
+                parent_cands = [h for h in effective_homes if h.startswith("/")]
+                break
+            if parent_norm_raw.startswith(prefix) and effective_homes:
+                tail = parent_norm_raw[len(prefix):]
+                parent_cands = [
+                    f"{h.rstrip('/')}/{tail}"
+                    for h in effective_homes if h.startswith("/")
+                ]
+                break
+        for p_cand in parent_cands:
+            p_norm = _normalize_dot_segments(p_cand)
+            if "$" in p_norm:
+                return True
+            has_pglob = any(ch in p_norm for ch in "*?[]")
+            if not has_pglob:
+                check_p: str | Path = p_norm
+                if not p_norm.startswith("/") and source_dir is not None:
+                    check_p = source_dir / p_norm
+                if _parent_matches_hooks_dir(
+                    check_p,
+                    target_parents,
+                    target_parent_inode,
+                    fs_case_insensitive=fs_case_insensitive,
+                ):
+                    return True
+                continue
+            if ".." in Path(p_norm).parts or "**" in p_norm:
+                return True
+            p_cmp = p_norm.casefold() if fs_case_insensitive else p_norm
+            p_segs = p_cmp.split("/")
+            for t_norm in norm_targets:
+                t_segs = t_norm.split("/")
+                if len(p_segs) != len(t_segs):
+                    continue
+                matched = True
+                for p_seg, t_seg in zip(p_segs, t_segs, strict=True):
+                    if p_seg == t_seg:
+                        continue
+                    if not any(ch in p_seg for ch in "*?[]"):
+                        matched = False
+                        break
+                    seg_re, _ = _shell_modifier_pattern_regex(p_seg, anchored=True)
+                    if seg_re is None:
+                        return True
+                    if seg_re.fullmatch(t_seg) is None:
+                        matched = False
+                        break
+                if matched:
+                    return True
+    return False
 _SHELL_CD_EVAL_RE = re.compile(
     r"(?:^|[^A-Za-z0-9_.-])(?:cd|pushd|eval)(?:\s|$|[)'\";&|])"
     r"|(?:^|[^A-Za-z0-9_.-])env\s+(?:.*\s)?(?:-C|--chdir(?:=|\s))"
@@ -4836,6 +5223,9 @@ def _has_dynamic_shell_script_ref(
     *,
     load_cmd: str | None = None,
     handler_env: dict[str, str] | None = None,
+    parent_forms: set[str] | None = None,
+    effective_homes: tuple[str, ...] = (),
+    source_dir: Path | None = None,
     fs_case_insensitive: bool = False,
 ) -> bool:
     """Sound over-approximation for shell-local/dynamic script invocations.
@@ -4844,10 +5234,11 @@ def _has_dynamic_shell_script_ref(
     dir) appears in the command or handler ``env`` alongside shell assignments,
     command substitution, ``cd``/``pushd``/``eval``/``env -C``, positional or
     special parameters (checked on raw, load-expanded, and runtime-expanded
-    commands plus their shell-split fragments), a fragment still holding ``$``
-    alongside our script stem or hooks dir, or a bare script name on ``PATH``
-    when Grok executes via ``sh -c`` (determined from ``load_cmd`` matching
-    upstream ``runner_command.rs``).
+    commands plus their shell-split fragments), a glob/brace/dynamic path
+    pattern capable of resolving to ``spec.name`` under our hooks dir, a
+    fragment still holding ``$`` alongside our script stem, or a bare script
+    name on ``PATH`` when Grok executes via ``sh -c`` (determined from
+    ``load_cmd`` matching upstream ``runner_command.rs``).
     """
     effective_load_cmd = command if load_cmd is None else load_cmd
     stem = Path(spec.name).stem
@@ -4855,10 +5246,29 @@ def _has_dynamic_shell_script_ref(
     expanded_cmds: list[str] = []
     seen_expanded: set[str] = set()
     for c in (command, effective_load_cmd, *runtime_cmds):
-        for exp in _expand_local_shell_assignments_variants(c):
+        for exp in _expand_local_shell_assignments_variants(c, base_env=runtime_env):
             if exp not in seen_expanded:
                 seen_expanded.add(exp)
                 expanded_cmds.append(exp)
+    runtime_expanded_cmds: list[str] = []
+    seen_rt_exp: set[str] = set()
+    for c in runtime_cmds:
+        for exp in _expand_local_shell_assignments_variants(c, base_env=runtime_env):
+            if exp not in seen_rt_exp:
+                seen_rt_exp.add(exp)
+                runtime_expanded_cmds.append(exp)
+    for rt_cand in runtime_expanded_cmds:
+        for frag in _shell_split_fragments(rt_cand):
+            if _shell_path_pattern_can_match_script(
+                frag,
+                spec.name,
+                target_parents,
+                target_parent_inode,
+                effective_homes=effective_homes,
+                source_dir=source_dir,
+                fs_case_insensitive=fs_case_insensitive,
+            ):
+                return True
     haystacks = [*expanded_cmds]
     for cand in expanded_cmds:
         haystacks.extend(_shell_split_fragments(cand))
@@ -4867,15 +5277,12 @@ def _has_dynamic_shell_script_ref(
     hay = "\n".join(haystacks)
     if fs_case_insensitive:
         hay = hay.casefold()
-    # Collapse `//` and `/./` so shell-equivalent path spellings compare equal.
-    hay_norm = os.path.normpath(hay) if hay else hay
-    parents = [
-        p.casefold() if fs_case_insensitive else p for p in target_parents if p
-    ]
+    hay_norm = "\n".join(_normalize_dot_segments(line) for line in hay.splitlines())
+    effective_parent_forms = target_parents if parent_forms is None else parent_forms
     parents_norm = [
-        os.path.normpath(p).casefold() if fs_case_insensitive
-        else os.path.normpath(p)
-        for p in parents
+        _normalize_dot_segments(p).casefold() if fs_case_insensitive
+        else _normalize_dot_segments(p)
+        for p in effective_parent_forms if p
     ]
     mentions_hooks_dir = any(p in hay_norm for p in parents_norm)
     if needle not in hay and not mentions_hooks_dir:
@@ -4911,22 +5318,16 @@ def _has_dynamic_shell_script_ref(
         )
         for frag in _shell_split_fragments(cand_cmd):
             frag_cmp = frag.casefold() if fs_case_insensitive else frag
-            frag_norm = os.path.normpath(frag) if frag else frag
-            frag_norm_cmp = (
-                frag_norm.casefold() if fs_case_insensitive else frag_norm
-            )
             if "$" in frag and needle in frag_cmp:
                 return True
-            # Dynamic or pattern script path inside our hooks dir: the leaf may
-            # be assembled or glob/brace-expanded at runtime (`tortoise-$S.sh`,
-            # `tortoise-session-en?.sh`, `*.sh`), so the full stem need not
-            # appear literally.
-            if any(ch in frag for ch in "*?[]{}") and needle in frag_cmp:
-                return True
-            if any(ch in frag for ch in "$*?[]{}") and any(
-                p in frag_norm_cmp for p in parents_norm
-            ):
-                return True
+            if "$" in frag:
+                frag_norm_cmp = (
+                    _normalize_dot_segments(frag).casefold()
+                    if fs_case_insensitive
+                    else _normalize_dot_segments(frag)
+                )
+                if any(p in frag_norm_cmp for p in parents_norm):
+                    return True
             if (
                 is_shell_exec
                 and "/" not in frag
@@ -5364,10 +5765,13 @@ def _classify_companion_handler_command(
         runtime_cmds,
         runtime_env,
         spec,
-        parent_forms,
+        target_parents,
         target_parent_inode,
         load_cmd=load_cmd,
         handler_env=handler_env,
+        parent_forms=parent_forms,
+        effective_homes=effective_homes,
+        source_dir=source_dir,
         fs_case_insensitive=fs_case_insensitive,
     ):
         return "ambiguous"
@@ -6695,10 +7099,26 @@ def _companion_settings_findings(
         findings.append(Finding("not-a-regular-file", overlap, source="companion"))
         return findings
     if overlap_home is not None:
-        ledger_err = _companion_ledger_surface_error(overlap_home)
+        default_home = Path(overlap_home).expanduser()
+        with contextlib.suppress(OSError, RuntimeError):
+            default_home = default_home.resolve(strict=True)
+        default_root = default_home / companion.root_home_default
+        needs_record, ledger_err = _preflight_record_companion_root(
+            overlap_home, companion_root, default_root,
+        )
         if ledger_err is not None:
             findings.append(Finding(
                 "unreadable-settings", ledger_err, blocking=True, source="companion",
+            ))
+        elif needs_record:
+            findings.append(Finding(
+                "missing-companion-root-record",
+                f"custom Grok companion root {companion_root} is not recorded in "
+                f"{overlap_home / COMPANION_ROOTS_RELPATH} — run "
+                "`tortoise hooks upgrade` so removal cleans it even with "
+                "$GROK_HOME unset",
+                blocking=True,
+                source="companion",
             ))
     state, detail = _companion_path_state(companion_root, comp_path)
     if state == "symlink":
@@ -6774,10 +7194,15 @@ def _companion_settings_findings(
             ))
             return findings
         if st.st_nlink > 1:
+            extra_dirs, extra_files, unreadable_sources = _known_companion_hooks_sources(
+                layout, root, overlap_home,
+            )
             sib_aliases = _companion_discoverable_hardlink_aliases(
                 comp_src_path,
                 st,
-                extra_dirs=_known_companion_hooks_dirs(layout, root, overlap_home),
+                extra_dirs=extra_dirs,
+                extra_files=extra_files,
+                unreadable_sources=unreadable_sources,
             )
             if sib_aliases:
                 findings.append(Finding(
@@ -8020,9 +8445,14 @@ def _upgrade_install_locked(
             if leaf is not None:
                 result.refused = f"Refusing: {leaf[1]}"
                 return result
+        extra_dirs, extra_files, unreadable_sources = _known_companion_hooks_sources(
+            layout, root, tx_home,
+        )
         sib_aliases = _companion_discoverable_hardlink_aliases(
             comp_load_path,
-            extra_dirs=_known_companion_hooks_dirs(layout, root, tx_home),
+            extra_dirs=extra_dirs,
+            extra_files=extra_files,
+            unreadable_sources=unreadable_sources,
         )
         if sib_aliases:
             result.refused = (
