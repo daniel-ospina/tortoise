@@ -43739,20 +43739,13 @@ async def _resolve_ingest_target(org_id: str, graph_id: str,
                         "default graph row, then retry; if it persists, report it "
                         "— an org whose default has no row cannot record writes"),
             })
-    from tortoise.key_permissions import can_write_graph
-    _policy = _effective_policy_for_org(key_ctx)
-    if not can_write_graph(_policy, real_id):
-        raise HTTPException(
-            status_code=403,
-            detail={"error_code": "GRAPH_SCOPE_DENIED",
-                    "message": ("This credential's graph policy does not "
-                                "grant write access to this graph.")})
     bound = key_ctx.get("graph_id")
     if bound and real_id != bound:
         # ⛔ RULE 2: a graph-bound credential is answered by ITS graph or not at
         # all. Falling through would widen it onto a sibling graph the key was
         # never minted for — the cross-graph class `_assert_graph_owned` exists
-        # to deny.
+        # to deny. Checked BEFORE the policy refusal so a bound sibling keeps
+        # the documented 404 vocabulary (one answer for every non-held graph).
         raise HTTPException(
             status_code=404,
             detail={
@@ -43762,6 +43755,14 @@ async def _resolve_ingest_target(org_id: str, graph_id: str,
                 "fix": ("use a key bound to this graph, or an org-wide key; the "
                         "graph id this key may write is on GET /v1/graphs"),
             })
+    from tortoise.key_permissions import can_write_graph
+    _policy = _effective_policy_for_org(key_ctx)
+    if not can_write_graph(_policy, real_id):
+        raise HTTPException(
+            status_code=403,
+            detail={"error_code": "GRAPH_SCOPE_DENIED",
+                    "message": ("This credential's graph policy does not "
+                                "grant write access to this graph.")})
     namespace = (key_ctx.get("graph_namespace") if bound else None) \
         or row.get("namespace")
     if not namespace:
