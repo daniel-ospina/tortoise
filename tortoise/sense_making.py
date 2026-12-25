@@ -7719,6 +7719,7 @@ def _build_work_schedule(
         if reasons:
             drift_advisory = {
                 "code": "outside_planning_cycle",
+                "advisory": True,
                 "message": "Override window " + " and ".join(reasons) + ".",
                 "cycle_id": cycle_summary["id"],
                 "cycle_title": cycle_summary["title"],
@@ -7782,7 +7783,15 @@ def _collect_planning_cycles_for_entities(
         entity_is_source: bool,
         is_operator: bool,
     ) -> None:
-        if not eid or direction == "-" or pred in _CYCLE_LINK_EXCLUDED_PREDS:
+        if not eid or is_neutral_direction(direction) or pred in _CYCLE_LINK_EXCLUDED_PREDS:
+            return
+        # Containment orientation only: cycle --hasPart/partOfSprint--> entity,
+        # or entity --partOf/partOfSprint--> cycle. A `related` edge or an
+        # inverted `hasPart` never makes a cycle the parent (#16870).
+        if entity_is_source:
+            if pred not in ("partOf", "partOfSprint"):
+                return
+        elif pred not in ("hasPart", "partOfSprint"):
             return
         props_dict = dict(cprops or {})
         if is_operator_node(props_dict) or _is_work_retracted(props_dict):
@@ -8741,7 +8750,7 @@ def _select_owner_children(
 
 
 def _collect_planning_cycles_summary(
-    g: Any,
+    candidates: Sequence[tuple[str, list[Any], dict[str, Any]]],
     *,
     caches: tuple[Any, ...],
     registry: Any,
@@ -8751,20 +8760,9 @@ def _collect_planning_cycles_summary(
     visibility: ReadVisibilityPolicy | None,
     referenced_ids: set[str] | None = None,
 ) -> list[dict[str, Any]]:
-    cycle_kinds = sorted(_planning_cycle_kinds_for_registry(registry))
-    cycle_map = _entity_scalar_map(
-        "n", extra_fields=_skos_value_fields(caches=caches, registry=registry)
-    )
-    rows = g.ro_query(
-        "MATCH (n:Object) WHERE n.objectKind IN $kinds "
-        "AND coalesce(n.is_operator, false) = false AND n.op_type IS NULL "
-        "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
-        f"RETURN coalesce(n.id, n.eventId, n.url) AS eid, labels(n) AS labels, {cycle_map} AS props",
-        params={"kinds": cycle_kinds},
-    ).result_set
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for eid, lbls, raw_props in rows or ():
+    for eid, lbls, raw_props in candidates:
         if not eid:
             continue
         props_dict = dict(raw_props or {})
@@ -9286,6 +9284,8 @@ def work_cascade_projection(
 
     def _load_work_candidates(
         exclude_ids: set[str] | None = None,
+        *,
+        extra_kinds: set[str] | None = None,
     ) -> tuple[
         list[tuple[str, list[Any], dict[str, Any]]],
         dict[str, tuple],
@@ -9293,7 +9293,7 @@ def work_cascade_projection(
         set[str],
         dict[str, list[dict[str, Any]]],
     ]:
-        work_kinds = sorted(_work_kinds_for_registry(registry))
+        work_kinds = sorted(_work_kinds_for_registry(registry) | (extra_kinds or set()))
         work_rows = g.ro_query(
             "MATCH (n:Object) WHERE n.objectKind IN $kinds "
             "AND coalesce(n.is_operator, false) = false AND n.op_type IS NULL "
@@ -9418,20 +9418,22 @@ def work_cascade_projection(
 
     # Mode 3: Timeline view (dated bars + planning cycles + dependency arrows + unscheduled tray)
     if clean_view == "timeline":
+        planning_cycle_kinds = _planning_cycle_kinds_for_registry(registry)
         (
             work_candidates,
             work_pins,
             _work_gids,
             _all_work_ids,
             work_children_map,
-        ) = _load_work_candidates()
+        ) = _load_work_candidates(extra_kinds=planning_cycle_kinds)
         vis_candidates: list[tuple[str, list[Any], dict[str, Any]]] = []
-        planning_cycle_kinds = _planning_cycle_kinds_for_registry(registry)
+        cycle_candidates: list[tuple[str, list[Any], dict[str, Any]]] = []
         for wid, wlbls, wprops in work_candidates:
             if (
                 wprops.get("objectKind") in planning_cycle_kinds
                 or any(str(lbl) in planning_cycle_kinds for lbl in wlbls)
             ):
+                cycle_candidates.append((wid, wlbls, wprops))
                 continue
             if not _child_passes_lifecycle(
                 wprops, include_drafts=eff_drafts, include_completed=eff_completed
@@ -9501,10 +9503,18 @@ def work_cascade_projection(
                     "title": r_node["title"],
                     "kind_label": r_node.get("kind_label") or clean_group.title(),
                 }
-                for rec in t_root_children.get(rid, ()):
-                    bucket = parent_groups_map.setdefault(rec["child_id"], [])
+                stack = [rec["child_id"] for rec in t_root_children.get(rid, ())]
+                visited: set[str] = set()
+                while stack:
+                    nid = stack.pop()
+                    if nid in visited:
+                        continue
+                    visited.add(nid)
+                    bucket = parent_groups_map.setdefault(nid, [])
                     if not any(existing.get("id") == rid for existing in bucket):
                         bucket.append(entry)
+                    for gc in work_children_map.get(nid, ()):
+                        stack.append(gc["child_id"])
         else:
             for wid, _wl, _wp in vis_candidates:
                 if owners_map.get(wid):
@@ -9597,7 +9607,7 @@ def work_cascade_projection(
             within_ids=page_ids,
         )
         planning_cycles = _collect_planning_cycles_summary(
-            g,
+            cycle_candidates,
             caches=caches,
             registry=registry,
             meta_cache=meta_cache,

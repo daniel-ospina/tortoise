@@ -328,11 +328,24 @@ def test_timeline_planning_cycles_drift_dependencies_and_visibility(sdk_factory)
             validFrom="2027-01-10",
             validTo="2027-01-20",
         )["node"]["id"]
+        w_nested_inh = sdk.create_entity(
+            "object", "Nested Under Inherited", objectKind="dev:issue"
+        )["node"]["id"]
+        w_related = sdk.create_entity(
+            "object", "Related Not Contained", objectKind="dev:issue"
+        )["node"]["id"]
 
-        # Link planning cycles in both directions + via operator; blocks edge to cycle must NOT act as membership
+        # Containment links inherit the cycle; related and inverted hasPart must NOT.
         sdk.link_entities("addresses", w_inherited, goal, direction="->")
         sdk.link_entities("ownedBy", w_inherited, owner_s)
-        sdk.link_entities("related", w_inherited, cycle_q1)
+        sdk.link_entities("hasPart", cycle_q1, w_inherited)
+        sdk.link_entities("hasPart", w_inherited, w_nested_inh)
+        sdk.link_entities("related", w_related, cycle_q1)
+        _write_cypher(
+            sdk,
+            "MATCH (w:Object {id: $w}), (c:Object {id: $c}) CREATE (w)-[:hasPart]->(c)",
+            {"w": w_related, "c": cycle_q1},
+        )
         sdk.link_entities("hasPart", cycle_q1, w_drift)
         sdk.link_entities("partOfSprint", sprint_1, w_sprint)
         sdk.link_entities("blocks", w_unsched, cycle_q1)
@@ -379,6 +392,10 @@ def test_timeline_planning_cycles_drift_dependencies_and_visibility(sdk_factory)
             assert w_unsched in unsched_by_id
             assert unsched_by_id[w_unsched]["schedule"]["source"] == "unscheduled"
             assert unsched_by_id[w_unsched]["schedule"]["planning_cycle"] is None
+            assert unsched_by_id[w_related]["schedule"]["source"] == "unscheduled"
+            assert unsched_by_id[w_related]["schedule"]["planning_cycle"] is None
+            # Nested descendants inherit the goal grouping transitively in the timeline
+            assert unsched_by_id[w_nested_inh]["parent_groups"][0]["id"] == goal
 
             # Sorting by valid_from ascending
             sched_order = [item["id"] for item in tl["items"]]
@@ -471,7 +488,7 @@ def test_explain_no_full_scans_on_new_pinned_helpers(sdk_factory):
         w2 = sdk.create_entity("object", "Task Two", objectKind="dev:issue")["node"]["id"]
         sdk.link_entities("reportsTo", agent, alice)
         sdk.link_entities("ownedBy", w1, alice)
-        sdk.link_entities("related", w1, cyc)
+        sdk.link_entities("hasPart", cyc, w1)
         sdk.link_entities("blocks", w1, w2)
 
         proj = sdk._get_proj()
@@ -818,7 +835,7 @@ def test_r1_temporal_utc_sort_partial_drift_invalid_and_overflow(sdk_factory):
             objectKind="product-strategy:planningCycle",
             validFrom="2027-01-01T05:00:00Z",
         )
-        sdk.link_entities("related", w_overflow, cyc_q1)
+        sdk.link_entities("hasPart", cyc_q1, w_overflow)
         sdk.link_entities("ownedBy", w_earlier, alice)
         sdk.link_entities("managedBy", w_earlier, alice)
         sdk.link_entities("ownedBy", w_earlier, bob)
@@ -895,7 +912,7 @@ def test_http_route_owner_and_timeline(tmp_path, monkeypatch):
         )["node"]["id"]
         epic = seed.create_entity("object", "Timeline Feature", objectKind="dev:epic")["node"]["id"]
         seed.link_entities("ownedBy", epic, alice)
-        seed.link_entities("related", epic, cyc)
+        seed.link_entities("hasPart", cyc, epic)
     finally:
         seed.close()
 
