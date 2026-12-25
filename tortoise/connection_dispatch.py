@@ -2718,6 +2718,16 @@ _PARTITIVE_QUANTS: frozenset[str] = frozenset({
 })
 
 
+_OBJ_MOD_STOP_WORDS: frozenset[str] = (
+    _ENDPOINT_COMPLEMENT_PREPS
+    | _CLAUSE_INTRO_WORDS
+    | _EMBEDDED_SUBJECT_AUX
+    | _PASSIVE_AUX
+    | _OBJECT_ANAPHORS
+    | {"without", "who", "whom", "whose", "which", "about", "like"}
+)
+
+
 def _is_governed_obj_ref(toks: Sequence[str], obj_i: int) -> bool:
     """True when ``toks[obj_i:]`` begins with an optional partitive plus an object anaphor or generic part NP."""
     n = len(toks)
@@ -2731,12 +2741,12 @@ def _is_governed_obj_ref(toks: Sequence[str], obj_i: int) -> bool:
         obj_i += 2
     if obj_i >= n:
         return False
-    if (
-        toks[obj_i] in ("this", "that", "the")
-        and obj_i + 1 < n
-        and toks[obj_i + 1] in _GENERIC_PART_NOUNS
-    ):
-        return True
+    if toks[obj_i] in ("this", "that", "the"):
+        for k in range(obj_i + 1, min(n, obj_i + 4)):
+            if toks[k] in _GENERIC_PART_NOUNS:
+                return True
+            if toks[k] in _OBJ_MOD_STOP_WORDS or (k > obj_i + 1 and toks[k].endswith("ing")):
+                break
     if (
         toks[obj_i] in ("this", "that")
         and obj_i + 1 < n
@@ -2746,35 +2756,47 @@ def _is_governed_obj_ref(toks: Sequence[str], obj_i: int) -> bool:
     return _has_object_anaphor(toks, at_index=obj_i)
 
 
-_OBJ_MOD_STOP_WORDS: frozenset[str] = (
-    _ENDPOINT_COMPLEMENT_PREPS
-    | _CLAUSE_INTRO_WORDS
-    | _EMBEDDED_SUBJECT_AUX
-    | _PASSIVE_AUX
-    | _OBJECT_ANAPHORS
-    | {"without", "who", "whom", "whose", "which"}
-)
-
-
 def _governed_support_or_access_obj_ok(toks: Sequence[str], start_i: int) -> bool:
-    """True when ``toks[start_i:]`` has an optional short modifier chain + ``support for``/``access to`` + governed obj."""
+    """True when ``toks[start_i:]`` is a direct or ``... of`` NP headed by ``support for``/``access to`` + governed obj."""
     n = len(toks)
-    for k in range(start_i, min(n - 2, start_i + 4)):
+    stop = _OBJ_MOD_STOP_WORDS - {"of"}
+    of_idx = -1
+    for k in range(start_i, min(n - 2, start_i + 5)):
         tk = toks[k]
         if (tk == "support" and toks[k + 1] == "for") or (tk == "access" and toks[k + 1] == "to"):
+            prefix = toks[start_i:k]
+            if of_idx < 0:
+                if len(prefix) > 3 or any(t in _SUBJECT_LEAD_DETS for t in prefix):
+                    return False
+            elif of_idx == start_i or k - of_idx > 3:
+                return False
             return _is_governed_obj_ref(toks, k + 2)
-        if tk in _OBJ_MOD_STOP_WORDS:
+        if tk == "of":
+            if of_idx >= 0:
+                break
+            of_idx = k
+            continue
+        if tk in stop:
+            break
+        if tk.endswith("ing") and k > start_i and toks[k - 1] not in ("no", "any"):
             break
     return False
 
 
 def _preceded_by_require_verb(toks: Sequence[str], idx: int) -> bool:
-    """True when an entitlement require/need verb precedes ``idx`` within the same clause."""
+    """True when an active ``require``/``need`` verb directly governs ``idx`` within the same clause."""
+    stops = (
+        _CLAUSE_INTRO_WORDS
+        | _EMBEDDED_SUBJECT_AUX
+        | (_FOLLOWUP_NEGATIONS - {"no"})
+        | frozenset({"which", "who", "whom", "whose", "why", "how", "what"})
+    )
     for i in range(idx - 1, -1, -1):
-        if toks[i] in _CLAUSE_INTRO_WORDS or toks[i] in ("which", "who", "whom", "whose"):
-            break
-        if toks[i] in _ENTITLEMENT_REQUIRE_VERBS:
+        tk = toks[i]
+        if tk in ("require", "requires", "need", "needs"):
             return True
+        if tk in stops:
+            break
     return False
 
 
@@ -3146,6 +3168,7 @@ def _analyze_followup_clauses(
         "still", "now", "already", "also", "always", "often", "even",
         "just", "yet", "soon", "again", "instead", "otherwise",
         "furthermore", "moreover", "then", "thus", "therefore",
+        "once", "ever", "twice",
     })
     lead_subj_advs = (
         pre_verb_advs
@@ -3392,6 +3415,36 @@ def _analyze_followup_clauses(
             return True
         return False
 
+    membership_copulas = frozenset({
+        "is", "are", "was", "were", "be", "been", "being",
+        "remains", "remain", "stays", "stay", "becomes", "become",
+    })
+
+    def _has_negated_membership(toks: Sequence[str], end: int) -> bool:
+        hi = min(len(toks), end)
+        if hi <= 0 or toks[hi - 1] == "as" or toks[hi - 1] in _ENDPOINT_COMPLEMENT_PREPS:
+            return False
+        clause_start = 0
+        neg_i = -1
+        for i in range(hi - 1, -1, -1):
+            tok = toks[i]
+            if tok in _CLAUSE_INTRO_WORDS or tok in ("which", "who", "whom", "whose", "as"):
+                clause_start = i + 1
+                break
+            if neg_i < 0:
+                if tok == "not":
+                    if i + 1 < len(toks) and toks[i + 1] in ("only", "just", "merely"):
+                        continue
+                    neg_i = i
+                elif (
+                    tok in ("never", "cannot")
+                    or (tok == "no" and i + 1 < len(toks) and toks[i + 1] == "longer")
+                ):
+                    neg_i = i
+        if neg_i < 0:
+            return False
+        return any(tk in membership_copulas for tk in toks[clause_start:hi])
+
     def _is_contrast_complement_ep(toks: Sequence[str], np_s: int) -> bool:
         if (
             np_s > 0
@@ -3410,7 +3463,7 @@ def _analyze_followup_clauses(
             np_s >= 3
             and toks[np_s - 1] == "of"
             and toks[np_s - 2] in ("part", "member")
-            and _has_real_neg(toks, np_s - 2)
+            and _has_negated_membership(toks, np_s - 2)
         )
 
     def _clause_subject_start(
