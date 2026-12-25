@@ -12454,12 +12454,34 @@ def _command_has_dynamic_execution(seed_cmds: Iterable[str]) -> bool:
         if overflow:
             return True
         subs = _reconstruct_command_substitutions(cur, _approx=False)[0]
+
+        def _static_sub_replacement(tok: str) -> str | None:
+            inner: str | None = None
+            if tok.startswith("$(") and tok.endswith(")") and len(tok) > 3:
+                inner = tok[2:-1]
+            elif tok.startswith("`") and tok.endswith("`") and len(tok) > 2:
+                inner = tok[1:-1]
+            if inner is None or any(c in inner for c in ";|&\n$`"):
+                return None
+            _psegs = _shell_simple_segments_ex(inner)
+            if not _psegs:
+                return None
+            _pseg = _psegs[0][0]
+            if not _pseg or os.path.basename(_pseg[0]) not in ("echo", "printf", ":"):
+                return None
+            return _approx_sub_output(inner)
+
         for nxt in (*nested, *subs):
-            if nxt and nxt not in seen:
-                if len(seen) >= 128:
-                    return True
-                seen.add(nxt)
-                queue.append((nxt, depth + 1))
+            if not nxt or nxt in seen:
+                continue
+            _repl = _static_sub_replacement(nxt)
+            _target = _repl if _repl is not None else nxt
+            if not _target or _target in seen:
+                continue
+            if len(seen) >= 128:
+                return True
+            seen.add(_target)
+            queue.append((_target, depth + 1))
         pipe_has_dynamic = False
         for seg, _redirs, _sep in _shell_simple_segments_ex(_strip_array_literal_rhs(cur)):
             seg_has_dynamic = any("$" in tok or "`" in tok for tok in seg) or any(
@@ -12481,7 +12503,12 @@ def _command_has_dynamic_execution(seed_cmds: Iterable[str]) -> bool:
                 if tok in _DYN_EXEC_SKIP_KWS or _is_env_assignment_word(tok):
                     k += 1
                     continue
-                if tok.endswith(")") and len(tok) > 1:
+                if (
+                    tok.endswith(")")
+                    and len(tok) > 1
+                    and "$" not in tok
+                    and "`" not in tok
+                ):
                     k += 1
                     continue
                 break
@@ -13992,6 +14019,46 @@ def _classify_companion_handler_command(
         unescaped = re.sub(r"\\(.)", r"\1", cand_cmd)
         if pattern.search(cand_cmd) or pattern.search(unescaped):
             return "ambiguous"
+        # An alias path passed as an operand to an unmodelled command could be
+        # executed by that command (strace/doas/pkexec/chroot/busybox/...).
+        _safe_arg_exes = (
+            _SHELL_BIN_NAMES
+            | _SHELL_PREFIX_KEYWORDS
+            | {
+                "for", "select", "case", "esac", "in", "function",
+                "echo", "printf", ":", "true", "false", "test", "[",
+                "grep", "egrep", "fgrep", "cat", "head", "tail", "sort",
+                "uniq", "wc", "cut", "tr", "ls", "stat", "date", "pwd",
+                "dirname", "basename", "readlink", "realpath", "file",
+                "id", "whoami", "sleep", "seq", "yes", "find", "xargs",
+                "getopts", "read", "mapfile", "readarray", "set", "shift",
+                "export", "declare", "typeset", "readonly", "local", "unset",
+                "return", "break", "continue",
+            }
+        )
+        for _seg_w, _redirs_w, _sep_w in _shell_simple_segments_ex(cand_cmd):
+            _sidx = _advance_shell_exec_index(_seg_w, 0)
+            if _sidx >= len(_seg_w):
+                continue
+            if os.path.basename(_seg_w[_sidx]) in _safe_arg_exes:
+                continue
+            for _sw in _seg_w:
+                if " " in _sw or "\t" in _sw or "\n" in _sw:
+                    continue
+                if _fragment_matches_companion_script(
+                    _sw,
+                    spec,
+                    layout,
+                    target_parents,
+                    target_parent_inode,
+                    source_dir=source_dir,
+                    override_home=override_home,
+                    effective_homes=effective_homes,
+                    our_lstat=our_lstat,
+                    fs_case_insensitive=fs_case_insensitive,
+                    check_symlink=True,
+                ):
+                    return "ambiguous"
     runtime_cmds = extra_cmds if extra_cmds else [load_cmd]
     # Shell `~`/`$HOME` spellings do not appear as the absolute target parent.
     parent_forms = set(target_parents)
