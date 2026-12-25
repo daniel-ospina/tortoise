@@ -8288,7 +8288,6 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
     monkeypatch.setenv("HOME", str(h_sec))
     monkeypatch.setenv("GROK_HOME", str(tmp_path / "r11-custom"))
     assert install_capture("cursor", home=h_sec).ok
-    monkeypatch.delenv("GROK_HOME", raising=False)
     dg_sec = h_sec / ".grok" / "hooks"
     dg_sec.mkdir(parents=True, exist_ok=True)
     (dg_sec / "TORTOISE.JSON").write_text(json.dumps({
@@ -8304,6 +8303,24 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
     assert not install_capture("cursor", home=h_sec).ok
     assert hook_install.upgrade_install(
         h_sec / ".cursor", "cursor", home=h_sec).refused is not None
+    (dg_sec / "TORTOISE.JSON").unlink()
+
+    # An inactive secondary-root canonical file holding only foreign handlers is
+    # not a removal refusal, so detect/install/upgrade must not report it.
+    (dg_sec / "tortoise.json").write_text(json.dumps({
+        "hooks": {"Stop": [{"hooks": [{
+            "type": "command", "command": "/bin/foreign-stop",
+        }]}]},
+    }), encoding="utf-8")
+    sec_inactive = hook_install.detect_install(
+        h_sec / ".cursor", "cursor", home=h_sec)
+    assert not any(
+        f.blocking and f.source == "companion" for f in sec_inactive
+    ), sec_inactive
+    assert install_capture("cursor", home=h_sec).ok
+    assert hook_install.upgrade_install(
+        h_sec / ".cursor", "cursor", home=h_sec).ok
+    monkeypatch.delenv("GROK_HOME", raising=False)
 
     # Resolution of a `~nosuchuser` home never raises out of detect/upgrade.
     assert isinstance(hook_install.detect_install(

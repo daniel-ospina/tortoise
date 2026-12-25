@@ -9716,17 +9716,37 @@ def _secondary_companion_findings(
         if rec_err is None:
             secondary_roots.extend(recorded_roots)
     seen_roots: set[str] = {os.path.normpath(str(companion_root))}
+    refusal_kinds = frozenset({
+        "settings-unreadable-entry",
+        "settings-hardlinked",
+        "not-a-regular-file",
+        "unreadable-settings",
+        "symlinked-settings",
+    })
     for sec_root in secondary_roots:
         sec_norm = os.path.normpath(str(sec_root))
         if sec_norm in seen_roots:
             continue
         seen_roots.add(sec_norm)
         sec_comp = companion.registration_path(sec_root)
-        if not os.path.lexists(sec_comp):
+        sec_state, _sec_detail = _companion_path_state(sec_root, sec_comp)
+        if sec_state == "non_dir_ancestor":
             continue
-        findings.extend(_companion_settings_findings(
+        has_sec_reg = os.path.lexists(sec_comp)
+        if sec_state == "absent" and not has_sec_reg:
+            disc_state, _disc_detail = _companion_dir_discoverability(
+                sec_comp, file_present=False,
+            )
+            if disc_state in ("absent", "ok"):
+                continue
+        for sec_finding in _companion_settings_findings(
             layout, root, sec_root, home=home, _include_secondary=False,
-        ))
+        ):
+            if sec_finding.kind not in refusal_kinds:
+                continue
+            if sec_finding.kind == "symlinked-settings" and not has_sec_reg:
+                continue
+            findings.append(sec_finding)
     cand_roots = [companion_root, *secondary_roots]
     covered_keys: set[tuple[int, int, str]] = set()
     for cr in cand_roots:
