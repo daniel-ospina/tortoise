@@ -5329,12 +5329,24 @@ def _classify_companion_handler_command(
         if pattern.search(cand_cmd) or pattern.search(unescaped):
             return "ambiguous"
     runtime_cmds = extra_cmds if extra_cmds else [load_cmd]
+    # Shell `~`/`$HOME` spellings do not appear as the absolute target parent.
+    parent_forms = set(target_parents)
+    for parent in target_parents:
+        for home_dir in effective_homes:
+            home_norm = os.path.normpath(home_dir)
+            if parent == home_norm:
+                parent_forms.add("~")
+            elif parent.startswith(home_norm + os.sep):
+                parent_forms.add("~/" + parent[len(home_norm) + 1:])
+    if layout.root_home_default:
+        rel = os.path.normpath(f"{layout.root_home_default}/{layout.hooks_dir}")
+        parent_forms.update({"~/" + rel, "$HOME/" + rel, "${HOME}/" + rel})
     if _has_dynamic_shell_script_ref(
         command,
         runtime_cmds,
         runtime_env,
         spec,
-        target_parents,
+        parent_forms,
         target_parent_inode,
         load_cmd=load_cmd,
         handler_env=handler_env,
