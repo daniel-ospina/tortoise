@@ -5590,12 +5590,20 @@ def _remove_layout_seam(harness: str, root: Path, *,
                     )
                 changed = True
 
-        if not dry_run and home is not None and layout.companion is not None:
-            hook_install._prune_recorded_companion_roots(
+        if home is not None and layout.companion is not None:
+            pruned = hook_install._prune_recorded_companion_roots(
                 home,
                 layout.companion,
                 only_prune=frozenset(str(r) for r in candidate_roots),
+                dry_run=dry_run,
             )
+            if pruned:
+                changed = True
+                actions.append(
+                    "[dry-run] would prune recorded Grok companion roots"
+                    if dry_run
+                    else "pruned recorded Grok companion roots"
+                )
 
         return InstallResult(harness, changed=changed, actions=tuple(actions),
                              changed_artifacts=tuple(removed_names))

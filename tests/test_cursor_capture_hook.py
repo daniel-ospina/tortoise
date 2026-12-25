@@ -5934,6 +5934,10 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         ("home-double-slash",
          "exec $HOME//.cursor/hooks/tortoise-session-en?.sh", None),
         ("path-bare-script", "exec tortoise-session-end.sh", lambda end: {"PATH": str(Path(end).parent)}),
+        ("path-param-bare-script",
+         "exec tortoise-${UNSET}session-end.sh", lambda end: {"PATH": str(Path(end).parent)}),
+        ("path-brace-bare-script",
+         "exec tortoise-session-{end,foo}.sh", lambda end: {"PATH": str(Path(end).parent)}),
         ("path-modifier-bare", "${HOOK:-tortoise-session-end.sh}", lambda end: {"PATH": str(Path(end).parent)}),
         ("octal-substr", "${HOOK:0:010}", lambda end: {"HOOK": end}),
         ("env-expanded-cd", "$LAUNCH", lambda end: {"LAUNCH": f"cd {Path(end).parent}; ./tortoise-session-end.sh"}),
@@ -6631,6 +6635,30 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
     assert ledger_led.is_file()
     idem_up_led = hook_install.upgrade_install(h_led / ".cursor", "cursor", home=h_led)
     assert idem_up_led.ok and idem_up_led.changed is False, idem_up_led
+
+    # Remove reports ledger-only prune changes and previews them under dry-run.
+    h_rpr = tmp_path / "ledger-remove-prune"
+    h_rpr.mkdir()
+    custom_rpr = tmp_path / "custom-remove-prune"
+    monkeypatch.setenv("HOME", str(h_rpr))
+    monkeypatch.setenv("GROK_HOME", str(custom_rpr))
+    assert install_capture("cursor", home=h_rpr).ok
+    ledger_rpr = h_rpr / hook_install.COMPANION_ROOTS_RELPATH
+    assert ledger_rpr.is_file()
+    shutil.rmtree(h_rpr / ".cursor", ignore_errors=True)
+    comp_rpr = layout.companion.registration_path(custom_rpr)
+    shutil.rmtree(comp_rpr.parent, ignore_errors=True)
+    dry_rm_rpr = remove_capture("cursor", home=h_rpr, dry_run=True, include_inject=True)
+    assert dry_rm_rpr.ok and dry_rm_rpr.changed is True, dry_rm_rpr
+    assert any("would prune" in a for a in dry_rm_rpr.actions), dry_rm_rpr.actions
+    assert ledger_rpr.is_file()
+    real_rm_rpr = remove_capture("cursor", home=h_rpr, include_inject=True)
+    assert real_rm_rpr.ok and real_rm_rpr.changed is True, real_rm_rpr
+    assert any("pruned" in a for a in real_rm_rpr.actions), real_rm_rpr.actions
+    assert not ledger_rpr.exists()
+    idem_rm_rpr = remove_capture("cursor", home=h_rpr, include_inject=True)
+    assert idem_rm_rpr.ok and idem_rm_rpr.changed is False, idem_rm_rpr
+    monkeypatch.delenv("GROK_HOME", raising=False)
 
     # Round-4 #4 (P2): hard-link aliases registered via Grok's hooks-paths
     # (directory target, direct file target, or unreadable hooks-paths) refuse

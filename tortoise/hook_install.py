@@ -3826,21 +3826,25 @@ def _prune_recorded_companion_roots(
     companion: CompanionHookTarget,
     *,
     only_prune: frozenset[str] | None = None,
-) -> None:
-    """Drop absent recorded custom roots under lock; unlink ledger when empty."""
+    dry_run: bool = False,
+) -> bool:
+    """Drop absent recorded custom roots under lock; unlink ledger when empty.
+
+    Returns True when a live run changed the ledger, or a dry run would have.
+    """
     state_dir, err = _resolve_companion_ledger_dir(home)
     if err is not None or state_dir is None:
-        return
+        return False
     ledger = state_dir / COMPANION_ROOTS_RELPATH.name
     try:
         os.lstat(ledger)
     except OSError:
-        return
+        return False
     try:
         with _companion_ledger_lock(state_dir):
             existing, read_err = _read_recorded_companion_roots_in_dir(state_dir)
             if read_err is not None or not existing:
-                return
+                return False
             keep: list[str] = []
             for root in existing:
                 root_str = str(root)
@@ -3858,15 +3862,18 @@ def _prune_recorded_companion_roots(
                     if disc_state != "ok":
                         keep.append(root_str)
             if len(keep) == len(existing):
-                return
+                return False
+            if dry_run:
+                return True
             if not keep:
                 ledger.unlink(missing_ok=True)
             else:
                 _atomic_write_text(
                     ledger, json.dumps({"roots": keep}, indent=2) + "\n", mode=0o644,
                 )
+            return True
     except OSError:
-        return
+        return False
 
 
 def _companion_overlap_refusal(
@@ -5089,23 +5096,35 @@ def _shell_path_pattern_can_match_script(
     *,
     effective_homes: tuple[str, ...] = (),
     source_dir: Path | None = None,
+    path_entries: tuple[str, ...] = (),
     fs_case_insensitive: bool = False,
 ) -> bool:
     """True when glob/brace/dynamic path fragment ``frag`` can resolve to ``spec_name``."""
     if not frag or not any(ch in frag for ch in "$*?[]{}"):
         return False
+
+    def _bare_parent() -> str | None:
+        if source_dir is not None and _parent_matches_hooks_dir(
+            source_dir,
+            target_parents,
+            target_parent_inode,
+            fs_case_insensitive=fs_case_insensitive,
+        ):
+            return str(source_dir)
+        for p in path_entries:
+            if _parent_matches_hooks_dir(
+                p,
+                target_parents,
+                target_parent_inode,
+                fs_case_insensitive=fs_case_insensitive,
+            ):
+                return p
+        return None
+
     expanded = _expand_shell_braces(frag)
     if expanded is None:
         if "/" not in frag:
-            return (
-                source_dir is not None
-                and _parent_matches_hooks_dir(
-                    source_dir,
-                    target_parents,
-                    target_parent_inode,
-                    fs_case_insensitive=fs_case_insensitive,
-                )
-            )
+            return _bare_parent() is not None
         # Range/overflow/unclosed brace: fail closed unless the fixed leaf
         # after the last `/` (when brace-free) rules out `spec_name`.
         brace_idx = frag.find("{")
@@ -5136,14 +5155,10 @@ def _shell_path_pattern_can_match_script(
             if not pat_parent:
                 pat_parent = "/"
         else:
-            if source_dir is None or not _parent_matches_hooks_dir(
-                source_dir,
-                target_parents,
-                target_parent_inode,
-                fs_case_insensitive=fs_case_insensitive,
-            ):
+            bare_parent = _bare_parent()
+            if bare_parent is None:
                 continue
-            pat_parent = str(source_dir)
+            pat_parent = bare_parent
             pat_leaf = pat
         leaf_pat = _DOLLAR_EXPR_RE.sub("*", pat_leaf)
         if "$" in leaf_pat:
@@ -5299,6 +5314,13 @@ def _has_dynamic_shell_script_ref(
             if exp not in seen_rt_exp:
                 seen_rt_exp.add(exp)
                 runtime_expanded_cmds.append(exp)
+    if "PATH" in runtime_env:
+        raw_path = runtime_env["PATH"]
+    elif isinstance(handler_env, dict) and isinstance(handler_env.get("PATH"), str):
+        raw_path = handler_env["PATH"]
+    else:
+        raw_path = os.environ.get("PATH", "")
+    path_entries = [p for p in raw_path.split(os.pathsep) if p]
     for rt_cand in runtime_expanded_cmds:
         for frag in _shell_split_fragments(rt_cand):
             if _shell_path_pattern_can_match_script(
@@ -5308,6 +5330,7 @@ def _has_dynamic_shell_script_ref(
                 target_parent_inode,
                 effective_homes=effective_homes,
                 source_dir=source_dir,
+                path_entries=tuple(path_entries),
                 fs_case_insensitive=fs_case_insensitive,
             ):
                 return True
@@ -5352,13 +5375,6 @@ def _has_dynamic_shell_script_ref(
             ):
                 return True
     want_spec = spec.name.casefold() if fs_case_insensitive else spec.name
-    if "PATH" in runtime_env:
-        raw_path = runtime_env["PATH"]
-    elif isinstance(handler_env, dict) and isinstance(handler_env.get("PATH"), str):
-        raw_path = handler_env["PATH"]
-    else:
-        raw_path = os.environ.get("PATH", "")
-    path_entries = [p for p in raw_path.split(os.pathsep) if p]
     load_is_shell = (
         any(ch in effective_load_cmd for ch in _GROK_SHELL_METACHARS)
         or effective_load_cmd.startswith("~")
