@@ -5339,3 +5339,105 @@ def test_grok_companion_round9_discoverability_modifiers_symlink_ledger_and_none
     assert up_ne.findings_after == [], up_ne.findings_after
     assert (custom_ne / "hooks" / "tortoise.json").is_file()
     assert not (nonexistent_home / ".grok").exists()
+
+
+def test_grok_companion_refuses_path_overlap_dormant_foreign_and_shell_local_refs(
+    tmp_path, monkeypatch
+):
+    from tortoise.capture_install import remove_capture
+
+    # 1. $GROK_HOME overlapping the primary settings file path: refused in the
+    #    write-free preflight AND the real run, before any directory is created.
+    h_ov = tmp_path / "overlap"
+    h_ov.mkdir()
+    monkeypatch.setenv("HOME", str(h_ov))
+    monkeypatch.setenv("GROK_HOME", str(h_ov / ".cursor" / "hooks.json"))
+    dry = install_capture("cursor", home=h_ov, dry_run=True)
+    assert not dry.ok and "overlaps" in (dry.error or ""), dry
+    real = install_capture("cursor", home=h_ov)
+    assert not real.ok and "overlaps" in (real.error or ""), real
+    assert not (h_ov / ".cursor").exists()
+    ov_findings = hook_install.detect_install(h_ov / ".cursor", "cursor", home=h_ov)
+    assert any(f.blocking for f in ov_findings), ov_findings
+    assert hook_install.upgrade_install(
+        h_ov / ".cursor", "cursor", home=h_ov
+    ).refused is not None
+    monkeypatch.delenv("GROK_HOME", raising=False)
+
+    # 2. Shell-local variable and quoted-glob modifier forms do invoke our script
+    #    under /bin/sh, but the expansion cannot resolve them: ambiguous → refuse
+    #    everywhere rather than delete the script under a surviving registration.
+    for label, cmd, handler_env in (
+        ("shell-local-var", 'D={hooks}; exec "$D/tortoise-session-end.sh"', None),
+        ("quoted-glob-modifier", '${HOOK%%"*"}', lambda end: {"HOOK": end + "*"}),
+    ):
+        home = tmp_path / label
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.delenv("GROK_HOME", raising=False)
+        assert install_capture("cursor", home=home).ok
+        root = home / ".cursor"
+        gp = home / ".grok" / "hooks" / "tortoise.json"
+        end_script = str(root / "hooks" / "tortoise-session-end.sh")
+        start_script = str(root / "hooks" / "tortoise-session-start.sh")
+        cursor_before = (root / "hooks.json").read_text(encoding="utf-8")
+        handler = {
+            "type": "command",
+            "command": cmd.replace("{hooks}", str(root / "hooks")),
+        }
+        if handler_env is not None:
+            handler["env"] = handler_env(end_script)
+        raw_grok = json.dumps({
+            "hooks": {
+                "SessionEnd": [{"hooks": [handler]}],
+                "SessionStart": [{"hooks": [{"type": "command", "command": start_script}]}],
+            }
+        })
+        gp.write_text(raw_grok, encoding="utf-8")
+        findings = hook_install.detect_install(root, "cursor", home=home)
+        assert any(
+            f.kind == "settings-unreadable-entry" and f.blocking and hook_install.is_manual_fix(f.kind)
+            for f in findings
+        ), (label, findings)
+        assert hook_install.upgrade_install(root, "cursor", home=home).refused is not None, label
+        assert not install_capture("cursor", home=home).ok, label
+        assert not remove_capture("cursor", home=home).ok, label
+        assert gp.read_text(encoding="utf-8") == raw_grok
+        assert (root / "hooks.json").read_text(encoding="utf-8") == cursor_before
+        assert (root / "hooks" / "tortoise-session-end.sh").is_file()
+
+    # 3. A wrong-case companion file holding a FOREIGN handler is never renamed
+    #    into Grok Build's discoverable name (that would activate a dormant command).
+    h_wc = tmp_path / "wrong-case-foreign"
+    h_wc.mkdir()
+    monkeypatch.setenv("HOME", str(h_wc))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_wc).ok
+    r_wc = h_wc / ".cursor"
+    gp_wc = h_wc / ".grok" / "hooks" / "tortoise.json"
+    end_wc = str(r_wc / "hooks" / "tortoise-session-end.sh")
+    start_wc = str(r_wc / "hooks" / "tortoise-session-start.sh")
+    foreign_doc = json.dumps({
+        "hooks": {
+            "SessionEnd": [{"hooks": [{"type": "command", "command": end_wc}]}],
+            "SessionStart": [{"hooks": [{"type": "command", "command": start_wc}]}],
+            "Stop": [{"hooks": [{"type": "command", "command": "/bin/foreign-stop"}]}],
+        }
+    })
+    gp_wc.write_text(foreign_doc, encoding="utf-8")
+    monkeypatch.setattr(
+        hook_install, "_companion_path_state", lambda root, comp: ("present", comp),
+    )
+    monkeypatch.setattr(
+        hook_install,
+        "_companion_dir_discoverability",
+        lambda comp, *, file_present: ("wrong_case", "TORTOISE.JSON"),
+    )
+    wc_findings = hook_install.detect_install(r_wc, "cursor", home=h_wc)
+    assert any(
+        f.kind == "settings-unreadable-entry" and f.blocking and hook_install.is_manual_fix(f.kind)
+        for f in wc_findings
+    ), wc_findings
+    assert hook_install.upgrade_install(r_wc, "cursor", home=h_wc).refused is not None
+    assert not install_capture("cursor", home=h_wc).ok
+    assert gp_wc.read_text(encoding="utf-8") == foreign_doc

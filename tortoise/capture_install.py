@@ -1527,6 +1527,9 @@ def _install_home_scoped(harness: str, home: Path, *,
     comp_hardlinked = False
     comp_wrong_case_name: str | None = None
     if companion_root is not None and comp_path is not None and layout.companion is not None:
+        overlap = hook_install._companion_overlap_refusal(layout, root, companion_root)
+        if overlap:
+            return InstallResult(harness, error=f"Refusing: {overlap}")
         comp_state, comp_detail = hook_install._companion_path_state(companion_root, comp_path)
         if comp_state == "symlink":
             return InstallResult(harness, error=(
@@ -1566,6 +1569,17 @@ def _install_home_scoped(harness: str, home: Path, *,
             return InstallResult(harness, error=(
                 f"Refusing: {comp_path} {grok_refusal} — refusing to touch "
                 "it. Fix it manually."))
+        if (
+            comp_wrong_case_name is not None
+            and hook_install._companion_has_foreign_handlers(
+                layout, comp_data, root, comp_path)
+        ):
+            return InstallResult(harness, error=(
+                f"Refusing: {comp_path.parent / comp_wrong_case_name} uses "
+                "non-canonical filename casing and holds handlers Tortoise did "
+                f"not write — renaming it to {comp_path.name!r} would make "
+                "them discoverable by Grok Build. Move the foreign entries to "
+                "a separate file, then re-run."))
         comp_before = json.dumps(comp_data, sort_keys=True, allow_nan=False)
         comp_hardlinked = (
             comp_path.is_file()

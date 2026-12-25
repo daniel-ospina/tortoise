@@ -3319,6 +3319,99 @@ def _prune_recorded_companion_roots(
         return
 
 
+def _companion_overlap_refusal(
+    layout: HarnessLayout,
+    root: Path,
+    companion_root: Path,
+) -> str:
+    """Refusal when the companion target overlaps a primary FILE path (#17287).
+
+    A ``$GROK_HOME`` resolving under a file the primary layout writes
+    (``$GROK_HOME=$HOME/.cursor/hooks.json``) makes the companion's ``hooks/``
+    directory a descendant of that file: the write-free preflight walks up
+    past the not-yet-existing file and passes, then ``mkdir`` turns
+    ``hooks.json`` into a directory and the primary write fails with
+    ``IsADirectoryError`` after the scripts and ledger were already written.
+    """
+    companion = layout.companion
+    if companion is None:
+        return ""
+    comp_norm = Path(os.path.normpath(str(companion.registration_path(companion_root))))
+    primary_files: list[Path] = []
+    settings_path = layout.settings_path(root)
+    if settings_path is not None:
+        primary_files.append(settings_path)
+    hooks_root = layout.hooks_root(root)
+    for spec in layout.scripts:
+        primary_files.append(hooks_root / spec.name)
+        if spec.windows_name:
+            primary_files.append(hooks_root / spec.windows_name)
+    for primary in primary_files:
+        primary_norm = Path(os.path.normpath(str(primary)))
+        if (
+            comp_norm == primary_norm
+            or primary_norm in comp_norm.parents
+            or comp_norm in primary_norm.parents
+        ):
+            return (
+                f"$GROK_HOME resolves the Grok companion file to {comp_norm}, "
+                f"which overlaps {primary_norm} — set $GROK_HOME to a "
+                "directory that holds no Tortoise settings or hook-script path"
+            )
+    return ""
+
+
+def _companion_has_foreign_handlers(
+    layout: HarnessLayout,
+    data: dict,
+    root: Path,
+    comp_path: Path,
+) -> bool:
+    """True when the companion document holds a handler Tortoise did not write."""
+    companion = layout.companion
+    if companion is None or not isinstance(data, dict):
+        return False
+    hooks = data.get("hooks")
+    if not isinstance(hooks, dict):
+        return False
+    specs = [
+        (spec, _companion_spec_command(layout, spec, root))
+        for spec in layout.scripts
+        if companion.event_aliases_for(spec.event)
+    ]
+    for ev_key, entries in hooks.items():
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            children = entry.get("hooks") if isinstance(entry, dict) else None
+            if not isinstance(children, list):
+                continue
+            for child in children:
+                if not isinstance(child, dict) or child.get("type") != "command":
+                    return True
+                child_env = (
+                    child.get("env") if isinstance(child.get("env"), dict) else None
+                )
+                ours = False
+                for spec, expected in specs:
+                    if ev_key not in companion.event_aliases_for(spec.event):
+                        continue
+                    if _classify_companion_handler_command(
+                        child.get("command"),
+                        expected,
+                        spec,
+                        layout,
+                        root,
+                        handler_env=child_env,
+                        source_dir=comp_path.parent,
+                    ) == "exclusive":
+                        ours = True
+                        break
+                if not ours:
+                    return True
+    return False
+
+
 def _companion_spec_command(
     layout: HarnessLayout,
     spec: HookScriptSpec,
@@ -3605,6 +3698,99 @@ def _split_unescaped_slash(body: str) -> tuple[str, str]:
     return body, ""
 
 
+def _shell_modifier_pattern_regex(raw: str, *, anchored: bool = True) -> tuple[re.Pattern[str] | None, bool]:
+    """Compile a POSIX parameter-expansion pattern, honoring shell quoting.
+
+    A quoted or backslash-escaped metacharacter is LITERAL: ``${HOOK%%"*"}``
+    strips one trailing ``*`` — it does not match every suffix. Returns
+    ``(compiled, has_glob)``; ``compiled`` is ``None`` for a pattern this
+    compiler cannot model, so the caller can fall back.
+    """
+    out: list[str] = ["^" if anchored else ""]
+    has_glob = False
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(raw)
+    while i < n:
+        ch = raw[i]
+        if in_single:
+            if ch == "'":
+                in_single = False
+            else:
+                out.append(re.escape(ch))
+            i += 1
+            continue
+        if in_double:
+            if ch == "\\" and i + 1 < n and raw[i + 1] in '$`"\\\n':
+                if raw[i + 1] != "\n":
+                    out.append(re.escape(raw[i + 1]))
+                i += 2
+                continue
+            if ch == '"':
+                in_double = False
+            else:
+                out.append(re.escape(ch))
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            if raw[i + 1] != "\n":
+                out.append(re.escape(raw[i + 1]))
+            i += 2
+            continue
+        if ch == "'":
+            in_single = True
+            i += 1
+            continue
+        if ch == '"':
+            in_double = True
+            i += 1
+            continue
+        if ch == "*":
+            has_glob = True
+            out.append(".*")
+            i += 1
+            continue
+        if ch == "?":
+            has_glob = True
+            out.append(".")
+            i += 1
+            continue
+        if ch == "[":
+            j = i + 1
+            if j < n and raw[j] in "!^":
+                j += 1
+            if j < n and raw[j] == "]":
+                j += 1
+            while j < n and raw[j] != "]":
+                j += 1
+            if j >= n:
+                out.append(re.escape(ch))
+                i += 1
+                continue
+            body = raw[i + 1:j]
+            if body.startswith("!"):
+                body = "^" + body[1:]
+            if not body:
+                out.append(re.escape(ch))
+                i += 1
+                continue
+            has_glob = True
+            out.append("[" + body.replace("\\", "\\\\") + "]")
+            i = j + 1
+            continue
+        out.append(re.escape(ch))
+        i += 1
+    if in_single or in_double:
+        return None, has_glob
+    if anchored:
+        out.append("$")
+    try:
+        return re.compile("".join(out), re.DOTALL), has_glob
+    except re.error:
+        return None, has_glob
+
+
 def _unquote_shell_word(word: str) -> str:
     """Remove simple POSIX shell quoting from a parameter modifier operand."""
     out: list[str] = []
@@ -3813,29 +3999,37 @@ def _expand_grok_shell_env(
                         emit = raw_ref
                     else:
                         op = mod[:2] if mod.startswith(("%%", "##")) else mod[0]
-                        pat = _unquote_shell_word(_sub(mod[len(op):]))
+                        pat_raw = _sub(mod[len(op):])
+                        pat = _unquote_shell_word(pat_raw)
+                        pat_re, _pat_glob = _shell_modifier_pattern_regex(pat_raw)
+
+                        def _pmatch(candidate: str, _re=pat_re, _pat=pat) -> bool:
+                            if _re is not None:
+                                return _re.fullmatch(candidate) is not None
+                            return fnmatch.fnmatchcase(candidate, _pat)
+
                         if op == "%":
                             emit = val
                             for idx in range(len(val), -1, -1):
-                                if fnmatch.fnmatchcase(val[idx:], pat):
+                                if _pmatch(val[idx:]):
                                     emit = val[:idx]
                                     break
                         elif op == "%%":
                             emit = val
                             for idx in range(0, len(val) + 1):
-                                if fnmatch.fnmatchcase(val[idx:], pat):
+                                if _pmatch(val[idx:]):
                                     emit = val[:idx]
                                     break
                         elif op == "#":
                             emit = val
                             for idx in range(0, len(val) + 1):
-                                if fnmatch.fnmatchcase(val[:idx], pat):
+                                if _pmatch(val[:idx]):
                                     emit = val[idx:]
                                     break
                         else:
                             emit = val
                             for idx in range(len(val), -1, -1):
-                                if fnmatch.fnmatchcase(val[:idx], pat):
+                                if _pmatch(val[:idx]):
                                     emit = val[idx:]
                                     break
                 elif mod.startswith("/"):
@@ -3847,47 +4041,65 @@ def _expand_grok_shell_env(
                         anchor_suffix = not replace_all and mod.startswith("/%")
                         body = mod[2:] if (replace_all or anchor_prefix or anchor_suffix) else mod[1:]
                         pat_raw, rep_raw = _split_unescaped_slash(body)
-                        pat = _unquote_shell_word(_sub(pat_raw))
+                        pat_sub = _sub(pat_raw)
+                        pat = _unquote_shell_word(pat_sub)
                         rep = _unquote_shell_word(_sub(rep_raw))
-                        if not pat:
-                            emit = val
+                        pat_re, pat_glob = _shell_modifier_pattern_regex(
+                            pat_sub, anchored=False,
+                        )
+
+                        def _pfull(candidate: str, _re=pat_re, _pat=pat) -> bool:
+                            if _re is not None:
+                                return _re.fullmatch(candidate) is not None
+                            return fnmatch.fnmatchcase(candidate, _pat)
+
+                        if not pat_glob:
+                            if not pat:
+                                emit = val
+                            elif anchor_prefix:
+                                emit = (rep + val[len(pat):]) if val.startswith(pat) else val
+                            elif anchor_suffix:
+                                emit = (val[:-len(pat)] + rep) if val.endswith(pat) else val
+                            else:
+                                emit = (
+                                    val.replace(pat, rep)
+                                    if replace_all
+                                    else val.replace(pat, rep, 1)
+                                )
                         elif anchor_prefix:
                             if len(val) > 4096:
                                 emit = raw_ref
-                            elif not any(g in pat for g in "*?["):
-                                emit = (rep + val[len(pat):]) if val.startswith(pat) else val
                             else:
                                 emit = val
                                 for idx in range(len(val), -1, -1):
-                                    if fnmatch.fnmatchcase(val[:idx], pat):
+                                    if _pfull(val[:idx]):
                                         emit = rep + val[idx:]
                                         break
                         elif anchor_suffix:
                             if len(val) > 4096:
                                 emit = raw_ref
-                            elif not any(g in pat for g in "*?["):
-                                emit = (val[:-len(pat)] + rep) if val.endswith(pat) else val
                             else:
                                 emit = val
                                 for idx in range(0, len(val) + 1):
-                                    if fnmatch.fnmatchcase(val[idx:], pat):
+                                    if _pfull(val[idx:]):
                                         emit = val[:idx] + rep
                                         break
-                        elif any(g in pat for g in "*?["):
+                        else:
                             try:
-                                emit = _shell_glob_to_regex(pat).sub(
-                                    lambda _m, _rep=rep: _rep,
-                                    val,
-                                    count=0 if replace_all else 1,
-                                )
+                                if pat_re is not None:
+                                    emit = pat_re.sub(
+                                        lambda _m, _rep=rep: _rep,
+                                        val,
+                                        count=0 if replace_all else 1,
+                                    )
+                                else:
+                                    emit = _shell_glob_to_regex(pat).sub(
+                                        lambda _m, _rep=rep: _rep,
+                                        val,
+                                        count=0 if replace_all else 1,
+                                    )
                             except re.error:
                                 emit = raw_ref
-                        else:
-                            emit = (
-                                val.replace(pat, rep)
-                                if replace_all
-                                else val.replace(pat, rep, 1)
-                            )
                 elif mod in (",,", ",", "^^", "^"):
                     if not is_set:
                         emit = ""
@@ -3998,6 +4210,45 @@ def _expand_grok_handler_env(
             if cand != load_cmd and cand not in extras:
                 extras.append(cand)
     return load_cmd, extras, runtime_env
+
+
+def _has_unresolved_script_var_ref(
+    command: str,
+    runtime_env: dict[str, str],
+    spec: HookScriptSpec,
+    *,
+    handler_env: dict[str, str] | None = None,
+    fs_case_insensitive: bool = False,
+) -> bool:
+    """True when an unset/shell-local ``$VAR`` appears beside our script name.
+
+    ``D=$HOME/.cursor/hooks; exec "$D/tortoise-session-end.sh"`` is a valid
+    shell invocation of the installed hook, but ``D`` is shell-local, so no
+    expansion resolves it. Classifying it ``foreign`` would let removal delete
+    the script while leaving the registration that invokes it.
+    """
+    if "$" not in command:
+        return False
+    stem = Path(spec.name).stem
+    needle = stem.casefold() if fs_case_insensitive else stem
+    haystacks = [command]
+    if isinstance(handler_env, dict):
+        haystacks.extend(v for v in handler_env.values() if isinstance(v, str))
+    hay = "\n".join(haystacks)
+    if fs_case_insensitive:
+        hay = hay.casefold()
+    if needle not in hay:
+        return False
+    for braced_name, bare_name in re.findall(
+        r"\$\{!?([A-Za-z_][A-Za-z0-9_]*)[^}]*\}|\$([A-Za-z_][A-Za-z0-9_]*)",
+        command,
+    ):
+        var = braced_name or bare_name
+        if not var or var in _GROK_RUNNER_ALWAYS_SET_ENV:
+            continue
+        if var not in runtime_env:
+            return True
+    return False
 
 
 def _has_unresolved_script_modifier_ref(
@@ -4399,6 +4650,11 @@ def _classify_companion_handler_command(
         unescaped = re.sub(r"\\(.)", r"\1", cand_cmd)
         if pattern.search(cand_cmd) or pattern.search(unescaped):
             return "ambiguous"
+    if _has_unresolved_script_var_ref(
+        command, runtime_env, spec, handler_env=handler_env,
+        fs_case_insensitive=fs_case_insensitive,
+    ):
+        return "ambiguous"
     if _has_unresolved_script_modifier_ref(
         command,
         extra_cmds if extra_cmds else [load_cmd],
@@ -5714,6 +5970,10 @@ def _companion_settings_findings(
     assert companion is not None
     comp_path = companion.registration_path(companion_root)
     findings: list[Finding] = []
+    overlap = _companion_overlap_refusal(layout, root, companion_root)
+    if overlap:
+        findings.append(Finding("not-a-regular-file", overlap, source="companion"))
+        return findings
     state, detail = _companion_path_state(companion_root, comp_path)
     if state == "symlink":
         findings.append(Finding(
@@ -5750,13 +6010,26 @@ def _companion_settings_findings(
         ))
         return findings
     if disc_state == "wrong_case":
-        findings.append(Finding(
-            "settings-case-mismatch",
-            f"{comp_path.parent / str(disc_detail)} uses non-canonical filename "
-            f"casing ({disc_detail!r}) — Grok Build discovery requires lowercase "
-            f"'.json'; run `tortoise hooks upgrade` to rename to {comp_path.name!r}",
-            source="companion",
-        ))
+        wrong_case_path = comp_path.parent / str(disc_detail)
+        wrong_data, _wrong_err, _wrong_kind = _load_grok_settings(comp_path)
+        if _companion_has_foreign_handlers(layout, wrong_data or {}, root, comp_path):
+            findings.append(Finding(
+                "settings-unreadable-entry",
+                f"{wrong_case_path} uses non-canonical filename casing "
+                f"({disc_detail!r}) and holds handlers Tortoise did not write — "
+                f"renaming it to {comp_path.name!r} would make them discoverable "
+                "by Grok Build; move the foreign entries to a separate file, "
+                "then run `tortoise hooks upgrade`",
+                source="companion",
+            ))
+        else:
+            findings.append(Finding(
+                "settings-case-mismatch",
+                f"{wrong_case_path} uses non-canonical filename "
+                f"casing ({disc_detail!r}) — Grok Build discovery requires lowercase "
+                f"'.json'; run `tortoise hooks upgrade` to rename to {comp_path.name!r}",
+                source="companion",
+            ))
     if state == "present":
         try:
             st = os.lstat(comp_path)
@@ -6881,6 +7154,11 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
         if layout.companion is not None and companion_root is not None
         else None
     )
+    if companion_root is not None and comp_path is not None:
+        overlap = _companion_overlap_refusal(layout, root, companion_root)
+        if overlap:
+            result.refused = f"Refusing: {overlap}"
+            return result
     comp_data: dict | None = None
     comp_hardlinked = False
     comp_wrong_case_name: str | None = None
