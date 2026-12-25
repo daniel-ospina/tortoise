@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 import copy
 import hashlib
+import http.client
 import json
 import os
 import secrets
@@ -787,6 +788,44 @@ def test_oauth_stored_token_refreshes_under_lock_before_expiry(isolated):
         assert client.requests[0]["url"] == base + "/mcp/"
     finally:
         _stop(server)
+
+
+def test_oauth_refresh_truncated_response_denies_without_raising(isolated, monkeypatch):
+    _write_routing(isolated, {"org": "org-a"})
+    cs.trust_project(isolated.project, "org-a")
+    base = "https://api.premiselabs.co"
+    cs.save_oauth_token(
+        base, "org-a", "oat_old", "ort_old",
+        org_name="Org A", client_id="ct_cli",
+        expires_at=time.time() - 5.0, scope="mcp",
+    )
+
+    def _truncated(*args, **kwargs):
+        raise http.client.IncompleteRead(b"19 bytes", 100)
+
+    monkeypatch.setattr(mcp_client._urlrequest, "urlopen", _truncated)
+    connection = mcp_client.resolve_connection()  # must not raise
+    assert connection.denial_code == "MCP-OAUTH-REFRESH"
+    assert "OAuth refresh transport failure" in connection.denial
+
+    def _truncated_cli(*args, **kwargs):
+        raise http.client.IncompleteRead(b"x", 10)
+
+    monkeypatch.setattr(oauth_cli._urlrequest, "urlopen", _truncated_cli)
+    with pytest.raises(oauth_cli.OAuthCliError):
+        oauth_cli._request("GET", base + "/oauth/whoami")
+
+
+def test_logout_with_corrupt_plaintext_store_is_not_false_success(isolated, capsys):
+    store = isolated.home / ".tortoise" / "oauth.json"
+    store.parent.mkdir(parents=True, exist_ok=True)
+    store.write_text("{not valid json", encoding="utf-8")
+    store.chmod(0o600)
+    from tortoise.__main__ import main
+    rc = main(["logout"])
+    out = capsys.readouterr()
+    assert rc == 1
+    assert "unreadable or unsafe" in out.err
 
 
 def test_graph_exclusion_and_write_sets_are_shared_with_tool_registry():

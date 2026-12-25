@@ -43,6 +43,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import http.client
 import json
 import logging
 import os
@@ -859,7 +860,8 @@ def _oauth_refresher(api_url: str, org_id: str, client_id: str | None):
                     description or error) from None
             raise _credential_store.TransientRefreshError(
                 f"OAuth refresh failed (HTTP {exc.code})") from None
-        except (_urlerror.URLError, OSError, TimeoutError, ValueError) as exc:
+        except (_urlerror.URLError, OSError, TimeoutError, ValueError,
+                http.client.HTTPException) as exc:
             raise _credential_store.TransientRefreshError(
                 f"OAuth refresh transport failure: {type(exc).__name__}") from None
         if not isinstance(payload, dict):

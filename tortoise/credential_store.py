@@ -1012,6 +1012,20 @@ def delete_oauth_token(
     return deleted
 
 
+def oauth_plaintext_store_unreadable() -> bool:
+    """True when a plaintext OAuth store EXISTS but cannot be read/parsed safely."""
+    path = oauth_store_path()
+    if path is None:
+        return True
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return _load_plaintext_entries() is None
+
+
 def list_oauth_orgs(
     api_url: str | None = None,
     *,

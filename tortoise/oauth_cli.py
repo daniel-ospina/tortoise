@@ -23,6 +23,7 @@ import base64
 import contextlib
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import secrets
@@ -99,7 +100,8 @@ def _request(
         with contextlib.suppress(Exception):
             raw = exc.read() if exc.fp else b""
         return exc.code, raw
-    except (_urlerror.URLError, OSError, TimeoutError, ValueError) as exc:
+    except (_urlerror.URLError, OSError, TimeoutError, ValueError,
+            http.client.HTTPException) as exc:
         reason = getattr(exc, "reason", None) or exc
         raise OAuthCliError(
             f"Cannot reach {url}: {_printable(reason)}") from None
@@ -478,10 +480,13 @@ def _cmd_logout(args) -> int:
     except OAuthCliError as exc:
         _warn(f"Logout failed: {exc}")
         return 2
+    backend = None
+    with contextlib.suppress(Exception):
+        backend = credential_store.detect_keychain_backend()
+    store_unreadable = False
+    with contextlib.suppress(Exception):
+        store_unreadable = credential_store.oauth_plaintext_store_unreadable()
     if not targets:
-        backend = None
-        with contextlib.suppress(Exception):
-            backend = credential_store.detect_keychain_backend()
         if backend is not None:
             # Keychain CLIs are not enumerable; never report a false "logged out"
             # when a live credential may still exist in the keychain.
@@ -489,14 +494,17 @@ def _cmd_logout(args) -> int:
                   "`tortoise logout --org <org_id>` (add `--url` for a non-default "
                   "API URL).")
             return 1
+        if store_unreadable:
+            _warn("Logout failed: the OAuth store is unreadable or unsafe; stored "
+                  "tokens could not be revoked. Fix or remove "
+                  f"{credential_store.oauth_store_path()} after verifying its "
+                  "contents.")
+            return 1
         payload = {"status": "not_logged_in", "revoked": []}
         _emit_payload(payload, json_mode, ["No stored OAuth credentials to log out."])
         return 0
     revoked: list[dict[str, Any]] = []
     failures: list[str] = []
-    backend = None
-    with contextlib.suppress(Exception):
-        backend = credential_store.detect_keychain_backend()
     indexed: set[tuple[str, str]] = set()
     with contextlib.suppress(Exception):
         indexed = {(item["api_url"], item["org_id"])
@@ -507,7 +515,8 @@ def _cmd_logout(args) -> int:
         except Exception:
             record = None
         if not record:
-            if backend is not None or (base, org_id) in indexed:
+            if (backend is not None or store_unreadable
+                    or (base, org_id) in indexed):
                 failures.append(
                     f"{org_id} at {base}: stored credential could not be read; "
                     "not logged out.")
