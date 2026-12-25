@@ -5513,6 +5513,13 @@ def _split_shell_statements_with_spans(cmd: str) -> list[tuple[int, int]]:
                 i += 1
                 continue
             if paren_depth == 0 and ch in ";\n&|":
+                if ch == "&":
+                    prev_ch = cmd[i - 1] if i > 0 else ""
+                    next_ch = cmd[i + 1] if i + 1 < n else ""
+                    if prev_ch in "<>" or next_ch == ">":
+                        # Part of a redirection (`2>&1`, `&>file`), not a separator.
+                        i += 1
+                        continue
                 if i > start:
                     spans.append((start, i))
                 if ch in "&|" and i + 1 < n and cmd[i + 1] == ch:
@@ -5905,6 +5912,23 @@ def _leading_statement_assign_matches(
     return out
 
 
+def _shell_keyword_at_cmd_pos(cmd: str, pos: int) -> bool:
+    """True when the keyword at ``pos`` is in shell command position."""
+    j = pos - 1
+    while j >= 0 and cmd[j] in " \t\r":
+        j -= 1
+    if j < 0:
+        return True
+    if cmd[j] in ";|&\n({":
+        return True
+    k = j
+    while k >= 0 and (cmd[k].isalnum() or cmd[k] in "_!"):
+        k -= 1
+    return cmd[k + 1:j + 1] in (
+        "then", "do", "else", "elif", "if", "while", "until", "for", "select", "!",
+    )
+
+
 def _extract_balanced_loops(
     cmd: str,
     unquoted: list[bool],
@@ -5914,6 +5938,8 @@ def _extract_balanced_loops(
     lstack: list[tuple[str, int, int, int, int]] = []
     for m in re.finditer(r"\b(for|select|while|until|do|done)\b", cmd):
         if not unquoted[m.start()]:
+            continue
+        if not _shell_keyword_at_cmd_pos(cmd, m.start()):
             continue
         tok = m.group(1)
         if tok in ("for", "select", "while", "until"):
@@ -8248,10 +8274,12 @@ def _advance_one_shell_wrapper_checked(seg: list[str], i: int) -> tuple[int, boo
             break
     elif base == "runuser":
         saw_user_opt = False
+        saw_ddash = False
         while i < n:
             opt = seg[i]
             if opt == "--":
                 i += 1
+                saw_ddash = True
                 break
             if opt in ("-c", "--command", "--session-command") and i + 1 < n:
                 return n, saw_unknown
@@ -8288,7 +8316,7 @@ def _advance_one_shell_wrapper_checked(seg: list[str], i: int) -> tuple[int, boo
                 i += 1
                 continue
             break
-        if not saw_user_opt and i < n:
+        if not saw_user_opt and not saw_ddash and i < n:
             if seg[i] == "-":
                 i += 1
             if i < n:
@@ -8929,6 +8957,7 @@ def _collect_nested_shell_commands(
                     elif w_base == "runuser":
                         rk = w_i + 1
                         ru_saw_u = False
+                        ru_saw_c = False
                         while rk < len(seg):
                             ropt = seg[rk]
                             if ropt in ("-u", "--user") and rk + 1 < len(seg):
@@ -8962,11 +8991,23 @@ def _collect_nested_shell_commands(
                                 continue
                             if ropt in ("-c", "--command", "--session-command") and rk + 1 < len(seg):
                                 extracted.append(seg[rk + 1])
+                                ru_saw_c = True
                                 break
                             if ropt.startswith(("--command=", "--session-command=")):
                                 extracted.append(ropt.split("=", 1)[1])
+                                ru_saw_c = True
                                 break
                             rk += 1
+                        if not ru_saw_c:
+                            _rk_next, _ = _advance_one_shell_wrapper_checked(seg, w_i)
+                            if _rk_next < len(seg):
+                                extracted.append(_join_env_split_command(
+                                    seg[_rk_next], seg[_rk_next + 1:],
+                                ))
+                                if not ru_saw_u and _rk_next + 1 < len(seg):
+                                    extracted.append(_join_env_split_command(
+                                        seg[_rk_next + 1], seg[_rk_next + 2:],
+                                    ))
                     elif w_base == "env":
                         ek = w_i + 1
                         while ek < len(seg):
@@ -9405,8 +9446,14 @@ def _expand_arrays_scoped(
                             target_vars=[],
                             arr_name=arr_name,
                         )
+                        _kwm = re.search(r"\bread\b", stmt)
                         stmt_events.append((
-                            "arr_read", s_start, s_end, arr_name, False, (arr_elems or [], None),
+                            "arr_read",
+                            s_start + (_kwm.start() if _kwm else 0),
+                            s_end,
+                            arr_name,
+                            False,
+                            (arr_elems or [], None),
                         ))
                 elif rbase in ("mapfile", "readarray") and here_vals:
                     origin: int | None = None
@@ -9468,8 +9515,14 @@ def _expand_arrays_scoped(
                         lines = lines[skip_n:]
                         if count_n > 0:
                             lines = lines[:count_n]
+                        _mkw = re.search(r"\b(?:mapfile|readarray)\b", stmt)
                         stmt_events.append((
-                            "arr_read", s_start, s_end, arr_name, False, (lines, origin),
+                            "arr_read",
+                            s_start + (_mkw.start() if _mkw else 0),
+                            s_end,
+                            arr_name,
+                            False,
+                            (lines, origin),
                         ))
 
         for im in re.finditer(r"(?:^|[;\s&|])IFS=([^\s;&|]*)", stmt):
@@ -9672,25 +9725,25 @@ def _expand_shell_bindings(
                     ))
 
         # for/select VAR in words; do body; done (only outside quotes)
-        for fm in _FOR_IN_RE.finditer(cur):
+        for _lkw2, _ls2, _le2, _ds2, _de2, _dns2, _dne2 in _extract_balanced_loops(
+            cur, unquoted_cur,
+        ):
+            if _lkw2 not in ("for", "select"):
+                continue
             if len(results) >= 16:
                 break
-            if not unquoted_cur[fm.start()]:
+            _hdr2 = cur[_le2:_ds2].strip().rstrip(";").strip()
+            _fm2 = re.match(
+                r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s+in\b(.*)$",
+                _hdr2,
+                re.DOTALL,
+            )
+            if _fm2 is None:
                 continue
-            fvar = fm.group(1)
-            rest = cur[fm.end():]
-            do_m = re.search(r"(?:[;\n]\s*|\s+)do(?:\s+|$)", rest)
-            if do_m is None:
-                continue
-            words_str = rest[:do_m.start()].rstrip(" \t\r\n;")
-            _body_raw = rest[do_m.end():]
-            _done_m = re.search(r"[;\s]+done\b", _body_raw, flags=re.DOTALL)
-            if _done_m is not None:
-                body = _body_raw[:_done_m.start()].strip()
-                _post_done = _body_raw[_done_m.end():]
-            else:
-                body = _body_raw.strip()
-                _post_done = ""
+            fvar = _fm2.group(1)
+            words_str = _fm2.group(2).strip()
+            body = cur[_de2:_dns2].strip()
+            _post_done = cur[_dne2:]
             _fw_list = _shell_split_fragments(words_str)[:16]
             if body:
                 for fw in _fw_list:
@@ -9716,14 +9769,39 @@ def _exported_env_from_command(
     env: dict[str, str] = {}
     local_vars: dict[str, str] = {}
     _shell_targets = _SHELL_BIN_NAMES | {"eval", "su", "runuser", "watch"}
-    for s_start, s_end in _split_shell_statements_with_spans(cmd):
+    _stmt_spans = _split_shell_statements_with_spans(cmd)
+    _paren_spans, _live_loop_spans, _dead_loop_spans = _shell_scope_spans(cmd)
+
+    def _stmt_scoped(si: int, s_start: int, s_end: int) -> bool:
+        if _unwrap_subshell_stmt(cmd[s_start:s_end]) is not None:
+            return True
+        if any(a <= s_start < b for a, b in _dead_loop_spans):
+            return True
+        if s_end < len(cmd):
+            _sep = cmd[s_end]
+            if _sep in "|&" and cmd[s_end:s_end + 2] not in ("||", "&&"):
+                return True
+        if si > 0:
+            _prev_end = _stmt_spans[si - 1][1]
+            if (
+                _prev_end < len(cmd)
+                and cmd[_prev_end] == "|"
+                and cmd[_prev_end:_prev_end + 2] != "||"
+            ):
+                return True
+        return False
+
+    for _si_e, (s_start, s_end) in enumerate(_stmt_spans):
         stmt = cmd[s_start:s_end]
+        scoped = _stmt_scoped(_si_e, s_start, s_end)
         parsed = _shell_simple_segments_ex(stmt)
         if not parsed:
             continue
         seg, _redirs, _sep = parsed[0]
         idx = _advance_shell_exec_index(seg, 0)
         if idx >= len(seg):
+            if scoped:
+                continue
             # Pure assignment statement: record for subsequent `export NAME`.
             for tok in seg:
                 if _is_env_assignment_word(tok):
@@ -9737,6 +9815,41 @@ def _exported_env_from_command(
                         local_vars[name] = (merged.get(name, "") + val) if is_plus else val
             continue
         base = os.path.basename(seg[idx])
+        if base == "read" and not scoped:
+            _r_here = [tgt for op, tgt in _redirs if op in ("<<<", "<")]
+            if _r_here:
+                _rp = _parse_read_invocation(seg, idx, None)
+                if _rp is not None:
+                    _rvs, _arrn, _delim, _nch, _ex, _eifs = _rp
+                    _hv = _r_here[-1]
+                    if "$" in _hv:
+                        _hv = _expand_grok_shell_env(
+                            _hv, {**base_env, **local_vars, **env},
+                        )
+                    _rmap, _arr_elems = _apply_read_chunk(
+                        _hv, delim=_delim, nchars=_nch, exact_n=_ex,
+                        eff_ifs=_eifs, target_vars=_rvs, arr_name=_arrn,
+                    )
+                    if _arrn is None:
+                        local_vars.update(_rmap)
+        if (
+            base == "printf"
+            and not scoped
+            and idx + 2 < len(seg)
+            and seg[idx + 1] == "-v"
+        ):
+            _pn = seg[idx + 2]
+            _prem = seg[idx + 3:]
+            if _pn.isidentifier() and _prem:
+                _prem_exp = [
+                    _expand_grok_shell_env(
+                        t, {**base_env, **local_vars, **env},
+                    ) if "$" in t else t
+                    for t in _prem
+                ]
+                local_vars[_pn] = _approx_sub_output(
+                    "printf " + " ".join(shlex.quote(t) for t in _prem_exp),
+                )
         if base in ("export", "declare", "typeset"):
             is_export = base == "export"
             fj = idx + 1
@@ -9748,7 +9861,7 @@ def _exported_env_from_command(
                 if base in ("declare", "typeset") and "x" in fopt[1:] and fopt.startswith("-"):
                     is_export = True
                 fj += 1
-            if not is_export:
+            if not is_export or scoped:
                 continue
             for tok in seg[fj:]:
                 if "=" in tok:
@@ -9780,6 +9893,8 @@ def _exported_env_from_command(
             if name.isidentifier():
                 pending[name] = _eval_local_assign_rhs(rhs, {**base_env, **local_vars, **env, **pending})
             k += 1
+        if scoped:
+            continue
         if k < len(seg) and os.path.basename(seg[k]) == "env":
             j = k + 1
             while j < len(seg):
