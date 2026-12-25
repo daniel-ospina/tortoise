@@ -1318,3 +1318,196 @@ def test_a_defective_column_is_not_reported_as_a_MISSING_one(monkeypatch):
         db=None, org_id=ORG, graph=missing, registry=None, storage=None,
         config=None, now=None, incidents=None)
     assert "missing id/namespace" in out["error"]
+
+
+# ── #17344: projection / URI / SDK / CLI choke points ──────────────────────
+
+
+def test_projection_and_uri_resolver_refuse_bare_graph_id_without_creating_phantom(
+    tmp_path,
+):
+    """Direct URI/projection opens must refuse bare g_<hex> before touching any store."""
+    import tortoise.projection as proj_mod
+
+    bare = "g_2b7e4c9d1a6f8035"
+    full_ns = f"org_{ORG}_{bare}"
+
+    # Positive validator stays strict (exact clean graph ID only).
+    assert not graph_identity.is_graph_id_shaped(f"  {bare}  ")
+    assert not graph_identity.is_graph_id_shaped(f"{bare}/")
+    with pytest.raises(GraphIdentityError, match=bare):
+        graph_identity.assert_openable_graph_name(f"  {bare}  ")
+
+    with pytest.raises(GraphIdentityError, match=bare):
+        proj_mod.resolve_db_endpoint(f"rediss://user:pw@cloud.example.com:6380/{bare}")
+    with pytest.raises(GraphIdentityError, match=bare):
+        proj_mod.resolve_db_endpoint(f"rediss://user:pw@cloud.example.com:6380/{bare}/")
+    with pytest.raises(GraphIdentityError, match=bare):
+        proj_mod.resolve_db_endpoint(
+            "rediss://user:pw@cloud.example.com:6380/tortoise", graph_name=bare
+        )
+    with pytest.raises(GraphIdentityError, match=bare):
+        proj_mod.resolve_db_endpoint(
+            "rediss://user:pw@cloud.example.com:6380/tortoise", graph_name=f"  {bare}  "
+        )
+    # #11113 contract: empty graph_name must stay unblocked here.
+    assert (
+        proj_mod.resolve_db_endpoint(
+            "rediss://user:pw@cloud.example.com:6380/tortoise", graph_name=""
+        ).graph_name
+        == ""
+    )
+    assert (
+        proj_mod.resolve_db_endpoint(
+            f"rediss://user:pw@cloud.example.com:6380/{full_ns}"
+        ).graph_name
+        == full_ns
+    )
+
+    db_file = tmp_path / "phantom_guard.db"
+    with pytest.raises(GraphIdentityError, match=bare):
+        proj_mod.FalkorProjection(str(db_file), graph_name=bare)
+    with pytest.raises(GraphIdentityError, match=bare):
+        proj_mod.FalkorProjection(str(db_file), graph_name=f"  {bare}  ")
+    assert not db_file.exists(), "must refuse before creating an embedded DB file"
+
+    with pytest.raises(GraphIdentityError, match=bare):
+        proj_mod.FalkorProjection.from_uri(f"docker://:pw@localhost:6379/{bare}")
+    with pytest.raises(GraphIdentityError, match=bare):
+        proj_mod.FalkorProjection.from_uri(f"docker://:pw@localhost:6379/{bare}/")
+    with pytest.raises(GraphIdentityError, match=bare):
+        proj_mod.FalkorProjection.from_uri(
+            "docker://:pw@localhost:6379/tortoise", graph_name=bare
+        )
+
+    class _FakeDb:
+        def __init__(self) -> None:
+            self.selected: list[str] = []
+
+        def select_graph(self, name: str):
+            self.selected.append(name)
+            return name
+
+    fake_proj = type("_FakeProj", (), {"db": _FakeDb()})()
+    with pytest.raises(GraphIdentityError, match=bare):
+        proj_mod.guarded_write_handle(fake_proj, bare)
+    assert fake_proj.db.selected == []
+    # Raw select_graph remains available for read-only census / cleanup tooling.
+    assert fake_proj.db.select_graph(bare) == bare
+
+
+def test_sdk_derive_graph_name_refuses_bare_graph_id():
+    from tortoise.sdk import _derive_graph_name, _uri_graph_name
+
+    bare = "g_2b7e4c9d1a6f8035"
+    full_ns = f"org_{ORG}_{bare}"
+
+    assert (
+        _uri_graph_name(f"rediss://user:pw@cloud.example.com:6380/{bare}/") == bare
+    )
+    with pytest.raises(GraphIdentityError, match=bare):
+        _derive_graph_name(namespace=None, graph_name=bare)
+    with pytest.raises(GraphIdentityError, match=bare):
+        _derive_graph_name(namespace=None, graph_name=f"  {bare}  ")
+    with pytest.raises(GraphIdentityError, match=bare):
+        _derive_graph_name(namespace=None, graph_name=None, uri_graph=bare)
+
+    assert _derive_graph_name(namespace=None, graph_name=full_ns) == full_ns
+    assert _derive_graph_name(namespace=None, graph_name="tortoise") == "tortoise"
+
+
+def test_cli_record_reconcile_and_restore_refuse_bare_graph_id_before_opening_stores(
+    monkeypatch, capsys
+):
+    import argparse
+    import sys
+    import types
+
+    import tortoise.__main__ as main_mod
+    import tortoise.cache_graph as cache_graph_mod
+    import tortoise.projection as proj_mod
+    from tortoise.record_reconcile import EXIT_UNAVAILABLE
+    from tortoise.record_restore import EXIT_REFUSED
+
+    bare = "g_2b7e4c9d1a6f8035"
+
+    def _fail_store(*_args, **_kwargs):
+        raise AssertionError("must not open Postgres or FalkorDB on bare graph ID")
+
+    monkeypatch.setitem(sys.modules, "psycopg2", types.ModuleType("psycopg2"))
+    monkeypatch.setattr(cache_graph_mod, "namespace_from_control_plane", lambda *a, **kw: None)
+    monkeypatch.setattr(proj_mod.FalkorProjection, "from_uri", classmethod(_fail_store))
+    monkeypatch.setattr(main_mod, "_connect_record", _fail_store)
+
+    rc_rec = main_mod._cmd_record_reconcile(
+        argparse.Namespace(
+            record_dsn="postgresql://user:pw@db.example.com:5432/postgres",
+            db="docker://:pw@localhost:6379/tortoise",
+            org=ORG,
+            graph=bare,
+            cache_graph=bare,
+            confirm_complete=None,
+            writers_stopped=False,
+            timeout_ms=None,
+            json=False,
+            journal=None,
+        )
+    )
+    err_rec = capsys.readouterr().err
+    assert rc_rec == EXIT_UNAVAILABLE
+    assert bare in err_rec and "namespace" in err_rec.lower()
+
+    rc_res = main_mod._cmd_record_restore(
+        argparse.Namespace(
+            record_dsn="postgresql://user:pw@db.example.com:5432/postgres",
+            db="docker://:pw@localhost:6379/tortoise",
+            org=ORG,
+            graph=bare,
+            cache_graph=bare,
+            limit=None,
+            allow_empty=False,
+            confirm_production_graph=None,
+            json=False,
+        )
+    )
+    err_res = capsys.readouterr().err
+    assert rc_res == EXIT_REFUSED
+    assert bare in err_res and "namespace" in err_res.lower()
+
+
+def test_cli_doctor_refuses_bare_graph_id_in_uri_without_probing_falkordb(
+    monkeypatch, capsys
+):
+    import argparse
+
+    import tortoise.__main__ as main_mod
+
+    bare = "g_2b7e4c9d1a6f8035"
+    secret = "s3cr3t-pw-token"
+    probed: list[tuple[tuple, dict]] = []
+
+    def _fail_probe(*args, **kwargs):
+        probed.append((args, kwargs))
+        raise AssertionError("doctor must not dial FalkorDB for a bare graph ID")
+
+    monkeypatch.setattr("falkordb.FalkorDB", _fail_probe)
+    monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
+
+    for uri in (
+        f"rediss://user:{secret}@cloud.example.com:6380/{bare}",
+        f"rediss://user:{secret}@cloud.example.com:6380/{bare}/",
+    ):
+        main_mod._cmd_doctor(
+            argparse.Namespace(
+                cmd="doctor",
+                db=uri,
+                path=None,
+                offline=True,
+            )
+        )
+        out = capsys.readouterr().out
+        assert probed == [], f"doctor dialed FalkorDB for {uri!r}"
+        assert "❌" in out
+        assert "doctor --db" in out
+        assert secret not in out
+        assert bare in out
