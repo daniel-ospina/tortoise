@@ -1,5 +1,5 @@
 -- ============================================================================
--- Migration 20261225020000: Bounded point-dedup lookup indexes + hardened
+-- Migration 20261225040000: Bounded point-dedup lookup indexes + hardened
 -- SECURITY DEFINER Point dedup RPC (#17371)
 -- ----------------------------------------------------------------------------
 -- WHY THIS MIGRATION EXISTS
@@ -57,8 +57,8 @@
 -- Re-apply safe (`CREATE INDEX IF NOT EXISTS`, `CREATE OR REPLACE FUNCTION`,
 -- `REVOKE`/`GRANT`).
 -- ============================================================================
-SET LOCAL lock_timeout = '5s';
-SET LOCAL statement_timeout = '180s';
+SET LOCAL lock_timeout = '15s';
+SET LOCAL statement_timeout = '15min';
 
 DO $$
 BEGIN

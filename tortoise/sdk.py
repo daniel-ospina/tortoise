@@ -17295,7 +17295,7 @@ def _query_entity_rows_by_name(
             cur.execute(f"RELEASE SAVEPOINT {savepoint}")
         table = "public.object" if label == "Object" else "public.subject"
         _logger.warning(
-            "%s RPC unavailable (migration 20261225010000 not applied); "
+            "%s RPC unavailable (migration 20261225030000 not applied); "
             "falling back to direct RLS %s query",
             rpc_name,
             table,
@@ -17365,7 +17365,7 @@ def _query_point_dedup_hit(
             cur.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
             cur.execute(f"RELEASE SAVEPOINT {savepoint}")
         _logger.warning(
-            "record_point_dedup_hit RPC unavailable (migration 20261225020000 not applied); "
+            "record_point_dedup_hit RPC unavailable (migration 20261225040000 not applied); "
             "falling back to direct RLS public.point query",
         )
         hit_key: str | None = None

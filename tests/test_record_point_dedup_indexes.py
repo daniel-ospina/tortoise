@@ -1,7 +1,7 @@
 """#17371 — Bounded point-dedup lookup indexes + hardened SECURITY DEFINER RPC.
 
 Covers:
-1. Migration `20261225020000_record_point_dedup_indexes.sql` is registered in
+1. Migration `20261225040000_record_point_dedup_indexes.sql` is registered in
    `record_projection.RECORD_MIGRATIONS`, creates two bounded
    `pg_catalog.md5(...)` partial B-tree indexes (`idx_point_dedup_key_md5` and
    `idx_point_dedup_content_md5`) matching the exact non-operator predicate,
@@ -35,7 +35,7 @@ from tortoise import record_projection as rp
 from tortoise.sdk import _KEY_INDEX_TRIM_SET, TortoiseSDK
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-MIGRATION_NAME = "20261225020000_record_point_dedup_indexes.sql"
+MIGRATION_NAME = "20261225040000_record_point_dedup_indexes.sql"
 MIGRATION_PATH = REPO_ROOT / "supabase" / "migrations" / MIGRATION_NAME
 
 _EXPECTED_INDEXES = (
