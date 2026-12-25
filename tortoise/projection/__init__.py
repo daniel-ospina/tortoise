@@ -28409,6 +28409,7 @@ class FalkorProjection(
                 match_props = (prop, *secondary_entity_id_props(label))
             # A fully filtered patch still counts a match without writing.
             write = bool(state or not _managed)
+            _obs_only_rejected = False
             matched = 0
             for match_prop in match_props:
                 if label == "Event" and write:
@@ -28507,6 +28508,7 @@ class FalkorProjection(
                             _is_resurrection = _cur_term and not _in_term
                             _is_stale = _cur_eff > 0 and _in_eff > 0 and _in_eff < _cur_eff
                             if _is_resurrection or _is_stale:
+                                _obs_only_rejected = True
                                 _eff_state = {k: v for k, v in _eff_state.items() if k in _mono_obs_keys}
                             state = _eff_state
                             write = bool(state)
@@ -28523,7 +28525,7 @@ class FalkorProjection(
                     break
             if not matched:
                 _warn_entity_mutation_fold_miss(op, rid, label, ev.get("event_id"))
-            elif write:
+            elif write and not _obs_only_rejected:
                 _mut_kcid = state.get("kindConceptId") or state.get("kind_concept_id")
                 _mut_gcid = (
                     (state.get("genreConceptId") or state.get("genre_concept_id"))

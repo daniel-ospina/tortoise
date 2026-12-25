@@ -11528,6 +11528,12 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                 assert _cg_st == "retracted" and _cg_p["status"] == "retracted" and _cg_p["sourceRevision"] == 1 and "note" not in _cg_p
                 _ctu_st, _ctu_p = _r16_pg_ev("r16_col_term_upd")
                 assert _ctu_st == "retracted" and _ctu_p["status"] == "retracted" and _ctu_p["note"] == "term_ok"
+                _cur_sn.execute("SELECT props FROM public.event WHERE org_id=%s AND graph_id=%s AND node_key=%s", (ORG_A, pg_graph, "r16_col_term_upd"))
+                _ctu_raw_row = _cur_sn.fetchone()
+                _ctu_raw_d = _ctu_raw_row["props"] if isinstance(_ctu_raw_row, dict) else _ctu_raw_row[0]
+                if isinstance(_ctu_raw_d, str):
+                    _ctu_raw_d = json.loads(_ctu_raw_d)
+                assert "status" not in _ctu_raw_d and _ctu_raw_d["note"] == "term_ok"
 
                 _r16_mc_log = EventLog(tmp_path / "r16_mc.jsonl")
                 for _mr in _r16_mc_recs:
@@ -11563,7 +11569,6 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                 _r16_exec_plan([
                     {"type": "EventRecorded", "id": "r16_gate_ev", "eventId": "r16_gate_ev", "eventKind": "measurement", "snapshotCoordinate": "coord:r16:gate", "sourceRevision": 9, "status": "live", "kindConceptId": "r16_kind_orig"},
                     {"type": "EventRecorded", "id": "r16_gate_ev", "eventId": "r16_gate_ev", "eventKind": "measurement", "snapshotCoordinate": "coord:r16:gate", "sourceRevision": 1, "status": "live", "sourceUrl": "https://Example.COM/r16_unadopted/", "kindConceptId": "r16_kind_stale"},
-                    {"type": "EntityMutated", "op": "revise", "label": "Event", "id": "r16_gate_ev", "state": {"sourceRevision": 1, "kindConceptId": "r16_kind_stale"}},
                 ])
                 _cur_sn.execute("SELECT canonical_url FROM public.source WHERE org_id=%s AND graph_id=%s AND node_key=%s", (ORG_A, pg_graph, "r16_unadopted_src"))
                 _u_can_row = _cur_sn.fetchone()
@@ -11571,6 +11576,11 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                 _cur_sn.execute("SELECT count(*) FROM public.relation WHERE org_id=%s AND graph_id=%s AND rel_type='references' AND tgt_key='r16_gate_ev'", (ORG_A, pg_graph))
                 _g_ref_row = _cur_sn.fetchone()
                 assert int(next(iter(_g_ref_row.values())) if isinstance(_g_ref_row, dict) else _g_ref_row[0]) == 0
+                _cur_sn.execute("SELECT tgt_key FROM public.relation WHERE org_id=%s AND graph_id=%s AND rel_type='HAS_KIND' AND src_key='r16_gate_ev'", (ORG_A, pg_graph))
+                assert sorted((r["tgt_key"] if isinstance(r, dict) else r[0]) for r in _cur_sn.fetchall()) == ["r16_kind_orig"]
+                _r16_exec_plan([
+                    {"type": "EntityMutated", "op": "revise", "label": "Event", "id": "r16_gate_ev", "state": {"sourceRevision": 1, "kindConceptId": "r16_kind_stale"}},
+                ])
                 _cur_sn.execute("SELECT tgt_key FROM public.relation WHERE org_id=%s AND graph_id=%s AND rel_type='HAS_KIND' AND src_key='r16_gate_ev'", (ORG_A, pg_graph))
                 assert sorted((r["tgt_key"] if isinstance(r, dict) else r[0]) for r in _cur_sn.fetchall()) == ["r16_kind_orig"]
 
@@ -11752,6 +11762,342 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                     _rmr_after = dict(proj_g.ro_query("MATCH (e:Event {id:'r16_rep_mono_race'}) RETURN properties(e)").result_set[0][0])
                     assert _rmr_after["sourceRevision"] == 8 and _rmr_after["lastVerifiedSourceRevision"] == 10
                     assert _rmr_after["snapshotRunId"] == "run|sr=8" and _rmr_after["retractedByRunId"] == "ret|sr=8"
+
+                # ── R17: R16 Code (3 P1) + R16 Test (6 mutation gaps) closure ──
+                # R17-1 (R16 Test #1): PG raw JSONB status stripping when incoming carries terminal eventStatus + status='live'.
+                _cur_sn.execute("INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) VALUES (%s,%s,%s,%s) ON CONFLICT DO NOTHING", (ORG_A, pg_graph, "Event", "r17_pg_st_strip"))
+                _cur_sn.execute(
+                    "INSERT INTO public.event (org_id, graph_id, node_key, id, event_id, event_status, props) "
+                    "VALUES (%s,%s,%s,%s,%s,%s,%s::jsonb) ON CONFLICT (org_id, graph_id, node_key) DO NOTHING",
+                    (ORG_A, pg_graph, "r17_pg_st_strip", "r17_pg_st_strip", "r17_pg_st_strip", "retracted", json.dumps({"id": "r17_pg_st_strip", "eventId": "r17_pg_st_strip", "snapshotCoordinate": "coord:r17:st", "sourceRevision": 1, "status": "retracted"})),
+                )
+                pg_tx.commit()
+                _r16_exec_plan([
+                    {"type": "EventRecorded", "id": "r17_pg_st_strip", "eventId": "r17_pg_st_strip", "eventKind": "measurement", "snapshotCoordinate": "coord:r17:st", "sourceRevision": 2, "eventStatus": "retracted", "status": "live", "note": "pg_st_ok"},
+                ])
+                _cur_sn.execute("SELECT props FROM public.event WHERE org_id=%s AND graph_id=%s AND node_key=%s", (ORG_A, pg_graph, "r17_pg_st_strip"))
+                _r17_st_raw_row = _cur_sn.fetchone()
+                _r17_st_raw_d = _r17_st_raw_row["props"] if isinstance(_r17_st_raw_row, dict) else _r17_st_raw_row[0]
+                if isinstance(_r17_st_raw_d, str):
+                    _r17_st_raw_d = json.loads(_r17_st_raw_d)
+                assert _r17_st_raw_d["status"] == "retracted" and _r17_st_raw_d["note"] == "pg_st_ok"
+
+                # R17-2 (R16 Code P1 #1): analytic connector treats eventStatus-only terminal Events as non-live.
+                from tortoise.connectors.analytic_base import (
+                    _find_live_event_by_origin_key as _find_live_ok_r17,
+                )
+
+                _r17_es_key = SnapshotKey(
+                    connector_id=feed.connector_id,
+                    metric_key="r17_es_only",
+                    window_start="2026-12-01T00:00:00Z",
+                    window_end="2026-12-02T00:00:00Z",
+                    definition_version="v1",
+                    logical_source_key=feed.logical_source_key,
+                    config_generation=1,
+                )
+                _r17_es_coord = _r17_es_key.coordinate()
+                _r17_es_eid8 = _r17_es_key.event_id(8)
+                _r17_es_ok = "origin:r17:es_only"
+                orig_gq(
+                    "CREATE (es:Event {id:$eid, eventId:$eid, snapshotCoordinate:$c, originKey:$ok, sourceRevision:8, eventStatus:'retracted'})",
+                    params={"eid": _r17_es_eid8, "c": _r17_es_coord, "ok": _r17_es_ok},
+                )
+                with mock.patch.object(rw, "record_dsn", return_value=None), mock.patch.object(sdk, "_pg_record_scope", return_value=None):
+                    assert _find_live_ok_r17(sdk, _r17_es_ok) is None
+                    assert feed._is_event_live({"id": _r17_es_eid8, "eventStatus": "retracted"}) is False
+                    assert feed._live_reading_props(_r17_es_coord) is None
+                    _no_snap_sdk_r17 = type("_NoSnapSdkR17", (), {"_get_proj": staticmethod(sdk._get_proj)})()
+                    with mock.patch.object(feed, "sdk", _no_snap_sdk_r17):
+                        assert feed._live_reading_props(_r17_es_coord) is None
+                    assert feed.find_live_reading_for_key(_r17_es_key) is None
+                    assert feed._next_unused_event_revision(_r17_es_key, 8, allow_live_coordinate=False) == 9
+
+                # R17-3 (R16 Test #3 + R16 Code P1 #2): concurrent Cypher eventStatus='retracted' races across every atomic guard.
+                with mock.patch.object(rw, "record_dsn", return_value=None), mock.patch.object(sdk, "_pg_record_scope", return_value=None):
+                    # 3a) _fenced_update_event (strict_lt)
+                    orig_gq("CREATE (u:Event {id:'r17_cy_u', eventId:'r17_cy_u', snapshotCoordinate:'coord:r17:cyu', sourceRevision:1, status:'live'})")
+                    _cy_u_box = {"done": False}
+
+                    def _inj_cy_u(cypher, *a, **kw):
+                        _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                        if not _cy_u_box["done"] and "SET " in cypher and isinstance(_pa, dict) and _pa.get("id") == "r17_cy_u":
+                            _cy_u_box["done"] = True
+                            orig_gq("MATCH (e:Event {id:'r17_cy_u'}) SET e.eventStatus = 'retracted'")
+                        return orig_gq(cypher, *a, **kw)
+
+                    with mock.patch.object(raw_g, "query", side_effect=_inj_cy_u), pytest.raises(StaleSourceRevisionError):
+                        sdk._fenced_update_event("r17_cy_u", fencing_coordinate="coord:r17:cyu", fencing_revision=2, fencing_mode="strict_lt", note="bad_cy_u")
+                    assert _cy_u_box["done"] is True
+                    _cy_u_after = dict(proj_g.ro_query("MATCH (e:Event {id:'r17_cy_u'}) RETURN properties(e)").result_set[0][0])
+                    assert _cy_u_after["eventStatus"] == "retracted" and "note" not in _cy_u_after
+
+                    # 3b) _fenced_create_event (allow_same_id_repair=True, right before RETURN count(e) and RETURN count(n))
+                    orig_gq("CREATE (rp:Event {id:'r17_cy_rp', eventId:'r17_cy_rp', name:'orig_cy_rp', snapshotCoordinate:'coord:r17:cyrp', sourceRevision:1, status:'live', payloadHash:'hrp17'})")
+                    _cy_rp_box = {"done": False}
+
+                    def _inj_cy_rp(cypher, *a, **kw):
+                        _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                        if not _cy_rp_box["done"] and "RETURN count(e)" in cypher and isinstance(_pa, dict) and _pa.get("eid") == "r17_cy_rp":
+                            _cy_rp_box["done"] = True
+                            orig_gq("MATCH (e:Event {id:'r17_cy_rp'}) SET e.eventStatus = 'retracted'")
+                        return orig_gq(cypher, *a, **kw)
+
+                    with mock.patch.object(raw_g, "query", side_effect=_inj_cy_rp):
+                        sdk._fenced_create_event("r17 cy rp", "measurement", _server_id="r17_cy_rp", fencing_coordinate="coord:r17:cyrp", fencing_revision=2, allow_same_id_repair=True, payloadHash="hrp17", note="bad_cy_rp")
+                    assert _cy_rp_box["done"] is True
+                    _cy_rp_after = dict(proj_g.ro_query("MATCH (e:Event {id:'r17_cy_rp'}) RETURN properties(e)").result_set[0][0])
+                    assert _cy_rp_after["eventStatus"] == "retracted" and _cy_rp_after["name"] == "orig_cy_rp" and "note" not in _cy_rp_after
+
+                    orig_gq("CREATE (rpn:Event {id:'r17_cy_rpn', eventId:'r17_cy_rpn', snapshotCoordinate:'coord:r17:cyrpn', sourceRevision:1, status:'live', payloadHash:'hrpn17'})")
+                    _cy_rpn_box = {"done": False}
+
+                    def _inj_cy_rpn(cypher, *a, **kw):
+                        _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                        if not _cy_rpn_box["done"] and "RETURN count(n)" in cypher and isinstance(_pa, dict) and _pa.get("eid") == "r17_cy_rpn":
+                            _cy_rpn_box["done"] = True
+                            orig_gq("MATCH (e:Event {id:'r17_cy_rpn'}) SET e.eventStatus = 'retracted'")
+                        return orig_gq(cypher, *a, **kw)
+
+                    with mock.patch.object(raw_g, "query", side_effect=_inj_cy_rpn):
+                        sdk._fenced_create_event("r17 cy rpn", "measurement", _server_id="r17_cy_rpn", fencing_coordinate="coord:r17:cyrpn", fencing_revision=2, allow_same_id_repair=True, payloadHash="hrpn17", note="bad_cy_rpn")
+                    assert _cy_rpn_box["done"] is True
+                    _cy_rpn_after = dict(proj_g.ro_query("MATCH (e:Event {id:'r17_cy_rpn'}) RETURN properties(e)").result_set[0][0])
+                    assert _cy_rpn_after["eventStatus"] == "retracted" and "note" not in _cy_rpn_after
+
+                    # 3b2) retire_predecessor (_succ_live_expr), compensate_orphan (_pred_live_expr & _live_expr), exclusive_create (_other_live_expr)
+                    orig_gq(
+                        "CREATE (rp_p:Event {id:'r17_cy_ret_p', eventId:'r17_cy_ret_p', snapshotCoordinate:'coord:r17:cyret', sourceRevision:1, status:'live'}), "
+                        "(rp_s:Event {id:'r17_cy_ret_s', eventId:'r17_cy_ret_s', snapshotCoordinate:'coord:r17:cyret', sourceRevision:2, status:'live'})"
+                    )
+                    _cy_ret_box = {"done": False}
+
+                    def _inj_cy_ret(cypher, *a, **kw):
+                        _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                        if not _cy_ret_box["done"] and "WITH n, count(succ) AS succ_live_cnt" in cypher and isinstance(_pa, dict) and _pa.get("id") == "r17_cy_ret_p":
+                            _cy_ret_box["done"] = True
+                            orig_gq("MATCH (s:Event {id:'r17_cy_ret_s'}) SET s.eventStatus = 'retracted'")
+                        return orig_gq(cypher, *a, **kw)
+
+                    with mock.patch.object(raw_g, "query", side_effect=_inj_cy_ret), pytest.raises(StaleSourceRevisionError):
+                        sdk._fenced_update_event(
+                            "r17_cy_ret_p", fencing_coordinate="coord:r17:cyret", fencing_revision=2,
+                            fencing_mode="retire_predecessor", successor_id="r17_cy_ret_s",
+                            status="superseded", supersededBy="r17_cy_ret_s",
+                        )
+                    assert _cy_ret_box["done"] is True
+                    assert dict(proj_g.ro_query("MATCH (e:Event {id:'r17_cy_ret_p'}) RETURN properties(e)").result_set[0][0])["status"] == "live"
+
+                    orig_gq(
+                        "CREATE (co1_p:Event {id:'r17_cy_co1_p', eventId:'r17_cy_co1_p', snapshotCoordinate:'coord:r17:cyco1', sourceRevision:1, status:'live'}), "
+                        "(co1_o:Event {id:'r17_cy_co1_o', eventId:'r17_cy_co1_o', snapshotCoordinate:'coord:r17:cyco1', sourceRevision:2, status:'live', supersedesEventId:'r17_cy_co1_p'})"
+                    )
+                    _cy_co1_box = {"done": False}
+
+                    def _inj_cy_co1(cypher, *a, **kw):
+                        _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                        if not _cy_co1_box["done"] and "WITH n, adopted_cnt, count(pred) AS pred_live_cnt" in cypher and isinstance(_pa, dict) and _pa.get("id") == "r17_cy_co1_o":
+                            _cy_co1_box["done"] = True
+                            orig_gq("MATCH (p:Event {id:'r17_cy_co1_p'}) SET p.eventStatus = 'retracted'")
+                        return orig_gq(cypher, *a, **kw)
+
+                    with mock.patch.object(raw_g, "query", side_effect=_inj_cy_co1), pytest.raises(StaleSourceRevisionError):
+                        sdk._fenced_update_event(
+                            "r17_cy_co1_o", fencing_coordinate="coord:r17:cyco1", fencing_revision=2,
+                            fencing_mode="compensate_orphan", status="retracted",
+                        )
+                    assert _cy_co1_box["done"] is True
+                    assert dict(proj_g.ro_query("MATCH (e:Event {id:'r17_cy_co1_o'}) RETURN properties(e)").result_set[0][0])["status"] == "live"
+
+                    orig_gq("CREATE (co2_o:Event {id:'r17_cy_co2_o', eventId:'r17_cy_co2_o', snapshotCoordinate:'coord:r17:cyco2', sourceRevision:2, status:'live'})")
+                    _cy_co2_box = {"done": False}
+
+                    def _inj_cy_co2(cypher, *a, **kw):
+                        _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                        if not _cy_co2_box["done"] and "OPTIONAL MATCH (adopter:Event)" in cypher and isinstance(_pa, dict) and _pa.get("id") == "r17_cy_co2_o":
+                            _cy_co2_box["done"] = True
+                            orig_gq("MATCH (o:Event {id:'r17_cy_co2_o'}) SET o.eventStatus = 'retracted'")
+                        return orig_gq(cypher, *a, **kw)
+
+                    with mock.patch.object(raw_g, "query", side_effect=_inj_cy_co2), pytest.raises(StaleSourceRevisionError):
+                        sdk._fenced_update_event(
+                            "r17_cy_co2_o", fencing_coordinate="coord:r17:cyco2", fencing_revision=2,
+                            fencing_mode="compensate_orphan", status="retracted", note="bad_co2",
+                        )
+                    assert _cy_co2_box["done"] is True
+                    _cy_co2_after = dict(proj_g.ro_query("MATCH (e:Event {id:'r17_cy_co2_o'}) RETURN properties(e)").result_set[0][0])
+                    assert _cy_co2_after["eventStatus"] == "retracted" and "note" not in _cy_co2_after
+
+                    orig_gq("CREATE (ec_o:Event {id:'r17_cy_other', eventId:'r17_cy_other', snapshotCoordinate:'coord:r17:cyec_o', sourceRevision:1, eventStatus:'retracted'})")
+                    sdk._fenced_create_event("r17 cy new", "measurement", _server_id="r17_cy_new", fencing_coordinate="coord:r17:cyec_o", fencing_revision=2, status="live")
+                    assert proj_g.ro_query("MATCH (e:Event {id:'r17_cy_new'}) RETURN count(e)").result_set[0][0] == 1
+
+                    # 3c) _fenced_create_event (exclusive_create with supersedes_id=)
+                    orig_gq("CREATE (pr:Event {id:'r17_cy_pred', eventId:'r17_cy_pred', snapshotCoordinate:'coord:r17:cyec', sourceRevision:1, status:'live'})")
+                    _cy_ec_box = {"done": False}
+
+                    def _inj_cy_ec(cypher, *a, **kw):
+                        _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                        if not _cy_ec_box["done"] and "WITH same_cnt, count(pred)" in cypher and isinstance(_pa, dict) and _pa.get("eid") == "r17_cy_succ":
+                            _cy_ec_box["done"] = True
+                            orig_gq("MATCH (p:Event {id:'r17_cy_pred'}) SET p.eventStatus = 'retracted'")
+                        return orig_gq(cypher, *a, **kw)
+
+                    with mock.patch.object(raw_g, "query", side_effect=_inj_cy_ec), pytest.raises(StaleSourceRevisionError):
+                        sdk._fenced_create_event("r17 cy succ", "measurement", _server_id="r17_cy_succ", fencing_coordinate="coord:r17:cyec", fencing_revision=2, supersedesEventId="r17_cy_pred", status="live")
+                    assert _cy_ec_box["done"] is True
+                    assert proj_g.ro_query("MATCH (e:Event {id:'r17_cy_succ'}) RETURN count(e)").result_set[0][0] == 0
+
+                    # 3d) _reconcile_pg_event_to_graph live reconcile
+                    orig_gq("CREATE (rc:Event {id:'r17_cy_rc', eventId:'r17_cy_rc', snapshotCoordinate:'coord:r17:cyrc', sourceRevision:1, status:'live'})")
+                    _cy_rc_box = {"done": False}
+
+                    def _inj_cy_rc(cypher, *a, **kw):
+                        _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                        if not _cy_rc_box["done"] and "SET " in cypher and isinstance(_pa, dict) and _pa.get("eid") == "r17_cy_rc":
+                            _cy_rc_box["done"] = True
+                            orig_gq("MATCH (e:Event {id:'r17_cy_rc'}) SET e.eventStatus = 'retracted'")
+                        return orig_gq(cypher, *a, **kw)
+
+                    with mock.patch.object(raw_g, "query", side_effect=_inj_cy_rc):
+                        sdk._reconcile_pg_event_to_graph(
+                            sdk._get_proj(), "r17_cy_rc", 1,
+                            {"id": "r17_cy_rc", "eventId": "r17_cy_rc", "snapshotCoordinate": "coord:r17:cyrc", "sourceRevision": 2, "status": "live", "note": "bad_cy_rc"},
+                            fencing_coordinate="coord:r17:cyrc",
+                        )
+                    assert _cy_rc_box["done"] is True
+                    _cy_rc_after = dict(proj_g.ro_query("MATCH (e:Event {id:'r17_cy_rc'}) RETURN properties(e)").result_set[0][0])
+                    assert _cy_rc_after["eventStatus"] == "retracted" and "note" not in _cy_rc_after
+
+                    # 3e) R16 Code P1 #2: edges.py:3695 (MERGE references) & entities.py:9687 (DELETE r) under concurrent eventStatus='retracted'.
+                    from tortoise import sdk as _sdk_mod_r17
+
+                    orig_gq(
+                        "CREATE (so:Source {id:'r17_src_old', url:'https://example.com/r17_old', sourceKind:'connector'}), "
+                        "(sn:Source {id:'r17_src_new', url:'https://example.com/r17_new', sourceKind:'connector'}), "
+                        "(pe:Event {id:'r17_prov_ev', eventId:'r17_prov_ev', snapshotCoordinate:'coord:r17:prov', sourceRevision:8, status:'live', payloadHash:'hp17'}), "
+                        "(so)-[:references]->(pe)"
+                    )
+                    _prov_fence = {"event_id": "r17_prov_ev", "fencing_revision": 10, "allow_same_id_repair": True}
+                    _prov_m_box = {"done": False}
+
+                    def _inj_prov_merge(cypher, *a, **kw):
+                        _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                        if not _prov_m_box["done"] and "MERGE (s)-[r:references]->(e)" in cypher and isinstance(_pa, dict) and _pa.get("eid") == "r17_prov_ev":
+                            _prov_m_box["done"] = True
+                            orig_gq("MATCH (e:Event {id:'r17_prov_ev'}) SET e.eventStatus = 'retracted'")
+                        return orig_gq(cypher, *a, **kw)
+
+                    _tok_pm = _sdk_mod_r17._analytic_cache_apply_fence.set(_prov_fence)
+                    try:
+                        with mock.patch.object(raw_g, "query", side_effect=_inj_prov_merge):
+                            sdk._get_proj().link_source_to_event("https://example.com/r17_new", "r17_prov_ev")
+                    finally:
+                        _sdk_mod_r17._analytic_cache_apply_fence.reset(_tok_pm)
+                    assert _prov_m_box["done"] is True
+                    assert sorted(
+                        r[0] for r in proj_g.ro_query("MATCH (s:Source)-[:references]->(e:Event {id:'r17_prov_ev'}) RETURN s.id").result_set
+                    ) == ["r17_src_old"]
+
+                    orig_gq("MATCH (e:Event {id:'r17_prov_ev'}) REMOVE e.eventStatus")
+                    _prov_d_box = {"done": False}
+
+                    def _inj_prov_del(cypher, *a, **kw):
+                        _pa = kw.get("params") if "params" in kw else (a[0] if a else {})
+                        if not _prov_d_box["done"] and "DELETE r" in cypher and isinstance(_pa, dict) and _pa.get("eid") == "r17_prov_ev":
+                            _prov_d_box["done"] = True
+                            orig_gq("MATCH (e:Event {id:'r17_prov_ev'}) SET e.eventStatus = 'retracted'")
+                        return orig_gq(cypher, *a, **kw)
+
+                    _tok_pd = _sdk_mod_r17._analytic_cache_apply_fence.set(_prov_fence)
+                    try:
+                        with mock.patch.object(raw_g, "query", side_effect=_inj_prov_del):
+                            sdk._get_proj()._materialize_connector_source(
+                                {"sourceKind": "connector", "sourceUrl": "https://example.com/r17_new"},
+                                "r17_prov_ev",
+                            )
+                    finally:
+                        _sdk_mod_r17._analytic_cache_apply_fence.reset(_tok_pd)
+                    assert _prov_d_box["done"] is True
+                    _prov_refs_after = sorted(
+                        r[0] for r in proj_g.ro_query("MATCH (s:Source)-[:references]->(e:Event {id:'r17_prov_ev'}) RETURN s.id").result_set
+                    )
+                    assert "r17_src_old" in _prov_refs_after
+
+                    # 3f) R17-5a (R16 Test #5 - entities.py live _upsert_event terminal preservation guards)
+                    sdk._get_proj()._upsert_event({"id": "r17_g_ev_keep_es", "eventId": "r17_g_ev_keep_es", "eventKind": "measurement", "snapshotCoordinate": "coord:r17:ges", "sourceRevision": 1, "eventStatus": "retracted"})
+                    sdk._get_proj()._upsert_event({"id": "r17_g_ev_keep_es", "eventId": "r17_g_ev_keep_es", "eventKind": "measurement", "snapshotCoordinate": "coord:r17:ges", "sourceRevision": 2, "eventStatus": "pending", "status": "retracted", "note": "ges_ok"})
+                    _ges_p = dict(proj_g.ro_query("MATCH (e:Event {id:'r17_g_ev_keep_es'}) RETURN properties(e)").result_set[0][0])
+                    assert _ges_p["eventStatus"] == "retracted" and _ges_p["note"] == "ges_ok"
+
+                    sdk._get_proj()._upsert_event({"id": "r17_g_ev_keep_st", "eventId": "r17_g_ev_keep_st", "eventKind": "measurement", "snapshotCoordinate": "coord:r17:gst", "sourceRevision": 1, "status": "retracted"})
+                    sdk._get_proj()._upsert_event({"id": "r17_g_ev_keep_st", "eventId": "r17_g_ev_keep_st", "eventKind": "measurement", "snapshotCoordinate": "coord:r17:gst", "sourceRevision": 2, "status": "live", "eventStatus": "retracted", "note": "gst_ok"})
+                    _gst_p = dict(proj_g.ro_query("MATCH (e:Event {id:'r17_g_ev_keep_st'}) RETURN properties(e)").result_set[0][0])
+                    assert _gst_p["status"] == "retracted" and _gst_p["note"] == "gst_ok"
+
+                    # 3g) R17-7 (R16 Test #6): non-positive revision guard across repair, reconcile, and _upsert_event.
+                    orig_gq("CREATE (np1:Event {id:'r17_np_rep', eventId:'r17_np_rep', snapshotCoordinate:'coord:r17:np1', sourceRevision:8, lastVerifiedSourceRevision:8, status:'live', payloadHash:'hnp1'})")
+                    sdk._fenced_create_event(
+                        "r17 np rep", "measurement", _server_id="r17_np_rep",
+                        fencing_coordinate="coord:r17:np1", fencing_revision=10, allow_same_id_repair=True,
+                        sourceRevision=0, lastVerifiedSourceRevision=10, payloadHash="hnp1",
+                    )
+                    _np1_p = dict(proj_g.ro_query("MATCH (e:Event {id:'r17_np_rep'}) RETURN properties(e)").result_set[0][0])
+                    assert _np1_p["sourceRevision"] == 8 and _np1_p["lastVerifiedSourceRevision"] == 10
+
+                    orig_gq("CREATE (np2:Event {id:'r17_np_rc', eventId:'r17_np_rc', snapshotCoordinate:'coord:r17:np2', sourceRevision:8, lastVerifiedSourceRevision:8, status:'live'})")
+                    sdk._reconcile_pg_event_to_graph(
+                        sdk._get_proj(), "r17_np_rc", 8,
+                        {"id": "r17_np_rc", "eventId": "r17_np_rc", "snapshotCoordinate": "coord:r17:np2", "sourceRevision": 0, "lastVerifiedSourceRevision": 10, "status": "live"},
+                        fencing_coordinate="coord:r17:np2",
+                    )
+                    _np2_p = dict(proj_g.ro_query("MATCH (e:Event {id:'r17_np_rc'}) RETURN properties(e)").result_set[0][0])
+                    assert _np2_p["sourceRevision"] == 8 and _np2_p["lastVerifiedSourceRevision"] == 10
+
+                    sdk._get_proj()._upsert_event({"id": "r17_np_up", "eventId": "r17_np_up", "eventKind": "measurement", "snapshotCoordinate": "coord:r17:np3", "sourceRevision": 8, "lastVerifiedSourceRevision": 8, "status": "live"})
+                    sdk._get_proj()._upsert_event({"id": "r17_np_up", "eventId": "r17_np_up", "eventKind": "measurement", "snapshotCoordinate": "coord:r17:np3", "sourceRevision": 0, "lastVerifiedSourceRevision": 10, "status": "live"})
+                    _np3_p = dict(proj_g.ro_query("MATCH (e:Event {id:'r17_np_up'}) RETURN properties(e)").result_set[0][0])
+                    assert _np3_p["sourceRevision"] == 8 and _np3_p["lastVerifiedSourceRevision"] == 10
+
+                # R17-4, R17-5b, R17-6 (R16 Test #4/#5 + R16 Code P1 #3): Graph rebuild coverage.
+                _r17_reb_recs = [
+                    {"type": "ConceptSchemeUpserted", "id": "cs_r17_ek", "slug": "core:r17_event_kinds", "role": "kind", "governance_mode": "open", "title": "R17 Event Kinds"},
+                    {"type": "ConceptCreated", "id": "r16_kind_orig", "scheme_id": "cs_r17_ek", "slug": "r16-orig", "pref_label": "r16_kind_orig", "origin": "runtime"},
+                    {"type": "ConceptCreated", "id": "r16_kind_stale", "scheme_id": "cs_r17_ek", "slug": "r16-stale", "pref_label": "r16_kind_stale", "origin": "runtime"},
+                    {"type": "EventRecorded", "id": "r17_in_evst_ev", "eventId": "r17_in_evst_ev", "eventKind": "measurement", "snapshotCoordinate": "coord:r17:ie", "sourceRevision": 5, "status": "retracted"},
+                    {"type": "EventRecorded", "id": "r17_in_evst_ev", "eventId": "r17_in_evst_ev", "eventKind": "measurement", "snapshotCoordinate": "coord:r17:ie", "sourceRevision": 9, "eventStatus": "retracted", "note": "in_ev_ok"},
+                    {"type": "EventRecorded", "id": "r17_in_evst_mut", "eventId": "r17_in_evst_mut", "eventKind": "measurement", "snapshotCoordinate": "coord:r17:im", "sourceRevision": 5, "status": "retracted"},
+                    {"type": "EntityMutated", "op": "revise", "label": "Event", "id": "r17_in_evst_mut", "state": {"sourceRevision": 9, "eventStatus": "retracted", "note": "in_mut_ok"}},
+                    {"type": "EventRecorded", "id": "r17_g_mut_keep_es", "eventId": "r17_g_mut_keep_es", "eventKind": "measurement", "snapshotCoordinate": "coord:r17:gmes", "sourceRevision": 1, "eventStatus": "retracted"},
+                    {"type": "EntityMutated", "op": "revise", "label": "Event", "id": "r17_g_mut_keep_es", "state": {"sourceRevision": 2, "eventStatus": "pending", "status": "retracted", "note": "gmes_ok"}},
+                    {"type": "EventRecorded", "id": "r17_g_mut_keep_st", "eventId": "r17_g_mut_keep_st", "eventKind": "measurement", "snapshotCoordinate": "coord:r17:gmst", "sourceRevision": 1, "status": "retracted"},
+                    {"type": "EntityMutated", "op": "revise", "label": "Event", "id": "r17_g_mut_keep_st", "state": {"sourceRevision": 2, "status": "live", "eventStatus": "retracted", "note": "gmst_ok"}},
+                    {"type": "EventRecorded", "id": "r17_obs_kind", "eventId": "r17_obs_kind", "eventKind": "measurement", "snapshotCoordinate": "coord:r17:okind", "sourceRevision": 8, "status": "retracted", "eventStatus": "retracted", "observedAt": "2026-12-20T08:00:00Z", "kindConceptId": "r16_kind_orig"},
+                    {"type": "EntityMutated", "op": "revise", "label": "Event", "id": "r17_obs_kind", "state": {"sourceRevision": 1, "status": "live", "eventStatus": "RETRACTED", "observedAt": "2026-12-20T09:00:00Z", "kindConceptId": "r16_kind_stale"}},
+                ]
+                _r17_log = EventLog(tmp_path / "r17_reb.jsonl")
+                for _rr in _r17_reb_recs:
+                    _r17_log.append(_rr)
+                _reb_r17 = sdk_factory()
+                try:
+                    _reb_r17._get_proj().rebuild(_r17_log, confirm_destructive=True)
+                    _g_ie = dict(_reb_r17._get_proj().g.ro_query("MATCH (e:Event {id:'r17_in_evst_ev'}) RETURN properties(e)").result_set[0][0])
+                    assert _g_ie["sourceRevision"] == 9 and _g_ie["note"] == "in_ev_ok"
+                    _g_im = dict(_reb_r17._get_proj().g.ro_query("MATCH (e:Event {id:'r17_in_evst_mut'}) RETURN properties(e)").result_set[0][0])
+                    assert _g_im["sourceRevision"] == 9 and _g_im["note"] == "in_mut_ok"
+                    _g_gmes = dict(_reb_r17._get_proj().g.ro_query("MATCH (e:Event {id:'r17_g_mut_keep_es'}) RETURN properties(e)").result_set[0][0])
+                    assert _g_gmes["eventStatus"] == "retracted" and _g_gmes["note"] == "gmes_ok"
+                    _g_gmst = dict(_reb_r17._get_proj().g.ro_query("MATCH (e:Event {id:'r17_g_mut_keep_st'}) RETURN properties(e)").result_set[0][0])
+                    assert _g_gmst["status"] == "retracted" and _g_gmst["note"] == "gmst_ok"
+                    _g_ok = dict(_reb_r17._get_proj().g.ro_query("MATCH (e:Event {id:'r17_obs_kind'}) RETURN properties(e)").result_set[0][0])
+                    assert _g_ok["sourceRevision"] == 8 and _g_ok["observedAt"] == "2026-12-20T09:00:00Z"
+                    assert _g_ok["status"] == "retracted" and _g_ok["eventStatus"] == "retracted"
+                    assert _g_ok["kindConceptId"] == "r16_kind_orig"
+                    assert sorted(
+                        r[0] for r in _reb_r17._get_proj().g.ro_query("MATCH (e:Event {id:'r17_obs_kind'})-[:HAS_KIND]->(c:Concept) RETURN c.id").result_set
+                    ) == ["r16_kind_orig"]
+                finally:
+                    _reb_r17.close()
     finally:
         sdk._pg_record_scope = orig_pg_scope  # type: ignore[method-assign]
         sdk._scoped_pg_record = orig_scoped_pg  # type: ignore[method-assign]

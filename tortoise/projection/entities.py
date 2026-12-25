@@ -9678,13 +9678,15 @@ class _EntityHandlers:
             and _mcs_fence.get("allow_same_id_repair")
             and _mcs_fence.get("event_id") in ("", eid)
         ):
-            from tortoise.connectors.analytic_base import _cypher_effective_event_source_revision
-            from tortoise.live import _terminal_excluded
+            from tortoise.connectors.analytic_base import (
+                _cypher_effective_event_source_revision,
+                _cypher_event_not_terminal,
+            )
 
             _mcs_params["__frev"] = int(_mcs_fence.get("fencing_revision") or 0)
             _mcs_guard_sql = (
                 f"AND {_cypher_effective_event_source_revision('e')} <= $__frev "
-                f"AND {_terminal_excluded('e.status')} "
+                f"AND {_cypher_event_not_terminal('e')} "
                 "AND coalesce(e.supersededBy, '') = '' "
             )
         self.g.query(

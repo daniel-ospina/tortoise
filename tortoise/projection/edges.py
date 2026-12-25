@@ -3685,14 +3685,16 @@ class _EdgeHandlers:
             and _repair_fence.get("event_id") in ("", event_id)
         )
         if _is_guarded_repair:
-            from tortoise.connectors.analytic_base import _cypher_effective_event_source_revision
-            from tortoise.live import _terminal_excluded
+            from tortoise.connectors.analytic_base import (
+                _cypher_effective_event_source_revision,
+                _cypher_event_not_terminal,
+            )
 
             _rf_rev = int(_repair_fence.get("fencing_revision") or 0)
             self.g.query(
                 "MATCH (s:Source {url: $url}), (e:Event {eventId: $eid}) "
                 f"WHERE {_cypher_effective_event_source_revision('e')} <= $__frev "
-                f"AND {_terminal_excluded('e.status')} "
+                f"AND {_cypher_event_not_terminal('e')} "
                 "AND coalesce(e.supersededBy, '') = '' "
                 "MERGE (s)-[r:references]->(e) " + _DERIVATION_ANCHOR_SET,
                 params={"url": source_key, "eid": event_id, "__frev": _rf_rev},

@@ -1630,7 +1630,7 @@ def _find_live_event_by_origin_key(sdk: Any, origin_key: str) -> str | None:
     """The newest LIVE ``:Event`` carrying ``originKey == origin_key``, or ``None``."""
     rows = sdk._get_proj().g.ro_query(
         "MATCH (e:Event) WHERE e.originKey = $value "
-        f"AND {_terminal_excluded('e.status')} "
+        f"AND {_cypher_event_not_terminal('e')} "
         "AND (e.supersededBy IS NULL OR e.supersededBy = '') "
         "RETURN e.id ORDER BY id(e) DESC LIMIT 1",
         params={"value": origin_key},
@@ -2301,7 +2301,7 @@ class AnalyticFeedConnector:
     ) -> dict | None:
         rows = self.sdk._get_proj().g.ro_query(
             "MATCH (e:Event) WHERE e.snapshotCoordinate = $coord "
-            f"AND {_terminal_excluded('e.status')} "
+            f"AND {_cypher_event_not_terminal('e')} "
             "AND (e.supersededBy IS NULL OR e.supersededBy = '') "
             "RETURN properties(e) ORDER BY id(e) DESC LIMIT 10",
             params={"coord": coordinate},
@@ -2498,11 +2498,20 @@ class AnalyticFeedConnector:
     @staticmethod
     def _is_event_live(props: Mapping[str, Any]) -> bool:
         st = props.get("status")
-        ended = is_terminal_status(
-            st if isinstance(st, str) else "",
-            bool(props.get("outdated")),
-            is_closed=props.get("isClosed"),
-            stage_slot=props.get("pipelineSlot"),
+        est = props.get("eventStatus")
+        ended = bool(
+            is_terminal_status(
+                st if isinstance(st, str) else "",
+                bool(props.get("outdated")),
+                is_closed=props.get("isClosed"),
+                stage_slot=props.get("pipelineSlot"),
+            )
+            or is_terminal_status(
+                est if isinstance(est, str) else "",
+                False,
+                is_closed=props.get("isClosed"),
+                stage_slot=props.get("pipelineSlot"),
+            )
         )
         return not (ended or bool(props.get("supersededBy")))
 
