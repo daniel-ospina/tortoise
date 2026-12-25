@@ -4953,11 +4953,17 @@ def _expand_grok_handler_env(
     runtime_env = {**effective_env, **_GROK_RUNTIME_RESERVED_ENV}
     # A shell with IFS unset still splits on the default " \t\n".
     runtime_env.setdefault("IFS", " \t\n")
+    # PWD/OLDPWD come from the hook's own process: model them set-but-unknown
+    # so ``${PWD:-default}`` does not substitute a misleading fallback.
+    for _cwd_key in _GROK_CWD_DYNAMIC_ENV:
+        runtime_env.setdefault(_cwd_key, "__GROK_RUNTIME_SET__")
 
     def _expand_pair(env_map: dict[str, str]) -> tuple[str, list[str]]:
         ld = _expand_grok_env_pass(command, env_map)
         rt_map = {**env_map, **_GROK_RUNTIME_RESERVED_ENV}
         rt_map.setdefault("IFS", " \t\n")
+        for _cwd_key in _GROK_CWD_DYNAMIC_ENV:
+            rt_map.setdefault(_cwd_key, "__GROK_RUNTIME_SET__")
         if "$" not in ld or len(ld) > 65536:
             return ld, []
         rt_cands: list[str] = []
@@ -6166,6 +6172,19 @@ def _nested_shell_commands(text: str) -> list[str]:
     return commands
 
 
+def _ansic_span_re() -> re.Pattern[str]:
+    return re.compile(r"\$'(?:[^'\\]|\\.)*'")
+
+
+def _decode_ansi_c_all(text: str) -> str:
+    """Decode every ANSI-C ``$'...'`` span, ignoring enclosing quotes.
+
+    Used when a shell command is fed to a shell on stdin (``… | bash``): the
+    outer shell passes the quoted span literally and the inner shell decodes it.
+    """
+    return _ansic_span_re().sub(lambda m: _decode_ansi_c(m.group(0)), text)
+
+
 def _decode_ansi_c(text: str) -> str:
     """Best-effort decode of unquoted shell ``$'...'`` ANSI-C quoted segments."""
     out: list[str] = []
@@ -6466,12 +6485,9 @@ def _has_dynamic_shell_script_ref(
     ansic_cand_set = set(ansic_cands)
     # ANSI-C quoting can encode the whole script path; decode only actual
     # top-level / nested `sh -c` commands instead of dequoted data strings.
-    for text in ansic_cands:
-        if not _has_ansic_quoting(text):
-            continue
-        decoded = _decode_ansi_c(text)
+    def _ansic_has_script_evidence(decoded: str) -> bool:
         decoded_cmp = decoded.casefold() if fs_case_insensitive else decoded
-        if (
+        return (
             needle in decoded_cmp
             or _token_mentions_hooks_dir(decoded)
             or any(
@@ -6480,8 +6496,61 @@ def _has_dynamic_shell_script_ref(
                 )
                 for f in _shell_split_fragments(decoded)
             )
-        ):
+        )
+
+    for text in ansic_cands:
+        if not _has_ansic_quoting(text):
+            continue
+        if _ansic_has_script_evidence(_decode_ansi_c(text)):
             return True
+    # A shell token anywhere in the command parses stdin: `echo "$'…'" | bash`
+    # hands the quoted span to the inner shell, which decodes it.
+    for text in ansic_cands:
+        if not any(
+            os.path.basename(tok) in _SHELL_BIN_NAMES
+            for tok in _shell_split_fragments(text)
+        ):
+            continue
+        decoded_all = _decode_ansi_c_all(text)
+        if decoded_all != text and _ansic_has_script_evidence(decoded_all):
+            return True
+    # An unknown-root path (``$CLAUDE_PROJECT_DIR/.cursor/hooks/<script>`` or
+    # ``${PWD:-…}/.cursor/hooks/<script>``) can resolve to our hooks dir when
+    # the unknown root is $HOME; only the exact home-relative hooks layout
+    # counts (`$CLAUDE_PROJECT_DIR/hooks/<script>`` stays foreign).
+    _sent_roots: list[str] = []
+    for _home in effective_homes:
+        if not _home:
+            continue
+        _home_norm = _normalize_dot_segments(_home).rstrip("/")
+        for _tp in target_parents:
+            _tp_norm = _normalize_dot_segments(_tp)
+            if _tp_norm.startswith(_home_norm + "/"):
+                _rel = _tp_norm[len(_home_norm) + 1:]
+                if _rel and _rel not in _sent_roots:
+                    _sent_roots.append(_rel)
+    if _sent_roots:
+        for cmd in expanded_cmds:
+            for frag in (cmd, *_shell_split_fragments(cmd)):
+                if "/" not in frag:
+                    continue
+                _parent = frag.rsplit("/", 1)[0]
+                _parent_norm = _normalize_dot_segments(_parent)
+                if not _parent_norm.startswith("__GROK_RUNTIME_SET__"):
+                    continue
+                _tail = _parent_norm[len("__GROK_RUNTIME_SET__"):].lstrip("/")
+                if not _tail:
+                    continue
+                if not any(
+                    _tail == _rel or _tail.endswith("/" + _rel)
+                    for _rel in _sent_roots
+                ):
+                    continue
+                if _fragment_leaf_can_match_spec(
+                    frag, spec.name,
+                    fs_case_insensitive=fs_case_insensitive,
+                ):
+                    return True
     if not mentions_hooks_dir and not mentions_script_leaf and needle not in hay:
         has_wrapper = any(_SHELL_EXEC_WRAPPER_RE.search(t) for t in trigger_texts)
         has_cd_eval = any(_SHELL_CD_EVAL_RE.search(t) for t in trigger_texts)
