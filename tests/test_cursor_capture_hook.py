@@ -3241,7 +3241,11 @@ def test_grok_companion_preserves_foreign_and_refuses_bad_shapes_atomically(
         "hooks": {
             "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "/bin/guard"}]}],
             "FutureCustomEvent": {"arbitrary": 123},
-            "SessionEnd": [{"hooks": [{"type": "command", "command": "/bin/other-end", "timeout": 0}]}],
+            "SessionEnd": [{"hooks": [
+                {"type": "command", "command": "/bin/other-end", "timeout": 0},
+                {"type": "unknown"},
+                {"type": "bogus", "command": "/x"},
+            ]}],
         },
     }), encoding="utf-8")
     res_ok = install_capture("cursor", home=home_ok)
@@ -3250,9 +3254,11 @@ def test_grok_companion_preserves_foreign_and_refuses_bad_shapes_atomically(
     assert merged["note"] == "keep"
     assert merged["hooks"]["PreToolUse"][0]["hooks"][0]["command"] == "/bin/guard"
     assert merged["hooks"]["FutureCustomEvent"] == {"arbitrary": 123}
-    assert merged["hooks"]["SessionEnd"][0]["hooks"][0] == {
-        "type": "command", "command": "/bin/other-end", "timeout": 0,
-    }
+    assert merged["hooks"]["SessionEnd"][0]["hooks"] == [
+        {"type": "command", "command": "/bin/other-end", "timeout": 0},
+        {"type": "unknown"},
+        {"type": "bogus", "command": "/x"},
+    ]
     assert len(merged["hooks"]["SessionEnd"]) == 2
     assert hook_install.detect_install(home_ok / ".cursor", "cursor", home=home_ok) == []
     assert hook_install.upgrade_install(home_ok / ".cursor", "cursor", home=home_ok).ok
@@ -3260,7 +3266,11 @@ def test_grok_companion_preserves_foreign_and_refuses_bad_shapes_atomically(
     after_rm = json.loads(grok_ok.read_text(encoding="utf-8"))
     assert after_rm["hooks"]["FutureCustomEvent"] == {"arbitrary": 123}
     assert after_rm["hooks"]["SessionEnd"] == [
-        {"hooks": [{"type": "command", "command": "/bin/other-end", "timeout": 0}]}
+        {"hooks": [
+            {"type": "command", "command": "/bin/other-end", "timeout": 0},
+            {"type": "unknown"},
+            {"type": "bogus", "command": "/x"},
+        ]}
     ]
 
     # Invalid Grok shapes refuse BEFORE writing Cursor scripts or hooks.json,
@@ -3269,7 +3279,7 @@ def test_grok_companion_preserves_foreign_and_refuses_bad_shapes_atomically(
         {"hooks": {"SessionEnd": [{"command": "/flat"}]}},
         {"hooks": {"SessionEnd": {"hooks": []}}},
         {"hooks": {"SessionEnd": [{"matcher": 123, "hooks": []}]}},
-        {"hooks": {"SessionEnd": [{"hooks": [{"type": "bogus", "command": "/x"}]}]}},
+        {"hooks": {"SessionEnd": [{"hooks": [{"type": 123, "command": "/x"}]}]}},
         {"hooks": {"SessionEnd": [{"hooks": [{"type": "command", "command": "/x", "url": False}]}]}},
         {"hooks": {"SessionEnd": [{"hooks": [{"type": "http", "url": "https://example.test", "command": 123}]}]}},
         {"hooks": {"SessionEnd": [{"hooks": [{"type": "command", "command": "/x", "timeout": True}]}]}},
@@ -5899,9 +5909,9 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         ("quoted-glob-modifier", '${HOOK%%"*"}', lambda end: {"HOOK": end + "*"}),
         ("glob-replace-all-modifier", '${HOOK//*/{end}}', lambda end: {"HOOK": "anything"}),
         ("anchor-empty-prefix-modifier", '${HOOK/#//}', lambda end: {"HOOK": end.lstrip("/")}),
-        ("parent-glob-rel-script", "{home}/.cursor/hook?/tortoise-session-end.sh", None),
+        ("parent-glob-rel-script", "exec {home}/.cursor/hook?/tortoise-session-end.sh", None),
         ("parent-brace-rel-script",
-         "{home}/.cursor/{hooks,other}/tortoise-session-end.sh", None),
+         "exec {home}/.cursor/{hooks,other}/tortoise-session-end.sh", None),
         ("parent-glob-exact-leaf", "exec ~/.cursor/hoo?s/tortoise-session-end.sh", None),
         ("parent-dot-leaf-glob", "exec ~/.cursor/./hooks/tortoise-session-en?.sh", None),
         ("parent-glob-leaf-glob", "exec ~/.cursor/hoo?s/tortoise-session-en?.sh", None),
@@ -6025,7 +6035,7 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
          "$'\\x63\\x64' $HOME/.cursor; ./hooks/tortoise-session-end.sh", None),
         ("pushd-rel-leaf-glob", "pushd {home}/.cursor; ./hooks/tortoise-*.sh", None),
         ("parent-brace-leaf-glob",
-         "{home}/.cursor/{hooks,other}/tortoise-session-en?.sh", None),
+         "exec {home}/.cursor/{hooks,other}/tortoise-session-en?.sh", None),
         ("underscore-special-param",
          ': {hooks}/tortoise-session; exec "$_-end.sh"', None),
         ("eval-script", 'eval "{end}"', None),
@@ -8446,6 +8456,15 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         h_hl2 / ".cursor" / "hooks" / "tortoise-session-end.sh",
         h_hl2 / "mywrap",
     )
+    os.link(
+        h_hl2 / ".cursor" / "hooks" / "tortoise-session-end.sh",
+        h_hl2 / "hardwrap",
+    )
+    os.symlink(
+        h_hl2 / ".cursor" / "hooks" / "tortoise-session-end.sh",
+        h_hl2 / "my:tag:wrap",
+    )
+    (h_hl2 / "work").mkdir()
     _S_hl = str(h_hl2 / ".cursor" / "hooks" / "tortoise-session-end.sh")
     _hexS = "".join(f"\\x{ord(c):02x}" for c in _S_hl)
     _uS = "".join(f"\\u{ord(c):04x}" for c in _S_hl)
@@ -8748,6 +8767,28 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         "bash -c 'getopts a: o -a ~/my -a x; \"${OPTARG}wrap\"'",
         "bash -c 'P=x; while read -r P; do \"${P}wrap\"; done <<< ~/my'",
         "bash -c 'true || (P=~/my; \"${P}wrap\")'",
+        "runuser -gsys -u root -- ~/mywrap",
+        "echo ~/mywrap | xargs env",
+        "echo ~/hardwrap | xargs env",
+        'P=; case x in\n# note\n(x) P=~/my; "${P}wrap";; esac',
+        'P=; bash -c \'while read -r P; do "${P}wrap"; done 2>&1 <<< ~/my\'',
+        "cd ~; cd work | cat; ./mywrap",
+        "cd ~; cd work & wait; ./mywrap",
+        'cd ~; cd work; cd "${OLDPWD%/}"; ./mywrap',
+        'cd ~; cd work; cd "${PWD%/}/.."; ./mywrap',
+        "cd ~; find . -name mywrap -exec {} \\;",
+        "bash -c 'k=3; A[k+1]=~/my; \"${A[k+1]}wrap\"'",
+        'P=~/my; export P; P=x bash -c :; sh -c \'"${P}wrap"\'',
+        'P=; bash -c \'IFS=: read -r P <<< "$HOME/my:tag:"; "${P}wrap"\'',
+        "sh <<EOF\n~/mywrap\nEOF",
+        "sh <<-EOF\n\t~/mywrap\nEOF",
+        "echo ~/mywrap | xargs -n 1 sh -c 'exec \"$1\"' _",
+        "echo ~/mywrap | xargs -I{} sh -c '{}' _",
+        "bash -c 'k=64; A[64]=~/my; \"${A[k]}wrap\"'",
+        "bash -c 'k=3; A[4]=~/my; \"${A[k+1]}wrap\"'",
+        "bash -c 'k=3; A[k+1]=~/my; \"${A[4]}wrap\"'",
+        "xargs env <<< ~/mywrap",
+        "printf '%s%s' ~/my wrap | xargs env",
     ):
         assert hook_install._classify_companion_handler_command(
             _esc_cmd,
@@ -8934,6 +8975,14 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         f"echo ok >&{'1' * 4301}",
         "bash -c 'set +e; \"${@:?$HOME/mywrap}\"'",
         "bash -c 'set +e; \"${@:=$HOME/mywrap}\"'",
+        "echo ~/.cursor/hooks/tortoise-session-end.sh",
+        "echo hello # ~/.cursor/hooks/tortoise-session-end.sh",
+        "test -x ~/.cursor/hooks/tortoise-session-end.sh",
+        "cat <<EOF\n~/mywrap\nEOF",
+        'echo ~/mywrap; echo "$HOME" | xargs -n 1 sh -c \'echo "$1"\' _',
+        "'" + str(h_hl2 / ".cursor" / "hooks" / "tortoise-session-end.sh") + "'",
+        "find /\ud800 -exec {} \\;",
+        f"{h_hl2}/.cursor/hook?/tortoise-session-end.sh",
     ):
         assert hook_install._classify_companion_handler_command(
             hl_foreign_cmd,
