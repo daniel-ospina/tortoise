@@ -1545,3 +1545,118 @@ def test_list_graphs_filters_under_project_narrowing(monkeypatch):
     req = _FakeRequest({HEADER_READ_GRAPHS: G_A["graph_id"]})
     out = asyncio.run(ha.list_graphs(ORG, req, user={"user_id": "u"}))
     assert [g["graph_id"] for g in out] == [G_A["graph_id"]]
+
+
+def test_key_driven_graph_provision_refuses_project_narrowing():
+    from tortoise import hosted_api as ha
+    from tortoise.key_permissions import intersect_project_narrowing
+
+    base = normalize_credential_policy({
+        "key_id": "k", "legacy_full_access": False,
+        "scopes": ["graphs:create"], "graph_id": None,
+        "read_scope_mode": "legacy", "read_graph_ids": [],
+    })
+    narrowed = intersect_project_narrowing(
+        base, write_graph=None, write_graph_present=True)
+    key_ctx = {"org_id": ORG, "key_id": "k", "legacy_full_access": False,
+               "scopes": ["graphs:create"], "graph_id": None,
+               "read_scope_mode": "legacy", "read_graph_ids": [],
+               "_effective_policy": narrowed}
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(ha.create_org_graph(ORG, {"name": "new-graph"}, key_ctx))
+    assert excinfo.value.status_code == 403
+    assert excinfo.value.detail["error_code"] == "PROJECT_NARROWED_MINT_REFUSED"
+
+
+def test_graph_packs_read_bound_key_drifted_namespace_still_refused(monkeypatch):
+    from tortoise import hosted_api as ha
+
+    async def _org_node(_org_id):
+        return {"org_id": ORG, "status": "active"}
+
+    async def _drifted(_org_id, _gid):
+        return ("org_drifted_ns", G_A["graph_id"])
+
+    monkeypatch.setattr(ha, "_org_node", _org_node)
+    monkeypatch.setattr(ha, "_ensure_not_suspended", lambda _o: None)
+    monkeypatch.setattr(ha, "_resolve_graph_data_target", _drifted)
+    monkeypatch.setattr(ha, "_graph_packs_view_for", lambda ns: (
+        {"revision": 0, "configured": False, "namespaces": None}, []))
+    bound = {
+        "org_id": ORG, "key_id": "k", "legacy_full_access": False,
+        "scopes": ["graphs:read"], "graph_id": G_A["graph_id"],
+        "graph_namespace": G_A["namespace"],
+        "read_scope_mode": "selected", "read_graph_ids": [G_A["graph_id"]],
+    }
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(ha._graph_packs_read(G_A["graph_id"], ORG, bound))
+    assert excinfo.value.status_code == 403
+    assert excinfo.value.detail["error_code"] == "GRAPH_SCOPED_KEY_CROSS_GRAPH"
+
+
+def test_remaining_session_graph_routes_respect_project_narrowing(monkeypatch):
+    import tortoise.supabase_control as sc
+    from tortoise import hosted_api as ha
+
+    async def _noop(*_a, **_k):
+        return None
+
+    async def _owner(*_a, **_k):
+        return None
+
+    async def _org(_org_id):
+        return {"id": ORG, "org_id": ORG, "name": "team"}
+
+    class _Sdk:
+        def _trash_graphs(self, _org_id):
+            return [{"graph_id": G_A["graph_id"], "name": "Alpha",
+                     "deleted_at": "2026-01-01T00:00:00Z"},
+                    {"graph_id": G_B["graph_id"], "name": "Beta",
+                     "deleted_at": "2026-01-01T00:00:00Z"}]
+
+    async def _row_probe(_org_id, gid):
+        return {"graph_id": gid, "name": "Beta", "kind": "custom",
+                "status": "deleted", "namespace": G_B["namespace"]}
+
+    async def _ns(_org_id, _gid):
+        return G_B["namespace"]
+
+    async def _target(_org_id, _gid):
+        return (G_B["namespace"], G_B["graph_id"])
+
+    monkeypatch.setattr(ha, "_require_owner_admin_session", _owner)
+    monkeypatch.setattr(ha, "_require_owner", _owner)
+    monkeypatch.setattr(ha, "_org_node", _org)
+    monkeypatch.setattr(ha, "_ensure_not_suspended", lambda _o: None)
+    monkeypatch.setattr(ha, "_graph_row_probe", _row_probe)
+    monkeypatch.setattr(ha, "_resolve_graph_data_namespace", _ns)
+    monkeypatch.setattr(ha, "_resolve_graph_data_target", _target)
+    monkeypatch.setattr(sc, "is_supabase_enabled", lambda: False)
+    monkeypatch.setattr(ha, "_make_sdk", lambda namespace=None: _Sdk())
+    req = _FakeRequest({HEADER_READ_GRAPHS: G_A["graph_id"]})
+
+    # GET /v1/graphs/trash filters by the narrowed read grant.
+    rows = asyncio.run(ha.list_trash(ORG, req, user={"user_id": "u"}))
+    assert [r["graph_id"] for r in rows] == [G_A["graph_id"]]
+    # GET /v1/graphs/trash/{id}/points refuses the unreadable graph.
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(ha.trash_graph_points(
+            G_B["graph_id"], ORG, req, user={"user_id": "u"}))
+    assert excinfo.value.status_code == 403
+    # POST /v1/graphs/trash/{id}/restore refuses under narrowing.
+    with pytest.raises(HTTPException) as excinfo2:
+        asyncio.run(ha.restore_trash_graph(
+            req, G_B["graph_id"], ORG, user={"user_id": "u"}))
+    assert excinfo2.value.status_code == 403
+    # GET /v1/graphs/{id}/export refuses the unreadable graph.
+    with pytest.raises(HTTPException) as excinfo3:
+        asyncio.run(ha.export_graph(
+            G_B["graph_id"], req, ORG, user={"user_id": "u"}))
+    assert excinfo3.value.status_code == 403
+    # Org export/import refuse under narrowing headers too.
+    with pytest.raises(HTTPException) as excinfo4:
+        asyncio.run(ha.export_org(ORG, req, user={"user_id": "u"}))
+    assert excinfo4.value.status_code == 403
+    with pytest.raises(HTTPException) as excinfo5:
+        asyncio.run(ha.import_org(ORG, req, user={"user_id": "u"}))
+    assert excinfo5.value.status_code == 403

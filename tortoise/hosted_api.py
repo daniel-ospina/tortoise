@@ -16588,7 +16588,7 @@ async def _session_project_narrowing_org(
     return await _apply_project_narrowing_to_org(ctx, request)
 
 
-async def _refuse_project_narrowed_session_mint(
+async def _refuse_project_narrowed_session_route(
         org_id: str, user_id: str | None, request: Request,
         what: str) -> None:
     """Refuse an owner-class/full-access session mint under narrowing headers."""
@@ -41639,6 +41639,13 @@ async def create_org_graph(org_id: str, body: dict,
             f"with a key carrying {_PROVISION_SCOPE} (an owner or admin can "
             "mint one from the dashboard), or use the account's original "
             "full-access key.")
+    if "_effective_policy" in key_ctx:
+        # #17317: a project-narrowed request may not create graphs (parity
+        # with the session route `create_graph`).
+        raise _provision_refusal(
+            "PROJECT_NARROWED_MINT_REFUSED",
+            "Graph creation is not permitted while this request is "
+            "project-narrowed.")
     org = await _org_node(org_id)
     if org is None:
         raise HTTPException(status_code=404, detail="Unknown organization")
@@ -41726,7 +41733,7 @@ async def create_graph(body: dict, request: Request,
     org = await _org_node(org_id)
     if org is None:
         raise HTTPException(status_code=404, detail="Unknown organization")
-    await _refuse_project_narrowed_session_mint(
+    await _refuse_project_narrowed_session_route(
         org_id, user.get("user_id"), request, "Graph creation")
     await _provision_preflight(org)
     async with _provision_lock(org_id):
@@ -42539,7 +42546,9 @@ async def _graph_packs_read(graph_id: str, org_id: str, key_ctx: dict) -> dict:
             getattr(policy, "read_mode", "none") == "all"
             or can_read_graph(policy, real_graph_id)
         )
-        if not bound or (bound != namespace and not _policy_reads_target):
+        _secondary = real_graph_id != key_ctx.get("graph_id")
+        if not bound or (bound != namespace
+                         and not (_secondary and _policy_reads_target)):
             raise HTTPException(
                 status_code=403,
                 detail={"error_code": "GRAPH_SCOPED_KEY_CROSS_GRAPH",
@@ -44250,7 +44259,7 @@ async def _trash_name_conflict(org_id: str, name: str,
 
 
 @app.get("/v1/graphs/trash")
-async def list_trash(org_id: str,
+async def list_trash(org_id: str, request: Request,
                      user: dict = Depends(get_current_user)):  # noqa: B008
     """#2304 — org trash (tombstoned custom graphs not yet purged).
     Owner/admin session only. Rows: [{graph_id, name, kind, deleted_at}]
@@ -44276,6 +44285,16 @@ async def list_trash(org_id: str,
         trash = await asyncio.to_thread(sb_trash, cp, org_id)
     else:
         trash = await asyncio.to_thread(sdk._trash_graphs, org_id)
+    _narrowed = await _session_project_narrowing_org(
+        org_id, user.get("user_id"), request)
+    if _narrowed.get("_project_narrowed"):
+        _narrow_policy = _effective_policy_for_org(_narrowed)
+        if getattr(_narrow_policy, "read_mode", "none") != "all":
+            from tortoise.key_permissions import can_read_graph
+            trash = [t for t in trash
+                     if can_read_graph(
+                         _narrow_policy,
+                         _mcp_auth._row_real_id(t) or t.get("graph_id"))]
     return [{"graph_id": t["graph_id"], "name": t["name"],
              "kind": "custom", "deleted_at": t.get("deleted_at")}
             for t in trash]
@@ -44300,6 +44319,8 @@ async def restore_trash_graph(request: Request, graph_id: str, org_id: str,
     if org is None:
         raise HTTPException(status_code=404, detail="Unknown organization")
     _ensure_not_suspended(org)
+    await _refuse_project_narrowed_session_route(
+        org_id, user.get("user_id"), request, "Graph restore")
     # The probe+flip run under the per-org sweep lock: the purge sweep
     # holds the SAME lock while it erases an org's tombstones, so a restore
     # and a purge of the same graph can never interleave (VGATE race fix —
@@ -44453,7 +44474,7 @@ async def _async_audit_trash_restore(request: Request, user: dict,
 
 
 @app.get("/v1/graphs/trash/{graph_id}/points")
-async def trash_graph_points(graph_id: str, org_id: str,
+async def trash_graph_points(graph_id: str, org_id: str, request: Request,
                              user: dict = Depends(get_current_user)):  # noqa: B008
     """#2304 — READ-ONLY rescue surface for a tombstoned graph (owner/admin
     session only): what data does the trash hold, and when was it last
@@ -44474,6 +44495,21 @@ async def trash_graph_points(graph_id: str, org_id: str,
                             detail="Graph is not in the trash")
     if row.get("purged_at"):
         raise HTTPException(status_code=410, detail="Graph was purged")
+    _narrowed = await _session_project_narrowing_org(
+        org_id, user.get("user_id"), request)
+    if _narrowed.get("_project_narrowed"):
+        _narrow_policy = _effective_policy_for_org(_narrowed)
+        if getattr(_narrow_policy, "read_mode", "none") != "all":
+            from tortoise.key_permissions import can_read_graph
+            if not can_read_graph(
+                    _narrow_policy,
+                    _mcp_auth._row_real_id(row) or graph_id):
+                raise HTTPException(
+                    status_code=403,
+                    detail={"error_code": "GRAPH_SCOPE_DENIED",
+                            "message": ("This request's project narrowing "
+                                        "does not grant read access to this "
+                                        "graph.")})
     import json as _json
 
     storage = _backup_storage()
@@ -47739,6 +47775,8 @@ async def export_org(
         raise HTTPException(status_code=404, detail="Organization not found")
     if deleted_at:
         raise HTTPException(status_code=410, detail="Team is scheduled for deletion")
+    await _refuse_project_narrowed_session_route(
+        org_id, user.get("user_id"), request, "Organization export")
 
     # ⛔ THE LOCATOR RESOLUTION IS OUTSIDE THE `try` (#15138 round 18, P2). `_org_graph_name`
     # answers 409 for a row defect, and `except Exception` below catches `HTTPException` too — so
@@ -47930,6 +47968,20 @@ async def export_graph(
     namespace = await _resolve_graph_data_namespace(org_id, graph_id)
     if namespace is None:
         raise HTTPException(status_code=404, detail="Unknown graph")
+    _narrowed = await _session_project_narrowing_org(
+        org_id, user.get("user_id"), request)
+    if _narrowed.get("_project_narrowed"):
+        _narrow_policy = _effective_policy_for_org(_narrowed)
+        if getattr(_narrow_policy, "read_mode", "none") != "all":
+            from tortoise.key_permissions import can_read_graph
+            _ns, _real = await _resolve_graph_data_target(org_id, graph_id)
+            if not can_read_graph(_narrow_policy, _real or graph_id):
+                raise HTTPException(
+                    status_code=403,
+                    detail={"error_code": "GRAPH_SCOPE_DENIED",
+                            "message": ("This request's project narrowing "
+                                        "does not grant read access to this "
+                                        "graph.")})
 
     if format in ("jsonld", "turtle"):
         # ⛔ THE RESOLUTION IS INSIDE THE `try` THAT CLASSIFIES FAILURES (review P3).
@@ -49029,6 +49081,8 @@ async def import_org(org_id: str, request: Request,
         raise HTTPException(status_code=404, detail="Organization not found")
     if deleted_at:
         raise HTTPException(status_code=410, detail="Team is scheduled for deletion")
+    await _refuse_project_narrowed_session_route(
+        org_id, user.get("user_id"), request, "Organization import")
 
     body = await _read_import_body(request)
     artifact, artifact_key = _import_artifact_key(request, body)
@@ -52759,7 +52813,7 @@ async def session_key(body: dict, request: Request, user: dict = Depends(get_cur
     ).result_set
     if not membership:
         raise HTTPException(status_code=403, detail="No membership in team")
-    await _refuse_project_narrowed_session_mint(
+    await _refuse_project_narrowed_session_route(
         tid, user_id, request, "Session key mint")
 
     org_row = reg.query(
@@ -53139,7 +53193,7 @@ async def _session_key_supabase(body: dict, request: Request, user: dict,
         op="membership_for_user_org")
     if not _is_member:
         raise HTTPException(status_code=403, detail="No membership in team")
-    await _refuse_project_narrowed_session_mint(
+    await _refuse_project_narrowed_session_route(
         tid, user_id, request, "Session key mint")
 
     org_row = await _cp_offload(
