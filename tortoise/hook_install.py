@@ -5080,8 +5080,10 @@ def _normalize_dot_segments(path_str: str) -> str:
     return joined
 
 
-def _expand_shell_braces(text: str, *, limit: int = 32) -> list[str] | None:
+def _expand_shell_braces(text: str, *, limit: int = 32, level: int = 0) -> list[str] | None:
     """Expand shell ``{a,b}`` brace lists up to ``limit``; ``None`` if ambiguous."""
+    if level > 16:
+        return None
     if "{" not in text and "}" not in text:
         return [text]
     out: list[str] = [""]
@@ -5139,7 +5141,9 @@ def _expand_shell_braces(text: str, *, limit: int = 32) -> list[str] | None:
             alts: list[str] = []
             start = i + 1
             for c_pos in (*commas, j):
-                sub = _expand_shell_braces(text[start:c_pos], limit=limit)
+                sub = _expand_shell_braces(
+                    text[start:c_pos], limit=limit, level=level + 1,
+                )
                 if sub is None:
                     return None
                 alts.extend(sub)

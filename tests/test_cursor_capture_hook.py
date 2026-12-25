@@ -6104,6 +6104,19 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         r_ws,
         source_dir=h_ws / ".grok" / "hooks",
     ) == "ambiguous"
+    h_deep = tmp_path / "deep-brace"
+    (h_deep / ".grok" / "hooks").mkdir(parents=True)
+    deep_cmd = "{a," * 1000 + "x" + "}" * 1000
+    (h_deep / ".grok" / "hooks" / "tortoise.json").write_text(json.dumps({
+        "hooks": {"Stop": [{"hooks": [{
+            "type": "command", "command": deep_cmd,
+        }]}]},
+    }), encoding="utf-8")
+    deep_findings = hook_install.detect_install(
+        h_deep / ".cursor", "cursor", home=h_deep)
+    assert isinstance(deep_findings, list)
+    assert hook_install.upgrade_install(
+        h_deep / ".cursor", "cursor", home=h_deep).harness == "cursor"
 
     # Direct bare command without shell metachars resolves relative to
     # source_dir (upstream runner_command.rs:141-196), never PATH.
