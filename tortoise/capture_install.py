@@ -1574,7 +1574,12 @@ def _install_home_scoped(harness: str, home: Path, *,
                         f"rewriting {comp_path.name} would leave those alias(es) "
                         "active; unlink or remove them manually, then re-run."))
                 comp_hardlinked = True
-        comp_data, comp_refusal, _comp_kind = hook_install._load_grok_settings(comp_path)
+        comp_load_path = (
+            comp_path.parent / comp_wrong_case_name
+            if comp_wrong_case_name is not None
+            else comp_path
+        )
+        comp_data, comp_refusal, _comp_kind = hook_install._load_grok_settings(comp_load_path)
         if comp_refusal:
             return InstallResult(harness, error=f"Refusing: {comp_refusal}")
         if comp_data is None:
@@ -5052,7 +5057,7 @@ def _remove_layout_seam(harness: str, root: Path, *,
                     f"Refusing: cannot lock companion root ledger in {state_dir} "
                     f"({e.__class__.__name__}: {e})"))
     try:
-        companion_plans: list[tuple[Path, dict, str, list[str]]] = []
+        companion_plans: list[tuple[Path, Path, dict, str, list[str]]] = []
         if layout.companion is not None:
             try:
                 primary_root = hook_install._companion_root(layout, root, home)
@@ -5105,8 +5110,19 @@ def _remove_layout_seam(harness: str, root: Path, *,
                 comp_state, comp_detail = hook_install._companion_path_state(
                     companion_root, comp_path,
                 )
-                if comp_state in ("absent", "non_dir_ancestor"):
+                if comp_state == "non_dir_ancestor":
                     continue
+                if comp_state == "absent":
+                    disc_state, disc_detail = hook_install._companion_dir_discoverability(
+                        comp_path, file_present=False,
+                    )
+                    if disc_state == "unreadable":
+                        return InstallResult(harness, error=(
+                            f"Refusing: {disc_detail} — refusing to touch it so no "
+                            "registration is left pointing at a deleted script."))
+                    if disc_state != "wrong_case":
+                        continue
+                    comp_wrong_case_name = disc_detail
                 if comp_state == "symlink":
                     # A symlinked candidate root with NO registration file under it
                     # (e.g. a dotfiles-managed ~/.grok while the install lives under
@@ -5145,19 +5161,8 @@ def _remove_layout_seam(harness: str, root: Path, *,
                     companion_root, comp_path, label=f"{harness} Grok hooks dir")
                 if escape:
                     return InstallResult(harness, error=f"Refusing: {escape}")
-                non_regular = _refuse_non_regular(comp_path)
-                if non_regular:
-                    return InstallResult(harness, error=non_regular)
-                sib_aliases = hook_install._companion_discoverable_hardlink_aliases(comp_path)
-                if sib_aliases:
-                    return InstallResult(harness, error=(
-                        f"Refusing: {comp_path} shares a hard-link inode with "
-                        f"discoverable Grok hook file(s) {', '.join(sib_aliases)} — "
-                        f"removing {comp_path.name} would leave those alias(es) active "
-                        "pointing at deleted scripts; unlink or remove them manually, "
-                        "then re-run."))
                 disc_state, disc_detail = hook_install._companion_dir_discoverability(
-                    comp_path, file_present=True,
+                    comp_path, file_present=(comp_state == "present"),
                 )
                 if disc_state == "wrong_case":
                     comp_wrong_case_name = disc_detail
@@ -5165,6 +5170,23 @@ def _remove_layout_seam(harness: str, root: Path, *,
                     return InstallResult(harness, error=(
                         f"Refusing: {disc_detail} — refusing to touch it so no "
                         "registration is left pointing at a deleted script."))
+                comp_src_path = (
+                    comp_path.parent / comp_wrong_case_name
+                    if comp_wrong_case_name is not None
+                    else comp_path
+                )
+                non_regular = _refuse_non_regular(comp_src_path)
+                if non_regular:
+                    return InstallResult(harness, error=non_regular)
+                sib_aliases = hook_install._companion_discoverable_hardlink_aliases(
+                    comp_src_path)
+                if sib_aliases:
+                    return InstallResult(harness, error=(
+                        f"Refusing: {comp_path} shares a hard-link inode with "
+                        f"discoverable Grok hook file(s) {', '.join(sib_aliases)} — "
+                        f"removing {comp_path.name} would leave those alias(es) active "
+                        "pointing at deleted scripts; unlink or remove them manually, "
+                        "then re-run."))
                 try:
                     parent_st = os.stat(comp_path.parent)
                 except OSError as e:
@@ -5173,11 +5195,12 @@ def _remove_layout_seam(harness: str, root: Path, *,
                         f"({e.__class__.__name__}: {e}) — refusing to touch it so no "
                         "registration is left pointing at a deleted script."
                     ))
-                entry_key = (parent_st.st_dev, parent_st.st_ino, comp_path.name)
+                entry_key = (parent_st.st_dev, parent_st.st_ino, comp_src_path.name)
                 if entry_key in seen_comp_entries:
                     continue
                 seen_comp_entries.add(entry_key)
-                comp_data, comp_refusal, _comp_kind = hook_install._load_grok_settings(comp_path)
+                comp_data, comp_refusal, _comp_kind = hook_install._load_grok_settings(
+                    comp_src_path)
                 if comp_refusal:
                     return InstallResult(harness, error=f"Refusing: {comp_refusal}")
                 if comp_data is None:
@@ -5272,17 +5295,18 @@ def _remove_layout_seam(harness: str, root: Path, *,
                                 comp_hooks[comp_event] = kept_entries
                             else:
                                 comp_hooks.pop(comp_event, None)
-                companion_plans.append((comp_path, comp_data, comp_before, comp_removed_events))
+                companion_plans.append((
+                    comp_path, comp_src_path, comp_data, comp_before, comp_removed_events))
 
         primary_changed = before != json.dumps(data, sort_keys=True)
         companion_changed_plans = [
             plan for plan in companion_plans
-            if plan[2] != json.dumps(plan[1], sort_keys=True, allow_nan=False)
+            if plan[3] != json.dumps(plan[2], sort_keys=True, allow_nan=False)
         ]
         reg_write_dirs: list[Path] = []
         if primary_changed:
             reg_write_dirs.append(settings_path.parent)
-        for comp_path, _cd, _cb, _ce in companion_changed_plans:
+        for comp_path, _src, _cd, _cb, _ce in companion_changed_plans:
             reg_write_dirs.append(comp_path.parent)
         if reg_write_dirs:
             unwritable = _preflight_probe(reg_write_dirs)
@@ -5307,32 +5331,39 @@ def _remove_layout_seam(harness: str, root: Path, *,
                     actions.append(f"removed our {events} hook registrations from "
                                    f"{settings_path}")
                 changed = True
-            for comp_path, comp_data, _cb, comp_removed_events in companion_changed_plans:
+            for comp_path, comp_src_path, comp_data, _cb, comp_removed_events in (
+                companion_changed_plans
+            ):
                 comp_events = "/".join(comp_removed_events)
                 comp_empty = (not comp_data) or (
                     set(comp_data) == {"hooks"} and not comp_data["hooks"]
                 )
-                if comp_empty:
-                    if dry_run:
+                if dry_run:
+                    if comp_empty:
                         actions.append(f"[dry-run] would remove {comp_path}")
                     else:
+                        actions.append(
+                            f"[dry-run] would remove our {comp_events} Grok Build hook "
+                            f"registrations from {comp_path}")
+                else:
+                    # Rename a wrong-case file to the canonical name before
+                    # the write/unlink so the real file is the one we touch.
+                    if comp_src_path != comp_path:
+                        os.rename(comp_src_path, comp_path)
+                    if comp_empty:
                         comp_path.unlink()
                         actions.append(
                             f"removed {comp_path} ({comp_events} registrations cleared)")
-                elif dry_run:
-                    actions.append(
-                        f"[dry-run] would remove our {comp_events} Grok Build hook "
-                        f"registrations from {comp_path}")
-                else:
-                    _atomic_bytes(
-                        comp_path,
-                        (json.dumps(comp_data, indent=2, allow_nan=False) + "\n").encode("utf-8"),
-                        0o644 if not comp_path.exists()
-                        else comp_path.stat().st_mode & 0o777,
-                    )
-                    actions.append(
-                        f"removed our {comp_events} Grok Build hook registrations from "
-                        f"{comp_path}")
+                    else:
+                        _atomic_bytes(
+                            comp_path,
+                            (json.dumps(comp_data, indent=2, allow_nan=False) + "\n").encode("utf-8"),
+                            0o644 if not comp_path.exists()
+                            else comp_path.stat().st_mode & 0o777,
+                        )
+                        actions.append(
+                            f"removed our {comp_events} Grok Build hook registrations from "
+                            f"{comp_path}")
                 changed = True
         except MemoryError:
             raise

@@ -5399,7 +5399,8 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         assert real_wco.ok and any("settings: renamed" in a for a in real_wco.actions), real_wco.actions
         assert "tortoise.json" in os.listdir(gp_wco.parent)
 
-    # Always exercise wrong-case foreign refusal via monkeypatch (Linux CI too).
+    # Wrong-case foreign refusal with a non-discoverable name (uppercase .JSON)
+    # via the real helper — exercises the case-sensitive-FS path too.
     h_wcm = tmp_path / "wc-foreign-mock"
     h_wcm.mkdir()
     monkeypatch.setenv("HOME", str(h_wcm))
@@ -5416,23 +5417,20 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         }
     })
     gp_wcm.write_text(foreign_mixed, encoding="utf-8")
-    with monkeypatch.context() as mp:
-        mp.setattr(
-            hook_install, "_companion_dir_discoverability",
-            lambda comp, *, file_present: ("wrong_case", "TORTOISE.JSON"),
-        )
-        wcm_findings = hook_install.detect_install(r_wcm, "cursor", home=h_wcm)
-        assert any(
-            f.kind == "settings-unreadable-entry"
-            and f.blocking
-            and hook_install.is_manual_fix(f.kind)
-            for f in wcm_findings
-        ), wcm_findings
-        assert not any(f.kind == "settings-case-mismatch" for f in wcm_findings), wcm_findings
-        assert hook_install.upgrade_install(r_wcm, "cursor", home=h_wcm).refused is not None
-        assert not install_capture("cursor", home=h_wcm).ok
-        assert not remove_capture("cursor", home=h_wcm, include_inject=True).ok
-        assert gp_wcm.read_text(encoding="utf-8") == foreign_mixed
+    gp_wcm.rename(gp_wcm.parent / "TORTOISE.JSON")
+    upper_wcm = gp_wcm.parent / "TORTOISE.JSON"
+    wcm_findings = hook_install.detect_install(r_wcm, "cursor", home=h_wcm)
+    assert any(
+        f.kind == "settings-unreadable-entry"
+        and f.blocking
+        and hook_install.is_manual_fix(f.kind)
+        for f in wcm_findings
+    ), wcm_findings
+    assert not any(f.kind == "settings-case-mismatch" for f in wcm_findings), wcm_findings
+    assert hook_install.upgrade_install(r_wcm, "cursor", home=h_wcm).refused is not None
+    assert not install_capture("cursor", home=h_wcm).ok
+    assert not remove_capture("cursor", home=h_wcm, include_inject=True).ok
+    assert upper_wcm.read_text(encoding="utf-8") == foreign_mixed
 
     # 2. P2 discoverable sibling hard-link alias (backup.json) refuses across
     #    all four ops; non-discoverable temp names stay repairable.
@@ -5571,35 +5569,20 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
             "Stop": [{"hooks": [{"type": "command", "command": "/bin/foreign-stop"}]}],
         }
     })
-    # Canonical file holds the mixed content the loader reads (on
-    # case-insensitive APFS the mixed-case dirent is the same file); the
-    # upper-case dirent gives the rename a real source on a case-sensitive FS.
     gp_wcmo.write_text(mixed_disc, encoding="utf-8")
-
-    def _wrong_case_if_upper(comp, *, file_present):
-        upper = comp.parent / "TORTOISE.json"
-        if upper.exists():
-            return ("wrong_case", "TORTOISE.json")
-        return ("ok", None)
-
-    with monkeypatch.context() as mp:
-        mp.setattr(
-            hook_install, "_companion_dir_discoverability", _wrong_case_if_upper,
-        )
-        (gp_wcmo.parent / "TORTOISE.json").write_text(mixed_disc, encoding="utf-8")
-        wcmo_findings = hook_install.detect_install(r_wcmo, "cursor", home=h_wcm_ok)
-        assert any(f.kind == "settings-case-mismatch" for f in wcmo_findings), wcmo_findings
-        assert not any(f.kind == "settings-unreadable-entry" for f in wcmo_findings), wcmo_findings
-        assert install_capture("cursor", home=h_wcm_ok).ok
-        wcmo_hooks = json.loads(gp_wcmo.read_text(encoding="utf-8"))["hooks"]
-        assert "Stop" in wcmo_hooks
-        assert "SessionEnd" in wcmo_hooks and "SessionStart" in wcmo_hooks
-        (gp_wcmo.parent / "TORTOISE.json").write_text(
-            gp_wcmo.read_text(encoding="utf-8"), encoding="utf-8")
-        assert hook_install.upgrade_install(r_wcmo, "cursor", home=h_wcm_ok).ok
-        wcmo_hooks = json.loads(gp_wcmo.read_text(encoding="utf-8"))["hooks"]
-        assert "Stop" in wcmo_hooks
-        assert "SessionEnd" in wcmo_hooks and "SessionStart" in wcmo_hooks
+    gp_wcmo.rename(gp_wcmo.parent / "TORTOISE.json")
+    wcmo_findings = hook_install.detect_install(r_wcmo, "cursor", home=h_wcm_ok)
+    assert any(f.kind == "settings-case-mismatch" for f in wcmo_findings), wcmo_findings
+    assert not any(f.kind == "settings-unreadable-entry" for f in wcmo_findings), wcmo_findings
+    assert install_capture("cursor", home=h_wcm_ok).ok
+    wcmo_hooks = json.loads(gp_wcmo.read_text(encoding="utf-8"))["hooks"]
+    assert "Stop" in wcmo_hooks
+    assert "SessionEnd" in wcmo_hooks and "SessionStart" in wcmo_hooks
+    gp_wcmo.rename(gp_wcmo.parent / "TORTOISE.json")
+    assert hook_install.upgrade_install(r_wcmo, "cursor", home=h_wcm_ok).ok
+    wcmo_hooks = json.loads(gp_wcmo.read_text(encoding="utf-8"))["hooks"]
+    assert "Stop" in wcmo_hooks
+    assert "SessionEnd" in wcmo_hooks and "SessionStart" in wcmo_hooks
 
     # Round-1 #2 (P1): missing os.fchmod (Windows) does not raise AttributeError.
     h_win = tmp_path / "ledger-no-fchmod"

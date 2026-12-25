@@ -3122,7 +3122,7 @@ def _companion_dir_discoverability(
             f"cannot list {hooks_dir} ({e.__class__.__name__}: {e}) — "
             "Grok Build cannot discover hooks without read permission on the hooks directory",
         )
-    if not file_present or comp_path.name in entries:
+    if comp_path.name in entries:
         return "ok", None
     want_folded = unicodedata.normalize("NFD", comp_path.name).casefold()
     actual = next(
@@ -3131,8 +3131,13 @@ def _companion_dir_discoverability(
             for name in entries
             if unicodedata.normalize("NFD", name).casefold() == want_folded
         ),
-        comp_path.name,
+        None,
     )
+    # A case-folded sibling exists even when the canonical path reads as
+    # absent (case-sensitive FS): the file is real and discoverable, so it
+    # must not be silently ignored.
+    if actual is None:
+        return "ok", None
     return "wrong_case", actual
 
 
@@ -6333,7 +6338,7 @@ def _companion_settings_findings(
     if disc_state == "wrong_case":
         wrong_name = str(disc_detail)
         wrong_case_path = comp_path.parent / wrong_name
-        wrong_data, wrong_err, _wrong_kind = _load_grok_settings(comp_path)
+        wrong_data, wrong_err, _wrong_kind = _load_grok_settings(wrong_case_path)
         if wrong_err is None:
             if (
                 not _is_grok_discoverable_json_name(wrong_name)
@@ -7560,7 +7565,12 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
                     )
                     return result
                 comp_hardlinked = True
-        comp_data, comp_error, _comp_err_kind = _load_grok_settings(comp_path)
+        comp_load_path = (
+            comp_path.parent / comp_wrong_case_name
+            if comp_wrong_case_name is not None
+            else comp_path
+        )
+        comp_data, comp_error, _comp_err_kind = _load_grok_settings(comp_load_path)
         if comp_error is not None:
             result.refused = f"Refusing: {comp_error}"
             return result
