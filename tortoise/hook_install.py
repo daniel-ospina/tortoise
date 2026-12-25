@@ -3089,6 +3089,31 @@ def _companion_path_state(
     return "present", comp_path
 
 
+def _companion_leaf_refusal(path: Path) -> tuple[str, str] | None:
+    """Return ``(finding_kind, detail)`` when ``path`` is not a usable regular file."""
+    try:
+        st = os.lstat(path)
+    except OSError as e:
+        if e.errno in (errno.ENOENT, errno.ENOTDIR):
+            return None
+        return (
+            "unreadable-settings",
+            f"cannot inspect {path} ({e.__class__.__name__}: {e})",
+        )
+    if stat.S_ISLNK(st.st_mode):
+        return (
+            "symlinked-settings",
+            f"{path} is a symlink — Grok Build rejects symlinked hook paths "
+            "(unlink it first, or point $GROK_HOME at the real directory)",
+        )
+    if not stat.S_ISREG(st.st_mode):
+        return (
+            "not-a-regular-file",
+            f"{path} exists and is not a regular file — move it aside and re-run",
+        )
+    return None
+
+
 def _companion_dir_discoverability(
     comp_path: Path,
     *,
@@ -6335,71 +6360,57 @@ def _companion_settings_findings(
             source="companion",
         ))
         return findings
+    wrong_name: str | None = None
+    comp_src_path = comp_path
     if disc_state == "wrong_case":
         wrong_name = str(disc_detail)
-        wrong_case_path = comp_path.parent / wrong_name
-        wrong_data, wrong_err, _wrong_kind = _load_grok_settings(wrong_case_path)
-        if wrong_err is None:
-            if (
-                not _is_grok_discoverable_json_name(wrong_name)
-                and _companion_has_foreign_handlers(
-                    layout, wrong_data or {}, root, comp_path,
-                )
-            ):
-                findings.append(Finding(
-                    "settings-unreadable-entry",
-                    f"{wrong_case_path} uses non-canonical filename casing "
-                    f"({disc_detail!r}) and holds handlers Tortoise did not write — "
-                    f"renaming it to {comp_path.name!r} would make them discoverable "
-                    "by Grok Build; move the foreign entries to a separate file, "
-                    "then run `tortoise hooks upgrade`",
-                    source="companion",
-                ))
-            else:
-                findings.append(Finding(
-                    "settings-case-mismatch",
-                    f"{wrong_case_path} uses non-canonical filename "
-                    f"casing ({disc_detail!r}) — Grok Build discovery requires lowercase "
-                    f"'.json'; run `tortoise hooks upgrade` to rename to {comp_path.name!r}",
-                    source="companion",
-                ))
-    if state == "present":
+        comp_src_path = comp_path.parent / wrong_name
+        leaf = _companion_leaf_refusal(comp_src_path)
+        if leaf is not None:
+            kind, detail = leaf
+            findings.append(Finding(
+                kind, detail,
+                blocking=(kind == "symlinked-settings"),
+                source="companion",
+            ))
+            return findings
+    if state == "present" or wrong_name is not None:
         try:
-            st = os.lstat(comp_path)
+            st = os.lstat(comp_src_path)
         except OSError as e:
             findings.append(Finding(
                 "unreadable-settings",
-                f"cannot inspect {comp_path} ({e.__class__.__name__}: {e})",
+                f"cannot inspect {comp_src_path} ({e.__class__.__name__}: {e})",
                 source="companion",
             ))
             return findings
         if not stat.S_ISREG(st.st_mode):
             findings.append(Finding(
                 "not-a-regular-file",
-                f"{comp_path} exists and is not a regular file",
+                f"{comp_src_path} exists and is not a regular file",
                 source="companion",
             ))
             return findings
         if st.st_nlink > 1:
-            sib_aliases = _companion_discoverable_hardlink_aliases(comp_path, st)
+            sib_aliases = _companion_discoverable_hardlink_aliases(comp_src_path, st)
             if sib_aliases:
                 findings.append(Finding(
                     "settings-unreadable-entry",
-                    f"{comp_path} shares a hard-link inode with discoverable Grok "
+                    f"{comp_src_path} shares a hard-link inode with discoverable Grok "
                     f"hook file(s) {', '.join(sib_aliases)} — removing or rewriting "
-                    f"{comp_path.name} would leave those alias(es) active; unlink or "
+                    f"{comp_src_path.name} would leave those alias(es) active; unlink or "
                     "remove them manually",
                     source="companion",
                 ))
                 return findings
             findings.append(Finding(
                 "settings-hardlinked",
-                f"{comp_path} has hard-link aliases (st_nlink={st.st_nlink}) — "
+                f"{comp_src_path} has hard-link aliases (st_nlink={st.st_nlink}) — "
                 "Grok Build sandbox rejects hard-linked hook files; run "
                 "`tortoise hooks upgrade` to rewrite atomically",
                 source="companion",
             ))
-    comp_data, comp_error, comp_err_kind = _load_grok_settings(comp_path)
+    comp_data, comp_error, comp_err_kind = _load_grok_settings(comp_src_path)
     if comp_error is not None:
         findings.append(Finding(
             comp_err_kind or "unreadable-settings",
@@ -6407,6 +6418,30 @@ def _companion_settings_findings(
             source="companion",
         ))
         return findings
+    if wrong_name is not None:
+        if (
+            not _is_grok_discoverable_json_name(wrong_name)
+            and _companion_has_foreign_handlers(
+                layout, comp_data or {}, root, comp_path,
+            )
+        ):
+            findings.append(Finding(
+                "settings-unreadable-entry",
+                f"{comp_src_path} uses non-canonical filename casing "
+                f"({disc_detail!r}) and holds handlers Tortoise did not write — "
+                f"renaming it to {comp_path.name!r} would make them discoverable "
+                "by Grok Build; move the foreign entries to a separate file, "
+                "then run `tortoise hooks upgrade`",
+                source="companion",
+            ))
+        else:
+            findings.append(Finding(
+                "settings-case-mismatch",
+                f"{comp_src_path} uses non-canonical filename "
+                f"casing ({disc_detail!r}) — Grok Build discovery requires lowercase "
+                f"'.json'; run `tortoise hooks upgrade` to rename to {comp_path.name!r}",
+                source="companion",
+            ))
     data = comp_data or {}
     refusal = _grok_matcher_group_refusal(data)
     if refusal is not None:
@@ -7538,38 +7573,44 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
             return result
         if disc_state == "wrong_case":
             comp_wrong_case_name = disc_detail
-        if comp_state == "present":
-            if comp_path.exists() and not comp_path.is_file():
-                result.refused = (
-                    f"Refusing: {comp_path} exists and is not a regular file — "
-                    "remove it manually, then re-run"
-                )
-                return result
-            try:
-                comp_st = os.lstat(comp_path)
-            except OSError as e:
-                result.refused = (
-                    f"Refusing: cannot inspect {comp_path} ({e.__class__.__name__}: {e})"
-                )
-                return result
-            if stat.S_ISREG(comp_st.st_mode) and comp_st.st_nlink > 1:
-                sib_aliases = _companion_discoverable_hardlink_aliases(
-                    comp_path, comp_st,
-                )
-                if sib_aliases:
-                    result.refused = (
-                        f"Refusing: {comp_path} shares a hard-link inode with "
-                        f"discoverable Grok hook file(s) {', '.join(sib_aliases)} — "
-                        f"rewriting {comp_path.name} would leave those alias(es) "
-                        "active; unlink or remove them manually, then re-run"
-                    )
-                    return result
-                comp_hardlinked = True
         comp_load_path = (
             comp_path.parent / comp_wrong_case_name
             if comp_wrong_case_name is not None
             else comp_path
         )
+        if comp_state == "present" and (
+            comp_path.exists() and not comp_path.is_file()
+        ):
+            result.refused = (
+                f"Refusing: {comp_path} exists and is not a regular file — "
+                "remove it manually, then re-run"
+            )
+            return result
+        if comp_wrong_case_name is not None:
+            leaf = _companion_leaf_refusal(comp_load_path)
+            if leaf is not None:
+                result.refused = f"Refusing: {leaf[1]}"
+                return result
+        sib_aliases = _companion_discoverable_hardlink_aliases(comp_load_path)
+        if sib_aliases:
+            result.refused = (
+                f"Refusing: {comp_load_path} shares a hard-link inode with "
+                f"discoverable Grok hook file(s) {', '.join(sib_aliases)} — "
+                f"rewriting {comp_load_path.name} would leave those alias(es) "
+                "active; unlink or remove them manually, then re-run"
+            )
+            return result
+        if comp_state == "present" or comp_wrong_case_name is not None:
+            try:
+                comp_st = os.lstat(comp_load_path)
+            except OSError as e:
+                result.refused = (
+                    f"Refusing: cannot inspect {comp_load_path} "
+                    f"({e.__class__.__name__}: {e})"
+                )
+                return result
+            if stat.S_ISREG(comp_st.st_mode) and comp_st.st_nlink > 1:
+                comp_hardlinked = True
         comp_data, comp_error, _comp_err_kind = _load_grok_settings(comp_load_path)
         if comp_error is not None:
             result.refused = f"Refusing: {comp_error}"

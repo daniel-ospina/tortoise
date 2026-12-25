@@ -1549,36 +1549,41 @@ def _install_home_scoped(harness: str, home: Path, *,
             return InstallResult(harness, error=f"Refusing: {disc_detail}")
         if disc_state == "wrong_case":
             comp_wrong_case_name = disc_detail
-        if comp_state == "present":
-            escape = _symlink_escape(
-                companion_root, comp_path, label=f"{harness} Grok hooks dir")
-            if escape:
-                return InstallResult(harness, error=f"Refusing: {escape}")
-            non_regular = _refuse_non_regular(comp_path)
-            if non_regular:
-                return InstallResult(harness, error=non_regular)
-            try:
-                comp_st = os.lstat(comp_path)
-            except OSError as e:
-                return InstallResult(harness, error=(
-                    f"Refusing: cannot inspect {comp_path} "
-                    f"({e.__class__.__name__}: {e})."))
-            if stat.S_ISREG(comp_st.st_mode) and comp_st.st_nlink > 1:
-                sib_aliases = hook_install._companion_discoverable_hardlink_aliases(
-                    comp_path, comp_st,
-                )
-                if sib_aliases:
-                    return InstallResult(harness, error=(
-                        f"Refusing: {comp_path} shares a hard-link inode with "
-                        f"discoverable Grok hook file(s) {', '.join(sib_aliases)} — "
-                        f"rewriting {comp_path.name} would leave those alias(es) "
-                        "active; unlink or remove them manually, then re-run."))
-                comp_hardlinked = True
         comp_load_path = (
             comp_path.parent / comp_wrong_case_name
             if comp_wrong_case_name is not None
             else comp_path
         )
+        if comp_state == "present":
+            escape = _symlink_escape(
+                companion_root, comp_path, label=f"{harness} Grok hooks dir")
+            if escape:
+                return InstallResult(harness, error=f"Refusing: {escape}")
+        if comp_wrong_case_name is not None:
+            leaf = hook_install._companion_leaf_refusal(comp_load_path)
+            if leaf is not None:
+                return InstallResult(harness, error=f"Refusing: {leaf[1]}")
+        if comp_state == "present" or comp_wrong_case_name is not None:
+            non_regular = _refuse_non_regular(comp_load_path)
+            if non_regular:
+                return InstallResult(harness, error=non_regular)
+            try:
+                comp_st = os.lstat(comp_load_path)
+            except OSError as e:
+                return InstallResult(harness, error=(
+                    f"Refusing: cannot inspect {comp_load_path} "
+                    f"({e.__class__.__name__}: {e})."))
+            if stat.S_ISREG(comp_st.st_mode) and comp_st.st_nlink > 1:
+                sib_aliases = hook_install._companion_discoverable_hardlink_aliases(
+                    comp_load_path, comp_st,
+                )
+                if sib_aliases:
+                    return InstallResult(harness, error=(
+                        f"Refusing: {comp_load_path} shares a hard-link inode with "
+                        f"discoverable Grok hook file(s) {', '.join(sib_aliases)} — "
+                        f"rewriting {comp_load_path.name} would leave those alias(es) "
+                        "active; unlink or remove them manually, then re-run."))
+                comp_hardlinked = True
         comp_data, comp_refusal, _comp_kind = hook_install._load_grok_settings(comp_load_path)
         if comp_refusal:
             return InstallResult(harness, error=f"Refusing: {comp_refusal}")
@@ -5175,6 +5180,12 @@ def _remove_layout_seam(harness: str, root: Path, *,
                     if comp_wrong_case_name is not None
                     else comp_path
                 )
+                if comp_wrong_case_name is not None:
+                    leaf = hook_install._companion_leaf_refusal(comp_src_path)
+                    if leaf is not None:
+                        return InstallResult(harness, error=(
+                            f"Refusing: {leaf[1]} — refusing to touch it so no "
+                            "registration is left pointing at a deleted script."))
                 non_regular = _refuse_non_regular(comp_src_path)
                 if non_regular:
                     return InstallResult(harness, error=non_regular)

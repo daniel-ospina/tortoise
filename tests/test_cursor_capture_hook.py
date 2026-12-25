@@ -5432,6 +5432,46 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
     assert not remove_capture("cursor", home=h_wcm, include_inject=True).ok
     assert upper_wcm.read_text(encoding="utf-8") == foreign_mixed
 
+    # Wrong-case symlink and discoverable hard-link alias are refused on a
+    # case-sensitive FS too (canonical path reads as absent).
+    h_wsl = tmp_path / "wc-symlink"
+    h_wsl.mkdir()
+    monkeypatch.setenv("HOME", str(h_wsl))
+    assert install_capture("cursor", home=h_wsl).ok
+    r_wsl = h_wsl / ".cursor"
+    gp_wsl = h_wsl / ".grok" / "hooks" / "tortoise.json"
+    target_wsl = tmp_path / "dotfiles" / "tortoise.json"
+    target_wsl.parent.mkdir()
+    target_wsl.write_text(gp_wsl.read_text(encoding="utf-8"), encoding="utf-8")
+    gp_wsl.unlink()
+    os.symlink(target_wsl, gp_wsl.parent / "Tortoise.json")
+    sl_findings = hook_install.detect_install(r_wsl, "cursor", home=h_wsl)
+    assert any(
+        f.kind == "symlinked-settings" and f.blocking for f in sl_findings
+    ), sl_findings
+    assert not install_capture("cursor", home=h_wsl).ok
+    assert hook_install.upgrade_install(r_wsl, "cursor", home=h_wsl).refused is not None
+    assert not remove_capture("cursor", home=h_wsl, include_inject=True).ok
+    assert (gp_wsl.parent / "Tortoise.json").is_symlink()
+
+    h_whl = tmp_path / "wc-hardlink"
+    h_whl.mkdir()
+    monkeypatch.setenv("HOME", str(h_whl))
+    assert install_capture("cursor", home=h_whl).ok
+    r_whl = h_whl / ".cursor"
+    gp_whl = h_whl / ".grok" / "hooks" / "tortoise.json"
+    backup_whl = gp_whl.parent / "backup.json"
+    os.link(gp_whl, backup_whl)
+    gp_whl.rename(gp_whl.parent / "Tortoise.json")
+    whl_findings = hook_install.detect_install(r_whl, "cursor", home=h_whl)
+    assert any(
+        f.kind == "settings-unreadable-entry" and "backup.json" in f.detail
+        for f in whl_findings
+    ), whl_findings
+    assert not install_capture("cursor", home=h_whl).ok
+    assert hook_install.upgrade_install(r_whl, "cursor", home=h_whl).refused is not None
+    assert not remove_capture("cursor", home=h_whl, include_inject=True).ok
+
     # 2. P2 discoverable sibling hard-link alias (backup.json) refuses across
     #    all four ops; non-discoverable temp names stay repairable.
     h_hl = tmp_path / "hl-sibling"
