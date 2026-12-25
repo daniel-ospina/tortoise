@@ -14105,6 +14105,8 @@ class TestRound5ArchitecturalGuards:
             "It provides no access to it.",
             "It ships without it.",
             "It does not include that one.",
+            "We do not need access to it.",
+            "We do not need support for it.",
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
@@ -14113,8 +14115,6 @@ class TestRound5ArchitecturalGuards:
             "It has no support for dark mode.",
             "It does not offer support for dark mode.",
             "It ships without backups.",
-            "We do not need access to it.",
-            "We do not need support for it.",
         ):
             _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
 
@@ -14325,13 +14325,13 @@ class TestRound5ArchitecturalGuards:
             payroll_tags,
         )
 
-        # 4. R39 P2 #4: clause-scoped requirement exclusion.
-        for keep_follow in (
+        # 4. R39 P2 #4 (Round 45 fail-closed boundary): negated `support for`/`access to` routes to Stage 3.
+        for follow in (
             "We do not require any further access to it.",
             "We do not need to request access to it.",
             "We do not require any further support for it.",
         ):
-            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
         _assert_vetoed(
             banks_ents, intro,
@@ -14718,15 +14718,11 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
 
-        # 6. R41 P2 #2: active past-tense `required`/`needed` vs passive/adjectival.
-        for keep_follow in (
+        # 6. R41 P2 #2 (Round 45 fail-closed boundary): negated `support for`/`access to` routes to Stage 3.
+        for follow in (
             "We never required access to it.",
             "We never needed access to it.",
             "We required no access to it.",
-        ):
-            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
-
-        for follow in (
             "It was never required to grant access to it.",
             "It never grants required access to it.",
         ):
@@ -14866,16 +14862,12 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
 
-        # 3. R42 P2 #6 + surviving mutation #3: dropped-`I` active past-tense `required`/`needed` vs clause-initial adjectival.
-        for keep_follow in (
+        # 3. R42 P2 #6 (Round 45 fail-closed boundary): negated `support for`/`access to` routes to Stage 3.
+        for follow in (
             "I required no access to it.",
             "I needed no support for it.",
             "I required no further access to it.",
             "I never required access to it.",
-        ):
-            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
-
-        for follow in (
             "I required a tier with no access to it.",
             "I needed a tier with no support for it.",
         ):
@@ -15001,11 +14993,11 @@ class TestRound5ArchitecturalGuards:
             "It offers neither support nor access to it.",
             "It offers no support for backups or access to it.",
             "It offers no access to backups or support for it.",
-            "It does not offer a tier that grants access to it.",
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
         for keep_follow in (
+            "It does not offer a tier that grants access to it.",
             "It offers no support for backups with access to it.",
             "It offers no support for backups or dark mode.",
             "It does not offer backups with support for it.",
@@ -15015,7 +15007,7 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
 
-        # 3. R43 P1 #3: unified direct-object governance in `_preceded_by_require_verb`.
+        # 3. R43 P1 #3 (Round 45 fail-closed boundary): negated `support for`/`access to` routes to Stage 3.
         for follow in (
             "It needed a tier with no support for it.",
             "We needed a tier with no support for it.",
@@ -15028,14 +15020,189 @@ class TestRound5ArchitecturalGuards:
             "We do not need to grant no access to it.",
             "We do not need a setup to grant access to it.",
             "We do not need a setup for access to it.",
-        ):
-            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
-
-        for keep_follow in (
             "It needed no support for it.",
             "We needed no further support for it.",
             "We do not need to request any further access to it.",
             "We required no access to it.",
             "I required no access to it.",
         ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+    # ── Round 45 (unified tail/coord boundaries, relative-that guard, fail-closed require deletion) ──
+
+    def test_round45_unified_tail_coordination_relative_that_and_fail_closed_require(self) -> None:
+        import time
+
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import (
+            _has_negated_containment_obj_anaphor,
+            containment_proposal_grounding,
+        )
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        basic_sso_ents = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "SSO", "kind": "product-strategy:feature"},
+        ]
+
+        def _assert_vetoed(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            container: str = "Basic",
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": [container, part]}]
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (follow, out_src["decisions"])
+            for tags in tag_sets:
+                m_it = self._rec_model()
+                b_it = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (follow, tags, out_it["decisions"])
+                assert containment_proposal_grounding(
+                    b_it, src=container, dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is False, (follow, tags)
+                _gb, receipt = _ground_model_containment_proposals(
+                    {**b_it, "relations": [{"src": container, "dst": part, "predicate": "hasPart"}]},
+                )
+                assert receipt.get("containment_kept", 0) == 0, (follow, tags, receipt)
+                assert receipt.get("containment_refused", 0) >= 1, (follow, tags, receipt)
+
+        def _assert_kept(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": ["Basic", part]}]
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+            )
+            assert _edges(out_src) == {("Basic", part)}, (follow, out_src["decisions"])
+            for tags in tag_sets:
+                b_kp = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                assert containment_proposal_grounding(
+                    b_kp, src="Basic", dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is True, (follow, tags)
+                assert _edges(dispatch_connections(b_kp)) == {("Basic", part)}, (follow, tags)
+                _gb, k_rec = _ground_model_containment_proposals(
+                    {**b_kp, "relations": [{"src": "Basic", "dst": part, "predicate": "hasPart"}]},
+                )
+                assert k_rec.get("containment_kept", 0) == 1, (follow, tags, k_rec)
+
+        # 1. Finding #1 & #4: modified temporal/degree tails and comparative NP-head controls.
+        for follow in (
+            "It does not include this feature even temporarily.",
+            "It does not include this feature even partially.",
+            "It does not include this feature free any more.",
+            "It does not include this feature completely free.",
+            "It does not include this feature free.",
+            "It does not include this feature any more today.",
+            "It does not include this feature any more right now.",
+            "It does not include this feature any more currently.",
+            "It does not include that no longer available feature.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        for keep_follow in (
+            "It does not include that no longer available warranty.",
+            "It does not include that no more expensive warranty.",
+            "It does not include that no longer readily available warranty.",
+            "It does not include that no more very expensive warranty.",
+            "It does not include that longer warranty.",
+            "It does not include one more.",
+            "It does not include the service right.",
+            "It does not include the optional service agreement even temporarily.",
+            "It does not include the optional service agreement free any more.",
+            "It does not include the free warranty.",
+        ):
             _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+
+        # 2. Finding #2, surviving `k += 3` mutant, bare `or`/`nor` pronouns, and `_DET_THAT_PREVS`.
+        for follow in (
+            "It offers no access to backups or this feature.",
+            "It offers no access to backups or to this feature.",
+            "It offers no support for backups or it.",
+            "It offers no support for backups or for it.",
+            "It offers no support for access to it.",
+            "It offers no support for that kind of access to it.",
+            "It offers neither access to backups nor to this feature.",
+            "It does not include backups or this feature.",
+            "It does not include backups or it.",
+            "It does not include that or backups.",
+            "It offers no access to that or backups.",
+            "It offers neither that nor backups.",
+            "It offers neither backups nor that.",
+            "It offers neither it nor backups.",
+            "It offers neither this feature nor backups.",
+            "It does not offer either it or backups.",
+            "It does not include either this feature or backups.",
+            "It offers neither of them.",
+            "It does not include either of them.",
+            "It does not include that one or backups.",
+            "It does not include this or that.",
+            "It does not include any of that warranty or this feature.",
+            "It offers no support for backups or that kind of access to it.",
+            "It offers neither this nor that kind of access to it.",
+            "It offers neither that kind of access to it nor backups.",
+            "It does not provide even that kind of access to it.",
+            "It has no access to backups or to this feature.",
+            "It does not ship with backups or with it.",
+            "It ships without backups or without it.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        # 3. Finding #5 and coordination/prep controls.
+        for keep_follow in (
+            "It offers no support for customers that already enjoy access to it.",
+            "It offers no support for customers who already enjoy access to it.",
+            "It offers no support for customers that prefer dark mode or it.",
+            "It offers no access to backups or with it.",
+            "It offers no support for backups or with it.",
+            "It offers no support for backups or for dark mode.",
+            "It does not include this or that warranty.",
+            "It offers neither this nor that warranty.",
+            "It offers neither that warranty nor backups.",
+            "It does not offer either this or that warranty.",
+            "It does not include one or two warranties.",
+            "It ships without backups or without dark mode.",
+        ):
+            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+
+        # 4. Finding #3: fail-closed negated `support for`/`access to`.
+        for follow in (
+            "We needed absolutely no support for it.",
+            "We do not need any kind of access to it.",
+            "We do not need to ask for access to it.",
+            "We do not need a setup granting access to it.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        # 5. Finding #6: linear-time guard (no quadratic suffix scan).
+        long_toks = ["we", "do", "not", "need"] + ["our"] * 2048 + ["support", "for", "it"]
+        t0 = time.process_time()
+        assert _has_negated_containment_obj_anaphor(long_toks) is True
+        elapsed = time.process_time() - t0
+        assert elapsed < 0.1, f"expected linear-time scan, took {elapsed:.4f}s CPU"
