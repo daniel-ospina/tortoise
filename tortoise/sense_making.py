@@ -8762,6 +8762,38 @@ def _dedupe_same_owner_nested(
     return [rec for rec in raw_children if rec["child_id"] not in nested_ids]
 
 
+def _visible_work_children(
+    parent_id: str,
+    children: Sequence[dict[str, Any]],
+    *,
+    focus_allowed: set[str] | None,
+    include_drafts: bool,
+    include_completed: bool,
+) -> list[dict[str, Any]]:
+    """Filter direct structural children by lifecycle and active focus identically
+    for displayed ``child_count`` and lazy ``parent_id`` expansion."""
+    parent_hit = focus_allowed is None or parent_id in focus_allowed
+    return [
+        rec
+        for rec in children
+        if _child_passes_lifecycle(
+            rec["child_props"],
+            include_drafts=include_drafts,
+            include_completed=include_completed,
+        )
+        and (parent_hit or rec["child_id"] in focus_allowed)
+    ]
+
+
+_WORK_PARENT_LAYER_MAP: dict[str, str] = {
+    "object": "Object",
+    "point": "Point",
+    "subject": "Subject",
+    "event": "Event",
+    "source": "Source",
+}
+
+
 def _select_owner_children(
     owned_raw: Sequence[dict[str, Any]],
     work_children_map: Mapping[str, Sequence[Mapping[str, Any]]],
@@ -8917,6 +8949,7 @@ def work_cascade_projection(
     group_by: Literal["goal", "feature", "owner"] = "goal",
     view: Literal["cascade", "timeline"] = "cascade",
     parent_id: str | None = None,
+    parent_layer: str | None = None,
     product: str | None = None,
     segment: str | None = None,
     owner: str | None = None,
@@ -8948,6 +8981,16 @@ def work_cascade_projection(
         raise ValueError(
             f"Unsupported view: {view!r} (expected 'cascade' or 'timeline')"
         )
+    clean_parent_layer: str | None = None
+    if parent_layer is not None:
+        raw_pl = str(parent_layer).strip()
+        if raw_pl:
+            clean_parent_layer = _WORK_PARENT_LAYER_MAP.get(raw_pl.lower())
+            if clean_parent_layer is None:
+                raise ValueError(
+                    f"Unsupported parent_layer: {parent_layer!r} "
+                    "(expected one of Object, Point, Subject, Event, Source)"
+                )
 
     proj = sdk._get_proj()
     g = proj.g
@@ -9031,7 +9074,13 @@ def work_cascade_projection(
     if isinstance(parent_id, str) and parent_id.strip():
         req_pid = parent_id.strip()
         prefetched_owned_raw: list[dict[str, Any]] | None = None
-        if clean_group == "owner":
+        if clean_parent_layer is not None:
+            resolved = _ro_resolve_entity_with_gid(
+                g, req_pid, caches=caches, registry=registry, labels=(clean_parent_layer,)
+            )
+            if resolved is None:
+                raise SenseMakingNotFoundError(f"Work parent not found: {req_pid!r}")
+        elif clean_group == "owner":
             subj_resolved = _ro_resolve_entity_with_gid(
                 g, req_pid, caches=caches, registry=registry, labels=("Subject",)
             )
@@ -9151,17 +9200,13 @@ def work_cascade_projection(
                 pinned_nodes={canonical_pid: parent_pin} if parent_pin is not None else None,
             ).get(canonical_pid, [])
             progress_children = raw_children
-            parent_matches_focus = focus_allowed is None or canonical_pid in focus_allowed
-            filtered_children = []
-            for rec in raw_children:
-                cid = rec["child_id"]
-                if not _child_passes_lifecycle(
-                    rec["child_props"], include_drafts=eff_drafts, include_completed=eff_completed
-                ):
-                    continue
-                if focus_allowed is not None and not parent_matches_focus and cid not in focus_allowed:
-                    continue
-                filtered_children.append(rec)
+            filtered_children = _visible_work_children(
+                canonical_pid,
+                raw_children,
+                focus_allowed=focus_allowed,
+                include_drafts=eff_drafts,
+                include_completed=eff_completed,
+            )
 
         filtered_children.sort(
             key=lambda r: (
@@ -9329,13 +9374,13 @@ def work_cascade_projection(
         for rec in page_raw:
             cid = rec["child_id"]
             gchildren = grand_map.get(cid, [])
-            vis_gchildren = [
-                gc
-                for gc in gchildren
-                if _child_passes_lifecycle(
-                    gc["child_props"], include_drafts=eff_drafts, include_completed=eff_completed
-                )
-            ]
+            vis_gchildren = _visible_work_children(
+                cid,
+                gchildren,
+                focus_allowed=focus_allowed,
+                include_drafts=eff_drafts,
+                include_completed=eff_completed,
+            )
             items.append(
                 _work_node_payload(
                     rec["child_props"],
@@ -9382,6 +9427,7 @@ def work_cascade_projection(
             "view": clean_view,
             "group_by": clean_group,
             "parent_id": canonical_pid,
+            "parent_layer": _primary_layer(p_labels),
             "parent": parent_payload,
             "filters": filters_meta,
             "items": items,
@@ -9685,13 +9731,13 @@ def work_cascade_projection(
         ) -> dict[str, Any]:
             wid, wlbls, wprops, sched = entry
             sub_all = work_children_map.get(wid, [])
-            sub_vis = [
-                c
-                for c in sub_all
-                if _child_passes_lifecycle(
-                    c["child_props"], include_drafts=eff_drafts, include_completed=eff_completed
-                )
-            ]
+            sub_vis = _visible_work_children(
+                wid,
+                sub_all,
+                focus_allowed=focus_allowed,
+                include_drafts=eff_drafts,
+                include_completed=eff_completed,
+            )
             return _work_node_payload(
                 wprops,
                 wlbls,
@@ -10065,13 +10111,13 @@ def work_cascade_projection(
     unlinked_items: list[dict[str, Any]] = []
     for wid, wlbls, wprops in unlinked_page_raw:
         sub_all = work_children_map.get(wid, [])
-        sub_vis = [
-            c
-            for c in sub_all
-            if _child_passes_lifecycle(
-                c["child_props"], include_drafts=eff_drafts, include_completed=eff_completed
-            )
-        ]
+        sub_vis = _visible_work_children(
+            wid,
+            sub_all,
+            focus_allowed=focus_allowed,
+            include_drafts=eff_drafts,
+            include_completed=eff_completed,
+        )
         unlinked_items.append(
             _work_node_payload(
                 wprops,

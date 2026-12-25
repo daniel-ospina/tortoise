@@ -1166,6 +1166,15 @@ def test_http_route_owner_and_timeline(tmp_path, monkeypatch):
 
         r_bad = client.get("/v1/sense-making/work?view=invalid")
         assert r_bad.status_code == 422
+
+        r_layer = client.get(
+            f"/v1/sense-making/work?group_by=owner&parent_id={epic}&parent_layer=Object"
+        )
+        assert r_layer.status_code == 200, r_layer.text
+        assert r_layer.json()["parent_layer"] == "Object"
+
+        r_bad_layer = client.get("/v1/sense-making/work?parent_layer=Bogus")
+        assert r_bad_layer.status_code == 422
     finally:
         app.dependency_overrides.pop(get_current_org_session_ungated, None)
         for ns in list(ha._FALLBACK_KEEPALIVE):
@@ -1173,3 +1182,87 @@ def test_http_route_owner_and_timeline(tmp_path, monkeypatch):
             if anchor is not None:
                 with contextlib.suppress(Exception):
                     anchor.close()
+
+
+def test_r3_parent_layer_disambiguation_and_focused_child_count_parity(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        with pytest.raises(ValueError, match="parent_layer"):
+            work_cascade_projection(sdk, parent_id="x", parent_layer="Bogus")
+
+        _write_cypher(
+            sdk,
+            "CREATE (s:Subject {url: 'collision_deep', name: 'Deep Owner', subjectKind: 'role'}) "
+            "CREATE (w:Object {id: 'collision_deep', name: 'Deep Work', objectKind: 'dev:epic'}) "
+            "CREATE (leaf:Object {id: 'leaf_deep', name: 'Deep Leaf', objectKind: 'dev:issue'}) "
+            "CREATE (w)-[:ownedBy]->(s) "
+            "CREATE (w)-[:hasPart]->(leaf)",
+        )
+
+        # Expanding Subject returns colliding Object work; explicit parent_layer="Object" reaches leaf_deep
+        exp_owner = work_cascade_projection(sdk, group_by="owner", parent_id="collision_deep")
+        assert exp_owner["parent_layer"] == "Subject"
+        assert [i["id"] for i in exp_owner["items"]] == ["collision_deep"]
+        assert exp_owner["items"][0]["layer"] == "Object"
+        assert exp_owner["items"][0]["child_count"] == 1
+
+        exp_owner_explicit = work_cascade_projection(
+            sdk, group_by="owner", parent_id="collision_deep", parent_layer="Subject"
+        )
+        assert exp_owner_explicit["parent_layer"] == "Subject"
+        assert [i["id"] for i in exp_owner_explicit["items"]] == ["collision_deep"]
+
+        exp_work = work_cascade_projection(
+            sdk, group_by="owner", parent_id="collision_deep", parent_layer="Object"
+        )
+        assert exp_work["parent_layer"] == "Object"
+        assert exp_work["total_count"] == 1
+        assert [i["id"] for i in exp_work["items"]] == ["leaf_deep"]
+
+        # Focused child_count parity across Mode 1 expansion and Mode 2 unlinked tray
+        alice = sdk.create_entity("subject", "Alice", subjectKind="role")["node"]["id"]
+        prod_p = sdk.create_entity("object", "Product P", objectKind="product-strategy:product")["node"]["id"]
+        prod_p2 = sdk.create_entity("object", "Product P2", objectKind="product-strategy:product")["node"]["id"]
+        a = sdk.create_entity("object", "Focused A", objectKind="dev:epic")["node"]["id"]
+        b = sdk.create_entity("object", "Unfocused B", objectKind="dev:issue")["node"]["id"]
+        c = sdk.create_entity("object", "Unowned C", objectKind="dev:issue")["node"]["id"]
+        u = sdk.create_entity("object", "Unlinked Parent", objectKind="dev:epic")["node"]["id"]
+        u1 = sdk.create_entity("object", "Unlinked Focused Child", objectKind="dev:issue")["node"]["id"]
+        u2 = sdk.create_entity("object", "Unlinked Other Child", objectKind="dev:issue")["node"]["id"]
+
+        sdk.link_entities("ownedBy", a, alice)
+        sdk.link_entities("ownedBy", b, alice)
+        sdk.link_entities("hasPart", a, b)
+        sdk.link_entities("hasPart", b, c)
+        sdk.link_entities("related", a, prod_p)
+        sdk.link_entities("related", a, prod_p2)
+        sdk.link_entities("related", c, prod_p2)
+        sdk.link_entities("hasPart", u, u1)
+        sdk.link_entities("hasPart", u, u2)
+        sdk.link_entities("related", u1, prod_p)
+
+        exp_a_p = work_cascade_projection(sdk, group_by="owner", parent_id=a, product=prod_p)
+        assert [i["id"] for i in exp_a_p["items"]] == [b]
+        assert exp_a_p["items"][0]["child_count"] == 0
+        assert exp_a_p["items"][0]["has_children"] is False
+
+        exp_b_p = work_cascade_projection(sdk, group_by="owner", parent_id=b, product=prod_p)
+        assert exp_b_p["items"] == []
+        assert exp_b_p["total_count"] == 0
+
+        exp_a_p2 = work_cascade_projection(sdk, group_by="owner", parent_id=a, product=prod_p2)
+        assert [i["id"] for i in exp_a_p2["items"]] == [b]
+        assert exp_a_p2["items"][0]["child_count"] == 1
+        assert exp_a_p2["items"][0]["has_children"] is True
+
+        exp_b_p2 = work_cascade_projection(sdk, group_by="owner", parent_id=b, product=prod_p2)
+        assert exp_b_p2["total_count"] == 1
+        assert [i["id"] for i in exp_b_p2["items"]] == [c]
+
+        top_p = work_cascade_projection(sdk, group_by="owner", product=prod_p)
+        u_row = next(i for i in top_p["unlinked"]["items"] if i["id"] == u)
+        assert u_row["child_count"] == 1
+        exp_u_p = work_cascade_projection(sdk, group_by="owner", parent_id=u, product=prod_p)
+        assert [i["id"] for i in exp_u_p["items"]] == [u1]
+    finally:
+        sdk.close()
