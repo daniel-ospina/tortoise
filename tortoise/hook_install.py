@@ -3641,14 +3641,31 @@ def _companion_ledger_lock(state_dir: Path) -> Iterator[None]:
 
 
 def _is_valid_fs_path_str(entry: str) -> bool:
-    """True when ``entry`` contains no lone UTF-16 surrogates and is fs-encodable."""
-    if any(0xD800 <= ord(ch) <= 0xDFFF for ch in entry):
-        return False
+    """True when ``entry`` is fs-encodable (allows surrogateescape, rejects lone surrogates)."""
     try:
         os.fsencode(entry)
     except (UnicodeEncodeError, ValueError):
         return False
     return True
+
+
+def _is_valid_recorded_root_entry(entry: object) -> bool:
+    """True when ``entry`` is a well-formed custom companion root path."""
+    if not isinstance(entry, str):
+        return False
+    if (
+        not entry
+        or "\x00" in entry
+        or not _is_valid_fs_path_str(entry)
+        or entry != entry.strip()
+        or entry.startswith("~")
+    ):
+        return False
+    try:
+        path = Path(entry)
+    except ValueError:
+        return False
+    return path.is_absolute() and ".." not in path.parts
 
 
 def _read_recorded_companion_roots_in_dir(
@@ -3674,16 +3691,7 @@ def _read_recorded_companion_roots_in_dir(
         return [], f'{ledger} "roots" is not a list'
     out: list[Path] = []
     for entry in roots:
-        if (
-            not isinstance(entry, str)
-            or not entry
-            or "\x00" in entry
-            or not _is_valid_fs_path_str(entry)
-            or entry != entry.strip()
-            or entry.startswith("~")
-            or not Path(entry).is_absolute()
-            or ".." in Path(entry).parts
-        ):
+        if not _is_valid_recorded_root_entry(entry):
             return [], f"{ledger} contains an invalid companion root entry"
         out.append(Path(entry))
     return out, None
@@ -3809,6 +3817,10 @@ def _preflight_record_companion_root(
     if is_default:
         return False, None
     want = str(companion_root)
+    if not _is_valid_recorded_root_entry(want):
+        return False, (
+            f"cannot record companion root {companion_root!r} — invalid filesystem path"
+        )
     if want in [str(p) for p in existing]:
         return False, None
     ledger = state_dir / COMPANION_ROOTS_RELPATH.name
@@ -3843,6 +3855,11 @@ def _record_companion_root(
                 f"{read_err} — repair it (valid JSON) or delete it, then re-run"
             )
         return False, None
+    want = str(companion_root)
+    if not _is_valid_recorded_root_entry(want):
+        return False, (
+            f"cannot record companion root {companion_root!r} — invalid filesystem path"
+        )
     ledger = state_dir / COMPANION_ROOTS_RELPATH.name
     try:
         state_dir.mkdir(parents=True, exist_ok=True)
@@ -3852,7 +3869,6 @@ def _record_companion_root(
                 return False, (
                     f"{read_err} — repair it (valid JSON) or delete it, then re-run"
                 )
-            want = str(companion_root)
             existing_strs = [str(p) for p in existing]
             if want in existing_strs:
                 return False, None
@@ -5542,6 +5558,14 @@ _SHELL_CD_EVAL_RE = re.compile(
     r"|(?:^|[^A-Za-z0-9_.-])env\s+(?:.*\s)?(?:-C|--chdir(?:=|\s))"
 )
 _SHELL_SPECIAL_PARAM_RE = re.compile(r"\$(?:[0-9@*#?!$_-]|\{[0-9@*#?!$_-])")
+#: Shell constructs that bind or transform a variable without ``NAME=`` —
+#: ``for``/``select``/``read``/``printf -v``, ``${VAR:=...}``, ``${VAR@Q}``.
+_SHELL_BINDING_RE = re.compile(
+    r"(?:^|[^A-Za-z0-9_.-])(?:for|select)\s+[A-Za-z_][A-Za-z0-9_]*\s+in\b"
+    r"|(?:^|[^A-Za-z0-9_.-])(?:read|mapfile|readarray|getopts)\b"
+    r"|(?:^|[^A-Za-z0-9_.-])printf\s+-v\b"
+    r"|\$\{[A-Za-z_][A-Za-z0-9_]*(?::?=|@[A-Za-z])"
+)
 
 
 def _has_dynamic_shell_script_ref(
@@ -5662,6 +5686,7 @@ def _has_dynamic_shell_script_ref(
                         or "`" in probe
                         or _SHELL_CD_EVAL_RE.search(probe)
                         or _SHELL_SPECIAL_PARAM_RE.search(probe)
+                        or _SHELL_BINDING_RE.search(probe)
                     ):
                         return True
     want_spec = spec.name.casefold() if fs_case_insensitive else spec.name

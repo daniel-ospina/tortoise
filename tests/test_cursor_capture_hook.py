@@ -5915,6 +5915,21 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         ("ifs-modifier-path",
          "exec${IFS%?}tortoise-session-end.sh",
          lambda end: {"PATH": str(Path(end).parent)}),
+        ("for-loop-bound-var",
+         "for p in .cursor/hooks/tortoise-session-end.sh; do exec \"$HOME/$p\"; done",
+         None),
+        ("nested-for-bound-var",
+         "for d in .cursor/hooks; do for f in tortoise-session-end.sh; "
+         "do exec \"$HOME/$d/$f\"; done; done", None),
+        ("read-bound-var",
+         "read p <<< .cursor/hooks/tortoise-session-end.sh; exec \"$HOME/$p\"",
+         None),
+        ("default-assign-var",
+         ": ${p:=.cursor/hooks/tortoise-session-end.sh}; exec \"$HOME/$p\"",
+         None),
+        ("param-transform-suffix",
+         "exec \"${HOOK@Q}-end.sh\"",
+         lambda end: {"HOOK": end[:-len("-end.sh")]}),
         ("ifs-hidden-pushd",
          "pushd${IFS}$HOME/.cursor; ./hooks/tortoise-session-end.sh", None),
         ("brace-expanded-cd",
@@ -7103,3 +7118,21 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
     monkeypatch.setenv("GROK_HOME", str(tmp_path / "custom-sur"))
     assert hook_install.upgrade_install(h_sur / ".cursor", "cursor", home=h_sur).refused is not None
     monkeypatch.delenv("GROK_HOME", raising=False)
+
+    # Round-5 #9b (P2): a surrogateescape custom root round-trips through the
+    # ledger, while a lone-surrogate root is refused on write (never poisons it).
+    h_sur_ok = tmp_path / "r5-ledger-surrogateescape"
+    h_sur_ok.mkdir()
+    monkeypatch.setenv("HOME", str(h_sur_ok))
+    monkeypatch.setenv("GROK_HOME", str(h_sur_ok / "grok\udcff"))
+    assert install_capture("cursor", home=h_sur_ok).ok
+    assert hook_install.detect_install(h_sur_ok / ".cursor", "cursor", home=h_sur_ok) == []
+    assert remove_capture("cursor", home=h_sur_ok, include_inject=True).ok
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    h_lone = tmp_path / "r5-ledger-lone-write"
+    h_lone.mkdir()
+    monkeypatch.setenv("HOME", str(h_lone))
+    bad_home = Path(str(h_lone) + "\ud800")
+    assert not install_capture("cursor", home=bad_home).ok
+    assert not (h_lone / hook_install.COMPANION_ROOTS_RELPATH).exists()
+    assert hook_install.upgrade_install(bad_home / ".cursor", "cursor", home=bad_home).refused is not None
