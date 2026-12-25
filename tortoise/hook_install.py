@@ -5161,6 +5161,10 @@ def _pattern_can_match_leaf(
         leaf_pat = _DOLLAR_EXPR_RE.sub("*", raw_leaf)
         if "$" in leaf_pat:
             leaf_pat = "*"
+        if leaf_pat == "*" and raw_leaf != "*":
+            # A bare variable or command-substitution word (e.g. `$HOME`)
+            # carries no evidence of naming our script.
+            return False
         cmp_pat = leaf_pat.casefold() if fs_case_insensitive else leaf_pat
         leaf_re, _ = _shell_modifier_pattern_regex(cmp_pat, anchored=True)
         if leaf_re is not None:

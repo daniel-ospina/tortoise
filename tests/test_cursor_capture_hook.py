@@ -6044,6 +6044,19 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         r_user,
         source_dir=r_user.parent / ".grok" / "hooks",
     ) == "ambiguous"
+    for foreign_cmd in (
+        'cd "$HOME" && ls',
+        'echo "$(date)"',
+        'eval "$(ssh-agent -s)"',
+    ):
+        assert hook_install._classify_companion_handler_command(
+            foreign_cmd,
+            expected_ws,
+            end_spec,
+            layout,
+            r_ws,
+            source_dir=h_ws / ".grok" / "hooks",
+        ) == "foreign", foreign_cmd
 
     # Direct bare command without shell metachars resolves relative to
     # source_dir (upstream runner_command.rs:141-196), never PATH.
@@ -6671,6 +6684,11 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
     assert dry_rm_rpr.ok and dry_rm_rpr.changed is True, dry_rm_rpr
     assert any("would prune" in a for a in dry_rm_rpr.actions), dry_rm_rpr.actions
     assert ledger_rpr.is_file()
+    lock_rpr = h_rpr / hook_install.COMPANION_ROOTS_LOCK_RELPATH
+    lock_rpr.unlink(missing_ok=True)
+    dry_rm_rpr_lock = remove_capture("cursor", home=h_rpr, dry_run=True, include_inject=True)
+    assert dry_rm_rpr_lock.ok and dry_rm_rpr_lock.changed is True, dry_rm_rpr_lock
+    assert not lock_rpr.exists(), "dry-run must not create the ledger lockfile"
     real_rm_rpr = remove_capture("cursor", home=h_rpr, include_inject=True)
     assert real_rm_rpr.ok and real_rm_rpr.changed is True, real_rm_rpr
     assert any("pruned" in a for a in real_rm_rpr.actions), real_rm_rpr.actions
@@ -6678,6 +6696,25 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
     idem_rm_rpr = remove_capture("cursor", home=h_rpr, include_inject=True)
     assert idem_rm_rpr.ok and idem_rm_rpr.changed is False, idem_rm_rpr
     monkeypatch.delenv("GROK_HOME", raising=False)
+
+    h_wrm = tmp_path / "wrong-case-remove-preview"
+    h_wrm.mkdir()
+    monkeypatch.setenv("HOME", str(h_wrm))
+    assert install_capture("cursor", home=h_wrm).ok
+    gp_wrm = h_wrm / ".grok" / "hooks" / "tortoise.json"
+    gp_wrm.rename(gp_wrm.parent / "Tortoise.json")
+    dry_wrm = remove_capture("cursor", home=h_wrm, dry_run=True, include_inject=True)
+    assert dry_wrm.ok and dry_wrm.changed is True, dry_wrm
+    assert any(
+        ("would remove" in a and "Tortoise.json" in a)
+        or (
+            "would rename" in a
+            and "Tortoise.json" in a
+            and "tortoise.json" in a
+        )
+        for a in dry_wrm.actions
+    ), dry_wrm.actions
+    assert not gp_wrm.exists() and (gp_wrm.parent / "Tortoise.json").is_file()
 
     # Round-4 #4 (P2): hard-link aliases registered via Grok's hooks-paths
     # (directory target, direct file target, or unreadable hooks-paths) refuse

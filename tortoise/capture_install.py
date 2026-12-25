@@ -5531,8 +5531,11 @@ def _remove_layout_seam(harness: str, root: Path, *,
                 )
                 if dry_run:
                     if comp_empty:
-                        actions.append(f"[dry-run] would remove {comp_path}")
+                        actions.append(f"[dry-run] would remove {comp_src_path}")
                     else:
+                        if comp_src_path != comp_path:
+                            actions.append(
+                                f"[dry-run] would rename {comp_src_path} -> {comp_path}")
                         actions.append(
                             f"[dry-run] would remove our {comp_events} Grok Build hook "
                             f"registrations from {comp_path}")
