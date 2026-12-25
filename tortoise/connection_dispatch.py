@@ -2702,7 +2702,39 @@ _PARTITIVE_QUANTS: frozenset[str] = frozenset({
 })
 
 
-def _has_negated_containment_obj_anaphor(toks: Sequence[str]) -> bool:
+def _is_governed_obj_ref(toks: Sequence[str], obj_i: int) -> bool:
+    """True when ``toks[obj_i:]`` begins with an optional partitive plus an object anaphor or generic part NP."""
+    n = len(toks)
+    if obj_i >= n:
+        return False
+    if (
+        obj_i + 2 < n
+        and toks[obj_i] in _PARTITIVE_QUANTS
+        and toks[obj_i + 1] == "of"
+    ):
+        obj_i += 2
+    if obj_i >= n:
+        return False
+    if (
+        toks[obj_i] in ("this", "that", "the")
+        and obj_i + 1 < n
+        and toks[obj_i + 1] in _GENERIC_PART_NOUNS
+    ):
+        return True
+    if (
+        toks[obj_i] in ("this", "that")
+        and obj_i + 1 < n
+        and toks[obj_i + 1] == "one"
+    ):
+        return _has_object_anaphor(toks, at_index=obj_i + 1)
+    return _has_object_anaphor(toks, at_index=obj_i)
+
+
+def _has_negated_containment_obj_anaphor(
+    toks: Sequence[str],
+    *,
+    at_verb_index: int | None = None,
+) -> bool:
     """True when a containment/possession/support verb or ``without`` directly governs an object anaphor."""
     prep_verbs: dict[str, tuple[str, ...]] = {
         "come": ("with", "in", "inside"),
@@ -2722,17 +2754,23 @@ def _has_negated_containment_obj_anaphor(toks: Sequence[str]) -> bool:
         | _EMBEDDED_SUBJECT_AUX
         | _PASSIVE_AUX
         | _OBJECT_ANAPHORS
+        | {"without"}
     )
     n = len(toks)
     for idx, tok in enumerate(toks):
-        if tok in ("have", "has"):
-            if idx + 3 < n and (
-                (toks[idx + 1] == "access" and toks[idx + 2] == "to")
-                or (toks[idx + 1] == "support" and toks[idx + 2] == "for")
-            ):
-                obj_i = idx + 3
-            else:
-                obj_i = idx + 1
+        if at_verb_index is not None and idx != at_verb_index:
+            continue
+        if tok in ("have", "has", "had"):
+            obj_i = idx + 1
+        elif (
+            idx + 2 < n
+            and (
+                (tok == "support" and toks[idx + 1] == "for")
+                or (tok == "access" and toks[idx + 1] == "to")
+            )
+            and not any(t in _ENTITLEMENT_REQUIRE_VERBS for t in toks[max(0, idx - 2):idx])
+        ):
+            obj_i = idx + 2
         elif tok in ("support", "supports", "without"):
             obj_i = idx + 1
         elif tok in prep_verbs:
@@ -2748,15 +2786,7 @@ def _has_negated_containment_obj_anaphor(toks: Sequence[str]) -> bool:
                 continue
         else:
             continue
-        if (
-            obj_i + 2 < n
-            and toks[obj_i] in _PARTITIVE_QUANTS
-            and toks[obj_i + 1] == "of"
-        ):
-            obj_i += 2
-        if obj_i >= n or toks[obj_i] not in _OBJECT_ANAPHORS:
-            continue
-        if _has_object_anaphor(toks, at_index=obj_i):
+        if _is_governed_obj_ref(toks, obj_i):
             return True
     return False
 
@@ -2848,18 +2878,29 @@ def _clause_has_contest_signal(
         return False
     if _has_zero_quantifier(clause):
         return True
-    allowed_after_verb = _OBJECT_ANAPHORS | {"in", "on", "for", "by", "with"}
+    allowed_preps_after_verb = frozenset({"in", "on", "for", "by", "with"})
 
     def _fast_verb_object_ok(idx: int, tok: str) -> bool:
         nxt = toks[idx + 1]
-        if nxt in allowed_after_verb:
+        if nxt in allowed_preps_after_verb:
             return True
-        if nxt in _PARTITIVE_QUANTS and idx + 3 < len(toks) and toks[idx + 2] == "of":
-            return toks[idx + 3] in _OBJECT_ANAPHORS
-        if nxt == "access" and idx + 3 < len(toks) and toks[idx + 2] == "to":
-            return toks[idx + 3] in _OBJECT_ANAPHORS
+        if nxt == "without":
+            return _is_governed_obj_ref(toks, idx + 2)
+        if _is_governed_obj_ref(toks, idx + 1):
+            return True
+        obj_start = idx + 2 if (nxt in ("no", "any") and idx + 2 < len(toks)) else idx + 1
+        head_tok = toks[obj_start]
+        if (
+            obj_start + 2 < len(toks)
+            and (
+                (head_tok == "access" and toks[obj_start + 1] == "to")
+                or (head_tok == "support" and toks[obj_start + 1] == "for")
+                or (head_tok in _PARTITIVE_QUANTS and toks[obj_start + 1] == "of")
+            )
+        ):
+            return _is_governed_obj_ref(toks, obj_start + 2)
         if tok in ("ship", "ships"):
-            return _has_negated_containment_obj_anaphor(toks[idx:])
+            return _has_negated_containment_obj_anaphor(toks, at_verb_index=idx)
         return False
 
     if any(
@@ -2934,15 +2975,14 @@ def _clause_has_contest_signal(
         return True
     if has_removal or has_retraction:
         return True
-    if (has_used_to or has_non_present) and has_cue:
+    has_eff_cue = has_cue or _has_negated_containment_obj_anaphor(toks)
+    if (has_used_to or has_non_present) and has_eff_cue:
         return True
-    if has_modal and not has_cue:
+    if has_modal and not has_eff_cue:
         return False
-    if not (has_question or has_neg or (has_modal and has_cue)):
+    if not (has_question or has_neg or (has_modal and has_eff_cue)):
         return False
-    if has_cue:
-        return True
-    if has_neg and _has_negated_containment_obj_anaphor(toks):
+    if has_eff_cue:
         return True
     return all(t in _FOLLOWUP_ELLIPTICAL_ALLOWED for t in toks)
 
@@ -3283,20 +3323,43 @@ def _analyze_followup_clauses(
         "independent", "independently", "apart", "outside",
     })
 
+    def _has_real_neg(toks: Sequence[str], start: int, end: int) -> bool:
+        lo = max(0, start)
+        hi = min(len(toks), end)
+        for i in range(hi - 1, lo - 1, -1):
+            tok = toks[i]
+            if tok in _CLAUSE_INTRO_WORDS or tok in ("which", "who"):
+                break
+            if tok not in _FOLLOWUP_NEGATIONS:
+                continue
+            if (
+                tok == "not"
+                and i + 1 < len(toks)
+                and toks[i + 1] in ("only", "just", "merely")
+            ):
+                continue
+            return True
+        return False
+
     def _is_contrast_complement_ep(toks: Sequence[str], np_s: int) -> bool:
-        if np_s > 0 and toks[np_s - 1] in contrast_direct_preps:
+        if (
+            np_s > 0
+            and toks[np_s - 1] in contrast_direct_preps
+            and not _has_real_neg(toks, np_s - 4, np_s - 1)
+        ):
             return True
         if (
             np_s >= 2
             and toks[np_s - 1] in ("from", "to", "of")
             and toks[np_s - 2] in contrast_preds_before_prep
+            and not _has_real_neg(toks, np_s - 5, np_s - 2)
         ):
             return True
         return (
             np_s >= 3
             and toks[np_s - 1] == "of"
             and toks[np_s - 2] in ("part", "member")
-            and any(t in _FOLLOWUP_NEGATIONS for t in toks[: np_s - 2])
+            and _has_real_neg(toks, np_s - 5, np_s - 2)
         )
 
     def _clause_subject_start(
@@ -3354,8 +3417,7 @@ def _analyze_followup_clauses(
             pred_i = ee + 1 if ee < len(toks) and toks[ee] in entity_head_nouns else ee
             if np_s > 0 and toks[np_s - 1] in _ENDPOINT_COMPLEMENT_PREPS:
                 if (
-                    not _is_contrast_complement_ep(toks, np_s)
-                    and pred_i < len(toks)
+                    pred_i < len(toks)
                     and toks[pred_i] in rel_pronouns
                     and starts
                     and _clause_contests_containment(toks[pred_i:], raw[starts[pred_i]:])
@@ -3498,15 +3560,19 @@ def _analyze_followup_clauses(
         "include", "contain", "bundle", "comprise", "deliver", "embed",
         "offer", "provide", "ship",
     })
+    singular_only_rel_vp_heads = frozenset({
+        "is", "has", "does", "remains", "stays", "requires", "costs",
+        "lacks", "excludes", "omits", "forbids", "prohibits", "drops", "removes", "misses",
+        "includes", "contains", "bundles", "comprises", "delivers", "embeds",
+        "offers", "provides", "ships",
+    })
 
     def _ep_rel_clause_info(
         toks: Sequence[str],
         ep_np_spans: Sequence[tuple[int, int, int]],
     ) -> tuple[bool, bool]:
         """Return ``(has_rel_clause, ep_is_plural)`` when a topic endpoint NP opens a relative clause."""
-        for np_s, _bs, ee in ep_np_spans:
-            if _is_contrast_complement_ep(toks, np_s):
-                continue
+        for _np_s, _bs, ee in ep_np_spans:
             ep_plural = ee < len(toks) and toks[ee] in plural_head_nouns
             pred_i = ee + 1 if ee < len(toks) and toks[ee] in entity_head_nouns else ee
             if pred_i < len(toks) and toks[pred_i] in rel_pronouns:
@@ -3517,6 +3583,7 @@ def _analyze_followup_clauses(
         cl_text: str,
         cl_toks: Sequence[str],
         *,
+        allow_anaph_subj: bool = True,
         allow_rel_vp: bool = False,
         rel_ep_plural: bool = False,
     ) -> bool:
@@ -3526,7 +3593,7 @@ def _analyze_followup_clauses(
         ``it`` containment denials, and number-agreeing present-tense VPs coordinated with an
         open relative clause on the endpoint conservatively veto rather than attempting
         lexical report-attachment exemptions. Unambiguous third-party matrix actions
-        (past-tense VPs, ``they`` subjects, singular-endpoint plural ``do``, and non-relative
+        (past-tense VPs, ``they`` subjects, number-mismatched coordinated VPs, and non-relative
         coordinated VPs) remain owned by the third-party subject.
         """
         subj = (
@@ -3536,17 +3603,18 @@ def _analyze_followup_clauses(
         )
         if len(subj) < 2 or not _clause_contests_containment(subj, cl_text):
             return False
-        if subj[0] in ("this", "that") and subj[1] in _GENERIC_PART_NOUNS:
-            return True
-        if subj[0] in _PART_REF_ANAPHORA:
-            if subj[0] in ("this", "that") and subj[1] not in anaph_subj_followers:
-                return False
-            tail = subj[1:]
-            if any(t in _GENERIC_PART_NOUNS for t in tail):
+        if allow_anaph_subj:
+            if subj[0] in ("this", "that") and subj[1] in _GENERIC_PART_NOUNS:
                 return True
-            if subj[0] == "it":
-                return _has_object_anaphor(tail) or _has_entitlement_restriction(tail, cl_text)
-            return False
+            if subj[0] in _PART_REF_ANAPHORA:
+                if subj[0] in ("this", "that") and subj[1] not in anaph_subj_followers:
+                    return False
+                tail = subj[1:]
+                if any(t in _GENERIC_PART_NOUNS for t in tail):
+                    return True
+                if subj[0] == "it":
+                    return _has_object_anaphor(tail) or _has_entitlement_restriction(tail, cl_text)
+                return False
         if not allow_rel_vp:
             return False
         vp_i = 0
@@ -3556,7 +3624,10 @@ def _analyze_followup_clauses(
             vp_i += 1
         if vp_i >= len(subj) or subj[vp_i] not in present_rel_vp_heads:
             return False
-        if not rel_ep_plural and subj[vp_i] in plural_only_rel_vp_heads:
+        head_i = vp_i + 1 if (subj[vp_i] == "never" and vp_i + 1 < len(subj)) else vp_i
+        if not rel_ep_plural and subj[head_i] in plural_only_rel_vp_heads:
+            return False
+        if rel_ep_plural and subj[head_i] in singular_only_rel_vp_heads:
             return False
         vp_slice = subj[vp_i:]
         vp_tail = subj[vp_i + 1:]
@@ -3585,7 +3656,7 @@ def _analyze_followup_clauses(
             for np_s, _bs, _ee in ep_np_spans
         )
         ep_has_rel, ep_rel_plural = (
-            _ep_rel_clause_info(cl_toks, ep_np_spans) if has_topic_ep else (False, False)
+            _ep_rel_clause_info(cl_toks, ep_np_spans) if ep_np_spans else (False, False)
         )
         is_fronted = ci == 0 and fronted_sub
         if cl_other_norms:
@@ -3658,16 +3729,19 @@ def _analyze_followup_clauses(
         anaph_idxs = _clause_anaphor_indices(cl_toks, ep_np_spans)
         first_a = anaph_idxs[0] if anaph_idxs else None
         ep_unlocked = False
-        if has_endpoint and _endpoint_governs_clause(cl_toks, ep_np_spans, first_a):
+        if has_endpoint and _endpoint_governs_clause(
+            cl_toks, ep_np_spans, first_a, raw=cl_raw, starts=cl_starts,
+        ):
             seen_other_subj = False
             seen_other_had_ep = False
             seen_other_rel_ep = False
             seen_other_rel_ep_plural = False
         elif (
             seen_other_subj
-            and seen_other_had_ep
+            and (seen_other_had_ep or seen_other_rel_ep)
             and _is_explicit_endpoint_denial(
                 cl, cl_toks,
+                allow_anaph_subj=seen_other_had_ep,
                 allow_rel_vp=seen_other_rel_ep,
                 rel_ep_plural=seen_other_rel_ep_plural,
             )
