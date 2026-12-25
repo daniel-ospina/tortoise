@@ -7435,3 +7435,25 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
     dry_pr_keep = remove_capture("cursor", home=h_dry_pr, include_inject=True, dry_run=True)
     assert dry_pr_keep.ok and not any("would prune" in a for a in dry_pr_keep.actions), dry_pr_keep
     monkeypatch.delenv("GROK_HOME", raising=False)
+
+    # Round-7: NUL byte in a wrong-case companion handler (known and unknown
+    # events) is a refused finding, never a ValueError out of detect/upgrade.
+    for ev_key in ("SessionEnd", "FutureCustomEvent"):
+        h_nul = tmp_path / f"r7-companion-nul-{ev_key}"
+        h_nul.mkdir()
+        monkeypatch.setenv("HOME", str(h_nul))
+        monkeypatch.delenv("GROK_HOME", raising=False)
+        gp_nul_dir = h_nul / ".grok" / "hooks"
+        gp_nul_dir.mkdir(parents=True)
+        (gp_nul_dir / "TORTOISE.JSON").write_text(json.dumps({
+            "hooks": {ev_key: [{"hooks": [{
+                "type": "command",
+                "command": "exec ~x\x00/tortoise-session-end.sh",
+            }]}]},
+        }), encoding="utf-8")
+        nul_findings = hook_install.detect_install(h_nul / ".cursor", "cursor", home=h_nul)
+        assert any(
+            f.kind == "settings-unreadable-entry" and f.blocking for f in nul_findings
+        ), (ev_key, nul_findings)
+        assert hook_install.upgrade_install(
+            h_nul / ".cursor", "cursor", home=h_nul).refused is not None, ev_key

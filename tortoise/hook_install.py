@@ -6266,6 +6266,13 @@ def _classify_companion_handler_command(
     """
     if not isinstance(command, str):
         return "foreign"
+    # A NUL byte is a malformed command/prefix: fs calls on a path built from
+    # it raise ValueError, so fail closed instead of raising.
+    if "\x00" in command or (
+        isinstance(handler_env, dict)
+        and any(isinstance(v, str) and "\x00" in v for v in handler_env.values())
+    ):
+        return "ambiguous"
     root_path = Path(root)
     override_home = (
         handler_env.get("HOME")
@@ -7887,6 +7894,15 @@ def _companion_settings_findings(
             source="companion",
         ))
         return findings
+    data = comp_data or {}
+    refusal = _grok_matcher_group_refusal(data)
+    if refusal is not None:
+        findings.append(Finding(
+            "settings-unreadable-entry",
+            f"{comp_path} {refusal}",
+            source="companion",
+        ))
+        return findings
     if wrong_name is not None:
         if (
             not _is_grok_discoverable_json_name(wrong_name)
@@ -7911,15 +7927,6 @@ def _companion_settings_findings(
                 f"'.json'; run `tortoise hooks upgrade` to rename to {comp_path.name!r}",
                 source="companion",
             ))
-    data = comp_data or {}
-    refusal = _grok_matcher_group_refusal(data)
-    if refusal is not None:
-        findings.append(Finding(
-            "settings-unreadable-entry",
-            f"{comp_path} {refusal}",
-            source="companion",
-        ))
-        return findings
     comp_hooks = data.get("hooks") or {}
     for spec in layout.scripts:
         if (spec.optional_on_upgrade
