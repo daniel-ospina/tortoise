@@ -1239,19 +1239,27 @@ def test_policy_scope_target_check_does_no_control_plane_io(monkeypatch):
     """The strict-policy target check uses the stamped default id only."""
     from tortoise import hosted_api as ha
 
-    def _boom(_org):
-        raise AssertionError("on-loop scope check must not read the control plane")
+    calls = []
 
-    monkeypatch.setattr(ha, "_registry_graph_list", _boom)
-    exhausted = {
+    def _list(org_id):
+        calls.append(org_id)
+        return ROWS
+
+    monkeypatch.setattr(ha, "_registry_graph_list", _list)
+    # A registry-lane dict without the stamped default id: the check must fail
+    # closed, never do a sync control-plane read on the event loop.
+    unstamped = {
         "org_id": ORG, "key_id": "k", "legacy_full_access": False,
         "scopes": ["graphs:read"], "graph_id": None,
         "read_scope_mode": "selected", "read_graph_ids": [],
-        "default_graph_id": "g_default",
     }
+    assert ha._policy_data_target_id(unstamped) is None
     with pytest.raises(HTTPException):
-        ha._require_scope(exhausted, "graphs:read", "points")
-    granted = dict(exhausted, read_graph_ids=["g_default"])
+        ha._require_scope(unstamped, "graphs:read", "points")
+    assert calls == [], calls
+    # With the resolver-stamped id, the granted default passes with no I/O.
+    granted = dict(unstamped, default_graph_id="g_default",
+                   read_graph_ids=["g_default"])
     ha._require_scope(granted, "graphs:read", "points")
 
 
@@ -1274,10 +1282,13 @@ def test_mcp_gate_refuses_malformed_unbound_write_with_asymmetric_read():
 
 def test_plan_target_short_circuits_when_policy_grants_all(monkeypatch):
     """An unbound policy whose direction is 'all' needs no rows read."""
-    def _boom(_org_id):
-        raise AssertionError("policy grants all — no control-plane read expected")
+    calls = []
 
-    monkeypatch.setattr(mcp_auth, "reachable_graph_rows", _boom)
+    def _rows(org_id):
+        calls.append(org_id)
+        return ROWS
+
+    monkeypatch.setattr(mcp_auth, "reachable_graph_rows", _rows)
     policy = normalize_credential_policy({
         "key_id": "k", "legacy_full_access": False,
         "scopes": ["graphs:read"], "graph_id": None,
@@ -1287,6 +1298,7 @@ def test_plan_target_short_circuits_when_policy_grants_all(monkeypatch):
                          graph_id=None):
         assert mcp_auth.plan_graph_target(None, writes=False) is None
         assert mcp_auth.plan_graph_target("default", writes=False) is None
+    assert calls == [], calls
 
 
 def test_graph_admin_write_all_allows_degraded_default_row(monkeypatch):
