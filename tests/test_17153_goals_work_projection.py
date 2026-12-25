@@ -1164,6 +1164,20 @@ def test_operator_semantics_resolved_and_closed_or_non_coherence_ignored(sdk_fac
         assert any({x, y} == {dep_a, dep_b} and p == "dependsOn" for x, y, p in dep_pairs)
         assert not any({x, y} == {closed_a, closed_b} for x, y, _p in dep_pairs)
 
+        # A closed structural operator grants no hierarchy child either.
+        epic = sdk.create_entity("object", "Structural Epic", objectKind="dev:epic")["node"]["id"]
+        child_open = sdk.create_entity("object", "Open Child", objectKind="dev:issue")["node"]["id"]
+        child_closed = sdk.create_entity("object", "Closed Child", objectKind="dev:issue")["node"]["id"]
+        sdk.link_entities("hasPart", epic, child_open, operator=True)
+        closed_struct_op = sdk.link_entities("hasPart", epic, child_closed, operator=True)
+        sdk._get_proj().g.query(
+            "MATCH (op:Point {id: $oid}) SET op.isClosed = true",
+            params={"oid": closed_struct_op["id"]},
+        )
+        expanded = work_cascade_projection(sdk, parent_id=epic)
+        assert [i["id"] for i in expanded["items"]] == [child_open]
+        assert expanded["parent"]["child_count"] == 1
+
         # IMPL assignedTo operator resolves across owner Mode 2, Mode 1, and Mode 3.
         assigned_owner = sdk.create_entity("subject", "Assigned Owner", subjectKind="role")["node"]["id"]
         assigned_card = sdk.create_entity("object", "Assigned Card", objectKind="pm:card")["node"]["id"]

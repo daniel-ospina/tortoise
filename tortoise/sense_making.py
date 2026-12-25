@@ -7494,8 +7494,7 @@ def _batch_work_children(
     op_in_rows = g.ro_query(
         _arms(
             "MATCH (c)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(p) "
-            "WHERE coalesce(op.status, 'live') = 'live' "
-            "AND coalesce(op.outdated, false) = false "
+            f"WHERE {_live_coherence_op_pred()} "
             "AND coalesce(op.direction, r.direction, '->') <> '-' "
             "AND coalesce(c.is_operator, false) = false AND c.op_type IS NULL "
             "AND r.idx >= 1 AND c <> p "
@@ -7524,8 +7523,7 @@ def _batch_work_children(
     op_out_rows = g.ro_query(
         _arms(
             "MATCH (p)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(c) "
-            "WHERE coalesce(op.status, 'live') = 'live' "
-            "AND coalesce(op.outdated, false) = false "
+            f"WHERE {_live_coherence_op_pred()} "
             "AND coalesce(op.direction, r.direction, '->') <> '-' "
             "AND coalesce(c.is_operator, false) = false AND c.op_type IS NULL "
             "AND r.idx >= 1 AND p <> c "
