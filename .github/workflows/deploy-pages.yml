@@ -1179,21 +1179,25 @@ jobs:
     # line-numbered, because every comment insertion above them moves the numbers — measured in
     # review), and a JOB-level cancel
     # runs no further step in THAT job either — so a `deploy` killed at its cap deletes those four
-    # exactly as this one deletes its four. What differs is only the half that comes AFTER: `deploy`
+    # exactly as this one deletes its three. What differs is only the half that comes AFTER: `deploy`
     # has `verify-legal`/`verify-blog` downstream (`needs: deploy` + `if: always()`, so they run once
-    # it CONCLUDES, failed or cancelled) while NOTHING `needs: deploy-dashboard`, so here there is no
-    # downstream replacement at all. Neither verify job covers `deploy`'s four: they run the legal /
+    # it CONCLUDES, failed or cancelled). The one job that `needs: deploy-dashboard` now is
+    # `verify-onboarding-doc` (`needs: [deploy, deploy-dashboard]`); default `needs` skips it when
+    # this job is cancelled, so it is not a downstream replacement for the gates a cap deletes.
+    # Neither verify job covers `deploy`'s four: they run the legal /
     # blog e2e suites against production and never probe `/.wranglerignore` or the purge, so the
     # purge's own warning — those paths "stay served from the edge for up to s-maxage (7 days)" if it
     # does not run — is a residual, not something a downstream gate reports.
     #
-    # `deploy-dashboard`'s four in-job gates are named here rather than line-numbered, because every
+    # `deploy-dashboard`'s three in-job gates are named here rather than line-numbered, because every
     # comment insertion above them moves the numbers (measured in review: `:1314` was written at one
-    # head and read as unrelated comment text 24 lines later). They are: `Post-deploy poll
-    # (app.premiselabs.co serves the new bundle hash)`, the served-onboarding byte-identity check, the
+    # head and read as unrelated comment text 48 lines later). They are: `Post-deploy poll
+    # (app.premiselabs.co serves the new bundle hash)`, the
     # asset-routing 404 gate (`Post-deploy — missing assets 404, real routes still serve the app`), and
     # the IndexNow proxy gate (`Post-deploy — the app-origin IndexNow proxy answers its session gate`;
-    # the last even carries `if: always()`). A cap that fires DELETES all four and concludes
+    # the last even carries `if: always()`). The served-onboarding byte-identity check moved out into
+    # the blocking `verify-onboarding-doc` job above so it waits for both deploys. A cap that fires
+    # DELETES all three in-job gates and concludes
     # `cancelled`, which this repo's polarity rules read as non-red. Measured on #11063 (job
     # `143684239820` — a `cypher-diff` job (name `differential`, in `.github/workflows/cypher-diff.yml`;
     # an earlier revision called it a `python-ci` job, which a reader looking the id up would find
@@ -1202,16 +1206,17 @@ jobs:
     # not run reads exactly like a gate that passed.
     #
     # ⛔ AND THE BOUND MUST COVER THIS JOB'S OWN RETRY BUDGETS, which 25 did not. The waits these
-    # steps declare for themselves — each legitimately inside its own documented budget — already sum
-    # to 22m50s: bundle poll (`MAX_ATTEMPTS=20` × `sleep 30` → 10m — its `sleep 30` is UNGUARDED, so
-    # the final attempt sleeps too; the step's own failure line says "~10 min"), served-onboarding
-    # poll (guarded, so 19 sleeps → 9m30s), asset-routing gate (`MAX_ATTEMPTS=10` × `sleep 15` → 2m15s), IndexNow proxy
+    # steps declare for themselves — each legitimately inside its own documented budget — sum
+    # to 13m20s: bundle poll (`MAX_ATTEMPTS=20` × `sleep 30` → 10m — its `sleep 30` is UNGUARDED, so
+    # the final attempt sleeps too; the step's own failure line says "~10 min"), asset-routing gate
+    # (`MAX_ATTEMPTS=10` × `sleep 15` → 2m15s), IndexNow proxy
     # (`seq 1 5` × `sleep 10` → 40s), bindings preflight (`seq 1 3` × `sleep 10` → 20s), plus the
-    # bundle read's one-shot `sleep 5`. On top of
+    # bundle read's one-shot `sleep 5`. (The served-onboarding poll now lives in
+    # `verify-onboarding-doc`.) On top of
     # that sit the checkout, two `npm ci`, two vite builds and the `npx wrangler` download/upload, so
     # a 25-minute cap can fire on a saturated runner with every step inside its own budget — the
     # condition in the `cypher-diff` instance above, where Install alone took 6 minutes. 30 leaves
-    # 7m10s of SLEEP budget unspent (1800 - 1370 = 430s) for that work and still stops a park holding
+    # 16m40s of SLEEP budget unspent (1800 - 800 = 1000s) for that work and still stops a park holding
     # the group for hours. The sum is COMPUTED by
     # `test_the_bound_still_covers_the_waits_the_steps_declare`, so a NEW `sleep`-shaped polling step
     # added here reds instead of silently re-opening this gap.
@@ -1272,7 +1277,7 @@ jobs:
         # staged into `dist/`.
         run: |
           test -s website/setup.md
-          ! test -e website/apps/dashboard/public/skills/tortoise-onboarding/SKILL.md
+          test ! -e website/apps/dashboard/public/skills/tortoise-onboarding/SKILL.md
           grep -Eq '^/skills/tortoise-onboarding/SKILL\.md[[:space:]]+https://premiselabs\.co/setup\.md[[:space:]]+301$' website/apps/dashboard/public/_redirects
           test -f website/apps/dashboard/public/install-tortoise-skills.sh
       # #4643 (P1): the served MIRROR of the three MIT-authored skills is not
@@ -1474,74 +1479,6 @@ jobs:
           echo "::error::dashboard bundle not live after $MAX_ATTEMPTS attempts (~10 min) — expected: $EXPECTED"
           exit 1
 
-      # #4914 + #17423: a served onboarding document was never live-checked. The
-      # legacy URL is what existing prompts and agents still hold, so the
-      # contract has two halves and this step asserts both: the legacy URL
-      # answers a single `301` onto `https://premiselabs.co/setup.md`, and the
-      # bytes that URL now serves match the canonical `website/setup.md`.
-      # Construction is not observation: a deploy that fails or partially
-      # publishes, a CDN/cache anomaly, or a custom domain pointing at the wrong
-      # Pages project (which HAS happened — deploy-pages.yml:56 records the
-      # `tortoise.premiselabs.co` CNAME previously serving `tortoise-landing-v2`)
-      # leaves the OLD document live while every repo-side check stays green.
-      #
-      # The existing coverage does not close this: `welcome-e2e-monitor` fetches the
-      # URL but asserts CONTENT MARKERS (`text/markdown`, `---`, `name:`, a few
-      # tokens), so a drift that preserves those markers is invisible — and that
-      # monitor cannot fail a release. This step reds the deploy itself.
-      #
-      # ⛔ Deliberately NO cache-buster "edge stale vs not published" branch: the
-      # 2026-09-23 ruling (#4914 comment) rejects it as unimplementable (no
-      # per-deployment origin is captured; the `pages.dev` origin returns the SAME
-      # ETag) and unnecessary (the served path measures `cf-cache-status: DYNAMIC`).
-      # It matches the sibling bundle poll's single policy instead: MAX_ATTEMPTS x 30s,
-      # then exit 1.
-      #
-      # Both sha256 values are printed so a GREEN run PROVES the live bytes rather
-      # than asserting it in prose.
-      - name: The legacy onboarding URL redirects and setup.md is served byte-identically
-        run: |
-          CANONICAL="website/setup.md"
-          LEGACY_URL="https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md"
-          TARGET_URL="https://premiselabs.co/setup.md"
-          SERVED_FILE="$(mktemp)"
-          EXPECTED=$(sha256sum "$CANONICAL" | cut -d' ' -f1)
-          echo "canonical: $CANONICAL sha256=$EXPECTED"
-          MAX_ATTEMPTS=20
-          SERVED=""
-          HOP=""
-          for i in $(seq 1 $MAX_ATTEMPTS); do
-            # Assert the hop itself rather than only its endpoint: following the
-            # redirect would hide a missing or wrong redirect behind the target's
-            # bytes, and a redirect to the WRONG content must still red.
-            HOP=$(curl -sS --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}' "$LEGACY_URL" || true)
-            if [ "$HOP" != "301 $TARGET_URL" ]; then
-              echo "attempt $i/$MAX_ATTEMPTS: legacy URL answered '$HOP', expected '301 $TARGET_URL', retrying in 30s..."
-              [ "$i" -lt "$MAX_ATTEMPTS" ] && sleep 30
-              continue
-            fi
-            if ! curl -fsS --max-time 20 "$TARGET_URL" -o "$SERVED_FILE"; then
-              # Reset so a STALE digest from an earlier attempt cannot be
-              # reported as "the served value" — the diagnostic must distinguish
-              # "the document differs" from "the last attempts did not connect".
-              SERVED=""
-              echo "attempt $i/$MAX_ATTEMPTS: fetch of $TARGET_URL failed, retrying in 30s..."
-              [ "$i" -lt "$MAX_ATTEMPTS" ] && sleep 30
-              continue
-            fi
-            SERVED=$(sha256sum "$SERVED_FILE" | cut -d' ' -f1)
-            if [ "$SERVED" = "$EXPECTED" ]; then
-              echo "served setup guide verified — $LEGACY_URL -> $TARGET_URL sha256=$SERVED (attempt $i)"
-              rm -f "$SERVED_FILE"
-              exit 0
-            fi
-            echo "attempt $i/$MAX_ATTEMPTS: served sha256=$SERVED != canonical sha256=$EXPECTED, retrying in 30s..."
-            [ "$i" -lt "$MAX_ATTEMPTS" ] && sleep 30
-          done
-          echo "::error::onboarding parity not live after $MAX_ATTEMPTS attempts (~10 min) — legacy hop '$HOP', canonical sha256=$EXPECTED, served sha256=${SERVED:-<never fetched>} (#4914)"
-          rm -f "$SERVED_FILE"
-          exit 1
-
       # #3048: the dashboard's ASSET fallback must be an honest 404.
       #
       # Measured defect (2026-09-11, pre-#4006): a request for a NONEXISTENT
@@ -1741,6 +1678,86 @@ jobs:
             *)
               echo "::error::app-origin /blog/api/notify-publish did not answer the proxy's session gate (status $proxy, body: ${proxy_body:-none}) — the console's IndexNow call would not reach the handler, and only the browser console would say so." ;;
           esac
+          exit 1
+
+  # #4914 + #17423: the served onboarding document is verified AFTER BOTH
+  # uploads it spans — `deploy` publishes premiselabs.co/setup.md and
+  # `deploy-dashboard` publishes the legacy 301 in `_redirects`. In-job
+  # placement inside `deploy-dashboard` raced the marketing deploy; this job
+  # waits for both uploads, keeping them parallel while making the check
+  # blocking.
+  verify-onboarding-doc:
+    needs: [deploy, deploy-dashboard]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      # #4914 + #17423: a served onboarding document was never live-checked. The
+      # legacy URL is what existing prompts and agents still hold, so the
+      # contract has two halves and this step asserts both: the legacy URL
+      # answers a single `301` onto `https://premiselabs.co/setup.md`, and the
+      # bytes that URL now serves match the canonical `website/setup.md`.
+      # Construction is not observation: a deploy that fails or partially
+      # publishes, a CDN/cache anomaly, or a custom domain pointing at the wrong
+      # Pages project (which HAS happened — deploy-pages.yml:56 records the
+      # `tortoise.premiselabs.co` CNAME previously serving `tortoise-landing-v2`)
+      # leaves the OLD document live while every repo-side check stays green.
+      #
+      # The existing coverage does not close this: `welcome-e2e-monitor` fetches the
+      # URL but asserts CONTENT MARKERS (`text/markdown`, `---`, `name:`, a few
+      # tokens), so a drift that preserves those markers is invisible — and that
+      # monitor cannot fail a release. This step reds the deploy itself.
+      #
+      # ⛔ Deliberately NO cache-buster "edge stale vs not published" branch: the
+      # 2026-09-23 ruling (#4914 comment) rejects it as unimplementable (no
+      # per-deployment origin is captured; the `pages.dev` origin returns the SAME
+      # ETag) and unnecessary (the served path measures `cf-cache-status: DYNAMIC`).
+      # It matches the sibling bundle poll's single policy instead: MAX_ATTEMPTS x 30s,
+      # then exit 1.
+      #
+      # Both sha256 values are printed so a GREEN run PROVES the live bytes rather
+      # than asserting it in prose.
+      - name: The legacy onboarding URL redirects and setup.md is served byte-identically
+        run: |
+          CANONICAL="website/setup.md"
+          LEGACY_URL="https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md"
+          TARGET_URL="https://premiselabs.co/setup.md"
+          SERVED_FILE="$(mktemp)"
+          EXPECTED=$(sha256sum "$CANONICAL" | cut -d' ' -f1)
+          echo "canonical: $CANONICAL sha256=$EXPECTED"
+          MAX_ATTEMPTS=20
+          SERVED=""
+          HOP=""
+          for i in $(seq 1 $MAX_ATTEMPTS); do
+            # Assert the hop itself rather than only its endpoint: following the
+            # redirect would hide a missing or wrong redirect behind the target's
+            # bytes, and a redirect to the WRONG content must still red.
+            HOP=$(curl -sS --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}' "$LEGACY_URL" || true)
+            if [ "$HOP" != "301 $TARGET_URL" ]; then
+              echo "attempt $i/$MAX_ATTEMPTS: legacy URL answered '$HOP', expected '301 $TARGET_URL', retrying in 30s..."
+              [ "$i" -lt "$MAX_ATTEMPTS" ] && sleep 30
+              continue
+            fi
+            if ! curl -fsS --max-time 20 "$TARGET_URL" -o "$SERVED_FILE"; then
+              # Reset so a STALE digest from an earlier attempt cannot be
+              # reported as "the served value" — the diagnostic must distinguish
+              # "the document differs" from "the last attempts did not connect".
+              SERVED=""
+              echo "attempt $i/$MAX_ATTEMPTS: fetch of $TARGET_URL failed, retrying in 30s..."
+              [ "$i" -lt "$MAX_ATTEMPTS" ] && sleep 30
+              continue
+            fi
+            SERVED=$(sha256sum "$SERVED_FILE" | cut -d' ' -f1)
+            if [ "$SERVED" = "$EXPECTED" ]; then
+              echo "served setup guide verified — $LEGACY_URL -> $TARGET_URL sha256=$SERVED (attempt $i)"
+              rm -f "$SERVED_FILE"
+              exit 0
+            fi
+            echo "attempt $i/$MAX_ATTEMPTS: served sha256=$SERVED != canonical sha256=$EXPECTED, retrying in 30s..."
+            [ "$i" -lt "$MAX_ATTEMPTS" ] && sleep 30
+          done
+          echo "::error::onboarding parity not live after $MAX_ATTEMPTS attempts (~10 min) — legacy hop '$HOP', canonical sha256=$EXPECTED, served sha256=${SERVED:-<never fetched>} (#4914)"
+          rm -f "$SERVED_FILE"
           exit 1
 
   # ── Post-deploy verification: legal pages E2E suite (#677) ───────────

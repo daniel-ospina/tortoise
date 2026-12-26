@@ -200,25 +200,29 @@ def test_the_step_has_no_cache_buster_branch() -> None:
     )
 
 
-def test_the_step_runs_after_the_bundle_poll_in_the_same_job() -> None:
-    """Ordering is the contract: it is a POST-deploy check.
+def test_the_step_runs_in_a_job_gated_on_both_deploys() -> None:
+    """Ordering is the contract: it is a POST-deploy check spanning BOTH projects.
 
-    A copy of this comparison placed before the upload would assert the build,
-    not the published artifact — the precise gap #4914 describes.
+    The parity check reads premiselabs.co/setup.md (published by `deploy`) and
+    the legacy 301 from app.premiselabs.co (published by `deploy-dashboard`), so
+    it must wait for both uploads. Running it inside `deploy-dashboard` raced
+    the marketing deploy and could observe the OLD setup.md.
     """
     text = _workflow_text()
-    job = _job_block(text, "deploy-dashboard")
-    poll = job.find("dashboard bundle not live after")
-    served = job.find(STEP_NAME)
-    assert poll != -1, "the sibling bundle poll is gone — ordering cannot be checked"
-    assert served != -1, (
-        "the served-skill step is not inside the deploy-dashboard job — moved to "
-        "another job it can run concurrently with the upload and never observe "
-        "the published artifact"
+    job = _job_block(text, "verify-onboarding-doc")
+    assert STEP_NAME in job, (
+        "the served-skill step is not inside the verify-onboarding-doc job"
     )
-    assert served > poll, (
-        "the served-skill check must run AFTER the post-deploy bundle poll; "
-        "placed earlier it cannot observe the published artifact"
+    needs = re.search(r"^\s*needs:\s*(.+)$", job, re.MULTILINE)
+    assert needs, "verify-onboarding-doc declares no `needs:`"
+    required = set(re.findall(r"[A-Za-z0-9_-]+", needs.group(1)))
+    assert {"deploy", "deploy-dashboard"} <= required, (
+        "the served-skill check must wait for BOTH uploads; got needs "
+        f"{sorted(required)}"
+    )
+    assert STEP_NAME not in _job_block(text, "deploy-dashboard"), (
+        "the served-skill check is back inside deploy-dashboard, where it races "
+        "the separate premiselabs.co deploy"
     )
 
 

@@ -289,12 +289,14 @@ grok plugin install tortoise</code></pre>
 }</code></pre>
 
       <h4>Codex CLI</h4>
-      <p>Store your key in your password manager or secret store, expose <code>TORTOISE_API_KEY</code> in your environment, and register the server:</p>
-      <pre><code>export TORTOISE_API_KEY=YOUR_KEY
-codex mcp add tortoise --url https://api.premiselabs.co/mcp/ --bearer-token-env-var TORTOISE_API_KEY</code></pre>
+      <p>Codex CLI connects over <strong>OAuth 2.1</strong> — no API key needed. Register the server, then sign in:</p>
+      <pre><code>codex mcp add tortoise --url https://api.premiselabs.co/mcp
+codex mcp login tortoise</code></pre>
+      <p>If you prefer a static API key instead of OAuth, store it in your password manager or secret store, expose <code>TORTOISE_API_KEY</code> in your environment, and pass <code>--bearer-token-env-var TORTOISE_API_KEY</code>.</p>
 
       <h4>Codex Desktop (no terminal)</h4>
-      <p>Codex Desktop shares <code>~/.codex/config.toml</code> with the CLI but does <em>not</em> read shell exports. Add an <code>[mcp_servers.tortoise]</code> block with <code>url = "https://api.premiselabs.co/mcp/"</code> and <code>bearer_token_env_var = "TORTOISE_API_KEY"</code>, and expose that variable to the app environment (<code>launchctl setenv</code> on macOS, <code>setx</code> on Windows).</p>
+      <p>Codex Desktop shares <code>~/.codex/config.toml</code> with the CLI but does <em>not</em> read shell exports. Add an <code>[mcp_servers.tortoise]</code> block with <code>url = "https://api.premiselabs.co/mcp"</code> (remove any <code>bearer_token_env_var</code> or <code>Authorization</code> header so Codex uses OAuth), restart Codex Desktop, and open <strong>Settings → MCP Servers → Tortoise → Authenticate</strong> (or type <code>/mcp login tortoise</code>).</p>
+      <p>If you prefer a static API key instead of OAuth, set <code>bearer_token_env_var = "TORTOISE_API_KEY"</code> in the <code>[mcp_servers.tortoise]</code> block and expose that variable to the app environment (<code>launchctl setenv</code> on macOS, <code>setx</code> on Windows).</p>
 
       <h4 id="antigravity">Google Antigravity — <code>~/.gemini/config/mcp_config.json</code></h4>
       <p>Antigravity connects over <strong>OAuth 2.1</strong> with no API key needed. Add the server to <code>~/.gemini/config/mcp_config.json</code> (or run <code>agy mcp add --type http tortoise https://api.premiselabs.co/mcp</code> in Antigravity CLI):</p>

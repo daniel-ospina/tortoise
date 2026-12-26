@@ -3330,14 +3330,59 @@ def test_the_onboarding_parity_check_guards_the_dashboard_job_only() -> None:
     )
     assert "test -s website/setup.md" in code
     assert (
-        "! test -e website/apps/dashboard/public/skills/tortoise-onboarding/SKILL.md"
+        "test ! -e website/apps/dashboard/public/skills/tortoise-onboarding/SKILL.md"
         in code
     ), "the deleted mirror absence assertion is gone"
+    assert "! test -e" not in code, (
+        "a shell `!` prefix is exempt from bash errexit, so the absence check "
+        "would silently pass when the retired mirror exists"
+    )
     assert (
         "website/apps/dashboard/public/_redirects" in code
         and "https://premiselabs\\.co/setup\\.md" in code
     ), "the 301 redirect assertion is gone"
     assert "website/apps/dashboard/public/install-tortoise-skills.sh" in code
+
+
+def test_the_onboarding_staging_step_fails_under_bash_e_when_the_mirror_exists(
+    tmp_path: Path,
+) -> None:
+    """The mirror absence check must actually red the step under the runner's `bash -e`.
+
+    `! test -e …` is exempt from errexit, so a present mirror left the step
+    green and published the retired onboarding file. Execute the shipped run
+    block so only the command's real exit status can pass it.
+    """
+    step = next(s for s in _dashboard_steps() if s.get("name") == ONBOARDING_PARITY)
+    script = tmp_path / "staging.sh"
+    script.write_text(step["run"], encoding="utf-8")
+
+    setup = tmp_path / "website" / "setup.md"
+    setup.parent.mkdir(parents=True, exist_ok=True)
+    setup.write_text("---\nname: setup\n---\nbody\n", encoding="utf-8")
+    public = tmp_path / "website" / "apps" / "dashboard" / "public"
+    public.mkdir(parents=True, exist_ok=True)
+    (public / "_redirects").write_text(
+        "/skills/tortoise-onboarding/SKILL.md  https://premiselabs.co/setup.md  301\n",
+        encoding="utf-8",
+    )
+    (public / "install-tortoise-skills.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+
+    clean = subprocess.run(
+        ["bash", "-e", str(script)], cwd=str(tmp_path), capture_output=True, text=True
+    )
+    assert clean.returncode == 0, clean.stdout + clean.stderr
+
+    mirror = public / "skills" / "tortoise-onboarding" / "SKILL.md"
+    mirror.parent.mkdir(parents=True, exist_ok=True)
+    mirror.write_text("old mirror\n", encoding="utf-8")
+    bad = subprocess.run(
+        ["bash", "-e", str(script)], cwd=str(tmp_path), capture_output=True, text=True
+    )
+    assert bad.returncode != 0, (
+        "the retired mirror exists but the staging step still exited 0 \u2014 the "
+        "`! test -e` errexit exemption is back"
+    )
 
 
 def _dashboard_preflight_script(tmp_path: Path) -> Path:
