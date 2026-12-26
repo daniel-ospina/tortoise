@@ -2365,7 +2365,7 @@ _OBJ_ANAPHOR_TAIL_WORDS: frozenset[str] = frozenset({
 })
 _OBJ_ANAPHOR_MOD_PREF: frozenset[str] = frozenset({
     "right", "any", "so", "very", "too", "all", "straight", "quite",
-    "just", "even", "no",
+    "just", "even", "no", "well", "long",
 })
 # Pure non-adjectival English prepositions shared across anaphor boundaries,
 # NP scan stops, and coordinated object phrase barriers. Prepositions that
@@ -2374,8 +2374,8 @@ _OBJ_ANAPHOR_MOD_PREF: frozenset[str] = frozenset({
 # bare `this`/`that`/`one`) and are omitted from `_OBJ_MOD_STOP_WORDS` so
 # modified prenominal adjectives (`this very concerning feature`, `a single
 # outside service`, `this particular outside service`) still reach the generic
-# part noun while determiner-headed PPs (`outside the service window`) stop on
-# `_NESTED_NP_DETS`.
+# part noun while definite/possessive/an-headed PPs (`outside the/an/our
+# service window`) stop on `_NESTED_NP_DETS`.
 _DUAL_PREP_ADJS: frozenset[str] = frozenset({
     "outside", "past", "inside", "above", "below", "near", "concerning",
 })
@@ -2800,12 +2800,10 @@ _PARTITIVE_QUANTS: frozenset[str] = frozenset({
     "neither", "either", "one",
 })
 _NESTED_NP_DETS: frozenset[str] = frozenset({
-    "the", "a", "an", "these", "those",
+    "the", "an", "these", "those",
     "our", "its", "their", "your", "my", "his", "her",
 })
-_GENERIC_PART_START_DETS: frozenset[str] = (
-    _NESTED_NP_DETS | {"this", "that", "one", "any", "no", "such", "each", "every", "some"}
-)
+_GENERIC_PART_START_DETS: frozenset[str] = _NESTED_NP_DETS | {"this", "that", "one"}
 
 
 _OBJ_MOD_STOP_WORDS: frozenset[str] = (
@@ -2865,7 +2863,7 @@ class _ObjScanCache:
 
     def __init__(self, toks: Sequence[str]) -> None:
         self.toks = toks
-        self.memo: dict[tuple[int, frozenset[str], bool], bool] = {}
+        self.memo: dict[tuple[int, frozenset[str]], bool] = {}
         self.next_event: list[tuple[str, int] | None] | None = None
         self.next_pp_event: list[tuple[str, int] | None] | None = None
         self.part_ahead: list[bool] | None = None
@@ -2915,29 +2913,32 @@ def _is_single_governed_obj_ref(
     toks: Sequence[str],
     obj_i: int,
     *,
-    allow_bare_np: bool = True,
     _cache: _ObjScanCache | None = None,
 ) -> bool:
     """True when ``toks[obj_i:]`` begins with an optional partitive plus an object anaphor or generic-part NP.
 
-    Fail-closed boundary (Round 50-53): after an optional partitive (``quant
+    Fail-closed boundary (Round 50-54): after an optional partitive (``quant
     of``, including ``one of`` except fixed adverbial idioms ``one of course``/
     ``late``/``necessity``), any NP starting with a determiner
-    (``_GENERIC_PART_START_DETS``) or, when ``allow_bare_np`` is True, any
-    non-stop token (``first not in _OBJ_NP_SCAN_STOP``) conservatively routes
-    to Stage-3 semantic review if any ``_GENERIC_PART_NOUNS`` token appears
-    before ``_OBJ_NP_SCAN_STOP``. Passing ``allow_bare_np=False`` inside an
-    unclosed modifying PP keeps bare modifier coordination (``with daily or
-    monthly service fees``, ``during planned or emergency service outages``)
-    from triggering unrelated denials. Determiner-headed dual-prep PPs
-    (``outside the service window``, ``past the service window``, ``above the
-    service threshold``, ``concerning the service``) and pure-prep PPs
-    (``during/beyond service hours``) remain kept; bare determiner-less
-    dual-prep phrases containing a generic part noun (``backups outside service
-    hours``) conservatively route to Stage-3 review because without a POS
-    tagger they cannot be separated from modified prenominal adjectives (``a
-    single outside service``, ``any outside services``, ``this particular
-    outside service``, ``this very concerning feature``).
+    (``_GENERIC_PART_START_DETS``) or any non-stop token (``first not in
+    _OBJ_NP_SCAN_STOP``) conservatively routes to Stage-3 semantic review if
+    any ``_GENERIC_PART_NOUNS`` token appears before ``_OBJ_NP_SCAN_STOP``.
+    Definite/possessive/``an``-headed dual-prep PPs (``outside the/an/our/their
+    service window``, ``past the service window``, ``above the service
+    threshold``, ``concerning the service``) stop on ``_NESTED_NP_DETS`` and
+    remain kept; pure-prep PPs (``during/beyond service hours``) stop on
+    ``_EXTRA_OBJ_PREPS`` and remain kept. Bare (``outside service hours``),
+    ``a``-headed (``outside a service window``, since ``_TOKEN_RE`` elides
+    single-letter ``a``), and quantifier-headed (``outside any/some/each/every
+    service window``) dual-prep phrases containing a generic part noun
+    conservatively route to Stage-3 review because without a POS tagger/parser
+    bare dual-preps cannot be separated from modified prenominal adjectives
+    (``a single outside service``, ``any outside services``, ``this particular
+    outside service``, ``this very concerning feature``) and quantifier
+    determiners (``any``/``every``/``each``/``some``) cannot be NP scan stops
+    without dropping degree-modified quantified object denials (``almost any
+    feature``, ``hardly any features``, ``nearly every feature``, ``virtually
+    every feature``).
     """
     n = len(toks)
     if obj_i >= n:
@@ -2955,7 +2956,7 @@ def _is_single_governed_obj_ref(
     scan_start: int | None = None
     if first in _GENERIC_PART_START_DETS:
         scan_start = obj_i + 1
-    elif allow_bare_np and first not in _OBJ_NP_SCAN_STOP:
+    elif first not in _OBJ_NP_SCAN_STOP:
         scan_start = obj_i
     if scan_start is not None and scan_start < n:
         if _cache is not None and _cache.part_ahead is not None:
@@ -2985,21 +2986,46 @@ def _is_governed_obj_ref(
 ) -> bool:
     """True when ``toks[obj_i:]`` reaches a direct governed ref or nested ``support for``/``access to`` target.
 
-    Fail-closed structural boundary (Round 43-53): unified single-pass object
+    Fail-closed structural boundary (Round 43-54): unified single-pass object
     traversal across direct targets, nested ``support for``/``access to``
     frames, repeated active prepositions (``for``/``to``/``without``/``with``)
     after ``or``/``nor``, intervening focus modifiers (``_OBJ_FOCUS_MODS``),
     inline ``neither``/``either``, ``all this``/``all that``/``all the``, and
-    ``such a``/``such an``, with lazy O(n) memoization via ``_ObjScanCache``
-    when shared across multiple verbs in a clause. Modifying prepositions
-    (``_OBJ_PP_MOD_PREPS``, including temporal ``after``/``before``/``until``)
-    suppress nested ``support for``/``access to`` frames inside the PP and
-    carry ``in_pp=True`` across unrepeated ``or``/``nor`` so bare modifier
-    coordination (``with daily or monthly service fees``, ``during planned or
-    emergency service outages``) stays kept while repeated active preps or
-    explicit determiner/anaphor targets still resume; hard clause/relative
-    barriers (``_OBJ_HARD_STOP`` and relative-clause ``that`` after an
-    unambiguous noun/pronoun) still terminate traversal.
+    ``such an``, with lazy O(n) memoization via ``_ObjScanCache`` when shared
+    across multiple verbs in a clause. Hard clause/relative barriers
+    (``_OBJ_HARD_STOP`` and relative-clause ``that`` after an unambiguous
+    noun/pronoun) terminate traversal.
+
+    Fail-closed PP-coordination attachment boundary (Round 54): modifying PPs
+    (``_OBJ_PP_MOD_PREPS``) suppress nested ``support for``/``access to``
+    frames within the PP itself and inside a sibling that itself begins with a
+    modifying prep (``or with access to it``, ``with dark mode or with it``,
+    ``or for a guide with access to it``), while unrepeated ``or``/``nor``
+    resumes as a fresh sibling because without a constituent/semantic parser
+    PP-internal modifier coordination (``with daily or monthly service fees``,
+    ``during planned or emergency service outages``, ``with daily or monthly
+    access to it``) has the same token shape as main-verb coordinated object
+    denials (``during the trial or additional features``, ``during the trial or
+    a feature``, ``during the trial or full access to it``, ``with encryption
+    or permanent access to it``), so both conservatively route to Stage-3
+    review; unrelated coordinated PP modifiers without generic part nouns or
+    ``access to``/``support for`` (``with daily or monthly fees``, ``during
+    planned or emergency outages``, ``during outages or for dark mode``) remain
+    kept.
+
+    Fail-closed temporal-PP boundary (Round 54): ``_TEMPORAL_PP_PREPS``
+    (``after``/``before``/``until``) stay in ``_OBJ_PP_MOD_PREPS`` rather than
+    ``_OBJ_HARD_STOP`` so temporal PPs before coordinated denials (``after that
+    trial or for this feature``, ``before launch or this feature``, ``until
+    that date or for this feature``) escalate while simple temporal PPs and
+    aux-bearing subordinate clauses (``after access to it``, ``before customers
+    enjoy access to it``, ``after customers have dark mode or it``, ``the
+    warranty after/before/until the service period``) remain kept; lexical-verb
+    temporal subordinate clauses containing ``or``/``nor`` + a governed target
+    (``after customers choose either dark mode or this feature``, ``before
+    users activate either dark mode or this feature``) conservatively route to
+    Stage-3 review because without a POS tagger/verb lexicon they cannot be
+    separated from temporal PPs.
     """
     n = len(toks)
     if _cache is not None:
@@ -3007,12 +3033,11 @@ def _is_governed_obj_ref(
         if _cache.calls >= 2:
             _cache.ensure_tables()
     active_preps: set[str] = {repeat_prep} if repeat_prep is not None else set()
-    visited: list[tuple[int, frozenset[str], bool]] = []
+    visited: list[tuple[int, frozenset[str]]] = []
     cur = obj_i
-    in_pp = False
     while cur < n:
         if _cache is not None:
-            key = (cur, frozenset(active_preps), in_pp)
+            key = (cur, frozenset(active_preps))
             cached = _cache.memo.get(key)
             if cached is not None:
                 for vk in visited:
@@ -3023,10 +3048,10 @@ def _is_governed_obj_ref(
             (cur + 1 < n and toks[cur] in ("neither", "either") and toks[cur + 1] != "of")
             or toks[cur] in _OBJ_FOCUS_MODS
             or (cur + 1 < n and toks[cur] == "all" and toks[cur + 1] in ("this", "that", "the"))
-            or (cur + 1 < n and toks[cur] == "such" and toks[cur + 1] in ("a", "an"))
+            or (cur + 1 < n and toks[cur] == "such" and toks[cur + 1] == "an")
         ):
             cur += 1
-        if _is_single_governed_obj_ref(toks, cur, allow_bare_np=not in_pp, _cache=_cache):
+        if _is_single_governed_obj_ref(toks, cur, _cache=_cache):
             if _cache is not None:
                 for vk in visited:
                     _cache.memo[vk] = True
@@ -3039,7 +3064,6 @@ def _is_governed_obj_ref(
             and ((tk0 == "support" and toks[cur + 1] == "for") or (tk0 == "access" and toks[cur + 1] == "to"))
         ):
             active_preps.add(toks[cur + 1])
-            in_pp = False
             cur = cur + 2
             continue
         if tk0 in ("or", "nor"):
@@ -3048,13 +3072,11 @@ def _is_governed_obj_ref(
                 nxt += 1
             if nxt < n and toks[nxt] in active_preps:
                 nxt += 1
-                in_pp = False
             cur = nxt
             continue
         if tk0 in _OBJ_HARD_STOP:
             break
-        if tk0 in _OBJ_PP_MOD_PREPS:
-            in_pp = True
+        in_pp = tk0 in _OBJ_PP_MOD_PREPS
         if (
             _cache is not None
             and _cache.next_event is not None
@@ -3065,14 +3087,12 @@ def _is_governed_obj_ref(
             else:
                 ev = _cache.next_event[cur + 1]
                 if ev is not None and ev[0] == "pp":
-                    in_pp = True
                     ev = _cache.next_pp_event[ev[1] + 1]
             if ev is None:
                 break
             kind, pos = ev
             if kind == "frame":
                 active_preps.add(toks[pos + 1])
-                in_pp = False
                 cur = pos + 2
             elif kind == "coord":
                 nxt = pos + 1
@@ -3080,7 +3100,6 @@ def _is_governed_obj_ref(
                     nxt += 1
                 if nxt < n and toks[nxt] in active_preps:
                     nxt += 1
-                    in_pp = False
                 cur = nxt
             else:
                 break
@@ -3094,7 +3113,6 @@ def _is_governed_obj_ref(
                     nxt += 1
                 if nxt < n and toks[nxt] in active_preps:
                     nxt += 1
-                    in_pp = False
                 cur = nxt
                 break
             if tk in _OBJ_HARD_STOP or (

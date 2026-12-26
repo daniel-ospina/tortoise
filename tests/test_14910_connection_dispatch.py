@@ -16421,14 +16421,22 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
-        # 5. R52 P2 #4: coordination inside modifying PPs + temporal PP barriers.
-        for keep_follow in (
+        # Round 54 fail-closed PP-coordination attachment boundary:
+        for follow in (
             "It does not include backups with daily or monthly service fees.",
             "It offers no support for backups during planned or emergency service outages.",
             "It offers no support for backups during planned or emergency access to it.",
             "It offers no support for backups with daily or monthly access to it.",
             "It offers no support for backups during planned or emergency service outages or for dark mode.",
             "It offers no support for backups during outages or for a guide with daily or monthly service fees.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        # 5. Unrelated coordinated PP modifiers + temporal PP barriers.
+        for keep_follow in (
+            "It does not include backups with daily or monthly fees.",
+            "It offers no support for backups during planned or emergency outages.",
+            "It offers no support for backups during outages or for dark mode.",
             "It offers no support for backups after access to it.",
             "It offers no support for backups before customers enjoy access to it.",
             "It offers no support for backups after customers have dark mode or it.",
@@ -16438,7 +16446,7 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
 
-        # 6. Cached vs uncached parity & shared-cache `in_pp` memo-key test (kills R52 surviving mutant #1).
+        # 6. Cached vs uncached parity across in_pp, next_pp_event, and temporal PPs.
         for sample, start_i, rp in (
             ("It offers no support for backups during the trial or with access to it.", 5, "for"),
             ("It does not include backups with daily or monthly service fees.", 4, None),
@@ -16452,8 +16460,186 @@ class TestRound5ArchitecturalGuards:
                 stoks, start_i, repeat_prep=rp, _cache=forced_cache,
             ), sample
 
-        fee_toks = _raw_token_seq("It does not include backups with daily or monthly service fees.")
-        shared_cache = _ObjScanCache(fee_toks)
-        shared_cache.ensure_tables()
-        assert _is_governed_obj_ref(fee_toks, fee_toks.index("backups"), _cache=shared_cache) is False
-        assert _is_governed_obj_ref(fee_toks, fee_toks.index("monthly"), _cache=shared_cache) is True
+    # ── Round 54 (stateless PP coord fail-closed, nested dets, well/long modifiers) ──
+
+    def test_round54_pp_coord_fail_closed_nested_dets_and_mod_pref(self) -> None:
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import (
+            _is_governed_obj_ref,
+            _ObjScanCache,
+            _raw_token_seq,
+            containment_proposal_grounding,
+        )
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        basic_sso_ents = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "SSO", "kind": "product-strategy:feature"},
+        ]
+
+        def _assert_vetoed(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            container: str = "Basic",
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": [container, part]}]
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (follow, out_src["decisions"])
+            src_prompts = self._choice_prompts(m_src.prompts)
+            assert len(src_prompts) == 1 and follow in src_prompts[0], (follow, src_prompts)
+            for tags in tag_sets:
+                m_it = self._rec_model()
+                b_it = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (follow, tags, out_it["decisions"])
+                it_prompts = self._choice_prompts(m_it.prompts)
+                assert len(it_prompts) == 1 and follow in it_prompts[0], (follow, tags, it_prompts)
+                assert containment_proposal_grounding(
+                    b_it, src=container, dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is False, (follow, tags)
+                _gb, receipt = _ground_model_containment_proposals(
+                    {**b_it, "relations": [{"src": container, "dst": part, "predicate": "hasPart"}]},
+                )
+                assert receipt.get("containment_kept", 0) == 0, (follow, tags, receipt)
+                assert receipt.get("containment_refused", 0) >= 1, (follow, tags, receipt)
+
+        def _assert_kept(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": ["Basic", part]}]
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+            )
+            assert _edges(out_src) == {("Basic", part)}, (follow, out_src["decisions"])
+            for tags in tag_sets:
+                b_kp = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                assert containment_proposal_grounding(
+                    b_kp, src="Basic", dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is True, (follow, tags)
+                assert _edges(dispatch_connections(b_kp)) == {("Basic", part)}, (follow, tags)
+                _gb, k_rec = _ground_model_containment_proposals(
+                    {**b_kp, "relations": [{"src": "Basic", "dst": part, "predicate": "hasPart"}]},
+                )
+                assert k_rec.get("containment_kept", 0) == 1, (follow, tags, k_rec)
+
+        # 1. R53 P1 #1: coordinated feature denials after modifying PP.
+        for follow in (
+            "It does not include backups during the trial or even a single feature.",
+            "It does not include backups during the trial or a feature.",
+            "It does not include backups during the trial or additional features.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        # 2. R53 P1 #2: modified access/support objects after modifying PP.
+        for follow in (
+            "It does not include backups during the trial or full access to it.",
+            "It does not include backups with encryption or permanent access to it.",
+            "It does not include backups during the trial or continued support for it.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        # 3. R53 existing limitation: `well` & `long` in `_OBJ_ANAPHOR_MOD_PREF`.
+        for follow in (
+            "It does not include this well outside regular business hours.",
+            "It does not include this long past midnight.",
+            "It does not include this well beyond Q1.",
+            "It does not include this long after launch.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        # 4. Degree-modified quantified object denials & `such an` (kills adding
+        #    quantifier determiners to `_NESTED_NP_DETS` and deleting `such an`).
+        for follow in (
+            "It does not include almost any feature.",
+            "It does not include hardly any features.",
+            "It does not include nearly every feature.",
+            "It does not include virtually every feature.",
+            "It does not include such an extra feature.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        # 5. Round 54 documented fail-closed boundaries (PP-coordination attachment,
+        #    lexical-verb temporal subordinate clause, bare/`a`/quantifier dual-prep).
+        for follow in (
+            "It does not include backups with daily or monthly service fees.",
+            "It offers no support for backups during planned or emergency service outages.",
+            "It offers no support for backups with daily or monthly access to it.",
+            "It does not include backups after customers choose either dark mode or this feature.",
+            "It does not include backups before users activate either dark mode or this feature.",
+            "It does not include backups outside a service window.",
+            "It does not include backups outside any service window.",
+            "It does not include backups outside some service window.",
+            "It does not include backups outside service hours.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        # 6. Keep controls (definite/possessive/`an` dual-prep PPs, `well`/`long`
+        #    noun & clause-final controls, unrelated PP coord, temporal barriers).
+        for keep_follow in (
+            "It does not include backups outside the service window.",
+            "It does not include backups outside an emergency service window.",
+            "It does not include backups outside our service window.",
+            "It does not include backups outside their service window.",
+            "It does not include backups past the service window.",
+            "It does not include backups above the service threshold.",
+            "It does not include backups concerning the service.",
+            "It does not include this long warranty.",
+            "It does not include this long.",
+            "It does not include this well.",
+            "It does not include that well of water.",
+            "It does not include backups with daily or monthly fees.",
+            "It offers no support for backups during planned or emergency outages.",
+            "It offers no support for backups during outages or for dark mode.",
+            "It offers no support for backups during the trial or with access to it.",
+            "It offers no support for backups with dark mode or with it.",
+            "It offers no support for backups with encryption or for a guide with access to it.",
+            "It offers no support for backups after access to it.",
+            "It offers no support for backups before customers enjoy access to it.",
+            "It offers no support for backups after customers have dark mode or it.",
+            "It does not include the warranty after the service period.",
+            "It does not include the warranty before the service period.",
+            "It does not include the warranty until the service period.",
+        ):
+            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+
+        # 7. Forced-cache parity checks across R54 shapes and cached PP branches.
+        for sample, start_i, rp in (
+            ("It offers no support for backups during the trial or with access to it.", 5, "for"),
+            ("It offers no support for backups with encryption or for this feature.", 5, "for"),
+            ("It does not include backups during the trial or full access to it.", 4, None),
+            ("It does not include backups outside the service window.", 4, None),
+            ("It offers no support for backups after that trial or for this feature.", 5, "for"),
+            ("It does not include such an extra feature.", 4, None),
+        ):
+            stoks = _raw_token_seq(sample)
+            forced_cache = _ObjScanCache(stoks)
+            forced_cache.ensure_tables()
+            assert _is_governed_obj_ref(stoks, start_i, repeat_prep=rp, _cache=None) == _is_governed_obj_ref(
+                stoks, start_i, repeat_prep=rp, _cache=forced_cache,
+            ), sample
