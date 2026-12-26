@@ -200,6 +200,7 @@ def test_five_cross_pack_spine_bridges_and_core_relations_without_dev(tmp_path):
         ("hasTarget", "core:indicator", "core:target"),
         ("ownedBy", "core:goal", "Subject"),
         ("hasPart", "core:WorkItem", "core:WorkItem"),
+        ("dependsOn", "core:WorkItem", "core:WorkItem"),
     ):
         assert required in core_triples, f"missing core relation without dev pack: {required}"
 
@@ -237,6 +238,7 @@ def test_five_cross_pack_spine_bridges_and_core_relations_without_dev(tmp_path):
         ("serves", "product-strategy:component", "product-strategy:feature"),
         # Bridge 5 — Work nesting & Feature <-> Epic/WorkItem
         ("hasPart", "core:WorkItem", "core:WorkItem"),
+        ("dependsOn", "core:WorkItem", "core:WorkItem"),
         ("hasPart", "dev:epic", "dev:epic"),
         ("addresses", "dev:epic", "product-strategy:feature"),
         ("addresses", "dev:issue", "product-strategy:requirement"),
