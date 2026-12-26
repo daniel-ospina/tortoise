@@ -412,10 +412,20 @@ def test_production_e2e_suites_are_marked_live_by_design():
     )
     for target, extra in cases:
         env = {**base, **extra, "TORTOISE_TEST_CARVE_OUT": "1"}
+        targets = [target]
+        if target == "tests/e2e/hosted":
+            # Mixed collection: the hosted hook must not mark sibling tests.
+            sibling = ("tests/test_hermetic_egress_guard.py::"
+                       "test_testclient_transport_is_not_blocked")
+            targets.append(sibling)
         out = subprocess.run(
-            [sys.executable, "-m", "pytest", target, "--collect-only", "-q",
-             "-m", "integration", "-p", "no:cacheprovider"],
+            [sys.executable, "-m", "pytest", *targets, "--collect-only",
+             "-q", "-m", "integration", "-p", "no:cacheprovider"],
             cwd=root, env=env, capture_output=True, text=True)
         assert out.returncode == 0, out.stdout + out.stderr
         assert "no tests collected" not in out.stdout.lower(), (
             f"{target} carries no integration marker: {out.stdout}")
+        if len(targets) > 1:
+            assert "test_testclient_transport_is_not_blocked" not in out.stdout, (
+                "the hosted remote-mode hook marked a non-hosted test: "
+                + out.stdout)
