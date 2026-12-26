@@ -45,7 +45,7 @@ from tortoise.onboarding.state import (
     count_stamped_repairs,
     remove_decide_completed_edge,
 )
-from tortoise.backup_ledger import BACKUP_OBJECT_SUFFIXES
+from tortoise.backup_ledger import BACKUP_OBJECT_SUFFIXES, verify_ledger
 from tortoise.hosted_backup import MemoryStorage, list_backups, source_dialect
 from tests._embedded import _wipe_or as wipe  # noqa: E402, RUF100
 from tortoise.projection import FalkorProjection
@@ -6761,6 +6761,12 @@ def test_default_graph_legacy_rename_pins_old_and_starts_fresh(shared_proj, capl
     proj = _make_env(None, shared_proj, seed_point=False)
     reg = proj.db.select_graph(_REGISTRY_GRAPH)
     _seed_team_graph(proj, "team_x", 2)
+    # Keep the OLD namespace as an ACTIVE registry graph row: that makes the
+    # registry-inactive arm return False, so ONLY the legacy rename OR-arm can
+    # carry the baseline forward (isolates the branch against a mutant).
+    reg.query(
+        "CREATE (g:Graph {id:'g_old_legacy', org_id:'team_x', kind:'custom', "
+        "namespace:'team_team_x', status:'active'})")
     store = MemoryStorage()
     old_ns = "team_team_x"
     new_ns = _team_graph("team_x")
@@ -6890,7 +6896,8 @@ def test_default_graph_registry_error_fails_closed_no_migration(
         "vanished_old_graph")
 
 
-def test_data_loss_candidate_pin_and_quarantine_overall_drop(shared_proj):
+def test_data_loss_candidate_pin_and_quarantine_overall_drop(
+        shared_proj, monkeypatch):
     if shared_proj is None:
         return
     proj = _make_env(None, shared_proj)
@@ -6909,7 +6916,16 @@ def test_data_loss_candidate_pin_and_quarantine_overall_drop(shared_proj):
     # drop 6 of 10 Points → 4 remains (<50%)
     proj.db.select_graph(_team_graph("team_x")).query(
         "MATCH (p:Point) WITH p LIMIT 6 DETACH DELETE p")
+    prefixes: list[str] = []
+    orig_create = backup_sweep.create_backup
+
+    def _spy_create(*args, **kwargs):
+        prefixes.append(kwargs.get("prefix", "backups"))
+        return orig_create(*args, **kwargs)
+
+    monkeypatch.setattr(backup_sweep, "create_backup", _spy_create)
     res = run_backup_sweep(db=proj.db, registry=reg, storage=store, config=cfg)
+    assert "quarantine" in prefixes, prefixes
     org_res = res["results"]["team_x"]
     assert org_res["status"] == "data_loss_candidate", org_res
     new_bid = org_res["quarantined_backup_id"]
@@ -6997,6 +7013,12 @@ def test_data_loss_candidate_post_dump_catch_quarantines_from_backups(
     assert not any(f"backups/{new_bid}" in k for k in store.list("backups/"))
     assert any(k.endswith("dump.enc")
                for k in store.list(f"quarantine/{new_bid}/"))
+    qledger = json.loads(
+        store.download(f"quarantine/{new_bid}/ledger.json").decode())
+    assert qledger["self_key"] == f"quarantine/{new_bid}/ledger.json"
+    assert all(o["key"].startswith(f"quarantine/{new_bid}/")
+               for o in qledger["objects"])
+    assert verify_ledger(store, qledger).ok
     assert prior_bid in read_pinned_backup_ids(store, "team_x", "default")
     assert read_org_state(store, "team_x")["node_count"] == 10
 
