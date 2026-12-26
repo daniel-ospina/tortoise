@@ -1020,6 +1020,10 @@ def correlate_session(
             turn_texts, event.get("turn_index"), lookahead=lookahead_turns,
             surface=event.get("surface"),
             event_created_at=event.get("created_at"))
+        if not later:
+            # No captured follow-up turn yet — leave the event pending instead
+            # of sealing a verdict computed from absent evidence.
+            continue
         signals = deterministic_signals(event, later, labels)
         signals_count += len(signals)
         for sig in signals:
@@ -1856,6 +1860,10 @@ def run_tier2_judge(
                 turn_texts, event.get("turn_index"),
                 surface=event.get("surface"),
                 event_created_at=event.get("created_at"))
+            if not later:
+                # No captured follow-up turn yet — leave the event pending for a
+                # later sweep rather than judging without evidence.
+                continue
             signals = deterministic_signals(event_for_eval, later, event_labels)
             report["tier1_signals"] += len(signals)
             for sig in signals:

@@ -109,6 +109,47 @@ def test_correlate_session_marks_no_signal_events_skipped_clear(monkeypatch):
     }]
 
 
+def test_sweep_leaves_events_without_captured_followup_turn_pending(monkeypatch):
+    """An event whose captured transcript has no later turn yet gets no verdict
+    (Tier-1 write nor Tier-2 judge) so capture that lands later is still seen."""
+    cur = _FakeFeedbackCursor(
+        events_by_sid={
+            "sess_late": [
+                _sample_event_row(301, "sess_late", ["point/pt_late"]),
+            ]
+        },
+    )
+    conn = _FakeConn(cur)
+    monkeypatch.setattr("tortoise.record_projection.scope_connection", lambda c, org: cur)
+    monkeypatch.setattr(mf, "tier2_opt_in_allowed", lambda *a, **kw: True)
+    monkeypatch.setattr(mf, "_fetch_entity_labels", lambda *a, **kw: {})
+    written: list[dict] = []
+    monkeypatch.setattr(mf, "write_judgement", lambda *a, **kw: (written.append(kw) or 1))
+    # Only the user prompt of turn 1 is captured; the turn's assistant reply is not.
+    monkeypatch.setattr(
+        mf, "_session_turn_texts", lambda *a, **kw: [(1, "[user] hi", None)])
+
+    out = mf.correlate_session(
+        conn, org_id="org_test_1234", graph_id="g_test_1234", session_id="sess_late",
+    )
+    assert out["signals"] == 0 and out["written"] == 0 and written == []
+
+    prev_resolver = ep_visibility.get_ep_visibility_resolver()
+    ep_visibility.set_ep_visibility_resolver(lambda ctx: None)
+    try:
+        calls: list[str] = []
+        report = mf.run_tier2_judge(
+            conn, org_id="org_test_1234", graph_id="g_test_1234",
+            session_ids=["sess_late"],
+            judge_callable=lambda *, system, user: (calls.append(user) or "{}"),
+        )
+    finally:
+        ep_visibility.set_ep_visibility_resolver(prev_resolver)
+
+    assert calls == [] and written == []
+    assert report["judged"] == 0 and report["judge_calls"] == 0
+
+
 def test_run_tier2_judge_skip_existing_tier2_avoids_rejudging_and_respects_budget(monkeypatch):
     """Scheduled sweeps (`skip_existing_tier2=True`) must:
     - select sessions via `_pending_tier2_session_ids` (ignoring already-judged `sess_done`),
@@ -309,9 +350,15 @@ def test_hosted_fleet_feedback_sweep_tracks_budget_and_isolates_graph_failures(m
 
     calls: list[tuple[str, str, bool, int]] = []
 
-    def _fake_sweep(conn, *, org_id, graph_id, run_tier2=True, max_judge_calls=40, **kw):
+    def _fake_sweep(
+        conn, *, org_id, graph_id, run_tier2=True, max_judge_calls=40,
+        judge_callable=None, **kw,
+    ):
         calls.append((org_id, graph_id, run_tier2, max_judge_calls))
         if org_id == "org_1":
+            if judge_callable is not None:
+                judge_callable(system="s", user="u")
+                judge_callable(system="s", user="u")
             return {
                 "tier1": {"sessions_scanned": 2, "written": 3},
                 "tier2": {
@@ -323,6 +370,8 @@ def test_hosted_fleet_feedback_sweep_tracks_budget_and_isolates_graph_failures(m
                 },
             }
         if org_id == "org_2":
+            if judge_callable is not None:
+                judge_callable(system="s", user="u")
             raise RuntimeError("transient db error")
         return {
             "tier1": {"sessions_scanned": 1, "written": 1},
@@ -330,9 +379,13 @@ def test_hosted_fleet_feedback_sweep_tracks_budget_and_isolates_graph_failures(m
         }
 
     monkeypatch.setattr(mf, "run_feedback_sweep", _fake_sweep)
+    monkeypatch.setattr(
+        mf, "_default_judge_callable",
+        lambda model_id=None: (lambda *, system, user: "{}"),
+    )
 
     summary = hosted_api._run_fleet_memory_feedback_sweep(
-        since_days=7, max_graphs=10, max_judge_calls=2, run_tier2=True,
+        since_days=7, max_graphs=10, max_judge_calls=3, run_tier2=True,
     )
 
     assert summary["graphs_scanned"] == 3
@@ -343,13 +396,15 @@ def test_hosted_fleet_feedback_sweep_tracks_budget_and_isolates_graph_failures(m
     assert summary["tier2_judged"] == 2
     assert summary["tier2_skipped_existing"] == 4
     assert summary["tier2_visibility_suppressed"] == 2
+    assert summary["tier2_judge_calls"] == 3
     assert summary["verdict_counts"] == {"silently_useful": 2}
     assert len(summary["failed"]) == 1
+    assert summary["failed"][0]["org_id"] == "org_2"
     assert summary["budget_exhausted"] is True
-    # After org_1 consumed 2/2 judge calls, org_2/org_3 receive run_tier2=False
+    # org_1 used 2 calls, org_2 used 1 then failed (still charged), so org_3 gets none
     assert calls == [
-        ("org_1", "g_1", True, 2),
-        ("org_2", "g_2", False, 0),
+        ("org_1", "g_1", True, 3),
+        ("org_2", "g_2", True, 1),
         ("org_3", "g_3", False, 0),
     ]
     assert all(c.closed for c in opened)

@@ -68474,9 +68474,22 @@ def _run_fleet_memory_feedback_sweep(
     for oid, gid, rec in targets:
         summary["graphs_scanned"] += 1
         conn = None
+        calls_used = 0
         try:
             conn = open_record(statement_timeout_ms=15000)
             do_t2 = bool(run_tier2 and remaining_calls > 0)
+            judge_callable = None
+            if do_t2:
+                base_judge = mf._default_judge_callable(None)
+
+                def _counting_judge(
+                    *, system: str, user: str, _base=base_judge,
+                ) -> str:
+                    nonlocal calls_used
+                    calls_used += 1
+                    return _base(system=system, user=user)
+
+                judge_callable = _counting_judge
             res = mf.run_feedback_sweep(
                 conn,
                 org_id=oid,
@@ -68488,18 +68501,25 @@ def _run_fleet_memory_feedback_sweep(
                 graph_recording=rec,
                 control_plane=cp_client,
                 allow_unfiltered_visibility=allow_unfiltered_visibility,
+                judge_callable=judge_callable,
             )
             conn.commit()
         except Exception as exc:  # noqa: BLE001, RUF100 — isolate per-graph failures
             if conn is not None:
                 with suppress(Exception):
                     conn.rollback()
-            summary["failed"].append({"error": redact_error(exc)})
+            summary["failed"].append(
+                {"org_id": oid, "graph_id": gid, "error": redact_error(exc)})
             continue
         finally:
             if conn is not None:
                 with suppress(Exception):
                     conn.close()
+            # Charge actual LLM calls even when the graph rolled back, so a
+            # failing graph cannot hand the next graph a fresh budget.
+            if calls_used:
+                summary["tier2_judge_calls"] += calls_used
+                remaining_calls = max(0, remaining_calls - calls_used)
 
         t1 = res.get("tier1") or {}
         summary["tier1_sessions_scanned"] += int(t1.get("sessions_scanned", 0))
@@ -68519,13 +68539,12 @@ def _run_fleet_memory_feedback_sweep(
                 summary["tier2_failed"] += int(t2.get("failed", 0))
                 summary["tier2_visibility_suppressed"] += int(
                     t2.get("visibility_suppressed", 0))
-                used = int(t2.get("judge_calls", 0))
-                summary["tier2_judge_calls"] += used
-                remaining_calls = max(0, remaining_calls - used)
                 if t2.get("budget_exhausted") or remaining_calls <= 0:
                     summary["budget_exhausted"] = True
                 for k, v in (t2.get("verdict_counts") or {}).items():
                     summary["verdict_counts"][k] = summary["verdict_counts"].get(k, 0) + int(v)
+    if remaining_calls <= 0:
+        summary["budget_exhausted"] = True
     return summary
 
 
