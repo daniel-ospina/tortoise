@@ -57,7 +57,6 @@ from .sense_making import (
     _entity_id_of,
     _ro_resolve_entity,
     _ro_resolve_entity_matches,
-    _ro_resolve_entity_with_gid,
     _safe_registry,
     _valid_temporal_bound,
     build_workspace_url,
@@ -416,15 +415,77 @@ def _resolve_admitted_entity_with_gid(
     *,
     label: str = "Entity",
 ) -> tuple[str, list[str], dict[str, Any], int | None]:
-    """Resolve canonical id + internal gid and fail closed through visibility."""
-    resolved = _ro_resolve_entity_with_gid(g, entity_id)
-    if resolved is None:
-        raise SenseMakingNotFoundError(f"{label} not found: {entity_id!r}")
-    lbls, props, gid = resolved
+    """Resolve one unique canonical id + internal gid BEFORE admission/mutation.
+
+    Checks canonical ``id`` across all epistemic/source layers first and falls
+    back to aliases (``eventId`` / ``url``) only when zero canonical ``id``
+    matches exist. Refuses ambiguous (>1 distinct node) matches with HTTP 409
+    so a caller passing a shared alias can never unlink an arbitrary node.
+    """
+    cand_lbls = ("Object", "Point", "Subject", "Event", "Source")
+    alias_props = (
+        ("Event", "eventId"),
+        ("Subject", "url"),
+        ("Source", "url"),
+    )
+    meta_filter = (
+        "coalesce(n.is_operator, false) = false AND n.op_type IS NULL "
+        "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent"
+    )
+
+    # Tier 1: canonical `id` across all candidate labels.
+    id_hits: dict[int, tuple[list[str], dict[str, Any]]] = {}
+    for lbl in cand_lbls:
+        rows = g.ro_query(
+            f"MATCH (n:{lbl} {{id:$val}}) WHERE {meta_filter} "
+            "RETURN ID(n), labels(n), n.id, n.eventId, n.url LIMIT 2",
+            params={"val": entity_id},
+        ).result_set
+        for row in rows or ():
+            if not row or row[0] is None:
+                continue
+            gid_val = int(row[0])
+            id_hits.setdefault(
+                gid_val,
+                (list(row[1] or [lbl]), {"id": row[2], "eventId": row[3], "url": row[4]}),
+            )
+    if len(id_hits) > 1:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Ambiguous {label.lower()} identifier: {entity_id!r}",
+        )
+    if len(id_hits) == 1:
+        gid, (lbls, props) = next(iter(id_hits.items()))
+    else:
+        # Tier 2: aliases only when zero canonical `id` matches exist.
+        alias_hits: dict[int, tuple[list[str], dict[str, Any]]] = {}
+        for lbl, prop in alias_props:
+            rows = g.ro_query(
+                f"MATCH (n:{lbl} {{{prop}:$val}}) WHERE {meta_filter} "
+                "RETURN ID(n), labels(n), n.id, n.eventId, n.url LIMIT 2",
+                params={"val": entity_id},
+            ).result_set
+            for row in rows or ():
+                if not row or row[0] is None:
+                    continue
+                gid_val = int(row[0])
+                alias_hits.setdefault(
+                    gid_val,
+                    (list(row[1] or [lbl]), {"id": row[2], "eventId": row[3], "url": row[4]}),
+                )
+        if len(alias_hits) > 1:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Ambiguous {label.lower()} alias: {entity_id!r}",
+            )
+        if len(alias_hits) != 1:
+            raise SenseMakingNotFoundError(f"{label} not found: {entity_id!r}")
+        gid, (lbls, props) = next(iter(alias_hits.items()))
+
     canonical = _entity_id_of(props) or entity_id
     if not _admit_node(visibility, canonical):
         raise SenseMakingNotFoundError(f"{label} not found: {entity_id!r}")
-    return canonical, list(lbls or []), dict(props or {}), gid
+    return canonical, lbls, props, gid
 
 
 def _prepare_draft_entity(spec: Mapping[str, Any], role_name: str) -> tuple[str, str, dict[str, Any]]:

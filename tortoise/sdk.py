@@ -23831,63 +23831,60 @@ class TortoiseSDK:
             val: str,
             pinned_lbl: str | None,
             explicit_gid: int | None,
-        ) -> tuple[int, str] | None:
+        ) -> tuple[int, str, str] | None:
             lbls = (pinned_lbl,) if pinned_lbl else allowed_labels
-            if explicit_gid is not None:
-                rows = g.ro_query(
-                    "MATCH (n) WHERE ID(n) = $gid RETURN labels(n), n.id, n.eventId, n.url",
-                    params={"gid": int(explicit_gid)},
-                ).result_set
-                if not rows:
-                    return None
-                node_lbls, n_id, n_ev, n_url = rows[0]
-                lbl_set = set(node_lbls or ())
-                canon_lbl = next((lbl for lbl in lbls if lbl in lbl_set), None)
-                if canon_lbl is None or val not in (n_id, n_ev, n_url):
-                    return None
-                return int(explicit_gid), canon_lbl
+
+            def _canon_of(n_id: Any, n_ev: Any, n_url: Any) -> str:
+                for cand in (n_id, n_ev, n_url):
+                    if isinstance(cand, str) and cand.strip():
+                        return cand.strip()
+                return val
 
             # Tier 1: canonical `id` across candidate labels BEFORE any alias.
-            id_hits: dict[int, str] = {}
+            id_hits: dict[int, tuple[str, str]] = {}
             for lbl in lbls:
                 rows = g.ro_query(
-                    f"MATCH (n:{lbl} {{id:$val}}) RETURN ID(n) LIMIT 2",
+                    f"MATCH (n:{lbl} {{id:$val}}) RETURN ID(n), n.id, n.eventId, n.url LIMIT 2",
                     params={"val": val},
                 ).result_set
                 for row in rows or ():
                     if row and row[0] is not None:
-                        id_hits.setdefault(int(row[0]), lbl)
+                        id_hits.setdefault(int(row[0]), (lbl, _canon_of(row[1], row[2], row[3])))
             if len(id_hits) > 1:
                 raise ValueError(f"Ambiguous endpoint {val!r} for structural unlink")
             if len(id_hits) == 1:
-                gid_only, lbl_only = next(iter(id_hits.items()))
-                return gid_only, lbl_only
+                resolved_gid, (resolved_lbl, canon_id) = next(iter(id_hits.items()))
+                if explicit_gid is not None and int(explicit_gid) != resolved_gid:
+                    return None
+                return resolved_gid, resolved_lbl, canon_id
 
             # Tier 2: aliases ONLY when no canonical `id` matches.
-            alias_hits: dict[int, str] = {}
+            alias_hits: dict[int, tuple[str, str]] = {}
             for lbl, prop in alias_props:
                 if lbl not in lbls:
                     continue
                 rows = g.ro_query(
-                    f"MATCH (n:{lbl} {{{prop}:$val}}) RETURN ID(n) LIMIT 2",
+                    f"MATCH (n:{lbl} {{{prop}:$val}}) RETURN ID(n), n.id, n.eventId, n.url LIMIT 2",
                     params={"val": val},
                 ).result_set
                 for row in rows or ():
                     if row and row[0] is not None:
-                        alias_hits.setdefault(int(row[0]), lbl)
+                        alias_hits.setdefault(int(row[0]), (lbl, _canon_of(row[1], row[2], row[3])))
             if len(alias_hits) > 1:
                 raise ValueError(f"Ambiguous alias endpoint {val!r} for structural unlink")
             if len(alias_hits) == 1:
-                gid_only, lbl_only = next(iter(alias_hits.items()))
-                return gid_only, lbl_only
+                resolved_gid, (resolved_lbl, canon_id) = next(iter(alias_hits.items()))
+                if explicit_gid is not None and int(explicit_gid) != resolved_gid:
+                    return None
+                return resolved_gid, resolved_lbl, canon_id
             return None
 
         src_pin = _resolve_single_pin(src_id, src_label, src_gid)
         tgt_pin = _resolve_single_pin(tgt_id, tgt_label, tgt_gid)
         if src_pin is None or tgt_pin is None:
             return 0
-        aid, a_canon = src_pin
-        bid, b_canon = tgt_pin
+        aid, a_canon, src_canon_id = src_pin
+        bid, b_canon, tgt_canon_id = tgt_pin
 
         exists_rows = g.ro_query(
             f"MATCH (a)-[r:{rel}]->(b) "
@@ -23908,9 +23905,9 @@ class TortoiseSDK:
         # a crash between the two cannot silently resurrect a removed edge.
         emitted = self._emit_event(
             "DirectEdgeDeleted",
-            id=f"{src_id}->{tgt_id}:{rel}",
-            src=src_id,
-            tgt=tgt_id,
+            id=f"{src_canon_id}->{tgt_canon_id}:{rel}",
+            src=src_canon_id,
+            tgt=tgt_canon_id,
             edge_type=rel,
             source_label=a_canon,
             target_label=b_canon,
@@ -23918,7 +23915,7 @@ class TortoiseSDK:
         )
         if emitted is False or (durable_configured and emitted is not True):
             raise RuntimeError(
-                f"Failed to record DirectEdgeDeleted for {src_id!r} -[:{rel}]-> {tgt_id!r}"
+                f"Failed to record DirectEdgeDeleted for {src_canon_id!r} -[:{rel}]-> {tgt_canon_id!r}"
             )
 
         removed = 0

@@ -442,3 +442,73 @@ def test_same_label_alias_collision_and_operator_semantics_precedence(tmp_path, 
         assert g.ro_query("MATCH (:Object {id:'gx'})-[r:ownedBy]->(:Subject {id:'sb'}) RETURN count(r)").result_set[0][0] == 1
     finally:
         re_sdk.close()
+
+
+def test_ambiguous_alias_http_409_and_explicit_gid_mismatch(tmp_path, monkeypatch):
+    import json
+    from pathlib import Path
+
+    client, db_file, _events_dir, log_path = _setup_client(tmp_path, monkeypatch, namespace="test_17152_r3_ambig")
+    sdk = TortoiseSDK(db_path=db_file, namespace="test_17152_r3_ambig", event_log_path=log_path)
+    try:
+        gx = sdk.create_entity("object", "Goal X", objectKind="core:goal")["node"]["id"]
+        # P1 #1: Two subjects sharing the exact same url alias
+        sd = sdk.create_entity("subject", "Subj D", subjectKind="naturalPerson", url="shared_alias_17152")["node"]["id"]
+        se = sdk.create_entity("subject", "Subj E", subjectKind="naturalPerson", url="shared_alias_17152")["node"]["id"]
+        sdk.link_entities("ownedBy", gx, sd)
+        sdk.link_entities("ownedBy", gx, se)
+
+        # P2 #1: Canonical id A colliding with B.url == A
+        sa = sdk.create_entity("subject", "Subj A", subjectKind="naturalPerson")["node"]["id"]
+        sb = sdk.create_entity("subject", "Subj B", subjectKind="naturalPerson", url=sa)["node"]["id"]
+        sdk.link_entities("ownedBy", gx, sa)
+        sdk.link_entities("ownedBy", gx, sb)
+        gid_b = int(
+            sdk._get_proj().g.ro_query("MATCH (s:Subject {id:$id}) RETURN ID(s)", params={"id": sb}).result_set[0][0]
+        )
+
+        # Unique alias unlink emits canonical id matching rebuild_all
+        sc = sdk.create_entity("subject", "Subj C", subjectKind="naturalPerson", url="unique_alias_17152")["node"]["id"]
+        sdk.link_entities("ownedBy", gx, sc)
+        log_file = Path(log_path)
+        before_del = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        before_del_cnt = sum(1 for ev in before_del if ev.get("type") == "DirectEdgeDeleted")
+
+        # Explicit gid pointing at alias-only B must be refused (return 0, zero journal writes, both edges intact)
+        assert sdk._delete_structural_edge(gx, sa, "ownedBy", src_label="Object", tgt_label="Subject", tgt_gid=gid_b) == 0
+        after_gid = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        assert sum(1 for ev in after_gid if ev.get("type") == "DirectEdgeDeleted") == before_del_cnt
+        g = sdk._get_proj().g
+        assert g.ro_query("MATCH (:Object {id:$g})-[r:ownedBy]->(:Subject {id:$s}) RETURN count(r)", params={"g": gx, "s": sa}).result_set[0][0] == 1
+        assert g.ro_query("MATCH (:Object {id:$g})-[r:ownedBy]->(:Subject {id:$s}) RETURN count(r)", params={"g": gx, "s": sb}).result_set[0][0] == 1
+
+        # Unique alias unlink emits canonical C id
+        assert sdk._delete_structural_edge(gx, "unique_alias_17152", "ownedBy", src_label="Object", tgt_label="Subject") == 1
+        after_c = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        del_evs = [ev for ev in after_c if ev.get("type") == "DirectEdgeDeleted"]
+        assert len(del_evs) == before_del_cnt + 1
+        assert del_evs[-1]["tgt"] == sc
+    finally:
+        sdk.close()
+
+    try:
+        log_file = Path(log_path)
+        before_http = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        before_http_cnt = sum(1 for ev in before_http if ev.get("type") == "DirectEdgeDeleted")
+        r_ambig = client.post(
+            "/v1/relations/unlink",
+            json={"from_id": gx, "to_id": "shared_alias_17152", "predicate": "ownedBy"},
+        )
+        assert r_ambig.status_code == 409, r_ambig.text
+        after_http = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        assert sum(1 for ev in after_http if ev.get("type") == "DirectEdgeDeleted") == before_http_cnt
+    finally:
+        _teardown_client()
+
+    chk = TortoiseSDK(db_path=db_file, namespace="test_17152_r3_ambig", event_log_path=log_path)
+    try:
+        g = chk._get_proj().g
+        assert g.ro_query("MATCH (:Object {id:$g})-[r:ownedBy]->(:Subject {id:$s}) RETURN count(r)", params={"g": gx, "s": sd}).result_set[0][0] == 1
+        assert g.ro_query("MATCH (:Object {id:$g})-[r:ownedBy]->(:Subject {id:$s}) RETURN count(r)", params={"g": gx, "s": se}).result_set[0][0] == 1
+    finally:
+        chk.close()
