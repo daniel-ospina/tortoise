@@ -1,0 +1,9 @@
+{
+  "name": "tortoise-opencode-plugin",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Tortoise per-turn volunteering-memory plugin for OpenCode V2",
+  "exports": {
+    ".": "./index.js"
+  }
+}

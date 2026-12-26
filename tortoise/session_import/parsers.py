@@ -938,53 +938,47 @@ def _hermes_resolve_store(path: str | Path) -> tuple[Path, str | None]:
 
 
 @contextmanager
-def _hermes_ro_connection(db_path: Path):
-    """Yield a READ-ONLY connection to a PRIVATE SNAPSHOT of ``db_path``.
+def _sqlite_ro_connection(db_path: Path, *, label: str, prefix: str):
+    """Yield a READ-ONLY connection to a PRIVATE SNAPSHOT of a SQLite store.
 
-    ``mode=ro`` does NOT stop SQLite creating/refreshing the ``-wal``/``-shm``
-    wal-INDEX sidecars beside a WAL store when they are absent, so an in-place
-    open writes the live store's DIRECTORY even though the main DB bytes are
-    untouched (Hermes runs WAL + a cross-process write guard, so a direct open
-    is the common case). The store is therefore copied to a private temp dir
-    — ``state.db`` plus a present ``-wal`` (committed transactions not yet
-    checkpointed; SQLite rebuilds ``-shm`` from it in the writable temp dir)
-    — and the COPY is opened ``mode=ro``. Any sidecar SQLite needs lands in
-    the temp dir; the source directory is never written (#2121 review).
-
-    The path is percent-encoded before it goes into the URI: a raw ``?`` / ``#``
-    would be parsed as the query / fragment (silently dropping ``mode=ro`` AND
-    reading — or CREATING — a different, truncated path) and a raw ``%`` would
-    be decoded. ``quote`` keeps ``/`` (safe='/'), so the file component
-    survives intact.
+    ``mode=ro`` does NOT stop SQLite creating/refreshing ``-wal``/``-shm``
+    sidecars beside a WAL store when they are absent, so an in-place open
+    writes the live store's directory. Copying the DB (plus any ``-wal``)
+    into a private temp dir confines all sidecars and never writes the source.
     """
     import shutil
     import sqlite3
     import tempfile
 
-    with tempfile.TemporaryDirectory(prefix="tortoise-hermes-") as tmp:
-        snapshot = Path(tmp) / "state.db"
+    with tempfile.TemporaryDirectory(prefix=prefix) as tmp:
+        snapshot = Path(tmp) / db_path.name
         try:
             shutil.copy2(db_path, snapshot)
             source_wal = Path(f"{db_path}-wal")
             if source_wal.exists():
-                # The -wal carries committed-but-uncheckpointed transactions;
-                # copy it so the snapshot is the full store, not a stale one.
                 shutil.copy2(source_wal, Path(f"{snapshot}-wal"))
         except OSError as e:
             raise ValueError(
-                f"cannot snapshot Hermes session store {db_path}: {e}") from e
+                f"cannot snapshot {label} session store {db_path}: {e}") from e
         try:
             conn = sqlite3.connect(
                 f"file:{quote(str(snapshot))}?mode=ro", uri=True)
         except sqlite3.Error as e:
             raise ValueError(
-                f"cannot open Hermes session store {db_path} read-only: "
+                f"cannot open {label} session store {db_path} read-only: "
                 f"{e}") from e
         conn.row_factory = sqlite3.Row
         try:
             yield conn
         finally:
             conn.close()
+
+
+@contextmanager
+def _hermes_ro_connection(db_path: Path):
+    """Yield a READ-ONLY connection to a PRIVATE SNAPSHOT of Hermes ``state.db``."""
+    with _sqlite_ro_connection(db_path, label="Hermes", prefix="tortoise-hermes-") as conn:
+        yield conn
 
 
 def _hermes_selected_session(conn, db_path: Path, wanted: str | None) -> str:
@@ -1272,6 +1266,385 @@ def _antigravity_role_content(rec: dict) -> tuple[str | None, object]:
     return None, None
 
 
+_GEMINI_TYPE_ROLES: dict[str, str] = {
+    "user": "user",
+    "gemini": "assistant",
+}
+
+
+def _gemini_part_text(content) -> str:
+    """Extract plain text from a Gemini ``PartListUnion`` (skipping thoughts/tool parts)."""
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, dict):
+        if content.get("thought") is True:
+            return ""
+        text = content.get("text")
+        return text.strip() if isinstance(text, str) else ""
+    if isinstance(content, list):
+        pieces: list[str] = []
+        for part in content:
+            if isinstance(part, str):
+                s = part.strip()
+                if s:
+                    pieces.append(s)
+            elif isinstance(part, dict):
+                if part.get("thought") is True:
+                    continue
+                text = part.get("text")
+                if isinstance(text, str) and text.strip():
+                    pieces.append(text.strip())
+        return "\n".join(pieces).strip()
+    return ""
+
+
+def parse_gemini(path: str | Path) -> list[dict]:
+    """Parse a Gemini CLI session file (``.jsonl`` event log or legacy ``.json``).
+
+    Verified against ``google-gemini/gemini-cli@main``
+    (``packages/core/src/services/chatRecordingService.ts`` and
+    ``chatRecordingTypes.ts``):
+
+    - Modern sessions are JSONL event logs under
+      ``~/.gemini/tmp/<project_slug>/chats/session-*.jsonl`` containing
+      ``MessageRecord`` rows (``type: "user" | "gemini"``), ``$patch``
+      content updates, ``$rewindTo`` truncations, and ``$set`` metadata/message
+      updates.
+    - Legacy/checkpoint snapshots (``session-*.json``) are single JSON objects
+      with a top-level ``messages`` list.
+    """
+    p = Path(path)
+    try:
+        raw = p.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        raise ValueError(f"cannot read Gemini CLI session file {p}: {e}") from e
+
+    stripped = raw.strip()
+    if not stripped:
+        return []
+
+    messages: dict[str, dict] = {}
+    seq = 0
+
+    def _put_message(msg: dict) -> None:
+        nonlocal seq
+        mtype = msg.get("type")
+        if mtype not in _GEMINI_TYPE_ROLES:
+            return
+        mid = msg.get("id")
+        key = str(mid) if isinstance(mid, str) and mid else f"__anon_{seq}"
+        seq += 1
+        messages[key] = dict(msg)
+
+    # Try full-document JSON first (legacy ConversationRecord snapshot).
+    parsed_whole = None
+    try:
+        parsed_whole = json.loads(stripped)
+    except json.JSONDecodeError:
+        parsed_whole = None
+
+    if isinstance(parsed_whole, dict) and isinstance(parsed_whole.get("messages"), list):
+        for msg in parsed_whole["messages"]:
+            if isinstance(msg, dict):
+                _put_message(msg)
+    elif isinstance(parsed_whole, dict) and parsed_whole.get("type") in _GEMINI_TYPE_ROLES:
+        _put_message(parsed_whole)
+    else:
+        for lineno, line in enumerate(raw.splitlines(), 1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                _logger.debug("skip unparsable Gemini line %d in %s", lineno, p)
+                continue
+            if not isinstance(rec, dict):
+                continue
+            if isinstance(rec.get("$rewindTo"), str):
+                target_id = rec["$rewindTo"]
+                if target_id in messages:
+                    keys = list(messages.keys())
+                    cut = keys.index(target_id)
+                    for k in keys[cut:]:
+                        del messages[k]
+                else:
+                    messages.clear()
+            elif isinstance(rec.get("$patch"), dict):
+                patch = rec["$patch"]
+                pid = patch.get("id")
+                if isinstance(pid, str) and pid in messages and "content" in patch:
+                    messages[pid]["content"] = patch["content"]
+            elif isinstance(rec.get("$set"), dict):
+                set_obj = rec["$set"]
+                if isinstance(set_obj.get("messages"), list):
+                    messages.clear()
+                    for msg in set_obj["messages"]:
+                        if isinstance(msg, dict):
+                            _put_message(msg)
+            elif rec.get("type") in _GEMINI_TYPE_ROLES:
+                _put_message(rec)
+            elif isinstance(rec.get("messages"), list):
+                for msg in rec["messages"]:
+                    if isinstance(msg, dict):
+                        _put_message(msg)
+
+    turns: list[dict] = []
+    for msg in messages.values():
+        role = _GEMINI_TYPE_ROLES.get(msg.get("type", ""))
+        if role not in _KEEP_ROLES:
+            continue
+        text = _gemini_part_text(msg.get("content"))
+        if text:
+            turns.append({"role": role, "content": text})
+    return turns
+
+
+def _opencode_resolve_store(path: str | Path) -> tuple[Path, str | None]:
+    """Validate ``path`` and return ``(opencode.db file, wanted session | None)``."""
+    db_path, wanted_session = _hermes_split_selector(path)
+    if not db_path.exists():
+        raise ValueError(f"OpenCode session store not found: {db_path}")
+    if db_path.is_dir():
+        candidate = db_path / "opencode.db"
+        if not candidate.exists():
+            raise ValueError(
+                f"OpenCode session store is a directory without an opencode.db: "
+                f"{db_path}")
+        db_path = candidate
+    return db_path, wanted_session
+
+
+def _opencode_schema_version(conn) -> str:
+    """Detect OpenCode SQLite schema generation: ``'v2'`` or ``'v1'``."""
+    rows = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table'"
+    ).fetchall()
+    tables = {str(r["name"]) for r in rows}
+    if {"session_v2", "session_message"}.issubset(tables):
+        return "v2"
+    if {"session", "message"}.issubset(tables):
+        return "v1"
+    raise ValueError(
+        "SQLite file is not a recognised OpenCode session store "
+        "(missing session_v2/session_message or session/message tables)")
+
+
+def _opencode_selected_session(
+    conn, db_path: Path, wanted: str | None, version: str
+) -> str:
+    table = "session_v2" if version == "v2" else "session"
+    if wanted:
+        row = conn.execute(
+            f"SELECT 1 FROM {table} WHERE id = ? LIMIT 1", (wanted,)
+        ).fetchone()
+        if not row:
+            raise ValueError(f"no OpenCode session {wanted!r} in {db_path}")
+        return str(wanted)
+    row = conn.execute(
+        f"SELECT id FROM {table} ORDER BY time_updated DESC, id DESC LIMIT 1"
+    ).fetchone()
+    if not row:
+        raise ValueError(f"no sessions in OpenCode session store {db_path}")
+    return str(row["id"])
+
+
+def opencode_selected_session_id(path: str | Path) -> str:
+    """Return the session ID :func:`parse_opencode` selects for ``path``."""
+    db_path, wanted_session = _opencode_resolve_store(path)
+    with _sqlite_ro_connection(
+        db_path, label="OpenCode", prefix="tortoise-opencode-"
+    ) as conn:
+        version = _opencode_schema_version(conn)
+        return _opencode_selected_session(conn, db_path, wanted_session, version)
+
+
+def _json_dict_or_empty(raw) -> dict:
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, (bytes, bytearray)):
+        raw = raw.decode("utf-8", errors="replace")
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, dict) else {}
+        except json.JSONDecodeError:
+            return {}
+    return {}
+
+
+def parse_opencode(path: str | Path) -> list[dict]:
+    """Parse an OpenCode ``opencode.db`` SQLite session into conversation turns.
+
+    Verified against ``anomalyco/opencode@v2.6.7``
+    (``packages/core/src/session/sql.ts``, ``packages/schema/src/session-message.ts``):
+
+    - Supports both OpenCode V2 (``session_v2`` / ``session_message`` /
+      ``session_part``) and V1 (``session`` / ``message`` / ``part``).
+    - Accepts ``<opencode.db>``, ``<data-dir>`` (appends ``opencode.db``), or
+      ``<opencode.db>::<session-id>``.
+    - Reads a private temp-dir WAL-safe snapshot ``mode=ro``; never writes to
+      the live OpenCode data directory.
+    """
+    import sqlite3
+
+    db_path, wanted_session = _opencode_resolve_store(path)
+    with _sqlite_ro_connection(
+        db_path, label="OpenCode", prefix="tortoise-opencode-"
+    ) as conn:
+        try:
+            version = _opencode_schema_version(conn)
+            session_id = _opencode_selected_session(
+                conn, db_path, wanted_session, version)
+            turns: list[dict] = []
+            if version == "v2":
+                has_parts = bool(conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' "
+                    "AND name='session_part'"
+                ).fetchone())
+                msg_rows = conn.execute(
+                    "SELECT id, type, data FROM session_message "
+                    "WHERE session_id = ? ORDER BY seq ASC, id ASC",
+                    (session_id,),
+                ).fetchall()
+                parts_by_msg: dict[str, list[str]] = {}
+                if has_parts:
+                    part_rows = conn.execute(
+                        "SELECT message_id, type, data FROM session_part "
+                        "WHERE session_id = ? AND type = 'text' "
+                        "ORDER BY message_id ASC, ordinal ASC",
+                        (session_id,),
+                    ).fetchall()
+                    for prow in part_rows:
+                        pdata = _json_dict_or_empty(prow["data"])
+                        ptext = pdata.get("text")
+                        if isinstance(ptext, str) and ptext.strip():
+                            parts_by_msg.setdefault(
+                                str(prow["message_id"]), []
+                            ).append(ptext.strip())
+                for mrow in msg_rows:
+                    mtype = str(mrow["type"] or "")
+                    mdata = _json_dict_or_empty(mrow["data"])
+                    if mtype == "user":
+                        text = (
+                            mdata["text"].strip()
+                            if isinstance(mdata.get("text"), str)
+                            else _text_from_parts(mdata.get("content"))
+                        )
+                        if text:
+                            turns.append({"role": "user", "content": text})
+                    elif mtype == "assistant":
+                        mid = str(mrow["id"])
+                        part_texts = parts_by_msg.get(mid, [])
+                        if part_texts:
+                            text = "\n".join(part_texts).strip()
+                        elif isinstance(mdata.get("text"), str):
+                            text = mdata["text"].strip()
+                        else:
+                            text = _text_from_parts(mdata.get("content"))
+                        if text:
+                            turns.append({"role": "assistant", "content": text})
+            else:
+                has_parts = bool(conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' "
+                    "AND name='part'"
+                ).fetchone())
+                msg_rows = conn.execute(
+                    "SELECT id, data FROM message "
+                    "WHERE session_id = ? ORDER BY time_created ASC, id ASC",
+                    (session_id,),
+                ).fetchall()
+                parts_by_msg = {}
+                if has_parts:
+                    part_rows = conn.execute(
+                        "SELECT message_id, data FROM part "
+                        "WHERE session_id = ? ORDER BY time_created ASC, id ASC",
+                        (session_id,),
+                    ).fetchall()
+                    for prow in part_rows:
+                        pdata = _json_dict_or_empty(prow["data"])
+                        if pdata.get("type") == "text":
+                            ptext = pdata.get("text")
+                            if isinstance(ptext, str) and ptext.strip():
+                                parts_by_msg.setdefault(
+                                    str(prow["message_id"]), []
+                                ).append(ptext.strip())
+                for mrow in msg_rows:
+                    mdata = _json_dict_or_empty(mrow["data"])
+                    role = mdata.get("role") or mdata.get("type")
+                    if role not in _KEEP_ROLES:
+                        continue
+                    mid = str(mrow["id"])
+                    part_texts = parts_by_msg.get(mid, [])
+                    if part_texts:
+                        text = "\n".join(part_texts).strip()
+                    elif isinstance(mdata.get("text"), str):
+                        text = mdata["text"].strip()
+                    else:
+                        text = _text_from_parts(mdata.get("content"))
+                    if text:
+                        turns.append({"role": role, "content": text})
+            return turns
+        except sqlite3.Error as e:
+            raise ValueError(
+                f"cannot query OpenCode session store {db_path}: {e}") from e
+
+
+_CLINE_ENV_DETAILS_RE = re.compile(
+    r"<environment_details>.*?</environment_details>", re.DOTALL
+)
+
+
+def parse_cline(path: str | Path) -> list[dict]:
+    """Parse a Cline ``api_conversation_history.json`` transcript into turns.
+
+    Verified against ``cline/cline@main`` (``apps/vscode/proto/cline/hooks.proto``
+    and ``openDiskConversationHistory.ts``): the file is a JSON array of
+    ``{"role": "user" | "assistant", "content": str | [{"type": "text", "text": ...}]}``
+    message objects. Cline's injected ``<environment_details>`` blocks are
+    stripped so only real utterances are ingested.
+    """
+    p = Path(path)
+    try:
+        raw = p.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        raise ValueError(f"cannot read Cline session file {p}: {e}") from e
+    try:
+        doc = json.loads(raw)
+    except json.JSONDecodeError as e:
+        raise ValueError(f"invalid JSON in Cline session file {p}: {e}") from e
+
+    if isinstance(doc, dict) and isinstance(doc.get("messages"), list):
+        items = doc["messages"]
+    elif isinstance(doc, list):
+        items = doc
+    else:
+        return []
+
+    turns: list[dict] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        role = item.get("role")
+        if role not in _KEEP_ROLES:
+            continue
+        content = item.get("content")
+        if isinstance(content, list):
+            text_parts = [
+                part for part in content
+                if isinstance(part, dict)
+                and (part.get("type") in (None, "text", "input_text", "output_text"))
+            ]
+            text = _text_from_parts(text_parts)
+        else:
+            text = _text_from_parts(content)
+        if role == "user" and text:
+            text = _CLINE_ENV_DETAILS_RE.sub("", text).strip()
+        if text:
+            turns.append({"role": role, "content": text})
+    return turns
+
+
 PARSERS: dict[str, Callable[[str | Path], list[dict]]] = {
     "codex": parse_codex,
     "claude-desktop": parse_claude_desktop,
@@ -1280,6 +1653,9 @@ PARSERS: dict[str, Callable[[str | Path], list[dict]]] = {
     "pi": parse_pi,
     "openclaw": parse_openclaw,
     "antigravity": parse_antigravity,
+    "gemini": parse_gemini,
+    "opencode": parse_opencode,
+    "cline": parse_cline,
 }
 
 
