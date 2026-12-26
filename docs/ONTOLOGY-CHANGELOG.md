@@ -51,9 +51,7 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 > before any mutation), in the same journaled write as `supersededAt`. `expiredAt` is
 > left alone and stays ❌ — it awaits the removal path. Both the SDK family door
 > (`supersede_knowledge`) and the capture/commit supersession lane (`commit_ops`, with
-> `valid_to` on the `ObjectSuperseded` record) set it, and replay reproduces it;
-> `validFrom`/`validTo`/`expiredAt` join the Object/Subject MERGE's ON CREATE clause
-> so a re-mention cannot clobber a stored bound.
+> `valid_to` on the `ObjectSuperseded` record) set it, and replay reproduces it.
 
 ---
 

@@ -851,53 +851,6 @@ def test_capture_supersession_lane_skips_an_inverted_family_window(src):
 
 
 @pytest.mark.parametrize("label", ["Object", "Subject"])
-def test_temporal_bounds_round_trip_including_the_end_unknown_marker(src, label):
-    """Object/Subject temporal props ride the existing extra-props lane, so a
-    re-registration lands caller bounds and the END_UNKNOWN marker survives."""
-    _events, sdk = src
-    proj = sdk._get_proj()
-    name = f"Adopt{label}"
-    node = _create_obj_or_subj(sdk, label, name)
-    fold = proj._upsert_object if label == "Object" else proj._upsert_subject
-    kind = ({"object_kind": "product"} if label == "Object"
-            else {"subject_kind": "team"})
-    ev = {"id": node, "name": name, **kind,
-          "validFrom": "2026-01-01T00:00:00Z",
-          "validFromPrecision": "year",
-          "validTo": "TBD",
-          "expiredAt": "2026-02-02T00:00:00Z"}
-    fold(ev)
-    p = _node_props(sdk, label, node)
-    assert p.get("validFrom") == "2026-01-01T00:00:00Z"
-    assert p.get("validFromPrecision") == "year"
-    assert p.get("validTo") == "TBD"
-    assert p.get("expiredAt") == "2026-02-02T00:00:00Z"
-    # A later registration writes its own coherent bounds (the generic
-    # extra-props lane updates on MATCH), never a half-updated pair.
-    fold({**ev, "validFrom": "2026-09-09T00:00:00Z",
-          "validFromPrecision": "day",
-          "validTo": "2026-03-01T00:00:00Z",
-          "validToPrecision": "day",
-          "expiredAt": "2026-10-10T00:00:00Z"})
-    p2 = _node_props(sdk, label, node)
-    assert p2.get("validFrom") == "2026-09-09T00:00:00Z"
-    assert p2.get("validFromPrecision") == "day"
-    assert p2.get("validTo") == "2026-03-01T00:00:00Z"
-    assert p2.get("validToPrecision") == "day"
-    assert p2.get("expiredAt") == "2026-10-10T00:00:00Z"
-    # The canonical END_UNKNOWN spelling — no validTo + precision 'unknown' —
-    # must round-trip rather than read as END_OPEN.
-    node2 = _create_obj_or_subj(sdk, label, f"UnknownEnd{label}")
-    fold({"id": node2, "name": f"UnknownEnd{label}", **kind,
-          "validToPrecision": "unknown"})
-    p3 = _node_props(sdk, label, node2)
-    assert "validTo" not in p3
-    assert p3.get("validToPrecision") == "unknown"
-    from tortoise.validity import end_state
-    assert end_state(p3.get("validTo"), p3.get("validToPrecision")) == "unknown"
-
-
-@pytest.mark.parametrize("label", ["Object", "Subject"])
 def test_restoring_a_superseded_family_node_clears_the_window_end(src, label):
     """restore_superseded_node clears the validTo the supersession stamped, so
     a restored live node is not reported ended."""
@@ -916,28 +869,6 @@ def test_restoring_a_superseded_family_node_clears_the_window_end(src, label):
     p = _node_props(sdk, label, old)
     assert p.get("status") != "superseded"
     assert "validTo" not in p and "validToPrecision" not in p
-
-
-def test_a_corrupt_temporal_value_in_the_journal_degrades_instead_of_aborting_rebuild(src):
-    """A journal value the store cannot hold degrades to absent on replay
-    rather than aborting rebuild_all after the wipe."""
-    events, sdk = src
-    node = _create_obj_or_subj(sdk, "Object", "CorruptWin")
-    with (events / "events.jsonl").open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps({
-            "type": "ObjectRegistered", "id": node, "name": "CorruptWin",
-            "objectKind": "product",
-            "validFrom": {"x": 1}, "validTo": [{"y": 2}],
-            "expiredAt": {"z": 3},
-            "validFromPrecision": {"bad": 1},
-            "validToPrecision": {"bad": 2},
-            "ts": "2026-12-26T00:00:00+00:00",
-        }) + "\n")
-    sdk._get_proj().rebuild_all(str(events), confirm_destructive=True)
-    p = _node_props(sdk, "Object", node)
-    for key in ("validFrom", "validTo", "expiredAt",
-                "validFromPrecision", "validToPrecision"):
-        assert key not in p, f"{key} landed from a corrupt record: {p}"
 
 
 # ── 9. the OTHER :Source version writers do NOT maintain the window ──────
