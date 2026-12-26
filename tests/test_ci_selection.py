@@ -17441,6 +17441,30 @@ def test_carve_out_lane_provisions_the_embedder_offline():
         "the carve-out suite step must set TRANSFORMERS_OFFLINE=1"
 
 
+def test_d14_lane_provisions_the_embedder_offline():
+    """#4387: test-d14-hosted-api runs embedded_only-marked tests over tests/,
+    some of which embed through the real model, so it carries the same cache +
+    provision + offline pair as the sibling suite jobs. Without them the
+    lane's verdict is a function of HF reachability and a cold load retries
+    against the suite egress guard's blocked transport."""
+    wf = _load_python_ci()
+    steps = wf["jobs"]["test-d14-hosted-api"]["steps"]
+    names = [s.get("name") or "" for s in steps]
+    cache_i = next(i for i, n in enumerate(names)
+                   if n.startswith("Cache HF embedding model"))
+    prov_i = next(i for i, n in enumerate(names)
+                  if n.startswith("Embedding model REQUIRED"))
+    run_i = next(i for i, n in enumerate(names)
+                 if n.startswith("Run the embedded_only marker selection"))
+    assert cache_i < prov_i < run_i, \
+        "the d14 lane must cache + provision the embedder before the suite"
+    env = steps[run_i].get("env") or {}
+    assert env.get("HF_HUB_OFFLINE") == "1", \
+        "the d14 suite step must set HF_HUB_OFFLINE=1"
+    assert env.get("TRANSFORMERS_OFFLINE") == "1", \
+        "the d14 suite step must set TRANSFORMERS_OFFLINE=1"
+
+
 def test_pmv_job_carries_uri_manifest_guard():
     """Epic #1647 Task 10 Step 1a (P1-9 + cycle-2 P2-14 + cycle-4 P2-11):
     post-merge-validation is now a docker lane — job-level TORTOISE_DB_URI +

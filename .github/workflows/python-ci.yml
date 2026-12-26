@@ -4013,6 +4013,27 @@ jobs:
         run: bash .github/scripts/pip-wedge.sh clear tortoise-graph && python3 .github/scripts/fix-python-runpath.py
       - name: Install package + test extras
         run: pip install -c .github/ci-constraints.txt -e '.[test,embeddings]'
+      - name: Cache HF embedding model (BAAI/bge-small-en-v1.5)
+        # #4387: this lane runs embedded_only-marked tests across tests/, some of
+        # which embed through the real model — so it needs the same cache +
+        # provisioning + offline pair the sibling suite jobs carry. Same v2 key,
+        # so the cache is shared and a warm restore is a no-op.
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: hf-embedding-cache-v2-${{ runner.os }}
+          restore-keys: |
+            hf-embedding-cache-v2-${{ runner.os }}-
+      - name: Embedding model REQUIRED (BAAI/bge-small-en-v1.5) — dense retrieval leg
+        # #4387: without the model present before the offline pytest step, an
+        # uncached load retries against the suite egress guard's blocked
+        # transport instead of failing fast, and the lane's verdict depends on
+        # HF reachability rather than the code.
+        env:
+          TORTOISE_EMBEDDER_WATCHDOG_S: "570"
+        timeout-minutes: 10
+        run: |
+          exec python3 tools/embedder_provision.py --attempts 5 --backoff 10
       - name: Run the embedded_only marker selection (URI unset — #4164)
         # Deliberately NO TORTOISE_DB_URI (the autouse D-2 skip hook fires
         # when a URI is set and would skip every marked test); CARVE_OUT=1 is
@@ -4033,6 +4054,10 @@ jobs:
         # step is pinned by tests/test_markers.py::
         # test_ci_runs_the_embedded_only_marker_selection (it fails if this
         # goes back to naming tests).
+        env:
+          # #4387: declared offline posture — no mid-suite HF revalidation.
+          HF_HUB_OFFLINE: "1"
+          TRANSFORMERS_OFFLINE: "1"
         run: |
           set -eo pipefail
           # #3470: the log is captured through `tee`, so this leg needs the SAME
