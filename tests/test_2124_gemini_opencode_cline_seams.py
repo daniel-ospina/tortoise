@@ -181,6 +181,18 @@ def test_install_gemini_writes_before_agent_merges_and_uninstalls(tmp_path):
     assert after["hooks"]["BeforeAgent"][0]["hooks"][0]["command"] == "custom-before.sh"
     assert len(after["hooks"]["BeforeTool"]) == 1
 
+    # A regular file at `.gemini` refuses BOTH the dry run and the real run.
+    blocked = tmp_path / "blocked"
+    blocked.mkdir()
+    (blocked / ".gemini").write_text("not a dir", encoding="utf-8")
+    dry_blocked = _run(
+        ["install", "gemini", "--dir", str(blocked), "--dry-run"], env)
+    assert dry_blocked.returncode == 1
+    assert "is not a directory" in dry_blocked.stderr
+    real_blocked = _run(["install", "gemini", "--dir", str(blocked)], env)
+    assert real_blocked.returncode == 1
+    assert "is not a directory" in real_blocked.stderr
+
 
 def test_install_gemini_refuses_symlink_escape(tmp_path):
     env = {
@@ -315,6 +327,18 @@ def test_install_opencode_writes_plugin_enforces_ownership_and_uninstalls(tmp_pa
     assert "refusing to delete" in r_for_un.stderr
     assert (target / "index.js").is_file()
 
+    # A regular file at `.opencode` refuses BOTH the dry run and the real run.
+    blocked = tmp_path / "blocked"
+    blocked.mkdir()
+    (blocked / ".opencode").write_text("not a dir", encoding="utf-8")
+    dry_blocked = _run(
+        ["install", "opencode", "--dir", str(blocked), "--dry-run"], env)
+    assert dry_blocked.returncode == 1
+    assert "is not a directory" in dry_blocked.stderr
+    real_blocked = _run(["install", "opencode", "--dir", str(blocked)], env)
+    assert real_blocked.returncode == 1
+    assert "is not a directory" in real_blocked.stderr
+
 
 def test_install_opencode_refuses_symlink_escape(tmp_path):
     env = {
@@ -432,16 +456,58 @@ def test_parse_gemini_jsonl_replay_and_legacy_json(tmp_path):
             }
         ),
         json.dumps({"id": "m3", "type": "info", "content": "banner ignored"}),
-        json.dumps({"$patch": {"id": "m2", "content": [{"text": "Via GitHub Actions on main."}]}}),
         json.dumps({"id": "m4", "type": "user", "content": "Mistaken turn"}),
         json.dumps({"id": "m5", "type": "gemini", "content": "Mistaken reply"}),
         json.dumps({"$rewindTo": "m4"}),
+        json.dumps({"id": "m6", "type": "user", "content": "Which branch?"}),
+        json.dumps(
+            {
+                "id": "m7",
+                "type": "gemini",
+                "content": [
+                    {"text": "hidden thought", "thought": True},
+                    {"text": "main"},
+                ],
+            }
+        ),
+        json.dumps({"id": "m8", "type": "user", "content": "Remove me"}),
+        # Batched history patch: updates + removeIds + orderIds (the form
+        # chatRecordingService.updateMessagesFromHistory actually emits).
+        json.dumps({
+            "$patch": {
+                "updates": [
+                    {"id": "m2", "content": [{"text": "Via GitHub Actions on main."}]},
+                ],
+                "removeIds": ["m8"],
+                "orderIds": ["m6", "m7", "m1", "m2"],
+            }
+        }),
     ]
     jsonl.write_text("\n".join(lines) + "\n", encoding="utf-8")
     turns = parse_gemini(jsonl)
     assert turns == [
+        {"role": "user", "content": "Which branch?"},
+        {"role": "assistant", "content": "main"},
         {"role": "user", "content": "How does CI deploy?"},
         {"role": "assistant", "content": "Via GitHub Actions on main."},
+    ]
+
+    # `$set` replaces the conversation with its messages list.
+    rewritten = tmp_path / "session-set.jsonl"
+    rewritten.write_text(
+        "\n".join([
+            json.dumps({"id": "x1", "type": "user", "content": "old"}),
+            json.dumps({"$set": {"messages": [
+                {"id": "y1", "type": "user", "content": "Reset prompt"},
+                {"id": "y2", "type": "gemini", "content": "Reset reply"},
+            ]}}),
+            json.dumps({"$patch": {"id": "y2", "content": "Reset reply edited"}}),
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    assert parse_gemini(rewritten) == [
+        {"role": "user", "content": "Reset prompt"},
+        {"role": "assistant", "content": "Reset reply edited"},
     ]
 
     # Legacy single-JSON ConversationRecord snapshot.
@@ -501,8 +567,14 @@ def test_parse_opencode_v2_v1_selector_and_wal_safety(tmp_path):
         "INSERT INTO session_message VALUES ('m_old_1', 'ses_old', 'user', 1, ?)",
         (json.dumps({"text": "Old question"}),),
     )
+    # Inline content after session_part rows is appended (history.ts::withParts);
+    # reasoning parts must never be imported as assistant text.
     conn.execute(
-        "INSERT INTO session_message VALUES ('m_old_2', 'ses_old', 'assistant', 2, '{}')"
+        "INSERT INTO session_message VALUES ('m_old_2', 'ses_old', 'assistant', 2, ?)",
+        (json.dumps({"content": [
+            {"type": "reasoning", "text": "old secret"},
+            {"type": "text", "text": "Inline tail"},
+        ]}),),
     )
     conn.execute(
         "INSERT INTO session_part VALUES ('m_old_2', 'ses_old', 0, 'text', ?)",
@@ -523,6 +595,13 @@ def test_parse_opencode_v2_v1_selector_and_wal_safety(tmp_path):
         "INSERT INTO session_part VALUES ('m_new_2', 'ses_new', 1, 'text', ?)",
         (json.dumps({"type": "text", "text": "New answer"}),),
     )
+    conn.execute(
+        "INSERT INTO session_message VALUES ('m_new_3', 'ses_new', 'assistant', 3, ?)",
+        (json.dumps({"content": [
+            {"type": "reasoning", "text": "SECRET REASONING"},
+            {"type": "text", "text": "visible answer"},
+        ]}),),
+    )
     conn.commit()
     conn.close()
 
@@ -536,10 +615,11 @@ def test_parse_opencode_v2_v1_selector_and_wal_safety(tmp_path):
     assert parse_opencode(v2_dir) == [
         {"role": "user", "content": "New question"},
         {"role": "assistant", "content": "New answer"},
+        {"role": "assistant", "content": "visible answer"},
     ]
     assert parse_opencode(f"{db_v2}::ses_old") == [
         {"role": "user", "content": "Old question"},
-        {"role": "assistant", "content": "Old answer"},
+        {"role": "assistant", "content": "Old answer\nInline tail"},
     ]
     assert sorted(p.name for p in v2_dir.iterdir()) == before_entries
 
@@ -596,7 +676,8 @@ def test_parse_cline_strips_environment_details_and_skips_tool_blocks(tmp_path):
                 {
                     "role": "assistant",
                     "content": [
-                        {"type": "tool_use", "id": "t1", "name": "read_file", "input": {}},
+                        {"type": "tool_use", "id": "t1", "name": "read_file",
+                         "input": {}, "text": "tool block must be skipped"},
                         {"type": "text", "text": "Updated the deploy workflow."},
                     ],
                 },

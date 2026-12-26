@@ -10447,6 +10447,19 @@ def _install_read_hook_impl(args) -> int:
         if _escape_refusal([target]):
             return 1
 
+        # Both directory components the install must create are checked, not
+        # just the plugin dir: a file at `.opencode` (or `.opencode/plugins`)
+        # made the dry run promise a write the real run refused.
+        blocking = next(
+            (p for p in (root / ".opencode", target.parent)
+             if (p.exists() or p.is_symlink()) and not p.is_dir()), None)
+        if not uninstall and blocking is not None:
+            print(f"Install failed: {blocking} is not a directory, so "
+                  f"OpenCode's plugins directory {target.parent} cannot be "
+                  "created. Move the file aside (or point --dir at a project "
+                  "whose .opencode is a directory).", file=_sys.stderr)
+            return 1
+
         refusal = _oc_plan(target)
         if refusal:
             print(refusal, file=_sys.stderr)
@@ -10555,6 +10568,20 @@ def _install_read_hook_impl(args) -> int:
         return (len(toks) == 2 and toks[1] == harness
                 and "volunteer-turn.sh" in toks[0]
                 and not Path(toks[0]).exists())
+
+    if not uninstall:
+        # The parent a real install would mkdir must be a directory (or
+        # absent): a file there left --dry-run promising a write that the
+        # real run refused with FileExistsError.
+        blocking = next(
+            (p for p in (target.parent,)
+             if (p.exists() or p.is_symlink()) and not p.is_dir()), None)
+        if blocking is not None:
+            print(f"Install failed: {blocking} is not a directory, so "
+                  f"{target} cannot be created. Move the file aside (or "
+                  "point --dir at a project where it is a directory).",
+                  file=_sys.stderr)
+            return 1
 
     existing = target.read_text(encoding="utf-8") if target.exists() else None
     if existing is not None:
