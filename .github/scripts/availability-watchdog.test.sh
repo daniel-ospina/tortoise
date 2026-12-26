@@ -2562,8 +2562,8 @@ assert_contains "$WORKFLOW_CODE" "ESCALATION_CHAT_ID: \${{ secrets.ESCALATION_CH
   "ESCALATION_CHAT_ID is exported to the probe steps (step env)"
 assert_not_contains "$JOB_ENV" "ESCALATION_CHAT_ID" \
   "ESCALATION_CHAT_ID is NOT job-level (step env only — otherwise the override escapes containment)"
-assert_eq "$(printf '%s' "$WORKFLOW_CODE" | grep -c 'ESCALATION_CHAT_ID: \${{ secrets.ESCALATION_CHAT_ID }}')" "3" \
-  "ESCALATION_CHAT_ID is set on ALL THREE probe steps (the API, auth and served-liveness steps fail independently, so each must be able to page and each must be containable)"
+assert_eq "$(printf '%s' "$WORKFLOW_CODE" | grep -c 'ESCALATION_CHAT_ID: \${{ secrets.ESCALATION_CHAT_ID }}')" "4" \
+  "ESCALATION_CHAT_ID is set on ALL FOUR probe steps (the API, auth, served-liveness and readiness steps fail independently, so each must be able to page and each must be containable)"
 # #3887 round 5: the KILL SWITCH joins the same containment surface. The runbook
 # documents ESCALATE_ENABLED as an operator control, so it must be wired — an
 # unwired knob is a documented control an operator cannot engage without editing
@@ -2579,8 +2579,8 @@ assert_contains "$WORKFLOW_CODE" "ESCALATE_ENABLED: \${{ vars.ESCALATE_ENABLED }
   "ESCALATE_ENABLED is wired to the probe steps from the repo variable (a documented operator control must be reachable)"
 assert_not_contains "$JOB_ENV" "ESCALATE_ENABLED" \
   "ESCALATE_ENABLED is NOT job-level (step env only — the same containment discipline as ESCALATION_CHAT_ID)"
-assert_eq "$(printf '%s' "$WORKFLOW_CODE" | grep -c 'ESCALATE_ENABLED: \${{ vars.ESCALATE_ENABLED }}')" "3" \
-  "ESCALATE_ENABLED is set on ALL THREE probe steps (wiring only one leaves the other surfaces unkillable)"
+assert_eq "$(printf '%s' "$WORKFLOW_CODE" | grep -c 'ESCALATE_ENABLED: \${{ vars.ESCALATE_ENABLED }}')" "4" \
+  "ESCALATE_ENABLED is set on ALL FOUR probe steps (wiring only one leaves the other surfaces unkillable)"
 
 # ── 96: the workflow drives the auth surface as its OWN step (#3628) ───────
 AUTH_WORKFLOW="$SCRIPT_DIR/../workflows/availability-watchdog.yml"
@@ -2689,6 +2689,45 @@ assert_contains "$LIVENESS_STEP" "PROBE_HOST_LABEL: $LIVENESS_HOST" \
   "the liveness step's host label matches the host it probes (its incident DEDUPE key)"
 assert_eq "$(printf '%s\n' "$LIVENESS_STEP" | grep -c 'PROBE_HOST_LABEL:')" "1" \
   "the liveness step carries exactly ONE host label (a duplicate line is last-wins and could re-point the dedupe key)"
+
+# ── 102: the workflow drives the READINESS surface (#4377) ─────────────────
+# Gap 1 of #4377: `/health/ready` ANDs the FalkorDB data plane and the Supabase
+# control plane, and was polled ONLY by the deploy gate. The primary API probe's
+# 401 is emitted before any I/O and `/liveness` does none, so a dead plane
+# between deploys stayed GREEN. As with the liveness target, three things must
+# move TOGETHER or the step silently becomes a DRILL: the step's URL, the
+# script's READINESS_PROBE_URL, and membership in the production + (machine
+# backed, not restartable) sets.
+READINESS_STEP="$(sed -n '/Probe the readiness endpoint/,/availability-watchdog.sh/p' "$AUTH_WORKFLOW" | grep -v '^[[:space:]]*#' || true)"
+assert_not_empty "$READINESS_STEP" "the readiness step exists in the watchdog workflow"
+READINESS_PROBE_URL_STEP="$(printf '%s\n' "$READINESS_STEP" | sed -n "s|.*PROBE_URL:[[:space:]]*[\"']\{0,1\}\(https://[^ \"']*\)[\"']\{0,1\}.*|\1|p" | head -1)"
+READINESS_HOST="$(printf '%s' "$READINESS_PROBE_URL_STEP" | sed -n 's|https://\([^/]*\)/.*|\1|p')"
+assert_not_empty "$READINESS_PROBE_URL_STEP" "the readiness step's PROBE_URL is derivable (a quoted/folded value must not silently vacate the guards below)"
+assert_contains "$READINESS_PROBE_URL_STEP" "/health/ready" "the readiness step probes /health/ready (the endpoint that ANDs both planes)"
+assert_contains "$(grep '^READINESS_PROBE_URL=' "$WATCHDOG" || true)" "$READINESS_PROBE_URL_STEP" \
+  "the watchdog script's READINESS_PROBE_URL matches the step's probe URL (else the run is silently a DRILL)"
+assert_eq "$(prod_unit "$READINESS_PROBE_URL_STEP")" "PROD" \
+  "prod set: the readiness URL is PRODUCTION (files a PROD incident and PAGES)"
+assert_eq "$(restartable_unit "$READINESS_PROBE_URL_STEP")" "NO" \
+  "restart set: the readiness probe NEVER restarts (the primary API probe owns that machine — two legs double the velocity cap)"
+assert_eq "$(machine_backed_unit "$READINESS_PROBE_URL_STEP")" "YES" \
+  "machine set: the readiness target IS machine-backed (the incident body must not send on-call to a Pages deploy)"
+assert_contains "$READINESS_STEP" "PROBE_TIMEOUT_S: '15'" \
+  "the readiness step bounds the whole two-plane call above the server's 11.6 s worst case (5.6 + 6.0, sequential)"
+assert_contains "$READINESS_STEP" "PROBE_EXPECT_STATUS: '200'" "the readiness step's healthy answer is 200 and nothing else"
+assert_contains "$READINESS_STEP" "HEARTBEAT_EMIT: '0'" \
+  "the readiness step does NOT write the rolling heartbeat (exactly ONE step per job emits, or two writes race the search index into a duplicate issue)"
+assert_contains "$READINESS_STEP" '!cancelled()' "the readiness step runs even when another probe failed (independent alerting)"
+assert_not_contains "$READINESS_STEP" "FLY_API_TOKEN" "the readiness step gets NO Fly token (no restart path)"
+assert_not_contains "$READINESS_STEP" "PROD_PROBE_URLS" "the readiness step does not set the production set (a second route to a silent DRILL)"
+assert_contains "$READINESS_STEP" "PROBE_HOST_LABEL: $READINESS_HOST" \
+  "the readiness step's host label matches the host it probes (its incident DEDUPE key)"
+assert_eq "$(printf '%s\n' "$READINESS_STEP" | grep -c 'PROBE_HOST_LABEL:')" "1" \
+  "the readiness step carries exactly ONE host label (a duplicate line is last-wins and could re-point the dedupe key)"
+READINESS_LABEL="$(printf '%s\n' "$READINESS_STEP" | sed -n 's|.*PROBE_HOST_LABEL:[[:space:]]*||p' | head -1)"
+LIVENESS_LABEL="$(printf '%s\n' "$LIVENESS_STEP" | sed -n 's|.*PROBE_HOST_LABEL:[[:space:]]*||p' | head -1)"
+assert_eq "$([ "$READINESS_LABEL" != "$LIVENESS_LABEL" ] && echo distinct || echo same)" "distinct" \
+  "the readiness step's host label is its OWN (a shared label would make two surfaces fight over one dedupe key)"
 
 # ════════════════════════════════════════════════════════════════════════════
 # #3887 — the sustained-incident ESCALATION LEG (leaves GitHub: a thresholded,

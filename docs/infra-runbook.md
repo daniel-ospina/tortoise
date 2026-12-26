@@ -3239,15 +3239,16 @@ on a `*/5 * * * *` cron **intent** (measured delivery is ~15 min; see §7.5a).
   `*/30`) + `.github/scripts/availability-liveness.sh`, harness `bash .github/scripts/availability-liveness.test.sh`
   (the `Availability pager liveness check (#4573)` step of the same CI job). It is a separate workflow on purpose — see §7.8a.
 
-**Three production targets (#3628, #10892).** The watchdog drives THREE
-surfaces, as three steps of the same job: the Fly API probe (§7.1a), the
-Cloudflare Pages auth surface probe (§7.1b) and the served-request liveness
-probe (§7.1c). They alert **independently** (each step runs even if another
+**Four production targets (#3628, #10892, #4377).** The watchdog drives FOUR
+surfaces, as four steps of the same job: the Fly API probe (§7.1a), the
+Cloudflare Pages auth surface probe (§7.1b), the served-request liveness
+probe (§7.1c) and the readiness probe (§7.1d). They alert **independently** (each step runs even if another
 failed) and each files its **own** incident, keyed by its own host label — no
 two share an issue. Only the Fly API target is restartable; the auth target is
 **hard-disarmed** from the restart leg because it has no Fly machine (§7.4), and
-the liveness target is hard-disarmed because it IS that machine — a second
-restart arm would spend `MAX_RESTARTS_PER_HOUR` twice on one wedged machine.
+the liveness and readiness targets are hard-disarmed because they ARE that
+machine — a second restart arm would spend `MAX_RESTARTS_PER_HOUR` twice on one
+wedged machine.
 
 > **The `PROD DOWN` path has never fired; `PROD DEGRADED` fired once.**
 > `gh issue list --state all --search '"[monitor] PROD DOWN" in:title'` returns
@@ -3359,6 +3360,28 @@ during a machine restart or a deploy rollout, because this arm's 35 s tolerance
 fires before the primary probe's 95 s budget — is stated under §7.8 Known
 limits.
 
+#### 7.1d The readiness target (#4377)
+
+The fourth step probes `GET https://api.premiselabs.co/health/ready`. It exists
+because the primary API probe's `401` is emitted before any I/O and `/liveness`
+does no I/O of its own — so a dead FalkorDB data plane or Supabase control
+plane between deploys stayed **GREEN**. `/health/ready` ANDs both planes and used
+to be polled only by the deploy gate (`deploy-health-gate.sh` phase 3).
+
+| | Value | Why |
+|---|---|---|
+| `PROBE_EXPECT_STATUS` | `200` | Healthy is `200` and nothing else: `000`/`5xx` are DOWN (a `503` is the not-ready answer — a plane is down), and an answered `404`/`3xx` is UNEXPECTED → `PROD DEGRADED` |
+| `PROBE_TIMEOUT_S` | `15` | The server's declared worst case is 11.6 s (both plane coordinators run SEQUENTIALLY: `DB_PROBE_HARD_TIMEOUT` 5.6 s + `CONTROL_PLANE_HARD_TIMEOUT` 6.0 s; the deploy gate derives 13 s from the same constants). 15 s binds the whole two-plane call above it |
+| `PROBE_HOST_LABEL` | `api.premiselabs.co (readiness)` | Own dedupe key, so a green primary/liveness probe cannot close a red readiness incident |
+| `HEARTBEAT_EMIT` | `0` | Exactly one step per job emits the rolling heartbeat |
+
+**Machine-backed, but never restartable.** Same Fly machine as the primary API
+probe, which owns the restart arm (`MAX_RESTARTS_PER_HOUR` is per incident
+ledger). `disarmed:no_machine` here likewise does **not** mean "no machine":
+check the machine and the primary incident. The same accepted residual as §7.1c
+applies — a restart or deploy rollout can page here before the primary probe's
+95 s budget absorbs it.
+
 ### 7.2 How to read a failure
 
 1. **The workflow run goes RED** — that is the alert (enable GitHub Actions
@@ -3366,7 +3389,7 @@ limits.
 2. **One GitHub issue** appears (or an existing one gets a comment):
    `[monitor] PROD DOWN — api.premiselabs.co is not answering the availability
    probe` (or `PROD DEGRADED` for the UNEXPECTED class), labelled `auto-filed`.
-   Each of the **three** production targets files its **own** incident, titled by
+   Each of the **four** production targets files its **own** incident, titled by
    its own host — so read the title before you conclude anything about the API:
 
    | target | title host | what a DOWN means |
@@ -3374,6 +3397,7 @@ limits.
    | API (default) | `api.premiselabs.co` | the API machine is not answering (§7.1a) |
    | Pages auth | `app.premiselabs.co` | the Pages auth surface is not answering (§7.1b) |
    | served-request liveness | `api.premiselabs.co (served request)` | the API accepts TCP but a request that must be **served** did not answer inside 5 s (§7.1c) |
+   | readiness | `api.premiselabs.co (readiness)` | the app answers but a data/control plane is not ready (a `503`, or no answer inside 15 s) (§7.1d) |
 
    ⚠️ The liveness incident is the one that fires when the API's Fly checks are
    still green — that combination is the whole point of #10892, so do not dismiss
@@ -3803,11 +3827,12 @@ tracked as **#5798**.
 
 ### 7.8 Known limits
 
-- **Three probes, still narrow.** The API probe checks ONE route
+- **Four probes, still narrow.** The API probe checks ONE route
   (`/v1/organizations`) and only its no-auth branch; the auth probe checks ONE
   route (`/auth/start`) and asserts 302 + the PKCE header; the liveness probe
   checks ONE route (`/liveness`) and asserts only that a request which does no
-  I/O of its own returns `200` inside 5 s. An outage that leaves a probed route
+  I/O of its own returns `200` inside 5 s; the readiness probe checks ONE route
+  (`/health/ready`) and asserts `200` (both planes ready) inside 15 s. An outage that leaves a probed route
   answering as expected while other routes fail reads as UP (green) — and so
   does an auth-leg break that rejects every *real* token (the probe sends none).
   Together they cover the paths where a silent outage is worst, not the whole
@@ -3825,8 +3850,9 @@ tracked as **#5798**.
 - **A *total* runner-side network failure is INCONCLUSIVE, not DOWN** (the
   `CONTROL_URL` check) — **on the restartable Fly API target only.** The control
   probe is consulted inside the restart decision
-  (its own `if ! control_ok` guard), so the TWO hard-disarmed arms — the Pages
-  auth surface and the served-request liveness surface — never reach it: a total
+  (its own `if ! control_ok` guard), so the hard-disarmed arms — the Pages
+  auth surface, the served-request liveness surface and the readiness surface —
+  never reach it: a total
   runner-side egress failure pages them as `PROD DOWN`/`PROD DEGRADED` (a TRUE
   alert about the runner, not the app), and the case is disambiguated by the
   primary probe's OWN verdict and by the run being RED. The control probe is not
