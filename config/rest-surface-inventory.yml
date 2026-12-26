@@ -348,6 +348,16 @@ routes:
   - method: POST
     path: /v1/internal/billing/reconcile
     class: control-plane
+  # #17224 Phase 2: the scheduled memory-injection feedback sweep and its
+  # metrics reader, both behind `_check_internal` (FASTAPI_INTERNAL_KEY).
+  # Control-plane because the sweep walks every active org/graph and the
+  # metrics reader serves per-tenant feedback statistics to an operator key.
+  - method: POST
+    path: /v1/internal/memory-feedback/sweep
+    class: control-plane
+  - method: GET
+    path: /v1/internal/memory-feedback/metrics
+    class: control-plane
   - method: POST
     path: /v1/internal/driver/heartbeat
     class: control-plane

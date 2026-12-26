@@ -68491,6 +68491,304 @@ async def billing_reconcile(request: Request):
                 _BILLING_RECONCILE_INFLIGHT.release()
 
 
+# ── Memory-injection feedback sweep & metrics (#17224 Phase 2) ──────────
+_FEEDBACK_SWEEP_INFLIGHT = asyncio.Lock()
+_FEEDBACK_SWEEP_STALE_S = 1800.0
+_FEEDBACK_SWEEP_STARTED_AT: float | None = None
+
+
+_FEEDBACK_ENUM_REASONS: dict[str, str] = {
+    "control_plane_unavailable": "control plane unavailable — cannot enumerate active graphs",
+    "walk_incomplete": "the graphs walk could not be certified complete",
+}
+
+
+class FeedbackEnumerationError(RuntimeError):
+    """The fleet enumeration is unavailable or uncertifiable — fail closed."""
+
+    def __init__(self, message: str, *, code: str = "enumeration_incomplete") -> None:
+        super().__init__(message)
+        self.code = code if code in _FEEDBACK_ENUM_REASONS else "enumeration_incomplete"
+
+
+def _run_fleet_memory_feedback_sweep(
+    *,
+    since_days: int = 7,
+    max_graphs: int = 50,
+    max_sessions_per_graph: int = 25,
+    max_judge_calls: int = 40,
+    run_tier2: bool = True,
+    org_id: str | None = None,
+    graph_id: str | None = None,
+    allow_unfiltered_visibility: bool = False,
+    after_graph_id: str | None = None,
+) -> dict:
+    """Enumerate active org/graph pairs and run bounded Tier-1 + Tier-2 sweeps."""
+    from tortoise import memory_feedback as mf
+    from tortoise.record_serve import open_record
+    from tortoise.security import redact_error
+    from tortoise.supabase_control import get_control_plane, is_supabase_enabled
+
+    targets: list[tuple[str, str, object]] = []
+    graphs_complete = True
+    graphs_truncated = False
+    cp_client = get_control_plane() if is_supabase_enabled() else None
+    if org_id and graph_id:
+        targets.append((org_id, graph_id, mf._UNSET))
+    elif cp_client is None:
+        # No fleet enumeration means the sweep would scan nothing and report a
+        # green zero-consumption pass (billing_reconcile's fail-closed shape).
+        raise FeedbackEnumerationError(
+            "control plane unavailable — cannot enumerate active graphs for the sweep",
+            code="control_plane_unavailable",
+        )
+    else:
+        filters: list[tuple[str, str, object]] = [("status", "eq", "active")]
+        if org_id:
+            filters.append(("org_id", "eq", org_id))
+        if graph_id:
+            filters.append(("id", "eq", graph_id))
+        if after_graph_id:
+            filters.append(("id", "gt", after_graph_id))
+        rows, graphs_complete = cp_client.query_all(
+            "graphs",
+            select=["id", "org_id", "recording"],
+            filters=filters,
+            cursor="id",
+        )
+        if not graphs_complete:
+            raise FeedbackEnumerationError(
+                "the graphs walk could not be certified complete — refusing to "
+                "publish a partial sweep",
+                code="walk_incomplete",
+            )
+        for row in rows or []:
+            oid = row.get("org_id")
+            gid = row.get("id")
+            if not (isinstance(oid, str) and oid and isinstance(gid, str) and gid):
+                continue
+            if len(targets) >= max_graphs:
+                # A bounded pass is not a complete fleet walk — never report
+                # the truncated set as complete.
+                graphs_truncated = True
+                break
+            targets.append((oid, gid, row.get("recording", mf._UNSET)))
+
+    remaining_calls = max(0, int(max_judge_calls))
+    summary: dict = {
+        "graphs_scanned": 0,
+        "graphs_complete": bool(graphs_complete and not graphs_truncated),
+        "graphs_truncated": graphs_truncated,
+        "next_after_graph_id": (
+            targets[-1][1] if graphs_truncated and targets else None),
+        "tier1_sessions_scanned": 0,
+        "tier1_signals_written": 0,
+        "tier2_judged": 0,
+        "tier2_skipped_clear": 0,
+        "tier2_skipped_existing": 0,
+        "tier2_failed": 0,
+        "tier2_visibility_unavailable": 0,
+        "tier2_visibility_suppressed": 0,
+        "tier2_judge_calls": 0,
+        "tier2_opt_out": 0,
+        "budget_exhausted": False,
+        "verdict_counts": {},
+        "failed": [],
+    }
+    for oid, gid, rec in targets:
+        summary["graphs_scanned"] += 1
+        conn = None
+        calls_used = 0
+        try:
+            conn = open_record(statement_timeout_ms=15000)
+            do_t2 = bool(run_tier2 and remaining_calls > 0)
+            judge_callable = None
+            if do_t2:
+                base_judge = mf._default_judge_callable(None)
+
+                def _counting_judge(
+                    *, system: str, user: str, _base=base_judge,
+                ) -> str:
+                    nonlocal calls_used
+                    calls_used += 1
+                    return _base(system=system, user=user)
+
+                judge_callable = _counting_judge
+            res = mf.run_feedback_sweep(
+                conn,
+                org_id=oid,
+                graph_id=gid,
+                since_days=since_days,
+                max_sessions=max_sessions_per_graph,
+                run_tier2=do_t2,
+                max_judge_calls=remaining_calls,
+                graph_recording=rec,
+                control_plane=cp_client,
+                allow_unfiltered_visibility=allow_unfiltered_visibility,
+                judge_callable=judge_callable,
+            )
+            conn.commit()
+        except Exception as exc:  # noqa: BLE001, RUF100 — isolate per-graph failures
+            if conn is not None:
+                with suppress(Exception):
+                    conn.rollback()
+            summary["failed"].append(
+                {"org_id": oid, "graph_id": gid, "error": redact_error(exc)})
+            continue
+        finally:
+            if conn is not None:
+                with suppress(Exception):
+                    conn.close()
+            # Charge actual LLM calls even when the graph rolled back, so a
+            # failing graph cannot hand the next graph a fresh budget.
+            if calls_used:
+                summary["tier2_judge_calls"] += calls_used
+                remaining_calls = max(0, remaining_calls - calls_used)
+
+        t1 = res.get("tier1") or {}
+        summary["tier1_sessions_scanned"] += int(t1.get("sessions_scanned", 0))
+        summary["tier1_signals_written"] += int(t1.get("written", 0))
+        t2 = res.get("tier2")
+        if isinstance(t2, dict):
+            if t2.get("gated"):
+                reason = t2.get("reason")
+                if reason == "visibility_unavailable":
+                    summary["tier2_visibility_unavailable"] += 1
+                elif reason == "org_opt_out_or_unavailable":
+                    summary["tier2_opt_out"] += 1
+            else:
+                summary["tier2_judged"] += int(t2.get("judged", 0))
+                summary["tier2_skipped_clear"] += int(t2.get("skipped_clear", 0))
+                summary["tier2_skipped_existing"] += int(t2.get("skipped_existing", 0))
+                summary["tier2_failed"] += int(t2.get("failed", 0))
+                summary["tier2_visibility_suppressed"] += int(
+                    t2.get("visibility_suppressed", 0))
+                if t2.get("budget_exhausted") or remaining_calls <= 0:
+                    summary["budget_exhausted"] = True
+                for k, v in (t2.get("verdict_counts") or {}).items():
+                    summary["verdict_counts"][k] = summary["verdict_counts"].get(k, 0) + int(v)
+    if remaining_calls <= 0:
+        summary["budget_exhausted"] = True
+    return summary
+
+
+@app.post("/v1/internal/memory-feedback/sweep")
+async def internal_memory_feedback_sweep(
+    request: Request,
+    since_days: int = 7,
+    max_graphs: int = 50,
+    max_sessions_per_graph: int = 25,
+    max_judge_calls: int = 40,
+    run_tier2: bool = True,
+    org_id: str | None = None,
+    graph_id: str | None = None,
+    allow_unfiltered_visibility: bool = False,
+    after_graph_id: str | None = None,
+):
+    """Run one bounded Phase-2 memory-injection feedback sweep (#17224).
+
+    Internal-key only (`_check_internal`). Single-flight guarded (`202
+    already_running`, `503 sweep_stuck`) and offloaded via `asyncio.to_thread`
+    + `asyncio.shield` so scheduled GitHub Actions cron sweeps never block
+    the request loop or overlap.
+    """
+    _check_internal(request)
+    global _FEEDBACK_SWEEP_STARTED_AT
+    if _FEEDBACK_SWEEP_INFLIGHT.locked():
+        started = _FEEDBACK_SWEEP_STARTED_AT
+        if started is not None and (time.monotonic() - started) > _FEEDBACK_SWEEP_STALE_S:
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "status": "sweep_stuck",
+                    "detail": "a previous memory-feedback sweep has held the lock past the staleness bound",
+                },
+            )
+        return JSONResponse(status_code=202, content={"status": "already_running"})
+
+    await _FEEDBACK_SWEEP_INFLIGHT.acquire()
+    _FEEDBACK_SWEEP_STARTED_AT = time.monotonic()
+    handed_off = False
+    try:
+        def _release_when_finished(_f: asyncio.Future) -> None:
+            global _FEEDBACK_SWEEP_STARTED_AT
+            _FEEDBACK_SWEEP_STARTED_AT = None
+            with suppress(Exception):
+                _FEEDBACK_SWEEP_INFLIGHT.release()
+
+        fut = asyncio.ensure_future(
+            asyncio.to_thread(
+                _run_fleet_memory_feedback_sweep,
+                since_days=max(1, min(int(since_days), 30)),
+                max_graphs=max(1, min(int(max_graphs), 200)),
+                max_sessions_per_graph=max(1, min(int(max_sessions_per_graph), 100)),
+                max_judge_calls=max(0, min(int(max_judge_calls), 200)),
+                run_tier2=bool(run_tier2),
+                org_id=org_id,
+                graph_id=graph_id,
+                allow_unfiltered_visibility=bool(allow_unfiltered_visibility),
+                after_graph_id=after_graph_id,
+            )
+        )
+        handed_off = True
+        fut.add_done_callback(_release_when_finished)
+        try:
+            return await asyncio.shield(fut)
+        except FeedbackEnumerationError as exc:
+            from tortoise.security import redact_error
+            _logger.warning("memory-feedback sweep: enumeration unavailable: %s",
+                            redact_error(exc))
+            reason_text = _FEEDBACK_ENUM_REASONS.get(
+                getattr(exc, "code", ""),
+                "fleet enumeration unavailable",
+            )
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "status": "enumeration_incomplete",
+                    "reason": reason_text,
+                    "detail": "the fleet enumeration could not be confirmed "
+                              "complete — refusing to report a partial pass as clean",
+                })
+    finally:
+        if not handed_off:
+            _FEEDBACK_SWEEP_STARTED_AT = None
+            with suppress(Exception):
+                _FEEDBACK_SWEEP_INFLIGHT.release()
+
+
+@app.get("/v1/internal/memory-feedback/metrics")
+async def internal_memory_feedback_metrics(
+    request: Request,
+    org_id: str,
+    graph_id: str,
+    since_days: int = 30,
+    anonymized: bool = False,
+):
+    """Read memory-injection feedback metrics for an org/graph (#17224 Ph2)."""
+    _check_internal(request)
+
+    def _read() -> dict:
+        from tortoise import memory_feedback as mf
+        from tortoise.record_serve import open_record
+
+        conn = open_record(statement_timeout_ms=10000)
+        try:
+            bounded_days = max(1, min(int(since_days), mf.RETENTION_DAYS_MAX))
+            if anonymized:
+                return mf.export_anonymized_summary(
+                    conn, org_id=org_id, graph_id=graph_id, since_days=bounded_days,
+                )
+            return mf.compute_metrics(
+                conn, org_id=org_id, graph_id=graph_id, since_days=bounded_days,
+            )
+        finally:
+            with suppress(Exception):
+                conn.close()
+
+    return await asyncio.to_thread(_read)
+
+
 # ── OAuth 2.1 for remote MCP (#524) ─────────────────────────────────────
 # Authorization-code + PKCE server with DCR + RFC 8707 resource indicators,
 # Supabase-auth-backed (D2). Locked decisions in
