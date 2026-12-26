@@ -1287,30 +1287,40 @@ def test_the_entailed_status_exemption_reads_the_write_row_set(env):
 
 
 def test_a_falsy_non_null_id_is_still_guarded(env):
-    """Review round 6, P2: `if i` filtered falsy NON-null ids, failing open.
+    """Review round 6, P2 + #16608: `if i` filtered falsy NON-null ids, failing open.
 
     `_lifecycle_ids` is the single gate for the guard, the vocabulary check, the
     declared transition, the `status`-drop and the journal, so a dropped row
-    skips all five. `collect` already drops NULLs, so `if i` could only ever
-    filter a falsy id (`0`) — measured: a superseded `id: 0` Point was
-    resurrected by `status='live'` and had its window rewritten, and a live one
-    accepted `status='garbage'` unjournalled. Unreachable through
-    `create_point`, but the door fails CLOSED on the id-less shape for the same
-    reason, so it must here too.
+    skips all five. `#16465` rejects a non-`str` id (`0`) at the type door
+    before lifecycle validation, so that refusal and untouched-row check are
+    preserved; the falsy `str` id (`""`) is accepted as an unaddressable
+    absent id (the documented empty reply) and must also leave its row alone.
     """
     sdk, _ = env
     sdk._get_proj().g.query(
         "CREATE (n:Point {id:0, status:'superseded', outdated:true, "
         "validTo:'2020-01-01T00:00:00Z'})")
+    sdk._get_proj().g.query(
+        "CREATE (n:Point {id:'', content:'falsy-empty-9649', "
+        "status:'superseded', outdated:true, "
+        "validTo:'2020-01-01T00:00:00Z'})")
 
-    with pytest.raises(ValueError, match="terminal"):
+    with pytest.raises(ValueError, match="update_knowledge: id must be a str, got int"):
         sdk.update_knowledge(0, status="live")
-    with pytest.raises(ValueError, match="terminal"):
+    with pytest.raises(ValueError, match="update_knowledge: id must be a str, got int"):
         sdk.update_knowledge(0, validTo="2031-01-01T00:00:00Z")
     assert sdk._get_proj().g.query(
         "MATCH (n:Point {id:0}) RETURN n.status, n.validTo").result_set == [
             ["superseded", "2020-01-01T00:00:00Z"]], (
-        "the falsy-id row must be untouched")
+        "the non-string-id row must be untouched")
+
+    assert sdk.update_knowledge("", status="live") == {}
+    assert sdk.update_knowledge("", validTo="2031-01-01T00:00:00Z") == {}
+    assert sdk._get_proj().g.query(
+        "MATCH (n:Point) WHERE n.content=$c RETURN n.id, n.status, n.validTo",
+        params={"c": "falsy-empty-9649"}).result_set == [
+            ["", "superseded", "2020-01-01T00:00:00Z"]], (
+        "the falsy-string-id row must be untouched")
 
 
 def test_operator_points_keep_their_documented_lifecycle(env):

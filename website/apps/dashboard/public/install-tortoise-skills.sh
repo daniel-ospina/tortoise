@@ -47,7 +47,7 @@
 # Two repos hold Tortoise consumer artifacts, and editing the wrong one is a
 # drift rather than a fork. This header is the statement a contributor reads:
 #
-#   * The three reusable skills this script installs are AUTHORED in the public
+#   * The two reusable skills this script installs are AUTHORED in the public
 #     MIT repo https://github.com/daniel-ospina/tortoise-skills-and-integrations.
 #     The copies served here are a DERIVED MIRROR: they are pinned in
 #     `config/served-skills-upstream.yml` and gated fail-closed by
@@ -80,17 +80,18 @@
 # (#4327). Prints the verify step.
 set -euo pipefail
 
-SKILLS_VERSION="v3"   # bump when the skill set changes
+SKILLS_VERSION="v4"   # bump when the skill set changes
 SKILLS_BASE="https://app.premiselabs.co/skills"
+# v4 (#17419): -tortoise-file-finding (retired — covered by how-to-use-tortoise / tortoise_ingest_knowledge).
 # v3 (#4365): -tortoise-onboarding. Onboarding is a one-time SETUP FLOW, not a
 # reusable capability, so it is NOT installed into a harness's skills
 # namespace — it is DELIVERED as instructions (the served document at
 # $SKILLS_BASE/tortoise-onboarding/SKILL.md, also printed by `tortoise init`)
 # plus the per-harness MCP config the dashboard's universal command writes.
-# This installer ships the three reusable capabilities only. v2 (#1998 W2) had
+# This installer ships the two reusable capabilities only. v2 (#1998 W2) had
 # added the 4th; it is also the one basename with no upstream counterpart, so
 # it widened a flat, shared namespace this installer only MERGES into (#4327).
-SKILLS=(how-to-use-tortoise tortoise-decide tortoise-file-finding)
+SKILLS=(how-to-use-tortoise tortoise-decide)
 
 usage() {
   cat <<'HELP'
@@ -379,7 +380,6 @@ approved_tools_for() {
   case "$1" in
     how-to-use-tortoise) printf '%s' "read write edit bash grep find" ;;
     tortoise-decide) printf '%s' "read write bash grep" ;;
-    tortoise-file-finding) printf '%s' "mcp__tortoise__tortoise_create_entity mcp__tortoise__tortoise_register_source mcp__tortoise__tortoise_link_entities mcp__tortoise__tortoise_search_knowledge mcp__tortoise__tortoise_graph_overview" ;;
     *) return 1 ;;
   esac
 }
@@ -1654,7 +1654,7 @@ run_skills_delivery
 # version line is inside the marker window, so the replace below refreshes it
 # too. BUMP `AGENTS_BLOCK_VERSION` whenever the block's text changes; the
 # upgrade path needs nothing else.
-AGENTS_BLOCK_VERSION="2"
+AGENTS_BLOCK_VERSION="3"
 
 emit_codex_agents_block() {
   local file="AGENTS.md"
@@ -1778,8 +1778,8 @@ emit_codex_agents_block() {
 <!-- tortoise:block v${AGENTS_BLOCK_VERSION} -->
 # Tortoise — agent memory (this project is connected to Tortoise Cloud)
 - If the Tortoise MCP tools are available in this session (search/query/health +
-  graph-write tools) and these skills (how-to-use-tortoise, tortoise-decide,
-  tortoise-file-finding) are installed, use the graph without
+  graph-write tools) and these skills (how-to-use-tortoise, tortoise-decide)
+  are installed, use the graph without
   being asked to: after a decision or a research finding, file it; search the graph
   before answering from memory; say plainly when nothing relevant is stored.
 - When the user says \"Set up Tortoise\", follow the onboarding instructions at
@@ -2313,6 +2313,15 @@ if [ ${#missing[@]} -eq 0 ]; then
     echo "⚠️  A superseded copy is still at $DEST/tortoise-onboarding/SKILL.md"
     echo "    Onboarding is no longer an installed skill; this copy is stale."
     echo "    Remove it:  rm -rf \"$DEST/tortoise-onboarding\""
+    echo ""
+  fi
+  # #17419: a v3 installer wrote tortoise-file-finding into this same namespace;
+  # v4 retires it. #4327 forbids deleting content we did not write, so it
+  # stays — naming it keeps the retired skill from staying live unnoticed.
+  if [ -f "$DEST/tortoise-file-finding/SKILL.md" ]; then
+    echo "⚠️  A superseded copy is still at $DEST/tortoise-file-finding/SKILL.md"
+    echo "    tortoise-file-finding is retired in v4 — its content lives in how-to-use-tortoise."
+    echo "    Remove it:  rm -rf \"$DEST/tortoise-file-finding\""
     echo ""
   fi
   echo "Next: restart your agent, then confirm the skills are listed:"

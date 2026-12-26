@@ -22379,10 +22379,81 @@ def _gap_fill_collisions(base: object, added: object) -> dict[str, int]:
     return counts
 
 
+def _fold_nli_pair_text(value: object) -> str:
+    """The whitespace/case fold the cross-arm veto matches pairs on."""
+    return " ".join(str(value or "").strip().casefold().split())
+
+
+def _assessed_nli_pair_key(text: object) -> frozenset[str] | None:
+    """The folded content pair an NLI triage prompt names, from its text.
+
+    `_triage_one` composes the pair as ``A: <a>\nB: <b>\n\nProvenance: ...`` with
+    each side flattened to one line, so the pair is recoverable from the slot
+    call itself. Returns ``None`` for any other prompt shape.
+    """
+    raw = str(text or "")
+    if not raw.startswith("A: "):
+        return None
+    body = raw[3:]
+    sep = body.find("\nB: ")
+    if sep < 0:
+        return None
+    a = body[:sep]
+    rest = body[sep + 4:]
+    end = rest.find("\n\nProvenance:")
+    b = rest if end < 0 else rest[:end]
+    fa, fb = _fold_nli_pair_text(a), _fold_nli_pair_text(b)
+    if not fa or not fb:
+        return None
+    return frozenset((fa, fb))
+
+
+def _record_escalate_assessed(slot, assessed: set[frozenset[str]]):
+    """Record the NLI pairs the escalate rung is ACTUALLY asked about.
+
+    A pair the per-capture call ceiling stopped before reaching the model is not
+    an abstention on that pair — the triage never saw it — so `_veto_declared_nand_rows`
+    must not treat it as held (measured: a 24-pair capture with cap 16 produced 8
+    `held` rows the triage never asked, and the veto refused declared NANDs on
+    them). The wrapper keeps the slot's own contract attributes intact.
+    """
+
+    def _wrapped(item_id, text, offered):
+        if str(item_id or "").startswith("nli:"):
+            key = _assessed_nli_pair_key(text)
+            if key:
+                assessed.add(key)
+        return slot(item_id, text, offered)
+
+    for attr in ("confirm_write", "confirms_on_write"):
+        if hasattr(slot, attr):
+            setattr(_wrapped, attr, getattr(slot, attr))
+    return _wrapped
+
+
+def _record_decider_assessed(decider, assessed: set[frozenset[str]]):
+    """The decider twin of :func:`_record_escalate_assessed`."""
+
+    def _wrapped(items):
+        for item_id, text, _offered in items:
+            if str(item_id or "").startswith("nli:"):
+                key = _assessed_nli_pair_key(text)
+                if key:
+                    assessed.add(key)
+        return decider(items)
+
+    for attr in ("confirm_write", "confirms_on_write", "nli_single_round"):
+        if hasattr(decider, attr):
+            setattr(_wrapped, attr, getattr(decider, attr))
+    return _wrapped
+
+
 def _veto_declared_nand_rows(
     complete_list: dict,
     nand_verdicts: Sequence[Mapping],
     warn: Callable[[str], None],
+    *,
+    assessed: set[frozenset[str]] | frozenset[frozenset[str]] | None = None,
 ) -> int:
     """Apply the CROSS-ARM VETO to the batch's own operator rows (#14983).
 
@@ -22393,6 +22464,13 @@ def _veto_declared_nand_rows(
     verb, so the triage's declined set is applied here, BEFORE `execute_embed` reads
     the operator list.
 
+    ``assessed`` — when supplied, the folded content pairs the triage actually put
+    to a decider/escalate rung this capture. The cross-arm veto refuses a declared
+    NAND only on a pair the triage SAW and held; a `held` row the per-capture call
+    ceiling stopped before any model saw it is not an abstention on that pair, so
+    it is not in the declined set. ``None`` keeps the unqualified reading (every
+    non-writing verdict is declined), which is the pre-existing contract.
+
     Returns the number of rows refused (0 when the triage declined nothing). Every
     refusal is named through ``warn``, never skipped silently. Never raises: a veto
     that cannot run reports itself rather than blocking the capture.
@@ -22400,7 +22478,17 @@ def _veto_declared_nand_rows(
     try:
         from tortoise.connection_dispatch import held_pairs, veto_held_operators
 
-        declined = held_pairs(nand_verdicts or ())
+        verdicts = list(nand_verdicts or ())
+        if assessed is not None:
+            verdicts = [
+                v for v in verdicts
+                if isinstance(v, Mapping)
+                and _fold_nli_pair_text(v.get("a"))
+                and _fold_nli_pair_text(v.get("b"))
+                and frozenset((_fold_nli_pair_text(v.get("a")),
+                               _fold_nli_pair_text(v.get("b")))) in assessed
+            ]
+        declined = held_pairs(verdicts)
         if not declined or not isinstance(complete_list, dict):
             return 0
         if not complete_list.get("operators"):
@@ -23991,6 +24079,11 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     #: read ran — the cross-document arm then offers nothing.
     _s3_escalate_stats: dict = {}
     _jev_available = False
+    #: #11237: the folded NLI pairs the triage rung was ACTUALLY asked about this
+    #: capture (see `_record_escalate_assessed`); `None` when no rung was armed, so
+    #: the cross-arm veto keeps its unqualified held-set reading in that posture.
+    _assessed_nli_pairs: set = set()
+    _veto_assessed_pairs: set | None = None
     # ── PROVENANCE IS THREADED HERE, BEFORE the dispatch reads the batch (#15892) ──
     # The dispatch grades each item's `doc_id` / `source_id` / `source_ref`: the
     # provenance sentence it tells the model, and Guard 5 (the `#14924` ruling enforced
@@ -24075,6 +24168,9 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                         "DocumentBudget because it cannot share the token meter")
             else:
                 _s3_decider, _jev_available, _jev_arm_warnings = _arm_s3_decider()
+            if _s3_decider is not None:
+                _s3_decider = _record_decider_assessed(_s3_decider, _assessed_nli_pairs)
+                _veto_assessed_pairs = _assessed_nli_pairs
             _arm_warnings.extend(_jev_arm_warnings)
             # `#15629`: the ESCALATE rung — the caller's own chat model, behind its
             # own flag (`_s3_dispatch_escalate_enabled`). ⛔ ARMED BY DEFAULT since the
@@ -24105,6 +24201,9 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                     _s3_escalate = as_escalate(
                         model=(model if _is_document_budget(model) else None),
                         stats=_s3_escalate_stats)
+                    _s3_escalate = _record_escalate_assessed(
+                        _s3_escalate, _assessed_nli_pairs)
+                    _veto_assessed_pairs = _assessed_nli_pairs
                 except Exception as _esc_exc:
                     _arm_warnings.append(
                         "connection dispatch: the escalate rung could not be armed "
@@ -24222,7 +24321,8 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     _veto_declared_nand_rows(
         complete_list,
         connection_dispatch.get("nand") or (),
-        lambda _m: connection_dispatch.setdefault("warnings", []).append(_m))
+        lambda _m: connection_dispatch.setdefault("warnings", []).append(_m),
+        assessed=_veto_assessed_pairs)
 
     # ── #15708: prune the alias candidates against the ADMISSION verdict ──
     # Stage 1 ran BEFORE Stage 4, so by now `admission["demoted"]` may name a

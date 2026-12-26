@@ -8,7 +8,7 @@
     {
       "name": "tortoise",
       "version": "0.2.1",
-      "description": "Persistent, epistemically-weighted memory for Grok Build: the hosted OAuth Tortoise MCP server and the three core Tortoise skills in one installable unit.",
+      "description": "Persistent, epistemically-weighted memory for Grok Build: the hosted OAuth Tortoise MCP server and the two core Tortoise skills in one installable unit.",
       "category": "productivity",
       "source": "./plugins/tortoise",
       "homepage": "https://premiselabs.co/tortoise",

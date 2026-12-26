@@ -26,10 +26,10 @@ weakening the step reds here.
 
 # Known residual (stated, not implied): the step compares copy 3 against copy 1
 # for tortoise-onboarding ONLY. `website/apps/dashboard/public/skills/` serves
-# SIX ``SKILL.md`` files — tortoise-onboarding plus how-to-use-tortoise,
-# tortoise-decide, tortoise-file-finding, analyse-for-contradictions and
-# research-domain (the #1652 pair, cf. tests/test_served_skills.py). The other
-# FIVE are served from the same tree and are equally unobserved; their canonical
+# FIVE ``SKILL.md`` files — tortoise-onboarding plus how-to-use-tortoise,
+# tortoise-decide, analyse-for-contradictions and research-domain (the #1652
+# pair, cf. tests/test_served_skills.py). The other FOUR are served from the
+# same tree and are equally unobserved; their canonical
 # lives in the MIT repo (#4643), so widening needs a different comparison
 # source. That is #4914's stated scope boundary, not a gap this guard silently
 # pretends to cover.
@@ -220,7 +220,6 @@ def test_the_step_runs_after_the_bundle_poll_in_the_same_job() -> None:
     [
         "how-to-use-tortoise",
         "tortoise-decide",
-        "tortoise-file-finding",
         "analyse-for-contradictions",
         "research-domain",
     ],

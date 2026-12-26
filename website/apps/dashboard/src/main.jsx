@@ -10655,7 +10655,7 @@ function claimIntentInFlight() {
                                 with no plugin installer still follows the recipe
                                 above. */}
                             <p className="wizard-note">
-                              Tortoise is also installable as a plugin on claude.ai and in the Claude desktop app (Cowork plugin support needs Desktop 1.32352.0 or later): open the plugins page, add the marketplace <code>daniel-ospina/tortoise</code> and install <strong>Tortoise</strong>. The three skills arrive with it, and the Tortoise connector is then listed on the plugin&apos;s page — connect it there once. This route is additive: the connector recipe above still works, and is the path on a build with no plugin installer.
+                              Tortoise is also installable as a plugin on claude.ai and in the Claude desktop app (Cowork plugin support needs Desktop 1.32352.0 or later): open the plugins page, add the marketplace <code>daniel-ospina/tortoise</code> and install <strong>Tortoise</strong>. The two skills arrive with it, and the Tortoise connector is then listed on the plugin&apos;s page — connect it there once. This route is additive: the connector recipe above still works, and is the path on a build with no plugin installer.
                             </p>
                           </>
                         )
@@ -10721,7 +10721,7 @@ function claimIntentInFlight() {
                               </WizardBlock>
                               <WizardBlock step={nextBlockStep()} title="Install the Tortoise skills">
                                 <p className="wizard-caption">
-                                  One-time — after this they apply to every chat. Download the three files:
+                                  One-time — after this they apply to every chat. Download the two files:
                                 </p>
                                 <ul className="wizard-fields">
                                   {SKILL_ARCHIVE_NAMES.map((name) => (
@@ -10731,7 +10731,7 @@ function claimIntentInFlight() {
                                   ))}
                                 </ul>
                                 <p className="wizard-caption">
-                                  Then open <code>chatgpt.com/skills</code> → <strong>Add</strong> → <strong>Upload from your computer</strong> and select all three files together.
+                                  Then open <code>chatgpt.com/skills</code> → <strong>Add</strong> → <strong>Upload from your computer</strong> and select both files together.
                                 </p>
                                 <p className="wizard-note">
                                   To update one later, upload that file again and choose <strong>Replace existing</strong>. Pack and taxonomy changes need no update — your agent reads those from Tortoise.
@@ -12408,7 +12408,7 @@ function claimIntentInFlight() {
                   <p className="wizard-sub" style={{ marginBottom: '1rem' }}>
                     {wizardStep === 0 ? 'Pick your tool — the setup command connects the MCP server and installs the skills in one copy.'
                       : wizardStep === 1 ? 'Choose what Tortoise should remember — all off by default; you can change this any time.'
-                      : wizardStep === 2 ? 'These are the three skills your setup command installs — what they do, and when your agent uses them.'
+                      : wizardStep === 2 ? 'These are the two skills your setup command installs — what they do, and when your agent uses them.'
                       : wizardStep === 3 ? 'Add yourself and your project as the first objects on your graph.'
                       : 'Welcome to Tortoise — your graph is live.'}
                   </p>
@@ -12495,7 +12495,7 @@ function claimIntentInFlight() {
                   {wizardStep === 2 && (
                     <div className="skills">
                       <p className="dim" style={{ marginBottom: '0.9rem' }}>
-                        The setup command in the first step installs these three — here's
+                        The setup command in the first step installs these two — here's
                         what they do and when your agent uses them.
                       </p>
                       <div className="skill-row">
@@ -12505,10 +12505,6 @@ function claimIntentInFlight() {
                       <div className="skill-row">
                         <strong>tortoise-decide</strong>
                         <span className="dim small">the invoke skill — run it when you make a decision: it weighs options against the graph\'s state and records the reasoning as Events.</span>
-                      </div>
-                      <div className="skill-row">
-                        <strong>tortoise-file-finding</strong>
-                        <span className="dim small">the invoke skill — run it when you add a research finding: it creates a Point, checks for related claims, and surfaces connections.</span>
                       </div>
                       <div className="wizard-nav">
                         <button type="button" className="ghost" onClick={() => setWizardStep(wizardStep - 1)}>← Back</button>

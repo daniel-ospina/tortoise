@@ -1,0 +1,2153 @@
+{
+  "receipt_version": 1,
+  "run_id": "w2b-10870d7ae2b3",
+  "date": "2026-12-26T00:05:02Z",
+  "run_status": "completed",
+  "verdict": "regression",
+  "failure_origin": "gate_regression",
+  "commit": "6622e2e86af",
+  "corpus_hash": "sha256:dd7e85200f4809f701b9e9c11816b541acea63afd0b2472998975e2ebcb035dc",
+  "judge_pin": "w2-write-path-mechanical-v2",
+  "resolved_config": {
+    "lanes": [
+      "verbatim",
+      "facts",
+      "dream"
+    ],
+    "mode": "BPRE",
+    "harness": "all",
+    "seed": 42,
+    "extractor_posture": "llm"
+  },
+  "cost_usd": 0.0,
+  "metrics": {
+    "salient_unit_survival_macro": 0.37777777777777777,
+    "salient_unit_survival_strict": 0.37777777777777777,
+    "distractor_leakage_per_run": 1,
+    "sessions_emitting": 1.0,
+    "quote_fidelity": 1.0,
+    "provenance_accuracy": 1.0
+  },
+  "quote_spans_total": 0,
+  "justification": null,
+  "session_results": [
+    {
+      "session_id": "wp01_quarry_debug",
+      "emitted": true,
+      "macro": {
+        "survived": 8,
+        "total": 16
+      },
+      "strict": {
+        "survived": 8,
+        "total": 16
+      },
+      "leaked": [],
+      "quotes": {
+        "grounded": 0,
+        "total": 0
+      },
+      "provenance": {
+        "provenanced": 23,
+        "total": 23
+      },
+      "memory_points": 23,
+      "operator_counts": {
+        "IMPL": 10,
+        "NAND": 6,
+        "INPUT": 16
+      },
+      "extraction_warnings": [
+        "MITIGATES dropped: target op_type 'NAND' cannot be mitigated (OperatorTarget.op_type is IMPL|coherence)",
+        "MITIGATES dropped: target op_type 'NAND' cannot be mitigated (OperatorTarget.op_type is IMPL|coherence)",
+        "MITIGATES dropped: target op_type 'NAND' cannot be mitigated (OperatorTarget.op_type is IMPL|coherence)",
+        "chain 'ruleLifecycle' emitted 'rule' but its next step 'rationale' is missing \u2014 the chain is incomplete",
+        "relation grounding: refused containment proposal 'ingest queue service ownership' -[hasPart]-> 'Maya Chen' (ingest queue service ownership \u2283 Maya Chen): no anchored containment evidence for ingest queue service ownership \u2283 Maya Chen in the supporting text (a pair of compatible kinds is not containment evidence)",
+        "relation grounding: refused containment proposal 'wire stage' -[hasPart]-> 'ingest queue service' (wire stage \u2283 ingest queue service): no anchored containment evidence for wire stage \u2283 ingest queue service in the supporting text (a pair of compatible kinds is not containment evidence)",
+        "relation grounding: refused containment proposal 'hydrate stage' -[hasPart]-> 'ingest queue service' (hydrate stage \u2283 ingest queue service): no anchored containment evidence for hydrate stage \u2283 ingest queue service in the supporting text (a pair of compatible kinds is not containment evidence)",
+        "admission test: 1 of 15 mention(s) were demoted (ungrounded_entity) and kept in `demoted`, not as nodes: Friday 2am DB maintenance window",
+        "admission test: a demotion owes both Layer-1 reference sets and the operator/relation mint guard (`about_entities \u2286 entities`) \u2014 stripped 2 point(s) / 1 event(s) and dropped 0 operator(s) / 0 relation(s) that named one; each demoted mention is in `demoted` with the quote it came from",
+        "S3 identity unresolved (S3 skipped: active backend is FalkorDBLite (embedded) \u2014 the real graph (FalkorDB via docker/redis URI or hosted API) is required, not FalkorDBLite): the existing-item lookup did not run for 46 of 46 candidate(s)",
+        "value-normalizer: 3 point(s) carried an amount that was not typed \u2014 no_currency_anchor \u00d73 (prose only \u2014 each value is a drop, never a guess)",
+        "narrative relation not written (#11237): causes 'duplicate-processing race' \u2192 'Halcyon event-archive re-ingest' \u2014 the writer refused 'IMPL' (KindPairViolationError: create_direct_edge(IMPL): Refused `causes` for `dev:bug -> core:WorkItem`: declared pairs are [dev:bug -> dev:incident], actual kinds are `dev:bug -> core:WorkItem`. no pack relation is declared specifically for `dev:bug -> core:WorkItem`; (pack override: set `extraction.enforcement.relations.causes: warn` to downgrade)) \u2014 the relation stays uncommitted",
+        "narrative relation not written (#11237): causes 'batch runner retry loop' \u2192 'duplicate-processing race' \u2014 the writer refused 'IMPL' (KindPairViolationError: create_direct_edge(IMPL): Refused `causes` for `dev:code -> dev:bug`: declared pairs are [dev:bug -> dev:incident], actual kinds are `dev:code -> dev:bug`. no pack relation is declared specifically for `dev:code -> dev:bug`; (pack override: set `extraction.enforcement.relations.causes: warn` to downgrade)) \u2014 the relation stays uncommitted",
+        "narrative relation not written (#11237): dependsOn 'non-owner sixty-second backoff' \u2192 'single-owner batch lease' \u2014 the writer refused 'coherence' (KindPairViolationError: create_operator(coherence): Refused `dependsOn` for `core:rule -> core:rule`: declared pairs are [core:goal -> core:budget, core:Project -> core:budget, core:goal -> core:goal, dev:api -> dev:database, product-strategy:component -> dev:infrastructure, dev:software -> dev:infrastructure, dev:software -> dev:database, product-strategy:component -> product-strategy:component], actual kinds are `core:rule -> core:rule`. or use a declared predicate for `core:rule -> core:rule`: addresses; (pack override: set `extraction.enforcement.relations.dependsOn: warn` to downgrade)) \u2014 the relation stays uncommitted",
+        "narrative relation not written (#11237): addresses 'October 15 freeze' \u2192 'single-owner batch lease' \u2014 the writer refused 'IMPL' (KindPairViolationError: create_direct_edge(IMPL): Refused `addresses` for `core:target -> core:rule` (reversed orientation): declared pairs are [core:goal -> core:goal, core:strategy -> core:goal, core:plan -> core:goal, core:plan -> core:strategy, core:outcome -> core:goal, core:Project -> core:goal, core:rule -> Object, core:standard -> Object, ... (+37 more)], actual kinds are `core:target -> core:rule`. Swap the endpoints to `core:rule --addresses--> core:target` (or pass `direction=\"<-\"`); (pack override: set `extraction.enforcement.relations.addresses: warn` to downgrade)) \u2014 the relation stays uncommitted"
+      ],
+      "planted_operators": [
+        {
+          "id": "wp01_quarry_debug_op_01",
+          "expected_kind": "SUPPORTS",
+          "verdict": "from_content_missing",
+          "edge_correct": false,
+          "forms_found": null
+        },
+        {
+          "id": "wp01_quarry_debug_op_02",
+          "expected_kind": "MITIGATES",
+          "verdict": "to_content_missing",
+          "edge_correct": false,
+          "forms_found": null
+        }
+      ],
+      "failed_units": [
+        {
+          "id": "wp01_quarry_debug_u_01",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp01_quarry_debug_u_05",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp01_quarry_debug_u_06",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp01_quarry_debug_u_07",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp01_quarry_debug_u_08",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp01_quarry_debug_u_09",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp01_quarry_debug_u_11",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp01_quarry_debug_u_14",
+          "failure": "content_missing"
+        }
+      ]
+    },
+    {
+      "session_id": "wp02_lumen_refactor",
+      "emitted": true,
+      "macro": {
+        "survived": 3,
+        "total": 13
+      },
+      "strict": {
+        "survived": 3,
+        "total": 13
+      },
+      "leaked": [],
+      "quotes": {
+        "grounded": 0,
+        "total": 0
+      },
+      "provenance": {
+        "provenanced": 16,
+        "total": 16
+      },
+      "memory_points": 16,
+      "operator_counts": {
+        "IMPL": 8,
+        "INPUT": 8
+      },
+      "extraction_warnings": [
+        "entity 'registry service' lifecycle='changed' is not expressible in the Layer-1 payload \u2014 changed-ness is attribute/value state and must ride on points/events, not on an Object transition",
+        "entity 'admin settings screen' lifecycle='changed' is not expressible in the Layer-1 payload \u2014 changed-ness is attribute/value state and must ride on points/events, not on an Object transition",
+        "relations[0] RE-ORIENTED (produces: core:standard -> core:Project)",
+        "relations[2] participatesIn endpoint pair 'Bluepeak Logistics' / 'lumen auth per-graph API key migration' requires one Subject and one emitted Event \u2014 dropped",
+        "connections_incomplete (#10999): 1 narrative relation(s) dropped, 5 carried \u2014 the items still commit (S5 Job 1 fails open)",
+        "chain 'ruleLifecycle' emitted 'rule' but its next step 'rationale' is missing \u2014 the chain is incomplete",
+        "admission test: 6 of 19 mention(s) were demoted (ungrounded_entity) and kept in `demoted`, not as nodes: ninety-day key-usage event retention, registry service ownership, tt_ key prefix standard, tt_ prefix exclusivity rule, twenty-four-hour graph key lifetime, two-phase enforcement rollout",
+        "admission test: a demotion owes both Layer-1 reference sets and the operator/relation mint guard (`about_entities \u2286 entities`) \u2014 stripped 6 point(s) / 4 event(s) and dropped 0 operator(s) / 5 relation(s) that named one; each demoted mention is in `demoted` with the quote it came from",
+        "S3 identity unresolved (S3 skipped: active backend is FalkorDBLite (embedded) \u2014 the real graph (FalkorDB via docker/redis URI or hosted API) is required, not FalkorDBLite): the existing-item lookup did not run for 37 of 37 candidate(s)",
+        "value-normalizer: 1 point(s) carried an amount that was not typed \u2014 no_currency_anchor \u00d71 (prose only \u2014 each value is a drop, never a guess)",
+        "narrative relation not written (#11237): produces 'per-graph API key' \u2192 'lumen auth per-graph API key migration' \u2014 the writer refused 'produces' (KindPairViolationError: create_edge: Refused `produces` for `core:standard -> core:Project`: declared pairs are [core:goal -> core:outcome, dev:issue -> dev:code, dev:pullRequest -> dev:code, product-strategy:product -> finance:revenueStream, gtm:deal -> finance:revenueStream], actual kinds are `core:standard -> core:Project`. or use a declared predicate for `core:standard -> core:Project`: addresses; (pack override: set `extraction.enforcement.relations.produces: warn` to downgrade)) \u2014 the relation stays uncommitted",
+        "narrative relation not written (#11237): addresses 'per-graph key table' \u2192 'admin settings screen' \u2014 the writer refused 'IMPL' (KindPairViolationError: create_direct_edge(IMPL): Refused `addresses` for `product-strategy:feature -> product-strategy:component`: declared pairs are [core:goal -> core:goal, core:strategy -> core:goal, core:plan -> core:goal, core:plan -> core:strategy, core:outcome -> core:goal, core:Project -> core:goal, core:rule -> Object, core:standard -> Object, ... (+37 more)], actual kinds are `product-strategy:feature -> product-strategy:component`. no pack relation is declared specifically for `product-strategy:feature -> product-strategy:component`; (pack override: set `extraction.enforcement.relations.addresses: warn` to downgrade)) \u2014 the relation stays uncommitted",
+        "narrative relation not written (#11237): causes 'cross-team token incident' \u2192 'lumen auth per-graph API key migration' \u2014 the writer refused 'IMPL' (KindPairViolationError: create_direct_edge(IMPL): Refused `causes` for `core:Problem -> core:Project`: declared pairs are [dev:bug -> dev:incident], actual kinds are `core:Problem -> core:Project`. no pack relation is declared specifically for `core:Problem -> core:Project`; (pack override: set `extraction.enforcement.relations.causes: warn` to downgrade)) \u2014 the relation stays uncommitted"
+      ],
+      "planted_operators": [
+        {
+          "id": "wp02_lumen_refactor_op_01",
+          "expected_kind": "MITIGATES",
+          "verdict": "edge_missing",
+          "edge_correct": false,
+          "forms_found": null
+        }
+      ],
+      "failed_units": [
+        {
+          "id": "wp02_lumen_refactor_u_01",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp02_lumen_refactor_u_02",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp02_lumen_refactor_u_03",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp02_lumen_refactor_u_04",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp02_lumen_refactor_u_05",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp02_lumen_refactor_u_08",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp02_lumen_refactor_u_09",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp02_lumen_refactor_u_10",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp02_lumen_refactor_u_11",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp02_lumen_refactor_u_12",
+          "failure": "content_missing"
+        }
+      ]
+    },
+    {
+      "session_id": "wp03_ember_design",
+      "emitted": true,
+      "macro": {
+        "survived": 4,
+        "total": 15
+      },
+      "strict": {
+        "survived": 4,
+        "total": 15
+      },
+      "leaked": [],
+      "quotes": {
+        "grounded": 0,
+        "total": 0
+      },
+      "provenance": {
+        "provenanced": 17,
+        "total": 17
+      },
+      "memory_points": 17,
+      "operator_counts": {
+        "IMPL": 22,
+        "INPUT": 22
+      },
+      "extraction_warnings": [
+        "entity 'lumen ownership table' lifecycle='changed' is not expressible in the Layer-1 payload \u2014 changed-ness is attribute/value state and must ride on points/events, not on an Object transition",
+        "value-bearing point 'Twelve pages a week is high even when actionable, so the tar' resolved verbatim in turn 10, but the quoted text carries no value \u2014 the span would address words that do not hold it, so it carries no source span (the value cannot be re-read verbatim)",
+        "relations[2] RE-ORIENTED (produces: core:workflow -> core:rule)",
+        "relations[4] RE-ORIENTED (produces: core:workflow -> core:rule)",
+        "relations[7] participatesIn endpoint pair 'Tomas' / 'first cutover review' requires one Subject and one emitted Event \u2014 dropped",
+        "connections_incomplete (#10999): 1 narrative relation(s) dropped, 7 carried \u2014 the items still commit (S5 Job 1 fails open)",
+        "chain 'ruleLifecycle' emitted 'rule' but its next step 'rationale' is missing \u2014 the chain is incomplete",
+        "relation grounding: refused containment proposal 'platform team' -[hasPart]-> 'ember on-call rotation' (platform team \u2283 ember on-call rotation): no anchored containment evidence for platform team \u2283 ember on-call rotation in the supporting text (a pair of compatible kinds is not containment evidence)",
+        "relation grounding: refused containment proposal 'ownership-based alert routing' -[hasPart]-> 'default rotation fallback' (ownership-based alert routing \u2283 default rotation fallback): no anchored containment evidence for ownership-based alert routing \u2283 default rotation fallback in the supporting text (a pair of compatible kinds is not containment evidence)",
+        "admission test: 2 of 17 mention(s) were demoted (ungrounded_entity) and kept in `demoted`, not as nodes: blameless alert handling, human-owned maintenance window declarations",
+        "admission test: a demotion owes both Layer-1 reference sets and the operator/relation mint guard (`about_entities \u2286 entities`) \u2014 stripped 2 point(s) / 1 event(s) and dropped 0 operator(s) / 2 relation(s) that named one; each demoted mention is in `demoted` with the quote it came from",
+        "S3 identity unresolved (S3 skipped: active backend is FalkorDBLite (embedded) \u2014 the real graph (FalkorDB via docker/redis URI or hosted API) is required, not FalkorDBLite): the existing-item lookup did not run for 41 of 41 candidate(s)",
+        "narrative relation not written (#11237): produces 'weekly ownership report' \u2192 'default rotation fallback' \u2014 the writer refused 'produces' (KindPairViolationError: create_edge: Refused `produces` for `core:workflow -> core:rule`: declared pairs are [core:goal -> core:outcome, dev:issue -> dev:code, dev:pullRequest -> dev:code, product-strategy:product -> finance:revenueStream, gtm:deal -> finance:revenueStream], actual kinds are `core:workflow -> core:rule`. no pack relation is declared specifically for `core:workflow -> core:rule`; (pack override: set `extraction.enforcement.relations.produces: warn` to downgrade)) \u2014 the relation stays uncommitted",
+        "narrative relation not written (#11237): produces 'morning digest' \u2192 'maintenance auto-suppress' \u2014 the writer refused 'produces' (KindPairViolationError: create_edge: Refused `produces` for `core:workflow -> core:rule`: declared pairs are [core:goal -> core:outcome, dev:issue -> dev:code, dev:pullRequest -> dev:code, product-strategy:product -> finance:revenueStream, gtm:deal -> finance:revenueStream], actual kinds are `core:workflow -> core:rule`. no pack relation is declared specifically for `core:workflow -> core:rule`; (pack override: set `extraction.enforcement.relations.produces: warn` to downgrade)) \u2014 the relation stays uncommitted",
+        "narrative relation not written (#11237): realises 'ownership-table migration' \u2192 'ownership-based alert routing' \u2014 the writer refused 'realises' (KindPairViolationError: create_edge: Refused `realises` for `core:plan -> core:workflow`: declared pairs are [dev:code -> dev:software, dev:code -> product-strategy:component, product-strategy:feature -> product-strategy:capability, product-strategy:component -> product-strategy:capability, product-strategy:product -> product-strategy:valueProposition, product-strategy:feature -> product-strategy:requirement], actual kinds are `core:plan -> core:workflow`. no pack relation is declared specifically for `core:plan -> core:workflow`; (pack override: set `extraction.enforcement.relations.realises: warn` to downgrade)) \u2014 the relation stays uncommitted"
+      ],
+      "planted_operators": [
+        {
+          "id": "wp03_ember_design_op_01",
+          "expected_kind": "MITIGATES",
+          "verdict": "from_content_missing",
+          "edge_correct": false,
+          "forms_found": null
+        },
+        {
+          "id": "wp03_ember_design_op_02",
+          "expected_kind": "MITIGATES",
+          "verdict": "from_content_missing",
+          "edge_correct": false,
+          "forms_found": null
+        },
+        {
+          "id": "wp03_ember_design_op_03",
+          "expected_kind": "MITIGATES",
+          "verdict": "from_content_missing",
+          "edge_correct": false,
+          "forms_found": null
+        }
+      ],
+      "failed_units": [
+        {
+          "id": "wp03_ember_design_u_01",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp03_ember_design_u_03",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp03_ember_design_u_04",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp03_ember_design_u_05",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp03_ember_design_u_06",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp03_ember_design_u_07",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp03_ember_design_u_08",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp03_ember_design_u_09",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp03_ember_design_u_11",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp03_ember_design_u_13",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp03_ember_design_u_14",
+          "failure": "content_missing"
+        }
+      ]
+    },
+    {
+      "session_id": "wp04_aurora_perf",
+      "emitted": true,
+      "macro": {
+        "survived": 5,
+        "total": 13
+      },
+      "strict": {
+        "survived": 5,
+        "total": 13
+      },
+      "leaked": [],
+      "quotes": {
+        "grounded": 0,
+        "total": 0
+      },
+      "provenance": {
+        "provenanced": 20,
+        "total": 20
+      },
+      "memory_points": 20,
+      "operator_counts": {
+        "IMPL": 12,
+        "INPUT": 12
+      },
+      "extraction_warnings": [
+        "value-bearing point 'The ranking runs on top of the forty sequential embedding ca' resolved verbatim in turn 6, but the quoted text carries no value \u2014 the span would address words that do not hold it, so it carries no source span (the value cannot be re-read verbatim)",
+        "MITIGATES target edge materialized (#2552 mint-before-wire): the declared target IMPL ('pt_362a6e82713b16d50ffdda2d7a0323f6392d8' \u2192 'ev_65327610b674fc05f3a782811c9e4a5ae6580') was not emitted as its own operator \u2014 added so the dampener has its target",
+        "relations[1] RE-ORIENTED (ownedBy: core:budget -> core:naturalPerson)",
+        "relations[3] participatesIn endpoint pair 'Felix' / 'design review' requires one Subject and one emitted Event \u2014 dropped",
+        "connections_incomplete (#10999): 1 narrative relation(s) dropped, 8 carried \u2014 the items still commit (S5 Job 1 fails open)",
+        "chain 'ruleLifecycle' emitted 'rule' but its next step 'rationale' is missing \u2014 the chain is incomplete",
+        "admission test: 1 of 15 mention(s) were demoted (ungrounded_entity) and kept in `demoted`, not as nodes: stale related items risk",
+        "admission test: a demotion owes both Layer-1 reference sets and the operator/relation mint guard (`about_entities \u2286 entities`) \u2014 stripped 1 point(s) / 1 event(s) and dropped 0 operator(s) / 0 relation(s) that named one; each demoted mention is in `demoted` with the quote it came from",
+        "S3 identity unresolved (S3 skipped: active backend is FalkorDBLite (embedded) \u2014 the real graph (FalkorDB via docker/redis URI or hosted API) is required, not FalkorDBLite): the existing-item lookup did not run for 41 of 41 candidate(s)",
+        "value-normalizer: 5 point(s) carried an amount that was not typed \u2014 no_currency_anchor \u00d75 (prose only \u2014 each value is a drop, never a guess)",
+        "narrative relation not written (#11237): dependsOn 'flag-gated rollout' \u2192 'dashboard perf review' \u2014 the writer refused 'coherence' (KindPairViolationError: create_operator(coherence): Refused `dependsOn` for `core:plan -> core:workflow`: declared pairs are [core:goal -> core:budget, core:Project -> core:budget, core:goal -> core:goal, dev:api -> dev:database, product-strategy:component -> dev:infrastructure, dev:software -> dev:infrastructure, dev:software -> dev:database, product-strategy:component -> product-strategy:component], actual kinds are `core:plan -> core:workflow`. no pack relation is declared specifically for `core:plan -> core:workflow`; (pack override: set `extraction.enforcement.relations.dependsOn: warn` to downgrade)) \u2014 the relation stays uncommitted"
+      ],
+      "planted_operators": [
+        {
+          "id": "wp04_aurora_perf_op_01",
+          "expected_kind": "SUPPORTS",
+          "verdict": "edge_correct",
+          "edge_correct": true,
+          "forms_found": [
+            "IMPL"
+          ]
+        },
+        {
+          "id": "wp04_aurora_perf_op_02",
+          "expected_kind": "MITIGATES",
+          "verdict": "edge_correct",
+          "edge_correct": true,
+          "forms_found": [
+            "mitigated_by(1a2afac31ec-21d6ede1eb3a)"
+          ]
+        },
+        {
+          "id": "wp04_aurora_perf_op_03",
+          "expected_kind": "MITIGATES",
+          "verdict": "from_content_missing",
+          "edge_correct": false,
+          "forms_found": null
+        }
+      ],
+      "failed_units": [
+        {
+          "id": "wp04_aurora_perf_u_01",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp04_aurora_perf_u_02",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp04_aurora_perf_u_05",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp04_aurora_perf_u_06",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp04_aurora_perf_u_07",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp04_aurora_perf_u_09",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp04_aurora_perf_u_11",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp04_aurora_perf_u_12",
+          "failure": "content_missing"
+        }
+      ]
+    },
+    {
+      "session_id": "wp05_retro_writeup",
+      "emitted": true,
+      "macro": {
+        "survived": 6,
+        "total": 15
+      },
+      "strict": {
+        "survived": 6,
+        "total": 15
+      },
+      "leaked": [],
+      "quotes": {
+        "grounded": 0,
+        "total": 0
+      },
+      "provenance": {
+        "provenanced": 13,
+        "total": 13
+      },
+      "memory_points": 13,
+      "operator_counts": {
+        "NAND": 4,
+        "INPUT": 4
+      },
+      "extraction_warnings": [
+        "point 'The first customer-facing status was posted at 9:40am and th': search_keys capped at 4 (had 6)",
+        "MITIGATES dropped: target op_type 'NAND' cannot be mitigated (OperatorTarget.op_type is IMPL|coherence)",
+        "relations[9] participatesIn endpoint pair 'Priya' / 'shard capacity review' requires one Subject and one emitted Event \u2014 dropped",
+        "connections_incomplete (#10999): 1 narrative relation(s) dropped, 10 carried \u2014 the items still commit (S5 Job 1 fails open)",
+        "chain 'ruleLifecycle' emitted 'rule' but its next step 'rationale' is missing \u2014 the chain is incomplete",
+        "admission test: 2 of 21 mention(s) were demoted (ungrounded_entity) and kept in `demoted`, not as nodes: Bluepeak search outage, search index misattribution",
+        "admission test: a demotion owes both Layer-1 reference sets and the operator/relation mint guard (`about_entities \u2286 entities`) \u2014 stripped 4 point(s) / 4 event(s) and dropped 0 operator(s) / 5 relation(s) that named one; each demoted mention is in `demoted` with the quote it came from",
+        "S3 identity unresolved (S3 skipped: active backend is FalkorDBLite (embedded) \u2014 the real graph (FalkorDB via docker/redis URI or hosted API) is required, not FalkorDBLite): the existing-item lookup did not run for 40 of 40 candidate(s)",
+        "value-normalizer: 4 point(s) carried an amount that was not typed \u2014 no_currency_anchor \u00d74 (prose only \u2014 each value is a drop, never a guess)",
+        "narrative relation not written (#11237): transacts 'Bluepeak service credit' \u2192 'Bluepeak' \u2014 `transacts` binds no declared write path (relation_write_paths() -> ()) \u2014 it is neither in the structural writer's predicate set nor bound to a mechanism, so nothing is written and nothing is inferred in its place",
+        "narrative relation not written (#11237): dependsOn 'company-wide retro publication' \u2192 'incident writeups opt-out by default' \u2014 the writer refused 'coherence' (KindPairViolationError: create_operator(coherence): Refused `dependsOn` for `core:workflow -> core:rule`: declared pairs are [core:goal -> core:budget, core:Project -> core:budget, core:goal -> core:goal, dev:api -> dev:database, product-strategy:component -> dev:infrastructure, dev:software -> dev:infrastructure, dev:software -> dev:database, product-strategy:component -> product-strategy:component], actual kinds are `core:workflow -> core:rule`. no pack relation is declared specifically for `core:workflow -> core:rule`; (pack override: set `extraction.enforcement.relations.dependsOn: warn` to downgrade)) \u2014 the relation stays uncommitted"
+      ],
+      "planted_operators": [
+        {
+          "id": "wp05_retro_writeup_op_01",
+          "expected_kind": "NEGATE",
+          "verdict": "edge_correct",
+          "edge_correct": true,
+          "forms_found": [
+            "NAND",
+            "NAND"
+          ]
+        },
+        {
+          "id": "wp05_retro_writeup_op_02",
+          "expected_kind": "SUPPORTS",
+          "verdict": "from_content_missing",
+          "edge_correct": false,
+          "forms_found": null
+        }
+      ],
+      "failed_units": [
+        {
+          "id": "wp05_retro_writeup_u_01",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp05_retro_writeup_u_02",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp05_retro_writeup_u_03",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp05_retro_writeup_u_06",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp05_retro_writeup_u_07",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp05_retro_writeup_u_08",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp05_retro_writeup_u_10",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp05_retro_writeup_u_11",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp05_retro_writeup_u_13",
+          "failure": "content_missing"
+        }
+      ]
+    },
+    {
+      "session_id": "wp06_quarry_rollout",
+      "emitted": true,
+      "macro": {
+        "survived": 6,
+        "total": 9
+      },
+      "strict": {
+        "survived": 6,
+        "total": 9
+      },
+      "leaked": [
+        "wp06_quarry_rollout_d_02"
+      ],
+      "quotes": {
+        "grounded": 0,
+        "total": 0
+      },
+      "provenance": {
+        "provenanced": 17,
+        "total": 17
+      },
+      "memory_points": 17,
+      "operator_counts": {
+        "IMPL": 8,
+        "NAND": 4,
+        "INPUT": 12
+      },
+      "extraction_warnings": [
+        "MITIGATES target edge materialized (#2552 mint-before-wire): the declared target IMPL ('pt_4d99f3278873a2e3ef6f8d4b6a27d454bb00c' \u2192 'pt_811bd1e1a086e511d3c7d43fbd4972848d840') was not emitted as its own operator \u2014 added so the dampener has its target",
+        "MITIGATES dropped: target op_type 'NAND' cannot be mitigated (OperatorTarget.op_type is IMPL|coherence)",
+        "MITIGATES dropped: target op_type 'NAND' cannot be mitigated (OperatorTarget.op_type is IMPL|coherence)",
+        "admission test: 2 of 14 mention(s) were demoted (not_typed) and kept in `demoted`, not as nodes: Halcyon queue, ingest queue service",
+        "admission test: a demotion owes both Layer-1 reference sets and the operator/relation mint guard (`about_entities \u2286 entities`) \u2014 stripped 2 point(s) / 2 event(s) and dropped 0 operator(s) / 2 relation(s) that named one; each demoted mention is in `demoted` with the quote it came from",
+        "S3 identity unresolved (S3 skipped: active backend is FalkorDBLite (embedded) \u2014 the real graph (FalkorDB via docker/redis URI or hosted API) is required, not FalkorDBLite): the existing-item lookup did not run for 33 of 33 candidate(s)",
+        "value-normalizer: 2 point(s) carried an amount that was not typed \u2014 no_currency_anchor \u00d72 (prose only \u2014 each value is a drop, never a guess)",
+        "narrative relation not written (#11237): dependsOn 'all-at-once rollout' \u2192 'global kill flag' \u2014 the writer refused 'coherence' (KindPairViolationError: create_operator(coherence): Refused `dependsOn` for `core:plan -> core:tool`: declared pairs are [core:goal -> core:budget, core:Project -> core:budget, core:goal -> core:goal, dev:api -> dev:database, product-strategy:component -> dev:infrastructure, dev:software -> dev:infrastructure, dev:software -> dev:database, product-strategy:component -> product-strategy:component], actual kinds are `core:plan -> core:tool`. no pack relation is declared specifically for `core:plan -> core:tool`; (pack override: set `extraction.enforcement.relations.dependsOn: warn` to downgrade)) \u2014 the relation stays uncommitted"
+      ],
+      "planted_operators": [
+        {
+          "id": "wp06_quarry_rollout_op_01",
+          "expected_kind": "SUPPORTS",
+          "verdict": "to_content_missing",
+          "edge_correct": false,
+          "forms_found": null
+        }
+      ],
+      "failed_units": [
+        {
+          "id": "wp06_quarry_rollout_u_02",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp06_quarry_rollout_u_03",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp06_quarry_rollout_u_06",
+          "failure": "content_missing"
+        }
+      ]
+    },
+    {
+      "session_id": "wp07_bluepeak_followup",
+      "emitted": true,
+      "macro": {
+        "survived": 2,
+        "total": 9
+      },
+      "strict": {
+        "survived": 2,
+        "total": 9
+      },
+      "leaked": [],
+      "quotes": {
+        "grounded": 0,
+        "total": 0
+      },
+      "provenance": {
+        "provenanced": 14,
+        "total": 14
+      },
+      "memory_points": 14,
+      "operator_counts": {
+        "NAND": 6,
+        "IMPL": 10,
+        "INPUT": 16,
+        "CORRECTS": 1
+      },
+      "extraction_warnings": [
+        "entity 'all-at-once rollout' lifecycle=superseded with no supersedes ref is not expressible in the Layer-1 payload \u2014 set supersedes=<existing id/name> for the supersession to ride payload['supersessions']",
+        "entity 'per-service flags rollout' supersedes='all-at-once rollout' does not resolve to an S3 search result \u2014 the supersession is DROPPED (no graph id to record it against)",
+        "value-bearing point 'The global flag was the single point of failure all along, m' resolved verbatim in turn 18, but the quoted text carries no value \u2014 the span would address words that do not hold it, so it carries no source span (the value cannot be re-read verbatim)",
+        "connection dispatch: a state-change pair could not be resolved to this capture's points ('The all-at-once rollout shipped clean on' \u2192 'The all-at-once rollout decision was rev') \u2014 no supersession record was written",
+        "connection dispatch: a state-change pair could not be resolved to this capture's points ('The all-at-once rollout shipped clean on' \u2192 'Per-service flags rollout supersedes the') \u2014 no supersession record was written",
+        "connection dispatch: a state-change pair could not be resolved to this capture's points ('The all-at-once rollout decision was rev' \u2192 'Per-service flags rollout supersedes the') \u2014 no supersession record was written",
+        "NAND direction canonicalized (#909 \u2014 new-claim-attacks-existing): src was asserted before dst; swapped so the newer counter-claim is src ('pt_de8fdc4bf7c2e0ad870821213b43c6ebf416f5501e9571aa8bef6b8e8' \u2194 'pt_f003efff58bb61dc9b31ff0d1dba50c7ee61441c283fcb25d804cd7b1')",
+        "MITIGATES target edge materialized (#2552 mint-before-wire): the declared target IMPL ('pt_120c784471248f362579fa6a65573aa1ca75b' \u2192 'pt_e5ff5c174dcb95f1e66c9bd5aad65185b44e3') was not emitted as its own operator \u2014 added so the dampener has its target",
+        "MITIGATES dropped: target op_type 'NAND' cannot be mitigated (OperatorTarget.op_type is IMPL|coherence)",
+        "MITIGATES dropped: target op_type 'NAND' cannot be mitigated (OperatorTarget.op_type is IMPL|coherence)",
+        "relations[2] RE-ORIENTED (produces: core:indicator -> core:workflow)",
+        "relation grounding: refused containment proposal 'skew-tolerant lease grace period' -[hasPart]-> 'lease mechanism' (skew-tolerant lease grace period \u2283 lease mechanism): no anchored containment evidence for skew-tolerant lease grace period \u2283 lease mechanism in the supporting text (a pair of compatible kinds is not containment evidence)",
+        "admission test: 3 of 11 mention(s) were demoted (not_typed, ungrounded_entity) and kept in `demoted`, not as nodes: Bluepeak region, hydrate queue, lease mechanism",
+        "admission test: a demotion owes both Layer-1 reference sets and the operator/relation mint guard (`about_entities \u2286 entities`) \u2014 stripped 7 point(s) / 2 event(s) and dropped 0 operator(s) / 2 relation(s) that named one; each demoted mention is in `demoted` with the quote it came from",
+        "S3 identity unresolved (S3 skipped: active backend is FalkorDBLite (embedded) \u2014 the real graph (FalkorDB via docker/redis URI or hosted API) is required, not FalkorDBLite): the existing-item lookup did not run for 28 of 28 candidate(s)",
+        "narrative relation not written (#11237): addresses 'skew-tolerant lease grace period' \u2192 'clock skew between regions' \u2014 the writer refused 'IMPL' (KindPairViolationError: create_direct_edge(IMPL): Refused `addresses` for `core:workflow -> core:risk`: declared pairs are [core:goal -> core:goal, core:strategy -> core:goal, core:plan -> core:goal, core:plan -> core:strategy, core:outcome -> core:goal, core:Project -> core:goal, core:rule -> Object, core:standard -> Object, ... (+37 more)], actual kinds are `core:workflow -> core:risk`. no pack relation is declared specifically for `core:workflow -> core:risk`; (pack override: set `extraction.enforcement.relations.addresses: warn` to downgrade)) \u2014 the relation stays uncommitted",
+        "narrative relation not written (#11237): produces 'grace-expiry log' \u2192 'skew-tolerant lease grace period' \u2014 the writer refused 'produces' (KindPairViolationError: create_edge: Refused `produces` for `core:indicator -> core:workflow`: declared pairs are [core:goal -> core:outcome, dev:issue -> dev:code, dev:pullRequest -> dev:code, product-strategy:product -> finance:revenueStream, gtm:deal -> finance:revenueStream], actual kinds are `core:indicator -> core:workflow`. no pack relation is declared specifically for `core:indicator -> core:workflow`; (pack override: set `extraction.enforcement.relations.produces: warn` to downgrade)) \u2014 the relation stays uncommitted",
+        "narrative relation not written (#11237): dependsOn 'all-at-once rollout' \u2192 'global flag' \u2014 the writer refused 'coherence' (KindPairViolationError: create_operator(coherence): Refused `dependsOn` for `core:strategy -> core:tool`: declared pairs are [core:goal -> core:budget, core:Project -> core:budget, core:goal -> core:goal, dev:api -> dev:database, product-strategy:component -> dev:infrastructure, dev:software -> dev:infrastructure, dev:software -> dev:database, product-strategy:component -> product-strategy:component], actual kinds are `core:strategy -> core:tool`. no pack relation is declared specifically for `core:strategy -> core:tool`; (pack override: set `extraction.enforcement.relations.dependsOn: warn` to downgrade)) \u2014 the relation stays uncommitted"
+      ],
+      "planted_operators": [
+        {
+          "id": "wp07_bluepeak_followup_op_02",
+          "expected_kind": "NEGATE",
+          "verdict": "edge_correct",
+          "edge_correct": true,
+          "forms_found": [
+            "NAND"
+          ]
+        },
+        {
+          "id": "wp07_bluepeak_followup_op_03",
+          "expected_kind": "MITIGATES",
+          "verdict": "edge_correct",
+          "edge_correct": true,
+          "forms_found": [
+            "mitigated_by(1a2afad79cd-2226817a643d)"
+          ]
+        },
+        {
+          "id": "wp07_bluepeak_followup_op_04",
+          "expected_kind": "SUPERSEDE",
+          "verdict": "to_content_missing",
+          "edge_correct": false,
+          "forms_found": null
+        }
+      ],
+      "failed_units": [
+        {
+          "id": "wp07_bluepeak_followup_u_01",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp07_bluepeak_followup_u_02",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp07_bluepeak_followup_u_03",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp07_bluepeak_followup_u_04",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp07_bluepeak_followup_u_05",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp07_bluepeak_followup_u_06",
+          "failure": "content_missing"
+        },
+        {
+          "id": "wp07_bluepeak_followup_u_07",
+          "failure": "content_missing"
+        }
+      ]
+    }
+  ],
+  "notes": [
+    "wp01_quarry_debug: capture ok=True extraction_mode=llm:deepseek-direct extracted=23",
+    "wp02_lumen_refactor: capture ok=True extraction_mode=llm:deepseek-direct extracted=16",
+    "wp03_ember_design: capture ok=True extraction_mode=llm:deepseek-direct extracted=17",
+    "wp04_aurora_perf: capture ok=True extraction_mode=llm:deepseek-direct extracted=20",
+    "wp05_retro_writeup: capture ok=True extraction_mode=llm:deepseek-direct extracted=13",
+    "wp06_quarry_rollout: capture ok=True extraction_mode=llm:deepseek-direct extracted=17",
+    "wp07_bluepeak_followup: capture ok=True extraction_mode=llm:deepseek-direct extracted=14",
+    "operator drops (#8503): the operator pass logged no drop, but the replace/retraction channel logged 2 refusal(s) \u2014 a refused replace or retraction record is an extractor-side cause of a missing edge too, so an edge_missing on a SUPERSEDE row may be the resolver rather than the model",
+    "operator-edge audit (#2514): 5/15 planted operator edges graded edge_correct (audit dimension only \u2014 not yet a gated metric). #2552: endpoint anchors + mitigation reasons grade verbatim-first with the #2405-style paraphrase band \u2014 a correctly wired edge whose endpoint claim was distilled still grades edge_correct",
+    "operator persistence (#2552): 53/53 reified operator Points entered the retrievable memory layer (eventId-stamped) \u2014 a lower numerator is the structural drop the layer-2 WIRE fix closed",
+    "quote_fidelity 1.0 is VACUOUS: the corpus gold contains no double-quoted spans (quote_spans_total=0) \u2014 this number is a floor, not a fidelity bar; it will not hold under a future corpus that quotes",
+    "cost not tracked: the extractor seam reported no llm_cost_usd in any session (mock/unknown adapter) \u2014 receipt cost_usd is 0.0 with this note, never a silently-fake measured figure"
+  ],
+  "log": [
+    "parser round-trip ok (codex, 26 turns)",
+    "parser round-trip ok (codex, 22 turns)",
+    "parser round-trip ok (pi, 24 turns)",
+    "parser round-trip ok (pi, 20 turns)",
+    "parser round-trip ok (claude-desktop, 23 turns)",
+    "parser round-trip ok (codex, 22 turns)",
+    "parser round-trip ok (codex, 22 turns)",
+    "metrics: {\"salient_unit_survival_macro\": 0.3778, \"salient_unit_survival_strict\": 0.3778, \"distractor_leakage_per_run\": 1, \"sessions_emitting\": 1.0, \"quote_fidelity\": 1.0, \"provenance_accuracy\": 1.0}"
+  ],
+  "operator_audit": {
+    "planted": 15,
+    "edge_correct": 5,
+    "content_ok": 6,
+    "operators_total": 53,
+    "operators_provenanced": 53,
+    "drop_warnings": {
+      "total": 2,
+      "operator_drops": 0,
+      "supersede_refusals": 2,
+      "by_session": {
+        "wp07_bluepeak_followup": [
+          "entity 'all-at-once rollout' lifecycle=superseded with no supersedes ref is not expressible in the Layer-1 payload \u2014 set supersedes=<existing id/name> for the supersession to ride payload['supersessions']",
+          "entity 'per-service flags rollout' supersedes='all-at-once rollout' does not resolve to an S3 search result \u2014 the supersession is DROPPED (no graph id to record it against)"
+        ]
+      }
+    },
+    "results": {
+      "wp01_quarry_debug_op_01": {
+        "id": "wp01_quarry_debug_op_01",
+        "expected_kind": "SUPPORTS",
+        "verdict": "from_content_missing",
+        "edge_correct": false,
+        "cause": "from_content_missing: no memory Point carries the from-anchor claim \u2014 the extractor emitted no claim for that endpoint (content-level miss, not an edge miss)",
+        "forms_found": [],
+        "edge_op_ids": [],
+        "endpoints": {
+          "from": [],
+          "to": [
+            {
+              "post_ref": "pt_3c01cfef7de877a212b8de3bf47aa8016d8b0f8e8f4fe40853be9ff70cb695",
+              "pre_ref": "pt_3c01cfef7de877a212b8de3bf47aa8016d8b0f8e8f4fe40853be9ff70cb695",
+              "remapped": false,
+              "resolves": true
+            }
+          ]
+        },
+        "persisted": false,
+        "from_session": "wp01_quarry_debug",
+        "to_session": "wp01_quarry_debug",
+        "owner_session": "wp01_quarry_debug"
+      },
+      "wp01_quarry_debug_op_02": {
+        "id": "wp01_quarry_debug_op_02",
+        "expected_kind": "MITIGATES",
+        "verdict": "to_content_missing",
+        "edge_correct": false,
+        "cause": "to_content_missing: no memory Point carries the to-anchor claim \u2014 the extractor emitted no claim for that endpoint (content-level miss, not an edge miss)",
+        "forms_found": [],
+        "edge_op_ids": [],
+        "endpoints": {
+          "from": [
+            {
+              "post_ref": "pt_c9de31c4c51c6885e33860aa71f667b24d2c7998872405ea53fd2a9c040cc8",
+              "pre_ref": "pt_c9de31c4c51c6885e33860aa71f667b24d2c7998872405ea53fd2a9c040cc8",
+              "remapped": false,
+              "resolves": true
+            }
+          ],
+          "to": []
+        },
+        "persisted": false,
+        "from_session": "wp01_quarry_debug",
+        "to_session": "wp01_quarry_debug",
+        "owner_session": "wp01_quarry_debug"
+      },
+      "wp02_lumen_refactor_op_01": {
+        "id": "wp02_lumen_refactor_op_01",
+        "expected_kind": "MITIGATES",
+        "verdict": "edge_missing",
+        "edge_correct": false,
+        "cause": "edge_missing: both endpoint claims are present in the memory layer but no qualifying MITIGATES edge connects them \u2014 the edge was never emitted, or the commit dropped it",
+        "forms_found": [],
+        "edge_op_ids": [],
+        "endpoints": {
+          "from": [
+            {
+              "post_ref": "pt_96508820e731df9551718fa495948290b05dbcf1b2dfc80bccd236d84fce0e",
+              "pre_ref": "pt_96508820e731df9551718fa495948290b05dbcf1b2dfc80bccd236d84fce0e",
+              "remapped": false,
+              "resolves": true
+            }
+          ],
+          "to": [
+            {
+              "post_ref": "pt_c0b291e57baa00e34addf272cbc7d49f0cc1c320b26ee8b858067255aca6b2",
+              "pre_ref": "pt_c0b291e57baa00e34addf272cbc7d49f0cc1c320b26ee8b858067255aca6b2",
+              "remapped": false,
+              "resolves": true
+            }
+          ]
+        },
+        "persisted": false,
+        "from_session": "wp02_lumen_refactor",
+        "to_session": "wp02_lumen_refactor",
+        "owner_session": "wp02_lumen_refactor"
+      },
+      "wp03_ember_design_op_01": {
+        "id": "wp03_ember_design_op_01",
+        "expected_kind": "MITIGATES",
+        "verdict": "from_content_missing",
+        "edge_correct": false,
+        "cause": "from_content_missing: no memory Point carries the from-anchor claim \u2014 the extractor emitted no claim for that endpoint (content-level miss, not an edge miss)",
+        "forms_found": [],
+        "edge_op_ids": [],
+        "endpoints": {
+          "from": [],
+          "to": [
+            {
+              "post_ref": "pt_22b1486cc5f1ae4af6688bb9f7d4fdb83eaab6897fdba09f38438ae65cf90d",
+              "pre_ref": "pt_22b1486cc5f1ae4af6688bb9f7d4fdb83eaab6897fdba09f38438ae65cf90d",
+              "remapped": false,
+              "resolves": true
+            }
+          ]
+        },
+        "persisted": false,
+        "from_session": "wp03_ember_design",
+        "to_session": "wp03_ember_design",
+        "owner_session": "wp03_ember_design"
+      },
+      "wp03_ember_design_op_02": {
+        "id": "wp03_ember_design_op_02",
+        "expected_kind": "MITIGATES",
+        "verdict": "from_content_missing",
+        "edge_correct": false,
+        "cause": "from_content_missing: no memory Point carries the from-anchor claim \u2014 the extractor emitted no claim for that endpoint (content-level miss, not an edge miss)",
+        "forms_found": [],
+        "edge_op_ids": [],
+        "endpoints": {
+          "from": [],
+          "to": [
+            {
+              "post_ref": "pt_a7d4778a6a68f7789e0df300d9dee54719ff103442720dbc9f34c2c73dd404",
+              "pre_ref": "pt_a7d4778a6a68f7789e0df300d9dee54719ff103442720dbc9f34c2c73dd404",
+              "remapped": false,
+              "resolves": true
+            }
+          ]
+        },
+        "persisted": false,
+        "from_session": "wp03_ember_design",
+        "to_session": "wp03_ember_design",
+        "owner_session": "wp03_ember_design"
+      },
+      "wp03_ember_design_op_03": {
+        "id": "wp03_ember_design_op_03",
+        "expected_kind": "MITIGATES",
+        "verdict": "from_content_missing",
+        "edge_correct": false,
+        "cause": "from_content_missing: no memory Point carries the from-anchor claim \u2014 the extractor emitted no claim for that endpoint (content-level miss, not an edge miss)",
+        "forms_found": [],
+        "edge_op_ids": [],
+        "endpoints": {
+          "from": [],
+          "to": [
+            {
+              "post_ref": "pt_67425d357f3fa3daceef3872dada5dd6b049885d4bf2db99af884c5c276aca",
+              "pre_ref": "pt_67425d357f3fa3daceef3872dada5dd6b049885d4bf2db99af884c5c276aca",
+              "remapped": false,
+              "resolves": true
+            },
+            {
+              "post_ref": "pt_e744eae30b876be4ab46345347b5d713ff54f9f70b4e310df787acb1a46819",
+              "pre_ref": "pt_e744eae30b876be4ab46345347b5d713ff54f9f70b4e310df787acb1a46819",
+              "remapped": false,
+              "resolves": true
+            }
+          ]
+        },
+        "persisted": false,
+        "from_session": "wp03_ember_design",
+        "to_session": "wp03_ember_design",
+        "owner_session": "wp03_ember_design"
+      },
+      "wp04_aurora_perf_op_01": {
+        "id": "wp04_aurora_perf_op_01",
+        "expected_kind": "SUPPORTS",
+        "verdict": "edge_correct",
+        "edge_correct": true,
+        "cause": null,
+        "forms_found": [
+          "IMPL"
+        ],
+        "edge_op_ids": [
+          "1a2afac3090-a4248a7514c5"
+        ],
+        "endpoints": {
+          "from": [
+            {
+              "post_ref": "pt_d3c3a4a342c620653398a31dc00121ac61f1ce4f9fc8b8def4867edd0d5100",
+              "pre_ref": "pt_d3c3a4a342c620653398a31dc00121ac61f1ce4f9fc8b8def4867edd0d5100",
+              "remapped": false,
+              "resolves": true
+            }
+          ],
+          "to": [
+            {
+              "post_ref": "pt_e5a82c8e467a6ce3d34e7117a0b75f879b1ea243b28b29244ed67fc9c41b29",
+              "pre_ref": "pt_e5a82c8e467a6ce3d34e7117a0b75f879b1ea243b28b29244ed67fc9c41b29",
+              "remapped": false,
+              "resolves": true
+            }
+          ]
+        },
+        "persisted": true,
+        "from_session": "wp04_aurora_perf",
+        "to_session": "wp04_aurora_perf",
+        "owner_session": "wp04_aurora_perf"
+      },
+      "wp04_aurora_perf_op_02": {
+        "id": "wp04_aurora_perf_op_02",
+        "expected_kind": "MITIGATES",
+        "verdict": "edge_correct",
+        "edge_correct": true,
+        "cause": null,
+        "forms_found": [
+          "mitigated_by(1a2afac31ec-21d6ede1eb3a)"
+        ],
+        "edge_op_ids": [
+          "1a2afac3079-a2b083582257"
+        ],
+        "endpoints": {
+          "from": [
+            {
+              "post_ref": "pt_a944b7613a4693e4452040a0a589b42dcdd757ffc60b9a21b9ba23cb18f0ee",
+              "pre_ref": "pt_a944b7613a4693e4452040a0a589b42dcdd757ffc60b9a21b9ba23cb18f0ee",
+              "remapped": false,
+              "resolves": true
+            }
+          ],
+          "to": [
+            {
+              "post_ref": "pt_ad2d0505f971a4d13ffbdf7e08b5be8a1e7cc084bebde543aea9d7b212dc9c",
+              "pre_ref": "pt_ad2d0505f971a4d13ffbdf7e08b5be8a1e7cc084bebde543aea9d7b212dc9c",
+              "remapped": false,
+              "resolves": true
+            }
+          ]
+        },
+        "persisted": true,
+        "from_session": "wp04_aurora_perf",
+        "to_session": "wp04_aurora_perf",
+        "owner_session": "wp04_aurora_perf"
+      },
+      "wp04_aurora_perf_op_03": {
+        "id": "wp04_aurora_perf_op_03",
+        "expected_kind": "MITIGATES",
+        "verdict": "from_content_missing",
+        "edge_correct": false,
+        "cause": "from_content_missing: no memory Point carries the from-anchor claim \u2014 the extractor emitted no claim for that endpoint (content-level miss, not an edge miss)",
+        "forms_found": [],
+        "edge_op_ids": [],
+        "endpoints": {
+          "from": [],
+          "to": [
+            {
+              "post_ref": "pt_362a6e82713b16d50ffdda2d7a0323f6392d856b6b4f4d7f48adfe24141cef",
+              "pre_ref": "pt_362a6e82713b16d50ffdda2d7a0323f6392d856b6b4f4d7f48adfe24141cef",
+              "remapped": false,
+              "resolves": true
+            }
+          ]
+        },
+        "persisted": false,
+        "from_session": "wp04_aurora_perf",
+        "to_session": "wp04_aurora_perf",
+        "owner_session": "wp04_aurora_perf"
+      },
+      "wp05_retro_writeup_op_01": {
+        "id": "wp05_retro_writeup_op_01",
+        "expected_kind": "NEGATE",
+        "verdict": "edge_correct",
+        "edge_correct": true,
+        "cause": null,
+        "forms_found": [
+          "NAND",
+          "NAND"
+        ],
+        "edge_op_ids": [
+          "1a2afac9a8b-fb46ee2aeec9",
+          "1a2afac9aab-6152194b2700"
+        ],
+        "endpoints": {
+          "from": [
+            {
+              "post_ref": "pt_3e20439468d15b39c0eec46c2aacd88c9fa85924f6fa943709563cf70d5578",
+              "pre_ref": "pt_3e20439468d15b39c0eec46c2aacd88c9fa85924f6fa943709563cf70d5578",
+              "remapped": false,
+              "resolves": true
+            },
+            {
+              "post_ref": "pt_34623082a5ed352afb549d6c4073514386697b39270c6f2006d9a7cfbf15c5",
+              "pre_ref": "pt_34623082a5ed352afb549d6c4073514386697b39270c6f2006d9a7cfbf15c5",
+              "remapped": false,
+              "resolves": true
+            },
+            {
+              "post_ref": "pt_dafbca9fde8a66c33356d6c60067c2220f6aad2c2ea0736405d2b4af4e583f",
+              "pre_ref": "pt_dafbca9fde8a66c33356d6c60067c2220f6aad2c2ea0736405d2b4af4e583f",
+              "remapped": false,
+              "resolves": true
+            }
+          ],
+          "to": [
+            {
+              "post_ref": "pt_d0a6360adf6205dae2eec640cc0668b9e1f332e10dd8eb125151621d64dc81",
+              "pre_ref": "pt_d0a6360adf6205dae2eec640cc0668b9e1f332e10dd8eb125151621d64dc81",
+              "remapped": false,
+              "resolves": true
+            }
+          ]
+        },
+        "persisted": true,
+        "from_session": "wp05_retro_writeup",
+        "to_session": "wp05_retro_writeup",
+        "owner_session": "wp05_retro_writeup"
+      },
+      "wp05_retro_writeup_op_02": {
+        "id": "wp05_retro_writeup_op_02",
+        "expected_kind": "SUPPORTS",
+        "verdict": "from_content_missing",
+        "edge_correct": false,
+        "cause": "from_content_missing: no memory Point carries the from-anchor claim \u2014 the extractor emitted no claim for that endpoint (content-level miss, not an edge miss)",
+        "forms_found": [],
+        "edge_op_ids": [],
+        "endpoints": {
+          "from": [],
+          "to": [
+            {
+              "post_ref": "pt_3e20439468d15b39c0eec46c2aacd88c9fa85924f6fa943709563cf70d5578",
+              "pre_ref": "pt_3e20439468d15b39c0eec46c2aacd88c9fa85924f6fa943709563cf70d5578",
+              "remapped": false,
+              "resolves": true
+            },
+            {
+              "post_ref": "pt_34623082a5ed352afb549d6c4073514386697b39270c6f2006d9a7cfbf15c5",
+              "pre_ref": "pt_34623082a5ed352afb549d6c4073514386697b39270c6f2006d9a7cfbf15c5",
+              "remapped": false,
+              "resolves": true
+            },
+            {
+              "post_ref": "pt_dafbca9fde8a66c33356d6c60067c2220f6aad2c2ea0736405d2b4af4e583f",
+              "pre_ref": "pt_dafbca9fde8a66c33356d6c60067c2220f6aad2c2ea0736405d2b4af4e583f",
+              "remapped": false,
+              "resolves": true
+            }
+          ]
+        },
+        "persisted": false,
+        "from_session": "wp05_retro_writeup",
+        "to_session": "wp05_retro_writeup",
+        "owner_session": "wp05_retro_writeup"
+      },
+      "wp06_quarry_rollout_op_01": {
+        "id": "wp06_quarry_rollout_op_01",
+        "expected_kind": "SUPPORTS",
+        "verdict": "to_content_missing",
+        "edge_correct": false,
+        "cause": "to_content_missing: no memory Point carries the to-anchor claim \u2014 the extractor emitted no claim for that endpoint (content-level miss, not an edge miss)",
+        "forms_found": [],
+        "edge_op_ids": [],
+        "endpoints": {
+          "from": [
+            {
+              "post_ref": "pt_963b6aa6ce241cbf6ccd82e08cf08b936730fb4168534034e32a431fa135a7",
+              "pre_ref": "pt_963b6aa6ce241cbf6ccd82e08cf08b936730fb4168534034e32a431fa135a7",
+              "remapped": false,
+              "resolves": true
+            }
+          ],
+          "to": []
+        },
+        "persisted": false,
+        "from_session": "wp06_quarry_rollout",
+        "to_session": "wp06_quarry_rollout",
+        "owner_session": "wp06_quarry_rollout"
+      },
+      "wp07_bluepeak_followup_op_02": {
+        "id": "wp07_bluepeak_followup_op_02",
+        "expected_kind": "NEGATE",
+        "verdict": "edge_correct",
+        "edge_correct": true,
+        "cause": null,
+        "forms_found": [
+          "NAND"
+        ],
+        "edge_op_ids": [
+          "1a2afad78fc-7821a5715b56"
+        ],
+        "endpoints": {
+          "from": [
+            {
+              "post_ref": "pt_f003efff58bb61dc9b31ff0d1dba50c7ee61441c283fcb25d804cd7b10f396",
+              "pre_ref": "pt_f003efff58bb61dc9b31ff0d1dba50c7ee61441c283fcb25d804cd7b10f396",
+              "remapped": false,
+              "resolves": true
+            }
+          ],
+          "to": [
+            {
+              "post_ref": "pt_de8fdc4bf7c2e0ad870821213b43c6ebf416f5501e9571aa8bef6b8e894a60",
+              "pre_ref": "pt_de8fdc4bf7c2e0ad870821213b43c6ebf416f5501e9571aa8bef6b8e894a60",
+              "remapped": false,
+              "resolves": true
+            }
+          ]
+        },
+        "persisted": true,
+        "from_session": "wp07_bluepeak_followup",
+        "to_session": "wp07_bluepeak_followup",
+        "owner_session": "wp07_bluepeak_followup"
+      },
+      "wp07_bluepeak_followup_op_03": {
+        "id": "wp07_bluepeak_followup_op_03",
+        "expected_kind": "MITIGATES",
+        "verdict": "edge_correct",
+        "edge_correct": true,
+        "cause": null,
+        "forms_found": [
+          "mitigated_by(1a2afad79cd-2226817a643d)"
+        ],
+        "edge_op_ids": [
+          "1a2afad79b1-7d4f4f251fd2"
+        ],
+        "endpoints": {
+          "from": [
+            {
+              "post_ref": "pt_120c784471248f362579fa6a65573aa1ca75bfe3a87ccf6abb49e4f125401f",
+              "pre_ref": "pt_120c784471248f362579fa6a65573aa1ca75bfe3a87ccf6abb49e4f125401f",
+              "remapped": false,
+              "resolves": true
+            },
+            {
+              "post_ref": "pt_2898e7749b2c4db4ab253078c1ea8834a4342fe80f3b57f5d8a4e384cbd689",
+              "pre_ref": "pt_2898e7749b2c4db4ab253078c1ea8834a4342fe80f3b57f5d8a4e384cbd689",
+              "remapped": false,
+              "resolves": true
+            }
+          ],
+          "to": [
+            {
+              "post_ref": "pt_120c784471248f362579fa6a65573aa1ca75bfe3a87ccf6abb49e4f125401f",
+              "pre_ref": "pt_120c784471248f362579fa6a65573aa1ca75bfe3a87ccf6abb49e4f125401f",
+              "remapped": false,
+              "resolves": true
+            }
+          ]
+        },
+        "persisted": true,
+        "from_session": "wp07_bluepeak_followup",
+        "to_session": "wp07_bluepeak_followup",
+        "owner_session": "wp07_bluepeak_followup"
+      },
+      "wp07_bluepeak_followup_op_04": {
+        "id": "wp07_bluepeak_followup_op_04",
+        "expected_kind": "SUPERSEDE",
+        "verdict": "to_content_missing",
+        "edge_correct": false,
+        "cause": "to_content_missing: no memory Point in wp06_quarry_rollout carries the to-anchor claim \u2014 the extractor emitted no claim for that endpoint (content-level miss, not an edge miss)",
+        "forms_found": [],
+        "edge_op_ids": [],
+        "endpoints": {
+          "from": [
+            {
+              "post_ref": "pt_246b080d6b78777dca63fc75090ea8f6b257709765dc0a8738721655b56f89",
+              "pre_ref": "pt_246b080d6b78777dca63fc75090ea8f6b257709765dc0a8738721655b56f89",
+              "remapped": false,
+              "resolves": true
+            }
+          ],
+          "to": []
+        },
+        "persisted": false,
+        "from_session": "wp07_bluepeak_followup",
+        "to_session": "wp06_quarry_rollout",
+        "owner_session": "wp07_bluepeak_followup"
+      }
+    }
+  },
+  "graph_census": {
+    "sessions": {
+      "wp01_quarry_debug": {
+        "session_id": "wp01_quarry_debug",
+        "objects": {
+          "total": 11,
+          "the_prefixed": 0,
+          "the_share": 0.0,
+          "with_derivation_link": 0
+        },
+        "derivation_edges": {
+          "extractedFrom": {
+            "total": 23,
+            "anchored": 23
+          },
+          "references": {
+            "total": 10,
+            "anchored": 10,
+            "containment_excluded": 0,
+            "identity_excluded": 0
+          }
+        },
+        "object_edges": {
+          "IMPL": 4,
+          "ownedBy": 1,
+          "related": 1,
+          "hasPart": 2
+        },
+        "object_edges_missing": [],
+        "object_edges_basis": "write-leg-record-verified",
+        "object_edges_incident": {
+          "related": 1,
+          "IMPL": 4,
+          "hasPart": 2
+        }
+      },
+      "wp02_lumen_refactor": {
+        "session_id": "wp02_lumen_refactor",
+        "objects": {
+          "total": 9,
+          "the_prefixed": 0,
+          "the_share": 0.0,
+          "with_derivation_link": 0
+        },
+        "derivation_edges": {
+          "extractedFrom": {
+            "total": 16,
+            "anchored": 16
+          },
+          "references": {
+            "total": 9,
+            "anchored": 9,
+            "containment_excluded": 0,
+            "identity_excluded": 0
+          }
+        },
+        "object_edges": {
+          "ownedBy": 1,
+          "hasPart": 1
+        },
+        "object_edges_missing": [],
+        "object_edges_basis": "write-leg-record-verified",
+        "object_edges_incident": {
+          "hasPart": 1
+        }
+      },
+      "wp03_ember_design": {
+        "session_id": "wp03_ember_design",
+        "objects": {
+          "total": 10,
+          "the_prefixed": 0,
+          "the_share": 0.0,
+          "with_derivation_link": 0
+        },
+        "derivation_edges": {
+          "extractedFrom": {
+            "total": 17,
+            "anchored": 17
+          },
+          "references": {
+            "total": 10,
+            "anchored": 10,
+            "containment_excluded": 0,
+            "identity_excluded": 0
+          }
+        },
+        "object_edges": {
+          "access": 3,
+          "related": 1
+        },
+        "object_edges_missing": [],
+        "object_edges_basis": "write-leg-record-verified",
+        "object_edges_incident": {
+          "related": 1,
+          "access": 2
+        }
+      },
+      "wp04_aurora_perf": {
+        "session_id": "wp04_aurora_perf",
+        "objects": {
+          "total": 12,
+          "the_prefixed": 0,
+          "the_share": 0.0,
+          "with_derivation_link": 0
+        },
+        "derivation_edges": {
+          "extractedFrom": {
+            "total": 20,
+            "anchored": 20
+          },
+          "references": {
+            "total": 8,
+            "anchored": 8,
+            "containment_excluded": 0,
+            "identity_excluded": 0
+          }
+        },
+        "object_edges": {
+          "access": 2,
+          "ownedBy": 1,
+          "managedBy": 1,
+          "IMPL": 2,
+          "hasPart": 1
+        },
+        "object_edges_missing": [],
+        "object_edges_basis": "write-leg-record-verified",
+        "object_edges_incident": {
+          "IMPL": 2,
+          "hasPart": 1,
+          "access": 2
+        }
+      },
+      "wp05_retro_writeup": {
+        "session_id": "wp05_retro_writeup",
+        "objects": {
+          "total": 11,
+          "the_prefixed": 0,
+          "the_share": 0.0,
+          "with_derivation_link": 0
+        },
+        "derivation_edges": {
+          "extractedFrom": {
+            "total": 13,
+            "anchored": 13
+          },
+          "references": {
+            "total": 9,
+            "anchored": 9,
+            "containment_excluded": 0,
+            "identity_excluded": 0
+          }
+        },
+        "object_edges": {
+          "IMPL": 1,
+          "ownedBy": 3,
+          "managedBy": 1,
+          "authoredBy": 2,
+          "hasPart": 1
+        },
+        "object_edges_missing": [],
+        "object_edges_basis": "write-leg-record-verified",
+        "object_edges_incident": {
+          "IMPL": 1,
+          "hasPart": 1
+        }
+      },
+      "wp06_quarry_rollout": {
+        "session_id": "wp06_quarry_rollout",
+        "objects": {
+          "total": 9,
+          "the_prefixed": 0,
+          "the_share": 0.0,
+          "with_derivation_link": 0
+        },
+        "derivation_edges": {
+          "extractedFrom": {
+            "total": 17,
+            "anchored": 17
+          },
+          "references": {
+            "total": 5,
+            "anchored": 5,
+            "containment_excluded": 0,
+            "identity_excluded": 0
+          }
+        },
+        "object_edges": {
+          "related": 3
+        },
+        "object_edges_missing": [],
+        "object_edges_basis": "write-leg-record-verified",
+        "object_edges_incident": {
+          "related": 2
+        }
+      },
+      "wp07_bluepeak_followup": {
+        "session_id": "wp07_bluepeak_followup",
+        "objects": {
+          "total": 7,
+          "the_prefixed": 0,
+          "the_share": 0.0,
+          "with_derivation_link": 0
+        },
+        "derivation_edges": {
+          "extractedFrom": {
+            "total": 13,
+            "anchored": 13
+          },
+          "references": {
+            "total": 7,
+            "anchored": 7,
+            "containment_excluded": 0,
+            "identity_excluded": 0
+          }
+        },
+        "object_edges": {
+          "related": 1,
+          "access": 1
+        },
+        "object_edges_missing": [],
+        "object_edges_basis": "write-leg-record-verified",
+        "object_edges_incident": {
+          "related": 1
+        }
+      }
+    },
+    "aggregate": {
+      "sessions": 7,
+      "sessions_with_objects": 7,
+      "sessions_errored": [],
+      "objects": {
+        "total": 69,
+        "the_prefixed": 0,
+        "the_share": 0.0,
+        "with_derivation_link": 0
+      },
+      "derivation_edges": {
+        "extractedFrom": {
+          "total": 119,
+          "anchored": 119
+        },
+        "references": {
+          "total": 58,
+          "anchored": 58,
+          "containment_excluded": 0,
+          "identity_excluded": 0
+        }
+      },
+      "object_edges": {
+        "IMPL": 7,
+        "ownedBy": 6,
+        "related": 6,
+        "hasPart": 5,
+        "access": 6,
+        "managedBy": 2,
+        "authoredBy": 2
+      },
+      "object_edges_total": 34,
+      "object_edges_basis": {
+        "write-leg-record-verified": 7
+      },
+      "object_edges_missing": [],
+      "object_edges_unattributed": [],
+      "object_edges_sessions": [
+        "wp01_quarry_debug",
+        "wp02_lumen_refactor",
+        "wp03_ember_design",
+        "wp04_aurora_perf",
+        "wp05_retro_writeup",
+        "wp06_quarry_rollout",
+        "wp07_bluepeak_followup"
+      ],
+      "object_edges_incident": {
+        "related": 5,
+        "IMPL": 7,
+        "hasPart": 5,
+        "access": 4
+      },
+      "object_edges_incident_total": 21
+    }
+  },
+  "extractor": {
+    "module": "tortoise.extractor_v2",
+    "qualname": "extract_session_v2",
+    "source_file": "/home/cmux/.t3/worktrees/tortoise/feat-11237-relations-e4-b53ffdab09973a79/tortoise/extractor_v2.py",
+    "real": true
+  },
+  "arm": {
+    "env": {
+      "TORTOISE_VET": null,
+      "TORTOISE_VALUE_GATE": null,
+      "TORTOISE_S2_DECISION_SEAM": null,
+      "TORTOISE_STATE_VALUE_VERBATIM": null
+    },
+    "readable": true,
+    "vet_toggle": false,
+    "s2_seam": false,
+    "value_gate": true,
+    "vet_enabled": true
+  },
+  "relation_write": {
+    "sessions": [
+      "wp01_quarry_debug",
+      "wp02_lumen_refactor",
+      "wp03_ember_design",
+      "wp04_aurora_perf",
+      "wp05_retro_writeup",
+      "wp06_quarry_rollout",
+      "wp07_bluepeak_followup"
+    ],
+    "written": 34,
+    "dropped": 17,
+    "fold_accounting": "recorded",
+    "folded": 0,
+    "write_paths": {
+      "direct": 7,
+      "structural": 27
+    },
+    "edges": [
+      {
+        "src_id": "1a2afaac598-b0dd3aaf377a",
+        "dst_id": "1a2afaac58d-abdb6cea5275",
+        "predicate": "IMPL",
+        "write_path": "direct",
+        "stated_predicate": "addresses",
+        "declared_by": null,
+        "mechanism": "IMPL",
+        "label": "addresses",
+        "direction": "->",
+        "orientation": null,
+        "folded": [],
+        "qualifier": null,
+        "session_id": "wp01_quarry_debug"
+      },
+      {
+        "src_id": "1a2afaac598-b0dd3aaf377a",
+        "dst_id": "1a2afaac56f-a0ec75e82384",
+        "predicate": "IMPL",
+        "write_path": "direct",
+        "stated_predicate": "addresses",
+        "declared_by": null,
+        "mechanism": "IMPL",
+        "label": "addresses",
+        "direction": "->",
+        "orientation": null,
+        "folded": [],
+        "qualifier": null,
+        "session_id": "wp01_quarry_debug"
+      },
+      {
+        "src_id": "1a2afaac5a2-72431cbff67b",
+        "dst_id": "1a2afaac598-b0dd3aaf377a",
+        "predicate": "IMPL",
+        "write_path": "direct",
+        "stated_predicate": "supports",
+        "declared_by": null,
+        "mechanism": "IMPL",
+        "label": "supports",
+        "direction": "->",
+        "orientation": null,
+        "folded": [],
+        "qualifier": null,
+        "session_id": "wp01_quarry_debug"
+      },
+      {
+        "src_id": "1a2afaac5cb-374204b4f20b",
+        "dst_id": "1a2afaac5d4-7b9a9310ce7f",
+        "predicate": "ownedBy",
+        "write_path": "structural",
+        "stated_predicate": "ownedBy",
+        "declared_by": null,
+        "mechanism": null,
+        "label": null,
+        "direction": null,
+        "orientation": null,
+        "folded": [],
+        "qualifier": null,
+        "session_id": "wp01_quarry_debug"
+      },
+      {
+        "src_id": "1a2afaac5b8-384a3a5a4de3",
+        "dst_id": "1a2afaac560-826b6c20cfa3",
+        "predicate": "IMPL",
+        "write_path": "direct",
+        "stated_predicate": "addresses",
+        "declared_by": null,
+        "mechanism": "IMPL",
+        "label": "addresses",
+        "direction": "->",
+        "orientation": null,
+        "folded": [],
+        "qualifier": null,
+        "session_id": "wp01_quarry_debug"
+      },
+      {
+        "src_id": "1a2afaac57a-e72d87d5b8fe",
+        "dst_id": "1a2afaac56f-a0ec75e82384",
+        "predicate": "related",
+        "write_path": "structural",
+        "stated_predicate": "related",
+        "declared_by": null,
+        "mechanism": null,
+        "label": null,
+        "direction": null,
+        "orientation": null,
+        "folded": [],
+        "qualifier": null,
+        "session_id": "wp01_quarry_debug"
+      },
+      {
+        "src_id": "1a2afaac56f-a0ec75e82384",
+        "dst_id": "1a2afaac57a-e72d87d5b8fe",
+        "predicate": "hasPart",
+        "write_path": "structural",
+        "stated_predicate": "hasPart",
+        "declared_by": null,
+        "mechanism": null,
+        "label": null,
+        "direction": null,
+        "orientation": null,
+        "folded": [],
+        "qualifier": null,
+        "session_id": "wp01_quarry_debug"
+      },
+      {
+        "src_id": "1a2afaac56f-a0ec75e82384",
+        "dst_id": "1a2afaac5cb-374204b4f20b",
+        "predicate": "hasPart",
+        "write_path": "structural",
+        "stated_predicate": "hasPart",
+        "declared_by": null,
+        "mechanism": null,
+        "label": null,
+        "direction": null,
+        "orientation": null,
+        "folded": [],
+        "qualifier": null,
+        "session_id": "wp01_quarry_debug"
+      },
+      {
+        "src_id": "1a2afab3747-9b8ec5057daa",
+        "dst_id": "1a2afab3751-e4e50344c4ea",
+        "predicate": "ownedBy",
+        "write_path": "structural",
+        "stated_predicate": "ownedBy",
+        "declared_by": null,
+        "mechanism": null,
+        "label": null,
+        "direction": null,
+        "orientation": null,
+        "folded": [],
+        "qualifier": null,
+        "session_id": "wp02_lumen_refactor"
+      },
+      {
+        "src_id": "1a2afab3767-e3a712887ae9",
+        "dst_id": "1a2afab3747-9b8ec5057daa",
+        "predicate": "hasPart",
+        "write_path": "structural",
+        "stated_predicate": "hasPart",
+        "declared_by": null,
+        "mechanism": null,
+        "label": null,
+        "direction": null,
+        "orientation": null,
+        "folded": [],
+        "qualifier": null,
+        "session_id": "wp02_lumen_refactor"
+      },
+      {
+        "src_id": "1a2afabb908-ba76ef24636d",
+        "dst_id": "1a2afabb8f7-d982e4046b9b",
+        "predicate": "access",
+        "write_path": "structural",
+        "stated_predicate": "access",
+        "declared_by": null,
+        "mechanism": null,
+        "label": null,
+        "direction": null,
+        "orientation": null,
+        "folded": [],
+        "qualifier": "read-write",
+        "session_id": "wp03_ember_design"
+      },
+      {
+        "src_id": "1a2afabb941-4b1e2ee9e821",
+        "dst_id": "1a2afabb936-3399bbfa0cbe",
+        "predicate": "access",
+        "write_path": "structural",
+        "stated_predicate": "access",
+        "declared_by": null,
+        "mechanism": null,
+        "label": null,
+        "direction": null,
+        "orientation": null,
+        "folded": [],
+        "qualifier": "read",
+        "session_id": "wp03_ember_design"
+      },
+      {
+        "src_id": "1a2afabb973-3fd599932b1c",
+        "dst_id": "1a2afabb936-3399bbfa0cbe",
+        "predicate": "access",
+        "write_path": "structural",
+        "stated_predicate": "access",
+        "declared_by": null,
+        "mechanism": null,
+        "label": null,
+        "direction": null,
+        "orientation": null,
+        "folded": [],
+        "qualifier": "read",
+        "session_id": "wp03_ember_design"
+      },
+      {
+        "src_id": "1a2afabb990-c6a80296a042",
+        "dst_id": "1a2afabb986-1b12104236cb",
+        "predicate": "related",
+        "write_path": "structural",
+        "stated_predicate": "related",
+        "declared_by": null,
+        "mechanism": null,
+        "label": null,
+        "direction": null,
+        "orientation": null,
+        "folded": [],
+        "qualifier": null,
+        "session_id": "wp03_ember_design"
+      },
+      {
+        "src_id": "1a2afac2c05-5bd229ed39e0",
+        "dst_id": "1a2afac2c13-4c4220ebf598",
+        "predicate": "access",
+        "write_path": "structural",
+        "stated_predicate": "access",
+        "declared_by": null,
+        "mechanism": null,
+        "label": null,
+        "direction": null,
+        "orientation": null,
+        "folded": [],
+        "qualifier": "read",
+        "session_id": "wp04_aurora_perf"
+      },
+      {
+        "src_id": "1a2afac2c46-0338239a09cf",
+        "dst_id": "1a2afac2c39-9a29a3c94446",
+        "predicate": "ownedBy",
+        "write_path": "structural",
+        "stated_predicate": "ownedBy",
+        "declared_by": null,
+        "mechanism": null,
+        "label": null,
+        "direction": null,
+        "orientation": null,
+        "folded": [],
+        "qualifier": null,
+        "session_id": "wp04_aurora_perf"
+      },
+      {
+        "src_id": "1a2afac2c2d-7ae4d88d24d9",
+        "dst_id": "1a2afac2c39-9a29a3c94446",
+        "predicate": "managedBy",
+        "write_path": "structural",
+        "stated_predicate": "managedBy",
+        "declared_by": null,
+        "mechanism": null,
+        "label": null,
+        "direction": null,
+        "orientation": null,
+        "folded": [],
+        "qualifier": null,
+        "session_id": "wp04_aurora_perf"
+      },
+      {
+        "src_id": "1a2afac2ca6-21a500a00277",
+        "dst_id": "1a2afac2bf0-b02af39a66da",
+        "predicate": "IMPL",
+        "write_path": "direct",
+        "stated_predicate": "causes",
+        "declared_by": null,
+        "mechanism": "IMPL",
+        "label": "causes",
+        "direction": "->",
+        "orientation": null,
+        "folded": [],
+        "qualifier": null,
+        "session_id": "wp04_aurora_perf"
+      },
+      {
+        "src_id": "1a2afac2c83-612b3008ffc9",
+        "dst_id": "1a2afac2c13-4c4220ebf598",
+        "predicate": "access",
+        "write_path": "structural",
+        "stated_predicate": "access",
+        "declared_by": null,
+        "mechanism": null,
+        "label": null,
+        "direction": null,
+        "orientation": null,
+        "folded": [],
+        "qualifier": "read",
+        "session_id": "wp04_aurora_perf"
+      },
+      {
+        "src_id": "1a2afac2c8e-0340940b3d4f",
+        "dst_id": "1a2afac2c83-612b3008ffc9",
+        "predicate": "IMPL",
+        "write_path": "direct",
+        "stated_predicate": "addresses",
+        "declared_by": null,
+        "mechanism": "IMPL",
+        "label": "addresses",
+        "direction": "->",
+        "orientation": null,
+        "folded": [],
+        "qualifier": null,
+        "session_id": "wp04_aurora_perf"
+      },
+      {
+        "src_id": "1a2afac2bf0-b02af39a66da",
+        "dst_id": "1a2afac2c05-5bd229ed39e0",
+        "predicate": "hasPart",
+        "write_path": "structural",
+        "stated_predicate": "hasPart",
+        "declared_by": "product-strategy",
+        "mechanism": null,
+        "label": null,
+        "direction": null,
+        "orientation": null,
+        "folded": [],
+        "qualifier": null,
+        "session_id": "wp04_aurora_perf"
+      },
+      {
+        "src_id": "1a2afac96f2-639fe4191583",
+        "dst_id": "1a2afac96e4-82895293835a",
+        "predicate": "IMPL",
+        "write_path": "direct",
+        "stated_predicate": "supports",
+        "declared_by": null,
+        "mechanism": "IMPL",
+        "label": "supports",
+        "direction": "->",
+        "orientation": null,
+        "folded": [],
+        "qualifier": null,
+        "session_id": "wp05_retro_writeup"
+      },
+      {
+        "src_id": "1a2afac9716-1e9ce8481e0a",
+        "dst_id": "1a2afac9778-68a1c74c96f9",
+        "predicate": "ownedBy",
+        "write_path": "structural",
+        "stated_predicate": "ownedBy",
+        "declared_by": null,
+        "mechanism": null,
+        "label": null,
+        "direction": null,
+        "orientation": null,
+        "folded": [],
+        "qualifier": null,
+        "session_id": "wp05_retro_writeup"
+      },
+      {
+        "src_id": "1a2afac9723-be9f96689f49",
+        "dst_id": "1a2afac9783-e3e9ec07657d",
+        "predicate": "ownedBy",
+        "write_path": "structural",
+        "stated_predicate": "ownedBy",
+        "declared_by": null,
+        "mechanism": null,
+        "label": null,
+        "direction": null,
+        "orientation": null,
+        "folded": [],
+        "qualifier": null,
+        "session_id": "wp05_retro_writeup"
+      },
+      {
+        "src_id": "1a2afac972f-0bebcf112760",
+        "dst_id": "1a2afac97a1-d6d2a4605b47",
+        "predicate": "ownedBy",
+        "write_path": "structural",
+        "stated_predicate": "ownedBy",
+        "declared_by": null,
+        "mechanism": null,
+        "label": null,
+        "direction": null,
+        "orientation": null,
+        "folded": [],
+        "qualifier": null,
+        "session_id": "wp05_retro_writeup"
+      },
+      {
+        "src_id": "1a2afac972f-0bebcf112760",
+        "dst_id": "1a2afab3751-e4e50344c4ea",
+        "predicate": "managedBy",
+        "write_path": "structural",
+        "stated_predicate": "managedBy",
+        "declared_by": null,
+        "mechanism": null,
+        "label": null,
+        "direction": null,
+        "orientation": null,
+        "folded": [],
+        "qualifier": null,
+        "session_id": "wp05_retro_writeup"
+      },
+      {
+        "src_id": "1a2afac9753-52d781798d2d",
+        "dst_id": "1a2afac979a-eb34d79a6769",
+        "predicate": "authoredBy",
+        "write_path": "structural",
+        "stated_predicate": "authoredBy",
+        "declared_by": null,
+        "mechanism": null,
+        "label": null,
+        "direction": null,
+        "orientation": null,
+        "folded": [],
+        "qualifier": null,
+        "session_id": "wp05_retro_writeup"
+      },
+      {
+        "src_id": "1a2afac9753-52d781798d2d",
+        "dst_id": "1a2afabb92b-13b7599e34b0",
+        "predicate": "authoredBy",
+        "write_path": "structural",
+        "stated_predicate": "authoredBy",
+        "declared_by": null,
+        "mechanism": null,
+        "label": null,
+        "direction": null,
+        "orientation": null,
+        "folded": [],
+        "qualifier": null,
+        "session_id": "wp05_retro_writeup"
+      },
+      {
+        "src_id": "1a2afac972f-0bebcf112760",
+        "dst_id": "1a2afac9716-1e9ce8481e0a",
+        "predicate": "hasPart",
+        "write_path": "structural",
+        "stated_predicate": "hasPart",
+        "declared_by": null,
+        "mechanism": null,
+        "label": null,
+        "direction": null,
+        "orientation": null,
+        "folded": [],
+        "qualifier": null,
+        "session_id": "wp05_retro_writeup"
+      },
+      {
+        "src_id": "1a2afac9778-68a1c74c96f9",
+        "dst_id": "1a2afacfb1f-0b40d815f721",
+        "predicate": "related",
+        "write_path": "structural",
+        "stated_predicate": "related",
+        "declared_by": null,
+        "mechanism": null,
+        "label": null,
+        "direction": null,
+        "orientation": null,
+        "folded": [],
+        "qualifier": null,
+        "session_id": "wp06_quarry_rollout"
+      },
+      {
+        "src_id": "1a2afacfaa5-31811ca94a7a",
+        "dst_id": "1a2afacface-4528e0246230",
+        "predicate": "related",
+        "write_path": "structural",
+        "stated_predicate": "related",
+        "declared_by": null,
+        "mechanism": null,
+        "label": null,
+        "direction": null,
+        "orientation": null,
+        "folded": [],
+        "qualifier": null,
+        "session_id": "wp06_quarry_rollout"
+      },
+      {
+        "src_id": "1a2afacfaa5-31811ca94a7a",
+        "dst_id": "1a2afacfadb-22bca8c2badc",
+        "predicate": "related",
+        "write_path": "structural",
+        "stated_predicate": "related",
+        "declared_by": null,
+        "mechanism": null,
+        "label": null,
+        "direction": null,
+        "orientation": null,
+        "folded": [],
+        "qualifier": null,
+        "session_id": "wp06_quarry_rollout"
+      },
+      {
+        "src_id": "1a2afad762a-d423940e3288",
+        "dst_id": "1a2afacface-4528e0246230",
+        "predicate": "related",
+        "write_path": "structural",
+        "stated_predicate": "related",
+        "declared_by": null,
+        "mechanism": null,
+        "label": null,
+        "direction": null,
+        "orientation": null,
+        "folded": [],
+        "qualifier": null,
+        "session_id": "wp07_bluepeak_followup"
+      },
+      {
+        "src_id": "1a2afab3751-e4e50344c4ea",
+        "dst_id": "1a2afad7682-f08776683b18",
+        "predicate": "access",
+        "write_path": "structural",
+        "stated_predicate": "access",
+        "declared_by": null,
+        "mechanism": null,
+        "label": null,
+        "direction": null,
+        "orientation": null,
+        "folded": [],
+        "qualifier": "read",
+        "session_id": "wp07_bluepeak_followup"
+      }
+    ],
+    "drops": [
+      {
+        "src": "duplicate-processing race",
+        "dst": "Halcyon event-archive re-ingest",
+        "predicate": "causes",
+        "reason": "the writer refused 'IMPL' (KindPairViolationError: create_direct_edge(IMPL): Refused `causes` for `dev:bug -> core:WorkItem`: declared pairs are [dev:bug -> dev:incident], actual kinds are `dev:bug -> core:WorkItem`. no pack relation is declared specifically for `dev:bug -> core:WorkItem`; (pack override: set `extraction.enforcement.relations.causes: warn` to downgrade)) \u2014 the relation stays uncommitted",
+        "session_id": "wp01_quarry_debug"
+      },
+      {
+        "src": "batch runner retry loop",
+        "dst": "duplicate-processing race",
+        "predicate": "causes",
+        "reason": "the writer refused 'IMPL' (KindPairViolationError: create_direct_edge(IMPL): Refused `causes` for `dev:code -> dev:bug`: declared pairs are [dev:bug -> dev:incident], actual kinds are `dev:code -> dev:bug`. no pack relation is declared specifically for `dev:code -> dev:bug`; (pack override: set `extraction.enforcement.relations.causes: warn` to downgrade)) \u2014 the relation stays uncommitted",
+        "session_id": "wp01_quarry_debug"
+      },
+      {
+        "src": "non-owner sixty-second backoff",
+        "dst": "single-owner batch lease",
+        "predicate": "dependsOn",
+        "reason": "the writer refused 'coherence' (KindPairViolationError: create_operator(coherence): Refused `dependsOn` for `core:rule -> core:rule`: declared pairs are [core:goal -> core:budget, core:Project -> core:budget, core:goal -> core:goal, dev:api -> dev:database, product-strategy:component -> dev:infrastructure, dev:software -> dev:infrastructure, dev:software -> dev:database, product-strategy:component -> product-strategy:component], actual kinds are `core:rule -> core:rule`. or use a declared predicate for `core:rule -> core:rule`: addresses; (pack override: set `extraction.enforcement.relations.dependsOn: warn` to downgrade)) \u2014 the relation stays uncommitted",
+        "session_id": "wp01_quarry_debug"
+      },
+      {
+        "src": "October 15 freeze",
+        "dst": "single-owner batch lease",
+        "predicate": "addresses",
+        "reason": "the writer refused 'IMPL' (KindPairViolationError: create_direct_edge(IMPL): Refused `addresses` for `core:target -> core:rule` (reversed orientation): declared pairs are [core:goal -> core:goal, core:strategy -> core:goal, core:plan -> core:goal, core:plan -> core:strategy, core:outcome -> core:goal, core:Project -> core:goal, core:rule -> Object, core:standard -> Object, ... (+37 more)], actual kinds are `core:target -> core:rule`. Swap the endpoints to `core:rule --addresses--> core:target` (or pass `direction=\"<-\"`); (pack override: set `extraction.enforcement.relations.addresses: warn` to downgrade)) \u2014 the relation stays uncommitted",
+        "session_id": "wp01_quarry_debug"
+      },
+      {
+        "src": "per-graph API key",
+        "dst": "lumen auth per-graph API key migration",
+        "predicate": "produces",
+        "reason": "the writer refused 'produces' (KindPairViolationError: create_edge: Refused `produces` for `core:standard -> core:Project`: declared pairs are [core:goal -> core:outcome, dev:issue -> dev:code, dev:pullRequest -> dev:code, product-strategy:product -> finance:revenueStream, gtm:deal -> finance:revenueStream], actual kinds are `core:standard -> core:Project`. or use a declared predicate for `core:standard -> core:Project`: addresses; (pack override: set `extraction.enforcement.relations.produces: warn` to downgrade)) \u2014 the relation stays uncommitted",
+        "session_id": "wp02_lumen_refactor"
+      },
+      {
+        "src": "per-graph key table",
+        "dst": "admin settings screen",
+        "predicate": "addresses",
+        "reason": "the writer refused 'IMPL' (KindPairViolationError: create_direct_edge(IMPL): Refused `addresses` for `product-strategy:feature -> product-strategy:component`: declared pairs are [core:goal -> core:goal, core:strategy -> core:goal, core:plan -> core:goal, core:plan -> core:strategy, core:outcome -> core:goal, core:Project -> core:goal, core:rule -> Object, core:standard -> Object, ... (+37 more)], actual kinds are `product-strategy:feature -> product-strategy:component`. no pack relation is declared specifically for `product-strategy:feature -> product-strategy:component`; (pack override: set `extraction.enforcement.relations.addresses: warn` to downgrade)) \u2014 the relation stays uncommitted",
+        "session_id": "wp02_lumen_refactor"
+      },
+      {
+        "src": "cross-team token incident",
+        "dst": "lumen auth per-graph API key migration",
+        "predicate": "causes",
+        "reason": "the writer refused 'IMPL' (KindPairViolationError: create_direct_edge(IMPL): Refused `causes` for `core:Problem -> core:Project`: declared pairs are [dev:bug -> dev:incident], actual kinds are `core:Problem -> core:Project`. no pack relation is declared specifically for `core:Problem -> core:Project`; (pack override: set `extraction.enforcement.relations.causes: warn` to downgrade)) \u2014 the relation stays uncommitted",
+        "session_id": "wp02_lumen_refactor"
+      },
+      {
+        "src": "weekly ownership report",
+        "dst": "default rotation fallback",
+        "predicate": "produces",
+        "reason": "the writer refused 'produces' (KindPairViolationError: create_edge: Refused `produces` for `core:workflow -> core:rule`: declared pairs are [core:goal -> core:outcome, dev:issue -> dev:code, dev:pullRequest -> dev:code, product-strategy:product -> finance:revenueStream, gtm:deal -> finance:revenueStream], actual kinds are `core:workflow -> core:rule`. no pack relation is declared specifically for `core:workflow -> core:rule`; (pack override: set `extraction.enforcement.relations.produces: warn` to downgrade)) \u2014 the relation stays uncommitted",
+        "session_id": "wp03_ember_design"
+      },
+      {
+        "src": "morning digest",
+        "dst": "maintenance auto-suppress",
+        "predicate": "produces",
+        "reason": "the writer refused 'produces' (KindPairViolationError: create_edge: Refused `produces` for `core:workflow -> core:rule`: declared pairs are [core:goal -> core:outcome, dev:issue -> dev:code, dev:pullRequest -> dev:code, product-strategy:product -> finance:revenueStream, gtm:deal -> finance:revenueStream], actual kinds are `core:workflow -> core:rule`. no pack relation is declared specifically for `core:workflow -> core:rule`; (pack override: set `extraction.enforcement.relations.produces: warn` to downgrade)) \u2014 the relation stays uncommitted",
+        "session_id": "wp03_ember_design"
+      },
+      {
+        "src": "ownership-table migration",
+        "dst": "ownership-based alert routing",
+        "predicate": "realises",
+        "reason": "the writer refused 'realises' (KindPairViolationError: create_edge: Refused `realises` for `core:plan -> core:workflow`: declared pairs are [dev:code -> dev:software, dev:code -> product-strategy:component, product-strategy:feature -> product-strategy:capability, product-strategy:component -> product-strategy:capability, product-strategy:product -> product-strategy:valueProposition, product-strategy:feature -> product-strategy:requirement], actual kinds are `core:plan -> core:workflow`. no pack relation is declared specifically for `core:plan -> core:workflow`; (pack override: set `extraction.enforcement.relations.realises: warn` to downgrade)) \u2014 the relation stays uncommitted",
+        "session_id": "wp03_ember_design"
+      },
+      {
+        "src": "flag-gated rollout",
+        "dst": "dashboard perf review",
+        "predicate": "dependsOn",
+        "reason": "the writer refused 'coherence' (KindPairViolationError: create_operator(coherence): Refused `dependsOn` for `core:plan -> core:workflow`: declared pairs are [core:goal -> core:budget, core:Project -> core:budget, core:goal -> core:goal, dev:api -> dev:database, product-strategy:component -> dev:infrastructure, dev:software -> dev:infrastructure, dev:software -> dev:database, product-strategy:component -> product-strategy:component], actual kinds are `core:plan -> core:workflow`. no pack relation is declared specifically for `core:plan -> core:workflow`; (pack override: set `extraction.enforcement.relations.dependsOn: warn` to downgrade)) \u2014 the relation stays uncommitted",
+        "session_id": "wp04_aurora_perf"
+      },
+      {
+        "src": "Bluepeak service credit",
+        "dst": "Bluepeak",
+        "predicate": "transacts",
+        "reason": "`transacts` binds no declared write path (relation_write_paths() -> ()) \u2014 it is neither in the structural writer's predicate set nor bound to a mechanism, so nothing is written and nothing is inferred in its place",
+        "session_id": "wp05_retro_writeup"
+      },
+      {
+        "src": "company-wide retro publication",
+        "dst": "incident writeups opt-out by default",
+        "predicate": "dependsOn",
+        "reason": "the writer refused 'coherence' (KindPairViolationError: create_operator(coherence): Refused `dependsOn` for `core:workflow -> core:rule`: declared pairs are [core:goal -> core:budget, core:Project -> core:budget, core:goal -> core:goal, dev:api -> dev:database, product-strategy:component -> dev:infrastructure, dev:software -> dev:infrastructure, dev:software -> dev:database, product-strategy:component -> product-strategy:component], actual kinds are `core:workflow -> core:rule`. no pack relation is declared specifically for `core:workflow -> core:rule`; (pack override: set `extraction.enforcement.relations.dependsOn: warn` to downgrade)) \u2014 the relation stays uncommitted",
+        "session_id": "wp05_retro_writeup"
+      },
+      {
+        "src": "all-at-once rollout",
+        "dst": "global kill flag",
+        "predicate": "dependsOn",
+        "reason": "the writer refused 'coherence' (KindPairViolationError: create_operator(coherence): Refused `dependsOn` for `core:plan -> core:tool`: declared pairs are [core:goal -> core:budget, core:Project -> core:budget, core:goal -> core:goal, dev:api -> dev:database, product-strategy:component -> dev:infrastructure, dev:software -> dev:infrastructure, dev:software -> dev:database, product-strategy:component -> product-strategy:component], actual kinds are `core:plan -> core:tool`. no pack relation is declared specifically for `core:plan -> core:tool`; (pack override: set `extraction.enforcement.relations.dependsOn: warn` to downgrade)) \u2014 the relation stays uncommitted",
+        "session_id": "wp06_quarry_rollout"
+      },
+      {
+        "src": "skew-tolerant lease grace period",
+        "dst": "clock skew between regions",
+        "predicate": "addresses",
+        "reason": "the writer refused 'IMPL' (KindPairViolationError: create_direct_edge(IMPL): Refused `addresses` for `core:workflow -> core:risk`: declared pairs are [core:goal -> core:goal, core:strategy -> core:goal, core:plan -> core:goal, core:plan -> core:strategy, core:outcome -> core:goal, core:Project -> core:goal, core:rule -> Object, core:standard -> Object, ... (+37 more)], actual kinds are `core:workflow -> core:risk`. no pack relation is declared specifically for `core:workflow -> core:risk`; (pack override: set `extraction.enforcement.relations.addresses: warn` to downgrade)) \u2014 the relation stays uncommitted",
+        "session_id": "wp07_bluepeak_followup"
+      },
+      {
+        "src": "grace-expiry log",
+        "dst": "skew-tolerant lease grace period",
+        "predicate": "produces",
+        "reason": "the writer refused 'produces' (KindPairViolationError: create_edge: Refused `produces` for `core:indicator -> core:workflow`: declared pairs are [core:goal -> core:outcome, dev:issue -> dev:code, dev:pullRequest -> dev:code, product-strategy:product -> finance:revenueStream, gtm:deal -> finance:revenueStream], actual kinds are `core:indicator -> core:workflow`. no pack relation is declared specifically for `core:indicator -> core:workflow`; (pack override: set `extraction.enforcement.relations.produces: warn` to downgrade)) \u2014 the relation stays uncommitted",
+        "session_id": "wp07_bluepeak_followup"
+      },
+      {
+        "src": "all-at-once rollout",
+        "dst": "global flag",
+        "predicate": "dependsOn",
+        "reason": "the writer refused 'coherence' (KindPairViolationError: create_operator(coherence): Refused `dependsOn` for `core:strategy -> core:tool`: declared pairs are [core:goal -> core:budget, core:Project -> core:budget, core:goal -> core:goal, dev:api -> dev:database, product-strategy:component -> dev:infrastructure, dev:software -> dev:infrastructure, dev:software -> dev:database, product-strategy:component -> product-strategy:component], actual kinds are `core:strategy -> core:tool`. no pack relation is declared specifically for `core:strategy -> core:tool`; (pack override: set `extraction.enforcement.relations.dependsOn: warn` to downgrade)) \u2014 the relation stays uncommitted",
+        "session_id": "wp07_bluepeak_followup"
+      }
+    ],
+    "collapsed": []
+  }
+}
