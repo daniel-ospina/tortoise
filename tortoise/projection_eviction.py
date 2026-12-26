@@ -527,8 +527,48 @@ class ScoredKey:
             "altitude_booster": self.altitude_booster,
             "classified": self.classified,
             "last_read_at": self.last_read_at,
+            "first_written_at": self.first_written_at,
             "read_count": self.read_count,
         }
+
+
+#: #17485 — the ADMISSION (probation) window for a just-created node, in seconds.
+#: ⛔ It is NOT part of the score: ``#13989``'s owner criterion is *"recency of
+#: usage (searched), not recency of creation"*, so ``heat`` stays a function of
+#: the last SERVE and nothing here changes the order. It is the bounded
+#: probation a fresh node gets before it competes on frequency — W-TinyLFU's
+#: ~1 % admission window, S3-FIFO's small queue, SLRU's probation segment — and
+#: it expires: after this many seconds the node is scored purely on usage, like
+#: every other key. `0` disables the window.
+WRITE_GRACE_ENV = "TORTOISE_PROJECTION_WRITE_GRACE_S"
+DEFAULT_WRITE_GRACE_S = 1800.0
+
+
+def write_grace_seconds() -> float:
+    """The configured admission-window length, in seconds (0 disables it)."""
+    return _env_seconds(WRITE_GRACE_ENV, DEFAULT_WRITE_GRACE_S)
+
+
+def in_write_grace(created_at: Any, now: datetime | None = None, *,
+                   grace_s: float = 0.0) -> bool:
+    """Is *created_at* inside the bounded admission window?
+
+    A missing or unparseable stamp is NOT in grace (fail-safe to the pre-#17485
+    behaviour). A stamp in the future is clock skew and reads as just-created,
+    which only ever holds the node for at most *grace_s* from that stamp.
+    """
+    if grace_s is None or grace_s <= 0:
+        return False
+    when = _parse_stamp(created_at)
+    if when is None:
+        return False
+    reference = now or datetime.now(UTC)
+    if reference.tzinfo is None:
+        reference = reference.replace(tzinfo=UTC)
+    age_s = (reference - when).total_seconds()
+    if age_s < 0:
+        return True
+    return age_s < grace_s
 
 
 def rank(folded: LedgerFold, *, now: datetime | None = None,
@@ -602,13 +642,21 @@ Protected = Callable[[ScoredKey], bool]
 def select(ranked: Sequence[ScoredKey], *, batch: int,
            protected: Protected | None = None,
            attempted: Iterable[tuple[str, str]] = (),
-           hot_floor: float = 0.0) -> list[ScoredKey]:
+           hot_floor: float = 0.0,
+           write_grace_s: float = 0.0,
+           now: datetime | None = None) -> list[ScoredKey]:
     """The next ``batch`` candidates from a ranked list — cold-first.
 
     ⛔ ``hot_floor`` IS THE "NEVER EVICT WHAT THE WORKING SET NEEDS" GATE, and it
     is the reason this function is not a slice. A key whose heat is GREATER than
     the floor is still being searched, so it is not a candidate however the
     ranking came out; it stays resident and the loop takes the next one.
+
+    ⛔ ``write_grace_s`` IS THE ADMISSION WINDOW (#17485), not a ranking input: a
+    key created inside the last ``write_grace_s`` seconds is held for that long so
+    a node written in the active session is not evicted before anything has had a
+    chance to read it. It does not alter the order among eligible keys, and it
+    expires — see :func:`in_write_grace`.
 
     ⚠️ ``0.0`` — the default — means what it says and it is worth spelling out,
     because the natural reading is the opposite: every key that has EVER been
@@ -628,6 +676,10 @@ def select(ranked: Sequence[ScoredKey], *, batch: int,
             continue
         if item.heat > hot_floor:
             # Still in the working set. Not a candidate; not an error.
+            continue
+        if write_grace_s > 0 and in_write_grace(
+                item.first_written_at, now, grace_s=write_grace_s):
+            # Just created — inside the bounded admission window.
             continue
         if protected is not None and protected(item):
             continue
@@ -651,6 +703,8 @@ class MakeRoomReport:
     examined: int = 0
     considered: int = 0
     skipped_unclassified: int = 0
+    #: #17485 — ranked keys held by the bounded write-admission window.
+    grace_held: int = 0
     passes: int = 0
     compacted_fulltext_labels: list[str] = field(default_factory=list)
     reason: str | None = None
@@ -678,6 +732,7 @@ class MakeRoomReport:
             "removed": self.removed,
             "considered": self.considered,
             "skipped_unclassified": self.skipped_unclassified,
+            "grace_held": self.grace_held,
             "passes": self.passes,
             "compacted_fulltext_labels": list(self.compacted_fulltext_labels),
             "reason": self.reason,
@@ -1281,6 +1336,7 @@ def make_room(
     batch: int = DEFAULT_BATCH,
     max_passes: int = DEFAULT_PASSES,
     hot_floor: float = 0.0,
+    write_grace_s: float = 0.0,
     key_prop: str | None = None,
     time_budget_s: float | None = None,
     before_delete: Callable[[], None] | None = None,
@@ -1380,6 +1436,15 @@ def make_room(
     #: comment claimed the selector declined them, which it never did (review P2).
     report.skipped_unclassified = sum(
         1 for c in ranked_keys if not c.classified and c.heat > hot_floor)
+    # #17485: the admission window is applied by `select` (below) and counted
+    # here so a pass that found only just-created keys says so instead of
+    # blaming the pass bound.
+    grace_now = now or datetime.now(UTC)
+    report.grace_held = (
+        sum(1 for c in ranked_keys
+            if c.heat <= hot_floor
+            and in_write_grace(c.first_written_at, grace_now, grace_s=write_grace_s))
+        if write_grace_s > 0 else 0)
 
     attempted: set[tuple[str, str]] = set()
     prev_mb = report.before_mb
@@ -1405,12 +1470,18 @@ def make_room(
                     f"{pass_no - 1} pass(es); {report.removed} node(s) removed")
                 break
             chosen = select(ranked_keys, batch=batch, protected=protected,
-                            attempted=attempted, hot_floor=hot_floor)
+                            attempted=attempted, hot_floor=hot_floor,
+                            write_grace_s=write_grace_s, now=grace_now)
             if not chosen:
-                report.reason = (
-                    "no evictable candidates left: every remaining key is in the "
-                    "working set, already attempted, or pinned"
-                )
+                if report.grace_held:
+                    report.reason = (
+                        f"no evictable candidates outside the "
+                        f"{write_grace_s:g}s write-admission window "
+                        f"({report.grace_held} just-created key(s) held)")
+                else:
+                    report.reason = (
+                        "no evictable candidates left: every remaining key is in the "
+                        "working set, already attempted, or pinned")
                 break
             report.passes = pass_no
             # Each statement binds a single property, n.{key_prop} = r.key.
@@ -1612,6 +1683,25 @@ def make_room(
         report.reason = f"partial residency could not be verified ({exc})"
         report.errors.append(report.reason)
         _logger.warning("projection eviction: %s", report.reason)
+    except TimeoutError:
+        # ⛔ #17485 — A SPENT DEADLINE IS A REPORT, NOT AN UNHANDLED RAISE. The
+        # executor raises `TimeoutError` when `deletion_deadline` passes
+        # (`cache_evictor.evict_selected`, and the prefetch check above). Letting
+        # it escape discarded the whole report — including the deletions ALREADY
+        # issued in this pass — and skipped `request_refresh()`, so the gate kept
+        # its over-stop reading and denied the write anyway.
+        report.reason = (
+            f"wall-time budget exhausted mid-pass ({report.removed} node(s) "
+            "removed before the deadline)")
+        report.errors.append(report.reason)
+        if not dry_run:
+            if request_refresh is not None and (report.removed or unverified_delete):
+                request_refresh()
+            try:
+                current = measure()
+                after_ok = bool(getattr(current, "ok", False))
+            except Exception:
+                after_ok = False
 
     #: ⛔ A FAILED RE-READ YIELDS NO FIGURE (see ``after_ok``): a broken instrument
     #: must not be able to report "freed N MB" and have a door act on it.
@@ -1820,17 +1910,18 @@ def _scan_label(
     *,
     deadline: float | None = None,
     chunk_size: int = SCAN_PAGE_CHUNK,
-) -> tuple[list[tuple[str, tuple[Any, ...]]], int, bool]:
-    """A BOUNDED read of resident keys + kind candidates for ONE graph label.
+) -> tuple[list[tuple[str, tuple[Any, ...], str | None]], int, bool]:
+    """A BOUNDED read of resident keys + kind candidates + creation stamp for ONE label.
 
     ⛔ ``label`` is the graph's REAL label; ``key_prop_for`` resolves the label's
     own identity property, because reading one property and deleting on another
     is the two halves of the identity disagreeing. The kind candidates feed the
     altitude multiplier (`#16668`) — read from the node's own properties, never
-    persisted as an altitude column. ALL candidates travel in one pair list so
-    a null never truncates the page, and the caller resolves them in order with
-    the label's SKOS scheme (`genreConceptId`, `documentKind`, `kindConceptId`,
-    label-specific raw kind).
+    persisted as an altitude column. The creation stamp (`createdAt`, the write
+    door's own UTC create stamp) feeds the bounded admission window (#17485).
+    ALL candidates travel in one pair list so a null never truncates the page,
+    and the caller resolves them in order with the label's SKOS scheme
+    (`genreConceptId`, `documentKind`, `kindConceptId`, label-specific raw kind).
 
     A fake/older reply carrying only the key column is accepted: kinds default
     to ``()`` (altitude booster 1.0), so existing callers stay valid.
@@ -1864,7 +1955,7 @@ def _scan_label(
         cleaned = raw.strip()
         return cleaned or None
 
-    entries: list[tuple[str, tuple[Any, ...]]] = []
+    entries: list[tuple[str, tuple[Any, ...], str | None]] = []
     scanned = 0
     exhausted = False
     while scanned < target:
@@ -1883,7 +1974,12 @@ def _scan_label(
             f"WITH n SKIP $start LIMIT $limit "
             f"RETURN collect([n.{quoted_prop}, n.genreConceptId, n.documentKind, "
             f"n.kindConceptId, coalesce(n.objectKind, n.subjectKind, n.pointKind, "
-            f"n.eventKind, n.sourceKind)])",
+            f"n.eventKind, n.sourceKind), "
+            # #17485 — the node's own create stamp: Points/Objects/Subjects carry
+            # `createdAt`, a document Source carries `ingestedAt`, an Event (a
+            # decision) carries `startedAt`. Absent everywhere -> no stamp -> the
+            # bounded admission window does not hold it (fail-safe).
+            f"coalesce(n.createdAt, n.ingestedAt, n.startedAt)])",
             {"start": cursor, "limit": step},
         )
         rows = getattr(result, "result_set", None) or []
@@ -1901,10 +1997,12 @@ def _scan_label(
             else None
         )
         for index, item in enumerate(page):
+            created: str | None = None
             if isinstance(item, (list, tuple)):
                 value = item[0] if item else None
                 # Candidate list: genreConceptId, documentKind, kindConceptId, raw.
-                raw_kinds = tuple(item[1:]) if len(item) > 1 else ()
+                raw_kinds = tuple(item[1:5]) if len(item) > 1 else ()
+                created = _text(item[5]) if len(item) > 5 else None
             else:
                 value = item
                 legacy = (
@@ -1926,7 +2024,8 @@ def _scan_label(
             if not isinstance(value, str) or not value:
                 continue
             # Preserve positions (None included): the resolver maps index to scheme.
-            entries.append((value, tuple(_text(raw) for raw in raw_kinds)))
+            entries.append((
+                value, tuple(_text(raw) for raw in raw_kinds), created))
         scanned += len(page)
         if len(page) < step:
             # A short page is the tail of the label, so the cursor resets. An
@@ -2105,7 +2204,7 @@ def rank_from_usage_signal(
             family = _family(label)
             boost, classified = booster_for(family)
             scored_before = len(scored)
-            for key, raw_kind in page_entries:
+            for key, raw_kind, created_at in page_entries:
                 # Scoring a fetched page (heat + altitude resolution) is part of
                 # the bounded rank phase too: a slow host must not spend the
                 # eviction reserve here after the scan sub-deadline passed.
@@ -2143,6 +2242,10 @@ def rank_from_usage_signal(
                     # is the ranking contract's (a recency stamp), not a claim
                     # about which artifact produced it.
                     last_read_at=last,
+                    # #17485: the node's own create stamp (never the ledger,
+                    # which is a measurement and not a product input). Feeds the
+                    # bounded admission window only — never the score.
+                    first_written_at=created_at,
                     read_count=int(getattr(entry, "serve_count", 0) or 0),
                 ))
             if expired:
@@ -3233,6 +3336,10 @@ def _run_production_pass(
                     record_probe=probe.read, before_delete=probe.verify,
                     deletion_deadline=deadline, pinned=pins.gate(), request_refresh=request_refresh,
                     ranked=cold[offset:], tenant=org_id, hot_floor=PRODUCTION_HOT_FLOOR,
+                    # #17485: a node written in the active session is held for
+                    # the bounded admission window instead of leaving seconds
+                    # after it was created.
+                    write_grace_s=write_grace_seconds(),
                     max_passes=passes, time_budget_s=max(0.0, deadline - time.monotonic()),
                     dry_run=False)
             finally:

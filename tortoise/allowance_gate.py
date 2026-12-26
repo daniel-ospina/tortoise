@@ -2134,6 +2134,41 @@ def cache_fold_denial_scope(denial=_SCOPE_UNSET):
         _CACHE_FOLD_DENIED.set(None)
 
 
+#: #17485 — the denial PUBLISHED for this write but NOT yet consumed. Kept
+#: beside ``_CACHE_FOLD_DENIED`` (which `cache_fold_denial()` clears on read) so
+#: a write door can still NAME the verdict in its reply after the fold consumed
+#: it. It never outlives the write: `clear_cache_fold_denial` resets it at door
+#: entry, and `_FOLD_SKIPPED_FOR_WRITE` only becomes true when a fold actually
+#: SKIPPED (via `note_cache_fold_skipped`), so a call that folded normally
+#: reports nothing even if a verdict was published for it.
+_CACHE_FOLD_PUBLISHED: ContextVar[CacheFoldDenial | None] = ContextVar(
+    "tortoise_cache_fold_published", default=None)
+
+#: #17485 — the denial that made THIS write's cache fold SKIP. Read by the
+#: write doors to disclose `residency: record-only` + `cache_fold_denied: true`
+#: and the figures the gate compared, instead of returning a plain success.
+_FOLD_SKIPPED_FOR_WRITE: ContextVar[CacheFoldDenial | None] = ContextVar(
+    "tortoise_cache_fold_skipped_for_write", default=None)
+
+
+def note_cache_fold_skipped() -> None:
+    """Record that the fold for THIS write was skipped by a CacheFoldDenial."""
+    denial = (_ACTIVE_DENIAL_SCOPE.get() or _CACHE_FOLD_PUBLISHED.get()
+              or _CACHE_FOLD_DENIED.get())
+    if denial is not None:
+        _FOLD_SKIPPED_FOR_WRITE.set(denial)
+
+
+def cache_fold_skipped_denial() -> CacheFoldDenial | None:
+    """The denial that skipped THIS write's cache fold, or ``None`` (#17485)."""
+    return _FOLD_SKIPPED_FOR_WRITE.get()
+
+
+def clear_cache_fold_skipped() -> None:
+    """Forget the fold-skip disclosure (door entry / after the reply is built)."""
+    _FOLD_SKIPPED_FOR_WRITE.set(None)
+
+
 def discard_published_cache_fold_denial() -> None:
     """Discard an unconsumed top-level denial without wiping an enclosing scope (#16385).
 
@@ -2171,6 +2206,8 @@ def clear_cache_fold_denial() -> None:
     """
     _CACHE_FOLD_DENIED.set(None)
     _ACTIVE_DENIAL_SCOPE.set(None)
+    _CACHE_FOLD_PUBLISHED.set(None)
+    _FOLD_SKIPPED_FOR_WRITE.set(None)
 
 
 def _finite_used(reading: MeterReading, dim: AllowanceDimension,
@@ -2957,6 +2994,8 @@ def _enforce_each_dimension(
                     detail=head + note,
                 )
                 _CACHE_FOLD_DENIED.set(denial)
+                _CACHE_FOLD_PUBLISHED.set(denial)
+                _FOLD_SKIPPED_FOR_WRITE.set(None)
                 published.append(True)
                 _logger.warning(
                     "allowance deferred to the cache fold (#13829): team=%s "

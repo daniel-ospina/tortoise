@@ -15259,6 +15259,37 @@ def _published_cache_fold_denial():
     return cache_fold_denial()
 
 
+def _cache_fold_disclosure_payload() -> dict:
+    """#17485 — LOUD residency disclosure for a write whose cache fold was SKIPPED.
+
+    Answers ``{}`` for every write whose fold ran, so the keys appear ONLY when a
+    ``CacheFoldDenial`` actually kept this write out of FalkorDB. Without them a
+    record-only node returned a reply byte-identical to a resident one, and the
+    next ``tortoise_choices`` / ``tortoise_explore_connections`` call failed with
+    ``member unresolved`` / ``{}`` and no hint why.
+    """
+    try:
+        from .allowance_gate import (
+            cache_fold_skipped_denial,
+            clear_cache_fold_skipped,
+        )
+    except Exception:  # noqa: BLE001, RUF100 — never fail a committed write
+        return {}
+    denial = cache_fold_skipped_denial()
+    if denial is None:
+        return {}
+    clear_cache_fold_skipped()
+    return {
+        "residency": "record-only",
+        "cache_fold_denied": True,
+        "used_mb": (int(denial.used) if float(denial.used).is_integer()
+                    else denial.used),
+        "limit_mb": (int(denial.limit) if float(denial.limit).is_integer()
+                     else denial.limit),
+        "cache_fold": denial.as_dict(),
+    }
+
+
 def _has_pending_cache_fold_denial() -> bool:
     """Return True when a CacheFoldDenial is active or pending, without consuming it (#16385)."""
     try:
@@ -15286,12 +15317,16 @@ def _discard_published_cache_fold_denial() -> None:
     discard_published_cache_fold_denial()
 
 
-def _cache_fold_denial_scope():
+_UNSET_DENIAL_SCOPE = object()
+
+
+def _cache_fold_denial_scope(denial=_UNSET_DENIAL_SCOPE):
     """Return a multi-step door's :func:`allowance_gate.cache_fold_denial_scope` (#16385).
 
     Guarded against import failure for the same reason as
     :func:`_published_cache_fold_denial`: an unimportable gate module must never
-    block a write.
+    block a write. Pass *denial* explicitly to re-bind a verdict this door already
+    consumed (#17485, the point/diary relay inside `create_entity`).
     """
     import contextlib
 
@@ -15299,7 +15334,9 @@ def _cache_fold_denial_scope():
         from .allowance_gate import cache_fold_denial_scope
     except Exception:  # noqa: BLE001, RUF100
         return contextlib.nullcontext(None)
-    return cache_fold_denial_scope()
+    if denial is _UNSET_DENIAL_SCOPE:
+        return cache_fold_denial_scope()
+    return cache_fold_denial_scope(denial)
 
 
 def _cache_fold_denial_scoped(fn):
@@ -20839,6 +20876,12 @@ class TortoiseSDK:
             log.mark_cache_skipped()
         else:
             self._cache_skipped_writes = True
+        # #17485 — remember the verdict for THIS write so the door can disclose it.
+        try:
+            from .allowance_gate import note_cache_fold_skipped
+        except Exception:  # noqa: BLE001, RUF100 — an unimportable gate must not fail a committed write
+            return
+        note_cache_fold_skipped()
 
     def _has_unprojected_jsonl_writes(self) -> bool:
         """Return True iff local JSONL may hold writes not yet folded into FalkorDB (#16385)."""
@@ -32396,13 +32439,18 @@ class TortoiseSDK:
                 "to connect, by their graph ids (the id a write returned). "
                 "Resubmit with both.")
         with _cache_fold_denial_scope() as _link_denial:
-            return self._link_entities_body(
+            _out = self._link_entities_body(
                 relation, from_id, to_id,
                 operator=operator, direction=direction,
                 confidence=confidence, weight=weight, label=label,
                 batch_id=batch_id, entity_label=entity_label,
                 source_kind=source_kind, promote_source=promote_source,
                 _cache_denial=_link_denial)
+        # #17485 — disclose a record-only edge instead of a plain success.
+        _disclosure = _cache_fold_disclosure_payload()
+        if _disclosure and isinstance(_out, dict):
+            return {**_out, **_disclosure}
+        return _out
 
     def _link_entities_body(self, relation: str, from_id: str, to_id: str, *,
                             operator: bool | None = None,
@@ -40759,9 +40807,15 @@ class TortoiseSDK:
         # coalesce) is overridden by the explicit status." So the door, not the
         # replay, was the omission.
         _op_status = "live" if promote_source else "draft"
+        # #17485 — the operator's own create stamp. Without it the live CREATE
+        # wrote an operator with no `createdAt` at all, so the projection-eviction
+        # admission window could not hold a just-created coupling operator (the
+        # newest thing in the graph) and it left FIRST. Carried in `_intended` so
+        # the journal snapshot and the replay fold write the same stamp.
+        _op_created_at = _now_iso()
         extra_props = []
         params = {"id": pid, "op": op_type, "direction": direction,
-                  "dbasis": direction_basis}
+                  "dbasis": direction_basis, "ca": _op_created_at}
         # #7852 W1: the basis the chain used is recorded on the node, beside the
         # direction it produced — so "why is this direction what it is" is a
         # property of the write, not a re-derivation. Replay parity is carried by
@@ -40775,6 +40829,7 @@ class TortoiseSDK:
             params["sem"] = _persisted_semantics
         extra_props.append("status:$st")
         params["st"] = _op_status
+        extra_props.append("createdAt:$ca")
         props_clause = ", " + ", ".join(extra_props) if extra_props else ""
 
         # #16385 — RECORD-FIRST (`_emit_event` commits BEFORE any FalkorDB write).
@@ -40788,6 +40843,7 @@ class TortoiseSDK:
             "direction": direction,
             "direction_basis": direction_basis,
             "status": _op_status,
+            "createdAt": _op_created_at,
         }
         if label:
             _intended["label"] = label
@@ -83488,10 +83544,15 @@ class TortoiseSDK:
             # ruff reds as SIM114 (agent-infra-ci / lint). `t` still rides through
             # unchanged, which is what lets the two arms disagree later without this
             # line deciding anything.
-            return self._absorbed_point_write(
-                t, name, props, is_episodic=is_episodic, guard=_guard,
-                inline_source=_source_spec, source_gap=_source_gap,
-                source_envelope_applied=_source_envelope_applied)
+            # #17485 — the denial was consumed at the top of this door into
+            # `_scope_denial`; re-bind it for the relay so `_create_point`'s own
+            # fold leg sees it. Without this the point arm folded into an
+            # over-cap cache while the entity arms skipped it.
+            with _cache_fold_denial_scope(_scope_denial):
+                return self._absorbed_point_write(
+                    t, name, props, is_episodic=is_episodic, guard=_guard,
+                    inline_source=_source_spec, source_gap=_source_gap,
+                    source_envelope_applied=_source_envelope_applied)
         else:
             raise ValueError(
                 f"create_entity: unknown type {type!r} — must be one of "
@@ -83656,6 +83717,7 @@ class TortoiseSDK:
             **({"identity": _identity} if _identity else {}),
             "connections": _conn,
             "nudges": self._nudges_from(_conn),
+            **_cache_fold_disclosure_payload(),
             **({"provenance": _provenance} if _provenance else {}),
             **({"provenance_gaps": [_source_gap]} if _source_gap else {}),
             **_merge_advisories(
@@ -84674,6 +84736,8 @@ class TortoiseSDK:
             **({"provenance_gaps": provenance_gaps} if provenance_gaps else {}),
             "connections": _conn,
             "nudges": self._nudges_from(_conn),
+            # #17485 — loud residency disclosure when the fold was skipped.
+            **_cache_fold_disclosure_payload(),
             # #15700: `folded_into` is the AX contract the owner ruling names for
             # an authored fold — a caller must be able to read WHICH claim now
             # holds their knowledge without parsing `identity`. Additive: absent

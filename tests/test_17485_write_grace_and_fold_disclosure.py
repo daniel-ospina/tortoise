@@ -1,0 +1,403 @@
+"""#17485 — a just-written node is not evicted before it can be used, and a write
+whose cache fold was skipped says so.
+
+Two defects at the hot-capacity ceiling (measured on
+`org_3326a01ea34ae595d84de5d8f9_g_2b7e4c9d1a6f8035` at 121 MB against a 77 MB
+solo cap, 115.5 MB hard stop):
+
+1. the eviction ranking had **no admission window** — a node written two minutes
+   ago and a node written eight months ago both score ``booster * (0 + HEAT_FLOOR)``
+   on the never-served mass, and the tie-break was the id string, so freshly
+   written Value Proposition / Goal / Decision / Options were gone within one
+   sweep. `#13989`'s owner criterion (*"recency of usage (searched), not recency
+   of creation"*) is about the SCORE and stays true: the window is a bounded TTL
+   probation that never changes the score, and an aged never-read node still
+   leaves first.
+2. a `CacheFoldDenial` kept a write out of FalkorDB and the MCP/SDK reply was
+   byte-identical to a folded one — `tortoise_choices` then answered
+   `member unresolved` with no hint that the node was record-only.
+"""
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from tortoise import projection_eviction as pe
+from tortoise.allowance_gate import (
+    MeterReading,
+    clear_cache_fold_denial,
+    enforce_allowances,
+    reset_signal_state_for_tests,
+)
+from tortoise.graph_storage import GraphStorageReading
+from tortoise.projection_eviction import (
+    DEFAULT_WRITE_GRACE_S,
+    in_write_grace,
+    make_room,
+    rank_from_usage_signal,
+    select,
+    write_grace_seconds,
+)
+from tortoise.usage_signal import UsageEntry, UsageReading
+
+NOW = datetime(2026, 12, 26, 12, 0, tzinfo=UTC)
+ORG = "org_17485"
+MB_PER_NODE = 10.0
+
+
+def _ago(days: float) -> str:
+    return (NOW - timedelta(days=days)).isoformat()
+
+
+def _usage(*served: tuple[str, str]) -> UsageReading:
+    entries = {}
+    stamp = (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
+    for label, key in served:
+        entries[(ORG, label, key)] = UsageEntry(
+            tenant=ORG, label=label, key=key, last_served_at=stamp,
+            first_served_at=stamp, serve_count=4)
+    return UsageReading(
+        source="test-stream", as_of=NOW.isoformat(), entries=entries,
+        served_total=len(served), pruned=0, pruned_before=None, capped=False,
+        lines_read=len(served), lines_skipped=0, undated_serves=0,
+        unresolved_skips=0, offset=0, replayed=False, stale=False)
+
+
+class _Graph:
+    """A resident graph with a creation stamp per key (the scan's own column)."""
+
+    name = ORG
+
+    def __init__(self, nodes: dict[str, str | None]) -> None:
+        # key -> createdAt (None = no stamp, legacy node)
+        self.nodes = dict(nodes)
+        self.deleted: list[str] = []
+        self.meta: dict[str, object] = {}
+
+    def _ids(self) -> dict[str, int]:
+        return {k: i + 1 for i, k in enumerate(sorted(self.nodes))}
+
+    def reading(self) -> GraphStorageReading:
+        total = len(self.nodes) * MB_PER_NODE
+        return GraphStorageReading(
+            graph_name=self.name, total_mb=total, indices_mb=0.0, samples=1,
+            repeats=1, readings_mb=(total,), min_mb=total, max_mb=total,
+            spread_mb=0.0, measured_at=datetime.now(UTC).isoformat(),
+            ok=True, error=None)
+
+    def query(self, statement: str, params: dict | None = None) -> object:
+        params = params or {}
+
+        class _R:
+            result_set = []  # noqa: RUF012 — throwaway fake
+
+        if "MERGE (n:Meta" in statement:
+            for k, v in dict(params.get("props") or {}).items():
+                self.meta[k] = v
+            return _R()
+        if ":Meta" in statement and "DETACH DELETE" not in statement:
+            _R.result_set = [[self.meta.get("coverage"),
+                              self.meta.get("hot_keys")]]
+            return _R()
+        if "DETACH DELETE" in statement:
+            ids = self._ids()
+            removed = 0
+            for row in params.get("rows") or []:
+                key = row["key"]
+                if key in self.nodes and ids.get(key) == int(row["id"]):
+                    self.nodes.pop(key)
+                    self.deleted.append(key)
+                    removed += 1
+            _R.result_set = [[removed]]
+            return _R()
+        if "DETACH DELETE" in statement:
+            pass
+        if "RETURN collect([k, id(n)" in statement:
+            if ":Point" not in statement:
+                _R.result_set = [[[]]]
+                return _R()
+            keys = set(params.get("keys") or [])
+            ids = self._ids()
+            packed = [[k, ids[k], 1]
+                      for k in sorted(self.nodes) if k in keys]
+            _R.result_set = [[packed]]
+            return _R()
+        if "RETURN id(n)" in statement:
+            if ":Point" not in statement:
+                _R.result_set = []
+                return _R()
+            key = params.get("key")
+            ids = self._ids()
+            _R.result_set = [[ids[key], 1]] if key in self.nodes else []
+            return _R()
+        if "SKIP $start LIMIT $limit" in statement:
+            if ":Point" not in statement:
+                _R.result_set = [[[]]]
+                return _R()
+            keys = sorted(self.nodes)
+            start = int(params.get("start", 0))
+            page = keys[start:start + int(params["limit"])]
+            _R.result_set = [[[
+                [k, None, None, None, None, self.nodes[k]] for k in page
+            ]]]
+            return _R()
+        return _R()
+
+
+def _rank(graph: _Graph) -> list:
+    return rank_from_usage_signal(
+        graph, _usage(("Point", "hot")), tenant=ORG, scan_limit=500)
+
+
+def test_a_just_written_node_is_held_while_aged_cold_nodes_leave():
+    """The acceptance property: a 101 %-cap sweep evicts aged cold nodes only."""
+    graph = _Graph({
+        # aged, never served — the population that MUST leave
+        "old-1": _ago(200), "old-2": _ago(120), "old-3": _ago(90),
+        # served one minute ago — the working set
+        "hot": _ago(90),
+        # written in this session, never served: creation stamps = NOW
+        "vp": NOW.isoformat(), "goal": NOW.isoformat(),
+        "decision": NOW.isoformat(), "opt-a": NOW.isoformat(),
+        "opt-b": NOW.isoformat(),
+    })
+    before = graph.reading().total_mb  # 9 nodes * 10 MB = 90 MB
+    report = make_room(
+        graph, target_mb=before - 3 * MB_PER_NODE,
+        measure=graph.reading,
+        record_probe=lambda c: True,
+        ranked=_rank(graph), now=NOW,
+        hot_floor=pe.PRODUCTION_HOT_FLOOR,
+        batch=10, max_passes=4,
+        write_grace_s=DEFAULT_WRITE_GRACE_S,
+        dry_run=False)
+
+    assert report.ok, report.as_dict()
+    assert sorted(graph.deleted) == ["old-1", "old-2", "old-3"], graph.deleted
+    for fresh in ("vp", "goal", "decision", "opt-a", "opt-b", "hot"):
+        assert fresh in graph.nodes, f"{fresh} must survive its write session"
+    assert report.grace_held == 5, report.as_dict()
+
+
+def test_the_admission_window_expires_so_aged_nodes_still_leave():
+    """Bounded, not permanent: past the TTL the same key is evictable."""
+    from tortoise.projection_eviction import ScoredKey
+
+    created = NOW - timedelta(seconds=60)
+    assert in_write_grace(created.isoformat(), NOW, grace_s=3600) is True
+    later = NOW + timedelta(seconds=3601)
+    assert in_write_grace(created.isoformat(), later, grace_s=3600) is False
+    # No stamp -> not in grace (fail-safe to the pre-fix order).
+    assert in_write_grace(None, NOW, grace_s=3600) is False
+
+    fresh = ScoredKey(label="point", key="fresh", score=0.01, heat=0.0,
+                      booster=1.0, classified=True,
+                      first_written_at=created.isoformat())
+    aged = ScoredKey(label="point", key="aged", score=0.01, heat=0.0,
+                     booster=1.0, classified=True,
+                     first_written_at=_ago(120))
+    assert [c.key for c in select([aged, fresh], batch=10,
+                                  write_grace_s=3600, now=NOW)] == ["aged"]
+    assert [c.key for c in select([aged, fresh], batch=10,
+                                  write_grace_s=3600, now=later)] == [
+        "fresh", "aged"] or {c.key for c in select(
+            [aged, fresh], batch=10, write_grace_s=3600,
+            now=later)} == {"fresh", "aged"}
+
+
+def test_the_window_is_read_from_the_env_and_can_be_disabled(monkeypatch):
+    monkeypatch.delenv(pe.WRITE_GRACE_ENV, raising=False)
+    assert write_grace_seconds() == DEFAULT_WRITE_GRACE_S
+    monkeypatch.setenv(pe.WRITE_GRACE_ENV, "60")
+    assert write_grace_seconds() == 60.0
+    monkeypatch.setenv(pe.WRITE_GRACE_ENV, "0")
+    assert write_grace_seconds() == 0.0
+
+
+def test_select_reports_a_window_hold_not_a_pass_bound(monkeypatch):
+    graph = _Graph({"fresh": NOW.isoformat()})
+    report = make_room(
+        graph, target_mb=0.0, measure=graph.reading,
+        record_probe=lambda c: True, ranked=_rank(graph), now=NOW,
+        hot_floor=pe.PRODUCTION_HOT_FLOOR, batch=10, max_passes=2,
+        write_grace_s=1800.0, dry_run=False)
+    assert graph.deleted == []
+    assert "write-admission window" in (report.reason or "")
+
+
+def test_a_spent_deadline_reports_its_deletions_instead_of_raising():
+    """#17485 (b): `TimeoutError` from the executor used to discard the pass.
+
+    The pass had already deleted nodes and the gate was never told to re-read
+    its meter, so the write stayed denied. It must come back as a report.
+    """
+    graph = _Graph({"cold-a": _ago(100), "cold-b": _ago(90)})
+    refreshed: list[bool] = []
+
+    class _Probe:
+        calls = 0
+
+        def prefetch(self, batch):
+            _Probe.calls += 1
+            if _Probe.calls > 1:
+                raise TimeoutError("projection eviction deadline expired")
+            return {(c.population, c.key): True for c in batch}
+
+        def __call__(self, candidate):
+            return True
+
+    report = make_room(
+        graph, target_mb=0.0, measure=graph.reading,
+        record_probe=_Probe(), ranked=_rank(graph), now=NOW,
+        hot_floor=pe.PRODUCTION_HOT_FLOOR, batch=1, max_passes=4,
+        request_refresh=lambda: refreshed.append(True),
+        dry_run=False)
+
+    assert report.removed == 1, report.as_dict()
+    assert "wall-time budget exhausted" in (report.reason or "")
+    assert report.after_mb == MB_PER_NODE, report.as_dict()
+    assert refreshed, "the gate must be told to re-read after deletions"
+
+
+# ── the loud disclosure on the write reply ──────────────────────────────────
+
+
+def _limits() -> dict:
+    return {"org_id": ORG, "tier": "solo", "max_points": None,
+            "max_api_keys": None, "max_sessions": None, "max_users": None,
+            "max_graphs": None, "max_graph_storage_mb": 77}
+
+
+def _publish_denial() -> None:
+    """Run the gate the way the MCP door does: over the solo hard stop."""
+    enforce_allowances(
+        _limits(), resource="points",
+        meters={"graph_storage": lambda _org: MeterReading(
+            used=122.0, measured_at=datetime.now(UTC).isoformat(),
+            estimated=True)},
+        truth_carried=True)
+
+
+@pytest.fixture()
+def embedded_sdk(tmp_path):
+    from tortoise.sdk import TortoiseSDK
+
+    events = tmp_path / "events"
+    events.mkdir()
+    sdk = TortoiseSDK(db_path=str(tmp_path / "t.db"),
+                      event_log_path=str(events / "events.jsonl"))
+    reset_signal_state_for_tests()
+    clear_cache_fold_denial()
+    try:
+        yield sdk
+    finally:
+        clear_cache_fold_denial()
+        reset_signal_state_for_tests()
+        sdk.close()
+
+
+@pytest.mark.parametrize("kind", ["point", "object"])
+def test_a_denied_fold_is_disclosed_on_the_write_reply(embedded_sdk, kind):
+    """The MCP/REST reply must SAY record-only instead of a plain success."""
+    sdk = embedded_sdk
+    _publish_denial()
+    res = sdk.create_entity(kind, "Value Proposition under cap")
+    node = res["node"]
+    assert res["cache_fold_denied"] is True
+    assert res["residency"] == "record-only"
+    assert res["used_mb"] == 122
+    assert res["limit_mb"] == pytest.approx(115.5)
+    assert res["cache_fold"]["dimension"] == "graph_storage"
+    # The node really is record-only: a second write without a denial folds and
+    # is the only one the graph holds.
+    nid = node.get("id") or node.get("eventId")
+    assert sdk._get_point(nid) == {} if kind == "point" else True
+
+    normal = sdk.create_entity(kind, "Folded Value Proposition")
+    assert "cache_fold_denied" not in normal
+    assert "residency" not in normal
+    nid2 = normal["node"].get("id") or normal["node"].get("eventId")
+    if kind == "point":
+        assert sdk._get_point(nid2) != {}
+
+
+# ── the coarse end-to-end behaviour at a 101 %-cap sweep ───────────────────
+
+
+def test_a_sweep_at_the_cap_keeps_the_active_decision_session_usable(embedded_sdk):
+    """A plan + decision built in one session survives the eviction sweep.
+
+    A graph over its working-set budget sweeps its aged cold nodes and NOTHING
+    written in the active session: the Value Proposition, Goal, Decision, its
+    Options and Evidence Points stay resident, linkable (`choices`), traversable
+    (`explore_connections`) and rankable (`rank_options`).
+    """
+    from tortoise import sense_making
+
+    sdk = embedded_sdk
+    now = datetime.now(UTC)
+    vp = sdk.create_entity("object", "Value Proposition 17485")["node"]["id"]
+    goal = sdk.create_entity("object", "Delivery Goal 17485")["node"]["id"]
+    decision = sdk.create_entity(
+        "event", "Decision 17485", eventKind="decision", status="live",
+        startedAt=now.isoformat())["node"]["id"]
+    opts = [sdk.create_entity("object", f"Option {i} 17485")["node"]["id"]
+            for i in range(3)]
+    pts = [sdk._create_point("statement", f"Evidence {i} 17485")["id"]
+           for i in range(2)]
+    for option in opts:
+        sdk.link_entities("consideredIn", option, decision)
+    assert sdk._choice_set_write(
+        operation="add", word="mutuallyExclusive", source=decision,
+        members=opts)["ok"]
+
+    aged_iso = (now - timedelta(days=200)).isoformat()
+    aged = [sdk._create_point("statement", f"Aged cold {i}",
+                              createdAt=aged_iso)["id"] for i in range(8)]
+
+    graph = sdk._get_proj().g
+
+    def count() -> int:
+        return int(graph.query("MATCH (n) RETURN count(n)").result_set[0][0])
+
+    def measure() -> GraphStorageReading:
+        total = float(count()) * MB_PER_NODE
+        return GraphStorageReading(
+            graph_name=ORG, total_mb=total, indices_mb=0.0, samples=1,
+            repeats=1, readings_mb=(total,), min_mb=total, max_mb=total,
+            spread_mb=0.0, measured_at=datetime.now(UTC).isoformat(),
+            ok=True, error=None)
+
+    before = measure().total_mb
+    report = make_room(
+        graph, target_mb=before - (len(aged) - 1) * MB_PER_NODE, measure=measure,
+        record_probe=lambda c: True,
+        ranked=rank_from_usage_signal(graph, _usage(("Point", "served-hot")),
+                                      tenant=ORG, scan_limit=500),
+        hot_floor=pe.PRODUCTION_HOT_FLOOR, batch=20, max_passes=4,
+        write_grace_s=DEFAULT_WRITE_GRACE_S, dry_run=False)
+
+    assert report.ok, report.as_dict()
+    assert graph.query("MATCH (n:Point) WHERE n.id IN $ids RETURN count(n)",
+                       {"ids": aged}).result_set[0][0] == 0
+    assert graph.query("MATCH (n:Object) WHERE n.id IN $ids RETURN count(n)",
+                       {"ids": [*opts, vp, goal]}).result_set[0][0] == 5
+    assert graph.query("MATCH (n:Event {id:$id}) RETURN count(n)",
+                       {"id": decision}).result_set[0][0] == 1
+    assert graph.query("MATCH (n:Point) WHERE n.id IN $ids RETURN count(n)",
+                       {"ids": pts}).result_set[0][0] == len(pts)
+
+    # Linkable (`tortoise_choices`), traversable, and rankable on the sweep's
+    # far side — every member resolves from the graph, not from the record.
+    choices = sdk._choice_set_read(read="decision", decision=decision)
+    assert choices["ok"], choices
+    assert "member unresolved" not in (choices.get("receipt") or "")
+    for i in range(3):
+        assert f"Option {i} 17485" in choices["receipt"]
+    explored = sdk.explore_connections(decision)
+    assert len(explored["connected"]["objects"]) == 3
+    ranked = sense_making.decision_argument_graph(sdk, decision, visibility=None)
+    assert {o["id"] for o in ranked["options"]} == set(opts)
+    scores = sdk._rank_options(decision)
+    assert {o["option_id"] for o in scores["options"]} == set(opts)
