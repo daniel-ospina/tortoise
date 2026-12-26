@@ -2367,12 +2367,10 @@ _OBJ_ANAPHOR_MOD_PREF: frozenset[str] = frozenset({
     "right", "any", "so", "very", "too", "all", "straight", "quite",
     "just", "even", "no",
 })
-_OBJ_ANAPHOR_BARE_NEXT: frozenset[str] = (
-    _ENDPOINT_COMPLEMENT_PREPS | _OBJ_ANAPHOR_TAIL_WORDS
-)
-_OBJ_ANAPHOR_ONE_NEXT: frozenset[str] = (
+_OBJ_ANAPHOR_NEXT: frozenset[str] = (
     (_ENDPOINT_COMPLEMENT_PREPS - {"of"}) | _OBJ_ANAPHOR_TAIL_WORDS
 )
+_OBJ_ANAPHOR_FREE_NEXT: frozenset[str] = _OBJ_ANAPHOR_NEXT | {"of"}
 _NOTHING_ADDITIVE_MODS: frozenset[str] = frozenset({
     "else", "more", "further",
 })
@@ -2685,6 +2683,15 @@ def _has_object_anaphor(
     (``authentication method``), ellipsis (``any other``), or temporal suffix
     (``feature starting tomorrow``). Numeral ranges (``one or two warranties``)
     remain kept.
+
+    Fail-closed boundary (Round 50): bare ``this``/``that``/``one`` excludes
+    ``of`` directly (only ``free of ...`` allows ``of``), so ``of``-complements
+    like ``all this assembly of hardware``, ``this family of products``, and
+    ``one of the legacy plans`` remain kept; clause-final or non-``of``-bounded
+    ``-ly`` words after bare ``this``/``that``/``one`` (``this completely``,
+    ``one automatically by default``) conservatively route to Stage-3 semantic
+    review because without a POS tagger ``-ly`` adverbs and rare bare ``-ly``
+    nouns (``this assembly.``) are lexically indistinguishable.
     """
     n = len(tok_seq)
     indices = (at_index,) if at_index is not None else range(1, n)
@@ -2721,18 +2728,17 @@ def _has_object_anaphor(
             return True
         if prev in _OBJ_ANAPHOR_NEG_PREV and prev not in ("neither", "nor"):
             continue
-        allowed_next = _OBJ_ANAPHOR_BARE_NEXT if tok in ("this", "that") else _OBJ_ANAPHOR_ONE_NEXT
         if ti + 1 == n:
             return True
         k = ti + 1
         while k < n and (tok_seq[k].endswith("ly") or tok_seq[k] in _OBJ_ANAPHOR_MOD_PREF):
             k += 1
         if k == n:
-            if k > ti + 1 and (tok_seq[k - 1].endswith("ly") or tok_seq[k - 1] in allowed_next):
+            if k > ti + 1 and (tok_seq[k - 1].endswith("ly") or tok_seq[k - 1] in _OBJ_ANAPHOR_NEXT):
                 return True
         else:
             tail_tok = tok_seq[k]
-            if _is_anaphor_tail_boundary(tok_seq, k, allowed_next):
+            if _is_anaphor_tail_boundary(tok_seq, k, _OBJ_ANAPHOR_NEXT):
                 return True
             if (
                 tail_tok in ("or", "nor")
@@ -2744,9 +2750,9 @@ def _has_object_anaphor(
                 while m < n and (tok_seq[m].endswith("ly") or tok_seq[m] in _OBJ_ANAPHOR_MOD_PREF):
                     m += 1
                 if m == n:
-                    if m == k + 1 or tok_seq[m - 1].endswith("ly") or tok_seq[m - 1] in _OBJ_ANAPHOR_BARE_NEXT:
+                    if m == k + 1 or tok_seq[m - 1].endswith("ly") or tok_seq[m - 1] in _OBJ_ANAPHOR_FREE_NEXT:
                         return True
-                elif _is_anaphor_tail_boundary(tok_seq, m, _OBJ_ANAPHOR_BARE_NEXT):
+                elif _is_anaphor_tail_boundary(tok_seq, m, _OBJ_ANAPHOR_FREE_NEXT):
                     return True
     return False
 
@@ -2766,6 +2772,11 @@ _OBJ_MOD_STOP_WORDS: frozenset[str] = (
     | {"without", "who", "whom", "whose", "which", "about"}
 )
 _OBJ_NP_BOUNDARIES: frozenset[str] = _OBJ_MOD_STOP_WORDS | _OBJ_ANAPHOR_TAIL_WORDS
+_OBJ_NP_SCAN_STOP: frozenset[str] = (_OBJ_MOD_STOP_WORDS - {"one"}) | {"as"}
+_OBJ_FOCUS_MODS: frozenset[str] = frozenset({
+    "even", "just", "only", "also", "merely", "simply", "solely",
+    "exclusively", "especially", "specifically", "particularly",
+})
 # Closed-class non-noun prefixes before determiner `that`.
 # Fail-closed boundary (Round 49): `all` is included here because English
 # `all that <word>` is syntactically ambiguous without a POS tagger between
@@ -2775,52 +2786,30 @@ _OBJ_NP_BOUNDARIES: frozenset[str] = _OBJ_MOD_STOP_WORDS | _OBJ_ANAPHOR_TAIL_WOR
 # conservatively escalate to Stage-3 semantic review. Unambiguous noun/pronoun
 # relative antecedents (`customers that`, `users that`, `ally that`, `tier that`,
 # `anyone that`) and unrelated `all that <noun>` phrases remain kept.
-_DET_THAT_PREVS: frozenset[str] = frozenset({
-    "of", "or", "nor", "neither", "either", "even", "just", "only", "all",
-})
+_DET_THAT_PREVS: frozenset[str] = (
+    frozenset({"of", "or", "nor", "neither", "either", "all"})
+    | _OBJ_FOCUS_MODS
+)
 _OBJ_COORD_STOP: frozenset[str] = (
     _OBJ_MOD_STOP_WORDS - {"of", "this", "that", "one", "or", "nor"}
 )
 
 
-def _np_head_before(toks: Sequence[str], det_i: int, end_i: int, n: int) -> str | None:
-    head_i = end_i - 1
-    while head_i > det_i and (
-        toks[head_i].endswith("ly")
-        or toks[head_i] == "free"
-        or ((end_i < n or head_i < end_i - 1) and toks[head_i] in _OBJ_ANAPHOR_MOD_PREF)
-    ):
-        head_i -= 1
-    return toks[head_i] if head_i > det_i else None
-
-
-def _np_head_token(toks: Sequence[str], det_i: int) -> str | None:
-    """Return the NP head token after determiner ``toks[det_i]`` before an NP boundary, or None."""
-    n = len(toks)
-    end_i = det_i + 1
-    while end_i < n:
-        if _is_anaphor_tail_boundary(toks, end_i, _OBJ_NP_BOUNDARIES):
-            break
-        if (
-            toks[end_i] in ("longer", "more")
-            and end_i > det_i + 1
-            and toks[end_i - 1] == "no"
-        ):
-            head = _np_head_before(toks, det_i, end_i, n)
-            if head is not None and head in _GENERIC_PART_NOUNS:
-                return head
-        end_i += 1
-    return _np_head_before(toks, det_i, end_i, n)
-
-
 def _is_single_governed_obj_ref(toks: Sequence[str], obj_i: int) -> bool:
-    """True when ``toks[obj_i:]`` begins with an optional partitive plus an object anaphor or generic-part NP head.
+    """True when ``toks[obj_i:]`` begins with an optional partitive plus an object anaphor or generic-part NP.
 
-    Pure-syntax NP-head boundary: after ``this``/``that``/``the``, the last token
-    before an NP boundary (or end of clause, skipping trailing ``-ly`` adverbs,
-    ``free``, and pre-boundary modifiers) must be in ``_GENERIC_PART_NOUNS`` so
-    noun-adjunct compounds like ``the optional service agreement`` are not
-    mistaken for the part itself.
+    Fail-closed boundary (Round 50): after ``this``/``that``/``the``, any
+    ``_GENERIC_PART_NOUNS`` token appearing before a clause/PP/relative stop
+    (``_OBJ_NP_SCAN_STOP``) conservatively routes to Stage-3 semantic review,
+    because without a POS tagger/constituent parser syntax cannot reliably
+    separate post-head temporal/participial adjuncts (``this feature starting
+    tomorrow``, ``this feature effective immediately``, ``the feature going
+    forward``) from noun-adjunct compounds (``the optional service agreement``,
+    ``the product roadmap``). Unrelated NPs without generic part nouns (``that
+    warranty``, ``all that hardware``, ``the free warranty``, ``the optional
+    billing agreement``, ``backups``) and generic nouns inside later PPs or
+    relative clauses (``the guide on the feature``, ``the team that owns the
+    feature``, ``the warranty as a service``) remain kept.
     """
     n = len(toks)
     if obj_i >= n:
@@ -2834,9 +2823,11 @@ def _is_single_governed_obj_ref(toks: Sequence[str], obj_i: int) -> bool:
     if obj_i >= n:
         return False
     if toks[obj_i] in ("this", "that", "the"):
-        head = _np_head_token(toks, obj_i)
-        if head is not None and head in _GENERIC_PART_NOUNS:
-            return True
+        k = obj_i + 1
+        while k < n and toks[k] not in _OBJ_NP_SCAN_STOP:
+            if toks[k] in _GENERIC_PART_NOUNS:
+                return True
+            k += 1
     if (
         toks[obj_i] in ("this", "that")
         and obj_i + 1 < n
@@ -2855,10 +2846,12 @@ def _is_governed_obj_ref(
     """True when ``toks[obj_i:]`` or a coordinated ``or``/``nor`` sibling in the same object phrase is a governed object ref."""
     n = len(toks)
     cur = obj_i
-    if cur + 1 < n and toks[cur] in ("neither", "either") and toks[cur + 1] != "of":
-        cur += 1
     while cur < n:
-        if cur + 1 < n and toks[cur] == "all" and toks[cur + 1] in ("this", "that"):
+        if cur + 1 < n and toks[cur] in ("neither", "either") and toks[cur + 1] != "of":
+            cur += 1
+        while cur < n and toks[cur] in _OBJ_FOCUS_MODS:
+            cur += 1
+        if cur + 1 < n and toks[cur] == "all" and toks[cur + 1] in ("this", "that", "the"):
             cur += 1
         if _is_single_governed_obj_ref(toks, cur):
             return True
@@ -2867,6 +2860,8 @@ def _is_governed_obj_ref(
             tk = toks[j]
             if tk in ("or", "nor"):
                 nxt = j + 1
+                while nxt < n and toks[nxt] in _OBJ_FOCUS_MODS:
+                    nxt += 1
                 if repeat_prep is not None and nxt < n and toks[nxt] == repeat_prep:
                     nxt += 1
                 cur = nxt
@@ -2881,29 +2876,51 @@ def _is_governed_obj_ref(
     return False
 
 
-def _governed_support_or_access_obj_ok(toks: Sequence[str], start_i: int) -> bool:
+def _governed_support_or_access_obj_ok(
+    toks: Sequence[str],
+    start_i: int,
+    *,
+    repeat_prep: str | None = None,
+) -> bool:
     """True when ``toks[start_i:]`` reaches ``support for``/``access to`` + governed obj without crossing a clause, relative ``that``, or non-``of`` prep boundary.
 
-    Fail-closed structural boundary (Round 43-49): negated/exclusion verbs
+    Fail-closed structural boundary (Round 43-50): negated/exclusion verbs
     followed by ``... support for <obj>`` or ``... access to <obj>`` (without an
     intervening non-``of`` preposition, relative clause, or clause boundary;
     determiners/numerals ``this``/``that``/``one`` and NP coordinators ``or``/``nor``
     stay inside the object phrase, and coordinated targets/phrases keep scanning
-    past an unrelated first target, including across ``all that``) conservatively
-    route to Stage-3 semantic review. Relative-clause ``that`` after an unambiguous
-    noun/pronoun (``customers that``, ``users that``, ``anyone that``), unrelated
-    objects (``dark mode``, ``backups``, ``that warranty``), and non-``of``
-    preposition barriers (``with``, ``about``, ``on``, ``for``) remain kept.
+    past an unrelated first target, including across ``all that``, repeated active
+    prepositions ``for``/``to``/``without`` after ``or``/``nor``, and intervening
+    focus modifiers) conservatively route to Stage-3 semantic review.
+    Relative-clause ``that`` after an unambiguous noun/pronoun (``customers that``,
+    ``users that``, ``anyone that``), unrelated objects (``dark mode``,
+    ``backups``, ``that warranty``), and non-active preposition barriers (``with``,
+    ``about``, ``on``, and ``for``/``to`` without a prior matching frame) remain
+    kept.
     """
     n = len(toks)
     phrase_start = start_i
+    active_preps: set[str] = {repeat_prep} if repeat_prep is not None else set()
     k = start_i
     while k < n - 2:
         tk = toks[k]
         if (tk == "support" and toks[k + 1] == "for") or (tk == "access" and toks[k + 1] == "to"):
-            if _is_governed_obj_ref(toks, k + 2, repeat_prep=toks[k + 1]):
+            prep = toks[k + 1]
+            if _is_governed_obj_ref(toks, k + 2, repeat_prep=prep):
                 return True
+            active_preps.add(prep)
             k += 2
+            phrase_start = k
+            continue
+        if tk in ("or", "nor"):
+            nxt = k + 1
+            while nxt < n and toks[nxt] in _OBJ_FOCUS_MODS:
+                nxt += 1
+            if nxt < n and toks[nxt] in active_preps:
+                nxt += 1
+                while nxt < n and toks[nxt] in _OBJ_FOCUS_MODS:
+                    nxt += 1
+            k = nxt
             phrase_start = k
             continue
         if tk in _OBJ_COORD_STOP or (
@@ -3076,7 +3093,10 @@ def _clause_has_contest_signal(
         if nxt in allowed_preps_after_verb:
             return True
         if nxt == "without":
-            return _is_governed_obj_ref(toks, idx + 2, repeat_prep="without")
+            return (
+                _is_governed_obj_ref(toks, idx + 2, repeat_prep="without")
+                or _governed_support_or_access_obj_ok(toks, idx + 2, repeat_prep="without")
+            )
         if _is_governed_obj_ref(toks, idx + 1):
             return True
         if _governed_support_or_access_obj_ok(toks, idx + 1):
