@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import threading
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
@@ -40,6 +41,7 @@ __all__ = [
     "D4RawCorpusRefusal",
     "KnowledgeProvider",
     "OutcomeSink",
+    "OutcomeSinkConflictError",
     "OutcomeSinkError",
     "OutcomeSinkProtocol",
     "OutcomeSinkRefusal",
@@ -183,6 +185,12 @@ class OutcomeSinkScopeError(OutcomeSinkRefusal):
     code: ClassVar[str] = "outcome_sink_scope_refused"
 
 
+class OutcomeSinkConflictError(OutcomeSinkRefusal):
+    """A re-sent idempotency key carries a different payload than the stored one."""
+
+    code: ClassVar[str] = "outcome_sink_conflict"
+
+
 def _refuse_for_key(key: object, *, container: str) -> None:
     key_text = str(key)
     if key_text.lower() in FORBIDDEN_RAW_CORPUS_KEYS:
@@ -225,11 +233,18 @@ def _tp_list(payload: Mapping[str, Any], field: str) -> list[str]:
             f"{field} must be an array of talking-point IDs", field=field,
         )
     out: list[str] = []
+    seen: set[str] = set()
     for idx, item in enumerate(value):
         if not isinstance(item, str) or not item.strip():
             raise OutcomeSinkValidationError(
                 f"{field}[{idx}] must be a non-empty string", field=f"{field}[{idx}]",
             )
+        if item in seen:
+            raise OutcomeSinkValidationError(
+                f"{field} contains duplicate talking-point id {item!r}",
+                field=f"{field}[{idx}]",
+            )
+        seen.add(item)
         out.append(item)
     return out
 
@@ -306,6 +321,20 @@ def validate_outcome_sink_payload(payload: object) -> dict[str, Any]:
     }
     for field in ("draft_tps", "final_tps", "added_tps", "removed_tps", "retained_tps"):
         out[field] = _tp_list(payload, field)
+    draft_set = set(out["draft_tps"])
+    final_set = set(out["final_tps"])
+    expected_diff = {
+        "added_tps": final_set - draft_set,
+        "removed_tps": draft_set - final_set,
+        "retained_tps": draft_set & final_set,
+    }
+    for field, expected in expected_diff.items():
+        if set(out[field]) != expected:
+            raise OutcomeSinkValidationError(
+                f"{field} must equal {sorted(expected)} (derived from draft_tps/final_tps), "
+                f"got {out[field]!r}",
+                field=field,
+            )
     out["edit_classification"] = _strict_choice(
         payload, "edit_classification", EDIT_CLASSIFICATIONS,
     )
@@ -336,6 +365,19 @@ def validate_outcome_sink_payload(payload: object) -> dict[str, Any]:
     out["published_at"] = published_at
     out["metrics_snapshot"] = _validate_metrics_snapshot(payload["metrics_snapshot"])
     return out
+
+
+_INGEST_LOCKS_GUARD = threading.Lock()
+_INGEST_LOCKS: dict[tuple[str, str, str], threading.Lock] = {}
+
+
+def _ingest_lock(key: tuple[str, str, str]) -> threading.Lock:
+    with _INGEST_LOCKS_GUARD:
+        lock = _INGEST_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _INGEST_LOCKS[key] = lock
+        return lock
 
 
 def _scope_id_from_sdk(sdk: object) -> str | None:
@@ -389,25 +431,32 @@ class OutcomeSink:
         self._store_path = Path(store_path) if store_path is not None else None
         self._writer = writer
         self._memory: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self._lock = threading.RLock()
 
     @property
     def count(self) -> int:
         """Number of distinct accepted receipts currently recorded."""
         if self._store_path is not None and self._store_path.exists():
             with sqlite3.connect(self._store_path) as conn:
-                row = conn.execute(
-                    "SELECT COUNT(*) FROM outcome_sink_receipts"
-                ).fetchone()
+                try:
+                    row = conn.execute(
+                        "SELECT COUNT(*) FROM outcome_sink_receipts"
+                    ).fetchone()
+                except sqlite3.OperationalError:
+                    return 0
             return int(row[0]) if row else 0
         return len(self._memory)
 
     def stored_keys(self) -> list[tuple[str, str, str]]:
         if self._store_path is not None and self._store_path.exists():
             with sqlite3.connect(self._store_path) as conn:
-                rows = conn.execute(
-                    "SELECT graph_id, receipt_id, window FROM outcome_sink_receipts "
-                    "ORDER BY graph_id, receipt_id, window"
-                ).fetchall()
+                try:
+                    rows = conn.execute(
+                        "SELECT graph_id, receipt_id, window FROM outcome_sink_receipts "
+                        "ORDER BY graph_id, receipt_id, window"
+                    ).fetchall()
+                except sqlite3.OperationalError:
+                    return []
             return [(str(r[0]), str(r[1]), str(r[2])) for r in rows]
         return sorted(self._memory)
 
@@ -417,6 +466,10 @@ class OutcomeSink:
         ):
             raise OutcomeSinkScopeError("graph_id must be a non-empty string")
         sdk_scope = _scope_id_from_sdk(self._sdk)
+        if self._sdk is not None and sdk_scope is None:
+            raise OutcomeSinkScopeError(
+                "cannot resolve the SDK graph scope; refusing to guess the sink's graph"
+            )
         if graph_id is not None and self.graph_id is not None and (
             graph_id.strip() != self.graph_id
         ):
@@ -453,26 +506,13 @@ class OutcomeSink:
         conn.commit()
         return conn
 
-    def _seen_in_ledger(self, key: tuple[str, str, str]) -> bool:
-        if key in self._memory:
-            return True
-        if self._store_path is not None and self._store_path.exists():
-            with sqlite3.connect(self._store_path) as conn:
-                try:
-                    row = conn.execute(
-                        "SELECT 1 FROM outcome_sink_receipts "
-                        "WHERE graph_id=? AND receipt_id=? AND window=?",
-                        key,
-                    ).fetchone()
-                except sqlite3.OperationalError:
-                    return False
-            return row is not None
-        return False
-
-    def _seen_in_graph(self, key_text: str) -> str | None:
+    def _existing_graph_receipt(
+        self, key_text: str,
+    ) -> tuple[str | None, dict[str, Any] | None, bool]:
+        """Return ``(event_id, comparable_payload, found)`` from the graph."""
         sdk = self._sdk
         if sdk is None:
-            return None
+            return None, None, False
         graph = None
         try:
             if hasattr(sdk, "_get_proj"):
@@ -482,17 +522,33 @@ class OutcomeSink:
         except Exception:
             graph = None
         if graph is None:
-            return None
+            return None, None, False
+        ro_query = getattr(graph, "ro_query", None)
         try:
-            rows = graph.query(
-                "MATCH (e:Event {outcomeSinkKey: $k}) RETURN e.eventId LIMIT 1",
-                params={"k": key_text},
-            ).result_set
+            if callable(ro_query):
+                rows = ro_query(
+                    "MATCH (e:Event {outcomeSinkKey: $k}) "
+                    "RETURN e.eventId, properties(e) LIMIT 1",
+                    params={"k": key_text},
+                ).result_set
+            else:
+                rows = graph.query(
+                    "MATCH (e:Event {outcomeSinkKey: $k}) "
+                    "RETURN e.eventId, properties(e) LIMIT 1",
+                    params={"k": key_text},
+                ).result_set
         except Exception:
-            return None
-        if rows and rows[0]:
-            return str(rows[0][0])
-        return None
+            return None, None, False
+        if not rows or not rows[0]:
+            return None, None, False
+        row = rows[0]
+        props = row[1] if len(row) > 1 and isinstance(row[1], Mapping) else {}
+        event_id = row[0] or props.get("eventId") or props.get("id")
+        return (
+            str(event_id) if event_id is not None else None,
+            _payload_from_graph_props(props),
+            True,
+        )
 
     def _write_graph_event(
         self, key: tuple[str, str, str], key_text: str, payload: dict[str, Any],
@@ -539,6 +595,69 @@ class OutcomeSink:
             return str(node.get("eventId") or node.get("id") or event_id)
         return event_id
 
+    def _duplicate_result(
+        self,
+        effective_graph: str,
+        normalized: dict[str, Any],
+        key_text: str,
+        event_id: str | None,
+    ) -> dict[str, Any]:
+        metrics = normalized["metrics_snapshot"]
+        return {
+            "schema_version": OUTCOME_SINK_SCHEMA_VERSION,
+            "status": "duplicate",
+            "accepted": False,
+            "duplicate": True,
+            "idempotent": True,
+            "graph_id": effective_graph,
+            "receipt_id": normalized["receipt_id"],
+            "window": metrics["window"],
+            "key": key_text,
+            "event_id": event_id,
+        }
+
+    def _check_existing(
+        self,
+        key: tuple[str, str, str],
+        key_text: str,
+        normalized: dict[str, Any],
+    ) -> tuple[bool, str | None, dict[str, Any] | None]:
+        """Return ``(found, event_id, stored_payload)``; raise on payload conflict."""
+        event_id, graph_payload, graph_found = self._existing_graph_receipt(key_text)
+        if graph_found:
+            if graph_payload is not None and graph_payload != normalized:
+                raise OutcomeSinkConflictError(
+                    f"receipt {key_text!r} was already ingested with a different "
+                    "payload — refusing to overwrite the recorded outcome",
+                    field="receipt_id",
+                )
+            return True, event_id, graph_payload
+        stored: dict[str, Any] | None = None
+        if key in self._memory:
+            stored = self._memory[key]["payload"]
+            event_id = self._memory[key].get("event_id")
+        elif self._store_path is not None and self._store_path.exists():
+            with sqlite3.connect(self._store_path) as conn:
+                try:
+                    row = conn.execute(
+                        "SELECT payload_json FROM outcome_sink_receipts "
+                        "WHERE graph_id=? AND receipt_id=? AND window=?",
+                        key,
+                    ).fetchone()
+                except sqlite3.OperationalError:
+                    row = None
+            if row is not None:
+                stored = json.loads(row[0])
+        if stored is not None:
+            if stored != normalized:
+                raise OutcomeSinkConflictError(
+                    f"receipt {key_text!r} was already ingested with a different "
+                    "payload — refusing to overwrite the recorded outcome",
+                    field="receipt_id",
+                )
+            return True, event_id, stored
+        return False, event_id, None
+
     def ingest(
         self, payload: object, *, graph_id: str | None = None,
     ) -> dict[str, Any]:
@@ -556,63 +675,125 @@ class OutcomeSink:
         )
         key_text = ":".join(key)
 
-        existing_event = self._seen_in_graph(key_text)
-        duplicate = (
-            existing_event is not None
-            or self._seen_in_ledger(key)
-        )
-        if duplicate:
+        with _ingest_lock(key), self._lock:
+            found, existing_event, _stored = self._check_existing(
+                key, key_text, normalized,
+            )
+            if found:
+                return self._duplicate_result(
+                    effective_graph, normalized, key_text, existing_event,
+                )
+
+            ingested_at = datetime.now(timezone.utc).isoformat()  # noqa: UP017
+            if self._store_path is not None:
+                conn = self._ensure_ledger()
+                try:
+                    conn.execute("BEGIN IMMEDIATE")
+                    row = conn.execute(
+                        "SELECT payload_json FROM outcome_sink_receipts "
+                        "WHERE graph_id=? AND receipt_id=? AND window=?",
+                        key,
+                    ).fetchone()
+                    if row is not None:
+                        if json.loads(row[0]) != normalized:
+                            raise OutcomeSinkConflictError(
+                                f"receipt {key_text!r} was already ingested with a "
+                                "different payload — refusing to overwrite the "
+                                "recorded outcome",
+                                field="receipt_id",
+                            )
+                        conn.rollback()
+                        return self._duplicate_result(
+                            effective_graph, normalized, key_text, existing_event,
+                        )
+                    if self._writer is not None:
+                        self._writer(dict(normalized))
+                    event_id = self._write_graph_event(key, key_text, normalized)
+                    conn.execute(
+                        "INSERT INTO outcome_sink_receipts "
+                        "(graph_id, receipt_id, window, schema_version, payload_json, "
+                        "ingested_at) VALUES (?, ?, ?, ?, ?, ?)",
+                        (
+                            key[0], key[1], key[2], OUTCOME_SINK_SCHEMA_VERSION,
+                            json.dumps(normalized, sort_keys=True), ingested_at,
+                        ),
+                    )
+                    conn.commit()
+                except Exception:
+                    conn.rollback()
+                    raise
+                finally:
+                    conn.close()
+            else:
+                if self._writer is not None:
+                    self._writer(dict(normalized))
+                event_id = self._write_graph_event(key, key_text, normalized)
+                self._memory[key] = {
+                    "schema_version": OUTCOME_SINK_SCHEMA_VERSION,
+                    "payload": normalized,
+                    "ingested_at": ingested_at,
+                    "event_id": event_id,
+                }
             return {
                 "schema_version": OUTCOME_SINK_SCHEMA_VERSION,
-                "status": "duplicate",
-                "accepted": False,
-                "duplicate": True,
+                "status": "accepted",
+                "accepted": True,
+                "duplicate": False,
                 "idempotent": True,
                 "graph_id": effective_graph,
                 "receipt_id": normalized["receipt_id"],
                 "window": metrics["window"],
                 "key": key_text,
-                "event_id": existing_event,
-            }
-
-        if self._writer is not None:
-            self._writer(dict(normalized))
-        event_id = self._write_graph_event(key, key_text, normalized)
-        ingested_at = datetime.now(timezone.utc).isoformat()  # noqa: UP017
-        if self._store_path is not None:
-            conn = self._ensure_ledger()
-            try:
-                conn.execute(
-                    "INSERT OR IGNORE INTO outcome_sink_receipts "
-                    "(graph_id, receipt_id, window, schema_version, payload_json, ingested_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?)",
-                    (
-                        key[0], key[1], key[2], OUTCOME_SINK_SCHEMA_VERSION,
-                        json.dumps(normalized, sort_keys=True), ingested_at,
-                    ),
-                )
-                conn.commit()
-            finally:
-                conn.close()
-        else:
-            self._memory[key] = {
-                "schema_version": OUTCOME_SINK_SCHEMA_VERSION,
-                "payload": normalized,
-                "ingested_at": ingested_at,
                 "event_id": event_id,
             }
-        return {
-            "schema_version": OUTCOME_SINK_SCHEMA_VERSION,
-            "status": "accepted",
-            "accepted": True,
-            "duplicate": False,
-            "idempotent": True,
-            "graph_id": effective_graph,
-            "receipt_id": normalized["receipt_id"],
-            "window": metrics["window"],
-            "key": key_text,
-            "event_id": event_id,
+
+
+def _json_list(value: object) -> list[str] | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = json.loads(value)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(parsed, list) or not all(isinstance(x, str) for x in parsed):
+        return None
+    return parsed
+
+
+def _payload_from_graph_props(props: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Reconstruct a normalized payload from a stored receipt Event's props."""
+    try:
+        metrics = {
+            "window": props["metricsWindow"],
+            **{field: props[field] for field in METRIC_FIELDS[1:]},
         }
+        out = {
+            "schema_version": props["outcomeSinkSchemaVersion"],
+            "receipt_id": props["receiptId"],
+            "post_id": props["postId"],
+            "workspace_id": props["workspaceId"],
+            "account": props["account"],
+            "platform": props["platform"],
+            "artifact_kind": props["artifactKind"],
+            "format": props["format"],
+            "draft_tps": _json_list(props["draftTps"]),
+            "final_tps": _json_list(props["finalTps"]),
+            "added_tps": _json_list(props["addedTps"]),
+            "removed_tps": _json_list(props["removedTps"]),
+            "retained_tps": _json_list(props["retainedTps"]),
+            "edit_classification": props["editClassification"],
+            "edit_distance": float(props["editDistance"]),
+            "tier": props.get("tier"),
+            "published_at": props["publishedAt"],
+            "metrics_snapshot": metrics,
+        }
+    except (KeyError, TypeError, ValueError):
+        return None
+    if any(out[f] is None for f in (
+        "draft_tps", "final_tps", "added_tps", "removed_tps", "retained_tps",
+    )):
+        return None
+    return out
 
 
 TortoiseOutcomeSink = OutcomeSink

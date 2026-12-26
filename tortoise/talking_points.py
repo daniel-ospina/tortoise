@@ -11,6 +11,7 @@ feeds never enter Tortoise (they stay in DMeer Tier-1 SQLite).
 """
 from __future__ import annotations
 
+import logging
 import math
 import re
 from collections.abc import Mapping, Sequence
@@ -55,6 +56,9 @@ _STRICT_ISO_RE = re.compile(
     r"(?P<tz>Z|[+-]\d{2}:\d{2})$"
 )
 _TZ_RE = re.compile(r"^(?P<sign>[+-])(?P<hour>\d{2}):(?P<minute>\d{2})$")
+
+
+logger = logging.getLogger(__name__)
 
 
 class InvalidISO8601Error(ValueError):
@@ -126,11 +130,12 @@ def parse_strict_iso8601(value: object, *, field: str = "timestamp") -> datetime
             if tz_text[0] == "-":
                 offset = -offset
             dt = dt.replace(tzinfo=timezone(offset))
-    except ValueError as exc:
+        dt = dt.astimezone(UTC)
+    except (ValueError, OverflowError) as exc:
         raise InvalidISO8601Error(
             f"{field} is not a valid ISO-8601 timestamp: {value!r} ({exc})"
         ) from None
-    return dt.astimezone(UTC)
+    return dt
 
 
 def _is_number(value: object) -> bool:
@@ -147,8 +152,8 @@ class TalkingPoint:
 
     talking_point_id: str
     statement: str
-    ep_confidence: float
-    ep_variance: float
+    ep_confidence: float | None
+    ep_variance: float | None
     status: str
     invalidation_reason: str | None
     updated_at: str
@@ -200,14 +205,18 @@ def validate_talking_point_record(record: Mapping[str, Any]) -> TalkingPoint:
     if not isinstance(statement, str) or not statement.strip():
         raise TalkingPointContractError("statement must be a non-empty string")
     confidence = record["ep_confidence"]
-    if not _is_number(confidence) or not (0.0 <= float(confidence) <= 1.0):
+    if confidence is not None and (
+        not _is_number(confidence) or not (0.0 <= float(confidence) <= 1.0)
+    ):
         raise TalkingPointContractError(
-            f"ep_confidence must be a finite number in [0, 1], got {confidence!r}"
+            f"ep_confidence must be a finite number in [0, 1] or null, got {confidence!r}"
         )
     variance = record["ep_variance"]
-    if not _is_number(variance) or float(variance) < 0.0:
+    if variance is not None and (
+        not _is_number(variance) or float(variance) < 0.0
+    ):
         raise TalkingPointContractError(
-            f"ep_variance must be a finite number >= 0, got {variance!r}"
+            f"ep_variance must be a finite number >= 0 or null, got {variance!r}"
         )
     status = record["status"]
     if status not in INVALIDATION_STATUSES:
@@ -232,8 +241,8 @@ def validate_talking_point_record(record: Mapping[str, Any]) -> TalkingPoint:
     return TalkingPoint(
         talking_point_id=tp_id.strip(),
         statement=statement,
-        ep_confidence=float(confidence),
-        ep_variance=float(variance),
+        ep_confidence=None if confidence is None else float(confidence),
+        ep_variance=None if variance is None else float(variance),
         status=status,
         invalidation_reason=reason,
         updated_at=updated_at,
@@ -277,7 +286,9 @@ def _map_graph_status(props: Mapping[str, Any]) -> tuple[str, str | None]:
     reason = _first_present(props, "invalidationReason", "invalidation_reason")
     raw_retracted = raw_status == "retracted" or props.get("retracted") is True
     raw_invalidated = (
-        raw_status in ("deprecated", "superseded", "archived")
+        raw_status in (
+            "invalidated", "deprecated", "superseded", "archived", "outdated",
+        )
         or props.get("outdated") is True
     )
     if explicit == "retracted" or raw_retracted:
@@ -302,31 +313,52 @@ def talking_point_from_node(props: Mapping[str, Any]) -> TalkingPoint:
             f"stored talking point {tp_id!r} has no statement/content"
         )
 
-    confidence = _first_present(
-        props, "ep_confidence", "epConfidence", "confidence",
+    # Canonical EP state on the graph (confidence / posterior_alpha / posterior_beta)
+    # is authoritative; the non-canonical ep_* props are a legacy fallback only.
+    alpha = _first_present(
+        props, "posterior_alpha", "posteriorAlpha", "ep_alpha", "epAlpha",
     )
+    beta = _first_present(
+        props, "posterior_beta", "posteriorBeta", "ep_beta", "epBeta",
+    )
+    has_beta = (
+        _is_number(alpha) and _is_number(beta)
+        and (float(alpha) + float(beta)) > 0
+    )
+    confidence: Any = _first_present(props, "confidence")
     if not _is_number(confidence):
-        alpha = _first_present(props, "posterior_alpha", "posteriorAlpha", "ep_alpha", "epAlpha")
-        beta = _first_present(props, "posterior_beta", "posteriorBeta", "ep_beta", "epBeta")
-        if _is_number(alpha) and _is_number(beta) and (float(alpha) + float(beta)) > 0:
-            confidence = float(alpha) / (float(alpha) + float(beta))
-        else:
-            confidence = 0.5
-    if not (0.0 <= float(confidence) <= 1.0):
+        confidence = (
+            float(alpha) / (float(alpha) + float(beta))
+            if has_beta
+            else _first_present(props, "ep_confidence", "epConfidence")
+        )
+    if confidence is not None and (
+        not _is_number(confidence) or not (0.0 <= float(confidence) <= 1.0)
+    ):
         raise TalkingPointContractError(
             f"stored talking point {tp_id!r} has invalid ep_confidence {confidence!r}"
         )
 
-    variance = _first_present(props, "ep_variance", "epVariance", "variance")
-    if not _is_number(variance) or float(variance) < 0.0:
-        alpha = _first_present(props, "posterior_alpha", "posteriorAlpha", "ep_alpha", "epAlpha")
-        beta = _first_present(props, "posterior_beta", "posteriorBeta", "ep_beta", "epBeta")
-        derived = _beta_variance(alpha if alpha is not None else 1.0,
-                                 beta if beta is not None else 1.0)
-        variance = derived if derived is not None else 1.0 / 12.0
+    variance: Any = _beta_variance(alpha, beta) if has_beta else None
+    if variance is None:
+        legacy_variance = _first_present(
+            props, "ep_variance", "epVariance", "variance",
+        )
+        if _is_number(legacy_variance) and float(legacy_variance) >= 0.0:
+            variance = float(legacy_variance)
+    if variance is not None and (
+        not _is_number(variance) or float(variance) < 0.0
+    ):
+        raise TalkingPointContractError(
+            f"stored talking point {tp_id!r} has invalid ep_variance {variance!r}"
+        )
 
     status, reason = _map_graph_status(props)
-    updated_at = _first_present(props, "updated_at", "updatedAt", "createdAt", "created_at")
+    # updatedAt is the SDK's authoritative mutation clock; updated_at is only a
+    # legacy/seeded fallback so a post-seed lifecycle change advances the cursor.
+    updated_at = _first_present(
+        props, "updatedAt", "updated_at", "createdAt", "created_at",
+    )
     try:
         parse_strict_iso8601(updated_at, field="updated_at")
     except InvalidISO8601Error as exc:
@@ -335,8 +367,8 @@ def talking_point_from_node(props: Mapping[str, Any]) -> TalkingPoint:
     return TalkingPoint(
         talking_point_id=tp_id.strip(),
         statement=statement,
-        ep_confidence=float(confidence),
-        ep_variance=float(variance),
+        ep_confidence=None if confidence is None else float(confidence),
+        ep_variance=None if variance is None else float(variance),
         status=status,
         invalidation_reason=reason,
         updated_at=str(updated_at),
@@ -390,6 +422,13 @@ def _node_is_foreign(props: Mapping[str, Any], scope_id: str | None) -> bool:
     return False
 
 
+def _run_read_query(graph: Any, cypher: str, params: dict[str, Any]) -> list:
+    ro_query = getattr(graph, "ro_query", None)
+    if callable(ro_query):
+        return ro_query(cypher, params=params).result_set
+    return graph.query(cypher, params=params).result_set
+
+
 def _match_kind(props: Mapping[str, Any]) -> bool:
     for key in ("pointKind", "point_kind", "kind"):
         if props.get(key) == MARKETING_TALKING_POINT_KIND:
@@ -401,8 +440,10 @@ def _normalize_filter_values(value: object, *, field: str) -> list[str] | None:
     if value is None:
         return None
     if isinstance(value, str):
-        values = [value] if value.strip() else []
-    elif isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray)):
+        if not value.strip():
+            return None
+        return [value]
+    if isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray)):
         values = []
         for item in value:
             if not isinstance(item, str) or not item.strip():
@@ -410,11 +451,10 @@ def _normalize_filter_values(value: object, *, field: str) -> list[str] | None:
                     f"{field} filter entries must be non-empty strings, got {item!r}"
                 )
             values.append(item)
-    else:
-        raise TalkingPointContractError(
-            f"{field} filter must be a string or sequence of strings, got {value!r}"
-        )
-    return values
+        return values or None
+    raise TalkingPointContractError(
+        f"{field} filter must be a string or sequence of strings, got {value!r}"
+    )
 
 
 def read_talking_points(
@@ -451,14 +491,27 @@ def read_talking_points(
     tag_filter = _normalize_filter_values(tags, field="tags")
 
     scope_id = _graph_scope_id(sdk)
+    if scope_id is None:
+        raise TalkingPointScopeError(
+            "cannot resolve the SDK graph scope; refusing an unscoped talking-point read"
+        )
     if graph_id is not None:
         if not isinstance(graph_id, str) or not graph_id.strip():
             raise TalkingPointScopeError("graph_id must be a non-empty string")
-        if scope_id is not None and scope_id != graph_id.strip():
+        if scope_id != graph_id.strip():
             raise TalkingPointScopeError(
                 f"graph_id {graph_id!r} does not match SDK graph scope {scope_id!r}"
             )
-        scope_id = graph_id.strip()
+
+    from .ep_visibility import (
+        claims_with_hidden_incident_edges,
+        is_id_visible,
+        resolve_visible_ids,
+    )
+
+    visible_ids = resolve_visible_ids()
+    if visible_ids is not None and len(visible_ids) == 0:
+        return []
 
     graph = _graph_handle(sdk)
     query = (
@@ -467,17 +520,30 @@ def read_talking_points(
         "AND (n.is_operator IS NULL OR n.is_operator = false) "
         "RETURN properties(n)"
     )
-    rows = graph.query(query, params={"kind": MARKETING_TALKING_POINT_KIND}).result_set
+    rows = _run_read_query(graph, query, {"kind": MARKETING_TALKING_POINT_KIND})
 
     items: list[tuple[datetime, str, dict[str, Any]]] = []
+    node_id_by_tp: dict[str, str] = {}
     for row in rows:
         props = row[0] if isinstance(row, (list, tuple)) and row else row
         if not isinstance(props, Mapping) or not _match_kind(props):
             continue
+        node_id = _first_present(props, "id", "eventId", "url")
+        node_id = node_id if isinstance(node_id, str) and node_id.strip() else None
+        if visible_ids is not None and not is_id_visible(node_id, visible_ids):
+            continue
         if _node_is_foreign(props, scope_id):
             continue
-        item = talking_point_from_node(props).to_dict()
-        item_dt = parse_strict_iso8601(item["updated_at"], field="updated_at")
+        try:
+            item = talking_point_from_node(props).to_dict()
+            item_dt = parse_strict_iso8601(item["updated_at"], field="updated_at")
+        except (TalkingPointContractError, InvalidISO8601Error) as exc:
+            # One corrupt stored row is a storage fault, not a bad caller
+            # request: skip it rather than fail the whole portfolio read.
+            logger.warning(
+                "skipping malformed talking-point node %r: %s", node_id, exc,
+            )
+            continue
         if since_dt is not None and item_dt < since_dt:
             continue
         if status_filter is not None and item["status"] not in status_filter:
@@ -487,6 +553,21 @@ def read_talking_points(
             if not all(tag in item_tags for tag in tag_filter):
                 continue
         items.append((item_dt, item["talking_point_id"], item))
+        if node_id is not None:
+            node_id_by_tp[item["talking_point_id"]] = node_id
+
+    if visible_ids is not None and items:
+        try:
+            hidden = claims_with_hidden_incident_edges(
+                graph, list(node_id_by_tp.values()), visible_ids,
+            )
+        except Exception:
+            hidden = set(node_id_by_tp.values())
+        if hidden:
+            for _dt, tp_id, item in items:
+                if node_id_by_tp.get(tp_id) in hidden:
+                    # Variance would let a hidden incident edge be inverted (#16596).
+                    item["ep_variance"] = None
 
     items.sort(key=lambda row: (row[0], row[1]))
     return [row[2] for row in items]

@@ -6,12 +6,14 @@ from pathlib import Path
 
 import pytest
 
+from tortoise.ep_visibility import ep_visibility_scope
 from tortoise.kind_pair_binding import kind_pair_verdict
 from tortoise.outcome_sink import (
     FORBIDDEN_RAW_CORPUS_KEYS,
     OUTCOME_SINK_SCHEMA_VERSION,
     D4RawCorpusRefusal,
     OutcomeSink,
+    OutcomeSinkConflictError,
     OutcomeSinkRefusal,
     OutcomeSinkScopeError,
     OutcomeSinkValidationError,
@@ -152,7 +154,9 @@ def test_about_object_and_tests_links_work_for_talking_points(tmp_path):
         )["node"]["id"]
         tp = sdk.create_entity(
             "point", "Claim about launch", pointKind=MARKETING_TALKING_POINT_KIND,
-            talkingPointId="tp-link-1", ep_confidence=0.7, ep_variance=0.04,
+            talkingPointId="tp-link-1", confidence=0.7,
+            posterior_alpha=2.4275, posterior_beta=1.0404,
+            updatedAt="2026-12-26T00:00:00Z",
             updated_at="2026-12-26T00:00:00Z",
         )["node"]["id"]
         work = sdk.create_entity(
@@ -226,8 +230,8 @@ def test_portfolio_read_mapping_filters_cursor_order_and_scope(tmp_path):
         }
         assert all(set(item) == expected_keys for item in items)
         by_id = {item["talking_point_id"]: item for item in items}
-        assert by_id["tp-category-01"]["ep_confidence"] == 0.86
-        assert by_id["tp-category-01"]["ep_variance"] == 0.028
+        assert by_id["tp-category-01"]["ep_confidence"] == pytest.approx(0.86)
+        assert by_id["tp-category-01"]["ep_variance"] == pytest.approx(0.028)
         assert by_id["tp-category-01"]["updated_at"] == "2026-12-20T09:00:00Z"
         assert by_id["tp-category-01"]["tags"] == ["category-architecture", "positioning"]
         assert by_id["tp-category-01"]["status"] == "active"
@@ -241,9 +245,10 @@ def test_portfolio_read_mapping_filters_cursor_order_and_scope(tmp_path):
         sdk.create_entity(
             "point", "Invalidated tie claim", pointKind=MARKETING_TALKING_POINT_KIND,
             talkingPointId="tp-zz-invalid",
-            ep_confidence=0.41, ep_variance=0.09,
+            confidence=0.41, posterior_alpha=1.0, posterior_beta=1.44,
             talkingPointStatus="invalidated",
             invalidationReason="contradicted by new evidence",
+            updatedAt="2026-12-23T08:45:00Z",
             updated_at="2026-12-23T08:45:00Z",
             createdAt="2026-12-23T08:45:00Z",
             status="live",
@@ -252,9 +257,10 @@ def test_portfolio_read_mapping_filters_cursor_order_and_scope(tmp_path):
         sdk.create_entity(
             "point", "Retracted claim", pointKind=MARKETING_TALKING_POINT_KIND,
             talkingPointId="tp-retracted",
-            ep_confidence=0.2, ep_variance=0.12,
+            confidence=0.2, posterior_alpha=0.4, posterior_beta=1.6,
             talkingPointStatus="retracted",
             invalidationReason="withdrawn",
+            updatedAt="2026-12-26T00:00:00Z",
             updated_at="2026-12-26T00:00:00Z",
             createdAt="2026-12-26T00:00:00Z",
             status="retracted",
@@ -316,7 +322,9 @@ def test_portfolio_read_mapping_filters_cursor_order_and_scope(tmp_path):
         # Foreign-marked node inside this graph's database is never leaked.
         foreign_id = sdk.create_entity(
             "point", "Foreign graph claim", pointKind=MARKETING_TALKING_POINT_KIND,
-            talkingPointId="tp-foreign", ep_confidence=0.5, ep_variance=0.05,
+            talkingPointId="tp-foreign", confidence=0.5,
+            posterior_alpha=2.0, posterior_beta=2.0,
+            updatedAt="2026-12-26T01:00:00Z",
             updated_at="2026-12-26T01:00:00Z",
         )["node"]["id"]
         sdk._get_proj().g.query(
@@ -339,12 +347,16 @@ def test_portfolio_read_mapping_filters_cursor_order_and_scope(tmp_path):
     try:
         sdk_a.create_entity(
             "point", "Only A", pointKind=MARKETING_TALKING_POINT_KIND,
-            talkingPointId="tp-only-a", ep_confidence=0.6, ep_variance=0.04,
+            talkingPointId="tp-only-a", confidence=0.6,
+            posterior_alpha=3.0, posterior_beta=2.0,
+            updatedAt="2026-12-26T02:00:00Z",
             updated_at="2026-12-26T02:00:00Z",
         )
         sdk_b.create_entity(
             "point", "Only B", pointKind=MARKETING_TALKING_POINT_KIND,
-            talkingPointId="tp-only-b", ep_confidence=0.6, ep_variance=0.04,
+            talkingPointId="tp-only-b", confidence=0.6,
+            posterior_alpha=3.0, posterior_beta=2.0,
+            updatedAt="2026-12-26T02:00:00Z",
             updated_at="2026-12-26T02:00:00Z",
         )
         assert [i["talking_point_id"] for i in read_talking_points(sdk_a)] == ["tp-only-a"]
@@ -352,6 +364,83 @@ def test_portfolio_read_mapping_filters_cursor_order_and_scope(tmp_path):
     finally:
         sdk_a.close()
         sdk_b.close()
+
+
+def test_talking_point_lifecycle_visibility_and_robustness(tmp_path):
+    sdk = _sdk(tmp_path, "lifecycle")
+    try:
+        seed_talking_points(sdk)
+        cursor = poll_talking_points(sdk)["cursor"]
+
+        def _node_id(tp_id: str) -> str:
+            return sdk._get_proj().g.query(
+                "MATCH (n:Point {talkingPointId:$tp}) RETURN n.id",
+                params={"tp": tp_id},
+            ).result_set[0][0]
+
+        # Canonical EP state is authoritative over non-canonical ep_* props.
+        ep_node = _node_id("tp-category-02")
+        sdk._get_proj().g.query(
+            "MATCH (n:Point {id:$id}) SET n.ep_confidence=0.99, "
+            "n.ep_variance=0.001, n.confidence=0.2, "
+            "n.posterior_alpha=2.0, n.posterior_beta=8.0",
+            params={"id": ep_node},
+        )
+        row = {i["talking_point_id"]: i for i in read_talking_points(sdk)}["tp-category-02"]
+        assert row["ep_confidence"] == pytest.approx(0.2)
+        assert row["ep_variance"] == pytest.approx(2 * 8 / ((2 + 8) ** 2 * (2 + 8 + 1)))
+
+        # Terminal 'outdated' status maps to invalidated, not active.
+        sdk._get_proj().g.query(
+            "MATCH (n:Point {id:$id}) SET n.status='outdated'",
+            params={"id": ep_node},
+        )
+        row = {i["talking_point_id"]: i for i in read_talking_points(sdk)}["tp-category-02"]
+        assert row["status"] == "invalidated"
+
+        # A lifecycle transition after seeding advances the cursor.
+        retract_node = _node_id("tp-category-03")
+        sdk.update_knowledge(retract_node, valid_until="2026-12-27T00:00:00Z")
+        polled = poll_talking_points(sdk, since=cursor, status="retracted")
+        assert "tp-category-03" in {i["talking_point_id"] for i in polled["items"]}
+
+        # Missing EP estimate is an explicit null, not a fabricated 0.5 / 1/12.
+        bare_id = sdk.create_entity(
+            "point", "Bare claim", pointKind=MARKETING_TALKING_POINT_KIND,
+            talkingPointId="tp-bare",
+            updatedAt="2026-12-26T03:00:00Z", updated_at="2026-12-26T03:00:00Z",
+        )["node"]["id"]
+        bare = {i["talking_point_id"]: i for i in read_talking_points(sdk)}["tp-bare"]
+        assert bare["ep_confidence"] is None and bare["ep_variance"] is None
+
+        # Caller EP-visibility scope is honored, including an empty (hide-all) scope.
+        with ep_visibility_scope(frozenset({bare_id})):
+            visible = read_talking_points(sdk)
+        assert [i["talking_point_id"] for i in visible] == ["tp-bare"]
+        with ep_visibility_scope(frozenset()):
+            assert read_talking_points(sdk) == []
+
+        # Blank status filter is ignored rather than matching nothing.
+        assert len(read_talking_points(sdk, status="")) == len(read_talking_points(sdk))
+
+        # Extreme-offset cursor is a typed error, not a raw OverflowError.
+        with pytest.raises(InvalidCursorError):
+            poll_talking_points(sdk, since="0001-01-01T00:00:00+01:00")
+
+        # One corrupt stored timestamp is skipped rather than failing the whole read.
+        sdk.create_entity(
+            "point", "Corrupt stamp", pointKind=MARKETING_TALKING_POINT_KIND,
+            talkingPointId="tp-corrupt",
+            updatedAt="2026-12-26T04:00:00Z", updated_at="2026-12-26T04:00:00Z",
+        )
+        sdk._get_proj().g.query(
+            "MATCH (n:Point {talkingPointId:'tp-corrupt'}) "
+            "SET n.updatedAt='not-a-date', n.updated_at='not-a-date'",
+        )
+        ids = {i["talking_point_id"] for i in read_talking_points(sdk)}
+        assert "tp-corrupt" not in ids and "tp-bare" in ids
+    finally:
+        sdk.close()
 
 
 def test_selfhost_rest_talking_points_route_uses_contract(tmp_path, monkeypatch):
@@ -494,6 +583,40 @@ def test_outcome_sink_valid_ingestion_idempotency_and_graph_reading(tmp_path):
         assert auto_result["graph_id"] == scope
         with pytest.raises(OutcomeSinkScopeError):
             OutcomeSink(graph_id="other-graph", sdk=sdk).ingest(payload)
+
+        # Same key with changed metrics is a conflict, not a silent drop.
+        changed = _valid_outcome_payload()
+        changed["metrics_snapshot"]["likes"] = 999
+        with pytest.raises(OutcomeSinkConflictError):
+            fresh.ingest(changed)
+
+        # Concurrent ingestion of one key accepts exactly once and calls writer once.
+        import threading
+        import time
+
+        calls: list[dict] = []
+
+        def _writer(p: dict) -> None:
+            calls.append(p)
+            time.sleep(0.05)
+
+        race_payload = _valid_outcome_payload()
+        race_payload["receipt_id"] = "receipt-race"
+        race_sink = OutcomeSink(
+            graph_id=scope, sdk=sdk, writer=_writer,
+            store_path=tmp_path / "race.sqlite",
+        )
+        results: list[dict] = []
+        threads = [
+            threading.Thread(target=lambda: results.append(race_sink.ingest(race_payload)))
+            for _ in range(2)
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert len(calls) == 1
+        assert sorted(r["accepted"] for r in results) == [False, True]
     finally:
         sdk.close()
 
@@ -586,6 +709,9 @@ def test_outcome_sink_refuses_unknown_keys_and_nested_raw_with_zero_writes(tmp_p
         lambda p: p.update(published_at="2026-12-26T12:00:00"),
         lambda p: p.update(draft_tps="tp-1"),
         lambda p: p.update(final_tps=[1]),
+        lambda p: p.update(added_tps=["tp-category-01", "tp-category-03"]),
+        lambda p: p.update(removed_tps=["tp-category-21"]),
+        lambda p: p.update(retained_tps=["tp-category-01", "tp-category-01"]),
         lambda p: p["metrics_snapshot"].update(window="48h"),
         lambda p: p["metrics_snapshot"].update(impressions=-1),
         lambda p: p["metrics_snapshot"].update(likes=1.0),

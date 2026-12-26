@@ -40,6 +40,15 @@ _STANDARD_STATUS = {
 }
 
 
+def _beta_params(confidence: float, variance: float) -> tuple[float, float]:
+    """Recover the canonical Beta posterior (alpha, beta) from mean + variance."""
+    if 0.0 < confidence < 1.0 and variance > 0.0:
+        total = confidence * (1.0 - confidence) / variance - 1.0
+        if total > 0.0:
+            return confidence * total, (1.0 - confidence) * total
+    return 1.0, 1.0
+
+
 def default_seed_fixture_path() -> Path:
     """Resolve the shipped fixture path from the active pack catalog."""
     return Path(default_packs_dir()) / "marketing" / "fixtures" / "talking_points_v1.yaml"
@@ -74,6 +83,10 @@ def load_seed_fixture(
     seen: set[str] = set()
     for raw in raw_items:
         item = validate_talking_point_record(raw).to_dict()
+        if item["ep_confidence"] is None or item["ep_variance"] is None:
+            raise TalkingPointContractError(
+                "seed fixture items require ep_confidence and ep_variance"
+            )
         if item["talking_point_id"] in seen:
             raise TalkingPointContractError(
                 f"duplicate talking_point_id in seed fixture: {item['talking_point_id']!r}"
@@ -122,12 +135,18 @@ def seed_talking_points(
         planned.append(item)
         if dry_run:
             continue
+        alpha, beta = _beta_params(item["ep_confidence"], item["ep_variance"])
         props: dict[str, Any] = {
             "key": f"seed:{item['talking_point_id']}",
             "talkingPointId": item["talking_point_id"],
-            "ep_confidence": item["ep_confidence"],
-            "ep_variance": item["ep_variance"],
+            # Canonical EP state so the EP layer sees the seeded belief.
+            "confidence": item["ep_confidence"],
+            "posterior_alpha": alpha,
+            "posterior_beta": beta,
             "talkingPointStatus": item["status"],
+            # updatedAt is the SDK's mutation clock; seed it to the fixture stamp
+            # so the initial cursor is deterministic and later SDK writes advance it.
+            "updatedAt": item["updated_at"],
             "updated_at": item["updated_at"],
             "createdAt": item["updated_at"],
             "tags": list(item["tags"]),
