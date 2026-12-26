@@ -2358,10 +2358,12 @@ _OBJ_ANAPHOR_NEG_PREV: frozenset[str] = _OBJ_ANAPHOR_BLOCKED_PREV | (
     _FOLLOWUP_NEGATIONS - {"without"}
 )
 _OBJ_ANAPHOR_TAIL_WORDS: frozenset[str] = frozenset({
-    "anymore", "either", "yet", "today", "now", "too", "here", "there",
+    "anymore", "either", "yet", "today", "yesterday", "tomorrow", "now", "too", "here", "there",
+    "once", "twice",
     "as", "out", "without", "except", "unless", "until",
     "when", "while", "if", "before", "after", "because", "since",
-    "though", "although", "away", "far", "any", "every", "each", "the",
+    "though", "although", "away", "far",
+    "any", "every", "each", "the", "some", "none", "enough", "this",
 })
 _OBJ_ANAPHOR_MOD_PREF: frozenset[str] = frozenset({
     "right", "so", "very", "too", "all", "straight", "quite",
@@ -2385,7 +2387,7 @@ _EXTRA_OBJ_PREPS: frozenset[str] = frozenset({
     "toward", "towards", "against", "between", "per", "via", "around",
     "beneath", "beside", "besides", "alongside", "amid", "amidst", "amongst",
     "upon", "onto", "behind", "unlike", "except", "versus", "vs",
-    "underneath", "along", "over",
+    "underneath", "along", "over", "about",
 })
 _OBJ_ANAPHOR_NEXT: frozenset[str] = (
     (_ENDPOINT_COMPLEMENT_PREPS - {"of"})
@@ -2395,9 +2397,7 @@ _OBJ_ANAPHOR_NEXT: frozenset[str] = (
 )
 _OBJ_ANAPHOR_FREE_NEXT: frozenset[str] = _OBJ_ANAPHOR_NEXT | {"of"}
 _OBJ_ANAPHOR_OF_ADVERBS: frozenset[str] = frozenset({"course", "late", "necessity"})
-_OBJ_ANAPHOR_PARTITIVE_HEADS: frozenset[str] = frozenset({"most", "some", "none", "enough"})
 _OBJ_ANAPHOR_NOMINAL_PART_HEADS: frozenset[str] = frozenset({"part", "much", "half"})
-_OBJ_ANAPHOR_TEMPORAL_UNITS: frozenset[str] = frozenset({"time", "day", "week", "month", "year"})
 _NOTHING_ADDITIVE_MODS: frozenset[str] = frozenset({
     "else", "more", "further",
 })
@@ -2477,7 +2477,7 @@ _NP_OBJECT_ONLY_VERBS: frozenset[str] = frozenset({
 })
 _TEMPORAL_FREQ_CORE: frozenset[str] = frozenset({
     "once", "twice", "today", "yesterday", "tomorrow", "ago",
-    "time", "times", "day", "days", "week", "weeks",
+    "time", "times", "day", "days", "week", "weeks", "weekend", "weekends",
     "month", "months", "year", "years", "quarter", "quarters",
 })
 _TEMPORAL_FREQ_ALL: frozenset[str] = _TEMPORAL_FREQ_CORE | frozenset({
@@ -2692,6 +2692,24 @@ def _is_anaphor_tail_boundary(
     return False
 
 
+def _is_anaphor_adjunct_tail(tok_seq: Sequence[str], start: int) -> bool:
+    """True when ``tok_seq[start:]`` ends or hits an anaphor boundary after optional modifiers/temporal units.
+
+    Guaranteed O(n) across all callers because ``_TEMPORAL_FREQ_CORE``,
+    ``_OBJ_ANAPHOR_MOD_PREF``, and ``-ly`` tokens are strictly disjoint from
+    ``_OBJECT_ANAPHORS``.
+    """
+    n = len(tok_seq)
+    m = start
+    while m < n and (
+        tok_seq[m].endswith("ly")
+        or tok_seq[m] in _OBJ_ANAPHOR_MOD_PREF
+        or tok_seq[m] in _TEMPORAL_FREQ_CORE
+    ):
+        m += 1
+    return m == n or _is_anaphor_tail_boundary(tok_seq, m, _OBJ_ANAPHOR_NEXT)
+
+
 def _has_object_anaphor(
     tok_seq: Sequence[str],
     *,
@@ -2726,16 +2744,24 @@ def _has_object_anaphor(
     a POS tagger ``-ly`` adverbs and rare bare ``-ly`` nouns (``this
     assembly.``) are lexically indistinguishable.
 
-    Fail-closed boundary (Round 58): after bare ``this``/``that``/``one``/
-    ``this one``/``that one``, non-stackable central determiners
-    (``any``/``every``/``each``/``the`` in ``_OBJ_ANAPHOR_TAIL_WORDS``),
-    non-nominal partitives (``all of``, ``most``/``some``/``none``/``enough
-    of``, ``half the``, ``all <temporal unit>``), and nominal
-    ``part``/``much``/``half of [det] <time/day/week/month/year>`` route to
-    Stage-3 semantic review so trailing temporal/partitive adjuncts (``this
-    most of the time``, ``this one any part of the day``) cannot be swallowed
+    Fail-closed boundary (Round 58-59): after bare ``this``/``that``/``one``/
+    ``this one``/``that one``, preposition ``about`` (in ``_EXTRA_OBJ_PREPS``),
+    non-stackable quantifiers/determiners/adverbs
+    (``any``/``every``/``each``/``the``/``some``/``none``/``enough``/``this``/
+    ``once``/``twice``/``yesterday``/``tomorrow`` in ``_OBJ_ANAPHOR_TAIL_WORDS``),
+    ``all``/``most`` temporal or adjunct tails (including ``all of``, ``most
+    of``, ``all <unit>``, ``most <unit>``, or trailing modifiers/boundaries),
+    ``half <det>``, ``_TEMPORAL_FREQ_ALL``/``last``/``half`` followed by a
+    ``_TEMPORAL_FREQ_CORE`` unit and adjunct tail, and nominal
+    ``part``/``much``/``half of [det|next|last] <_TEMPORAL_FREQ_CORE>`` route
+    to Stage-3 semantic review so trailing temporal/partitive adjuncts (``this
+    most days``, ``this much of this week``, ``this about half the time``,
+    ``this all weekend``, ``this one any part of the day``) cannot be swallowed
     by a subsequent partitive skip; nominal ``this part/much/half of the
-    warranty`` and ``this one of the warranties`` remain kept.
+    warranty``, ``this one of the warranties``, ``this week``, ``this time
+    window``, ``this next release``, ``this last warranty``, ``this half day
+    pass``, ``this two day warranty``, ``this all new warranty``, and ``this
+    most popular warranty`` remain kept.
     """
     n = len(tok_seq)
     indices = (at_index,) if at_index is not None else range(1, n)
@@ -2790,21 +2816,35 @@ def _has_object_anaphor(
             tail_boundaries = _OBJ_ANAPHOR_FREE_NEXT if allow_of else _OBJ_ANAPHOR_NEXT
             if _is_anaphor_tail_boundary(tok_seq, k, tail_boundaries):
                 return True
-            if tok_seq[k - 1] == "all" and tail_tok in _OBJ_ANAPHOR_TEMPORAL_UNITS:
+            if tok_seq[k - 1] == "all" and (
+                tail_tok in _TEMPORAL_FREQ_CORE
+                or _is_anaphor_adjunct_tail(tok_seq, k + 1)
+            ):
                 return True
             if k + 1 < n:
                 nxt_tok = tok_seq[k + 1]
-                if tail_tok == "half" and nxt_tok == "the":
+                if tail_tok == "half" and nxt_tok in _GENERIC_PART_START_DETS:
                     return True
-                if nxt_tok == "of":
-                    if tail_tok in _OBJ_ANAPHOR_PARTITIVE_HEADS:
+                if tail_tok == "most" and (
+                    nxt_tok == "of"
+                    or nxt_tok in _TEMPORAL_FREQ_CORE
+                    or _is_anaphor_adjunct_tail(tok_seq, k + 2)
+                ):
+                    return True
+                if (
+                    (tail_tok in _TEMPORAL_FREQ_ALL or tail_tok in ("last", "half"))
+                    and nxt_tok in _TEMPORAL_FREQ_CORE
+                    and _is_anaphor_adjunct_tail(tok_seq, k + 2)
+                ):
+                    return True
+                if nxt_tok == "of" and tail_tok in _OBJ_ANAPHOR_NOMINAL_PART_HEADS and k + 2 < n:
+                    u = k + 2
+                    if u + 1 < n and (
+                        tok_seq[u] in _GENERIC_PART_START_DETS or tok_seq[u] in ("next", "last")
+                    ):
+                        u += 1
+                    if tok_seq[u] in _TEMPORAL_FREQ_CORE:
                         return True
-                    if tail_tok in _OBJ_ANAPHOR_NOMINAL_PART_HEADS and k + 2 < n:
-                        u = k + 2
-                        if u + 1 < n and tok_seq[u] in _NESTED_NP_DETS:
-                            u += 1
-                        if tok_seq[u] in _OBJ_ANAPHOR_TEMPORAL_UNITS:
-                            return True
             if (
                 tail_tok in ("or", "nor")
                 and (tok in ("this", "that") or tok_seq[ti - 1] in ("this", "that"))
@@ -2840,7 +2880,7 @@ _OBJ_MOD_STOP_WORDS: frozenset[str] = (
     | _EMBEDDED_SUBJECT_AUX
     | _PASSIVE_AUX
     | _OBJECT_ANAPHORS
-    | {"without", "who", "whom", "whose", "which", "about"}
+    | {"without", "who", "whom", "whose", "which"}
 )
 _OBJ_NP_BOUNDARIES: frozenset[str] = _OBJ_MOD_STOP_WORDS | _OBJ_ANAPHOR_TAIL_WORDS
 _OBJ_NP_SCAN_STOP: frozenset[str] = (_OBJ_MOD_STOP_WORDS - {"one"}) | _NESTED_NP_DETS | {"as"}
@@ -2849,7 +2889,7 @@ _OBJ_PP_MOD_PREPS: frozenset[str] = (
     (_ENDPOINT_COMPLEMENT_PREPS - {"of"})
     | _EXTRA_OBJ_PREPS
     | _TEMPORAL_PP_PREPS
-    | {"without", "about"}
+    | {"without"}
 )
 _OBJ_HARD_STOP: frozenset[str] = (
     (

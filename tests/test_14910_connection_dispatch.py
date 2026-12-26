@@ -17390,3 +17390,236 @@ class TestRound5ArchitecturalGuards:
             forced_cache.ensure_tables()
             assert _is_governed_obj_ref(stoks, start_i, repeat_prep=rp, _cache=None) is expected, sample
             assert _is_governed_obj_ref(stoks, start_i, repeat_prep=rp, _cache=forced_cache) is expected, sample
+
+    # ── Round 59 (consolidated temporal/partitive adjuncts) ──
+
+    def test_round59_consolidated_temporal_adjuncts(self) -> None:
+        import time
+
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import (
+            _is_governed_obj_ref,
+            _ObjScanCache,
+            _raw_token_seq,
+            containment_proposal_grounding,
+        )
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        basic_sso_ents = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "SSO", "kind": "product-strategy:feature"},
+        ]
+
+        def _assert_vetoed(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            container: str = "Basic",
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": [container, part]}]
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (follow, out_src["decisions"])
+            src_prompts = self._choice_prompts(m_src.prompts)
+            assert len(src_prompts) == 1 and follow in src_prompts[0], (follow, src_prompts)
+            for tags in tag_sets:
+                m_it = self._rec_model()
+                b_it = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (follow, tags, out_it["decisions"])
+                it_prompts = self._choice_prompts(m_it.prompts)
+                assert len(it_prompts) == 1 and follow in it_prompts[0], (follow, tags, it_prompts)
+                assert containment_proposal_grounding(
+                    b_it, src=container, dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is False, (follow, tags)
+                _gb, receipt = _ground_model_containment_proposals(
+                    {**b_it, "relations": [{"src": container, "dst": part, "predicate": "hasPart"}]},
+                )
+                assert receipt.get("containment_kept", 0) == 0, (follow, tags, receipt)
+                assert receipt.get("containment_refused", 0) >= 1, (follow, tags, receipt)
+
+        def _assert_kept(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": ["Basic", part]}]
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+            )
+            assert _edges(out_src) == {("Basic", part)}, (follow, out_src["decisions"])
+            for tags in tag_sets:
+                b_kp = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                assert containment_proposal_grounding(
+                    b_kp, src="Basic", dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is True, (follow, tags)
+                assert _edges(dispatch_connections(b_kp)) == {("Basic", part)}, (follow, tags)
+                _gb, k_rec = _ground_model_containment_proposals(
+                    {**b_kp, "relations": [{"src": "Basic", "dst": part, "predicate": "hasPart"}]},
+                )
+                assert k_rec.get("containment_kept", 0) == 1, (follow, tags, k_rec)
+
+        # 1. All 4 Codex Round 58 P1 repros.
+        for follow in (
+            "It ships without this most days.",
+            "It does not include this much of this week.",
+            "It does not include this about half the time.",
+            "It does not include this all weekend.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        # 2. All 4 Codex Round 58 P2 witnesses + full 45-mutation single-site killers.
+        for follow in (
+            "It does not include this most of.",
+            "It does not include this part of a day.",
+            "It does not include this much of our time.",
+            "It does not include this all week.",
+            "It does not include this all week anyway.",
+            "It does not include this all night.",
+            "It does not include this all night long.",
+            "It does not include this all night lately.",
+            "It does not include this all summer during the trial.",
+            "It does not include this all business week.",
+            "It does not include this most of our time.",
+            "It does not include this most days anyway.",
+            "It does not include this most Mondays.",
+            "It does not include this most mornings lately.",
+            "It does not include this most mornings during Q1.",
+            "It does not include this most business days.",
+            "It does not include this part of the weekend.",
+            "It does not include this part of the weekends.",
+            "It does not include this part of the quarter.",
+            "It does not include this part of the time.",
+            "It does not include this much of the time.",
+            "It does not include this half of the time.",
+            "It does not include this much of next week.",
+            "It does not include this part of last month.",
+            "It does not include this half the time.",
+            "It does not include this half an hour.",
+            "It does not include this half this week.",
+            "It does not include this half a day.",
+            "It does not include this next week.",
+            "It does not include this last week.",
+            "It does not include this this week.",
+            "It does not include this one this morning.",
+            "It does not include this two days a week.",
+            "It does not include this several times.",
+            "It does not include this some days.",
+            "It does not include this none of the time.",
+            "It does not include this enough times.",
+            "It does not include this once.",
+            "It does not include this twice.",
+            "It does not include this yesterday.",
+            "It does not include this tomorrow.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        # 3. All 26 nominal/compound keep controls.
+        for keep_follow in (
+            "It does not include this part of the warranty.",
+            "It does not include this meaningful part of the warranty.",
+            "It does not include this much of the warranty.",
+            "It does not include this half of the warranty.",
+            "It does not include this one of the warranties.",
+            "It does not include this most popular warranty.",
+            "It does not include this most popular time window.",
+            "It does not include this all new warranty.",
+            "It does not include this all new day pass.",
+            "It does not include this legacy warranty.",
+            "It does not include this warranty the next day.",
+            "It does not include this warranty of the year.",
+            "It does not include this time window.",
+            "It does not include this week.",
+            "It does not include this next release.",
+            "It does not include this last warranty.",
+            "It does not include this half day pass.",
+            "It does not include this two day warranty.",
+            "It does not include this next week release.",
+            "It does not include this part of next release.",
+            "It does not include this part our day.",
+            "It does not include a guide about this feature.",
+            "It does not include this part of the.",
+            "It does not include this part of.",
+            "It does not include this most.",
+            "It does not include this half.",
+        ):
+            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+
+        # 4. Explicit expected-boolean forced-cache checks across R58 P1/P2 witnesses and key controls.
+        for sample, start_i, rp, expected in (
+            ("It ships without this most days.", 3, "without", True),
+            ("It does not include this much of this week.", 4, None, True),
+            ("It does not include this about half the time.", 4, None, True),
+            ("It does not include this all weekend.", 4, None, True),
+            ("It does not include this most of.", 4, None, True),
+            ("It does not include this part of a day.", 4, None, True),
+            ("It does not include this much of our time.", 4, None, True),
+            ("It does not include this all week.", 4, None, True),
+            ("It does not include this all night lately.", 4, None, True),
+            ("It does not include this most mornings during Q1.", 4, None, True),
+            ("It does not include this part of the weekend.", 4, None, True),
+            ("It does not include this part of the weekends.", 4, None, True),
+            ("It does not include this part of the quarter.", 4, None, True),
+            ("It does not include this much of next week.", 4, None, True),
+            ("It does not include this part of last month.", 4, None, True),
+            ("It does not include this half this week.", 4, None, True),
+            ("It does not include this next week.", 4, None, True),
+            ("It does not include this this week.", 4, None, True),
+            ("It does not include this one this morning.", 4, None, True),
+            ("It does not include this once.", 4, None, True),
+            ("It does not include this tomorrow.", 4, None, True),
+            ("It does not include this part of the warranty.", 4, None, False),
+            ("It does not include this much of the warranty.", 4, None, False),
+            ("It does not include this half of the warranty.", 4, None, False),
+            ("It does not include this most popular warranty.", 4, None, False),
+            ("It does not include this all new day pass.", 4, None, False),
+            ("It does not include this week.", 4, None, False),
+            ("It does not include this next release.", 4, None, False),
+            ("It does not include this half day pass.", 4, None, False),
+            ("It does not include this two day warranty.", 4, None, False),
+            ("It does not include this next week release.", 4, None, False),
+            ("It does not include this part of next release.", 4, None, False),
+            ("It does not include this part our day.", 4, None, False),
+            ("It does not include a guide about this feature.", 4, None, False),
+            ("It does not include this most.", 4, None, False),
+            ("It does not include this half.", 4, None, False),
+        ):
+            stoks = _raw_token_seq(sample)
+            forced_cache = _ObjScanCache(stoks)
+            forced_cache.ensure_tables()
+            assert _is_governed_obj_ref(stoks, start_i, repeat_prep=rp, _cache=None) is expected, sample
+            assert _is_governed_obj_ref(stoks, start_i, repeat_prep=rp, _cache=forced_cache) is expected, sample
+
+        # 5. Linear O(n) scaling guards on repeated temporal/demonstrative patterns.
+        for repeated_clause in (
+            "It does not include " + "one two days " * 1024 + "warranty.",
+            "It does not include " + "one all new " * 1024 + "warranty.",
+            "It does not include " + "one most popular " * 1024 + "warranty.",
+        ):
+            rtoks = _raw_token_seq(repeated_clause)
+            t0 = time.process_time()
+            assert _is_governed_obj_ref(rtoks, 4) is False
+            elapsed = time.process_time() - t0
+            assert elapsed < 0.05, f"expected linear-time adjunct scan, took {elapsed:.4f}s CPU"
