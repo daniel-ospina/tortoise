@@ -1941,17 +1941,31 @@ def test_r10_sota_fail_closed_hybrid_schedule_and_empty_durable_pairs(
         assert r_ev.status_code == 422, r_ev.text
         assert _journal_count() == lines_before
 
-        # P2-3: targeted & untargeted HTTP PATCH refused with 422, zero journal writes
-        for payload in (
-            {"layer": "Event", "validTo": "2030-01-01"},
-            {"validTo": "2030-01-01"},
-        ):
-            r_al = client.patch(
-                f"/v1/sense-making/entities/{e_alias_id}",
-                json=payload,
-            )
-            assert r_al.status_code == 422, f"P2-3 {payload}: {r_al.status_code} {r_al.text}"
-            assert _journal_count() == lines_before
+        # P2-3: targeted & untargeted HTTP PATCH refused by resolver with 422 before SDK mutation
+        orig_ue = TortoiseSDK._update_entity
+        sdk_calls = 0
+
+        def _spy_ue(self, *args, **kwargs):
+            nonlocal sdk_calls
+            sdk_calls += 1
+            return orig_ue(self, *args, **kwargs)
+
+        monkeypatch.setattr(TortoiseSDK, "_update_entity", _spy_ue)
+        try:
+            for payload in (
+                {"layer": "Event", "validTo": "2030-01-01"},
+                {"validTo": "2030-01-01"},
+            ):
+                r_al = client.patch(
+                    f"/v1/sense-making/entities/{e_alias_id}",
+                    json=payload,
+                )
+                assert r_al.status_code == 422, f"P2-3 {payload}: {r_al.status_code} {r_al.text}"
+                assert "no matching durable record" in r_al.json()["detail"], r_al.text
+                assert sdk_calls == 0
+                assert _journal_count() == lines_before
+        finally:
+            monkeypatch.setattr(TortoiseSDK, "_update_entity", orig_ue)
     finally:
         _teardown_client()
 
@@ -1980,10 +1994,12 @@ def test_r10_sota_fail_closed_hybrid_schedule_and_empty_durable_pairs(
     finally:
         reb.close()
 
-    # --- (B) Unjournaled store: P2-2 both directions refuse inverted live Event window ---
+
+def test_r10_unjournaled_hybrid_enforces_live_event_precedence(tmp_path, monkeypatch):
     unj_client, unj_db, _role_box = _setup_client(tmp_path / "unj", monkeypatch)
     unj_seed = TortoiseSDK(db_path=unj_db, namespace="test_team_17153_patch")
     try:
+        assert not unj_seed._hybrid_has_durable_store()
         ug = unj_seed._get_proj().g
         ug.query(
             "CREATE (:Point:Event {id: 'u-start', eventId: 'u-start-ev', "
@@ -2012,6 +2028,7 @@ def test_r10_sota_fail_closed_hybrid_schedule_and_empty_durable_pairs(
 
     unj_chk = TortoiseSDK(db_path=unj_db, namespace="test_team_17153_patch")
     try:
+        assert not unj_chk._hybrid_has_durable_store()
         ug = unj_chk._get_proj().g
         assert ug.query(
             "MATCH (n:Point {id:'u-start'}) RETURN n.validTo"
@@ -2021,3 +2038,91 @@ def test_r10_sota_fail_closed_hybrid_schedule_and_empty_durable_pairs(
         ).result_set[0] == [None]
     finally:
         unj_chk.close()
+
+
+def test_r11_durable_vs_live_hybrid_temporal_validation(tmp_path, monkeypatch):
+    from tortoise.allowance_gate import CacheFoldDenial, cache_fold_denial_scope
+    from tortoise.consistency import check_consistency
+
+    client, db_file, events, log_path, ns = _setup_journaled_patch_client(
+        tmp_path, monkeypatch, "r11_durable_live"
+    )
+    denial = CacheFoldDenial("graph_storage", 200, 150, 100, False, "test")
+
+    def _journal_count() -> int:
+        return len([ln for ln in log_path.read_text().splitlines() if ln.strip()])
+
+    seed = TortoiseSDK(db_path=db_file, namespace=ns, event_log_path=str(log_path))
+    try:
+        g = seed._get_proj().g
+        # R11 P2-1 (no pending writes, both directions): durable conflicts with live graph override
+        e_dur_s = seed.create_entity(
+            "event", "R11 DurStart", eventKind="milestone", startedAt="2031-01-01"
+        )["node"]["eventId"]
+        g.query(
+            "MATCH (n:Event {eventId:$eid}) SET n:Point, n.startedAt = '2027-01-01', "
+            "n.content = 'DurStartPt'",
+            params={"eid": e_dur_s},
+        )
+        e_dur_e = seed.create_entity(
+            "event", "R11 DurEnd", eventKind="milestone", endedAt="2028-01-01"
+        )["node"]["eventId"]
+        g.query(
+            "MATCH (n:Event {eventId:$eid}) SET n:Point, n.endedAt = '2032-01-01', "
+            "n.content = 'DurEndPt'",
+            params={"eid": e_dur_e},
+        )
+
+        # R11 P2-2 (unprojected description write, both directions): graph-only Event bound preserved
+        e_unp_s = seed.create_entity(
+            "event", "R11 UnpStart", eventKind="milestone"
+        )["node"]["eventId"]
+        g.query(
+            "MATCH (n:Event {eventId:$eid}) SET n:Point, n.startedAt = '2031-01-01', "
+            "n.content = 'UnpStartPt'",
+            params={"eid": e_unp_s},
+        )
+        e_unp_e = seed.create_entity(
+            "event", "R11 UnpEnd", eventKind="milestone"
+        )["node"]["eventId"]
+        g.query(
+            "MATCH (n:Event {eventId:$eid}) SET n:Point, n.endedAt = '2028-01-01', "
+            "n.content = 'UnpEndPt'",
+            params={"eid": e_unp_e},
+        )
+        with cache_fold_denial_scope(denial):
+            seed._update_entity(e_unp_s, _target_label="Event", description="pending")
+            seed._update_entity(e_unp_e, _target_label="Event", description="pending")
+    finally:
+        seed.close()
+
+    try:
+        lines_before = _journal_count()
+        for eid, payload, label in (
+            (e_dur_s, {"validTo": "2029-01-01"}, "P2-1 startedAt"),
+            (e_dur_e, {"validFrom": "2030-01-01"}, "P2-1 endedAt"),
+            (e_unp_s, {"validTo": "2029-01-01"}, "P2-2 startedAt"),
+            (e_unp_e, {"validFrom": "2030-01-01"}, "P2-2 endedAt"),
+        ):
+            r = client.patch(f"/v1/sense-making/entities/{eid}", json=payload)
+            assert r.status_code == 422, f"{label}: {r.status_code} {r.text}"
+            assert _journal_count() == lines_before
+    finally:
+        _teardown_client()
+
+    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r11.db"), namespace="reb_r11")
+    try:
+        reb._get_proj().rebuild_all(str(events), confirm_destructive=True)
+        rg = reb._get_proj().g
+        assert rg.query(
+            "MATCH (n:Event {eventId:$eid}) RETURN n.startedAt, n.endedAt",
+            params={"eid": e_dur_s},
+        ).result_set[0] == ["2031-01-01", None]
+        assert rg.query(
+            "MATCH (n:Event {eventId:$eid}) RETURN n.startedAt, n.endedAt",
+            params={"eid": e_dur_e},
+        ).result_set[0] == ["", "2028-01-01"]
+        cc = check_consistency(str(log_path), reb._get_proj())
+        assert cc["ok"], cc.get("divergent_points")
+    finally:
+        reb.close()

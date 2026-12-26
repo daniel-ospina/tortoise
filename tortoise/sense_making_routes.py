@@ -2770,23 +2770,27 @@ async def patch_sense_making_entity(
             else:
                 updates_for_sdk.update(temporal_updates)
 
-            rebuilt_candidate = {**auth_props, **updates_for_sdk}
+            _durable_target_row = _rec_target
+            if _durable_target_row is None and sdk._hybrid_has_durable_store():
+                _durable_target_row = sdk._lookup_nodes_by_label_in_record(
+                    [canonical_id], labels=(target_layer,)
+                ).get((target_layer, canonical_id))
+            rebuilt_candidate = (
+                {**_durable_target_row, **updates_for_sdk}
+                if isinstance(_durable_target_row, dict)
+                else {**auth_props, **updates_for_sdk}
+            )
             _, reb_start_dt, _, reb_end_dt = _effective_temporal_bounds_raw(
                 rebuilt_candidate, (target_layer,)
             )
             if reb_start_dt is not None and reb_end_dt is not None and reb_start_dt > reb_end_dt:
                 raise ValueError("validFrom must be on or before validTo")
 
-            if len(_canon_labels) == 1:
-                live_candidate = rebuilt_candidate
-            else:
-                live_candidate = dict(orig_props)
-                if isinstance(_rec_target, dict):
-                    if target_layer == "Event":
-                        live_candidate.pop("startedAt", None)
-                        live_candidate.pop("endedAt", None)
-                    live_candidate.update(_rec_target)
-                live_candidate.update(updates_for_sdk)
+            live_candidate = (
+                rebuilt_candidate
+                if len(_canon_labels) == 1 and isinstance(_rec_target, dict)
+                else {**orig_props, **updates_for_sdk}
+            )
             _, live_start_dt, _, live_end_dt = _effective_temporal_bounds_raw(
                 live_candidate, labels_list
             )
@@ -2796,22 +2800,29 @@ async def patch_sense_making_entity(
             if "Point" in labels_list and (
                 "validFrom" in updates_for_sdk or "validTo" in updates_for_sdk
             ):
+                _pt_check_props = (
+                    _durable_target_row
+                    if target_is_point
+                    and _rec_pt is None
+                    and isinstance(_durable_target_row, dict)
+                    else pt_auth_props
+                )
                 eff_vf = (
                     updates_for_sdk["validFrom"]
                     if "validFrom" in updates_for_sdk
-                    else pt_auth_props.get("validFrom")
+                    else _pt_check_props.get("validFrom")
                 )
                 eff_vt = (
                     updates_for_sdk["validTo"]
                     if "validTo" in updates_for_sdk
-                    else pt_auth_props.get("validTo")
+                    else _pt_check_props.get("validTo")
                 )
                 validate_validity_window(eff_vf, eff_vt)
                 validate_validity_precision(
                     eff_vf,
                     eff_vt,
-                    pt_auth_props.get(FROM_PRECISION_PROP),
-                    pt_auth_props.get(TO_PRECISION_PROP),
+                    _pt_check_props.get(FROM_PRECISION_PROP),
+                    _pt_check_props.get(TO_PRECISION_PROP),
                 )
 
         if (
