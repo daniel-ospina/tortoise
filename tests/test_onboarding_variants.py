@@ -4748,7 +4748,10 @@ def test_3232_agents_standing_block_orders_the_restart_before_the_verify():
     # trains the next author to delete the pin instead of keeping the order.
     write_at = flat.index("Write the MCP config")
     restart_at = flat.index("restart the client so the new session reads it")
-    verify_at = flat.index("run the verify with tortoise_health")
+    verify_at = flat.index('run the verify with tortoise_graph_overview(section="health")')
+    assert "tortoise_health" not in flat, (
+        "the AGENTS.md block must not name the retired tortoise_health tool — "
+        "it is absent from tools/list, so the verify could never succeed")
     assert write_at < restart_at < verify_at, (
         "the AGENTS.md block must write the config, RESTART the client, and "
         "only then verify — the standing block is re-read every session, so a "

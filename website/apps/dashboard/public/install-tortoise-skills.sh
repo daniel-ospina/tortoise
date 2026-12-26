@@ -1654,7 +1654,7 @@ run_skills_delivery
 # version line is inside the marker window, so the replace below refreshes it
 # too. BUMP `AGENTS_BLOCK_VERSION` whenever the block's text changes; the
 # upgrade path needs nothing else.
-AGENTS_BLOCK_VERSION="3"
+AGENTS_BLOCK_VERSION="4"
 
 emit_codex_agents_block() {
   local file="AGENTS.md"
@@ -1786,9 +1786,9 @@ emit_codex_agents_block() {
   https://premiselabs.co/setup.md. Write the MCP config FIRST, then
   restart the client so the new session reads it — the server is loaded at
   session start, so the rest of THIS session cannot see it. Only in that NEW
-  session run the verify with tortoise_health, and report done from there.
+  session run the verify with tortoise_graph_overview(section="health"), and report done from there.
   Onboarding is delivered as INSTRUCTIONS, not as an installed skill.
-- First-time MCP calls may prompt for approval — tortoise_health and the read tools
+- First-time MCP calls may prompt for approval — tortoise_graph_overview and the read tools
   are safe to allow.
 ${me}" > "$block" || _emit_fail "could not build the new block text — nothing was changed"
 

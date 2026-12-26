@@ -475,7 +475,7 @@ def test_an_older_installer_says_so_instead_of_calling_it_an_upgrade(tmp_path):
 #: report "refreshed (same version, updated text)" and mean it. So the text is
 #: pinned: edit it → update this pin AND bump AGENTS_BLOCK_VERSION, in one commit.
 #: The version line is excluded so a bump alone does not red this pin.
-BLOCK_PROSE_SHA256 = "4f85903b70dc3e214b26f57ff8203c2019c6d58435d28d12ee1660b0f005e620"
+BLOCK_PROSE_SHA256 = "320f39c50ac72532f96aa3aec1dad0f4b48b167aa318fc0024df1bc5f9c5442e"
 
 
 def _current_version() -> int:
@@ -859,7 +859,7 @@ def test_a_non_numeric_version_is_reported_as_such(tmp_path):
     assert "updated text" not in report, report
     # The report says so AND the file was really upgraded (not just claimed).
     assert "<!-- tortoise:block v2-rc1 -->" not in agents
-    assert "<!-- tortoise:block v3 -->" in agents
+    assert f"<!-- tortoise:block v{_current_version()} -->" in agents
     assert "integer expression expected" not in (done.stdout + done.stderr), (
         "a shell comparison must not be fed a non-number")
 
