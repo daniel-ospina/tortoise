@@ -34,6 +34,7 @@ import threading
 import time
 import traceback
 import unicodedata
+import weakref
 from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Callable, Hashable, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -6030,6 +6031,34 @@ def _sweep_events() -> None:
         _logger.warning("event retention sweep failed: %s", exc)
 
 
+def _sweep_telemetry_streams() -> None:
+    """#17428: trim and expire FalkorDB `telemetry{...}` Redis Streams."""
+    try:
+        sdk = _make_sdk(namespace=None)
+        try:
+            db = sdk._get_proj().db
+            client = getattr(db, "connection", None)
+            if client is None:
+                return
+            summary = _monitoring.trim_telemetry_streams(client)
+            if summary.get("trimmed") or summary.get("orphans_expired"):
+                _logger.info("telemetry stream sweep: %s", summary)
+        finally:
+            sdk.close()
+    except Exception as exc:
+        _logger.warning("telemetry stream sweep failed: %s", exc)
+
+
+async def _telemetry_stream_sweep_loop(interval: float) -> None:
+    """#17428: periodic trim/expiry pass over FalkorDB telemetry streams."""
+    while True:
+        await asyncio.sleep(interval)
+        await _guarded_step(
+            "telemetry stream sweep",
+            functools.partial(run_on_daemon_worker, _sweep_telemetry_streams,
+                              name="tortoise-boot-sweep"))
+
+
 def _sweep_oauth_retention() -> None:
     """#3036: GC dead OAuth rows (hosted-only — D3).
 
@@ -6400,7 +6429,8 @@ async def _run_boot_sweeps() -> None:
                       # boot and periodic paths for the anchor repair cannot
                       # drift apart — the property _guarded_step exists for.
                       ("metering period reconciliation",
-                       _reconcile_metering_periods)):
+                       _reconcile_metering_periods),
+                      ("telemetry stream sweep", _sweep_telemetry_streams)):
         # #5381: the same guard the periodic loop uses — one runner, so the
         # boot and periodic paths cannot drift apart.
         await _guarded_step(
@@ -6449,6 +6479,8 @@ _LIVENESS_TASK_ATTRS = (
     # production trigger the Clarify queue is never populated and no autonomous
     # Emerging proposal is ever written.
     "_memory_consolidation_sweep_task",
+    # #17428: the periodic FalkorDB telemetry stream trim/expiry sweep.
+    "_telemetry_stream_sweep_task",
 )
 
 
@@ -7264,6 +7296,63 @@ def _disable_event_loop_traceback_source_reads() -> int:
         return wrapped
 
 
+# ── #17428: explicit bounded default asyncio executor ──────────────────────
+# `asyncio.to_thread` (245 call sites) uses the loop's default executor, which
+# CPython sizes as min(32, os.cpu_count() + 4) — 5 threads on Fly perf-1x
+# (1 vCPU). Under a slow-DB burst that 5-thread queue cascades into 504s.
+# Install an explicit bounded pool at lifespan startup; on exit shut it down
+# and leave the loop with a fresh idle pool so an in-process restart/test does
+# not inherit a shut-down executor.
+_DEFAULT_EXECUTOR_WORKERS_ENV = "TORTOISE_DEFAULT_EXECUTOR_WORKERS"
+_DEFAULT_EXECUTOR_DEFAULT_WORKERS = 16
+_DEFAULT_EXECUTOR_MIN_WORKERS = 6
+_DEFAULT_EXECUTOR_MAX_WORKERS = 32
+_DEFAULT_EXECUTOR_LOCK = threading.Lock()
+_INSTALLED_DEFAULT_EXECUTORS: weakref.WeakKeyDictionary = (
+    weakref.WeakKeyDictionary())
+
+
+def _resolve_default_executor_workers() -> int:
+    workers = _int_env(
+        _DEFAULT_EXECUTOR_WORKERS_ENV, _DEFAULT_EXECUTOR_DEFAULT_WORKERS)
+    return max(_DEFAULT_EXECUTOR_MIN_WORKERS,
+               min(workers, _DEFAULT_EXECUTOR_MAX_WORKERS))
+
+
+def _install_default_executor(loop=None) -> ThreadPoolExecutor:
+    loop = loop or asyncio.get_running_loop()
+    workers = _resolve_default_executor_workers()
+    executor = ThreadPoolExecutor(
+        max_workers=workers, thread_name_prefix="tortoise-default")
+    with _DEFAULT_EXECUTOR_LOCK:
+        previous = _INSTALLED_DEFAULT_EXECUTORS.get(loop)
+    if previous is not None:
+        with suppress(Exception):
+            previous.shutdown(wait=False, cancel_futures=True)
+    loop.set_default_executor(executor)
+    with _DEFAULT_EXECUTOR_LOCK:
+        _INSTALLED_DEFAULT_EXECUTORS[loop] = executor
+    _logger.info("default asyncio executor installed: max_workers=%d", workers)
+    return executor
+
+
+def _shutdown_default_executor(loop=None) -> None:
+    loop = loop or asyncio.get_running_loop()
+    with _DEFAULT_EXECUTOR_LOCK:
+        executor = _INSTALLED_DEFAULT_EXECUTORS.pop(loop, None)
+    if executor is None:
+        return
+    with suppress(Exception):
+        executor.shutdown(wait=False, cancel_futures=True)
+    # A still-running loop must stay usable for later lifespan entries or
+    # `asyncio.to_thread` calls: install a fresh lazy pool (no threads until
+    # first submit) instead of leaving the shut-down one as the default.
+    with suppress(Exception):
+        loop.set_default_executor(ThreadPoolExecutor(
+            max_workers=_resolve_default_executor_workers(),
+            thread_name_prefix="tortoise-default"))
+
+
 @asynccontextmanager
 async def _lifespan(app):
     """Compose the FastMCP sub-app's lifespan (session manager init) into
@@ -7342,6 +7431,9 @@ async def _lifespan(app):
     _READY_PROBE.reset()
     _CONTROL_PLANE_PROBE.reset()
     _probe_sdk_reset()
+
+    # ── #17428: size the default executor above CPython's 5 on 1 vCPU.
+    _install_default_executor()
 
     # ── #3524 §9 step 1: the consent token's single-use register is SHARED state
     # (control plane, migration 20261030000001), not this process's memory. Installed here
@@ -7910,6 +8002,21 @@ async def _lifespan(app):
                 "will never be populated and autonomous consolidation proposals "
                 "will not be written: %s", exc, exc_info=True)
 
+        # ── #17428: bound FalkorDB `telemetry{...}` Redis Streams. Its OWN try
+        # so a bad interval disables only this sweep.
+        try:
+            _telemetry_interval = _monitoring.telemetry_stream_sweep_interval_s()
+            _logger.info(
+                "telemetry stream sweep armed: interval=%ss maxlen=%s",
+                _telemetry_interval, _monitoring.telemetry_stream_maxlen())
+            app.state._telemetry_stream_sweep_task = \
+                asyncio.get_event_loop().create_task(
+                    _telemetry_stream_sweep_loop(_telemetry_interval))
+        except Exception as exc:
+            _logger.error(
+                "telemetry stream sweep not started — FalkorDB telemetry{...} "
+                "streams grow unbounded in this process: %s", exc, exc_info=True)
+
         # ── #16575: mount runtime-registered analytic-feed routers once per app.
         from tortoise.connectors.analytic_base import mount_analytic_routers
         mount_analytic_routers(app)
@@ -7947,6 +8054,9 @@ async def _lifespan(app):
         # shutdown open.
         with suppress(Exception):
             await _drain_write_embed_queue(_shutdown_deadline)
+        # ── #17428: shut down the lifespan's default executor last, after
+        # shutdown drain work, and leave the loop usable for re-entry.
+        _shutdown_default_executor()
 
 app = FastAPI(title="Tortoise Hosted API", version=tortoise.__version__, lifespan=_lifespan)
 
