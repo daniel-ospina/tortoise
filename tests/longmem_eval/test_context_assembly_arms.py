@@ -1020,8 +1020,12 @@ def test_main_records_a_gate_refusal_and_exits_nonzero(monkeypatch, tmp_path,
     gold.write_text(json.dumps({"q1": [
         {"claim": "alpha beta gamma delta", "trivial": False}]}),
         encoding="utf-8")
-    monkeypatch.setattr(caa, "_default_sdk_factory",
-                        lambda qid, **_: (object(), "team_eval_q1"))
+    # The stub honours the template, so the asserted namespace depends on the
+    # whole --namespace-template wiring (CLI -> run_experiment -> factory).
+    monkeypatch.setattr(
+        caa, "_default_sdk_factory",
+        lambda qid, *, template=None: (
+            object(), caa.resolve_namespace(qid, template=template)))
     monkeypatch.setattr(caa, "scan_eval_graph", lambda sdk: caa.GraphScan(
         points=(), typed_relation_endpoint_ids=frozenset()))
     work = tmp_path / "work"
@@ -1035,6 +1039,49 @@ def test_main_records_a_gate_refusal_and_exits_nonzero(monkeypatch, tmp_path,
     assert gate["gate"] == "empty_namespace"
     assert gate["namespace"] == "team_eval_q1"
     assert "empty_namespace" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
+
+
+def test_main_records_the_namespace_template_in_the_manifest(
+        monkeypatch, tmp_path):
+    instances = tmp_path / "instances.json"
+    instances.write_text(json.dumps([_row()]), encoding="utf-8")
+    gold = tmp_path / "gold.json"
+    gold.write_text(json.dumps({"q1": [
+        {"claim": "alpha beta gamma delta", "trivial": False}]}),
+        encoding="utf-8")
+    monkeypatch.setattr(caa, "_default_sdk_factory",
+                        lambda qid, *, template=None: (object(), "ns-q1"))
+    monkeypatch.setattr(caa, "scan_eval_graph", lambda sdk: caa.GraphScan(
+        points=(_SCAN_POINT,), typed_relation_endpoint_ids=frozenset()))
+    work = tmp_path / "work"
+    rc = caa.main([
+        "--instances", str(instances), "--work-dir", str(work),
+        "--out-dir", str(tmp_path / "out"), "--gold-artifact", str(gold),
+        "--census", str(_ROWS), "--mock", "--arm", "A",
+        "--namespace-template", "probe2578w1_{qid}"])
+    assert rc == 0
+    manifest = json.loads(
+        (work / "context-assembly-manifest.json").read_text())
+    assert manifest["namespace"]["template"] == "probe2578w1_{qid}"
+    assert manifest["namespace"]["convention"] == (
+        "template:probe2578w1_{qid}")
+
+
+def test_main_rejects_a_template_without_the_qid_placeholder(tmp_path,
+                                                            capsys):
+    instances = tmp_path / "instances.json"
+    instances.write_text(json.dumps([_row()]), encoding="utf-8")
+    gold = tmp_path / "gold.json"
+    gold.write_text(json.dumps({"q1": []}), encoding="utf-8")
+    rc = caa.main([
+        "--instances", str(instances),
+        "--work-dir", str(tmp_path / "work"),
+        "--out-dir", str(tmp_path / "out"),
+        "--gold-artifact", str(gold), "--mock",
+        "--namespace-template", "probe2578w1"])
+    assert rc == 2
+    assert "{qid}" in capsys.readouterr().err
     assert not (tmp_path / "out").exists()
 
 
