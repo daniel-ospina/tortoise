@@ -30,6 +30,8 @@ from tortoise.hosted_backup import (
     R2Storage,
     RestoreVerificationError,
     StorageUnavailable,
+    _delete_backup_objects,
+    _validate_archive_prefix,
     create_backup,
     decrypt_backup,
     dump_graph,
@@ -3067,3 +3069,90 @@ def test_fetch_lock_rules_failure_modes(monkeypatch):
         lambda url, headers, timeout: {"success": True, "result": {}})
     with pytest.raises(LockVerificationError, match="payload shape"):
         fetch_r2_bucket_lock_rules("acct", "tok", "bucket")
+
+
+# ── Pin-and-Quarantine: archive prefix validation / pinned retention ─────────
+
+
+def test_validate_archive_prefix_rejects_arbitrary_prefixes():
+    assert _validate_archive_prefix("backups") == "backups"
+    assert _validate_archive_prefix("quarantine") == "quarantine"
+    for bad in ("", "other", "../", "backups/", "backups/../", None):
+        with pytest.raises(ValueError):
+            _validate_archive_prefix(bad)
+    store = MemoryStorage()
+    with pytest.raises(ValueError):
+        prune_backups(store, "team_x", prefix="../")
+    with pytest.raises(ValueError):
+        list_backups(store, "team_x", prefix="other")
+    with pytest.raises(ValueError):
+        _delete_backup_objects(store, "team_x/default/20260101T000000Z", prefix="../")
+
+
+def test_prune_backups_never_deletes_pinned_ids():
+    store = MemoryStorage()
+    old = _seed_manifest(store, "team_pin", "default", "20200101T000000Z", age_days=30)
+    other = _seed_manifest(store, "team_pin", "default", "20200102T000000Z", age_days=30)
+    fresh = _seed_manifest(store, "team_pin", "default", "20990101T000000Z")
+    deleted = prune_backups(
+        store, "team_pin", keep_daily=7, keep_weekly=0, graph_id="default",
+        pinned_ids={old},
+    )
+    assert deleted == [other], deleted
+    assert old not in deleted and fresh not in deleted
+    surviving = [k for k in store.list("backups/team_pin/default/")
+                 if k.endswith("manifest.json")]
+    assert any(old in k for k in surviving), surviving
+    assert not any(other in k for k in surviving), surviving
+
+
+def test_quarantine_prefix_listing_and_prune_are_scoped():
+    store = MemoryStorage()
+    bid = "team_q/default/20200101T000000Z_00000000"
+    manifest = {
+        "backup_id": bid, "org_id": "team_q", "graph_name": "g",
+        "created_at": "2020-01-01T00:00:00", "node_count": 1,
+        "edge_count": 0, "sha256": "x", "format": DUMP_FORMAT,
+    }
+    store.upload(f"quarantine/{bid}/dump.enc", b"blob")
+    store.upload(f"quarantine/{bid}/manifest.json",
+                 json.dumps(manifest).encode())
+    assert list_backups(store, "team_q", graph_id="default") == []
+    listed = list_backups(store, "team_q", graph_id="default",
+                          prefix="quarantine")
+    assert len(listed) == 1 and listed[0]["backup_id"] == bid
+    deleted = prune_backups(
+        store, "team_q", keep_daily=7, keep_weekly=0, graph_id="default",
+        prefix="quarantine",
+    )
+    assert deleted == [bid]
+    assert store.list("quarantine/") == []
+    assert store.list("backups/") == []
+
+
+def test_create_backup_quarantine_prefix_avoids_backups_and_lock(monkeypatch):
+    _set_env_key(monkeypatch)
+    monkeypatch.setenv("BACKUP_LOCK_ENABLED", "true")
+    with tempfile.TemporaryDirectory() as tmp:
+        proj = _make_proj(tmp)
+        _seed(proj.g)
+        registry = proj.db.select_graph("registry_tortoise")
+        store = MemoryStorage()
+        manifest = create_backup(
+            proj, registry, store, org_id="team_x", graph_name="team_x_q",
+            graph_id="default", prefix="quarantine",
+        )
+        assert manifest["backup_id"].startswith("team_x/default/")
+        keys = store.list("quarantine/team_x/default/")
+        assert any(k.endswith("dump.enc") for k in keys)
+        assert any(k.endswith("manifest.json") for k in keys)
+        assert any(k.endswith("ledger.json") for k in keys)
+        assert store.list("backups/") == []
+        assert list_backups(store, "team_x", graph_id="default") == []
+        assert len(list_backups(store, "team_x", graph_id="default",
+                                prefix="quarantine")) == 1
+        rules = [{"prefix": "backups/", "enabled": True,
+                  "condition": {"type": "Age", "maxAgeSeconds": 259200}}]
+        assert effective_lock_seconds(rules, prefix="backups/") == 259200
+        assert effective_lock_seconds(rules, prefix="quarantine/") is None
+        proj.close()

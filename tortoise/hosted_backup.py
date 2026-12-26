@@ -2241,12 +2241,31 @@ def _is_locked_delete_error(e: Exception) -> bool:
     return any(m in msg for m in markers)
 
 
-def _delete_backup_objects(storage, backup_id: str) -> bool:
+#: The ONLY archive key prefixes. ``backups/`` is the live pool; ``quarantine/``
+#: holds suspect non-empty snapshots that tripped DATA_LOSS_CANDIDATE so they
+#: are preserved for recovery but never listed as restore points or targeted by
+#: retention (it has its OWN bounded prune). Both are validated at every entry
+#: point — an arbitrary prefix could escape the archive namespace.
+_ARCHIVE_PREFIXES = ("backups", "quarantine")
+
+
+def _validate_archive_prefix(prefix: str) -> str:
+    """Strictly validate an archive prefix against the closed tuple."""
+    if prefix not in _ARCHIVE_PREFIXES:
+        raise ValueError(
+            f"Invalid archive prefix {prefix!r} — must be one of "
+            f"{', '.join(_ARCHIVE_PREFIXES)}")
+    return prefix
+
+
+def _delete_backup_objects(storage, backup_id: str, *,
+                           prefix: str = "backups") -> bool:
     """Best-effort delete of a backup's ENTIRE object set (#5062).
 
     Iterates :data:`BACKUP_OBJECT_SUFFIXES` — the ONE home for the object set —
     so a rollback or prune can never leave an orphan ``ledger.json`` that a later
-    sweep could read as coverage.
+    sweep could read as coverage. ``prefix`` scopes the delete to the live
+    ``backups/`` pool or the ``quarantine/`` pool (validated).
 
     Order is MANIFEST LAST. ``prune_backups`` enumerates the pool by
     ``manifest.json`` alone, so deleting the manifest before an object whose
@@ -2261,12 +2280,13 @@ def _delete_backup_objects(storage, backup_id: str) -> bool:
     pruning the rest of the pool (#2319: bucket locks block deletion inside the
     window; the object is retried on a later run once the retention expires).
     """
+    _validate_archive_prefix(prefix)
     ok = True
     # The enumeration key is deleted LAST (#5062 review F3) — see the docstring.
     ordered = [s for s in BACKUP_OBJECT_SUFFIXES if s != MANIFEST_SUFFIX]
     ordered.append(MANIFEST_SUFFIX)
     for suffix in ordered:
-        key = f"backups/{backup_id}/{suffix}"
+        key = f"{prefix}/{backup_id}/{suffix}"
         if suffix == MANIFEST_SUFFIX and not ok:
             # An object a delete left behind must stay reachable: the manifest
             # is the ONLY enumeration key, so removing it now would orphan that
@@ -2591,19 +2611,21 @@ def _compose_backup_id(org_id: str, backup_id_ts: str,
     return f"{org_id}/{seg}{backup_id_ts}"
 
 
-def _parse_backup_key(key: str) -> tuple[str, str | None, str]:
+def _parse_backup_key(key: str, *,
+                      prefix: str = "backups") -> tuple[str, str | None, str]:
     """#2313: parse a backup object key into (org_id, graph_id, id_ts).
 
-    Accepts both shapes: ``backups/{org}/{ts}_{rnd}/{file}`` (legacy,
-    graph_id None) and ``backups/{org}/{graph}/{ts}_{rnd}/{file}``
-    (per-graph). ``id_ts`` is the ``{ts}_{rnd}`` token — feed it to
-    ``_compose_backup_id`` to rebuild the manifest ``backup_id``. Raises
-    ValueError on a malformed key.
+    Accepts both shapes under ``prefix`` (``backups`` or ``quarantine``):
+    ``{prefix}/{org}/{ts}_{rnd}/{file}`` (legacy, graph_id None) and
+    ``{prefix}/{org}/{graph}/{ts}_{rnd}/{file}`` (per-graph). ``id_ts`` is the
+    ``{ts}_{rnd}`` token — feed it to ``_compose_backup_id`` to rebuild the
+    manifest ``backup_id``. Raises ValueError on a malformed key.
     """
+    _validate_archive_prefix(prefix)
     parts = key.split("/")
-    if len(parts) == 4 and parts[0] == "backups":
+    if len(parts) == 4 and parts[0] == prefix:
         return parts[1], None, parts[2]
-    if len(parts) == 5 and parts[0] == "backups":
+    if len(parts) == 5 and parts[0] == prefix:
         return parts[1], parts[2], parts[3]
     raise ValueError(f"malformed backup key {key!r}")
 
@@ -2657,6 +2679,7 @@ def create_backup(
     graph_name: str | None = None,
     graph_id: str | None = None,
     key: bytes | None = None,
+    prefix: str = "backups",
 ) -> dict:
     """Dump → encrypt → upload an org graph backup; stamp registry metadata.
 
@@ -2671,6 +2694,7 @@ def create_backup(
     _validate_org_id(org_id)
     if graph_id is not None:
         _validate_graph_id(graph_id)
+    _validate_archive_prefix(prefix)
     graph_name = graph_name or getattr(getattr(proj, "g", None), "name", f"org_{org_id}")
     dump = dump_graph(proj.g, graph_name=graph_name)
     payload = json.dumps(dump).encode("utf-8")
@@ -2707,9 +2731,9 @@ def create_backup(
     if graph_id is not None:
         manifest["graph_id"] = graph_id
     manifest_bytes = json.dumps(manifest, indent=2).encode("utf-8")
-    dump_key = f"backups/{backup_id}/{BACKUP_OBJECT_SUFFIXES[0]}"
-    manifest_key = f"backups/{backup_id}/manifest.json"
-    ledger_key = f"backups/{backup_id}/{LEDGER_SUFFIX}"
+    dump_key = f"{prefix}/{backup_id}/{BACKUP_OBJECT_SUFFIXES[0]}"
+    manifest_key = f"{prefix}/{backup_id}/manifest.json"
+    ledger_key = f"{prefix}/{backup_id}/{LEDGER_SUFFIX}"
 
     storage.upload(dump_key, blob)
     try:
@@ -2719,7 +2743,7 @@ def create_backup(
         # (never listed, never pruned, unrestorable). Roll the WHOLE object set
         # back — the ledger suffix included (#5062) — so a failed backup leaves
         # no object a later sweep could read as coverage.
-        _delete_backup_objects(storage, backup_id)
+        _delete_backup_objects(storage, backup_id, prefix=prefix)
         raise
 
     # ── #5062: the per-object ledger, then the READ-BACK. Coverage is the
@@ -2763,12 +2787,12 @@ def create_backup(
         # A backup whose ledger never landed has NO read-back coverage — the
         # exact self-reported trap this ledger exists to close. Roll the whole
         # object set back rather than leave a restorable artifact with no proof.
-        _delete_backup_objects(storage, backup_id)
+        _delete_backup_objects(storage, backup_id, prefix=prefix)
         raise
     try:
         coverage = verify_ledger(storage, ledger)
     except Exception as e:
-        _delete_backup_objects(storage, backup_id)
+        _delete_backup_objects(storage, backup_id, prefix=prefix)
         # #15356: this class carries a curated message and is NOT relayed — the
         # tenant-facing `backups_create` handler has a dedicated
         # `except BackupVerificationError` arm that genericises it behind an
@@ -2782,7 +2806,7 @@ def create_backup(
             "— refusing to report a backup whose coverage was never read back"
         ) from e
     if not coverage.ok:
-        _delete_backup_objects(storage, backup_id)
+        _delete_backup_objects(storage, backup_id, prefix=prefix)
         raise BackupVerificationError(
             f"backup {backup_id}: destination contradicts the ledger — "
             f"{coverage.summary()}. Uploaded objects rolled back."
@@ -2849,7 +2873,8 @@ def _s3_client_config():
 
 
 def list_backups(storage: BackupStorage, org_id: str,
-                 graph_id: str | None = None) -> list[dict]:
+                 graph_id: str | None = None, *,
+                 prefix: str = "backups") -> list[dict]:
     """Return manifests for an org's backups, newest first.
 
     ``graph_id`` (#2313): when set, lists only that graph's backups (the
@@ -2906,9 +2931,12 @@ def list_backups(storage: BackupStorage, org_id: str,
     _validate_org_id(org_id)
     if graph_id is not None:
         _validate_graph_id(graph_id)
-    prefix = f"backups/{org_id}/{graph_id}/" if graph_id is not None \
-        else f"backups/{org_id}/"
-    keys = [k for k in storage.list(prefix) if k.endswith("/manifest.json")]
+    _validate_archive_prefix(prefix)
+    listing_prefix = (
+        f"{prefix}/{org_id}/{graph_id}/" if graph_id is not None
+        else f"{prefix}/{org_id}/")
+    keys = [k for k in storage.list(listing_prefix)
+            if k.endswith("/manifest.json")]
 
     def _fetch(key: str) -> dict | None:
         """One manifest, or None when it is the skipped (unreadable) class.
@@ -4305,6 +4333,8 @@ def prune_backups(
     *,
     keep_hourly: int = 0,
     graph_id: str | None = None,
+    prefix: str = "backups",
+    pinned_ids: set[str] | frozenset[str] | None = None,
 ) -> list[str]:
     """Delete old backups: keep ``keep_daily`` newest, plus ``keep_weekly`` weekly
     anchors (one per ISO week) beyond the daily window. Returns deleted backup_ids.
@@ -4333,27 +4363,35 @@ def prune_backups(
     (pre-#2313 flat artifacts); per-graph nested keys are NEVER deleted by a
     org-wide prune (their retention is owned by the per-graph prune). This
     split keeps the pre-#2313 contract byte-identical for existing callers.
+
+    ``prefix`` scopes the prune to the live ``backups/`` pool or the bounded
+    ``quarantine/`` pool. ``pinned_ids`` is a retention PIN: any backup_id in
+    it is never deleted and is excluded from the returned deleted list.
     """
     _validate_org_id(org_id)
     if graph_id is not None:
         _validate_graph_id(graph_id)
+    _validate_archive_prefix(prefix)
+    pinned = frozenset(pinned_ids or ())
     now = datetime.now(timezone.utc)  # noqa: UP017
     deleted: list[str] = []
     kept_weekly: set[tuple[int, int]] = set()
     kept_day_buckets: set[tuple[int, int, int]] = set()
     hourly_mode = keep_hourly > 0
 
-    prefix = f"backups/{org_id}/{graph_id}/" if graph_id is not None \
-        else f"backups/{org_id}/"
+    listing_prefix = (
+        f"{prefix}/{org_id}/{graph_id}/" if graph_id is not None
+        else f"{prefix}/{org_id}/")
     # Newest first by the key-derived backup_id (from the listing prefix).
     manifest_keys = sorted(
-        (k for k in storage.list(prefix) if k.endswith("/manifest.json")),
+        (k for k in storage.list(listing_prefix)
+         if k.endswith("/manifest.json")),
         key=lambda k: k,
         reverse=True,
     )
     for key in manifest_keys:
         try:
-            _org, _graph, ts = _parse_backup_key(key)
+            _org, _graph, ts = _parse_backup_key(key, prefix=prefix)
         except ValueError:
             logger.warning("skipping malformed manifest key %s", key)
             continue
@@ -4362,6 +4400,8 @@ def prune_backups(
         if graph_id is None and _graph is not None:
             continue  # per-graph nested keys belong to the per-graph prune
         backup_id = _compose_backup_id(_org, ts, graph_id=_graph)
+        if backup_id in pinned:
+            continue  # pinned retention anchor — never pruned
         try:
             parsed = json.loads(storage.download(key))
             manifest = parsed if isinstance(parsed, dict) else {}
@@ -4382,7 +4422,7 @@ def prune_backups(
             # corrupt/naive-mismatch timestamps are deleted — a bad date must
             # never abort pruning of the org's other backups (#2319: a
             # bucket-locked object is skipped + logged, never a pool abort)
-            if _delete_backup_objects(storage, backup_id):
+            if _delete_backup_objects(storage, backup_id, prefix=prefix):
                 deleted.append(backup_id)
             continue
 
@@ -4418,6 +4458,6 @@ def prune_backups(
         # logged (retried once the retention expires); only actually-deleted
         # backups are returned, so over-retention is bounded and the pool
         # never wedges on a locked object.
-        if _delete_backup_objects(storage, backup_id):
+        if _delete_backup_objects(storage, backup_id, prefix=prefix):
             deleted.append(backup_id)
     return deleted
