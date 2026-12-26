@@ -68387,8 +68387,18 @@ _FEEDBACK_SWEEP_STALE_S = 1800.0
 _FEEDBACK_SWEEP_STARTED_AT: float | None = None
 
 
+_FEEDBACK_ENUM_REASONS: dict[str, str] = {
+    "control_plane_unavailable": "control plane unavailable — cannot enumerate active graphs",
+    "walk_incomplete": "the graphs walk could not be certified complete",
+}
+
+
 class FeedbackEnumerationError(RuntimeError):
     """The fleet enumeration is unavailable or uncertifiable — fail closed."""
+
+    def __init__(self, message: str, *, code: str = "enumeration_incomplete") -> None:
+        super().__init__(message)
+        self.code = code if code in _FEEDBACK_ENUM_REASONS else "enumeration_incomplete"
 
 
 def _run_fleet_memory_feedback_sweep(
@@ -68419,7 +68429,9 @@ def _run_fleet_memory_feedback_sweep(
         # No fleet enumeration means the sweep would scan nothing and report a
         # green zero-consumption pass (billing_reconcile's fail-closed shape).
         raise FeedbackEnumerationError(
-            "control plane unavailable — cannot enumerate active graphs for the sweep")
+            "control plane unavailable — cannot enumerate active graphs for the sweep",
+            code="control_plane_unavailable",
+        )
     else:
         filters: list[tuple[str, str, object]] = [("status", "eq", "active")]
         if org_id:
@@ -68437,7 +68449,9 @@ def _run_fleet_memory_feedback_sweep(
         if not graphs_complete:
             raise FeedbackEnumerationError(
                 "the graphs walk could not be certified complete — refusing to "
-                "publish a partial sweep")
+                "publish a partial sweep",
+                code="walk_incomplete",
+            )
         for row in rows or []:
             oid = row.get("org_id")
             gid = row.get("id")
@@ -68614,11 +68628,15 @@ async def internal_memory_feedback_sweep(
             from tortoise.security import redact_error
             _logger.warning("memory-feedback sweep: enumeration unavailable: %s",
                             redact_error(exc))
+            reason_text = _FEEDBACK_ENUM_REASONS.get(
+                getattr(exc, "code", ""),
+                "fleet enumeration unavailable",
+            )
             return JSONResponse(
                 status_code=503,
                 content={
                     "status": "enumeration_incomplete",
-                    "reason": redact_error(exc),
+                    "reason": reason_text,
                     "detail": "the fleet enumeration could not be confirmed "
                               "complete — refusing to report a partial pass as clean",
                 })

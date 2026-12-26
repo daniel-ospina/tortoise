@@ -473,14 +473,21 @@ async def test_internal_memory_feedback_endpoints_enforce_auth_and_single_flight
         hosted_api._FEEDBACK_SWEEP_STARTED_AT = None
         hosted_api._FEEDBACK_SWEEP_INFLIGHT.release()
 
-    # 3b. FeedbackEnumerationError returns 503 enumeration_incomplete and releases lock
+    # 3b. FeedbackEnumerationError returns 503 enumeration_incomplete (static reason,
+    #     never leaking raw exception text) and releases lock
     def _raise_enum(**kw):
-        raise hosted_api.FeedbackEnumerationError("control plane unavailable")
+        raise hosted_api.FeedbackEnumerationError(
+            "internal_secret_trace_marker",
+            code="control_plane_unavailable",
+        )
 
     monkeypatch.setattr(hosted_api, "_run_fleet_memory_feedback_sweep", _raise_enum)
     resp_enum = await hosted_api.internal_memory_feedback_sweep(_req())
     assert resp_enum.status_code == 503
-    assert json.loads(resp_enum.body)["status"] == "enumeration_incomplete"
+    enum_body = json.loads(resp_enum.body)
+    assert enum_body["status"] == "enumeration_incomplete"
+    assert enum_body["reason"] == hosted_api._FEEDBACK_ENUM_REASONS["control_plane_unavailable"]
+    assert "internal_secret_trace_marker" not in resp_enum.body.decode("utf-8")
     assert not hosted_api._FEEDBACK_SWEEP_INFLIGHT.locked()
     assert hosted_api._FEEDBACK_SWEEP_STARTED_AT is None
 
