@@ -872,9 +872,9 @@ _CODE_MARKERS: dict[str, str] = {
     "S5": "execute_embed(",
 }
 
-#: The LIVE stage that is deliberately NOT a declared step (§4.1: "There is no
-#: S4").  It is pinned by POSITION instead, because the shipped code must not be
-#: allowed to run it somewhere the declaration's order would forbid.
+#: The REMOVED stage (#11002): `run_s4` left the pipeline once its gap-filling
+#: was relocated into `S2.2b-ADD`.  Pinned by ABSENCE — a reintroduced call site
+#: is the disagreement this guard (and the drift marker) must catch.
 LIVE_S4_MARKER = "run_s4("
 
 
@@ -940,10 +940,11 @@ def _order_problems(body: str, declared_ids: list[str]) -> list[str]:
                 f"body, expected {want} — an added site is not read by ANY "
                 "order assertion here"
             )
-    if body.count(LIVE_S4_MARKER) != 1:
+    if body.count(LIVE_S4_MARKER) != 0:
         problems.append(
-            f"the live `run_s4(` has {body.count(LIVE_S4_MARKER)} call sites "
-            "in the pipeline body, expected 1"
+            f"`run_s4(` has {body.count(LIVE_S4_MARKER)} call site(s) in the "
+            "pipeline body — S4 was REMOVED (#11002) once its gap-filling moved "
+            "to S2.2b-ADD; a reappearing call site is the old disagreement"
         )
 
     declared = [i for i in declared_ids if i in _CODE_MARKERS]
@@ -954,37 +955,13 @@ def _order_problems(body: str, declared_ids: list[str]) -> list[str]:
             f"declare {declared}, the source order is {actual}."
         )
 
-    if LIVE_S4_MARKER not in body:
+    # The relocated gap-fill adds candidates that S3 must resolve like any
+    # other (§4.4 I1), so it must still precede `search_graph`.
+    if ("S2.2b-ADD" in positions and "S3" in positions
+            and positions["S2.2b-ADD"] > positions["S3"]):
         problems.append(
-            "`run_s4(` is absent from the pipeline body. If S4 was REMOVED, "
-            "that is a migration deliverable (§4.3 G5) — retire this guard and "
-            "the drift marker's stage-order row in the same commit; do not "
-            "leave them publishing an order the code no longer runs (#11002)."
-        )
-        return problems
-
-    s4 = body.index(LIVE_S4_MARKER)
-    if "S3" in positions and s4 < positions["S3"]:
-        problems.append(
-            "`run_s4(` now runs BEFORE `search_graph` (S3). S4 reviews gaps "
-            "against S3's index, so a pre-lookup S4 is a different stage, not a "
-            "reorder (#11002)."
-        )
-    if "S5" in positions and s4 > positions["S5"]:
-        problems.append(
-            "`run_s4(` now runs AFTER `execute_embed` (S5) — its union would "
-            "never reach the write (#11002)."
-        )
-    # NOTE: this branch is SUBSUMED by the declared-order comparison above (an
-    # ADD stage after `run_s4` also reorders the declared ids), and it is kept
-    # only for its message: it names the relocation, which the generic order
-    # message would not. It is therefore not separately mutation-provable.
-    if "S2.2b-ADD" in positions and positions["S2.2b-ADD"] > s4:
-        problems.append(
-            "the ADD-capable gap fill now runs AFTER `run_s4` — the stage it "
-            "was relocated to replace. §4.1/§4.3 G5 place it before the point "
-            "it fills; moving it back re-creates the disagreement #11002 is "
-            "about (and doubles the cost S4 already pays)."
+            "the ADD-capable gap fill now runs AFTER `search_graph` (S3) — "
+            "candidates it adds would skip identity resolution (§4.4 I1, #11002)"
         )
     return problems
 
@@ -1122,12 +1099,18 @@ def test_the_declared_order_is_the_order_the_pipeline_runs(canonical, pipeline_b
 
 
 def test_the_gap_fill_precedes_the_stage_it_fills(pipeline_body):
-    """#11002's second half, stated on its own: relocation means BEFORE."""
+    """#11002's second half, stated on its own: the relocated gap-fill (S2.2b-ADD)
+    must precede S3 `search_graph`, because an added candidate needs identity
+    resolution (§4.4 I1) — and `run_s4` must not be in the pipeline at all."""
     assert pipeline_body.index("run_partial_gap_fill(") < pipeline_body.index(
-        LIVE_S4_MARKER
+        "search_graph("
     ), (
-        "`run_partial_gap_fill` (S2.2b-ADD) does not precede `run_s4`: the "
-        "relocation that lets S4 leave the step list has been undone (#11002)."
+        "`run_partial_gap_fill` (S2.2b-ADD) does not precede S3: an added "
+        "candidate would skip identity resolution (#11002)."
+    )
+    assert LIVE_S4_MARKER not in pipeline_body, (
+        "`run_s4(` is still called: its gap-filling was relocated and the "
+        "stage removed (#11002)"
     )
 
 
@@ -1148,18 +1131,19 @@ def test_the_renarrate_precedes_the_add_stage(pipeline_body):
     )
 
 
-def test_the_live_s4_stage_sits_between_s3_and_s5(pipeline_body):
-    """S4 is not a declared step, so its POSITION is the only thing pinning it."""
-    body = pipeline_body
-    assert (
-        body.index("search_graph(")
-        < body.index(LIVE_S4_MARKER)
-        < body.index("execute_embed(")
-    ), (
-        "the live S4 stage has left its position between S3 `search_graph` and "
-        "S5 `execute_embed` — §4.3 G5's ordering obligation and the drift "
-        "marker's stage-order row both describe it there (#11002)."
+def test_the_live_s4_stage_is_removed_from_the_pipeline(pipeline_body):
+    """#11002: S4 left the pipeline once its ADD-capable gap-filling was
+    relocated into S2.2b-ADD. Both the call site and the function are gone."""
+    assert LIVE_S4_MARKER not in pipeline_body, (
+        "`run_s4(` is back in `extract_session_v2` — the stage #11002 removed"
     )
+    src = EXTRACTOR.read_text(encoding="utf-8")
+    assert "def run_s4(" not in src, (
+        "`extractor_v2.run_s4` still exists — the stage was REMOVED (#11002)"
+    )
+    # The replacement IS the ADD stage, and it is armed by default now that S4
+    # is no longer behind it.
+    assert "def run_partial_gap_fill(" in src
 
 
 def _unparsed_step_rows(body: str) -> list[str]:
@@ -1274,11 +1258,8 @@ def _stage_order_row(text: str | None = None) -> str:
 _ROW_STAGES = tuple(sid for sid in _CODE_MARKERS if sid != "S0")
 
 
-#: The row's OWN token for the live stage. Pinned in this exact form because a
-#: substring test (`"run_s4" in row`) is satisfied by prose asserting the
-#: OPPOSITE — `**\`run_s4\`** was RETIRED here` measured green before this
-#: (`#11002` review, cycle 4).
-S4_ROW_TOKEN = "**`run_s4`**"
+#: The removed stage (#11002): the row must NOT publish an order naming it.
+S4_ROW_TOKEN = "`run_s4`"
 
 #: Words that turn a stage mention into a retirement claim. BOUNDED on purpose:
 #: it is the list this guard implements, not a claim that no synonym exists
@@ -1316,22 +1297,11 @@ def _row_order_problems(row: str, body: str) -> list[str]:
             "the stage-order row no longer places `S2.2 VET` AFTER `_arm_extract` "
             "and before the retry — the retry IS the gate's action"
         )
-    if S4_ROW_TOKEN not in row:
+    if "run_s4" in row:
         problems.append(
-            f"the stage-order row no longer shows the live `{S4_ROW_TOKEN}`"
+            "the stage-order row still names `run_s4` — the stage was REMOVED "
+            "in #11002 once its gap-filling moved to S2.2b-ADD"
         )
-    else:
-        s4_at = row.index(S4_ROW_TOKEN)
-        tail = row[s4_at + len(S4_ROW_TOKEN) : s4_at + len(S4_ROW_TOKEN) + 60].lower()
-        if any(word in tail for word in _RETIREMENT_WORDS):
-            problems.append(
-                "the stage-order row says the live S4 is retired while the "
-                "pipeline still calls `run_s4(`"
-            )
-        if not at["S3"] < s4_at < at["S5"]:
-            problems.append(
-                "the stage-order row does not place the live S4 between S3 and S5"
-            )
     return problems
 
 
@@ -1361,7 +1331,7 @@ def test_every_order_branch_has_a_mutation(pipeline_body):
     row = (
         "> | stage order | the eight steps above | `_arm_extract` (S1 → S2 → "
         "**`S2.2 VET`**) → **`S2.2b-RE-NARRATE`** → **`S2.2b-ADD`** → "
-        "`S2.3 CLASSIFY` → `S3 search_graph` → **`run_s4`** → `S5 execute_embed` |"
+        "`S2.3 CLASSIFY` → `S3 search_graph` → `S5 execute_embed` |"
     )
     body = pipeline_body
     ordering_ids = _declared_ids(ORDERING_HEADING)
@@ -1379,13 +1349,9 @@ def test_every_order_branch_has_a_mutation(pipeline_body):
             "`S2.3 CLASSIFY` → `S3 search_graph`",
             "`S3 search_graph` → `S2.3 CLASSIFY`",
         ),
-        "row: S4 token weakened": row.replace(S4_ROW_TOKEN, "`run_s4`"),
-        "row: S4 claimed retired": row.replace(
-            S4_ROW_TOKEN, S4_ROW_TOKEN + " was RETIRED here"
-        ),
-        "row: S4 moved before S3": row.replace(
-            "`S3 search_graph` → " + S4_ROW_TOKEN,
-            S4_ROW_TOKEN + " → `S3 search_graph`",
+        "row: removed S4 still published": row.replace(
+            "`S3 search_graph` → `S5 execute_embed`",
+            "`S3 search_graph` → **`run_s4`** → `S5 execute_embed`",
         ),
     }
     for name, mutated in row_cases.items():
@@ -1416,43 +1382,25 @@ def test_every_order_branch_has_a_mutation(pipeline_body):
         "a missing call-site marker MUST red the body order check"
     )
 
-    # The body check's two `run_s4`-position branches, and the added-site guard.
-    renamed = body.replace(LIVE_S4_MARKER, "@@S4@@(", 1)
-    assert renamed != body, "the S4 rename mutation did not apply"
-    before_s3 = renamed.replace(
-        "search_graph(",
-        "run_s4(model, story, search, embed_list)\n    search_graph(",
-        1,
+    # The body check's removal branch: a reintroduced `run_s4(` call MUST red.
+    s3_end = body.index("\n", body.index("search_graph(")) + 1
+    reintroduced = (
+        body[:s3_end]
+        + "    s4 = run_s4(model, story, search, embed_list)\n"
+        + body[s3_end:]
     )
-    assert _order_problems(before_s3, list(_CODE_MARKERS)), (
-        "a `run_s4` call placed before S3 MUST red the order check"
+    assert _order_problems(reintroduced, list(_CODE_MARKERS)), (
+        "a `run_s4` call put back into the pipeline MUST red the removal check"
     )
-    line_end = renamed.index("\n", renamed.index("execute_embed(")) + 1
-    after_s5 = (
-        renamed[:line_end]
-        + "    run_s4(model, story, search, embed_list)\n"
-        + renamed[line_end:]
-    )
-    assert _order_problems(after_s5, list(_CODE_MARKERS)), (
-        "a `run_s4` call placed after S5 MUST red the order check"
-    )
-    s4_line_end = body.index("\n", body.index(LIVE_S4_MARKER)) + 1
+    fill_line_end = body.index("\n", body.index("run_partial_gap_fill(")) + 1
     added_second_fill = (
-        body[:s4_line_end]
+        body[:fill_line_end]
         + "    added_late = run_partial_gap_fill(model, story, embed_list)\n"
-        + body[s4_line_end:]
+        + body[fill_line_end:]
     )
     assert _order_problems(added_second_fill, list(_CODE_MARKERS)), (
         "an ADDED second gap-fill call site MUST red — a moved call is caught "
         "by the order comparison, an added one only by the site count"
-    )
-    # The `run_s4`-count branch on its own: an ADJACENT duplicate leaves the
-    # order untouched, so ONLY the count can fire (cycle-6 review).
-    s4_start = body.index("        s4 = " + LIVE_S4_MARKER)
-    doubled_s4 = body[:s4_line_end] + body[s4_start:s4_line_end] + body[s4_line_end:]
-    assert _order_problems(doubled_s4, list(_CODE_MARKERS)), (
-        "a DUPLICATED `run_s4(` call must red: order is unchanged, so only the "
-        "call-site count can catch it"
     )
     # A second `stage order` row must not hide behind the first — and a
     # WHITESPACE variant is the same claim to a reader, so it must be the same
@@ -1529,13 +1477,14 @@ def test_the_order_checks_are_not_vacuous(pipeline_body):
         "the first arm's narrative, which the run may discard"
     )
 
+    # The moved-past-S3 mutation: the gap fill placed after `search_graph(`.
     moved = pipeline_body.replace(
         "run_partial_gap_fill(model, story, embed_list,",
         "@@RELOCATED@@(model, story, embed_list,",
         1,
     )
     assert moved != pipeline_body, "the move mutation's rename did not apply"
-    cut = moved.index(LIVE_S4_MARKER)
+    cut = moved.index("search_graph(")
     line_end = moved.index("\n", cut) + 1
     moved = (
         moved[:line_end]
@@ -1543,14 +1492,17 @@ def test_the_order_checks_are_not_vacuous(pipeline_body):
         + moved[line_end:]
     )
     assert _order_problems(moved, declared), (
-        "moving the gap fill AFTER `run_s4` MUST red the order check — that is "
-        "the relocation #11002 exists to make permanent"
+        "moving the gap fill AFTER S3 MUST red the order/position check"
     )
 
-    removed = pipeline_body.replace(LIVE_S4_MARKER, "@@GONE@@(", 1)
-    assert removed != pipeline_body, "the removal mutation did not apply"
-    assert _order_problems(removed, declared), (
-        "deleting the live S4 call MUST red the guard rather than let it pass "
-        "vacuously: the records that describe S4 have to be retired with it"
+    # The reintroduced-S4 mutation: a `run_s4(` call put back reds the removal.
+    reintroduced = pipeline_body.replace(
+        "search_graph(",
+        "run_s4(model, story, search, embed_list)\n    search_graph(",
+        1,
+    )
+    assert reintroduced != pipeline_body, "the reintroduction mutation failed"
+    assert _order_problems(reintroduced, declared), (
+        "a `run_s4(` call put back into the pipeline MUST red the removal check"
     )
 

@@ -21,9 +21,12 @@ that can only count.
 
 It reports. It never acts. The **action** is a separate, flag-gated stage
 (`extractor_v2.run_partial_gap_fill`, S2.2b-ADD, `TORTOISE_PARTIAL_GAP_FILL`,
-**default OFF**), and this record exists because that stage's value depends
-entirely on how good the detector is — a stage that "fills" a gap that was not
-a gap adds cost and noise.
+**default ON since #11002**, when `run_s4` was removed and this stage became the
+pipeline's live gap-filler), and this record exists because that stage's value
+depends entirely on how good the detector is — a stage that "fills" a gap that
+was not a gap adds cost and noise. `#11002` also extended the stage's prompt to
+the second measured gap class (ADD-by-generalisation) and made every added
+point/event carry a source `quote` verified against the raw transcript.
 
 **Reproduce:**
 
@@ -217,32 +220,19 @@ So:
   either; the flag rate plus the read-through in §2 is what is offered instead,
   and §2 lists the non-claim classes rather than hiding them in the rate.
 * **The ADD stage's yield on real sessions is not measured.** Its measured cost
-  is knowable (one call per session that flags anything — **7 of 7** sessions in
-  this population; §2's per-session counts are `1 · 10 · 8 · 2 · 5 · 1 · 8`, so
-  every session pays, not six of seven — round 4 corrected the earlier undercount) but its benefit depends on whether a model, handed a flagged span,
-  emits the right item, which needs live sessions and a key. That is why the
-  stage ships armed OFF and why the default is the thing a future measurement
-  has to beat.
-* **The stage is silent on the zero-candidate population, and that is now
-  RECORDED rather than implied.** `TORTOISE_PARTIAL_GAP_FILL` is armed only when
-  a story and an S2 list exist, so `#11534`'s target (a *partial* gap) excludes
-  the empty-S2 case — which is exactly the session `run_s4` rescues
-  (`s4_full_rescues`, `#2335`). The stage records `armed: true, skipped:
-  "empty embed_list"` there, so a measurement run can tell "armed and skipped"
-  from "not armed" (#9116's ambiguity), and the exclusion is visible instead of
-  being read as "the stage found nothing". The predicate is
-  `_gap_fill_sees_candidates` — the DETECTOR's own count
-  (`check_batch(embed_list, "")["candidates"]`), which walks `vet_gate.SECTIONS`
-  (THREE sections; `operators` is not one of them) — not the mapping, and not
-  `_batch_has_candidates`. That helper walks four sections (it is S4's
-  `s4_full_rescues` predicate) and on an operator-only batch it answers True
-  where the detector counts 0, which is exactly the divergence this predicate
-  closes. An armed `route_mentions` pass writes `mention_stats` onto that same
-  mapping, and a truthiness test would have read such a batch as non-empty and
-  fired a billed call at the population this bullet says is excluded (all three
-  forms pinned, armed, by
-  `test_the_skip_also_fires_when_the_mention_channel_wrote_bookkeeping` and
-  `test_an_operator_only_batch_is_skipped_with_no_model_call`).
+  is knowable (one call per session with a narrative, including the
+  zero-candidate case, now that S4 is removed) but its benefit depends on
+  whether a model emits the right item, which needs live sessions and a key.
+  Since #11002 the stage is armed BY DEFAULT (it is the live gap-filler) and a
+  future measurement is the thing to beat; what IS pinned deterministically is
+  the capability — uncovered-span and generalisation additions both reach the
+  embed list, and an addition whose `quote` is not verbatim in the source is
+  refused.
+* **The zero-candidate population is now the replacement stage's rescue.**
+  Before #11002 that session was S4's full-rescue class (`s4_full_rescues`,
+  `#2335`) and the partial-gap stage skipped it; with `run_s4` removed the
+  relocated stage reviews it like any other (every span scores coverage 0.0) and
+  records `full_rescue` on `stats["partial_gap_fill"]`.
 * **The clause split is crude by design.** `,`/`:`/`—`/`but`/`so`/`though`/
   `while`/`which`/`because`/`and` — a claim split differently than that is
   judged as a larger or smaller unit, and a two-token elision is below the

@@ -37,115 +37,46 @@ G5 record — the live S4 stage (#8500)
 -------------------------------------
 The v4 design (``docs/architecture/EXTRACTOR-V4-ARCHITECTURE.md``) removes S4
 from its step list — *"There is no S4 — do not restore one"*; its eight steps
-are S0·S1·S2.1·S2.2·S2.3·S3·S5·S6. That is the v4 TARGET STATE. This module runs
-a stage under the S4 slot number, and the two must not be read as one stage:
+are S0·S1·S2.1·S2.2·S2.3·S3·S5·S6. **`run_s4` is REMOVED under #11002**: the
+design's removed *"S4 — granularity review"* was folded into S2.2/S2.3 by
+§4.0's purpose test, and the live GAP REVIEWER (`run_s4`) was only removed
+after its ADD-capable gap-filling was relocated into **S2.2b-ADD**
+(``run_partial_gap_fill``) — the stage that runs once per session with a
+narrative, BEFORE S3, armed by default.
 
-  * the design's removed *"S4 — granularity review"* was folded into S2.2/S2.3
-    by §4.0's purpose test;
-  * THIS module's ``run_s4`` is the GAP REVIEWER — a second extraction pass over
-    (story + S3 search results + S2 embed list) whose output is unioned with
-    S2's by ``merge_embed_lists`` (E4 — "S4 merges, not replaces", #1536).
+The relocation, in one paragraph. ``vet_gate.partial_gaps`` names the narrative
+spans no candidate accounts for (``check_batch``'s ``coverage_suspect`` only
+fires on a zero-candidate batch); the S2.2b-ADD prompt reviews BOTH gap classes
+those measurements found — an uncovered span, and ADD-by-generalisation (a
+durable rule/operator that restates a covered claim at a higher abstraction) —
+and adds retractions. Every added point/event's ``quote`` is verified against
+the raw source before it merges (``_ground_gap_fill_additions``; an ungrounded
+addition is REFUSED and counted on
+``stats["partial_gap_fill"]["ungrounded_additions"]``) — the #14936 follow-up
+rule: a replacement must add the missing facts WHILE RETAINING VERIFIABLE
+SOURCES. The union of what it adds still rides ``merge_embed_lists`` (E4 —
+"S4 merges, not replaces", #1536 — the owner's 2026-11-08 ruling on #11002),
+and the E4 accounting is published on ``stats["s4_merge"]`` (the key
+``capstone_run.e4_receipt`` and ``tools/longmem_eval`` read).
 
-Measured at HEAD (symbols are authoritative, line numbers a convenience — this
-module's numbering moves): ``tests/test_extractor_v4_s4_stage_claims.py``
-pins the surviving S4/VET/classify invariants (flag contract, E4 union
-consumption, empty-conversation degraded return, synthetic S4-gate check, and
-the three behavioural VET/classify properties), while the
-``merge_embed_lists`` collision semantics are pinned by the E4 tests in
-``tests/test_extractor_v2.py``:
+``render_s4_prompt`` / ``S4_TMPL*`` / ``_s4_delta_enabled`` survive ONLY for
+the historical measurement instrument (``tools/s4_reeemit_tax.py``) and the
+cost-composition tool; NO pipeline path calls them. ``TORTOISE_S4_DELTA`` is
+retired from the pipeline.
 
-  * In session mode (``extract_mode == "session"``), S4 runs whenever a story
-    exists — the ``run_s4`` call sits under ``if story and extract_mode ==
-    "session":``. Document mode (``extract_mode == "document"``, #14936) maps
-    pieces directly via S2 with no S1 narrative story, so S4 has nothing to
-    audit and is skipped by mode design (recorded on
-    ``stats["renarrate"] = {"fired": False, "skipped_reason": "document_mode"}``).
-  * ``TORTOISE_S4_DELTA`` (``_s4_delta_enabled``) selects the delta vs
-    complete-list contract of S4's OUTPUT, NOT whether S4 runs. ``=0`` does not
-    disable S4. There is no S4-specific off switch.
-  * Outside document mode and entry validation (``ValueError`` on invalid
-    ``extract_mode`` / ``piece_chars`` before S1), ``extract_session_v2`` skips
-    S4 on empty conversations (`test_the_three_side_effect_bypass_paths_exist`
-    and `test_no_undocumented_early_exit_skips_s4` pin that `not edus` return
-    with `degraded: True` as the sole non-validation bypass in this function).
-    On the caller side, other lanes bypass this module altogether — the
-    keyless/no-provider branch, the already-captured replay branch, and the
-    ``TORTOISE_SESSION_EXTRACTOR=m2`` branch (``_extract_session_llm``).
-  * ``merge_embed_lists``'s union IS consumed: S2 items S4 omitted are
-    preserved, and S4 wins on identity-key collision. Dropping it without a
-    successor loses the E4 property, not merely a function.
-
-ORDERING OBLIGATION (§4.3 G5's S4 clause, tracked at **#8500**): removing
-``run_s4`` is a v4 MIGRATION DELIVERABLE, not a cleanup — it must not leave the
-step list before its successor lands. ⛔ **#8500's precedence question is
-WITHDRAWN, NOT settled** — the owner declined to rule on it (2026-11-08, on
-**#11002**), *"the question is withdrawn"* / *"the precedence was never
-decided"*, and fixed only the WORK ORDER: successor, proof, then removal.
-✅ THE SUCCESSOR HAS LANDED (**#11002**) — and *"S2.2 and S2.3 already exist in
-the code"* is NOT the test that it has: the test is a stage that ADDS a
-candidate a coverage check found missing, and the bounded S2.2 RE-NARRATE is it
-(``_renarrate_trigger`` → ``_arm_extract``, the ``emphasis`` seam in ``run_s1``:
-fires ONCE, re-extracts, UNIONS both arms with ``merge_embed_lists`` under E4's
-identity-key rules; pinned by ``tests/test_selection_step.py``). The FOLD half is
-unchanged: ``apply_vet`` and ``classify_items`` are wired in behind
-``TORTOISE_CLASSIFY_LATER``/``TORTOISE_VET`` (the latter's mechanical half ON
-since #10996), and VET's coverage signal still only DETECTS — the REMEDY is the
-successor above, not a fold stage. The bullets below still hold:
-  * VET's coverage signal only DETECTS, and only in one degenerate case.
-    ``coverage_suspect`` fires only when a non-empty narrative produced ZERO
-    candidates, and the gate itself never acts on it — the PIPELINE does.
-    ``apply_vet`` itself only REMOVES (the ``DISCARD`` verdicts, whose
-    counterfactuals it records) and never adds a candidate
-    the NARRATIVE did not yield: the one append path is the Layer-1 entity
-    RESTORE from ``prior`` (``vet_gate.py`` Rule 4), which re-emits an entity an
-    EARLIER pass discarded, needs a surviving candidate to reference the name,
-    and so cannot fire from a coverage gap. (``OUTCOMES`` =
-    KEEP/NOOP/DISCARD/MERGE, with MERGE routed to S3's fusion, #5006.)
-  * S2.3 CLASSIFY only LABELS: ``classify_items`` returns ``assignments`` (a
-    kind per EXISTING id) and ``_apply_classify_kinds`` writes that kind onto an
-    item already in the list. It adds none.
-
-So **no stage the design folds S4's purpose into can ADD** — the FOLD's two
-stages still cannot, which is why the successor is not one of them — and what
-closes that gap is not a fold
-stage at all but the SUCCESSOR above (`run_s4` is today's gap-filler and adds
-exactly those candidates; #11002's re-narrate now adds them too, which is what
-makes the removal a RELOCATION). The universal is scoped to the FOLD on
-purpose: ``run_s4`` itself IS a shipped stage and it emits exactly the
-candidates the folded stages cannot, so an unqualified "no shipped stage"
-denies the very capability its own next clause says is lost. The removal
-pre-condition is a stage that can ADD a candidate a coverage check found
-missing; since #11002 that stage exists (`tests/test_selection_step.py`), and
-what stood between the pre-condition and the deletion was the §4.4 F3 measurement — MEASURED
-on 2026-11-08, and it FIRES on BOTH arms (4/7 primary, 3/7 re-run, 5/7 union on `legacy`;
-2/7 either run of `delta`): `run_s4` STAYS, removal → #11534; name the arm — see the §4.4 note.
-⛔ #11534 SHIPS A SECOND, NARROWER ADD-CAPABLE STAGE — and it meets that
-pre-condition for ONE of the two gap classes and NOT for the other. State
-both halves always — never one alone, because each half alone is a
-different wrong answer, and also because presence is not
-sufficiency either: neither folded stage
-can ADD a candidate, so neither of them satisfies the removal pre-condition stated below.
-
-  * #11534 adds the missing INSTRUMENT and its first CONSUMER inside S2.2: the
-    detector ``vet_gate.partial_gaps`` (reported-never-acted-on, exactly like
-    ``coverage_suspect``) plus the stage ``run_partial_gap_fill`` (``S2.2b-ADD``,
-    ``TORTOISE_PARTIAL_GAP_FILL``, **DEFAULT OFF**), which CAN add items for
-    the spans the detector flagged. On the F3 population the detector reaches
-    **9 of the 21 items ``run_s4`` added — 8 of the 12 ``points``, 1 of the 9
-    ``operators``**.
-  * So the pre-condition is **met for ADD-from-an-uncovered-span**, and met by
-    a TRIGGER rather than by a demonstrated stage: ``S2.2b-ADD``'s own yield is
-    **NOT measured** — it needs live sessions and a key. It is
-    **NOT met for ADD-by-generalisation**: the operator misses restate a
-    COVERED statement at a higher abstraction, so no narrative span is
-    uncovered and a coverage trigger cannot reach them by construction.
-
-``run_s4`` therefore still must not be deleted: #11002 discharges the F3 half
-of the gate, and what remains is the generalisation half plus the removal's
-own code change — tracked at #11534. What
-``tests/test_extractor_v4_s4_stage_claims.py`` pins is THIS record — both
-halves of it — and not the absence of the stage, because this file now ships
-one.
+What is still true and pinned by ``tests/test_extractor_v4_s4_stage_claims.py``
+and ``tests/test_extractor_v4_step_list_consistency.py``:
+  * ``run_s4`` does not exist and has NO call site in ``extract_session_v2``;
+  * the replacement is S2.2b-ADD, armed by default, one bounded call, BEFORE
+    S3 identity resolution, with verifiable sourcing enforced;
+  * the fold's other two stages still cannot ADD: VET's coverage signal only
+    DETECTS (``apply_vet`` only REMOVES, apart from the Layer-1 entity restore
+    from a prior removal pool, which needs a surviving candidate and never
+    sources a new candidate from the narrative), and S2.3 CLASSIFY only LABELS
+    (``classify_items`` returns kind assignments for existing ids and
+    ``_apply_classify_kinds`` writes onto an item already in the list);
+  * ``merge_embed_lists``'s union is consumed — S2 items the gap review omitted
+    are preserved, and the review wins on identity-key collision.
 
 
 Owner confirmations honored (issue #1350): flash runs 4 prompts (S1-S4), S5
@@ -6574,95 +6505,88 @@ def render_s4_prompt(story: str, search: dict, embed_list: dict,
     return rendered + (("\n\n" + transcript) if transcript else "")
 
 
-def run_s4(model, story: str, search: dict, embed_list: dict,
-           master: dict | None = None, *,
-           session_date: str | None = None,
-           edus: list[dict] | None = None,
-           stats: dict | None = None,
-           core_only: bool | None = None,
-           delta: bool | None = None) -> dict:
-    """S4: complete the embed list — gaps + full-item corrections.
-
-    ``delta`` (None = env fallback, DEFAULT-ON) selects the #1789
-    delta/gaps-only contract; with it off the prompt renders byte-identical
-    to the legacy complete-list contract (the revert path). The delta
-    contract does NOT need a different output cap or ladder — the #2134
-    escalation net already re-runs the SAME rendered prompt at the elevated
-    cap, so a truncated delta is retried under the delta contract at 2×
-    tokens (the elevated-cap delta retry the #1789 plan specified).
-
-    Output bounded at ``_S2_S4_MAX_TOKENS`` (M3 #1524, D2); unparseable
-    output → ``_ParseError`` → census ``parse_error`` (see ``run_s2``)."""
-    return _complete_parsed(model,
-                            render_s4_prompt(story, search, embed_list, master,
-                                             session_date=session_date, edus=edus,
-                                             core_only=core_only, delta=delta),
-                            "Complete the embed list.",
-                            max_tokens=_stage_cap(_S2_S4_MAX_TOKENS),
-                            stats=stats, seam="s4")
-
-
-# ── S2.2b-ADD — the ADD-capable PARTIAL-GAP FILL (#11534) ────────────────
+# ── S2.2b-ADD — the ADD-capable GAP FILL, the stage S4's gap-filling moved to
+#    (#11534 → #11002) ───────────────────────────────────────────────────────
 #
-# ⛔ WHY THIS STAGE EXISTS, IN ONE PARAGRAPH. `run_s4` is the only stage in the
-# shipped pipeline that can ADD a candidate (measured, F3 — see
-# `docs/architecture/EXTRACTOR-V4-ARCHITECTURE.md` §4.4 and the F3 record on
-# `#11002`), so deleting it deletes gap-filling instead of relocating it. The
-# precondition for its removal is an ADD-capable successor, and the successor
-# needs a detector that can name WHICH narrative statement has no candidate —
-# `vet_gate.check_batch`'s `coverage_suspect` fires solely on `total == 0`, so a
-# PARTIAL gap (some candidates, one statement uncovered) is invisible to every
-# instrument in the tree. `vet_gate.partial_gaps` is that detector
-# (`#11534`-additive, reported-never-acted-on); this stage is its consumer.
+# ⛔ WHAT THIS STAGE IS NOW. `run_s4` (the GAP REVIEWER after S3) was the last
+# shipped stage that could ADD a candidate; `#11002` removes it only after its
+# gap-filling is relocated here (S2.2b-ADD, after S2.2 VET and before S3). The
+# deterministic detector `vet_gate.partial_gaps` still names the narrative spans
+# no candidate accounts for (`coverage_suspect` only fires on a zero-candidate
+# batch); this stage now ALSO reviews the covered batch for the second measured
+# gap class, ADD-by-generalisation (a durable rule/operator that generalises a
+# claim the batch ALREADY carries), and it is the stage that runs once per
+# session with a narrative — the same slot S4 occupied in the call band.
 #
-# ⚠️ THE MEASUREMENT THAT CONSTRAINS THIS STAGE — read it before believing the
-# stage recovers S4's additions. On the F3 population (7 recorded sessions × 2
-# recorded runs, `docs/evidence/1789-s4-reeemit-tax/`) the detector reaches only
-# **9 of the 21 items S4 added — 8 of 12 `points`, 1 of 9 `operators`** — because
-# the misses are not uncovered prose at all: they are RE-SHAPED items (a point
-# restating a statement the batch already carries) and GENERALISATIONS (an
-# operator that restates a covered statement at a higher abstraction, so no
-# narrative span is uncovered).
-# So this stage targets ONE class of gap — a claim no candidate accounts for —
-# and it is NOT a like-for-like replacement for `run_s4`. The full measurement
-# and its consequences are in `docs/evidence/11534-partial-gap/README.md`; the
-# `run_s4` removal stays gated (`#11534`'s target 3).
+# ⚠️ THE MEASUREMENT THAT CONSTRAINED THE OLD DESIGN. On the F3 population the
+# detector alone reached **9 of the 21 items S4 added — 8 of 12 `points`, 1 of 9
+# `operators`**; the operator misses are generalisations of covered claims, so a
+# coverage-triggered stage could not reach them by construction. The prompt here
+# therefore carries BOTH gap kinds, and the full measurement is
+# `docs/evidence/11534-partial-gap/README.md`.
 #
-# ⛔ DEFAULT OFF (`TORTOISE_PARTIAL_GAP_FILL`), and that is a MEASURED position,
-# not caution: the detector flags 70 of 844 segments (8.3%) over the recorded
-# population, and the flagged population is MIXED — the record's read-through
-# enumerates 7 genuine clause-level elisions, 4 non-claims and 3 structural
-# fragments (14 of 35), so neither precision nor YIELD is measured; an
-# always-on stage would spend a billed call on an unmeasured benefit. Arm it
-# to MEASURE it; the recall numbers above are what default-ON has to beat.
+# ⛔ VERIFIABLE SOURCING (#14936 follow-up, 2026-12-14). S4's additions on the
+# longest rendering lacked a verbatim quote, and a replacement that adds facts
+# without a source is not the same capability. The source transcript is IN this
+# prompt and every added point/event's `quote` is verified against the raw
+# source before it merges: an addition whose quote is absent or not verbatim is
+# REFUSED and counted on `stats["partial_gap_fill"]["ungrounded_additions"]`.
+#
+# ⛔ ARMED BY DEFAULT now that S4 is gone. Before the removal the stage shipped
+# OFF because S4 still ran as the live gap-filler; leaving this OFF after S4
+# leaves would ship a pipeline whose default loses gap-filling. Blank/garbage
+# still resolves through `env_flag` to the default; explicit `0` disarms it.
 
-PARTIAL_GAP_TMPL = """You are the COVERAGE REVIEWER for the Tortoise epistemic memory.
+PARTIAL_GAP_TMPL = """You are the GAP REVIEWER for the Tortoise epistemic memory.
 
-The extraction stage already ran. A deterministic coverage check compared the
-session narrative against the items it produced and found the spans below that
-no item accounts for. Emit the embed-list items those spans state — and NOTHING
-else.
+TASK
+You have: (a) the S1 NARRATIVE of the session, (b) the SOURCE TRANSCRIPT it was
+written from, and (c) the S2 EMBED LIST — the items extraction already produced.
+A deterministic coverage check compared the narrative against that list and
+flagged the spans below that no item accounts for. Find what the list is MISSING.
+
+TWO KINDS OF MISSING ITEM — emit BOTH:
+1. UNCOVERED SPANS. Emit the embed-list items those spans state, in their own
+   words and at the session's own granularity.
+2. GENERALISATIONS. A durable RULE or operator-level lesson that GENERALISES a
+   claim the list ALREADY carries is a gap even when the claim itself is
+   covered: a specific observation implies a rule about how the environment or
+   the organisation behaves ("the retry loop bypassed the ownership check" →
+   "a retry path that does not re-establish ownership defeats any downstream
+   completion check"). Emit it as a point, with operators whose endpoints
+   reference items in this output or in EXISTING ITEMS.
+Add an entry to the top-level "retractions" array when the conversation
+explicitly withdraws a prior fact.
 
 WHAT YOU MAY EMIT, AND WHAT YOU MAY NOT
-- Emit ONLY what the UNCOVERED SPANS state, in their own words and at the
-  session's own granularity. Do not infer, extend or generalise beyond them.
+- Emit ONLY what the narrative supports. Do not invent, extend or speculate.
 - Do NOT re-emit, restate, split or "improve" anything in EXISTING ITEMS.
 - ⛔ MANY UNCOVERED SPANS ARE NOT CLAIMS. A heading, a button label, a date
   fragment, a parenthetical aside and a rhetorical sentence all survive the
   lexical check without stating anything durable. When a span states nothing
-  durable, emit NOTHING for it. An empty result is the CORRECT answer here, and
-  inventing an item to fill a span that was never a claim is the failure this
-  stage is scored on.
+  durable, emit NOTHING for it. An empty result is the CORRECT answer here.
 - Emit no operator unless both of its endpoints are items in your own output or
   in EXISTING ITEMS.
+- SOURCE ATTRIBUTION (E3) — REQUIRED. For EVERY point or event you emit, `quote`
+  = the EXACT conversation text the claim came from, COPIED VERBATIM from the
+  SOURCE TRANSCRIPT below — <=200 chars, never paraphrased from the narrative.
+  ⛔ The pipeline verifies every added `quote` against the raw source and REFUSES
+  an addition whose quote is absent or not verbatim. `source_turn_id` = the
+  {index}: marker that asserted it.
 
-{output_contract}
-{date_anchor}
-UNCOVERED SPANS
+MASTER LIST (same closed vocabulary as S2 — no minted kinds)
+{master_list}
+
+{anti_routine}
+{date_anchor}{output_contract}
+UNCOVERED SPANS (flagged by the coverage check — may be empty)
 {gap_spans}
 
 EXISTING ITEMS — for deduplication only, never for re-emission
 {existing_items}
+
+S1 STORY (narrative)
+{story}
 """
 
 #: How many existing-item texts the dedup block carries per section. The block
@@ -6672,10 +6596,10 @@ _GAP_EXISTING_CAP = 60
 
 
 def _partial_gap_fill_enabled() -> bool:
-    """``TORTOISE_PARTIAL_GAP_FILL`` — DEFAULT OFF. See the block comment above:
-    the default is a measured position (the flag rate, and a flagged population
-    whose composition and yield are unmeasured), not caution. Blank/garbage resolves to the default via ``env_flag``."""
-    return env_flag("TORTOISE_PARTIAL_GAP_FILL", False)
+    """``TORTOISE_PARTIAL_GAP_FILL`` — DEFAULT ON after `run_s4`'s removal
+    (#11002): the stage is now the pipeline's live gap-filler, so disarming it
+    by default would lose gap-filling. Explicit `0` still disarms it."""
+    return env_flag("TORTOISE_PARTIAL_GAP_FILL", True)
 
 
 def _render_existing_items(embed_list: dict) -> str:
@@ -6709,81 +6633,181 @@ def _section_list(embed_list: object, section: str) -> list:
 
 
 def render_partial_gap_prompt(spans: dict, embed_list: dict, *,
+                              narrative: str = "",
+                              edus: list[dict] | None = None,
+                              master: dict | None = None,
                               session_date: str | None = None,
                               core_only: bool | None = None) -> str:
-    """Render the #11534 gap-fill prompt for the FLAGGED spans only.
+    """Render the S2.2b-ADD gap-review prompt (the stage `run_s4`'s gap-filling
+    moved to, #11002).
 
-    ``spans`` is a ``vet_gate.partial_gaps`` result. The flagged span texts ride
-    as an untrusted region — they are verbatim session text, the same envelope
-    rule S1's story and S4's story slot obey (`#10311`).
+    ``spans`` is a ``vet_gate.partial_gaps`` result (its ``flagged`` may be
+    empty — the stage also reviews the COVERED batch for generalisations).
+    ``narrative`` is the S1 story and ``edus`` the source transcript the model
+    must copy verbatim quotes from (verifiable sourcing, #14936 follow-up).
+    Every session-derived region rides `_render_untrusted_block` in one
+    `_fill_template` pass (`#10311`).
 
-    ⚠️ The spans are numbered `[i]` in the rendered block for the reader's
-    orientation only: nothing downstream reads an index back, so an emitted item
-    is **not** traceable to the span it claims to cover. An earlier version of
-    this docstring claimed that traceability, which no code and no test
-    implemented (review round 4); the contract would need a span-index field and
-    a call site that records it, and neither exists.
-
-    ``narrative`` is deliberately NOT a parameter — the prompt carries the
-    flagged spans, not the whole narrative, and a signature implying the
-    narrative were spliced in would invite an author to add a region the
-    envelope rule has to be re-argued for.
+    ⚠️ The spans are numbered `[i]` for the reader's orientation only: nothing
+    downstream reads an index back, so an emitted item is NOT traceable to the
+    span it claims to cover (review round 4 removed that false claim).
     """
     if core_only is None:
         core_only = _classify_later_enabled()
+    master = master or build_master_list()
     flagged = spans.get("flagged") if isinstance(spans, Mapping) else None
     rendered_spans = "\n".join(
         f"[{i}] {str(entry.get('text') or '').strip()}"
         for i, entry in enumerate(flagged or []))
-    return _fill_template(PARTIAL_GAP_TMPL, {
+    transcript = _render_source_transcript(edus)
+    rendered = _fill_template(PARTIAL_GAP_TMPL, {
+        "master_list": _render_master(master, narrative, core_only=core_only),
+        "anti_routine": _s2s4_rules(master, core_only=core_only),
         "output_contract": _prompt_contract(core_only=core_only),
         "date_anchor": _date_anchor(session_date, include_emission_rules=True),
         "gap_spans": _render_untrusted_block("UNCOVERED SPANS", rendered_spans),
         "existing_items": _render_existing_items(embed_list),
+        "story": _render_untrusted_block("S1 STORY", narrative),
     })
+    return rendered + (("\n\n" + transcript) if transcript else "")
 
 
 def run_partial_gap_fill(model, narrative: str, embed_list: dict, *,
                          spans: dict | None = None,
                          stats: dict | None = None,
                          session_date: str | None = None,
-                         core_only: bool | None = None) -> dict:
-    """``S2.2b-ADD`` — emit candidates for the narrative spans no candidate covers.
+                         core_only: bool | None = None,
+                         master: dict | None = None,
+                         edus: list[dict] | None = None,
+                         review_generalisation: bool = False) -> dict:
+    """``S2.2b-ADD`` — emit the candidates the batch is missing.
 
-    Returns an embed-list fragment (the same shape ``run_s4`` returns) for
-    :func:`merge_embed_lists` to union into the S2 list, or ``{}`` when there is
-    nothing to do.
+    Returns an embed-list fragment for :func:`merge_embed_lists` to union into
+    the S2 list, or ``{}`` when there is nothing to do.
 
-    **No call when nothing is flagged.** ``spans=None`` runs
-    :func:`vet_gate.partial_gaps` itself; if the detector flags no segment the
-    function returns ``{}`` WITHOUT a model call, so a fully-covered session
-    pays nothing. That is the boundedness the issue asks for (research question
-    3: "whether ADD even needs a new pass") — it needs one only on a session that
-    demonstrably has an uncovered span.
+    **Coverage mode (default).** With ``review_generalisation=False`` this is
+    the bounded #11534 contract: ``spans=None`` runs
+    :func:`vet_gate.partial_gaps` itself and returns ``{}`` WITHOUT a model call
+    when no segment is flagged.
 
-    **One call, bounded.** ``_complete_parsed`` is the S2/S4 ladder — one
-    error-informed re-prompt, the ``#2134`` length escalation — and it raises
-    ``_ParseError`` on a residual failure, which the CALL SITE catches and
-    records (fail-open: the run keeps the S2 list; the gap is loud in the
-    census, never silent). There is no loop here: a gap-fill that retried until
-    it produced something would be the oscillation §4.4's re-narrate bound
-    exists to prevent.
+    **Full gap review (the pipeline, #11002).** The pipeline passes
+    ``review_generalisation=True``: the stage is now S4's relocated successor
+    and runs one bounded call whenever a narrative exists, so it also reaches
+    the measured gap class a coverage check cannot see — ADD-by-generalisation
+    (a durable rule that restates a covered claim at a higher abstraction).
+
+    **One call, bounded.** ``_complete_parsed`` is the shared ladder with the
+    ``#2134`` length escalation, and it raises ``_ParseError`` on a residual
+    failure, which the CALL SITE catches and records (fail-open: the run keeps
+    the S2 list). There is no loop here.
     """
     if core_only is None:
         core_only = _classify_later_enabled()
     gaps = spans if spans is not None else _vet_gate.partial_gaps(
         embed_list, narrative)
-    if not gaps.get("flagged"):
+    if not review_generalisation and not gaps.get("flagged"):
         return {}
     return _complete_parsed(
         model,
-        render_partial_gap_prompt(gaps, embed_list,
+        render_partial_gap_prompt(gaps, embed_list, narrative=narrative,
+                                  edus=edus, master=master,
                                   session_date=session_date,
                                   core_only=core_only),
-        "Emit the items the uncovered spans state. Emit nothing when they "
-        "state no claim.",
+        "Emit the missing items the narrative supports — the uncovered spans "
+        "and any durable rule that generalises a claim — each with a verbatim "
+        "source quote. Emit nothing when there is no gap.",
         max_tokens=_stage_cap(_S2_S4_MAX_TOKENS),
-        stats=stats, seam="gap_fill")
+        # #11002: the per-seam telemetry label stays `s4` — S2.2b-ADD is
+        # S4's relocated successor, and the cost / recovery / observation /
+        # longmem-eval readers all key on this seam name.
+        stats=stats, seam="s4")
+
+
+def _ground_gap_fill_additions(added: dict, edus: list[dict] | None, *,
+                               transcript_in_prompt: bool = True) -> tuple[dict, dict]:
+    """Refuse added points/events whose source quote cannot be verified.
+
+    ``#14936`` follow-up (2026-12-14): a replacement stage must be able to add
+    the missing facts WHILE RETAINING VERIFIABLE SOURCES. The prompt asks for a
+    verbatim quote and carries the source transcript; this gate is what makes
+    the requirement real — `admission.verify_quote_in_source` grades each
+    added point/event, an addition with no quote or a quote absent from the raw
+    source is DROPPED before it merges, and the counts ride the report.
+
+    ``edus is None``/empty (no raw source supplied) skips the gate cleanly —
+    the pipeline always has the conversation; a direct caller without one has
+    nothing to verify against. Entities and opaque sections pass through (their
+    grounding is admission's entity pass); an operator whose endpoint was a
+    dropped claim is pruned because its premise is gone.
+
+    ⛔ OVERRIDES: ``admission.verify_quote_in_source``'s "absent quote is
+    ``missing_quote`` and the claim is KEPT, never demoted" default — for NEW
+    additions from this stage a missing quote is a refusal too. The #11002
+    acceptance comment of 2026-12-14 (#14936 follow-up) requires "a check that
+    a replacement can actually add the missing facts while retaining verifiable
+    sources"; the prompt marks the quote REQUIRED. Absent quotes and
+    non-verifiable quotes are counted separately (`missing_quote_additions` /
+    `ungrounded_additions`).
+    """
+    report = {"checked": 0, "dropped": 0, "missing_quote": 0,
+              "ungrounded": 0, "dropped_contents": []}
+    if not isinstance(added, Mapping) or not edus:
+        return (dict(added) if isinstance(added, Mapping) else added), report
+    try:
+        from tortoise.admission import (
+            build_raw_source_index,
+            verify_quote_in_source,
+        )
+
+        index = build_raw_source_index(edus)
+        if index is None:
+            return (dict(added), report)
+        kept: dict = {}
+        dropped_norm: set[str] = set()
+        for key, value in added.items():
+            if key not in ("points", "events") or not isinstance(value, Sequence) \
+                    or isinstance(value, (str, bytes)):
+                kept[key] = value
+                continue
+            survivors: list = []
+            for item in value:
+                if not isinstance(item, Mapping):
+                    survivors.append(item)
+                    continue
+                report["checked"] += 1
+                ok, reason = verify_quote_in_source(
+                    item.get("quote"), item.get("content"), index,
+                    is_event=(key == "events"),
+                    transcript_in_prompt=transcript_in_prompt)
+                if ok and reason not in ("missing_quote", "no_raw_source"):
+                    survivors.append(item)
+                    continue
+                report["dropped"] += 1
+                if ok and reason == "missing_quote":
+                    report["missing_quote"] += 1
+                else:
+                    report["ungrounded"] += 1
+                content = str(item.get("content") or "").strip()
+                if content:
+                    report["dropped_contents"].append(content)
+                    dropped_norm.add(_norm(content))
+            kept[key] = survivors
+        if dropped_norm:
+            ops = kept.get("operators")
+            if isinstance(ops, Sequence) and not isinstance(ops, (str, bytes)):
+                kept["operators"] = [
+                    op for op in ops
+                    if not (isinstance(op, Mapping) and (
+                        _norm(str(op.get("src") or "")) in dropped_norm
+                        or _norm(str(op.get("dst") or "")) in dropped_norm))]
+        return kept, report
+    except Exception as e:  # noqa: BLE001, RUF100 — never block capture (P1)
+        # ⛔ FAIL CLOSED ON THE ADDITIONS (not on the capture): an unverified
+        # addition is REFUSED. Dropping the stage's additions keeps the S2 list
+        # intact, and the caller records the error loudly (`errors` + census).
+        report["error"] = f"{type(e).__name__}: {e}"
+        report["dropped"] = int(report.get("checked") or 0)
+        return {}, report
 
 
 # ── E4 (#1536): S4 merges-not-replaces — programmatic union (S2 ∪ S4) ──────
@@ -22944,13 +22968,14 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                        piece_tokens: int | None = None,
                        source_url: str | None = None) -> dict:
     """The v2 production entry: conversation → S1 (chunked+compiled) → S2 →
-    S3 (real-backend search) → S4 (gap review) → S5 (embed execution).
+    S3 (real-backend search) → S5 (embed execution).  (S4 removed under #11002;
+    its gap review is S2.2b-ADD, BEFORE S3.)
 
     ``extract_mode`` (#14936) selects which FRONT the pipeline uses, and nothing
     else:
 
     * ``"session"`` (the default, and every existing caller) — S1 narrates the
-      turns, S2 maps the narrative, S4 gap-reviews it against that narrative.
+      turns, S2 maps the narrative, and S2.2b-ADD reviews the gaps against it.
     * ``"document"`` — a prose document is CUT at structural boundaries into
       token-budgeted pieces (``piece_tokens``, or the fail-loud config
       default; legacy ``piece_chars`` still accepted, floor 500), each piece is mapped
@@ -23013,7 +23038,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     / ``classify_later``) are always present — only ``classify_later`` is
     an empty block when the flag is off.
     When set (or the env toggle is on), the stage order becomes
-    S1 → S2 → classify(S2) → S3 → S4 → E4+re-stamp → classify(union,
+    S1 → S2 → classify(S2) → S3 → (S4 removed, #11002) → E4+re-stamp → classify(union,
     kind-missing only) → slot re-key → resolve_entities → post-resolution
     re-key → chain_enforcer → execute_embed, with core-only S2/S4 renders
     (pack vocabulary + chains out of the prompt).
@@ -23364,22 +23389,23 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             errors.append(
                 f"re-narrate retry failed: {type(e).__name__}: {e}")
             _bump_census(error_census, e)
-    # ── S2.2b-ADD: the ADD-capable PARTIAL-GAP FILL (#11534) ────────────────
-    # The coverage question S2.2 Level 2 asks ("did we account for everything the
-    # narrative said?") had no INSTRUMENT until `vet_gate.partial_gaps`: the
-    # reported `coverage_suspect` fires only on a zero-candidate batch, so a
-    # narrative that yielded 44 candidates and left one statement uncovered was
-    # invisible. This block reads that instrument and — only when
-    # `TORTOISE_PARTIAL_GAP_FILL` is armed — spends ONE bounded model call on the
-    # flagged spans.
+    # ── S2.2b-ADD: the ADD-capable GAP REVIEW (#11534 → #11002) ───────────
+    # `run_s4` (the GAP REVIEWER after S3) is GONE — this stage is its
+    # relocated gap-filling successor. It reads `vet_gate.partial_gaps` (the
+    # spans no candidate accounts for) and reviews the batch for the second
+    # measured gap class, ADD-by-generalisation (a durable rule that restates a
+    # covered claim at a higher abstraction — invisible to a coverage detector).
+    # One bounded model call per session with a narrative; armed BY DEFAULT now
+    # that S4's call is no longer behind it. `TORTOISE_PARTIAL_GAP_FILL=0`
+    # disarms it. Every added point/event's `quote` is verified against the raw
+    # source before it merges (verifiable sourcing, #14936 follow-up).
     #
     # ⛔ POSITION, deliberately here and nowhere else. AFTER S2.2 (the gate has
     # judged the S2 batch — a stage that ADDED before the gate would put
     # candidates in front of VET that VET never saw) and BEFORE S3 (an added
     # candidate needs identity resolution like any other, §4.4 I1: a candidate
-    # that skips the lookup is the duplicate manufacturer). It does NOT need its
-    # own VET pass: the post-S4 union pass below re-vets the WHOLE list, so the
-    # added items are gated there exactly as S4's own additions are.
+    # that skips the lookup is the duplicate manufacturer). The post-union VET
+    # pass below re-vets the WHOLE list, so the added items are gated there.
     #
     # FAIL-OPEN, loudly: a detector that raises, a model that raises and a parse
     # that fails all leave `embed_list` untouched and record the reason in
@@ -23387,42 +23413,24 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     # not run (I2: silent absence is never an outcome).
     gap_fill_stats: dict = {}
     # ⛔ THE ROLLUP LIVES OUTSIDE THE `try`, and that is the S4 handler's own
-    # shape (`_rollup_llm(llm_stats, stage_stats, "s4")` sits after its except).
-    # Inside it, every failure arm lost the spend: `_complete_parsed` re-raises
-    # AFTER 1–3 billed calls and the stats dict already holds `attempts` /
-    # `truncated` / `cost`, so the except jumped straight past the roll-up and
-    # `stats["llm"]` — the declared A/B cost gate — under-reported the armed
-    # arm's cost on exactly the sessions where the stage misbehaved, biasing any
-    # future default-ON decision toward "cheap" (review round 2, P1).
+    # shape: inside it, every failure arm lost the spend (`_complete_parsed`
+    # re-raises AFTER billed calls and the stats dict already holds `attempts` /
+    # `truncated`), so the except jumped straight past the roll-up and
+    # `stats["llm"]` — the A/B cost gate — under-reported the armed arm's cost
+    # on exactly the sessions where the stage misbehaved.
     gap_stage_stats: dict = {}
+    # E4 union accounting (`stats["s4_merge"]` — the receipt's key, kept for
+    # `capstone_run.e4_receipt` and `tools/longmem_eval`): now filled from the
+    # gap-fill merge instead of the retired S4 pass.
+    merge_accounting: dict = {}
     if _partial_gap_fill_enabled():
         gap_fill_stats = {"armed": True, "fired": False}
-        if not (story and _gap_fill_sees_candidates(embed_list)):
-            # ⛔ ARMED BUT SKIPPED IS RECORDED, NOT SILENT (review round 2, P2).
-            # An empty S2 list is the case the issue scopes OUT (it asks about
-            # PARTIAL gaps) and it is also the case S4 does the most work on
-            # (`s4_full_rescues`, #2335 WI-1b) — so the exclusion has to be
-            # visible in the record, or a measurement run cannot tell "armed and
-            # skipped" from "not armed" (#9116's ambiguity).
-            #
-            # ⛔ THE PREDICATE IS THE DETECTOR'S OWN `candidates` COUNT, NOT
-            # `embed_list` and not `any(embed_list.values())` (review round 3,
-            # P1; review round 7, P2 for the second form). The post-VET dict is
-            # ALWAYS truthy — `{"entities": [], "events": [], "points": [],
-            # "operators": []}` is a non-empty mapping — so a falsy-dict test
-            # never fires on the zero-candidate shape at all, and the stage takes
-            # the *firing* path instead: with no items every segment scores
-            # coverage 0.0, so every narrative span is flagged and one billed
-            # model call goes out — the exact inverse of what this arm's name and
-            # the evidence record assert. Its VALUES are no better a test: with
-            # referentiality armed `route_mentions` has already written
-            # `mention_stats` onto the mapping, so values-truthiness is true on a
-            # batch with no candidates either. Nor is it `_batch_has_candidates`,
-            # which walks FOUR sections where the detector counts THREE — an
-            # operator-only batch then fired over a fully-flagged narrative
-            # (round 9; measured `candidates: 0`, `flagged_total: 1`).
-            gap_fill_stats["skipped"] = ("no story" if not story
-                                         else "empty embed_list")
+        if extract_mode == "document":
+            # #14936: document mode has no S1 narrative to review (the document
+            # text is the source, not a summary of it) — recorded, not silent.
+            gap_fill_stats["skipped"] = "document_mode"
+        elif not story:
+            gap_fill_stats["skipped"] = "no story"
     if gap_fill_stats.get("armed") and not gap_fill_stats.get("skipped") \
             and not _document_budget_halted(model):
         try:
@@ -23436,144 +23444,196 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 # `flagged`, and `render_partial_gap_prompt` renders exactly
                 # those — while `flagged_total` (and both `flagged_before` /
                 # `flagged_after` below, which come from `check_batch`) is the
-                # TRUE count. On a session with more than 20 flags the recorded
-                # closure therefore charges the model for spans it was never
-                # shown, and nothing in the record says so. These two keys make
-                # the record self-describing: `spans_shown` is the denominator
-                # the call actually had, `flagged_total` the one the gap has.
+                # TRUE count. These keys make the record self-describing:
+                # `spans_shown` is the denominator the call actually had.
                 "spans_shown": len(gaps["flagged"]),
                 "spans_truncated": bool(gaps.get("truncated")),
             })
-            if gaps["flagged"]:
-                # `fired` is set BEFORE the call: a call that raises was still
-                # BILLED, and a record saying `fired: False` while the provider
-                # charged for 1–3 attempts is a false statement about the run
-                # (review round 2, P1, second leg).
-                gap_fill_stats["fired"] = True
-                added = run_partial_gap_fill(model, story, embed_list,
-                                             spans=gaps,
-                                             stats=gap_stage_stats,
-                                             session_date=session_date,
-                                             core_only=classify_later)
-                if gap_stage_stats.get("partial"):
-                    errors.append("gap-fill output partial — truncated tail "
-                                  "dropped (gap unclosed)")
-                    _bump_census_class(error_census, "partial_parse")
-                # ⛔ MALFORMED ≠ EMPTY (review round 4, P1). This stage is the
-                # SAME shape of code as S4 — same `_complete_parsed` (which
-                # returns parsed JSON unvalidated), same embed-list consumer —
-                # and S4 has carried `_s4_malformed_sections` since #1789's
-                # Task 3, which found this exact silent loss there. The gap-fill
-                # path did not call it, so two failure modes were recorded as
-                # successes:
-                #   * ALL-malformed (`{"points": "oops"}`, `[42]`, `[{}]`) —
-                #     `_s4_section_is_content` is False for a truthy-but-garbage
-                #     section, so the run fell to the `else` below and recorded
-                #     `added_items: 0`, which is defined there as "the model
-                #     found no claim in the spans". False: the model DID emit
-                #     content, and it was dropped. That corrupts the benefit
-                #     side of the A/B whose cost side is `stats["llm"]` — a
-                #     garbage answer scores as a legitimate zero-benefit session.
-                #   * PARTLY-malformed (valid `points` + `"entities":
-                #     "garbage"`) — `any(...)` is True, the merge runs, and
-                #     `merge_embed_lists` FILTERS the garbage section out: no
-                #     error, no census, section silently gone.
-                # The guard runs PER SECTION before the gate, exactly as S4's
-                # does: each bad section is recorded (error + census, the
-                # deterministic-append pairing) and DROPPED, while valid
-                # sections still merge — no whole-reject, no silent loss.
-                bad_sections = _s4_malformed_sections(added)
-                # ⛔ AN UNKNOWN KEY CARRYING CONTENT IS MALFORMED HERE (review
-                # round 5, P2) — the SAME defect class as the guard above, by a
-                # different shape. `_s4_malformed_sections` classifies ONLY
-                # `_OUTPUT_SCHEMA` keys (it `continue`s on anything else), while
-                # `_s4_section_is_content` deliberately counts an invented key
-                # as content so the merge gate FIRES. But the merge iterates
-                # `_EMBED_SECTIONS`/its own tuple and DROPS anything outside it,
-                # so the key vanishes with no census: the run records
-                # `added_items: 0` and no `error` — byte-identical to "the spans
-                # state no claim", the false record that branch is reserved for,
-                # for a WRAPPED answer (`{"items": [...]}`, `{"claims": [...]}`,
-                # or a bare item `_parse_json_robust` unwrapped) that is a SHAPE
-                # error, not nothing: `_OUTPUT_SCHEMA` + `mention_held` == the
-                # merge's KEEP-SET, pinned by `test_the_census_whitelist...`
-                # in ONE direction only (census ⊆ merge-kept); the reverse is
-                # unreadable from a test (see `_MERGE_KEPT_EXTRA_SECTIONS`).
-                # ⛔ The keep-set is NOT `_OUTPUT_SCHEMA` alone — the merge also
-                # keeps `mention_held` (see `_MERGE_KEPT_EXTRA_SECTIONS`), and
-                # asking only the schema classified that channel as malformed.
-                bad_sections = bad_sections + _unknown_delta_sections(added)
-                for _sec in bad_sections:
-                    errors.append(f"gap-fill output malformed section {_sec!r} — "
-                                  "dropped (gap unclosed for it)")
-                    _bump_census_class(error_census, "gap_fill_shape_error")
-                if bad_sections:
-                    gap_fill_stats["malformed_sections"] = bad_sections
-                    added = ({k: v for k, v in added.items()
-                              if k not in set(bad_sections)}
-                             if isinstance(added, dict) else {})
-                if isinstance(added, dict) and any(
-                        _s4_section_is_content(k, v) for k, v in added.items()):
-                    before = _vet_gate.check_batch(embed_list, story)
-                    # ⛔ ``added_items`` is counted over ``_CANDIDATE_SECTIONS``
-                    # and NOT off ``check_batch["candidates"]`` (#11554 review,
-                    # P1): that counter walks ``vet_gate.SECTIONS``, which has no
-                    # ``operators`` entry, so an operator-only answer — which the
-                    # prompt explicitly authorises and ``merge_embed_lists``
-                    # merges — recorded ``added_items: 0`` while the item WAS
-                    # added. The benefit record then read zero for the exact half
-                    # of the measurement (1 of 9 operators) `run_s4`'s removal is
-                    # gated on. See :func:`_candidate_section_counts`.
-                    before_counts = _candidate_section_counts(embed_list)
-                    # ⛔ BEFORE the merge: a collision is measured against the
-                    # batch as it arrived, not against the union it becomes.
-                    replaced_by_section = _gap_fill_collisions(embed_list, added)
-                    embed_list = merge_embed_lists(embed_list, added)
-                    after = _vet_gate.check_batch(embed_list, story)
-                    after_counts = _candidate_section_counts(embed_list)
-                    gap_fill_stats["flagged_before"] = before["partial_gaps"][
-                        "flagged_total"]
-                    gap_fill_stats["flagged_after"] = after["partial_gaps"][
-                        "flagged_total"]
-                    gap_fill_stats["added_items"] = sum(
-                        after_counts.values()) - sum(before_counts.values())
-                    # Per-section, where it moved: an operator-only answer adds
-                    # items and (by construction) never moves flagged_before/
-                    # flagged_after, so without this the run cannot say WHICH
-                    # section grew — and the operator half is the finding.
-                    added_by_section = {
-                        section: after_counts[section] - before_counts[section]
-                        for section in _CANDIDATE_SECTIONS
-                        if after_counts[section] != before_counts[section]}
-                    if added_by_section:
-                        gap_fill_stats["added_by_section"] = added_by_section
-                    # ⛔ NET-VS-GROSS (review P3). `added_items` is net: an
-                    # answer that REPLACED an existing identity merges and
-                    # still counts 0, which is byte-identical to the empty
-                    # answer that records "the spans state no claim". These
-                    # two keys are what let the record say WHICH it was. See
-                    # :func:`_gap_fill_collisions`.
-                    if replaced_by_section:
-                        gap_fill_stats["replaced_by_section"] = replaced_by_section
-                        gap_fill_stats["replaced_items"] = sum(
-                            replaced_by_section.values())
+            # `fired` is set BEFORE the call: a call that raises was still
+            # BILLED, and a record saying `fired: False` while the provider
+            # charged for 1–3 attempts is a false statement about the run
+            # (review round 2, P1, second leg). The stage reviews BOTH gap
+            # classes now, so it fires even with no uncovered span.
+            gap_fill_stats["fired"] = True
+            added = run_partial_gap_fill(model, story, embed_list,
+                                         spans=gaps,
+                                         stats=gap_stage_stats,
+                                         session_date=session_date,
+                                         core_only=classify_later,
+                                         master=master, edus=edus,
+                                         review_generalisation=True)
+            if gap_stage_stats.get("partial"):
+                errors.append("gap-fill output partial — truncated tail "
+                              "dropped (gap unclosed)")
+                _bump_census_class(error_census, "partial_parse")
+            # ⛔ MALFORMED ≠ EMPTY (review round 4, P1). This stage is the
+            # SAME shape of code as S4 — same `_complete_parsed` (which
+            # returns parsed JSON unvalidated), same embed-list consumer —
+            # and S4 has carried `_s4_malformed_sections` since #1789's
+            # Task 3, which found this exact silent loss there. The gap-fill
+            # path did not call it, so two failure modes were recorded as
+            # successes:
+            #   * ALL-malformed (`{"points": "oops"}`, `[42]`, `[{}]`) —
+            #     `_s4_section_is_content` is False for a truthy-but-garbage
+            #     section, so the run fell to the `else` below and recorded
+            #     `added_items: 0`, which is defined there as "the model
+            #     found no claim in the spans". False: the model DID emit
+            #     content, and it was dropped. That corrupts the benefit
+            #     side of the A/B whose cost side is `stats["llm"]` — a
+            #     garbage answer scores as a legitimate zero-benefit session.
+            #   * PARTLY-malformed (valid `points` + `"entities":
+            #     "garbage"`) — `any(...)` is True, the merge runs, and
+            #     `merge_embed_lists` FILTERS the garbage section out: no
+            #     error, no census, section silently gone.
+            # The guard runs PER SECTION before the gate, exactly as S4's
+            # does: each bad section is recorded (error + census, the
+            # deterministic-append pairing) and DROPPED, while valid
+            # sections still merge — no whole-reject, no silent loss.
+            bad_sections = _s4_malformed_sections(added)
+            # ⛔ AN UNKNOWN KEY CARRYING CONTENT IS MALFORMED HERE (review
+            # round 5, P2) — the SAME defect class as the guard above, by a
+            # different shape. `_s4_malformed_sections` classifies ONLY
+            # `_OUTPUT_SCHEMA` keys (it `continue`s on anything else), while
+            # `_s4_section_is_content` deliberately counts an invented key
+            # as content so the merge gate FIRES. But the merge iterates
+            # `_EMBED_SECTIONS`/its own tuple and DROPS anything outside it,
+            # so the key vanishes with no census: the run records
+            # `added_items: 0` and no `error` — byte-identical to "the spans
+            # state no claim", the false record that branch is reserved for,
+            # for a WRAPPED answer (`{"items": [...]}`, `{"claims": [...]}`,
+            # or a bare item `_parse_json_robust` unwrapped) that is a SHAPE
+            # error, not nothing: `_OUTPUT_SCHEMA` + `mention_held` == the
+            # merge's KEEP-SET, pinned by `test_the_census_whitelist...`
+            # in ONE direction only (census ⊆ merge-kept); the reverse is
+            # unreadable from a test (see `_MERGE_KEPT_EXTRA_SECTIONS`).
+            # ⛔ The keep-set is NOT `_OUTPUT_SCHEMA` alone — the merge also
+            # keeps `mention_held` (see `_MERGE_KEPT_EXTRA_SECTIONS`), and
+            # asking only the schema classified that channel as malformed.
+            bad_sections = bad_sections + _unknown_delta_sections(added)
+            for _sec in bad_sections:
+                errors.append(f"gap-fill output malformed section {_sec!r} — "
+                              "dropped (gap unclosed for it)")
+                _bump_census_class(error_census, "gap_fill_shape_error")
+            if bad_sections:
+                gap_fill_stats["malformed_sections"] = bad_sections
+                added = ({k: v for k, v in added.items()
+                          if k not in set(bad_sections)}
+                         if isinstance(added, dict) else {})
+            # ⛔ VERIFIABLE SOURCING (#14936 follow-up): every added
+            # point/event must carry a `quote` present VERBATIM in the raw
+            # source. Ungrounded additions are refused before the merge;
+            # an operator whose endpoint was a refused claim is pruned.
+            if isinstance(added, dict) and edus:
+                _transcript_in_prompt = bool(_render_source_transcript(edus))
+                added, _ground_report = _ground_gap_fill_additions(
+                    added, edus,
+                    transcript_in_prompt=_transcript_in_prompt)
+                if _ground_report.get("error"):
+                    # ⛔ A grounding-check CRASH fails CLOSED on the
+                    # additions: `_ground_gap_fill_additions` returns `{}`,
+                    # so an unverified addition is REFUSED while the S2 list
+                    # is kept intact. Recorded loudly (error + census).
+                    # ⛔ a BOOLEAN in the copied-through stats: the raw
+                    # exception text rides `errors` (which the hosted
+                    # boundary scrubs) — never a raw-copy sibling key.
+                    gap_fill_stats["sourcing_check_error"] = True
+                    errors.append(
+                        "gap-fill sourcing check failed: "
+                        f"{_ground_report['error']} — additions refused "
+                        "(unverified)")
+                    _bump_census_class(error_census,
+                                       "gap_fill_sourcing_error")
+                    vet_warnings.append(
+                        "gap-fill sourcing check failed — additions "
+                        "refused (unverified)")
                 else:
-                    # TWO different runs land here, and ONLY ONE of them is
-                    # "the spans state no claim" — `malformed_sections` above is
-                    # what tells them apart (review round 4, P1):
-                    #   * a WELL-FORMED all-empty answer is the CORRECT answer
-                    #     for a label/date/aside span, and `added_items: 0` is
-                    #     the measured cost of one call; how much of the
-                    #     population is that class is NOT measured (record §2);
-                    #   * an ALL-MALFORMED answer emitted content this stage
-                    #     then dropped, and it is recorded as such (per-section
-                    #     error + `gap_fill_shape_error` census +
-                    #     `malformed_sections`), never as a legitimate
-                    #     zero-benefit session.
-                    # Recorded, not warned per session: the evidence record is
-                    # where the cost/benefit is argued, not a per-session
-                    # warning.
-                    gap_fill_stats["added_items"] = 0
+                    gap_fill_stats["grounded_additions"] = (
+                        _ground_report["checked"]
+                        - _ground_report["dropped"])
+                    if _ground_report["dropped"]:
+                        gap_fill_stats["ungrounded_additions"] = (
+                            _ground_report.get("ungrounded", 0))
+                        if _ground_report.get("missing_quote"):
+                            gap_fill_stats["missing_quote_additions"] = (
+                                _ground_report["missing_quote"])
+                        vet_warnings.append(
+                            f"gap-fill refused {_ground_report['dropped']} "
+                            "addition(s): "
+                            f"{_ground_report.get('missing_quote', 0)} "
+                            "missing a quote, "
+                            f"{_ground_report.get('ungrounded', 0)} with a "
+                            "quote not verifiable in the source")
+            _base_before = embed_list
+            if isinstance(added, dict) and any(
+                    _s4_section_is_content(k, v) for k, v in added.items()):
+                before = _vet_gate.check_batch(embed_list, story)
+                # ⛔ ``added_items`` is counted over ``_CANDIDATE_SECTIONS``
+                # and NOT off ``check_batch["candidates"]`` (#11554 review,
+                # P1): that counter walks ``vet_gate.SECTIONS``, which has no
+                # ``operators`` entry, so an operator-only answer — which the
+                # prompt explicitly authorises and ``merge_embed_lists``
+                # merges — recorded ``added_items: 0`` while the item WAS
+                # added. The benefit record then read zero for the exact half
+                # of the measurement (1 of 9 operators) `run_s4`'s removal is
+                # gated on. See :func:`_candidate_section_counts`.
+                before_counts = _candidate_section_counts(embed_list)
+                # ⛔ BEFORE the merge: a collision is measured against the
+                # batch as it arrived, not against the union it becomes.
+                replaced_by_section = _gap_fill_collisions(embed_list, added)
+                embed_list = merge_embed_lists(embed_list, added)
+                merge_accounting = _s4_merge_stats(
+                    _base_before, added, embed_list)
+                # #2335 WI-1b's full-rescue episode: S2 produced NOTHING
+                # and the reviewer rebuilt the list (the class S4's
+                # `s4_full_rescues` counted before the removal).
+                if (not _batch_has_candidates(_base_before)
+                        and _batch_has_candidates(embed_list)):
+                    gap_fill_stats["full_rescue"] = 1
+                after = _vet_gate.check_batch(embed_list, story)
+                after_counts = _candidate_section_counts(embed_list)
+                gap_fill_stats["flagged_before"] = before["partial_gaps"][
+                    "flagged_total"]
+                gap_fill_stats["flagged_after"] = after["partial_gaps"][
+                    "flagged_total"]
+                gap_fill_stats["added_items"] = sum(
+                    after_counts.values()) - sum(before_counts.values())
+                # Per-section, where it moved: an operator-only answer adds
+                # items and (by construction) never moves flagged_before/
+                # flagged_after, so without this the run cannot say WHICH
+                # section grew — and the operator half is the finding.
+                added_by_section = {
+                    section: after_counts[section] - before_counts[section]
+                    for section in _CANDIDATE_SECTIONS
+                    if after_counts[section] != before_counts[section]}
+                if added_by_section:
+                    gap_fill_stats["added_by_section"] = added_by_section
+                # ⛔ NET-VS-GROSS (review P3). `added_items` is net: an
+                # answer that REPLACED an existing identity merges and
+                # still counts 0, which is byte-identical to the empty
+                # answer that records "the spans state no claim". These
+                # two keys are what let the record say WHICH it was. See
+                # :func:`_gap_fill_collisions`.
+                if replaced_by_section:
+                    gap_fill_stats["replaced_by_section"] = replaced_by_section
+                    gap_fill_stats["replaced_items"] = sum(
+                        replaced_by_section.values())
+            else:
+                # TWO different runs land here, and ONLY ONE of them is
+                # "the spans state no claim" — `malformed_sections` above is
+                # what tells them apart (review round 4, P1):
+                #   * a WELL-FORMED all-empty answer is the CORRECT answer
+                #     for a label/date/aside span, and `added_items: 0` is
+                #     the measured cost of one call; how much of the
+                #     population is that class is NOT measured (record §2);
+                #   * an ALL-MALFORMED answer emitted content this stage
+                #     then dropped, and it is recorded as such (per-section
+                #     error + `gap_fill_shape_error` census +
+                #     `malformed_sections`), never as a legitimate
+                #     zero-benefit session.
+                # Recorded, not warned per session: the evidence record is
+                # where the cost/benefit is argued, not a per-session
+                # warning.
+                gap_fill_stats["added_items"] = 0
         except Exception as e:  # noqa: BLE001, RUF100 — never block capture (P1)
             from tortoise.document_budget import DocumentBudgetStopped
             if not isinstance(e, DocumentBudgetStopped):
@@ -23583,7 +23643,10 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 gap_fill_stats["error"] = f"{type(e).__name__}: {e}"
     # OUTSIDE the except, so a raise cannot lose the billed attempts.
     if gap_stage_stats:
-        _rollup_llm(llm_stats, gap_stage_stats, "gap_fill")
+        # #11002: rolled under the `s4` seam/stage key (S2.2b-ADD is S4's
+        # relocated successor) so the cost rows / capture observation /
+        # longmem-eval readers keep reading the same telemetry key.
+        _rollup_llm(llm_stats, gap_stage_stats, "s4")
         _rollup_recovery(recovery_stats, gap_stage_stats)
         gap_fill_stats["llm"] = {
             "attempts": gap_stage_stats.get("attempts", 0),
@@ -23623,101 +23686,25 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     # ── S3: search the graph (real backend, graceful degradation) ──────────
     search = search_graph(sdk, embed_list, story, session_id=session_id)
 
-    # ── S4: review gaps → complete embed list (E4: merges-not-replaces) ───
+    # ── S4 REMOVED (#11002): the gap review is S2.2b-ADD above ────────────
+    # `run_s4` is gone from the pipeline. Its ADD-capable gap-filling was
+    # relocated into S2.2b-ADD (one bounded call per session, BEFORE S3), with
+    # verifiable sourcing enforced on every added point/event. The E4 union
+    # accounting the receipt reads rides `merge_accounting` (published below as
+    # `stats["s4_merge"]`, the key `capstone_run.e4_receipt` reads).
     complete_list: dict = embed_list
-    s4_warnings: list[str] = []
-    s4_merge_stats: dict = {}
-    # #2335 WI-1b: S4-full-rescue episode counter — S2 produced NOTHING (any
-    # cause) yet S4 re-emitted a full non-empty list (~2× cost band; today
-    # only llm.calls doubles). Distinct key so the 2× band is measurable
-    # separately from size-driven escalations. Incremented ONLY under the
-    # S2-empty guard (see below) — the S4 merge runs on EVERY non-empty S4.
-    s4_full_rescues = 0
-    # #1789: the delta choke point — the toggle is read ONCE per session and
-    # threaded into the S4 call, so a mid-run env flip cannot mix contracts
-    # within a run.
-    s4_delta = _s4_delta_enabled()
-    s4_delta_empty = 0
-    s4_delta_reemit_suspect = False
-    # #14936: S4 audits an S2 list against the S1 NARRATIVE. Document mode has no
-    # narrative (the document text rides `story`, but it is the source, not a
-    # summary of it) and routinely exceeds one S4 call's context, so the stage is
-    # skipped rather than fed a haystack it cannot review. The skip is recorded
-    # on the stats below.
-    if story and extract_mode == "session":
-        stage_stats: dict = {}
-        try:
-            s4 = run_s4(model, story, search, embed_list, master,
-                        session_date=session_date, edus=edus,
-                        stats=stage_stats,
-                        core_only=classify_later, delta=s4_delta)
-            # #1789 Task 3: MALFORMED sections are censused per section BEFORE
-            # the gate — the remaining VALID sections still merge (no
-            # whole-reject, no silent loss of valid corrections).
-            s4_shape_bad = _s4_malformed_sections(s4)
-            for _sec in s4_shape_bad:
-                errors.append(f"S4 output malformed section {_sec!r} — kept "
-                              "S2 content for that section")
-                _bump_census_class(error_census, "s4_shape_error")
-            # #1789 Task 3 (I-1): the gate fires on ANY content-bearing list
-            # section. The old 4-section check DROPPED a retractions-only /
-            # chain_notes-only / link_before_create-only delta — silent data
-            # loss, pre-existing in legacy mode too.
-            if isinstance(s4, dict) and any(
-                    _s4_section_is_content(k, v) for k, v in s4.items()):
-                complete_list = merge_embed_lists(embed_list, s4)
-                s4_merge_stats = _s4_merge_stats(embed_list, s4, complete_list)
-                # #2335 WI-1b: a full-rescue episode is S4 rebuilding the
-                # session from an EMPTY S2 base (the merge is otherwise the
-                # normal E4 merges-not-replaces on every healthy capture —
-                # counting those would corrupt the measurement).
-                # ⛔ S4's own predicate and deliberately NOT the S2.2b-ADD arm's
-                # (`_gap_fill_sees_candidates`, round 9 P2): the two differ by a
-                # SECTION. Mapping truthiness was defeated by `route_mentions`'s
-                # `mention_stats` key on every referentiality-armed run.
-                if not _batch_has_candidates(embed_list):
-                    s4_full_rescues += 1
-                # #1789 Task 6: the delta-compliance signal — a delta-mode
-                # session whose S4 output is mostly VERBATIM re-emissions is
-                # not honoring "emit only deltas". Observability only (no
-                # retry, no error); LEGACY mode exempt (full re-emit IS the
-                # contract there).
-                if (s4_delta and s4_merge_stats.get("s2_items")
-                        and s4_merge_stats.get("verbatim_reemissions", 0)
-                        >= _S4_REEMIT_SUSPECT_RATIO
-                        * s4_merge_stats["s2_items"]):
-                    s4_delta_reemit_suspect = True
-            elif not s4_shape_bad:
-                # #1789 Task 3: an empty delta (or all-empty arrays) IS the
-                # correct no-changes response — SILENT, not a warning. The
-                # old "S4 returned an empty list" warning fired on the normal
-                # no-gaps case (noise) and would fire on every delta session
-                # that correctly found nothing.
-                s4_delta_empty = 1
-        except Exception as e:
-            errors.append(f"S4 failed: {type(e).__name__}: {e} — kept S2 output")
-            _bump_census(error_census, e)
-        # D4 (#1746): a schema-validated PARTIAL S4 accept is a recorded
-        # ERROR (same contract as the S2 partial above) — the partial IS
-        # merged over the S2 base (merge_embed_lists preserves S2 intact).
-        if stage_stats.get("partial"):
-            errors.append("S4 output partial — truncated tail dropped "
-                          "(embed list incomplete)")
-            _bump_census_class(error_census, "partial_parse")
-        _rollup_llm(llm_stats, stage_stats, "s4")
-        _rollup_recovery(recovery_stats, stage_stats)
+    merge_warnings: list[str] = []
+    s4_merge_stats: dict = merge_accounting
 
-    # ── S2.2 VET — post-S4 union pass (#5005), the authoritative one. S4 is a
-    # second extraction pass (the live ``run_s4`` gap-filler — distinct from
-    # the design's REMOVED "S4 — granularity review"; see the ``G5 record — the
-    # live S4 stage (#8500)`` in the module docstring), so VET runs again on the
-    # union to gate what S4 added.
+    # ── S2.2 VET — post-ADD union pass (#5005), the authoritative one. The
+    # relocated gap-fill (S2.2b-ADD) is a second extraction pass, so VET runs
+    # again on the list it grew to gate what it added.
     # ``vet_s2_pool`` carries the S2 pass's removals forward: without it, an
-    # operator S4 re-added against an S2-discarded item would be re-minted by
-    # execute_embed, and an entity S4 started referencing would 422 the
-    # session. The union list is re-vetted wholesale rather
-    # than as a delta because merge_embed_lists rewrites/reorders it — the S2
-    # verdict ids (which are positional) do not describe the union's items.
+    # operator the gap-fill re-added against an S2-discarded item would be
+    # re-minted by execute_embed, and an entity it started referencing would 422
+    # the session. The list is re-vetted wholesale rather than as a delta
+    # because merge_embed_lists rewrites/reorders it — the S2 verdict ids
+    # (which are positional) do not describe the union's items.
     vet_union_stats: dict = {}
     # S2.2 referentiality, union pass (#11021): S4 can re-emit a held surface
     # (it reviews gaps against the S3 index, where the entity was still visible
@@ -23760,7 +23747,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                                                   s2_kind_register,
                                                   restamp_warnings)
             if restamp_warnings:
-                s4_warnings.extend(restamp_warnings)
+                merge_warnings.extend(restamp_warnings)
             items = _collect_classify_items(complete_list)
             if items:
                 out = kind_classifier.classify_items(items)
@@ -25150,7 +25137,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             result["stats"][f"batch_norm_{_k}"] = _bn.get(_k, 0)
     result["story_arc"] = story_arc
     result["embed_list"] = complete_list
-    result["s2_embed"] = embed_list          # S2 raw (pre-S4) — owner loop
+    result["s2_embed"] = embed_list          # S2 raw (historically pre-S4; now gap-fill union) — owner loop
     result["search"] = search
     # #15428: `result["consolidation"]` — the consolidation DIAGNOSTIC (the prior
     # set `classify_consolidation` was handed, and one record per candidate it
@@ -25294,8 +25281,8 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
         # without re-deriving it from the absence of a node.
         result["resolution_held"] = resolution_held
         result.setdefault("stats", {})["resolution_held"] = len(resolution_held)
-    if s4_warnings:
-        result["warnings"] = s4_warnings + (result.get("warnings") or [])
+    if merge_warnings:
+        result["warnings"] = merge_warnings + (result.get("warnings") or [])
     result["stats"]["elapsed_s"] = round(time.time() - t0, 1)
     result["stats"]["chunks"] = len(chunks)
     result["stats"]["failed_chunks"] = failed_chunks
@@ -25315,11 +25302,6 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     # carries both arms' numbers (the design requires BOTH rates), the trigger
     # that fired and which extraction the run kept.
     result["stats"]["renarrate"] = renarrate_stats
-    # #1789: delta-contract observability — the effective toggle for the
-    # session (the choke-point value) + the no-changes signal + the
-    # compliance flag. Absent-when-false for the two signals (the
-    # ``s4_full_rescues`` precedent — a 0 write would fabricate a shape).
-    result["stats"]["s4_delta"] = s4_delta
     if gap_fill_stats:
         # #11534: the STAGE's armed-state + detector counts + whether the call
         # fired and whether it closed anything.
@@ -25337,14 +25319,6 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
         # ``test_the_detector_reports_on_the_unarmed_arm``, which calls
         # ``check_batch`` directly and never builds a result (review round 5).
         result["stats"]["partial_gap_fill"] = gap_fill_stats
-    if s4_delta_empty:
-        result["stats"]["s4_delta_empty"] = s4_delta_empty
-    if s4_delta_reemit_suspect:
-        result["stats"]["s4_delta_reemit_suspect"] = True
-    if s4_full_rescues:
-        # #2335 WI-1b: absent-when-zero (a 0 write would fabricate a recovery
-        # shape on sessions that never hit the S2-empty/S4-full geometry).
-        result["stats"]["s4_full_rescues"] = s4_full_rescues
     # M3 (#1524, D3): additive integrity surface — the per-session census +
     # LLM roll-up feed the harness's per-question ``valid`` / ``error_classes``
     # (M4). The payload telemetry's hardcoded retry_count is wired to the
@@ -25392,6 +25366,8 @@ _DEADLINE_ABORTS_LOCK = threading.Lock()
 # The E2E token-ratio threshold lives with the gate script; the two share the
 # numeric value by design and diverge in meaning (a compliant high-gap
 # session can trip the token ratio but never the item-ratio flag).
+# ⛔ #11002: S4 left the pipeline; this threshold is read by the historical
+# measurement instrument (`tools/s4_reeemit_tax.py`), which is why it stays.
 _S4_REEMIT_SUSPECT_RATIO = 0.5
 
 
@@ -27322,6 +27298,11 @@ def _unknown_delta_sections(added: object) -> list[str]:
     for key, value in added.items():
         if key in _OUTPUT_SCHEMA:
             continue
+        # Keys `merge_embed_lists` ITSELF carries (`_multi_source` is ORed there,
+        # `_ambiguous_event_names` is merged) are not "keys the merge would drop"
+        # — classifying them malformed censused a key the merge keeps.
+        if key in ("_multi_source", "_ambiguous_event_names"):
+            continue
         if key in _MERGE_KEPT_EXTRA_SECTIONS and _mention_rows_are_carried(value):
             continue
         if value:
@@ -28044,7 +28025,7 @@ def _renarrate_pick(first: dict, second: dict) -> dict:
     docstring is invisible to the reader holding the spec.
 
     **The narrative: §4.4's tie-break, verbatim.** There is exactly ONE narrative
-    in a run (`story`/`story_arc` reach S4's prompt and `execute_embed`), so
+    in a run (`story`/`story_arc` reach the gap-review prompt and `execute_embed`), so
     "which narrative" is what the tie-break decides, and the metric is fixed
     before the retry fires: *keep the FIRST unless the second is STRICTLY better*
     on the keep-rate. A tie keeps the first — a rule that kept the second on a
@@ -28128,7 +28109,7 @@ __all__ = [  # noqa: RUF022
     "run_s1", "chunk_transcript", "compile_stories",
     "run_s2", "render_s2_prompt",
     "resolve_backend_mode", "search_graph",
-    "run_s4", "render_s4_prompt",
+    "render_s4_prompt",
     "merge_embed_lists", "_merge_key", "_s4_merge_stats", "route_mentions",
     "execute_embed", "validate_chains", "validate_chain_completeness",
     "derive_supersessions",
@@ -29318,30 +29299,6 @@ def _gap_operator_lines(embed_list: object) -> list[str]:
     if not edges:
         return []
     return ["[operators] " + json.dumps(edges[:_GAP_EXISTING_CAP])]
-
-
-def _gap_fill_sees_candidates(embed_list: object) -> bool:
-    """Does the DETECTOR see a candidate? — the gap-fill arm's skip predicate.
-
-    ⛔ NOT ``_batch_has_candidates``, and the difference is a SECTION (round 9,
-    P2). That helper walks ``_CANDIDATE_SECTIONS`` (four, ``operators``
-    included) while ``check_batch``/``partial_gaps`` count through
-    ``vet_gate.SECTIONS`` (three, because ``_item_text`` answers "" for an
-    operator). On an operator-only batch the two therefore disagreed in the fatal
-    direction — measured: ``candidates: 0``, ``coverage_suspect: True``,
-    ``flagged_total: 1``, while ``_batch_has_candidates`` said True — so the arm
-    took the FIRING path over a fully-flagged narrative and spent a billed model
-    call on exactly the population its own comment says is excluded (the S4
-    rescue population). Asking the instrument the scan actually uses makes the
-    divergence unrepresentable: the predicate cannot disagree with the scan it
-    guards. ``_batch_has_candidates`` is untouched — it is S4's own
-    ``s4_full_rescues`` predicate, and moving it would change S4's skip
-    behaviour, which is not this arm's to change.
-    """
-    try:
-        return bool(_vet_gate.check_batch(embed_list, "").get("candidates"))
-    except Exception:  # noqa: BLE001, RUF100 — a detector that raises must not arm a call
-        return False
 
 
 def _mitigation_target_warning(t_src, t_dst, target_mech,

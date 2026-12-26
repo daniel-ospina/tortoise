@@ -9216,6 +9216,7 @@ def _v2_extractor_prompt_digest(model: str) -> str:
             str(getattr(_ev2, "S2_TMPL", "")),
             str(getattr(_ev2, "S2_TMPL_CORE_ONLY", "")),
             str(getattr(_ev2, "S4_TMPL", "")),
+            str(getattr(_ev2, "PARTIAL_GAP_TMPL", "")),
             str(getattr(_ev2, "OUTPUT_CONTRACT", "")),
             str(getattr(_ev2, "OUTPUT_CONTRACT_CORE_ONLY", "")),
             str(getattr(_ev2, "UNTRUSTED_DATA_CLAUSE", "")),
@@ -13102,6 +13103,9 @@ _CAPTURE_ERROR_CONTRACT: dict[str, str] = {
     "S4 output partial — truncated tail dropped (embed list incomplete)": (
         "The final review pass produced an incomplete result. "
         "Retry the capture — the retry will re-attempt it."),
+    "gap-fill output partial — truncated tail dropped (gap unclosed)": (
+        "The gap-review pass produced an incomplete result. "
+        "Retry the capture — the retry will re-attempt it."),
     "no embed list produced (S2/S4 empty) — nothing to embed": (
         "Extraction could not find anything to store from this "
         "session. Retry the capture, or try again with more "
@@ -13124,6 +13128,12 @@ _CAPTURE_ERROR_PREFIX_CONTRACT: list[tuple[str, str]] = [
     ("S4 failed: ",
      "The final review pass failed and the earlier result was kept as-is. "
      "Retry the capture — the retry will re-attempt it."),
+    ("gap-fill failed: ",
+     "The gap-review pass failed and the earlier result was kept as-is. "
+     "Retry the capture — the retry will re-attempt it."),
+    ("gap-fill sourcing check failed: ",
+     "The gap-review pass could not verify its sources, so its additions "
+     "were not stored. Retry the capture — the retry will re-attempt it."),
     ("S5 failed: ",
      "A consolidation pass after extraction failed. Retry the capture — "
      "the retry will re-attempt it."),
@@ -13528,7 +13538,8 @@ def _capture_step_witness(out: dict, *, committed: int) -> dict:
                   "story_arc_chars": len(out.get("story_arc") or "")},
         # S2.1 — the map's candidates, counted on the PRE-S4 list (``s2_embed``
         # is S2's own output; ``embed_list`` is what S4 left of it).
-        # ⛔ ON THE ``TORTOISE_PARTIAL_GAP_FILL`` ARM THIS COUNT IS NOT S2.1's
+        # ⛔ ON THE ``TORTOISE_PARTIAL_GAP_FILL`` ARM (DEFAULT-ON since #11002)
+        # THIS COUNT IS NOT S2.1's
         # OWN OUTPUT (#11534 review, P2): S2.2b-ADD rebinds ``embed_list`` to the
         # union of S2.1's candidates and the spans it filled BEFORE ``s2_embed``
         # is assigned, so the count includes that stage's additions. "Pre-S4"
@@ -13741,8 +13752,12 @@ def _emit_capture_observation(*, session_id: str, lane: str, mode: str,
             vals = [v for v in (tok, trunc) if v]
             if vals:
                 out[f"{seam}_max_out_tokens"] = max(vals)
-        if st.get("s4_full_rescues"):
-            out["s4_full_rescues"] = st["s4_full_rescues"]
+        # #11002: the rescue counter moved with the relocated gap review
+        # (S2.2b-ADD) — read the new location, keep the observation key.
+        _rescue = ((st.get("partial_gap_fill") or {}).get("full_rescue")
+                   or st.get("s4_full_rescues"))
+        if _rescue:
+            out["s4_full_rescues"] = _rescue
         ec = meta.get("error_census")
         if ec:
             out["error_census"] = ec

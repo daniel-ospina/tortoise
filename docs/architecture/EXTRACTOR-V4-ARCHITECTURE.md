@@ -552,7 +552,8 @@ S2.2b VET      the gate: adversarial review (validity + coverage) + the identifi
 S2.2b-RE-NARRATE  the gate's ONE action: re-narrate ONCE with the pack's
                `memory_granularity` emphasised, re-extract, UNION the arms  [LLM]  ← #11002
 S2.2b-ADD      the ADD-capable gap fill: emit candidates for the narrative spans
-               no candidate covers — BEFORE `run_s4`, the stage it fills   [LLM]  ← #11534
+               no candidate covers AND durable generalisations of covered
+               claims; every added quote is verified against the source  [LLM]  ← #11534/#11002
 S2.3 CLASSIFY  each SURVIVOR → its pack kind, against the declared vocabulary      [Jev + kNN]
 S3  RESOLVE    look up what exists for these candidates → disambiguate (narrative as
                context) → AND ATTACH the new context to the surviving entity — and the
@@ -727,105 +728,48 @@ unfirable (block at the top of §10).
 **⚠️ There is no S4 — do not restore one.** *"S4 — granularity review"* is **not a step**: its purpose is identical to question 2 above. **The step list is the EIGHT steps of §4.1: S0, S1, S2.1, S2.2, S2.3, S3, S5, S6 — there is no S4 and no pre-load step; the lookup lives in S3 (§4.2).** ⚠️ **The count is EIGHT — §4.0 and §4.1 agree; do not write "seven".**
 
 > **⛔ DRIFT MARKER — this sentence is about the v4 PROPOSAL, not the shipped code.**
-> A lane reading *"do not restore one"* while looking at `run_s4` will conclude the stage is vestigial and
-> delete it. **It is not vestigial: the live pipeline runs S4 whenever a story exists.**
+> A lane reading *"do not restore one"* will find that `run_s4` was the live GAP REVIEWER stage until
+> `#11002` — its gap-filling was relocated into S2.2b-ADD and the stage was then REMOVED (see the table).
 >
 > | | this design (v4) | shipped code |
 > |---|---|---|
-> | S4 | *"There is no S4"* | `merge_embed_lists(s2, s4)` in `extractor_v2.py`, whose union the embed pass consumes; `run_s4` is called in the v2 pipeline |
-> | gating | removed from the design | the call sits under `if story:` with **no flag gate** — S4 runs whenever a story exists |
-> | the S4 flag | — | ⚠️ `TORTOISE_S4_DELTA` selects the **delta vs complete-list contract of S4's OUTPUT**, **not** whether S4 runs |
-> | stage order | the eight steps above | `_arm_extract` (S1 → S2 → **`S2.2 VET`**) → **`S2.2b-RE-NARRATE`** (`_renarrate_trigger`, on a poor batch verdict — §4.4) → **`S2.2b-ADD`** (`run_partial_gap_fill`, **armed OFF by default**) → `S2.3 CLASSIFY` → `S3 search_graph` → **`run_s4`** → `S5 execute_embed` |
+> | S4 | *"There is no S4"* | **REMOVED from the pipeline under `#11002`** — the stage function `run_s4` no longer exists; its ADD-capable gap-filling lives in **`S2.2b-ADD`** (`run_partial_gap_fill`), and `merge_embed_lists` still unions what that stage adds |
+> | the S4 prompt | — | `render_s4_prompt` / `S4_TMPL*` survive ONLY for the historical measurement instrument (`tools/s4_reeemit_tax.py`); no pipeline path calls them |
+> | the S4 flag | — | `TORTOISE_S4_DELTA` is RETIRED from the pipeline (it selected S4's output contract, never whether S4 ran) |
+> | stage order | the eight steps above | `_arm_extract` (S1 → S2 → **`S2.2 VET`**) → **`S2.2b-RE-NARRATE`** (`_renarrate_trigger`, on a poor batch verdict — §4.4) → **`S2.2b-ADD`** (`run_partial_gap_fill`, **armed by default**) → `S2.3 CLASSIFY` → `S3 search_graph` → `S5 execute_embed` |
 >
 > ⚠️ **This row is a claim about the shipped pipeline, and it is READ, not merely written:**
 > `tests/test_extractor_v4_step_list_consistency.py` asserts that the row names every stage the guard
 > can locate in `extract_session_v2`, in the same order the code runs them, that it places `S2.2 VET`
-> before the retry, and that it keeps `run_s4` between `S3` and `S5`. The row does not name `S0` (it
-> starts at `_arm_extract`), so `S0`'s order is pinned against the body by §4.1's canonical list rather
-> than by this row (§4.2's ordering table carries no plain `S0` row, only `S0a`/`S0b`).
+> before the retry, and that `run_s4(` has NO call site in the pipeline and no `run_s4` function exists.
+> The row does not name `S0` (it starts at `_arm_extract`), so `S0`'s order is pinned against the body
+> by §4.1's canonical list rather than by this row (§4.2's ordering table carries no plain `S0` row,
+> only `S0a`/`S0b`).
 >
-> **⚠️ `TORTOISE_S4_DELTA=0` does NOT disable S4** — it selects the legacy complete-list contract. There is **no S4-specific off switch**: S4 is reached whenever the v2 pipeline runs a story, and on the route that reaches `extract_session_v2` it is skipped only as a **side effect of something else**. ⚠️ **Three such paths on that route, none of them an "S4 switch":** (i) **`TORTOISE_EXTRACTOR=v1`** routes to the legacy `value_extractor.extract_session` path, which has no S4 stage at all (`sdk.py`; `_commit_session_v1`); (ii) **passing `summary=`** takes that same v1 dispatch — `sdk.py` reads `if extractor == "v1" or summary is not None:`; (iii) **an empty conversation** returns before S1 (`if not edus: return {...}`, with `degraded: True`), so S4 is never reached. Other `capture_session` lanes — keyless/no-provider, already-captured replay, and `TORTOISE_SESSION_EXTRACTOR=m2` — never enter the v2 extractor at all, so they are not S4 skips of this route. ⚠️ **S4 is NOT bypassable only by leaving the v2 pipeline** — that would contradict the `if story:` row directly above, and missed paths (ii) and (iii).
+> **The removal was executed under `#11002`** (§4.3 **G5**'s S4 clause, tracked at **`#8500`**) AFTER the
+> gap-filling was relocated into `S2.2b-ADD` and pinned: the replacement carries BOTH measured gap
+> classes (an uncovered narrative span, and a durable generalisation of a covered claim), runs once per
+> session BEFORE S3, is armed by default, and REFUSES any added point/event whose `quote` is not
+> verbatim in the raw source (`#14936` follow-up: verifiable sourcing).
 >
-> **Removing `run_s4` is a v4 migration deliverable, not a cleanup** — it is §4.3 **G5**'s S4 clause,
-> tracked at **`#8500`**. ⚠️ **Not `#5333`**: that issue's own body scopes it to the deletion/relocation
-> half and states it *must not absorb* other work, and it contains no reference to `S4`. **Never delete
-> `run_s4` on the strength of this document alone.**
->
-> ⚠️ **"S2.2 VET and S2.3 CLASSIFY already exist in the code" is NOT the test that the successor
-> exists.** §4.0 gives S2.2 VET the coverage question whose answer S4's removal relies on, and both
-> stages are present in the tree (`_vet_gate.apply_vet`, `kind_classifier.classify_items`) — and
-> `classify_items` is wired into `extract_session_v2` **behind a flag that defaults OFF**
-> (`TORTOISE_CLASSIFY_LATER`), so on the default arm it has never run. `apply_vet` is a different
-> case **since `#10996`**: `TORTOISE_VET` still defaults OFF, but the S2.2 **mechanical** half
-> (`TORTOISE_VALUE_GATE`) defaults **ON**, so the VET pass — and `apply_vet` — DOES run on the
-> default arm, keeping everything the `#4899` identifier-only predicate does not fire on (measured:
-> 0 drops of 61 Objects). Judge the fold by that, not by "the flags default OFF"; and presence is not
-> sufficiency: the fold's **remedy** half IS implemented for ONE class and NOT for another (the two
-> halves are stated in the S2.2b-ADD note below). VET's **coverage signal**
-> only **detects** (`check_batch`'s `coverage_suspect` — reported by the gate, **acted on by the
-> PIPELINE** since `#11002` (which is what `in v1` used to defer), and only for a
-> narrative that produced **zero** candidates). `apply_vet` only **removes** — **except** the Layer-1
-> entity RESTORE from `prior` (`vet_gate.py` **Rule 4**), which re-emits an entity an EARLIER pass
-> discarded, needs a surviving candidate to reference it, and never sources a new candidate from the
-> narrative (`OUTCOMES` = KEEP/NOOP/DISCARD/MERGE; `MERGE` is a verdict VET records and S3 applies —
-> `#5006`). CLASSIFY
-> only **labels** (`classify_items` returns a kind per **existing** id; `_apply_classify_kinds` adds no
-> item). So **no stage the design folds S4's purpose into can emit a candidate a coverage check found
-> missing** — the FOLD's two stages still cannot. ✅ **The successor is the bounded
-> S2.2 re-narrate (§4.4, `#11002`)** — `_renarrate_trigger` → `_arm_extract`, the `emphasis` seam in
-> `run_s1`: it fires **once**, re-extracts, and **unions both arms** with `merge_embed_lists` under
-> E4's identity-key rules, so it CAN add a candidate the coverage check found missing and it preserves
-> both arms' items (merges-not-replaces — the owner's ruling on `#11002`). The universal is scoped to the
-> FOLD on purpose: an unqualified "no shipped stage" would deny the very capability the dash clause
-> says is lost, since `run_s4` *is* a shipped stage. The pre-condition for removal is a stage
-> that can ADD; the successor above is that stage (`tests/test_selection_step.py` pins the ADD proof
-> and the union), and what still stands between it and the deletion is §4.4's **F3** measurement —
-> `_s4_merge_stats`'s `added_by_s4 > 0` **while** the FIRST (pre-retry) arm's `coverage_suspect` is
-> False **and no retry fired** (one arm, one flag, one base — see §4.4), i.e. an episode the retry
-> cannot reach. **It has been MEASURED (2026-11-08) and it FIRES** — 4/7 sessions on the
-> **`legacy` arm** (`TORTOISE_S4_DELTA=0`) in `docs/evidence/1789-s4-reeemit-tax/ab-20261107T023958Z.json`,
-> 3/7 on that arm in the re-run, 5/7 across their union — **and 2/7 on either run of the
-> `delta` arm, which is DEFAULT-ON** (`_s4_delta_enabled` resolves `env_flag(…, True)`), so
-> `run_s4` **stays** on both readings and the removal (and the partial-gap stage it needs)
-> moved to **#11534**. ⛔ **What that stage's trigger reaches on the F3 population is 8 of the 12
-> `points` and 1 of the 9 `operators` this record totals — 21 S4 additions;
-> `docs/evidence/11534-partial-gap/README.md` §3 pins the totals: 8 of the 9 operator
-> additions GENERALISE a claim the batch already covers,
-> so no narrative span is uncovered for them and neither a coverage detector nor a coverage-triggered
-> stage can reach that 8. The removal is therefore blocked by MEASUREMENT on that half.** ⛔ **The arm must be named, because the number is arm-specific:** the
-> two artifacts are one replay holding both arms, and the arms are different CONTRACTS (`legacy`
-> re-emits, `delta` emits only what is missing), so their `added_by_s4` counts are not the same
-> quantity. `docs/evidence/1789-s4-reeemit-tax/README.md` compares them as evidence about the gap
-> channel (12/9 legacy vs 6/6 delta gap additions) and states that **neither arm's sensitivity to
-> the real geometry is measured, so the token-saving RATIO — which is the saving — is undetermined
-> in both signs**. A count without its arm is therefore a claim about neither.
-> Not satisfiable by reasoning about the code: the artifacts are the instrument.
-> (Pinned: `tests/test_extractor_v4_s4_stage_claims.py`, `tests/test_selection_step.py`.)
->
-> ⛔ **WHAT `#11534` MEASURED IS THE TRIGGER, NOT THE STAGE — and it covers ONE of the two gap
-> classes.** The PR ships two pieces inside S2.2: the DETECTOR `vet_gate.partial_gaps` — the
-> statement/clause coverage detector `check_batch` now reports (a char span into the narrative, so a
-> re-extraction has an address to read; it needs no `#2684` span layer) — and its consumer `S2.2b-ADD`
-> (`extractor_v2.run_partial_gap_fill`, behind `TORTOISE_PARTIAL_GAP_FILL`, **default OFF**).
+> ⛔ **WHAT `#11534` MEASURED, AND WHAT `#11002` RELOCATED.** On the F3 population the old
+> coverage detector alone reached **9 of the 21 items S4 added — 8 of 12 `points`, 1 of 9
+> `operators`**; the operator misses GENERALISE a claim the batch already carries ("a retry path that
+> does not re-establish ownership … defeats any downstream completion check"), so a coverage-triggered
+> stage could not reach them by construction (`docs/evidence/11534-partial-gap/README.md` §3). The
+> relocated `S2.2b-ADD` (`extractor_v2.run_partial_gap_fill`, `TORTOISE_PARTIAL_GAP_FILL`, **default
+> ON** now that S4 left) therefore carries BOTH gap classes in its prompt — uncovered spans AND
+> durable generalisations of covered claims — and every added point/event's `quote` is verified
+> against the raw source before it merges (`#14936` follow-up: add the missing facts WHILE RETAINING
+> VERIFIABLE SOURCES; an ungrounded addition is refused and counted on
+> `stats["partial_gap_fill"]["ungrounded_additions"]`). The stage's own yield on live sessions is
+> still unmeasured; what is pinned is the CAPABILITY, by deterministic tests
+> (`tests/test_11534_partial_gap.py`, `tests/test_selection_step.py`,
+> `tests/test_extractor_v4_s4_stage_claims.py`).
 > ⛔ **Why the `-ADD` suffix:** `S2.2b` is the VET gate of §4.1/§4.2 — a RECORDED decision ("DECIDED
 > 2026-09-25: S2.2b, i.e. HERE") and the value `tests/test_extractor_v4_step_list_consistency.py`
 > pins as `GATE_ID`. One id may not name two stages, so the ADD stage is `S2.2b-ADD` everywhere it is
-> labelled; the `S2.2b` occurrences that mean the gate are unchanged. On the
-> F3 population (the seven recorded sessions) the **trigger** flags a span whose tokens overlap **8 of
-> the 12 `points`** and **1 of the 9 `operators`** that `run_s4` adds. The operator half is not a
-> tuning problem — an operator addition GENERALISES a claim the batch already carries ("a retry path
-> that does not re-establish ownership … defeats any downstream completion check"), so no narrative
-> span is uncovered even though the item is new, and a coverage detector cannot reach it by
-> construction. **So the pre-condition above is met for ADD-from-an-uncovered-span and is NOT met for
-> ADD-by-generalisation**, and `run_s4`'s removal therefore stays gated on the second half.
-> **`S2.2b-ADD`'s own yield is NOT measured** — it depends on whether a model handed a flagged span emits
-> the right item, which needs live sessions and a key, so the coverage half is met by a *trigger*, not
-> by a demonstrated stage. The detector's own cost is measured too — 8.3% of 844 segments flagged —
-> but the flagged population is MIXED (7 genuine clause-level elisions, 4 non-claims and 3
-> structural fragments in the 14 of 35 the record enumerates), so the stage's YIELD is unmeasured;
-> that, not a claim about which class dominates, is why it is armed OFF. The flag rate and the
-> per-session read-through are `docs/evidence/11534-partial-gap/README.md` §2, and the explicit
-> bounds are its §4.
+> labelled; the `S2.2b` occurrences that mean the gate are unchanged.
 > (Pinned: `tests/test_extractor_v4_s4_stage_claims.py`.)
 > **On the step *names*:** the code's own stages are **S1–S5** (`[S1] STORY SUMMARY` … `[S5] EMBED`, module
 > docstring), with `S2.2 VET` present in the production path. **`S0` and `S6` have no code
@@ -836,9 +780,9 @@ unfirable (block at the top of §10).
 > from `extractor_v2.py`** — `S3` and `S5` appear 51 and 22 times
 > in `extractor_v2.py`, including as production stage comments.
 >
-> ⚠️ **No fourth exit (`return`/`raise`) appears between `extract_session_v2`'s entry and the S4 call beyond the enumerated empty-conversation one** — an exit on the `not story` side of the call's own guard is textually after the call and is **not** an S4 bypass, since S4 is already gated off there.
+> ⚠️ **No unenumerated early exit appears between `extract_session_v2`'s entry and the S2.2b-ADD gap review beyond the enumerated empty-conversation one**; the gap review is the pipeline stage that inherited S4's ADD-capable role.
 >
-> ⚠️ **These marker claims are pinned mechanically, not by prose: `tests/test_extractor_v4_s4_stage_claims.py` resolves each enumerated claim above against the tree at HEAD** — a change that falsifies one reds a test instead of being discovered.
+> ⚠️ **These claims are pinned mechanically, not by prose: `tests/test_extractor_v4_s4_stage_claims.py` resolves the removal and the replacement stage against the tree at HEAD** — a change that falsifies one reds a test instead of being discovered.
 
 **Why Jev fits:** it is a **decision-only** model — it cannot return a value outside the supplied schema, so it cannot invent an entity or a name. Three primitives, **mixable in one call**: *Choice* (pick from a list), *Score*, *Noul* (0–1 probability). Doc: `https://docs.typesafe.ai` (API: `POST https://api.typesafe.ai/v1/systemone`, the fleet callers send the vendor alias `jev-latest` by owner ruling 2026-10-27, settled into agent-infra `main` by agent-infra#2914 the same day). ⚠️ Measured **$0.000243/item at 3 questions** (~$6/month at 25k items) — **~4–7× cheaper than a frontier LLM, not the vendor's claimed 40–400×** (self-tested). That measurement was taken on the host the fleet used *before* the 2026-10-26 vendor migration (`jevtypesafeai.com`), so treat the price as directional until it is re-measured on `api.typesafe.ai`.
 
@@ -970,7 +914,7 @@ S2.2b VET              the gate (identifier-only DISCARD) + adversarial      [Je
                        ↳ may record the VERDICT `MERGE` for a flagged pair; never the
                          ACTION `MERGE-INTO-EXISTING` — the fusion is S3's (§S2.2)
 S2.2b-RE-NARRATE       ONCE on a poor batch verdict; the arms UNION           [LLM]  ← #11002
-S2.2b-ADD              emits candidates for uncovered narrative spans        [LLM]  ← #11534
+S2.2b-ADD              emits candidates for uncovered spans + generalisations [LLM]  ← #11002
 S2.3 CLASSIFY          kNN fast path → Jev tail, on SURVIVORS only            [kNN + Jev]
 S3  RESOLVE + D-d      lookup → against-priors semantic dedup
 S5  CONNECT
@@ -1165,9 +1109,17 @@ New entities + connections + **metadata**. The metadata includes **lifecycle eve
 
 **The trigger, and the ONE knob that arms it.** `extractor_v2._renarrate_trigger` reads three signals, in order: `coverage_suspect` on the S2 batch (*prose in, zero candidates out* — armed by construction and, **crucially, refused when S2 raised**, because a failed call's empty list is byte-identical to a genuinely empty one and is a transport failure the stage already retried); a batch-level `RENARRATE` from an injected arbiter (the token `vet_gate.BATCH_OUTCOMES` has always carried); and a keep-rate below a hand-set threshold. That third arm is armed **only** by **`TORTOISE_RENARRATE_KEEP_RATE`** — accepted when `0.0 < v <= 1.0`, and any other spelling (unset, empty, `0`, `-1`, `1.5`, `banana`) leaves it **DISARMED**. The knob is named here because §4.2 makes that threshold a HUMAN calibration over tens of real sessions, and a switch no document declares cannot be set by the operator it is written for. What a retried run decided rides `stats["renarrate"]`: `trigger`, the pick (`items` / `narrative`), `merged` (the union's accounting — `kept_from_first` / `added_by_second` / `corrected_by_second`), `decisions` (each arm's per-item verdicts, which have no other home — see the DISCARD half of §4.4's union rule below), `emphasis`, both arms' `chunks`, and each arm's `candidates` / `discarded` / `kept` / `keep_rate` / `coverage_suspect` / `s2_failed` — ⛔ where `coverage_suspect` is **three-state**: `True`/`False` are `check_batch`'s verdict on a call that answered, and **`None` means there is no verdict because S2 raised**. A reader counting `coverage_suspect is False` (F3, below) therefore cannot count a batch that never existed — the fail-closed direction for a count whose `0` is a deletion's green light.
 
-**What the run COMMITS is the union of both arms' items — the tie-break decides the NARRATIVE only.** The shipped list is `merge_embed_lists` over the two arms (the second wins an identity-key collision, the first arm's items are preserved), so both arms' extractions reach the graph. ⛔ **This holds on a retry that COMPLETES; a FAIL-OPEN retry ships the first arm's capture alone** — the pick is discarded rather than published, so no `items`/`merged`/`decisions` ride the record and the second arm's extractions do **not** reach the graph (see the `S2.2b` row of the per-step policy above). Only ONE narrative is recorded, because exactly one `story`/`story_arc` reaches S4's prompt and `execute_embed`; which one is what the tie-break above settles. The union is re-vetted wholesale before it ships, so a first-arm **MERGE** flag on an item that SHIPS is re-derived rather than dropped — but a first-arm **DISCARD** is not: the item it removed is absent from the union, so the re-vet pass never judges it, and its verdict rides `stats["renarrate"]["decisions"]`. ⛔ Do not read the re-vet as a substitute for those verdicts; that is the `#5005` silent-discard reopened on the retried path. On the arm armed by construction (`coverage_suspect`) the first list is empty and the union IS the second arm's list; the merge is what keeps the disarmed keep-rate arm from silently dropping the losing narrative's items.
+**What the run COMMITS is the union of both arms' items — the tie-break decides the NARRATIVE only.** The shipped list is `merge_embed_lists` over the two arms (the second wins an identity-key collision, the first arm's items are preserved), so both arms' extractions reach the graph. ⛔ **This holds on a retry that COMPLETES; a FAIL-OPEN retry ships the first arm's capture alone** — the pick is discarded rather than published, so no `items`/`merged`/`decisions` ride the record and the second arm's extractions do **not** reach the graph (see the `S2.2b` row of the per-step policy above). Only ONE narrative is recorded, because exactly one `story`/`story_arc` reaches the gap-review prompt (`S2.2b-ADD`) and `execute_embed`; which one is what the tie-break above settles. The union is re-vetted wholesale before it ships, so a first-arm **MERGE** flag on an item that SHIPS is re-derived rather than dropped — but a first-arm **DISCARD** is not: the item it removed is absent from the union, so the re-vet pass never judges it, and its verdict rides `stats["renarrate"]["decisions"]`. ⛔ Do not read the re-vet as a substitute for those verdicts; that is the `#5005` silent-discard reopened on the retried path. On the arm armed by construction (`coverage_suspect`) the first list is empty and the union IS the second arm's list; the merge is what keeps the disarmed keep-rate arm from silently dropping the losing narrative's items.
 
 > **OVERRIDES:** §4.4's earlier *"the losing arm's extraction is discarded **with** its narrative"* — **retired by the owner's ruling of 2026-11-08 on `#11002`**: *"the retry must union both attempts with the same identity-key collision rules the existing merge uses — that is what makes it a successor rather than a replacement."* E4's merges-not-replaces property (`#1536`) must survive into the successor, which is why `run_s4`'s removal is gated on a successor that **preserves** that property — **a code change, tracked at `#11534`, NOT a measurement**: F3 was run on 2026-11-08 and it FIRES, so the measurement half is discharged and `run_s4` stays (see the F3 paragraph immediately below for the numbers and the two clauses that remain inferred).
+>
+> ⛔ **STATUS (2026-12, `#11002`): the removal HAS been executed.** The historical gate
+> below is preserved as the record of what was measured on 2026-11-08 (the present-tense
+> `run_s4` stays / do-not-delete wording describes THAT date). The relocation is complete:
+> `S2.2b-ADD` carries both measured gap classes (uncovered span + ADD-by-generalisation),
+> is armed by default, and verifies every added point/event's `quote` against the raw
+> source; `run_s4` is REMOVED from the pipeline (see the drift marker above and the module
+> G5 record in `tortoise/extractor_v2.py`).
 
 **The removal's falsifier — F3, defined here because two places cite it by that name.**
 `run_s4`'s removal (the `#8500` migration deliverable, executed under `#11002`) was gated on **one**
