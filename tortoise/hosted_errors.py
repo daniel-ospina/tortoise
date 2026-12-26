@@ -488,7 +488,8 @@ def sanitize_hosted_capture_stats(
         # `error` and then rebuilding from the ORIGINAL `value` for
         # `sourcing_check_error` restored the raw text of the first key.
         inner: dict | None = None
-        for sub in ("error", "errors", "sourcing_check_error"):
+        for sub in ("error", "errors", "sourcing_check_error",
+                    "retry_failed"):
             raw = value.get(sub)
             texts = ([raw] if isinstance(raw, str)
                      else [x for x in raw if isinstance(x, str)]

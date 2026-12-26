@@ -459,7 +459,10 @@ def test_an_addition_without_a_verifiable_quote_is_refused(monkeypatch):
     assert not any("no quote at all" in c for c in contents), (
         "a quote-less addition must not merge either")
     stats = out["stats"]["partial_gap_fill"]
-    assert stats["ungrounded_additions"] == 2
+    assert stats["ungrounded_additions"] == 1, (
+        "the fabricated quote is counted as unverifiable")
+    assert stats["missing_quote_additions"] == 1, (
+        "an absent quote is counted separately from a non-verifiable one")
     assert stats["grounded_additions"] == 0
 
     # non-vacuity: the verbatim-quoted addition DOES reach the embed list.

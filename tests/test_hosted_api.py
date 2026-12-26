@@ -15882,7 +15882,12 @@ class TestHostedErrorBoundary16026:
                               # raw text (today it is a bool, but the boundary
                               # covers the key).
                               "sourcing_check_error": "ValueError: leak "
-                                                      "fixture-provider-secret"}},
+                                                      "fixture-provider-secret"},
+                          "renarrate": {
+                              "fired": False,
+                              "retry_failed": "ConnectError: leaked "
+                                              "fixture-renarrate-secret at "
+                                              "https://api.deepseek.com/v1"}},
                 "error_census": {"upstream_payment_required": 1},
             }
 
@@ -15902,7 +15907,7 @@ class TestHostedErrorBoundary16026:
         # bug-report link, and the per-leak assertions below never match it.)
         for leak in ("Payment Required", "Key limit exceeded", "openrouter.ai",
                      "api.deepseek.com", "RuntimeError", "openrouter",
-                     "fixture-provider-secret"):
+                     "fixture-provider-secret", "fixture-renarrate-secret"):
             assert leak not in r.text, (leak, r.text)
         assert body["diagnostics"] == [], body["diagnostics"]
         ref = body["error_ref"]

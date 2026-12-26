@@ -6530,7 +6530,7 @@ def render_s4_prompt(story: str, search: dict, embed_list: dict,
 # without a source is not the same capability. The source transcript is IN this
 # prompt and every added point/event's `quote` is verified against the raw
 # source before it merges: an addition whose quote is absent or not verbatim is
-# REFUSED and counted on `stats["gap_fill"]["ungrounded_additions"]`.
+# REFUSED and counted on `stats["partial_gap_fill"]["ungrounded_additions"]`.
 #
 # ⛔ ARMED BY DEFAULT now that S4 is gone. Before the removal the stage shipped
 # OFF because S4 still ran as the live gap-filler; leaving this OFF after S4
@@ -6739,8 +6739,18 @@ def _ground_gap_fill_additions(added: dict, edus: list[dict] | None, *,
     nothing to verify against. Entities and opaque sections pass through (their
     grounding is admission's entity pass); an operator whose endpoint was a
     dropped claim is pruned because its premise is gone.
+
+    ⛔ OVERRIDES: ``admission.verify_quote_in_source``'s "absent quote is
+    ``missing_quote`` and the claim is KEPT, never demoted" default — for NEW
+    additions from this stage a missing quote is a refusal too. The #11002
+    acceptance comment of 2026-12-14 (#14936 follow-up) requires "a check that
+    a replacement can actually add the missing facts while retaining verifiable
+    sources"; the prompt marks the quote REQUIRED. Absent quotes and
+    non-verifiable quotes are counted separately (`missing_quote_additions` /
+    `ungrounded_additions`).
     """
-    report = {"checked": 0, "dropped": 0, "dropped_contents": []}
+    report = {"checked": 0, "dropped": 0, "missing_quote": 0,
+              "ungrounded": 0, "dropped_contents": []}
     if not isinstance(added, Mapping) or not edus:
         return (dict(added) if isinstance(added, Mapping) else added), report
     try:
@@ -6773,6 +6783,10 @@ def _ground_gap_fill_additions(added: dict, edus: list[dict] | None, *,
                     survivors.append(item)
                     continue
                 report["dropped"] += 1
+                if ok and reason == "missing_quote":
+                    report["missing_quote"] += 1
+                else:
+                    report["ungrounded"] += 1
                 content = str(item.get("content") or "").strip()
                 if content:
                     report["dropped_contents"].append(content)
@@ -23232,185 +23246,191 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 "spans_shown": len(gaps["flagged"]),
                 "spans_truncated": bool(gaps.get("truncated")),
             })
-            if True:
-                # `fired` is set BEFORE the call: a call that raises was still
-                # BILLED, and a record saying `fired: False` while the provider
-                # charged for 1–3 attempts is a false statement about the run
-                # (review round 2, P1, second leg). The stage reviews BOTH gap
-                # classes now, so it fires even with no uncovered span.
-                gap_fill_stats["fired"] = True
-                added = run_partial_gap_fill(model, story, embed_list,
-                                             spans=gaps,
-                                             stats=gap_stage_stats,
-                                             session_date=session_date,
-                                             core_only=classify_later,
-                                             master=master, edus=edus,
-                                             review_generalisation=True)
-                if gap_stage_stats.get("partial"):
-                    errors.append("gap-fill output partial — truncated tail "
-                                  "dropped (gap unclosed)")
-                    _bump_census_class(error_census, "partial_parse")
-                # ⛔ MALFORMED ≠ EMPTY (review round 4, P1). This stage is the
-                # SAME shape of code as S4 — same `_complete_parsed` (which
-                # returns parsed JSON unvalidated), same embed-list consumer —
-                # and S4 has carried `_s4_malformed_sections` since #1789's
-                # Task 3, which found this exact silent loss there. The gap-fill
-                # path did not call it, so two failure modes were recorded as
-                # successes:
-                #   * ALL-malformed (`{"points": "oops"}`, `[42]`, `[{}]`) —
-                #     `_s4_section_is_content` is False for a truthy-but-garbage
-                #     section, so the run fell to the `else` below and recorded
-                #     `added_items: 0`, which is defined there as "the model
-                #     found no claim in the spans". False: the model DID emit
-                #     content, and it was dropped. That corrupts the benefit
-                #     side of the A/B whose cost side is `stats["llm"]` — a
-                #     garbage answer scores as a legitimate zero-benefit session.
-                #   * PARTLY-malformed (valid `points` + `"entities":
-                #     "garbage"`) — `any(...)` is True, the merge runs, and
-                #     `merge_embed_lists` FILTERS the garbage section out: no
-                #     error, no census, section silently gone.
-                # The guard runs PER SECTION before the gate, exactly as S4's
-                # does: each bad section is recorded (error + census, the
-                # deterministic-append pairing) and DROPPED, while valid
-                # sections still merge — no whole-reject, no silent loss.
-                bad_sections = _s4_malformed_sections(added)
-                # ⛔ AN UNKNOWN KEY CARRYING CONTENT IS MALFORMED HERE (review
-                # round 5, P2) — the SAME defect class as the guard above, by a
-                # different shape. `_s4_malformed_sections` classifies ONLY
-                # `_OUTPUT_SCHEMA` keys (it `continue`s on anything else), while
-                # `_s4_section_is_content` deliberately counts an invented key
-                # as content so the merge gate FIRES. But the merge iterates
-                # `_EMBED_SECTIONS`/its own tuple and DROPS anything outside it,
-                # so the key vanishes with no census: the run records
-                # `added_items: 0` and no `error` — byte-identical to "the spans
-                # state no claim", the false record that branch is reserved for,
-                # for a WRAPPED answer (`{"items": [...]}`, `{"claims": [...]}`,
-                # or a bare item `_parse_json_robust` unwrapped) that is a SHAPE
-                # error, not nothing: `_OUTPUT_SCHEMA` + `mention_held` == the
-                # merge's KEEP-SET, pinned by `test_the_census_whitelist...`
-                # in ONE direction only (census ⊆ merge-kept); the reverse is
-                # unreadable from a test (see `_MERGE_KEPT_EXTRA_SECTIONS`).
-                # ⛔ The keep-set is NOT `_OUTPUT_SCHEMA` alone — the merge also
-                # keeps `mention_held` (see `_MERGE_KEPT_EXTRA_SECTIONS`), and
-                # asking only the schema classified that channel as malformed.
-                bad_sections = bad_sections + _unknown_delta_sections(added)
-                for _sec in bad_sections:
-                    errors.append(f"gap-fill output malformed section {_sec!r} — "
-                                  "dropped (gap unclosed for it)")
-                    _bump_census_class(error_census, "gap_fill_shape_error")
-                if bad_sections:
-                    gap_fill_stats["malformed_sections"] = bad_sections
-                    added = ({k: v for k, v in added.items()
-                              if k not in set(bad_sections)}
-                             if isinstance(added, dict) else {})
-                # ⛔ VERIFIABLE SOURCING (#14936 follow-up): every added
-                # point/event must carry a `quote` present VERBATIM in the raw
-                # source. Ungrounded additions are refused before the merge;
-                # an operator whose endpoint was a refused claim is pruned.
-                if isinstance(added, dict) and edus:
-                    _transcript_in_prompt = bool(_render_source_transcript(edus))
-                    added, _ground_report = _ground_gap_fill_additions(
-                        added, edus,
-                        transcript_in_prompt=_transcript_in_prompt)
-                    if _ground_report.get("error"):
-                        # ⛔ A grounding-check CRASH fails CLOSED on the
-                        # additions: `_ground_gap_fill_additions` returns `{}`,
-                        # so an unverified addition is REFUSED while the S2 list
-                        # is kept intact. Recorded loudly (error + census).
-                        # ⛔ a BOOLEAN in the copied-through stats: the raw
-                        # exception text rides `errors` (which the hosted
-                        # boundary scrubs) — never a raw-copy sibling key.
-                        gap_fill_stats["sourcing_check_error"] = True
-                        errors.append(
-                            "gap-fill sourcing check failed: "
-                            f"{_ground_report['error']} — additions refused "
-                            "(unverified)")
-                        _bump_census_class(error_census,
-                                           "gap_fill_sourcing_error")
-                        vet_warnings.append(
-                            "gap-fill sourcing check failed — additions "
-                            "refused (unverified)")
-                    else:
-                        gap_fill_stats["grounded_additions"] = (
-                            _ground_report["checked"]
-                            - _ground_report["dropped"])
-                        if _ground_report["dropped"]:
-                            gap_fill_stats["ungrounded_additions"] = (
-                                _ground_report["dropped"])
-                            vet_warnings.append(
-                                f"gap-fill refused {_ground_report['dropped']} "
-                                "addition(s): source quote not verifiable")
-                _base_before = embed_list
-                if isinstance(added, dict) and any(
-                        _s4_section_is_content(k, v) for k, v in added.items()):
-                    before = _vet_gate.check_batch(embed_list, story)
-                    # ⛔ ``added_items`` is counted over ``_CANDIDATE_SECTIONS``
-                    # and NOT off ``check_batch["candidates"]`` (#11554 review,
-                    # P1): that counter walks ``vet_gate.SECTIONS``, which has no
-                    # ``operators`` entry, so an operator-only answer — which the
-                    # prompt explicitly authorises and ``merge_embed_lists``
-                    # merges — recorded ``added_items: 0`` while the item WAS
-                    # added. The benefit record then read zero for the exact half
-                    # of the measurement (1 of 9 operators) `run_s4`'s removal is
-                    # gated on. See :func:`_candidate_section_counts`.
-                    before_counts = _candidate_section_counts(embed_list)
-                    # ⛔ BEFORE the merge: a collision is measured against the
-                    # batch as it arrived, not against the union it becomes.
-                    replaced_by_section = _gap_fill_collisions(embed_list, added)
-                    embed_list = merge_embed_lists(embed_list, added)
-                    merge_accounting = _s4_merge_stats(
-                        _base_before, added, embed_list)
-                    # #2335 WI-1b's full-rescue episode: S2 produced NOTHING
-                    # and the reviewer rebuilt the list (the class S4's
-                    # `s4_full_rescues` counted before the removal).
-                    if (not _batch_has_candidates(_base_before)
-                            and _batch_has_candidates(embed_list)):
-                        gap_fill_stats["full_rescue"] = 1
-                    after = _vet_gate.check_batch(embed_list, story)
-                    after_counts = _candidate_section_counts(embed_list)
-                    gap_fill_stats["flagged_before"] = before["partial_gaps"][
-                        "flagged_total"]
-                    gap_fill_stats["flagged_after"] = after["partial_gaps"][
-                        "flagged_total"]
-                    gap_fill_stats["added_items"] = sum(
-                        after_counts.values()) - sum(before_counts.values())
-                    # Per-section, where it moved: an operator-only answer adds
-                    # items and (by construction) never moves flagged_before/
-                    # flagged_after, so without this the run cannot say WHICH
-                    # section grew — and the operator half is the finding.
-                    added_by_section = {
-                        section: after_counts[section] - before_counts[section]
-                        for section in _CANDIDATE_SECTIONS
-                        if after_counts[section] != before_counts[section]}
-                    if added_by_section:
-                        gap_fill_stats["added_by_section"] = added_by_section
-                    # ⛔ NET-VS-GROSS (review P3). `added_items` is net: an
-                    # answer that REPLACED an existing identity merges and
-                    # still counts 0, which is byte-identical to the empty
-                    # answer that records "the spans state no claim". These
-                    # two keys are what let the record say WHICH it was. See
-                    # :func:`_gap_fill_collisions`.
-                    if replaced_by_section:
-                        gap_fill_stats["replaced_by_section"] = replaced_by_section
-                        gap_fill_stats["replaced_items"] = sum(
-                            replaced_by_section.values())
+            # `fired` is set BEFORE the call: a call that raises was still
+            # BILLED, and a record saying `fired: False` while the provider
+            # charged for 1–3 attempts is a false statement about the run
+            # (review round 2, P1, second leg). The stage reviews BOTH gap
+            # classes now, so it fires even with no uncovered span.
+            gap_fill_stats["fired"] = True
+            added = run_partial_gap_fill(model, story, embed_list,
+                                         spans=gaps,
+                                         stats=gap_stage_stats,
+                                         session_date=session_date,
+                                         core_only=classify_later,
+                                         master=master, edus=edus,
+                                         review_generalisation=True)
+            if gap_stage_stats.get("partial"):
+                errors.append("gap-fill output partial — truncated tail "
+                              "dropped (gap unclosed)")
+                _bump_census_class(error_census, "partial_parse")
+            # ⛔ MALFORMED ≠ EMPTY (review round 4, P1). This stage is the
+            # SAME shape of code as S4 — same `_complete_parsed` (which
+            # returns parsed JSON unvalidated), same embed-list consumer —
+            # and S4 has carried `_s4_malformed_sections` since #1789's
+            # Task 3, which found this exact silent loss there. The gap-fill
+            # path did not call it, so two failure modes were recorded as
+            # successes:
+            #   * ALL-malformed (`{"points": "oops"}`, `[42]`, `[{}]`) —
+            #     `_s4_section_is_content` is False for a truthy-but-garbage
+            #     section, so the run fell to the `else` below and recorded
+            #     `added_items: 0`, which is defined there as "the model
+            #     found no claim in the spans". False: the model DID emit
+            #     content, and it was dropped. That corrupts the benefit
+            #     side of the A/B whose cost side is `stats["llm"]` — a
+            #     garbage answer scores as a legitimate zero-benefit session.
+            #   * PARTLY-malformed (valid `points` + `"entities":
+            #     "garbage"`) — `any(...)` is True, the merge runs, and
+            #     `merge_embed_lists` FILTERS the garbage section out: no
+            #     error, no census, section silently gone.
+            # The guard runs PER SECTION before the gate, exactly as S4's
+            # does: each bad section is recorded (error + census, the
+            # deterministic-append pairing) and DROPPED, while valid
+            # sections still merge — no whole-reject, no silent loss.
+            bad_sections = _s4_malformed_sections(added)
+            # ⛔ AN UNKNOWN KEY CARRYING CONTENT IS MALFORMED HERE (review
+            # round 5, P2) — the SAME defect class as the guard above, by a
+            # different shape. `_s4_malformed_sections` classifies ONLY
+            # `_OUTPUT_SCHEMA` keys (it `continue`s on anything else), while
+            # `_s4_section_is_content` deliberately counts an invented key
+            # as content so the merge gate FIRES. But the merge iterates
+            # `_EMBED_SECTIONS`/its own tuple and DROPS anything outside it,
+            # so the key vanishes with no census: the run records
+            # `added_items: 0` and no `error` — byte-identical to "the spans
+            # state no claim", the false record that branch is reserved for,
+            # for a WRAPPED answer (`{"items": [...]}`, `{"claims": [...]}`,
+            # or a bare item `_parse_json_robust` unwrapped) that is a SHAPE
+            # error, not nothing: `_OUTPUT_SCHEMA` + `mention_held` == the
+            # merge's KEEP-SET, pinned by `test_the_census_whitelist...`
+            # in ONE direction only (census ⊆ merge-kept); the reverse is
+            # unreadable from a test (see `_MERGE_KEPT_EXTRA_SECTIONS`).
+            # ⛔ The keep-set is NOT `_OUTPUT_SCHEMA` alone — the merge also
+            # keeps `mention_held` (see `_MERGE_KEPT_EXTRA_SECTIONS`), and
+            # asking only the schema classified that channel as malformed.
+            bad_sections = bad_sections + _unknown_delta_sections(added)
+            for _sec in bad_sections:
+                errors.append(f"gap-fill output malformed section {_sec!r} — "
+                              "dropped (gap unclosed for it)")
+                _bump_census_class(error_census, "gap_fill_shape_error")
+            if bad_sections:
+                gap_fill_stats["malformed_sections"] = bad_sections
+                added = ({k: v for k, v in added.items()
+                          if k not in set(bad_sections)}
+                         if isinstance(added, dict) else {})
+            # ⛔ VERIFIABLE SOURCING (#14936 follow-up): every added
+            # point/event must carry a `quote` present VERBATIM in the raw
+            # source. Ungrounded additions are refused before the merge;
+            # an operator whose endpoint was a refused claim is pruned.
+            if isinstance(added, dict) and edus:
+                _transcript_in_prompt = bool(_render_source_transcript(edus))
+                added, _ground_report = _ground_gap_fill_additions(
+                    added, edus,
+                    transcript_in_prompt=_transcript_in_prompt)
+                if _ground_report.get("error"):
+                    # ⛔ A grounding-check CRASH fails CLOSED on the
+                    # additions: `_ground_gap_fill_additions` returns `{}`,
+                    # so an unverified addition is REFUSED while the S2 list
+                    # is kept intact. Recorded loudly (error + census).
+                    # ⛔ a BOOLEAN in the copied-through stats: the raw
+                    # exception text rides `errors` (which the hosted
+                    # boundary scrubs) — never a raw-copy sibling key.
+                    gap_fill_stats["sourcing_check_error"] = True
+                    errors.append(
+                        "gap-fill sourcing check failed: "
+                        f"{_ground_report['error']} — additions refused "
+                        "(unverified)")
+                    _bump_census_class(error_census,
+                                       "gap_fill_sourcing_error")
+                    vet_warnings.append(
+                        "gap-fill sourcing check failed — additions "
+                        "refused (unverified)")
                 else:
-                    # TWO different runs land here, and ONLY ONE of them is
-                    # "the spans state no claim" — `malformed_sections` above is
-                    # what tells them apart (review round 4, P1):
-                    #   * a WELL-FORMED all-empty answer is the CORRECT answer
-                    #     for a label/date/aside span, and `added_items: 0` is
-                    #     the measured cost of one call; how much of the
-                    #     population is that class is NOT measured (record §2);
-                    #   * an ALL-MALFORMED answer emitted content this stage
-                    #     then dropped, and it is recorded as such (per-section
-                    #     error + `gap_fill_shape_error` census +
-                    #     `malformed_sections`), never as a legitimate
-                    #     zero-benefit session.
-                    # Recorded, not warned per session: the evidence record is
-                    # where the cost/benefit is argued, not a per-session
-                    # warning.
-                    gap_fill_stats["added_items"] = 0
+                    gap_fill_stats["grounded_additions"] = (
+                        _ground_report["checked"]
+                        - _ground_report["dropped"])
+                    if _ground_report["dropped"]:
+                        gap_fill_stats["ungrounded_additions"] = (
+                            _ground_report.get("ungrounded", 0))
+                        if _ground_report.get("missing_quote"):
+                            gap_fill_stats["missing_quote_additions"] = (
+                                _ground_report["missing_quote"])
+                        vet_warnings.append(
+                            f"gap-fill refused {_ground_report['dropped']} "
+                            "addition(s): "
+                            f"{_ground_report.get('missing_quote', 0)} "
+                            "missing a quote, "
+                            f"{_ground_report.get('ungrounded', 0)} with a "
+                            "quote not verifiable in the source")
+            _base_before = embed_list
+            if isinstance(added, dict) and any(
+                    _s4_section_is_content(k, v) for k, v in added.items()):
+                before = _vet_gate.check_batch(embed_list, story)
+                # ⛔ ``added_items`` is counted over ``_CANDIDATE_SECTIONS``
+                # and NOT off ``check_batch["candidates"]`` (#11554 review,
+                # P1): that counter walks ``vet_gate.SECTIONS``, which has no
+                # ``operators`` entry, so an operator-only answer — which the
+                # prompt explicitly authorises and ``merge_embed_lists``
+                # merges — recorded ``added_items: 0`` while the item WAS
+                # added. The benefit record then read zero for the exact half
+                # of the measurement (1 of 9 operators) `run_s4`'s removal is
+                # gated on. See :func:`_candidate_section_counts`.
+                before_counts = _candidate_section_counts(embed_list)
+                # ⛔ BEFORE the merge: a collision is measured against the
+                # batch as it arrived, not against the union it becomes.
+                replaced_by_section = _gap_fill_collisions(embed_list, added)
+                embed_list = merge_embed_lists(embed_list, added)
+                merge_accounting = _s4_merge_stats(
+                    _base_before, added, embed_list)
+                # #2335 WI-1b's full-rescue episode: S2 produced NOTHING
+                # and the reviewer rebuilt the list (the class S4's
+                # `s4_full_rescues` counted before the removal).
+                if (not _batch_has_candidates(_base_before)
+                        and _batch_has_candidates(embed_list)):
+                    gap_fill_stats["full_rescue"] = 1
+                after = _vet_gate.check_batch(embed_list, story)
+                after_counts = _candidate_section_counts(embed_list)
+                gap_fill_stats["flagged_before"] = before["partial_gaps"][
+                    "flagged_total"]
+                gap_fill_stats["flagged_after"] = after["partial_gaps"][
+                    "flagged_total"]
+                gap_fill_stats["added_items"] = sum(
+                    after_counts.values()) - sum(before_counts.values())
+                # Per-section, where it moved: an operator-only answer adds
+                # items and (by construction) never moves flagged_before/
+                # flagged_after, so without this the run cannot say WHICH
+                # section grew — and the operator half is the finding.
+                added_by_section = {
+                    section: after_counts[section] - before_counts[section]
+                    for section in _CANDIDATE_SECTIONS
+                    if after_counts[section] != before_counts[section]}
+                if added_by_section:
+                    gap_fill_stats["added_by_section"] = added_by_section
+                # ⛔ NET-VS-GROSS (review P3). `added_items` is net: an
+                # answer that REPLACED an existing identity merges and
+                # still counts 0, which is byte-identical to the empty
+                # answer that records "the spans state no claim". These
+                # two keys are what let the record say WHICH it was. See
+                # :func:`_gap_fill_collisions`.
+                if replaced_by_section:
+                    gap_fill_stats["replaced_by_section"] = replaced_by_section
+                    gap_fill_stats["replaced_items"] = sum(
+                        replaced_by_section.values())
+            else:
+                # TWO different runs land here, and ONLY ONE of them is
+                # "the spans state no claim" — `malformed_sections` above is
+                # what tells them apart (review round 4, P1):
+                #   * a WELL-FORMED all-empty answer is the CORRECT answer
+                #     for a label/date/aside span, and `added_items: 0` is
+                #     the measured cost of one call; how much of the
+                #     population is that class is NOT measured (record §2);
+                #   * an ALL-MALFORMED answer emitted content this stage
+                #     then dropped, and it is recorded as such (per-section
+                #     error + `gap_fill_shape_error` census +
+                #     `malformed_sections`), never as a legitimate
+                #     zero-benefit session.
+                # Recorded, not warned per session: the evidence record is
+                # where the cost/benefit is argued, not a per-session
+                # warning.
+                gap_fill_stats["added_items"] = 0
         except Exception as e:  # noqa: BLE001, RUF100 — never block capture (P1)
             from tortoise.document_budget import DocumentBudgetStopped
             if not isinstance(e, DocumentBudgetStopped):
@@ -24914,7 +24934,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             result["stats"][f"batch_norm_{_k}"] = _bn.get(_k, 0)
     result["story_arc"] = story_arc
     result["embed_list"] = complete_list
-    result["s2_embed"] = embed_list          # S2 raw (pre-S4) — owner loop
+    result["s2_embed"] = embed_list          # S2 raw (historically pre-S4; now gap-fill union) — owner loop
     result["search"] = search
     # #15428: `result["consolidation"]` — the consolidation DIAGNOSTIC (the prior
     # set `classify_consolidation` was handed, and one record per candidate it
@@ -25143,7 +25163,6 @@ _DEADLINE_ABORTS_LOCK = threading.Lock()
 # The E2E token-ratio threshold lives with the gate script; the two share the
 # numeric value by design and diverge in meaning (a compliant high-gap
 # session can trip the token ratio but never the item-ratio flag).
-_S4_REEMIT_SUSPECT_RATIO = 0.5
 
 
 _S1_MAX_TOKENS = 1500

@@ -8385,6 +8385,8 @@ def test_capture_error_contract_stage_failure_headlines(sdk, monkeypatch):
                 "S2 failed: ValueError: bad json",
                 "S4 failed: RuntimeError: boom — kept S2 output",
                 "gap-fill failed: RuntimeError: gap boom — kept S2 output",
+                "gap-fill sourcing check failed: ValueError: src boom — "
+                "additions refused (unverified)",
                 "S5 failed: ConnectionError: reset",
             ],
             "stats": {"llm": {"calls": 1}, "recovery": {}},
@@ -8406,6 +8408,8 @@ def test_capture_error_contract_stage_failure_headlines(sdk, monkeypatch):
         "S2 failed: ValueError: bad json",
         "S4 failed: RuntimeError: boom — kept S2 output",
         "gap-fill failed: RuntimeError: gap boom — kept S2 output",
+        "gap-fill sourcing check failed: ValueError: src boom — "
+        "additions refused (unverified)",
         "S5 failed: ConnectionError: reset"]
 
 
