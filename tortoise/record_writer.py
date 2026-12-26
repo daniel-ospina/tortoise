@@ -413,8 +413,9 @@ PROVISION_CONNECT_TIMEOUT_SECONDS = 3
 #: How long a POOLED handle may sit **idle in transaction** before the SERVER ends
 #: it, in seconds (#9558 review cycle 4, P1). ``0`` — the server default — is
 #: unbounded, and pooling turns that into a lock leak: the READ door parks a
-#: handle INTRANS **on purpose** (``open_record`` issues its transaction-local
-#: ``set_config`` and never commits), so before this bound a parked handle held
+#: handle INTRANS **on purpose** (``open_record``'s read transaction stays open;
+#: only the #17069 idle-bound prologue commits before ``BEGIN``), so before this
+#: bound a parked handle held
 #: an ``AccessShareLock`` on the record tables until the SAME DSN was borrowed
 #: again *in that process* — which may be never.
 #:
@@ -1698,8 +1699,9 @@ def _reset_parked_transaction(conn: Any) -> None:
 
     ⛔ THIS ROUND TRIP BELONGS ON THE BORROW PATH, AND THAT PLACEMENT IS THE
     CONTRACT (#9558 review cycle 3, P1). `_park_connection` used to roll back on
-    RELEASE. Every read-door borrow ends INTRANS (``open_record`` issues a
-    statement and never commits), so that put a server round trip on the release
+    RELEASE. Every read-door borrow ends INTRANS (``open_record`` leaves its
+    read transaction open; only the #17069 idle-bound prologue commits before
+    `BEGIN`), so that put a server round trip on the release
     of every read — after the rows were already fetched, and therefore before the
     answer was returned. libpq has no per-statement timeout, so a backend that
     wedged in that window blocked the release forever and DISCARDED a read that

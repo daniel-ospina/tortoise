@@ -1308,8 +1308,7 @@ def test_17069_open_record_arms_idle_tx_timeout_in_single_round_trip(
     Commits session-level `set_config(..., false)` before opening the read
     transaction so aborted queries (`idle in transaction (aborted)`) still
     expire, and also binds transaction-local `set_config(..., true)` inside
-    the read transaction for transaction-mode poolers. Keeps `params[0]` equal
-    to `statement_timeout`.
+    the read transaction for transaction-mode poolers.
 
     FALSIFIER: remove the `idle_in_transaction_session_timeout` clauses from
     `record_serve.open_record` and this reds for both ordinary and consistent reads.
