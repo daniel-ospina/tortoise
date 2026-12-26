@@ -3972,8 +3972,8 @@ jobs:
     #
     # The arithmetic that forces this number is the SUM of every bounded in-step
     # cap and its post-step save, never its duration: `timeout … 20m` (below) +
-    # 10m embedder provisioning (#4387) + ~1m setup/install + ~9m for a cold pip
-    # save = 40m → ×1.5 → 60 (docs/ops/ci-wall-clock.md §2, the save-arm rule).
+    # 10m embedder provisioning + 3m HF restore (#4387) + ~1m setup/install +
+    # ~9m cold pip save = 43m → ×1.5 = 64.5 → 70 (ci-wall-clock.md §2 save arm).
     # The measured norms are
     # thinner than they look — whole-job p50 4.71m / p95 7.23m / max 8.03m are
     # taken over `success`/`failure` jobs only, so they CANNOT see a save that
@@ -3987,7 +3987,7 @@ jobs:
     # the whole step (docs/ci-timing.md); all 256 selected tests passed in 200s
     # and the kill still reddened a REQUIRED check with no failing test in the
     # artifact. SIZED FROM THAT (#10212): 15 → 20m, not the 3.6 GB save.
-    timeout-minutes: 60
+    timeout-minutes: 70
     env:
       TORTOISE_TEST_CARVE_OUT: "1"
     steps:
@@ -4875,7 +4875,7 @@ jobs:
         #
         # Nothing is lost by not saving here: the key is SHARED
         # (`pip-<os>-<hash uv.lock>`) and is written by ONLY `test-d14-hosted-api`
-        # (60m, headroom this job does not have) and `test-slow` (60m, at its cap).
+        # (70m, headroom this job does not have) and `test-slow` (60m, at its cap).
         # ⛔ NOT `test`: restore-only on this path since #11063, it saves
         # `.pytest_cache` and `~/.cache/uv`. This job only ever READ the key.
         uses: actions/cache/restore@v4
