@@ -772,6 +772,9 @@ _FORBIDDEN_GRAPH_ROOTS = (
     "tortoise.__main__",
     "tortoise.acl_graph_users",
     "tortoise.backup",
+    # #17427: the out-of-band capacity tripwire reads FalkorDB INFO memory via
+    # redis (a bounded client) — a monitor module, never a serve counter.
+    "tortoise.capacity_watch",
     "tortoise.cypher_guard",
     "tortoise.embedded_lifecycle",
     "tortoise.ep",
