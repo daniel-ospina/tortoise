@@ -29,14 +29,13 @@ from tortoise.talking_points import (
     TalkingPointScopeError,
     poll_talking_points,
     read_talking_points,
+    resolve_graph_scope,
 )
 from tortoise.talking_points_seed import (
     SEED_FIXTURE_COUNT_RANGE,
     load_seed_fixture,
     seed_talking_points,
 )
-
-REPO = Path(__file__).resolve().parent.parent
 
 
 def _sdk(tmp_path: Path, name: str, *, namespace: str | None = None) -> TortoiseSDK:
@@ -361,17 +360,29 @@ def test_selfhost_rest_talking_points_route_uses_contract(tmp_path, monkeypatch)
     from tortoise import selfhost_api
 
     sdk = _sdk(tmp_path, "rest")
+    close_calls: list[int] = []
+    real_close = sdk.close
+
+    def _counting_close() -> None:
+        close_calls.append(1)
+        real_close()
+
+    monkeypatch.setattr(sdk, "close", _counting_close)
     try:
         seed_talking_points(sdk)
         monkeypatch.setattr(selfhost_api, "_sdk", lambda: sdk)
         body = asyncio.run(selfhost_api.list_talking_points(tag="category-architecture"))
+        assert close_calls
         assert body["schema_version"] == TALKING_POINTS_SCHEMA_VERSION
         assert body["count"] == 3
         with pytest.raises(HTTPException) as exc:
             asyncio.run(selfhost_api.list_talking_points(since="not-iso"))
         assert exc.value.status_code == 400
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(selfhost_api.list_talking_points(status="bogus"))
+        assert exc.value.status_code == 400
     finally:
-        sdk.close()
+        real_close()
 
 
 def test_hosted_rest_talking_points_route_uses_contract(tmp_path, monkeypatch):
@@ -380,20 +391,41 @@ def test_hosted_rest_talking_points_route_uses_contract(tmp_path, monkeypatch):
     import tortoise.hosted_api as hosted_api
 
     sdk = _sdk(tmp_path, "hosted-rest")
+    close_calls: list[int] = []
+    real_close = sdk.close
+
+    def _counting_close() -> None:
+        close_calls.append(1)
+        real_close()
+
+    monkeypatch.setattr(sdk, "close", _counting_close)
     try:
         seed_talking_points(sdk)
+        offload_kwargs: dict = {}
 
         async def _fake_offload(org, **kwargs):
+            offload_kwargs.update(kwargs)
             return sdk
 
         monkeypatch.setattr(hosted_api, "_data_sdk_offloaded", _fake_offload)
         body = asyncio.run(
             hosted_api.list_talking_points(org={}, tag="category-architecture"),
         )
+        assert offload_kwargs.get("attach_projection") is True
+        assert close_calls
         assert body["schema_version"] == TALKING_POINTS_SCHEMA_VERSION
         assert body["count"] == 3
+        active = asyncio.run(
+            hosted_api.list_talking_points(
+                org={}, status="active", tag="category-architecture",
+            ),
+        )
+        assert active["count"] == 3
         with pytest.raises(HTTPException) as exc:
             asyncio.run(hosted_api.list_talking_points(org={}, since="not-iso"))
+        assert exc.value.status_code == 400
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(hosted_api.list_talking_points(org={}, status="bogus"))
         assert exc.value.status_code == 400
         with pytest.raises(HTTPException) as exc:
             asyncio.run(hosted_api.list_talking_points(
@@ -402,8 +434,17 @@ def test_hosted_rest_talking_points_route_uses_contract(tmp_path, monkeypatch):
                 tag="category-architecture",
             ))
         assert exc.value.status_code == 403
+
+        async def _open_fails(org, **kwargs):
+            raise hosted_api._ProjectionOpenError("store will not open")
+
+        monkeypatch.setattr(hosted_api, "_data_sdk_offloaded", _open_fails)
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(hosted_api.list_talking_points(org={}))
+        assert exc.value.status_code == 503
+        assert exc.value.detail["error_code"] == "graph_unavailable"
     finally:
-        sdk.close()
+        real_close()
 
 
 # ── OutcomeSink contract ────────────────────────────────────────────────────
@@ -417,8 +458,10 @@ def test_outcome_sink_valid_ingestion_idempotency_and_graph_reading(tmp_path):
 
     sdk = _sdk(tmp_path, "sink")
     try:
+        scope = resolve_graph_scope(sdk)
+        assert scope
         sink = OutcomeSink(
-            graph_id="graph-1", sdk=sdk, store_path=tmp_path / "sink.sqlite",
+            graph_id=scope, sdk=sdk, store_path=tmp_path / "sink.sqlite",
         )
         first = sink.ingest(payload)
         assert first["accepted"] is True and first["duplicate"] is False
@@ -440,9 +483,17 @@ def test_outcome_sink_valid_ingestion_idempotency_and_graph_reading(tmp_path):
         assert len(_event_rows(sdk)) == 2
 
         # A fresh sink against the same SDK still dedupes from the graph event.
-        fresh = OutcomeSink(graph_id="graph-1", sdk=sdk)
+        fresh = OutcomeSink(graph_id=scope, sdk=sdk)
         assert fresh.ingest(payload)["duplicate"] is True
         assert len(_event_rows(sdk)) == 2
+
+        # SDK-named scope is honoured, and a foreign graph_id fails closed.
+        auto = OutcomeSink(sdk=sdk)
+        auto_result = auto.ingest(payload)
+        assert auto_result["duplicate"] is True
+        assert auto_result["graph_id"] == scope
+        with pytest.raises(OutcomeSinkScopeError):
+            OutcomeSink(graph_id="other-graph", sdk=sdk).ingest(payload)
     finally:
         sdk.close()
 

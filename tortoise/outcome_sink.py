@@ -31,6 +31,7 @@ from .talking_points import (
     KnowledgeProvider,
     TortoiseKnowledgeProvider,
     parse_strict_iso8601,
+    resolve_graph_scope,
 )
 
 __all__ = [
@@ -340,11 +341,7 @@ def validate_outcome_sink_payload(payload: object) -> dict[str, Any]:
 def _scope_id_from_sdk(sdk: object) -> str | None:
     if sdk is None:
         return None
-    for attr in ("_graph_name", "_namespace", "graph_name", "graph_id", "namespace"):
-        value = getattr(sdk, attr, None)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    return None
+    return resolve_graph_scope(sdk)
 
 
 def outcome_sink_key(
