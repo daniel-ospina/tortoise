@@ -178,6 +178,44 @@ test('the onboarding map keeps its organization through a sign-in round trip', (
   assert.equal(resolveInitialMapRoute('', storage), null)
 })
 
+test('work timeline view and owner group_by query params parse, validate, build, and round-trip cleanly', () => {
+  assert.deepEqual(parseMapHash('#/map/work?view=timeline&group_by=owner'), {
+    kind: 'work',
+    id: null,
+    ...EMPTY_QUERY,
+    view: 'timeline',
+    groupBy: 'owner',
+  })
+  assert.deepEqual(parseMapHash('#/map/work/epic-1?view=CASCADE&group_by=FEATURE'), {
+    kind: 'work',
+    id: 'epic-1',
+    ...EMPTY_QUERY,
+    view: 'cascade',
+    groupBy: 'feature',
+  })
+  // Unknown values are ignored safely, invalid percent encodings return null
+  assert.deepEqual(parseMapHash('#/map/work?view=kanban&group_by=sprint'), {
+    kind: 'work',
+    id: null,
+    ...EMPTY_QUERY,
+  })
+  assert.equal(parseMapHash('#/map/work?view=%ZZ'), null)
+  assert.equal(parseMapHash('#/map/work?group_by=%ZZ'), null)
+
+  // Defaults omitted so #/map/work remains byte-identical; non-work kinds omit view/group_by
+  assert.equal(buildMapHash({ kind: 'work', view: 'cascade', groupBy: 'goal' }), '#/map/work')
+  assert.equal(buildMapHash({ kind: 'work', view: 'timeline' }), '#/map/work?view=timeline')
+  assert.equal(
+    buildMapHash({ kind: 'work', id: 'epic-7', view: 'timeline', groupBy: 'owner', owner: 'team_a' }),
+    '#/map/work/epic-7?owner=team_a&view=timeline&group_by=owner',
+  )
+  assert.equal(buildMapHash({ kind: 'goals', view: 'timeline', groupBy: 'owner' }), '#/map/goals')
+
+  const storage = makeMemoryStorage()
+  savePendingMapHash('#/map/work?view=timeline&group_by=owner', storage)
+  assert.equal(consumePendingMapHash(storage), '#/map/work?view=timeline&group_by=owner')
+})
+
 test('savePendingMapHash clears a stale pending entry when the current hash is not a map route', () => {
   const storage = makeMemoryStorage()
   assert.equal(savePendingMapHash('#/map/goal/g1', storage), true)

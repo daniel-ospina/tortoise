@@ -77052,7 +77052,9 @@ class TortoiseSDK:
                     "Point", tid, "delete", cache_tier=RECORD_ONLY_TIER)
                 for tid in (turn_ids or ())}
 
-    def _refuse_ambiguous_rename(self, id_val: str, new_name: str) -> bool:
+    def _refuse_ambiguous_rename(
+        self, id_val: str, new_name: str, *, target_label: str | None = None
+    ) -> bool:
         """Refuse a rename onto a name a DIFFERENT live entity already holds.
 
         #3590 R2 + D3: the name is a mutable natural key, and a natural key that
@@ -77108,43 +77110,127 @@ class TortoiseSDK:
         # that previously touched an index only, and that a `:Point` update
         # (the common `update_entity(name=…)` case) pays for a set that is
         # provably empty. Two index-servable probes answer the same question.
-        for label in ("Object", "Subject"):
-            rows = g.query(
-                f"MATCH (n:{label} {{id: $id}}) RETURN n.name",
+        if target_label is None:
+            for label in ("Object", "Subject"):
+                rows = g.query(
+                    f"MATCH (n:{label} {{id: $id}}) RETURN n.name",
+                    params={"id": id_val}).result_set
+                if not rows:
+                    continue
+                # #3590 review (finding 2): the target's OWN name comes back on the
+                # probe that already proved it carries this label, so the no-op arm
+                # costs no extra read. `isinstance` because a stored name may be a
+                # non-string (the writers accept one), and a non-string is never
+                # "already this name".
+                stored = rows[0][0] if rows[0] else None
+                if isinstance(stored, str) and stored == new_name:
+                    continue
+                renamed = True
+                # #12047 review N3: count over the FOLDED key as well. Once the
+                # rename maintains `canonical_name` (below), two entities whose
+                # folded names collide are as create-poisoned as two whose raw names
+                # do — and `resolve_or_mint` will refuse every create of either
+                # spelling. Same evidence the create and the pre-flight probe use.
+                holders, _props = _live_holders_same_entity(g, label, new_name)
+                # ⛔ Count HOLDERS (live rows), not truthy ids (#9876 review F1).
+                # That list is deliberately row-per-holder and yields ``None`` for
+                # an id-less LIVE row — the legacy / raw shape the create ADOPTS —
+                # so that a refusal site cannot filter it away. An `if h` filter
+                # dropped exactly that holder, so the rename LANDED and left two
+                # live carriers of one name: `resolve_fold_name` then reports
+                # `ambiguous-entity-name`, which is NON-exempt, so `rebuild_all`
+                # stops over the name this door made ambiguous — with no by-name
+                # repair path. The two sibling refusal sites count live ROWS for the
+                # same reason (`entity_identity.resolve_or_mint` compares
+                # `len(holders)`, `_entity_name_holders` counts `_live`).
+                others = [h for h in holders
+                          if h is None or str(h) != str(id_val)]
+                if others:
+                    raise NameAlreadyHeld(label, new_name, others, id_val)
+            return renamed
+        _target_probes = tuple(
+            key for probe_label, key in _entity_identity_probes()
+            if probe_label == f":{target_label}"
+        ) or ("id",)
+        _matched_rows = []
+        for _prop in _target_probes:
+            _rows = g.query(
+                f"MATCH (n:{target_label} {{{_prop}: $id}}) RETURN labels(n), n.name",
                 params={"id": id_val}).result_set
-            if not rows:
+            if _rows:
+                _matched_rows = _rows
+                break
+        if not _matched_rows:
+            return False
+        for label in ("Object", "Subject"):
+            _label_rows = [r for r in _matched_rows if label in (r[0] or ())]
+            if not _label_rows:
                 continue
-            # #3590 review (finding 2): the target's OWN name comes back on the
-            # probe that already proved it carries this label, so the no-op arm
-            # costs no extra read. `isinstance` because a stored name may be a
-            # non-string (the writers accept one), and a non-string is never
-            # "already this name".
-            stored = rows[0][0] if rows[0] else None
-            if isinstance(stored, str) and stored == new_name:
+            if all(isinstance(r[1], str) and r[1] == new_name for r in _label_rows):
                 continue
             renamed = True
-            # #12047 review N3: count over the FOLDED key as well. Once the
-            # rename maintains `canonical_name` (below), two entities whose
-            # folded names collide are as create-poisoned as two whose raw names
-            # do — and `resolve_or_mint` will refuse every create of either
-            # spelling. Same evidence the create and the pre-flight probe use.
             holders, _props = _live_holders_same_entity(g, label, new_name)
-            # ⛔ Count HOLDERS (live rows), not truthy ids (#9876 review F1).
-            # That list is deliberately row-per-holder and yields ``None`` for
-            # an id-less LIVE row — the legacy / raw shape the create ADOPTS —
-            # so that a refusal site cannot filter it away. An `if h` filter
-            # dropped exactly that holder, so the rename LANDED and left two
-            # live carriers of one name: `resolve_fold_name` then reports
-            # `ambiguous-entity-name`, which is NON-exempt, so `rebuild_all`
-            # stops over the name this door made ambiguous — with no by-name
-            # repair path. The two sibling refusal sites count live ROWS for the
-            # same reason (`entity_identity.resolve_or_mint` compares
-            # `len(holders)`, `_entity_name_holders` counts `_live`).
             others = [h for h in holders
                       if h is None or str(h) != str(id_val)]
             if others:
                 raise NameAlreadyHeld(label, new_name, others, id_val)
         return renamed
+
+    @staticmethod
+    def _hybrid_expected_journal_id(
+        label: str,
+        node_id: object,
+        node_event_id: object = None,
+        node_url: object = None,
+    ) -> str | None:
+        """Exact durable journal key that `_update_entity` writes for *label*."""
+        if isinstance(node_id, str) and node_id:
+            return node_id
+        if label == "Event" and isinstance(node_event_id, str) and node_event_id:
+            return node_event_id
+        if label == "Source" and isinstance(node_url, str) and node_url:
+            return node_url
+        return None
+
+    def _hybrid_has_durable_store(self) -> bool:
+        """Whether this SDK instance has an active durable record store."""
+        return (
+            self._pg_record_scope() is not None
+            or bool(getattr(self, "_event_log_path", None))
+        )
+
+    def _hybrid_durable_pairs(
+        self,
+        canon_labels,
+        node_id: object,
+        node_event_id: object = None,
+        node_url: object = None,
+    ) -> tuple[tuple[str, str], ...] | None:
+        """Exact ``(label, journal_id)`` durable pairs for a multi-label hybrid.
+
+        Returns ``None`` when the node is single-label or no durable store is
+        active; returns ``()`` when a durable store is active and zero expected
+        ``(label, journal_id)`` pairs exist so callers fail closed.
+        """
+        if len(canon_labels) <= 1 or not self._hybrid_has_durable_store():
+            return None
+        _expected = [
+            (lbl, jid)
+            for lbl in canon_labels
+            if (
+                jid := self._hybrid_expected_journal_id(
+                    lbl, node_id, node_event_id, node_url
+                )
+            )
+            is not None
+        ]
+        if not _expected:
+            return ()
+        _rec = self._lookup_nodes_by_label_in_record(
+            list(dict.fromkeys(jid for _, jid in _expected)),
+            labels=tuple(dict.fromkeys(lbl for lbl, _ in _expected)),
+        )
+        return tuple((lbl, jid) for lbl, jid in _expected if (lbl, jid) in _rec)
 
     def _declared_kinds_for_layer(self, layer: str) -> set[str]:
         """Every kind the installed packs (and core) declare on ``layer``'s axis.
@@ -77799,12 +77885,44 @@ class TortoiseSDK:
     @_declares_apply_first_write_lane("_update_entity")
     @_cache_fold_denial_scoped
     def _update_entity(self, id_val: str, *, _reserved_supplied: tuple = (),
+                       _target_label: str | None = None,
                        **props) -> dict:
         if not isinstance(id_val, str):
             # #16297 review 6: a non-`str` id must reach a named refusal, never
             # a silent `{}` no-op (or an `unhashable` TypeError from the lock).
             raise ValueError(
                 f"update_knowledge: id must be a str, got {type(id_val).__name__}")
+        _VALID_TARGET_LABELS = ("Point", "Object", "Subject", "Event", "Source")
+        if _target_label is not None and _target_label not in _VALID_TARGET_LABELS:
+            raise ValueError(
+                f"update_knowledge: _target_label must be one of "
+                f"{_VALID_TARGET_LABELS} or None, got {_target_label!r}")
+        _allowed_labels = (
+            (_target_label,) if _target_label is not None else _VALID_TARGET_LABELS
+        )
+        _active_probes = (
+            tuple(p for p in _entity_identity_probes() if p[0] == f":{_target_label}")
+            if _target_label is not None
+            else _entity_identity_probes()
+        )
+        _guard_labels = _allowed_labels
+        if _target_label is not None:
+            _matched_lbls = {_target_label}
+            _probe_g = self._get_proj().g
+            for _p_lbl, _p_key in _active_probes:
+                _p_rows = _probe_g.query(
+                    f"MATCH (n{_p_lbl} {{{_p_key}:$id}}) RETURN labels(n)",
+                    params={"id": id_val},
+                ).result_set
+                if _p_rows:
+                    for (_rlbls,) in _p_rows:
+                        for _rl in (_rlbls or ()):
+                            if _rl in _VALID_TARGET_LABELS:
+                                _matched_lbls.add(_rl)
+                    break
+            _guard_labels = tuple(
+                _lbl for _lbl in _VALID_TARGET_LABELS if _lbl in _matched_lbls
+            )
         # #2296 review: `_reserved_supplied` is the set of reserved names the
         # CALLER supplied, captured by `update_entity` before it strips them for
         # the relay — it cannot be captured here, because a `self` key raises at
@@ -77841,9 +77959,9 @@ class TortoiseSDK:
         def _ue_record_rows(graph_rows_empty):
             return self._truth_store_value_rows(
                 id_val,
-                labels=("Point", "Object", "Subject", "Event", "Source"),
+                labels=_allowed_labels,
                 graph_rows_empty=graph_rows_empty)
-        if "label" in props:
+        if "Point" in _guard_labels and "label" in props:
             from .relation_guards import _fold
             if _fold(props["label"]) == "tests":
                 from .navigation import is_operator_node
@@ -77857,7 +77975,7 @@ class TortoiseSDK:
                     raise ValueError("tests is a structural link. Use link_entities('tests', work_id, statement_id).")
         _refuse_reading_value_update(
             self._get_proj().g, props, node_id=id_val,
-            door="update_knowledge", keys=_entity_identity_probes(),
+            door="update_knowledge", keys=_active_probes,
             record_rows=_ue_record_rows)
         props = _sanitize_props(props, reject_id=True,
                                 reject_belief_props=True,
@@ -77865,17 +77983,17 @@ class TortoiseSDK:
                                 money_views=_money_views_for_update(
                                     self._get_proj().g, props,
                                     node_id=id_val,
-                                    keys=_entity_identity_probes(),
+                                    keys=_active_probes,
                                     record_rows=_ue_record_rows),
                                 quantity_views=_quantity_views_for_update(
                                     self._get_proj().g, props,
                                     node_id=id_val,
-                                    keys=_entity_identity_probes(),
+                                    keys=_active_probes,
                                     record_rows=_ue_record_rows),
                                 value_shapes=_stored_value_shapes(
                                     self._get_proj().g, props,
                                     node_id=id_val,
-                                    keys=_entity_identity_probes(),
+                                    keys=_active_probes,
                                     record_rows=_ue_record_rows),
                                 # #13035: the stored half of the goal-ending
                                 # pair — read ONLY if this write names one
@@ -77898,7 +78016,8 @@ class TortoiseSDK:
                                 # wording, which claimed `id` was the whole key
                                 # space THIS DOOR uses).
                                 goal_ending=lambda: _stored_goal_ending_view(
-                                    self._get_proj(), id_val))
+                                    self._get_proj(), id_val,
+                                    label=_target_label))
         # ── #15708: `aliases` is ONE value across two stores ──
         # The array is normalised through the SHARED policy's MECHANICAL bounds
         # (per-item shape/length, the cap, the no-self-alias rule) and
@@ -77950,7 +78069,7 @@ class TortoiseSDK:
             # ``#3311`` Point-label precedence the ``status`` arm below applies:
             # the more generous bound preserves wording, and over-refusing it is
             # the loss this dispatch exists to stop.
-            if self._label_reachable_by(self._get_proj().g, "Point", id_val):
+            if "Point" in _guard_labels and self._label_reachable_by(self._get_proj().g, "Point", id_val):
                 props["aliases"] = _normalize_point_aliases(props["aliases"])
             else:
                 props["aliases"] = _normalize_aliases(
@@ -78026,7 +78145,7 @@ class TortoiseSDK:
             _event_managed = sorted(
                 k for k in props
                 if k in _SERVER_MANAGED_PROPS_BY_LABEL["Event"])
-            if _event_managed and self._label_reachable_by(
+            if "Event" in _guard_labels and _event_managed and self._label_reachable_by(
                     self._get_proj().g, "Event", id_val):
                 raise ValueError(
                     f"{_event_managed!r} is not a caller-settable property on "
@@ -78035,9 +78154,12 @@ class TortoiseSDK:
                     f"#10000). The key is READ back from a legacy node that "
                     f"still carries it, and refused on every write door."
                 )
-            _is_source = self._source_reachable_by(self._get_proj().g, id_val)
+            _is_source = (
+                "Source" in _guard_labels
+                and self._source_reachable_by(self._get_proj().g, id_val)
+            )
             _truth_source_props = None
-            _consult_source_truth = (
+            _consult_source_truth = "Source" in _guard_labels and (
                 self._has_unprojected_jsonl_writes()
                 or _has_pending_cache_fold_denial()
                 or self._pg_record_scope() is not None)
@@ -78218,7 +78340,7 @@ class TortoiseSDK:
         # its `<> 'transcript'` carve-out left a transcript document `:Source`
         # as an open third door.
         _retired_hit = proj._DOC_RETIRED_KEYS.intersection(props)
-        if _retired_hit:
+        if _retired_hit and "Source" in _guard_labels:
             # Same predicate discipline as the managed-props guard above, and for
             # the same measured reason: the write reaches a url-only `:Source`
             # stub, so the guard must too — otherwise the D10 retired fields land
@@ -78254,7 +78376,7 @@ class TortoiseSDK:
         # semantics, pinned by test_operator_route_point_with_eventid_prop_not
         # _resolvable); the reject fires ONLY when the update targets an Event
         # node (matched by id or eventId).
-        if "eventId" in props:
+        if "eventId" in props and "Event" in _guard_labels:
             ev_hits = proj.g.query(
                 "MATCH (e:Event) WHERE e.eventId = $id OR e.id = $id "
                 "RETURN count(e)",
@@ -78291,7 +78413,7 @@ class TortoiseSDK:
             and _kind_invisible_char(props.get(_spelling)) is not None
             for _spelling, _kind_prop in _kind_spellings.items()
             if _kind_prop == "pointKind" and _spelling in props)
-        if _padded_point_kind:
+        if _padded_point_kind and "Point" in _guard_labels:
             # ⛔ LABEL-AGNOSTIC, and before the per-label loop (review cycle 6,
             # P2). Probing inside the `Point` arm left a hole: a node carrying
             # BOTH `:Point` and another canonical label, addressed by the OTHER
@@ -78302,13 +78424,215 @@ class TortoiseSDK:
             # Point by covers both arms, and it runs ONLY when the props
             # actually carry an invisible kind, so no ordinary update pays for
             # it.
-            _pt_hits = proj.g.query(
-                "MATCH (n:Point) WHERE n.id = $id OR n.eventId = $id "
-                "OR n.url = $id RETURN count(n)",
-                params={"id": id_val}).result_set
-            if _pt_hits and _pt_hits[0][0]:
+            if _target_label is not None:
                 self._refuse_invisible_point_kinds(
                     props, door="update_entity")
+            else:
+                _pt_hits = proj.g.query(
+                    "MATCH (n:Point) WHERE n.id = $id OR n.eventId = $id "
+                    "OR n.url = $id RETURN count(n)",
+                    params={"id": id_val}).result_set
+                if _pt_hits and _pt_hits[0][0]:
+                    self._refuse_invisible_point_kinds(
+                        props, door="update_entity")
+        # #2350 / #17153: refuse inconsistent validity precision or inverted
+        # validity windows on any Point update BEFORE the first write
+        # (mirroring _update_point), consulting the truth store whenever
+        # unprojected journal writes or Postgres record state are active.
+        _vp_keys = ("validFrom", "validTo", "validFromPrecision", "validToPrecision")
+        _has_vp_keys = any(k in props for k in _vp_keys)
+        _canon_hybrid_order = ("Point", "Object", "Subject", "Event", "Source")
+        _need_hybrid_replay_guard = (
+            _target_label is not None
+            and (
+                self._pg_record_scope() is not None
+                or bool(getattr(self, "_event_log_path", None))
+            )
+        )
+        if (_has_vp_keys and (_target_label is None or "Point" in _guard_labels)) or _need_hybrid_replay_guard:
+            from tortoise.commit_schema import validate_validity_window as _val_win
+            from tortoise.validity import (
+                FROM_PRECISION_PROP,
+                TO_PRECISION_PROP,
+                validate_validity_precision,
+            )
+            _check_win = "validFrom" in props or "validTo" in props
+
+            def _grade_pt_validity(_svf, _svt, _sfp, _stp):
+                _eff_vf = props.get("validFrom", _svf)
+                _eff_vt = props.get("validTo", _svt)
+                if _check_win:
+                    _val_win(_eff_vf, _eff_vt)
+                validate_validity_precision(
+                    _eff_vf,
+                    _eff_vt,
+                    props.get(FROM_PRECISION_PROP, _sfp),
+                    props.get(TO_PRECISION_PROP, _stp),
+                )
+
+            def _node_truth_dicts(_node_lbls, _node_pid, _node_evid=None, _node_url=None):
+                _nlabels = tuple(
+                    _lbl for _lbl in _canon_hybrid_order if _lbl in (_node_lbls or ())
+                )
+                if not _nlabels:
+                    return []
+                _dicts: list[dict] = []
+                _seen_lbl_key: set[tuple[str, str]] = set()
+                for _lbl in _nlabels:
+                    _jid = self._hybrid_expected_journal_id(
+                        _lbl, _node_pid, _node_evid, _node_url
+                    )
+                    if _jid is None and _lbl in ("Event", "Source") and isinstance(id_val, str) and id_val:
+                        _jid = id_val
+                    if _jid is None or (_lbl, _jid) in _seen_lbl_key:
+                        continue
+                    _seen_lbl_key.add((_lbl, _jid))
+                    _trow = self._truth_store_value_rows(
+                        _jid, labels=(_lbl,), graph_rows_empty=False
+                    ).get(f":{_lbl}")
+                    if isinstance(_trow, dict):
+                        _dicts.append(_trow)
+                return _dicts
+
+            def _check_hybrid_replayable(
+                _node_lbls,
+                _node_pid,
+                _node_evid=None,
+                _node_url=None,
+                *,
+                match_prop: str = "id",
+            ):
+                if not _need_hybrid_replay_guard:
+                    return
+                _nlabels = tuple(
+                    _lbl for _lbl in _canon_hybrid_order if _lbl in (_node_lbls or ())
+                )
+                if len(_nlabels) <= 1:
+                    return
+                _durable_pairs = self._hybrid_durable_pairs(
+                    _nlabels, _node_pid, _node_evid, _node_url
+                )
+                if _durable_pairs is None:
+                    return
+                if _target_label == "Source" and match_prop == "url":
+                    _actual_jid = (
+                        _node_pid
+                        if isinstance(_node_pid, str) and _node_pid
+                        else id_val
+                    )
+                elif _target_label == "Event" and match_prop != "id":
+                    _actual_jid = (
+                        _node_pid
+                        if isinstance(_node_pid, str) and _node_pid
+                        else (
+                            _node_evid
+                            if isinstance(_node_evid, str) and _node_evid
+                            else id_val
+                        )
+                    )
+                else:
+                    _actual_jid = id_val
+                if (_target_label, _actual_jid) not in _durable_pairs:
+                    raise ValueError(
+                        f"update_entity refused: hybrid node {_actual_jid!r} has no "
+                        f"durable ({_target_label}, {_actual_jid!r}) record and cannot "
+                        f"replay under {_target_label}"
+                    )
+
+            if _target_label is None:
+                _vw_rows = proj.g.query(
+                    "MATCH (n:Point {id:$id}) RETURN 1 AS rank, n.id AS pid, "
+                    "n.eventId AS pevid, n.url AS purl, labels(n) AS lbls, "
+                    "n.validFrom AS vf, n.validTo AS vt, "
+                    "n.validFromPrecision AS vfp, n.validToPrecision AS vtp "
+                    "UNION "
+                    "MATCH (n:Event {eventId:$id}) WHERE n:Point RETURN 2 AS rank, n.id AS pid, "
+                    "n.eventId AS pevid, n.url AS purl, labels(n) AS lbls, "
+                    "n.validFrom AS vf, n.validTo AS vt, "
+                    "n.validFromPrecision AS vfp, n.validToPrecision AS vtp "
+                    "UNION "
+                    "MATCH (n:Source {id:$id}) RETURN 3 AS rank, null AS pid, "
+                    "null AS pevid, null AS purl, null AS lbls, "
+                    "null AS vf, null AS vt, null AS vfp, null AS vtp "
+                    "UNION "
+                    "MATCH (n:Point:Source) WHERE n.url = $id RETURN 4 AS rank, n.id AS pid, "
+                    "n.eventId AS pevid, n.url AS purl, labels(n) AS lbls, "
+                    "n.validFrom AS vf, n.validTo AS vt, "
+                    "n.validFromPrecision AS vfp, n.validToPrecision AS vtp",
+                    params={"id": id_val},
+                ).result_set
+                _has_src_id = any(r[0] == 3 for r in _vw_rows)
+                _has_rank1 = any(r[0] == 1 for r in _vw_rows)
+                for _rank, _rpid, _pevid, _purl, _rlbls, _svf, _svt, _sfp, _stp in _vw_rows:
+                    if _rank == 3 or (_rank == 4 and _has_src_id):
+                        continue
+                    _tdicts = _node_truth_dicts(_rlbls, _rpid, _pevid, _purl)
+                    if _tdicts:
+                        for _tpt in _tdicts:
+                            _grade_pt_validity(
+                                _tpt.get("validFrom"),
+                                _tpt.get("validTo"),
+                                _tpt.get(FROM_PRECISION_PROP),
+                                _tpt.get(TO_PRECISION_PROP),
+                            )
+                    else:
+                        _grade_pt_validity(_svf, _svt, _sfp, _stp)
+                if not _has_rank1 and isinstance(id_val, str) and id_val:
+                    _tpt = self._truth_store_value_rows(
+                        id_val, labels=("Point",), graph_rows_empty=True
+                    ).get(":Point")
+                    if isinstance(_tpt, dict):
+                        _grade_pt_validity(
+                            _tpt.get("validFrom"),
+                            _tpt.get("validTo"),
+                            _tpt.get(FROM_PRECISION_PROP),
+                            _tpt.get(TO_PRECISION_PROP),
+                        )
+            else:
+                _matched_probe = False
+                for _vp_lbl, _vp_key in _active_probes:
+                    _vp_rows = proj.g.query(
+                        f"MATCH (n{_vp_lbl} {{{_vp_key}:$id}}) "
+                        "RETURN n.id, n.eventId, n.url, labels(n), n.validFrom, n.validTo, "
+                        "n.validFromPrecision, n.validToPrecision",
+                        params={"id": id_val},
+                    ).result_set
+                    if _vp_rows:
+                        _matched_probe = True
+                        for _vpid, _vevid, _vurl, _vlbls, _svf, _svt, _sfp, _stp in _vp_rows:
+                            _check_hybrid_replayable(
+                                _vlbls, _vpid, _vevid, _vurl, match_prop=_vp_key
+                            )
+                            if "Point" in (_vlbls or ()) and _has_vp_keys:
+                                _tdicts = _node_truth_dicts(_vlbls, _vpid, _vevid, _vurl)
+                                if _tdicts:
+                                    for _tpt in _tdicts:
+                                        _grade_pt_validity(
+                                            _tpt.get("validFrom"),
+                                            _tpt.get("validTo"),
+                                            _tpt.get(FROM_PRECISION_PROP),
+                                            _tpt.get(TO_PRECISION_PROP),
+                                        )
+                                else:
+                                    _grade_pt_validity(_svf, _svt, _sfp, _stp)
+                        break
+                if (
+                    _has_vp_keys
+                    and not _matched_probe
+                    and _target_label == "Point"
+                    and isinstance(id_val, str)
+                    and id_val
+                ):
+                    _tpt = self._truth_store_value_rows(
+                        id_val, labels=("Point",), graph_rows_empty=True
+                    ).get(":Point")
+                    if isinstance(_tpt, dict):
+                        _grade_pt_validity(
+                            _tpt.get("validFrom"),
+                            _tpt.get("validTo"),
+                            _tpt.get(FROM_PRECISION_PROP),
+                            _tpt.get(TO_PRECISION_PROP),
+                        )
         # NOTE (issue #327): like _get_entity, entity mutation covers only the
         # canonical labels (Point/Subject/Object/Document/Source/Event).
         # Session/APIKey/Org/Tag nodes are intentionally NOT updated — legacy
@@ -78373,6 +78697,11 @@ class TortoiseSDK:
         for _qk, _qv in lifecycle_props_by_rendering(
                 props, QUANTITY_VALUE_FIELDS).items():
             journaled_updates[_qk] = _qv
+        for _vk, _vv in lifecycle_props_by_rendering(
+                props,
+                ("validFrom", "validTo", "validFromPrecision", "validToPrecision"),
+        ).items():
+            journaled_updates[_vk] = _vv
         # #3860 one-table rule: consume the SAME label→id-property table the
         # replay fold and `_delete_entity` use, so the MUTATION/DELETE producer
         # and the fold cannot drift. (Byte-equivalent to the tuple this
@@ -78422,6 +78751,8 @@ class TortoiseSDK:
         # does not. See `_refuse_bare_lifecycle_carrier` for the mechanism.
         if _lifecycle_carrier_keys(props):
             for _carrier_label in _LIFECYCLE_CARRIER_LABELS:
+                if _carrier_label not in _allowed_labels:
+                    continue
                 _carrier_rows = proj.g.query(
                     f"MATCH (n:{_carrier_label} {{id:$id}}) RETURN n.status",
                     params={"id": id_val}).result_set
@@ -78476,7 +78807,7 @@ class TortoiseSDK:
         # is the sibling `#2104` guard's own text (`e.eventId = $id OR e.id = $id`
         # a few blocks above) — one form for one question, so the two cannot
         # disagree about which nodes are Events.
-        if declares_event_state_key(props):
+        if "Event" in _guard_labels and declares_event_state_key(props):
             # #15147: the STORED half of the table. The decision table is decided
             # by `(endedAt, word)` and a write may supply only one of them, so the
             # door reads the node's current values and lets the caller's keys
@@ -78578,7 +78909,7 @@ class TortoiseSDK:
             props, _GUARDED_LIFECYCLE_PROPS)
         _lifecycle_fields = sorted(_lifecycle_rendered)
         _lifecycle_ids: list = []
-        if _lifecycle_fields:
+        if _lifecycle_fields and "Point" in _guard_labels:
             # ── #9649 review F1: resolve the ADDRESS before the verdict ─────────
             # This door binds a Point by `id`, by `eventId` AND by `url` — the
             # three keys the padded-kind probe above documents and the per-label
@@ -78911,9 +79242,10 @@ class TortoiseSDK:
         # differently — both calls ask the same read-only question of the same
         # graph, and the second is the one inside the critical section.
         if isinstance(props.get("name"), str) and props["name"].strip():
-            self._refuse_ambiguous_rename(id_val, props["name"])
+            self._refuse_ambiguous_rename(
+                id_val, props["name"], target_label=_target_label)
 
-        if "status" in _lifecycle_rendered:
+        if "status" in _lifecycle_rendered and "Point" in _guard_labels:
             # ⛔ Review F3-1: this arm is keyed on the ADDRESS the guard resolved,
             # not on `{id: $id}`. With `eventId`/`url` addressing, a `{id:$id}`
             # read found no Point, so BOTH the vocabulary check and the declared
@@ -79496,6 +79828,8 @@ class TortoiseSDK:
                 ("Subject", _SUBJECT_TERMINAL_STATUSES, "§4.2"),
                 ("Object", _OBJECT_TERMINAL_STATUSES, "§4.3"),
             ):
+                if _np_label not in _allowed_labels:
+                    continue
                 _np_carrier_props = _lifecycle_carrier_graph_props(_np_label)
                 _np_carrier_select = "".join(
                     f", collect(DISTINCT n.{_prop}) AS carrier{_i}"
@@ -79848,7 +80182,7 @@ class TortoiseSDK:
         # Point vocabulary and dropped the key from `props` (the Point-
         # precedence rule #3311 established).
         _subject_status_rendered = lifecycle_props_by_rendering(props, {"status"})
-        if _subject_status_rendered:
+        if _subject_status_rendered and "Subject" in _guard_labels:
             _subj_hits = proj.g.query(
                 "MATCH (n:Subject {id:$id}) RETURN count(n)",
                 params={"id": id_val},
@@ -79954,7 +80288,8 @@ class TortoiseSDK:
                 _rename_lock_stack.enter_context(
                     entity_create_lock(*_lock_key))
             if _rename_locks:
-                _renamed = self._refuse_ambiguous_rename(id_val, props["name"])
+                _renamed = self._refuse_ambiguous_rename(
+                    id_val, props["name"], target_label=_target_label)
                 # #12047 review N3: `canonical_name` is the FOLDED key the
                 # deterministic resolution rung queries, so a rename that does
                 # not maintain it leaves the entity invisible under its new
@@ -80014,7 +80349,7 @@ class TortoiseSDK:
                     id_val, by_id=True, by_eventId=True, by_url=True
                 ):
                     _rlbl = _res_hit.get("label")
-                    if _rlbl in ("Point", "Object", "Subject", "Event", "Source") and _rlbl not in _seen_lbls:
+                    if _rlbl in _allowed_labels and _rlbl not in _seen_lbls:
                         _seen_lbls.add(_rlbl)
                         _rprops = dict(_res_hit.get("properties") or {})
                         _rjid = (
@@ -80025,7 +80360,7 @@ class TortoiseSDK:
                         _resolved_targets.append((_rlbl, _rjid, _rprops))
                 for _tr_lbl, _tr_jid, _tr_props in (
                         self._lookup_entity_for_update_in_record(id_val)):
-                    if (_tr_lbl in ("Point", "Object", "Subject", "Event", "Source")
+                    if (_tr_lbl in _allowed_labels
                             and _tr_lbl not in _seen_lbls):
                         _seen_lbls.add(_tr_lbl)
                         _resolved_targets.append(
@@ -80279,6 +80614,8 @@ class TortoiseSDK:
                 return {}
             _matched_labels: set[str] = set()
             for label, _prop in _CANONICAL_ENTITY_ID_PROPS:
+                if label not in _allowed_labels:
+                    continue
                 # ── #13626: the coverage-gated labels' graph vector is retired ──
                 # `embedding` is a caller-settable property on every one of these labels
                 # (`_sanitize_props` deliberately admits it, PR #3018), and this door
@@ -81114,6 +81451,8 @@ class TortoiseSDK:
                 # if the record write does not land, while keeping genuinely
                 # non-existent IDs clean.
                 for _tlbl, _tjid, _tbase in self._lookup_entity_for_update_in_record(id_val):
+                    if _tlbl not in _allowed_labels:
+                        continue
                     _ev_tags = _raw_tags_prop or []
                     _ev_cmap: dict | None = None
                     # Read prior TAGGED rows BEFORE committing entity mutations
@@ -91270,6 +91609,11 @@ class TortoiseSDK:
         INTERNAL rather than inlined: the door's own contract does not include
         that intake, and a caller reaching the door directly would skip it."""
         _coerce_props(props)  # accept MCP-style nested props= dict (#218)
+        if "_target_label" in props:
+            raise ValueError(
+                "'_target_label' is reserved for internal callers and cannot be "
+                "passed to update_knowledge."
+            )
         if "enforcement" in props and props["enforcement"] is not None:
             from .decide_wiring import normalize_enforcement
             props["enforcement"] = normalize_enforcement(

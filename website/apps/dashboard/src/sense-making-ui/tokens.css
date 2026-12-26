@@ -1891,3 +1891,363 @@
   background: rgba(56, 189, 248, 0.24);
   color: #e0f2fe;
 }
+
+/* Unified Goals & Work sub-mode bar, schedule advisories, and Timeline view (#17153) */
+.sm-submode-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.sm-schedule-pill {
+  white-space: nowrap;
+}
+
+.sm-drift-pill {
+  white-space: nowrap;
+}
+
+.sm-drift-advisory-box {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border-radius: var(--sm-radius-sm);
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  background: var(--sm-amber-soft);
+  color: var(--sm-amber);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.sm-drift-advisory-title {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.sm-schedule-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: var(--sm-radius-sm);
+  border: 1px solid var(--sm-border);
+  background: rgba(6, 11, 20, 0.45);
+}
+
+.sm-field-error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--sm-red);
+}
+
+.sm-timeline-scroll {
+  background: var(--sm-surface);
+  border: 1px solid var(--sm-border);
+  border-radius: var(--sm-radius);
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+}
+
+.sm-timeline-grid {
+  display: flex;
+  min-width: 920px;
+}
+
+.sm-timeline-labels-col {
+  width: 240px;
+  min-width: 240px;
+  flex-shrink: 0;
+  border-right: 1px solid var(--sm-border);
+  background: var(--sm-surface);
+  position: sticky;
+  left: 0;
+  z-index: 3;
+}
+
+.sm-timeline-label-header {
+  display: flex;
+  align-items: flex-end;
+  padding: 8px 12px;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--sm-text-dim);
+  border-bottom: 1px solid var(--sm-border);
+  background: rgba(6, 11, 20, 0.42);
+  box-sizing: border-box;
+}
+
+.sm-timeline-lane-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.03);
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.sm-timeline-row-label {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  padding: 4px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  cursor: pointer;
+  overflow: hidden;
+  box-sizing: border-box;
+  transition: background 110ms ease;
+}
+
+.sm-timeline-row-label:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.sm-timeline-row-label.selected {
+  background: rgba(6, 182, 212, 0.14);
+}
+
+.sm-timeline-row-title-line {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sm-timeline-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.sm-timeline-track-col {
+  flex: 1 0 720px;
+  min-width: 720px;
+  position: relative;
+}
+
+.sm-timeline-axis-header {
+  position: relative;
+  border-bottom: 1px solid var(--sm-border);
+  background: rgba(6, 11, 20, 0.42);
+  box-sizing: border-box;
+}
+
+.sm-timeline-cycles-row {
+  position: relative;
+  height: 28px;
+}
+
+.sm-timeline-cycle-band {
+  position: absolute;
+  top: 4px;
+  height: 20px;
+  border-radius: 5px;
+  border: 1px solid rgba(6, 182, 212, 0.35);
+  background: rgba(6, 182, 212, 0.11);
+  display: flex;
+  align-items: center;
+  padding: 0 7px;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.sm-timeline-cycle-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--sm-accent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sm-timeline-ticks-row {
+  position: relative;
+  height: 26px;
+}
+
+.sm-timeline-tick {
+  position: absolute;
+  bottom: 5px;
+  transform: translateX(-50%);
+  font-size: 10.5px;
+  color: var(--sm-text-dim);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.sm-timeline-body {
+  position: relative;
+  overflow: hidden;
+}
+
+.sm-timeline-cycle-backdrop {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: rgba(6, 182, 212, 0.04);
+  border-left: 1px dashed rgba(6, 182, 212, 0.18);
+  border-right: 1px dashed rgba(6, 182, 212, 0.18);
+  pointer-events: none;
+}
+
+.sm-timeline-gridline {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: rgba(255, 255, 255, 0.06);
+  pointer-events: none;
+}
+
+.sm-timeline-today-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: rgba(248, 113, 113, 0.65);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.sm-timeline-track-row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  box-sizing: border-box;
+  pointer-events: none;
+}
+
+.sm-timeline-track-row.is-lane {
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.sm-timeline-track-row.selected {
+  background: rgba(6, 182, 212, 0.08);
+}
+
+.sm-timeline-deps-svg {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.sm-timeline-dep-path {
+  fill: none;
+  stroke: rgba(148, 163, 184, 0.65);
+  stroke-width: 1.5;
+  transition: stroke 120ms ease, opacity 120ms ease, stroke-width 120ms ease;
+}
+
+.sm-timeline-dep-path.is-highlighted {
+  stroke: var(--sm-accent);
+  stroke-width: 2.25;
+  opacity: 1;
+}
+
+.sm-timeline-dep-path.is-dimmed {
+  opacity: 0.22;
+}
+
+.sm-timeline-dep-marker {
+  fill: rgba(148, 163, 184, 0.85);
+}
+
+.sm-timeline-dep-marker.is-highlighted {
+  fill: var(--sm-accent);
+}
+
+.sm-timeline-bar {
+  position: absolute;
+  z-index: 3;
+  border-radius: 6px;
+  border: 1.5px solid rgba(6, 182, 212, 0.6);
+  background: rgba(6, 182, 212, 0.22);
+  color: #f8fafc;
+  padding: 0 8px;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 560;
+  display: flex;
+  align-items: center;
+  text-align: left;
+  overflow: hidden;
+  cursor: pointer;
+  box-sizing: border-box;
+  transition: border-color 110ms ease, background 110ms ease, box-shadow 110ms ease;
+}
+
+.sm-timeline-bar:hover,
+.sm-timeline-bar.selected {
+  border-color: var(--sm-accent);
+  background: rgba(6, 182, 212, 0.34);
+  box-shadow: 0 0 0 2px rgba(6, 182, 212, 0.2);
+}
+
+.sm-timeline-bar.is-inherited {
+  border-style: dashed;
+  background: rgba(148, 163, 184, 0.16);
+  border-color: rgba(148, 163, 184, 0.65);
+}
+
+.sm-timeline-bar.has-drift {
+  border-color: rgba(251, 191, 36, 0.85);
+  background: var(--sm-amber-soft);
+}
+
+.sm-timeline-bar-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sm-timeline-milestone {
+  position: absolute;
+  z-index: 3;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  transform: translate(-50%, -50%) rotate(45deg);
+  border-radius: 2px;
+  border: 1.5px solid var(--sm-accent);
+  background: rgba(6, 182, 212, 0.45);
+  cursor: pointer;
+}
+
+.sm-timeline-milestone.has-drift {
+  border-color: var(--sm-amber);
+  background: rgba(251, 191, 36, 0.55);
+}
+
+.sm-timeline-milestone.selected {
+  box-shadow: 0 0 0 3px rgba(6, 182, 212, 0.25);
+}
+
+@media (max-width: 720px) {
+  .sm-submode-bar .sm-seg {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+
+  .sm-timeline-labels-col {
+    width: 170px;
+    min-width: 170px;
+  }
+}
