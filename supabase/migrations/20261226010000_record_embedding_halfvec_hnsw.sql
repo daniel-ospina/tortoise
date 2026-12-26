@@ -14,29 +14,23 @@
 
 CREATE EXTENSION IF NOT EXISTS vector;
 
--- #5004 allows arbitrary finite float32 inputs. Only on overflow rescale
--- before quantizing: cosine is scale invariant. Keep names restore-safe
--- under pg_restore's empty search_path.
+-- #5004 allows arbitrary finite float32 inputs. Normalize before quantizing
+-- to preserve direction at both extremes. An underflow to zero would silently
+-- remove a nonzero vector from cosine HNSW. SQL avoids subtransactions during
+-- parallel builds. The fixed search_path prevents inlining the indexed call.
 CREATE OR REPLACE FUNCTION public.record_embedding_halfvec(v public.vector(384))
 RETURNS public.halfvec
-LANGUAGE plpgsql
-IMMUTABLE STRICT PARALLEL SAFE
+LANGUAGE sql
+IMMUTABLE
+STRICT
+PARALLEL SAFE
+SET search_path = pg_catalog, public
 AS $$
-BEGIN
-    RETURN v::public.halfvec(384);
-EXCEPTION
-    WHEN numeric_value_out_of_range OR data_exception THEN
-        BEGIN
-            RETURN public.l2_normalize(v)::public.halfvec(384);
-        EXCEPTION
-            WHEN OTHERS THEN
-                RETURN NULL;
-        END;
-END;
+    SELECT public.l2_normalize(v)::public.halfvec(384);
 $$;
 
 COMMENT ON FUNCTION public.record_embedding_halfvec(public.vector) IS
-    'Half-precision cosine candidates only. Normalize overflow, omit unrepresentable inputs, and rerank using the original vector.';
+    'Normalize before half-precision cosine indexing to prevent overflow and underflow. Rerank with the original float32 vector.';
 
 -- Function return types lose their dimension modifier. Restore it here and
 -- in the matching ORDER BY so pgvector can build and use each HNSW index.

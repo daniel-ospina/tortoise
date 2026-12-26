@@ -869,8 +869,9 @@ def test_halfvec_expand_preserves_float32_and_matches_online_builds():
     sql = " ".join(" ".join(line.partition("--")[0] for line in raw.splitlines()).split())
     assert "CREATE EXTENSION IF NOT EXISTS vector;" in sql
     assert "FUNCTION public.record_embedding_halfvec(v public.vector(384)) RETURNS public.halfvec" in sql
-    assert "IMMUTABLE STRICT PARALLEL SAFE" in sql
-    assert "public.l2_normalize(v)::public.halfvec(384)" in sql
+    assert "LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE" in sql
+    assert "SET search_path = pg_catalog, public" in sql
+    assert "SELECT public.l2_normalize(v)::public.halfvec(384)" in sql
     assert "COMMENT ON FUNCTION public.record_embedding_halfvec(public.vector)" in sql
     for forbidden in ("DROP INDEX", "ALTER TABLE", "CONCURRENTLY", "statement_timeout"):
         assert forbidden.lower() not in sql.lower()
