@@ -4554,6 +4554,17 @@ def _expand_grok_shell_env(
                     return True, ""
                 if sub_mod.startswith("+") and not v_set:
                     return True, ""
+                operand: str | None = None
+                if sub_mod.startswith((":-", ":=")) and v_val == "":
+                    operand = sub_mod[2:]
+                elif sub_mod.startswith(("-", "=")) and not v_set:
+                    operand = sub_mod[1:]
+                elif sub_mod.startswith(":+") and v_val != "":
+                    operand = sub_mod[2:]
+                elif sub_mod.startswith("+") and v_set:
+                    operand = sub_mod[1:]
+                if operand is not None and not any(c in "'\"\\$`*?[" for c in operand):
+                    return True, operand
             return False, ref
         vname = ref[1:]
         if vname in effective_env:
@@ -5108,10 +5119,154 @@ def _has_unresolved_script_modifier_ref(
     stem = Path(spec.name).stem
     needle = _fold(stem)
     spec_needle = _fold(spec.name)
+    spec_ext = _fold(Path(spec.name).suffix)
     folded_parents = {_fold(p.rstrip("/")) for p in target_parents if p.rstrip("/")}
     var_re = re.compile(r"\$\{!?([A-Za-z_][A-Za-z0-9_]*)|\$([A-Za-z_][A-Za-z0-9_]*)")
+    unresolved_tokens = [
+        tok
+        for c in unresolved_cmds
+        for tok in _split_unresolved_shell_tokens(c)
+        if "$" in tok or "`" in tok
+    ]
 
-    # Case 1: any referenced non-reserved env var directly carries our script stem.
+    def _split_leaf_literal_affixes(leaf: str) -> tuple[str, str]:
+        first_dyn: int | None = None
+        last_dyn_end = 0
+        i = 0
+        n = len(leaf)
+        while i < n:
+            ch = leaf[i]
+            if ch == "`":
+                if first_dyn is None:
+                    first_dyn = i
+                end_bt = leaf.find("`", i + 1)
+                if end_bt == -1:
+                    last_dyn_end = n
+                    break
+                i = end_bt + 1
+                last_dyn_end = i
+                continue
+            if ch == "$":
+                if i + 1 < n and leaf[i + 1] == "(":
+                    if first_dyn is None:
+                        first_dyn = i
+                    pd = 1
+                    j = i + 2
+                    while j < n and pd > 0:
+                        if leaf[j] == "\\" and j + 1 < n:
+                            j += 2
+                            continue
+                        if leaf[j] == "$" and j + 1 < n and leaf[j + 1] == "(":
+                            pd += 1
+                            j += 2
+                            continue
+                        if leaf[j] == ")":
+                            pd -= 1
+                        j += 1
+                    last_dyn_end = j
+                    i = j
+                    continue
+                kind, _ref, nxt = _read_shell_var_ref(leaf, i)
+                if kind == "ref":
+                    if first_dyn is None:
+                        first_dyn = i
+                    last_dyn_end = nxt
+                    i = nxt
+                    continue
+                if kind == "invalid":
+                    if first_dyn is None:
+                        first_dyn = i
+                    last_dyn_end = n
+                    break
+                i = nxt
+                continue
+            i += 1
+        if first_dyn is None:
+            return leaf, ""
+        return leaf[:first_dyn], leaf[last_dyn_end:]
+
+    def _var_has_nonempty_sub_rewrite(var: str) -> bool:
+        prefix = f"${{{var}/"
+        for cmd_str in unresolved_cmds:
+            start = 0
+            while True:
+                idx = cmd_str.find(prefix, start)
+                if idx == -1:
+                    break
+                body_start = idx + 2
+                close = _find_balanced_brace(cmd_str, body_start)
+                if close == -1:
+                    return True
+                mod = cmd_str[body_start + len(var):close]
+                replace_all = mod.startswith("//")
+                anchor_prefix = not replace_all and mod.startswith("/#")
+                anchor_suffix = not replace_all and mod.startswith("/%")
+                body = (
+                    mod[2:]
+                    if (replace_all or anchor_prefix or anchor_suffix)
+                    else mod[1:]
+                )
+                _pat_raw, rep_raw = _split_unescaped_slash(body)
+                if rep_raw != "":
+                    return True
+                start = close + 1
+        return False
+
+    def _dir_matches_target_parent(val_dir: str) -> bool:
+        if "\x00" in val_dir:
+            return False
+        p_dir = Path(val_dir)
+        is_abs = p_dir.is_absolute()
+        cands: list[str] = [val_dir]
+        if ".." not in p_dir.parts:
+            cands.append(os.path.normpath(val_dir))
+        if is_abs:
+            with contextlib.suppress(OSError, ValueError, RuntimeError):
+                cands.append(str(p_dir.resolve(strict=False)))
+        elif source_dir is not None:
+            joined = source_dir / val_dir
+            cands.append(str(joined))
+            with contextlib.suppress(OSError, ValueError, RuntimeError):
+                cands.append(str(joined.resolve(strict=False)))
+        for cand in cands:
+            fc = _fold(cand.rstrip("/"))
+            if not fc:
+                continue
+            if fc in folded_parents:
+                return True
+            if any(fc.endswith(fp) for fp in folded_parents):
+                return True
+            if not is_abs and any(
+                fp.endswith("/" + fc.lstrip("/")) for fp in folded_parents
+            ):
+                return True
+        if target_parent_inode is not None and is_abs:
+            try:
+                st = os.stat(p_dir)
+            except (OSError, ValueError):
+                st = None
+            if st is not None and (st.st_dev, st.st_ino) == target_parent_inode:
+                return True
+        return False
+
+    def _leaf_can_match_spec(val_leaf: str, var: str, has_rewrite: bool) -> bool:
+        fl = _fold(val_leaf)
+        if needle not in fl:
+            return False
+        if spec_needle in fl or spec_needle.startswith(fl) or has_rewrite:
+            return True
+        for tok in unresolved_tokens:
+            tok_vars = {b or n for b, n in var_re.findall(tok) if (b or n)}
+            if var not in tok_vars:
+                continue
+            segs = _split_path_outside_shell_expansions(tok)
+            _pre, suf = _split_leaf_literal_affixes(segs[-1])
+            f_suf = _fold(suf)
+            if f_suf and spec_needle.endswith(f_suf):
+                return True
+        return False
+
+    # Case 1: component-aware check when a referenced non-reserved env var carries our stem.
     for braced_name, bare_name in var_re.findall(command):
         var = braced_name or bare_name
         if not var or var in _GROK_RUNNER_ALWAYS_SET_ENV:
@@ -5127,11 +5282,63 @@ def _has_unresolved_script_modifier_ref(
             home_prefix = _fold(resolved_val.rstrip("/")) + "/"
             if not any(fp.startswith(home_prefix) for fp in folded_parents):
                 continue
-        if needle in _fold(val):
-            return True
+        if needle not in _fold(val):
+            continue
+        has_rewrite = _var_has_nonempty_sub_rewrite(var)
+        if "/" not in val:
+            if not _leaf_can_match_spec(val, var, has_rewrite):
+                continue
+            var_tokens = [
+                tok
+                for tok in unresolved_tokens
+                if var in {b or n for b, n in var_re.findall(tok) if (b or n)}
+            ]
+            if var_tokens:
+                has_matching_tok = False
+                for tok in var_tokens:
+                    segs = _split_path_outside_shell_expansions(tok)
+                    if len(segs) < 2:
+                        has_matching_tok = True
+                        break
+                    dir_segs = segs[:-1]
+                    if any("$" in s or "`" in s for s in dir_segs):
+                        has_matching_tok = True
+                        break
+                    if _parent_matches_hooks_dir(
+                        "/".join(dir_segs) or "/",
+                        target_parents,
+                        target_parent_inode,
+                        fs_case_insensitive=fs_case_insensitive,
+                    ):
+                        has_matching_tok = True
+                        break
+                if has_matching_tok:
+                    return True
+            else:
+                return True
+        else:
+            vparts = val.split("/")
+            for pidx, vleaf in enumerate(vparts):
+                if needle not in _fold(vleaf):
+                    continue
+                vdir = (
+                    "/"
+                    if pidx == 1 and vparts[0] == ""
+                    else "/".join(vparts[:pidx])
+                )
+                if _leaf_can_match_spec(vleaf, var, has_rewrite) and (
+                    has_rewrite or _dir_matches_target_parent(vdir)
+                ):
+                    return True
 
     # Case 2: component-aware path + filename match for unresolved path tokens.
-    def _val_matches_req(val: str, req_str: str, req_is_abs: bool) -> bool:
+    def _val_matches_req(
+        val: str,
+        req_str: str,
+        req_is_abs: bool,
+        *,
+        min_extra_depth: int = 0,
+    ) -> bool:
         if not val or "\x00" in val:
             return False
         req_folded = _fold(req_str.rstrip("/"))
@@ -5153,14 +5360,35 @@ def _has_unresolved_script_modifier_ref(
             fc = _fold(cand.rstrip("/"))
             if not fc:
                 continue
-            if fc == req_folded or fc.startswith(req_folded + "/"):
-                return True
-            if fc.startswith(req_folded) and "/" not in fc[len(req_folded):]:
-                return True
-            if req_rel and (
-                fc.endswith("/" + req_rel) or ("/" + req_rel + "/") in fc
-            ):
-                return True
+            if min_extra_depth == 0:
+                if fc == req_folded or fc.startswith(req_folded + "/"):
+                    return True
+                if fc.startswith(req_folded) and "/" not in fc[len(req_folded):]:
+                    return True
+                if req_rel and (
+                    fc.endswith("/" + req_rel) or ("/" + req_rel + "/") in fc
+                ):
+                    return True
+            else:
+                if fc.startswith(req_folded + "/"):
+                    extra = [
+                        p
+                        for p in fc[len(req_folded) + 1:].split("/")
+                        if p and p != "."
+                    ]
+                    if len(extra) >= min_extra_depth:
+                        return True
+                if req_rel:
+                    marker = "/" + req_rel + "/"
+                    mpos = fc.find(marker)
+                    if mpos != -1:
+                        extra = [
+                            p
+                            for p in fc[mpos + len(marker):].split("/")
+                            if p and p != "."
+                        ]
+                        if len(extra) >= min_extra_depth:
+                            return True
         if req_is_abs and is_abs:
             try:
                 rst = os.stat(Path(req_str))
@@ -5169,95 +5397,130 @@ def _has_unresolved_script_modifier_ref(
                 req_inode = None
             if req_inode is not None:
                 cur = p_val
-                for _ in range(16):
-                    try:
-                        st = os.stat(cur)
-                    except (OSError, ValueError):
-                        st = None
-                    if st is not None and (st.st_dev, st.st_ino) == req_inode:
-                        return True
+                for depth in range(16):
+                    if depth >= min_extra_depth:
+                        try:
+                            st = os.stat(cur)
+                        except (OSError, ValueError):
+                            st = None
+                        if st is not None and (st.st_dev, st.st_ino) == req_inode:
+                            return True
                     if cur.parent == cur:
                         break
                     cur = cur.parent
         return False
 
-    for cmd_str in unresolved_cmds:
-        for tok in _split_unresolved_shell_tokens(cmd_str):
-            if "$" not in tok and "`" not in tok:
+    for tok in unresolved_tokens:
+        segs = _split_path_outside_shell_expansions(tok)
+        if len(segs) < 2:
+            continue
+        leaf = segs[-1]
+        dir_segs = segs[:-1]
+        if "$" not in leaf and "`" not in leaf:
+            if _fold(leaf) != spec_needle:
                 continue
-            segs = _split_path_outside_shell_expansions(tok)
-            if len(segs) < 2:
+        else:
+            lit_pre, lit_suf = _split_leaf_literal_affixes(leaf)
+            f_pre = _fold(lit_pre)
+            f_suf = _fold(lit_suf)
+            if (
+                not spec_needle.startswith(f_pre)
+                or not spec_needle.endswith(f_suf)
+                or len(f_pre) + len(f_suf) > len(spec_needle)
+            ):
                 continue
-            leaf = segs[-1]
-            dir_segs = segs[:-1]
-            if "$" not in leaf and "`" not in leaf:
-                if _fold(leaf) != spec_needle:
-                    continue
-            else:
-                dyn_pos = [pos for pos in (leaf.find("$"), leaf.find("`")) if pos != -1]
-                lit_pre = _fold(leaf[: min(dyn_pos)])
-                if len(lit_pre) < len(needle) or not spec_needle.startswith(lit_pre):
-                    continue
-            dyn_indices = [
-                idx for idx, s in enumerate(dir_segs) if "$" in s or "`" in s
-            ]
-            if not dyn_indices:
-                dir_path = "/".join(dir_segs) or "/"
-                if _parent_matches_hooks_dir(
-                    dir_path,
-                    target_parents,
-                    target_parent_inode,
-                    fs_case_insensitive=fs_case_insensitive,
-                ):
-                    return True
-                continue
-            first_dyn = dyn_indices[0]
-            last_dyn = dyn_indices[-1]
-            lit_suffix = [s for s in dir_segs[last_dyn + 1:] if s not in ("", ".")]
-            if ".." in lit_suffix:
-                continue
-            seg_vars = [
+            leaf_vars = [
                 b or n
-                for seg in dir_segs[first_dyn:last_dyn + 1]
-                for b, n in var_re.findall(seg)
+                for b, n in var_re.findall(leaf)
                 if (b or n) and (b or n) not in _GROK_RUNNER_ALWAYS_SET_ENV
             ]
-            if not seg_vars:
+            if not (
+                len(f_pre) > 0
+                or (len(f_suf) > 0 and f_suf != spec_ext)
+                or any(needle in _fold(runtime_env.get(v, "")) for v in leaf_vars)
+            ):
                 continue
-            lit_prefix_segs = [s for s in dir_segs[:first_dyn] if s not in ("", ".")]
-            has_leading_slash = first_dyn > 0 and dir_segs[0] == ""
-            folded_suffix = [_fold(s) for s in lit_suffix]
-            folded_prefix = [_fold(s) for s in lit_prefix_segs]
-            for tp in target_parents:
-                tp_parts = [p for p in Path(tp.rstrip("/")).parts if p != "/"]
-                if lit_suffix:
-                    if len(lit_suffix) > len(tp_parts):
-                        continue
-                    if [_fold(s) for s in tp_parts[-len(lit_suffix):]] != folded_suffix:
-                        continue
-                    rem_parts = tp_parts[:-len(lit_suffix)]
+        dyn_indices = [
+            idx for idx, s in enumerate(dir_segs) if "$" in s or "`" in s
+        ]
+        if not dyn_indices:
+            dir_path = "/".join(dir_segs) or "/"
+            if _parent_matches_hooks_dir(
+                dir_path,
+                target_parents,
+                target_parent_inode,
+                fs_case_insensitive=fs_case_insensitive,
+            ):
+                return True
+            continue
+        first_dyn = dyn_indices[0]
+        last_dyn = dyn_indices[-1]
+        up_count = 0
+        tail_suffix: list[str] = []
+        for seg in dir_segs[last_dyn + 1:]:
+            if seg in ("", "."):
+                continue
+            if seg == "..":
+                if tail_suffix:
+                    tail_suffix.pop()
                 else:
-                    rem_parts = list(tp_parts)
-                if first_dyn > 0 and has_leading_slash:
-                    if len(lit_prefix_segs) > len(rem_parts):
-                        continue
-                    if [_fold(s) for s in rem_parts[:len(lit_prefix_segs)]] != folded_prefix:
-                        continue
-                    req_parts = rem_parts[len(lit_prefix_segs):]
-                    req_is_abs = len(lit_prefix_segs) == 0
-                else:
-                    req_parts = rem_parts
-                    req_is_abs = first_dyn == 0
-                if not req_parts:
+                    up_count += 1
+            else:
+                tail_suffix.append(seg)
+        seg_vars = [
+            b or n
+            for seg in dir_segs[first_dyn:last_dyn + 1]
+            for b, n in var_re.findall(seg)
+            if (b or n) and (b or n) not in _GROK_RUNNER_ALWAYS_SET_ENV
+        ]
+        if not seg_vars:
+            continue
+        lit_prefix_segs = [s for s in dir_segs[:first_dyn] if s not in ("", ".")]
+        has_leading_slash = first_dyn > 0 and dir_segs[0] == ""
+        folded_suffix = [_fold(s) for s in tail_suffix]
+        folded_prefix = [_fold(s) for s in lit_prefix_segs]
+        for tp in target_parents:
+            tp_parts = [p for p in Path(tp.rstrip("/")).parts if p != "/"]
+            if tail_suffix:
+                if len(tail_suffix) > len(tp_parts):
+                    continue
+                if [_fold(s) for s in tp_parts[-len(tail_suffix):]] != folded_suffix:
+                    continue
+                rem_parts = tp_parts[:-len(tail_suffix)]
+            else:
+                rem_parts = list(tp_parts)
+            if first_dyn > 0 and has_leading_slash:
+                if len(lit_prefix_segs) > len(rem_parts):
+                    continue
+                if [_fold(s) for s in rem_parts[:len(lit_prefix_segs)]] != folded_prefix:
+                    continue
+                req_parts = rem_parts[len(lit_prefix_segs):]
+                req_is_abs = len(lit_prefix_segs) == 0
+            else:
+                req_parts = rem_parts
+                req_is_abs = first_dyn == 0
+            if not req_parts:
+                if up_count == 0:
                     if any(runtime_env.get(v) for v in seg_vars):
                         return True
-                    continue
-                req_str = ("/" + "/".join(req_parts)) if req_is_abs else "/".join(req_parts)
-                if any(
-                    _val_matches_req(runtime_env.get(v, ""), req_str, req_is_abs)
+                elif any(
+                    len([p for p in runtime_env.get(v, "").split("/") if p and p != "."])
+                    >= up_count
                     for v in seg_vars
                 ):
                     return True
+                continue
+            req_str = ("/" + "/".join(req_parts)) if req_is_abs else "/".join(req_parts)
+            if any(
+                _val_matches_req(
+                    runtime_env.get(v, ""),
+                    req_str,
+                    req_is_abs,
+                    min_extra_depth=up_count,
+                )
+                for v in seg_vars
+            ):
+                return True
     return False
 
 
