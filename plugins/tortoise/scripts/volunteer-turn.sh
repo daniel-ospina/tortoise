@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# tortoise-hook-version: 15
+# tortoise-hook-version: 16
 # Tortoise per-turn volunteering-memory injection (epic #2080 end-state seams).
 #
-# UserPromptSubmit-style hook for the Claude-hooks-compatible harness family
-# (Claude Code, Codex, Cline, Devin). Reads the hook's stdin JSON, extracts
-# the user prompt, runs the ONE canonical reflex (`tortoise volunteer` — the
-# shared tortoise/volunteer.py pipeline via POST /v1/context or the local
+# UserPromptSubmit / BeforeAgent hook for the command-hook harness family
+# (Claude Code, Codex, Cline, Devin, Gemini CLI). Reads the hook's stdin JSON,
+# extracts the user prompt, runs the ONE canonical reflex (`tortoise volunteer`
+# — the shared tortoise/volunteer.py pipeline via POST /v1/context or the local
 # SDK), and emits the per-harness hook output JSON carrying the injected
 # context block.
 #
-# Install (per harness — all four wire a UserPromptSubmit hook that runs
+# Install (per harness — all five wire a per-turn command hook that runs
 # this script with a harness arg):
 #   .codex/hooks.json       → "UserPromptSubmit": "…/volunteer-turn.sh codex"
 #   .claude/settings.json   → "UserPromptSubmit": "…/volunteer-turn.sh claude"
@@ -18,8 +18,12 @@
 #                              "command", "command": "…/volunteer-turn.sh devin"}]}]
 #                             (Devin's file IS the hooks object — no "hooks"
 #                              wrapper key; docs.devin.ai/cli/extensibility/hooks)
-# or agent-first: `tortoise install codex|claude|cline|devin` (writes the
-# registration file — the #2123/#2124 agent-first onboarding mandate).
+#   .gemini/settings.json   → "hooks": {"BeforeAgent": [{"matcher": "*",
+#                              "hooks": [{"type": "command", "command":
+#                              "…/volunteer-turn.sh gemini", "timeout": 5000}]}]}
+#                             (Gemini CLI BeforeAgent; timeout is milliseconds)
+# or agent-first: `tortoise install codex|claude|cline|devin|gemini` (writes
+# the registration file — the #2123/#2124 agent-first onboarding mandate).
 #
 # Fail-open contract: if Tortoise is unreachable / misconfigured / the graph
 # has nothing above the confidence gate, the script exits 0 with EMPTY output
@@ -666,6 +670,32 @@ out = {'hookSpecificOutput': {
     'hookEventName': 'UserPromptSubmit',
     'additionalContext': block}}
 if harness == 'claude' and vis == 'marker':
+    label = '1 memory' if ptr_count == 1 else (str(ptr_count) + ' memories' if ptr_count > 0 else 'memory')
+    out['systemMessage'] = 'Tortoise recalled ' + label
+print(json.dumps(out))
+" 2>/dev/null || true
+    ;;
+  gemini)
+    # Gemini CLI BeforeAgent → strict JSON stdout:
+    # {"hookSpecificOutput": {"hookEventName": "BeforeAgent", "additionalContext": "..."}}
+    # Verified against google-gemini/gemini-cli docs/hooks/reference.md and
+    # packages/core/src/hooks/types.ts (BeforeAgentOutput). Optional top-level
+    # systemMessage renders in the terminal when visibility=="marker".
+    # No backticks in the double-quoted source below.
+    "$PY3" -c "
+import sys
+sys.path[:] = [p for p in sys.path if p and p != '.']
+import json, os
+block = os.environ.get('TORTOISE_VOLUNTEER_BLOCK', '')
+vis = os.environ.get('TORTOISE_VOLUNTEER_VIS', 'silent')
+try:
+    ptr_count = int(os.environ.get('TORTOISE_VOLUNTEER_PTR_COUNT', '0'))
+except ValueError:
+    ptr_count = 0
+out = {'hookSpecificOutput': {
+    'hookEventName': 'BeforeAgent',
+    'additionalContext': block}}
+if vis == 'marker':
     label = '1 memory' if ptr_count == 1 else (str(ptr_count) + ' memories' if ptr_count > 0 else 'memory')
     out['systemMessage'] = 'Tortoise recalled ' + label
 print(json.dumps(out))

@@ -46,7 +46,7 @@ class TestClaudeAndCodexDefaultOnAndDecoupling:
         monkeypatch.setattr(Path, "home", lambda: home)
 
         # Single generation across all 4 Claude hooks
-        assert hook_install.contract_version(hook_install.get_layout("claude")) == 15
+        assert hook_install.contract_version(hook_install.get_layout("claude")) == 16
 
         res = capture_install.install_capture("claude", root=proj, home=home)
         assert res.ok and res.changed

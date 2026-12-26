@@ -3004,50 +3004,26 @@ def test_volunteer_turn_default_arm_does_not_claim_injection():
         "the default arm must point at the correction log")
 
 
-def test_demand_gated_harnesses_have_no_installer(tmp_path):
-    """The matrix says "NOT built — demand-gated"; the CLI must agree.
-
-    BOTH directions are checked, because claim drift runs both ways:
-
-    * A (doc → CLI): each gated harness's ROW must still carry the
-      demand-gate marker and claim NO shipped registration — a row retitled
-      "shipped (`install gemini`)" is the #2120/#2121/#2122 failure (and the
-      shape of the Cline row), and it now fails here instead of only in prose.
-    * B (CLI → doc): `tortoise install gemini|opencode` must refuse, and the
-      listing must still DECLARE both (silently dropping them reads as "no
-      such harness", not "deferred").
-
-    What this is NOT: direction B is a pre-existing drift guard that goes green
-    on any tree, and direction A only bites once the re-measured per-harness
-    rows exist — so this is a guard over `tortoise/__main__.py` + the matrix,
-    not evidence about any one change.
+def test_gemini_and_opencode_are_shipped_in_cli_and_matrix(tmp_path):
+    """Owner ruling 2026-12-26 lifted #2124's demand gate: Gemini CLI and
+    OpenCode are shipped two-way seams, and the matrix and CLI must agree in
+    BOTH directions.
     """
     env = {**os.environ, "HOME": str(tmp_path / "home")}
     listing = _run(["install", "--list"], env, cwd=str(tmp_path))
     assert listing.returncode == 0, listing.stderr
-    assert "gemini, opencode" in listing.stdout, (
-        "the demand-gated pair must stay declared in the install listing")
     for harness, row_name in (("gemini", "Gemini CLI"),
                               ("opencode", "OpenCode")):
-        # Direction A — the doc may not claim a registration the CLI cannot
-        # write. Cleaned of 'shipped (`install …`)' or of the gate marker, the
-        # row is the #2120/#2121/#2122 failure in advance.
         row = _matrix_row(row_name)
-        assert _SEAM_GATED_MARKER in row, (
-            f"the {row_name} row lost its demand-gate marker "
-            f"({_SEAM_GATED_MARKER!r}) — the matrix and the CLI must agree: "
+        assert _SEAM_GATED_MARKER not in row, (
+            f"the {row_name} row still carries the stale demand-gate marker: "
             f"{row[:200]!r}")
-        assert not re.search(r"shipped\s*\(\s*`?install", row, re.IGNORECASE), (
-            f"the {row_name} row claims a SHIPPED registration while `tortoise "
-            "install` cannot write it — a row describing a contract nobody "
-            f"built (the #2120/#2121/#2122 failure): {row[:200]!r}")
-        # Direction B — the CLI must refuse, and must say so as an invalid
-        # choice (not as a silent fall-through to some other harness).
-        assert f"install {harness}" not in listing.stdout, (
-            f"the listing offers `install {harness}`, but #2124's demand gate "
-            "is unmet — the adapter is not built")
-        r = _run(["install", harness, "--dir", str(tmp_path / "proj")], env,
+        assert re.search(rf"install\s+{harness}", row, re.IGNORECASE), (
+            f"the {row_name} row must document `install {harness}`: "
+            f"{row[:200]!r}")
+        assert f"install {harness}" in listing.stdout, (
+            f"`install --list` must advertise `install {harness}`")
+        proj = tmp_path / f"proj-{harness}"
+        r = _run(["install", harness, "--dir", str(proj), "--dry-run"], env,
                  cwd=str(tmp_path))
-        assert r.returncode != 0 and "invalid choice" in r.stderr, (
-            f"`install {harness}` must not exist until the demand gate is met: "
-            f"{r.stdout}{r.stderr}")
+        assert r.returncode == 0, f"`install {harness} --dry-run` failed: {r.stderr}"
