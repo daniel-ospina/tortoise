@@ -407,11 +407,9 @@ def _graph_handle(sdk: object) -> Any:
         return getattr(proj, "g", proj)
     if hasattr(sdk, "g"):
         return sdk.g
-    if hasattr(sdk, "query"):
-        return sdk
     raise TypeError(
         "talking_points reader requires a TortoiseSDK-like object "
-        "(with _get_proj().g or query())"
+        "with a resolved graph scope (via _get_proj() or a graph handle)"
     )
 
 
