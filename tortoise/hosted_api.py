@@ -68409,6 +68409,7 @@ def _run_fleet_memory_feedback_sweep(
 
     targets: list[tuple[str, str, object]] = []
     graphs_complete = True
+    graphs_truncated = False
     cp_client = get_control_plane() if is_supabase_enabled() else None
     if org_id and graph_id:
         targets.append((org_id, graph_id, mf._UNSET))
@@ -68433,18 +68434,22 @@ def _run_fleet_memory_feedback_sweep(
             raise FeedbackEnumerationError(
                 "the graphs walk could not be certified complete — refusing to "
                 "publish a partial sweep")
-        for row in rows or []:
+        for idx, row in enumerate(rows or []):
             oid = row.get("org_id")
             gid = row.get("id")
             if isinstance(oid, str) and oid and isinstance(gid, str) and gid:
                 targets.append((oid, gid, row.get("recording", mf._UNSET)))
                 if len(targets) >= max_graphs:
+                    # A bounded pass is not a complete fleet walk — never report
+                    # the truncated set as complete.
+                    graphs_truncated = idx < len(rows) - 1
                     break
 
     remaining_calls = max(0, int(max_judge_calls))
     summary: dict = {
         "graphs_scanned": 0,
-        "graphs_complete": bool(graphs_complete),
+        "graphs_complete": bool(graphs_complete and not graphs_truncated),
+        "graphs_truncated": graphs_truncated,
         "tier1_sessions_scanned": 0,
         "tier1_signals_written": 0,
         "tier2_judged": 0,

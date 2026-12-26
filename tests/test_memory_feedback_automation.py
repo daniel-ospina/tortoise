@@ -1,6 +1,7 @@
 """Tests for #17224 Phase 2: automated memory-feedback sweep, idempotent Tier-2, and internal API."""
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 
 import pytest
@@ -240,6 +241,7 @@ def test_hosted_fleet_feedback_sweep_tracks_budget_and_isolates_graph_failures(m
 
     assert summary["graphs_scanned"] == 3
     assert summary["graphs_complete"] is True
+    assert summary["graphs_truncated"] is False
     assert summary["tier1_sessions_scanned"] == 3
     assert summary["tier1_signals_written"] == 4
     assert summary["tier2_judged"] == 2
@@ -255,6 +257,14 @@ def test_hosted_fleet_feedback_sweep_tracks_budget_and_isolates_graph_failures(m
     ]
     assert all(c.closed for c in opened)
     assert opened[0].committed == 1 and opened[1].rolled_back == 1 and opened[2].committed == 1
+
+    # A bounded walk that stops at max_graphs must not claim the fleet was complete.
+    truncated = hosted_api._run_fleet_memory_feedback_sweep(
+        since_days=7, max_graphs=2, max_judge_calls=0, run_tier2=False,
+    )
+    assert truncated["graphs_scanned"] == 2
+    assert truncated["graphs_truncated"] is True
+    assert truncated["graphs_complete"] is False
 
     # Fail closed when the walk cannot be certified or the control plane is off.
     monkeypatch.setattr(
@@ -311,6 +321,7 @@ async def test_internal_memory_feedback_endpoints_enforce_auth_and_single_flight
     monkeypatch.setattr(hosted_api, "_run_fleet_memory_feedback_sweep", _raise_enum)
     resp_enum = await hosted_api.internal_memory_feedback_sweep(_req())
     assert resp_enum.status_code == 503
+    assert json.loads(resp_enum.body)["status"] == "enumeration_incomplete"
     assert not hosted_api._FEEDBACK_SWEEP_INFLIGHT.locked()
     assert hosted_api._FEEDBACK_SWEEP_STARTED_AT is None
 

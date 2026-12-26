@@ -86,16 +86,18 @@ jobs:
 
           data = json.load(open(sys.argv[1]))
           required = {
-              "graphs_scanned", "tier1_sessions_scanned", "tier1_signals_written",
-              "tier2_judged", "tier2_skipped_clear", "tier2_skipped_existing",
-              "tier2_failed", "tier2_visibility_unavailable", "failed",
+              "graphs_scanned", "graphs_truncated", "tier1_sessions_scanned",
+              "tier1_signals_written", "tier2_judged", "tier2_skipped_clear",
+              "tier2_skipped_existing", "tier2_failed",
+              "tier2_visibility_unavailable", "failed",
           }
           missing = sorted(required - set(data))
           if missing:
               print(f"::error::sweep response missing required keys {missing}")
               sys.exit(1)
           print(
-              f"graphs={data['graphs_scanned']} t1_sessions={data['tier1_sessions_scanned']} "
+              f"graphs={data['graphs_scanned']} truncated={data['graphs_truncated']} "
+              f"t1_sessions={data['tier1_sessions_scanned']} "
               f"t1_written={data['tier1_signals_written']} t2_judged={data['tier2_judged']} "
               f"t2_skipped_clear={data['tier2_skipped_clear']} "
               f"t2_skipped_existing={data['tier2_skipped_existing']} "
@@ -103,6 +105,11 @@ jobs:
               f"t2_vis_unavail={data['tier2_visibility_unavailable']} "
               f"failed={len(data['failed'])}"
           )
+          if data["graphs_truncated"]:
+              print(
+                  "::warning::the active-graph walk was truncated at the per-run cap — "
+                  "graphs beyond the cap were not swept this run"
+              )
           if data["tier2_visibility_unavailable"]:
               print(
                   f"::warning::{data['tier2_visibility_unavailable']} graph(s) skipped Tier-2 "
