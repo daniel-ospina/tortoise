@@ -434,7 +434,7 @@ def test_guarded_write_handle_judges_the_graph_IT_writes_on_a_bulk_wipe():
     )
 
     own = projection.guarded_write_handle(proj, "test_9157")
-    own.query("MATCH (n) DETACH DELETE n")
+    own.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     assert proj.db.handles["test_9157"].queries == ["MATCH (n) DETACH DELETE n"], (
         "the rule must not become a wall: a disposable graph named like the "
         "projection's still wipes"

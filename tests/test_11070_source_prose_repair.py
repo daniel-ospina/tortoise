@@ -4625,7 +4625,7 @@ def test_the_sentence_LEAVES_the_Source_FTS_index_on_a_REAL_graph():
     url = "session:fts-11161"
 
     def seed():
-        g.query("MATCH (n) DETACH DELETE n")
+        g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         g.query(
             "CREATE (:Source {url:$u, sourceKind:'agentSession', sessionId:'fts',"
             " summary:$p, _searchText:$p, topics:['friday','rebuild']})",

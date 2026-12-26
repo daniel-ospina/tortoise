@@ -150,7 +150,7 @@ def _session_graph(cells: dict[str, object], key: str, run_id: str) -> object:
             import contextlib
 
             with contextlib.suppress(Exception):
-                sdk._get_proj().g.query("MATCH (n) DETACH DELETE n")
+                sdk._get_proj().g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         else:
             tmp = Path(tempfile.mkdtemp(prefix="w3h_graph_")) / f"{key}.db"
             sdk = TortoiseSDK(db_path=str(tmp), namespace=namespace)
@@ -163,7 +163,7 @@ def _teardown_cells(cells: dict[str, object]) -> None:
 
     for sdk in cells.values():
         with contextlib.suppress(Exception):
-            sdk._get_proj().g.query("MATCH (n) DETACH DELETE n")
+            sdk._get_proj().g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         with contextlib.suppress(Exception):
             sdk.close()
     cells.clear()

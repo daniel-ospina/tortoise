@@ -136,7 +136,7 @@ def test_derived_names_guard_passing_representative_paths(uri_env):
         proj = FalkorProjection(path)
         try:
             _assert_derived_shape(proj.graph_name)
-            proj.g.query("MATCH (n) DETACH DELETE n")  # must NOT raise
+            proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)  # must NOT raise
         finally:
             proj.close()
 
@@ -226,7 +226,7 @@ def test_explicit_test_prefixed_name_honored_verbatim(uri_env):
     proj = FalkorProjection("/tmp/t7-explicit.db", graph_name="test_t7_suite")
     try:
         assert proj.graph_name == "test_t7_suite"
-        proj.g.query("MATCH (n) DETACH DELETE n")  # guard-passing
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)  # guard-passing
     finally:
         proj.close()
 
@@ -247,7 +247,7 @@ def test_cross_file_detach_no_clobber(uri_env):
         graph_name=f"test_t7_file_b_{os.urandom(4).hex()}")
     try:
         proj_a.g.query("CREATE (:Point {id:'a-live'})")
-        proj_b.g.query("MATCH (n) DETACH DELETE n")  # file B's bulk wipe
+        proj_b.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)  # file B's bulk wipe
         rows = proj_a.g.query(
             "MATCH (n:Point {id:'a-live'}) RETURN count(n)").result_set
         assert rows[0][0] == 1, \

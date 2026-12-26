@@ -539,7 +539,7 @@ class TestLastDreamedAtIndex:
         proj = FalkorProjection.from_uri(
             uri, graph_name=f"test_epic903_fts_{os.urandom(4).hex()}")
         try:
-            proj.g.query("MATCH (n) DETACH DELETE n")
+            proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
             proj._ensure_indexes()
             rows = proj.g.query("CALL db.indexes()").result_set
             point_rows = [r for r in rows if r[0] == "Point"]

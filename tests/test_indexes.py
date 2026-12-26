@@ -845,7 +845,7 @@ def test_non_embedded_is_operator_not_indexed():
     proj = FalkorProjection.from_uri(
         uri, graph_name=f"test_indexes_range_{os.urandom(4).hex()}")
     try:
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj._ensure_indexes()
         # #3154: no boolean index on docker/server — `= false` rides the
         # correct label scan (such a copied boolean index reads 0).
@@ -888,7 +888,7 @@ def test_docker_lane_index_shape():
     proj = FalkorProjection.from_uri(
         uri, graph_name=f"test_indexes_docker_{os.urandom(4).hex()}")
     try:
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj._ensure_indexes()
         idx = _range_indexes(proj)
         for label, fields in EXPECTED_RANGE_DOCKER.items():
@@ -977,7 +977,7 @@ def test_docker_lane_key_index_serves_the_SDK_seek_term():
     proj = FalkorProjection.from_uri(
         uri, graph_name=f"test_indexes_keytrim_{os.urandom(4).hex()}")
     try:
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj._ensure_indexes()
         # The premise is about an index that has gone OPERATIONAL; a bounded
         # wait keeps this from turning a DDL race into a false red.

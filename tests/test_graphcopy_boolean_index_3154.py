@@ -211,7 +211,7 @@ def test_graph_copy_preserves_boolean_false_entries(db):
     created += [src_name, dst_name]
 
     proj = FalkorProjection.from_uri(_uri(), graph_name=src_name)
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     proj._ensure_indexes()
     _seed_points(proj.g)
 
@@ -262,7 +262,7 @@ def test_restore_swap_preserves_boolean_false_entries(db):
     created += [src_name, live_name]
 
     proj = FalkorProjection.from_uri(_uri(), graph_name=src_name)
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     proj._ensure_indexes()
     _seed_points(proj.g)
     src_belief = _belief_state(proj.g)
@@ -435,7 +435,7 @@ def test_audit_helper_repairs_a_corrupted_copy(db):
     created += [src_name, dst_name]
 
     proj = FalkorProjection.from_uri(_uri(), graph_name=src_name)
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     proj._ensure_indexes()
     _seed_points(proj.g)
     # Reproduce the legacy shape that carries the hazard: a persisted
@@ -529,7 +529,7 @@ def test_open_heals_a_legacy_boolean_index(db):
     created.append(name)
 
     proj = FalkorProjection.from_uri(_uri(), graph_name=name)
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     proj._ensure_indexes()
     _seed_points(proj.g)
     proj.g.query("CREATE INDEX FOR (n:Point) ON (n.is_operator)")
@@ -575,7 +575,7 @@ def test_audit_drops_boolean_index_when_counts_agree(db):
     created += [src_name, dst_name]
 
     proj = FalkorProjection.from_uri(_uri(), graph_name=src_name)
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     proj._ensure_indexes()
     for i in range(5):  # operators only → zero `false` rows on the source
         proj.g.query(
@@ -617,7 +617,7 @@ def test_ensure_indexes_never_indexes_is_operator(db):
     created.append(name)
 
     proj = FalkorProjection.from_uri(_uri(), graph_name=name)
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     proj._ensure_indexes()
     _seed_points(proj.g)
     _assert_healthy(proj.g, tag="freshly indexed graph")

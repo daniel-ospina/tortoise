@@ -209,7 +209,7 @@ def test_seq_is_monotonic_under_concurrency_live_falkor():
 
     # Reset the shared graph (test-prefixed name passes _assert_test_graph).
     proj = FalkorProjection.from_uri(uri, graph_name="test_live_seq_tortoise")
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     proj.close()
 
     # Warm-up: install the event schema + seq counter deterministically
@@ -699,7 +699,7 @@ def test_next_seq_ceiling_is_atomic_across_workers_live_falkor():
 
     # Seed the counter deterministically before the workers race.
     proj = FalkorProjection.from_uri(uri, graph_name=f"{namespace}_tortoise")
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     proj.g.query(
         "MERGE (m:GraphEventMeta) SET m.last_seq = $last, m.first_seq = 1",
         params={"last": MAX_SEQ - 3})

@@ -214,7 +214,7 @@ def sdk():
     register_session_tmpdir(tmpdir)
     s = TortoiseSDK(os.path.join(tmpdir, "test.db"))
     with contextlib.suppress(Exception):  # fresh store has nothing to clear
-        s._get_proj().g.query("MATCH (n) DETACH DELETE n")
+        s._get_proj().g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     try:
         yield s
     finally:

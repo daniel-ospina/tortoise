@@ -42,7 +42,7 @@ def _fresh_sdk():
     sdk = TortoiseSDK(db_path)
     # Wipe before use — hermeticity comes from the wipe, not a fresh path.
     try:  # noqa: SIM105
-        sdk._get_proj().g.query("MATCH (n) DETACH DELETE n")
+        sdk._get_proj().g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     except Exception:
         pass
     return sdk

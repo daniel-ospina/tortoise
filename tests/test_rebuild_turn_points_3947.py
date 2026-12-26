@@ -258,7 +258,7 @@ def test_every_node_creating_journal_type_counts_as_recreatable(tmp_path):
     sdk = TortoiseSDK(str(tmp_path / "tortoise.db"))
     try:
         proj = sdk._get_proj()
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.g.query(
             "CREATE (t:Point {id:$id}) SET t.content='[user] hi', "
             "t.pointKind='event', t.is_episodic=true, t.status='live'",
@@ -299,7 +299,7 @@ def test_capture_gate_refuses_before_the_coverage_proof(tmp_path):
     sdk = TortoiseSDK(str(tmp_path / "tortoise.db"))
     try:
         proj = sdk._get_proj()
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         pid = SESSION_ID + "_t0"
         proj.g.query(
             "CREATE (t:Point {id:$id}) SET t.content='[user] hi', "
@@ -421,7 +421,7 @@ def test_forged_payload_contains_session_cannot_create_a_link(tmp_path):
     sdk = TortoiseSDK(str(tmp_path / "tortoise.db"))
     try:
         proj = sdk._get_proj()
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(EventLog(str(tmp / "sdk.jsonl")), confirm_destructive=True)
         # The forged prop must NOT have become a graph fact.
         assert proj.g.query(
@@ -497,7 +497,7 @@ def test_the_fold_refuses_a_whitespace_only_session_id(tmp_path):
     sdk = TortoiseSDK(str(tmp_path / "tortoise.db"))
     try:
         proj = sdk._get_proj()
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(EventLog(journal), confirm_destructive=True)
         assert _contains_pairs(proj, sid, pid) == 0
         # ZERO `:Session`. A LOG SCAN, not an equality seek: the seek cannot see
@@ -527,7 +527,7 @@ def test_the_fold_writes_contains_when_the_session_id_equals_the_point_id(tmp_pa
     sdk = TortoiseSDK(str(tmp_path / "tortoise.db"))
     try:
         proj = sdk._get_proj()
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(EventLog(journal), confirm_destructive=True)
         assert _contains_pairs(proj, sid, sid) == 1, (
             "the fold wrote no CONTAINS edge for a session whose id equals "
@@ -594,7 +594,7 @@ def test_rebuild_all_tolerates_a_journaled_hard_delete(tmp_path):
     sdk = TortoiseSDK(str(tmp_path / "tortoise.db"))
     try:
         proj = sdk._get_proj()
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.g.query(
             "CREATE (t:Point {id:$id}) SET t.content='[user] hi', "
             "t.pointKind='event', t.is_episodic=true, t.status='draft'",
@@ -674,7 +674,7 @@ def test_sidecar_recovery_with_a_consistent_journal_proceeds(tmp_path):
     sdk = TortoiseSDK(str(tmp_path / "tortoise.db"))
     try:
         proj = sdk._get_proj()
-        proj.g.query("MATCH (n) DETACH DELETE n")  # EMPTY live graph
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)  # EMPTY live graph
         counts = proj.rebuild_all(str(tmp), confirm_destructive=True)        # must NOT raise
         assert counts["nodes"] >= 1
         assert _turn_ids(proj) == [turn]
@@ -720,7 +720,7 @@ def test_sidecar_recovery_refuses_a_turn_the_replay_cannot_recreate(tmp_path):
     sdk = TortoiseSDK(str(tmp_path / "tortoise.db"))
     try:
         proj = sdk._get_proj()
-        proj.g.query("MATCH (n) DETACH DELETE n")  # EMPTY live graph
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)  # EMPTY live graph
         # #3947 review F6: seed a SENTINEL the wipe WOULD destroy. Without it
         # the old `count(n) == 0` assertion holds whether the proof ran before
         # or after `DETACH DELETE` — a vacuous pre-wipe claim. This Point is
@@ -773,7 +773,7 @@ def test_sidecar_recovery_restores_the_session_container_and_link(tmp_path):
     sdk = TortoiseSDK(str(tmp_path / "tortoise.db"))
     try:
         proj = sdk._get_proj()
-        proj.g.query("MATCH (n) DETACH DELETE n")  # EMPTY live graph
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)  # EMPTY live graph
         counts = proj.rebuild_all(str(tmp), confirm_destructive=True)        # must NOT raise
         assert counts["nodes"] >= 1
         assert _turn_ids(proj) == [turn]
@@ -820,7 +820,7 @@ def test_non_episodic_session_links_do_not_enter_the_roster(tmp_path):
     sdk = TortoiseSDK(str(tmp_path / "tortoise.db"))
     try:
         proj = sdk._get_proj()
-        proj.g.query("MATCH (n) DETACH DELETE n")  # EMPTY live graph
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)  # EMPTY live graph
         counts = proj.rebuild_all(str(tmp), confirm_destructive=True)        # must NOT raise
         assert counts["nodes"] >= 0
         # The container is still restored from the sidecar, non-episodic.
@@ -872,7 +872,7 @@ def test_prewipe_writer_refuses_an_over_cap_payload_without_wiping(
     sdk = TortoiseSDK(str(tmp_path / "tortoise.db"))
     try:
         proj = sdk._get_proj()
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.g.query(
             "CREATE (t:Point {id:$id}) SET t.content=$c, "
             "t.pointKind='event', t.is_episodic=true, t.status='live'",

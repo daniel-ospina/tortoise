@@ -568,7 +568,7 @@ class TestStateRankerBoost:
 # content-identical twins, and are leg-count-agnostic by construction.
 
 def _wipe(sdk):
-    sdk._get_proj().g.query("MATCH (n) DETACH DELETE n")
+    sdk._get_proj().g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
 
 
 @pytest.fixture()

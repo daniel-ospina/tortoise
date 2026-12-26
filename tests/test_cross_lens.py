@@ -445,7 +445,7 @@ def test_docker_lane_cross_lens_calibrated(monkeypatch):
         assert proj._is_embedded is False, \
             "lane guard: this test must run server-mode (docker lane)"
         g = proj.g
-        g.query("MATCH (n) DETACH DELETE n")
+        g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         for pid, vec, ts in (("p1", [1.0, 0.0, 0.0], "2026-08-24T00:00:00+00:00"),
                              ("p2", [0.9, 0.1, 0.0], "2026-08-24T00:00:01+00:00"),
                              ("p3", [0.0, 0.0, 1.0], "2026-08-24T00:00:02+00:00")):

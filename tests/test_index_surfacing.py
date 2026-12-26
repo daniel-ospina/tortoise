@@ -254,7 +254,7 @@ def test_e2e6_server_mode_fts_text_disambiguation(tmp_path):
         # Destructive reset is scoped to THIS test-only graph (dedicated
         # namespace "test_index_surfacing" — no other test uses it; the
         # _assert_test_graph guard passes; index dropped in teardown).
-        g.query("MATCH (n) DETACH DELETE n")
+        g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         # #3518: the index is already created at boot. Tolerate that (the
         # pre-#3518 shape) and only skip when the engine cannot hold a
         # fulltext index at all. #H05: probe the SAME two forms PRODUCTION

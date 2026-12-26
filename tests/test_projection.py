@@ -5605,7 +5605,7 @@ def test_recover_from_log_recovers_from_a_sidecar_with_no_jsonl():
             # `_auto_health_recover` runs BEFORE `_ensure_indexes` — so at
             # recovery time the FTS `:Meta` markers have not been re-created
             # yet and the all-label count really is 0. Reproduce that state.
-            proj.g.query("MATCH (n) DETACH DELETE n")
+            proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
             _write_prewipe_snapshot(
                 os.path.join(d, ".tortoise-prewipe-snapshot.json"), {
                     "version": 1,
@@ -5655,7 +5655,7 @@ def test_recover_from_log_reports_a_batch_only_recovery_as_recovered():
         proj = FalkorProjection(os.path.join(d, "tortoise.db"),
                                 graph_name="test")
         try:
-            proj.g.query("MATCH (n) DETACH DELETE n")  # post-crash state
+            proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)  # post-crash state
             _write_prewipe_snapshot(
                 os.path.join(d, ".tortoise-prewipe-snapshot.json"), {
                     "version": 1,
@@ -5752,7 +5752,7 @@ def test_recover_from_log_ignores_a_retirement_artifact():
         proj = FalkorProjection(os.path.join(d, "tortoise.db"),
                                 graph_name="test")
         try:
-            proj.g.query("MATCH (n) DETACH DELETE n")  # post-crash state
+            proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)  # post-crash state
             _write_prewipe_snapshot(
                 os.path.join(d, ".tortoise-prewipe-snapshot.json"), {
                     "version": 1, "completed": True,

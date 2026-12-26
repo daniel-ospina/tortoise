@@ -33,7 +33,8 @@ def _cypher(sdk, cypher: str, params: dict | None = None) -> list:
     One door, not one per test — the pattern
     `tests/test_rebuild_graph_only_derived_parity.py` records (#14567).
     """
-    return sdk._get_proj().g.query(cypher, params=params or {}).result_set
+    return sdk._get_proj().g.query(
+        cypher, params=params or {}, confirm_destructive=True).result_set
 
 
 def _fresh_sdk():

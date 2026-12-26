@@ -91,7 +91,7 @@ def sdk(tmp_path):
                     event_log_path=str(events / "events.jsonl"))
     yield s
     with contextlib.suppress(Exception):
-        s._get_proj().g.query("MATCH (n) DETACH DELETE n")
+        s._get_proj().g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     s.close()
 
 

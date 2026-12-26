@@ -111,14 +111,14 @@ def graph(monkeypatch):
     # This keeps the coverage on BOTH lanes; a skip would not.
     monkeypatch.setenv("TORTOISE_DB_URI", uri)
     proj = FalkorProjection.from_uri(uri, graph_name=name)
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     sdk = TortoiseSDK(graph_name=name)
     try:
         yield proj, sdk
     finally:
         with contextlib.suppress(Exception):
             sdk.close()
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.close()
 
 

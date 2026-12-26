@@ -41,7 +41,7 @@ def sdk(tmp_path):
     fs._store.clear()
     try:
         sdk._test_guard()
-        sdk._get_proj().g.query("MATCH (n) DETACH DELETE n")
+        sdk._get_proj().g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     except Exception:
         pass
     sdk.close()
@@ -450,7 +450,7 @@ def test_snapshot_key_memory_shares_the_store_identity(tmp_path, monkeypatch):
     finally:
         for s in filter(None, (a, b)):
             try:  # noqa: SIM105
-                s._get_proj().g.query("MATCH (n) DETACH DELETE n")
+                s._get_proj().g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
             except Exception:
                 pass
             try:  # noqa: SIM105
@@ -493,7 +493,7 @@ def test_snapshot_key_memory_tracks_the_daemon_not_the_registry_slot(
             client.socket_file = orig_socket
     finally:
         try:  # noqa: SIM105
-            sdk._get_proj().g.query("MATCH (n) DETACH DELETE n")
+            sdk._get_proj().g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         except Exception:
             pass
         try:  # noqa: SIM105

@@ -1808,7 +1808,7 @@ def test_recover_from_log_treats_an_unverified_restore_as_a_gap(graph):
             return calls["n"] >= 2
         return False
 
-    _g(sdk).query("MATCH (n) DETACH DELETE n")
+    _g(sdk).query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     patcher, injected = _inject_query_failure(sdk, _fail_on_second_capture)
     with patcher:
         rec = recover_from_log(str(events), sdk._get_proj())
@@ -2163,7 +2163,7 @@ def test_onboarding_gap_is_visible_to_recover_from_log(graph):
     # `recover_from_log` only rebuilds a graph it finds EMPTY (a wiped store):
     # the SDK's own seed nodes make the count non-zero, so clear them to model
     # the crash-after-wipe state the automatic recovery exists for.
-    _g(sdk).query("MATCH (n) DETACH DELETE n")
+    _g(sdk).query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     rec = recover_from_log(str(events), sdk._get_proj())
 
     assert rec["recovered"] is True, "the rebuild itself did complete"
@@ -2187,7 +2187,7 @@ def test_auto_health_recover_warns_on_the_onboarding_gap(graph, caplog,
         onboarding_snapshot=[{"org_id": "org-r", "status": "complete",
                               "org_subject_id": "subj-never-journaled"}],
         onboarding_step_links=[["org-r", "harness-connected"]]))
-    _g(sdk).query("MATCH (n) DETACH DELETE n")
+    _g(sdk).query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     proj = sdk._get_proj()
     # The events dir the test writes to is not the DB's own dir, so point the
     # discovery seam at it and make sure the production guard is off.
@@ -2219,7 +2219,7 @@ def test_onboarding_gap_warns_in_the_recover_or_raise_caller(graph, caplog):
         onboarding_snapshot=[{"org_id": "org-r", "status": "complete",
                               "org_subject_id": "subj-never-journaled"}],
         onboarding_step_links=[["org-r", "harness-connected"]]))
-    _g(sdk).query("MATCH (n) DETACH DELETE n")
+    _g(sdk).query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
 
     with caplog.at_level(logging.WARNING, logger="tortoise.projection"):
         sdk._get_proj()._recover_or_raise(str(events))  # must not raise
@@ -2269,7 +2269,7 @@ def test_team_meta_gap_is_visible_to_recover_from_log(graph):
     events, sdk = graph
     _write_journal(events, [])
     _plant(Path(_sidecar_path(events)), _team_meta_only_gap_sidecar())
-    _g(sdk).query("MATCH (n) DETACH DELETE n")
+    _g(sdk).query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
 
     rec = recover_from_log(str(events), sdk._get_proj())
 
@@ -2294,7 +2294,7 @@ def test_auto_health_recover_warns_on_the_team_meta_gap(graph, caplog,
     events, sdk = graph
     _write_journal(events, [])
     _plant(Path(_sidecar_path(events)), _team_meta_only_gap_sidecar())
-    _g(sdk).query("MATCH (n) DETACH DELETE n")
+    _g(sdk).query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     proj = sdk._get_proj()
     monkeypatch.setattr(type(proj), "_find_local_jsonl_dir",
                         lambda self: str(events))
@@ -2325,7 +2325,7 @@ def test_team_meta_gap_warns_in_the_recover_or_raise_caller(graph, caplog):
     events, sdk = graph
     _write_journal(events, [])
     _plant(Path(_sidecar_path(events)), _team_meta_only_gap_sidecar())
-    _g(sdk).query("MATCH (n) DETACH DELETE n")
+    _g(sdk).query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
 
     with caplog.at_level(logging.WARNING, logger="tortoise.projection"):
         sdk._get_proj()._recover_or_raise(str(events))  # must not raise
@@ -2417,7 +2417,7 @@ def test_pre_onboarding_leftover_reports_state_unknown(graph, caplog):
     # A non-empty known section keeps this a PENDING file, not a retirement
     # artifact (an entry-less sidecar loads as None and diverts nothing).
     _plant(Path(_sidecar_path(events)), _legacy_pre_onboarding_sidecar())
-    _g(sdk).query("MATCH (n) DETACH DELETE n")
+    _g(sdk).query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
 
     with caplog.at_level(logging.ERROR, logger="tortoise.projection"):
         result = sdk._get_proj().rebuild_all(str(events), confirm_destructive=True)
@@ -2452,7 +2452,7 @@ def test_leftover_with_only_one_onboarding_key_is_unknown(graph, caplog):
     half = _legacy_pre_onboarding_sidecar(version=3)
     half["onboarding_snapshot"] = []          # only one of the two keys
     _plant(Path(_sidecar_path(events)), half)
-    _g(sdk).query("MATCH (n) DETACH DELETE n")
+    _g(sdk).query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
 
     with caplog.at_level(logging.ERROR, logger="tortoise.projection"):
         result = sdk._get_proj().rebuild_all(str(events), confirm_destructive=True)
@@ -2591,7 +2591,7 @@ def test_preservation_unknown_is_a_gap_for_recover_from_log(graph):
     events, sdk = graph
     _write_journal(events, [])
     _plant(Path(_sidecar_path(events)), _legacy_pre_onboarding_sidecar())
-    _g(sdk).query("MATCH (n) DETACH DELETE n")
+    _g(sdk).query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
 
     rec = recover_from_log(str(events), sdk._get_proj())
     assert rec["recovered"] is True
@@ -2623,7 +2623,7 @@ def test_unknown_reason_names_both_derivations_not_just_pre_preservation(
         onboarding_step_links=[["org-m", "harness-connected"]])
     payload["onboarding_unknown"] = True
     _plant(Path(_sidecar_path(events)), payload)
-    _g(sdk).query("MATCH (n) DETACH DELETE n")
+    _g(sdk).query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
 
     rec = recover_from_log(str(events), sdk._get_proj())
 

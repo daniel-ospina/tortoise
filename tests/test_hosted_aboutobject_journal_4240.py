@@ -137,7 +137,7 @@ def hosted_lane(tmp_path, monkeypatch):
     # `test_`-prefixed graphs too; this is the belt to that braces.
     with contextlib.suppress(Exception):
         _drop = ha._make_sdk(namespace=org)
-        _drop._get_proj().g.query("MATCH (n) DETACH DELETE n")
+        _drop._get_proj().g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         _drop.close()
 
 
@@ -479,7 +479,7 @@ def test_unwritable_journal_is_disclosed_and_counted(tmp_path, monkeypatch):
         events.chmod(0o700)  # restore before teardown
     with contextlib.suppress(Exception):
         _drop = ha._make_sdk(namespace=org)
-        _drop._get_proj().g.query("MATCH (n) DETACH DELETE n")
+        _drop._get_proj().g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         _drop.close()
 
 
@@ -530,7 +530,7 @@ def test_hosted_receipt_discloses_a_failed_journal_append(tmp_path, monkeypatch)
         f"hosted client cannot see its capture is live-only: {r['warnings']}")
     with contextlib.suppress(Exception):
         _drop = ha._make_sdk(namespace=org_id)
-        _drop._get_proj().g.query("MATCH (n) DETACH DELETE n")
+        _drop._get_proj().g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         _drop.close()
 
 
@@ -654,5 +654,5 @@ def test_hosted_capture_after_a_failed_non_capture_write_reports_no_warning(
         f"capture's residue: {r['warnings']}")
     with contextlib.suppress(Exception):
         _drop = ha._make_sdk(namespace=org_id)
-        _drop._get_proj().g.query("MATCH (n) DETACH DELETE n")
+        _drop._get_proj().g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         _drop.close()

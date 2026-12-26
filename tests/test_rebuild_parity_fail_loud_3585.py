@@ -127,7 +127,7 @@ def _fresh(tmp_path, tag: str) -> FalkorProjection:
     # A freshly opened graph carries a `:Meta` FTS marker node; wipe it so
     # `recover_from_log`'s "graph already has nodes" discriminator sees a
     # genuinely empty graph (the same pre-wipe the other replay engines apply).
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     return proj
 
 

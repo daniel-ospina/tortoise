@@ -394,7 +394,7 @@ def test_torn_removal_record_is_not_replayed_into_a_resurrection():
 
     proj = FalkorProjection(db_path)
     try:
-        proj.g.query("MATCH (n) DETACH DELETE n")   # the 0-node "lost DB" case
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)   # the 0-node "lost DB" case
         result = recover_from_log(tmp, proj)
         assert result["recovered"] is False, result
         assert "EntityMutated" in result["reason"], result
@@ -419,7 +419,7 @@ def test_torn_registration_record_keeps_its_tolerance():
     )
     proj = FalkorProjection(db_path)
     try:
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         result = recover_from_log(tmp, proj)
         assert result["recovered"] is True, result
         assert result["log_points"] == 1, result
@@ -443,7 +443,7 @@ def test_torn_record_with_no_legible_type_fails_closed():
     )
     proj = FalkorProjection(db_path)
     try:
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         result = recover_from_log(tmp, proj)
         assert result["recovered"] is False, result
         # The reason names the revival branch and the unreadable type — not
@@ -475,7 +475,7 @@ def test_complete_log_with_a_removal_still_replays_identically():
     )
     proj = FalkorProjection(db_path)
     try:
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         result = recover_from_log(tmp, proj)
         assert result["recovered"] is True, result
         assert result["log_points"] == 3, result
@@ -557,7 +557,7 @@ def test_recover_from_log_refuses_a_torn_session_recorded():
 
     proj = FalkorProjection(db_path)
     try:
-        proj.g.query("MATCH (n) DETACH DELETE n")   # the 0-node "lost DB" case
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)   # the 0-node "lost DB" case
         result = recover_from_log(tmp, proj)
         assert result["recovered"] is False, result
         assert "SessionRecorded" in result["reason"], result
@@ -744,7 +744,7 @@ def test_recover_from_log_refuses_mid_file_corruption():
     )
     proj = FalkorProjection(db_path)
     try:
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         result = recover_from_log(tmp, proj)
         assert result["recovered"] is False, result
         assert "cannot be proven harmless" in result["reason"], result
@@ -778,7 +778,7 @@ def test_torn_retraction_tail_leaves_no_live_point():
 
     proj = FalkorProjection(db_path)
     try:
-        proj.g.query("MATCH (n) DETACH DELETE n")   # the 0-node "lost DB" case
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)   # the 0-node "lost DB" case
         result = recover_from_log(tmp, proj)
         assert result["recovered"] is False, result
         assert "PointRetracted" in result["reason"], result
@@ -805,7 +805,7 @@ def test_complete_retraction_folds_to_a_tombstone_not_a_resurrection():
     )
     proj = FalkorProjection(db_path)
     try:
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         result = recover_from_log(tmp, proj)
         assert result["recovered"] is True, result
         assert result["log_points"] == 3, result
@@ -1128,7 +1128,7 @@ def test_recover_from_log_pending_snapshot_route_refuses_a_torn_tail():
 
     proj = FalkorProjection(db_path)
     try:
-        proj.g.query("MATCH (n) DETACH DELETE n")   # the 0-node "lost DB" case
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)   # the 0-node "lost DB" case
         result = recover_from_log(log_dir, proj)
         assert result["recovered"] is False, result
         # Discriminate the PENDING route from the apply-only fall-through: only
@@ -1175,7 +1175,7 @@ def test_recover_from_log_pending_snapshot_route_refuses_a_torn_tail():
     })
     proj3 = FalkorProjection(os.path.join(tmp, "pending_harmless.db"))
     try:
-        proj3.g.query("MATCH (n) DETACH DELETE n")
+        proj3.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         ok = recover_from_log(log_dir2, proj3)
         assert ok["recovered"] is True, ok
         assert "pending pre-wipe snapshot" in ok["reason"], ok
@@ -1248,7 +1248,7 @@ def _lost_store(db_path: str) -> FalkorProjection:
     branch `recover_from_log` handles is the one that starts at 0.
     """
     proj = FalkorProjection(db_path, skip_health_check=True)
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     return proj
 
 
@@ -1763,7 +1763,7 @@ def test_auto_health_recover_names_a_non_empty_decline(tmp_path, caplog):
                             graph_name="test_auto_3044",
                             skip_health_check=True)
     try:
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.g.query("CREATE (:GraphEvent {seq: 1})")
         assert _node_total(proj) == 1
 
@@ -1806,7 +1806,7 @@ def test_auto_health_recover_names_an_unmeasurable_decline(
                             graph_name="test_auto_unmeasured",
                             skip_health_check=True)
     try:
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         monkeypatch.setattr(consistency_mod, "recover_from_log",
                             lambda *a, **k: {
                                 "recovered": False, "log_points": 0,

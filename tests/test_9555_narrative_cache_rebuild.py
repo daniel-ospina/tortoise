@@ -166,7 +166,7 @@ def test_the_public_capture_path_REBUILDS_THE_CACHE_FROM_THE_RECORD_and_the_narr
                 "(#10394 door 2)")
 
             # ── DELETE THE DERIVED CACHE ──────────────────────────────────
-            proj.g.query("MATCH (n) DETACH DELETE n")
+            proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
             rows = proj.g.query("MATCH (n) RETURN count(n)")
             remaining = int(rows.result_set[0][0]) if rows.result_set else 0
             assert remaining == 0, (

@@ -87,10 +87,10 @@ def _lane(monkeypatch, tmp_path):
     sdk = TortoiseSDK(db_path=str(workdir / "lane.db"),
                       namespace=f"w11237lane_{uuid.uuid4().hex[:8]}")
     with contextlib.suppress(Exception):
-        sdk._get_proj().g.query("MATCH (n) DETACH DELETE n")
+        sdk._get_proj().g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     yield {"sdk": sdk, "workdir": workdir}
     with contextlib.suppress(Exception):
-        sdk._get_proj().g.query("MATCH (n) DETACH DELETE n")
+        sdk._get_proj().g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     with contextlib.suppress(Exception):
         sdk.close()
 

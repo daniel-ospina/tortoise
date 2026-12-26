@@ -165,7 +165,7 @@ def _org():
     yield SimpleNamespace(org_id=org_id, org=org)
     with contextlib.suppress(Exception):
         _drop = ha._make_sdk(namespace=org_id)
-        _drop._get_proj().g.query("MATCH (n) DETACH DELETE n")
+        _drop._get_proj().g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         _drop.close()
 
 
