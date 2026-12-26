@@ -824,7 +824,7 @@ def test_capture_supersession_lane_closes_the_family_window_and_replays(src):
 
 def test_capture_supersession_lane_skips_an_inverted_family_window(src):
     """Best-effort capture lane: an inverted family window is warned and skipped,
-    never folded live."""
+    never folded live — Object and Subject arms."""
     _events, sdk = src
     from tortoise import commit_ops
     proj = sdk._get_proj()
@@ -832,16 +832,22 @@ def test_capture_supersession_lane_skips_an_inverted_family_window(src):
         sdk, "Object", "CapInvOld", validFrom="2026-09-01T00:00:00Z")
     _create_obj_or_subj(
         sdk, "Object", "CapInvNew", validFrom="2026-05-01T00:00:00Z")
+    old_s = _create_obj_or_subj(
+        sdk, "Subject", "CapInvSubOld", validFrom="2026-09-01T00:00:00Z")
+    _create_obj_or_subj(
+        sdk, "Subject", "CapInvSubNew", validFrom="2026-05-01T00:00:00Z")
     warns: list = []
     skips: list = []
     applied = commit_ops.apply_supersessions(
         proj, sdk,
-        [{"superseded": "CapInvOld", "supersedes_by": "CapInvNew"}],
+        [{"superseded": "CapInvOld", "supersedes_by": "CapInvNew"},
+         {"superseded": "CapInvSubOld", "supersedes_by": "CapInvSubNew"}],
         session_id="cap-inv", warn=warns.append, skipped=skips)
     assert applied == 0, applied
-    assert any("inverted window" in str(s.get("reason")) for s in skips), skips
-    p = _node_props(sdk, "Object", old)
-    assert p.get("status") != "superseded" and "validTo" not in p
+    assert sum("inverted window" in str(s.get("reason")) for s in skips) == 2, skips
+    for label, node in (("Object", old), ("Subject", old_s)):
+        p = _node_props(sdk, label, node)
+        assert p.get("status") != "superseded" and "validTo" not in p
 
 
 @pytest.mark.parametrize("label", ["Object", "Subject"])
@@ -877,14 +883,39 @@ def test_restoring_a_superseded_family_node_clears_the_window_end(src, label):
     old = _create_obj_or_subj(
         sdk, label, f"RestOld{label}", validFrom="2026-01-01T00:00:00Z")
     new = _create_obj_or_subj(
-        sdk, label, f"RestNew{label}", validFrom="2026-03-01T00:00:00Z")
+        sdk, label, f"RestNew{label}", validFrom="2026-03-01T00:00:00Z",
+        validFromPrecision="day")
     sdk.supersede_knowledge(old, new)
-    assert _node_props(sdk, label, old)["validTo"] == "2026-03-01T00:00:00Z"
+    pre = _node_props(sdk, label, old)
+    assert pre["validTo"] == "2026-03-01T00:00:00Z"
+    assert pre["validToPrecision"] == "day"
     from tortoise.probabilistic_supersession import restore_superseded_node
     restore_superseded_node(sdk, old, actor_id="test-restore")
     p = _node_props(sdk, label, old)
     assert p.get("status") != "superseded"
     assert "validTo" not in p and "validToPrecision" not in p
+
+
+def test_a_corrupt_temporal_value_in_the_journal_degrades_instead_of_aborting_rebuild(src):
+    """#3644 review F1: a journal value the store cannot hold degrades to absent
+    on replay rather than aborting rebuild_all after the wipe."""
+    events, sdk = src
+    node = _create_obj_or_subj(sdk, "Object", "CorruptWin")
+    with (events / "events.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({
+            "type": "ObjectRegistered", "id": node, "name": "CorruptWin",
+            "objectKind": "product",
+            "validFrom": {"x": 1}, "validTo": [{"y": 2}],
+            "expiredAt": {"z": 3},
+            "validFromPrecision": {"bad": 1},
+            "validToPrecision": {"bad": 2},
+            "ts": "2026-12-26T00:00:00+00:00",
+        }) + "\n")
+    sdk._get_proj().rebuild_all(str(events), confirm_destructive=True)
+    p = _node_props(sdk, "Object", node)
+    for key in ("validFrom", "validTo", "expiredAt",
+                "validFromPrecision", "validToPrecision"):
+        assert key not in p, f"{key} landed from a corrupt record: {p}"
 
 
 # ── 9. the OTHER :Source version writers do NOT maintain the window ──────

@@ -6592,6 +6592,15 @@ class _EntityHandlers:
                 explicit_id=ev.get("kindConceptId") or ev.get("kind_concept_id"),
                 fallback_to_other=False,
             )
+            # #3644 review F1: gate the journal-derived temporal values at
+            # intake (the same store-exactness bar the Point sibling and the
+            # old extra-props lane applied) — a value the store cannot hold
+            # must degrade to absent, never abort a rebuild after the wipe.
+            _vf = ev.get("validFrom")
+            _vt = ev.get("validTo")
+            _ea = ev.get("expiredAt")
+            _vfp = ev.get("validFromPrecision")
+            _vtp = ev.get("validToPrecision")
             _subj_res = self.g.query(
                 f"MERGE (s:Subject {{{merge_key}:$key}}) "
                 "ON CREATE SET s.id=$id, s.name=$name, "
@@ -6679,11 +6688,13 @@ class _EntityHandlers:
                         "ca": ev.get("createdAt"), "now": _now_iso(),
                         "cn": ev.get("canonical_name"),  # #12047 F-A: ON CREATE / fill-only ON MATCH
                         "st": ev.get("status"),  # #1423: status ON CREATE only
-                        "vf": ev.get("validFrom"),
-                        "vt": ev.get("validTo"),
-                        "ea": ev.get("expiredAt"),
-                        "vfp": ev.get("validFromPrecision"),
-                        "vtp": ev.get("validToPrecision"),
+                        "vf": _vf if _storable_bound(_vf) else None,
+                        "vt": _vt if _storable_bound(_vt) else None,
+                        "ea": _ea if _storable_bound(_ea) else None,
+                        "vfp": (_vfp if _vfp is not None
+                                and _store_holds_prop_value(_vfp) else None),
+                        "vtp": (_vtp if _vtp is not None
+                                and _store_holds_prop_value(_vtp) else None),
                         "embedding": embedding},
             )
             if _deferred_text is not None:
@@ -6919,6 +6930,12 @@ class _EntityHandlers:
                 explicit_id=ev.get("kindConceptId") or ev.get("kind_concept_id"),
                 fallback_to_other=False,
             )
+            # #3644 review F1: same intake gate as _upsert_subject.
+            _vf = ev.get("validFrom")
+            _vt = ev.get("validTo")
+            _ea = ev.get("expiredAt")
+            _vfp = ev.get("validFromPrecision")
+            _vtp = ev.get("validToPrecision")
             _obj_res = self.g.query(
                 f"MERGE (o:Object {{{merge_key}:$key}}) "
                 "ON CREATE SET o.id=$id, o.name=$name, o.objectKind=coalesce($ok, 'other'), o.kindConceptId=$kcid, o.createdAt=coalesce($ca, $now), o.title=coalesce($title, ''), "
@@ -6971,11 +6988,13 @@ class _EntityHandlers:
                         # EventAPI mention now gets stamped (previously stayed
                         # absent) — benign, more consistent.
                         "ca": ev.get("createdAt"), "now": _now_iso(),
-                        "vf": ev.get("validFrom"),
-                        "vt": ev.get("validTo"),
-                        "ea": ev.get("expiredAt"),
-                        "vfp": ev.get("validFromPrecision"),
-                        "vtp": ev.get("validToPrecision"),
+                        "vf": _vf if _storable_bound(_vf) else None,
+                        "vt": _vt if _storable_bound(_vt) else None,
+                        "ea": _ea if _storable_bound(_ea) else None,
+                        "vfp": (_vfp if _vfp is not None
+                                and _store_holds_prop_value(_vfp) else None),
+                        "vtp": (_vtp if _vtp is not None
+                                and _store_holds_prop_value(_vtp) else None),
                         "title": title,
                         "embedding": embedding},
             )
