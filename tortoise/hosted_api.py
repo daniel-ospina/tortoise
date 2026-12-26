@@ -21159,9 +21159,12 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     # #13173 Step 2: replay safety only when the caller supplies an explicit
     # idempotency key (body field or X-Idempotency-Key header). An unkeyed
     # request takes the exact pre-existing path below with no ledger touch.
+    # #16623: header-less request stand-ins (SimpleNamespace, same class as
+    # #2104) reach this handler directly; a missing `.headers` means no header
+    # key was supplied, not a crash. Real requests keep full enforcement.
     try:
         _idem_key = normalize_idempotency_key(body.idempotency_key)
-        if not _idem_key:
+        if not _idem_key and getattr(request, "headers", None) is not None:
             _idem_key = normalize_idempotency_key(
                 request.headers.get("X-Idempotency-Key"))
     except (TypeError, ValueError) as exc:
