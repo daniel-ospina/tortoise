@@ -5451,40 +5451,70 @@ def test_grok_companion_refuses_path_overlap_dormant_foreign_and_quoted_glob(
     assert gp_stop_qb.read_text(encoding="utf-8") == raw_stop_qb
     assert (r_stop_qb / "hooks" / "tortoise-session-end.sh").is_file()
 
-    # 2b-ii. Additional Stop-event regressions: unquoted variable patterns (glob
-    #        and parent-overlap fallback), nested braced defaults / command
-    #        substitution, empty-value wildcard substitution, and empty anchored
-    #        suffix insertion must refuse removal rather than dangle.
+    # 2b-ii. Additional Stop-event regressions: unquoted variable patterns (glob,
+    #        bracket, and component-aware fallback), nested braced defaults /
+    #        alternates / command substitution, empty-value wildcard substitution,
+    #        and empty anchored suffix insertion must refuse removal rather than dangle.
     for label, cmd, handler_env in (
         (
             "stop-unquoted-var-glob",
             "${HOOK%$X}/tortoise-session-end.sh",
-            lambda hooks, _end: {"HOOK": f"{hooks}/unused", "X": "/*"},
+            lambda _home, hooks, _end: {"HOOK": f"{hooks}/unused", "X": "/*"},
         ),
         (
-            "stop-unquoted-var-bracket-parent",
+            "stop-unquoted-var-bracket-hooks",
             "${HOOK%$X}/tortoise-session-end.sh",
-            lambda hooks, _end: {"HOOK": f"{hooks}/unused", "X": "/[a-z]*"},
+            lambda _home, hooks, _end: {"HOOK": f"{hooks}/unused", "X": "/[a-z]*"},
+        ),
+        (
+            "stop-unquoted-var-eq-hooks",
+            "${HOOK%$X}/tortoise-session-end.sh",
+            lambda _home, hooks, _end: {"HOOK": f"{hooks}/unused", "X": "/[[=Q=]]*"},
+        ),
+        (
+            "stop-unquoted-var-bracket-home",
+            "${HOOK%$X}/.cursor/hooks/tortoise-session-end.sh",
+            lambda home, _hooks, _end: {"HOOK": f"{home}/unused", "X": "/[a-z]*"},
+        ),
+        (
+            "stop-unquoted-var-eq-home",
+            "${HOOK%$X}/.cursor/hooks/tortoise-session-end.sh",
+            lambda home, _hooks, _end: {"HOOK": f"{home}/unused", "X": "/[[=Q=]]*"},
+        ),
+        (
+            "stop-unset-plain-nested-home",
+            "${HOOK%X${MISSING}}/.cursor/hooks/tortoise-session-end.sh",
+            lambda home, _hooks, _end: {"HOOK": f"{home}X"},
+        ),
+        (
+            "stop-unset-nested-colon-plus",
+            "${HOOK%X${MISSING:+Y}}/.cursor/hooks/tortoise-session-end.sh",
+            lambda home, _hooks, _end: {"HOOK": f"{home}X"},
+        ),
+        (
+            "stop-unset-nested-plus",
+            "${HOOK%X${MISSING+Y}}/.cursor/hooks/tortoise-session-end.sh",
+            lambda home, _hooks, _end: {"HOOK": f"{home}X"},
         ),
         (
             "stop-nested-dquote-default",
             '${HOOK%${MISSING:-"X"}}',
-            lambda _hooks, end: {"HOOK": end + "X"},
+            lambda _home, _hooks, end: {"HOOK": end + "X"},
         ),
         (
             "stop-nested-cmdsub-default",
             '${HOOK%${MISSING:-$(echo X)}}',
-            lambda _hooks, end: {"HOOK": end + "X"},
+            lambda _home, _hooks, end: {"HOOK": end + "X"},
         ),
         (
             "stop-empty-val-wildcard-sub",
             "${HOOK/*/$X}",
-            lambda _hooks, end: {"HOOK": "", "X": end},
+            lambda _home, _hooks, end: {"HOOK": "", "X": end},
         ),
         (
             "stop-empty-anchored-suffix",
             "${HOOK/%/.sh}",
-            lambda _hooks, end: {"HOOK": end.removesuffix(".sh")},
+            lambda _home, _hooks, end: {"HOOK": end.removesuffix(".sh")},
         ),
     ):
         home = tmp_path / label
@@ -5502,7 +5532,7 @@ def test_grok_companion_refuses_path_overlap_dormant_foreign_and_quoted_glob(
             "hooks": [{
                 "type": "command",
                 "command": cmd,
-                "env": handler_env(hooks_dir, end_script),
+                "env": handler_env(str(home), hooks_dir, end_script),
             }]
         }]
         raw_doc = json.dumps(doc)
@@ -5564,32 +5594,72 @@ def test_grok_companion_refuses_path_overlap_dormant_foreign_and_quoted_glob(
         (
             "foreign-unquoted-var-glob-other-dir",
             "${OTHER%$X}/tortoise-session-end.sh",
-            lambda _hooks: {"OTHER": "/opt/other/hooks/unused", "X": "/*"},
+            lambda _root, _hooks: {"OTHER": "/opt/other/hooks/unused", "X": "/*"},
         ),
         (
             "foreign-unquoted-var-bracket-other-dir",
             "${OTHER%$X}/tortoise-session-end.sh",
-            lambda _hooks: {"OTHER": "/opt/other/hooks/unused", "X": "/[a-z]*"},
+            lambda _root, _hooks: {"OTHER": "/opt/other/hooks/unused", "X": "/[a-z]*"},
         ),
         (
             "foreign-unquoted-var-bracket-other-script",
             "${HOOK%$X}/other-script.sh",
-            lambda hooks: {"HOOK": f"{hooks}/unused", "X": "/[a-z]*"},
+            lambda _root, hooks: {"HOOK": f"{hooks}/unused", "X": "/[a-z]*"},
+        ),
+        (
+            "foreign-unquoted-var-bracket-plugins",
+            "${HOOK%$X}/tortoise-session-end.sh",
+            lambda root, _hooks: {"HOOK": f"{root}/plugins/unused", "X": "/[a-z]*"},
+        ),
+        (
+            "foreign-unquoted-var-eq-plugins",
+            "${HOOK%$X}/tortoise-session-end.sh",
+            lambda root, _hooks: {"HOOK": f"{root}/plugins/unused", "X": "/[[=Q=]]*"},
+        ),
+        (
+            "foreign-unquoted-var-bracket-log",
+            "${HOOK%$X}/tortoise-session-end.log",
+            lambda _root, hooks: {"HOOK": f"{hooks}/unused", "X": "/[a-z]*"},
+        ),
+        (
+            "foreign-unquoted-var-eq-log",
+            "${HOOK%$X}/tortoise-session-end.log",
+            lambda _root, hooks: {"HOOK": f"{hooks}/unused", "X": "/[[=Q=]]*"},
+        ),
+        (
+            "foreign-unquoted-var-eq-hooks-backup",
+            "${HOOK%$X}/tortoise-session-end.sh",
+            lambda _root, hooks: {"HOOK": f"{hooks}-backup/unused", "X": "/[[=Q=]]*"},
+        ),
+        (
+            "foreign-unquoted-var-eq-plugins-suffix",
+            "${HOOK%$X}/plugins/tortoise-session-end.sh",
+            lambda root, _hooks: {"HOOK": f"{root}/unused", "X": "/[[=Q=]]*"},
+        ),
+        (
+            "foreign-unquoted-var-eq-other-home",
+            "${HOOK%$X}/.cursor/hooks/tortoise-session-end.sh",
+            lambda _root, _hooks: {"HOOK": "/opt/other/unused", "X": "/[[=Q=]]*"},
+        ),
+        (
+            "foreign-unset-nested-colon-plus-other-home",
+            "${HOOK%X${MISSING:+Y}}/.cursor/hooks/tortoise-session-end.sh",
+            lambda _root, _hooks: {"HOOK": "/opt/otherX"},
         ),
         (
             "foreign-nested-dquote-default",
             '${LOG%${MISSING:-"X"}}',
-            lambda _hooks: {"LOG": "/tmp/other.logX"},
+            lambda _root, _hooks: {"LOG": "/tmp/other.logX"},
         ),
         (
             "foreign-nested-cmdsub-default",
             '${LOG%${MISSING:-$(echo X)}}',
-            lambda _hooks: {"LOG": "/tmp/other.logX"},
+            lambda _root, _hooks: {"LOG": "/tmp/other.logX"},
         ),
         (
             "foreign-empty-val-wildcard-sub",
             "${LOG/*/$X}",
-            lambda _hooks: {"LOG": "", "X": "/tmp/other.sh"},
+            lambda _root, _hooks: {"LOG": "", "X": "/tmp/other.sh"},
         ),
     ):
         home = tmp_path / label
@@ -5603,7 +5673,7 @@ def test_grok_companion_refuses_path_overlap_dormant_foreign_and_quoted_glob(
             "hooks": [{
                 "type": "command",
                 "command": cmd,
-                "env": handler_env(str(root / "hooks")),
+                "env": handler_env(str(root), str(root / "hooks")),
             }]
         }]
         doc = json.loads(gp.read_text(encoding="utf-8"))
@@ -6337,12 +6407,47 @@ def test_shell_modifier_pattern_regex_quoted_brackets():
     assert hook_install._expand_grok_shell_env('${HOOK%["-"]}', {"HOOK": '/tmp/hook"'}) == '/tmp/hook"'
     assert hook_install._expand_grok_shell_env('${HOOK%["-"]}', {"HOOK": "/tmp/hook-"}) == "/tmp/hook"
 
-    # Unquoted $X compiles * and ? globs; [ and \ preserve raw_ref; double-quoted "$X" stays literal.
+    # Unquoted $X compiles *, ?, quote-free brackets, and escapes;
+    # unclosed [, leading ^, [=...=], trailing \, and >4096 preserve raw_ref;
+    # double-quoted "$X" stays literal.
     assert hook_install._expand_grok_shell_env("${HOOK%$X}", {"HOOK": "/a/b/c", "X": "/*"}) == "/a/b"
     assert hook_install._expand_grok_shell_env("${HOOK%$X}", {"HOOK": "abcX", "X": "?"}) == "abc"
     assert (
         hook_install._expand_grok_shell_env("${HOOK%$X}", {"HOOK": "/a/b/c", "X": "/[a-z]*"})
+        == "/a/b"
+    )
+    assert (
+        hook_install._expand_grok_shell_env("${HOOK%$X}", {"HOOK": "/a/b/123", "X": "/[!a-z]*"})
+        == "/a/b"
+    )
+    assert (
+        hook_install._expand_grok_shell_env("${HOOK%$X}", {"HOOK": "/a/b/123", "X": "/[^a-z]*"})
         == "${HOOK%$X}"
+    )
+    assert (
+        hook_install._expand_grok_shell_env("${HOOK%$X}", {"HOOK": "/a/b/c", "X": "/[[=Q=]]*"})
+        == "${HOOK%$X}"
+    )
+    assert (
+        hook_install._expand_grok_shell_env("${HOOK%${X}z]}", {"HOOK": "abcb", "X": "[a-"})
+        == "${HOOK%${X}z]}"
+    )
+    assert hook_install._expand_grok_shell_env("${HOOK%$X}", {"HOOK": "abc*", "X": r"\*"}) == "abc"
+    assert (
+        hook_install._expand_grok_shell_env("${HOOK%$X}", {"HOOK": "abc\\", "X": "\\"})
+        == "${HOOK%$X}"
+    )
+    assert (
+        hook_install._expand_grok_shell_env("${HOOK%$X}", {"HOOK": 'abc"', "X": '["-"]'})
+        == "abc"
+    )
+    assert (
+        hook_install._expand_grok_shell_env("${HOOK%$X}", {"HOOK": "abc-", "X": '["-"]'})
+        == "abc-"
+    )
+    assert (
+        hook_install._expand_grok_shell_env("${HOOK%$X}", {"HOOK": "abcx", "X": '["-"]'})
+        == "abcx"
     )
     assert (
         hook_install._expand_grok_shell_env('${HOOK%"$X"}', {"HOOK": "/a/b/c", "X": "/*"})
@@ -6352,8 +6457,8 @@ def test_shell_modifier_pattern_regex_quoted_brackets():
         hook_install._expand_grok_shell_env('${HOOK%"$X"}', {"HOOK": "/a/b/*", "X": "/*"})
         == "/a/b"
     )
-    # Nested braced modifiers: plain ${S} and unevaluated defaults resolve cleanly,
-    # while evaluated default operands preserve raw_ref.
+    # Nested braced modifiers: plain ${S} and unevaluated defaults/alternates resolve cleanly,
+    # while evaluated default/alternate operands preserve raw_ref.
     assert (
         hook_install._expand_grok_shell_env('${HOOK%${MISSING:-"X"}}', {"HOOK": "abcX"})
         == '${HOOK%${MISSING:-"X"}}'
@@ -6366,6 +6471,30 @@ def test_shell_modifier_pattern_regex_quoted_brackets():
     assert (
         hook_install._expand_grok_shell_env('${HOOK%${S:-"Y"}}', {"HOOK": "abcX", "S": "X"})
         == "abc"
+    )
+    assert (
+        hook_install._expand_grok_shell_env("${HOOK%X${MISSING:+Y}}", {"HOOK": "abcX"})
+        == "abc"
+    )
+    assert (
+        hook_install._expand_grok_shell_env("${HOOK%X${MISSING+Y}}", {"HOOK": "abcX"})
+        == "abc"
+    )
+    assert (
+        hook_install._expand_grok_shell_env("${HOOK%X${S:+Y}}", {"HOOK": "abcX", "S": ""})
+        == "abc"
+    )
+    assert (
+        hook_install._expand_grok_shell_env("${HOOK%X${S+Y}}", {"HOOK": "abcXY", "S": ""})
+        == "${HOOK%X${S+Y}}"
+    )
+    assert (
+        hook_install._expand_grok_shell_env("${HOOK%X${S:+Y}}", {"HOOK": "abcXY", "S": "1"})
+        == "${HOOK%X${S:+Y}}"
+    )
+    assert (
+        hook_install._expand_grok_shell_env("${HOOK/X${MISSING:+Y}/Z}", {"HOOK": "abcX"})
+        == "abcZ"
     )
     assert (
         hook_install._expand_grok_shell_env('${HOOK/X/${MISSING:-"Y"}}', {"HOOK": "abcX"})
