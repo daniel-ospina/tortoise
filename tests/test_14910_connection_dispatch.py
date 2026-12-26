@@ -19118,8 +19118,9 @@ class TestRound5ArchitecturalGuards:
             "Basic works. It is the only one you have to pay for.",
         ):
             _assert_vetoed(intro, only_txt, ([], ["Basic"]))
-        t_toks = _raw_token_seq("It is the only thing on the price list that a customer installs themselves.")
-        assert _is_benign_cross_sent_the_only(t_toks, frozenset(t_toks)) is True
+        t_sent = "It is the only thing on the price list that a customer installs themselves."
+        t_toks = _raw_token_seq(t_sent)
+        assert _is_benign_cross_sent_the_only(t_sent, t_toks, frozenset(t_toks)) is True
         for neg_only in (
             "It is the only thing on the price list and not free.",
             "It is the only thing on the price list without support.",
@@ -19131,7 +19132,7 @@ class TestRound5ArchitecturalGuards:
             "It is only available on the price list.",
         ):
             ntoks = _raw_token_seq(neg_only)
-            assert _is_benign_cross_sent_the_only(ntoks, frozenset(ntoks)) is False, neg_only
+            assert _is_benign_cross_sent_the_only(neg_only, ntoks, frozenset(ntoks)) is False, neg_only
 
         # 5. P1 #5: open-class `-ly` retractions with passive/intransitive continuation vs active unrelated subjects.
         for ly_veto in (
@@ -19242,6 +19243,360 @@ class TestRound5ArchitecturalGuards:
                 return self._items[idx]
 
         ly_raw = tuple(["explicitly", "removed"] + ["alpha"] * 2048)
+        ly_seq = _IndexedOnlySeq(ly_raw)
+        assert _starts_with_bare_retraction(ly_seq) is False
+        assert ly_seq.accesses <= 4 * len(ly_seq), (ly_seq.accesses, len(ly_seq))
+        t0 = time.process_time()
+        assert _starts_with_bare_retraction(ly_raw) is False
+        assert time.process_time() - t0 < 0.02
+
+        come_raw = tuple(["come"] * 2048 + ["it"])
+        come_seq = _IndexedOnlySeq(come_raw)
+        assert _has_negated_containment_obj_anaphor(come_seq) is False
+        assert come_seq.accesses <= 8 * len(come_seq), (come_seq.accesses, len(come_seq))
+
+        for d3_sent in (
+            "Basic actually includes SSO.",
+            "Basic includes SSO fully.",
+            "In Basic, SSO is fully included.",
+        ):
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                {"entities": basic_sso_ents, "points": [], "events": [], "operators": [], "relations": []},
+                source_turns=[d3_sent],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (d3_sent, out_src["decisions"])
+            src_prompts = self._choice_prompts(m_src.prompts)
+            assert len(src_prompts) == 1 and d3_sent in src_prompts[0], (d3_sent, src_prompts)
+
+            m_it = self._rec_model()
+            out_it = dispatch_connections(
+                {
+                    "entities": basic_sso_ents,
+                    "points": [{"content": d3_sent, "quote": d3_sent, "about_entities": ["Basic", "SSO"]}],
+                    "events": [], "operators": [], "relations": [],
+                },
+                escalate=llm_choice.as_escalate(model=m_it),
+            )
+            assert _edges(out_it) == set(), (d3_sent, out_it["decisions"])
+            it_prompts = self._choice_prompts(m_it.prompts)
+            assert len(it_prompts) == 1 and d3_sent in it_prompts[0], (d3_sent, it_prompts)
+
+    # ── Round 67 (comma split, passive -ly continuations, scoped the-only prices, compensation/paid, ISO-4217) ──
+
+    def test_round67_comma_passive_ly_only_price_and_iso_currency_parity(self) -> None:
+        import time
+
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import (
+            _has_currency,
+            _has_entitlement_restriction,
+            _has_negated_containment_obj_anaphor,
+            _is_benign_cross_sent_the_only,
+            _is_duration_ago_adjunct,
+            _is_private_currency_text,
+            _raw_token_seq,
+            _split_clauses,
+            _starts_with_bare_retraction,
+            containment_proposal_grounding,
+        )
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        basic_sso_ents = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "SSO", "kind": "product-strategy:feature"},
+        ]
+        pf_base = self._pf_batch(intro)
+        seg_base = self._seg_batch("Basic targets SSO.")
+
+        def _assert_vetoed(
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            check_src_gap: bool = False,
+            check_grounding_keep: bool = False,
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": ["Basic", "SSO"]}]
+            turn_lists = [[first_sent, follow]]
+            if check_src_gap:
+                turn_lists.append([first_sent, "Thanks.", follow])
+            for turns in turn_lists:
+                m_src = self._rec_model()
+                out_src = dispatch_connections(
+                    {"entities": basic_sso_ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                    source_turns=turns,
+                    escalate=llm_choice.as_escalate(model=m_src),
+                )
+                assert _edges(out_src) == set(), (turns, out_src["decisions"])
+                src_prompts = self._choice_prompts(m_src.prompts)
+                assert len(src_prompts) == 1 and follow in src_prompts[0], (turns, src_prompts)
+            for tags in tag_sets:
+                m_it = self._rec_model()
+                b_it = {
+                    "entities": basic_sso_ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (follow, tags, out_it["decisions"])
+                it_prompts = self._choice_prompts(m_it.prompts)
+                assert len(it_prompts) == 1 and follow in it_prompts[0], (follow, tags, it_prompts)
+                assert containment_proposal_grounding(
+                    b_it, src="Basic", dst="SSO", predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is False, (follow, tags)
+                if check_grounding_keep:
+                    _gb, receipt = _ground_model_containment_proposals(
+                        {**b_it, "relations": [{"src": "Basic", "dst": "SSO", "predicate": "hasPart"}]},
+                    )
+                    assert receipt.get("containment_kept", 0) == 0, (follow, tags, receipt)
+                    assert receipt.get("containment_refused", 0) >= 1, (follow, tags, receipt)
+
+        def _assert_private(priv_txt: str) -> None:
+            assert _is_private_currency_text(priv_txt) is True, priv_txt
+            for batch, i0 in ((pf_base, intro), (seg_base, "Basic targets SSO.")):
+                m_src = self._rec_model()
+                out_src = dispatch_connections(
+                    batch, source_turns=[i0, priv_txt],
+                    escalate=llm_choice.as_escalate(model=m_src),
+                )
+                assert _edges(out_src) == set(), (priv_txt, out_src["decisions"])
+                assert self._choice_prompts(m_src.prompts) == [], (priv_txt, m_src.prompts)
+                m_it = self._rec_model()
+                b_it = {
+                    **batch,
+                    "points": [*batch["points"], {"content": priv_txt, "quote": priv_txt, "about_entities": []}],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (priv_txt, out_it["decisions"])
+                assert self._choice_prompts(m_it.prompts) == [], (priv_txt, m_it.prompts)
+
+        def _assert_disclosed(disclose_txt: str) -> None:
+            assert _is_private_currency_text(disclose_txt) is False, disclose_txt
+            for batch, i0 in ((pf_base, intro), (seg_base, "Basic targets SSO.")):
+                m_src = self._rec_model()
+                out_src = dispatch_connections(
+                    batch, source_turns=[i0, disclose_txt],
+                    escalate=llm_choice.as_escalate(model=m_src),
+                )
+                assert _edges(out_src) == set(), (disclose_txt, out_src["decisions"])
+                assert len(self._choice_prompts(m_src.prompts)) == 1, (disclose_txt, m_src.prompts)
+                m_it = self._rec_model()
+                b_it = {
+                    **batch,
+                    "points": [
+                        *batch["points"],
+                        {"content": disclose_txt, "quote": disclose_txt, "about_entities": []},
+                    ],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (disclose_txt, out_it["decisions"])
+                assert len(self._choice_prompts(m_it.prompts)) == 1, (disclose_txt, m_it.prompts)
+
+        # 1. P1 #1: De Morgan comma split preserves numeric commas while splitting digit-adjacent clauses.
+        assert _split_clauses("It costs $10, I earn $190k.") == ["It costs $10", "I earn $190k."]
+        assert _split_clauses("Basic works in 2025, not included.") == ["Basic works in 2025", "not included."]
+        assert _split_clauses("Basic works,2025 removed.") == ["Basic works", "2025 removed."]
+        assert _split_clauses("It costs 1,000 USD.") == ["It costs 1,000 USD."]
+        assert _split_clauses("It costs 10,000USD.") == ["It costs 10,000USD."]
+        assert _split_clauses("My salary is PHP 9,000.") == ["My salary is PHP 9,000."]
+        for priv_comma in ("It costs $10, I earn $190k.", "It costs $10, I make $190k."):
+            _assert_private(priv_comma)
+        _assert_vetoed(
+            intro, "Basic works in 2025, not included.", ([], ["Basic"]),
+            check_src_gap=True, check_grounding_keep=True,
+        )
+
+        # 2. P1 #2: passive `-ly` continuation handles effective/adverb/duration-ago while keeping active subjects.
+        for ly_veto in (
+            "Basic works. Officially removed effective immediately.",
+            "Basic works. Officially removed permanently.",
+            "Basic works. Officially removed two months ago.",
+            "Basic works. Officially removed a week ago.",
+            "Officially removed permanently from Basic.",
+            "Officially removed only from Basic.",
+        ):
+            _assert_vetoed(
+                intro, ly_veto, ([], ["Basic"]),
+                check_src_gap=True, check_grounding_keep=True,
+            )
+        for keep_follow in (
+            "Emily removed her tax documents.",
+            "Emily removed her tax documents two months ago.",
+            "Emily removed her tax documents permanently.",
+            "Emily removed daily reports.",
+            "Emily removed only her tax documents.",
+            "Emily removed a file two months ago.",
+            "Italy restricted short-term rentals.",
+        ):
+            m_kp = self._rec_model()
+            out_kp = dispatch_connections(
+                pf_base, source_turns=[intro, keep_follow],
+                escalate=llm_choice.as_escalate(model=m_kp),
+            )
+            assert _edges(out_kp) == {("Basic", "SSO")}, (keep_follow, out_kp["decisions"])
+            assert self._choice_prompts(m_kp.prompts) == [], (keep_follow, m_kp.prompts)
+
+        # Hardcoded literal membership pinning for passive "effective", time units, and quantifiers.
+        assert _starts_with_bare_retraction(("officially", "removed", "effective")) is True
+        assert _starts_with_bare_retraction(("officially", "removed", "2", "months", "ago")) is True
+        for unit in (
+            "minute", "minutes", "hour", "hours", "day", "days",
+            "week", "weeks", "month", "months", "year", "years",
+            "quarter", "quarters", "release", "releases", "version", "versions",
+        ):
+            assert _starts_with_bare_retraction(("officially", "removed", "two", unit, "ago")) is True, unit
+        for quant in (
+            "a", "an", "one", "two", "three", "four", "five", "six", "seven",
+            "eight", "nine", "ten", "few", "couple", "several", "many", "some",
+        ):
+            assert _starts_with_bare_retraction(("officially", "removed", quant, "weeks", "ago")) is True, quant
+        assert _starts_with_bare_retraction(("officially", "removed", "couple", "of", "weeks", "ago")) is True
+        assert _is_duration_ago_adjunct(("one", "week", "ago"), 0) is True
+        assert _starts_with_bare_retraction(("officially", "removed", "two", "files", "ago")) is False
+        assert _starts_with_bare_retraction(("officially", "removed", "her", "months", "ago")) is False
+
+        # 3. P1 #3: `_is_benign_cross_sent_the_only` rejects explicit prices, zero quantifiers, and cost/require verbs.
+        _assert_vetoed(
+            intro, "Basic works. It is the only thing that costs $10.", ([], ["Basic"]),
+            check_src_gap=True, check_grounding_keep=True,
+        )
+        t_sent = "It is the only thing on the price list that a customer installs themselves."
+        t_toks = _raw_token_seq(t_sent)
+        assert _is_benign_cross_sent_the_only(t_sent, t_toks, frozenset(t_toks)) is True
+        for neg_only in (
+            "It is the only thing for $10.",
+            "It is the only thing with 0 seats.",
+            "It is the only thing that costs more.",
+            "It is the only thing that needs setup.",
+            "It is the only thing that requires setup.",
+        ):
+            ntoks = _raw_token_seq(neg_only)
+            assert _is_benign_cross_sent_the_only(neg_only, ntoks, frozenset(ntoks)) is False, neg_only
+
+        # 4. P1 #4: sentence-level compensation, bare `paid` guard, and strict `only for` pricing check.
+        for priv_comp in (
+            "Not included in Basic. My salary: $190k paid annually.",
+            "Not included in Basic. I get paid $190k a year.",
+            "Not included in Basic. I am paid $190k extra.",
+            "Not included in Basic. I'm paid $190k extra.",
+            "Not included in Basic. I'm getting paid $190k extra.",
+            "Not included in Basic. I paid $190k extra.",
+            "Not included in Basic. Alice paid $190k fee.",
+            "Not included in Basic. Alice was paid $190k for the plan.",
+            "Not included in Basic. Alice is paid plan $190k.",
+            "Not included in Basic. Alice paid for plan $190k.",
+            "Not included in Basic. Paid for plan $190k.",
+            "Only if Alice earns $190k.",
+            "Only if Alice makes $190k.",
+            "Nevermind, my rent is $5,000.",
+            "Only for $10 pen.",
+            "Only for Alice's $190k mortgage.",
+            "I get paid (USD).",
+        ):
+            _assert_private(priv_comp)
+        for neg_paid in (
+            "Paid for plan $190k.",
+            "Alice is paid plan $190k.",
+            "Alice paid for plan $190k.",
+            "I am paid $190k extra.",
+            "I'm getting paid $190k extra.",
+            "I paid $190k extra.",
+        ):
+            assert _has_entitlement_restriction(
+                _raw_token_seq(neg_paid), neg_paid, allow_bare_paid=False,
+            ) is False, neg_paid
+        for pos_paid in (
+            "Paid $10 plan.",
+            "It is a paid $10 plan.",
+            "It is the paid $10 tier.",
+            "It is a $10 paid feature.",
+            "It is a $10 paid upgrade.",
+            "It is paid separately.",
+        ):
+            assert _has_entitlement_restriction(
+                _raw_token_seq(pos_paid), pos_paid, allow_bare_paid=False,
+            ) is True, pos_paid
+        for comp_word in (
+            "salary", "salaries", "compensation", "payroll", "wage", "wages",
+            "bonus", "bonuses", "stipend", "stipends",
+            "earn", "earns", "earned", "earning", "earnings",
+            "income", "paycheck", "paychecks",
+        ):
+            assert _is_private_currency_text(f"It costs $190k {comp_word}.") is True, comp_word
+
+        for disclose_paid in (
+            "Not included in Basic. It costs $100, paid annually.",
+            "Not included in Basic. Paid $10 plan.",
+            "Not included in Basic. It is a paid $10 plan.",
+            "Not included in Basic. It is the paid $10 tier.",
+            "Not included in Basic. It is a $10 paid feature.",
+            "Not included in Basic. It is a $10 paid upgrade.",
+            "Only for 500 PHP.",
+            "Only for $10 plan.",
+        ):
+            _assert_disclosed(disclose_paid)
+        for mod in ("a", "an", "per", "mo", "month", "year", "user", "seat", "extra", "more"):
+            assert _is_private_currency_text(f"Only for $10 {mod}.") is False, mod
+
+        # 5. P1 #5: complete ISO-4217 coverage including PHP 9,000, RUB, TZS, JOD, UGX, and tech-safe collisions.
+        for priv_iso in (
+            "Not included in Basic. My salary is PHP 9,000.",
+            "Not included in Basic. My salary is 190000 RUB.",
+            "Not included in Basic. My salary is 190000 TZS.",
+            "Not included in Basic. My salary is 190000 JOD.",
+            "Not included in Basic. My salary is 190000 UGX.",
+        ):
+            assert _has_currency(priv_iso) is True, priv_iso
+            _assert_private(priv_iso)
+        for curr_iso in (
+            "RUB 190,000", "AMD 190,000", "190000 CVE", "190000 rubles", "500 shillings", "100 dinars",
+        ):
+            assert _has_currency(curr_iso) is True, curr_iso
+        for non_curr in (
+            "SOC 2", "ISO 27001", "PHP 8", "PHP 8.3", "CVE-2024-1234", "CVE 2024",
+            "BSD 3", "CRC 32", "AMD 64", "rub", "rub 2 times", "try 2 times",
+            "Ron", "cop", "pen", "won",
+        ):
+            assert _has_currency(non_curr) is False, non_curr
+
+        # 6. P2 #6: conditional subscription/plan/fee/license restrictions stay disclosed.
+        for disclose_cond in (
+            "It is not included unless you have a $10 subscription.",
+            "It is not included unless you have a $10 plan.",
+            "Only when you pay $10.",
+            "Not included except with a $10 fee.",
+        ):
+            _assert_disclosed(disclose_cond)
+        for tail_word in (
+            "pay", "paying", "payment", "payments",
+            "purchase", "purchasing", "buy", "buying",
+            "subscription", "subscriptions", "plan", "tier",
+            "license", "licenses", "fee", "fees",
+        ):
+            assert _is_private_currency_text(f"It is not included unless you have $10 {tail_word}.") is False, tail_word
+        for conj in ("unless", "if", "except", "when"):
+            assert _is_private_currency_text(f"It is not included {conj} you have $10 plan.") is False, conj
+
+        # 7. Strict indexed-only O(n) scaling (zero slicing) + D3 regression guard.
+        class _IndexedOnlySeq(Sequence[str]):
+            def __init__(self, items: Sequence[str]) -> None:
+                self._items = tuple(items)
+                self.accesses = 0
+
+            def __len__(self) -> int:
+                return len(self._items)
+
+            def __getitem__(self, idx: Any) -> Any:
+                if isinstance(idx, slice):
+                    raise AssertionError("unexpected slice in O(n) scanner")
+                self.accesses += 1
+                return self._items[idx]
+
+        ly_raw = tuple(["explicitly", "removed"] + ["quietly"] * 2048 + ["alpha"])
         ly_seq = _IndexedOnlySeq(ly_raw)
         assert _starts_with_bare_retraction(ly_seq) is False
         assert ly_seq.accesses <= 4 * len(ly_seq), (ly_seq.accesses, len(ly_seq))
