@@ -6227,11 +6227,11 @@ async def run_control_plane_call(fn, *, op: str,
             result = await _await_future(
                 future, timeout=bound, cancel_on_timeout=cancel_on_timeout)
         except (TimeoutError, asyncio.CancelledError) as exc:
-            if isinstance(exc, asyncio.CancelledError):
-                # A cancelled request still propagates cancellation, even
-                # when its queue deadline also fired.
-                if not queue_expired or asyncio.current_task().cancelling():
-                    raise
+            # A cancelled request still propagates cancellation, even
+            # when its queue deadline also fired.
+            if (isinstance(exc, asyncio.CancelledError)
+                    and (not queue_expired or asyncio.current_task().cancelling())):
+                raise
             # Distinguish the three sources of TimeoutError that meet here:
             #   1. `fn` raised it              -> a domain error, propagate
             #   2. the pool refused the submit -> `_WorkerBacklogFull`, fail closed

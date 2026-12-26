@@ -867,11 +867,9 @@ def test_read_routes_submit_one_graph_pool_submission(
     real_call = ha_mod.run_control_plane_call
     pools: list[str] = []
 
-    async def _recorder(fn, *, op, timeout=None, pool="auth",
-                        cancel_on_timeout=True):
+    async def _recorder(fn, *, pool="auth", **kwargs):
         pools.append(pool)
-        return await real_call(fn, op=op, pool=pool, timeout=timeout,
-                               cancel_on_timeout=cancel_on_timeout)
+        return await real_call(fn, pool=pool, **kwargs)
 
     monkeypatch.setattr(ha_mod, "run_control_plane_call", _recorder)
 
