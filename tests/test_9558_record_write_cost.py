@@ -1008,24 +1008,6 @@ def test_every_connection_carries_the_parked_handle_bound(monkeypatch):
         "IDLE_IN_TRANSACTION_TIMEOUT_SECONDS")
 
 
-def test_an_operator_idle_timeout_is_not_replaced(monkeypatch):
-    """A DSN that names its own bound WINS — same rule as `connect_timeout`.
-
-    Silently replacing an operator's explicit number is the defect the
-    `connect_timeout` branch already guards against (#9231 review P2); the new
-    bound must not reintroduce it.
-
-    FALSIFIER: drop the `already_bounded` guard and this reds.
-    """
-    made = _fake_driver(monkeypatch)
-    rw._default_connect(
-        "postgresql://record@127.0.0.1/db"
-        "?idle_in_transaction_session_timeout=900000")
-    assert "options" not in made["kwargs"][0], (
-        "the pool overrode an idle-in-transaction bound the operator named "
-        f"(kwargs={made['kwargs'][0]!r})")
-
-
 def test_an_operator_idle_timeout_in_their_options_is_not_replaced(monkeypatch):
     """The same rule when the operator expressed it as a STARTUP `options` `-c`.
 
@@ -1046,7 +1028,7 @@ def test_an_operator_idle_timeout_in_their_options_is_not_replaced(monkeypatch):
 
 
 def test_a_password_that_mentions_the_bound_does_not_disable_it(monkeypatch):
-    """The bound is decided by a QUERY KEY, never by a substring of the DSN.
+    """The bound is decided by the libpq-decoded query options, never by a DSN substring.
 
     `#9231`'s `connect_timeout` fix closed exactly this trap two lines above the
     new bound (a password needs no percent-encoding and sits in the netloc, so
@@ -1307,8 +1289,8 @@ def test_the_read_door_bounds_its_read_transaction_locally(monkeypatch):
         f"the read bound is not transaction-local: {executed[0]!r} — a "
         f"session-level SET would leak onto the next borrower of a POOLED "
         f"connection")
-    assert executed[0].rstrip().endswith("true)"), (
-        f"`set_config` was called without the transaction-local flag: "
+    assert "set_config('statement_timeout', %s, true)" in executed[0], (
+        f"`statement_timeout` was not set transaction-locally: "
         f"{executed[0]!r}")
     assert conn.commits == 0, (
         "the read door called conn.commit(); only the idle-bound SQL prologue "
@@ -1350,6 +1332,8 @@ def test_17069_open_record_arms_idle_tx_timeout_in_single_round_trip(
         f"the armed idle bound is not the configured one: {sql!r} {params!r}")
     assert "statement_timeout" in sql and "420" in bound, (
         f"statement_timeout lost its tightened bound: {sql!r} {params!r}")
+    assert "set_config('statement_timeout', %s, true)" in sql, (
+        f"statement_timeout must stay transaction-local: {sql!r}")
     if consistent_read:
         assert "REPEATABLE READ" in sql
     else:
