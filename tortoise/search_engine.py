@@ -6412,13 +6412,14 @@ def degradation_chain(
                  'source', or 'operator' — forwarded to each retrieval
                  strategy to query the correct entity label/id field. (#172)
 
-    elevated_timeout_ms: benchmark override (issue #316). Default None = the
-        pre-registered 500ms collective cap (as_completed(timeout=0.5)). When
-        set (e.g. 5000ms), it is threaded into all THREE spots — the per-runner
-        driver timeout, the structural runner timeout, and the as_completed
-        deadline — so a benchmark can measure true completion without the cap
-        truncating the tail. Default-off: production callers never pass it and
-        behavior is byte-identical.
+    elevated_timeout_ms: benchmark override (issue #316); the one production
+        caller is volunteer.run_volunteer_pipeline's remote parallel legs
+        (#17402). Default None = the pre-registered 500ms collective cap
+        (as_completed(timeout=0.5)). When set (e.g. 5000ms), it is threaded into
+        all THREE spots — the per-runner driver timeout, the structural runner
+        timeout, and the as_completed deadline — so a benchmark can measure true
+        completion without the cap truncating the tail. Default-off: callers
+        that do not pass it see byte-identical behavior.
 
     vector_index_api: 'procedure' | 'cypher' | None — recorded on the
         projection at index-creation time (FalkorProjection._vector_index_api,
