@@ -917,6 +917,7 @@ def test_halfvec_knn_filters_before_overfetch_and_returns_exact_distances(monkey
     ("42883", "function public.record_embedding_halfvec_aux(vector) does not exist", False),
     ("42883", "unknown operator\nLINE 1: public.record_embedding_halfvec", False),
     ("42501", "permission denied for public.record_embedding_halfvec", False),
+    ("42501", "function public.record_embedding_halfvec(vector) does not exist", False),
 ])
 def test_halfvec_savepoint_retries_only_the_missing_function(monkeypatch, label, code, message, retry):
     from unittest.mock import Mock
