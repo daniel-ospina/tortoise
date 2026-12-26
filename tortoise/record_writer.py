@@ -1159,6 +1159,21 @@ def _refused_tenant_env_note() -> str:
     )
 
 
+def dsn_sets_idle_in_transaction_timeout(dsn: str) -> bool:
+    """Return True when `dsn` explicitly configures `idle_in_transaction_session_timeout`.
+
+    Evaluated strictly against `urlsplit(dsn).query` (query keys and `options`
+    values), never as a substring of the full URI, so a password containing the
+    setting's name cannot disable the safety bound (#9558 review cycle 5, #17069).
+    """
+    query = parse_qs(urlsplit(dsn).query)
+    operator_options = " ".join(query.get("options", []))
+    return (
+        "idle_in_transaction_session_timeout" in query
+        or "idle_in_transaction_session_timeout" in operator_options
+    )
+
+
 def _default_connect(dsn: str, *,
                      connect_timeout: int | None = None) -> Any:
     """Open the record's connection. The ONE place a driver choice lives.
@@ -1234,10 +1249,7 @@ def _default_connect(dsn: str, *,
         # options (`-c statement_timeout=…`, `-c search_path=…`, `application_name`)
         # on every connect. Theirs is PRESERVED and the bound APPENDED.
         operator_options = " ".join(query.get("options", []))
-        already_bounded = (
-            "idle_in_transaction_session_timeout" in query
-            or "idle_in_transaction_session_timeout" in operator_options
-        )
+        already_bounded = dsn_sets_idle_in_transaction_timeout(dsn)
         if not already_bounded:
             connect_kwargs["options"] = (
                 f"{operator_options} -c idle_in_transaction_session_timeout="

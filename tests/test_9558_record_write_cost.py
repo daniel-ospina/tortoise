@@ -1307,3 +1307,191 @@ def test_the_read_door_bounds_its_read_transaction_locally(monkeypatch):
         f"`set_config` was called without the transaction-local flag: "
         f"{executed[0]!r}")
     assert conn.commits == 0, "the read door committed; a read must not"
+
+
+# ── #17069: hosted pooler startup-options stripping ──────────────────────────
+
+@pytest.mark.parametrize("consistent_read", [False, True])
+def test_17069_open_record_arms_idle_tx_timeout_in_single_round_trip(
+        monkeypatch, consistent_read):
+    """`open_record` must arm `idle_in_transaction_session_timeout` even if a
+    pooler strips startup `options`, in ONE round trip (#17069).
+
+    Commits session-level `set_config(..., false)` before opening the read
+    transaction so aborted queries (`idle in transaction (aborted)`) still
+    expire, and also binds transaction-local `set_config(..., true)` inside
+    the read transaction for transaction-mode poolers. Keeps `params[0]` equal
+    to `statement_timeout`.
+
+    FALSIFIER: remove the `idle_in_transaction_session_timeout` clauses from
+    `record_serve.open_record` and this reds for both ordinary and consistent reads.
+    """
+    from tortoise import record_serve as rs
+
+    monkeypatch.setenv(rw.RECORD_DSN_ENV, _DSN)
+    conn = ScriptedConnection()
+    monkeypatch.setattr(rw, "_default_connect", lambda dsn: conn)
+    assert rs.open_record(statement_timeout_ms=420,
+                          consistent_read=consistent_read) is conn
+    assert len(conn.executed) == 1, (
+        f"open_record must stay ONE round trip, got {len(conn.executed)}: "
+        f"{conn.executed!r}")
+    sql, params = conn.executed[0]
+    expected_idle_ms = str(rw.IDLE_IN_TRANSACTION_TIMEOUT_SECONDS * 1000)
+    assert f"set_config('idle_in_transaction_session_timeout', '{expected_idle_ms}', false)" in sql
+    assert "COMMIT; BEGIN;" in sql
+    assert "set_config('statement_timeout', %s, true)" in sql
+    assert "set_config('idle_in_transaction_session_timeout', %s, true)" in sql
+    assert tuple(params) == ("420", expected_idle_ms)
+    if consistent_read:
+        assert "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY;" in sql
+        # Isolation clause must run inside the NEW read transaction after COMMIT; BEGIN;
+        assert sql.index("COMMIT; BEGIN;") < sql.index("SET TRANSACTION ISOLATION LEVEL")
+    else:
+        assert "REPEATABLE READ" not in sql
+
+
+@pytest.mark.parametrize("operator_dsn", [
+    "postgresql://record@127.0.0.1/db?idle_in_transaction_session_timeout=900000",
+    "postgresql://record@127.0.0.1/db?options=-c%20idle_in_transaction_session_timeout%3D900000",
+])
+@pytest.mark.parametrize("consistent_read", [False, True])
+def test_17069_open_record_preserves_operator_idle_tx_timeout(
+        monkeypatch, operator_dsn, consistent_read):
+    """An operator DSN that names `idle_in_transaction_session_timeout` WINS (#17069).
+
+    FALSIFIER: skip the `dsn_sets_idle_in_transaction_timeout` check in
+    `open_record` and this reds by overwriting the operator's bound.
+    """
+    from tortoise import record_serve as rs
+
+    conn = ScriptedConnection()
+    monkeypatch.setattr(rw, "_default_connect", lambda dsn: conn)
+    assert rs.open_record(operator_dsn, statement_timeout_ms=750,
+                          consistent_read=consistent_read) is conn
+    assert len(conn.executed) == 1
+    sql, params = conn.executed[0]
+    assert "idle_in_transaction_session_timeout" not in sql
+    assert tuple(params) == ("750",)
+    if consistent_read:
+        assert "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY;" in sql
+
+
+def test_17069_password_mentioning_bound_does_not_disable_open_record_guard(monkeypatch):
+    """A password containing `idle_in_transaction_session_timeout` must NOT
+    disable the `open_record` guard (#9558 cycle 5, #17069).
+    """
+    from tortoise import record_serve as rs
+
+    dsn = "postgresql://svc:idle_in_transaction_session_timeout_pw@127.0.0.1/db"
+    conn = ScriptedConnection()
+    monkeypatch.setattr(rw, "_default_connect", lambda _dsn: conn)
+    rs.open_record(dsn, statement_timeout_ms=500)
+    sql, params = conn.executed[0]
+    assert "idle_in_transaction_session_timeout" in sql
+    assert params[0] == "500"
+
+
+def test_17069_live_pooler_strips_startup_options_bounds_reads_aborted_and_reuse(
+        monkeypatch):
+    """Live PostgreSQL proof (#17069): when a pooler strips startup `options`,
+    `record_serve.open_record` still enforces `idle_in_transaction_session_timeout`
+    on ordinary reads, consistent (`REPEATABLE READ`) reads, AND aborted queries
+    (`idle in transaction (aborted)`), and subsequent pooled borrows see zero
+    tenant or transaction leakage.
+
+    Armed in `test-record-postgres` when `TEST_RECORD_DB_URI` is set; skips
+    visibly with its own reason on DB-free lanes.
+    """
+    from tortoise import record_serve as rs
+
+    dsn = os.environ.get("TEST_RECORD_DB_URI", "").strip()
+    if not dsn:
+        pytest.skip("TEST_RECORD_DB_URI is unset — armed in test-record-postgres")
+    psycopg2 = pytest.importorskip("psycopg2")
+
+    real_connect = psycopg2.connect
+    stripped_options: list[str] = []
+
+    def _pooler_stripping_connect(conn_dsn, *args, **kwargs):
+        if "options" in kwargs:
+            stripped_options.append(str(kwargs.pop("options")))
+        return real_connect(conn_dsn, *args, **kwargs)
+
+    monkeypatch.setattr(psycopg2, "connect", _pooler_stripping_connect)
+    rw._release_pooled_connections()
+
+    try:
+        # 1. Ordinary & consistent reads: normal idle AND aborted idle must expire.
+        monkeypatch.setattr(rw, "IDLE_IN_TRANSACTION_TIMEOUT_SECONDS", 0.25)
+        for consistent_read in (False, True):
+            for abort_query in (False, True):
+                rw._release_pooled_connections()
+                conn = rs.open_record(
+                    dsn, statement_timeout_ms=5000,
+                    consistent_read=consistent_read,
+                )
+                try:
+                    with conn.cursor() as cur:
+                        cur.execute(
+                            "SELECT current_setting('transaction_isolation'), "
+                            "       current_setting('transaction_read_only'), "
+                            "       current_setting('statement_timeout'), "
+                            "       current_setting('idle_in_transaction_session_timeout')"
+                        )
+                        iso, ro, stmt_t, idle_t = cur.fetchone()
+                        assert iso == ("repeatable read" if consistent_read else "read committed")
+                        assert ro == ("on" if consistent_read else "off")
+                        assert stmt_t == "5s"
+                        assert idle_t == "250ms"
+                        if abort_query:
+                            with pytest.raises(psycopg2.errors.DivisionByZero):
+                                cur.execute("SELECT 1 / 0")
+                    time.sleep(0.55)
+                    with pytest.raises((
+                        psycopg2.errors.IdleInTransactionSessionTimeout,
+                        psycopg2.OperationalError,
+                    )), conn.cursor() as cur:
+                        cur.execute("SELECT 1")
+                finally:
+                    conn.close()
+        assert stripped_options, "simulated pooler never saw startup options to strip"
+
+        # 2. Reuse check: a pooled borrow after a consistent read with a tenant
+        #    GUC must reuse the backend with zero tenant/isolation/timeout leak.
+        monkeypatch.setattr(rw, "IDLE_IN_TRANSACTION_TIMEOUT_SECONDS", 60)
+        rw._release_pooled_connections()
+        c1 = rs.open_record(dsn, statement_timeout_ms=500, consistent_read=True)
+        with c1.cursor() as cur:
+            cur.execute("SELECT pg_backend_pid()")
+            pid1 = cur.fetchone()[0]
+            cur.execute(
+                "SELECT set_config('app.current_org_id', %s, true)",
+                ("org_17069_leak_check",),
+            )
+            cur.execute("SELECT current_setting('app.current_org_id', true)")
+            assert cur.fetchone()[0] == "org_17069_leak_check"
+        c1.close()  # parks INTRANS in pool
+
+        c2 = rw._default_connect(dsn)
+        try:
+            with c2.cursor() as cur:
+                cur.execute(
+                    "SELECT pg_backend_pid(), "
+                    "       current_setting('transaction_isolation'), "
+                    "       current_setting('transaction_read_only'), "
+                    "       current_setting('statement_timeout'), "
+                    "       current_setting('idle_in_transaction_session_timeout'), "
+                    "       coalesce(current_setting('app.current_org_id', true), '')"
+                )
+                pid2, iso2, ro2, stmt2, idle2, tenant2 = cur.fetchone()
+            assert pid2 == pid1, "pooled connection was not reused on subsequent borrow"
+            assert iso2 == "read committed"
+            assert ro2 == "off"
+            assert stmt2 != "500ms", "statement_timeout leaked across pooled borrow"
+            assert idle2 == "1min"
+            assert tenant2 == "", f"tenant GUC leaked across pooled borrow: {tenant2!r}"
+        finally:
+            c2.close()
+    finally:
+        rw._release_pooled_connections()

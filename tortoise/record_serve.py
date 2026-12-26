@@ -1030,6 +1030,16 @@ def open_record(record_dsn: str | None = None,
     ``tests/test_9558_record_write_cost.py::test_the_read_door_bounds_its_read_transaction_locally``:
     reverting this line reds it.
 
+    ⚠️ Hosted connection poolers (e.g. Supavisor) can strip startup ``options``,
+    leaving ``_default_connect``'s startup ``idle_in_transaction_session_timeout``
+    inert (#17069). Unless the operator's DSN explicitly specifies its own
+    ``idle_in_transaction_session_timeout``, ``open_record`` re-arms it in the
+    same single SQL round trip — committing the session-level bound before
+    opening the read transaction (so aborted reads in ``idle in transaction
+    (aborted)`` still expire) and also setting the transaction-local bound inside
+    the read transaction (for transaction-mode poolers). Healthy writes through
+    ``record_writer`` pay zero extra round trips.
+
     ⛔ ``statement_timeout_ms`` LETS A CALLER **TIGHTEN** THE BOUND AND NEVER LOOSEN
     IT (#11691). :data:`RECORD_STATEMENT_TIMEOUT_MS` is the DOOR'S ceiling — what a
     read that legitimately takes seconds (health, replay, backup, restore, a
@@ -1058,9 +1068,11 @@ def open_record(record_dsn: str | None = None,
     # call would pass the FUNCTION as the DSN (a malformed-DSN refusal naming a
     # hash of a `<function ...>` repr — measured by the live S9 test).
     from .record_writer import (
+        IDLE_IN_TRANSACTION_TIMEOUT_SECONDS,
         RecordConnectionBusyError,
         RecordWriteError,
         _default_connect,
+        dsn_sets_idle_in_transaction_timeout,
     )
     from .record_writer import record_dsn as _resolve_record_dsn
 
@@ -1139,7 +1151,38 @@ def open_record(record_dsn: str | None = None,
         # A lifecycle fold and the ranked rows it qualifies must see the
         # same snapshot. Set this before the first SELECT, for this read
         # transaction only. The next pooled writer still uses READ COMMITTED.
-        if consistent_read:
+        #
+        # #17069: hosted poolers (e.g. Supavisor) can silently strip startup
+        # `options`, leaving `_default_connect`'s startup
+        # `idle_in_transaction_session_timeout` inert (0 ms). Re-arm it here
+        # in the SAME single SQL round trip when the operator's DSN did not
+        # set its own value:
+        #   1. Commit a session-level `set_config(..., false)` BEFORE opening
+        #      the read transaction so the timeout survives a failed/aborted
+        #      read query (`idle in transaction (aborted)` reverts any
+        #      uncommitted `SET` / `set_config` on `TBLOCK_ABORT`).
+        #   2. Also bind the transaction-local `set_config(..., true)` inside
+        #      the read transaction beside `statement_timeout` as
+        #      defense-in-depth for transaction-mode poolers.
+        #   3. Keep `str(bound_ms)` as `params[0]` so callers/pins reading the
+        #      first parameter observe `statement_timeout`, and format the
+        #      trusted server-side int `idle_ms` in statement 1 so a short
+        #      `bound_ms` cannot cancel the prologue `COMMIT; BEGIN;`.
+        if not dsn_sets_idle_in_transaction_timeout(dsn):
+            idle_ms = max(1, round(IDLE_IN_TRANSACTION_TIMEOUT_SECONDS * 1000))
+            begin_clause = (
+                "BEGIN; SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY; "
+                if consistent_read
+                else "BEGIN; "
+            )
+            cur.execute(
+                f"SELECT set_config('idle_in_transaction_session_timeout', '{idle_ms}', false); "
+                f"COMMIT; {begin_clause}"
+                "SELECT set_config('statement_timeout', %s, true), "
+                "set_config('idle_in_transaction_session_timeout', %s, true)",
+                (str(bound_ms), str(idle_ms)),
+            )
+        elif consistent_read:
             cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY; "
                         "SELECT set_config('statement_timeout', %s, true)", (str(bound_ms),))
         else:
