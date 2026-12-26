@@ -17202,3 +17202,191 @@ class TestRound5ArchitecturalGuards:
             assert _has_negated_containment_obj_anaphor(rtoks) is False
             elapsed = time.process_time() - t0
             assert elapsed < 0.05, f"expected linear-time repeated prefix scan, took {elapsed:.4f}s CPU"
+
+    # ── Round 58 (demonstrative temporal/partitive adjuncts) ──
+
+    def test_round58_demonstrative_temporal_partitive_adjuncts(self) -> None:
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import (
+            _is_governed_obj_ref,
+            _ObjScanCache,
+            _raw_token_seq,
+            containment_proposal_grounding,
+        )
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        basic_sso_ents = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "SSO", "kind": "product-strategy:feature"},
+        ]
+
+        def _assert_vetoed(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            container: str = "Basic",
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": [container, part]}]
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (follow, out_src["decisions"])
+            src_prompts = self._choice_prompts(m_src.prompts)
+            assert len(src_prompts) == 1 and follow in src_prompts[0], (follow, src_prompts)
+            for tags in tag_sets:
+                m_it = self._rec_model()
+                b_it = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (follow, tags, out_it["decisions"])
+                it_prompts = self._choice_prompts(m_it.prompts)
+                assert len(it_prompts) == 1 and follow in it_prompts[0], (follow, tags, it_prompts)
+                assert containment_proposal_grounding(
+                    b_it, src=container, dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is False, (follow, tags)
+                _gb, receipt = _ground_model_containment_proposals(
+                    {**b_it, "relations": [{"src": container, "dst": part, "predicate": "hasPart"}]},
+                )
+                assert receipt.get("containment_kept", 0) == 0, (follow, tags, receipt)
+                assert receipt.get("containment_refused", 0) >= 1, (follow, tags, receipt)
+
+        def _assert_kept(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": ["Basic", part]}]
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+            )
+            assert _edges(out_src) == {("Basic", part)}, (follow, out_src["decisions"])
+            for tags in tag_sets:
+                b_kp = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                assert containment_proposal_grounding(
+                    b_kp, src="Basic", dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is True, (follow, tags)
+                assert _edges(dispatch_connections(b_kp)) == {("Basic", part)}, (follow, tags)
+                _gb, k_rec = _ground_model_containment_proposals(
+                    {**b_kp, "relations": [{"src": "Basic", "dst": part, "predicate": "hasPart"}]},
+                )
+                assert k_rec.get("containment_kept", 0) == 1, (follow, tags, k_rec)
+
+        # 1. R57 P1 repros: 5 exact temporal-partitive denials after bare demonstratives.
+        for follow in (
+            "It does not include this most of the time.",
+            "It does not include that most of the time.",
+            "It does not include this one most of the time.",
+            "It does not include this one any part of the day.",
+            "It ships without this most of the time.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        # 2. Single-element & branch killers (non-nominal partitives, central dets,
+        #    `all`/`almost`/`half the`, nominal temporal units, coordinated forms).
+        for follow in (
+            "It does not include this some of the time.",
+            "It does not include this none of the time.",
+            "It does not include this enough of the time.",
+            "It does not include this all of the time.",
+            "It does not include this almost all of the time.",
+            "It does not include this nearly all of the time.",
+            "It does not include this one all of the time.",
+            "It does not include this all the time.",
+            "It does not include this one all the time.",
+            "It does not include this the whole time.",
+            "It does not include this all day.",
+            "It does not include this half the time.",
+            "It does not include this every day.",
+            "It does not include this each month.",
+            "It does not include this one any part of the trial.",
+            "It does not include that any more.",
+            "It does not include this part of the time.",
+            "It does not include this part of the day.",
+            "It does not include this part of a day now.",
+            "It does not include this part of the week.",
+            "It does not include this part of the month.",
+            "It does not include this part of the year.",
+            "It does not include this much of the time.",
+            "It does not include this half of the time.",
+            "It does not include this one part of the day.",
+            "It does not include backups during the trial or this most of the time.",
+            "It does not include backups during the trial or this one any part of the day.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        # 3. Keep controls (nominal `part`/`much`/`half of the warranty`, `one of`,
+        #    plus boundary/branch mutant killers).
+        for keep_follow in (
+            "It does not include this part of the warranty.",
+            "It does not include this meaningful part of the warranty.",
+            "It does not include this one of the warranties.",
+            "It does not include one of the legacy plans.",
+            "It does not include this much of the warranty.",
+            "It does not include this half of the warranty.",
+            "It does not include this most popular warranty.",
+            "It does not include this all new warranty.",
+            "It does not include this almost complete warranty.",
+            "It does not include this almost.",
+            "It does not include this warranty the next day.",
+            "It does not include this warranty of the year.",
+            "It does not include this time window.",
+            "It does not include this family of products.",
+            "It offers no support for all this assembly of hardware.",
+            "It does not include this right of way.",
+            "It does not include that well of water.",
+            "It does not include this part of the.",
+            "It does not include this part of.",
+            "It does not include this most.",
+            "It does not include this half.",
+        ):
+            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+
+        # 4. Explicit expected-boolean forced-cache checks across R58 shapes and truncated boundaries.
+        for sample, start_i, rp, expected in (
+            ("It does not include this most of the time.", 4, None, True),
+            ("It does not include that most of the time.", 4, None, True),
+            ("It does not include this one most of the time.", 4, None, True),
+            ("It does not include this one any part of the day.", 4, None, True),
+            ("It ships without this most of the time.", 3, "without", True),
+            ("It does not include this all of the time.", 4, None, True),
+            ("It does not include this all the time.", 4, None, True),
+            ("It does not include this half the time.", 4, None, True),
+            ("It does not include this part of the time.", 4, None, True),
+            ("It does not include this part of a day now.", 4, None, True),
+            ("It does not include this part of the warranty.", 4, None, False),
+            ("It does not include this one of the warranties.", 4, None, False),
+            ("It does not include this half of the warranty.", 4, None, False),
+            ("It does not include this most popular warranty.", 4, None, False),
+            ("It does not include this warranty the next day.", 4, None, False),
+            ("It does not include this warranty of the year.", 4, None, False),
+            ("It does not include this time window.", 4, None, False),
+            ("It does not include this part of the.", 4, None, False),
+            ("It does not include this part of.", 4, None, False),
+            ("It does not include this most.", 4, None, False),
+            ("It does not include this half.", 4, None, False),
+        ):
+            stoks = _raw_token_seq(sample)
+            forced_cache = _ObjScanCache(stoks)
+            forced_cache.ensure_tables()
+            assert _is_governed_obj_ref(stoks, start_i, repeat_prep=rp, _cache=None) is expected, sample
+            assert _is_governed_obj_ref(stoks, start_i, repeat_prep=rp, _cache=forced_cache) is expected, sample

@@ -2361,11 +2361,11 @@ _OBJ_ANAPHOR_TAIL_WORDS: frozenset[str] = frozenset({
     "anymore", "either", "yet", "today", "now", "too", "here", "there",
     "as", "out", "without", "except", "unless", "until",
     "when", "while", "if", "before", "after", "because", "since",
-    "though", "although", "away", "far",
+    "though", "although", "away", "far", "any", "every", "each", "the",
 })
 _OBJ_ANAPHOR_MOD_PREF: frozenset[str] = frozenset({
-    "right", "any", "so", "very", "too", "all", "straight", "quite",
-    "just", "even", "no", "well", "long",
+    "right", "so", "very", "too", "all", "straight", "quite",
+    "just", "even", "no", "well", "long", "almost",
 })
 # Pure non-adjectival English prepositions shared across anaphor boundaries,
 # NP scan stops, and coordinated object phrase barriers. Prepositions that
@@ -2395,6 +2395,9 @@ _OBJ_ANAPHOR_NEXT: frozenset[str] = (
 )
 _OBJ_ANAPHOR_FREE_NEXT: frozenset[str] = _OBJ_ANAPHOR_NEXT | {"of"}
 _OBJ_ANAPHOR_OF_ADVERBS: frozenset[str] = frozenset({"course", "late", "necessity"})
+_OBJ_ANAPHOR_PARTITIVE_HEADS: frozenset[str] = frozenset({"most", "some", "none", "enough"})
+_OBJ_ANAPHOR_NOMINAL_PART_HEADS: frozenset[str] = frozenset({"part", "much", "half"})
+_OBJ_ANAPHOR_TEMPORAL_UNITS: frozenset[str] = frozenset({"time", "day", "week", "month", "year"})
 _NOTHING_ADDITIVE_MODS: frozenset[str] = frozenset({
     "else", "more", "further",
 })
@@ -2680,16 +2683,12 @@ def _is_anaphor_tail_boundary(
     tok = toks[i]
     if tok in boundaries:
         return True
-    if tok in ("longer", "more") and i > 0:
-        prev = toks[i - 1]
-        if prev == "any":
-            return True
-        if prev == "no":
-            nxt = i + 1
-            n = len(toks)
-            while nxt < n and (toks[nxt].endswith("ly") or toks[nxt] in _OBJ_ANAPHOR_MOD_PREF):
-                nxt += 1
-            return nxt == n or toks[nxt] in _OBJ_NP_BOUNDARIES
+    if tok in ("longer", "more") and i > 0 and toks[i - 1] == "no":
+        nxt = i + 1
+        n = len(toks)
+        while nxt < n and (toks[nxt].endswith("ly") or toks[nxt] in _OBJ_ANAPHOR_MOD_PREF):
+            nxt += 1
+        return nxt == n or toks[nxt] in _OBJ_NP_BOUNDARIES
     return False
 
 
@@ -2726,6 +2725,17 @@ def _has_object_anaphor(
     default``) conservatively route to Stage-3 semantic review because without
     a POS tagger ``-ly`` adverbs and rare bare ``-ly`` nouns (``this
     assembly.``) are lexically indistinguishable.
+
+    Fail-closed boundary (Round 58): after bare ``this``/``that``/``one``/
+    ``this one``/``that one``, non-stackable central determiners
+    (``any``/``every``/``each``/``the`` in ``_OBJ_ANAPHOR_TAIL_WORDS``),
+    non-nominal partitives (``all of``, ``most``/``some``/``none``/``enough
+    of``, ``half the``, ``all <temporal unit>``), and nominal
+    ``part``/``much``/``half of [det] <time/day/week/month/year>`` route to
+    Stage-3 semantic review so trailing temporal/partitive adjuncts (``this
+    most of the time``, ``this one any part of the day``) cannot be swallowed
+    by a subsequent partitive skip; nominal ``this part/much/half of the
+    warranty`` and ``this one of the warranties`` remain kept.
     """
     n = len(tok_seq)
     indices = (at_index,) if at_index is not None else range(1, n)
@@ -2772,12 +2782,29 @@ def _has_object_anaphor(
                 return True
         else:
             tail_tok = tok_seq[k]
-            allow_of = (tok in ("this", "that") and k == ti + 1) or (
-                k + 1 < n and tail_tok == "of" and tok_seq[k + 1] in _OBJ_ANAPHOR_OF_ADVERBS
+            allow_of = (
+                (tok in ("this", "that") and k == ti + 1)
+                or tok_seq[k - 1] == "all"
+                or (k + 1 < n and tail_tok == "of" and tok_seq[k + 1] in _OBJ_ANAPHOR_OF_ADVERBS)
             )
             tail_boundaries = _OBJ_ANAPHOR_FREE_NEXT if allow_of else _OBJ_ANAPHOR_NEXT
             if _is_anaphor_tail_boundary(tok_seq, k, tail_boundaries):
                 return True
+            if tok_seq[k - 1] == "all" and tail_tok in _OBJ_ANAPHOR_TEMPORAL_UNITS:
+                return True
+            if k + 1 < n:
+                nxt_tok = tok_seq[k + 1]
+                if tail_tok == "half" and nxt_tok == "the":
+                    return True
+                if nxt_tok == "of":
+                    if tail_tok in _OBJ_ANAPHOR_PARTITIVE_HEADS:
+                        return True
+                    if tail_tok in _OBJ_ANAPHOR_NOMINAL_PART_HEADS and k + 2 < n:
+                        u = k + 2
+                        if u + 1 < n and tok_seq[u] in _NESTED_NP_DETS:
+                            u += 1
+                        if tok_seq[u] in _OBJ_ANAPHOR_TEMPORAL_UNITS:
+                            return True
             if (
                 tail_tok in ("or", "nor")
                 and (tok in ("this", "that") or tok_seq[ti - 1] in ("this", "that"))
