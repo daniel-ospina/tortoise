@@ -18,6 +18,7 @@ so re-sending the same snapshot never duplicates a reading.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import math
@@ -715,7 +716,7 @@ class OutcomeSink:
                             effective_graph, normalized, key_text, existing_event,
                         )
                     if self._writer is not None:
-                        self._writer(dict(normalized))
+                        self._writer(copy.deepcopy(normalized))
                     event_id = self._write_graph_event(key, key_text, normalized)
                     conn.execute(
                         "INSERT INTO outcome_sink_receipts "
@@ -734,7 +735,7 @@ class OutcomeSink:
                     conn.close()
             else:
                 if self._writer is not None:
-                    self._writer(dict(normalized))
+                    self._writer(copy.deepcopy(normalized))
                 event_id = self._write_graph_event(key, key_text, normalized)
                 self._memory[key] = {
                     "schema_version": OUTCOME_SINK_SCHEMA_VERSION,

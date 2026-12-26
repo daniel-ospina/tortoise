@@ -942,6 +942,88 @@ def test_outcome_sink_lookup_failure_never_overwrites_accepted_outcome(tmp_path)
         sdk.close()
 
 
+_TP_LIST_FIELDS = (
+    "draft_tps", "final_tps", "added_tps", "removed_tps", "retained_tps",
+)
+
+
+def _mutate_writer_payload(data: dict) -> None:
+    data["metrics_snapshot"]["likes"] = -1
+    for field in _TP_LIST_FIELDS:
+        data[field].clear()
+        data[field].append("mutated-tp")
+
+
+def test_outcome_sink_writer_mutation_cannot_corrupt_graph_payload(tmp_path):
+    sdk = _sdk(tmp_path, "writer-graph-mutation")
+    try:
+        scope = resolve_graph_scope(sdk)
+        assert scope
+        payload = _valid_outcome_payload()
+        snapshot = json.loads(json.dumps(payload))
+        writer_calls: list[dict] = []
+
+        def _writer(data: dict) -> None:
+            writer_calls.append(data)
+            _mutate_writer_payload(data)
+
+        sink = OutcomeSink(graph_id=scope, sdk=sdk, writer=_writer)
+        first = sink.ingest(payload)
+        assert first["accepted"] is True
+        assert len(writer_calls) == 1
+        assert payload == snapshot
+        assert writer_calls[0]["metrics_snapshot"]["likes"] == -1
+        assert writer_calls[0]["draft_tps"] == ["mutated-tp"]
+
+        rows = sdk._get_proj().g.query(
+            "MATCH (e:Event {outcomeSinkKey: $k}) RETURN e.likes, "
+            "e.draftTps, e.finalTps, e.addedTps, e.removedTps, e.retainedTps",
+            params={"k": first["key"]},
+        ).result_set
+        assert rows[0][0] == 42
+        for idx, field in enumerate(_TP_LIST_FIELDS, start=1):
+            assert json.loads(rows[0][idx]) == snapshot[field]
+
+        retry = sink.ingest(payload)
+        assert retry["status"] == "duplicate"
+        assert retry["accepted"] is False
+    finally:
+        sdk.close()
+
+
+def test_outcome_sink_writer_mutation_cannot_corrupt_sqlite_ledger(tmp_path):
+    store = tmp_path / "writer-mutation.sqlite"
+    payload = _valid_outcome_payload()
+    snapshot = json.loads(json.dumps(payload))
+    writer_calls: list[dict] = []
+
+    def _writer(data: dict) -> None:
+        writer_calls.append(data)
+        _mutate_writer_payload(data)
+
+    sink = OutcomeSink(
+        graph_id="graph-ledger", store_path=store, writer=_writer,
+    )
+    first = sink.ingest(payload)
+    assert first["accepted"] is True
+    assert len(writer_calls) == 1
+    assert payload == snapshot
+    assert writer_calls[0]["metrics_snapshot"]["likes"] == -1
+
+    with sqlite3.connect(store) as conn:
+        row = conn.execute(
+            "SELECT payload_json FROM outcome_sink_receipts",
+        ).fetchone()
+    stored = json.loads(row[0])
+    assert stored["metrics_snapshot"]["likes"] == 42
+    for field in _TP_LIST_FIELDS:
+        assert stored[field] == snapshot[field]
+
+    retry = sink.ingest(payload)
+    assert retry["status"] == "duplicate"
+    assert retry["accepted"] is False
+
+
 @pytest.mark.parametrize(
     "raw_key",
     ["body", "post_body", "post_text", "reply_text", "raw_text",
