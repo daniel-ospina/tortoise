@@ -1018,7 +1018,7 @@ def open_record(record_dsn: str | None = None,
     ``_default_connect``) plus a ``statement_timeout`` set here: a served read
     must not be able to hang a request on a wedged database.
 
-    ⚠️ The timeout is set **transaction-locally** (``set_config(..., true)``), not
+    ⚠️ ``statement_timeout`` is set **transaction-locally** (``set_config(..., true)``), not
     with a session-level ``SET``, because ``_default_connect`` is POOLED (#9558)
     and may hand back a connection an earlier caller returned: a session-level
     ``SET`` would outlive this read and impose a READ-sized bound on the next

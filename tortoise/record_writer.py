@@ -1166,19 +1166,22 @@ _PG_ASCII_WHITESPACE = frozenset(" \t\n\r\v\f")
 #: PostgreSQL backend command-line switches from `process_postgres_switches`
 #: (`src/backend/tcop/postgres.c`) used when scanning combined short options
 #: (e.g. `-ecidle_in_transaction_session_timeout=5s`).
-_PG_BACKEND_SWITCHES_NO_ARG = frozenset("bEeFijlnOPs")
-_PG_BACKEND_SWITCHES_WITH_ARG = frozenset("BCDdfhkNpSrTtWAv")
+_PG_BACKEND_SWITCHES_NO_ARG = frozenset("bEeFijlnOPsT")
+_PG_BACKEND_SWITCHES_WITH_ARG = frozenset("BCDdfhkNpSrWtv")
 
 
 def _parse_libpq_uri_query(dsn: str) -> dict[str, str]:
     """Parse URI query parameters with libpq's exact decoding semantics.
 
     Matches `conninfo_uri_parse_params` (`src/interfaces/libpq/fe-connect.c`):
+    the query is everything after the first `?` (libpq has no URI fragment, so
+    a `#` is an ordinary character — `urlsplit` would truncate the query there),
     splits on `&`, percent-decodes via `unquote` (never `unquote_plus`, so
     literal `+` stays `+`), and applies last-occurrence-wins (including empty
     values overriding earlier occurrences).
     """
-    query = urlsplit(dsn).query
+    rest = dsn.split("://", 1)[1] if "://" in dsn else dsn
+    _, sep, query = rest.partition("?")
     if not query:
         return {}
     params: dict[str, str] = {}
@@ -1285,7 +1288,7 @@ def _pg_option_param_names(options_text: str) -> set[str]:
 def dsn_sets_idle_in_transaction_timeout(dsn: str) -> bool:
     """Return True when `dsn` explicitly configures `idle_in_transaction_session_timeout`.
 
-    Evaluated strictly against libpq-decoded `urlsplit(dsn).query` (non-empty
+    Evaluated strictly against the libpq-decoded query string (non-empty
     top-level query key or exact normalized parameter names in the effective
     final `options` parameter), never as a substring of the full URI or
     `options` string, so neither credentials nor unrelated option values/names
