@@ -2817,7 +2817,7 @@ _OBJ_MOD_STOP_WORDS: frozenset[str] = (
 )
 _OBJ_NP_BOUNDARIES: frozenset[str] = _OBJ_MOD_STOP_WORDS | _OBJ_ANAPHOR_TAIL_WORDS
 _OBJ_NP_SCAN_STOP: frozenset[str] = (_OBJ_MOD_STOP_WORDS - {"one"}) | _NESTED_NP_DETS | {"as"}
-_PARTITIVE_HEADER_STOP: frozenset[str] = _OBJ_NP_SCAN_STOP | _DUAL_PREP_ADJS | {"or", "nor"}
+_PARTITIVE_HEADER_STOP: frozenset[str] = _OBJ_NP_SCAN_STOP | _DUAL_PREP_ADJS
 _OBJ_PP_MOD_PREPS: frozenset[str] = (
     (_ENDPOINT_COMPLEMENT_PREPS - {"of"})
     | _EXTRA_OBJ_PREPS
@@ -2910,12 +2910,7 @@ class _ObjScanCache:
             part_ah[i] = has_part
             if tk in _PARTITIVE_HEADER_STOP:
                 cur_part_end = -1
-            elif (
-                i + 2 < n
-                and tk in _PARTITIVE_QUANTS
-                and toks[i + 1] == "of"
-                and not (tk == "one" and toks[i + 2] in _OBJ_ANAPHOR_OF_ADVERBS)
-            ):
+            elif i + 2 < n and tk in _PARTITIVE_QUANTS and toks[i + 1] == "of":
                 cur_part_end = i + 2
             part_end[i] = cur_part_end
         self.next_event = nxt_ev
@@ -2946,13 +2941,7 @@ def _skip_partitive_prefix(
         return end if end >= 0 else idx
     q = scan_start
     while q < n and toks[q] not in _PARTITIVE_HEADER_STOP:
-        tk = toks[q]
-        if (
-            q + 2 < n
-            and tk in _PARTITIVE_QUANTS
-            and toks[q + 1] == "of"
-            and not (tk == "one" and toks[q + 2] in _OBJ_ANAPHOR_OF_ADVERBS)
-        ):
+        if q + 2 < n and toks[q] in _PARTITIVE_QUANTS and toks[q + 1] == "of":
             return q + 2
         q += 1
     return idx
@@ -2966,9 +2955,10 @@ def _is_single_governed_obj_ref(
 ) -> bool:
     """True when ``toks[obj_i:]`` begins with an object anaphor or generic-part NP.
 
-    Partitive headers (simple and compound, via ``_skip_partitive_prefix``,
-    except fixed adverbial idioms ``one of course``/``late``/``necessity``) are
-    stripped by ``_is_governed_obj_ref`` before checking the NP/anaphor head.
+    ``_is_governed_obj_ref`` checks ``_is_single_governed_obj_ref`` before
+    calling ``_skip_partitive_prefix``, so already-recognized object denials
+    (``this feature most of the time``, ``one of course``/``late``/
+    ``necessity``) cannot be swallowed by a trailing partitive header.
 
     Fail-closed boundary (Round 50-54): any NP starting with a determiner
     (``_GENERIC_PART_START_DETS``) or any non-stop token (``first not in
@@ -3028,18 +3018,21 @@ def _is_governed_obj_ref(
 ) -> bool:
     """True when ``toks[obj_i:]`` reaches a direct governed ref or nested ``support for``/``access to`` target.
 
-    Fail-closed structural boundary (Round 43-55): unified single-pass object
+    Fail-closed structural boundary (Round 43-57): unified single-pass object
     traversal across direct targets, nested ``support for``/``access to``
     frames, repeated active prepositions (``for``/``to``/``without``/``with``)
     after ``or``/``nor``, intervening focus modifiers (``_OBJ_FOCUS_MODS``),
     inline ``neither``/``either``, ``all this``/``all that``/``all the``,
     ``such an``, and structurally modified partitive headers
-    (``_skip_partitive_prefix``, Round 56: stopping at ``_PARTITIVE_HEADER_STOP``
-    — prepositions, ``as``, nested determiners, dual prepositions, ``or``/``nor``,
-    and clause/relative barriers — with O(1) lookup via
-    ``_ObjScanCache.partitive_end``, preserving ``one of course``/``late``/
-    ``necessity``), with lazy O(n) memoization via ``_ObjScanCache`` when shared
-    across multiple verbs in a clause. Hard clause/relative barriers
+    (``_skip_partitive_prefix``, stopping at ``_PARTITIVE_HEADER_STOP`` —
+    prepositions, ``as``, nested determiners, dual prepositions, and
+    clause/relative barriers — with O(1) lookup via
+    ``_ObjScanCache.partitive_end``). Each prefix/partitive consumption step
+    returns to the memoized outer loop (``_cache.memo``) for strict O(n)
+    scaling, and ``_is_single_governed_obj_ref`` runs before
+    ``_skip_partitive_prefix`` so already-recognized denials (``this feature
+    most of the time``, ``one of course``/``late``/``necessity``) are never
+    swallowed by a trailing partitive header. Hard clause/relative barriers
     (``_OBJ_HARD_STOP`` and relative-clause ``that`` after an unambiguous
     noun/pronoun) terminate traversal.
 
@@ -3091,27 +3084,23 @@ def _is_governed_obj_ref(
                     _cache.memo[vk] = cached
                 return cached
             visited.append(key)
-        while cur < n:
-            if (
-                (cur + 1 < n and toks[cur] in ("neither", "either") and toks[cur + 1] != "of")
-                or toks[cur] in _OBJ_FOCUS_MODS
-                or (cur + 1 < n and toks[cur] == "all" and toks[cur + 1] in ("this", "that", "the"))
-                or (cur + 1 < n and toks[cur] == "such" and toks[cur + 1] == "an")
-            ):
-                cur += 1
-                continue
-            part_end = _skip_partitive_prefix(toks, cur, _cache=_cache)
-            if part_end != cur:
-                cur = part_end
-                continue
-            break
+        if (
+            (cur + 1 < n and toks[cur] in ("neither", "either") and toks[cur + 1] != "of")
+            or toks[cur] in _OBJ_FOCUS_MODS
+            or (cur + 1 < n and toks[cur] == "all" and toks[cur + 1] in ("this", "that", "the"))
+            or (cur + 1 < n and toks[cur] == "such" and toks[cur + 1] == "an")
+        ):
+            cur += 1
+            continue
         if _is_single_governed_obj_ref(toks, cur, _cache=_cache):
             if _cache is not None:
                 for vk in visited:
                     _cache.memo[vk] = True
             return True
-        if cur >= n:
-            break
+        part_end = _skip_partitive_prefix(toks, cur, _cache=_cache)
+        if part_end != cur:
+            cur = part_end
+            continue
         tk0 = toks[cur]
         if (
             cur + 2 < n

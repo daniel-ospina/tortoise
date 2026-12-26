@@ -17020,3 +17020,185 @@ class TestRound5ArchitecturalGuards:
         assert _has_negated_containment_obj_anaphor(sp_toks) is False
         elapsed = time.process_time() - t0
         assert elapsed < 0.05, f"expected linear-time cached partitive-header scan, took {elapsed:.4f}s CPU"
+
+    # ── Round 57 (outer-memo prefix consumption, denial-before-partitive, R56 mutant killers) ──
+
+    def test_round57_outer_memo_prefix_and_mutation_killers(self) -> None:
+        import time
+
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import (
+            _has_negated_containment_obj_anaphor,
+            _is_governed_obj_ref,
+            _ObjScanCache,
+            _raw_token_seq,
+            _skip_partitive_prefix,
+            containment_proposal_grounding,
+        )
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        basic_sso_ents = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "SSO", "kind": "product-strategy:feature"},
+        ]
+
+        def _assert_vetoed(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            container: str = "Basic",
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": [container, part]}]
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (follow, out_src["decisions"])
+            src_prompts = self._choice_prompts(m_src.prompts)
+            assert len(src_prompts) == 1 and follow in src_prompts[0], (follow, src_prompts)
+            for tags in tag_sets:
+                m_it = self._rec_model()
+                b_it = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (follow, tags, out_it["decisions"])
+                it_prompts = self._choice_prompts(m_it.prompts)
+                assert len(it_prompts) == 1 and follow in it_prompts[0], (follow, tags, it_prompts)
+                assert containment_proposal_grounding(
+                    b_it, src=container, dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is False, (follow, tags)
+                _gb, receipt = _ground_model_containment_proposals(
+                    {**b_it, "relations": [{"src": container, "dst": part, "predicate": "hasPart"}]},
+                )
+                assert receipt.get("containment_kept", 0) == 0, (follow, tags, receipt)
+                assert receipt.get("containment_refused", 0) >= 1, (follow, tags, receipt)
+
+        def _assert_kept(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": ["Basic", part]}]
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+            )
+            assert _edges(out_src) == {("Basic", part)}, (follow, out_src["decisions"])
+            for tags in tag_sets:
+                b_kp = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                assert containment_proposal_grounding(
+                    b_kp, src="Basic", dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is True, (follow, tags)
+                assert _edges(dispatch_connections(b_kp)) == {("Basic", part)}, (follow, tags)
+                _gb, k_rec = _ground_model_containment_proposals(
+                    {**b_kp, "relations": [{"src": "Basic", "dst": part, "predicate": "hasPart"}]},
+                )
+                assert k_rec.get("containment_kept", 0) == 1, (follow, tags, k_rec)
+
+        # 1. R56 P1 repros: already-recognized denial before trailing temporal partitive.
+        for follow in (
+            "It does not include this feature most of the time.",
+            "It does not include this feature any part of the day.",
+            "It offers no support for this feature most of the time.",
+            "It ships without this feature most of the time.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        # 2. Additional R56 P2 veto witnesses.
+        for follow in (
+            "It does not include it most of the time.",
+            "It does not include any part of late payment services.",
+            "It does not include any one of late payment services.",
+            "It does not include the core part of this feature.",
+            "It does not include backups during the trial or one of course.",
+            "It does not include backups during the trial or one of late.",
+            "It does not include backups during the trial or one of necessity.",
+            "It does not include this one of course.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        # 3. Keep controls (all R56 P2 discriminating controls).
+        for keep_follow in (
+            "It does not include enough for this feature.",
+            "It does not include much for this feature.",
+            "It does not include the price of the feature.",
+            "It does not include reports that cover any part of this feature.",
+            "It does not include reports which cover any part of this feature.",
+            "It does not include backups during the trial or even a small part of that warranty.",
+            "It does not include one of the legacy plans.",
+            "It does not include this one of the warranties.",
+            "It does not include this part of the warranty.",
+            "It does not include this meaningful part of the warranty.",
+            "It does not include one of.",
+            "It does not include any of.",
+            "It does not include the.",
+        ):
+            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+
+        # 4. Explicit expected-boolean forced-cache checks (kills all 7 R56 P2 mutations in both paths).
+        for sample, start_i, rp, expected in (
+            ("It does not include this feature most of the time.", 4, None, True),
+            ("It does not include this feature any part of the day.", 4, None, True),
+            ("It offers no support for this feature most of the time.", 5, "for", True),
+            ("It ships without this feature most of the time.", 3, "without", True),
+            ("It does not include the core part of this feature.", 4, None, True),
+            ("It does not include any part of late payment services.", 4, None, True),
+            ("It does not include any one of late payment services.", 4, None, True),
+            ("It does not include it most of the time.", 4, None, True),
+            ("It does not include enough for this feature.", 4, None, False),
+            ("It does not include the price of the feature.", 4, None, False),
+            ("It does not include reports that cover any part of this feature.", 4, None, False),
+            ("It does not include reports which cover any part of this feature.", 4, None, False),
+            ("It does not include the.", 4, None, False),
+            ("It does not include one of.", 4, None, False),
+            ("It does not include any of.", 4, None, False),
+        ):
+            stoks = _raw_token_seq(sample)
+            forced_cache = _ObjScanCache(stoks)
+            forced_cache.ensure_tables()
+            assert _is_governed_obj_ref(stoks, start_i, repeat_prep=rp, _cache=None) is expected, sample
+            assert _is_governed_obj_ref(stoks, start_i, repeat_prep=rp, _cache=forced_cache) is expected, sample
+
+        # 5. Direct `_skip_partitive_prefix` boundary checks (uncached & cached).
+        assert _skip_partitive_prefix((), 0) == 0
+        for sample, idx in (
+            ("It does not include it most of the time.", 4),
+            ("It does not include this.", 4),
+            ("It does not include the.", 4),
+            ("It does not include one of.", 4),
+            ("It does not include any of.", 4),
+        ):
+            stoks = _raw_token_seq(sample)
+            forced_cache = _ObjScanCache(stoks)
+            forced_cache.ensure_tables()
+            assert _skip_partitive_prefix(stoks, idx) == idx, sample
+            assert _skip_partitive_prefix(stoks, idx, _cache=forced_cache) == idx, sample
+
+        # 6. R56 P2 #1 linear O(n) scaling guards on repeated consumed prefixes.
+        for repeated_clause in (
+            "It does not " + "support any of " * 1024 + "the warranties.",
+            "It does not " + "support even " * 1024 + "the warranties.",
+        ):
+            rtoks = _raw_token_seq(repeated_clause)
+            t0 = time.process_time()
+            assert _has_negated_containment_obj_anaphor(rtoks) is False
+            elapsed = time.process_time() - t0
+            assert elapsed < 0.05, f"expected linear-time repeated prefix scan, took {elapsed:.4f}s CPU"
