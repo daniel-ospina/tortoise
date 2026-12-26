@@ -702,6 +702,147 @@ def test_the_mcp_source_route_still_refuses_a_forged_window(mcp_sdk):
         "a forged window landed on the node through the MCP entity route")
 
 
+# ── 8b. Object / Subject windows — supersession closes the predecessor (#3644) ──
+
+def _node_props(sdk, label: str, node_id: str) -> dict:
+    rows = sdk._get_proj().g.query(
+        f"MATCH (n:{label} {{id:$id}}) RETURN properties(n)",
+        params={"id": node_id}).result_set
+    assert rows, f"{label} {node_id!r} missing"
+    return rows[0][0]
+
+
+def _temporal_props(sdk, label: str, node_id: str) -> dict:
+    p = _node_props(sdk, label, node_id)
+    return {k: p[k] for k in (
+        "status", "supersededBy", "supersededAt", "validFrom", "validTo",
+        "expiredAt") if p.get(k) is not None}
+
+
+def _create_obj_or_subj(sdk, label: str, name: str, **props) -> str:
+    kind_key = "objectKind" if label == "Object" else "subjectKind"
+    kind = "product" if label == "Object" else "team"
+    res = sdk.create_entity(label.lower(), name, **{kind_key: kind, **props})
+    return res["node"]["id"]
+
+
+def test_supersession_closes_the_family_window_contiguously_and_replays(src):
+    """Acceptance #3644: supersession on Object/Subject sets validTo contiguous
+    with the successor and leaves expiredAt alone; a rebuild reproduces it."""
+    events, sdk = src
+    o1 = _create_obj_or_subj(
+        sdk, "Object", "WinOA", validFrom="2026-01-01T00:00:00Z",
+        expiredAt="2026-02-02T00:00:00Z")
+    o2 = _create_obj_or_subj(
+        sdk, "Object", "WinOB", validFrom="2026-03-01T00:00:00Z")
+    out = sdk.supersede_knowledge(o1, o2)
+    assert out["valid_to"] == "2026-03-01T00:00:00Z"
+    p = _node_props(sdk, "Object", o1)
+    assert p["validTo"] == "2026-03-01T00:00:00Z"
+    assert p["expiredAt"] == "2026-02-02T00:00:00Z", (
+        "supersession must leave expiredAt alone — a separate fact")
+    assert p["status"] == "superseded" and p["supersededBy"] == "WinOB"
+    assert "validTo" not in _node_props(sdk, "Object", o2)
+
+    s1 = _create_obj_or_subj(
+        sdk, "Subject", "WinSA", validFrom="2026-01-01T00:00:00Z")
+    s2 = _create_obj_or_subj(sdk, "Subject", "WinSB")
+    succ_created = _node_props(sdk, "Subject", s2)["createdAt"]
+    out_s = sdk.supersede_knowledge(s1, s2)
+    assert out_s["valid_to"] == succ_created, (
+        "an undated successor contributes its createdAt as the contiguous end")
+    ps = _node_props(sdk, "Subject", s1)
+    assert ps["validTo"] == succ_created
+    assert "expiredAt" not in ps
+
+    live = (_temporal_props(sdk, "Object", o1),
+            _temporal_props(sdk, "Subject", s1))
+    sdk._get_proj().rebuild_all(str(events), confirm_destructive=True)
+    assert _temporal_props(sdk, "Object", o1) == live[0]
+    assert _temporal_props(sdk, "Subject", s1) == live[1]
+
+
+@pytest.mark.parametrize("label", ["Object", "Subject"])
+def test_supersession_refuses_an_inverted_family_window_before_writing(src, label):
+    """The Point lane's #4021 guard reaches the family arm: a successor dated
+    before the predecessor's own validFrom is refused before any mutation."""
+    events, sdk = src
+    old = _create_obj_or_subj(
+        sdk, label, f"InvOld{label}", validFrom="2026-09-01T00:00:00Z")
+    new = _create_obj_or_subj(
+        sdk, label, f"InvNew{label}", validFrom="2026-05-01T00:00:00Z")
+    before = _node_props(sdk, label, old)
+    with pytest.raises(ValueError, match="inverted window"):
+        sdk.supersede_knowledge(old, new)
+    assert _node_props(sdk, label, old) == before
+    assert not [r for r in _records(events)
+                if r.get("type") == "EntityMutated" and r.get("id") == old
+                and r.get("op") == "supersede"]
+
+
+def test_capture_supersession_lane_closes_the_family_window_and_replays(src):
+    """The capture/commit supersession lane (commit_ops) sets the same window;
+    ObjectSuperseded journals the instant so replay reproduces it."""
+    events, sdk = src
+    from tortoise import commit_ops
+    proj = sdk._get_proj()
+    oa = _create_obj_or_subj(
+        sdk, "Object", "CapOA", validFrom="2026-01-01T00:00:00Z",
+        expiredAt="2026-02-02T00:00:00Z")
+    _create_obj_or_subj(sdk, "Object", "CapOB", validFrom="2026-03-01T00:00:00Z")
+    sa = _create_obj_or_subj(
+        sdk, "Subject", "CapSA", validFrom="2026-01-01T00:00:00Z")
+    _create_obj_or_subj(sdk, "Subject", "CapSB", validFrom="2026-04-01T00:00:00Z")
+    warns: list = []
+    applied = commit_ops.apply_supersessions(
+        proj, sdk,
+        [{"superseded": "CapOA", "supersedes_by": "CapOB"},
+         {"superseded": "CapSA", "supersedes_by": "CapSB"}],
+        session_id="cap-window", warn=warns.append)
+    assert applied == 2 and not warns, (applied, warns)
+    pa = _node_props(sdk, "Object", oa)
+    assert pa["validTo"] == "2026-03-01T00:00:00Z"
+    assert pa["expiredAt"] == "2026-02-02T00:00:00Z"
+    ps = _node_props(sdk, "Subject", sa)
+    assert ps["validTo"] == "2026-04-01T00:00:00Z"
+    rec = [r for r in _records(events)
+           if r.get("type") == "ObjectSuperseded"][-1]
+    assert rec["valid_to"] == "2026-03-01T00:00:00Z"
+    live = (_temporal_props(sdk, "Object", oa),
+            _temporal_props(sdk, "Subject", sa))
+    proj.rebuild_all(str(events), confirm_destructive=True)
+    now_obj, now_subj = (_temporal_props(sdk, "Object", oa),
+                         _temporal_props(sdk, "Subject", sa))
+    for field in ("status", "supersededBy", "validFrom", "validTo", "expiredAt"):
+        assert now_obj.get(field) == live[0].get(field), (
+            f"Object {field} moved across rebuild: {live[0]} -> {now_obj}")
+    for field in ("status", "supersededBy", "validFrom", "validTo", "expiredAt"):
+        assert now_subj.get(field) == live[1].get(field), (
+            f"Subject {field} moved across rebuild: {live[1]} -> {now_subj}")
+
+
+def test_capture_supersession_lane_skips_an_inverted_family_window(src):
+    """Best-effort capture lane: an inverted family window is warned and skipped,
+    never folded live."""
+    _events, sdk = src
+    from tortoise import commit_ops
+    proj = sdk._get_proj()
+    old = _create_obj_or_subj(
+        sdk, "Object", "CapInvOld", validFrom="2026-09-01T00:00:00Z")
+    _create_obj_or_subj(
+        sdk, "Object", "CapInvNew", validFrom="2026-05-01T00:00:00Z")
+    warns: list = []
+    skips: list = []
+    applied = commit_ops.apply_supersessions(
+        proj, sdk,
+        [{"superseded": "CapInvOld", "supersedes_by": "CapInvNew"}],
+        session_id="cap-inv", warn=warns.append, skipped=skips)
+    assert applied == 0, applied
+    assert any("inverted window" in str(s.get("reason")) for s in skips), skips
+    p = _node_props(sdk, "Object", old)
+    assert p.get("status") != "superseded" and "validTo" not in p
+
+
 # ── 9. the OTHER :Source version writers do NOT maintain the window ──────
 #
 # PR #8016 code-review ISSUE 2 (P1) — PINNED GAP, not silence.

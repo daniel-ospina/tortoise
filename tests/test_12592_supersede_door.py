@@ -401,13 +401,21 @@ def test_supersede_writes_the_coherent_triple_for_a_non_point(sdk, tmp_path,
         f"the instant the door reports must be the one it wrote: {row}")
     # …and it is JOURNALED, with the minted instant, so replay is byte-identical
     # (the #2164-P4 drift class the Object FOLD still exhibits on its live path).
+    # #3644: the family supersession also stamps the predecessor's window END,
+    # contiguous with the successor's valid-time start (here its createdAt, the
+    # successor carrying no validFrom) — journaled in the same record.
+    succ_created = sdk._get_proj().g.query(
+        f"MATCH (n:{label} {{id:$id}}) RETURN n.createdAt",
+        params={"id": new},
+    ).result_set[0][0]
     records = [r for r in _journal(tmp_path / "events.jsonl")
                if r.get("type") == "EntityMutated"
                and r.get("label") == label and r.get("op") == "supersede"]
     assert records, "the coherent triple journaled no supersede record"
     state = records[-1]["state"]
     assert state == {"status": "superseded", "supersededBy": new_name,
-                     "supersededAt": result["superseded_at"]}, state
+                     "supersededAt": result["superseded_at"],
+                     "validTo": succ_created}, state
     # The successor itself is untouched.
     assert _row(sdk, label, new)[0] != "superseded", (
         "the successor must not be terminalized by naming it")

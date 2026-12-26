@@ -1895,6 +1895,20 @@ def _apply_subject_supersession(proj, sdk, ref, supersedes_by,
     # #16672 (Wave 2C.2): evaluate 3-band probabilistic supersession before
     # folding a guarded/established Subject to terminal status.
     _succ_id = str(_visible_successors[0][0])
+    # §4.7 contiguous window (#3644): resolve the predecessor's validTo from
+    # the successor's start before any metadata is written; a refusal is a
+    # warn+skip on this best-effort lane, never a mutation.
+    from tortoise.projection import _now_iso
+    from tortoise.sdk import _family_supersession_window
+    _instant = _now_iso()
+    try:
+        _win_to, _win_prec = _family_supersession_window(
+            proj, label="Subject", old_id=str(target_id),
+            new_id=_succ_id, now=_instant)
+    except ValueError as exc:
+        warn(f"subject supersession {ref!r} -> {supersedes_by!r} refused: {exc}")
+        _skip(ref, supersedes_by, "inverted window")
+        return False
     from tortoise.probabilistic_supersession import (
         evaluate_and_record_supersession,
         stamp_settled_supersession,
@@ -1917,7 +1931,6 @@ def _apply_subject_supersession(proj, sdk, ref, supersedes_by,
     # the conversation it came from — the Object lane's `ObjectSuperseded`
     # carries both. The record itself still goes through the ONE builder
     # (`_journal_entity_mutation`), so the shape cannot drift.
-    from tortoise.projection import _now_iso
     # #12120: record the SUCCESSOR's spelling, not the record's — every RAW
     # name-keyed reader of `supersededBy` (audit 4b/4c, assembly's
     # visible-successor probe, the renderer) must be able to resolve it, and the
@@ -1926,7 +1939,9 @@ def _apply_subject_supersession(proj, sdk, ref, supersedes_by,
     _stored_successor = _one_successor_spelling(
         [sname for _sid, sname in _visible_successors], supersedes_by)
     state = {"status": "superseded", "supersededBy": _stored_successor,
-             "supersededAt": _now_iso()}
+             "supersededAt": _instant, "validTo": _win_to}
+    if _win_prec is not None:
+        state["validToPrecision"] = _win_prec
     keys = list(state)
     try:
         applied = proj.g.query(
@@ -2888,6 +2903,20 @@ def apply_supersessions(proj, sdk, records, *, session_id, warn=None,
         # #16672 (Wave 2C.2): evaluate 3-band probabilistic supersession before
         # folding a guarded/established Object to terminal status.
         _succ_obj_id = str(_visible_successors[0][0])
+        # §4.7 contiguous window (#3644): the predecessor's validTo is the
+        # successor's start (stored validFrom -> createdAt -> now), guarded
+        # against an inversion before any metadata write on this best-effort lane.
+        from tortoise.projection import _now_iso
+        from tortoise.sdk import _family_supersession_window
+        _win_to, _win_prec = None, None
+        try:
+            _win_to, _win_prec = _family_supersession_window(
+                proj, label="Object", old_id=str(obj_id),
+                new_id=_succ_obj_id, now=_now_iso())
+        except ValueError as exc:
+            warn(f"entity supersession {ref!r} -> {supersedes_by!r} refused: {exc}")
+            _skip(ref, supersedes_by, "inverted window")
+            continue
         from tortoise.probabilistic_supersession import (
             evaluate_and_record_supersession,
             stamp_settled_supersession,
@@ -2913,18 +2942,21 @@ def apply_supersessions(proj, sdk, records, *, session_id, warn=None,
             # is structural.
             _stored_successor = _one_successor_spelling(
                 [sname for _sid, sname in _visible_successors], supersedes_by)
-            sdk._emit_event(
-                "ObjectSuperseded",
+            _emit_kwargs = dict(
                 id=obj_id, name=obj_name, supersedes_by=_stored_successor,
-                session_id=session_id, evidence=evidence,
-            )
+                session_id=session_id, evidence=evidence, valid_to=_win_to)
+            if _win_prec is not None:
+                _emit_kwargs["valid_to_precision"] = _win_prec
+            sdk._emit_event("ObjectSuperseded", **_emit_kwargs)
             # #3590: the fold is ID-KEYED, and the name-keyed fallback is
             # retired (a fold that reaches a node by NAME can fold a same-name
             # carrier — the #3573/#2164 burial class). `legacy_no_id` can no
             # longer be set (the id-less target is refused above), so the id is
             # always present here.
             fold_ev = {"name": obj_name, "supersedes_by": _stored_successor,
-                       "id": obj_id}
+                       "id": obj_id, "valid_to": _win_to}
+            if _win_prec is not None:
+                fold_ev["valid_to_precision"] = _win_prec
             folded, fold_matched = proj._fold_object_superseded(
                 fold_ev, cas=True)  # #2242: the LIVE path opts into the CAS
             if folded == 0:

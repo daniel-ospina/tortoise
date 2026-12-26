@@ -2801,6 +2801,11 @@ class _EntityHandlers:
         # mirror RediSearch can index (#5444); it is never caller-supplied.
         "aliases", "_aliasText",
         "kindConceptId", "kind_concept_id",
+        # #3644: the temporal window fields are written in the MERGE itself
+        # (ON CREATE, so a re-mention cannot clobber a stored bound) rather
+        # than bolted on by the extra-props lane.
+        "validFrom", "validTo", "expiredAt",
+        "validFromPrecision", "validToPrecision",
     })
     _OBJECT_HANDLED: frozenset = frozenset({
         "id", "name", "object_kind", "objectKind", "createdAt", "title",
@@ -2815,6 +2820,8 @@ class _EntityHandlers:
         # #15708: own union clause, exactly as on :Subject above.
         "aliases", "_aliasText",
         "kindConceptId", "kind_concept_id",
+        "validFrom", "validTo", "expiredAt",
+        "validFromPrecision", "validToPrecision",
     })
     _DOCUMENT_HANDLED: frozenset = frozenset({
         "id", "title", "document_kind", "documentKind", "content",
@@ -6629,6 +6636,8 @@ class _EntityHandlers:
                 # existing survivor on a later mention or alias re-registration.
                 # Only an explicit RENAME moves them, through `EntityMutated`.
                 "            s.canonical_name=$cn, "
+                "            s.validFrom=$vf, s.validTo=$vt, s.expiredAt=$ea, "
+                "            s.validFromPrecision=$vfp, s.validToPrecision=$vtp, "
                 "            " + _set_emb + " "
                 "ON MATCH SET s.id=coalesce($id, s.id), "
                 "            s.name=coalesce(s.name, $name), "
@@ -6662,6 +6671,11 @@ class _EntityHandlers:
                         "ca": ev.get("createdAt"), "now": _now_iso(),
                         "cn": ev.get("canonical_name"),  # #12047 F-A: ON CREATE / fill-only ON MATCH
                         "st": ev.get("status"),  # #1423: status ON CREATE only
+                        "vf": ev.get("validFrom"),
+                        "vt": ev.get("validTo"),
+                        "ea": ev.get("expiredAt"),
+                        "vfp": ev.get("validFromPrecision"),
+                        "vtp": ev.get("validToPrecision"),
                         "embedding": embedding},
             )
             if _deferred_text is not None:
@@ -6909,6 +6923,8 @@ class _EntityHandlers:
                 # $name)` / `coalesce(o.canonical_name, $cn)`), so a re-mention or
                 # alias registration cannot overwrite a survivor's name or fold.
                 "            o.canonical_name=$cn, "
+                "            o.validFrom=$vf, o.validTo=$vt, o.expiredAt=$ea, "
+                "            o.validFromPrecision=$vfp, o.validToPrecision=$vtp, "
                 "            " + _set_emb + " "
                 "ON MATCH SET o.id=coalesce($id, o.id), "
                 "            o.name=coalesce(o.name, $name), "
@@ -6941,6 +6957,11 @@ class _EntityHandlers:
                         # EventAPI mention now gets stamped (previously stayed
                         # absent) — benign, more consistent.
                         "ca": ev.get("createdAt"), "now": _now_iso(),
+                        "vf": ev.get("validFrom"),
+                        "vt": ev.get("validTo"),
+                        "ea": ev.get("expiredAt"),
+                        "vfp": ev.get("validFromPrecision"),
+                        "vtp": ev.get("validToPrecision"),
                         "title": title,
                         "embedding": embedding},
             )
@@ -7105,6 +7126,13 @@ class _EntityHandlers:
         # drifted supersededAt to rebuild time. Live callers (apply_super-
         # sessions' fold_ev carries no ts) fall back to now.
         superseded_at = _journal_instant(ev)
+        # #3644: the predecessor's valid-time window end, resolved by the
+        # producer (contiguous with the successor's start) and carried on the
+        # record so a replay reproduces it rather than re-deriving a clock.
+        # Absent on legacy records — then the fold leaves any stored bound
+        # untouched.
+        valid_to = ev.get("valid_to")
+        valid_to_precision = ev.get("valid_to_precision")
         # #2242: the exclusion tuple is imported from commit_ops at function
         # level (commit_ops has no module-level tortoise imports → no cycle;
         # single source of truth — the keep-first gate tuple).
@@ -7120,6 +7148,16 @@ class _EntityHandlers:
             # cas=False (blind legacy SET): every matched row folded
             return (len(rows), len(rows))
 
+        _vt_cas = ""
+        _vt_set = ""
+        if valid_to is not None:
+            _vt_cas += (", o.validTo = CASE WHEN live THEN $vt "
+                        "ELSE o.validTo END ")
+            _vt_set += ", o.validTo=$vt"
+        if valid_to_precision is not None:
+            _vt_cas += (", o.validToPrecision = CASE WHEN live THEN $vtp "
+                        "ELSE o.validToPrecision END ")
+            _vt_set += ", o.validToPrecision=$vtp"
         if cas:
             # Engine-verified form (#2242 round-1 probe): FalkorDB rejects a
             # bare `NOT IN $param`; `NOT (o.status IN $excluded)` parses and
@@ -7133,11 +7171,17 @@ class _EntityHandlers:
                     "                          ELSE o.supersededBy END, "
                     "    o.supersededAt = CASE WHEN live THEN $sa "
                     "                          ELSE o.supersededAt END "
+                    + _vt_cas +
                     "RETURN live")
         else:
             live = ("SET o.status='superseded', o.supersededBy=$sb, "
-                    "    o.supersededAt=$sa RETURN o.id LIMIT 1")
+                    "    o.supersededAt=$sa" + _vt_set +
+                    " RETURN o.id LIMIT 1")
         common_params = {"sb": supersedes_by, "sa": superseded_at}
+        if valid_to is not None:
+            common_params["vt"] = valid_to
+        if valid_to_precision is not None:
+            common_params["vtp"] = valid_to_precision
         if cas:
             common_params["excluded"] = excluded
         if not oid:

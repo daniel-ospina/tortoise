@@ -2276,11 +2276,11 @@ class Test6bEntitySupersessionGuards:
 
     def test_entity_fold_journals_session_id_in_graph_event(self, client):
         """(g) C2 journaling — the ObjectSuperseded GraphEvent payload is the
-        id-style shape {id, name, supersedes_by, session_id, evidence} (full
-        provenance); session_id == the committing session. Pre-#2193 §6b
-        emitted a positional payload WITHOUT session_id (the phase-2 C2 gap)
-        — this fails at base on the KEYSET (4 keys, no session_id), not a
-        KeyError."""
+        id-style shape {id, name, supersedes_by, session_id, evidence, valid_to}
+        (full provenance + the #3644 window close); session_id == the committing
+        session. Pre-#2193 §6b emitted a positional payload WITHOUT session_id
+        (the phase-2 C2 gap) — this fails at base on the KEYSET (4 keys, no
+        session_id), not a KeyError."""
         _seed_objects(client, "g6g-seed", ["g-old"])
         sess = "g6g-commit"
         r = _supersede_commit(client, sess, "g-old", "g-new",
@@ -2295,13 +2295,20 @@ class Test6bEntitySupersessionGuards:
         assert len(events) == 1, events
         payload = json.loads(events[0][0])
         assert set(payload) == {"id", "name", "supersedes_by",
-                                "session_id", "evidence"}, \
-            f"id-style payload keyset expected (5 keys incl. session_id), " \
+                                "session_id", "evidence", "valid_to",
+                                "operation_id"}, \
+            f"id-style payload keyset expected (incl. session_id), " \
             f"got {sorted(payload)}"
         assert payload["session_id"] == sess, payload
         assert payload["name"] == "g-old", payload
         assert payload["supersedes_by"] == "g-new", payload
         assert payload["evidence"] == "fold evidence string", payload
+        succ_created = g.query(
+            "MATCH (o:Object {name:'g-new'}) RETURN o.createdAt",
+        ).result_set[0][0]
+        assert payload["valid_to"] == succ_created, (
+            "#3644: the payload must close the predecessor's window at the "
+            f"successor's start (createdAt here): {payload}")
         oid = _object_row("g-old")[0][2]
         assert payload["id"] == oid, payload
 

@@ -16068,7 +16068,8 @@ def _supersede_window_start_source(stored_vf, successor_created_at):
 
 def _supersede_window_end(*, old_id, new_id, old_vfs, valid_from,
                           stored_vf, successor_created_at, now,
-                          skip_inversion_guard: bool = False):
+                          skip_inversion_guard: bool = False,
+                          door: str = "supersede_point"):
     """Resolve the predecessor's window END and refuse an inverted window (#4021).
 
     #4021 — the supersession stamped ``old.validTo`` from the SUCCESSOR's
@@ -16248,7 +16249,7 @@ def _supersede_window_end(*, old_id, new_id, old_vfs, valid_from,
                     # `at `/`to ` unless it is on that module's prose stoplist
                     # — `at arm` reaches the caller as `at ***`.
                     raise InvertedSupersedeWindow(
-                        f"supersede_point: refusing supersede {old_id!r} - "
+                        f"{door}: refusing supersede {old_id!r} - "
                         f"{new_id!r} - the successor's window start "
                         f"{succ_vf!r} precedes the predecessor's validFrom "
                         f"{old_vf!r}; persisting it would leave an inverted "
@@ -16261,6 +16262,55 @@ def _supersede_window_end(*, old_id, new_id, old_vfs, valid_from,
                         predecessor_valid_from=old_vf,
                     )
     return succ_vf
+
+
+def _resolve_family_supersession_end(*, label, old_id, new_id, old_vfs,
+                                     successor_vf, successor_created_at,
+                                     successor_vfp, now):
+    """Resolve an :Object/:Subject predecessor's ``validTo`` on supersession (#3644).
+
+    The Point lane's contiguous-window rule (§4.7): the predecessor's end is
+    the successor's valid-time start — its stored ``validFrom`` when orderable,
+    else its ``createdAt``, else the writer's ``now`` — and the inversion guard
+    refuses a start strictly before the predecessor's own ``validFrom`` before
+    any mutation. The precision token rides only when the end came from the
+    successor's own ``validFrom`` (a declaration annotates a bound, it cannot
+    summon one). Returns ``(valid_to, valid_to_precision)``.
+    """
+    end_precision = None
+    if (successor_vf is not None
+            and _supersede_window_start_source(
+                successor_vf, successor_created_at) is successor_vf):
+        end_precision = successor_vfp or None
+    succ_vf = _supersede_window_end(
+        old_id=old_id, new_id=new_id, old_vfs=old_vfs,
+        valid_from=None, stored_vf=successor_vf,
+        successor_created_at=successor_created_at, now=now,
+        door=f"supersede_knowledge({label})",
+    )
+    return succ_vf, end_precision
+
+
+def _family_supersession_window(proj, *, label, old_id, new_id, now):
+    """Graph-reading wrapper for the capture/commit supersession lanes."""
+    old_rows = proj.g.query(
+        f"MATCH (n:{label} {{id:$id}}) RETURN collect(n.validFrom) AS vfs",
+        params={"id": old_id},
+    ).result_set
+    old_vfs = list(old_rows[0][0] or ()) if old_rows and old_rows[0] else []
+    new_rows = proj.g.query(
+        f"MATCH (n:{label} {{id:$id}}) "
+        "RETURN n.validFrom, n.createdAt, n.validFromPrecision LIMIT 1",
+        params={"id": new_id},
+    ).result_set
+    row = new_rows[0] if new_rows else None
+    return _resolve_family_supersession_end(
+        label=label, old_id=old_id, new_id=new_id, old_vfs=old_vfs,
+        successor_vf=row[0] if row else None,
+        successor_created_at=row[1] if row else None,
+        successor_vfp=row[2] if row else None,
+        now=now,
+    )
 
 
 def _installed_namespaces_for_gate(sdk) -> frozenset[str] | None:
@@ -35744,15 +35794,17 @@ class TortoiseSDK:
         below prescribes rather than silently reinterpreting the call.
 
         The window kwargs are SUPERSEED facts and belong to the Point arm that
-        can record them (``supersede_point``). The invalidate arm and the
-        Object/Subject arm carry neither, so passing one there is REFUSED rather
-        than dropped — the caller would otherwise get a write that recorded none
-        of what they asked.
+        can record them (``supersede_point``). The invalidate arm carries neither,
+        and the Object/Subject arm resolves the predecessor's ``validTo`` itself
+        from the successor's valid-time start (its stored ``validFrom`` when
+        orderable, else its ``createdAt``, else ``now``), so passing a caller
+        window kwarg there is still REFUSED rather than dropped — the arm has no
+        slot for a caller-asserted start.
 
         Returns ``{invalidated, id, corrected_by}`` (+ ``edges_transferred`` when
         the supersede arm ran) for a Point, and
-        ``{superseded, id, label, superseded_by, superseded_at}`` for an Object
-        or a Subject. Raises ``ValueError`` on missing/self/terminal/cross-family
+        ``{superseded, id, label, superseded_by, superseded_at, valid_to}`` for an
+        Object or a Subject. Raises ``ValueError`` on missing/self/terminal/cross-family
         input (both Point legs route through the ONE shared lifecycle guard, #2498).
         """
         # ⛔ NORMALISE THE OPERANDS BEFORE ANYTHING READS THEM (#12914 review P1,
@@ -35832,11 +35884,11 @@ class TortoiseSDK:
             if refused:
                 raise ValueError(
                     f"supersede_knowledge: a :{label} supersession records "
-                    f"status='superseded' + supersededBy + supersededAt, and it "
-                    f"cannot record {', '.join(refused)} — those are Point "
-                    f"window facts (§4.7). Drop the window from this call, or "
-                    f"carry the window on the :{label} with "
-                    f"`update_knowledge({_refusal_repr(old_id)}, validTo=…)`."
+                    f"status='superseded' + supersededBy + supersededAt and "
+                    f"sets the predecessor's validTo from the successor "
+                    f"(validFrom -> createdAt -> now); it cannot record "
+                    f"{', '.join(refused)} — a caller-declared window start "
+                    f"is a Point-arm input. Drop the window from this call."
                 )
             return self._supersede_entity(label, old_id, new_id)
         # ⛔ THE SUCCESSOR OPERAND IS BOUNDED ON THE POINT ARM TOO (#12914 review
@@ -35971,6 +36023,7 @@ class TortoiseSDK:
         ``update_knowledge``'s:
 
             status='superseded' + supersededBy=<successor name> + supersededAt
+            + validTo (the successor's valid-time start, contiguous per §4.7)
 
         ⛔ THE CARRIER IS THE SUCCESSOR'S **NAME**, not its id, and that is what
         the readers require: §4.2/§4.3 define ``supersededBy`` as *"successor
@@ -36002,7 +36055,7 @@ class TortoiseSDK:
           successor buries the old row with nothing current to show, and a nameless
           successor cannot be named at all (the carrier is the name).
 
-        Returns ``{superseded, id, label, superseded_by, superseded_at}``. The
+        Returns ``{superseded, id, label, superseded_by, superseded_at, valid_to}``. The
         write is checked: a graph write that matched nothing raises rather than
         reporting a supersession that did not land.
         """
@@ -36058,14 +36111,18 @@ class TortoiseSDK:
             # unencodable round trip, and lets the impostor land on the same
             # documented ``no :<label> <id>`` / cross-family ValueError.
             if not issubclass(type(node_id), str):
-                return {"rows": 0, "statuses": [], "names": [], "goals": []}
+                return {"rows": 0, "statuses": [], "names": [], "goals": [],
+                        "vfs": [], "created": [], "vfps": []}
             # `goalState` is read for the pairing guard's sake (#13065 review
             # ROUND 15, finding 2): the write below ends the row on `status`, so
-            # the achievement word has to move with it.
+            # the achievement word has to move with it. `validFrom`/`createdAt`/
+            # `validFromPrecision` feed the supersession window end (#3644).
             rows = proj.g.query(
                 f"MATCH (n:{label} {{id:$id}}) "
                 "RETURN count(n) AS rows, collect(n.status) AS statuses, "
-                "collect(n.name) AS names, collect(n.goalState) AS goals",
+                "collect(n.name) AS names, collect(n.goalState) AS goals, "
+                "collect(n.validFrom) AS vfs, collect(n.createdAt) AS created, "
+                "collect(n.validFromPrecision) AS vfps",
                 params={"id": node_id},
             ).result_set
             if not rows or not rows[0][0]:
@@ -36080,12 +36137,19 @@ class TortoiseSDK:
                             "statuses": [_rp.get("status")] if _rp.get("status") is not None else [],
                             "names": [_rp.get("name")] if _rp.get("name") is not None else [],
                             "goals": [_rp.get("goalState")] if _rp.get("goalState") is not None else [],
+                            "vfs": [_rp.get("validFrom")] if _rp.get("validFrom") is not None else [],
+                            "created": [_rp.get("createdAt")] if _rp.get("createdAt") is not None else [],
+                            "vfps": [_rp.get("validFromPrecision")] if _rp.get("validFromPrecision") is not None else [],
                         }
-                return {"rows": 0, "statuses": [], "names": [], "goals": []}
+                return {"rows": 0, "statuses": [], "names": [], "goals": [],
+                        "vfs": [], "created": [], "vfps": []}
             return {"rows": rows[0][0],
                     "statuses": list(rows[0][1] or ()),
                     "names": list(rows[0][2] or ()),
-                    "goals": list(rows[0][3] or ())}
+                    "goals": list(rows[0][3] or ()),
+                    "vfs": list(rows[0][4] or ()),
+                    "created": list(rows[0][5] or ()),
+                    "vfps": list(rows[0][6] or ())}
 
         dead = _SUPERSESSION_DEAD_SETS[label]
         old = _rows(old_id)
@@ -36217,6 +36281,18 @@ class TortoiseSDK:
         _alignment = ({"goalState": _SUPERSEDED_STATUS} if _goal_words else {})
         from .projection import _now_iso
         instant = _now_iso()
+        # §4.7 contiguous window: the predecessor's end is the successor's
+        # valid-time start (stored validFrom -> createdAt -> now), guarded
+        # against an inverted window BEFORE dry_run / any mutation (#3644).
+        _win_vf = next((v for v in new["vfs"] if v is not None), None)
+        _win_created = next((c for c in new["created"] if c), None)
+        _win_vfp = next((p for p in new["vfps"] if p), None)
+        _win_to, _win_prec = _resolve_family_supersession_end(
+            label=label, old_id=old_id, new_id=new_id,
+            old_vfs=list(old["vfs"]),
+            successor_vf=_win_vf, successor_created_at=_win_created,
+            successor_vfp=_win_vfp, now=instant,
+        )
         # ⛔ ``dry_run`` IS THE MCP PREVIEW'S DOOR, NOT A PUBLIC MODE (#12914
         # round-3 finding 2). It runs EVERY guard above and skips only the write.
         # The ``supersededAt`` it reports is the instant the write WOULD stamp —
@@ -36243,7 +36319,7 @@ class TortoiseSDK:
         if dry_run:
             return {"superseded": True, "id": old_id, "label": label,
                     "superseded_by": successor_name, "superseded_at": instant,
-                    "rows": old["rows"]}
+                    "valid_to": _win_to, "rows": old["rows"]}
         _prob_meta: dict | None = None
         if not _bypass_probabilistic_gate:
             from .probabilistic_supersession import (
@@ -36256,9 +36332,13 @@ class TortoiseSDK:
             if not _should_settle:
                 return _prob_res
             _prob_meta = _prob_res
+        _win_props = {"validTo": _win_to}
+        if _win_prec is not None:
+            _win_props["validToPrecision"] = _win_prec
         applied = self.update_knowledge(
             old_id, status=_SUPERSEDED_STATUS,
-            supersededBy=successor_name, supersededAt=instant, **_alignment)
+            supersededBy=successor_name, supersededAt=instant,
+            **_win_props, **_alignment)
         if not applied:
             # The write path reports `{}` when it matched nothing. A supersession
             # that did not land must never be reported as one — the phantom-claim
@@ -36269,7 +36349,8 @@ class TortoiseSDK:
                 f"Re-read the row and re-send."
             )
         out = {"superseded": True, "id": old_id, "label": label,
-               "superseded_by": successor_name, "superseded_at": instant}
+               "superseded_by": successor_name, "superseded_at": instant,
+               "valid_to": _win_to}
         if _prob_meta is not None:
             stamp_settled_supersession(
                 proj, old_id, new_id, _prob_meta, sdk=self, label=label)
