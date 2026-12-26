@@ -1353,15 +1353,20 @@ def test_17069_open_record_arms_idle_tx_timeout_in_single_round_trip(
 
 @pytest.mark.parametrize("operator_dsn", [
     "postgresql://record@127.0.0.1/db?idle_in_transaction_session_timeout=900000",
+    "postgresql://record@127.0.0.1/db?IDLE_IN_TRANSACTION_SESSION_TIMEOUT=900000",
     "postgresql://record@127.0.0.1/db?options=-c%20idle_in_transaction_session_timeout%3D900000",
+    "postgresql://record@127.0.0.1/db?options=-c%20IDLE_IN_TRANSACTION_SESSION_TIMEOUT%3D0",
+    "postgresql://record@127.0.0.1/db?options=-cidle_in_transaction_session_timeout%3D900000",
+    "postgresql://record@127.0.0.1/db?options=--idle_in_transaction_session_timeout%3D900000",
 ])
 @pytest.mark.parametrize("consistent_read", [False, True])
 def test_17069_open_record_preserves_operator_idle_tx_timeout(
         monkeypatch, operator_dsn, consistent_read):
-    """An operator DSN that names `idle_in_transaction_session_timeout` WINS (#17069).
+    """An operator DSN that names `idle_in_transaction_session_timeout` (any
+    case, query key or libpq `options` assignment) WINS (#17069).
 
-    FALSIFIER: skip the `dsn_sets_idle_in_transaction_timeout` check in
-    `open_record` and this reds by overwriting the operator's bound.
+    FALSIFIER: skip `dsn_sets_idle_in_transaction_timeout` or compare case-
+    sensitively and this reds by overwriting the operator's bound.
     """
     from tortoise import record_serve as rs
 
@@ -1377,16 +1382,26 @@ def test_17069_open_record_preserves_operator_idle_tx_timeout(
         assert "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY;" in sql
 
 
-def test_17069_password_mentioning_bound_does_not_disable_open_record_guard(monkeypatch):
-    """A password containing `idle_in_transaction_session_timeout` must NOT
-    disable the `open_record` guard (#9558 cycle 5, #17069).
+@pytest.mark.parametrize("non_bounding_dsn", [
+    "postgresql://svc:idle_in_transaction_session_timeout_pw@127.0.0.1/db",
+    "postgresql://record@127.0.0.1/db?options=-c%20application_name%3Didle_in_transaction_session_timeout",
+    "postgresql://record@127.0.0.1/db?options=-c%20audit.idle_in_transaction_session_timeout_extra%3D1",
+])
+def test_17069_unrelated_dsn_substrings_do_not_disable_idle_tx_guard(
+        monkeypatch, non_bounding_dsn):
+    """Credentials, option values, or similarly named custom GUCs must NOT
+    disable either `_default_connect` or `open_record`'s bound (#9558 cycle 5,
+    #17069 review).
+
+    FALSIFIER: match `idle_in_transaction_session_timeout` as a raw substring
+    of `options` and this reds on `application_name=...` and `audit.*_extra`.
     """
     from tortoise import record_serve as rs
 
-    dsn = "postgresql://svc:idle_in_transaction_session_timeout_pw@127.0.0.1/db"
+    assert rw.dsn_sets_idle_in_transaction_timeout(non_bounding_dsn) is False
     conn = ScriptedConnection()
     monkeypatch.setattr(rw, "_default_connect", lambda _dsn: conn)
-    rs.open_record(dsn, statement_timeout_ms=500)
+    rs.open_record(non_bounding_dsn, statement_timeout_ms=500)
     sql, params = conn.executed[0]
     assert "idle_in_transaction_session_timeout" in sql
     assert params[0] == "500"
@@ -1394,11 +1409,16 @@ def test_17069_password_mentioning_bound_does_not_disable_open_record_guard(monk
 
 def test_17069_live_pooler_strips_startup_options_bounds_reads_aborted_and_reuse(
         monkeypatch):
-    """Live PostgreSQL proof (#17069): when a pooler strips startup `options`,
+    """Live PostgreSQL proof (#17069): when a session-affine pooler (such as
+    production Supavisor :5432) strips startup `options`,
     `record_serve.open_record` still enforces `idle_in_transaction_session_timeout`
     on ordinary reads, consistent (`REPEATABLE READ`) reads, AND aborted queries
     (`idle in transaction (aborted)`), and subsequent pooled borrows see zero
     tenant or transaction leakage.
+
+    Scope note: stripping `options` over a direct PG connection proves
+    startup-option stripping on session-affine backends; it does not simulate
+    transaction-mode backend swapping between transactions.
 
     Armed in `test-record-postgres` when `TEST_RECORD_DB_URI` is set; skips
     visibly with its own reason on DB-free lanes.

@@ -1159,19 +1159,87 @@ def _refused_tenant_env_note() -> str:
     )
 
 
+def _split_pg_options(options_text: str) -> list[str]:
+    """Tokenise a libpq/PostgreSQL `options` string per `pg_split_opts`.
+
+    PostgreSQL splits `options` on ASCII whitespace with backslash escaping the
+    following character (no shell quote parsing).
+    """
+    tokens: list[str] = []
+    buf: list[str] = []
+    escaped = False
+    for ch in options_text:
+        if escaped:
+            buf.append(ch)
+            escaped = False
+        elif ch == "\\":
+            escaped = True
+        elif ch.isspace():
+            if buf:
+                tokens.append("".join(buf))
+                buf.clear()
+        else:
+            buf.append(ch)
+    if escaped:
+        buf.append("\\")
+    if buf:
+        tokens.append("".join(buf))
+    return tokens
+
+
+def _pg_option_param_names(options_text: str) -> set[str]:
+    """Extract lowercased PostgreSQL parameter names assigned in `options`.
+
+    Handles all three PostgreSQL startup option forms: `-c name=val`,
+    `-cname=val`, and `--name=val`. Parameter values (e.g.
+    `-c application_name=idle_in_transaction_session_timeout`) are never
+    mistaken for parameter names (#17069 review).
+    """
+    names: set[str] = set()
+    tokens = _split_pg_options(options_text)
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        assignment: str | None = None
+        if tok == "--":
+            break
+        if tok == "-c":
+            if i + 1 < len(tokens):
+                assignment = tokens[i + 1]
+                i += 2
+            else:
+                i += 1
+        elif tok.startswith(("-c", "--")) and len(tok) > 2:
+            assignment = tok[2:]
+            i += 1
+        else:
+            i += 1
+        if assignment and "=" in assignment:
+            name = assignment.split("=", 1)[0].strip().lower()
+            if name:
+                names.add(name)
+    return names
+
+
 def dsn_sets_idle_in_transaction_timeout(dsn: str) -> bool:
     """Return True when `dsn` explicitly configures `idle_in_transaction_session_timeout`.
 
-    Evaluated strictly against `urlsplit(dsn).query` (query keys and `options`
-    values), never as a substring of the full URI, so a password containing the
-    setting's name cannot disable the safety bound (#9558 review cycle 5, #17069).
+    Evaluated strictly against `urlsplit(dsn).query` (case-insensitive query
+    keys and exact parameter names parsed from `options` assignments), never as
+    a substring of the full URI or `options` string, so neither credentials nor
+    unrelated option values/names can disable the safety bound (#9558 cycle 5,
+    #17069).
     """
+    target = "idle_in_transaction_session_timeout"
     query = parse_qs(urlsplit(dsn).query)
-    operator_options = " ".join(query.get("options", []))
-    return (
-        "idle_in_transaction_session_timeout" in query
-        or "idle_in_transaction_session_timeout" in operator_options
-    )
+    if any(k.lower() == target for k in query):
+        return True
+    for key, values in query.items():
+        if key.lower() == "options":
+            for raw_opts in values:
+                if target in _pg_option_param_names(raw_opts):
+                    return True
+    return False
 
 
 def _default_connect(dsn: str, *,

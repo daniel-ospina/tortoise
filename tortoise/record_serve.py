@@ -1036,8 +1036,12 @@ def open_record(record_dsn: str | None = None,
     ``idle_in_transaction_session_timeout``, ``open_record`` re-arms it in the
     same single SQL round trip — committing the session-level bound before
     opening the read transaction (so aborted reads in ``idle in transaction
-    (aborted)`` still expire) and also setting the transaction-local bound inside
-    the read transaction (for transaction-mode poolers). Healthy writes through
+    (aborted)`` still expire on session-affine poolers such as Supavisor :5432)
+    and also setting the transaction-local bound inside the read transaction
+    (so normal idle reads remain bounded even on transaction-mode poolers; an
+    aborted read on a transaction-mode pooler that resets session state between
+    transactions still relies on the pooler/role default because PostgreSQL
+    rolls back uncommitted GUCs on ``TBLOCK_ABORT``). Healthy writes through
     ``record_writer`` pay zero extra round trips.
 
     ⛔ ``statement_timeout_ms`` LETS A CALLER **TIGHTEN** THE BOUND AND NEVER LOOSEN
