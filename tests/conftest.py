@@ -21,14 +21,23 @@ import httpx
 import pytest
 
 os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
-# #4387: declare the suite's offline embedder posture. huggingface_hub latches
-# HF_HUB_OFFLINE at import; without the pair a blocked model load retries
-# against the egress guard (1+2+4+8+8s) and can blow a request's 10s wait
-# budget (measured: 504 instead of 200). `setdefault` keeps an explicit caller
-# choice (e.g. HF_HUB_OFFLINE=0); live/integration items re-enable the network
-# in `_hermetic_egress_live_bypass`.
-os.environ.setdefault("HF_HUB_OFFLINE", "1")
-os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+
+
+def _declare_offline_embedder_default():
+    """#4387: declare the suite's offline embedder posture.
+
+    huggingface_hub latches HF_HUB_OFFLINE at import; without the pair a
+    blocked model load retries against the egress guard (1+2+4+8+8s) and can
+    blow a request's 10s wait budget (measured: 504 instead of 200).
+    ``setdefault`` keeps an explicit caller choice (e.g. HF_HUB_OFFLINE=0);
+    live/integration items re-enable the network in
+    ``_hermetic_egress_live_bypass``.
+    """
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
+    os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+
+
+_declare_offline_embedder_default()
 
 # RateLimitMiddleware (100 req/min per path+IP bucket) trips 429 in
 # full-suite runs (>100 points per shared IP bucket — the same documented
@@ -2827,12 +2836,13 @@ def _isolated_audit_fallback_dir(monkeypatch, tmp_path):
 #      fail-closed session-auth surface in the suite, and a canned EMPTY 200
 #      would be the exact #2922 misreport ("0 usable keys" during a transport
 #      outage). The stub is deterministic, not a fabricated upstream.
-#   4. anything else raises httpx.ConnectError — the same class blocked egress
-#      produces — and is recorded. It is raised, not test-failing: the #4387
-#      item 3 call sites (Resend / GitHub send paths) swallow transport errors
-#      by design, so blocking them behaves exactly as blocked egress does while
-#      a call site that lets the error escape fails loudly. Stubbing those call
-#      sites is #4387 item 3, not this change.
+#   4. anything else raises the stack's own connection error (httpx.ConnectError,
+#      requests.exceptions.ConnectionError, urllib.error.URLError) — the same
+#      class blocked egress produces — and is recorded. It is raised, not
+#      test-failing: the #4387 item 3 call sites (Resend / GitHub send paths)
+#      swallow transport errors by design, so blocking them behaves exactly as
+#      blocked egress does while a call site that lets the error escape fails
+#      loudly. Stubbing those call sites is #4387 item 3, not this change.
 _HERMETIC_ANALYTICS_PATH = "/rest/v1/analytics_events"
 _HERMETIC_JWKS_PATH = "/auth/v1/.well-known/jwks.json"
 # Bracketed IPv6 is deliberately NOT a member (#4387 review): httpx strips the
@@ -3102,7 +3112,7 @@ def _hermetic_requests_send(self, request, *args, **kwargs):
     if _HERMETIC_EGRESS.allow_live:
         return _ORIGINAL_REQUESTS_ADAPTER_SEND(self, request, *args, **kwargs)
     transport = "requests.HTTPAdapter"
-    target = _HermeticEgressTarget(request.method, request.url, transport)
+    target = _HermeticEgressTarget(request.method, request.url or "", transport)
     if _hermetic_is_loopback(target.host):
         _HERMETIC_EGRESS._record("loopback", target, transport)
         return _ORIGINAL_REQUESTS_ADAPTER_SEND(self, request, *args, **kwargs)

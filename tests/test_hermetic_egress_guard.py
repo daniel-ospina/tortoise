@@ -317,8 +317,17 @@ def test_requests_and_urllib_loopback_are_not_blocked():
         server.server_close()
 
 
-def test_the_suite_declares_an_offline_embedder_posture():
+def test_the_suite_declares_an_offline_embedder_posture(monkeypatch,
+                                                       hermetic_egress):
     """#4387: the offline pair is on by default, so a blocked HF load fails
-    fast instead of retrying through the guard into a 504 wait-budget breach."""
+    fast instead of retrying through the guard into a 504 wait-budget breach;
+    an explicit caller choice (HF_HUB_OFFLINE=0) stays authoritative."""
+    conftest = sys.modules[type(hermetic_egress).__module__]
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
+    conftest._declare_offline_embedder_default()
     assert os.environ.get("HF_HUB_OFFLINE") == "1"
     assert os.environ.get("TRANSFORMERS_OFFLINE") == "1"
+    monkeypatch.setenv("HF_HUB_OFFLINE", "0")
+    conftest._declare_offline_embedder_default()
+    assert os.environ.get("HF_HUB_OFFLINE") == "0"
