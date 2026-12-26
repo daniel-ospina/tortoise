@@ -463,8 +463,12 @@ async def seed_onboarding_website(
         "code": None,
         "status_code": None,
     }
+    from tortoise.retrieval_metering import run_metered_coro
+
     task = asyncio.get_running_loop().create_task(
-        _run_seed_job(
+        run_metered_coro(
+            scoped_org.get("org_id"),
+            _run_seed_job,
             job_id,
             request,
             scoped_org,

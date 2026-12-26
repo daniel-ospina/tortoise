@@ -256,6 +256,9 @@ from tortoise.retention import RESTORE_WINDOW_HOURS as _RESTORE_WINDOW_HOURS  # 
 from tortoise.retrieval_metering import (  # #4489: pure-ASGI retrieval-work flusher
     RetrievalMeteringMiddleware as _RetrievalMeteringMiddleware,
 )
+from tortoise.retrieval_metering import metered as _retrieval_meted
+from tortoise.retrieval_metering import metered_async as _retrieval_meted_async
+from tortoise.retrieval_metering import run_metered_coro as _run_retrieval_metered_coro
 from tortoise.sdk import (
     _CAPTURE_DIAGNOSTICS_KEY,  # #15541: the key the #15473 diagnostic rides under, on both surfaces
     _CAPTURE_EXTRACTION_DISABLED_MODE,  # #4258: extraction-turned-off receipt mode
@@ -4092,7 +4095,9 @@ def _capture_intake_kick(org: dict, graph: str | None, *,
         return
     try:
         task = asyncio.create_task(
-            _capture_intake_drain(org, graph, key, trickle=trickle))
+            _run_retrieval_metered_coro(
+                org.get("org_id"), _capture_intake_drain,
+                org, graph, key, trickle=trickle))
     except RuntimeError:  # no running loop (a sync caller/test) — nothing to do
         return
     _CAPTURE_INTAKE_DRAINERS.add(key)
@@ -4410,7 +4415,9 @@ async def _capture_intake_run_item(org: dict, key: str, item, slot: _CaptureSlot
                 _logger.warning("overdue intake settlement failed (%s)", key)
 
     try:
-        task = asyncio.create_task(_capture_intake_process_item(org, key, item, slot))
+        task = asyncio.create_task(_run_retrieval_metered_coro(
+            (org or {}).get("org_id"), _capture_intake_process_item,
+            org, key, item, slot))
     except BaseException:
         slot.release()
         raise
@@ -8688,6 +8695,48 @@ def _embed_metered(fn):
     return _sync_wrapper
 
 
+def _retrieval_metered(fn):
+    """Wrap a work-OWNING runner so its retrieval work is attributed and flushed.
+
+    The retrieval twin of ``_embed_metered``: runners reached from a detached
+    background task would otherwise inherit the request-scoped tally (flushed
+    or discarded at request end), so their retrieval work was either attributed
+    to the parent request or silently lost. The runner's own org becomes its
+    boundary; an org-less runner is left unarmed rather than folded into a
+    parent tally.
+    """
+    sig = inspect.signature(fn)
+
+    def _org(args, kwargs):
+        try:
+            bound = sig.bind_partial(*args, **kwargs).arguments
+        except TypeError:  # pragma: no cover — defensive
+            return None
+        org_id = bound.get("org_id")
+        if isinstance(org_id, str) and org_id:
+            return org_id
+        for key in ("org", "scoped_org"):
+            value = bound.get(key)
+            if isinstance(value, dict):
+                oid = value.get("org_id")
+                if isinstance(oid, str) and oid:
+                    return oid
+        return None
+
+    if inspect.iscoroutinefunction(fn):
+        @functools.wraps(fn)
+        async def _async_wrapper(*args, **kwargs):
+            async with _retrieval_meted_async(_org(args, kwargs)):
+                return await fn(*args, **kwargs)
+        return _async_wrapper
+
+    @functools.wraps(fn)
+    def _sync_wrapper(*args, **kwargs):
+        with _retrieval_meted(_org(args, kwargs)):
+            return fn(*args, **kwargs)
+    return _sync_wrapper
+
+
 def _dispatch_webhooks_sync(org_id: str, graph_namespace: str | None = None,
                             graph_name: str | None = None,
                             graph_id: str | None = None,
@@ -9406,6 +9455,7 @@ def _precompute_why_blocks(sdk: TortoiseSDK, dream_result: dict | None) -> dict 
 
 
 @_embed_metered
+@_retrieval_metered
 async def _dream_worker(org_id: str, key: str | None = None) -> None:
     """Drain one tenant's queue with debounce, then run incremental dream.
 
@@ -34467,7 +34517,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         slot.hand_off()
         slot.tail_pending()
 
-        task = asyncio.create_task(_extract_capture(detach_stages=True))
+        task = asyncio.create_task(_run_retrieval_metered_coro(
+            org.get("org_id"), _extract_capture, detach_stages=True))
         # A `create_task` future that nothing references can be garbage-collected
         # mid-flight; the registry is the only thing that keeps it alive, and it is
         # how a shutdown can name what it is waiting on.
@@ -57197,6 +57248,7 @@ def _next_onboarding_step(org_id: str, proj) -> str | None:
 
 
 @_embed_metered
+@_retrieval_metered
 def _run_onboarding_seed(org_id: str, *, org_name: str | None = None,
                          person_name: str | None = None,
                          person_user_id: str | None = None,
@@ -57434,6 +57486,7 @@ async def onboarding_seed(body: OnboardingSeedRequest,
 # nothing is ever invented or silently derived on the provisioning path.
 
 @_embed_metered
+@_retrieval_metered
 def _run_starter_seed(org_id: str, *, org_name: str | None = None,
                       person_name: str | None = None,
                       person_user_id: str | None = None,
@@ -62196,6 +62249,7 @@ def _is_safe_branch(branch: object) -> bool:
 
 
 @_embed_metered
+@_retrieval_metered
 async def _run_indexing(job_id: str, org_id: str, org: str,
                         repos: list[str] | None, *,
                         routing_snapshot: object = _INDEX_SCOPE_UNSET,
@@ -63574,6 +63628,7 @@ class DocsIndexRequest(BaseModel):
 # contextvars via _submit_off_loop) and must queue behind interactive traffic.
 @_background_capture_embeds_async
 @_embed_metered
+@_retrieval_metered
 async def _run_docs_indexing(job_id: str, org_id: str, org: str,
                              scopes: list[dict] | None, *,
                              path_scopes: tuple[str, ...] | None = None) -> None:
