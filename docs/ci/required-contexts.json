@@ -618,6 +618,12 @@
         "verify-onboarding-doc"
       ]
     ],
+    "watch": [
+      [
+        "capacity-watch.yml",
+        "watch"
+      ]
+    ],
     "website-functions-typecheck": [
       [
         "ci.yml",
@@ -641,7 +647,7 @@
       ]
     ]
   },
-  "gate_digest": "ee10dbc82ed2ad1f181a7a7782cd28d198e941f4ab16024dd2816db88ffd775e",
+  "gate_digest": "44baa483a5f36688aa6359d1e1fbf8021930de6e54e740a6869d104c790f92f4",
   "live_checked_at": "2026-12-07T00:39:50Z",
   "live_observed_contexts": [
     "ai-review-gate",
@@ -669,5 +675,5 @@
     "test-isolation"
   ],
   "settings_home_consistent": false,
-  "verified_at": "2026-12-26T07:00:46Z"
+  "verified_at": "2026-12-26T08:41:47Z"
 }
