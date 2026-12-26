@@ -12162,6 +12162,7 @@ def _collect_goal_work_counts(
     include_drafts: bool,
     visibility: ReadVisibilityPolicy | None,
     layer_groups: Mapping[str, Sequence[str]] | None = None,
+    pinned_nodes: Mapping[str, tuple] | None = None,
 ) -> dict[str, dict[str, int]]:
     """Batch count directly linked open/closed non-goal work items per goal."""
     by_goal = _collect_goal_work_items_raw(
@@ -12173,6 +12174,7 @@ def _collect_goal_work_counts(
         include_drafts=include_drafts,
         visibility=visibility,
         layer_groups=layer_groups,
+        pinned_nodes=pinned_nodes,
     )
     return {
         gid: {
@@ -12522,18 +12524,31 @@ def people_goals_projection(
         child_map_expr = _entity_scalar_map(
             "c", extra_fields=_skos_value_fields(caches=caches, registry=registry)
         )
-        raw_hits: list[tuple[str, str, list[Any], dict[str, Any]]] = []
+        raw_hits: list[tuple[str, str, list[Any], dict[str, Any], int | None]] = []
         seen_pairs: set[tuple[str, str]] = set()
         out_preds = ("hasPart", "decomposesInto", "contains")
         in_preds = ("addresses", "partOf", "contributesTo", "supports", "IMPL")
 
-        def _push_hit(pid: str, cid: str, clbls: Sequence[Any], cprops: Mapping[str, Any], pred: str, direction: str | None, op_id: str | None, *, is_op: bool, incoming: bool) -> None:
+        def _push_hit(
+            pid: str,
+            cid: str,
+            clbls: Sequence[Any],
+            cprops: Mapping[str, Any],
+            pred: str,
+            direction: str | None,
+            op_id: str | None,
+            cgid: Any = None,
+            *,
+            is_op: bool,
+            incoming: bool,
+        ) -> None:
             if not pid or not cid or pid == cid or is_neutral_direction(direction):
                 return
             cdict = dict(cprops or {})
             if is_operator_node(cdict) or _is_work_retracted(cdict) or not _is_goal_kind_node(cdict, goal_kinds_lower):
                 return
-            allowed = in_preds if incoming else out_preds
+            eff_incoming = (not incoming) if str(direction or "").strip() == "<-" else incoming
+            allowed = in_preds if eff_incoming else out_preds
             if pred not in allowed:
                 return
             if not _admit_edge(visibility, cid if incoming else pid, pid if incoming else cid, operator_id=op_id, require_operator_id=is_op):
@@ -12546,53 +12561,100 @@ def people_goals_projection(
             if (pid, cid) in seen_pairs:
                 return
             seen_pairs.add((pid, cid))
-            raw_hits.append((pid, cid, list(clbls or ["Object"]), cdict))
+            raw_hits.append((pid, cid, list(clbls or ["Object"]), cdict, int(cgid) if cgid is not None else None))
 
         qp: dict[str, Any] = {}
         for row in g.ro_query(
             " UNION ".join(_pinned_unwind_arms(
                 "p", p_pins, "pid", [
                     "MATCH (p)-[r]->(c) WHERE type(r) <> 'INPUT' "
-                    "AND (c:Object OR c:Point) AND coalesce(c.is_operator, false) = false "
-                    f"AND NOT c:Concept AND NOT c:ConceptScheme AND NOT c:Tag AND NOT c:GraphEvent "
-                    f"RETURN pid, coalesce(c.id, c.eventId, c.url), labels(c), {child_map_expr}, coalesce(r.label, type(r)), r.direction"
+                    "AND (c:Object OR c:Point) AND coalesce(c.is_operator, false) = false AND c.op_type IS NULL "
+                    "AND NOT c:Concept AND NOT c:ConceptScheme AND NOT c:Tag AND NOT c:GraphEvent "
+                    f"RETURN pid, coalesce(c.id, c.eventId, c.url), labels(c), {child_map_expr}, coalesce(r.label, type(r)), r.direction, id(c)"
                 ],
                 params=qp, prefix="fsg_o",
             )),
             params=qp,
         ).result_set or ():
-            _push_hit(str(row[0]), str(row[1] or ""), row[2], row[3], str(row[4] or ""), row[5], None, is_op=False, incoming=False)
+            _push_hit(str(row[0]), str(row[1] or ""), row[2], row[3], str(row[4] or ""), row[5], None, row[6], is_op=False, incoming=False)
 
         qp2: dict[str, Any] = {}
         for row in g.ro_query(
             " UNION ".join(_pinned_unwind_arms(
                 "p", p_pins, "pid", [
                     "MATCH (c)-[r]->(p) WHERE type(r) <> 'INPUT' "
-                    "AND (c:Object OR c:Point) AND coalesce(c.is_operator, false) = false "
-                    f"AND NOT c:Concept AND NOT c:ConceptScheme AND NOT c:Tag AND NOT c:GraphEvent "
-                    f"RETURN pid, coalesce(c.id, c.eventId, c.url), labels(c), {child_map_expr}, coalesce(r.label, type(r)), r.direction"
+                    "AND (c:Object OR c:Point) AND coalesce(c.is_operator, false) = false AND c.op_type IS NULL "
+                    "AND NOT c:Concept AND NOT c:ConceptScheme AND NOT c:Tag AND NOT c:GraphEvent "
+                    f"RETURN pid, coalesce(c.id, c.eventId, c.url), labels(c), {child_map_expr}, coalesce(r.label, type(r)), r.direction, id(c)"
                 ],
                 params=qp2, prefix="fsg_i",
             )),
             params=qp2,
         ).result_set or ():
-            _push_hit(str(row[0]), str(row[1] or ""), row[2], row[3], str(row[4] or ""), row[5], None, is_op=False, incoming=True)
+            _push_hit(str(row[0]), str(row[1] or ""), row[2], row[3], str(row[4] or ""), row[5], None, row[6], is_op=False, incoming=True)
+
+        # Operator-mediated hierarchy arms (with operator visibility enforcement).
+        qp3: dict[str, Any] = {}
+        for row in g.ro_query(
+            " UNION ".join(_pinned_unwind_arms(
+                "p", p_pins, "pid", [
+                    "MATCH (p)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(c) WHERE r.idx >= 1 "
+                    "AND (c:Object OR c:Point) AND coalesce(c.is_operator, false) = false AND c.op_type IS NULL "
+                    "AND NOT c:Concept AND NOT c:ConceptScheme AND NOT c:Tag AND NOT c:GraphEvent "
+                    "AND NOT op:GraphEvent AND NOT op:Concept AND NOT op:ConceptScheme AND NOT op:Tag "
+                    f"RETURN pid, coalesce(c.id, c.eventId, c.url), labels(c), {child_map_expr}, "
+                    "coalesce(op.label, r.label, op.semantics, op.op_type, type(r)), "
+                    "coalesce(op.direction, r.direction), "
+                    "{id: op.id, eventId: op.eventId, url: op.url}, id(c)"
+                ],
+                params=qp3, prefix="fsg_oo",
+            )),
+            params=qp3,
+        ).result_set or ():
+            _op_id = _entity_id_of(dict(row[6] or {}))
+            _push_hit(str(row[0]), str(row[1] or ""), row[2], row[3], str(row[4] or ""), row[5], _op_id, row[7], is_op=True, incoming=False)
+
+        qp4: dict[str, Any] = {}
+        for row in g.ro_query(
+            " UNION ".join(_pinned_unwind_arms(
+                "p", p_pins, "pid", [
+                    "MATCH (c)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(p) WHERE r.idx >= 1 "
+                    "AND (c:Object OR c:Point) AND coalesce(c.is_operator, false) = false AND c.op_type IS NULL "
+                    "AND NOT c:Concept AND NOT c:ConceptScheme AND NOT c:Tag AND NOT c:GraphEvent "
+                    "AND NOT op:GraphEvent AND NOT op:Concept AND NOT op:ConceptScheme AND NOT op:Tag "
+                    f"RETURN pid, coalesce(c.id, c.eventId, c.url), labels(c), {child_map_expr}, "
+                    "coalesce(op.label, r.label, op.semantics, op.op_type, type(r)), "
+                    "coalesce(op.direction, r.direction), "
+                    "{id: op.id, eventId: op.eventId, url: op.url}, id(c)"
+                ],
+                params=qp4, prefix="fsg_oi",
+            )),
+            params=qp4,
+        ).result_set or ():
+            _op_id = _entity_id_of(dict(row[6] or {}))
+            _push_hit(str(row[0]), str(row[1] or ""), row[2], row[3], str(row[4] or ""), row[5], _op_id, row[7], is_op=True, incoming=True)
 
         if not raw_hits:
             return out_children
-        c_ids = list(dict.fromkeys(cid for _, cid, _, _ in raw_hits))
-        c_groups = _group_ids_by_layer([(cid, clbls) for _, cid, clbls, _ in raw_hits])
+        c_ids = list(dict.fromkeys(cid for _, cid, _, _, _ in raw_hits))
+        c_groups = _group_ids_by_layer([(cid, clbls) for _, cid, clbls, _, _ in raw_hits])
+        c_pins: dict[str, tuple] = {}
+        for _, cid, clbls, cdict, cgid in raw_hits:
+            if cid not in c_pins and cgid is not None:
+                cp = _pin_for_node(clbls, cdict, cgid)
+                if cp is not None:
+                    c_pins[cid] = cp
         c_owners = _collect_owners_for_entities(
             g, c_ids, caches=caches, registry=registry, meta_cache=meta_cache,
             catalog=catalog, include_drafts=eff_drafts, visibility=visibility,
-            layer_groups=c_groups,
+            layer_groups=c_groups, pinned_nodes=c_pins or None,
         )
         c_counts = _collect_goal_work_counts(
             g, c_ids, goal_kinds_lower=goal_kinds_lower, caches=caches,
             registry=registry, include_drafts=eff_drafts, visibility=visibility,
-            layer_groups=c_groups,
+            layer_groups=c_groups, pinned_nodes=c_pins or None,
         )
-        for pid, cid, clbls, cdict in raw_hits:
+        for pid, cid, clbls, cdict, _cgid in raw_hits:
             cnode = _project_node(cdict, clbls, registry=registry)
             wc = c_counts.get(cid) or {"open_work_count": 0, "closed_work_count": 0}
             out_children.setdefault(pid, []).append({
@@ -12993,28 +13055,135 @@ def people_goals_projection(
         pinned_nodes=slice_subject_pins or None,
     ) if people_ids else {}
 
-    # Mirror Focus mode's goal-linked work exclusion so direct_work_count matches identically.
-    all_goal_groups = _group_ids_by_layer(
-        [(str(gi["id"]), [str(gi.get("layer") or "Object")]) for gi in all_goals if gi.get("id")]
+    # Mirror Focus mode's goal-linked work exclusion using uncapped ownership
+    # relationships for displayed people (independent of the 200-goal cap).
+    owned_goals_by_person: dict[str, set[str]] = {pid: set() for pid in people_ids}
+    owned_goal_meta: dict[str, tuple[str, list[Any], dict[str, Any], int | None]] = {}
+    for gi in all_goals:
+        gid = str(gi.get("id") or "")
+        if not gid:
+            continue
+        glayer = str(gi.get("layer") or "Object")
+        for ow in gi.get("owners") or ():
+            oid = str(ow.get("id") or "")
+            if oid in people_id_set:
+                owned_goals_by_person.setdefault(oid, set()).add(gid)
+                owned_goal_meta.setdefault(gid, (glayer, [glayer], {}, None))
+
+    if people_ids:
+        _own_pins = _resolve_entity_pins_for_groups(
+            g, people_ids, layer_groups={"Subject": people_ids}, pinned_nodes=slice_subject_pins or None
+        )
+        if _own_pins:
+            _own_params: dict[str, Any] = {"own_preds": sorted(_STEWARDSHIP_PREDS)}
+            _goal_map_expr = _entity_scalar_map(
+                "gm", extra_fields=_skos_value_fields(caches=caches, registry=registry)
+            )
+            _g_where = (
+                "(gm:Object OR gm:Point) AND coalesce(gm.is_operator, false) = false AND gm.op_type IS NULL "
+                "AND NOT gm:Concept AND NOT gm:ConceptScheme AND NOT gm:Tag AND NOT gm:GraphEvent "
+            )
+
+            def _own_arms(body: str, prefix: str) -> str:
+                return " UNION ".join(
+                    _pinned_unwind_arms("s", _own_pins, "sid", [body], params=_own_params, prefix=prefix)
+                )
+
+            def _rec_owned_goal(
+                sid: str,
+                gid: str,
+                glbls: Sequence[Any],
+                gprops: Mapping[str, Any],
+                g_gid: Any,
+                op_id: str | None,
+                *,
+                is_op: bool,
+                direction: str | None,
+            ) -> None:
+                if not sid or sid not in people_id_set or not gid or is_neutral_direction(direction):
+                    return
+                gdict = dict(gprops or {})
+                if is_operator_node(gdict) or _is_work_retracted(gdict) or not _is_goal_kind_node(gdict, goal_kinds_lower):
+                    return
+                if not eff_drafts and status_as_reported(gdict.get("status")) == "draft":
+                    return
+                if not eff_completed and _is_work_done(gdict):
+                    return
+                gid_eff = _entity_id_of(gdict) or gid
+                if not _admit_edge(visibility, gid_eff, sid, operator_id=op_id, require_operator_id=is_op):
+                    return
+                gl_list = list(glbls or ["Object"])
+                g_int = int(g_gid) if g_gid is not None else None
+                owned_goals_by_person.setdefault(sid, set()).add(gid_eff)
+                existing = owned_goal_meta.get(gid_eff)
+                if existing is None or (existing[3] is None and g_int is not None):
+                    owned_goal_meta[gid_eff] = (_primary_layer(gl_list) or "Object", gl_list, gdict, g_int)
+
+            _own_dir_rows = g.ro_query(
+                _own_arms(
+                    f"MATCH (gm)-[r]->(s) WHERE {_g_where} AND type(r) <> 'INPUT' "
+                    "AND coalesce(r.label, type(r)) IN $own_preds "
+                    f"RETURN sid, coalesce(gm.id, gm.eventId, gm.url), labels(gm), {_goal_map_expr}, id(gm), r.direction",
+                    "ogd",
+                ),
+                params=_own_params,
+            ).result_set
+            for _sid, _gid, _glbls, _gprops, _ggid, _dir in _own_dir_rows or ():
+                _rec_owned_goal(str(_sid), str(_gid or ""), _glbls, _gprops, _ggid, None, is_op=False, direction=_dir)
+
+            _own_op_rows = g.ro_query(
+                _own_arms(
+                    "MATCH (gm)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(s) "
+                    f"WHERE {_g_where} AND r.idx >= 1 AND {_live_stewardship_op_pred()} "
+                    "AND NOT op:GraphEvent AND NOT op:Concept AND NOT op:ConceptScheme AND NOT op:Tag "
+                    f"RETURN sid, coalesce(gm.id, gm.eventId, gm.url), labels(gm), {_goal_map_expr}, id(gm), "
+                    "coalesce(op.label, r.label, op.op_type, type(r)), coalesce(op.direction, r.direction), "
+                    "{id: op.id, eventId: op.eventId, url: op.url}, op.label, op.semantics",
+                    "ogo",
+                ),
+                params=_own_params,
+            ).result_set
+            for _sid, _gid, _glbls, _gprops, _ggid, _pred, _dir, _opk, _opl, _ops in _own_op_rows or ():
+                if _stewardship_operator_pred(_opl, _ops, str(_pred or "")) is None:
+                    continue
+                _rec_owned_goal(
+                    str(_sid),
+                    str(_gid or ""),
+                    _glbls,
+                    _gprops,
+                    _ggid,
+                    _entity_id_of(dict(_opk or {})),
+                    is_op=True,
+                    direction=_dir,
+                )
+
+    all_owned_gids = list(owned_goal_meta.keys())
+    all_owned_goal_groups = _group_ids_by_layer(
+        [(gid, meta[1]) for gid, meta in owned_goal_meta.items()]
     )
+    all_owned_goal_pins: dict[str, tuple] = {}
+    for gid, (_layer, glbls, gdict, g_int) in owned_goal_meta.items():
+        if g_int is not None:
+            gp = _pin_for_node(glbls, gdict, g_int)
+            if gp is not None:
+                all_owned_goal_pins[gid] = gp
     all_goal_work = _collect_goal_work_items_raw(
         g,
-        [str(gi["id"]) for gi in all_goals if gi.get("id")],
+        all_owned_gids,
         goal_kinds_lower=goal_kinds_lower,
         caches=caches,
         registry=registry,
         include_drafts=eff_drafts,
         visibility=visibility,
-        layer_groups=all_goal_groups,
-    ) if all_goals else {}
+        layer_groups=all_owned_goal_groups,
+        pinned_nodes=all_owned_goal_pins or None,
+    ) if all_owned_gids else {}
     owned_goal_work_ids_by_person: dict[str, set[str]] = {}
-    for gi in all_goals:
-        gid = str(gi["id"])
-        open_recs, closed_recs = all_goal_work.get(gid, ([], []))
-        linked_ids = {str(rec.get("child_id") or "") for rec in (*open_recs, *closed_recs)}
-        for ow in gi.get("owners") or ():
-            oid = str(ow.get("id") or "")
-            if oid in people_id_set and linked_ids:
+    for oid, gids in owned_goals_by_person.items():
+        for gid in gids:
+            open_recs, closed_recs = all_goal_work.get(gid, ([], []))
+            linked_ids = {str(rec.get("child_id") or "") for rec in (*open_recs, *closed_recs)}
+            if linked_ids:
                 owned_goal_work_ids_by_person.setdefault(oid, set()).update(linked_ids)
 
     ownership_edges: list[dict[str, Any]] = []

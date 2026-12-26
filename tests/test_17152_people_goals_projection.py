@@ -386,10 +386,23 @@ def test_focus_mode_survives_200_earlier_goals_and_overview_handles_id_collision
         zoe = sdk.create_entity("subject", "Zoe", subjectKind="naturalPerson")["node"]["id"]
         bot = sdk.create_entity("subject", "Helper Bot", subjectKind="agent")["node"]["id"]
         task = sdk.create_entity("object", "Zoe Direct Task", objectKind="core:WorkItem")["node"]["id"]
+        goal_task = sdk.create_entity("object", "Zoe Goal Task", objectKind="core:WorkItem")["node"]["id"]
         zebra = sdk.create_entity("object", "Zebra Goal", objectKind="core:goal")["node"]["id"]
+        sub_zebra = sdk.create_entity("object", "Sub Zebra Goal", objectKind="core:goal")["node"]["id"]
         sdk.link_entities("ownedBy", zebra, zoe)
         sdk.link_entities("ownedBy", task, zoe)
+        sdk.link_entities("ownedBy", goal_task, zoe)
+        sdk.link_entities("addresses", goal_task, zebra, direction="->")
         sdk.link_entities("managedBy", bot, zoe)
+        # Operator-mediated hasPart sub-goal under Zebra Goal (P2 #3)
+        op_res = sdk._get_proj().g.query(
+            "MATCH (p:Object {id:$p}), (c:Object {id:$c}) "
+            "CREATE (op:Point {id:'op_sub_zebra_17152', is_operator:true, op_type:'IMPL', label:'hasPart', direction:'->'}) "
+            "CREATE (p)-[:INPUT {idx:0}]->(op)-[:IMPL {idx:1, label:'hasPart', direction:'->'}]->(c) "
+            "RETURN op.id",
+            params={"p": zebra, "c": sub_zebra},
+        )
+        op_sub_id = str(op_res.result_set[0][0])
         # Seed a colliding Object sharing Zoe's id (simulating cross-label id collision)
         _write_cypher(
             sdk,
@@ -404,17 +417,25 @@ def test_focus_mode_survives_200_earlier_goals_and_overview_handles_id_collision
             "objectKind: 'core:goal', status: 'live', goalState: 'active'})",
         )
 
-        # Overview still reports Zoe's direct task and delegated agent despite colliding Object id
+        # Overview still reports Zoe's direct task=1 (excluding goal_task past the 200-goal cap!)
+        # and delegated agent despite colliding Object id
         ov = people_goals_projection(sdk, include_drafts=True)
         p_map = {p["id"]: p for p in ov["people"]}
         assert p_map[zoe]["direct_work_count"] == 1
         assert [a["id"] for a in p_map[zoe]["delegated_agents"]] == [bot]
 
-        # Focus still finds Zebra Goal past the global 200 goal cap
+        # Focus still finds Zebra Goal past the global 200 goal cap AND its operator-mediated sub-goal
         focus = people_goals_projection(sdk, person_id=zoe, include_drafts=True)
         assert [g["id"] for g in focus["owned_goals"]] == [zebra]
+        assert [sg["id"] for sg in focus["owned_goals"][0]["sub_goals"]] == [sub_zebra]
         assert focus["direct_work_items"]["total"] == 1
         assert [a["id"] for a in focus["delegated_agents"]] == [bot]
+
+        # Denying the operator hides the operator-mediated sub-goal
+        focus_vis = people_goals_projection(
+            sdk, person_id=zoe, include_drafts=True, visibility=_DenySetPolicy({op_sub_id})
+        )
+        assert focus_vis["owned_goals"][0]["sub_goals"] == []
     finally:
         sdk.close()
         _teardown_client()

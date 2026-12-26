@@ -23786,12 +23786,16 @@ class TortoiseSDK:
         *,
         src_label: str | None = None,
         tgt_label: str | None = None,
+        src_gid: int | None = None,
+        tgt_gid: int | None = None,
     ) -> int:
         """Durably remove a plain structural edge (record-first, #17152).
 
         Emits ``DirectEdgeDeleted`` before deleting the FalkorDB relationship so
         both journal ``rebuild_all`` and Postgres ``record_projection`` remove
-        the same concrete edge. Uses indexed endpoint pins (zero label scans)
+        the same concrete edge. Resolves canonical ``id`` before any alias
+        (refusing ambiguous matches), anchors checks and deletes on scalar
+        ``ID(a) = $aid AND ID(b) = $bid`` (``NodeByIdSeek``, zero scans),
         and fails closed when a durable store is configured without affirmative
         emission. Private (``_``-prefixed) so the public SDK surface manifest
         stays unchanged.
@@ -23801,13 +23805,11 @@ class TortoiseSDK:
         from .security import validate_rel_type
 
         allowed_labels = ("Object", "Point", "Subject", "Event", "Source")
-        index_props = {
-            "Object": ("id",),
-            "Point": ("id",),
-            "Subject": ("id", "url"),
-            "Event": ("eventId", "id"),
-            "Source": ("url", "id"),
-        }
+        alias_props = (
+            ("Event", "eventId"),
+            ("Subject", "url"),
+            ("Source", "url"),
+        )
         if not isinstance(rel_type, str):
             raise ValueError(f"Unsupported structural edge type: {rel_type!r}")
         rel = str.__str__(rel_type).strip()
@@ -23825,54 +23827,75 @@ class TortoiseSDK:
 
         g = self._get_proj().g
 
-        def _resolve_indexed_pins(val: str, pinned_lbl: str | None) -> dict[int, str]:
-            out: dict[int, str] = {}
+        def _resolve_single_pin(
+            val: str,
+            pinned_lbl: str | None,
+            explicit_gid: int | None,
+        ) -> tuple[int, str] | None:
             lbls = (pinned_lbl,) if pinned_lbl else allowed_labels
+            if explicit_gid is not None:
+                rows = g.ro_query(
+                    "MATCH (n) WHERE ID(n) = $gid RETURN labels(n), n.id, n.eventId, n.url",
+                    params={"gid": int(explicit_gid)},
+                ).result_set
+                if not rows:
+                    return None
+                node_lbls, n_id, n_ev, n_url = rows[0]
+                lbl_set = set(node_lbls or ())
+                canon_lbl = next((lbl for lbl in lbls if lbl in lbl_set), None)
+                if canon_lbl is None or val not in (n_id, n_ev, n_url):
+                    return None
+                return int(explicit_gid), canon_lbl
+
+            # Tier 1: canonical `id` across candidate labels BEFORE any alias.
+            id_hits: dict[int, str] = {}
             for lbl in lbls:
-                for prop in index_props[lbl]:
-                    rows = g.ro_query(
-                        f"MATCH (n:{lbl} {{{prop}:$val}}) RETURN ID(n)",
-                        params={"val": val},
-                    ).result_set
-                    for row in rows or ():
-                        if row and row[0] is not None:
-                            out.setdefault(int(row[0]), lbl)
-            return out
+                rows = g.ro_query(
+                    f"MATCH (n:{lbl} {{id:$val}}) RETURN ID(n) LIMIT 2",
+                    params={"val": val},
+                ).result_set
+                for row in rows or ():
+                    if row and row[0] is not None:
+                        id_hits.setdefault(int(row[0]), lbl)
+            if len(id_hits) > 1:
+                raise ValueError(f"Ambiguous endpoint {val!r} for structural unlink")
+            if len(id_hits) == 1:
+                gid_only, lbl_only = next(iter(id_hits.items()))
+                return gid_only, lbl_only
 
-        src_pins = _resolve_indexed_pins(src_id, src_label)
-        tgt_pins = _resolve_indexed_pins(tgt_id, tgt_label)
-        if not src_pins or not tgt_pins:
+            # Tier 2: aliases ONLY when no canonical `id` matches.
+            alias_hits: dict[int, str] = {}
+            for lbl, prop in alias_props:
+                if lbl not in lbls:
+                    continue
+                rows = g.ro_query(
+                    f"MATCH (n:{lbl} {{{prop}:$val}}) RETURN ID(n) LIMIT 2",
+                    params={"val": val},
+                ).result_set
+                for row in rows or ():
+                    if row and row[0] is not None:
+                        alias_hits.setdefault(int(row[0]), lbl)
+            if len(alias_hits) > 1:
+                raise ValueError(f"Ambiguous alias endpoint {val!r} for structural unlink")
+            if len(alias_hits) == 1:
+                gid_only, lbl_only = next(iter(alias_hits.items()))
+                return gid_only, lbl_only
+            return None
+
+        src_pin = _resolve_single_pin(src_id, src_label, src_gid)
+        tgt_pin = _resolve_single_pin(tgt_id, tgt_label, tgt_gid)
+        if src_pin is None or tgt_pin is None:
             return 0
+        aid, a_canon = src_pin
+        bid, b_canon = tgt_pin
 
-        matches = g.ro_query(
+        exists_rows = g.ro_query(
             f"MATCH (a)-[r:{rel}]->(b) "
-            "WHERE ID(a) IN $aids AND ID(b) IN $bids "
-            "RETURN ID(a), ID(b)",
-            params={"aids": list(src_pins.keys()), "bids": list(tgt_pins.keys())},
+            "WHERE ID(a) = $aid AND ID(b) = $bid "
+            "RETURN count(r)",
+            params={"aid": aid, "bid": bid},
         ).result_set
-        if not matches:
-            return 0
-
-        edge_gids: list[tuple[int, int]] = []
-        seen_edge_gids: set[tuple[int, int]] = set()
-        pairs: list[tuple[str, str]] = []
-        seen_pairs: set[tuple[str, str]] = set()
-        for row in matches:
-            if not row or row[0] is None or row[1] is None:
-                continue
-            aid, bid = int(row[0]), int(row[1])
-            a_canon = src_pins.get(aid)
-            b_canon = tgt_pins.get(bid)
-            if not a_canon or not b_canon:
-                continue
-            if (aid, bid) not in seen_edge_gids:
-                seen_edge_gids.add((aid, bid))
-                edge_gids.append((aid, bid))
-            pair = (a_canon, b_canon)
-            if pair not in seen_pairs:
-                seen_pairs.add(pair)
-                pairs.append(pair)
-        if not edge_gids:
+        if not exists_rows or int(exists_rows[0][0] or 0) == 0:
             return 0
 
         durable_configured = bool(
@@ -23883,33 +23906,31 @@ class TortoiseSDK:
 
         # #16385 record-first: journal DirectEdgeDeleted BEFORE live DELETE so
         # a crash between the two cannot silently resurrect a removed edge.
-        for a_canon, b_canon in pairs:
-            emitted = self._emit_event(
-                "DirectEdgeDeleted",
-                id=f"{src_id}->{tgt_id}:{rel}",
-                src=src_id,
-                tgt=tgt_id,
-                edge_type=rel,
-                source_label=a_canon,
-                target_label=b_canon,
-                write_sink=[],
+        emitted = self._emit_event(
+            "DirectEdgeDeleted",
+            id=f"{src_id}->{tgt_id}:{rel}",
+            src=src_id,
+            tgt=tgt_id,
+            edge_type=rel,
+            source_label=a_canon,
+            target_label=b_canon,
+            write_sink=[],
+        )
+        if emitted is False or (durable_configured and emitted is not True):
+            raise RuntimeError(
+                f"Failed to record DirectEdgeDeleted for {src_id!r} -[:{rel}]-> {tgt_id!r}"
             )
-            if emitted is False or (durable_configured and emitted is not True):
-                raise RuntimeError(
-                    f"Failed to record DirectEdgeDeleted for {src_id!r} -[:{rel}]-> {tgt_id!r}"
-                )
 
         removed = 0
         with _cache_write_authorized("sense-making.unlink"):
-            for aid, bid in edge_gids:
-                res = g.query(
-                    f"MATCH (a)-[e:{rel}]->(b) "
-                    "WHERE ID(a) = $aid AND ID(b) = $bid "
-                    "DELETE e RETURN count(e)",
-                    params={"aid": aid, "bid": bid},
-                )
-                if res.result_set and res.result_set[0]:
-                    removed += int(res.result_set[0][0] or 0)
+            res = g.query(
+                f"MATCH (a)-[e:{rel}]->(b) "
+                "WHERE ID(a) = $aid AND ID(b) = $bid "
+                "DELETE e RETURN count(e)",
+                params={"aid": aid, "bid": bid},
+            )
+            if res.result_set and res.result_set[0]:
+                removed += int(res.result_set[0][0] or 0)
         return removed
 
     def _emit_event(self, type_: str, payload: dict | None = None, *,

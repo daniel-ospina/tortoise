@@ -240,12 +240,12 @@ def test_unlink_uses_alias_cross_label_replay_and_durability_gate(tmp_path, monk
             params={"s": src, "t": goal},
         )
         # Explain probe on _delete_structural_edge lookup uses indexed ID/property lookups, zero label scans
-        queries_seen: list[str] = []
+        seen_queries: list[tuple[str, dict]] = []
         raw_g = sdk._get_proj().g
 
         class _ExplainWrap:
             def ro_query(self, q, params=None):
-                queries_seen.append(str(q))
+                seen_queries.append((str(q), dict(params or {})))
                 return raw_g.ro_query(q, params=params)
 
             def __getattr__(self, name):
@@ -264,11 +264,20 @@ def test_unlink_uses_alias_cross_label_replay_and_durability_gate(tmp_path, monk
             params={"s": src, "t": goal},
         ).result_set[0][0]
         assert still_there == 1
-        for q in queries_seen:
-            if "RETURN ID(n)" in q or "RETURN ID(a), ID(b)" in q:
-                plan = "\n".join(str(r) for r in raw_g.ro_query("EXPLAIN " + q, params={"val": src, "aids": [0], "bids": [0]}).result_set)
+        checked_seek = False
+        for q, qp in seen_queries:
+            if "RETURN ID(n)" in q or "RETURN count(r)" in q:
+                plan_lines = raw_g.explain(q, params=qp)
+                plan = "\n".join(str(r) for r in plan_lines)
+                assert plan.strip(), f"Empty explain plan for: {q}"
                 assert "Node By Label Scan" not in plan, f"Label scan in: {q}\n{plan}"
                 assert "All Node Scan" not in plan, f"All-node scan in: {q}\n{plan}"
+                if "ID(a) = $aid AND ID(b) = $bid" in q:
+                    assert "NodeByIdSeek" in plan, f"Missing NodeByIdSeek in: {q}\n{plan}"
+                    checked_seek = True
+                else:
+                    assert "Index" in plan or "NodeByIdSeek" in plan, f"Missing seek in: {q}\n{plan}"
+        assert checked_seek, "Expected ID-equality edge existence query to be explained"
     finally:
         sdk.close()
 
@@ -325,9 +334,111 @@ def test_direct_edge_deleted_record_projection_sql():
     assert "Object" in stmts[0].params
     assert "Subject" in stmts[0].params
 
-    # Legacy alias "uses" canonicalizes to "access" in record DELETE too
+    # Legacy alias "uses" canonicalizes to "access" in BOTH create and delete SQL
+    rec_created_uses = {
+        "type": "DirectEdgeCreated",
+        "ts": "2026-12-26T17:59:00Z",
+        "id": "g1->s1:uses",
+        "src": "g1",
+        "tgt": "s1",
+        "source_label": "Object",
+        "target_label": "Subject",
+        "edge_type": "uses",
+    }
+    stmts_c = rp.mutations_for(rec_created_uses, org_id="org_test", graph_id="g_test")
+    assert len(stmts_c) == 1
+    assert "access" in stmts_c[0].params
+    assert "uses" not in stmts_c[0].params
+
     rec_uses = {**rec, "edge_type": "uses"}
     stmts_uses = rp.mutations_for(rec_uses, org_id="org_test", graph_id="g_test")
     assert len(stmts_uses) == 1
     assert "access" in stmts_uses[0].params
     assert "uses" not in stmts_uses[0].params
+
+
+def test_same_label_alias_collision_and_operator_semantics_precedence(tmp_path, monkeypatch):
+    import json
+
+    client, db_file, _events_dir, log_path = _setup_client(tmp_path, monkeypatch, namespace="test_17152_r2_sec")
+    sdk = TortoiseSDK(db_path=db_file, namespace="test_17152_r2_sec", event_log_path=log_path)
+    try:
+        goal_x = sdk.create_entity("object", "Goal X", objectKind="core:goal")["node"]["id"]
+        subj_a = sdk.create_entity("subject", "Subject A", subjectKind="naturalPerson")["node"]["id"]
+        subj_b = sdk.create_entity("subject", "Subject B", subjectKind="naturalPerson", url=subj_a)["node"]["id"]
+        sdk.link_entities("ownedBy", goal_x, subj_a)
+        sdk.link_entities("ownedBy", goal_x, subj_b)
+
+        # Unlabeled operator with explicit semantics='ownedBy' and op_type='IMPL'
+        op_id = "op_sem_owned_17152"
+        sdk._get_proj().g.query(
+            "MATCH (g:Object {id:$g}), (s:Subject {id:$s}) "
+            "CREATE (op:Point {id:$op, is_operator:true, op_type:'IMPL', semantics:'ownedBy', direction:'->'}) "
+            "CREATE (g)-[:INPUT {idx:0}]->(op)-[:IMPL {idx:1, direction:'->'}]->(s)",
+            params={"g": goal_x, "s": subj_a, "op": op_id},
+        )
+    finally:
+        sdk.close()
+
+    try:
+        # P1 #1: Unlinking X->A must remove ONLY X->A and preserve X->B (even though B.url == A.id)
+        r_a = client.post(
+            "/v1/relations/unlink",
+            json={"from_id": goal_x, "to_id": subj_a, "predicate": "ownedBy"},
+        )
+        assert r_a.status_code == 200, r_a.text
+        assert r_a.json()["removed_count"] == 1
+
+        # P1 #2: Predicate 'IMPL' must NOT delete an unlabeled operator whose explicit semantics='ownedBy'
+        r_wrong_op = client.post(
+            "/v1/relations/unlink",
+            json={"from_id": goal_x, "to_id": subj_a, "predicate": "IMPL", "operator_id": op_id},
+        )
+        assert r_wrong_op.status_code == 404, r_wrong_op.text
+
+        # Matching explicit semantics='ownedBy' deletes the operator
+        r_ok_op = client.post(
+            "/v1/relations/unlink",
+            json={"from_id": goal_x, "to_id": subj_a, "predicate": "ownedBy", "operator_id": op_id},
+        )
+        assert r_ok_op.status_code == 200, r_ok_op.text
+        assert r_ok_op.json()["removed_count"] == 1
+    finally:
+        _teardown_client()
+
+    sdk_chk = TortoiseSDK(db_path=db_file, namespace="test_17152_r2_sec", event_log_path=log_path)
+    try:
+        rem_a = sdk_chk._get_proj().g.ro_query(
+            "MATCH (:Object {id:$g})-[r:ownedBy]->(:Subject {id:$a}) RETURN count(r)",
+            params={"g": goal_x, "a": subj_a},
+        ).result_set[0][0]
+        rem_b = sdk_chk._get_proj().g.ro_query(
+            "MATCH (:Object {id:$g})-[r:ownedBy]->(:Subject {id:$b}) RETURN count(r)",
+            params={"g": goal_x, "b": subj_b},
+        ).result_set[0][0]
+        assert rem_a == 0
+        assert rem_b == 1
+    finally:
+        sdk_chk.close()
+
+    # Same-label alias collision on DirectEdgeDeleted replay preserves X->B
+    re_dir = tmp_path / "test_17152_r2_alias_replay"
+    re_dir.mkdir()
+    re_log = re_dir / "events.jsonl"
+    re_events = [
+        {"type": "ObjectRegistered", "ts": "2026-12-26T00:00:01Z", "event_id": "r1", "id": "gx", "name": "GX", "objectKind": "core:goal"},
+        {"type": "SubjectAdded", "ts": "2026-12-26T00:00:02Z", "event_id": "r2", "id": "sa", "name": "SA", "subjectKind": "naturalPerson"},
+        {"type": "SubjectAdded", "ts": "2026-12-26T00:00:03Z", "event_id": "r3", "id": "sb", "name": "SB", "subjectKind": "naturalPerson", "url": "sa"},
+        {"type": "DirectEdgeCreated", "ts": "2026-12-26T00:00:04Z", "event_id": "r4", "src": "gx", "tgt": "sa", "source_label": "Object", "target_label": "Subject", "edge_type": "ownedBy"},
+        {"type": "DirectEdgeCreated", "ts": "2026-12-26T00:00:05Z", "event_id": "r5", "src": "gx", "tgt": "sb", "source_label": "Object", "target_label": "Subject", "edge_type": "ownedBy"},
+        {"type": "DirectEdgeDeleted", "ts": "2026-12-26T00:00:06Z", "event_id": "r6", "src": "gx", "tgt": "sa", "source_label": "Object", "target_label": "Subject", "edge_type": "ownedBy"},
+    ]
+    re_log.write_text("\n".join(json.dumps(e) for e in re_events) + "\n", encoding="utf-8")
+    re_sdk = TortoiseSDK(db_path=str(tmp_path / "re.db"), namespace="test_17152_r2_re", event_log_path=str(re_log))
+    try:
+        re_sdk._get_proj().rebuild_all(str(re_dir), confirm_destructive=True)
+        g = re_sdk._get_proj().g
+        assert g.ro_query("MATCH (:Object {id:'gx'})-[r:ownedBy]->(:Subject {id:'sa'}) RETURN count(r)").result_set[0][0] == 0
+        assert g.ro_query("MATCH (:Object {id:'gx'})-[r:ownedBy]->(:Subject {id:'sb'}) RETURN count(r)").result_set[0][0] == 1
+    finally:
+        re_sdk.close()

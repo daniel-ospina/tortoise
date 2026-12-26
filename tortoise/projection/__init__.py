@@ -22231,46 +22231,87 @@ class FalkorProjection(
                 )
 
                 allowed_replay_lbls = (*EPISTEMIC_LABELS, "Source")
-                replay_index_props = {
-                    "Point": ("id",),
-                    "Object": ("id",),
-                    "Subject": ("id", "url"),
-                    "Event": ("id", "eventId"),
-                    "Source": ("id", "url"),
-                }
+                replay_alias_props = (
+                    ("Event", "eventId"),
+                    ("Subject", "url"),
+                    ("Source", "url"),
+                )
 
                 def _resolve_typed_endpoint(
                     eid: str,
                     pinned_lbl: str | None,
                     *,
                     kind_expr: str | None = None,
+                    for_tests: bool = False,
                 ) -> tuple[str, int, str | None, bool] | None:
                     lbl_candidates = (
                         (pinned_lbl,)
                         if pinned_lbl and pinned_lbl in allowed_replay_lbls
                         else allowed_replay_lbls
                     )
-                    ret = f"ID(p), {kind_expr}" if kind_expr else "ID(p)"
+
+                    def _ret_for(_lbl: str) -> str:
+                        if for_tests:
+                            field = TEST_ENDPOINT_FIELDS.get(_lbl)
+                            _k = (f"p.{field}" if field else "NULL") + ", p.is_operator, p.op_type"
+                            return f"ID(p), {_k}"
+                        return f"ID(p), {kind_expr}" if kind_expr else "ID(p)"
+
+                    def _unpack(_lbl: str, row: Any) -> tuple[str, int, str | None, bool]:
+                        gid_val = int(row[0])
+                        if for_tests or kind_expr:
+                            is_op = (bool(row[2]) or row[3] is not None) if for_tests else False
+                            raw_k = row[1] if len(row) > 1 else None
+                            kind_val = (
+                                raw_k.strip()
+                                if isinstance(raw_k, str) and raw_k.strip()
+                                else None
+                            )
+                            return _lbl, gid_val, kind_val, is_op
+                        return _lbl, gid_val, None, False
+
+                    # Tier 1: canonical `id` across ALL candidate labels BEFORE any alias.
+                    id_hits: list[tuple[str, int, str | None, bool]] = []
+                    seen_id_gids: set[int] = set()
                     for _label in lbl_candidates:
-                        for _prop in replay_index_props.get(_label, ("id",)):
-                            rows = self.g.query(
-                                f"MATCH (p:{_label} {{{_prop}:$v}}) RETURN {ret} LIMIT 1",
-                                params={"v": eid},
-                            ).result_set
-                            if rows:
-                                row = rows[0]
-                                gid_val = int(row[0])
-                                if kind_expr:
-                                    is_op = bool(row[2]) or row[3] is not None if etype == "tests" else False
-                                    raw_k = row[1] if len(row) > 1 else None
-                                    kind_val = (
-                                        raw_k.strip()
-                                        if isinstance(raw_k, str) and raw_k.strip()
-                                        else None
-                                    )
-                                    return _label, gid_val, kind_val, is_op
-                                return _label, gid_val, None, False
-                    return None
+                        rows = self.g.query(
+                            f"MATCH (p:{_label} {{id:$v}}) RETURN {_ret_for(_label)} LIMIT 2",
+                            params={"v": eid},
+                        ).result_set
+                        for row in rows or ():
+                            if not row or row[0] is None:
+                                continue
+                            gid_val = int(row[0])
+                            if gid_val not in seen_id_gids:
+                                seen_id_gids.add(gid_val)
+                                id_hits.append(_unpack(_label, row))
+                    if len(id_hits) > 1:
+                        logger.warning("rebuild: ambiguous DirectEdgeCreated id %r skipped", eid)
+                        return None
+                    if len(id_hits) == 1:
+                        return id_hits[0]
+
+                    # Tier 2: aliases ONLY when no canonical `id` matches.
+                    alias_hits: list[tuple[str, int, str | None, bool]] = []
+                    seen_alias_gids: set[int] = set()
+                    for _label, _prop in replay_alias_props:
+                        if _label not in lbl_candidates:
+                            continue
+                        rows = self.g.query(
+                            f"MATCH (p:{_label} {{{_prop}:$v}}) RETURN {_ret_for(_label)} LIMIT 2",
+                            params={"v": eid},
+                        ).result_set
+                        for row in rows or ():
+                            if not row or row[0] is None:
+                                continue
+                            gid_val = int(row[0])
+                            if gid_val not in seen_alias_gids:
+                                seen_alias_gids.add(gid_val)
+                                alias_hits.append(_unpack(_label, row))
+                    if len(alias_hits) > 1:
+                        logger.warning("rebuild: ambiguous DirectEdgeCreated alias %r skipped", eid)
+                        return None
+                    return alias_hits[0] if len(alias_hits) == 1 else None
 
                 raw_src_lbl = ev.get("source_label") or ev.get("src_label")
                 raw_tgt_lbl = ev.get("target_label") or ev.get("tgt_label")
@@ -22284,18 +22325,7 @@ class FalkorProjection(
 
                 for _ep_key, _ep_id, _ep_lbl in (("src", src, ev_src_lbl), ("tgt", tgt, ev_tgt_lbl)):
                     if etype == "tests":
-                        _lbl_list = (
-                            (_ep_lbl,)
-                            if _ep_lbl and _ep_lbl in allowed_replay_lbls
-                            else allowed_replay_lbls
-                        )
-                        _hit = None
-                        for _cand_lbl in _lbl_list:
-                            field = TEST_ENDPOINT_FIELDS.get(_cand_lbl)
-                            _k_expr = (f"p.{field}" if field else "NULL") + ", p.is_operator, p.op_type"
-                            _hit = _resolve_typed_endpoint(_ep_id, _cand_lbl, kind_expr=_k_expr)
-                            if _hit is not None:
-                                break
+                        _hit = _resolve_typed_endpoint(_ep_id, _ep_lbl, for_tests=True)
                     else:
                         _hit = _resolve_typed_endpoint(_ep_id, _ep_lbl, kind_expr=kind_coalesce_cypher("p"))
                     if _hit is None:
@@ -22946,46 +22976,68 @@ class FalkorProjection(
                         continue
                     validate_rel_type(etype_str)
                     allowed_lbls = (*EPISTEMIC_LABELS, "Source")
-                    del_index_props = {
-                        "Point": ("id",),
-                        "Object": ("id",),
-                        "Subject": ("id", "url"),
-                        "Event": ("id", "eventId"),
-                        "Source": ("id", "url"),
-                    }
+                    del_alias_props = (
+                        ("Event", "eventId"),
+                        ("Subject", "url"),
+                        ("Source", "url"),
+                    )
                     raw_src_lbl = ev.get("source_label") or ev.get("src_label")
                     raw_tgt_lbl = ev.get("target_label") or ev.get("tgt_label")
                     src_lbl = str.__str__(raw_src_lbl) if isinstance(raw_src_lbl, str) and raw_src_lbl in allowed_lbls else None
                     tgt_lbl = str.__str__(raw_tgt_lbl) if isinstance(raw_tgt_lbl, str) and raw_tgt_lbl in allowed_lbls else None
 
-                    def _del_resolve_gids(
+                    def _del_resolve_gid(
                         eid: str,
                         pinned: str | None,
                         _lbls=allowed_lbls,
-                        _idx=del_index_props,
-                    ) -> list[int]:
-                        found: list[int] = []
-                        seen_g: set[int] = set()
-                        for _lbl in ((pinned,) if pinned else _lbls):
-                            for _prop in _idx.get(_lbl, ("id",)):
-                                rows = self.g.query(
-                                    f"MATCH (p:{_lbl} {{{_prop}:$v}}) RETURN ID(p)",
-                                    params={"v": eid},
-                                ).result_set
-                                for r in rows or ():
-                                    if r and r[0] is not None and int(r[0]) not in seen_g:
-                                        seen_g.add(int(r[0]))
-                                        found.append(int(r[0]))
-                        return found
+                        _aliases=del_alias_props,
+                    ) -> int | None:
+                        cand_lbls = (pinned,) if pinned else _lbls
+                        # Tier 1: canonical `id` across candidate labels BEFORE any alias.
+                        id_gids: set[int] = set()
+                        for _lbl in cand_lbls:
+                            rows = self.g.query(
+                                f"MATCH (p:{_lbl} {{id:$v}}) RETURN ID(p) LIMIT 2",
+                                params={"v": eid},
+                            ).result_set
+                            for r in rows or ():
+                                if r and r[0] is not None:
+                                    id_gids.add(int(r[0]))
+                        if len(id_gids) > 1:
+                            logger.warning(
+                                "rebuild: ambiguous DirectEdgeDeleted id %r skipped", eid
+                            )
+                            return None
+                        if len(id_gids) == 1:
+                            return next(iter(id_gids))
 
-                    aids = _del_resolve_gids(src, src_lbl)
-                    bids = _del_resolve_gids(tgt, tgt_lbl)
-                    if aids and bids:
+                        # Tier 2: aliases only when no canonical `id` matches.
+                        alias_gids: set[int] = set()
+                        for _lbl, _prop in _aliases:
+                            if _lbl not in cand_lbls:
+                                continue
+                            rows = self.g.query(
+                                f"MATCH (p:{_lbl} {{{_prop}:$v}}) RETURN ID(p) LIMIT 2",
+                                params={"v": eid},
+                            ).result_set
+                            for r in rows or ():
+                                if r and r[0] is not None:
+                                    alias_gids.add(int(r[0]))
+                        if len(alias_gids) > 1:
+                            logger.warning(
+                                "rebuild: ambiguous DirectEdgeDeleted alias %r skipped", eid
+                            )
+                            return None
+                        return next(iter(alias_gids)) if len(alias_gids) == 1 else None
+
+                    aid = _del_resolve_gid(src, src_lbl)
+                    bid = _del_resolve_gid(tgt, tgt_lbl)
+                    if aid is not None and bid is not None:
                         self.g.query(
                             f"MATCH (a)-[r:{etype_str}]->(b) "
-                            "WHERE ID(a) IN $aids AND ID(b) IN $bids "
+                            "WHERE ID(a) = $aid AND ID(b) = $bid "
                             "DELETE r",
-                            params={"aids": aids, "bids": bids},
+                            params={"aid": aid, "bid": bid},
                         )
                 else:
                     _replay_created_edge(_seq, _ev)

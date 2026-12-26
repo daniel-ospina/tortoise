@@ -57,6 +57,7 @@ from .sense_making import (
     _entity_id_of,
     _ro_resolve_entity,
     _ro_resolve_entity_matches,
+    _ro_resolve_entity_with_gid,
     _safe_registry,
     _valid_temporal_bound,
     build_workspace_url,
@@ -406,6 +407,24 @@ def _resolve_admitted_entity(
     if not _admit_node(visibility, canonical):
         raise SenseMakingNotFoundError(f"{label} not found: {entity_id!r}")
     return canonical, resolved
+
+
+def _resolve_admitted_entity_with_gid(
+    g: Any,
+    visibility: ReadVisibilityPolicy | None,
+    entity_id: str,
+    *,
+    label: str = "Entity",
+) -> tuple[str, list[str], dict[str, Any], int | None]:
+    """Resolve canonical id + internal gid and fail closed through visibility."""
+    resolved = _ro_resolve_entity_with_gid(g, entity_id)
+    if resolved is None:
+        raise SenseMakingNotFoundError(f"{label} not found: {entity_id!r}")
+    lbls, props, gid = resolved
+    canonical = _entity_id_of(props) or entity_id
+    if not _admit_node(visibility, canonical):
+        raise SenseMakingNotFoundError(f"{label} not found: {entity_id!r}")
+    return canonical, list(lbls or []), dict(props or {}), gid
 
 
 def _prepare_draft_entity(spec: Mapping[str, Any], role_name: str) -> tuple[str, str, dict[str, Any]]:
@@ -2422,13 +2441,25 @@ async def post_relations_unlink(
 
     def _do(sdk):
         g = sdk._get_proj().g
-        canon_from, from_res = _resolve_admitted_entity(g, visibility, req.from_id, label="Endpoint entity")
-        canon_to, to_res = _resolve_admitted_entity(g, visibility, req.to_id, label="Endpoint entity")
-        from_lbls = set(from_res[0]) if from_res else set()
-        to_lbls = set(to_res[0]) if to_res else set()
+        canon_from, from_lbl_list, _from_props, from_gid = _resolve_admitted_entity_with_gid(
+            g, visibility, req.from_id, label="Endpoint entity"
+        )
+        canon_to, to_lbl_list, _to_props, to_gid = _resolve_admitted_entity_with_gid(
+            g, visibility, req.to_id, label="Endpoint entity"
+        )
+        from_lbls = set(from_lbl_list)
+        to_lbls = set(to_lbl_list)
         allowed_layer_order = ("Object", "Point", "Subject", "Event", "Source")
         src_lbl = next((lbl for lbl in allowed_layer_order if lbl in from_lbls), None)
         tgt_lbl = next((lbl for lbl in allowed_layer_order if lbl in to_lbls), None)
+
+        def _ep_matches(aid_s: str, agid: Any, canon: str, gid: int | None) -> bool:
+            if aid_s != canon:
+                return False
+            if gid is None or agid is None:
+                return True
+            return int(agid) == int(gid)
+
         if req.operator_id:
             op_id = req.operator_id.strip()
             if not _admit_node(visibility, op_id):
@@ -2445,6 +2476,8 @@ async def post_relations_unlink(
                 "WHERE r.idx >= 1 "
                 "RETURN coalesce(a.id, a.eventId, a.url) AS aid, "
                 "coalesce(b.id, b.eventId, b.url) AS bid, "
+                "ID(a) AS agid, "
+                "ID(b) AS bgid, "
                 "op.op_type AS op_type, "
                 "op.label AS op_label, "
                 "op.semantics AS op_sem, "
@@ -2454,32 +2487,37 @@ async def post_relations_unlink(
                 params={"oid": op_id},
             ).result_set
             matched_op = False
-            for aid, bid, op_type, op_label, op_sem, op_dir, r_label, r_type in pair_rows or ():
+            for aid, bid, agid, bgid, op_type, op_label, op_sem, op_dir, r_label, r_type in pair_rows or ():
                 aid_s = str(aid or "")
                 bid_s = str(bid or "")
                 eff_dir = str(op_dir or "->").strip() or "->"
                 if eff_dir == "<-":
-                    dir_ok = aid_s == canon_to and bid_s == canon_from
+                    dir_ok = _ep_matches(aid_s, agid, canon_to, to_gid) and _ep_matches(bid_s, bgid, canon_from, from_gid)
                 elif eff_dir == "<->":
-                    dir_ok = (aid_s == canon_from and bid_s == canon_to) or (
-                        aid_s == canon_to and bid_s == canon_from
+                    dir_ok = (
+                        _ep_matches(aid_s, agid, canon_from, from_gid) and _ep_matches(bid_s, bgid, canon_to, to_gid)
+                    ) or (
+                        _ep_matches(aid_s, agid, canon_to, to_gid) and _ep_matches(bid_s, bgid, canon_from, from_gid)
                     )
                 else:
-                    dir_ok = aid_s == canon_from and bid_s == canon_to
+                    dir_ok = _ep_matches(aid_s, agid, canon_from, from_gid) and _ep_matches(bid_s, bgid, canon_to, to_gid)
                 if not dir_ok:
                     continue
                 explicit_lbl = op_label if (isinstance(op_label, str) and op_label.strip()) else (
                     r_label if (isinstance(r_label, str) and r_label.strip()) else None
                 )
+                explicit_sem = op_sem if (isinstance(op_sem, str) and op_sem.strip()) else None
                 if explicit_lbl is not None:
                     pred_ok = _canon_unlink_pred(explicit_lbl).lower() == req_pred_norm
+                elif explicit_sem is not None:
+                    pred_ok = _canon_unlink_pred(explicit_sem).lower() == req_pred_norm
                 else:
-                    sem_candidates = [
+                    mech_candidates = [
                         _canon_unlink_pred(v).lower()
-                        for v in (op_sem, op_type, r_type)
+                        for v in (op_type, r_type)
                         if isinstance(v, str) and v.strip()
                     ]
-                    pred_ok = req_pred_norm in sem_candidates
+                    pred_ok = req_pred_norm in mech_candidates
                 if pred_ok:
                     matched_op = True
                     break
@@ -2503,7 +2541,13 @@ async def post_relations_unlink(
                 {"from_id": canon_from, "to_id": canon_to, "predicate": pred},
             )
         removed = sdk._delete_structural_edge(
-            canon_from, canon_to, pred, src_label=src_lbl, tgt_label=tgt_lbl
+            canon_from,
+            canon_to,
+            pred,
+            src_label=src_lbl,
+            tgt_label=tgt_lbl,
+            src_gid=from_gid,
+            tgt_gid=to_gid,
         )
         return (
             {

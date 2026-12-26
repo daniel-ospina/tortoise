@@ -6726,6 +6726,8 @@ def _relation_coordinates(
             f"edge record has no usable edge type (got {rel_type!r}) — an "
             "edge with no predicate is not a relation"
         )
+    if rel_type == "uses":
+        rel_type = "access"
     def _label(name: str, *keys: str) -> str | None:
         raw = next((payload[k] for k in keys if payload.get(k) not in (None, "")), None)
         if raw is None:
@@ -7184,8 +7186,6 @@ def _entity_unlink_statement(
     """
     rel_type, src_label, src, tgt_label, tgt, idx = _relation_coordinates(
         RelationUpsert(), payload)
-    if rel_type == "uses":
-        rel_type = "access"
     if src_label is None:
         src_select, src_params = _untyped_endpoint_resolution(
             org_id, graph_id, src, "src")
