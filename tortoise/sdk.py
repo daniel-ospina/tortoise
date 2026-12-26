@@ -65946,10 +65946,11 @@ class TortoiseSDK:
             default None = no exclusion, byte-identical to pre-#4509 output. Do NOT
             pass the retrieval-pool session when you WANT the session's transcript
             (audit/history reads) — this is a memory-prior seam.
-        _elevated_timeout_ms: PRIVATE — benchmark-only (#316). Threads an elevated
-            collective-cap override into degradation_chain to measure uncensored
-            true-completion latency. Default None = production 500ms cap. Never
-            passed by production callers.
+        _elevated_timeout_ms: PRIVATE (#316). Threads an elevated collective-cap
+            override into degradation_chain to measure uncensored
+            true-completion latency. Default None = production 500ms cap. The
+            one production caller is volunteer.run_volunteer_pipeline's remote
+            parallel legs (#17402).
         _residency_key (#7953, §17.3): PRIVATE — the residency coordinate this
             read named, as ``label:key`` (build it with
             ``cache_projection.declared_key``, the SAME function the cache

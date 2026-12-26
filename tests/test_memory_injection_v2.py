@@ -969,56 +969,52 @@ def test_volunteer_remote_parallel_elevates_leg_budget_without_clobbering_caller
     """Remote parallel hybrid legs (`_is_embedded=False`) must receive
     `VOLUNTEER_REMOTE_LEG_BUDGET_MS` via `_elevated_timeout_ms` so cold
     pgvector HNSW page faults do not hit 100-166 ms per-statement cancellations
-    and trip the global 30s vector circuit breaker. Caller overrides are kept,
-    and embedded runs do not inject `_elevated_timeout_ms`.
+    and trip the global 30s vector circuit breaker. The elevation is scoped to
+    the three parallel legs — the sequential superseded-point arm keeps the
+    default budget. Caller overrides are kept, and embedded runs do not inject
+    `_elevated_timeout_ms`.
     """
     from tortoise import volunteer
 
-    seen: list[tuple[str, object]] = []
+    seen: list[tuple[str, bool, object]] = []
 
     def _tortoise_fts_query(query, *, entity_type="point", **kw):
-        seen.append((entity_type, kw.get("_elevated_timeout_ms")))
+        # `include_terminal=True` is the sequential superseded-point arm only.
+        seen.append((entity_type, bool(kw.get("include_terminal")),
+                     kw.get("_elevated_timeout_ms")))
         return []
 
     class _FakeGraph:
         def query(self, *a, **kw):
             return SimpleNamespace(result_set=[])
 
-    # 1. Remote parallel path: point, object, and event all get VOLUNTEER_REMOTE_LEG_BUDGET_MS
+    def _run(proj, **extra):
+        seen.clear()
+        volunteer.run_volunteer_pipeline(
+            proj,
+            [{"role": "user", "content": "check workspace permissions for vector search architecture"}],
+            _search_fn=_tortoise_fts_query,
+            _search_kwargs={"_skip_cold_embed_warmup": True, **extra},
+        )
+        return list(seen)
+
     remote_proj = SimpleNamespace(_is_embedded=False, g=_FakeGraph())
-    volunteer.run_volunteer_pipeline(
-        remote_proj,
-        [{"role": "user", "content": "check workspace permissions for vector search architecture"}],
-        _search_fn=_tortoise_fts_query,
-        _search_kwargs={"_skip_cold_embed_warmup": True},
-    )
-    by_type = {et: budget for et, budget in seen}
-    assert by_type["point"] == volunteer.VOLUNTEER_REMOTE_LEG_BUDGET_MS
-    assert by_type["object"] == volunteer.VOLUNTEER_REMOTE_LEG_BUDGET_MS
-    assert by_type["event"] == volunteer.VOLUNTEER_REMOTE_LEG_BUDGET_MS
+
+    # 1. Remote parallel path: the three parallel legs get VOLUNTEER_REMOTE_LEG_BUDGET_MS,
+    #    and the sequential superseded-point arm does not inherit it.
+    calls = _run(remote_proj)
+    parallel = {et: budget for et, is_arm, budget in calls if not is_arm}
+    assert parallel["point"] == volunteer.VOLUNTEER_REMOTE_LEG_BUDGET_MS
+    assert parallel["object"] == volunteer.VOLUNTEER_REMOTE_LEG_BUDGET_MS
+    assert parallel["event"] == volunteer.VOLUNTEER_REMOTE_LEG_BUDGET_MS
+    arm_budgets = [budget for _, is_arm, budget in calls if is_arm]
+    assert arm_budgets and all(budget is None for budget in arm_budgets)
 
     # 2. Caller-supplied _elevated_timeout_ms override is preserved
-    seen.clear()
-    volunteer.run_volunteer_pipeline(
-        remote_proj,
-        [{"role": "user", "content": "check workspace permissions for vector search architecture"}],
-        _search_fn=_tortoise_fts_query,
-        _search_kwargs={"_elevated_timeout_ms": 900, "_skip_cold_embed_warmup": True},
-    )
-    assert all(budget == 900 for _, budget in seen) and len(seen) >= 3
+    calls = _run(remote_proj, _elevated_timeout_ms=900)
+    parallel_budgets = [budget for _, is_arm, budget in calls if not is_arm]
+    assert len(parallel_budgets) == 3 and set(parallel_budgets) == {900}
 
     # 3. Embedded path does not inject _elevated_timeout_ms
-    seen.clear()
-    embedded_proj = SimpleNamespace(_is_embedded=True, g=_FakeGraph())
-    volunteer.run_volunteer_pipeline(
-        embedded_proj,
-        [{"role": "user", "content": "check workspace permissions for vector search architecture"}],
-        _search_fn=_tortoise_fts_query,
-        _search_kwargs={"_skip_cold_embed_warmup": True},
-    )
-    assert seen and all(budget is None for _, budget in seen)
-
-
-
-
-
+    calls = _run(SimpleNamespace(_is_embedded=True, g=_FakeGraph()))
+    assert calls and all(budget is None for _, _, budget in calls)
