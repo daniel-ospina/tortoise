@@ -13,14 +13,15 @@ from typing import Any
 
 import yaml
 
+from .ep_visibility import current_ep_visibility_scope
 from .pack_registry import default_packs_dir
 from .talking_points import (
     MARKETING_TALKING_POINT_KIND,
     TALKING_POINTS_SCHEMA_VERSION,
     TalkingPointContractError,
     TalkingPointScopeError,
+    _checked_graph_scope,
     read_talking_points,
-    resolve_graph_scope,
     validate_talking_point_record,
 )
 
@@ -96,6 +97,16 @@ def load_seed_fixture(
     return items
 
 
+def _create_was_minted(result: Any) -> bool:
+    """Return True only when the SDK's create result says the node was minted."""
+    if not isinstance(result, Mapping):
+        return False
+    identity = result.get("identity")
+    if not isinstance(identity, Mapping):
+        return False
+    return identity.get("outcome") == "minted"
+
+
 def seed_talking_points(
     sdk: object,
     *,
@@ -108,18 +119,17 @@ def seed_talking_points(
     Nodes already carrying the fixture's ``talking_point_id`` are skipped, so a
     repeated call creates zero duplicates. ``dry_run=True`` validates and
     reports the plan without writing. Refuses a ``graph_id`` that crosses the
-    SDK's graph scope.
+    SDK's graph scope, and refuses to run under an active EP visibility scope
+    because the existence check would be filtered.
     """
+    if current_ep_visibility_scope() is not None:
+        raise TalkingPointScopeError(
+            "cannot seed talking points while an EP visibility scope is active: "
+            "the existing-portfolio read would be filtered and existing talking "
+            "points could be reported as newly created"
+        )
     items = load_seed_fixture(path)
-    scope = resolve_graph_scope(sdk)
-    if graph_id is not None:
-        if not isinstance(graph_id, str) or not graph_id.strip():
-            raise TalkingPointScopeError("graph_id must be a non-empty string")
-        if scope is not None and scope != graph_id.strip():
-            raise TalkingPointScopeError(
-                f"graph_id {graph_id!r} does not match SDK graph scope {scope!r}"
-            )
-        scope = graph_id.strip()
+    scope = _checked_graph_scope(sdk, graph_id)
 
     existing_ids = {
         item["talking_point_id"]
@@ -154,13 +164,16 @@ def seed_talking_points(
         }
         if item["invalidation_reason"] is not None:
             props["invalidationReason"] = item["invalidation_reason"]
-        sdk.create_entity(  # type: ignore[attr-defined]
+        result = sdk.create_entity(  # type: ignore[attr-defined]
             "point",
             item["statement"],
             pointKind=MARKETING_TALKING_POINT_KIND,
             **props,
         )
-        created_ids.append(item["talking_point_id"])
+        if _create_was_minted(result):
+            created_ids.append(item["talking_point_id"])
+        else:
+            skipped.append(item["talking_point_id"])
 
     return {
         "fixture": True,

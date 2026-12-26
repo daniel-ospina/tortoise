@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -249,6 +252,31 @@ def test_d6_seed_fixture_is_validated_and_idempotent(tmp_path):
         sdk.close()
 
 
+def test_d6_seed_refuses_restricted_visibility_and_reports_authoritative_counts(tmp_path):
+    sdk = _sdk(tmp_path, "seed-visibility")
+    try:
+        first = seed_talking_points(sdk)
+        assert first["created"] == 10 and first["skipped"] == 0
+        sdk._get_proj().g.query(
+            "MATCH (n:Point {talkingPointId:'tp-category-01'}) "
+            "SET n.talkingPointStatus='retracted', n.status='retracted'",
+        )
+        with ep_visibility_scope(frozenset()), pytest.raises(TalkingPointScopeError):
+            seed_talking_points(sdk)
+
+        items = read_talking_points(sdk)
+        assert len(items) == 10
+        by_id = {item["talking_point_id"]: item for item in items}
+        assert by_id["tp-category-01"]["status"] == "retracted"
+
+        rerun = seed_talking_points(sdk)
+        assert rerun["created"] == 0 and rerun["skipped"] == 10
+        assert rerun["created_ids"] == []
+        assert set(rerun["skipped_ids"]) == set(by_id)
+    finally:
+        sdk.close()
+
+
 def test_portfolio_read_mapping_filters_cursor_order_and_scope(tmp_path):
     sdk = _sdk(tmp_path, "portfolio")
     try:
@@ -416,6 +444,35 @@ def test_portfolio_read_mapping_filters_cursor_order_and_scope(tmp_path):
             read_talking_points(ns_sdk, graph_id="acme")
     finally:
         ns_sdk.close()
+
+
+def test_talking_point_scope_rejects_unverified_or_disagreeing_wrapper(tmp_path):
+    sdk = _sdk(tmp_path, "scope-wrapper", namespace="acme")
+    try:
+        seed_talking_points(sdk)
+        real_g = sdk._get_proj().g
+        canonical = sdk._get_proj().graph_name
+        assert canonical == "org_acme"
+
+        # A wrapper's declared graph_id must not stand in for the bound graph's
+        # own identity — alone or paired with a caller graph_id.
+        wrapper = SimpleNamespace(g=real_g, graph_id="foreign")
+        with pytest.raises(TalkingPointScopeError):
+            read_talking_points(wrapper, graph_id="foreign")
+        with pytest.raises(TalkingPointScopeError):
+            read_talking_points(wrapper)
+
+        class _NoIdentityGraph:
+            def ro_query(self, *_args, **_kwargs):
+                raise AssertionError("must not query an unverified graph")
+
+        unverifiable = SimpleNamespace(g=_NoIdentityGraph(), graph_id=canonical)
+        with pytest.raises(TalkingPointScopeError):
+            read_talking_points(unverifiable, graph_id=canonical)
+        with pytest.raises(TalkingPointScopeError):
+            read_talking_points(unverifiable)
+    finally:
+        sdk.close()
 
 
 def test_talking_point_lifecycle_visibility_and_robustness(tmp_path):
@@ -621,6 +678,63 @@ def test_hosted_rest_talking_points_route_uses_contract(tmp_path, monkeypatch):
         real_close()
 
 
+def test_rest_talking_points_routes_reject_mismatched_graph_id(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import tortoise.hosted_api as hosted_api
+    from tortoise import selfhost_api
+
+    sdk = _sdk(tmp_path, "rest-graph-id")
+    real_close = sdk.close
+    try:
+        seed_talking_points(sdk)
+        scope = resolve_graph_scope(sdk)
+        assert scope
+        monkeypatch.setattr(sdk, "close", lambda: None)
+
+        # Registered selfhost ASGI route.
+        monkeypatch.setattr(selfhost_api, "_sdk", lambda: sdk)
+        monkeypatch.delenv("TORTOISE_API_KEY", raising=False)
+        selfhost_app = FastAPI()
+        selfhost_app.include_router(selfhost_api.router)
+        sh = TestClient(selfhost_app)
+        assert sh.get("/v1/talking-points").status_code == 200
+        assert sh.get(
+            "/v1/talking-points", params={"graph_id": scope},
+        ).json()["count"] == 10
+        r = sh.get("/v1/talking-points", params={"graph_id": "foreign"})
+        assert r.status_code in (400, 403) and "items" not in r.json()
+        r = sh.get("/v1/talking-points?graph_id=")
+        assert r.status_code in (400, 403) and "items" not in r.json()
+
+        # Registered hosted ASGI route.
+        prev = dict(hosted_api.app.dependency_overrides)
+        hosted_api.app.dependency_overrides[hosted_api.get_current_org_gated] = (
+            lambda: {}
+        )
+
+        async def _fake_offload(_org, *, attach_projection=False):
+            return sdk
+
+        monkeypatch.setattr(hosted_api, "_data_sdk_offloaded", _fake_offload)
+        try:
+            hc = TestClient(hosted_api.app)
+            assert hc.get("/v1/talking-points").status_code == 200
+            assert hc.get(
+                "/v1/talking-points", params={"graph_id": scope},
+            ).json()["count"] == 10
+            r = hc.get("/v1/talking-points", params={"graph_id": "foreign"})
+            assert r.status_code in (400, 403) and "items" not in r.json()
+            r = hc.get("/v1/talking-points?graph_id=")
+            assert r.status_code in (400, 403) and "items" not in r.json()
+        finally:
+            hosted_api.app.dependency_overrides.clear()
+            hosted_api.app.dependency_overrides.update(prev)
+    finally:
+        real_close()
+
+
 # ── OutcomeSink contract ────────────────────────────────────────────────────
 
 def test_outcome_sink_valid_ingestion_idempotency_and_graph_reading(tmp_path):
@@ -718,6 +832,87 @@ def test_outcome_sink_valid_ingestion_idempotency_and_graph_reading(tmp_path):
     ]
     with pytest.raises(OutcomeSinkScopeError):
         OutcomeSink(graph_id="graph-a").ingest(payload, graph_id="graph-b")
+
+
+def test_outcome_sink_lookup_failure_never_overwrites_accepted_outcome(tmp_path):
+    sdk = _sdk(tmp_path, "sink-lookup")
+    try:
+        scope = resolve_graph_scope(sdk)
+        assert scope
+        payload = _valid_outcome_payload()
+        ledger = tmp_path / "lookup.sqlite"
+        first = OutcomeSink(
+            graph_id=scope, sdk=sdk, store_path=ledger,
+        ).ingest(payload)
+        assert first["accepted"] is True
+
+        changed = _valid_outcome_payload()
+        changed["metrics_snapshot"]["likes"] = 999
+
+        class _ReadFailingGraph:
+            def ro_query(self, *_args, **_kwargs):
+                raise RuntimeError("read unavailable")
+
+        class _WrapperSDK:
+            def __init__(self, inner, graph_name, graph):
+                self._inner = inner
+                self._graph_name = graph_name
+                self._graph = graph
+
+            def _get_proj(self):
+                return SimpleNamespace(
+                    graph_name=self._graph_name, g=self._graph,
+                )
+
+            def create_entity(self, *args, **kwargs):
+                return self._inner.create_entity(*args, **kwargs)
+
+        writer_calls: list[dict] = []
+        failing_sink = OutcomeSink(
+            graph_id=scope,
+            sdk=_WrapperSDK(
+                sdk, sdk._get_proj().graph_name, _ReadFailingGraph(),
+            ),
+            writer=writer_calls.append,
+        )
+        with pytest.raises(RuntimeError, match="read unavailable"):
+            failing_sink.ingest(changed)
+        assert writer_calls == []
+        likes_rows = sdk._get_proj().g.query(
+            "MATCH (e:Event {outcomeSinkKey: $k}) RETURN e.likes",
+            params={"k": first["key"]},
+        ).result_set
+        assert likes_rows[0][0] == 42
+        with sqlite3.connect(ledger) as conn:
+            stored = conn.execute(
+                "SELECT payload_json FROM outcome_sink_receipts",
+            ).fetchone()
+        assert json.loads(stored[0])["metrics_snapshot"]["likes"] == 42
+
+        # A successful lookup returning zero rows is still genuine absence: a
+        # fresh receipt through a graph-only sink is accepted and written once.
+        class _EmptyResult:
+            def __init__(self) -> None:
+                self.result_set: list = []
+
+        class _EmptyGraph:
+            def ro_query(self, *_args, **_kwargs):
+                return _EmptyResult()
+
+        empty_writer_calls: list[dict] = []
+        fresh_payload = _valid_outcome_payload()
+        fresh_payload["receipt_id"] = "receipt-fresh"
+        fresh_sink = OutcomeSink(
+            graph_id=scope,
+            sdk=_WrapperSDK(sdk, sdk._get_proj().graph_name, _EmptyGraph()),
+            writer=empty_writer_calls.append,
+        )
+        fresh_result = fresh_sink.ingest(fresh_payload)
+        assert fresh_result["accepted"] is True
+        assert len(empty_writer_calls) == 1
+        assert len(_event_rows(sdk)) == 2
+    finally:
+        sdk.close()
 
 
 @pytest.mark.parametrize(

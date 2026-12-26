@@ -886,23 +886,32 @@ async def list_talking_points(
     since: str | None = None,
     status: str | None = None,
     tag: str | None = None,
+    graph_id: str | None = None,
 ):
     """Read the marketing:talkingPoint strategy portfolio (`tortoise.talking_points.v1`).
 
     Optional ``since`` is a strict ISO-8601 invalidation cursor; ``status`` and
-    ``tag`` filter the portfolio. Invalid cursors/filters return 400.
+    ``tag`` filter the portfolio. ``graph_id`` (when supplied) must match the
+    graph the SDK actually opened. Invalid cursors/filters return 400 and a
+    mismatched ``graph_id`` returns 403.
     """
     from tortoise.talking_points import (
         InvalidISO8601Error,
         TalkingPointContractError,
+        TalkingPointScopeError,
         poll_talking_points,
     )
 
+    if graph_id is not None and not graph_id.strip():
+        raise HTTPException(status_code=400, detail="graph_id must be a non-empty string")
     sdk = _sdk()
     try:
         return poll_talking_points(
             sdk, since=since, status=status, tags=[tag] if tag else None,
+            graph_id=graph_id,
         )
+    except TalkingPointScopeError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     except (InvalidISO8601Error, TalkingPointContractError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     finally:

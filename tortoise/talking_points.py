@@ -376,28 +376,78 @@ def talking_point_from_node(props: Mapping[str, Any]) -> TalkingPoint:
     )
 
 
-def _graph_scope_id(sdk: object) -> str | None:
-    # The projection's graph_name is the canonical DB graph the SDK actually
-    # opens (namespace="acme" opens "org_acme"); prefer it over the raw
-    # namespace input so reads and writes share one graph identity.
-    if hasattr(sdk, "_get_proj"):
-        try:
-            proj = sdk._get_proj()
-        except Exception:
-            proj = None
-        value = getattr(proj, "graph_name", None)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    for attr in ("_graph_name", "_namespace", "graph_name", "graph_id", "namespace"):
-        value = getattr(sdk, attr, None)
+def _handle_scope_id(handle: object) -> str | None:
+    for attr in ("graph_name", "name"):
+        value = getattr(handle, attr, None)
         if isinstance(value, str) and value.strip():
             return value.strip()
     return None
 
 
+def _graph_scope_id(sdk: object) -> str | None:
+    # Canonical graph identity comes from the projection's graph_name (the DB
+    # graph the SDK actually opens: namespace="acme" opens "org_acme") or from
+    # the bound graph handle's own name. A wrapper's ``.graph_id`` attribute is
+    # never trusted on its own — it can disagree with the graph actually queried.
+    proj = None
+    if hasattr(sdk, "_get_proj"):
+        try:
+            proj = sdk._get_proj()
+        except Exception:
+            return None
+    proj_name = None
+    if proj is not None:
+        value = getattr(proj, "graph_name", None)
+        if isinstance(value, str) and value.strip():
+            proj_name = value.strip()
+    handle = None
+    if proj is not None:
+        handle = getattr(proj, "g", proj)
+    elif hasattr(sdk, "g"):
+        try:
+            handle = sdk.g
+        except Exception:
+            return None
+    handle_name = _handle_scope_id(handle) if handle is not None else None
+    if proj_name is not None and handle_name is not None and proj_name != handle_name:
+        return None
+    return proj_name or handle_name
+
+
 def resolve_graph_scope(sdk: object) -> str | None:
     """Return the SDK's resolved graph/tenant scope, or ``None`` when unknown."""
     return _graph_scope_id(sdk)
+
+
+def _checked_graph_scope(sdk: object, graph_id: str | None = None) -> str:
+    """Resolve and verify *sdk*'s canonical graph identity, failing closed.
+
+    Raises :class:`TalkingPointScopeError` when the graph actually queried has
+    no verifiable identity, when a wrapper-declared ``graph_id`` disagrees with
+    it, or when the caller-supplied ``graph_id`` does.
+    """
+    scope_id = _graph_scope_id(sdk)
+    if scope_id is None:
+        raise TalkingPointScopeError(
+            "cannot resolve the SDK graph scope; refusing an unscoped talking-point read"
+        )
+    declared = getattr(sdk, "graph_id", None)
+    if declared is not None:
+        if not isinstance(declared, str) or not declared.strip():
+            raise TalkingPointScopeError("graph_id must be a non-empty string")
+        if declared.strip() != scope_id:
+            raise TalkingPointScopeError(
+                f"declared graph_id {declared!r} does not match the graph "
+                f"actually queried ({scope_id!r})"
+            )
+    if graph_id is not None:
+        if not isinstance(graph_id, str) or not graph_id.strip():
+            raise TalkingPointScopeError("graph_id must be a non-empty string")
+        if scope_id != graph_id.strip():
+            raise TalkingPointScopeError(
+                f"graph_id {graph_id!r} does not match SDK graph scope {scope_id!r}"
+            )
+    return scope_id
 
 
 def _graph_handle(sdk: object) -> Any:
@@ -491,18 +541,7 @@ def read_talking_points(
             )
     tag_filter = _normalize_filter_values(tags, field="tags")
 
-    scope_id = _graph_scope_id(sdk)
-    if scope_id is None:
-        raise TalkingPointScopeError(
-            "cannot resolve the SDK graph scope; refusing an unscoped talking-point read"
-        )
-    if graph_id is not None:
-        if not isinstance(graph_id, str) or not graph_id.strip():
-            raise TalkingPointScopeError("graph_id must be a non-empty string")
-        if scope_id != graph_id.strip():
-            raise TalkingPointScopeError(
-                f"graph_id {graph_id!r} does not match SDK graph scope {scope_id!r}"
-            )
+    scope_id = _checked_graph_scope(sdk, graph_id)
 
     from .ep_visibility import (
         claims_with_hidden_incident_edges,

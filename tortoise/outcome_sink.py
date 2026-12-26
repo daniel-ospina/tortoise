@@ -510,36 +510,41 @@ class OutcomeSink:
     def _existing_graph_receipt(
         self, key_text: str,
     ) -> tuple[str | None, dict[str, Any] | None, bool]:
-        """Return ``(event_id, comparable_payload, found)`` from the graph."""
+        """Return ``(event_id, comparable_payload, found)`` from the graph.
+
+        A failed lookup is not absence: a graph-handle or query error
+        propagates before any ``writer`` call or write, so an unverifiable
+        receipt can never overwrite an accepted outcome. Only a successful
+        query returning zero rows means the receipt is absent.
+        """
         sdk = self._sdk
         if sdk is None:
             return None, None, False
-        graph = None
-        try:
-            if hasattr(sdk, "_get_proj"):
-                graph = getattr(sdk._get_proj(), "g", None)
-            elif hasattr(sdk, "g"):
-                graph = sdk.g
-        except Exception:
+        if hasattr(sdk, "_get_proj"):
+            proj = sdk._get_proj()
+            graph = getattr(proj, "g", proj)
+        elif hasattr(sdk, "g"):
+            graph = sdk.g
+        else:
             graph = None
         if graph is None:
-            return None, None, False
+            raise OutcomeSinkError(
+                "cannot read the SDK graph to verify whether the receipt "
+                "already exists; refusing to treat an unverifiable lookup as absent"
+            )
         ro_query = getattr(graph, "ro_query", None)
-        try:
-            if callable(ro_query):
-                rows = ro_query(
-                    "MATCH (e:Event {outcomeSinkKey: $k}) "
-                    "RETURN e.eventId, properties(e) LIMIT 1",
-                    params={"k": key_text},
-                ).result_set
-            else:
-                rows = graph.query(
-                    "MATCH (e:Event {outcomeSinkKey: $k}) "
-                    "RETURN e.eventId, properties(e) LIMIT 1",
-                    params={"k": key_text},
-                ).result_set
-        except Exception:
-            return None, None, False
+        if callable(ro_query):
+            rows = ro_query(
+                "MATCH (e:Event {outcomeSinkKey: $k}) "
+                "RETURN e.eventId, properties(e) LIMIT 1",
+                params={"k": key_text},
+            ).result_set
+        else:
+            rows = graph.query(
+                "MATCH (e:Event {outcomeSinkKey: $k}) "
+                "RETURN e.eventId, properties(e) LIMIT 1",
+                params={"k": key_text},
+            ).result_set
         if not rows or not rows[0]:
             return None, None, False
         row = rows[0]
