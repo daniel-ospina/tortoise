@@ -68387,6 +68387,10 @@ _FEEDBACK_SWEEP_STALE_S = 1800.0
 _FEEDBACK_SWEEP_STARTED_AT: float | None = None
 
 
+class FeedbackEnumerationError(RuntimeError):
+    """The fleet enumeration is unavailable or uncertifiable — fail closed."""
+
+
 def _run_fleet_memory_feedback_sweep(
     *,
     since_days: int = 7,
@@ -68408,7 +68412,12 @@ def _run_fleet_memory_feedback_sweep(
     cp_client = get_control_plane() if is_supabase_enabled() else None
     if org_id and graph_id:
         targets.append((org_id, graph_id, mf._UNSET))
-    elif cp_client is not None:
+    elif cp_client is None:
+        # No fleet enumeration means the sweep would scan nothing and report a
+        # green zero-consumption pass (billing_reconcile's fail-closed shape).
+        raise FeedbackEnumerationError(
+            "control plane unavailable — cannot enumerate active graphs for the sweep")
+    else:
         filters: list[tuple[str, str, object]] = [("status", "eq", "active")]
         if org_id:
             filters.append(("org_id", "eq", org_id))
@@ -68420,6 +68429,10 @@ def _run_fleet_memory_feedback_sweep(
             filters=filters,
             cursor="id",
         )
+        if not graphs_complete:
+            raise FeedbackEnumerationError(
+                "the graphs walk could not be certified complete — refusing to "
+                "publish a partial sweep")
         for row in rows or []:
             oid = row.get("org_id")
             gid = row.get("id")
@@ -68554,7 +68567,20 @@ async def internal_memory_feedback_sweep(
         )
         handed_off = True
         fut.add_done_callback(_release_when_finished)
-        return await asyncio.shield(fut)
+        try:
+            return await asyncio.shield(fut)
+        except FeedbackEnumerationError as exc:
+            from tortoise.security import redact_error
+            _logger.warning("memory-feedback sweep: enumeration unavailable: %s",
+                            redact_error(exc))
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "status": "enumeration_incomplete",
+                    "reason": redact_error(exc),
+                    "detail": "the fleet enumeration could not be confirmed "
+                              "complete — refusing to report a partial pass as clean",
+                })
     finally:
         if not handed_off:
             _FEEDBACK_SWEEP_STARTED_AT = None

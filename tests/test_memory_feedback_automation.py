@@ -183,6 +183,9 @@ def test_hosted_fleet_feedback_sweep_tracks_budget_and_isolates_graph_failures(m
     from tortoise import hosted_api
 
     class _FakeCP:
+        def __init__(self, complete: bool = True):
+            self.complete = complete
+
         def query_all(self, table, *, select=None, filters=None, cursor="id", **kw):
             assert table == "graphs"
             assert select is not None and cursor in select, (
@@ -194,7 +197,7 @@ def test_hosted_fleet_feedback_sweep_tracks_budget_and_isolates_graph_failures(m
                     {"id": "g_2", "org_id": "org_2", "recording": True},
                     {"id": "g_3", "org_id": "org_3", "recording": True},
                 ],
-                True,
+                self.complete,
             )
 
     opened: list[_FakeConn] = []
@@ -252,6 +255,15 @@ def test_hosted_fleet_feedback_sweep_tracks_budget_and_isolates_graph_failures(m
     ]
     assert all(c.closed for c in opened)
     assert opened[0].committed == 1 and opened[1].rolled_back == 1 and opened[2].committed == 1
+
+    # Fail closed when the walk cannot be certified or the control plane is off.
+    monkeypatch.setattr(
+        "tortoise.supabase_control.get_control_plane", lambda: _FakeCP(complete=False))
+    with pytest.raises(hosted_api.FeedbackEnumerationError):
+        hosted_api._run_fleet_memory_feedback_sweep(since_days=7, max_graphs=10)
+    monkeypatch.setattr("tortoise.supabase_control.is_supabase_enabled", lambda: False)
+    with pytest.raises(hosted_api.FeedbackEnumerationError):
+        hosted_api._run_fleet_memory_feedback_sweep(since_days=7, max_graphs=10)
 
 
 @pytest.mark.asyncio
