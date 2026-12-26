@@ -863,16 +863,35 @@ def test_temporal_bounds_fill_an_absent_bound_without_clobbering(src, label):
             else {"subject_kind": "team"})
     ev = {"id": node, "name": name, **kind,
           "validFrom": "2026-01-01T00:00:00Z",
+          "validFromPrecision": "year",
+          "validTo": "TBD",
           "expiredAt": "2026-02-02T00:00:00Z"}
     fold(ev)
     p = _node_props(sdk, label, node)
     assert p.get("validFrom") == "2026-01-01T00:00:00Z"
+    assert p.get("validFromPrecision") == "year"
+    assert p.get("validTo") == "TBD"
+    assert "validToPrecision" not in p
     assert p.get("expiredAt") == "2026-02-02T00:00:00Z"
     fold({**ev, "validFrom": "2026-09-09T00:00:00Z",
+          "validFromPrecision": "day",
+          "validTo": "2026-03-01T00:00:00Z",
+          "validToPrecision": "day",
           "expiredAt": "2026-10-10T00:00:00Z"})
     p2 = _node_props(sdk, label, node)
     assert p2.get("validFrom") == "2026-01-01T00:00:00Z"
+    assert p2.get("validFromPrecision") == "year", (
+        "an incoming precision must not attach to a preserved bound")
+    assert p2.get("validTo") == "TBD"
+    assert "validToPrecision" not in p2, (
+        "a concrete precision must not be paired with a preserved TBD end")
     assert p2.get("expiredAt") == "2026-02-02T00:00:00Z"
+    # A precision with no bound from this event is not a bound annotation.
+    node2 = _create_obj_or_subj(sdk, label, f"PrecOnly{label}")
+    fold({"id": node2, "name": f"PrecOnly{label}", **kind,
+          "validFromPrecision": "day", "validToPrecision": "day"})
+    p3 = _node_props(sdk, label, node2)
+    assert "validFromPrecision" not in p3 and "validToPrecision" not in p3
 
 
 @pytest.mark.parametrize("label", ["Object", "Subject"])

@@ -6646,7 +6646,8 @@ class _EntityHandlers:
                 # Only an explicit RENAME moves them, through `EntityMutated`.
                 "            s.canonical_name=$cn, "
                 "            s.validFrom=$vf, s.validTo=$vt, s.expiredAt=$ea, "
-                "            s.validFromPrecision=$vfp, s.validToPrecision=$vtp, "
+                "            s.validFromPrecision=CASE WHEN $vf IS NOT NULL THEN $vfp ELSE NULL END, "
+                "            s.validToPrecision=CASE WHEN $vt IS NOT NULL THEN $vtp ELSE NULL END, "
                 "            " + _set_emb + " "
                 "ON MATCH SET s.id=coalesce($id, s.id), "
                 "            s.name=coalesce(s.name, $name), "
@@ -6666,8 +6667,18 @@ class _EntityHandlers:
                 "            s.validFrom=coalesce(s.validFrom, $vf), "
                 "            s.validTo=coalesce(s.validTo, $vt), "
                 "            s.expiredAt=coalesce(s.expiredAt, $ea), "
-                "            s.validFromPrecision=coalesce(s.validFromPrecision, $vfp), "
-                "            s.validToPrecision=coalesce(s.validToPrecision, $vtp), "
+                # #3644 review: precision is filled ONLY when the bound it
+                # annotates came from this event (stored bound absent or equal
+                # to $vf/$vt); an incoming precision never attaches to a
+                # preserved (or absent) bound.
+                "            s.validFromPrecision=coalesce(s.validFromPrecision, "
+                "                CASE WHEN $vf IS NOT NULL AND "
+                "                    (s.validFrom IS NULL OR s.validFrom = $vf) "
+                "                THEN $vfp ELSE NULL END), "
+                "            s.validToPrecision=coalesce(s.validToPrecision, "
+                "                CASE WHEN $vt IS NOT NULL AND "
+                "                    (s.validTo IS NULL OR s.validTo = $vt) "
+                "                THEN $vtp ELSE NULL END), "
                 # #2295: ON MATCH createdAt ADOPTS only when absent
                 # (coalesce(s.createdAt, $ca) — existing value wins): mirrors the
                 # #2194 Object clause (_upsert_object) for the Subject stub-
@@ -6949,7 +6960,8 @@ class _EntityHandlers:
                 # alias registration cannot overwrite a survivor's name or fold.
                 "            o.canonical_name=$cn, "
                 "            o.validFrom=$vf, o.validTo=$vt, o.expiredAt=$ea, "
-                "            o.validFromPrecision=$vfp, o.validToPrecision=$vtp, "
+                "            o.validFromPrecision=CASE WHEN $vf IS NOT NULL THEN $vfp ELSE NULL END, "
+                "            o.validToPrecision=CASE WHEN $vt IS NOT NULL THEN $vtp ELSE NULL END, "
                 "            " + _set_emb + " "
                 "ON MATCH SET o.id=coalesce($id, o.id), "
                 "            o.name=coalesce(o.name, $name), "
@@ -6963,8 +6975,15 @@ class _EntityHandlers:
                 "            o.validFrom=coalesce(o.validFrom, $vf), "
                 "            o.validTo=coalesce(o.validTo, $vt), "
                 "            o.expiredAt=coalesce(o.expiredAt, $ea), "
-                "            o.validFromPrecision=coalesce(o.validFromPrecision, $vfp), "
-                "            o.validToPrecision=coalesce(o.validToPrecision, $vtp), "
+                # #3644 review: bound-conditioned precision fill (see _upsert_subject).
+                "            o.validFromPrecision=coalesce(o.validFromPrecision, "
+                "                CASE WHEN $vf IS NOT NULL AND "
+                "                    (o.validFrom IS NULL OR o.validFrom = $vf) "
+                "                THEN $vfp ELSE NULL END), "
+                "            o.validToPrecision=coalesce(o.validToPrecision, "
+                "                CASE WHEN $vt IS NOT NULL AND "
+                "                    (o.validTo IS NULL OR o.validTo = $vt) "
+                "                THEN $vtp ELSE NULL END), "
                 "            o.createdAt=coalesce(o.createdAt, $ca), "
                 "            o.title=coalesce($title, o.title), "
                 "            " + _set_emb + " RETURN o.kindConceptId",
