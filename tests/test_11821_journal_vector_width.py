@@ -515,7 +515,7 @@ def test_a_preserved_vector_is_never_narrowed():
 
 
 def test_a_reemitted_snapshot_is_narrowed_because_the_store_already_did():
-    """`PointPromoted` &c. carry a vector read back off the node, and the store
+    """`OperatorPromoted` &c. carry a vector read back off the node, and the store
     writes `vecf32($embedding)` for every non-verbatim vector
     (`stored_form.node_statement`) — so narrowing keeps the float32 bits the
     store holds and shortens the text. ⛔ The declaration is NOT the only thing

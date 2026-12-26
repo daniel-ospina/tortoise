@@ -15268,9 +15268,13 @@ class FalkorProjection(
                     detail="apply: retract matched no Point",
                 )
         elif t == "PointPromoted":
-            # #785: re-apply the full promoted snapshot (status live +
-            # reviewed + promotedAt) — rebuild parity for reviewer-gated
-            # promotions (PointRetracted-style lifecycle event).
+            # #785: re-apply the promoted snapshot (status live + reviewed +
+            # promotedAt) — rebuild parity for reviewer-gated promotions
+            # (PointRetracted-style lifecycle event). #17426: a payload marked
+            # `embedding_omitted` carries no vector; `_upsert_point_props`
+            # preserves the existing node's embedding without re-encoding
+            # (PointAdded owns it), while a historical promotion that still
+            # carries `embedding` restores it verbatim.
             # #6239: the STATUS half is gated on live's own promote
             # precondition — a promote replayed over a status it could not
             # have overwritten live (a supersede is status-TERMINAL) is a
@@ -18994,6 +18998,11 @@ class FalkorProjection(
                         )
             elif t == "PointPromoted":
                 # #785: rebuild parity — re-apply the promoted snapshot.
+                # #17426: an `embedding_omitted` payload leaves the existing
+                # node's embedding untouched (no re-encode); a promote-only
+                # journal without a prior PointAdded still materializes the
+                # point with no invented vector. Historical rows carrying
+                # `embedding` keep restoring it verbatim.
                 p = ev.get("point")
                 if isinstance(p, dict) and _writable_id(p.get("id")):
                     if isinstance(p["id"], str):

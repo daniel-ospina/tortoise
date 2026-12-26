@@ -2731,6 +2731,7 @@ class _EntityHandlers:
         # extra-props walk — from putting a live-only-ish property on a `:Event`
         # a record-sourced rebuild would not reproduce.
         "embedding_width",
+        "embedding_omitted",
         # Lane L5 (#5097): the `SourceCreated` record's OWN discriminator, set by
         # the one producer whose record COMPLETES an existing stub instead of
         # creating a Source (`sdk._materialize_session_source`'s trailing
@@ -3338,6 +3339,10 @@ class _EntityHandlers:
         # point is that NOTHING writes it, which is what `_POINT_HANDLED`
         # (the open-set passthrough's skip list) guarantees.
         "embedding_width",
+        # #17426: journal-payload metadata — a re-emitted snapshot
+        # (`PointPromoted`) omits the duplicate vector and tells replay to
+        # preserve the existing node's vector instead of re-encoding it.
+        "embedding_omitted",
         # #10010 review P1: journal-payload metadata (`_fold_source_evidence`).
         # States that this creation-shaped record FOLDED evidence into an
         # EXISTING Point instead of creating one, which is what the replay's
@@ -3900,8 +3905,11 @@ class _EntityHandlers:
         # key being present means "the journal has spoken about this field; do
         # NOT recompute". The absent case is a pre-#5004 strip-era record,
         # where recomputation is the only behaviour available.
-        owns_embedding = "embedding" in p
-        journalled = _writable_journalled_vector(p.get("embedding"))
+        from tortoise.embeddings import JOURNAL_EMBEDDING_OMITTED_KEY
+        embedding_omitted = p.get(JOURNAL_EMBEDDING_OMITTED_KEY) is True
+        owns_embedding = "embedding" in p or embedding_omitted
+        journalled = (None if embedding_omitted
+                      else _writable_journalled_vector(p.get("embedding")))
         if not op and journalled is not None:
             # Guard the width exactly as `encode_for_store` does for the
             # recompute path: a vector of the wrong width is not a near-miss,
@@ -3945,7 +3953,11 @@ class _EntityHandlers:
             # highest-volume producer, under the same embedder. `pass` cannot
             # express a clear; only an explicit arm can (see `$embedding_clear`
             # in the SET clause).
-            if p.get("embedding") is None:
+            # #17426: an explicitly omitted vector (`embedding_omitted`, no
+            # `embedding` key) is NOT a clear — it preserves the existing
+            # node's embedding, including for a promote-only record with no
+            # prior PointAdded (leaving it unset rather than re-encoding).
+            if "embedding" in p and p.get("embedding") is None:
                 embedding_clear = True
         # No journalled vector (a pre-#5004 strip-era log): there is nothing to
         # restore, so recompute — the previous behaviour, kept deliberately so

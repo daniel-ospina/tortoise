@@ -3961,8 +3961,8 @@ class _EdgeHandlers:
             "src_id", "srcId", "src", "tgt_id", "tgtId", "tgt",
             "rel_type", "edge_type", "relType", "props",
             "actor_user_id", "agent_id", "recorded_by", "recording_context",
-            "cache_tier", "embedding_width", "contains_session",
-            "embedding",
+            "cache_tier", "embedding_width", "embedding_omitted",
+            "contains_session", "embedding",
         })
         # `_norm` splices a nested `point` payload over the event
         # (`{**ev, **ev["point"]}`), so its keys reach the fold as top-level

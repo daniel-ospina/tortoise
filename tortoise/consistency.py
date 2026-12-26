@@ -219,6 +219,9 @@ _EXCLUSION_REASONS: dict[str, str] = {
     # a node lacking it is a FAITHFUL projection, not a missing property.
     "embedding_width": (
         "#11821 — payload-only vector-width marker, never a node prop"),
+    "embedding_omitted": (
+        "#17426 — payload-only PointPromoted vector-omission marker, never a "
+        "node prop"),
     "evidence_fold": (
         "#10010 — payload-only record flag (`_fold_source_evidence`): this "
         "PointAdded folded evidence into an EXISTING Point, it created nothing"),

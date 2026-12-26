@@ -6778,7 +6778,7 @@ _SERVER_MANAGED_EMBEDDING_MARKERS = frozenset({
     "embedding_model", "embedding_revision", "embedding_text_hash",
     "embeddingText",
     "embedding_verbatim", "embedding_preserved",
-    "embedding_width",
+    "embedding_width", "embedding_omitted",
 })
 
 #: `_emit_event`-owned names that are NOT journal-envelope keys, yet still
@@ -16427,8 +16427,8 @@ _NOT_SET_WHEN_FALSY_FILTERS = frozenset({"ended_scope", "include_terminal"})
 _ROW_VECTOR_PROPS = (
     "embedding", "embeddingText", "embedding_verbatim",
     # defensive superset — journal-only markers, never node properties
-    "embedding_width", "embedding_model", "embedding_preserved",
-    "embedding_revision", "embedding_text_hash",
+    "embedding_width", "embedding_omitted", "embedding_model",
+    "embedding_preserved", "embedding_revision", "embedding_text_hash",
 )
 
 
@@ -24043,18 +24043,30 @@ class TortoiseSDK:
             # content_hash is still stripped — it is a PURE function of
             # content, so it is genuinely recomputable (#2795 D2).
             clean = {k: v for k, v in point.items() if k != "content_hash"}
-            # #5004 round-3: PRESENCE IS OWNERSHIP. `get_point` omits a NULL
-            # property, so a point with no vector would arrive here with the
-            # key ABSENT — and the replay would read that as "legacy record,
-            # recompute" and invent a vector the live node does not have. The
-            # producer owns this field on every snapshot it emits, so force
-            # the key present (None when there is genuinely nothing).
-            clean.setdefault("embedding", None)
+            # #17426: PointPromoted omits the duplicate SERVER-owned vector
+            # (PointAdded owns it). A vectorless node keeps the owned-null clear
+            # (get_point omits NULL, so the key must stay present), and a
+            # caller-owned verbatim vector stays so live==replay remains exact.
+            _omit_promoted_embedding = (
+                type_ == "PointPromoted"
+                and point.get("embedding") is not None
+                and not point.get("embedding_verbatim")
+            )
+            if not _omit_promoted_embedding:
+                # #5004 round-3: PRESENCE IS OWNERSHIP. `get_point` omits a
+                # NULL property, so a point with no vector would arrive here
+                # with the key ABSENT — and the replay would read that as
+                # "legacy record, recompute" and invent a vector the live node
+                # does not have. The producer owns this field on every snapshot
+                # it emits, so force the key present (None when nothing).
+                clean.setdefault("embedding", None)
             # THE shared seam (also used by `EventAPI._point`) — a second,
             # divergent writer of this field is the failure mode #5004 exists
             # to remove. `creating` gates the text-hash attestation: only a
             # PointAdded/OperatorAdded vector was computed from the content
-            # riding with it (see `stamp_journal_embedding`).
+            # riding with it (see `stamp_journal_embedding`). `omit_embedding`
+            # drops PointPromoted's duplicate server vector: PointAdded owns it,
+            # and replay preserves the existing node's vector (#17426).
             try:
                 from .embeddings import stamp_journal_embedding
             except Exception:  # noqa: BLE001, RUF100
@@ -24075,7 +24087,16 @@ class TortoiseSDK:
                 stamp_journal_embedding = None
             if stamp_journal_embedding is not None:
                 clean = stamp_journal_embedding(
-                    clean, creating=type_ in ("PointAdded", "OperatorAdded"))
+                    clean, creating=type_ in ("PointAdded", "OperatorAdded"),
+                    omit_embedding=_omit_promoted_embedding)
+            elif _omit_promoted_embedding:
+                # #5148: the seam import failed; still omit the duplicate
+                # vector and mark the omission so replay sees the intent.
+                for _k in ("embedding", "embedding_width", "embedding_model",
+                           "embedding_revision", "embedding_text_hash",
+                           "embedding_preserved"):
+                    clean.pop(_k, None)
+                clean["embedding_omitted"] = True
             # #5089: NO content synthesis here. Operators store no 'content' as
             # a node property, so synthesizing the `IMPL(inputs)` label put a
             # value in the record that NO writer ever stored — and the replay
