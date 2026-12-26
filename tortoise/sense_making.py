@@ -12141,11 +12141,11 @@ def _collect_goal_work_items_raw(
             props = rec.get("child_props") or {}
             if _is_work_retracted(props) or _is_goal_kind_node(props, goal_kinds_lower):
                 continue
+            if not include_drafts and status_as_reported(props.get("status")) == "draft":
+                continue
             seen_cids.add(cid)
             if _is_work_done(props):
                 closed_recs.append(rec)
-            elif not include_drafts and status_as_reported(props.get("status")) == "draft":
-                continue
             else:
                 open_recs.append(rec)
         out[gid] = (open_recs, closed_recs)
@@ -12244,6 +12244,13 @@ def goal_work_items_projection(
         else ["goal", "core:goal"]
     )
     goal_kinds_lower = {str(k).strip().lower() for k in goal_kinds if k}
+    if (
+        not any(lbl in ("Object", "Point") for lbl in g_labels)
+        or is_operator_node(g_props)
+        or not _is_goal_kind_node(g_props, goal_kinds_lower)
+        or (not include_drafts and status_as_reported(g_props.get("status")) == "draft")
+    ):
+        raise SenseMakingNotFoundError(f"Goal not found: {clean_gid!r}")
     g_pin = _pin_for_node(g_labels, g_props, g_gid)
     raw_by_goal = _collect_goal_work_items_raw(
         g,
@@ -12349,6 +12356,7 @@ def _collect_subject_org_links(
     meta_cache: dict[tuple[str, str], dict[str, Any]],
     include_drafts: bool,
     visibility: ReadVisibilityPolicy | None,
+    pinned_nodes: Mapping[str, tuple] | None = None,
 ) -> dict[str, dict[str, list[dict[str, Any]]]]:
     """Collect teams (hasPart/memberOf), roles (holdsRole), manager/reports (reportsTo) for subjects."""
     ids = [sid for sid in dict.fromkeys(subject_ids) if isinstance(sid, str) and sid]
@@ -12382,7 +12390,9 @@ def _collect_subject_org_links(
             "predicate": pred,
         })
 
-    pins = _resolve_entity_pins_for_groups(g, ids, layer_groups={"Subject": ids})
+    pins = _resolve_entity_pins_for_groups(
+        g, ids, layer_groups={"Subject": ids}, pinned_nodes=pinned_nodes
+    )
     if not pins:
         return out
 
@@ -12490,20 +12500,6 @@ def people_goals_projection(
     w_cap = max(1, min(int(work_limit or 5), 100))
     w_off = max(0, int(work_offset or 0))
 
-    goal_res = list_sense_making_goals(
-        sdk,
-        include_drafts=eff_drafts,
-        include_completed=eff_completed,
-        product=product,
-        segment=segment,
-        owner=owner,
-        lifecycle=lifecycle,
-        limit=200,
-        visibility=visibility,
-    )
-    all_goals = list(goal_res.get("goals") or [])
-    goal_edges = list(goal_res.get("edges") or [])
-    goals_by_id = {str(gitem["id"]): gitem for gitem in all_goals if gitem.get("id")}
     goal_kinds = (
         sorted(set(registry.read_filter_kinds("goal")))
         if registry is not None
@@ -12511,28 +12507,109 @@ def people_goals_projection(
     )
     goal_kinds_lower = {str(k).strip().lower() for k in goal_kinds if k}
 
-    # Build child-goal adjacency from goal_edges (parent -> [children]).
-    child_goals_map: dict[str, list[dict[str, Any]]] = {}
-    for ge in goal_edges:
-        fid = str(ge.get("from_id") or "")
-        tid = str(ge.get("to_id") or "")
-        pred = str(ge.get("predicate") or "")
-        direction = str(ge.get("direction") or "->")
-        if not fid or not tid or fid == tid:
-            continue
-        sem_from, sem_to = (tid, fid) if direction == "<-" else (fid, tid)
-        if pred in ("addresses", "partOf", "contributesTo", "supports", "IMPL"):
-            parent_id, child_id = sem_to, sem_from
-        elif pred in ("hasPart", "decomposesInto", "contains"):
-            parent_id, child_id = sem_from, sem_to
-        else:
-            continue
-        if parent_id in goals_by_id and child_id in goals_by_id:
-            child_goals_map.setdefault(parent_id, [])
-            if not any(c["id"] == child_id for c in child_goals_map[parent_id]):
-                child_goals_map[parent_id].append(goals_by_id[child_id])
+    def _collect_child_goals_for(parent_goals: Sequence[Mapping[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+        """Direct 1-hop child goal lookup for Focus mode (independent of global goal cap)."""
+        parent_ids = [str(pg["id"]) for pg in parent_goals if pg.get("id")]
+        out_children: dict[str, list[dict[str, Any]]] = {pid: [] for pid in parent_ids}
+        if not parent_ids:
+            return out_children
+        p_groups = _group_ids_by_layer(
+            [(str(pg["id"]), [str(pg.get("layer") or "Object")]) for pg in parent_goals if pg.get("id")]
+        )
+        p_pins = _resolve_entity_pins_for_groups(g, parent_ids, layer_groups=p_groups)
+        if not p_pins:
+            return out_children
+        child_map_expr = _entity_scalar_map(
+            "c", extra_fields=_skos_value_fields(caches=caches, registry=registry)
+        )
+        raw_hits: list[tuple[str, str, list[Any], dict[str, Any]]] = []
+        seen_pairs: set[tuple[str, str]] = set()
+        out_preds = ("hasPart", "decomposesInto", "contains")
+        in_preds = ("addresses", "partOf", "contributesTo", "supports", "IMPL")
+
+        def _push_hit(pid: str, cid: str, clbls: Sequence[Any], cprops: Mapping[str, Any], pred: str, direction: str | None, op_id: str | None, *, is_op: bool, incoming: bool) -> None:
+            if not pid or not cid or pid == cid or is_neutral_direction(direction):
+                return
+            cdict = dict(cprops or {})
+            if is_operator_node(cdict) or _is_work_retracted(cdict) or not _is_goal_kind_node(cdict, goal_kinds_lower):
+                return
+            allowed = in_preds if incoming else out_preds
+            if pred not in allowed:
+                return
+            if not _admit_edge(visibility, cid if incoming else pid, pid if incoming else cid, operator_id=op_id, require_operator_id=is_op):
+                return
+            cnode = _model_project_node(cdict, list(clbls or ["Object"]), caches=caches, registry=registry, meta_cache=meta_cache)
+            if cnode["is_terminal"] and not (eff_completed and _is_work_done(cdict)):
+                return
+            if not eff_drafts and cnode["is_draft"]:
+                return
+            if (pid, cid) in seen_pairs:
+                return
+            seen_pairs.add((pid, cid))
+            raw_hits.append((pid, cid, list(clbls or ["Object"]), cdict))
+
+        qp: dict[str, Any] = {}
+        for row in g.ro_query(
+            " UNION ".join(_pinned_unwind_arms(
+                "p", p_pins, "pid", [
+                    "MATCH (p)-[r]->(c) WHERE type(r) <> 'INPUT' "
+                    "AND (c:Object OR c:Point) AND coalesce(c.is_operator, false) = false "
+                    f"AND NOT c:Concept AND NOT c:ConceptScheme AND NOT c:Tag AND NOT c:GraphEvent "
+                    f"RETURN pid, coalesce(c.id, c.eventId, c.url), labels(c), {child_map_expr}, coalesce(r.label, type(r)), r.direction"
+                ],
+                params=qp, prefix="fsg_o",
+            )),
+            params=qp,
+        ).result_set or ():
+            _push_hit(str(row[0]), str(row[1] or ""), row[2], row[3], str(row[4] or ""), row[5], None, is_op=False, incoming=False)
+
+        qp2: dict[str, Any] = {}
+        for row in g.ro_query(
+            " UNION ".join(_pinned_unwind_arms(
+                "p", p_pins, "pid", [
+                    "MATCH (c)-[r]->(p) WHERE type(r) <> 'INPUT' "
+                    "AND (c:Object OR c:Point) AND coalesce(c.is_operator, false) = false "
+                    f"AND NOT c:Concept AND NOT c:ConceptScheme AND NOT c:Tag AND NOT c:GraphEvent "
+                    f"RETURN pid, coalesce(c.id, c.eventId, c.url), labels(c), {child_map_expr}, coalesce(r.label, type(r)), r.direction"
+                ],
+                params=qp2, prefix="fsg_i",
+            )),
+            params=qp2,
+        ).result_set or ():
+            _push_hit(str(row[0]), str(row[1] or ""), row[2], row[3], str(row[4] or ""), row[5], None, is_op=False, incoming=True)
+
+        if not raw_hits:
+            return out_children
+        c_ids = list(dict.fromkeys(cid for _, cid, _, _ in raw_hits))
+        c_groups = _group_ids_by_layer([(cid, clbls) for _, cid, clbls, _ in raw_hits])
+        c_owners = _collect_owners_for_entities(
+            g, c_ids, caches=caches, registry=registry, meta_cache=meta_cache,
+            catalog=catalog, include_drafts=eff_drafts, visibility=visibility,
+            layer_groups=c_groups,
+        )
+        c_counts = _collect_goal_work_counts(
+            g, c_ids, goal_kinds_lower=goal_kinds_lower, caches=caches,
+            registry=registry, include_drafts=eff_drafts, visibility=visibility,
+            layer_groups=c_groups,
+        )
+        for pid, cid, clbls, cdict in raw_hits:
+            cnode = _project_node(cdict, clbls, registry=registry)
+            wc = c_counts.get(cid) or {"open_work_count": 0, "closed_work_count": 0}
+            out_children.setdefault(pid, []).append({
+                "id": cid,
+                "title": cnode["title"],
+                "kind_label": cnode.get("kind_label"),
+                "goal_state": cnode.get("goal_state"),
+                "status": cnode.get("status"),
+                "owners": c_owners.get(cid, []),
+                "open_work_count": wc["open_work_count"],
+                "closed_work_count": wc["closed_work_count"],
+            })
+        return out_children
 
     # ── Focus mode (single Person / Team / Role Mind Map) ──────────────────
+    # Handle Focus mode BEFORE fetching the global overview list so >200
+    # unrelated alphabetically earlier goals can never push a person's goals out.
     clean_pid = (person_id or "").strip() if isinstance(person_id, str) else ""
     if clean_pid:
         resolved = _ro_resolve_entity_with_gid(
@@ -12561,13 +12638,38 @@ def people_goals_projection(
             meta_cache=meta_cache,
             include_drafts=eff_drafts,
             visibility=visibility,
+            pinned_nodes={canonical_pid: p_pin} if p_pin is not None else None,
         ).get(canonical_pid, {"teams": [], "roles": [], "reports_to": [], "reports": []})
 
-        owned_goals_raw = [
-            gi for gi in all_goals
-            if any(str(ow.get("id")) == canonical_pid for ow in (gi.get("owners") or ()))
-        ]
+        # Select goals owned by this person BEFORE the global goal cap.
+        owner_filter_conflict = bool(
+            filters_meta["owner"]
+            and filters_meta["owner"].lower()
+            not in {canonical_pid.lower(), str(p_node.get("title") or "").lower()}
+        )
+        if owner_filter_conflict:
+            owned_goals_raw = []
+        else:
+            focus_goal_res = list_sense_making_goals(
+                sdk,
+                include_drafts=eff_drafts,
+                include_completed=eff_completed,
+                product=product,
+                segment=segment,
+                owner=canonical_pid,
+                lifecycle=lifecycle,
+                limit=200,
+                visibility=visibility,
+            )
+            owned_goals_raw = [
+                gi for gi in (focus_goal_res.get("goals") or ())
+                if any(str(ow.get("id")) == canonical_pid for ow in (gi.get("owners") or ()))
+            ]
         owned_gids = [str(gi["id"]) for gi in owned_goals_raw]
+        owned_goal_groups = _group_ids_by_layer(
+            [(str(gi["id"]), [str(gi.get("layer") or "Object")]) for gi in owned_goals_raw if gi.get("id")]
+        )
+        child_goals_map = _collect_child_goals_for(owned_goals_raw)
         work_under_owned_goals = _collect_goal_work_items_raw(
             g,
             owned_gids,
@@ -12576,9 +12678,11 @@ def people_goals_projection(
             registry=registry,
             include_drafts=eff_drafts,
             visibility=visibility,
+            layer_groups=owned_goal_groups,
         )
         goal_linked_work_ids: set[str] = set()
-        owned_goals_payload: list[dict[str, Any]] = []
+        open_preview_by_goal: dict[str, list[dict[str, Any]]] = {}
+        goal_work_totals: dict[str, tuple[int, int]] = {}
         for gi in owned_goals_raw:
             gid = str(gi["id"])
             open_recs, closed_recs = work_under_owned_goals.get(gid, ([], []))
@@ -12591,28 +12695,8 @@ def people_goals_projection(
                     str(r.get("child_id") or ""),
                 ),
             )
-            owned_goals_payload.append({
-                **gi,
-                "sub_goals": [
-                    {
-                        "id": sg["id"],
-                        "title": sg["title"],
-                        "kind_label": sg.get("kind_label"),
-                        "goal_state": sg.get("goal_state"),
-                        "status": sg.get("status"),
-                        "owners": sg.get("owners") or [],
-                        "open_work_count": sg.get("open_work_count", 0),
-                        "closed_work_count": sg.get("closed_work_count", 0),
-                    }
-                    for sg in child_goals_map.get(gid, ())
-                ],
-                "open_work_items": [
-                    _project_work_item_rec(r, caches=caches, registry=registry, meta_cache=meta_cache)
-                    for r in open_sorted[:w_cap]
-                ],
-                "open_work_count": len(open_recs),
-                "closed_work_count": len(closed_recs),
-            })
+            open_preview_by_goal[gid] = open_sorted[:w_cap]
+            goal_work_totals[gid] = (len(open_recs), len(closed_recs))
 
         owned_work_raw = _batch_owner_work_children(
             g,
@@ -12633,10 +12717,6 @@ def people_goals_projection(
             and (eff_drafts or status_as_reported((r.get("child_props") or {}).get("status")) != "draft")
         ]
         direct_slice = direct_recs[w_off : w_off + w_cap]
-        direct_items = [
-            _project_work_item_rec(r, caches=caches, registry=registry, meta_cache=meta_cache)
-            for r in direct_slice
-        ]
 
         delegated_raw = _collect_delegated_agents_for_owners(
             g,
@@ -12658,19 +12738,93 @@ def people_goals_projection(
             meta_cache=meta_cache,
             catalog=catalog,
             visibility=visibility,
+            layer_groups={"Subject": agent_ids},
         ) if agent_ids else {}
-        delegated_payload: list[dict[str, Any]] = []
+        agent_open_by_id: dict[str, list[dict[str, Any]]] = {}
         for ag in delegated_raw:
             aid = str(ag["id"])
-            aw_recs = [
+            agent_open_by_id[aid] = [
                 r for r in agent_work_map.get(aid, ())
                 if not _is_work_done(r.get("child_props") or {})
                 and (eff_drafts or status_as_reported((r.get("child_props") or {}).get("status")) != "draft")
             ]
+
+        # Batch-resolve visible owners for ALL preview work items in Focus mode.
+        preview_owner_pairs: list[tuple[str, Sequence[Any]]] = []
+        preview_pins: dict[str, tuple] = {}
+        for preview_list in (
+            *open_preview_by_goal.values(),
+            direct_slice,
+            *(recs[:w_cap] for recs in agent_open_by_id.values()),
+        ):
+            for rec in preview_list:
+                wid = str(rec.get("child_id") or "")
+                if not wid:
+                    continue
+                wlbls = rec.get("child_labels") or ["Object"]
+                preview_owner_pairs.append((wid, wlbls))
+                wpin = _pin_for_node(wlbls, rec.get("child_props") or {}, rec.get("child_gid"))
+                if wpin is not None:
+                    preview_pins[wid] = wpin
+        work_owners_map = _collect_owners_for_entities(
+            g,
+            list(dict.fromkeys(wid for wid, _ in preview_owner_pairs)),
+            caches=caches,
+            registry=registry,
+            meta_cache=meta_cache,
+            catalog=catalog,
+            include_drafts=eff_drafts,
+            visibility=visibility,
+            layer_groups=_group_ids_by_layer(preview_owner_pairs),
+            pinned_nodes=preview_pins or None,
+        ) if preview_owner_pairs else {}
+
+        owned_goals_payload: list[dict[str, Any]] = []
+        for gi in owned_goals_raw:
+            gid = str(gi["id"])
+            o_cnt, c_cnt = goal_work_totals.get(gid, (0, 0))
+            owned_goals_payload.append({
+                **gi,
+                "sub_goals": child_goals_map.get(gid, []),
+                "open_work_items": [
+                    _project_work_item_rec(
+                        r,
+                        caches=caches,
+                        registry=registry,
+                        meta_cache=meta_cache,
+                        owners_map=work_owners_map,
+                    )
+                    for r in open_preview_by_goal.get(gid, ())
+                ],
+                "open_work_count": o_cnt,
+                "closed_work_count": c_cnt,
+            })
+
+        direct_items = [
+            _project_work_item_rec(
+                r,
+                caches=caches,
+                registry=registry,
+                meta_cache=meta_cache,
+                owners_map=work_owners_map,
+            )
+            for r in direct_slice
+        ]
+
+        delegated_payload: list[dict[str, Any]] = []
+        for ag in delegated_raw:
+            aid = str(ag["id"])
+            aw_recs = agent_open_by_id.get(aid, [])
             delegated_payload.append({
                 **ag,
                 "active_work_items": [
-                    _project_work_item_rec(r, caches=caches, registry=registry, meta_cache=meta_cache)
+                    _project_work_item_rec(
+                        r,
+                        caches=caches,
+                        registry=registry,
+                        meta_cache=meta_cache,
+                        owners_map=work_owners_map,
+                    )
                     for r in aw_recs[:w_cap]
                 ],
                 "active_work_count": len(aw_recs),
@@ -12701,6 +12855,20 @@ def people_goals_projection(
         }
 
     # ── Overview mode (People → Goals Graph) ────────────────────────────────
+    goal_res = list_sense_making_goals(
+        sdk,
+        include_drafts=eff_drafts,
+        include_completed=eff_completed,
+        product=product,
+        segment=segment,
+        owner=owner,
+        lifecycle=lifecycle,
+        limit=200,
+        visibility=visibility,
+    )
+    all_goals = list(goal_res.get("goals") or [])
+    goal_edges = list(goal_res.get("edges") or [])
+
     subj_map = _entity_scalar_map(
         "s", extra_fields=_skos_value_fields(caches=caches, registry=registry)
     )
@@ -12708,7 +12876,7 @@ def people_goals_projection(
         "MATCH (s:Subject) "
         "WHERE coalesce(s.is_operator, false) = false "
         "AND NOT s:Concept AND NOT s:ConceptScheme AND NOT s:Tag AND NOT s:GraphEvent "
-        f"RETURN coalesce(s.id, s.eventId, s.url) AS sid, labels(s) AS slbls, {subj_map} AS sprops",
+        f"RETURN coalesce(s.id, s.eventId, s.url) AS sid, labels(s) AS slbls, {subj_map} AS sprops, id(s) AS sgid",
     ).result_set
 
     goal_owner_ids: set[str] = set()
@@ -12719,21 +12887,26 @@ def people_goals_projection(
 
     people_raw: list[dict[str, Any]] = []
     agents_by_id: dict[str, dict[str, Any]] = {}
+    all_subject_pins: dict[str, tuple] = {}
     seen_sids: set[str] = set()
-    for sid, slbls, sprops in subj_rows or ():
+    for sid, slbls, sprops, sgid in subj_rows or ():
         pdict = dict(sprops or {})
         sid_eff = _entity_id_of(pdict) or (str(sid) if isinstance(sid, str) and sid else "")
         if not sid_eff or sid_eff in seen_sids:
             continue
         if not _admit_node(visibility, sid_eff) or is_operator_node(pdict) or _is_work_retracted(pdict):
             continue
+        lbl_list = list(slbls or ["Subject"])
         node = _model_project_node(
-            pdict, list(slbls or ["Subject"]), caches=caches, registry=registry, meta_cache=meta_cache
+            pdict, lbl_list, caches=caches, registry=registry, meta_cache=meta_cache
         )
         if node["is_terminal"] or (not eff_drafts and node["is_draft"]):
             continue
+        pin = _pin_for_node(lbl_list, pdict, sgid)
+        if pin is not None:
+            all_subject_pins[sid_eff] = pin
         is_ag = _is_agent_subject(
-            pdict, list(slbls or ["Subject"]), caches=caches, registry=registry, meta_cache=meta_cache
+            pdict, lbl_list, caches=caches, registry=registry, meta_cache=meta_cache
         )
         seen_sids.add(sid_eff)
         if is_ag:
@@ -12744,7 +12917,7 @@ def people_goals_projection(
             }
             continue
         is_internal = _is_internal_actor_subject(
-            pdict, list(slbls or ["Subject"]), caches=caches, registry=registry, meta_cache=meta_cache
+            pdict, lbl_list, caches=caches, registry=registry, meta_cache=meta_cache
         )
         if not is_internal and sid_eff not in goal_owner_ids:
             continue
@@ -12768,21 +12941,22 @@ def people_goals_projection(
         ]
 
     people_raw.sort(key=lambda p: (str(p.get("title") or "").lower(), str(p["id"])))
-    people_slice = people_raw[:cap]
-    people_ids = [str(p["id"]) for p in people_slice]
-    people_id_set = set(people_ids)
-
-    delegated_map = _collect_delegated_agents_for_owners(
+    all_people_ids = [str(p["id"]) for p in people_raw]
+    # Determine agent attachment across ALL qualifying owners BEFORE pagination
+    # so limit=<n> never misclassifies a managed AI agent as unattached.
+    delegated_all_map = _collect_delegated_agents_for_owners(
         g,
-        people_ids,
+        all_people_ids,
         caches=caches,
         registry=registry,
         meta_cache=meta_cache,
         include_drafts=eff_drafts,
         visibility=visibility,
-    )
+        layer_groups={"Subject": all_people_ids},
+        pinned_nodes=all_subject_pins or None,
+    ) if all_people_ids else {}
     attached_agent_ids: set[str] = set()
-    for ag_list in delegated_map.values():
+    for ag_list in delegated_all_map.values():
         for ag in ag_list:
             if ag.get("id"):
                 attached_agent_ids.add(str(ag["id"]))
@@ -12792,6 +12966,11 @@ def people_goals_projection(
         key=lambda a: (str(a.get("title") or "").lower(), str(a["id"])),
     )
 
+    people_slice = people_raw[:cap]
+    people_ids = [str(p["id"]) for p in people_slice]
+    people_id_set = set(people_ids)
+    slice_subject_pins = {pid: all_subject_pins[pid] for pid in people_ids if pid in all_subject_pins}
+
     org_links_map = _collect_subject_org_links(
         g,
         people_ids,
@@ -12800,6 +12979,7 @@ def people_goals_projection(
         meta_cache=meta_cache,
         include_drafts=eff_drafts,
         visibility=visibility,
+        pinned_nodes=slice_subject_pins or None,
     )
     owner_work_map = _batch_owner_work_children(
         g,
@@ -12809,7 +12989,33 @@ def people_goals_projection(
         meta_cache=meta_cache,
         catalog=catalog,
         visibility=visibility,
+        layer_groups={"Subject": people_ids},
+        pinned_nodes=slice_subject_pins or None,
     ) if people_ids else {}
+
+    # Mirror Focus mode's goal-linked work exclusion so direct_work_count matches identically.
+    all_goal_groups = _group_ids_by_layer(
+        [(str(gi["id"]), [str(gi.get("layer") or "Object")]) for gi in all_goals if gi.get("id")]
+    )
+    all_goal_work = _collect_goal_work_items_raw(
+        g,
+        [str(gi["id"]) for gi in all_goals if gi.get("id")],
+        goal_kinds_lower=goal_kinds_lower,
+        caches=caches,
+        registry=registry,
+        include_drafts=eff_drafts,
+        visibility=visibility,
+        layer_groups=all_goal_groups,
+    ) if all_goals else {}
+    owned_goal_work_ids_by_person: dict[str, set[str]] = {}
+    for gi in all_goals:
+        gid = str(gi["id"])
+        open_recs, closed_recs = all_goal_work.get(gid, ([], []))
+        linked_ids = {str(rec.get("child_id") or "") for rec in (*open_recs, *closed_recs)}
+        for ow in gi.get("owners") or ():
+            oid = str(ow.get("id") or "")
+            if oid in people_id_set and linked_ids:
+                owned_goal_work_ids_by_person.setdefault(oid, set()).update(linked_ids)
 
     ownership_edges: list[dict[str, Any]] = []
     unowned_goal_ids: list[str] = []
@@ -12838,17 +13044,19 @@ def people_goals_projection(
     for p in people_slice:
         pid = str(p["id"])
         ol = org_links_map.get(pid, {"teams": [], "roles": [], "reports_to": [], "reports": []})
+        excluded_wids = owned_goal_work_ids_by_person.get(pid, set())
         ow_open = [
             r for r in owner_work_map.get(pid, ())
-            if not _is_goal_kind_node(r.get("child_props") or {}, goal_kinds_lower)
-            and not _is_work_done(r.get("child_props") or {})
+            if str(r.get("child_id") or "") not in excluded_wids
+            and not _is_goal_kind_node(r.get("child_props") or {}, goal_kinds_lower)
+            and (eff_completed or not _is_work_done(r.get("child_props") or {}))
             and (eff_drafts or status_as_reported((r.get("child_props") or {}).get("status")) != "draft")
         ]
         people_payload.append({
             **p,
             "goal_count": goal_count_by_person.get(pid, 0),
             "direct_work_count": len(ow_open),
-            "delegated_agents": delegated_map.get(pid, []),
+            "delegated_agents": delegated_all_map.get(pid, []),
             "teams": ol["teams"],
             "roles": ol["roles"],
             "reports_to": ol["reports_to"],

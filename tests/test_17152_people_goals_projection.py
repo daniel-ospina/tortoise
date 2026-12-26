@@ -228,10 +228,21 @@ def test_people_goals_overview_focus_and_pagination(tmp_path, monkeypatch):
         assert [sg["id"] for sg in fg_by_id[ids["g_trial"]]["sub_goals"]] == [ids["sg_import"]]
         assert len(fg_by_id[ids["g_trial"]]["open_work_items"]) == 5
         assert fg_by_id[ids["g_trial"]]["open_work_count"] == 7
-        # Direct work excludes open_0 already linked under g_trial
+        # Direct work excludes open_0 already linked under g_trial (both overview and focus agree!)
+        assert people_by_id[ids["leo"]]["direct_work_count"] == 1
         direct_ids = [w["id"] for w in focus_leo["direct_work_items"]["items"]]
         assert ids["direct_leo"] in direct_ids
         assert ids["open_0"] not in direct_ids
+        assert focus_leo["direct_work_items"]["total"] == 1
+        # Focus preview work items include populated owners
+        open0_preview = next(
+            i for i in fg_by_id[ids["g_trial"]]["open_work_items"] if i["id"] == ids["open_0"]
+        )
+        assert [o["id"] for o in open0_preview["owners"]] == [ids["leo"]]
+        # Pagination limit=1 must NOT misclassify Release Bot (managed by Platform Team) as unattached
+        ov_lim1 = people_goals_projection(sdk, include_drafts=True, limit=1)
+        assert ids["release_bot"] not in {a["id"] for a in ov_lim1["unattached_agents"]}
+        assert ids["stray_bot"] in {a["id"] for a in ov_lim1["unattached_agents"]}
 
         # 4. Person Focus Mind Map: Platform Team (delegated AI agent + active task)
         focus_plat = people_goals_projection(sdk, person_id=ids["platform"])
@@ -325,6 +336,85 @@ def test_goal_work_items_blocks_hidden_operator(tmp_path, monkeypatch):
         vis = _DenySetPolicy({op_id})
         res_hidden = goal_work_items_projection(sdk, goal, visibility=vis)
         assert res_hidden["open"]["items"] == []
+    finally:
+        sdk.close()
+        _teardown_client()
+
+
+def test_goal_work_items_rejects_non_goals_and_filters_drafts(tmp_path, monkeypatch):
+    client, db_file = _setup_client(tmp_path, monkeypatch, namespace="test_17152_gw_guards")
+    sdk = TortoiseSDK(db_path=db_file, namespace="test_17152_gw_guards")
+    try:
+        person = sdk.create_entity("subject", "Alice", subjectKind="naturalPerson")["node"]["id"]
+        cust = sdk.create_entity("subject", "Customer X", subjectKind="customer")["node"]["id"]
+        work = sdk.create_entity("object", "Plain Task", objectKind="core:WorkItem")["node"]["id"]
+        draft_goal = sdk.create_entity("object", "Draft Goal", objectKind="core:goal", status="draft")["node"]["id"]
+        live_goal = sdk.create_entity("object", "Live Goal", objectKind="core:goal")["node"]["id"]
+        closed_live = sdk.create_entity("object", "Closed Live", objectKind="core:WorkItem")["node"]["id"]
+        closed_draft = sdk.create_entity("object", "Closed Draft", objectKind="core:WorkItem", status="draft")["node"]["id"]
+        sdk.link_entities("addresses", closed_live, live_goal, direction="->")
+        sdk.link_entities("addresses", closed_draft, live_goal, direction="->")
+        _write_cypher(
+            sdk,
+            "MATCH (w:Object) WHERE w.id IN [$a, $b] SET w.isClosed = true",
+            params={"a": closed_live, "b": closed_draft},
+        )
+        for bad_id in (person, cust, work, draft_goal):
+            with pytest.raises(SenseMakingNotFoundError):
+                goal_work_items_projection(sdk, bad_id, include_drafts=False)
+        # Draft goal IS readable when include_drafts=True
+        assert goal_work_items_projection(sdk, draft_goal, include_drafts=True)["goal_id"] == draft_goal
+        # Closed draft is excluded when include_drafts=False, included when True
+        res_no_drafts = goal_work_items_projection(sdk, live_goal, include_drafts=False)
+        assert res_no_drafts["closed"]["total"] == 1
+        assert [i["id"] for i in res_no_drafts["closed"]["items"]] == [closed_live]
+        res_drafts = goal_work_items_projection(sdk, live_goal, include_drafts=True)
+        assert res_drafts["closed"]["total"] == 2
+    finally:
+        sdk.close()
+    try:
+        assert client.get(f"/v1/sense-making/goals/{work}/work").status_code == 404
+        assert client.get(f"/v1/sense-making/goals/{person}/work").status_code == 404
+    finally:
+        _teardown_client()
+
+
+def test_focus_mode_survives_200_earlier_goals_and_overview_handles_id_collision(tmp_path, monkeypatch):
+    _client, db_file = _setup_client(tmp_path, monkeypatch, namespace="test_17152_cap_collide")
+    sdk = TortoiseSDK(db_path=db_file, namespace="test_17152_cap_collide")
+    try:
+        zoe = sdk.create_entity("subject", "Zoe", subjectKind="naturalPerson")["node"]["id"]
+        bot = sdk.create_entity("subject", "Helper Bot", subjectKind="agent")["node"]["id"]
+        task = sdk.create_entity("object", "Zoe Direct Task", objectKind="core:WorkItem")["node"]["id"]
+        zebra = sdk.create_entity("object", "Zebra Goal", objectKind="core:goal")["node"]["id"]
+        sdk.link_entities("ownedBy", zebra, zoe)
+        sdk.link_entities("ownedBy", task, zoe)
+        sdk.link_entities("managedBy", bot, zoe)
+        # Seed a colliding Object sharing Zoe's id (simulating cross-label id collision)
+        _write_cypher(
+            sdk,
+            "CREATE (:Object {id:$id, name:'Colliding Object', objectKind:'core:WorkItem', status:'live'})",
+            params={"id": zoe},
+        )
+        # Seed 205 alphabetically earlier unrelated goals
+        _write_cypher(
+            sdk,
+            "UNWIND range(0, 204) AS i "
+            "CREATE (:Object {id: 'aaa_goal_' + toString(i), name: 'AAA Goal ' + toString(i), "
+            "objectKind: 'core:goal', status: 'live', goalState: 'active'})",
+        )
+
+        # Overview still reports Zoe's direct task and delegated agent despite colliding Object id
+        ov = people_goals_projection(sdk, include_drafts=True)
+        p_map = {p["id"]: p for p in ov["people"]}
+        assert p_map[zoe]["direct_work_count"] == 1
+        assert [a["id"] for a in p_map[zoe]["delegated_agents"]] == [bot]
+
+        # Focus still finds Zebra Goal past the global 200 goal cap
+        focus = people_goals_projection(sdk, person_id=zoe, include_drafts=True)
+        assert [g["id"] for g in focus["owned_goals"]] == [zebra]
+        assert focus["direct_work_items"]["total"] == 1
+        assert [a["id"] for a in focus["delegated_agents"]] == [bot]
     finally:
         sdk.close()
         _teardown_client()

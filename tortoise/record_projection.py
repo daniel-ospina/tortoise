@@ -7184,6 +7184,8 @@ def _entity_unlink_statement(
     """
     rel_type, src_label, src, tgt_label, tgt, idx = _relation_coordinates(
         RelationUpsert(), payload)
+    if rel_type == "uses":
+        rel_type = "access"
     if src_label is None:
         src_select, src_params = _untyped_endpoint_resolution(
             org_id, graph_id, src, "src")

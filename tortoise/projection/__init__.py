@@ -22230,37 +22230,77 @@ class FalkorProjection(
                     kind_coalesce_cypher,
                 )
 
+                allowed_replay_lbls = (*EPISTEMIC_LABELS, "Source")
+                replay_index_props = {
+                    "Point": ("id",),
+                    "Object": ("id",),
+                    "Subject": ("id", "url"),
+                    "Event": ("id", "eventId"),
+                    "Source": ("id", "url"),
+                }
+
+                def _resolve_typed_endpoint(
+                    eid: str,
+                    pinned_lbl: str | None,
+                    *,
+                    kind_expr: str | None = None,
+                ) -> tuple[str, int, str | None, bool] | None:
+                    lbl_candidates = (
+                        (pinned_lbl,)
+                        if pinned_lbl and pinned_lbl in allowed_replay_lbls
+                        else allowed_replay_lbls
+                    )
+                    ret = f"ID(p), {kind_expr}" if kind_expr else "ID(p)"
+                    for _label in lbl_candidates:
+                        for _prop in replay_index_props.get(_label, ("id",)):
+                            rows = self.g.query(
+                                f"MATCH (p:{_label} {{{_prop}:$v}}) RETURN {ret} LIMIT 1",
+                                params={"v": eid},
+                            ).result_set
+                            if rows:
+                                row = rows[0]
+                                gid_val = int(row[0])
+                                if kind_expr:
+                                    is_op = bool(row[2]) or row[3] is not None if etype == "tests" else False
+                                    raw_k = row[1] if len(row) > 1 else None
+                                    kind_val = (
+                                        raw_k.strip()
+                                        if isinstance(raw_k, str) and raw_k.strip()
+                                        else None
+                                    )
+                                    return _label, gid_val, kind_val, is_op
+                                return _label, gid_val, None, False
+                    return None
+
+                raw_src_lbl = ev.get("source_label") or ev.get("src_label")
+                raw_tgt_lbl = ev.get("target_label") or ev.get("tgt_label")
+                ev_src_lbl = str.__str__(raw_src_lbl) if isinstance(raw_src_lbl, str) and raw_src_lbl in allowed_replay_lbls else None
+                ev_tgt_lbl = str.__str__(raw_tgt_lbl) if isinstance(raw_tgt_lbl, str) and raw_tgt_lbl in allowed_replay_lbls else None
+
                 labels: dict[str, str] = {}
                 kinds: dict[str, str | None] = {}
                 operators: dict[str, bool] = {}
-                _kind_expr = kind_coalesce_cypher("p")
-                for _label in (*EPISTEMIC_LABELS, "Source"):
+                gids: dict[str, int] = {}
+
+                for _ep_key, _ep_id, _ep_lbl in (("src", src, ev_src_lbl), ("tgt", tgt, ev_tgt_lbl)):
                     if etype == "tests":
-                        field = TEST_ENDPOINT_FIELDS.get(_label)
-                        _kind_expr = (f"p.{field}" if field else "NULL") + ", p.is_operator, p.op_type"
-                    rows = self.g.query(
-                        f"MATCH (p:{_label}) WHERE p.id IN $ids "
-                        f"RETURN p.id, {_kind_expr}",
-                        params={"ids": [src, tgt]},
-                    ).result_set
-                    for r in rows:
-                        if r[0] not in labels:
-                            labels[r[0]] = _label
-                            if etype == "tests":
-                                operators[r[0]] = bool(r[2]) or r[3] is not None
-                            raw_k = r[1] if len(r) > 1 else None
-                            kinds[r[0]] = (
-                                raw_k.strip()
-                                if isinstance(raw_k, str) and raw_k.strip()
-                                else None
-                            )
-                if src not in labels or tgt not in labels:
-                    # Endpoint absent at replay (hard-deleted live, or an
-                    # unjournaled producer). SKIP — this fold mirrors a live
-                    # write and never mints an endpoint node (unlike the
-                    # structural stub path): inventing one would fabricate a
-                    # node the live graph does not have.
-                    return
+                        _lbl_list = (
+                            (_ep_lbl,)
+                            if _ep_lbl and _ep_lbl in allowed_replay_lbls
+                            else allowed_replay_lbls
+                        )
+                        _hit = None
+                        for _cand_lbl in _lbl_list:
+                            field = TEST_ENDPOINT_FIELDS.get(_cand_lbl)
+                            _k_expr = (f"p.{field}" if field else "NULL") + ", p.is_operator, p.op_type"
+                            _hit = _resolve_typed_endpoint(_ep_id, _cand_lbl, kind_expr=_k_expr)
+                            if _hit is not None:
+                                break
+                    else:
+                        _hit = _resolve_typed_endpoint(_ep_id, _ep_lbl, kind_expr=kind_coalesce_cypher("p"))
+                    if _hit is None:
+                        return
+                    labels[_ep_key], gids[_ep_key], kinds[_ep_key], operators[_ep_key] = _hit
                 # #11656 Pin 15b: classify & count on DirectEdgeCreated replay.
                 # Predicate lives in ev["label"] for create_direct_edge records
                 # and in edge_type for structural-edge lane records.
@@ -22271,12 +22311,12 @@ class FalkorProjection(
                 legacy_test_label = etype != "tests" and fold_predicate(_kp_pred) == "tests"
                 enforce_kind_pair(
                     predicate=_kp_pred,
-                    from_kind=kinds.get(src),
-                    to_kind=kinds.get(tgt),
-                    from_label=labels.get(src),
-                    to_label=labels.get(tgt),
-                    from_is_operator=operators.get(src),
-                    to_is_operator=operators.get(tgt),
+                    from_kind=kinds.get("src"),
+                    to_kind=kinds.get("tgt"),
+                    from_label=labels.get("src"),
+                    to_label=labels.get("tgt"),
+                    from_is_operator=operators.get("src"),
+                    to_is_operator=operators.get("tgt"),
                     bound_ns=self.get_installed_pack_namespaces(),
                     direction=ev.get("direction"),
                     replay=True,
@@ -22288,40 +22328,26 @@ class FalkorProjection(
                 if etype == "tests":
                     from tortoise.kind_pair_binding import valid_test_target_shape
 
-                    if not valid_test_target_shape(labels[src], labels[tgt], operators.get(tgt)):
+                    if not valid_test_target_shape(labels["src"], labels["tgt"], operators.get("tgt")):
                         logger.warning("rebuild: malformed tests edge omitted (record=%s)",
                                        ev.get("event_id") or ev.get("id") or ev_seq)
                         return
-                # Two-step MERGE (never duplicate nodes), mirroring
-                # create_direct_edge byte-for-byte on the edge shape.
+                # Two-step MERGE anchored on resolved internal IDs so cross-label
+                # ID collisions can never attach a typed edge to the wrong node.
                 self.g.query(
-                    f"MATCH (a:{labels[src]} {{id:$a}}), "
-                    f"(b:{labels[tgt]} {{id:$b}}) "
+                    f"MATCH (a), (b) WHERE ID(a) = $aid AND ID(b) = $bid "
                     f"MERGE (a)-[:{etype}]->(b)",
-                    params={"a": src, "b": tgt},
+                    params={"aid": gids["src"], "bid": gids["tgt"]},
                 )
                 if src in succ:
-                    # A creation REPLAYED at a superseded source (the ORDERING arm
-                    # above) — exempt the edge from any repoint delete-leg with a
-                    # LATER seq (see `replayed_at_terminal`).
-                    # The key is the RESOLVED NODE, not the logical endpoint: this
-                    # descriptor carries the journal id (`tgt`), while a 2b repoint
-                    # descriptor carries the replay key (a Subject's NAME) — same
-                    # node, two spellings, so only the node identity can match them.
-                    tid_rows = self.g.query(
-                        f"MATCH (t:{labels[tgt]}) WHERE t.id = $v "
-                        f"RETURN ID(t) LIMIT 1", params={"v": tgt}).result_set
-                    if tid_rows:
-                        replayed_at_terminal.add((src, etype, tid_rows[0][0]))
-                # Last-writer-wins attr SET — the final attrs post-rebuild
-                # (REVIEW-FIX P1 cycle-26 on the emission site).
+                    replayed_at_terminal.add((src, etype, gids["tgt"]))
                 attrs = {k: ev[k] for k in DIRECT_EDGE_ATTR_KEYS
                          if k in ev}
                 if attrs:
                     self.g.query(
-                        f"MATCH (a:{labels[src]} {{id:$a}})-[r:{etype}]->"
-                        f"(b:{labels[tgt]} {{id:$b}}) SET r += $attrs",
-                        params={"a": src, "b": tgt, "attrs": attrs},
+                        f"MATCH (a)-[r:{etype}]->(b) "
+                        f"WHERE ID(a) = $aid AND ID(b) = $bid SET r += $attrs",
+                        params={"aid": gids["src"], "bid": gids["tgt"], "attrs": attrs},
                     )
             if supersede_last:
                 def _op_would_collapse(
@@ -22920,25 +22946,46 @@ class FalkorProjection(
                         continue
                     validate_rel_type(etype_str)
                     allowed_lbls = (*EPISTEMIC_LABELS, "Source")
-                    raw_src_lbl = ev.get("source_label")
-                    raw_tgt_lbl = ev.get("target_label")
+                    del_index_props = {
+                        "Point": ("id",),
+                        "Object": ("id",),
+                        "Subject": ("id", "url"),
+                        "Event": ("id", "eventId"),
+                        "Source": ("id", "url"),
+                    }
+                    raw_src_lbl = ev.get("source_label") or ev.get("src_label")
+                    raw_tgt_lbl = ev.get("target_label") or ev.get("tgt_label")
                     src_lbl = str.__str__(raw_src_lbl) if isinstance(raw_src_lbl, str) and raw_src_lbl in allowed_lbls else None
                     tgt_lbl = str.__str__(raw_tgt_lbl) if isinstance(raw_tgt_lbl, str) and raw_tgt_lbl in allowed_lbls else None
-                    if src_lbl and tgt_lbl:
-                        self.g.query(
-                            f"MATCH (a:{src_lbl})-[r:{etype_str}]->(b:{tgt_lbl}) "
-                            "WHERE coalesce(a.id, a.eventId, a.url) = $src "
-                            "AND coalesce(b.id, b.eventId, b.url) = $tgt "
-                            "DELETE r",
-                            params={"src": src, "tgt": tgt},
-                        )
-                    else:
+
+                    def _del_resolve_gids(
+                        eid: str,
+                        pinned: str | None,
+                        _lbls=allowed_lbls,
+                        _idx=del_index_props,
+                    ) -> list[int]:
+                        found: list[int] = []
+                        seen_g: set[int] = set()
+                        for _lbl in ((pinned,) if pinned else _lbls):
+                            for _prop in _idx.get(_lbl, ("id",)):
+                                rows = self.g.query(
+                                    f"MATCH (p:{_lbl} {{{_prop}:$v}}) RETURN ID(p)",
+                                    params={"v": eid},
+                                ).result_set
+                                for r in rows or ():
+                                    if r and r[0] is not None and int(r[0]) not in seen_g:
+                                        seen_g.add(int(r[0]))
+                                        found.append(int(r[0]))
+                        return found
+
+                    aids = _del_resolve_gids(src, src_lbl)
+                    bids = _del_resolve_gids(tgt, tgt_lbl)
+                    if aids and bids:
                         self.g.query(
                             f"MATCH (a)-[r:{etype_str}]->(b) "
-                            "WHERE coalesce(a.id, a.eventId, a.url) = $src "
-                            "AND coalesce(b.id, b.eventId, b.url) = $tgt "
+                            "WHERE ID(a) IN $aids AND ID(b) IN $bids "
                             "DELETE r",
-                            params={"src": src, "tgt": tgt},
+                            params={"aids": aids, "bids": bids},
                         )
                 else:
                     _replay_created_edge(_seq, _ev)

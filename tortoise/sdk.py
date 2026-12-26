@@ -23791,17 +23791,28 @@ class TortoiseSDK:
 
         Emits ``DirectEdgeDeleted`` before deleting the FalkorDB relationship so
         both journal ``rebuild_all`` and Postgres ``record_projection`` remove
-        the same concrete edge. Private (``_``-prefixed) so the public SDK
-        surface manifest stays unchanged.
+        the same concrete edge. Uses indexed endpoint pins (zero label scans)
+        and fails closed when a durable store is configured without affirmative
+        emission. Private (``_``-prefixed) so the public SDK surface manifest
+        stays unchanged.
         """
         from .projection import _cache_write_authorized, _writable_id
         from .projection.edges import STRUCTURAL_WRITE_PREDICATES
         from .security import validate_rel_type
 
         allowed_labels = ("Object", "Point", "Subject", "Event", "Source")
+        index_props = {
+            "Object": ("id",),
+            "Point": ("id",),
+            "Subject": ("id", "url"),
+            "Event": ("eventId", "id"),
+            "Source": ("url", "id"),
+        }
         if not isinstance(rel_type, str):
             raise ValueError(f"Unsupported structural edge type: {rel_type!r}")
         rel = str.__str__(rel_type).strip()
+        if rel == "uses":
+            rel = "access"
         if rel not in STRUCTURAL_WRITE_PREDICATES:
             raise ValueError(f"Unsupported structural edge type: {rel!r}")
         validate_rel_type(rel)
@@ -23812,34 +23823,63 @@ class TortoiseSDK:
         if tgt_label is not None and tgt_label not in allowed_labels:
             raise ValueError(f"Invalid target label: {tgt_label!r}")
 
-        src_clause = f":{src_label}" if src_label else ""
-        tgt_clause = f":{tgt_label}" if tgt_label else ""
         g = self._get_proj().g
+
+        def _resolve_indexed_pins(val: str, pinned_lbl: str | None) -> dict[int, str]:
+            out: dict[int, str] = {}
+            lbls = (pinned_lbl,) if pinned_lbl else allowed_labels
+            for lbl in lbls:
+                for prop in index_props[lbl]:
+                    rows = g.ro_query(
+                        f"MATCH (n:{lbl} {{{prop}:$val}}) RETURN ID(n)",
+                        params={"val": val},
+                    ).result_set
+                    for row in rows or ():
+                        if row and row[0] is not None:
+                            out.setdefault(int(row[0]), lbl)
+            return out
+
+        src_pins = _resolve_indexed_pins(src_id, src_label)
+        tgt_pins = _resolve_indexed_pins(tgt_id, tgt_label)
+        if not src_pins or not tgt_pins:
+            return 0
+
         matches = g.ro_query(
-            f"MATCH (a{src_clause})-[r:{rel}]->(b{tgt_clause}) "
-            "WHERE coalesce(a.id, a.eventId, a.url) = $src "
-            "AND coalesce(b.id, b.eventId, b.url) = $tgt "
-            "RETURN labels(a), labels(b), count(r)",
-            params={"src": src_id, "tgt": tgt_id},
+            f"MATCH (a)-[r:{rel}]->(b) "
+            "WHERE ID(a) IN $aids AND ID(b) IN $bids "
+            "RETURN ID(a), ID(b)",
+            params={"aids": list(src_pins.keys()), "bids": list(tgt_pins.keys())},
         ).result_set
         if not matches:
             return 0
 
+        edge_gids: list[tuple[int, int]] = []
+        seen_edge_gids: set[tuple[int, int]] = set()
         pairs: list[tuple[str, str]] = []
         seen_pairs: set[tuple[str, str]] = set()
         for row in matches:
-            a_lbls = row[0] or ()
-            b_lbls = row[1] or ()
-            a_canon = src_label or next((lbl for lbl in allowed_labels if lbl in a_lbls), None)
-            b_canon = tgt_label or next((lbl for lbl in allowed_labels if lbl in b_lbls), None)
+            if not row or row[0] is None or row[1] is None:
+                continue
+            aid, bid = int(row[0]), int(row[1])
+            a_canon = src_pins.get(aid)
+            b_canon = tgt_pins.get(bid)
             if not a_canon or not b_canon:
                 continue
+            if (aid, bid) not in seen_edge_gids:
+                seen_edge_gids.add((aid, bid))
+                edge_gids.append((aid, bid))
             pair = (a_canon, b_canon)
             if pair not in seen_pairs:
                 seen_pairs.add(pair)
                 pairs.append(pair)
-        if not pairs:
+        if not edge_gids:
             return 0
+
+        durable_configured = bool(
+            getattr(self, "_event_log_path", None)
+            or getattr(self, "_event_log", None) is not None
+            or self._pg_record_scope() is not None
+        )
 
         # #16385 record-first: journal DirectEdgeDeleted BEFORE live DELETE so
         # a crash between the two cannot silently resurrect a removed edge.
@@ -23852,21 +23892,21 @@ class TortoiseSDK:
                 edge_type=rel,
                 source_label=a_canon,
                 target_label=b_canon,
+                write_sink=[],
             )
-            if emitted is False:
+            if emitted is False or (durable_configured and emitted is not True):
                 raise RuntimeError(
                     f"Failed to record DirectEdgeDeleted for {src_id!r} -[:{rel}]-> {tgt_id!r}"
                 )
 
         removed = 0
         with _cache_write_authorized("sense-making.unlink"):
-            for a_canon, b_canon in pairs:
+            for aid, bid in edge_gids:
                 res = g.query(
-                    f"MATCH (a:{a_canon})-[e:{rel}]->(b:{b_canon}) "
-                    "WHERE coalesce(a.id, a.eventId, a.url) = $src "
-                    "AND coalesce(b.id, b.eventId, b.url) = $tgt "
+                    f"MATCH (a)-[e:{rel}]->(b) "
+                    "WHERE ID(a) = $aid AND ID(b) = $bid "
                     "DELETE e RETURN count(e)",
-                    params={"src": src_id, "tgt": tgt_id},
+                    params={"aid": aid, "bid": bid},
                 )
                 if res.result_set and res.result_set[0]:
                     removed += int(res.result_set[0][0] or 0)

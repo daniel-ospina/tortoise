@@ -190,6 +190,20 @@ def test_unlink_operator_and_visibility_denied(tmp_path, monkeypatch):
         )
         assert r_wrong.status_code == 404
 
+        # Wrong predicate on an ownedBy operator fails closed (404) and leaves operator intact
+        r_bad_pred = client.post(
+            "/v1/relations/unlink",
+            json={"from_id": goal_a, "to_id": owner_a, "predicate": "reportsTo", "operator_id": op_id},
+        )
+        assert r_bad_pred.status_code == 404
+
+        # Reversed direction on a one-way -> operator fails closed (404)
+        r_bad_dir = client.post(
+            "/v1/relations/unlink",
+            json={"from_id": owner_a, "to_id": goal_a, "predicate": "ownedBy", "operator_id": op_id},
+        )
+        assert r_bad_dir.status_code == 404
+
         # Valid operator unlink succeeds
         r_ok = client.post(
             "/v1/relations/unlink",
@@ -211,6 +225,88 @@ def test_unlink_operator_and_visibility_denied(tmp_path, monkeypatch):
         _teardown_client()
 
 
+def test_unlink_uses_alias_cross_label_replay_and_durability_gate(tmp_path, monkeypatch):
+    import json
+
+    import pytest
+
+    client, db_file, _events_dir, log_path = _setup_client(tmp_path, monkeypatch, namespace="test_17152_unlink_edge")
+    sdk = TortoiseSDK(db_path=db_file, namespace="test_17152_unlink_edge", event_log_path=log_path)
+    try:
+        goal = sdk.create_entity("object", "Target Obj", objectKind="core:goal")["node"]["id"]
+        src = sdk.create_entity("subject", "Svc", subjectKind="naturalPerson")["node"]["id"]
+        sdk._get_proj().g.query(
+            "MATCH (a:Subject {id:$s}), (b:Object {id:$t}) MERGE (a)-[:access]->(b)",
+            params={"s": src, "t": goal},
+        )
+        # Explain probe on _delete_structural_edge lookup uses indexed ID/property lookups, zero label scans
+        queries_seen: list[str] = []
+        raw_g = sdk._get_proj().g
+
+        class _ExplainWrap:
+            def ro_query(self, q, params=None):
+                queries_seen.append(str(q))
+                return raw_g.ro_query(q, params=params)
+
+            def __getattr__(self, name):
+                return getattr(raw_g, name)
+
+        sdk._get_proj().g = _ExplainWrap()
+        # Unavailable journal on a journaled SDK MUST fail closed without deleting live edge
+        orig_get_log = sdk._get_event_log
+        monkeypatch.setattr(sdk, "_get_event_log", lambda: None)
+        with pytest.raises(RuntimeError, match="DirectEdgeDeleted"):
+            sdk._delete_structural_edge(src, goal, "access", src_label="Subject", tgt_label="Object")
+        monkeypatch.setattr(sdk, "_get_event_log", orig_get_log)
+        sdk._get_proj().g = raw_g
+        still_there = raw_g.ro_query(
+            "MATCH (:Subject {id:$s})-[r:access]->(:Object {id:$t}) RETURN count(r)",
+            params={"s": src, "t": goal},
+        ).result_set[0][0]
+        assert still_there == 1
+        for q in queries_seen:
+            if "RETURN ID(n)" in q or "RETURN ID(a), ID(b)" in q:
+                plan = "\n".join(str(r) for r in raw_g.ro_query("EXPLAIN " + q, params={"val": src, "aids": [0], "bids": [0]}).result_set)
+                assert "Node By Label Scan" not in plan, f"Label scan in: {q}\n{plan}"
+                assert "All Node Scan" not in plan, f"All-node scan in: {q}\n{plan}"
+    finally:
+        sdk.close()
+
+    try:
+        # Unlink existing access edge using legacy alias "uses"
+        r_uses = client.post(
+            "/v1/relations/unlink",
+            json={"from_id": src, "to_id": goal, "predicate": "uses"},
+        )
+        assert r_uses.status_code == 200, r_uses.text
+        assert r_uses.json()["unlinked"] is True
+        assert r_uses.json()["predicate"] == "access"
+    finally:
+        _teardown_client()
+
+    # Cross-label replay collision: Object(X)->ownedBy->Subject(Y), deleted, then Subject(X) added later
+    col_dir = tmp_path / "test_17152_col_events"
+    col_dir.mkdir()
+    col_log = col_dir / "events.jsonl"
+    col_events = [
+        {"type": "ObjectRegistered", "ts": "2026-12-26T00:00:01Z", "event_id": "e1", "id": "shared_x", "name": "Obj X", "objectKind": "core:goal"},
+        {"type": "SubjectAdded", "ts": "2026-12-26T00:00:02Z", "event_id": "e2", "id": "subj_y", "name": "Subj Y", "subjectKind": "naturalPerson"},
+        {"type": "DirectEdgeCreated", "ts": "2026-12-26T00:00:03Z", "event_id": "e3", "src": "shared_x", "tgt": "subj_y", "source_label": "Object", "target_label": "Subject", "edge_type": "ownedBy"},
+        {"type": "DirectEdgeDeleted", "ts": "2026-12-26T00:00:04Z", "event_id": "e4", "src": "shared_x", "tgt": "subj_y", "source_label": "Object", "target_label": "Subject", "edge_type": "ownedBy"},
+        {"type": "SubjectAdded", "ts": "2026-12-26T00:00:05Z", "event_id": "e5", "id": "shared_x", "name": "Subj X", "subjectKind": "naturalPerson"},
+    ]
+    col_log.write_text("\n".join(json.dumps(e) for e in col_events) + "\n", encoding="utf-8")
+    col_sdk = TortoiseSDK(db_path=str(tmp_path / "col.db"), namespace="test_17152_col", event_log_path=str(col_log))
+    try:
+        col_sdk._get_proj().rebuild_all(str(col_dir), confirm_destructive=True)
+        edge_cnt = col_sdk._get_proj().g.ro_query(
+            "MATCH ()-[r:ownedBy]->() RETURN count(r)"
+        ).result_set[0][0]
+        assert edge_cnt == 0
+    finally:
+        col_sdk.close()
+
+
 def test_direct_edge_deleted_record_projection_sql():
     rec = {
         "type": "DirectEdgeDeleted",
@@ -228,3 +324,10 @@ def test_direct_edge_deleted_record_projection_sql():
     assert "ownedBy" in stmts[0].params
     assert "Object" in stmts[0].params
     assert "Subject" in stmts[0].params
+
+    # Legacy alias "uses" canonicalizes to "access" in record DELETE too
+    rec_uses = {**rec, "edge_type": "uses"}
+    stmts_uses = rp.mutations_for(rec_uses, org_id="org_test", graph_id="g_test")
+    assert len(stmts_uses) == 1
+    assert "access" in stmts_uses[0].params
+    assert "uses" not in stmts_uses[0].params

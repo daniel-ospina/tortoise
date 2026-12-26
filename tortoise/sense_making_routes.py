@@ -2397,6 +2397,8 @@ async def post_relations_unlink(
     if not raw_pred:
         raise HTTPException(status_code=422, detail="predicate is required")
     pred = canonical_predicate(raw_pred) or raw_pred
+    if pred.strip().lower() == "uses":
+        pred = "access"
     from .projection.edges import STRUCTURAL_WRITE_PREDICATES
 
     if not req.operator_id and pred not in STRUCTURAL_WRITE_PREDICATES:
@@ -2404,6 +2406,19 @@ async def post_relations_unlink(
             status_code=422,
             detail=f"Predicate {pred!r} is not a structural edge; pass operator_id to unlink an operator-mediated link.",
         )
+
+    def _canon_unlink_pred(val: Any) -> str:
+        raw = str(val or "").strip()
+        if not raw:
+            return ""
+        c = canonical_predicate(raw) or raw
+        if c.strip().lower() == "uses":
+            return "access"
+        if c.strip().lower() in ("impl", "nand"):
+            return c.strip().upper()
+        return c
+
+    req_pred_norm = _canon_unlink_pred(pred).lower()
 
     def _do(sdk):
         g = sdk._get_proj().g
@@ -2428,14 +2443,49 @@ async def post_relations_unlink(
             pair_rows = g.ro_query(
                 "MATCH (a)-[:INPUT {idx:0}]->(op:Point {id:$oid})-[r]->(b) "
                 "WHERE r.idx >= 1 "
-                "AND ((coalesce(a.id, a.eventId, a.url) = $fid AND coalesce(b.id, b.eventId, b.url) = $tid) "
-                "  OR (coalesce(a.id, a.eventId, a.url) = $tid AND coalesce(b.id, b.eventId, b.url) = $fid)) "
-                "RETURN 1 LIMIT 1",
-                params={"oid": op_id, "fid": canon_from, "tid": canon_to},
+                "RETURN coalesce(a.id, a.eventId, a.url) AS aid, "
+                "coalesce(b.id, b.eventId, b.url) AS bid, "
+                "op.op_type AS op_type, "
+                "op.label AS op_label, "
+                "op.semantics AS op_sem, "
+                "coalesce(op.direction, r.direction, '->') AS op_dir, "
+                "r.label AS r_label, "
+                "type(r) AS r_type",
+                params={"oid": op_id},
             ).result_set
-            if not pair_rows:
+            matched_op = False
+            for aid, bid, op_type, op_label, op_sem, op_dir, r_label, r_type in pair_rows or ():
+                aid_s = str(aid or "")
+                bid_s = str(bid or "")
+                eff_dir = str(op_dir or "->").strip() or "->"
+                if eff_dir == "<-":
+                    dir_ok = aid_s == canon_to and bid_s == canon_from
+                elif eff_dir == "<->":
+                    dir_ok = (aid_s == canon_from and bid_s == canon_to) or (
+                        aid_s == canon_to and bid_s == canon_from
+                    )
+                else:
+                    dir_ok = aid_s == canon_from and bid_s == canon_to
+                if not dir_ok:
+                    continue
+                explicit_lbl = op_label if (isinstance(op_label, str) and op_label.strip()) else (
+                    r_label if (isinstance(r_label, str) and r_label.strip()) else None
+                )
+                if explicit_lbl is not None:
+                    pred_ok = _canon_unlink_pred(explicit_lbl).lower() == req_pred_norm
+                else:
+                    sem_candidates = [
+                        _canon_unlink_pred(v).lower()
+                        for v in (op_sem, op_type, r_type)
+                        if isinstance(v, str) and v.strip()
+                    ]
+                    pred_ok = req_pred_norm in sem_candidates
+                if pred_ok:
+                    matched_op = True
+                    break
+            if not matched_op:
                 raise SenseMakingNotFoundError(
-                    f"Operator {op_id!r} does not link {canon_from!r} and {canon_to!r}"
+                    f"Operator {op_id!r} ({pred}) does not link {canon_from!r} -> {canon_to!r}"
                 )
             deleted = 1 if bool(sdk._delete(op_id)) else 0
             return (
