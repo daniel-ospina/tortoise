@@ -2801,11 +2801,6 @@ class _EntityHandlers:
         # mirror RediSearch can index (#5444); it is never caller-supplied.
         "aliases", "_aliasText",
         "kindConceptId", "kind_concept_id",
-        # #3644: the temporal window fields are written in the MERGE itself
-        # (ON CREATE, so a re-mention cannot clobber a stored bound) rather
-        # than bolted on by the extra-props lane.
-        "validFrom", "validTo", "expiredAt",
-        "validFromPrecision", "validToPrecision",
     })
     _OBJECT_HANDLED: frozenset = frozenset({
         "id", "name", "object_kind", "objectKind", "createdAt", "title",
@@ -2820,8 +2815,6 @@ class _EntityHandlers:
         # #15708: own union clause, exactly as on :Subject above.
         "aliases", "_aliasText",
         "kindConceptId", "kind_concept_id",
-        "validFrom", "validTo", "expiredAt",
-        "validFromPrecision", "validToPrecision",
     })
     _DOCUMENT_HANDLED: frozenset = frozenset({
         "id", "title", "document_kind", "documentKind", "content",
@@ -6592,15 +6585,6 @@ class _EntityHandlers:
                 explicit_id=ev.get("kindConceptId") or ev.get("kind_concept_id"),
                 fallback_to_other=False,
             )
-            # #3644 review F1: gate the journal-derived temporal values at
-            # intake (the same store-exactness bar the Point sibling and the
-            # old extra-props lane applied) — a value the store cannot hold
-            # must degrade to absent, never abort a rebuild after the wipe.
-            _vf = ev.get("validFrom")
-            _vt = ev.get("validTo")
-            _ea = ev.get("expiredAt")
-            _vfp = ev.get("validFromPrecision")
-            _vtp = ev.get("validToPrecision")
             _subj_res = self.g.query(
                 f"MERGE (s:Subject {{{merge_key}:$key}}) "
                 "ON CREATE SET s.id=$id, s.name=$name, "
@@ -6645,9 +6629,6 @@ class _EntityHandlers:
                 # existing survivor on a later mention or alias re-registration.
                 # Only an explicit RENAME moves them, through `EntityMutated`.
                 "            s.canonical_name=$cn, "
-                "            s.validFrom=$vf, s.validTo=$vt, s.expiredAt=$ea, "
-                "            s.validFromPrecision=CASE WHEN $vf IS NOT NULL THEN $vfp ELSE NULL END, "
-                "            s.validToPrecision=CASE WHEN $vt IS NOT NULL THEN $vtp ELSE NULL END, "
                 "            " + _set_emb + " "
                 "ON MATCH SET s.id=coalesce($id, s.id), "
                 "            s.name=coalesce(s.name, $name), "
@@ -6661,24 +6642,6 @@ class _EntityHandlers:
                 "            s._stub=NULL, "
                 "            s.subjectKind=coalesce($sk, s.subjectKind), "
                 "            s.kindConceptId=coalesce($kcid, s.kindConceptId), "
-                # #3644 review F1: fill-only ON MATCH, like createdAt — a
-                # legacy/adopted node with no stored bound takes the caller's,
-                # and an existing bound is never clobbered.
-                "            s.validFrom=coalesce(s.validFrom, $vf), "
-                "            s.validTo=coalesce(s.validTo, $vt), "
-                "            s.expiredAt=coalesce(s.expiredAt, $ea), "
-                # #3644 review: precision is filled ONLY when the bound it
-                # annotates came from this event (stored bound absent or equal
-                # to $vf/$vt); an incoming precision never attaches to a
-                # preserved (or absent) bound.
-                "            s.validFromPrecision=coalesce(s.validFromPrecision, "
-                "                CASE WHEN $vf IS NOT NULL AND "
-                "                    (s.validFrom IS NULL OR s.validFrom = $vf) "
-                "                THEN $vfp ELSE NULL END), "
-                "            s.validToPrecision=coalesce(s.validToPrecision, "
-                "                CASE WHEN $vt IS NOT NULL AND "
-                "                    (s.validTo IS NULL OR s.validTo = $vt) "
-                "                THEN $vtp ELSE NULL END), "
                 # #2295: ON MATCH createdAt ADOPTS only when absent
                 # (coalesce(s.createdAt, $ca) — existing value wins): mirrors the
                 # #2194 Object clause (_upsert_object) for the Subject stub-
@@ -6699,13 +6662,6 @@ class _EntityHandlers:
                         "ca": ev.get("createdAt"), "now": _now_iso(),
                         "cn": ev.get("canonical_name"),  # #12047 F-A: ON CREATE / fill-only ON MATCH
                         "st": ev.get("status"),  # #1423: status ON CREATE only
-                        "vf": _vf if _storable_bound(_vf) else None,
-                        "vt": _vt if _storable_bound(_vt) else None,
-                        "ea": _ea if _storable_bound(_ea) else None,
-                        "vfp": (_vfp if _vfp is not None
-                                and _store_holds_prop_value(_vfp) else None),
-                        "vtp": (_vtp if _vtp is not None
-                                and _store_holds_prop_value(_vtp) else None),
                         "embedding": embedding},
             )
             if _deferred_text is not None:
@@ -6941,12 +6897,6 @@ class _EntityHandlers:
                 explicit_id=ev.get("kindConceptId") or ev.get("kind_concept_id"),
                 fallback_to_other=False,
             )
-            # #3644 review F1: same intake gate as _upsert_subject.
-            _vf = ev.get("validFrom")
-            _vt = ev.get("validTo")
-            _ea = ev.get("expiredAt")
-            _vfp = ev.get("validFromPrecision")
-            _vtp = ev.get("validToPrecision")
             _obj_res = self.g.query(
                 f"MERGE (o:Object {{{merge_key}:$key}}) "
                 "ON CREATE SET o.id=$id, o.name=$name, o.objectKind=coalesce($ok, 'other'), o.kindConceptId=$kcid, o.createdAt=coalesce($ca, $now), o.title=coalesce($title, ''), "
@@ -6959,9 +6909,6 @@ class _EntityHandlers:
                 # $name)` / `coalesce(o.canonical_name, $cn)`), so a re-mention or
                 # alias registration cannot overwrite a survivor's name or fold.
                 "            o.canonical_name=$cn, "
-                "            o.validFrom=$vf, o.validTo=$vt, o.expiredAt=$ea, "
-                "            o.validFromPrecision=CASE WHEN $vf IS NOT NULL THEN $vfp ELSE NULL END, "
-                "            o.validToPrecision=CASE WHEN $vt IS NOT NULL THEN $vtp ELSE NULL END, "
                 "            " + _set_emb + " "
                 "ON MATCH SET o.id=coalesce($id, o.id), "
                 "            o.name=coalesce(o.name, $name), "
@@ -6971,19 +6918,6 @@ class _EntityHandlers:
                 "            o._stub=NULL, "
                 "            o.objectKind=coalesce($ok, o.objectKind), "
                 "            o.kindConceptId=coalesce($kcid, o.kindConceptId), "
-                # #3644 review F1: fill-only ON MATCH (see _upsert_subject).
-                "            o.validFrom=coalesce(o.validFrom, $vf), "
-                "            o.validTo=coalesce(o.validTo, $vt), "
-                "            o.expiredAt=coalesce(o.expiredAt, $ea), "
-                # #3644 review: bound-conditioned precision fill (see _upsert_subject).
-                "            o.validFromPrecision=coalesce(o.validFromPrecision, "
-                "                CASE WHEN $vf IS NOT NULL AND "
-                "                    (o.validFrom IS NULL OR o.validFrom = $vf) "
-                "                THEN $vfp ELSE NULL END), "
-                "            o.validToPrecision=coalesce(o.validToPrecision, "
-                "                CASE WHEN $vt IS NOT NULL AND "
-                "                    (o.validTo IS NULL OR o.validTo = $vt) "
-                "                THEN $vtp ELSE NULL END), "
                 "            o.createdAt=coalesce(o.createdAt, $ca), "
                 "            o.title=coalesce($title, o.title), "
                 "            " + _set_emb + " RETURN o.kindConceptId",
@@ -7007,13 +6941,6 @@ class _EntityHandlers:
                         # EventAPI mention now gets stamped (previously stayed
                         # absent) — benign, more consistent.
                         "ca": ev.get("createdAt"), "now": _now_iso(),
-                        "vf": _vf if _storable_bound(_vf) else None,
-                        "vt": _vt if _storable_bound(_vt) else None,
-                        "ea": _ea if _storable_bound(_ea) else None,
-                        "vfp": (_vfp if _vfp is not None
-                                and _store_holds_prop_value(_vfp) else None),
-                        "vtp": (_vtp if _vtp is not None
-                                and _store_holds_prop_value(_vtp) else None),
                         "title": title,
                         "embedding": embedding},
             )

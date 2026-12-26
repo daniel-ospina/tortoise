@@ -851,9 +851,9 @@ def test_capture_supersession_lane_skips_an_inverted_family_window(src):
 
 
 @pytest.mark.parametrize("label", ["Object", "Subject"])
-def test_temporal_bounds_fill_an_absent_bound_without_clobbering(src, label):
-    """#3644 review F1: an ON MATCH re-registration (legacy/adopted node) fills
-    an ABSENT bound from the caller and never overwrites a stored one."""
+def test_temporal_bounds_round_trip_including_the_end_unknown_marker(src, label):
+    """Object/Subject temporal props ride the existing extra-props lane, so a
+    re-registration lands caller bounds and the END_UNKNOWN marker survives."""
     _events, sdk = src
     proj = sdk._get_proj()
     name = f"Adopt{label}"
@@ -871,33 +871,36 @@ def test_temporal_bounds_fill_an_absent_bound_without_clobbering(src, label):
     assert p.get("validFrom") == "2026-01-01T00:00:00Z"
     assert p.get("validFromPrecision") == "year"
     assert p.get("validTo") == "TBD"
-    assert "validToPrecision" not in p
     assert p.get("expiredAt") == "2026-02-02T00:00:00Z"
+    # A later registration writes its own coherent bounds (the generic
+    # extra-props lane updates on MATCH), never a half-updated pair.
     fold({**ev, "validFrom": "2026-09-09T00:00:00Z",
           "validFromPrecision": "day",
           "validTo": "2026-03-01T00:00:00Z",
           "validToPrecision": "day",
           "expiredAt": "2026-10-10T00:00:00Z"})
     p2 = _node_props(sdk, label, node)
-    assert p2.get("validFrom") == "2026-01-01T00:00:00Z"
-    assert p2.get("validFromPrecision") == "year", (
-        "an incoming precision must not attach to a preserved bound")
-    assert p2.get("validTo") == "TBD"
-    assert "validToPrecision" not in p2, (
-        "a concrete precision must not be paired with a preserved TBD end")
-    assert p2.get("expiredAt") == "2026-02-02T00:00:00Z"
-    # A precision with no bound from this event is not a bound annotation.
-    node2 = _create_obj_or_subj(sdk, label, f"PrecOnly{label}")
-    fold({"id": node2, "name": f"PrecOnly{label}", **kind,
-          "validFromPrecision": "day", "validToPrecision": "day"})
+    assert p2.get("validFrom") == "2026-09-09T00:00:00Z"
+    assert p2.get("validFromPrecision") == "day"
+    assert p2.get("validTo") == "2026-03-01T00:00:00Z"
+    assert p2.get("validToPrecision") == "day"
+    assert p2.get("expiredAt") == "2026-10-10T00:00:00Z"
+    # The canonical END_UNKNOWN spelling — no validTo + precision 'unknown' —
+    # must round-trip rather than read as END_OPEN.
+    node2 = _create_obj_or_subj(sdk, label, f"UnknownEnd{label}")
+    fold({"id": node2, "name": f"UnknownEnd{label}", **kind,
+          "validToPrecision": "unknown"})
     p3 = _node_props(sdk, label, node2)
-    assert "validFromPrecision" not in p3 and "validToPrecision" not in p3
+    assert "validTo" not in p3
+    assert p3.get("validToPrecision") == "unknown"
+    from tortoise.validity import end_state
+    assert end_state(p3.get("validTo"), p3.get("validToPrecision")) == "unknown"
 
 
 @pytest.mark.parametrize("label", ["Object", "Subject"])
 def test_restoring_a_superseded_family_node_clears_the_window_end(src, label):
-    """#3644 review F2: restore_superseded_node clears the validTo the
-    supersession stamped, so a restored live node is not reported ended."""
+    """restore_superseded_node clears the validTo the supersession stamped, so
+    a restored live node is not reported ended."""
     _events, sdk = src
     old = _create_obj_or_subj(
         sdk, label, f"RestOld{label}", validFrom="2026-01-01T00:00:00Z")
@@ -916,8 +919,8 @@ def test_restoring_a_superseded_family_node_clears_the_window_end(src, label):
 
 
 def test_a_corrupt_temporal_value_in_the_journal_degrades_instead_of_aborting_rebuild(src):
-    """#3644 review F1: a journal value the store cannot hold degrades to absent
-    on replay rather than aborting rebuild_all after the wipe."""
+    """A journal value the store cannot hold degrades to absent on replay
+    rather than aborting rebuild_all after the wipe."""
     events, sdk = src
     node = _create_obj_or_subj(sdk, "Object", "CorruptWin")
     with (events / "events.jsonl").open("a", encoding="utf-8") as fh:
