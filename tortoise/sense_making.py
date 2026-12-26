@@ -12669,6 +12669,119 @@ def people_goals_projection(
             })
         return out_children
 
+    def _collect_uncapped_owned_goals(
+        target_person_ids: Sequence[str],
+        subject_pins: Mapping[str, tuple] | None,
+        *,
+        seeded_goals: Sequence[Mapping[str, Any]] = (),
+    ) -> tuple[dict[str, set[str]], dict[str, tuple[str, list[Any], dict[str, Any], int | None]]]:
+        """Discover all eligible goals owned by target_person_ids (uncapped)."""
+        target_id_set = set(target_person_ids)
+        owned_by_person: dict[str, set[str]] = {pid: set() for pid in target_person_ids}
+        goal_meta: dict[str, tuple[str, list[Any], dict[str, Any], int | None]] = {}
+        for gi in seeded_goals:
+            gid = str(gi.get("id") or "")
+            if not gid:
+                continue
+            glayer = str(gi.get("layer") or "Object")
+            for ow in gi.get("owners") or ():
+                oid = str(ow.get("id") or "")
+                if oid in target_id_set:
+                    owned_by_person.setdefault(oid, set()).add(gid)
+                    goal_meta.setdefault(gid, (glayer, [glayer], {}, None))
+        if not target_person_ids:
+            return owned_by_person, goal_meta
+        own_pins = _resolve_entity_pins_for_groups(
+            g,
+            list(target_person_ids),
+            layer_groups={"Subject": list(target_person_ids)},
+            pinned_nodes=subject_pins,
+        )
+        if not own_pins:
+            return owned_by_person, goal_meta
+        own_params: dict[str, Any] = {"own_preds": sorted(_STEWARDSHIP_PREDS)}
+        goal_map_expr = _entity_scalar_map(
+            "gm", extra_fields=_skos_value_fields(caches=caches, registry=registry)
+        )
+        g_where = (
+            "(gm:Object OR gm:Point) AND coalesce(gm.is_operator, false) = false AND gm.op_type IS NULL "
+            "AND NOT gm:Concept AND NOT gm:ConceptScheme AND NOT gm:Tag AND NOT gm:GraphEvent "
+        )
+
+        def _own_arms(body: str, prefix: str) -> str:
+            return " UNION ".join(
+                _pinned_unwind_arms("s", own_pins, "sid", [body], params=own_params, prefix=prefix)
+            )
+
+        def _rec_owned_goal(
+            sid: str,
+            gid: str,
+            glbls: Sequence[Any],
+            gprops: Mapping[str, Any],
+            g_gid: Any,
+            op_id: str | None,
+            *,
+            is_op: bool,
+            direction: str | None,
+        ) -> None:
+            if not sid or sid not in target_id_set or not gid or is_neutral_direction(direction):
+                return
+            gdict = dict(gprops or {})
+            if is_operator_node(gdict) or _is_work_retracted(gdict) or not _is_goal_kind_node(gdict, goal_kinds_lower):
+                return
+            if not eff_drafts and status_as_reported(gdict.get("status")) == "draft":
+                return
+            if not eff_completed and _is_work_done(gdict):
+                return
+            gid_eff = _entity_id_of(gdict) or gid
+            if not _admit_edge(visibility, gid_eff, sid, operator_id=op_id, require_operator_id=is_op):
+                return
+            gl_list = list(glbls or ["Object"])
+            g_int = int(g_gid) if g_gid is not None else None
+            owned_by_person.setdefault(sid, set()).add(gid_eff)
+            existing = goal_meta.get(gid_eff)
+            if existing is None or (existing[3] is None and g_int is not None):
+                goal_meta[gid_eff] = (_primary_layer(gl_list) or "Object", gl_list, gdict, g_int)
+
+        own_dir_rows = g.ro_query(
+            _own_arms(
+                f"MATCH (gm)-[r]->(s) WHERE {g_where} AND type(r) <> 'INPUT' "
+                "AND coalesce(r.label, type(r)) IN $own_preds "
+                f"RETURN sid, coalesce(gm.id, gm.eventId, gm.url), labels(gm), {goal_map_expr}, id(gm), r.direction",
+                "ogd",
+            ),
+            params=own_params,
+        ).result_set
+        for _sid, _gid, _glbls, _gprops, _ggid, _dir in own_dir_rows or ():
+            _rec_owned_goal(str(_sid), str(_gid or ""), _glbls, _gprops, _ggid, None, is_op=False, direction=_dir)
+
+        own_op_rows = g.ro_query(
+            _own_arms(
+                "MATCH (gm)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(s) "
+                f"WHERE {g_where} AND r.idx >= 1 AND {_live_stewardship_op_pred()} "
+                "AND NOT op:GraphEvent AND NOT op:Concept AND NOT op:ConceptScheme AND NOT op:Tag "
+                f"RETURN sid, coalesce(gm.id, gm.eventId, gm.url), labels(gm), {goal_map_expr}, id(gm), "
+                "coalesce(op.label, r.label, op.op_type, type(r)), coalesce(op.direction, r.direction), "
+                "{id: op.id, eventId: op.eventId, url: op.url}, op.label, op.semantics",
+                "ogo",
+            ),
+            params=own_params,
+        ).result_set
+        for _sid, _gid, _glbls, _gprops, _ggid, _pred, _dir, _opk, _opl, _ops in own_op_rows or ():
+            if _stewardship_operator_pred(_opl, _ops, str(_pred or "")) is None:
+                continue
+            _rec_owned_goal(
+                str(_sid),
+                str(_gid or ""),
+                _glbls,
+                _gprops,
+                _ggid,
+                _entity_id_of(dict(_opk or {})),
+                is_op=True,
+                direction=_dir,
+            )
+        return owned_by_person, goal_meta
+
     # ── Focus mode (single Person / Team / Role Mind Map) ──────────────────
     # Handle Focus mode BEFORE fetching the global overview list so >200
     # unrelated alphabetically earlier goals can never push a person's goals out.
@@ -12759,6 +12872,46 @@ def people_goals_projection(
             )
             open_preview_by_goal[gid] = open_sorted[:w_cap]
             goal_work_totals[gid] = (len(open_recs), len(closed_recs))
+
+        # Mirror Overview's uncapped owned-goal work exclusion when a single
+        # person owns more than the 200-goal Focus display limit.
+        if not owner_filter_conflict:
+            uncapped_by_person, uncapped_meta = _collect_uncapped_owned_goals(
+                [canonical_pid],
+                {canonical_pid: p_pin} if p_pin is not None else None,
+                seeded_goals=owned_goals_raw,
+            )
+            displayed_gid_set = set(owned_gids)
+            extra_gids = [
+                gid for gid in uncapped_by_person.get(canonical_pid, ())
+                if gid not in displayed_gid_set
+            ]
+            if extra_gids:
+                extra_groups = _group_ids_by_layer(
+                    [(gid, uncapped_meta[gid][1]) for gid in extra_gids if gid in uncapped_meta]
+                )
+                extra_pins: dict[str, tuple] = {}
+                for gid in extra_gids:
+                    meta = uncapped_meta.get(gid)
+                    if meta and meta[3] is not None:
+                        gp = _pin_for_node(meta[1], meta[2], meta[3])
+                        if gp is not None:
+                            extra_pins[gid] = gp
+                extra_work = _collect_goal_work_items_raw(
+                    g,
+                    extra_gids,
+                    goal_kinds_lower=goal_kinds_lower,
+                    caches=caches,
+                    registry=registry,
+                    include_drafts=eff_drafts,
+                    visibility=visibility,
+                    layer_groups=extra_groups,
+                    pinned_nodes=extra_pins or None,
+                )
+                for gid in extra_gids:
+                    e_open, e_closed = extra_work.get(gid, ([], []))
+                    for rec in (*e_open, *e_closed):
+                        goal_linked_work_ids.add(str(rec.get("child_id") or ""))
 
         owned_work_raw = _batch_owner_work_children(
             g,
@@ -13057,105 +13210,11 @@ def people_goals_projection(
 
     # Mirror Focus mode's goal-linked work exclusion using uncapped ownership
     # relationships for displayed people (independent of the 200-goal cap).
-    owned_goals_by_person: dict[str, set[str]] = {pid: set() for pid in people_ids}
-    owned_goal_meta: dict[str, tuple[str, list[Any], dict[str, Any], int | None]] = {}
-    for gi in all_goals:
-        gid = str(gi.get("id") or "")
-        if not gid:
-            continue
-        glayer = str(gi.get("layer") or "Object")
-        for ow in gi.get("owners") or ():
-            oid = str(ow.get("id") or "")
-            if oid in people_id_set:
-                owned_goals_by_person.setdefault(oid, set()).add(gid)
-                owned_goal_meta.setdefault(gid, (glayer, [glayer], {}, None))
-
-    if people_ids:
-        _own_pins = _resolve_entity_pins_for_groups(
-            g, people_ids, layer_groups={"Subject": people_ids}, pinned_nodes=slice_subject_pins or None
-        )
-        if _own_pins:
-            _own_params: dict[str, Any] = {"own_preds": sorted(_STEWARDSHIP_PREDS)}
-            _goal_map_expr = _entity_scalar_map(
-                "gm", extra_fields=_skos_value_fields(caches=caches, registry=registry)
-            )
-            _g_where = (
-                "(gm:Object OR gm:Point) AND coalesce(gm.is_operator, false) = false AND gm.op_type IS NULL "
-                "AND NOT gm:Concept AND NOT gm:ConceptScheme AND NOT gm:Tag AND NOT gm:GraphEvent "
-            )
-
-            def _own_arms(body: str, prefix: str) -> str:
-                return " UNION ".join(
-                    _pinned_unwind_arms("s", _own_pins, "sid", [body], params=_own_params, prefix=prefix)
-                )
-
-            def _rec_owned_goal(
-                sid: str,
-                gid: str,
-                glbls: Sequence[Any],
-                gprops: Mapping[str, Any],
-                g_gid: Any,
-                op_id: str | None,
-                *,
-                is_op: bool,
-                direction: str | None,
-            ) -> None:
-                if not sid or sid not in people_id_set or not gid or is_neutral_direction(direction):
-                    return
-                gdict = dict(gprops or {})
-                if is_operator_node(gdict) or _is_work_retracted(gdict) or not _is_goal_kind_node(gdict, goal_kinds_lower):
-                    return
-                if not eff_drafts and status_as_reported(gdict.get("status")) == "draft":
-                    return
-                if not eff_completed and _is_work_done(gdict):
-                    return
-                gid_eff = _entity_id_of(gdict) or gid
-                if not _admit_edge(visibility, gid_eff, sid, operator_id=op_id, require_operator_id=is_op):
-                    return
-                gl_list = list(glbls or ["Object"])
-                g_int = int(g_gid) if g_gid is not None else None
-                owned_goals_by_person.setdefault(sid, set()).add(gid_eff)
-                existing = owned_goal_meta.get(gid_eff)
-                if existing is None or (existing[3] is None and g_int is not None):
-                    owned_goal_meta[gid_eff] = (_primary_layer(gl_list) or "Object", gl_list, gdict, g_int)
-
-            _own_dir_rows = g.ro_query(
-                _own_arms(
-                    f"MATCH (gm)-[r]->(s) WHERE {_g_where} AND type(r) <> 'INPUT' "
-                    "AND coalesce(r.label, type(r)) IN $own_preds "
-                    f"RETURN sid, coalesce(gm.id, gm.eventId, gm.url), labels(gm), {_goal_map_expr}, id(gm), r.direction",
-                    "ogd",
-                ),
-                params=_own_params,
-            ).result_set
-            for _sid, _gid, _glbls, _gprops, _ggid, _dir in _own_dir_rows or ():
-                _rec_owned_goal(str(_sid), str(_gid or ""), _glbls, _gprops, _ggid, None, is_op=False, direction=_dir)
-
-            _own_op_rows = g.ro_query(
-                _own_arms(
-                    "MATCH (gm)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(s) "
-                    f"WHERE {_g_where} AND r.idx >= 1 AND {_live_stewardship_op_pred()} "
-                    "AND NOT op:GraphEvent AND NOT op:Concept AND NOT op:ConceptScheme AND NOT op:Tag "
-                    f"RETURN sid, coalesce(gm.id, gm.eventId, gm.url), labels(gm), {_goal_map_expr}, id(gm), "
-                    "coalesce(op.label, r.label, op.op_type, type(r)), coalesce(op.direction, r.direction), "
-                    "{id: op.id, eventId: op.eventId, url: op.url}, op.label, op.semantics",
-                    "ogo",
-                ),
-                params=_own_params,
-            ).result_set
-            for _sid, _gid, _glbls, _gprops, _ggid, _pred, _dir, _opk, _opl, _ops in _own_op_rows or ():
-                if _stewardship_operator_pred(_opl, _ops, str(_pred or "")) is None:
-                    continue
-                _rec_owned_goal(
-                    str(_sid),
-                    str(_gid or ""),
-                    _glbls,
-                    _gprops,
-                    _ggid,
-                    _entity_id_of(dict(_opk or {})),
-                    is_op=True,
-                    direction=_dir,
-                )
+    owned_goals_by_person, owned_goal_meta = _collect_uncapped_owned_goals(
+        people_ids,
+        slice_subject_pins or None,
+        seeded_goals=all_goals,
+    )
 
     all_owned_gids = list(owned_goal_meta.keys())
     all_owned_goal_groups = _group_ids_by_layer(

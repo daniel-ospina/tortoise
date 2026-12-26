@@ -436,6 +436,24 @@ def test_focus_mode_survives_200_earlier_goals_and_overview_handles_id_collision
             sdk, person_id=zoe, include_drafts=True, visibility=_DenySetPolicy({op_sub_id})
         )
         assert focus_vis["owned_goals"][0]["sub_goals"] == []
+
+        # R4 P2: Assigning all 205 earlier goals to Zoe means she owns 206 goals
+        # (Zebra falls beyond the 200-goal Focus cap); BOTH Overview and Focus must
+        # still exclude goal_task and report direct_work == 1 ([task]).
+        _write_cypher(
+            sdk,
+            "MATCH (g:Object), (s:Subject {id:$zoe}) "
+            "WHERE g.id STARTS WITH 'aaa_goal_' "
+            "MERGE (g)-[:ownedBy]->(s)",
+            params={"zoe": zoe},
+        )
+        ov_206 = people_goals_projection(sdk, include_drafts=True)
+        p_map_206 = {p["id"]: p for p in ov_206["people"]}
+        assert p_map_206[zoe]["direct_work_count"] == 1
+        focus_206 = people_goals_projection(sdk, person_id=zoe, include_drafts=True)
+        assert len(focus_206["owned_goals"]) == 200
+        assert focus_206["direct_work_items"]["total"] == 1
+        assert [w["id"] for w in focus_206["direct_work_items"]["items"]] == [task]
     finally:
         sdk.close()
         _teardown_client()
