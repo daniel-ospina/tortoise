@@ -1,0 +1,51 @@
+# config/local-graph-reaper.yml — the protected keep-set, residue nomination
+# families and local containers for `tools/reap_local_test_graphs.py`
+# (tortoise#4103 / daniel-ospina/agent-infra#4543).
+#
+# Two independent lists, and the order they are read in matters:
+#
+#   `protected` — NEVER reaped, checked FIRST (beats every other rule).
+#   `nominate`  — names a residue FAMILY. Nomination alone deletes nothing:
+#                 content must confirm the graph holds 0 nodes, the graph must
+#                 be older than `min_age_hours` in the observation ledger, and
+#                 --apply must be passed.
+#
+# The tool unions `protected` with its own mandatory floor (the same seven
+# entries below), so editing this file can add protection but never silently
+# drop the known keep-set.
+
+# The keep-set named by the issue (exact names and fnmatch globs).
+protected:
+  - tortoise
+  - tortoise_hnsw
+  - tortoise_test_matrix
+  - registry_tortoise
+  - registry_control_plane
+  - endometriosis_melasma
+  - "team_default__default__mini_*"
+
+# Observed residue families (tortoise#4103). `org_*` is deliberately ABSENT:
+# the issue lists it as untriaged — the reaper classifies those as
+# `kept-not-nominated`, never assumes them.
+nominate:
+  - "test_*"
+  - "registry_test_*_control_plane"
+  - "_drill_*_restore_*"
+  - "legacy_live*"
+  - "team_*__*__*"
+  - "test_lme_*"
+  - "scan3689_*"
+  - "*_probe*"
+
+# The three local FalkorDB containers the issue measured.
+# `password_env` names an env var holding the container's AUTH password; the
+# client also tries FALKORDB_PASSWORD and finally no password (a passwordless
+# container, e.g. one `tools/test_lane.py` started).
+containers:
+  - name: falkordb-16379
+  - name: falkordb
+    password_env: TORTOISE_TEST_DOCKER_PASSWORD
+  - name: falkordb-eval
+
+# Never reap a graph observed for less than this many hours.
+min_age_hours: 24
