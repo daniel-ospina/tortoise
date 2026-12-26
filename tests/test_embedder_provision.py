@@ -1013,4 +1013,4 @@ def test_every_watchdog_margin_sits_between_the_backoff_budget_and_the_step_cap(
                 f"{where}: watchdog {armed}s is outside ({budget}s, {cap}s)"
             )
             checked += 1
-    assert checked == 7, f"expected 7 embedder gate steps, found {checked}"
+    assert checked == 8, f"expected 8 embedder gate steps, found {checked}"

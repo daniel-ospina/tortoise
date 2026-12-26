@@ -16,12 +16,16 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 import threading
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import httpx
 import pytest
+import requests
 
 import tortoise.hosted_api as ha
 
@@ -52,6 +56,15 @@ if httpx2 is not None:
     assert httpx2.AsyncHTTPTransport.handle_async_request.__qualname__ == (
         "_hermetic_handle_httpx2_async_request"
     ), "the #4387 async guard does not cover the httpx2 fork"
+
+# The other two HTTP stacks the product uses: requests (urllib3) and
+# urllib.request — guarded at their narrowest replaceable seams.
+assert requests.adapters.HTTPAdapter.send.__qualname__ == (
+    "_hermetic_requests_send"
+), "the #4387 guard does not cover requests (urllib3) egress"
+assert urllib.request.OpenerDirector.open.__qualname__ == (
+    "_hermetic_opener_open"
+), "the #4387 guard does not cover urllib.request egress"
 
 _BLOCKED_HOST = "https://hermetic-guard.invalid"
 
@@ -256,3 +269,56 @@ def test_guard_install_is_reference_counted_across_nested_sessions(
         "_hermetic_handle_request")
     assert httpx.AsyncHTTPTransport.handle_async_request.__qualname__ == (
         "_hermetic_handle_async_request")
+
+
+def test_requests_non_loopback_is_blocked_and_recorded(hermetic_egress):
+    """requests egress is hermetic by design, not by accident of DNS."""
+    host = "requests-guard.invalid"
+    with pytest.raises(requests.exceptions.ConnectionError) as ei:
+        requests.get(f"https://{host}/probe", timeout=2)
+    assert "#4387" in str(ei.value), str(ei.value)
+    blocked = [c.host for c in hermetic_egress.blocked if c.host == host]
+    assert blocked == [host], hermetic_egress.calls
+
+
+def test_urllib_request_non_loopback_is_blocked_and_recorded(hermetic_egress):
+    """urllib.request egress is hermetic by design, not by accident of DNS."""
+    host = "urllib-guard.invalid"
+    with pytest.raises(urllib.error.URLError) as ei:
+        urllib.request.urlopen(f"https://{host}/probe", timeout=2)
+    assert "#4387" in str(ei.value), str(ei.value)
+    blocked = [c.host for c in hermetic_egress.blocked if c.host == host]
+    assert blocked == [host], hermetic_egress.calls
+
+
+def test_requests_and_urllib_loopback_are_not_blocked():
+    """The new seams delegate loopback exactly like the httpx seam does."""
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b"ok"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{server.server_port}/probe"
+        assert requests.get(url, timeout=5).text == "ok"
+        with urllib.request.urlopen(url, timeout=5) as resp:
+            assert resp.read() == b"ok"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_the_suite_declares_an_offline_embedder_posture():
+    """#4387: the offline pair is on by default, so a blocked HF load fails
+    fast instead of retrying through the guard into a 504 wait-budget breach."""
+    assert os.environ.get("HF_HUB_OFFLINE") == "1"
+    assert os.environ.get("TRANSFORMERS_OFFLINE") == "1"
