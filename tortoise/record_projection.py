@@ -1117,6 +1117,7 @@ JOURNAL_EVENT_TYPES: frozenset[str] = frozenset({
     "SessionDeleted",
     "EntityLinked",
     "DirectEdgeCreated",
+    "DirectEdgeDeleted",
     "DirectEdgeRepoint",
     "BatchIdStamped",
     "DedupeRecorded",
@@ -2369,6 +2370,11 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
         RelationUpsert(),
         note="A10/#1048 — §4.4's canonical flat descriptor, shared with "
              "DirectEdgeRepoint",
+    ),
+    "DirectEdgeDeleted": Mutation(
+        RelationDelete(),
+        note="#17152 — durable structural edge removal; deletes the concrete "
+             "public.relation row matching (org, graph, rel_type, src, tgt)",
     ),
     "DirectEdgeRepoint": Mutation(
         RelationUpsert(),
@@ -10840,6 +10846,8 @@ def _declared_mutations(
         return _relation_upsert_statement(org_id, graph_id, effect, record,
                                           columns, refused)
     if isinstance(effect, RelationDelete):
+        if record_type == "DirectEdgeDeleted":
+            return [_entity_unlink_statement(org_id, graph_id, record)]
         return [_relation_delete_statement(org_id, graph_id, effect, record)]
     if isinstance(effect, NodeSnapshot):
         node = effect.node

@@ -67,9 +67,11 @@ from .sense_making import (
     entity_neighborhood_projection,
     focus_bar_options,
     goal_cascade_projection,
+    goal_work_items_projection,
     list_sense_making_decisions,
     list_sense_making_goals,
     model_kind_instances,
+    people_goals_projection,
     resolve_item_capabilities,
     search_entities,
     work_cascade_projection,
@@ -1098,6 +1100,14 @@ class RelationLinkRequest(BaseModel):
     graph_id: str | None = None
 
 
+class RelationUnlinkRequest(BaseModel):
+    from_id: str
+    to_id: str
+    predicate: str
+    operator_id: str | None = None
+    graph_id: str | None = None
+
+
 class CreateGoalRequest(BaseModel):
     title: str = Field(..., min_length=1, max_length=200)
     kind: str = Field(default="core:goal")
@@ -1280,6 +1290,78 @@ async def get_sense_making_goal_cascade(
     res["workspace_url"] = build_workspace_url(
         "goals", entity_id, graph_id=scoped_org.get("graph_id"), hosted=True
     )
+    return res
+
+
+@router.get("/sense-making/goals/{goal_id}/work")
+async def get_sense_making_goal_work(
+    goal_id: str,
+    open_limit: int = Query(default=5, ge=1, le=100),
+    open_offset: int = Query(default=0, ge=0),
+    closed_limit: int = Query(default=5, ge=1, le=100),
+    closed_offset: int = Query(default=0, ge=0),
+    include_drafts: bool = Query(default=False),
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    scoped_org, capabilities, visibility = await _authorize_workspace_access(
+        org, "read", "sense_making.goal_work", graph_id=graph_id
+    )
+    res = await _run_read(
+        scoped_org,
+        lambda sdk: goal_work_items_projection(
+            sdk,
+            goal_id,
+            open_limit=open_limit,
+            open_offset=open_offset,
+            closed_limit=closed_limit,
+            closed_offset=closed_offset,
+            include_drafts=include_drafts,
+            visibility=visibility,
+        ),
+        op="sense_making.goal_work",
+    )
+    res["capabilities"] = capabilities
+    return res
+
+
+@router.get("/sense-making/people")
+async def get_sense_making_people(
+    person_id: str | None = Query(default=None),
+    product: str | None = Query(default=None),
+    segment: str | None = Query(default=None),
+    owner: str | None = Query(default=None),
+    lifecycle: str | None = Query(default=None),
+    include_drafts: bool = Query(default=False),
+    include_completed: bool = Query(default=False),
+    limit: int = Query(default=100, ge=1, le=200),
+    work_limit: int = Query(default=5, ge=1, le=100),
+    work_offset: int = Query(default=0, ge=0),
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    scoped_org, capabilities, visibility = await _authorize_workspace_access(
+        org, "read", "sense_making.people", graph_id=graph_id
+    )
+    res = await _run_read(
+        scoped_org,
+        lambda sdk: people_goals_projection(
+            sdk,
+            person_id=person_id,
+            product=product,
+            segment=segment,
+            owner=owner,
+            lifecycle=lifecycle,
+            include_drafts=include_drafts,
+            include_completed=include_completed,
+            limit=limit,
+            work_limit=work_limit,
+            work_offset=work_offset,
+            visibility=visibility,
+        ),
+        op="sense_making.people",
+    )
+    res["capabilities"] = capabilities
     return res
 
 
@@ -2299,6 +2381,96 @@ def _rollback_target_judgements(
             sdk.delete_knowledge(str(jid))
         except Exception as exc:
             logger.warning("failed to roll back judgement point %s: %s", jid, exc)
+
+
+@router.post("/relations/unlink")
+async def post_relations_unlink(
+    req: RelationUnlinkRequest,
+    request: Request,
+    graph_id: str | None = Query(default=None),
+    org: dict = Depends(_session_org_dep),  # noqa: B008
+):
+    scoped_org, _, visibility = await _authorize_workspace_access(
+        org, "write", "relations.unlink", graph_id=req.graph_id or graph_id
+    )
+    raw_pred = (req.predicate or "").strip()
+    if not raw_pred:
+        raise HTTPException(status_code=422, detail="predicate is required")
+    pred = canonical_predicate(raw_pred) or raw_pred
+    from .projection.edges import STRUCTURAL_WRITE_PREDICATES
+
+    if not req.operator_id and pred not in STRUCTURAL_WRITE_PREDICATES:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Predicate {pred!r} is not a structural edge; pass operator_id to unlink an operator-mediated link.",
+        )
+
+    def _do(sdk):
+        g = sdk._get_proj().g
+        canon_from, from_res = _resolve_admitted_entity(g, visibility, req.from_id, label="Endpoint entity")
+        canon_to, to_res = _resolve_admitted_entity(g, visibility, req.to_id, label="Endpoint entity")
+        from_lbls = set(from_res[0]) if from_res else set()
+        to_lbls = set(to_res[0]) if to_res else set()
+        allowed_layer_order = ("Object", "Point", "Subject", "Event", "Source")
+        src_lbl = next((lbl for lbl in allowed_layer_order if lbl in from_lbls), None)
+        tgt_lbl = next((lbl for lbl in allowed_layer_order if lbl in to_lbls), None)
+        if req.operator_id:
+            op_id = req.operator_id.strip()
+            if not _admit_node(visibility, op_id):
+                raise SenseMakingNotFoundError(f"Operator not found: {op_id!r}")
+            rows = g.ro_query(
+                "MATCH (op:Point {id:$id}) WHERE coalesce(op.is_operator, false) = true RETURN op.id LIMIT 1",
+                params={"id": op_id},
+            ).result_set
+            if not rows:
+                raise SenseMakingNotFoundError(f"Operator not found: {op_id!r}")
+            _assert_operator_endpoints_visible(g, visibility, op_id)
+            pair_rows = g.ro_query(
+                "MATCH (a)-[:INPUT {idx:0}]->(op:Point {id:$oid})-[r]->(b) "
+                "WHERE r.idx >= 1 "
+                "AND ((coalesce(a.id, a.eventId, a.url) = $fid AND coalesce(b.id, b.eventId, b.url) = $tid) "
+                "  OR (coalesce(a.id, a.eventId, a.url) = $tid AND coalesce(b.id, b.eventId, b.url) = $fid)) "
+                "RETURN 1 LIMIT 1",
+                params={"oid": op_id, "fid": canon_from, "tid": canon_to},
+            ).result_set
+            if not pair_rows:
+                raise SenseMakingNotFoundError(
+                    f"Operator {op_id!r} does not link {canon_from!r} and {canon_to!r}"
+                )
+            deleted = 1 if bool(sdk._delete(op_id)) else 0
+            return (
+                {
+                    "unlinked": deleted > 0,
+                    "removed_count": deleted,
+                    "from_id": canon_from,
+                    "to_id": canon_to,
+                    "predicate": pred,
+                    "operator_id": op_id,
+                },
+                0,
+                "operator",
+                op_id,
+                {"from_id": canon_from, "to_id": canon_to, "predicate": pred},
+            )
+        removed = sdk._delete_structural_edge(
+            canon_from, canon_to, pred, src_label=src_lbl, tgt_label=tgt_lbl
+        )
+        return (
+            {
+                "unlinked": removed > 0,
+                "removed_count": removed,
+                "from_id": canon_from,
+                "to_id": canon_to,
+                "predicate": pred,
+                "operator_id": None,
+            },
+            0,
+            "relation",
+            f"{canon_from}->{canon_to}:{pred}",
+            {"from_id": canon_from, "to_id": canon_to, "predicate": pred},
+        )
+
+    return await _run_write(request, scoped_org, _do, op="sense_making.relations_unlink")
 
 
 @router.post("/sense-making/goals/{goal_id}/targets")

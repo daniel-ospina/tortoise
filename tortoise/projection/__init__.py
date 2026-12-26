@@ -9190,6 +9190,9 @@ _APPLY_WARN_ONLY_TYPES: frozenset[str] = frozenset({
     # `recover_from_log` refuse any journal holding a direct-edge descriptor,
     # i.e. a lost DB could no longer be recovered.
     "DirectEdgeCreated",
+    # #17152: durable structural edge deletion; folded in `rebuild_all`'s
+    # seq-ordered `direct_edge_replay` stream alongside create/repoint.
+    "DirectEdgeDeleted",
 })
 
 #: #15195 — the CHOICE-SET journal records
@@ -9258,6 +9261,7 @@ _NO_POINT_FOLD = _NO_PROJECTION_FOLD | frozenset({
     # descriptor, not a Point) — so it must be listed explicitly now that it
     # is no longer covered by `_NO_PROJECTION_FOLD` above.
     "DirectEdgeCreated",
+    "DirectEdgeDeleted",
     "EntityLinked",
     "SessionRecorded",
     # #7951: the :Session hard-delete carrier. A real fold in
@@ -18695,6 +18699,10 @@ class FalkorProjection(
         # its journal-seq ORDER arm for the transferred structural rels — not leg
         # order. Restoring a block order here would silently reintroduce #8722.
         direct_edge_created_events: list = []
+        # #17152: durable structural edge deletions — replayed in seq order
+        # inside `direct_edge_replay` (`_kind == 2`) so create -> delete ->
+        # re-create reproduces the live graph state identically.
+        direct_edge_deleted_events: list = []
         # #16644: reversible entity merge & unmerge edge-repoint records —
         # replayed in journal seq order AFTER pass-2/2b & about-link sweeps so
         # every incident edge exists before merge/reversal moves or restores it.
@@ -19696,6 +19704,8 @@ class FalkorProjection(
                 # the seq is READ by `_supersede_took_this_edge`, not carried for
                 # shape. #8722 also ORDERS the two direct-edge legs by it.
                 direct_edge_created_events.append((seq, ev))
+            elif t == "DirectEdgeDeleted":
+                direct_edge_deleted_events.append((seq, ev))
             elif t == "DirectEdgeRepoint":
                 # #2423: supersede's 2a-DIRECT transfer emits a flat
                 # DirectEdgeRepoint descriptor {src, tgt, edge_type, attrs}
@@ -22013,7 +22023,7 @@ class FalkorProjection(
         # descriptor replay; that holds by pass structure (pass-2 resurrection
         # precedes the pass-2b sweep). If a future phase reorder moves snapshot
         # resurrection later, the delete-leg must tolerate late resurrection.
-        if supersede_last or direct_repoint_events or direct_edge_created_events:
+        if supersede_last or direct_repoint_events or direct_edge_created_events or direct_edge_deleted_events:
             from tortoise.security import validate_rel_type
 
             from .edges import (
@@ -22065,7 +22075,8 @@ class FalkorProjection(
             # are order-independent of this stream).
             direct_edge_replay: list[tuple[int, int, dict]] = sorted(
                 [(seq, 0, _ev) for seq, _ev in direct_edge_created_events]
-                + [(seq, 1, _ev) for seq, _ev in direct_repoint_events],
+                + [(seq, 1, _ev) for seq, _ev in direct_repoint_events]
+                + [(seq, 2, _ev) for seq, _ev in direct_edge_deleted_events],
                 key=lambda _item: (_item[0], _item[1]),
             )
 
@@ -22881,6 +22892,53 @@ class FalkorProjection(
                             f"MATCH (a:{epi_labels[src_f]} {{id:$a}})-[r:{etype}]->"
                             f"(b:{epi_labels[tgt_f]} {{id:$b}}) SET r += $attrs",
                             params={"a": src_f, "b": tgt_f, "attrs": attrs},
+                        )
+                elif _kind == 2:
+                    from .edges import STRUCTURAL_WRITE_PREDICATES
+
+                    ev = _ev
+                    etype = ev.get("edge_type")
+                    src, tgt = ev.get("src"), ev.get("tgt")
+                    if (
+                        not isinstance(src, str)
+                        or not isinstance(tgt, str)
+                        or not isinstance(etype, str)
+                        or not _writable_id(src)
+                        or not _writable_id(tgt)
+                    ):
+                        logger.warning(
+                            "rebuild: malformed DirectEdgeDeleted event skipped "
+                            "(event_id=%s)", ev.get("event_id"))
+                        continue
+                    etype_str = str.__str__(etype).strip()
+                    if etype_str == "uses":
+                        etype_str = "access"
+                    if etype_str not in STRUCTURAL_WRITE_PREDICATES:
+                        logger.warning(
+                            "rebuild: unsupported DirectEdgeDeleted predicate %r skipped "
+                            "(event_id=%s)", etype_str, ev.get("event_id"))
+                        continue
+                    validate_rel_type(etype_str)
+                    allowed_lbls = (*EPISTEMIC_LABELS, "Source")
+                    raw_src_lbl = ev.get("source_label")
+                    raw_tgt_lbl = ev.get("target_label")
+                    src_lbl = str.__str__(raw_src_lbl) if isinstance(raw_src_lbl, str) and raw_src_lbl in allowed_lbls else None
+                    tgt_lbl = str.__str__(raw_tgt_lbl) if isinstance(raw_tgt_lbl, str) and raw_tgt_lbl in allowed_lbls else None
+                    if src_lbl and tgt_lbl:
+                        self.g.query(
+                            f"MATCH (a:{src_lbl})-[r:{etype_str}]->(b:{tgt_lbl}) "
+                            "WHERE coalesce(a.id, a.eventId, a.url) = $src "
+                            "AND coalesce(b.id, b.eventId, b.url) = $tgt "
+                            "DELETE r",
+                            params={"src": src, "tgt": tgt},
+                        )
+                    else:
+                        self.g.query(
+                            f"MATCH (a)-[r:{etype_str}]->(b) "
+                            "WHERE coalesce(a.id, a.eventId, a.url) = $src "
+                            "AND coalesce(b.id, b.eventId, b.url) = $tgt "
+                            "DELETE r",
+                            params={"src": src, "tgt": tgt},
                         )
                 else:
                     _replay_created_edge(_seq, _ev)

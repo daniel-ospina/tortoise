@@ -23778,6 +23778,100 @@ class TortoiseSDK:
             target_label=descriptor.get("tgt_label"),
         )
 
+    def _delete_structural_edge(
+        self,
+        src_id: str,
+        tgt_id: str,
+        rel_type: str,
+        *,
+        src_label: str | None = None,
+        tgt_label: str | None = None,
+    ) -> int:
+        """Durably remove a plain structural edge (record-first, #17152).
+
+        Emits ``DirectEdgeDeleted`` before deleting the FalkorDB relationship so
+        both journal ``rebuild_all`` and Postgres ``record_projection`` remove
+        the same concrete edge. Private (``_``-prefixed) so the public SDK
+        surface manifest stays unchanged.
+        """
+        from .projection import _cache_write_authorized, _writable_id
+        from .projection.edges import STRUCTURAL_WRITE_PREDICATES
+        from .security import validate_rel_type
+
+        allowed_labels = ("Object", "Point", "Subject", "Event", "Source")
+        if not isinstance(rel_type, str):
+            raise ValueError(f"Unsupported structural edge type: {rel_type!r}")
+        rel = str.__str__(rel_type).strip()
+        if rel not in STRUCTURAL_WRITE_PREDICATES:
+            raise ValueError(f"Unsupported structural edge type: {rel!r}")
+        validate_rel_type(rel)
+        if not _writable_id(src_id) or not _writable_id(tgt_id):
+            raise ValueError(f"Invalid endpoint ids for unlink: {src_id!r}, {tgt_id!r}")
+        if src_label is not None and src_label not in allowed_labels:
+            raise ValueError(f"Invalid source label: {src_label!r}")
+        if tgt_label is not None and tgt_label not in allowed_labels:
+            raise ValueError(f"Invalid target label: {tgt_label!r}")
+
+        src_clause = f":{src_label}" if src_label else ""
+        tgt_clause = f":{tgt_label}" if tgt_label else ""
+        g = self._get_proj().g
+        matches = g.ro_query(
+            f"MATCH (a{src_clause})-[r:{rel}]->(b{tgt_clause}) "
+            "WHERE coalesce(a.id, a.eventId, a.url) = $src "
+            "AND coalesce(b.id, b.eventId, b.url) = $tgt "
+            "RETURN labels(a), labels(b), count(r)",
+            params={"src": src_id, "tgt": tgt_id},
+        ).result_set
+        if not matches:
+            return 0
+
+        pairs: list[tuple[str, str]] = []
+        seen_pairs: set[tuple[str, str]] = set()
+        for row in matches:
+            a_lbls = row[0] or ()
+            b_lbls = row[1] or ()
+            a_canon = src_label or next((lbl for lbl in allowed_labels if lbl in a_lbls), None)
+            b_canon = tgt_label or next((lbl for lbl in allowed_labels if lbl in b_lbls), None)
+            if not a_canon or not b_canon:
+                continue
+            pair = (a_canon, b_canon)
+            if pair not in seen_pairs:
+                seen_pairs.add(pair)
+                pairs.append(pair)
+        if not pairs:
+            return 0
+
+        # #16385 record-first: journal DirectEdgeDeleted BEFORE live DELETE so
+        # a crash between the two cannot silently resurrect a removed edge.
+        for a_canon, b_canon in pairs:
+            emitted = self._emit_event(
+                "DirectEdgeDeleted",
+                id=f"{src_id}->{tgt_id}:{rel}",
+                src=src_id,
+                tgt=tgt_id,
+                edge_type=rel,
+                source_label=a_canon,
+                target_label=b_canon,
+            )
+            if emitted is False:
+                raise RuntimeError(
+                    f"Failed to record DirectEdgeDeleted for {src_id!r} -[:{rel}]-> {tgt_id!r}"
+                )
+
+        removed = 0
+        with _cache_write_authorized("sense-making.unlink"):
+            for a_canon, b_canon in pairs:
+                res = g.query(
+                    f"MATCH (a:{a_canon})-[e:{rel}]->(b:{b_canon}) "
+                    "WHERE coalesce(a.id, a.eventId, a.url) = $src "
+                    "AND coalesce(b.id, b.eventId, b.url) = $tgt "
+                    "DELETE e RETURN count(e)",
+                    params={"src": src_id, "tgt": tgt_id},
+                )
+                if res.result_set and res.result_set[0]:
+                    removed += int(res.result_set[0][0] or 0)
+        return removed
+
     def _emit_event(self, type_: str, payload: dict | None = None, *,
                     point: dict | None = None,
                     id: str | None = None,
