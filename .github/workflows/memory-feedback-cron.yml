@@ -41,6 +41,8 @@ jobs:
       EVENT_NAME: ${{ github.event_name }}
       SINCE_DAYS: ${{ inputs.since_days || '7' }}
       RUN_TIER2: ${{ inputs.run_tier2 || 'true' }}
+      MAX_GRAPHS: "50"
+      MAX_JUDGE_CALLS: "40"
     steps:
       - name: Run memory-feedback sweep pass
         run: |
@@ -49,75 +51,130 @@ jobs:
             echo "::error::INTERNAL_API_URL / FASTAPI_INTERNAL_KEY are unset — memory-feedback sweep cannot run."
             exit 1
           fi
-          out="$(mktemp)"
-          redact_once() {
-            sed -E \
-              -e 's/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/<id>/g' \
-              -e 's/[0-9a-f]{10,13}-[0-9a-f]{12}/<id>/g' \
-              -e 's/(^|[^0-9A-Za-z])[0-9a-f]{26}([^0-9A-Za-z]|$)/\1<org-id>\2/g' \
-              -e 's/(^|[^0-9A-Za-z])g_[0-9a-f]{8,}([^0-9A-Za-z]|$)/\1<graph-id>\2/g'
-          }
-          redact_stream() { redact_once | redact_once; }
-          rc=0
-          # Deployment-level visibility policy: hosted registers no EP resolver,
-          # so the sweep opts in explicitly to unfiltered judge input.
-          status="$(curl -sS -m 600 -o "$out" -w '%{http_code}' \
-            -X POST "${INTERNAL_API_URL%/}/v1/internal/memory-feedback/sweep?since_days=${SINCE_DAYS}&run_tier2=${RUN_TIER2}&allow_unfiltered_visibility=true" \
-            -H "Authorization: Bearer ${FASTAPI_INTERNAL_KEY}")" || rc=$?
-          if [ "$rc" -ne 0 ]; then
-            echo "::error::memory-feedback sweep request failed (curl rc=${rc})"
-            redact_stream < "$out" | sed 's/^/    /' | head -c 2000 || true
-            exit 1
-          fi
-          echo "HTTP ${status}"
-          if [ "$status" = "202" ]; then
-            if [ "${EVENT_NAME:-}" = "schedule" ]; then
-              echo "::notice::a memory-feedback sweep is already running — skipping scheduled overlap"
-              exit 0
-            fi
-            echo "::error::a memory-feedback sweep is already running — manual dispatch did no work"
-            exit 1
-          fi
-          if [ "$status" != "200" ]; then
-            echo "::error::memory-feedback sweep returned HTTP ${status}"
-            redact_stream < "$out" | sed 's/^/    /' | head -c 2000 || true
-            exit 1
-          fi
-          python3 - "$out" <<'PY'
-          import json, sys
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import sys
+          import urllib.error
+          import urllib.parse
+          import urllib.request
 
-          data = json.load(open(sys.argv[1]))
+          base = os.environ["INTERNAL_API_URL"].rstrip("/")
+          key = os.environ["FASTAPI_INTERNAL_KEY"]
+          event_name = os.environ.get("EVENT_NAME", "")
+          since_days = os.environ.get("SINCE_DAYS", "7")
+          run_tier2 = os.environ.get("RUN_TIER2", "true")
+          max_graphs = os.environ.get("MAX_GRAPHS", "50")
+          remaining_calls = int(os.environ.get("MAX_JUDGE_CALLS", "40") or 40)
+
+          _REDACTIONS = (
+              (re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"), "<id>"),
+              (re.compile(r"[0-9a-f]{10,13}-[0-9a-f]{12}"), "<id>"),
+              (re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{26}(?![0-9A-Za-z])"), "<org-id>"),
+              (re.compile(r"(?<![0-9A-Za-z])g_[0-9a-f]{8,}(?![0-9A-Za-z])"), "<graph-id>"),
+          )
+
+          def redact(text: str) -> str:
+              for pattern, repl in _REDACTIONS:
+                  text = pattern.sub(repl, text)
+              return text
+
+          def call(url: str):
+              req = urllib.request.Request(
+                  url, method="POST",
+                  headers={"Authorization": f"Bearer {key}"})
+              try:
+                  with urllib.request.urlopen(req, timeout=600) as resp:
+                      return resp.status, resp.read().decode("utf-8", "replace")
+              except urllib.error.HTTPError as exc:
+                  return exc.code, exc.read().decode("utf-8", "replace")
+              except Exception as exc:  # noqa: BLE001 — transport failure is a hard error
+                  print(f"::error::memory-feedback sweep request failed: {redact(str(exc))}")
+                  sys.exit(1)
+
           required = {
               "graphs_scanned", "graphs_truncated", "tier1_sessions_scanned",
               "tier1_signals_written", "tier2_judged", "tier2_skipped_clear",
               "tier2_skipped_existing", "tier2_failed",
               "tier2_visibility_unavailable", "failed",
           }
-          missing = sorted(required - set(data))
-          if missing:
-              print(f"::error::sweep response missing required keys {missing}")
-              sys.exit(1)
-          print(
-              f"graphs={data['graphs_scanned']} truncated={data['graphs_truncated']} "
-              f"t1_sessions={data['tier1_sessions_scanned']} "
-              f"t1_written={data['tier1_signals_written']} t2_judged={data['tier2_judged']} "
-              f"t2_skipped_clear={data['tier2_skipped_clear']} "
-              f"t2_skipped_existing={data['tier2_skipped_existing']} "
-              f"t2_failed={data['tier2_failed']} "
-              f"t2_vis_unavail={data['tier2_visibility_unavailable']} "
-              f"failed={len(data['failed'])}"
-          )
-          if data["graphs_truncated"]:
+          cursor = ""
+          page = 0
+          failures = 0
+          max_pages = 50
+          while True:
+              page += 1
+              params = {
+                  "since_days": since_days,
+                  "run_tier2": run_tier2,
+                  # Deployment-level visibility policy: hosted registers no EP
+                  # resolver, so the sweep opts in explicitly to unfiltered judge input.
+                  "allow_unfiltered_visibility": "true",
+                  "max_graphs": max_graphs,
+                  "max_judge_calls": str(max(0, remaining_calls)),
+              }
+              if cursor:
+                  params["after_graph_id"] = cursor
+              url = f"{base}/v1/internal/memory-feedback/sweep?{urllib.parse.urlencode(params)}"
+              status, body = call(url)
+              print(f"HTTP {status}")
+              if status == 202:
+                  if event_name == "schedule":
+                      print("::notice::a memory-feedback sweep is already running — skipping scheduled overlap")
+                      sys.exit(0)
+                  print("::error::a memory-feedback sweep is already running — manual dispatch did no work")
+                  sys.exit(1)
+              if status != 200:
+                  print(f"::error::memory-feedback sweep returned HTTP {status}")
+                  print("    " + redact(body)[:2000])
+                  sys.exit(1)
+              data = json.loads(body)
+              missing = sorted(required - set(data))
+              if missing:
+                  print(f"::error::sweep response missing required keys {missing}")
+                  sys.exit(1)
               print(
-                  "::warning::the active-graph walk was truncated at the per-run cap — "
-                  "graphs beyond the cap were not swept this run"
+                  f"page={page} graphs={data['graphs_scanned']} "
+                  f"truncated={data['graphs_truncated']} "
+                  f"t1_sessions={data['tier1_sessions_scanned']} "
+                  f"t1_written={data['tier1_signals_written']} "
+                  f"t2_judged={data['tier2_judged']} "
+                  f"t2_skipped_clear={data['tier2_skipped_clear']} "
+                  f"t2_skipped_existing={data['tier2_skipped_existing']} "
+                  f"t2_failed={data['tier2_failed']} "
+                  f"t2_vis_unavail={data['tier2_visibility_unavailable']} "
+                  f"t2_vis_suppressed={data.get('tier2_visibility_suppressed', 0)} "
+                  f"failed={len(data['failed'])}"
               )
-          if data["tier2_visibility_unavailable"]:
-              print(
-                  f"::warning::{data['tier2_visibility_unavailable']} graph(s) skipped Tier-2 "
-                  "judge due to visibility_unavailable (EP visibility resolver not registered)"
-              )
-          if data["failed"]:
-              print(f"::error::{len(data['failed'])} graph(s) failed during memory-feedback sweep")
+              if data["tier2_visibility_unavailable"]:
+                  print(
+                      f"::warning::{data['tier2_visibility_unavailable']} graph(s) skipped Tier-2 "
+                      "judge due to visibility_unavailable (EP visibility resolver not registered)"
+                  )
+              if data.get("tier2_visibility_suppressed"):
+                  print(
+                      f"::warning::{data['tier2_visibility_suppressed']} event(s) suppressed by EP "
+                      "visibility and left pending for a later sweep"
+                  )
+              failures += len(data["failed"])
+              remaining_calls -= int(data.get("tier2_judge_calls", 0))
+              next_cursor = data.get("next_after_graph_id")
+              if not next_cursor:
+                  if data["graphs_truncated"]:
+                      print(
+                          "::warning::the active-graph walk was truncated at the per-run cap — "
+                          "graphs beyond the cap were not swept this run"
+                      )
+                  break
+              if page >= max_pages:
+                  print(
+                      f"::warning::memory-feedback sweep pagination stopped at the {max_pages}-page cap — "
+                      "remaining graphs were not swept this run"
+                  )
+                  break
+              cursor = next_cursor
+          if failures:
+              print(f"::error::{failures} graph(s) failed during memory-feedback sweep")
               sys.exit(1)
           PY

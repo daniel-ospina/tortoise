@@ -1004,6 +1004,10 @@ def correlate_session(
         return {"events": 0, "signals": 0, "written": 0}
     turn_texts = _session_turn_texts(
         conn, org_id=org_id, graph_id=graph_id, session_id=sid)
+    if not turn_texts:
+        # Capture has not landed for this session yet — leave it pending rather
+        # than sealing a verdict computed from absent evidence.
+        return {"events": 0, "signals": 0, "written": 0}
     refs: set[str] = set()
     for event in events:
         refs.update(sanitize_surfaced_ids(event["surfaced_ids"]))
@@ -1822,6 +1826,9 @@ def run_tier2_judge(
             }
         turn_texts = _session_turn_texts(
             conn, org_id=org_id, graph_id=graph_id, session_id=sid)
+        if not turn_texts:
+            # No captured transcript evidence yet — skip, leave the event pending.
+            continue
         # Resolve visibility BEFORE fetching labels, so hidden refs never
         # enter the labels map (and therefore never the judge prompt).
         events_view: list[tuple[dict[str, Any], list[str], list[str]]] = []
@@ -1841,10 +1848,6 @@ def run_tier2_judge(
             report["events_scanned"] += 1
             if raw_surfaced and not visible_surfaced:
                 report["visibility_suppressed"] += 1
-                write_judgement(
-                    conn, org_id=org_id, graph_id=graph_id,
-                    event_id=ev_id, tier="tier2_judge",
-                    verdict="skipped_clear", confidence=1.0)
                 continue
             event_for_eval = {**event, "surfaced_ids": visible_surfaced}
             event_labels = {

@@ -68401,6 +68401,7 @@ def _run_fleet_memory_feedback_sweep(
     org_id: str | None = None,
     graph_id: str | None = None,
     allow_unfiltered_visibility: bool = False,
+    after_graph_id: str | None = None,
 ) -> dict:
     """Enumerate active org/graph pairs and run bounded Tier-1 + Tier-2 sweeps."""
     from tortoise import memory_feedback as mf
@@ -68425,6 +68426,8 @@ def _run_fleet_memory_feedback_sweep(
             filters.append(("org_id", "eq", org_id))
         if graph_id:
             filters.append(("id", "eq", graph_id))
+        if after_graph_id:
+            filters.append(("id", "gt", after_graph_id))
         rows, graphs_complete = cp_client.query_all(
             "graphs",
             select=["id", "org_id", "recording"],
@@ -68452,6 +68455,8 @@ def _run_fleet_memory_feedback_sweep(
         "graphs_scanned": 0,
         "graphs_complete": bool(graphs_complete and not graphs_truncated),
         "graphs_truncated": graphs_truncated,
+        "next_after_graph_id": (
+            targets[-1][1] if graphs_truncated and targets else None),
         "tier1_sessions_scanned": 0,
         "tier1_signals_written": 0,
         "tier2_judged": 0,
@@ -68459,6 +68464,8 @@ def _run_fleet_memory_feedback_sweep(
         "tier2_skipped_existing": 0,
         "tier2_failed": 0,
         "tier2_visibility_unavailable": 0,
+        "tier2_visibility_suppressed": 0,
+        "tier2_judge_calls": 0,
         "tier2_opt_out": 0,
         "budget_exhausted": False,
         "verdict_counts": {},
@@ -68510,7 +68517,10 @@ def _run_fleet_memory_feedback_sweep(
                 summary["tier2_skipped_clear"] += int(t2.get("skipped_clear", 0))
                 summary["tier2_skipped_existing"] += int(t2.get("skipped_existing", 0))
                 summary["tier2_failed"] += int(t2.get("failed", 0))
+                summary["tier2_visibility_suppressed"] += int(
+                    t2.get("visibility_suppressed", 0))
                 used = int(t2.get("judge_calls", 0))
+                summary["tier2_judge_calls"] += used
                 remaining_calls = max(0, remaining_calls - used)
                 if t2.get("budget_exhausted") or remaining_calls <= 0:
                     summary["budget_exhausted"] = True
@@ -68530,6 +68540,7 @@ async def internal_memory_feedback_sweep(
     org_id: str | None = None,
     graph_id: str | None = None,
     allow_unfiltered_visibility: bool = False,
+    after_graph_id: str | None = None,
 ):
     """Run one bounded Phase-2 memory-injection feedback sweep (#17224).
 
@@ -68573,6 +68584,7 @@ async def internal_memory_feedback_sweep(
                 org_id=org_id,
                 graph_id=graph_id,
                 allow_unfiltered_visibility=bool(allow_unfiltered_visibility),
+                after_graph_id=after_graph_id,
             )
         )
         handed_off = True

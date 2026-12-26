@@ -76,18 +76,27 @@ def _sample_event_row(event_id: int, sid: str, surfaced: list[str]):
 
 
 def test_correlate_session_marks_no_signal_events_skipped_clear(monkeypatch):
-    """A quiet event with no deterministic signal still records a tier1_implicit
-    row so the Tier-1 pending set drains without Tier-2."""
+    """A quiet event with no deterministic signal records a tier1_implicit row
+    once captured turns exist; without captured evidence it writes nothing."""
     cur = _FakeFeedbackCursor(
         events_by_sid={"sess_q": [_sample_event_row(201, "sess_q", ["point/pt_q"])]},
     )
     conn = _FakeConn(cur)
     monkeypatch.setattr("tortoise.record_projection.scope_connection", lambda c, org: cur)
-    monkeypatch.setattr(mf, "_session_turn_texts", lambda *a, **kw: [])
     monkeypatch.setattr(mf, "_fetch_entity_labels", lambda *a, **kw: {})
     written: list[dict] = []
     monkeypatch.setattr(mf, "write_judgement", lambda *a, **kw: (written.append(kw) or 1))
 
+    # Capture has not landed yet: no evidence, no verdict.
+    monkeypatch.setattr(mf, "_session_turn_texts", lambda *a, **kw: [])
+    deferred = mf.correlate_session(
+        conn, org_id="org_test_1234", graph_id="g_test_1234", session_id="sess_q",
+    )
+    assert deferred == {"events": 0, "signals": 0, "written": 0} and written == []
+
+    # Captured turns exist: no-signal event drains as skipped_clear.
+    monkeypatch.setattr(
+        mf, "_session_turn_texts", lambda *a, **kw: [(1, "[assistant] hello", None)])
     out = mf.correlate_session(
         conn, org_id="org_test_1234", graph_id="g_test_1234", session_id="sess_q",
     )
@@ -118,7 +127,8 @@ def test_run_tier2_judge_skip_existing_tier2_avoids_rejudging_and_respects_budge
     conn = _FakeConn(cur)
     monkeypatch.setattr("tortoise.record_projection.scope_connection", lambda c, org: cur)
     monkeypatch.setattr(mf, "tier2_opt_in_allowed", lambda *a, **kw: True)
-    monkeypatch.setattr(mf, "_session_turn_texts", lambda *a, **kw: [])
+    monkeypatch.setattr(
+        mf, "_session_turn_texts", lambda *a, **kw: [(1, "[assistant] hello", None)])
     monkeypatch.setattr(mf, "_fetch_entity_labels", lambda *a, **kw: {"point/pt_a": ["A"], "point/pt_b": ["B"], "point/pt_c": ["C"]})
 
     written: list[dict] = []
@@ -223,14 +233,19 @@ def test_hosted_fleet_feedback_sweep_tracks_budget_and_isolates_graph_failures(m
             assert select is not None and cursor in select, (
                 f"SupabaseControlPlane.query_all requires cursor {cursor!r} in select={select!r}"
             )
-            return (
-                [
-                    {"id": "g_1", "org_id": "org_1", "recording": True},
-                    {"id": "g_2", "org_id": "org_2", "recording": True},
-                    {"id": "g_3", "org_id": "org_3", "recording": True},
-                ],
-                self.complete,
+            rows = [
+                {"id": "g_1", "org_id": "org_1", "recording": True},
+                {"id": "g_2", "org_id": "org_2", "recording": True},
+                {"id": "g_3", "org_id": "org_3", "recording": True},
+            ]
+            after = next(
+                (val for col, op, val in (filters or [])
+                 if col == "id" and op == "gt"),
+                None,
             )
+            if after:
+                rows = [r for r in rows if r["id"] > after]
+            return rows, self.complete
 
     opened: list[_FakeConn] = []
 
@@ -289,13 +304,21 @@ def test_hosted_fleet_feedback_sweep_tracks_budget_and_isolates_graph_failures(m
     assert all(c.closed for c in opened)
     assert opened[0].committed == 1 and opened[1].rolled_back == 1 and opened[2].committed == 1
 
-    # A bounded walk that stops at max_graphs must not claim the fleet was complete.
+    # A bounded walk that stops at max_graphs must not claim the fleet was complete,
+    # and yields the cursor for the next page so the tail is still reachable.
     truncated = hosted_api._run_fleet_memory_feedback_sweep(
         since_days=7, max_graphs=2, max_judge_calls=0, run_tier2=False,
     )
     assert truncated["graphs_scanned"] == 2
     assert truncated["graphs_truncated"] is True
     assert truncated["graphs_complete"] is False
+    assert truncated["next_after_graph_id"] == "g_2"
+    tail = hosted_api._run_fleet_memory_feedback_sweep(
+        since_days=7, max_graphs=2, max_judge_calls=0, run_tier2=False,
+        after_graph_id=truncated["next_after_graph_id"],
+    )
+    assert tail["graphs_scanned"] == 1 and tail["graphs_truncated"] is False
+    assert tail["next_after_graph_id"] is None
 
     # Fail closed when the walk cannot be certified or the control plane is off.
     monkeypatch.setattr(
@@ -305,14 +328,6 @@ def test_hosted_fleet_feedback_sweep_tracks_budget_and_isolates_graph_failures(m
     monkeypatch.setattr("tortoise.supabase_control.is_supabase_enabled", lambda: False)
     with pytest.raises(hosted_api.FeedbackEnumerationError):
         hosted_api._run_fleet_memory_feedback_sweep(since_days=7, max_graphs=10)
-
-    # Truncation at max_graphs is reported as incomplete, not a full sweep.
-    monkeypatch.setattr("tortoise.supabase_control.is_supabase_enabled", lambda: True)
-    monkeypatch.setattr("tortoise.supabase_control.get_control_plane", lambda: _FakeCP())
-    truncated = hosted_api._run_fleet_memory_feedback_sweep(
-        since_days=7, max_graphs=2, max_judge_calls=0, run_tier2=False,
-    )
-    assert truncated["graphs_scanned"] == 2 and truncated["graphs_complete"] is False
 
 @pytest.mark.asyncio
 async def test_internal_memory_feedback_endpoints_enforce_auth_and_single_flight(monkeypatch):
