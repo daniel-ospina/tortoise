@@ -65761,6 +65761,14 @@ class TortoiseSDK:
         # refusal), so `None` and `SCOPE_CURRENT` take the same branch and every
         # sentence a caller sees is identical. Only `history` changes a sentence.
         _scope_word: str | None = None,
+        # #17441: PRIVATE — opt-in lean decoration flags for automatic memory
+        # injection (`_volunteer_context`), which never consumes per-hit
+        # `relationships` (4 sequential FalkorDB queries) or `point_state`
+        # (1-2 sequential queries + subject_binding_available probe) because
+        # `why.assemble_why_blocks` fetches supersession/support strictly for
+        # the <= 5 finalists. Default False preserves every other caller.
+        _skip_relationships: bool = False,
+        _skip_epistemic_state: bool = False,
     ) -> list[dict]:
         """Hybrid search with RRF fusion + EP annotation.
 
@@ -70567,8 +70575,11 @@ class TortoiseSDK:
         # Confidence is a page filter. Annotate only the selected IDs and
         # never promote a runner-up when a selected hit misses the floor.
         _mark_read_stage(STAGE_EP_ANNOTATION)
-        ep_breakdowns = (annotate_ep_batch(graph, result_ids, snapshots=point_snapshots)
-                         if entity_type == "point" else {})
+        _ep_vis_kwargs = {"visible_ids": _vis_ids} if _vis_ids is not None else {}
+        ep_breakdowns = (
+            annotate_ep_batch(graph, result_ids, snapshots=point_snapshots, **_ep_vis_kwargs)
+            if entity_type == "point" else {}
+        )
         # A refill after hydration is a different snapshot. Never use its
         # evidence for the record body. Keep failed reads missing so a
         # positive floor still reports degraded results.
@@ -70596,8 +70607,10 @@ class TortoiseSDK:
         resident_ids = [pid for pid in result_ids
                         if entity_data.get(pid, {}).get("residency") != "faulted-in"]
         decoration_args = {"snapshots": point_snapshots} if _record_points else {}
-        point_relationships = (get_relationships_bounded(graph, resident_ids, **decoration_args)
-                               if entity_type == "point" else {})
+        point_relationships = (
+            get_relationships_bounded(graph, resident_ids, **decoration_args)
+            if entity_type == "point" and not _skip_relationships else {}
+        )
         decoration_failed = bool(getattr(point_relationships, "decoration_error", ""))
         relationships_unavailable = (
             f"{RELATIONSHIPS_UNAVAILABLE}; cause: "
@@ -70619,7 +70632,9 @@ class TortoiseSDK:
         #      the ordering leg must not claim (#8487 review round 5, P3).
         if entity_type == "point" and _valid_time_state is not None:
             point_state = _valid_time_state
-        elif entity_type == "point":
+        elif entity_type == "point" and not (
+            _skip_epistemic_state and (_record_points or not exclude_status)
+        ):
             _state_args = (
                 {**decoration_args, "visible_ids": _vis_ids}
                 if _vis_ids is not None
@@ -70953,7 +70968,7 @@ class TortoiseSDK:
         # unavailability claim. This sits in the advertising surface only;
         # ``fetch_point_epistemic_state`` itself stays single-query, so the
         # shared assembly's query budget is untouched.
-        if (entity_type == "point" and results
+        if (entity_type == "point" and not _skip_epistemic_state and results
                 and not any(r.subject for r in results)
                 and not subject_binding_available(graph)):
             for r in results:
@@ -72694,6 +72709,10 @@ class TortoiseSDK:
                 "_rerank_candidates": False,
                 "_skip_cold_embed_warmup": getattr(self, "_skip_embed_warmup", False),
                 "_include_decisions": False,
+                # #17441: volunteer never reads per-hit relationships (4 FalkorDB
+                # queries) or full-pool point_state (1-2 queries + subject probe).
+                "_skip_relationships": True,
+                "_skip_epistemic_state": True,
                 # Automatic memory injection returns at most `max_pointers` (default 3)
                 # under a 350 ms SLO. Sizing the retrieval pool to `max(max_pointers*10, 30)`
                 # instead of inheriting the 120-item LongMemEval floor keeps pgvector HNSW

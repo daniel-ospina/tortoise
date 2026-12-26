@@ -2395,25 +2395,85 @@ def run_volunteer_pipeline(
                 why_labels_by_id[pid] = _LABEL_FOR_ENTITY_TYPE.get(etype, "Point")
 
         blocks: dict[str, dict] = {}
+        prefetched_ont_links: dict[str, list[dict]] | None = None
+
+        def _assemble_why_for_finalists() -> dict[str, dict]:
+            if not why_ids:
+                return {}
+            # #2081 / #17441: read precomputed :WhySnapshot blocks for :Point
+            # finalists strictly when EP visibility is inactive (vis is None),
+            # since :WhySnapshot does not filter hidden incident edges (#16596).
+            # `read_blocks` joins :Point non-terminal status at read time and
+            # fails open to `{}`.
+            snap_blocks: dict[str, dict] = {}
+            if vis is None and proj is not None and getattr(proj, "g", None) is not None:
+                point_why_ids = [
+                    wid for wid in why_ids if why_labels_by_id.get(wid) == "Point"
+                ]
+                if point_why_ids:
+                    try:
+                        from . import why_snapshot as _why_snapshot
+
+                        snap_blocks = _why_snapshot.read_blocks(proj, point_why_ids) or {}
+                    except Exception:  # noqa: BLE001, RUF100 — fail open to live assembly
+                        snap_blocks = {}
+            missing_why_ids = [wid for wid in why_ids if wid not in snap_blocks]
+            assembled: dict[str, dict] = dict(snap_blocks)
+            if missing_why_ids:
+                missing_labels = {
+                    wid: why_labels_by_id[wid]
+                    for wid in missing_why_ids
+                    if wid in why_labels_by_id
+                }
+                try:
+                    if vis is not None:
+                        live_blocks = assemble_why_blocks(
+                            proj, missing_why_ids,
+                            labels_by_id=missing_labels,
+                            compact_non_point=True,
+                            visible_ids=vis,
+                        )
+                    else:
+                        live_blocks = assemble_why_blocks(
+                            proj, missing_why_ids,
+                            labels_by_id=missing_labels,
+                            compact_non_point=True,
+                        )
+                except TypeError:
+                    # Hermetic test monkeypatch replacing assemble_why_blocks with
+                    # the 2-positional-arg signature.
+                    live_blocks = assemble_why_blocks(proj, missing_why_ids)
+                if live_blocks:
+                    assembled.update(live_blocks)
+            return assembled
+
         if why_ids:
-            try:
-                if vis is not None:
-                    raw_blocks = assemble_why_blocks(
-                        proj, why_ids,
-                        labels_by_id=why_labels_by_id,
-                        compact_non_point=True,
+            if getattr(proj, "_is_embedded", True) is False:
+                # #17441: overlap bounded ontology-link lookup over the <= 5
+                # finalists with why-block assembly so Stage 7b adds 0 extra
+                # sequential latency on remote graphs.
+                finalist_stubs = [
+                    {"id": pid, "entity_type": entity_types[pid]}
+                    for _, pid in chosen_pairs
+                ]
+                with ThreadPoolExecutor(max_workers=2) as _stage5_pool:
+                    f_why = _stage5_pool.submit(
+                        contextvars.copy_context().run, _assemble_why_for_finalists
+                    )
+                    f_ont = _stage5_pool.submit(
+                        contextvars.copy_context().run,
+                        _fetch_ontology_links,
+                        proj,
+                        finalist_stubs,
                         visible_ids=vis,
                     )
-                else:
-                    raw_blocks = assemble_why_blocks(
-                        proj, why_ids,
-                        labels_by_id=why_labels_by_id,
-                        compact_non_point=True,
-                    )
-            except TypeError:
-                # Hermetic test monkeypatch replacing assemble_why_blocks with
-                # the 2-positional-arg signature.
-                raw_blocks = assemble_why_blocks(proj, why_ids)
+                    raw_blocks = f_why.result()
+                    try:
+                        prefetched_ont_links = f_ont.result()
+                    except Exception:  # noqa: BLE001, RUF100 — fail open
+                        prefetched_ont_links = {}
+            else:
+                raw_blocks = _assemble_why_for_finalists()
             if not raw_blocks and not synthesized_event_blocks:
                 return degraded_response(DEGRADED_ASSEMBLY)
             for bid, blk in (raw_blocks or {}).items():
@@ -2636,7 +2696,10 @@ def run_volunteer_pipeline(
 
         # ── Stage 7b: the NEIGHBOURHOOD (#14607) + bounded 1-hop ontology
         # expansion (goal cascade, linked decisions, built/in-flight work).
-        ont_links_by_id = _fetch_ontology_links(proj, selected, visible_ids=vis)
+        if prefetched_ont_links is not None:
+            ont_links_by_id = prefetched_ont_links
+        else:
+            ont_links_by_id = _fetch_ontology_links(proj, selected, visible_ids=vis)
         neighborhoods: dict[str, dict] = {}
         for cand in selected:
             neighborhoods[cand["id"]] = neighborhood(
