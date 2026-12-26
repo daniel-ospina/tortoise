@@ -18148,3 +18148,350 @@ class TestRound5ArchitecturalGuards:
             assert _clause_only_denies_unrelated_objects(rtoks) is expected
             elapsed = time.process_time() - t0
             assert elapsed < 0.05, f"expected linear unrelated-object scan, took {elapsed:.4f}s CPU"
+
+    # ── Round 62 (subclause-scoped unrelated-object guard, open-class denial preservation) ──
+
+    def test_round62_subclause_and_top_level_anaphor_guards(self) -> None:
+        import time
+
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import (
+            _clause_only_denies_unrelated_objects,
+            _ObjScanCache,
+            _raw_token_seq,
+            _subclause_only_denies_unrelated_objects,
+            containment_proposal_grounding,
+        )
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        basic_sso_ents = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "SSO", "kind": "product-strategy:feature"},
+        ]
+        banks_ents = [
+            *basic_sso_ents,
+            {"name": "Banks", "kind": "product-strategy:customerSegment"},
+        ]
+
+        def _assert_vetoed(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            container: str = "Basic",
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": [container, part]}]
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (follow, out_src["decisions"])
+            src_prompts = self._choice_prompts(m_src.prompts)
+            assert len(src_prompts) == 1 and follow in src_prompts[0], (follow, src_prompts)
+            for tags in tag_sets:
+                m_it = self._rec_model()
+                b_it = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (follow, tags, out_it["decisions"])
+                it_prompts = self._choice_prompts(m_it.prompts)
+                assert len(it_prompts) == 1 and follow in it_prompts[0], (follow, tags, it_prompts)
+                assert containment_proposal_grounding(
+                    b_it, src=container, dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is False, (follow, tags)
+                _gb, receipt = _ground_model_containment_proposals(
+                    {**b_it, "relations": [{"src": container, "dst": part, "predicate": "hasPart"}]},
+                )
+                assert receipt.get("containment_kept", 0) == 0, (follow, tags, receipt)
+                assert receipt.get("containment_refused", 0) >= 1, (follow, tags, receipt)
+
+        def _assert_kept(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": ["Basic", part]}]
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+            )
+            assert _edges(out_src) == {("Basic", part)}, (follow, out_src["decisions"])
+            for tags in tag_sets:
+                b_kp = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                assert containment_proposal_grounding(
+                    b_kp, src="Basic", dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is True, (follow, tags)
+                assert _edges(dispatch_connections(b_kp)) == {("Basic", part)}, (follow, tags)
+                _gb, k_rec = _ground_model_containment_proposals(
+                    {**b_kp, "relations": [{"src": "Basic", "dst": part, "predicate": "hasPart"}]},
+                )
+                assert k_rec.get("containment_kept", 0) == 1, (follow, tags, k_rec)
+
+        # 1. All 6 Codex Round 61 P1 repros + broad open-class multi-predicate & subclause matrix.
+        for follow in (
+            "Basic does not grant it or include backups.",
+            "Basic does not include backups or grant it.",
+            "Basic does not include backups or even support it.",
+            "Basic does not include backups or even have it.",
+            "Basic does not include backups or even come with it.",
+            "Basic does not include backups when it comes without it.",
+            "Basic does not allow it or include backups.",
+            "Basic does not include backups or allow it.",
+            "Basic does not enable it or include backups.",
+            "Basic does not include backups or enable it.",
+            "Basic does not expose it or include backups.",
+            "Basic does not include backups or expose it.",
+            "Basic does not pay for it or include backups.",
+            "Basic does not include backups or fail to grant it.",
+            "Basic does not include backups or fail to even grant it.",
+            "It does not include backups or fail to come with it.",
+            "Basic does not include backups or fail to access it.",
+            "Basic does not have to grant it or include backups.",
+            "Basic does not include backups or have to grant it.",
+            "Basic does not include backups or even come standard without it.",
+            "It does not include backups or even ship with it.",
+            "It does not include backups when it ships without this.",
+            "It does not include backups or even ship standard with it.",
+            "Basic does not even support it or include backups.",
+            "Basic does not include backups or grant that.",
+            "Basic does not include backups or grant that or offer dark mode.",
+            "Basic does not include backups or grant that feature.",
+            "Basic does not include backups or grant even that warranty.",
+            "Basic does not include backups or confirm that it is not included.",
+            "Basic does not include backups or has not taken it out.",
+            "It does not include backups or is not available.",
+            "It does not include backups nor is it available.",
+            "It does not include backups or will not also be available.",
+            "It does not include backups or is removed from Pro.",
+            "It does not include backups or is withdrawn.",
+            "It does not include backups or is unavailable.",
+            "Basic excludes backups or is refusing support for it.",
+            "Basic does not include backups or is not granting access to it.",
+            "It does not include backups or grant a single outside service.",
+            "It does not grant the feature or include backups.",
+            "It only includes backups.",
+            "It exclusively includes backups.",
+            "It includes backups instead.",
+            "It only ships with backups.",
+            "It does not include backups if it excludes dark mode.",
+            "It does not include backups even if it excludes dark mode.",
+            "It does not include backups unless it includes dark mode.",
+            "It does not include backups even when it is wrong.",
+            "Basic does not include backups when it does not grant it.",
+            "Basic does not include backups when it gives nothing to it.",
+            "It was in fact permanently removed from sale.",
+            "It was in fact permanently removed yesterday.",
+            "It does not include backups or is in fact permanently removed from sale.",
+            "It does not include backups or is in fact not included.",
+            "It does not include backups or removed from sale.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        # D1-masked Banks variant: vetoed with zero Stage-3 prompts.
+        banks_follow = "Banks confirmed that Basic plan works and it does not include backups or grant it."
+        m_banks = self._rec_model()
+        out_banks = dispatch_connections(
+            {
+                "entities": banks_ents,
+                "points": [{"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]}],
+                "events": [], "operators": [], "relations": [],
+            },
+            source_turns=[intro, banks_follow],
+            escalate=llm_choice.as_escalate(model=m_banks),
+        )
+        assert _edges(out_banks) == set(), out_banks["decisions"]
+        assert self._choice_prompts(m_banks.prompts) == []
+
+        # D3 regression guard: exact sentences route to Stage-3 in both source and item-only modes.
+        for d3_sent in (
+            "Basic actually includes SSO.",
+            "Basic includes SSO fully.",
+            "In Basic, SSO is fully included.",
+        ):
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                {"entities": basic_sso_ents, "points": [], "events": [], "operators": [], "relations": []},
+                source_turns=[d3_sent],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (d3_sent, out_src["decisions"])
+            src_prompts = self._choice_prompts(m_src.prompts)
+            assert len(src_prompts) == 1 and d3_sent in src_prompts[0], (d3_sent, src_prompts)
+
+            m_it = self._rec_model()
+            out_it = dispatch_connections(
+                {
+                    "entities": basic_sso_ents,
+                    "points": [{"content": d3_sent, "quote": d3_sent, "about_entities": ["Basic", "SSO"]}],
+                    "events": [], "operators": [], "relations": [],
+                },
+                escalate=llm_choice.as_escalate(model=m_it),
+            )
+            assert _edges(out_it) == set(), (d3_sent, out_it["decisions"])
+            it_prompts = self._choice_prompts(m_it.prompts)
+            assert len(it_prompts) == 1 and d3_sent in it_prompts[0], (d3_sent, it_prompts)
+
+        # 2. All 4 Codex Round 61 P2 false vetoes + NP-modifier and subclause keep controls.
+        for keep_follow in (
+            "It does not include error logs.",
+            "It does not include backups or false alarms.",
+            "It does not include reports that were removed.",
+            "It does not include the wrong address.",
+            "It does not include deprecated logs.",
+            "It does not include removed entries.",
+            "It does not include withdrawn drafts.",
+            "It does not include false positives.",
+            "It does not include every time window.",
+            "It does not include backups every time.",
+            "It does not include backups even when it excludes dark mode.",
+            "It does not include backups every time it excludes dark mode.",
+            "Basic does not include backups when it never loads.",
+            "It does not include a guide to the one vendor.",
+            "It does not include a guide to this one vendor.",
+            "Basic is not that expensive or does not include backups.",
+            "It does not ship with backups.",
+            "It does not include backups since launch.",
+            "It does not include backups for a while.",
+            "It is available when it excludes backups.",
+            "It does not include backups when it is wrong about dark mode.",
+            "It offers no support for backups after customers have dark mode or it.",
+            "It does not include backups during the trial or any one of the warranties.",
+        ):
+            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+
+        # 3. Direct `_clause_only_denies_unrelated_objects` checks covering all 39 single-site
+        #    mutation killers plus uncached vs forced-cache parity (including subordinator-stripped input).
+        assert _clause_only_denies_unrelated_objects(()) is False
+        for sample, expected in (
+            # True (unrelated-only)
+            ("It does not include every time window.", True),
+            ("It does not include backups every time.", True),
+            ("It does not include backups even when it excludes dark mode.", True),
+            ("It does not include backups every time it excludes dark mode.", True),
+            ("It is available when it excludes backups.", True),
+            ("Basic is not that expensive or does not include backups.", True),
+            ("It offers no support for backups after customers have dark mode or it.", True),
+            ("It does not include error logs.", True),
+            ("It does not include backups or false alarms.", True),
+            ("It does not include reports that were removed.", True),
+            ("It does not include the wrong address.", True),
+            ("It does not ship with backups.", True),
+            ("It does not include a guide to the one vendor.", True),
+            ("It does not include a guide to this one vendor.", True),
+            ("It does not include the price of the feature.", True),
+            ("It does not include backups as part of this feature.", True),
+            ("It does not include backups outside the service window.", True),
+            ("It does not include backups outside one of the service windows.", True),
+            ("Basic does not include backups when it never loads.", True),
+            ("It does not include backups during the trial or any one of the warranties.", True),
+            ("It offers no support for backups or with it.", True),
+            ("It does not come with the warranty for it.", True),
+            ("It does not include backups when it is wrong about dark mode.", True),
+            ("It was wrong about our salary.", True),
+            ("It was slow or removed backups.", True),
+            ("It was designed to exclude removed entries.", True),
+            # False (contested / governed / non-denial)
+            ("It was in fact permanently removed from sale.", False),
+            ("It was in fact permanently removed yesterday.", False),
+            ("It does not include backups or is in fact permanently removed from sale.", False),
+            ("It does not include backups or is in fact not included.", False),
+            ("It does not include backups or removed from sale.", False),
+            ("Basic does not include backups if Basic excludes dark mode.", False),
+            ("Basic does not include backups even if Basic excludes dark mode.", False),
+            ("It does not include backups even when it is wrong.", False),
+            ("Basic does not include backups or grant that.", False),
+            ("Basic does not include backups or grant that or offer dark mode.", False),
+            ("Basic does not include backups or grant that feature.", False),
+            ("Basic does not include backups or grant even that warranty.", False),
+            ("Basic does not include backups or confirm that it is not included.", False),
+            ("It does not include backups nor is it available.", False),
+            ("It does not include backups or will not also be available.", False),
+            ("It does not include backups or is not available.", False),
+            ("It does not include backups or is removed from Pro.", False),
+            ("It does not include backups or is withdrawn.", False),
+            ("It does not include backups or is unavailable.", False),
+            ("It only ships with backups.", False),
+            ("It only includes backups.", False),
+            ("It does not include backups or even ship standard with it.", False),
+            ("It does not include backups or even come standard without it.", False),
+            ("Basic excludes backups or is refusing support for it.", False),
+            ("Basic excludes backups or is not granting support for it.", False),
+            ("Basic does not include backups or is not granting access to it.", False),
+            ("Basic does not pay for it or include backups.", False),
+            ("Basic does not include backups or fail to grant it.", False),
+            ("Basic does not include backups or fail to even grant it.", False),
+            ("It does not include backups or fail to come with it.", False),
+            ("Basic does not include backups or fail to access it.", False),
+            ("It does not include backups or grant a single outside service.", False),
+            ("It does not grant the feature or include backups.", False),
+            ("Basic does not include backups or grant it.", False),
+            ("Basic does not grant it or include backups.", False),
+            ("It does not include backups when it is removed.", False),
+            ("Basic does not include backups when it does not grant it.", False),
+            ("Basic does not include backups when it gives nothing to it.", False),
+            ("It does not include backups or one of the warranties.", False),
+            ("Basic is available when it loads.", False),
+        ):
+            stoks = _raw_token_seq(sample)
+            forced_cache = _ObjScanCache(stoks)
+            forced_cache.ensure_tables()
+            assert _clause_only_denies_unrelated_objects(stoks) is expected, sample
+            assert _clause_only_denies_unrelated_objects(stoks, forced_cache) is expected, sample
+
+        # Explicit forced-cache parity on subordinator-stripped token sequence.
+        sub_toks = _raw_token_seq("when it excludes backups")
+        sub_cache = _ObjScanCache(sub_toks)
+        sub_cache.ensure_tables()
+        assert _subclause_only_denies_unrelated_objects(sub_toks) is True
+        assert _subclause_only_denies_unrelated_objects(sub_toks, sub_cache) is True
+
+        # 4. O(n) linear scaling guards + deterministic token-access bounds (including slices).
+        class _CountingSeq(Sequence[str]):
+            def __init__(self, items: Sequence[str], counter: list[int] | None = None) -> None:
+                self._items = tuple(items)
+                self._counter = counter if counter is not None else [0]
+
+            @property
+            def accesses(self) -> int:
+                return self._counter[0]
+
+            def __len__(self) -> int:
+                return len(self._items)
+
+            def __getitem__(self, idx: Any) -> Any:
+                if isinstance(idx, slice):
+                    return _CountingSeq(self._items[idx], self._counter)
+                self._counter[0] += 1
+                return self._items[idx]
+
+        for label, repeated_clause, expected in (
+            ("single-or-unrelated", "It does not " + "include backups or " * 1024 + "offer dark mode.", True),
+            ("single-or-veto", "It does not include backups or " + "offer dark mode or " * 1024 + "grant it.", False),
+            ("multi-when-unrelated", "It does not include backups " + "when it excludes dark mode " * 1024 + ".", True),
+            ("multi-when-veto", "It does not include backups " + "when it excludes dark mode " * 1024 + "when it is removed.", False),
+        ):
+            raw_toks = _raw_token_seq(repeated_clause)
+            t0 = time.process_time()
+            assert _clause_only_denies_unrelated_objects(raw_toks) is expected, label
+            elapsed = time.process_time() - t0
+            assert elapsed < 0.05, f"{label}: expected linear scan, took {elapsed:.4f}s CPU"
+            rtoks = _CountingSeq(raw_toks)
+            assert _clause_only_denies_unrelated_objects(rtoks) is expected, label
+            assert rtoks.accesses <= 18 * len(rtoks), (label, rtoks.accesses, len(rtoks))

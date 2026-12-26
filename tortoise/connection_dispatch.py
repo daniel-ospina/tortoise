@@ -3251,148 +3251,323 @@ def _has_unrelated_proper_noun(
     return False
 
 
-_NON_OBJECT_RETRACTION_WORDS: frozenset[str] = (
-    _FOLLOWUP_RETRACTION_WORDS
-    - _TRANSITIVE_CONTEST_VERBS
-    - frozenset({"wrong", "incorrect", "mistaken"})
+_CONTEST_SUBORDINATORS: frozenset[str] = frozenset({
+    "when", "whenever", "while", "whereas", "because", "since",
+    "although", "though", "if", "unless", "whether", "anytime",
+})
+_CONTEST_TIME_SUB_PREVS: frozenset[str] = frozenset({"every", "each", "any"})
+_CONTEST_TIME_BLOCKED_PREV: frozenset[str] = (
+    _FAST_VERB_CUES
+    | _TRANSITIVE_CONTEST_VERBS
+    | _ENDPOINT_COMPLEMENT_PREPS
+    | _NESTED_NP_DETS
+)
+_COPULA_PRED_AUX: frozenset[str] = _PASSIVE_AUX | frozenset({"remains", "remain", "stays", "stay"})
+_COPULA_NEG_WORDS: frozenset[str] = frozenset({"not", "never", "no", "cannot", "nor", "neither"})
+_COPULA_SKIP_WORDS: frozenset[str] = frozenset({
+    "not", "never", "no", "longer", "still", "also", "now", "already",
+    "even", "just", "it", "that", "this", "they", "a", "an", "in",
+})
+_PREDICATIVE_ABSENCE_STOPS: frozenset[str] = frozenset({
+    "unavailable", "unsupported", "absent", "separate", "optional",
+    "unrelated", "forbidden", "prohibited", "restricted", "missing",
+    "gone", "deprecated", "discontinued", "retired", "disabled",
+})
+_REL_PRONOUNS: frozenset[str] = frozenset({"who", "whom", "whose", "which"})
+_PREP_CONT_VERBS: frozenset[str] = frozenset({
+    "come", "comes", "belong", "belongs", "live", "lives", "sit", "sits",
+})
+_COME_WITHOUT_STOP: frozenset[str] = (
+    _ENDPOINT_COMPLEMENT_PREPS
+    | _CLAUSE_INTRO_WORDS
+    | _EMBEDDED_SUBJECT_AUX
+    | _PASSIVE_AUX
+    | _OBJECT_ANAPHORS
+)
+_INFINITIVE_KNOWN_VERBS: frozenset[str] = (
+    _FAST_VERB_CUES
+    | _TRANSITIVE_CONTEST_VERBS
+    | frozenset({"have", "support", "come", "belong", "live", "sit"})
+)
+_FOLLOWUP_REMOVAL_STOPS: frozenset[str] = (
+    _FAST_STOP_WORDS
+    - _FOLLOWUP_NEGATIONS
+    - _FOLLOWUP_MODAL_HEDGES
+    - _FOLLOWUP_RETRACTION_WORDS
 )
 
 
-def _clause_only_denies_unrelated_objects(
+def _split_tok_subclauses(toks: Sequence[str]) -> list[Sequence[str]]:
+    """Split a tokenized clause on subordinate conjunctions in strict O(n)."""
+    n = len(toks)
+    if n < 2:
+        return [toks] if n else []
+    splits: list[int] = []
+    for i in range(1, n):
+        tk = toks[i]
+        if tk in _CONTEST_SUBORDINATORS or (
+            tk in _CONTEST_TIME_SUB_PREVS
+            and i + 1 < n
+            and toks[i + 1] == "time"
+            and toks[i - 1] not in _CONTEST_TIME_BLOCKED_PREV
+        ):
+            splits.append(i)
+    if not splits:
+        return [toks]
+    out: list[Sequence[str]] = []
+    prev = 0
+    for s in splits:
+        out.append(toks[prev:s])
+        prev = s
+    out.append(toks[prev:])
+    return out
+
+
+def _strip_leading_subordinator(toks: Sequence[str]) -> Sequence[str]:
+    """Strip a non-conditional leading subordinator so the subject sits at index 0."""
+    n = len(toks)
+    if n >= 2 and toks[0] in _CONTEST_TIME_SUB_PREVS and toks[1] == "time":
+        return toks[2:]
+    if n >= 1 and toks[0] in _CONTEST_SUBORDINATORS and toks[0] not in ("if", "unless"):
+        return toks[1:]
+    return toks
+
+
+def _subclause_only_denies_unrelated_objects(
     toks: Sequence[str],
     obj_scan_cache: _ObjScanCache | None = None,
 ) -> bool:
-    """True when object-taking containment/contest verbs in ``toks`` target only unrelated objects.
-
-    A clause with BOTH a governed denial (active containment/transitive verb,
-    passive containment/contest participle, retraction, or negated possession/
-    support/come-with ref) AND another verb targeting an unrelated object
-    (e.g. ``It does not include this or offer backups.``, ``It ships without
-    this every time it includes backups.``) returns ``False`` so the explicit
-    denial is never canceled by the unrelated predicate.
-    """
-    n = len(toks)
+    """True when one simple subclause only denies unrelated objects and carries no top-level denial."""
+    if not toks or toks[0] in ("if", "unless"):
+        return False
+    body = _strip_leading_subordinator(toks)
+    n = len(body)
     if not n:
         return False
-    cache = obj_scan_cache if obj_scan_cache is not None else _ObjScanCache(toks)
+    cache = (
+        obj_scan_cache
+        if (obj_scan_cache is not None and body is toks)
+        else _ObjScanCache(body)
+    )
+    has_neg = any(t in _FOLLOWUP_NEGATIONS for t in body)
     allowed_preps = frozenset({"in", "on", "for", "by", "with"})
-    saw_governed_obj = False
     saw_unrelated_obj = False
-    first_unrelated_idx = n
     seen_passive_aux = False
-    for idx, tok in enumerate(toks):
-        if tok in _PASSIVE_AUX:
+    in_rel = False
+    in_pp = False
+    in_obj_pp = False
+    copula_active = False
+    copula_neg = False
+    part_skip_until = 0
+
+    def _mark_unrelated(obj_start: int) -> None:
+        nonlocal saw_unrelated_obj, seen_passive_aux, part_skip_until
+        saw_unrelated_obj = True
+        seen_passive_aux = False
+        pend = _skip_partitive_prefix(body, obj_start, _cache=cache)
+        if pend > obj_start:
+            part_skip_until = max(part_skip_until, pend)
+
+    for idx, tok in enumerate(body):
+        if in_rel:
+            continue
+        if tok in _REL_PRONOUNS or (
+            tok == "that"
+            and saw_unrelated_obj
+            and idx + 1 < n
+            and body[idx + 1] not in ("or", "nor")
+            and body[idx + 1] not in _GENERIC_PART_NOUNS
+            and not _is_that_det_prev(body[idx - 1])
+            and not _is_embedded_subject_pronoun(body, idx + 1)
+        ):
+            in_rel = True
+            continue
+        if tok in ("or", "nor"):
+            seen_passive_aux = False
+            nxt = idx + 1
+            while nxt < n and body[nxt] in _OBJ_FOCUS_MODS:
+                nxt += 1
+            if saw_unrelated_obj and nxt < n and body[nxt] in _OBJ_PP_MOD_PREPS:
+                in_pp = True
+                in_obj_pp = True
+            else:
+                in_pp = False
+                in_obj_pp = False
+                if nxt < n:
+                    pend = _skip_partitive_prefix(body, nxt, _cache=cache)
+                    if pend > nxt:
+                        part_skip_until = max(part_skip_until, pend)
+            continue
+        if in_pp:
+            if tok in _EMBEDDED_SUBJECT_AUX or tok in _PASSIVE_AUX:
+                in_rel = True
+            continue
+        if tok in ("wrong", "incorrect", "mistaken") and idx + 2 < n and body[idx + 1] == "about":
+            copula_active = False
+            if _is_governed_obj_ref(body, idx + 2, repeat_prep="about", _cache=cache):
+                return False
+            _mark_unrelated(idx + 2)
+            in_obj_pp = True
+            continue
+        if tok in _COPULA_PRED_AUX:
             seen_passive_aux = True
-        if tok in _NON_OBJECT_RETRACTION_WORDS:
-            saw_governed_obj = True
-        if seen_passive_aux and tok in _NOTHING_PASSIVE_PARTICIPLES:
-            saw_governed_obj = True
-        if tok in _FAST_VERB_CUES and idx + 1 < n:
-            nxt = toks[idx + 1]
-            if nxt in allowed_preps:
-                if _is_governed_obj_ref(toks, idx + 2, repeat_prep=nxt, _cache=cache) or (
-                    tok in ("ship", "ships")
-                    and _has_negated_containment_obj_anaphor(toks, at_verb_index=idx, _cache=cache)
-                ):
-                    saw_governed_obj = True
-            elif nxt == "without":
-                if _is_governed_obj_ref(toks, idx + 2, repeat_prep="without", _cache=cache):
-                    saw_governed_obj = True
-                else:
-                    saw_unrelated_obj = True
-                    if first_unrelated_idx == n:
-                        first_unrelated_idx = idx
-            elif _is_governed_obj_ref(toks, idx + 1, _cache=cache) or (
-                tok in ("ship", "ships")
-                and _has_negated_containment_obj_anaphor(toks, at_verb_index=idx, _cache=cache)
+            copula_active = True
+            copula_neg = (
+                (idx > 0 and body[idx - 1] in _COPULA_NEG_WORDS)
+                or (
+                    idx > 1
+                    and body[idx - 2] in _COPULA_NEG_WORDS
+                    and body[idx - 1] in _COPULA_SKIP_WORDS
+                )
+            )
+            continue
+        if copula_active:
+            if tok in _COPULA_SKIP_WORDS or tok.endswith("ly"):
+                if tok in _COPULA_NEG_WORDS:
+                    copula_neg = True
+                continue
+            if (
+                (copula_neg and tok in _FOLLOWUP_CONTEST_CUES)
+                or tok in _FOLLOWUP_RETRACTION_WORDS
+                or tok in _PREDICATIVE_ABSENCE_STOPS
             ):
-                saw_governed_obj = True
-            else:
-                saw_unrelated_obj = True
-                if first_unrelated_idx == n:
-                    first_unrelated_idx = idx
-        if tok in _TRANSITIVE_CONTEST_VERBS:
-            if seen_passive_aux and tok.endswith("ed"):
-                saw_governed_obj = True
-            elif idx + 1 < n:
-                if (
-                    (tok in _FOLLOWUP_RETRACTION_WORDS and toks[idx + 1] in _OBJECT_ANAPHORS)
-                    or _is_governed_obj_ref(toks, idx + 1, _cache=cache)
+                return False
+            copula_active = False
+            copula_neg = False
+        if seen_passive_aux and has_neg and tok in _NOTHING_PASSIVE_PARTICIPLES:
+            return False
+        if tok in _FAST_VERB_CUES and idx + 1 < n:
+            nxt = body[idx + 1]
+            if nxt in allowed_preps:
+                if _is_governed_obj_ref(body, idx + 2, repeat_prep=nxt, _cache=cache):
+                    return False
+                if has_neg and tok in ("ship", "ships") and nxt in ("with", "in"):
+                    _mark_unrelated(idx + 2)
+            elif nxt == "without":
+                if _is_governed_obj_ref(body, idx + 2, repeat_prep="without", _cache=cache):
+                    return False
+                _mark_unrelated(idx + 2)
+                in_pp = True
+                in_obj_pp = True
+            elif has_neg:
+                if _is_governed_obj_ref(body, idx + 1, _cache=cache) or (
+                    tok in ("ship", "ships")
+                    and _has_negated_containment_obj_anaphor(body, at_verb_index=idx, _cache=cache)
                 ):
-                    saw_governed_obj = True
-                else:
-                    saw_unrelated_obj = True
-                    if first_unrelated_idx == n:
-                        first_unrelated_idx = idx
-        if tok in ("wrong", "incorrect", "mistaken"):
-            if idx + 2 < n and toks[idx + 1] == "about":
-                if toks[idx + 2] in _OBJECT_ANAPHORS:
-                    saw_governed_obj = True
-                else:
-                    saw_unrelated_obj = True
-                    if first_unrelated_idx == n:
-                        first_unrelated_idx = idx
-            else:
-                saw_governed_obj = True
-        if idx + 1 < n and (
-            (
+                    return False
+                _mark_unrelated(idx + 1)
+            continue
+        if tok in _TRANSITIVE_CONTEST_VERBS:
+            if (
+                idx + 1 >= n
+                or (seen_passive_aux and tok.endswith("ed"))
+                or body[idx + 1] in _OBJ_PP_MOD_PREPS
+            ):
+                return False
+            if (
+                (tok in _FOLLOWUP_RETRACTION_WORDS and body[idx + 1] in _OBJECT_ANAPHORS)
+                or _is_governed_obj_ref(body, idx + 1, _cache=cache)
+            ):
+                return False
+            _mark_unrelated(idx + 1)
+            continue
+        if has_neg and idx + 1 < n and (
+            (tok in ("have", "has", "had") and body[idx + 1] != "to")
+            or (tok in ("support", "supports") and not in_obj_pp)
+            or (tok in _PREP_CONT_VERBS and not in_obj_pp)
+        ):
+            if _has_negated_containment_obj_anaphor(body, at_verb_index=idx, _cache=cache):
+                return False
+            if tok in ("come", "comes"):
+                for k in range(idx + 1, min(n - 1, idx + 4)):
+                    if body[k] == "without":
+                        if _is_governed_obj_ref(body, k + 1, repeat_prep="without", _cache=cache):
+                            return False
+                        _mark_unrelated(k + 1)
+                        in_pp = True
+                        in_obj_pp = True
+                        break
+                    if body[k] in _COME_WITHOUT_STOP:
+                        break
+                if in_pp:
+                    continue
+            if (
                 tok in ("have", "has", "had")
-                and ((idx > 0 and toks[idx - 1] in ("not", "never")) or toks[idx + 1] == "no")
-                and toks[idx + 1] != "to"
-            )
+                or tok in ("support", "supports")
+                or (
+                    tok in ("come", "comes")
+                    and idx + 2 < n
+                    and body[idx + 1] in ("with", "in", "inside")
+                )
+            ):
+                obj_start = (
+                    idx + 2
+                    if (
+                        (tok == "support" and body[idx + 1] == "for")
+                        or (tok in ("come", "comes") and body[idx + 1] in ("with", "in", "inside"))
+                    )
+                    else idx + 1
+                )
+                _mark_unrelated(obj_start)
+                continue
+        if not in_obj_pp and idx + 2 < n and (
+            (tok == "support" and body[idx + 1] == "for")
+            or (tok == "access" and body[idx + 1] == "to")
+        ):
+            if _is_governed_obj_ref(body, idx + 2, repeat_prep=body[idx + 1], _cache=cache):
+                return False
+            pend = _skip_partitive_prefix(body, idx + 2, _cache=cache)
+            if pend > idx + 2:
+                part_skip_until = max(part_skip_until, pend)
+            continue
+        if saw_unrelated_obj and tok in _OBJ_PP_MOD_PREPS:
+            if tok == "to":
+                inf_i = idx + 1
+                while inf_i < n and body[inf_i] in _OBJ_FOCUS_MODS:
+                    inf_i += 1
+                if inf_i < n and (
+                    body[inf_i] in _INFINITIVE_KNOWN_VERBS
+                    or (
+                        inf_i + 1 < n
+                        and body[inf_i] not in _NESTED_NP_DETS
+                        and body[inf_i] not in _OBJECT_ANAPHORS
+                        and body[inf_i + 1] in _OBJECT_ANAPHORS
+                    )
+                ):
+                    continue
+            in_pp = True
+            in_obj_pp = True
+            continue
+        if saw_unrelated_obj and (
+            tok in ("of", "as")
             or (
-                tok in ("support", "supports")
-                and idx > 0
-                and toks[idx - 1] in ("not", "never")
-            )
-            or (
-                tok in ("come", "comes")
-                and idx + 2 < n
-                and toks[idx + 1] in ("with", "in", "inside")
-                and idx > 0
-                and toks[idx - 1] in ("not", "never")
+                tok in _DUAL_PREP_ADJS
+                and idx + 1 < n
+                and (body[idx + 1] in _NESTED_NP_DETS or body[idx + 1] in _PARTITIVE_QUANTS)
             )
         ):
-            if _has_negated_containment_obj_anaphor(toks, at_verb_index=idx, _cache=cache):
-                saw_governed_obj = True
-            else:
-                saw_unrelated_obj = True
-                if first_unrelated_idx == n:
-                    first_unrelated_idx = idx
-    if saw_governed_obj or not saw_unrelated_obj:
-        return False
-    for idx in range(n):
-        if (
-            idx < first_unrelated_idx
-            or (idx > 0 and toks[idx - 1] in (_FOLLOWUP_NEGATIONS | {"or", "nor"}))
-        ) and _has_negated_containment_obj_anaphor(toks, at_verb_index=idx, _cache=cache):
-            return False
-    return True
+            in_obj_pp = True
+            continue
+        if not in_obj_pp:
+            if tok in _GENERIC_PART_NOUNS:
+                return False
+            if idx >= part_skip_until and _has_object_anaphor(body, at_index=idx):
+                return False
+    return saw_unrelated_obj
 
 
-def _clause_has_contest_signal(
-    clause: str,
+def _subclause_has_contest_signal(
+    toks: Sequence[str],
     delim: str = "",
     extra_cues: Sequence[str] | frozenset[str] = (),
 ) -> bool:
-    toks = _raw_token_seq(clause)
     if not toks:
         return False
-    if _has_zero_quantifier(clause):
-        return True
-    if _has_entitlement_restriction(toks, clause):
-        return True
     obj_scan_cache = _ObjScanCache(toks)
-    if _clause_only_denies_unrelated_objects(toks, obj_scan_cache):
+    if _subclause_only_denies_unrelated_objects(toks, obj_scan_cache):
         return False
-    has_question = _is_question_text(delim) or _is_question_text(clause)
-    removal_stops = (
-        _FAST_STOP_WORDS
-        - _FOLLOWUP_NEGATIONS
-        - _FOLLOWUP_MODAL_HEDGES
-        - _FOLLOWUP_RETRACTION_WORDS
-    )
-    has_removal = any(t in removal_stops for t in toks)
+    has_question = _is_question_text(delim)
+    has_removal = any(t in _FOLLOWUP_REMOVAL_STOPS for t in toks)
     retraction_idxs = [i for i, t in enumerate(toks) if t in _FOLLOWUP_RETRACTION_WORDS]
     inf_to = (
         next((k for k in range(retraction_idxs[-1] + 1, len(toks) - 2) if toks[k] == "to"), None)
@@ -3405,7 +3580,7 @@ def _clause_has_contest_signal(
     )
     is_extraposed_inf = (
         inf_to is not None
-        and toks[inf_to + 1:inf_to + 3] != ["begin", "with"]
+        and list(toks[inf_to + 1:inf_to + 3]) != ["begin", "with"]
         and not any(t in (_OBJECT_ANAPHORS | {"so"}) for t in toks[inf_to + 2:])
         and not any(
             t in _FOLLOWUP_CONTEST_CUES
@@ -3443,6 +3618,52 @@ def _clause_has_contest_signal(
     if has_eff_cue:
         return True
     return all(t in _FOLLOWUP_ELLIPTICAL_ALLOWED for t in toks)
+
+
+def _clause_only_denies_unrelated_objects(
+    toks: Sequence[str],
+    obj_scan_cache: _ObjScanCache | None = None,
+) -> bool:
+    """True when every subclause in ``toks`` is unrelated-object-only or non-contesting (at least one unrelated)."""
+    subs = _split_tok_subclauses(toks)
+    if not subs:
+        return False
+    if len(subs) == 1:
+        return _subclause_only_denies_unrelated_objects(toks, obj_scan_cache)
+    saw_unrelated = False
+    for sub in subs:
+        if _subclause_only_denies_unrelated_objects(sub):
+            saw_unrelated = True
+            continue
+        if _subclause_has_contest_signal(sub):
+            return False
+        body = _strip_leading_subordinator(sub)
+        if (
+            any(t in _FOLLOWUP_NEGATIONS for t in body) or _has_negative_nothing(body)
+        ) and _has_object_anaphor(body):
+            return False
+    return saw_unrelated
+
+
+def _clause_has_contest_signal(
+    clause: str,
+    delim: str = "",
+    extra_cues: Sequence[str] | frozenset[str] = (),
+) -> bool:
+    toks = _raw_token_seq(clause)
+    if not toks:
+        return False
+    if _has_zero_quantifier(clause):
+        return True
+    if _has_entitlement_restriction(toks, clause):
+        return True
+    subs = _split_tok_subclauses(toks)
+    q_delim = delim if (_is_question_text(delim) or _is_question_text(clause)) else ""
+    last = len(subs) - 1
+    return any(
+        _subclause_has_contest_signal(sub, q_delim if i == last else "", extra_cues)
+        for i, sub in enumerate(subs)
+    )
 
 
 def _followup_has_contest_signal(
