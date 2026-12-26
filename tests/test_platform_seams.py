@@ -1881,9 +1881,16 @@ def test_volunteer_turn_hook_cline_stdin_prompt_is_extracted(tmp_path):
     r = _hook_run(env, "cline", stdin, tmp_path)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout)
-    assert out["contextModification"] == f"REFLEX-PROMPT=[{question}]", (
-        "the reflex did not receive the user's question — it was handed "
-        f"{out['contextModification']!r}")
+    # #16030 / #15819: `volunteer-turn.sh` passes the extracted prompt as a
+    # JSON string (`json.dumps(prompt)`) so newlines/quotes/backslashes stay
+    # intact on stdin while still stripping Cline's outer `userPromptSubmit`
+    # envelope.
+    raw_mod = out["contextModification"]
+    assert raw_mod.startswith("REFLEX-PROMPT=[") and raw_mod.endswith("]"), raw_mod
+    received_stdin = raw_mod[len("REFLEX-PROMPT=["):-1]
+    assert json.loads(received_stdin) == question, (
+        "the reflex did not receive the extracted user question — it was handed "
+        f"{received_stdin!r}")
 
 
 def test_volunteer_turn_hook_devin_contract(env, tmp_path):

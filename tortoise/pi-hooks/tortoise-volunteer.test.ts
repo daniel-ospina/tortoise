@@ -56,6 +56,8 @@ import tortoiseVolunteer, {
   MAX_PROMPT_BYTES,
   MAX_SEEN_PER_SESSION,
   STATUS_FILE,
+  STATUS_KEY,
+  STATUS_LOG_NAME,
   buildDegradedInjection,
   buildInjection,
   clearVolunteerDegradation,
@@ -74,7 +76,9 @@ import tortoiseVolunteer, {
   runReflexCommand,
   runReflexHosted,
   sessionKeyOf,
+  statusUiOf,
   volunteerHealthLine,
+  volunteerStatusLogPath,
   volunteerStatusPath,
 } from "./tortoise-volunteer.ts";
 
@@ -2380,4 +2384,77 @@ test("#15816 Pi vault-first co-sourced credentials and policy_disabled clean sil
   assert.equal(hosted.timedOut, false);
   assert.equal(hosted.result?.block, "");
   assert.equal(hosted.result?.degradedReason, null);
+});
+
+test("#15030 interactive Pi routes volunteer health lines to ctx.ui.setStatus + 0600 log, never console.log", async () => {
+  const home = tmpHome();
+  const statusPath = volunteerStatusPath({}, home);
+  const logPath = volunteerStatusLogPath(statusPath);
+  const pi = mockPi();
+  const statusCalls: Array<{ key: string; text?: string }> = [];
+  const consoleLines: string[] = [];
+  const origConsoleLog = console.log;
+  console.log = (...args: unknown[]) => {
+    consoleLines.push(args.map(String).join(" "));
+  };
+  try {
+    tortoiseVolunteer(pi, {
+      env: {},
+      configPath: join(home, "no-config.json"),
+      home,
+      statusPath,
+      reflexImpl: async () => ({ block: "mem", surfaced: [] }),
+    });
+    assert.equal(statusUiOf({ hasUI: false, ui: { setStatus: () => {} } }), null);
+    assert.ok(statusUiOf({ hasUI: true, ui: { setStatus: () => {} } }) !== null);
+
+    // 1. Interactive session_start: must route to setStatus + volunteer-status.log (0o600), NEVER console.log
+    pi.handlers.session_start(
+      {},
+      {
+        hasUI: true,
+        ui: {
+          setStatus(key: string, text?: string) {
+            statusCalls.push({ key, text });
+          },
+        },
+      },
+    );
+    await new Promise((r) => setImmediate(r));
+    assert.equal(consoleLines.length, 0, `interactive session leaked to console.log: ${JSON.stringify(consoleLines)}`);
+    assert.equal(statusCalls.length, 1);
+    assert.equal(statusCalls[0].key, STATUS_KEY);
+    assert.match(statusCalls[0].text ?? "", /^volunteer: /);
+    assert.ok(existsSync(logPath), `expected ${STATUS_LOG_NAME} at ${logPath}`);
+    assert.equal(statSync(logPath).mode & 0o777, 0o600);
+    assert.match(readFileSync(logPath, "utf-8"), /volunteer: /);
+
+    // 2. Headless session_start (`hasUI: false` with no-op ui.setStatus): MUST fall through to console.log
+    const headlessPi = mockPi();
+    const headlessHome = tmpHome();
+    const noopCalls: string[] = [];
+    tortoiseVolunteer(headlessPi, {
+      env: {},
+      configPath: join(headlessHome, "no-config.json"),
+      home: headlessHome,
+      reflexImpl: async () => ({ block: "mem", surfaced: [] }),
+    });
+    headlessPi.handlers.session_start(
+      {},
+      {
+        hasUI: false,
+        ui: {
+          setStatus(_key: string, text?: string) {
+            noopCalls.push(text ?? "");
+          },
+        },
+      },
+    );
+    await new Promise((r) => setImmediate(r));
+    assert.equal(noopCalls.length, 0, "headless run must not route into no-op UI");
+    assert.equal(consoleLines.length, 1, "headless run must still emit console.log");
+    assert.match(consoleLines[0], /^\[tortoise-volunteer\] volunteer: /);
+  } finally {
+    console.log = origConsoleLog;
+  }
 });

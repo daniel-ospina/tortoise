@@ -1,4 +1,4 @@
-// tortoise-hook-version: 45
+// tortoise-hook-version: 46
 // Tortoise volunteering-memory seam for Pi — the per-turn READ half
 // (epic #2080, issue #2119).
 //
@@ -155,10 +155,86 @@
 // ahead of the reflex's `data, not instructions` envelope.
 
 import { execFileSync, spawn } from "node:child_process";
-import { constants as fsConstants, mkdirSync, openSync, closeSync, fstatSync, readSync, realpathSync, readFileSync, statSync, writeFileSync, existsSync } from "node:fs";
+import {
+  appendFileSync,
+  chmodSync,
+  constants as fsConstants,
+  mkdirSync,
+  openSync,
+  closeSync,
+  fstatSync,
+  readSync,
+  realpathSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+  existsSync,
+} from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+
+/** Footer status key for interactive Pi sessions (#15030, mirrors
+ *  `tortoise-capture.ts`'s `#15002`/`#15019` status routing). */
+export const STATUS_KEY = "tortoise-volunteer";
+/** Durable record of interactive volunteer health lines (mode `0o600`). */
+export const STATUS_LOG_NAME = "volunteer-status.log";
+export const STATUS_LOG_MAX_BYTES = 1_000_000;
+
+export interface StatusUi {
+  setStatus: (key: string, text?: string) => void;
+}
+
+/**
+ * The status surface of a Pi handler, when it is genuinely interactive (#15030).
+ *
+ * ⛔ Test `ctx.hasUI === true`, NEVER `typeof ctx.ui.setStatus === "function"`:
+ * Pi passes a no-op UI context (`hasUI: false`) in headless `pi -p` runs, so
+ * checking only the method shape would silently swallow every lane's log line
+ * (mirrors `tortoise-capture.ts::statusUiOf`, #15019 review finding 1).
+ */
+export function statusUiOf(ctx: unknown): StatusUi | null {
+  const maybe = ctx as
+    | { hasUI?: unknown; ui?: { setStatus?: unknown } }
+    | undefined;
+  if (maybe?.hasUI !== true) return null;
+  const ui = maybe.ui;
+  return ui && typeof ui.setStatus === "function" ? (ui as StatusUi) : null;
+}
+
+/** Path to `volunteer-status.log` beside the per-box status record. */
+export function volunteerStatusLogPath(statusPath: string): string {
+  return join(dirname(statusPath), STATUS_LOG_NAME);
+}
+
+function appendVolunteerStatusLog(logPath: string, line: string): void {
+  if (!logPath) return;
+  try {
+    mkdirSync(dirname(logPath), { recursive: true, mode: 0o700 });
+    try {
+      if (statSync(logPath).size >= STATUS_LOG_MAX_BYTES) {
+        const rotated = `${logPath}.1`;
+        renameSync(logPath, rotated);
+        try {
+          chmodSync(rotated, 0o600);
+        } catch {
+          // best-effort mode pin
+        }
+      }
+    } catch {
+      // absent or unstatable — append below decides
+    }
+    appendFileSync(logPath, `${new Date().toISOString()} ${line}\n`, { mode: 0o600 });
+    try {
+      chmodSync(logPath, 0o600);
+    } catch {
+      // best-effort mode pin
+    }
+  } catch {
+    // never throw: diagnostics may not break a turn
+  }
+}
 
 export const HARNESS = "pi";
 /** Install name under `~/.pi/agent/extensions/`.
@@ -467,13 +543,16 @@ export interface VolunteerDeps {
    *  injected `home` — so an ordinary hermetic row never touches the operator's
    *  `~/.tortoise`. Injected explicitly by a row that wants the path itself. */
   statusPath?: string;
-  /** #13039: where the `volunteer: …` health line goes. Defaults to
-   *  `console.log`, which is a LOG channel only in a headless `pi -p` run (there
-   *  `takeOverStdout()` makes stdout stderr, so a lane captures it). In an
-   *  interactive session nothing redirects it and the line lands in the pane —
-   *  the #15019 defect, still open on this half (#15030). A test asserts the
-   *  line through this seam instead of patching a global. */
+  /** #13039 / #15030: where the `volunteer: …` health line goes. When omitted,
+   *  interactive Pi sessions (`ctx.hasUI === true`) route lines to
+   *  `ctx.ui.setStatus("tortoise-volunteer", line)` and `volunteer-status.log`
+   *  (`0o600`) without touching the TUI pane; headless `pi -p` runs
+   *  (`hasUI: false` / absent) write to `console.log` (stderr in headless mode).
+   *  A test may inject this seam instead of patching a global. */
   logImpl?: (line: string) => void;
+  /** #15030: durable status-log file path for interactive health lines.
+   *  Defaults to `volunteerStatusLogPath(statusPath)` under the injected `home`. */
+  statusLogPath?: string;
   /** Clock seam, so a status record's timestamps are pinnable. */
   now?: () => number;
   /** #13039: the status-record WRITER. Defaults to the real atomic writer.
@@ -2388,17 +2467,25 @@ export default function tortoiseVolunteer(
   // `breadcrumbDir` is — a test must never write the operator's state or
   // assert the operator's console.
   const statusPath = deps.statusPath ?? volunteerStatusPath(env, home);
+  const statusLogPath = deps.statusLogPath ?? volunteerStatusLogPath(statusPath);
   const now = deps.now ?? Date.now;
+  let statusUi: StatusUi | null = null;
   const logLine =
     deps.logImpl ??
     ((line: string): void => {
-      // `console.log` is this half's channel, and it is a LOG channel only in a
-      // headless run: Pi's `takeOverStdout()` runs only when
-      // `appMode !== "interactive"`, so there stdout IS stderr and a lane captures
-      // it. In an interactive session nothing redirects it, so the line lands in
-      // the pane the TUI owns — the #15019 defect, still open on this half
-      // (#15030). It is NOT "surfaced in Pi's session log" (nothing in Pi patches
-      // `console`); see the capture half's "Where this extension's own words go".
+      // #15030: interactive Pi sessions (`ctx.hasUI === true`) must route
+      // status lines to the footer (`ctx.ui.setStatus`) + durable log file
+      // (`0o600`) so they never corrupt the typing pane; headless `pi -p` runs
+      // (`hasUI: false` / absent) keep `console.log` (routed to stderr by Pi).
+      if (statusUi) {
+        appendVolunteerStatusLog(statusLogPath, line);
+        try {
+          statusUi.setStatus(STATUS_KEY, line);
+        } catch {
+          // A footer write must never break a turn.
+        }
+        return;
+      }
       try {
         console.log(`[tortoise-volunteer] ${line}`);
       } catch {
@@ -2589,12 +2676,15 @@ export default function tortoiseVolunteer(
   // ⛔ AND IT REPORTS THE SEAM, NOT A TURN. With no turn there is no reflex
   // result, so the line names (a) whether anything can run at all and (b) the
   // last recorded degradation run — never an invented "healthy" claim.
-  pi.on("session_start", () => {
+  pi.on("session_start", (_event: unknown, ctx: unknown) => {
+    statusUi = statusUiOf(ctx);
     setImmediate(() => logHealth());
   });
 
   pi.on("before_agent_start", async (event: unknown, ctx: unknown) => {
     try {
+      const ui = statusUiOf(ctx);
+      if (ui) statusUi = ui;
       if (disabled(env)) return undefined;
       const liveSettings = resolveInjectSettings({ harness: HARNESS, env });
       const rawSessionKey = validateSessionId(sessionKeyOf(ctx));
