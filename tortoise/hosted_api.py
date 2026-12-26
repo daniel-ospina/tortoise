@@ -68400,6 +68400,7 @@ def _run_fleet_memory_feedback_sweep(
     run_tier2: bool = True,
     org_id: str | None = None,
     graph_id: str | None = None,
+    allow_unfiltered_visibility: bool = False,
 ) -> dict:
     """Enumerate active org/graph pairs and run bounded Tier-1 + Tier-2 sweeps."""
     from tortoise import memory_feedback as mf
@@ -68434,16 +68435,17 @@ def _run_fleet_memory_feedback_sweep(
             raise FeedbackEnumerationError(
                 "the graphs walk could not be certified complete — refusing to "
                 "publish a partial sweep")
-        for idx, row in enumerate(rows or []):
+        for row in rows or []:
             oid = row.get("org_id")
             gid = row.get("id")
-            if isinstance(oid, str) and oid and isinstance(gid, str) and gid:
-                targets.append((oid, gid, row.get("recording", mf._UNSET)))
-                if len(targets) >= max_graphs:
-                    # A bounded pass is not a complete fleet walk — never report
-                    # the truncated set as complete.
-                    graphs_truncated = idx < len(rows) - 1
-                    break
+            if not (isinstance(oid, str) and oid and isinstance(gid, str) and gid):
+                continue
+            if len(targets) >= max_graphs:
+                # A bounded pass is not a complete fleet walk — never report
+                # the truncated set as complete.
+                graphs_truncated = True
+                break
+            targets.append((oid, gid, row.get("recording", mf._UNSET)))
 
     remaining_calls = max(0, int(max_judge_calls))
     summary: dict = {
@@ -68478,6 +68480,7 @@ def _run_fleet_memory_feedback_sweep(
                 max_judge_calls=remaining_calls,
                 graph_recording=rec,
                 control_plane=cp_client,
+                allow_unfiltered_visibility=allow_unfiltered_visibility,
             )
             conn.commit()
         except Exception as exc:  # noqa: BLE001, RUF100 — isolate per-graph failures
@@ -68526,6 +68529,7 @@ async def internal_memory_feedback_sweep(
     run_tier2: bool = True,
     org_id: str | None = None,
     graph_id: str | None = None,
+    allow_unfiltered_visibility: bool = False,
 ):
     """Run one bounded Phase-2 memory-injection feedback sweep (#17224).
 
@@ -68568,6 +68572,7 @@ async def internal_memory_feedback_sweep(
                 run_tier2=bool(run_tier2),
                 org_id=org_id,
                 graph_id=graph_id,
+                allow_unfiltered_visibility=bool(allow_unfiltered_visibility),
             )
         )
         handed_off = True

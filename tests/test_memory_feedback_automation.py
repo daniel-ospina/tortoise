@@ -75,6 +75,31 @@ def _sample_event_row(event_id: int, sid: str, surfaced: list[str]):
     )
 
 
+def test_correlate_session_marks_no_signal_events_skipped_clear(monkeypatch):
+    """A quiet event with no deterministic signal still records a tier1_implicit
+    row so the Tier-1 pending set drains without Tier-2."""
+    cur = _FakeFeedbackCursor(
+        events_by_sid={"sess_q": [_sample_event_row(201, "sess_q", ["point/pt_q"])]},
+    )
+    conn = _FakeConn(cur)
+    monkeypatch.setattr("tortoise.record_projection.scope_connection", lambda c, org: cur)
+    monkeypatch.setattr(mf, "_session_turn_texts", lambda *a, **kw: [])
+    monkeypatch.setattr(mf, "_fetch_entity_labels", lambda *a, **kw: {})
+    written: list[dict] = []
+    monkeypatch.setattr(mf, "write_judgement", lambda *a, **kw: (written.append(kw) or 1))
+
+    out = mf.correlate_session(
+        conn, org_id="org_test_1234", graph_id="g_test_1234", session_id="sess_q",
+    )
+
+    assert out["signals"] == 0 and out["written"] == 1
+    assert written == [{
+        "org_id": "org_test_1234", "graph_id": "g_test_1234",
+        "event_id": 201, "tier": "tier1_implicit", "verdict": "skipped_clear",
+        "confidence": 1.0,
+    }]
+
+
 def test_run_tier2_judge_skip_existing_tier2_avoids_rejudging_and_respects_budget(monkeypatch):
     """Scheduled sweeps (`skip_existing_tier2=True`) must skip events that already
     have a `tier2_judge` row before calling the LLM, while honoring `max_judge_calls`.
@@ -87,6 +112,7 @@ def test_run_tier2_judge_skip_existing_tier2_avoids_rejudging_and_respects_budge
                 _sample_event_row(103, "sess_1", ["point/pt_c"]),
             ]
         },
+        pending_sids=["sess_1"],
         existing_tier2={101},
     )
     conn = _FakeConn(cur)
@@ -111,7 +137,6 @@ def test_run_tier2_judge_skip_existing_tier2_avoids_rejudging_and_respects_budge
             conn,
             org_id="org_test_1234",
             graph_id="g_test_1234",
-            session_ids=["sess_1"],
             judge_callable=_fake_judge,
             skip_existing_tier2=True,
             max_judge_calls=1,
@@ -157,7 +182,8 @@ def test_correlate_pending_sessions_runs_only_unjudged_sessions(monkeypatch):
 
 def test_run_feedback_sweep_surfaces_visibility_unavailable_loudly(monkeypatch):
     """When EP visibility resolver is unregistered, run_feedback_sweep still runs
-    Tier-1 deterministic correlation and reports Tier-2 gated=True reason=visibility_unavailable.
+    Tier-1 deterministic correlation and reports Tier-2 gated=True reason=visibility_unavailable,
+    unless the deployment explicitly opts into unfiltered visibility.
     """
     cur = _FakeFeedbackCursor(pending_sids=[])
     conn = _FakeConn(cur)
@@ -171,6 +197,10 @@ def test_run_feedback_sweep_surfaces_visibility_unavailable_loudly(monkeypatch):
         res = mf.run_feedback_sweep(
             conn, org_id="org_test_1234", graph_id="g_test_1234", run_tier2=True,
         )
+        optin = mf.run_feedback_sweep(
+            conn, org_id="org_test_1234", graph_id="g_test_1234", run_tier2=True,
+            allow_unfiltered_visibility=True,
+        )
     finally:
         ep_visibility.set_ep_visibility_resolver(prev_resolver)
 
@@ -178,6 +208,7 @@ def test_run_feedback_sweep_surfaces_visibility_unavailable_loudly(monkeypatch):
     assert res["tier1"]["sessions_scanned"] == 0
     assert res["tier2"] == {"gated": True, "reason": "visibility_unavailable"}
     assert res["metrics"] == {"events_total": 5}
+    assert optin["tier2"]["gated"] is False
 
 
 def test_hosted_fleet_feedback_sweep_tracks_budget_and_isolates_graph_failures(monkeypatch):
@@ -275,6 +306,13 @@ def test_hosted_fleet_feedback_sweep_tracks_budget_and_isolates_graph_failures(m
     with pytest.raises(hosted_api.FeedbackEnumerationError):
         hosted_api._run_fleet_memory_feedback_sweep(since_days=7, max_graphs=10)
 
+    # Truncation at max_graphs is reported as incomplete, not a full sweep.
+    monkeypatch.setattr("tortoise.supabase_control.is_supabase_enabled", lambda: True)
+    monkeypatch.setattr("tortoise.supabase_control.get_control_plane", lambda: _FakeCP())
+    truncated = hosted_api._run_fleet_memory_feedback_sweep(
+        since_days=7, max_graphs=2, max_judge_calls=0, run_tier2=False,
+    )
+    assert truncated["graphs_scanned"] == 2 and truncated["graphs_complete"] is False
 
 @pytest.mark.asyncio
 async def test_internal_memory_feedback_endpoints_enforce_auth_and_single_flight(monkeypatch):

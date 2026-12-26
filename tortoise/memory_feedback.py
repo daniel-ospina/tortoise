@@ -1032,6 +1032,20 @@ def correlate_session(
             )
             if jid is not None:
                 written += 1
+        if not signals:
+            # Record that Tier-1 scanned this event with no deterministic signal so
+            # the pending set drains even when Tier-2 is gated/opted out.
+            jid = write_judgement(
+                conn,
+                org_id=org_id,
+                graph_id=graph_id,
+                event_id=int(event["id"]),
+                tier="tier1_implicit",
+                verdict="skipped_clear",
+                confidence=1.0,
+            )
+            if jid is not None:
+                written += 1
     return {"events": len(events), "signals": signals_count, "written": written}
 
 
@@ -1055,6 +1069,38 @@ def _pending_tier1_session_ids(
         "      SELECT 1 FROM public.memory_feedback_judgements AS j "
         "      WHERE j.org_id = e.org_id AND j.graph_id = e.graph_id "
         "        AND j.event_id = e.id AND j.tier IN ('tier1_implicit', 'tier2_judge')"
+        "  ) "
+        "GROUP BY e.session_id ORDER BY latest DESC LIMIT %s",
+        (
+            org_id,
+            graph_id,
+            max(1, min(int(since_days), RETENTION_DAYS_MAX)),
+            max(1, min(int(limit), 500)),
+        ),
+    )
+    return [str(row[0]) for row in (cur.fetchall() or []) if row and row[0]]
+
+
+def _pending_tier2_session_ids(
+    conn: Any,
+    *,
+    org_id: str,
+    graph_id: str,
+    since_days: int,
+    limit: int,
+) -> list[str]:
+    """Return recent session IDs with at least one event lacking a Tier-2 judgement."""
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT e.session_id, max(e.created_at) AS latest "
+        "FROM public.memory_injection_events AS e "
+        "WHERE e.org_id = %s AND e.graph_id = %s "
+        "  AND e.session_id IS NOT NULL "
+        "  AND e.created_at >= now() - make_interval(days => %s) "
+        "  AND NOT EXISTS ("
+        "      SELECT 1 FROM public.memory_feedback_judgements AS j "
+        "      WHERE j.org_id = e.org_id AND j.graph_id = e.graph_id "
+        "        AND j.event_id = e.id AND j.tier = 'tier2_judge'"
         "  ) "
         "GROUP BY e.session_id ORDER BY latest DESC LIMIT %s",
         (
@@ -1667,6 +1713,7 @@ def run_tier2_judge(
     model_id: str | None = None,
     skip_existing_tier2: bool = False,
     max_judge_calls: int | None = None,
+    allow_unfiltered_visibility: bool = False,
 ) -> dict[str, Any]:
     """Run the offline uncertainty-routed Tier-2 judge over stored sessions.
 
@@ -1694,14 +1741,19 @@ def run_tier2_judge(
 
     # Fail closed: with no visibility resolver registered we cannot prove
     # which EP nodes are visible to the caller, so labels must not reach the
-    # external judge.
-    if get_ep_visibility_resolver() is None:
+    # external judge — unless the deployment explicitly declares unfiltered
+    # visibility (the same opt-in as the CLI's --allow-unfiltered-visibility).
+    if get_ep_visibility_resolver() is None and not allow_unfiltered_visibility:
         return {"gated": True, "reason": "visibility_unavailable"}
     from tortoise.record_projection import scope_connection
 
     cursor = scope_connection(conn, org_id)
     if session_ids is None:
-        sids = _session_ids_for_window(
+        # Pending-aware selection when skipping already-judged events so the
+        # top-N window drains instead of re-scanning the newest sessions forever.
+        selector = (_pending_tier2_session_ids if skip_existing_tier2
+                    else _session_ids_for_window)
+        sids = selector(
             conn, org_id=org_id, graph_id=graph_id,
             since_days=since_days, limit=max_sessions)
     else:
@@ -1789,6 +1841,10 @@ def run_tier2_judge(
             report["events_scanned"] += 1
             if raw_surfaced and not visible_surfaced:
                 report["visibility_suppressed"] += 1
+                write_judgement(
+                    conn, org_id=org_id, graph_id=graph_id,
+                    event_id=ev_id, tier="tier2_judge",
+                    verdict="skipped_clear", confidence=1.0)
                 continue
             event_for_eval = {**event, "surfaced_ids": visible_surfaced}
             event_labels = {
@@ -1875,6 +1931,7 @@ def run_feedback_sweep(
     graph_recording: object = _UNSET,
     control_plane: Any = None,
     model_id: str | None = None,
+    allow_unfiltered_visibility: bool = False,
 ) -> dict[str, Any]:
     """Run one bounded Phase-2 feedback sweep (Tier-1 pending + idempotent Tier-2)."""
     tenant = _valid_tenant((org_id, graph_id))
@@ -1900,6 +1957,7 @@ def run_feedback_sweep(
             model_id=model_id,
             skip_existing_tier2=True,
             max_judge_calls=max_judge_calls,
+            allow_unfiltered_visibility=allow_unfiltered_visibility,
         )
     metrics = compute_metrics(
         conn, org_id=org_id, graph_id=graph_id,

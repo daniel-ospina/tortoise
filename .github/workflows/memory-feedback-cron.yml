@@ -59,8 +59,10 @@ jobs:
           }
           redact_stream() { redact_once | redact_once; }
           rc=0
+          # Deployment-level visibility policy: hosted registers no EP resolver,
+          # so the sweep opts in explicitly to unfiltered judge input.
           status="$(curl -sS -m 600 -o "$out" -w '%{http_code}' \
-            -X POST "${INTERNAL_API_URL%/}/v1/internal/memory-feedback/sweep?since_days=${SINCE_DAYS}&run_tier2=${RUN_TIER2}" \
+            -X POST "${INTERNAL_API_URL%/}/v1/internal/memory-feedback/sweep?since_days=${SINCE_DAYS}&run_tier2=${RUN_TIER2}&allow_unfiltered_visibility=true" \
             -H "Authorization: Bearer ${FASTAPI_INTERNAL_KEY}")" || rc=$?
           if [ "$rc" -ne 0 ]; then
             echo "::error::memory-feedback sweep request failed (curl rc=${rc})"
