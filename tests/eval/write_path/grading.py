@@ -106,6 +106,15 @@ SURVIVAL_MIN_SHARED = 2
 # needed"). Both limits are accepted precision trade-offs of a lexical band.
 _NEGATORS = frozenset({"no", "not", "never", "none", "neither", "nor",
                        "zero", "nothing", "nobody", "without"})
+#: What satisfies the polarity gate on the POINT side: a literal negator or a
+#: contrast connective that expresses the same exclusion without one. A gold
+#: anchor's "not a quarterly audit finding" is correctly paraphrased by "rather
+#: than a quarterly audit finding" (0.83 anchor-token coverage) — requiring a
+#: literal negator token rejected that faithful distillation. The gate still
+#: blocks an opposite-polarity point (no marker at all), and anchors are only
+#: GATED when they carry a literal negator (`_NEGATORS`), so a contrast
+#: connective in the anchor never tightens the gate.
+_POLARITY_MARKERS = _NEGATORS | frozenset({"rather", "instead"})
 # Local stopword snapshot: the shared filler set (identical to
 # tools/longmem_eval/evidence.py _STOPWORDS as of 2026-09-06) MINUS
 # {no, not} — negators stay visible to the survival band (polarity
@@ -142,7 +151,7 @@ def survival_match(point_content: str, anchor: str) -> bool:
     shared = pa & pp
     if len(shared) < min(SURVIVAL_MIN_SHARED, len(pa)):
         return False
-    if pa & _NEGATORS and not (pp & _NEGATORS):
+    if pa & _NEGATORS and not (pp & _POLARITY_MARKERS):
         return False
     return len(shared) / len(pa) >= SURVIVAL_PARAPHRASE_OVERLAP
 

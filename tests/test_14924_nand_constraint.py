@@ -777,6 +777,100 @@ class TestTheExtractionArmConsultsTheVeto:
                 return 0
         """)), "a mention in prose must not read as a call"
 
+    def test_extract_session_v2_passes_the_assessed_pairs_to_the_veto(self) -> None:
+        """#11237: the veto's call site must hand the recorder's assessed set, and
+        BOTH dispatch rungs must install a recorder — a mutant that stops
+        wrapping a slot leaves every held pair unassessed and the veto vacuous."""
+        import ast
+        import inspect
+        import textwrap
+
+        from tortoise import extractor_v2
+
+        src = textwrap.dedent(inspect.getsource(extractor_v2.extract_session_v2))
+        tree = ast.parse(src)
+        veto_calls = [
+            n for n in ast.walk(tree)
+            if isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Name)
+            and n.func.id == "_veto_declared_nand_rows"
+        ]
+        assert veto_calls, "extract_session_v2 must call the cross-arm veto"
+        assert any("assessed" in {kw.arg for kw in c.keywords}
+                   for c in veto_calls), (
+            "the veto call must pass the triage-assessed pair set (#11237)")
+        live = _live_call_names(src)
+        assert "_record_escalate_assessed" in live
+        assert "_record_decider_assessed" in live
+
+    def test_a_pair_the_triage_never_assessed_is_not_a_held_pair(self) -> None:
+        """A `held` verdict the per-capture call ceiling produced is not an
+        abstention on that pair — the triage never saw it (#11237). The veto
+        still refuses an ASSESSED held pair (the #14983 safety check)."""
+        from tortoise.extractor_v2 import _veto_declared_nand_rows
+
+        verdicts = [{
+            "verdict": "held",
+            "a": "Fund A takes 60% of the budget.",
+            "b": "Fund B takes 70% of the budget.",
+        }]
+        batch = self._batch()
+        assert _veto_declared_nand_rows(
+            batch, verdicts, lambda _m: None, assessed=frozenset()) == 0
+        assert len(batch["operators"]) == 3, (
+            "an unassessed held row must not drop a declared NAND")
+
+        assessed = {frozenset({"fund a takes 60% of the budget.",
+                               "fund b takes 70% of the budget."})}
+        warned: list[str] = []
+        assert _veto_declared_nand_rows(
+            batch, verdicts, warned.append, assessed=assessed) == 1
+        assert [op["op_type"] for op in batch["operators"]] == ["IMPL", "NAND"]
+        assert warned and "cross-arm veto" in warned[0]
+
+    def test_the_recorder_records_only_the_nli_pairs_a_slot_was_asked(self) -> None:
+        """The wrapper reads the pair back out of the prompt `_triage_one` composes
+        (`A: ...\nB: ...\n\nProvenance: ...`) and ignores other shapes, while
+        keeping the slot's own contract attributes intact."""
+        from tortoise.extractor_v2 import (
+            _record_decider_assessed,
+            _record_escalate_assessed,
+        )
+
+        text = ("A: Fund A takes 60% of the budget.\n"
+                "B: Fund B takes 70% of the budget.\n\n"
+                "Provenance: both sides come from the same capture")
+        assessed: set = set()
+        seen: list[str] = []
+
+        def slot(item_id, _text, _offered):
+            seen.append(item_id)
+            return "contradiction"
+
+        slot.confirms_on_write = True
+        slot.confirm_write = lambda *_a: "contradiction"
+        wrapped = _record_escalate_assessed(slot, assessed)
+        assert wrapped("nli:points:0-points:1", text,
+                       ["contradiction", "neutral"]) == "contradiction"
+        wrapped("part_of:1", "some other prompt", ["a", "b"])
+        wrapped("nli:points:2-points:3", "not an A/B prompt", ["a", "b"])
+        assert seen == ["nli:points:0-points:1", "part_of:1",
+                        "nli:points:2-points:3"]
+        assert assessed == {frozenset({"fund a takes 60% of the budget.",
+                                       "fund b takes 70% of the budget."})}
+        assert wrapped.confirms_on_write is True
+        assert wrapped.confirm_write is slot.confirm_write
+
+        decider_assessed: set = set()
+
+        def decider(items):
+            return {item_id: "neutral" for item_id, _t, _o in items}, {}
+
+        wrapped_decider = _record_decider_assessed(decider, decider_assessed)
+        wrapped_decider([("nli:points:0-points:1", text,
+                          ["contradiction", "neutral"])])
+        assert decider_assessed == assessed
+
 
 # ── candidate generation: identity, never vocabulary ──────────────────────
 class TestCandidatesAreAnchoredOnIdentity:

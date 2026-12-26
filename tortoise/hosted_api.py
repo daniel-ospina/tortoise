@@ -35021,6 +35021,9 @@ def _point_content_by_id(payload: CommitPayload, pid: str) -> str:  # noqa: F821
     for pt in payload.points:
         if pt.id == pid:
             return pt.content
+    for ev in payload.events:
+        if ev.id == pid:
+            return ev.content
     return ""
 
 
