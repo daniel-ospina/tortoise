@@ -5785,6 +5785,10 @@ def control_plane_worker(pool: str = "auth") -> _SingleSlotWorker:
         return daemon_worker(CONTROL_PLANE_GRAPH_WORKER_NAME,
                              workers=CONTROL_PLANE_GRAPH_WORKERS,
                              max_backlog=CONTROL_PLANE_GRAPH_BACKLOG)
+    if pool == "export-read":
+        return daemon_worker("tortoise-export-read", workers=2, max_backlog=2)
+    if pool == "artifact-read":
+        return daemon_worker("tortoise-artifact-read", workers=2, max_backlog=2)
     if pool == "read":
         return daemon_worker(CONTROL_PLANE_READ_WORKER_NAME,
                              workers=CONTROL_PLANE_READ_WORKERS,

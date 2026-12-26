@@ -20010,7 +20010,7 @@ def _record_read_unavailable() -> HTTPException:
     )
 
 
-async def _read_offload(fn, *, op: str, unavailable=None, timeout=None):
+async def _read_offload(fn, *, op: str, unavailable=None, timeout=None, pool="read"):
     """#10602: run ONE read-path graph ROUND TRIP on the dedicated read lane.
 
     The read handlers used to submit their blocking query with the house
@@ -20079,6 +20079,9 @@ async def _read_offload(fn, *, op: str, unavailable=None, timeout=None):
     declares a 15 s ceiling — a bound that does not cover its callee refuses
     work that was inside its own budget. Same override argument the graph lane's
     ``_graph_offload`` makes for the cold projection open.
+
+    Bulk exports and artifact reads supply their own bounded worker pools so
+    they cannot consume the slots used by interactive queries.
 
     ⛔ #4055 (review P1) — A REQUEST-OWNED ONE-TIME EMBEDDER LOAD IS SETUP, NOT
     THE WORK THIS BOUND MEASURES, and ``/v1/search``'s callable contains one:
@@ -20177,7 +20180,7 @@ async def _read_offload(fn, *, op: str, unavailable=None, timeout=None):
         submitted = _monitoring.confine_context(fn)
         try:
             return await run_control_plane_call(
-                submitted, op=op, pool="read", timeout=bound)
+                submitted, op=op, pool=pool, timeout=bound)
         except ControlPlaneOffloadError as exc:
             from tortoise.read_stages import (
                 note_exception as _note_stage_exception,
@@ -20202,7 +20205,7 @@ async def _read_offload(fn, *, op: str, unavailable=None, timeout=None):
             # RE-AWAIT the submission already in flight — never a second copy.
             try:
                 return await reawait_control_plane_call(
-                    exc.in_flight, op=op, pool="read", timeout=bound)
+                    exc.in_flight, op=op, pool=pool, timeout=bound)
             except ControlPlaneOffloadError as again:
                 raise refuse(again) from None
 
@@ -21847,8 +21850,9 @@ async def events_poll(
         # would strip the graph name, the refusal and the remedy out of a state
         # that exists to be readable. 503 says "the feed's store is broken,
         # not your request", and the detail relays the named diagnosis verbatim.
-        result = await asyncio.to_thread(
-            sdk.poll_events, after=after, types=type_list or None, limit=limit)
+        result = await _read_offload(
+            functools.partial(sdk.poll_events, after=after, types=type_list or None, limit=limit),
+            op="events_poll.page", timeout=graph_offload_timeout_s())
     except ChangeFeedDegraded as e:
         raise HTTPException(status_code=503, detail=str(e))  # noqa: B904
     except ValueError as e:
@@ -24554,11 +24558,14 @@ async def org_info(org: dict = Depends(get_current_org_session_ungated)):  # noq
     graph_ready = True
     try:
         # #3718 residual 2: sync FalkorDB read off the loop (see list_points).
-        point_count = await asyncio.to_thread(
+        point_count = await _read_offload(
             lambda: sdk._get_proj().g.query(
                 "MATCH (n:Point) WHERE NOT n.id IN $demo_ids RETURN count(n)",
                 params={"demo_ids": list(_DEMO_POINT_IDS)},
-            ).result_set[0][0])
+            ).result_set[0][0],
+            op="org_info.point_count", timeout=graph_offload_timeout_s())
+    except HTTPException:
+        raise
     except Exception:
         # module-level `logging` (do NOT re-import locally — a local import
         # makes `logging` function-local and unbound on the paths that never
@@ -24576,15 +24583,18 @@ async def org_info(org: dict = Depends(get_current_org_session_ungated)):  # noq
     # genuine zero, and the client must render no figure rather than a
     # falsely reassuring "0 / N (0%)".
     # #3718 residual (`org_info`): `count_org_usage` runs a SYNC FalkorDB
-    # full-graph count — it MUST go through `asyncio.to_thread`, exactly like
+    # full-graph count — it rides the read lane, exactly like
     # the `point_count` read above. Calling it inline would stall the event
     # loop on every dashboard load (the same #2988/#3718 class this file
     # already off-loads).
     nodes_used: int | None = None
     try:
         from tortoise.quota import count_org_usage
-        nodes_used = await asyncio.to_thread(
-            lambda: count_org_usage(org["org_id"], "points", sdk=sdk))
+        nodes_used = await _read_offload(
+            lambda: count_org_usage(org["org_id"], "points", sdk=sdk),
+            op="org_info.node_usage", timeout=graph_offload_timeout_s())
+    except HTTPException:
+        raise
     except Exception:
         logging.getLogger("tortoise.api").warning(
             "org_info node usage unavailable (fail-soft): %s", org["org_id"],
@@ -24615,8 +24625,9 @@ async def org_info(org: dict = Depends(get_current_org_session_ungated)):  # noq
     # four — the figures then come from the same moment, and the route does
     # strictly less blocking work than before this PR rather than more.
     #
-    # All four degrade internally to a zero view (never raising), so the
-    # best-effort contract is unchanged by where they run.
+    # The ledger readers degrade internally to a zero view. The batch gets
+    # the registry setup allowance because it resolves billing windows and
+    # reads several ledgers in sequence.
     from tortoise.metering import (
         get_ask_usage,
         get_capture_usage,
@@ -24647,7 +24658,8 @@ async def org_info(org: dict = Depends(get_current_org_session_ungated)):  # noq
                 get_capture_usage(oid), graph_storage_mb)
 
     (usage, ask_usage, embed_usage, retrieval_usage, capture_usage,
-     graph_storage_mb_used) = await asyncio.to_thread(_read_usage)
+     graph_storage_mb_used) = await _read_offload(
+        _read_usage, op="org_info.metering", timeout=graph_offload_timeout_s())
 
     # #17106: ingest-token usage — unreadable is None; an absent cumulative
     # ledger row is a real zero (allowance_gate.absent_is_zero).
@@ -37752,10 +37764,13 @@ async def list_sessions(request: Request, org: dict = Depends(get_current_org_se
             "ORDER BY s.created_at DESC LIMIT 50"
         )
         # #3718 residual 2: sync FalkorDB read off the loop (see list_points).
-        rows = await asyncio.to_thread(
+        rows = await _read_offload(
             lambda: sdk._get_proj().g.query(
                 query, params=_query_params,
-            ).result_set)
+            ).result_set,
+            op="list_sessions.rows", timeout=graph_offload_timeout_s())
+    except HTTPException:
+        raise
     except Exception:
         import logging
         logging.getLogger("tortoise.api").warning(
@@ -37773,8 +37788,9 @@ async def list_sessions(request: Request, org: dict = Depends(get_current_org_se
     # callers fall back to raw actor_user_id (fail-soft to id).
     if not org.get("graph_id"):
         actor_ids = [r[4] for r in rows if r[4]]
-        members_by_id = await asyncio.to_thread(
-            _actor_display_map, actor_ids, org["org_id"]) if actor_ids else {}
+        members_by_id = await _read_offload(
+            functools.partial(_actor_display_map, actor_ids, org["org_id"]),
+            op="list_sessions.actors") if actor_ids else {}
     else:
         # graph-bound key (tk_) — least-privilege: no member-email read
         members_by_id = {}
@@ -38036,6 +38052,14 @@ def _open_record():
     return open_record()
 
 
+def _session_record_read_timeout() -> float:
+    from tortoise.record_serve import RECORD_STATEMENT_TIMEOUT_MS
+    from tortoise.record_writer import CONNECT_TIMEOUT_SECONDS
+
+    # Connection setup, two scope statements and two reads of the transcript.
+    return CONNECT_TIMEOUT_SECONDS + 5 * RECORD_STATEMENT_TIMEOUT_MS / 1000 + 1
+
+
 def _record_session_turn_ids(session_id: str,
                              tenant: tuple[str, str]) -> list[str] | None:
     """EVERY turn id the RECORD holds for this session — the delete path's set.
@@ -38153,7 +38177,11 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
         # #3718 residual 2: `_get_proj()` opens/attaches the SYNC FalkorDB
         # client — off-load the attach as well as the reads below, so the
         # first (connect) request is not the one that blocks the loop.
-        proj = await asyncio.to_thread(sdk._get_proj)
+        proj = await _read_offload(
+            sdk._get_proj,
+            op="get_session_detail.attach", timeout=graph_offload_timeout_s())
+    except HTTPException:
+        raise
     except Exception:
         import logging
         logging.getLogger("tortoise.api").warning(
@@ -38164,7 +38192,7 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
     # Session node — #2600: actor_user_id/harness APPENDED at the END so
     # the existing sess[0..2] (id/created_at/turns) mapping is unchanged.
     # #2599: machine_id and model appended after harness — sess[4]/sess[5].
-    sess_rows = await asyncio.to_thread(
+    sess_rows = await _read_offload(
         lambda: proj.g.query(
             "MATCH (s:Session {id:$sid}) RETURN s.id, s.created_at, "
             "s.turn_count, s.actor_user_id, s.harness, "
@@ -38192,7 +38220,8 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
             # #15541's "same shape on both surfaces" explicitly forbids.
             "s.capture_diagnostics",
             params={"sid": session_id},
-        ).result_set)
+        ).result_set,
+        op="get_session_detail.session")
     if not sess_rows:
         # ⛔ #14707 review P2: the 202 advertises `status_url: /v1/sessions/{id}`
         # (plan D2/§6: "`GET /v1/sessions/{id}` returns phase `queued` while the
@@ -38249,8 +38278,9 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
     # passes an empty list → no CP fetch → actor_display: null. Fail-soft
     # → raw id.
     actor_ids = [sess[3]] if sess[3] else []
-    members_by_id = await asyncio.to_thread(
-        _actor_display_map, actor_ids, org["org_id"]) if actor_ids else {}
+    members_by_id = await _read_offload(
+        functools.partial(_actor_display_map, actor_ids, org["org_id"]),
+        op="get_session_detail.actors") if actor_ids else {}
     actor_user_id = sess[3]
     actor_display = None if not actor_user_id else \
         (members_by_id.get(actor_user_id) or actor_user_id)
@@ -38263,14 +38293,15 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
     _ext_vis_params = {"sid": session_id}
     if _vis is not None:
         _ext_vis_params["_ep_vis_ids"] = sorted(_vis)
-    ext_rows = await asyncio.to_thread(
+    ext_rows = await _read_offload(
         lambda: proj.g.query(
             "MATCH (s:Session {id:$sid})-[:CONTAINS]->(p:Point) "
             "WHERE (p.pointKind IS NULL OR p.pointKind <> 'event') "
             + _ext_vis_clause +
             "RETURN count(p)",
             params=_ext_vis_params,
-        ).result_set)
+        ).result_set,
+        op="get_session_detail.extraction_count")
     extracted_count = ext_rows[0][0] if ext_rows else 0
 
     # #10000: WHICH STORE holds the turns is the same CAPABILITY question the
@@ -38315,7 +38346,13 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
                 finally:
                     conn.close()
 
-            _record_answer = await asyncio.to_thread(_read_record_turns)
+            _record_answer = await _read_offload(
+                _read_record_turns,
+                op="get_session_detail.record_turns",
+                unavailable=lambda _exc: _record_read_unavailable(),
+                timeout=_session_record_read_timeout())
+        except HTTPException:
+            raise
         except Exception:
             # Fail SOFT to the graph: a record that cannot answer must not blank a
             # transcript the cache still holds. This fallback is the transitional
@@ -38361,12 +38398,13 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
                     "does not hold",
                     session_id, _record_answer.reason)
         # Turn points (events) — ordered by turn index embedded in the id
-        turn_rows = await asyncio.to_thread(
+        turn_rows = await _read_offload(
             lambda: proj.g.query(
                 "MATCH (s:Session {id:$sid})-[:CONTAINS]->(t:Point {pointKind:'event'}) "
                 "RETURN t.id, t.content, t.createdAt ORDER BY t.id",
                 params={"sid": session_id},
-            ).result_set)
+            ).result_set,
+            op="get_session_detail.graph_turns")
         graph_turns: list[dict] = []
         for tr in turn_rows:
             tid = tr[0]
@@ -38480,7 +38518,7 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
 
     # Extracted points (#822: same non-turn filter as the count — M2 LLM
     # Points are untyped, reported as "statement" like the capture response).
-    ext_points_rows = await asyncio.to_thread(
+    ext_points_rows = await _read_offload(
         lambda: proj.g.query(
             "MATCH (s:Session {id:$sid})-[:CONTAINS]->(p:Point) "
             "WHERE (p.pointKind IS NULL OR p.pointKind <> 'event') "
@@ -38488,7 +38526,8 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
             "RETURN p.id, p.content, p.pointKind, p.createdAt "
             "ORDER BY p.createdAt",
             params=_ext_vis_params,
-        ).result_set)
+        ).result_set,
+        op="get_session_detail.extracted_points")
     extracted = []
     for er in ext_points_rows:
         if _vis is not None and not is_id_visible(er[0], _vis):
@@ -38509,12 +38548,13 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
     # capture that never materialized the Source reports `source: null`,
     # never a fabricated stub.
     source = None
-    source_rows = await asyncio.to_thread(
+    source_rows = await _read_offload(
         lambda: proj.g.query(
             "MATCH (src:Source {url:$url}) "
             "RETURN src.url, src.sourceKind, src.eventId",
             params={"url": f"session:{session_id}"},
-        ).result_set)
+        ).result_set,
+        op="get_session_detail.source")
     if source_rows:
         source = {
             "url": source_rows[0][0],
@@ -44681,7 +44721,8 @@ async def list_trash(org_id: str, request: Request,
     if org is None:
         raise HTTPException(status_code=404, detail="Unknown organization")
     _ensure_not_suspended(org)
-    sdk = _make_sdk(namespace="registry")
+    sdk = await _graph_offload(
+        lambda: _make_sdk(namespace="registry"), op="list_trash.registry_sdk")
     from tortoise.supabase_control import (
         get_control_plane,
         is_supabase_enabled,
@@ -44689,9 +44730,13 @@ async def list_trash(org_id: str, request: Request,
     if is_supabase_enabled():
         cp = get_control_plane()
         from tortoise.supabase_control import trash_graphs as sb_trash
-        trash = await asyncio.to_thread(sb_trash, cp, org_id)
+        trash = await _read_offload(
+            functools.partial(sb_trash, cp, org_id),
+            op="list_trash.registry", timeout=graph_offload_timeout_s())
     else:
-        trash = await asyncio.to_thread(sdk._trash_graphs, org_id)
+        trash = await _read_offload(
+            functools.partial(sdk._trash_graphs, org_id),
+            op="list_trash.registry", timeout=graph_offload_timeout_s())
     _narrowed = await _session_project_narrowing_org(
         org_id, user.get("user_id"), request)
     if _narrowed.get("_project_narrowed"):
@@ -44880,6 +44925,22 @@ async def _async_audit_trash_restore(request: Request, user: dict,
                       exc_info=True)
 
 
+# R2 uses botocore's 60 s connect and read defaults. Allow both plus scheduling
+# headroom. Retries and multi-page listings share this per-call deadline.
+_TRASH_ARTIFACT_READ_S = 130.0
+
+
+def _trash_artifact_unavailable(_exc: object) -> HTTPException:
+    return HTTPException(
+        status_code=503,
+        detail={
+            "error_code": "backup_storage_unavailable",
+            "message": "Backup storage is temporarily unavailable. Try again in a moment.",
+        },
+        headers={"Retry-After": str(_mcp_auth._TRANSPORT_WAIT_RETRY_AFTER_S)},
+    )
+
+
 @app.get("/v1/graphs/trash/{graph_id}/points")
 async def trash_graph_points(graph_id: str, org_id: str, request: Request,
                              user: dict = Depends(get_current_user)):  # noqa: B008
@@ -44932,7 +44993,13 @@ async def trash_graph_points(graph_id: str, org_id: str, request: Request,
     nested_runs: set[str] = set()
     manifests: list[str] = []
     try:
-        keys = await asyncio.to_thread(storage.list, prefix)
+        keys = await _read_offload(
+            functools.partial(storage.list, prefix),
+            op="trash_graph_points.list",
+            unavailable=_trash_artifact_unavailable,
+            timeout=_TRASH_ARTIFACT_READ_S, pool="artifact-read")
+    except HTTPException:
+        raise
     except Exception:
         keys = []
     for k in keys:
@@ -44948,8 +45015,11 @@ async def trash_graph_points(graph_id: str, org_id: str, request: Request,
             read_legacy_flat_index,
             read_purge_flat_ghosts,
         )
-        index = await asyncio.to_thread(read_legacy_flat_index, storage,
-                                        org_id)
+        index = await _read_offload(
+            functools.partial(read_legacy_flat_index, storage, org_id),
+            op="trash_graph_points.legacy_index",
+            unavailable=_trash_artifact_unavailable,
+            timeout=_TRASH_ARTIFACT_READ_S, pool="artifact-read")
         ns = str(row.get("namespace") or "")
         for bid, ent in (index or {}).items():
             if isinstance(ent, dict) and (
@@ -44960,21 +45030,32 @@ async def trash_graph_points(graph_id: str, org_id: str, request: Request,
         # records them as ghosts (#2466) even when its index rewrite was
         # skipped (partial delete failure) — Inspect must not count bids
         # whose objects the purge already erased.
-        ghosts = await asyncio.to_thread(read_purge_flat_ghosts, storage,
-                                         org_id)
+        ghosts = await _read_offload(
+            functools.partial(read_purge_flat_ghosts, storage, org_id),
+            op="trash_graph_points.purge_ghosts",
+            unavailable=_trash_artifact_unavailable,
+            timeout=_TRASH_ARTIFACT_READ_S, pool="artifact-read")
         flat_bids -= {str(b) for b in (ghosts or {})}
+    except HTTPException:
+        raise
     except Exception:
         flat_bids = set()  # unreadable index → nested pool only
     latest: dict | None = None
     for mk in sorted(manifests, reverse=True):
         try:
-            blob = await asyncio.to_thread(storage.download, mk)
+            blob = await _read_offload(
+                functools.partial(storage.download, mk),
+                op="trash_graph_points.manifest",
+                unavailable=_trash_artifact_unavailable,
+                timeout=_TRASH_ARTIFACT_READ_S, pool="artifact-read")
             m = _json.loads(blob.decode("utf-8"))
             latest = {"backup_id": m.get("backup_id"),
                       "created_at": m.get("created_at"),
                       "node_count": m.get("node_count"),
                       "edge_count": m.get("edge_count")}
             break
+        except HTTPException:
+            raise
         except Exception:
             continue  # unreadable manifest — try the next newest
     return {
@@ -48163,6 +48244,16 @@ def _export_failure(exc: BaseException, *, what: str) -> HTTPException:
     return HTTPException(status_code=500, detail="Export failed")
 
 
+def _export_snapshot_read_timeout() -> float:
+    """Cold attach plus full scans and serialization on the bulk export lane."""
+    from tortoise.projection import _server_query_timeout_ms
+
+    # The snapshot can scan nodes and edges separately. Cover both configured
+    # FalkorDB deadlines, with a separate allowance for record export and encoding.
+    query_seconds = (_server_query_timeout_ms() or 0) / 1000
+    return graph_offload_timeout_s() + 2 * query_seconds + 120.0
+
+
 @app.get("/v1/organizations/{org_id}/export")
 @_deferred_sensitive_op("export")
 async def export_org(
@@ -48209,18 +48300,19 @@ async def export_org(
         # `HTTPException` (409 locator refusal, 404/410 above) still wins, and a
         # genuine control-plane/read fault becomes the classified 500 below.
         try:
-            record_graph_id = await asyncio.to_thread(
-                _resolve_default_record_graph_id_sync, org_id
-            )
-            payload_bytes, stats = await asyncio.to_thread(
-                _export_portable_payload_sync,
-                live,
-                org_id=org_id,
-                record_graph_id=record_graph_id,
-                fmt=format,
-                live_only=live_only,
-                exclude_episodic=exclude_episodic,
-            )
+            record_graph_id = await _read_offload(
+                functools.partial(_resolve_default_record_graph_id_sync, org_id),
+                op="export_org.record_graph")
+            payload_bytes, stats = await _read_offload(
+                functools.partial(
+                    _export_portable_payload_sync, live,
+                    org_id=org_id,
+                    record_graph_id=record_graph_id,
+                    fmt=format,
+                    live_only=live_only,
+                    exclude_episodic=exclude_episodic),
+                op="export_org.portable", timeout=_export_snapshot_read_timeout(),
+                pool="export-read")
         except HTTPException:
             raise
         except Exception as exc:
@@ -48262,15 +48354,16 @@ async def export_org(
 
         record_graph_id: str | None = None
         if _event_record.reads_from_record():
-            record_graph_id = await asyncio.to_thread(
-                _resolve_default_record_graph_id_sync, org_id
-            )
+            record_graph_id = await _read_offload(
+                functools.partial(_resolve_default_record_graph_id_sync, org_id),
+                op="export_org.record_graph")
         snapshot_kwargs = (
             {"record_graph_id": record_graph_id} if record_graph_id else {}
         )
-        summary, points, entities, events, edges = await asyncio.to_thread(
-            _export_graph_snapshot, live, org_id, **snapshot_kwargs
-        )
+        summary, points, entities, events, edges = await _read_offload(
+            functools.partial(_export_graph_snapshot, live, org_id, **snapshot_kwargs),
+            op="export_org.snapshot", timeout=_export_snapshot_read_timeout(),
+            pool="export-read")
     except HTTPException:
         raise
     except Exception as exc:
@@ -48313,7 +48406,9 @@ async def export_org(
     from tortoise.pricing import tier_limits
     tier = effective_tier(org_node)
     plan = {"tier": tier, "limits": tier_limits(tier)}
-    members = await asyncio.to_thread(_org_members_sync, org_id)
+    members = await _read_offload(
+        functools.partial(_org_members_sync, org_id),
+        op="export_org.members")
     await _async_audit(
         request, org_id, "team_export",
         resource_type="team", resource_id=org_id,
@@ -53848,11 +53943,14 @@ async def session_context(
     # session-start hook reads (a local/embedded hook calls
     # `TortoiseSDK.session_context()` directly — `tortoise/__main__.py:3013`), so
     # that stall was on the hot path. Construction rides
-    # `_data_sdk_offloaded` (the #3773 twin); the read rides the house
-    # `asyncio.to_thread` pattern, so the error mapping below is unchanged.
+    # `_data_sdk_offloaded` (the #3773 twin); the digest runs on the bounded read lane.
     sdk = await _data_sdk_offloaded(org)
     try:
-        result = await asyncio.to_thread(sdk._session_context)
+        result = await _read_offload(
+            sdk._session_context,
+            op="session_context.digest", timeout=graph_offload_timeout_s())
+    except HTTPException:
+        raise
     except Exception:
         _emit_context_injection_telemetry(
             org, surface="session_digest",
@@ -53962,8 +54060,9 @@ async def list_context_subscriptions(
     from tortoise import webhook_delivery as _webhook_delivery
 
     sdk = await _data_sdk_offloaded(org)
-    subs = await asyncio.to_thread(
-        lambda: _webhook_delivery.list_subscriptions(sdk._get_proj()))
+    subs = await _read_offload(
+        lambda: _webhook_delivery.list_subscriptions(sdk._get_proj()),
+        op="list_context_subscriptions.list", timeout=graph_offload_timeout_s())
     return {"subscriptions": subs}
 
 
@@ -54014,7 +54113,9 @@ async def list_context_deliveries(
         return {"missing": False,
                 "deliveries": _webhook_delivery.read_receipts(proj, sub_id, limit)}
 
-    result = await asyncio.to_thread(_read)
+    result = await _read_offload(
+        _read,
+        op="list_context_deliveries.receipts", timeout=graph_offload_timeout_s())
     if result["missing"]:
         raise HTTPException(status_code=404, detail="unknown subscription")
     return {"deliveries": result["deliveries"]}
@@ -54217,13 +54318,16 @@ async def issue_insight(title: str, body: str | None = None,
     # `issue_insight()` read (a semantic + graph pass) were both on the loop.
     sdk = await _data_sdk_offloaded(org)
     try:
-        return await asyncio.to_thread(
-            sdk._issue_insight, title=title, body=body, repo=repo, limit=limit)
+        return await _read_offload(
+            functools.partial(sdk._issue_insight, title=title, body=body, repo=repo, limit=limit),
+            op="issue_insight.insight", timeout=graph_offload_timeout_s())
     except _QueryOmitted:
         # #16154: consume the private omission only inside the already
         # finally-refused REST exchange; end this abandoned branch normally
         # before the broad error arm could log a false failure.
         return None
+    except HTTPException:
+        raise
     except Exception:
         logging.getLogger("tortoise.api").exception("issue_insight failed")
         raise HTTPException(status_code=500, detail="Insight unavailable")  # noqa: B904
