@@ -2296,7 +2296,7 @@ class Test6bEntitySupersessionGuards:
         payload = json.loads(events[0][0])
         assert set(payload) == {"id", "name", "supersedes_by",
                                 "session_id", "evidence", "valid_to",
-                                "operation_id"}, \
+                                "valid_to_precision", "operation_id"}, \
             f"id-style payload keyset expected (incl. session_id), " \
             f"got {sorted(payload)}"
         assert payload["session_id"] == sess, payload
@@ -2309,6 +2309,7 @@ class Test6bEntitySupersessionGuards:
         assert payload["valid_to"] == succ_created, (
             "#3644: the payload must close the predecessor's window at the "
             f"successor's start (createdAt here): {payload}")
+        assert payload["valid_to_precision"] is None, payload
         oid = _object_row("g-old")[0][2]
         assert payload["id"] == oid, payload
 
