@@ -2799,11 +2799,15 @@ _PARTITIVE_QUANTS: frozenset[str] = frozenset({
     "any", "all", "none", "some", "part", "most", "much", "enough",
     "neither", "either", "one",
 })
+_PARTITIVE_PREMODS: frozenset[str] = frozenset({
+    "any", "no", "not", "single", "every", "each", "another", "almost",
+    "this", "that",
+})
 _NESTED_NP_DETS: frozenset[str] = frozenset({
     "the", "an", "these", "those",
     "our", "its", "their", "your", "my", "his", "her",
 })
-_GENERIC_PART_START_DETS: frozenset[str] = _NESTED_NP_DETS | {"this", "that", "one"}
+_GENERIC_PART_START_DETS: frozenset[str] = _NESTED_NP_DETS | {"this", "that"}
 
 
 _OBJ_MOD_STOP_WORDS: frozenset[str] = (
@@ -2909,17 +2913,39 @@ class _ObjScanCache:
         self.part_ahead = part_ah
 
 
+def _skip_partitive_prefix(toks: Sequence[str], idx: int) -> int:
+    """Advance past a simple or compound partitive header (e.g. ``one of``, ``any one of``, ``not even a single one of``)."""
+    n = len(toks)
+    max_q = min(n - 2, idx + 4)
+    q = idx
+    while q < max_q:
+        tk = toks[q]
+        if (
+            tk in _PARTITIVE_QUANTS
+            and toks[q + 1] == "of"
+            and not (tk == "one" and toks[q + 2] in _OBJ_ANAPHOR_OF_ADVERBS)
+        ):
+            return q + 2
+        if tk in _PARTITIVE_PREMODS or tk in _OBJ_FOCUS_MODS or tk.endswith("ly"):
+            q += 1
+            continue
+        break
+    return idx
+
+
 def _is_single_governed_obj_ref(
     toks: Sequence[str],
     obj_i: int,
     *,
     _cache: _ObjScanCache | None = None,
 ) -> bool:
-    """True when ``toks[obj_i:]`` begins with an optional partitive plus an object anaphor or generic-part NP.
+    """True when ``toks[obj_i:]`` begins with an object anaphor or generic-part NP.
 
-    Fail-closed boundary (Round 50-54): after an optional partitive (``quant
-    of``, including ``one of`` except fixed adverbial idioms ``one of course``/
-    ``late``/``necessity``), any NP starting with a determiner
+    Partitive headers (simple and compound, via ``_skip_partitive_prefix``,
+    except fixed adverbial idioms ``one of course``/``late``/``necessity``) are
+    stripped by ``_is_governed_obj_ref`` before checking the NP/anaphor head.
+
+    Fail-closed boundary (Round 50-54): any NP starting with a determiner
     (``_GENERIC_PART_START_DETS``) or any non-stop token (``first not in
     _OBJ_NP_SCAN_STOP``) conservatively routes to Stage-3 semantic review if
     any ``_GENERIC_PART_NOUNS`` token appears before ``_OBJ_NP_SCAN_STOP``.
@@ -2941,15 +2967,6 @@ def _is_single_governed_obj_ref(
     every feature``).
     """
     n = len(toks)
-    if obj_i >= n:
-        return False
-    if (
-        obj_i + 2 < n
-        and toks[obj_i] in _PARTITIVE_QUANTS
-        and toks[obj_i + 1] == "of"
-        and not (toks[obj_i] == "one" and toks[obj_i + 2] in _OBJ_ANAPHOR_OF_ADVERBS)
-    ):
-        obj_i += 2
     if obj_i >= n:
         return False
     first = toks[obj_i]
@@ -2986,15 +3003,19 @@ def _is_governed_obj_ref(
 ) -> bool:
     """True when ``toks[obj_i:]`` reaches a direct governed ref or nested ``support for``/``access to`` target.
 
-    Fail-closed structural boundary (Round 43-54): unified single-pass object
+    Fail-closed structural boundary (Round 43-55): unified single-pass object
     traversal across direct targets, nested ``support for``/``access to``
     frames, repeated active prepositions (``for``/``to``/``without``/``with``)
     after ``or``/``nor``, intervening focus modifiers (``_OBJ_FOCUS_MODS``),
-    inline ``neither``/``either``, ``all this``/``all that``/``all the``, and
-    ``such an``, with lazy O(n) memoization via ``_ObjScanCache`` when shared
-    across multiple verbs in a clause. Hard clause/relative barriers
-    (``_OBJ_HARD_STOP`` and relative-clause ``that`` after an unambiguous
-    noun/pronoun) terminate traversal.
+    inline ``neither``/``either``, ``all this``/``all that``/``all the``,
+    ``such an``, and simple or compound partitive headers
+    (``_skip_partitive_prefix``, e.g. ``one of``, ``any one of``, ``single one
+    of``, ``no part of``, ``not even a single one of``, ``almost every single
+    one of``, preserving ``one of course``/``late``/``necessity``), with lazy
+    O(n) memoization via ``_ObjScanCache`` when shared across multiple verbs
+    in a clause. Hard clause/relative barriers (``_OBJ_HARD_STOP`` and
+    relative-clause ``that`` after an unambiguous noun/pronoun) terminate
+    traversal.
 
     Fail-closed PP-coordination attachment boundary (Round 54): modifying PPs
     (``_OBJ_PP_MOD_PREPS``) suppress nested ``support for``/``access to``
@@ -3044,13 +3065,20 @@ def _is_governed_obj_ref(
                     _cache.memo[vk] = cached
                 return cached
             visited.append(key)
-        while cur < n and (
-            (cur + 1 < n and toks[cur] in ("neither", "either") and toks[cur + 1] != "of")
-            or toks[cur] in _OBJ_FOCUS_MODS
-            or (cur + 1 < n and toks[cur] == "all" and toks[cur + 1] in ("this", "that", "the"))
-            or (cur + 1 < n and toks[cur] == "such" and toks[cur + 1] == "an")
-        ):
-            cur += 1
+        while cur < n:
+            if (
+                (cur + 1 < n and toks[cur] in ("neither", "either") and toks[cur + 1] != "of")
+                or toks[cur] in _OBJ_FOCUS_MODS
+                or (cur + 1 < n and toks[cur] == "all" and toks[cur + 1] in ("this", "that", "the"))
+                or (cur + 1 < n and toks[cur] == "such" and toks[cur + 1] == "an")
+            ):
+                cur += 1
+                continue
+            part_end = _skip_partitive_prefix(toks, cur)
+            if part_end != cur:
+                cur = part_end
+                continue
+            break
         if _is_single_governed_obj_ref(toks, cur, _cache=_cache):
             if _cache is not None:
                 for vk in visited:
@@ -3312,13 +3340,6 @@ def _clause_has_contest_signal(
             )
         if _is_governed_obj_ref(toks, idx + 1, _cache=obj_scan_cache):
             return True
-        if (
-            nxt in ("no", "any")
-            and idx + 3 < len(toks)
-            and toks[idx + 2] in _PARTITIVE_QUANTS
-            and toks[idx + 3] == "of"
-        ):
-            return _is_governed_obj_ref(toks, idx + 4, _cache=obj_scan_cache)
         if tok in ("ship", "ships"):
             return _has_negated_containment_obj_anaphor(
                 toks, at_verb_index=idx, _cache=obj_scan_cache,
