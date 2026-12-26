@@ -44123,7 +44123,9 @@ async def _ingest_target_row(org_id: str, graph_ref: str) -> dict | None:
     if not wanted:
         return None
     try:
-        rows = await _offload_graph_metadata(org_id, op="ingest_target.graphs")
+        rows = await _read_offload(
+            functools.partial(_registry_graph_list, org_id),
+            op="ingest_target.graphs", timeout=graph_offload_timeout_s())
     except Exception as _exc:
         _raise_503_if_cp_outage(_exc)
         raise
