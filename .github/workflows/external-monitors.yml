@@ -1,0 +1,193 @@
+# external-monitors (#4377) — scheduled probes for the two integrations CI
+# cannot see between deploys.
+#
+# WHY THIS EXISTS
+# #4367 cut the nightly test timer and moved change-independent drift to
+# monitors. #4377 audited the integrations CI cannot test and found most had no
+# monitor either. The two gaps this workflow closes:
+#
+#   email-key — `RESEND_API_KEY` is blind. A revoked key is only noticed when a
+#     real send fails, and the app logs that as a warning
+#     (`tortoise/email_notify.py`). This job GETs the Resend domains endpoint
+#     with the hosted key: 2xx means the key authenticates, 401/403 means it is
+#     refused. It sends NO email and prints no key material. NOT probed here:
+#     the LLM provider key — the no-provider 200 is a deliberate owner ruling
+#     (#3892) and its failure path is a chosen 200, so instrumenting that path
+#     is a separate job (not a key probe).
+#
+#   blog — `verify-blog` in `deploy-pages.yml` runs only on a deploy and is
+#     `continue-on-error: true`, so nothing observed the public site + blog
+#     between deploys (cert / DNS / purge / SSR drift). This job probes the
+#     deployed contract (site root, blog SSR index, an article, feed, sitemap,
+#     robots.txt's advertised sitemap) on the canonical host. It is a probe,
+#     not a scheduled run of the e2e test suite — #4367's directive cut the
+#     schedule-plus-manual TEST tier; a monitor is the shape drift moves to.
+#
+# SIGNAL: a failing job is RED (GitHub's own failure notification) and the
+# failure arm files/updates exactly ONE GitHub issue per monitor through the
+# shared #3907 substrate (`auto-file-issue.sh`), keyed by a STABLE title (never
+# a run id). A green run closes that ledger (`resolve`), so a recovered fault
+# does not leave an open issue behind (#8841).
+#
+# Manual re-run: `workflow_dispatch` runs both jobs against production with the
+# same secrets, no inputs.
+name: external-monitors
+
+on:
+  schedule:
+    # Daily, off the top of the hour: GitHub's scheduled delivery is best-effort,
+    # and both probes are cheap (a handful of GETs, no browser, no email).
+    - cron: '37 6 * * *'
+  workflow_dispatch:
+
+# Never overlap: two runs would race on the same dedupe ledger.
+concurrency:
+  group: external-monitors
+  cancel-in-progress: false
+
+# contents: read for actions/checkout; issues: write for the auto-file/resolve
+# step (the repo's default token is restricted, #2140, so the scope is granted
+# explicitly — without it the monitor is deaf while its run looks red).
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  email-key:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # STABLE dedupe key: it is the issue title AND the search key, so it must
+      # not embed a run id, a timestamp or a count.
+      MONITOR_TITLE: 'email-key-monitor: the Resend API key is missing or refused'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # ── THE RUNNER TOOL CONTRACT (#9018) ──────────────────────────────
+      # The auto-file/resolve steps run `auto-file-issue.sh`, which shells out
+      # to `gh`. A bare pool runner has no `gh` and the monitor would die
+      # `exit 127`, reading as a product fault instead of a runner fault.
+      - name: Runner tool contract — provide gh (#9018)
+        run: bash .github/scripts/runner-tools.sh ensure gh
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Probe the hosted Resend key validity (sends no email)
+        id: probe
+        # `set -o pipefail` IS the detector: GitHub's default shell is
+        # `bash -e {0}` and `-e` does not imply pipefail, so a bare
+        # `python … | tee` would read as `tee`'s exit code (the #4638 class).
+        env:
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+        run: |
+          set -o pipefail
+          python3 .github/scripts/external-monitors.py email-key \
+            | tee "$RUNNER_TEMP/email-key-probe.log"
+      - name: Compose the finding body
+        if: failure()
+        run: |
+          {
+            echo 'The scheduled Resend key-validity probe failed.'
+            echo
+            echo '`GET https://api.resend.com/domains` with the hosted `RESEND_API_KEY`'
+            echo 'did not answer 2xx. A missing secret or a refused key means no'
+            echo 'transactional email can be sent, and the app only logs a warning when'
+            echo 'a send fails (`tortoise/email_notify.py`).'
+            echo
+            echo 'Probe log (tail; metadata only, no key):'
+            echo
+            echo '```'
+            tail -n 40 "$RUNNER_TEMP/email-key-probe.log" 2>/dev/null \
+              || echo '(no log captured — the probe step died before writing one)'
+            echo '```'
+            echo
+            echo 'Reproduce locally:'
+            echo
+            echo '```bash'
+            echo 'RESEND_API_KEY=... python3 .github/scripts/external-monitors.py email-key --attempts 1'
+            echo '```'
+          } > "$RUNNER_TEMP/email-key-issue.md"
+      - name: Auto-file issue on failure (the monitor signal)
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          bash .github/scripts/auto-file-issue.sh file \
+            --title "$MONITOR_TITLE" \
+            --body-file "$RUNNER_TEMP/email-key-issue.md" \
+            --label bug
+      - name: Close the ledger when green (#8841)
+        if: success()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          bash .github/scripts/auto-file-issue.sh resolve \
+            --title "$MONITOR_TITLE" \
+            --why 'The scheduled Resend key-validity probe answered 2xx: the hosted RESEND_API_KEY authenticates. No email was sent.'
+
+  blog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      MONITOR_TITLE: 'blog-monitor: the deployed public site or blog contract is broken'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Runner tool contract — provide gh (#9018)
+        run: bash .github/scripts/runner-tools.sh ensure gh
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Probe the deployed public site and blog contract
+        id: probe
+        run: |
+          set -o pipefail
+          python3 .github/scripts/external-monitors.py blog \
+            | tee "$RUNNER_TEMP/blog-probe.log"
+      - name: Compose the finding body
+        if: failure()
+        run: |
+          {
+            echo 'The scheduled public-site/blog probe failed against production.'
+            echo
+            echo '`verify-blog` runs only on a deploy and is `continue-on-error: true`, so'
+            echo 'this is the only scheduled observer of the deployed contract: the site'
+            echo 'root, the blog SSR index, a published article (JSON-LD), the RSS feed,'
+            echo 'the blog sitemap and `robots.txt`'"'"'s advertised sitemap on the'
+            echo 'canonical host. A failure here means cert/DNS/purge/SSR drift between'
+            echo 'deploys, or a deploy that broke the public blog.'
+            echo
+            echo 'Probe log (tail):'
+            echo
+            echo '```'
+            tail -n 60 "$RUNNER_TEMP/blog-probe.log" 2>/dev/null \
+              || echo '(no log captured — the probe step died before writing one)'
+            echo '```'
+            echo
+            echo 'Reproduce locally:'
+            echo
+            echo '```bash'
+            echo 'python3 .github/scripts/external-monitors.py blog --attempts 1'
+            echo '```'
+          } > "$RUNNER_TEMP/blog-issue.md"
+      - name: Auto-file issue on failure (the monitor signal)
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          bash .github/scripts/auto-file-issue.sh file \
+            --title "$MONITOR_TITLE" \
+            --body-file "$RUNNER_TEMP/blog-issue.md" \
+            --label bug
+      - name: Close the ledger when green (#8841)
+        if: success()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          bash .github/scripts/auto-file-issue.sh resolve \
+            --title "$MONITOR_TITLE" \
+            --why 'The scheduled public-site/blog probe ran green: the site root, blog SSR index, article JSON-LD, feed, sitemap and robots.txt sitemap all answered as expected on the canonical host.'

@@ -4061,6 +4061,27 @@ tracked as **#5798**.
   — there is no failover. A restart is therefore always the *last* automated
   resort, gated on a trustworthy verdict (see the egress control).
 
+### 7.9 External integration monitors (#4377)
+
+`.github/workflows/external-monitors.yml` (daily `37 6 * * *` + manual
+`workflow_dispatch`) runs two side-effect-free probes that no CI lane observes,
+the other half of #4367 (drift with no code change is a monitor's job):
+
+| job | what it asserts | red means |
+|---|---|---|
+| `email-key` | `GET https://api.resend.com/domains` with the hosted `RESEND_API_KEY` answers 2xx (sends NO email; prints no key material) | the key is missing or refused — a revoked key would otherwise only show up as a swallowed warning when a real send fails (`tortoise/email_notify.py`) |
+| `blog` | the deployed public contract on `https://premiselabs.co`: site root, blog SSR index, an article from the index (JSON-LD), RSS feed, blog sitemap, and the sitemap `robots.txt` advertises | the public site/blog drifted between deploys (cert/DNS/purge/SSR) — `verify-blog` runs only on a deploy and is `continue-on-error: true` |
+
+- **Script:** `.github/scripts/external-monitors.py` (stdlib only; metadata-only
+  output; `--attempts 2 --sleep 10` by default).
+- **Signal:** a failing job is RED and its failure arm files/updates ONE issue
+  per monitor through `auto-file-issue.sh` (`email-key-monitor: …` /
+  `blog-monitor: …`, stable title as the dedupe key); a green run closes the
+  ledger. `workflow_dispatch` re-runs both against production.
+- **Not probed here:** the LLM provider key — the no-provider `200` is a
+  deliberate owner ruling (#3892, §4.6) and its failure path is a chosen `200`;
+  Stripe route/price/webhook drift is also not covered by this workflow.
+
 ## 8. Deploy Gates — the `SKIP_*` bypass convention and the Fly secret-provenance gate (#4126)
 
 `deploy-hosted.yml` runs a set of **fail-closed deploy gates**: migration drift
