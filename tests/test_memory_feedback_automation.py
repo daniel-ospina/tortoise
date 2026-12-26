@@ -285,19 +285,34 @@ async def test_internal_memory_feedback_endpoints_enforce_auth_and_single_flight
         )
 
     # 2. Single-flight lock returns 202 already_running while held & fresh
+    import time
+
     monkeypatch.setattr(hosted_api, "_check_internal", lambda req: None)
     await hosted_api._FEEDBACK_SWEEP_INFLIGHT.acquire()
-    hosted_api._FEEDBACK_SWEEP_STARTED_AT = 1e12  # recent
+    hosted_api._FEEDBACK_SWEEP_STARTED_AT = time.monotonic()  # recent
     try:
         resp = await hosted_api.internal_memory_feedback_sweep(_req())
         assert resp.status_code == 202
         # 3. Stale single-flight lock past _FEEDBACK_SWEEP_STALE_S returns 503 sweep_stuck
-        hosted_api._FEEDBACK_SWEEP_STARTED_AT = 0.0
+        #    (relative to time.monotonic() so fresh Linux CI VMs with uptime < 1800s pass)
+        hosted_api._FEEDBACK_SWEEP_STARTED_AT = (
+            time.monotonic() - (hosted_api._FEEDBACK_SWEEP_STALE_S + 1.0)
+        )
         resp_stuck = await hosted_api.internal_memory_feedback_sweep(_req())
         assert resp_stuck.status_code == 503
     finally:
         hosted_api._FEEDBACK_SWEEP_STARTED_AT = None
         hosted_api._FEEDBACK_SWEEP_INFLIGHT.release()
+
+    # 3b. FeedbackEnumerationError returns 503 enumeration_incomplete and releases lock
+    def _raise_enum(**kw):
+        raise hosted_api.FeedbackEnumerationError("control plane unavailable")
+
+    monkeypatch.setattr(hosted_api, "_run_fleet_memory_feedback_sweep", _raise_enum)
+    resp_enum = await hosted_api.internal_memory_feedback_sweep(_req())
+    assert resp_enum.status_code == 503
+    assert not hosted_api._FEEDBACK_SWEEP_INFLIGHT.locked()
+    assert hosted_api._FEEDBACK_SWEEP_STARTED_AT is None
 
     # 4. Happy-path 200 sweep runs via to_thread, returns summary, and releases lock
     monkeypatch.setattr(
