@@ -129,7 +129,7 @@ Samples: `python-ci.yml` 60 newest runs (54 with visible jobs, `pull_request`-do
 | `test-slow (a…e)` (5 legs) | 18–19 | 8.0–9.9 | 9.9–12.7 | 12.92 | 60 |
 | `test-carve-out` (+`(b)`,`(c)`) | 20–23 | 8.3–8.6 | 8.7–9.2 | 19.85 | 30 |
 | `test-record-postgres` | 23 | 1.62 | 14.61 | 15.43 | 20 |
-| `test-d14-hosted-api` | 22 | 4.71 | 7.23 | 8.03 | **70 (was 60)** |
+| `test-d14-hosted-api` | 22 | 4.71 | 7.23 | 8.03 | **70 (was 50)** |
 | `test-concurrency-falkor` | 18 | 2.02 | 2.71 | 2.95 | 15 |
 | `test-track-b` | 17 | 0.93 | 1.09 | 1.18 | **30 (was 10)** |
 | `surface-guard` | 24 | 1.07 | 1.26 | 1.35 | 10 |
@@ -540,7 +540,7 @@ At the time of the first pass no cap was raised and none was lowered: `test` 90,
 `test-carve-out` 30 carry documented derivations (setup + last-failed pre-phase + the shard's
 in-step watchdog, #6135/#6142), and lowering them would re-open #798's death mode — a runner-level
 kill that loses the pass/fail summary. TWO caps have moved since, both on the post-step arm:
-`test-d14-hosted-api` 20 → 40 → 50 → 60 → 70 (#10182, re-sized in #10212 and #4387) and `test-track-b` 10 → 30 (the
+`test-d14-hosted-api` 20 → 40 → 50 → 70 (#10182, re-sized in #10212 and #4387) and `test-track-b` 10 → 30 (the
 same class: an `actions/setup-python cache: pip` save). ⚠ `test-record-postgres` was raised 20 → 50
 on 2026-11-05 from the first measured false-kill; #11063 then made the job restore-only and removed
 the save that raise was derived from, and the cap is **put back to 20 by this change** — see the note under the table.
