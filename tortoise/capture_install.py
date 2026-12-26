@@ -1527,7 +1527,9 @@ def _install_home_scoped(harness: str, home: Path, *,
     comp_hardlinked = False
     comp_wrong_case_name: str | None = None
     if companion_root is not None and comp_path is not None and layout.companion is not None:
-        overlap = hook_install._companion_overlap_refusal(layout, root, companion_root)
+        overlap = hook_install._companion_overlap_refusal(
+            layout, root, companion_root, home=home,
+        )
         if overlap:
             return InstallResult(harness, error=f"Refusing: {overlap}")
         comp_state, comp_detail = hook_install._companion_path_state(companion_root, comp_path)
@@ -4996,7 +4998,9 @@ def _remove_layout_seam(harness: str, root: Path, *,
             return InstallResult(harness, error=f"Refusing: {e}")
         candidate_roots: list[Path] = []
         if primary_root is not None:
-            overlap = hook_install._companion_overlap_refusal(layout, root, primary_root)
+            overlap = hook_install._companion_overlap_refusal(
+                layout, root, primary_root, home=home,
+            )
             if overlap:
                 return InstallResult(harness, error=f"Refusing: {overlap}")
             candidate_roots.append(primary_root)
@@ -5034,7 +5038,9 @@ def _remove_layout_seam(harness: str, root: Path, *,
              ).append(candidate_root)
         seen_comp_entries: set[tuple[int, int, str]] = set()
         for companion_root in (*non_symlink_roots, *symlink_roots):
-            overlap = hook_install._companion_overlap_refusal(layout, root, companion_root)
+            overlap = hook_install._companion_overlap_refusal(
+                layout, root, companion_root, home=home,
+            )
             if overlap:
                 return InstallResult(harness, error=f"Refusing: {overlap}")
             comp_path = layout.companion.registration_path(companion_root)

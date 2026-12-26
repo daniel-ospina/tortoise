@@ -73,6 +73,7 @@ import stat
 import sys
 import tempfile
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -3333,6 +3334,8 @@ def _companion_overlap_refusal(
     layout: HarnessLayout,
     root: Path,
     companion_root: Path,
+    *,
+    home: Path | None = None,
 ) -> str:
     """Refusal when the companion target overlaps a primary FILE path (#17287).
 
@@ -3447,13 +3450,18 @@ def _companion_overlap_refusal(
         primary_files.append(hooks_root / spec.name)
         if spec.windows_name:
             primary_files.append(hooks_root / spec.windows_name)
+    if home is not None:
+        with contextlib.suppress(RuntimeError):
+            primary_files.append(Path(home).expanduser() / COMPANION_ROOTS_RELPATH)
+    elif layout.root_home_default and root_resolved.name == layout.root_home_default:
+        primary_files.append(root_resolved.parent / COMPANION_ROOTS_RELPATH)
     for primary in primary_files:
         primary_resolved, primary_key, primary_anchors = _path_identity(primary)
         if _paths_overlap(comp_key, comp_anchors, primary_key, primary_anchors):
             return (
                 f"$GROK_HOME resolves the Grok companion file to {comp_resolved}, "
                 f"which overlaps {primary_resolved} — set $GROK_HOME to a "
-                "directory that holds no Tortoise settings or hook-script path"
+                "directory that holds no Tortoise settings, ledger, or hook-script path"
             )
     return ""
 
@@ -3767,27 +3775,244 @@ def _split_unescaped_slash(body: str) -> tuple[str, str]:
     return body, ""
 
 
-def _escape_re_char_class_literal(ch: str) -> str:
-    """Escape a single character for safe literal placement inside Python ``[...]``."""
-    if ch in r"\[]-^&~|":
-        return "\\" + ch
-    return ch
+def _read_shell_var_ref(raw: str, pos: int) -> tuple[str, str | None, int]:
+    """Read a shell ``$...`` reference starting at ``raw[pos] == '$'``."""
+    n = len(raw)
+    if pos + 1 >= n:
+        return "literal", "$", pos + 1
+    nxt = raw[pos + 1]
+    if nxt == "{":
+        close = _find_balanced_brace(raw, pos + 2)
+        if close == -1:
+            return "invalid", None, pos + 1
+        return "ref", raw[pos:close + 1], close + 1
+    if nxt.isascii() and (nxt.isalpha() or nxt == "_"):
+        end = pos + 2
+        while end < n and raw[end].isascii() and (raw[end].isalnum() or raw[end] == "_"):
+            end += 1
+        return "ref", raw[pos:end], end
+    if nxt == "(" or nxt in "@*#?$!-0123456789":
+        return "invalid", None, pos + 1
+    return "literal", "$", pos + 1
 
 
-def _compile_shell_bracket_expr(raw: str, start: int) -> tuple[str, str | None, int]:
+def _glob_token_matches(token: tuple[str, object], ch: str) -> bool:
+    kind, arg = token
+    if kind == "lit":
+        return ch == arg
+    if kind == "any":
+        return True
+    if kind == "class":
+        negated, literals, ranges = arg  # type: ignore[misc]
+        hit = ch in literals or any(lo <= ch <= hi for lo, hi in ranges)
+        return (not hit) if negated else hit
+    return False
+
+
+class _ShellGlobPattern:
+    """Polynomial-time POSIX shell glob matcher without regex backtracking."""
+
+    __slots__ = ("_accept_bit", "_rev_star_mask", "_rev_tokens", "_star_mask", "tokens")
+
+    def __init__(self, tokens: list[tuple[str, object]]) -> None:
+        collapsed: list[tuple[str, object]] = []
+        for tok in tokens:
+            if tok[0] == "star" and collapsed and collapsed[-1][0] == "star":
+                continue
+            collapsed.append(tok)
+        self.tokens = tuple(collapsed)
+        m = len(self.tokens)
+        self._accept_bit = 1 << m
+        sm = 0
+        for idx, tok in enumerate(self.tokens):
+            if tok[0] == "star":
+                sm |= 1 << idx
+        self._star_mask = sm
+        self._rev_tokens = tuple(reversed(self.tokens))
+        rsm = 0
+        for idx, tok in enumerate(self._rev_tokens):
+            if tok[0] == "star":
+                rsm |= 1 << idx
+        self._rev_star_mask = rsm
+
+    def fullmatch(self, text: str) -> bool:
+        tokens = self.tokens
+        ti = 0
+        si = 0
+        tn = len(tokens)
+        sn = len(text)
+        star_ti = -1
+        star_si = 0
+        while si < sn:
+            if ti < tn and tokens[ti][0] == "star":
+                star_ti = ti
+                star_si = si
+                ti += 1
+            elif ti < tn and _glob_token_matches(tokens[ti], text[si]):
+                ti += 1
+                si += 1
+            elif star_ti != -1:
+                star_si += 1
+                si = star_si
+                ti = star_ti + 1
+            else:
+                return False
+        while ti < tn and tokens[ti][0] == "star":
+            ti += 1
+        return ti == tn
+
+    def match_prefix_end(self, text: str, *, longest: bool) -> int | None:
+        tokens = self.tokens
+        star_mask = self._star_mask
+        accept = self._accept_bit
+        states = 1
+        best: int | None = None
+        n = len(text)
+        for i in range(n + 1):
+            states |= (states & star_mask) << 1
+            if states & accept:
+                if not longest:
+                    return i
+                best = i
+            if i == n or not states:
+                break
+            ch = text[i]
+            nxt = states & star_mask
+            rem = states & ~star_mask & ~accept
+            while rem:
+                lsb = rem & -rem
+                idx = lsb.bit_length() - 1
+                if _glob_token_matches(tokens[idx], ch):
+                    nxt |= lsb << 1
+                rem ^= lsb
+            states = nxt
+        return best
+
+    def match_suffix_start(self, text: str, *, longest: bool) -> int | None:
+        tokens = self._rev_tokens
+        star_mask = self._rev_star_mask
+        accept = self._accept_bit
+        states = 1
+        best: int | None = None
+        n = len(text)
+        for step in range(n + 1):
+            states |= (states & star_mask) << 1
+            if states & accept:
+                idx = n - step
+                if not longest:
+                    return idx
+                best = idx
+            if step == n or not states:
+                break
+            ch = text[n - 1 - step]
+            nxt = states & star_mask
+            rem = states & ~star_mask & ~accept
+            while rem:
+                lsb = rem & -rem
+                k = lsb.bit_length() - 1
+                if _glob_token_matches(tokens[k], ch):
+                    nxt |= lsb << 1
+                rem ^= lsb
+            states = nxt
+        return best
+
+    def _find_leftmost_longest(self, text: str, start_pos: int) -> tuple[int, int] | None:
+        tokens = self.tokens
+        m = len(tokens)
+        n = len(text)
+        dp: list[int | None] = [None] * (m + 1)
+        best_start: int | None = None
+        best_end = -1
+        for i in range(start_pos, n + 1):
+            if best_start is None and dp[0] is None:
+                dp[0] = i
+            for k in range(m):
+                dk = dp[k]
+                if dk is not None and tokens[k][0] == "star":
+                    dk1 = dp[k + 1]
+                    if dk1 is None or dk < dk1:
+                        dp[k + 1] = dk
+            dm = dp[m]
+            if dm is not None:
+                if best_start is None or dm < best_start:
+                    best_start = dm
+                    best_end = i
+                elif dm == best_start:
+                    best_end = i
+            if i == n:
+                break
+            if best_start is not None and not any(dk is not None and dk <= best_start for dk in dp[:m]):
+                break
+            ch = text[i]
+            nxt: list[int | None] = [None] * (m + 1)
+            for k in range(m):
+                dk = dp[k]
+                if dk is None or (best_start is not None and dk > best_start):
+                    continue
+                tok = tokens[k]
+                if tok[0] == "star":
+                    nk = nxt[k]
+                    if nk is None or dk < nk:
+                        nxt[k] = dk
+                elif _glob_token_matches(tok, ch):
+                    nk1 = nxt[k + 1]
+                    if nk1 is None or dk < nk1:
+                        nxt[k + 1] = dk
+            dp = nxt
+        if best_start is None:
+            return None
+        return best_start, best_end
+
+    def sub(self, rep: str, text: str, *, count: int = 0) -> str:
+        if not text:
+            return ""
+        out: list[str] = []
+        pos = 0
+        replaced = 0
+        n = len(text)
+        while True:
+            hit = self._find_leftmost_longest(text, pos)
+            if hit is None:
+                out.append(text[pos:])
+                break
+            s, e = hit
+            out.append(text[pos:s])
+            out.append(rep)
+            replaced += 1
+            if count and replaced >= count:
+                out.append(text[e:])
+                break
+            if e == s:
+                if e >= n:
+                    break
+                out.append(text[e])
+                pos = e + 1
+            else:
+                pos = e
+                if pos >= n:
+                    break
+        return "".join(out)
+
+
+def _compile_shell_bracket_expr(
+    raw: str,
+    start: int,
+    expand_ref: Callable[[str], tuple[bool, str]] | None = None,
+) -> tuple[str, tuple[str, object] | None, int]:
     """Parse a POSIX shell bracket expression starting at ``raw[start] == '['``.
 
-    Honors single quotes, double quotes, and backslash escapes inside ``[...]``,
-    so quoted ``]``, ``-``, ``^``, ``!``, and ``\\`` are treated as literals
-    rather than closing the class, forming a range, or negating the class.
+    Honors single quotes, double quotes, backslash escapes, and quote-aware
+    ``$VAR`` expansion inside ``[...]``, so quoted ``]``, ``-``, ``^``, ``!``,
+    ``\\``, and ``$VAR`` values are treated as literals rather than closing the
+    class, forming a range, negating the class, or expanding inside ``'...'``.
 
-    Returns ``(status, regex_frag, next_index)`` where ``status`` is:
-    - ``"ok"``: compiled regex fragment and index immediately after closing ``]``.
+    Returns ``(status, token, next_index)`` where ``status`` is:
+    - ``"ok"``: compiled ``("class", ...)`` token and index after closing ``]``.
     - ``"unclosed"``: no unquoted closing ``]``; caller should treat ``[`` literally.
-    - ``"invalid"``: unclosed quote, unquoted leading ``^`` (literal in ``dash``,
-      negation in ``bash``), or locale-dependent POSIX bracket sub-expression
-      (``[:...:]``, ``[=...=]``, ``[....]``); callers preserve uncertainty by
-      emitting ``raw_ref``.
+    - ``"invalid"``: unclosed quote, unresolved/unsafe expansion, unquoted leading
+      ``^`` (literal in ``dash``, negation in ``bash``), or locale-dependent POSIX
+      bracket sub-expression (``[:...:]``, ``[=...=]``, ``[....]``); callers
+      preserve uncertainty by emitting ``raw_ref``.
     """
     n = len(raw)
     j = start + 1
@@ -3812,6 +4037,23 @@ def _compile_shell_bracket_expr(raw: str, start: int) -> tuple[str, str | None, 
                     items.append(("lit", raw[j + 1]))
                 j += 2
                 continue
+            if ch == "`":
+                return "invalid", None, j
+            if ch == "$":
+                kind, ref, nxt = _read_shell_var_ref(raw, j)
+                if kind == "literal":
+                    items.append(("lit", "$"))
+                    j = nxt
+                    continue
+                if kind == "invalid" or ref is None or expand_ref is None:
+                    return "invalid", None, j
+                ok, expanded = expand_ref(ref)
+                if not ok:
+                    return "invalid", None, j
+                for c in expanded:
+                    items.append(("lit", c))
+                j = nxt
+                continue
             if ch == '"':
                 in_double = False
             else:
@@ -3824,6 +4066,23 @@ def _compile_shell_bracket_expr(raw: str, start: int) -> tuple[str, str | None, 
             if raw[j + 1] != "\n":
                 items.append(("lit", raw[j + 1]))
             j += 2
+            continue
+        if ch == "`":
+            return "invalid", None, j
+        if ch == "$":
+            kind, ref, nxt = _read_shell_var_ref(raw, j)
+            if kind == "literal":
+                items.append(("lit", "$"))
+                j = nxt
+                continue
+            if kind == "invalid" or ref is None or expand_ref is None:
+                return "invalid", None, j
+            ok, expanded = expand_ref(ref)
+            if not ok or any(c in "[]\\-^!" for c in expanded):
+                return "invalid", None, j
+            for c in expanded:
+                items.append(("lit", c))
+            j = nxt
             continue
         if ch == "'":
             in_single = True
@@ -3861,7 +4120,8 @@ def _compile_shell_bracket_expr(raw: str, start: int) -> tuple[str, str | None, 
     if not closed:
         return "unclosed", None, start + 1
 
-    class_parts: list[str] = []
+    literals: set[str] = set()
+    ranges: list[tuple[str, str]] = []
     k = 0
     m = len(items)
     while k < m:
@@ -3870,35 +4130,36 @@ def _compile_shell_bracket_expr(raw: str, start: int) -> tuple[str, str | None, 
             lo = val
             hi = items[k + 2][1]
             if ord(lo) <= ord(hi):
-                class_parts.append(
-                    f"{_escape_re_char_class_literal(lo)}-{_escape_re_char_class_literal(hi)}"
-                )
+                ranges.append((lo, hi))
             k += 3
             continue
-        class_parts.append(_escape_re_char_class_literal(val))
+        literals.add(val)
         k += 1
 
-    if not class_parts:
-        return "ok", ("." if negated else "(?!)"), j
-    prefix = "^" if negated else ""
-    return "ok", f"[{prefix}{''.join(class_parts)}]", j
+    return "ok", ("class", (negated, frozenset(literals), tuple(ranges))), j
 
 
-def _shell_modifier_pattern_regex(raw: str, *, anchored: bool = True) -> tuple[re.Pattern[str] | None, bool]:
-    """Compile a POSIX parameter-expansion pattern, honoring shell quoting.
+def _compile_shell_modifier_pattern(
+    raw: str,
+    *,
+    expand_ref: Callable[[str], tuple[bool, str]] | None = None,
+) -> tuple[_ShellGlobPattern | None, bool]:
+    """Compile a POSIX parameter-expansion pattern with quote-aware expansion.
 
     Covers prefix/suffix stripping (``%``, ``%%``, ``#``, ``##``) and pattern
-    substitution (``/``, ``//``, ``/#``, ``/%``). A quoted or backslash-escaped
-    metacharacter is LITERAL both outside and inside bracket expressions:
-    ``${HOOK%%"*"}`` strips one trailing ``*`` rather than matching every suffix,
-    and ``${HOOK%["-"]}`` strips a trailing ``-`` rather than forming a range.
+    substitution (``/``, ``//``, ``/#``, ``/%``). Single-quoted text stays
+    literal (never expanding ``$VAR``), double-quoted ``$VAR`` expands as
+    literal characters, and unquoted metacharacters compile into a
+    polynomial-time :class:`_ShellGlobPattern`.
+
     Returns ``(compiled, has_glob)``; ``compiled`` is ``None`` for unclosed
     quotes (with ``has_glob`` reflecting whether a glob preceded the quote),
-    unquoted leading ``^`` (literal in ``dash``, negation in ``bash``), or
-    locale-dependent POSIX bracket sub-expressions (``[:...:]``, ``[=...=]``,
-    ``[....]``), so callers preserve uncertainty via ``raw_ref``.
+    unresolved/unsafe expansions, unquoted leading ``^`` (literal in ``dash``,
+    negation in ``bash``), or locale-dependent POSIX bracket sub-expressions
+    (``[:...:]``, ``[=...=]``, ``[....]``), so callers preserve uncertainty
+    via ``raw_ref``.
     """
-    out: list[str] = ["^" if anchored else ""]
+    tokens: list[tuple[str, object]] = []
     has_glob = False
     in_single = False
     in_double = False
@@ -3910,25 +4171,59 @@ def _shell_modifier_pattern_regex(raw: str, *, anchored: bool = True) -> tuple[r
             if ch == "'":
                 in_single = False
             else:
-                out.append(re.escape(ch))
+                tokens.append(("lit", ch))
             i += 1
             continue
         if in_double:
             if ch == "\\" and i + 1 < n and raw[i + 1] in '$`"\\\n':
                 if raw[i + 1] != "\n":
-                    out.append(re.escape(raw[i + 1]))
+                    tokens.append(("lit", raw[i + 1]))
                 i += 2
+                continue
+            if ch == "`":
+                return None, True
+            if ch == "$":
+                kind, ref, nxt = _read_shell_var_ref(raw, i)
+                if kind == "literal":
+                    tokens.append(("lit", "$"))
+                    i = nxt
+                    continue
+                if kind == "invalid" or ref is None or expand_ref is None:
+                    return None, True
+                ok, expanded = expand_ref(ref)
+                if not ok:
+                    return None, True
+                for c in expanded:
+                    tokens.append(("lit", c))
+                i = nxt
                 continue
             if ch == '"':
                 in_double = False
             else:
-                out.append(re.escape(ch))
+                tokens.append(("lit", ch))
             i += 1
             continue
         if ch == "\\" and i + 1 < n:
             if raw[i + 1] != "\n":
-                out.append(re.escape(raw[i + 1]))
+                tokens.append(("lit", raw[i + 1]))
             i += 2
+            continue
+        if ch == "`":
+            return None, True
+        if ch == "$":
+            kind, ref, nxt = _read_shell_var_ref(raw, i)
+            if kind == "literal":
+                tokens.append(("lit", "$"))
+                i = nxt
+                continue
+            if kind == "invalid" or ref is None or expand_ref is None:
+                return None, True
+            ok, expanded = expand_ref(ref)
+            if not ok or any(c in "*?[\\" for c in expanded):
+                return None, True
+            for c in expanded:
+                tokens.append(("lit", c))
+            i = nxt
             continue
         if ch == "'":
             in_single = True
@@ -3940,40 +4235,38 @@ def _shell_modifier_pattern_regex(raw: str, *, anchored: bool = True) -> tuple[r
             continue
         if ch == "*":
             has_glob = True
-            out.append(".*")
+            tokens.append(("star", None))
             i += 1
             continue
         if ch == "?":
             has_glob = True
-            out.append(".")
+            tokens.append(("any", None))
             i += 1
             continue
         if ch == "[":
-            status, frag, nxt = _compile_shell_bracket_expr(raw, i)
+            status, tok, nxt = _compile_shell_bracket_expr(raw, i, expand_ref)
             if status == "invalid":
                 return None, True
-            if status == "ok" and frag is not None:
+            if status == "ok" and tok is not None:
                 has_glob = True
-                out.append(frag)
+                tokens.append(tok)
                 i = nxt
                 continue
-            out.append(re.escape(ch))
+            tokens.append(("lit", ch))
             i += 1
             continue
-        out.append(re.escape(ch))
+        tokens.append(("lit", ch))
         i += 1
     if in_single or in_double:
         return None, has_glob
-    if anchored:
-        out.append("$")
-    try:
-        return re.compile("".join(out), re.DOTALL), has_glob
-    except re.error:
-        return None, has_glob
+    return _ShellGlobPattern(tokens), has_glob
 
 
-def _unquote_shell_word(word: str) -> str:
-    """Remove simple POSIX shell quoting from a parameter modifier operand."""
+def _expand_and_unquote_shell_word(
+    word: str,
+    expand_ref: Callable[[str], tuple[bool, str]] | None = None,
+) -> str | None:
+    """Expand ``$VAR`` and strip simple POSIX shell quoting from a word."""
     out: list[str] = []
     in_single = False
     in_double = False
@@ -3992,6 +4285,21 @@ def _unquote_shell_word(word: str) -> str:
                 if word[i + 1] != "\n":
                     out.append(word[i + 1])
                 i += 2
+            elif ch == "`":
+                return None
+            elif ch == "$":
+                kind, ref, nxt = _read_shell_var_ref(word, i)
+                if kind == "literal":
+                    out.append("$")
+                    i = nxt
+                elif kind == "invalid" or ref is None or expand_ref is None:
+                    return None
+                else:
+                    ok, expanded = expand_ref(ref)
+                    if not ok:
+                        return None
+                    out.append(expanded)
+                    i = nxt
             elif ch == '"':
                 in_double = False
                 i += 1
@@ -4002,6 +4310,21 @@ def _unquote_shell_word(word: str) -> str:
             if word[i + 1] != "\n":
                 out.append(word[i + 1])
             i += 2
+        elif ch == "`":
+            return None
+        elif ch == "$":
+            kind, ref, nxt = _read_shell_var_ref(word, i)
+            if kind == "literal":
+                out.append("$")
+                i = nxt
+            elif kind == "invalid" or ref is None or expand_ref is None:
+                return None
+            else:
+                ok, expanded = expand_ref(ref)
+                if not ok:
+                    return None
+                out.append(expanded)
+                i = nxt
         elif ch == "'":
             in_single = True
             i += 1
@@ -4011,6 +4334,8 @@ def _unquote_shell_word(word: str) -> str:
         else:
             out.append(ch)
             i += 1
+    if in_single or in_double:
+        return None
     return "".join(out)
 
 
@@ -4179,92 +4504,87 @@ def _expand_grok_shell_env(
                     elif len(val) > 4096:
                         emit = raw_ref
                     else:
+                        def _expand_ref(ref: str) -> tuple[bool, str]:
+                            if _depth >= max_depth:
+                                return False, ref
+                            if ref.startswith("${"):
+                                res = _sub(ref)
+                                return res != ref, res
+                            vname = ref[1:]
+                            if vname in effective_env:
+                                return True, effective_env[vname]
+                            return False, ref
+
                         op = mod[:2] if mod.startswith(("%%", "##")) else mod[0]
-                        pat_raw = _sub(mod[len(op):])
-                        pat_re, _pat_glob = _shell_modifier_pattern_regex(pat_raw)
-                        if pat_re is None:
+                        pat, _pat_glob = _compile_shell_modifier_pattern(
+                            mod[len(op):], expand_ref=_expand_ref,
+                        )
+                        if pat is None or len(pat.tokens) > 256:
                             emit = raw_ref
                         elif op == "%":
-                            emit = val
-                            for idx in range(len(val), -1, -1):
-                                if pat_re.fullmatch(val[idx:]) is not None:
-                                    emit = val[:idx]
-                                    break
+                            idx = pat.match_suffix_start(val, longest=False)
+                            emit = val if idx is None else val[:idx]
                         elif op == "%%":
-                            emit = val
-                            for idx in range(0, len(val) + 1):
-                                if pat_re.fullmatch(val[idx:]) is not None:
-                                    emit = val[:idx]
-                                    break
+                            idx = pat.match_suffix_start(val, longest=True)
+                            emit = val if idx is None else val[:idx]
                         elif op == "#":
-                            emit = val
-                            for idx in range(0, len(val) + 1):
-                                if pat_re.fullmatch(val[:idx]) is not None:
-                                    emit = val[idx:]
-                                    break
+                            idx = pat.match_prefix_end(val, longest=False)
+                            emit = val if idx is None else val[idx:]
                         else:
-                            emit = val
-                            for idx in range(len(val), -1, -1):
-                                if pat_re.fullmatch(val[:idx]) is not None:
-                                    emit = val[idx:]
-                                    break
+                            idx = pat.match_prefix_end(val, longest=True)
+                            emit = val if idx is None else val[idx:]
                 elif mod.startswith("/"):
                     if not is_set:
                         emit = ""
                     else:
+                        def _expand_ref_sub(ref: str) -> tuple[bool, str]:
+                            if _depth >= max_depth:
+                                return False, ref
+                            if ref.startswith("${"):
+                                res = _sub(ref)
+                                return res != ref, res
+                            vname = ref[1:]
+                            if vname in effective_env:
+                                return True, effective_env[vname]
+                            return False, ref
+
                         replace_all = mod.startswith("//")
                         anchor_prefix = not replace_all and mod.startswith("/#")
                         anchor_suffix = not replace_all and mod.startswith("/%")
                         body = mod[2:] if (replace_all or anchor_prefix or anchor_suffix) else mod[1:]
                         pat_raw, rep_raw = _split_unescaped_slash(body)
-                        pat_sub = _sub(pat_raw)
-                        pat = _unquote_shell_word(pat_sub)
-                        rep = _unquote_shell_word(_sub(rep_raw))
-                        pat_re, pat_glob = _shell_modifier_pattern_regex(
-                            pat_sub, anchored=False,
+                        pat, pat_glob = _compile_shell_modifier_pattern(
+                            pat_raw, expand_ref=_expand_ref_sub,
                         )
-                        if pat_re is None:
+                        rep = _expand_and_unquote_shell_word(
+                            rep_raw, expand_ref=_expand_ref_sub,
+                        )
+                        if pat is None or rep is None:
                             emit = raw_ref
                         elif not pat_glob:
-                            if not pat:
+                            pat_lit = "".join(str(arg) for _k, arg in pat.tokens)
+                            if not pat_lit:
                                 emit = val
                             elif anchor_prefix:
-                                emit = (rep + val[len(pat):]) if val.startswith(pat) else val
+                                emit = (rep + val[len(pat_lit):]) if val.startswith(pat_lit) else val
                             elif anchor_suffix:
-                                emit = (val[:-len(pat)] + rep) if val.endswith(pat) else val
+                                emit = (val[:-len(pat_lit)] + rep) if val.endswith(pat_lit) else val
                             else:
                                 emit = (
-                                    val.replace(pat, rep)
+                                    val.replace(pat_lit, rep)
                                     if replace_all
-                                    else val.replace(pat, rep, 1)
+                                    else val.replace(pat_lit, rep, 1)
                                 )
+                        elif len(val) > 4096 or len(pat.tokens) > 256:
+                            emit = raw_ref
                         elif anchor_prefix:
-                            if len(val) > 4096:
-                                emit = raw_ref
-                            else:
-                                emit = val
-                                for idx in range(len(val), -1, -1):
-                                    if pat_re.fullmatch(val[:idx]) is not None:
-                                        emit = rep + val[idx:]
-                                        break
+                            idx = pat.match_prefix_end(val, longest=True)
+                            emit = val if idx is None else (rep + val[idx:])
                         elif anchor_suffix:
-                            if len(val) > 4096:
-                                emit = raw_ref
-                            else:
-                                emit = val
-                                for idx in range(0, len(val) + 1):
-                                    if pat_re.fullmatch(val[idx:]) is not None:
-                                        emit = val[:idx] + rep
-                                        break
+                            idx = pat.match_suffix_start(val, longest=True)
+                            emit = val if idx is None else (val[:idx] + rep)
                         else:
-                            try:
-                                emit = pat_re.sub(
-                                    lambda _m, _rep=rep: _rep,
-                                    val,
-                                    count=0 if replace_all else 1,
-                                )
-                            except re.error:
-                                emit = raw_ref
+                            emit = pat.sub(rep, val, count=0 if replace_all else 1)
                 elif mod in (",,", ",", "^^", "^"):
                     if not is_set:
                         emit = ""
@@ -6088,13 +6408,15 @@ def _companion_settings_findings(
     layout: HarnessLayout,
     root: Path,
     companion_root: Path,
+    *,
+    home: Path | None = None,
 ) -> list[Finding]:
     """Drift findings for ``layout.companion`` (e.g. ``$GROK_HOME/hooks/tortoise.json``)."""
     companion = layout.companion
     assert companion is not None
     comp_path = companion.registration_path(companion_root)
     findings: list[Finding] = []
-    overlap = _companion_overlap_refusal(layout, root, companion_root)
+    overlap = _companion_overlap_refusal(layout, root, companion_root, home=home)
     if overlap:
         findings.append(Finding("settings-unreadable-entry", overlap, source="companion"))
         return findings
@@ -6695,7 +7017,7 @@ def detect_install(root: str | os.PathLike[str], harness: str = "claude",
         findings.append(Finding("unreadable-settings", str(e), source="companion"))
         companion_root = None
     if companion_root is not None:
-        findings.extend(_companion_settings_findings(layout, root, companion_root))
+        findings.extend(_companion_settings_findings(layout, root, companion_root, home=home))
     return findings
 
 
@@ -7285,7 +7607,7 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
         else None
     )
     if companion_root is not None and comp_path is not None:
-        overlap = _companion_overlap_refusal(layout, root, companion_root)
+        overlap = _companion_overlap_refusal(layout, root, companion_root, home=home)
         if overlap:
             result.refused = f"Refusing: {overlap}"
             return result
