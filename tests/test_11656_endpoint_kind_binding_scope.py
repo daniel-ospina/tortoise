@@ -513,11 +513,14 @@ class TestTheInventoryTheScopeCites:
         # `produces` (+1) and add `partOfSprint` (×2), while moving `dev`'s
         # Core↔Core duplicates back into CORE_RELATIONS drops `hasTarget` and
         # `measuredBy` out of the pack-declared repeated set. The product bundle
-        # row (`product → product` `hasPart`) moves `hasPart` to 16.
+        # row (`product → product` `hasPart`) moves `hasPart` to 16. #17449 adds
+        # `marketing:talkingPoint` -> self and -> `product-strategy:valueProposition`
+        # `supports` rows, moving `supports` to 2.
         assert repeated == {
             "addresses": 36, "assignedTo": 2, "contains": 2, "dependsOn": 5,
             "hasPart": 16, "ownedBy": 8, "partOfSprint": 2, "produces": 4,
-            "realises": 6, "related": 12, "serves": 8, "targets": 2}, repeated
+            "realises": 6, "related": 12, "serves": 8, "supports": 2,
+            "targets": 2}, repeated
 
         # ⛔ The part the NAME promises, for every repeated predicate: each one's rows name
         # DISTINCT pairs. Without this leg the count assertion alone would pass over a
@@ -553,6 +556,8 @@ class TestTheInventoryTheScopeCites:
         Core↔Core duplicates back into CORE_RELATIONS (dropping `hasTarget`×2 and
         `measuredBy`×1 from the pack-declared cross set) and added the spine
         bridges (`addresses`×5, `produces`, `partOfSprint`, `gtm:deal → Subject`).
+        #17449 adds the `marketing:talkingPoint → product-strategy:valueProposition`
+        `supports` spine bridge to the cross set.
         """
         bearing = _kind_bearing(_declared_relations())
         cross, layer = [], []
@@ -570,7 +575,7 @@ class TestTheInventoryTheScopeCites:
                 "implements", "manifests", "marks", "measuredBy", "partOfSprint",
                 "produces", "produces", "realises",
                 "related", "related", "related", "related", "related", "related", "related",
-                "serves"]), cross
+                "serves", "supports"]), cross
         assert sorted(layer) == ["assignedTo", "assignedTo", "holds", "managedBy",
                                  "ownedBy", "ownedBy", "ownedBy", "ownedBy",
                                  "ownedBy", "ownedBy", "ownedBy", "ownedBy"], layer
