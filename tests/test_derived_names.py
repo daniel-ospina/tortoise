@@ -302,6 +302,13 @@ _ROUTED_FROM_URI_SITES: dict[str, list[str]] = {
         r"from_uri\(_uri\)",
         r"from_uri\(_uri\(\)\)",
     ],
+    # #17367: bare-id (`g_<hex>`) refusal regression tests deliberately omit
+    # graph_name so the id-shaped URI path is exercised; both calls raise
+    # GraphIdentityError before any connection is opened.
+    "test_15138_graph_topology.py": [
+        r'from_uri\(f"docker://:pw@localhost:6379/\{bare\}"\)',
+        r'from_uri\(f"docker://:pw@localhost:6379/\{bare\}/"\)',
+    ],
     # (removed #10170: a `test_session_capture_e2e.py` row lived here declaring
     # `from_uri(os.environ["TORTOISE_DB_URI"])`, and that file has ZERO
     # `from_uri(` sites — the declaration described a call shape the file no

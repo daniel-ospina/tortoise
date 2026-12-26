@@ -702,7 +702,8 @@ def test_the_bulk_wipe_statement_door_judges_the_handles_own_graph():
     # ...while a disposable graph named like the projection's still runs, so
     # the rule is "judge the handle's name", not "refuse every foreign handle".
     own = _QueryRecordingGraph("test_9209")
-    _GuardedGraph(own, proj).query("MATCH (n) DETACH DELETE n")
+    _GuardedGraph(own, proj).query("MATCH (n) DETACH DELETE n",
+                                  confirm_destructive=True)
     assert [c[0] for c in own.calls] == ["query"], (
         "the declared lane must still reach a disposable graph named like the "
         f"projection's; calls={own.calls!r}"
