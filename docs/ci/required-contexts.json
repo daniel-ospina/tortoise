@@ -528,6 +528,10 @@
       [
         "inbound-relay-sweep.yml",
         "sweep"
+      ],
+      [
+        "memory-feedback-cron.yml",
+        "sweep"
       ]
     ],
     "test (${{ matrix.half }})": [
@@ -631,7 +635,7 @@
       ]
     ]
   },
-  "gate_digest": "693c3ecd796b6c5bed899515fbda07b8cd8f2ced3182f1aafb6d4ec8bce80d0f",
+  "gate_digest": "26b04f03259ad2e72e27c16234f0994b5934e8300e167e20e7c6bdbfee650c36",
   "live_checked_at": "2026-12-07T00:39:50Z",
   "live_observed_contexts": [
     "ai-review-gate",
@@ -659,5 +663,5 @@
     "test-isolation"
   ],
   "settings_home_consistent": false,
-  "verified_at": "2026-12-25T11:23:49Z"
+  "verified_at": "2026-12-26T03:38:33Z"
 }
