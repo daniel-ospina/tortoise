@@ -1649,10 +1649,16 @@ _mark_cls = "".join(
 _TOKEN_UNICODE_RE = re.compile(rf"[^\W_](?:[^\W_]|[{_mark_cls}'\-])+")
 _CURRENCY_SYMBOL_RE = re.compile("[" + re.escape("".join(_sc_chars)) + "]")
 _SIMPLE_CURRENCY_RE = re.compile(
-    r"(?<![a-zA-Z])(?:usd|eur|gbp|cad|aud|jpy|chf|inr|cny|rmb|hkd|sgd|nzd|"
-    r"sek|nok|dkk|pln|brl|mxn|krw|twd|zar|aed|ils|czk|huf|thb|myr|idr|vnd|"
-    r"ngn|kes|clp|dollars?|euros?|pounds?|cents?|rupees?|yen|yuan|francs?|pesos?)(?![a-zA-Z])",
+    r"(?:(?<![a-zA-Z])|(?<=\d[kKmMbB]))(?:usd|eur|gbp|cad|aud|jpy|chf|inr|cny|rmb|hkd|sgd|nzd|"
+    r"sek|nok|dkk|pln|brl|mxn|krw|twd|zar|aed|sar|pkr|qar|kwd|bhd|omr|egp|ils|czk|huf|bgn|isk|"
+    r"uah|kzt|thb|myr|idr|vnd|ngn|kes|ghs|clp|uyu|lkr|bdt|npr|"
+    r"dollars?|euros?|pounds?|cents?|rupees?|yen|yuan|francs?|pesos?|riyals?|dirhams?)(?![a-zA-Z])",
     re.IGNORECASE,
+)
+_CASE_SENSITIVE_ISO_CURRENCY_RE = re.compile(
+    r"(?:(?<![A-Za-z])(?:TRY|COP|PEN|RON|ARS|MAD|DOP|BOB|GEL|ALL|TOP|CUP|WON)\s*\d"
+    r"|(?<![A-Za-z])PHP\s*\d{2,}"
+    r"|\d[kKmMbB]?\s*(?:TRY|COP|PEN|RON|ARS|MAD|DOP|BOB|GEL|ALL|TOP|CUP|WON|PHP)(?![A-Za-z]))",
 )
 _SENT_STRIP_CHARS: str = (
     " .!;:\"'?\u3002\uff01\uff1b\uff1a\uff1f" + "".join(sorted(_QUESTION_CHARS))
@@ -2329,7 +2335,7 @@ _SAFE_SENTENCE_STARTERS: frozenset[str] = frozenset({
 })
 _CLAUSE_SPLIT_RE = re.compile(
     r"(?:,\s*|\s+)(?:and|but|while|whereas|so|even\s+though|although|though|because|since)\s+"
-    r"|[,;\uff1b:\uff1a]|\s*[\u2014\u2013]\s*|\s*--\s*|\s+[-/\uff0f]\s+|\(([^()]*)\)",
+    r"|(?<!\d),(?!\d)|[;\uff1b:\uff1a]|\s*[\u2014\u2013]\s*|\s*--\s*|\s+[-/\uff0f]\s+|\(([^()]*)\)",
     re.IGNORECASE,
 )
 _FRONTED_SUBORDINATOR_RE = re.compile(
@@ -2797,7 +2803,7 @@ def _has_currency(text: str) -> bool:
     norm = raw if raw.isascii() else unicodedata.normalize("NFKC", raw.translate(_CF_TRANS))
     if norm is not raw and _CURRENCY_SYMBOL_RE.search(norm):
         return True
-    return bool(_SIMPLE_CURRENCY_RE.search(norm))
+    return bool(_SIMPLE_CURRENCY_RE.search(norm) or _CASE_SENSITIVE_ISO_CURRENCY_RE.search(norm))
 
 
 def _starter_root(word: str) -> str:
@@ -2861,11 +2867,7 @@ def _clause_has_contest_signal(
     if _has_entitlement_restriction(toks, clause):
         return True
     has_question = _is_question_text(delim) or _is_question_text(clause)
-    has_removal = any(
-        t in _FOLLOWUP_REMOVAL_STOPS
-        and not (t == "only" and i > 0 and toks[i - 1] == "the")
-        for i, t in enumerate(toks)
-    )
+    has_removal = any(t in _FOLLOWUP_REMOVAL_STOPS for t in toks)
     retraction_idxs = [i for i, t in enumerate(toks) if t in _FOLLOWUP_RETRACTION_WORDS]
     inf_to = (
         next((k for k in range(retraction_idxs[-1] + 1, len(toks) - 2) if toks[k] == "to"), None)
@@ -2930,29 +2932,63 @@ def _followup_has_contest_signal(
     return any(_clause_has_contest_signal(cl, delim, extra_cues) for cl in clauses)
 
 
-_BARE_RETRACTION_OPENERS: frozenset[str] = frozenset({
+_BARE_RETRACTION_ADJECTIVES: frozenset[str] = frozenset({
+    "unavailable", "unsupported", "absent", "missing",
+    "wrong", "false", "incorrect", "untrue",
+})
+_BARE_RETRACTION_OPENERS: frozenset[str] = _BARE_RETRACTION_ADJECTIVES | frozenset({
     "removed", "excluded", "discontinued", "deprecated", "disabled",
     "retired", "deleted", "canceled", "cancelled", "dropped", "omitted",
     "withdrawn", "retracted", "rejected", "denied", "refuted", "disputed",
     "forbidden", "prohibited", "restricted",
-    "unavailable", "unsupported", "absent", "missing",
-    "wrong", "false", "incorrect", "untrue",
 })
 _BARE_RETRACTION_PREFIX_ADVS: frozenset[str] = frozenset({
     "now", "still", "already", "also", "just", "even", "almost",
-    "very", "quite", "rather", "permanently", "temporarily", "completely",
-    "totally", "entirely", "fully", "partially", "officially", "formally",
-    "recently", "previously", "formerly", "currently", "really",
+    "very", "quite", "rather",
 })
+_BARE_RETRACTION_LY_NON_ADVS: frozenset[str] = frozenset({
+    "family", "supply", "assembly", "reply", "ally", "rally",
+    "monopoly", "anomaly", "apply", "comply", "rely", "imply", "multiply",
+})
+_BARE_RETRACTION_PASSIVE_NEXT: frozenset[str] = (
+    _ENDPOINT_COMPLEMENT_PREPS
+    | frozenset({
+        "without", "since", "after", "before", "during", "until", "as", "due",
+        "yesterday", "today", "tomorrow", "now", "already", "again", "anymore",
+        "lately", "forever", "last", "next",
+    })
+)
 
 
 def _starts_with_bare_retraction(toks: Sequence[str]) -> bool:
-    """True when a clause opens with a removal/retraction/absence head after optional adverbs."""
+    """True when a clause opens with a removal/retraction/absence head after optional adverbs.
+
+    When an open-class ``-ly`` prefix is skipped before a participial verb, requires a
+    passive/intransitive continuation (clause end, preposition/temporal adjunct, or object
+    anaphor) so unrelated active-voice subjects like ``Emily removed her tax documents.``
+    do not match while ``Explicitly excluded from Basic.`` / ``Intentionally removed.`` do.
+    """
     i = 0
     n = len(toks)
-    while i < n and toks[i] in _BARE_RETRACTION_PREFIX_ADVS:
-        i += 1
-    return i < n and toks[i] in _BARE_RETRACTION_OPENERS
+    used_ly = False
+    while i < n:
+        tok = toks[i]
+        if tok in _BARE_RETRACTION_PREFIX_ADVS:
+            i += 1
+        elif len(tok) > 3 and tok.endswith("ly") and tok not in _BARE_RETRACTION_LY_NON_ADVS:
+            used_ly = True
+            i += 1
+        else:
+            break
+    if i >= n or toks[i] not in _BARE_RETRACTION_OPENERS:
+        return False
+    if not used_ly or toks[i] in _BARE_RETRACTION_ADJECTIVES:
+        return True
+    return (
+        i + 1 >= n
+        or toks[i + 1] in _BARE_RETRACTION_PASSIVE_NEXT
+        or any(_has_object_anaphor(toks, at_index=k) for k in range(i + 1, n))
+    )
 
 
 def _sentence_qualifies_followup(
@@ -3817,8 +3853,14 @@ def _followup_vetoes_fast_path(
     return False
 
 
-_THOUSANDS_COMMA_RE = re.compile(r"(?<=\d),(?=\d{3}\b)")
-_COND_PAYMENT_WORDS: frozenset[str] = frozenset({"unless", "if", "except"})
+_COND_SPLIT_RE = re.compile(r"\b(?:unless|if|except)\b", re.IGNORECASE)
+_COND_PAYMENT_VERBS: frozenset[str] = frozenset({
+    "pay", "paying", "purchase", "purchasing", "buy", "buying",
+})
+_PRIVATE_COMPENSATION_WORDS: frozenset[str] = frozenset({
+    "salary", "salaries", "compensation", "payroll", "wage", "wages",
+    "bonus", "bonuses", "stipend",
+})
 
 
 def _is_private_currency_text(text: str) -> bool:
@@ -3829,12 +3871,18 @@ def _is_private_currency_text(text: str) -> bool:
         sc_clean = sc.strip()
         if not sc_clean or not _has_currency(sc_clean):
             continue
-        sc_norm_num = _THOUSANDS_COMMA_RE.sub("", sc_clean)
-        for cl in _scoped_followup_clauses(sc_norm_num)[0]:
+        sent_has_payment_clause = _has_entitlement_restriction(_raw_token_seq(sc_clean), sc_clean)
+        for cl in _scoped_followup_clauses(sc_clean)[0]:
             if not _has_currency(cl):
                 continue
             cl_toks = _raw_token_seq(cl)
+            cl_tok_set = frozenset(cl_toks)
+            if cl_tok_set & _PRIVATE_COMPENSATION_WORDS:
+                return True
             if _has_entitlement_restriction(cl_toks, cl):
+                sent_has_payment_clause = True
+                continue
+            if sent_has_payment_clause and len(cl_toks) <= 1 and not any(ch.isdigit() for ch in cl):
                 continue
             cl_low = _normalize_width_and_fold(cl).replace("\u2019", "'").strip()
             while cl_low and _starts_with_opener(cl_low, _DISCOURSE_OPENERS):
@@ -3843,10 +3891,19 @@ def _is_private_currency_text(text: str) -> bool:
                     break
                 cl_low = stripped
             if _starts_with_opener(cl_low, _ELLIPTICAL_CONTINUATION_OPENERS):
+                sent_has_payment_clause = True
                 continue
-            cl_tok_set = frozenset(cl_toks)
-            if (cl_tok_set & _COND_PAYMENT_WORDS) and (cl_tok_set & _ENTITLEMENT_OBJECT_NOUNS):
-                continue
+            m_cond = _COND_SPLIT_RE.search(cl)
+            if m_cond:
+                prefix = cl[:m_cond.start()]
+                tail = cl[m_cond.end():]
+                if (
+                    not _has_currency(prefix)
+                    and _has_currency(tail)
+                    and bool(frozenset(_raw_token_seq(tail)) & _COND_PAYMENT_VERBS)
+                ):
+                    sent_has_payment_clause = True
+                    continue
             return True
     return False
 
@@ -3958,6 +4015,33 @@ def _decl_item_contests(
     return False
 
 
+def _is_benign_cross_sent_the_only(
+    toks: Sequence[str],
+    tok_set: frozenset[str],
+    extra_cues: Sequence[str] | frozenset[str] = (),
+) -> bool:
+    """True when a cross-sentence pronoun clause only tripped ``_FOLLOWUP_REMOVAL_STOPS`` via benign ``the only``."""
+    if "only" not in tok_set:
+        return False
+    if any(
+        t in _FOLLOWUP_REMOVAL_STOPS
+        and not (t == "only" and i > 0 and toks[i - 1] == "the")
+        for i, t in enumerate(toks)
+    ):
+        return False
+    if tok_set & (
+        _FOLLOWUP_RETRACTION_WORDS
+        | _FOLLOWUP_NEGATIONS
+        | _GENERIC_PART_NOUNS
+        | _ENTITLEMENT_OBJECT_NOUNS
+        | _ENTITLEMENT_STANDALONE_WORDS
+        | _FOLLOWUP_CONTEST_CUES
+        | frozenset({"one", "paywall", "reserved"})
+    ):
+        return False
+    return not any(any(_cue_prefix_match(t, c) for c in extra_cues) for t in toks)
+
+
 def _sentences_match_candidate_clause(
     sentences: Sequence[tuple[str, str]],
     cand_norms: Sequence[str],
@@ -4001,6 +4085,10 @@ def _sentences_match_candidate_clause(
                             or _has_negative_nothing(cl_tok_seq)
                         )
                         and _followup_has_contest_signal(cl, eff_sd, extra_cues)
+                        and (
+                            saw_cand_clause
+                            or not _is_benign_cross_sent_the_only(cl_tok_seq, cl_tok_set, extra_cues)
+                        )
                     )
                     or (
                         (bool(cl_tok_set & _FOLLOWUP_NEGATIONS) or _has_negative_nothing(cl_tok_seq))
@@ -4262,6 +4350,7 @@ def _classify_part_evidence_item(
         _contains_anchor_precomputed(_norm_ws_fold(fv), on)
         for fv in fields for on in other_norms
     )
+    has_priv_curr = any(_is_private_currency_text(fv) for fv in fields)
     if (part_fold and part_fold in item_ents) or (
         part_norm and _contains_anchor_precomputed(blob_norm, part_norm)
     ):
@@ -4274,10 +4363,14 @@ def _classify_part_evidence_item(
             if sc.strip()
         ]
         if _sentences_match_candidate_clause(sents, connected_cand_norms, other_norms):
+            if has_priv_curr:
+                return "veto_only", True
             return "cand_clause", names_other
         return None, False
     if item_ents & connected_cand_folds:
         if any(_followup_vetoes_fast_path(fv, other_names, other_norms=other_norms) for fv in fields):
+            if has_priv_curr:
+                return "veto_only", True
             return "cand_followup", names_other
         return None, False
     if _item_is_followup(item, other_names, endpoint_names=[str(part_name or ""), *cand_names]):
@@ -4498,7 +4591,7 @@ def _relevant_turns_and_veto(
                 [(sc, sd) for sc, sd, _, _ in pt.sentences],
                 cand_norms, other_norms, extra_cues,
             ):
-                if i not in other_hit_set:
+                if i not in other_hit_set and not _is_private_currency_text(pt.raw_turn):
                     anchored_set.add(i)
                 else:
                     veto_only_idx.add(i)
@@ -6275,6 +6368,7 @@ def _dispatch_part_of(
                 raw_passage, selected_units = sel if sel is not None else (None, [])
             disclosure_ok = (
                 raw_passage is not None
+                and not any(_is_private_currency_text(u) for u in selected_units)
                 and _passage_disclosable_for_other_entities(
                     selected_units,
                     other_norms,
@@ -7206,6 +7300,7 @@ def _dispatch_declared(
                 raw_passage, selected_units = sel if sel is not None else (None, [])
             decl_disclosure_ok = (
                 raw_passage is not None
+                and not any(_is_private_currency_text(u) for u in selected_units)
                 and _passage_disclosable_for_other_entities(
                     selected_units, other_norms, ((src,), (dst,)),
                     prepared_by_raw=prepared_by_raw,
