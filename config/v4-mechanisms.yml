@@ -737,6 +737,8 @@ mechanisms:
     symbols:
       - _value_slot_divergence
       - _refuse_rewritten_value
+      - _dropped_quote_values
+      - _retain_dropped_state_value
       - _value_slots
       - _state_value_verbatim_enforced
       - STATE_VALUE_VERBATIM_SWITCH
@@ -1200,9 +1202,25 @@ mechanisms:
       as ambiguous) — and the whole `Pd` dash family reads as one minus. Before
       that, `４.２`/`4.2`, `４．２`/`4.2` and `‑5`/`-5` each refused a truthful
       point, and the fragmenting separator also made an Arabic decimal compare
-      EQUAL to a genuine ASCII `4/2` ratio; (f) the rule
-      REFUSES, it does not REPAIR — retaining by substituting the verbatim value
-      into the claim is the follow-up; (g) a LEADING CURRENCY SYMBOL is FORM, not
+      EQUAL to a genuine ASCII `4/2` ratio; (f) THE RETENTION HALF LANDED — a
+      value the point's own verbatim quote states and the content DROPS is
+      carried into the written content in the quote's own words
+      (`_retain_dropped_state_value`, reusing the emit site's per-point switch
+      reading through the same `armed=` handoff the refusal uses; the dropped
+      slots come from `_dropped_quote_values` over the engine's own tolerance),
+      and the run's warnings name what was carried. The pre-retention content
+      key stays resolvable (`_retained_aliases`): operators, mentions and
+      dispatch supersede pairs naming the content the MODEL wrote still resolve
+      to the retained point. What the arm does NOT carry, stated: a bare `1`/`2`
+      core (`one`/`two` — the engine maps the word and the digit to the same
+      core, so a real bare count of one or two is NOT retained either, the same
+      skip the census classifier makes), a value in an excluded form (the
+      judged-set exclusions of (c)/(l)/(m) apply here too — a content whose
+      value is in an excluded form fails open), a pair the module's own hard
+      cut truncated (fail-open, named), and a content that cannot hold the
+      quote's clause under `_MAX_CONTENT` (fail-open, named); a same-slot
+      REWRITE is still withheld by the refusal, never repaired beside the wrong
+      value; (g) a LEADING CURRENCY SYMBOL is FORM, not
       value — `_value_core` reads the numeric core and the unit written AFTER the
       number, so `$12`/`€12` are one value while `$12`/`$60` is a rewrite;
       named rather than fixed because `$` / `USD` / `US$` are one currency spelled

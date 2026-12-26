@@ -1658,17 +1658,58 @@ def assemble_why_blocks(
                     else:
                         _unhinted.append(_pid)
                 _pending = list(_unhinted)
+                # #17441: when every unresolved ID already carries a label hint
+                # (the volunteer.py path) and multiple labels are present on a
+                # remote graph, run the independent per-label probes in parallel
+                # and merge deterministically in `_EP_PROBE_LABELS` order.
+                _active_hinted = [
+                    _lbl for _lbl in _EP_PROBE_LABELS if _hinted.get(_lbl)
+                ]
+                _label_rows: dict[str, list] = {}
+                if (
+                    not _pending
+                    and len(_active_hinted) > 1
+                    and getattr(proj, "_is_embedded", True) is False
+                ):
+                    import contextvars
+
+                    def _probe_label(_lbl: str) -> list:
+                        return list(
+                            _g_query(
+                                _ep_cypher_for(_lbl),
+                                params={"ids": list(_hinted[_lbl])},
+                            ).result_set
+                            or ()
+                        )
+
+                    with ThreadPoolExecutor(max_workers=len(_active_hinted)) as _ep_pool:
+                        _futs = {
+                            _lbl: _ep_pool.submit(
+                                contextvars.copy_context().run, _probe_label, _lbl
+                            )
+                            for _lbl in _active_hinted
+                        }
+                        for _lbl, _fut in _futs.items():
+                            try:
+                                _label_rows[_lbl] = _fut.result()
+                            except Exception as e:  # noqa: BLE001, RUF100 — per label
+                                logger.warning("W4 ep probe failed for %s: %s", _lbl, e)
+                                _label_rows[_lbl] = []
+
                 for _idx, _label in enumerate(_EP_PROBE_LABELS):
                     _probe_ids = list(_hinted.get(_label, ())) + list(_pending)
                     if not _probe_ids:
                         continue
-                    try:
-                        _rows = _g_query(
-                            _ep_cypher_for(_label), params={"ids": _probe_ids}
-                        ).result_set
-                    except Exception as e:  # noqa: BLE001, RUF100 — per label
-                        logger.warning("W4 ep probe failed for %s: %s", _label, e)
-                        continue
+                    if _label in _label_rows:
+                        _rows = _label_rows[_label]
+                    else:
+                        try:
+                            _rows = _g_query(
+                                _ep_cypher_for(_label), params={"ids": _probe_ids}
+                            ).result_set
+                        except Exception as e:  # noqa: BLE001, RUF100 — per label
+                            logger.warning("W4 ep probe failed for %s: %s", _label, e)
+                            continue
                     for _row in _rows or ():
                         if not _row or len(_row) < 21:
                             continue

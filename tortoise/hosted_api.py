@@ -34,6 +34,7 @@ import threading
 import time
 import traceback
 import unicodedata
+import weakref
 from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Callable, Hashable, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -6030,6 +6031,34 @@ def _sweep_events() -> None:
         _logger.warning("event retention sweep failed: %s", exc)
 
 
+def _sweep_telemetry_streams() -> None:
+    """#17428: trim and expire FalkorDB `telemetry{...}` Redis Streams."""
+    try:
+        sdk = _make_sdk(namespace=None)
+        try:
+            db = sdk._get_proj().db
+            client = getattr(db, "connection", None)
+            if client is None:
+                return
+            summary = _monitoring.trim_telemetry_streams(client)
+            if summary.get("trimmed") or summary.get("orphans_expired"):
+                _logger.info("telemetry stream sweep: %s", summary)
+        finally:
+            sdk.close()
+    except Exception as exc:
+        _logger.warning("telemetry stream sweep failed: %s", exc)
+
+
+async def _telemetry_stream_sweep_loop(interval: float) -> None:
+    """#17428: periodic trim/expiry pass over FalkorDB telemetry streams."""
+    while True:
+        await asyncio.sleep(interval)
+        await _guarded_step(
+            "telemetry stream sweep",
+            functools.partial(run_on_daemon_worker, _sweep_telemetry_streams,
+                              name="tortoise-boot-sweep"))
+
+
 def _sweep_oauth_retention() -> None:
     """#3036: GC dead OAuth rows (hosted-only — D3).
 
@@ -6400,7 +6429,8 @@ async def _run_boot_sweeps() -> None:
                       # boot and periodic paths for the anchor repair cannot
                       # drift apart — the property _guarded_step exists for.
                       ("metering period reconciliation",
-                       _reconcile_metering_periods)):
+                       _reconcile_metering_periods),
+                      ("telemetry stream sweep", _sweep_telemetry_streams)):
         # #5381: the same guard the periodic loop uses — one runner, so the
         # boot and periodic paths cannot drift apart.
         await _guarded_step(
@@ -6449,6 +6479,8 @@ _LIVENESS_TASK_ATTRS = (
     # production trigger the Clarify queue is never populated and no autonomous
     # Emerging proposal is ever written.
     "_memory_consolidation_sweep_task",
+    # #17428: the periodic FalkorDB telemetry stream trim/expiry sweep.
+    "_telemetry_stream_sweep_task",
 )
 
 
@@ -7264,6 +7296,63 @@ def _disable_event_loop_traceback_source_reads() -> int:
         return wrapped
 
 
+# ── #17428: explicit bounded default asyncio executor ──────────────────────
+# `asyncio.to_thread` (245 call sites) uses the loop's default executor, which
+# CPython sizes as min(32, os.cpu_count() + 4) — 5 threads on Fly perf-1x
+# (1 vCPU). Under a slow-DB burst that 5-thread queue cascades into 504s.
+# Install an explicit bounded pool at lifespan startup; on exit shut it down
+# and leave the loop with a fresh idle pool so an in-process restart/test does
+# not inherit a shut-down executor.
+_DEFAULT_EXECUTOR_WORKERS_ENV = "TORTOISE_DEFAULT_EXECUTOR_WORKERS"
+_DEFAULT_EXECUTOR_DEFAULT_WORKERS = 16
+_DEFAULT_EXECUTOR_MIN_WORKERS = 6
+_DEFAULT_EXECUTOR_MAX_WORKERS = 32
+_DEFAULT_EXECUTOR_LOCK = threading.Lock()
+_INSTALLED_DEFAULT_EXECUTORS: weakref.WeakKeyDictionary = (
+    weakref.WeakKeyDictionary())
+
+
+def _resolve_default_executor_workers() -> int:
+    workers = _int_env(
+        _DEFAULT_EXECUTOR_WORKERS_ENV, _DEFAULT_EXECUTOR_DEFAULT_WORKERS)
+    return max(_DEFAULT_EXECUTOR_MIN_WORKERS,
+               min(workers, _DEFAULT_EXECUTOR_MAX_WORKERS))
+
+
+def _install_default_executor(loop=None) -> ThreadPoolExecutor:
+    loop = loop or asyncio.get_running_loop()
+    workers = _resolve_default_executor_workers()
+    executor = ThreadPoolExecutor(
+        max_workers=workers, thread_name_prefix="tortoise-default")
+    with _DEFAULT_EXECUTOR_LOCK:
+        previous = _INSTALLED_DEFAULT_EXECUTORS.get(loop)
+    if previous is not None:
+        with suppress(Exception):
+            previous.shutdown(wait=False, cancel_futures=True)
+    loop.set_default_executor(executor)
+    with _DEFAULT_EXECUTOR_LOCK:
+        _INSTALLED_DEFAULT_EXECUTORS[loop] = executor
+    _logger.info("default asyncio executor installed: max_workers=%d", workers)
+    return executor
+
+
+def _shutdown_default_executor(loop=None) -> None:
+    loop = loop or asyncio.get_running_loop()
+    with _DEFAULT_EXECUTOR_LOCK:
+        executor = _INSTALLED_DEFAULT_EXECUTORS.pop(loop, None)
+    if executor is None:
+        return
+    with suppress(Exception):
+        executor.shutdown(wait=False, cancel_futures=True)
+    # A still-running loop must stay usable for later lifespan entries or
+    # `asyncio.to_thread` calls: install a fresh lazy pool (no threads until
+    # first submit) instead of leaving the shut-down one as the default.
+    with suppress(Exception):
+        loop.set_default_executor(ThreadPoolExecutor(
+            max_workers=_resolve_default_executor_workers(),
+            thread_name_prefix="tortoise-default"))
+
+
 @asynccontextmanager
 async def _lifespan(app):
     """Compose the FastMCP sub-app's lifespan (session manager init) into
@@ -7342,6 +7431,9 @@ async def _lifespan(app):
     _READY_PROBE.reset()
     _CONTROL_PLANE_PROBE.reset()
     _probe_sdk_reset()
+
+    # ── #17428: size the default executor above CPython's 5 on 1 vCPU.
+    _install_default_executor()
 
     # ── #3524 §9 step 1: the consent token's single-use register is SHARED state
     # (control plane, migration 20261030000001), not this process's memory. Installed here
@@ -7910,6 +8002,21 @@ async def _lifespan(app):
                 "will never be populated and autonomous consolidation proposals "
                 "will not be written: %s", exc, exc_info=True)
 
+        # ── #17428: bound FalkorDB `telemetry{...}` Redis Streams. Its OWN try
+        # so a bad interval disables only this sweep.
+        try:
+            _telemetry_interval = _monitoring.telemetry_stream_sweep_interval_s()
+            _logger.info(
+                "telemetry stream sweep armed: interval=%ss maxlen=%s",
+                _telemetry_interval, _monitoring.telemetry_stream_maxlen())
+            app.state._telemetry_stream_sweep_task = \
+                asyncio.get_event_loop().create_task(
+                    _telemetry_stream_sweep_loop(_telemetry_interval))
+        except Exception as exc:
+            _logger.error(
+                "telemetry stream sweep not started — FalkorDB telemetry{...} "
+                "streams grow unbounded in this process: %s", exc, exc_info=True)
+
         # ── #16575: mount runtime-registered analytic-feed routers once per app.
         from tortoise.connectors.analytic_base import mount_analytic_routers
         mount_analytic_routers(app)
@@ -7947,6 +8054,9 @@ async def _lifespan(app):
         # shutdown open.
         with suppress(Exception):
             await _drain_write_embed_queue(_shutdown_deadline)
+        # ── #17428: shut down the lifespan's default executor last, after
+        # shutdown drain work, and leave the loop usable for re-entry.
+        _shutdown_default_executor()
 
 app = FastAPI(title="Tortoise Hosted API", version=tortoise.__version__, lifespan=_lifespan)
 
@@ -21159,9 +21269,12 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     # #13173 Step 2: replay safety only when the caller supplies an explicit
     # idempotency key (body field or X-Idempotency-Key header). An unkeyed
     # request takes the exact pre-existing path below with no ledger touch.
+    # #16623: header-less request stand-ins (SimpleNamespace, same class as
+    # #2104) reach this handler directly; a missing `.headers` means no header
+    # key was supplied, not a crash. Real requests keep full enforcement.
     try:
         _idem_key = normalize_idempotency_key(body.idempotency_key)
-        if not _idem_key:
+        if not _idem_key and getattr(request, "headers", None) is not None:
             _idem_key = normalize_idempotency_key(
                 request.headers.get("X-Idempotency-Key"))
     except (TypeError, ValueError) as exc:
@@ -33515,7 +33628,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         # written (idempotent keyed-MERGE step edge; FWW — a later capture is a
         # 200 no-op) and the response marks first_capture=true so the calling
         # in-conversation agent fires the ONE-line announcement whose COPY
-        # CONTRACT lives in tortoise/onboarding/SKILL.md §8 (W2 owns the copy;
+        # CONTRACT lives in tortoise/onboarding/archive/SKILL.md §8 (W2 owns the copy;
         # #3517: the wording itself is RENDERED from
         # tortoise/config/capture_disclosure.json — the §8 section names the render
         # rather than repeating it, so the copy has exactly one home.
@@ -68376,6 +68489,304 @@ async def billing_reconcile(request: Request):
             _BILLING_RECONCILE_STARTED_AT = None
             with suppress(Exception):
                 _BILLING_RECONCILE_INFLIGHT.release()
+
+
+# ── Memory-injection feedback sweep & metrics (#17224 Phase 2) ──────────
+_FEEDBACK_SWEEP_INFLIGHT = asyncio.Lock()
+_FEEDBACK_SWEEP_STALE_S = 1800.0
+_FEEDBACK_SWEEP_STARTED_AT: float | None = None
+
+
+_FEEDBACK_ENUM_REASONS: dict[str, str] = {
+    "control_plane_unavailable": "control plane unavailable — cannot enumerate active graphs",
+    "walk_incomplete": "the graphs walk could not be certified complete",
+}
+
+
+class FeedbackEnumerationError(RuntimeError):
+    """The fleet enumeration is unavailable or uncertifiable — fail closed."""
+
+    def __init__(self, message: str, *, code: str = "enumeration_incomplete") -> None:
+        super().__init__(message)
+        self.code = code if code in _FEEDBACK_ENUM_REASONS else "enumeration_incomplete"
+
+
+def _run_fleet_memory_feedback_sweep(
+    *,
+    since_days: int = 7,
+    max_graphs: int = 50,
+    max_sessions_per_graph: int = 25,
+    max_judge_calls: int = 40,
+    run_tier2: bool = True,
+    org_id: str | None = None,
+    graph_id: str | None = None,
+    allow_unfiltered_visibility: bool = False,
+    after_graph_id: str | None = None,
+) -> dict:
+    """Enumerate active org/graph pairs and run bounded Tier-1 + Tier-2 sweeps."""
+    from tortoise import memory_feedback as mf
+    from tortoise.record_serve import open_record
+    from tortoise.security import redact_error
+    from tortoise.supabase_control import get_control_plane, is_supabase_enabled
+
+    targets: list[tuple[str, str, object]] = []
+    graphs_complete = True
+    graphs_truncated = False
+    cp_client = get_control_plane() if is_supabase_enabled() else None
+    if org_id and graph_id:
+        targets.append((org_id, graph_id, mf._UNSET))
+    elif cp_client is None:
+        # No fleet enumeration means the sweep would scan nothing and report a
+        # green zero-consumption pass (billing_reconcile's fail-closed shape).
+        raise FeedbackEnumerationError(
+            "control plane unavailable — cannot enumerate active graphs for the sweep",
+            code="control_plane_unavailable",
+        )
+    else:
+        filters: list[tuple[str, str, object]] = [("status", "eq", "active")]
+        if org_id:
+            filters.append(("org_id", "eq", org_id))
+        if graph_id:
+            filters.append(("id", "eq", graph_id))
+        if after_graph_id:
+            filters.append(("id", "gt", after_graph_id))
+        rows, graphs_complete = cp_client.query_all(
+            "graphs",
+            select=["id", "org_id", "recording"],
+            filters=filters,
+            cursor="id",
+        )
+        if not graphs_complete:
+            raise FeedbackEnumerationError(
+                "the graphs walk could not be certified complete — refusing to "
+                "publish a partial sweep",
+                code="walk_incomplete",
+            )
+        for row in rows or []:
+            oid = row.get("org_id")
+            gid = row.get("id")
+            if not (isinstance(oid, str) and oid and isinstance(gid, str) and gid):
+                continue
+            if len(targets) >= max_graphs:
+                # A bounded pass is not a complete fleet walk — never report
+                # the truncated set as complete.
+                graphs_truncated = True
+                break
+            targets.append((oid, gid, row.get("recording", mf._UNSET)))
+
+    remaining_calls = max(0, int(max_judge_calls))
+    summary: dict = {
+        "graphs_scanned": 0,
+        "graphs_complete": bool(graphs_complete and not graphs_truncated),
+        "graphs_truncated": graphs_truncated,
+        "next_after_graph_id": (
+            targets[-1][1] if graphs_truncated and targets else None),
+        "tier1_sessions_scanned": 0,
+        "tier1_signals_written": 0,
+        "tier2_judged": 0,
+        "tier2_skipped_clear": 0,
+        "tier2_skipped_existing": 0,
+        "tier2_failed": 0,
+        "tier2_visibility_unavailable": 0,
+        "tier2_visibility_suppressed": 0,
+        "tier2_judge_calls": 0,
+        "tier2_opt_out": 0,
+        "budget_exhausted": False,
+        "verdict_counts": {},
+        "failed": [],
+    }
+    for oid, gid, rec in targets:
+        summary["graphs_scanned"] += 1
+        conn = None
+        calls_used = 0
+        try:
+            conn = open_record(statement_timeout_ms=15000)
+            do_t2 = bool(run_tier2 and remaining_calls > 0)
+            judge_callable = None
+            if do_t2:
+                base_judge = mf._default_judge_callable(None)
+
+                def _counting_judge(
+                    *, system: str, user: str, _base=base_judge,
+                ) -> str:
+                    nonlocal calls_used
+                    calls_used += 1
+                    return _base(system=system, user=user)
+
+                judge_callable = _counting_judge
+            res = mf.run_feedback_sweep(
+                conn,
+                org_id=oid,
+                graph_id=gid,
+                since_days=since_days,
+                max_sessions=max_sessions_per_graph,
+                run_tier2=do_t2,
+                max_judge_calls=remaining_calls,
+                graph_recording=rec,
+                control_plane=cp_client,
+                allow_unfiltered_visibility=allow_unfiltered_visibility,
+                judge_callable=judge_callable,
+            )
+            conn.commit()
+        except Exception as exc:  # noqa: BLE001, RUF100 — isolate per-graph failures
+            if conn is not None:
+                with suppress(Exception):
+                    conn.rollback()
+            summary["failed"].append(
+                {"org_id": oid, "graph_id": gid, "error": redact_error(exc)})
+            continue
+        finally:
+            if conn is not None:
+                with suppress(Exception):
+                    conn.close()
+            # Charge actual LLM calls even when the graph rolled back, so a
+            # failing graph cannot hand the next graph a fresh budget.
+            if calls_used:
+                summary["tier2_judge_calls"] += calls_used
+                remaining_calls = max(0, remaining_calls - calls_used)
+
+        t1 = res.get("tier1") or {}
+        summary["tier1_sessions_scanned"] += int(t1.get("sessions_scanned", 0))
+        summary["tier1_signals_written"] += int(t1.get("written", 0))
+        t2 = res.get("tier2")
+        if isinstance(t2, dict):
+            if t2.get("gated"):
+                reason = t2.get("reason")
+                if reason == "visibility_unavailable":
+                    summary["tier2_visibility_unavailable"] += 1
+                elif reason == "org_opt_out_or_unavailable":
+                    summary["tier2_opt_out"] += 1
+            else:
+                summary["tier2_judged"] += int(t2.get("judged", 0))
+                summary["tier2_skipped_clear"] += int(t2.get("skipped_clear", 0))
+                summary["tier2_skipped_existing"] += int(t2.get("skipped_existing", 0))
+                summary["tier2_failed"] += int(t2.get("failed", 0))
+                summary["tier2_visibility_suppressed"] += int(
+                    t2.get("visibility_suppressed", 0))
+                if t2.get("budget_exhausted") or remaining_calls <= 0:
+                    summary["budget_exhausted"] = True
+                for k, v in (t2.get("verdict_counts") or {}).items():
+                    summary["verdict_counts"][k] = summary["verdict_counts"].get(k, 0) + int(v)
+    if remaining_calls <= 0:
+        summary["budget_exhausted"] = True
+    return summary
+
+
+@app.post("/v1/internal/memory-feedback/sweep")
+async def internal_memory_feedback_sweep(
+    request: Request,
+    since_days: int = 7,
+    max_graphs: int = 50,
+    max_sessions_per_graph: int = 25,
+    max_judge_calls: int = 40,
+    run_tier2: bool = True,
+    org_id: str | None = None,
+    graph_id: str | None = None,
+    allow_unfiltered_visibility: bool = False,
+    after_graph_id: str | None = None,
+):
+    """Run one bounded Phase-2 memory-injection feedback sweep (#17224).
+
+    Internal-key only (`_check_internal`). Single-flight guarded (`202
+    already_running`, `503 sweep_stuck`) and offloaded via `asyncio.to_thread`
+    + `asyncio.shield` so scheduled GitHub Actions cron sweeps never block
+    the request loop or overlap.
+    """
+    _check_internal(request)
+    global _FEEDBACK_SWEEP_STARTED_AT
+    if _FEEDBACK_SWEEP_INFLIGHT.locked():
+        started = _FEEDBACK_SWEEP_STARTED_AT
+        if started is not None and (time.monotonic() - started) > _FEEDBACK_SWEEP_STALE_S:
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "status": "sweep_stuck",
+                    "detail": "a previous memory-feedback sweep has held the lock past the staleness bound",
+                },
+            )
+        return JSONResponse(status_code=202, content={"status": "already_running"})
+
+    await _FEEDBACK_SWEEP_INFLIGHT.acquire()
+    _FEEDBACK_SWEEP_STARTED_AT = time.monotonic()
+    handed_off = False
+    try:
+        def _release_when_finished(_f: asyncio.Future) -> None:
+            global _FEEDBACK_SWEEP_STARTED_AT
+            _FEEDBACK_SWEEP_STARTED_AT = None
+            with suppress(Exception):
+                _FEEDBACK_SWEEP_INFLIGHT.release()
+
+        fut = asyncio.ensure_future(
+            asyncio.to_thread(
+                _run_fleet_memory_feedback_sweep,
+                since_days=max(1, min(int(since_days), 30)),
+                max_graphs=max(1, min(int(max_graphs), 200)),
+                max_sessions_per_graph=max(1, min(int(max_sessions_per_graph), 100)),
+                max_judge_calls=max(0, min(int(max_judge_calls), 200)),
+                run_tier2=bool(run_tier2),
+                org_id=org_id,
+                graph_id=graph_id,
+                allow_unfiltered_visibility=bool(allow_unfiltered_visibility),
+                after_graph_id=after_graph_id,
+            )
+        )
+        handed_off = True
+        fut.add_done_callback(_release_when_finished)
+        try:
+            return await asyncio.shield(fut)
+        except FeedbackEnumerationError as exc:
+            from tortoise.security import redact_error
+            _logger.warning("memory-feedback sweep: enumeration unavailable: %s",
+                            redact_error(exc))
+            reason_text = _FEEDBACK_ENUM_REASONS.get(
+                getattr(exc, "code", ""),
+                "fleet enumeration unavailable",
+            )
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "status": "enumeration_incomplete",
+                    "reason": reason_text,
+                    "detail": "the fleet enumeration could not be confirmed "
+                              "complete — refusing to report a partial pass as clean",
+                })
+    finally:
+        if not handed_off:
+            _FEEDBACK_SWEEP_STARTED_AT = None
+            with suppress(Exception):
+                _FEEDBACK_SWEEP_INFLIGHT.release()
+
+
+@app.get("/v1/internal/memory-feedback/metrics")
+async def internal_memory_feedback_metrics(
+    request: Request,
+    org_id: str,
+    graph_id: str,
+    since_days: int = 30,
+    anonymized: bool = False,
+):
+    """Read memory-injection feedback metrics for an org/graph (#17224 Ph2)."""
+    _check_internal(request)
+
+    def _read() -> dict:
+        from tortoise import memory_feedback as mf
+        from tortoise.record_serve import open_record
+
+        conn = open_record(statement_timeout_ms=10000)
+        try:
+            bounded_days = max(1, min(int(since_days), mf.RETENTION_DAYS_MAX))
+            if anonymized:
+                return mf.export_anonymized_summary(
+                    conn, org_id=org_id, graph_id=graph_id, since_days=bounded_days,
+                )
+            return mf.compute_metrics(
+                conn, org_id=org_id, graph_id=graph_id, since_days=bounded_days,
+            )
+        finally:
+            with suppress(Exception):
+                conn.close()
+
+    return await asyncio.to_thread(_read)
 
 
 # ── OAuth 2.1 for remote MCP (#524) ─────────────────────────────────────

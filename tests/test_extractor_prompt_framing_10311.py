@@ -675,7 +675,11 @@ def test_the_s2_parsers_read_the_same_fields_from_a_framed_prompt():
 
 def test_the_s4_parsers_read_the_same_fields_from_a_framed_prompt():
     framed = _Model(_RESPONSE)
-    out = v2.run_s4(framed, HOSTILE_STORY, {}, {}, edus=HOSTILE_EDUS)
+    out = v2._complete_parsed(
+        framed,
+        v2.render_s4_prompt(HOSTILE_STORY, {}, {}, edus=HOSTILE_EDUS),
+        "Complete the embed list.",
+        max_tokens=v2._stage_cap(v2._S2_S4_MAX_TOKENS), stats={}, seam="s4")
     system, user = framed.calls[0]
     assert _only_envelope(system, "S1-STORY")
     assert _only_envelope(system, "SOURCE-TRANSCRIPT")

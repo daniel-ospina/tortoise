@@ -281,26 +281,25 @@ def test_both_arms_get_identical_inputs(tmp_path):
     # adding `core_only=(arm == "delta")` at the instrument's call left the
     # whole suite green (#11385 review P2). So the kwargs themselves are
     # captured and compared.
-    _seen: list[dict] = []
-    _real = tool.x.run_s4
+    _seen: list[tuple] = []
+    _real = tool.x._complete_parsed
 
-    def _spy(*a, **kw):
-        _seen.append(dict(kw))
-        return _real(*a, **kw)
+    def _spy(model_arg, prompt, *a, **kw):
+        _seen.append((prompt, dict(kw)))
+        return _real(model_arg, prompt, *a, **kw)
 
-    tool.x.run_s4 = _spy
+    tool.x._complete_parsed = _spy
     try:
         tool.run_arm(model, sess, "legacy")
         tool.run_arm(model, sess, "delta")
     finally:
-        tool.x.run_s4 = _real
+        tool.x._complete_parsed = _real
     assert len(_seen) == 2, _seen
-    _legacy_kw, _delta_kw = _seen
-    assert set(_legacy_kw) == set(_delta_kw), (_legacy_kw, _delta_kw)
-    assert {k: v for k, v in _legacy_kw.items() if k != "delta"} == {
-        k: v for k, v in _delta_kw.items() if k != "delta"}, (
-            "`delta` must be the ONLY arm-dependent argument", _legacy_kw, _delta_kw)
-    assert _legacy_kw["delta"] is False and _delta_kw["delta"] is True
+    (_lp, _lkw), (_dp, _dkw) = _seen
+    assert {k: v for k, v in _lkw.items() if k != "stats"} == {
+        k: v for k, v in _dkw.items() if k != "stats"}, (
+            "the rendered prompt is the ONLY arm-dependent input", _lkw, _dkw)
+    assert "EMIT ONLY DELTAS" in _dp and "EMIT ONLY DELTAS" not in _lp
     assert len(model.calls) == 2
     legacy, delta = model.calls
     # the TEMPLATE lives in `system` (the user message is the same constant)
@@ -503,12 +502,12 @@ def test_a_failed_arm_keeps_the_SPEND_it_incurred(tmp_path, monkeypatch):
     `_complete` and so would leave `stats["cost"]` empty — measuring the fake
     instead of the error path.
     """
-    def _spends_then_fails(model, *a, **kw):
+    def _spends_then_fails(model, prompt, *a, **kw):
         kw["stats"].setdefault("cost", {}).update(
             {"calls": 1, "completion_tokens": 16384})
         raise ValueError("no JSON object found in response")
 
-    monkeypatch.setattr(tool.x, "run_s4", _spends_then_fails)
+    monkeypatch.setattr(tool.x, "_complete_parsed", _spends_then_fails)
     sess = tool.load_sessions(_receipt(tmp_path / "r"))[0]
     row = tool.run_arm(object(), sess, "legacy")
 
@@ -529,7 +528,7 @@ def test_prompt_tokens_are_the_ACCUMULATED_total_not_the_last_call(
     field into `stats["cost"]["prompt_tokens"]`, so the row must read that
     (#11385 review P3).
     """
-    def _two_calls(model, *a, **kw):
+    def _two_calls(model, prompt, *a, **kw):
         stats = kw["stats"]
         # the accumulator sums BOTH calls; the snapshot keeps only the last one
         stats.setdefault("cost", {}).update(
@@ -537,7 +536,7 @@ def test_prompt_tokens_are_the_ACCUMULATED_total_not_the_last_call(
         stats.update(prompt_tokens=1500, completion_tokens=200, attempts=2)
         return {}
 
-    monkeypatch.setattr(tool.x, "run_s4", _two_calls)
+    monkeypatch.setattr(tool.x, "_complete_parsed", _two_calls)
     sess = tool.load_sessions(_receipt(tmp_path / "r"))[0]
     row = tool.run_arm(object(), sess, "legacy")
 

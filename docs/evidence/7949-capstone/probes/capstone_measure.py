@@ -494,21 +494,23 @@ DOOR_PINNED_OFF = ("TORTOISE_SESSION_EXTRACTOR", "TORTOISE_EXTRACTOR",
                    # claim the door held. The other trigger arm
                    # (`coverage_suspect`) needs no threshold and is not a switch.
                    "TORTOISE_RENARRATE_KEEP_RATE", "TORTOISE_S3_DISPATCH_JEV",
-                   # `#11534`: the S2.2b-ADD gap-fill stage's own arm
-                   # (`extractor_v2._partial_gap_fill_enabled`, its one `env_flag`
-                   # read). UNSET is the shipped default and the only state the
-                   # registered corpus was scored under; an armed `=1` spends a
-                   # bounded model call ADDING items to the embed list before S3,
-                   # i.e. it moves the population this run measures under a header
-                   # that would still claim the door held. Default-OFF, so pinning
-                   # it OFF matches today's behaviour and needs no value.
-                   "TORTOISE_PARTIAL_GAP_FILL", "TORTOISE_S4_EMBED_JSON")  # #14343 S4 embed JSON
+                   # `#14343` S4 embed JSON — retired from the pipeline under
+                   # #11002 (the S4 prompt is instrument-only now).
+                   "TORTOISE_S4_EMBED_JSON")  # #14343 S4 embed JSON
 
 #: Seams pinned to an EXPLICIT value because their ABSENT state is not neutral.
 #: ``TORTOISE_S4_DELTA`` is DEFAULT-ON (``env_flag(..., True)``); an ambient
 #: ``=0`` silently swaps S4's output contract for the legacy complete-list one,
 #: which changes the embed list a run measures without changing the arm.
 DOOR_PINNED_ON = (("TORTOISE_S4_DELTA", "1"), ("TORTOISE_JSON_MODE", "1"),
+                  # `#11002`: the S2.2b-ADD gap-fill stage's arm
+                  # (`extractor_v2._partial_gap_fill_enabled`) is DEFAULT-ON
+                  # now that `run_s4` is gone — the registered corpus was
+                  # scored with it OFF, so pin the explicit "0" (NOT unset:
+                  # unset resolves ON and would spend a billed gap-review call
+                  # per session, moving the measured population under a header
+                  # that still claims the door held).
+                  ("TORTOISE_PARTIAL_GAP_FILL", "0"),
                   # cycle 9 (#10983): `sparse.py:316` `env_flag(IDENTIFIER_ENV,
                   # True)` — default-ON, read through `projection/entities.py:1602`
                   # on the write path (`create_point` -> `point_identifier_aliases`),

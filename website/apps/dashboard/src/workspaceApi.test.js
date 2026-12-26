@@ -189,3 +189,21 @@ test('live-refresh spine reads coalesce in flight but are not reused after settl
   await api.getBusinessSpine({})
   assert.equal(calls, 2, 'spine refresh must hit the API instead of reusing TTL cache')
 })
+
+test('getWorkCascade omits default view=cascade and sends view=timeline, group_by=owner, and parent_layer when supplied', async () => {
+  const orgId = `org-work-${Date.now()}-${Math.random()}`
+  const seen = []
+  const fetchImpl = async (url) => {
+    seen.push(String(url))
+    return jsonResponse({ groups: [], items: [] })
+  }
+  const api = createWorkspaceApi({ orgId, fetchImpl, cacheTtlMs: 0 })
+  await api.getWorkCascade({ groupBy: 'goal' })
+  await api.getWorkCascade({ groupBy: 'owner', view: 'timeline', parentId: 'subj-1', parentLayer: 'Subject' })
+  assert.equal(seen[0].includes('view='), false, 'default cascade view is omitted')
+  assert.equal(seen[0].includes('parent_layer='), false, 'absent parent_layer is omitted')
+  assert.match(seen[1], /group_by=owner/)
+  assert.match(seen[1], /view=timeline/)
+  assert.match(seen[1], /parent_id=subj-1/)
+  assert.match(seen[1], /parent_layer=Subject/)
+})

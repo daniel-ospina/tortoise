@@ -511,12 +511,21 @@ def test_the_skill_mirror_is_byte_identical_to_the_canonical_copy():
     copy was corrected to remove.
     """
     root = Path(__file__).resolve().parent.parent
-    canonical = root / "tortoise/onboarding/SKILL.md"
+    canonical = root / "website/setup.md"
     served = root / ("website/apps/dashboard/public/skills/"
                      "tortoise-onboarding/SKILL.md")
-    assert canonical.read_bytes() == served.read_bytes(), (
-        "the served mirror diverged from the canonical skill — deploy-pages will "
-        "fail on main (`cmp`); re-copy the canonical file over the mirror")
+    redirects = (root / "website/apps/dashboard/public/_redirects").read_text(
+        encoding="utf-8"
+    )
+    assert canonical.is_file() and canonical.read_bytes(), (
+        "canonical setup guide website/setup.md must exist and be non-empty")
+    assert not served.exists(), (
+        "deleted /skills/tortoise-onboarding/SKILL.md mirror must stay absent "
+        "so Cloudflare Pages honors the 301 redirect")
+    assert (
+        "/skills/tortoise-onboarding/SKILL.md  https://premiselabs.co/setup.md  301"
+        in redirects
+    ), "legacy onboarding URL must 301-redirect to https://premiselabs.co/setup.md"
 
 
 def test_stored_content_cannot_forge_the_injection_envelope():

@@ -26,6 +26,7 @@ from . import (
     goal_judgement,
     live,
 )
+from .commit_schema import validate_validity_window
 from .demand import demand_tile_inventory
 from .exceptions import CalibrationError, UnaddressableClaimError
 from .pack_registry import bare_edge_refusal
@@ -46,14 +47,18 @@ from .relation_write import (
     _label_direction,
 )
 from .sense_making import (
+    _INDEXED_ENTITY_LAYER_LABELS,
     PromotionAuthorityPolicy,
     ReadVisibilityPolicy,
     SenseMakingNotFoundError,
     WriteAuthorityPolicy,
     _admit_node,
+    _effective_temporal_bounds_raw,
     _entity_id_of,
     _ro_resolve_entity,
+    _ro_resolve_entity_matches,
     _safe_registry,
+    _valid_temporal_bound,
     build_workspace_url,
     business_model_blueprint,
     business_spine_projection,
@@ -71,6 +76,11 @@ from .sense_making import (
 )
 from .sense_making_health import projection_status as _projection_status
 from .sense_making_health import unavailable_status as _projection_unavailable
+from .validity import (
+    FROM_PRECISION_PROP,
+    TO_PRECISION_PROP,
+    validate_validity_precision,
+)
 from .weights import ANNOTATION_TERM_NEUTRAL, MITIGATION_MODULATOR_LADDER, mitigation_multiplier
 
 logger = logging.getLogger(__name__)
@@ -80,7 +90,19 @@ router = APIRouter(prefix="/v1", tags=["sense-making"])
 
 _DATA_WRITE_ROLES = frozenset({"owner", "admin", "member"})
 _PATCH_ALLOWED_FIELDS = frozenset(
-    {"name", "description", "content", "goalState", "comparator", "threshold", "dwell", "sourceType", "feedSlug"}
+    {
+        "name",
+        "description",
+        "content",
+        "goalState",
+        "comparator",
+        "threshold",
+        "dwell",
+        "sourceType",
+        "feedSlug",
+        "validFrom",
+        "validTo",
+    }
 )
 _MANIFEST_PATH = Path(__file__).resolve().parent.parent / "config" / "connector_manifest.yaml"
 
@@ -1105,17 +1127,22 @@ class EntityPatchRequest(BaseModel):
     dwell: int | None = Field(default=None, ge=1)
     sourceType: str | None = None
     feedSlug: str | None = None
+    validFrom: str | None = None
+    validTo: str | None = None
+    layer: Literal["Object", "Point", "Subject", "Event", "Source"] | None = None
     goal_id: str | None = None
     indicator_id: str | None = None
     graph_id: str | None = None
 
 
 class PromoteEntityRequest(BaseModel):
+    layer: Literal["Object", "Point", "Subject", "Event", "Source"] | None = None
     graph_id: str | None = None
 
 
 class RetractEntityRequest(BaseModel):
     reason: str | None = None
+    layer: Literal["Object", "Point", "Subject", "Event", "Source"] | None = None
     graph_id: str | None = None
 
 
@@ -1502,7 +1529,7 @@ async def get_sense_making_decision_graph(
     return res
 
 
-@router.get("/sense-making/entities/{entity_id}/history")
+@router.get("/sense-making/entities/{entity_id:path}/history")
 async def get_entity_history(
     entity_id: str,
     limit: int = Query(default=25, ge=1, le=100),
@@ -1599,7 +1626,7 @@ async def get_sense_making_model_kind_instances(
     return res
 
 
-@router.get("/sense-making/entities/{entity_id}/neighborhood")
+@router.get("/sense-making/entities/{entity_id:path}/neighborhood")
 async def get_entity_neighborhood(
     entity_id: str,
     edge_roles: str | None = Query(default=None),
@@ -2451,7 +2478,125 @@ async def post_goal_target(
     )
 
 
-@router.patch("/sense-making/entities/{entity_id}")
+def _sdk_write_match_gids(g: Any, target_layer: str, canonical_id: str) -> set[int]:
+    """Return every graph node ID matching the unfiltered SDK write probe."""
+    from .sdk import _entity_identity_probes
+
+    if target_layer not in _INDEXED_ENTITY_LAYER_LABELS:
+        return set()
+    id_keys = tuple(
+        key
+        for probe_label, key in _entity_identity_probes()
+        if probe_label == f":{target_layer}"
+    ) or ("id",)
+    for match_prop in id_keys:
+        if match_prop not in ("id", "eventId", "url"):
+            continue
+        rows = g.ro_query(
+            f"MATCH (n:{target_layer} {{{match_prop}: $eid}}) RETURN id(n)",
+            params={"eid": canonical_id},
+        ).result_set
+        if rows:
+            return {int(r[0]) for r in rows}
+    return set()
+
+
+def _resolve_unique_writable_entity(
+    g: Any,
+    visibility: ReadVisibilityPolicy | None,
+    entity_id: str,
+    *,
+    layer: str | None = None,
+    label: str = "Entity",
+    sdk: Any = None,
+    durable_labels_out: list[str] | None = None,
+) -> tuple[str, list[str], dict[str, Any], int, str]:
+    """Resolve one admitted entity and confirm the SDK write set matches only it."""
+    lookup_labels = (layer,) if layer else _INDEXED_ENTITY_LAYER_LABELS
+    matches = _ro_resolve_entity_matches(g, entity_id, labels=lookup_labels)
+    admitted_matches = [
+        m for m in matches if _admit_node(visibility, _entity_id_of(m[1]) or entity_id)
+    ]
+    if not admitted_matches:
+        raise SenseMakingNotFoundError(f"{label} not found: {entity_id!r}")
+    if len(admitted_matches) > 1:
+        raise HTTPException(
+            status_code=409,
+            detail="Ambiguous entity ID matches multiple entities across layers; specify 'layer' to disambiguate.",
+        )
+    labels_list, orig_props, matched_gid, matched_arm_label = admitted_matches[0]
+    canonical_id = _entity_id_of(orig_props) or entity_id
+    canon_labels = tuple(
+        lbl for lbl in labels_list if lbl in _INDEXED_ENTITY_LAYER_LABELS
+    )
+    durable_pairs = (
+        sdk._hybrid_durable_pairs(
+            canon_labels,
+            orig_props.get("id"),
+            orig_props.get("eventId"),
+            orig_props.get("url"),
+        )
+        if sdk is not None and len(canon_labels) > 1
+        else None
+    )
+    if durable_pairs is not None and not durable_pairs:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Entity {entity_id!r} carries multiple canonical labels "
+                f"({', '.join(canon_labels)}) with no matching durable record "
+                "and cannot be updated safely without breaking replay."
+            ),
+        )
+    durable_labels = tuple(lbl for lbl, _ in durable_pairs) if durable_pairs is not None else ()
+    durable_id_by_label = dict(durable_pairs) if durable_pairs is not None else {}
+    if durable_labels_out is not None:
+        durable_labels_out[:] = list(durable_labels)
+
+    if layer is None:
+        if durable_labels:
+            chosen = "Point" if "Point" in durable_labels else durable_labels[0]
+            target_layer = chosen
+            write_id = durable_id_by_label[chosen]
+        elif "Point" in labels_list and _sdk_write_match_gids(g, "Point", canonical_id):
+            target_layer = "Point"
+            write_id = canonical_id
+        else:
+            target_layer = matched_arm_label
+            write_id = canonical_id
+    elif durable_labels and layer not in durable_labels:
+        if len(durable_labels) == 1:
+            target_layer, write_id = durable_pairs[0]
+        else:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"Requested layer {layer!r} cannot replay against this "
+                    f"entity's durable record ({', '.join(durable_labels)})."
+                ),
+            )
+    else:
+        target_layer = layer
+        write_id = durable_id_by_label.get(layer, canonical_id)
+
+    sdk_gids = _sdk_write_match_gids(g, target_layer, write_id)
+    if not sdk_gids:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Entity {entity_id!r} cannot be updated in place because this "
+                f"{target_layer} lacks a canonical writable identifier."
+            ),
+        )
+    if sdk_gids != {matched_gid}:
+        raise HTTPException(
+            status_code=409,
+            detail="Ambiguous entity ID matches additional graph nodes in the target layer.",
+        )
+    return write_id, labels_list, orig_props, matched_gid, target_layer
+
+
+@router.patch("/sense-making/entities/{entity_id:path}")
 async def patch_sense_making_entity(
     entity_id: str,
     req: EntityPatchRequest,
@@ -2463,24 +2608,237 @@ async def patch_sense_making_entity(
         org, "write", "sense_making.entity_patch", graph_id=req.graph_id or graph_id
     )
     raw = req.model_dump(exclude_unset=True)
-    updates = {k: v for k, v in raw.items() if k in _PATCH_ALLOWED_FIELDS and v is not None}
+    updates = {
+        k: v
+        for k, v in raw.items()
+        if k in _PATCH_ALLOWED_FIELDS and k not in ("validFrom", "validTo") and v is not None
+    }
+    temporal_updates: dict[str, str | None] = {}
+    for field in ("validFrom", "validTo"):
+        if field not in raw:
+            continue
+        val = raw[field]
+        if val is None or (isinstance(val, str) and val.strip(" \t\r\n") == ""):
+            temporal_updates[field] = None
+        else:
+            clean_val, parsed_dt = _valid_temporal_bound(val, is_end=(field == "validTo"))
+            if clean_val is None or parsed_dt is None:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Invalid ISO-8601 date/timestamp for {field}.",
+                )
+            temporal_updates[field] = clean_val
     if "comparator" in updates:
         try:
             updates["comparator"] = goal_judgement.canonical_comparator(str(updates["comparator"]))
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-    if not updates:
+    if not updates and not temporal_updates:
         raise HTTPException(status_code=422, detail="No allowlisted fields supplied to update.")
 
     def _do(sdk):
         g = sdk._get_proj().g
-        canonical_id, resolved = _resolve_admitted_entity(g, visibility, entity_id, label="Entity")
-        labels_list, orig_props = resolved
-        if "Point" in labels_list and "name" in updates and "content" not in updates:
+        _durable_labels_list: list[str] = []
+        canonical_id, labels_list, orig_props, _matched_gid, target_layer = (
+            _resolve_unique_writable_entity(
+                g,
+                visibility,
+                entity_id,
+                layer=req.layer,
+                label="Entity",
+                sdk=sdk,
+                durable_labels_out=_durable_labels_list,
+            )
+        )
+        _canon_labels = tuple(
+            lbl for lbl in labels_list if lbl in _INDEXED_ENTITY_LAYER_LABELS
+        )
+        _durable_labels = tuple(_durable_labels_list)
+        _point_replayable_fields = frozenset({
+            "content",
+            "validFrom",
+            "validTo",
+            "validFromPrecision",
+            "validToPrecision",
+            "status",
+            "tags",
+        })
+        target_is_point = target_layer == "Point"
+        use_event_temporal = "Event" in labels_list and target_layer != "Point"
+        if target_is_point and "name" in updates and "content" not in updates:
             updates_for_sdk = {**updates}
             updates_for_sdk["content"] = updates_for_sdk.pop("name")
         else:
             updates_for_sdk = dict(updates)
+
+        _rec_rows: dict[str, dict[str, Any]] = {}
+        for _lbl in _canon_labels:
+            _expected_jid = (
+                sdk._hybrid_expected_journal_id(
+                    _lbl,
+                    orig_props.get("id"),
+                    orig_props.get("eventId"),
+                    orig_props.get("url"),
+                )
+                or canonical_id
+            )
+            _lrow = sdk._truth_store_value_rows(
+                _expected_jid,
+                labels=(_lbl,),
+                graph_rows_empty=False,
+            ).get(f":{_lbl}")
+            if isinstance(_lrow, dict):
+                _rec_rows[f":{_lbl}"] = _lrow
+        _auth_keys = (
+            set(updates_for_sdk.keys())
+            | set(temporal_updates.keys())
+            | {
+                "validFrom",
+                "validTo",
+                "startedAt",
+                "endedAt",
+                FROM_PRECISION_PROP,
+                TO_PRECISION_PROP,
+            }
+        )
+        _rec_target = _rec_rows.get(f":{target_layer}")
+        if isinstance(_rec_target, dict):
+            auth_props = dict(orig_props)
+            for _ak in _auth_keys:
+                auth_props.pop(_ak, None)
+            auth_props.update(_rec_target)
+        else:
+            auth_props = orig_props
+        _rec_pt = _rec_rows.get(":Point") if "Point" in labels_list else None
+        pt_auth_props = _rec_pt if isinstance(_rec_pt, dict) else auth_props
+
+        if temporal_updates:
+            if "Event" in labels_list and target_layer != "Event" and _durable_labels:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        f"Cannot edit schedule dates on a {target_layer}-backed entity "
+                        "carrying a graph-only Event label because live Event dates and "
+                        f"rebuilt {target_layer} dates would diverge."
+                    ),
+                )
+            if target_is_point and "Event" in labels_list:
+                if "validFrom" in temporal_updates and (
+                    _valid_temporal_bound(orig_props.get("startedAt"), is_end=False)[0] is not None
+                    or _valid_temporal_bound(auth_props.get("startedAt"), is_end=False)[0] is not None
+                ):
+                    raise HTTPException(
+                        status_code=422,
+                        detail=(
+                            "Cannot edit validFrom on a Point-backed Event carrying "
+                            "startedAt because Point revisions cannot replay Event temporal fields."
+                        ),
+                    )
+                if "validTo" in temporal_updates and (
+                    _valid_temporal_bound(orig_props.get("endedAt"), is_end=True)[0] is not None
+                    or _valid_temporal_bound(auth_props.get("endedAt"), is_end=True)[0] is not None
+                ):
+                    raise HTTPException(
+                        status_code=422,
+                        detail=(
+                            "Cannot edit validTo on a Point-backed Event carrying "
+                            "endedAt because Point revisions cannot replay Event temporal fields."
+                        ),
+                    )
+
+            if use_event_temporal:
+                if "validFrom" in temporal_updates:
+                    updates_for_sdk["startedAt"] = temporal_updates["validFrom"]
+                    if (
+                        temporal_updates["validFrom"] is None
+                        and (
+                            orig_props.get("validFrom") is not None
+                            or auth_props.get("validFrom") is not None
+                        )
+                    ):
+                        updates_for_sdk["validFrom"] = None
+                if "validTo" in temporal_updates:
+                    updates_for_sdk["endedAt"] = temporal_updates["validTo"]
+                    if (
+                        temporal_updates["validTo"] is None
+                        and (
+                            orig_props.get("validTo") is not None
+                            or auth_props.get("validTo") is not None
+                        )
+                    ):
+                        updates_for_sdk["validTo"] = None
+            else:
+                updates_for_sdk |= temporal_updates
+
+            _durable_target_row = _rec_target
+            if _durable_target_row is None and sdk._hybrid_has_durable_store():
+                _durable_target_row = sdk._lookup_nodes_by_label_in_record(
+                    [canonical_id], labels=(target_layer,)
+                ).get((target_layer, canonical_id))
+            rebuilt_candidate = (
+                {**_durable_target_row, **updates_for_sdk}
+                if isinstance(_durable_target_row, dict)
+                else {**auth_props, **updates_for_sdk}
+            )
+            _, reb_start_dt, _, reb_end_dt = _effective_temporal_bounds_raw(
+                rebuilt_candidate, (target_layer,)
+            )
+            if reb_start_dt is not None and reb_end_dt is not None and reb_start_dt > reb_end_dt:
+                raise ValueError("validFrom must be on or before validTo")
+
+            live_candidate = (
+                rebuilt_candidate
+                if len(_canon_labels) == 1 and isinstance(_rec_target, dict)
+                else {**orig_props, **updates_for_sdk}
+            )
+            _, live_start_dt, _, live_end_dt = _effective_temporal_bounds_raw(
+                live_candidate, labels_list
+            )
+            if live_start_dt is not None and live_end_dt is not None and live_start_dt > live_end_dt:
+                raise ValueError("validFrom must be on or before validTo")
+
+            if "Point" in labels_list and (
+                "validFrom" in updates_for_sdk or "validTo" in updates_for_sdk
+            ):
+                _pt_check_props = (
+                    _durable_target_row
+                    if target_is_point
+                    and _rec_pt is None
+                    and isinstance(_durable_target_row, dict)
+                    else pt_auth_props
+                )
+                eff_vf = (
+                    updates_for_sdk["validFrom"]
+                    if "validFrom" in updates_for_sdk
+                    else _pt_check_props.get("validFrom")
+                )
+                eff_vt = (
+                    updates_for_sdk["validTo"]
+                    if "validTo" in updates_for_sdk
+                    else _pt_check_props.get("validTo")
+                )
+                validate_validity_window(eff_vf, eff_vt)
+                validate_validity_precision(
+                    eff_vf,
+                    eff_vt,
+                    _pt_check_props.get(FROM_PRECISION_PROP),
+                    _pt_check_props.get(TO_PRECISION_PROP),
+                )
+
+        if (
+            target_layer == "Point"
+            and len(_canon_labels) > 1
+            and _durable_labels
+            and not (set(updates_for_sdk.keys()) <= _point_replayable_fields)
+        ):
+            _unsupported = sorted(set(updates_for_sdk.keys()) - _point_replayable_fields)
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"Field(s) {', '.join(_unsupported)} cannot replay against this "
+                    "entity's durable Point record."
+                ),
+            )
 
         # Resolve explicit parent ids BEFORE mutating, so a 404 cannot happen
         # after the target edit has already landed.
@@ -2492,15 +2850,27 @@ async def patch_sense_making_entity(
                 explicit_goal, _ = _resolve_admitted_entity(g, visibility, req.goal_id, label="Goal")
             if req.indicator_id:
                 explicit_ind, _ = _resolve_admitted_entity(g, visibility, req.indicator_id, label="Indicator")
-        update_snapshot = {k: orig_props.get(k) for k in updates_for_sdk}
+        _snapshot_source = pt_auth_props if target_layer == "Point" else auth_props
+        update_snapshot = {k: _snapshot_source.get(k) for k in updates_for_sdk}
         derived_started = False
+        patch_landed = False
         try:
-            sdk.update_knowledge(canonical_id, **updates_for_sdk)
+            patch_res = sdk._update_entity(
+                canonical_id, _target_label=target_layer, **updates_for_sdk
+            )
+            if updates_for_sdk and not patch_res:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Entity update did not match a writable {target_layer} node.",
+                )
+            patch_landed = bool(updates_for_sdk and patch_res)
             # Snapshot the updated entity BEFORE any derived write. A history read
             # failure must roll back the patch without leaving a re-judged target;
             # once derived writes start, the target must not be rolled back under
             # a judgement computed from its new value.
-            hist = entity_history_and_sources(sdk, canonical_id, limit=5, visibility=visibility)
+            hist = entity_history_and_sources(
+                sdk, canonical_id, limit=5, visibility=visibility, layer=target_layer
+            )
 
             # Target edits trigger stale invalidation and re-judgement when goal/indicator pair is known
             judgement = None
@@ -2632,11 +3002,13 @@ async def patch_sense_making_entity(
                 {"fields": sorted(updates_for_sdk.keys())},
             )
         except Exception:
-            if not derived_started:
+            if patch_landed and not derived_started:
                 try:
-                    sdk.update_knowledge(canonical_id, **update_snapshot)
+                    sdk._update_entity(canonical_id, _target_label=target_layer, **update_snapshot)
                 except Exception:
                     logger.warning("failed to restore patched fields for %s", canonical_id)
+            elif not patch_landed:
+                logger.debug("skipping rollback for %s because patch did not land", canonical_id)
             else:
                 logger.warning(
                     "leaving patched fields on %s after derived-state write failure so "
@@ -2648,7 +3020,7 @@ async def patch_sense_making_entity(
     return await _run_write(request, scoped_org, _do, op="sense_making.entity_patch", check_limit=True)
 
 
-@router.post("/sense-making/entities/{entity_id}/promote")
+@router.post("/sense-making/entities/{entity_id:path}/promote")
 async def post_promote_entity(
     entity_id: str,
     request: Request,
@@ -2662,10 +3034,29 @@ async def post_promote_entity(
 
     def _do(sdk):
         g = sdk._get_proj().g
-        canonical_id, resolved = _resolve_admitted_entity(g, visibility, entity_id, label="Entity")
-        labels_list, _props = resolved
+        canonical_id, labels_list, _props, matched_gid, target_layer = (
+            _resolve_unique_writable_entity(
+                g,
+                visibility,
+                entity_id,
+                layer=req.layer if req else None,
+                label="Entity",
+                sdk=sdk,
+            )
+        )
         nodes_written = 0
         if "Point" in labels_list:
+            point_gids = _sdk_write_match_gids(g, "Point", canonical_id)
+            if not point_gids:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Entity {entity_id!r} lacks a canonical writable Point identifier.",
+                )
+            if point_gids != {matched_gid}:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Ambiguous entity ID matches additional Point nodes.",
+                )
             res = sdk._promote_point(canonical_id)
             if res.get("blocked"):
                 status_code = 409 if res.get("reason") == "batch_quarantined" else 422
@@ -2673,7 +3064,14 @@ async def post_promote_entity(
             status_val = res.get("status", "live")
             nodes_written = len(res.get("operator_nodes_promoted") or []) if isinstance(res, Mapping) else 0
         else:
-            res = sdk.update_knowledge(canonical_id, status="live")
+            res = sdk._update_entity(
+                canonical_id, _target_label=target_layer, status="live"
+            )
+            if not res:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Entity promote did not match a writable {target_layer} node.",
+                )
             status_val = "live"
         return (
             {"entity_id": canonical_id, "status": status_val, "result": _strip_denied_ids(res, visibility)},
@@ -2686,7 +3084,7 @@ async def post_promote_entity(
     return await _run_write(request, scoped_org, _do, op="sense_making.entity_promote", check_limit=True)
 
 
-@router.post("/sense-making/entities/{entity_id}/retract")
+@router.post("/sense-making/entities/{entity_id:path}/retract")
 async def post_retract_entity(
     entity_id: str,
     request: Request,
@@ -2700,8 +3098,16 @@ async def post_retract_entity(
 
     def _do(sdk):
         g = sdk._get_proj().g
-        canonical_id, resolved = _resolve_admitted_entity(g, visibility, entity_id, label="Entity")
-        labels_list, props = resolved
+        canonical_id, labels_list, props, matched_gid, target_layer = (
+            _resolve_unique_writable_entity(
+                g,
+                visibility,
+                entity_id,
+                layer=req.layer if req else None,
+                label="Entity",
+                sdk=sdk,
+            )
+        )
         raw_kind = str(props.get("objectKind") or props.get("subjectKind") or props.get("pointKind") or "")
         reg = _safe_registry()
         goal_kinds = set(reg.read_filter_kinds("goal")) if reg is not None else {"goal", "core:goal"}
@@ -2717,7 +3123,17 @@ async def post_retract_entity(
 
         if is_goal_obj:
             # #13035 atomic goal coherence: archive & mark abandoned in one call
-            sdk.update_knowledge(canonical_id, status="archived", goalState="abandoned")
+            res = sdk._update_entity(
+                canonical_id,
+                _target_label=target_layer,
+                status="archived",
+                goalState="abandoned",
+            )
+            if not res:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Entity retract did not match a writable {target_layer} node.",
+                )
             derived_invalidation.invalidate_stale(
                 sdk, goal_id=canonical_id, admit_node=_visibility_admitter(visibility)
             )
@@ -2729,6 +3145,17 @@ async def post_retract_entity(
                 {"reason": req.reason if req else None},
             )
         if "Point" in labels_list:
+            point_gids = _sdk_write_match_gids(g, "Point", canonical_id)
+            if not point_gids:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Entity {entity_id!r} lacks a canonical writable Point identifier.",
+                )
+            if point_gids != {matched_gid}:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Ambiguous entity ID matches additional Point nodes.",
+                )
             now_iso = datetime.now(UTC).isoformat()
             sdk.update_knowledge(canonical_id, valid_until=now_iso)
             return (
@@ -2739,7 +3166,14 @@ async def post_retract_entity(
                 {"reason": req.reason if req else None},
             )
 
-        sdk.update_knowledge(canonical_id, status="archived")
+        res = sdk._update_entity(
+            canonical_id, _target_label=target_layer, status="archived"
+        )
+        if not res:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Entity retract did not match a writable {target_layer} node.",
+            )
         # `live_judgements` ANDs every dimension it is given, so one id in all
         # three fields matches no judgement; scope the sweep per dimension
         # instead so an archived indicator/target retires the derived state it

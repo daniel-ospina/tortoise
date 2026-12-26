@@ -90,7 +90,7 @@ const snapshot = JSON.parse(readFileSync(join(here, 'wizardPrompts.snapshot.json
 // `REQUIRED_SURFACES` below still reds.
 const HARNESSES = [...HARNESS_SELF_INSTALL, 'codexDesktop', 'claude-desktop', 'claude-web', 'chatgpt', 'grokbot']
 const KEY = 'tk_snapshot'
-const ONBOARDING_URL = 'https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md'
+const ONBOARDING_URL = 'https://premiselabs.co/setup.md'
 
 const REQUIRED_SURFACES = [
   'pi/1', 'pi/2',
@@ -202,18 +202,31 @@ test('#4880: every required wizard surface still renders, and the snapshot cover
 })
 
 // ── 3. The onboarding delivery contract ───────────────────────────────────
-test('#4365: onboarding is delivered on every live surface, as instructions', () => {
-  // The reach invariant: every config-writing prompt carries it inline; the
-  // two connector leaves (no installer, no skills directory) get it in the
-  // workflows prompt — their only delivery surface.
+test('#4365 / #17423: onboarding points local harnesses at setup.md and omits it from cloud connectors', () => {
+  // Every local config-writing prompt points at the canonical setup guide URL
+  // without the legacy "(do not install them as a skill)" phrasing.
   for (const harness of HARNESS_SELF_INSTALL) {
     assert.ok(wizardPromptText(harness, 1, KEY, 'included').includes(ONBOARDING_INSTRUCTIONS),
-      `${harness}: the step-1 prompt must carry the onboarding instructions`)
+      `${harness}: the step-1 prompt must carry the setup guide link`)
   }
-  assert.ok(wizardWorkflowsText(KEY, 'included').includes(ONBOARDING_INSTRUCTIONS),
-    'the workflows prompt (the connector leaves\' only surface) must carry the instructions')
   assert.ok(ONBOARDING_INSTRUCTIONS.includes(ONBOARDING_URL),
-    'the shared sentence names the served instructions document')
+    'the shared sentence names the canonical setup guide')
+  assert.ok(!ONBOARDING_INSTRUCTIONS.toLowerCase().includes('do not install them as a skill'),
+    'setup.md is a docs page, so the legacy skill-refusal clause is removed')
+  // Cloud connectors (ChatGPT, Grok Bot, Claude Web/Desktop) have no local CLI
+  // setup step, so they omit the setup-guide pointer and keep workflows + verify.
+  for (const body of [
+    wizardPromptText('chatgpt', 1, KEY, 'included'),
+    wizardPromptText('grokbot', 1, KEY, 'included'),
+    wizardWorkflowsText(KEY, 'included'),
+  ]) {
+    assert.ok(!body.includes(ONBOARDING_INSTRUCTIONS),
+      'cloud-connector prompt must omit the CLI setup guide pointer')
+    assert.ok(!body.includes(ONBOARDING_URL),
+      'cloud-connector prompt must omit the setup.md URL')
+    assert.ok(!body.toLowerCase().includes('do not install them as a skill'),
+      'cloud-connector prompt must omit the legacy skill-refusal clause')
+  }
   assert.ok(!SKILLS_LIST.includes('onboarding'),
     'onboarding must not be a member of the shipped set')
 })

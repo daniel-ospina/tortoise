@@ -370,12 +370,9 @@ def test_welcome_page_no_session_redirects_to_auth(page: Page) -> None:
 
 
 def test_onboarding_instructions_serves_markdown(page: Page) -> None:
-    """The live tortoise-onboarding INSTRUCTIONS document (#4365) must be
-    fetchable as markdown from the deployed dashboard mirror — the onboarding
-    artifact URL the CLI prints after `tortoise onboard` (#544, repointed by
-    #1998). Since #4365 it is instructions the agent READS, not an installed
-    skill: the installer ships the three reusable capabilities only. The
-    skill-shaped filename/URL is kept deliberately (it is the served path).
+    """The legacy tortoise-onboarding URL redirects (301) to the canonical setup
+    guide at `https://premiselabs.co/setup.md` (#17423), which must be fetchable
+    as markdown and contain the live setup markers.
 
     #4932: skipped in the per-PR job when the target is a deployed host. See the
     _PER_PR block above for where this contract actually lives.
@@ -392,10 +389,14 @@ def test_onboarding_instructions_serves_markdown(page: Page) -> None:
     assert resp.ok, f"instructions URL returned {resp.status}"
     assert "text/markdown" in (resp.headers.get("content-type") or "")
     body = resp.text()
-    assert body.startswith("---"), "unexpected instructions body (frontmatter missing)"
-    assert "name: tortoise-onboarding" in body, "unexpected instructions body (name)"
-    assert "tortoise_health" in body and "harness-connected" in body, (
-        "instructions missing canonical content markers"
+    assert body.startswith("# Set Up Tortoise in Your Agent Harness"), (
+        "unexpected setup guide body (canonical H1 missing)"
+    )
+    assert "https://api.premiselabs.co/mcp" in body, (
+        "setup guide missing canonical MCP endpoint"
+    )
+    assert "tortoise_graph_overview" in body, (
+        "setup guide missing live connection verification tool"
     )
 
 

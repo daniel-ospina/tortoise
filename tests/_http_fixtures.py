@@ -258,3 +258,8 @@ def quiesce_testclient_background_work(monkeypatch) -> None:
     monkeypatch.setattr(ha_mod, "_run_boot_sweeps", quiet_boot_sweeps)
     monkeypatch.setattr(ha_mod, "event_retention_interval",
                         lambda *args, **kwargs: 86400.0)
+    # #17428: the telemetry stream sweep loop also sleeps first; keep it quiet
+    # beyond any test's lifetime.
+    monkeypatch.setattr(
+        ha_mod._monitoring, "telemetry_stream_sweep_interval_s",
+        lambda: 86400.0)

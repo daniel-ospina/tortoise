@@ -1898,8 +1898,12 @@ def test_snapshot_contents_are_pinned_so_an_entry_cannot_be_swapped():
     # `0 new, 0 known` over the tracked tree, and the pinned `markdownlint-cli2@0.23.3`
     # over the seven changed markdown files reports no finding that is not already a
     # baseline key.
+    # 2026-12-26 (#17423): BURNED DOWN, not swapped — two MD034 rows belonged to
+    # the retired onboarding paths (`tortoise/onboarding/SKILL.md` and its deleted
+    # dashboard mirror), so the ceiling followed the code (`snapshot.counts`
+    # 3066->3064) and the digest moved WITH the list in the same commit.
     assert _canonical_digest(baseline["markdownlint"]) == (
-        "d2ce6627f66c752c7e093efc0fcff520640418d542d2329c509f267ca9115b61"
+        "a0ae437349a7b8c6844ef94ef82234da75f5ab40655cdb5043118f8a32a1e07d"
     ), "the markdownlint snapshot contents changed — a swap is not a re-baseline"
     assert _canonical_digest(baseline["lychee"]) == (
         "f3064da91aa26996040ec53870beb1bf7b435f05b95f981e96f2bf17af851f9b"

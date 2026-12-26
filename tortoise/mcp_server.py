@@ -5376,6 +5376,8 @@ _SERVER_MANAGED_PROPS = frozenset({  # #3947: envelope capture directive (not a 
     # declare a width the text does not have, which is exactly the claim a later
     # width/base64 migration would act on.
     "embedding_width",
+    # #17426: payload-only omission marker for PointPromoted snapshots.
+    "embedding_omitted",
     # #8488 scope 1: the enriched text a turn's vector describes (schema A′ on
     # #8932) is writer-minted by the capture path and replayed from the
     # journaled snapshot; no `PointRevised` arm carries a caller-set value, so
@@ -11952,7 +11954,7 @@ _onboarding_jobs_lock = threading.Lock()
 # #3916: the two documented decide protocols file the SAME node (the option
 # set) under two different labels, so the `decide-completed` observation must
 # accept BOTH or it reports "not decided" for a decision that WAS recorded:
-#   * `tortoise/onboarding/SKILL.md` §7 — the generic MCP-tool protocol — files
+#   * `tortoise/onboarding/archive/SKILL.md` §7 — the generic MCP-tool protocol — files
 #     one `decision` point per option; that is also the kind
 #     `tortoise_file_decision` commits the chosen option as (sdk.file_decision),
 #     and the label the #3784 observation originally keyed on;
@@ -12288,7 +12290,7 @@ def _state_get(state: dict, key: str):
     level made `list` report `agent_sessions.enabled: true` for a stored
     `operational.session_recording: false`, and made `enable` answer
     `already_on` while writing nothing — the pinned re-enable path
-    (`tortoise/onboarding/SKILL.md`, "re-sets the setting regardless") stranded
+    (`tortoise/onboarding/archive/SKILL.md`, "re-sets the setting regardless") stranded
     on the self-host leg.
 
     `_UNAVAILABLE` is returned (not `None`) when the sub-read failed: an

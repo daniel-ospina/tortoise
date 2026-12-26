@@ -31158,9 +31158,11 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
     exactly as the dashboard's four are. What `deploy` ADDITIONALLY has is `verify-legal` /
     `verify-blog` downstream (`needs: deploy` + `if: always()`, so they run once it concludes) — and
     neither of them covers those four: they run the legal/blog e2e suites and never probe
-    `/.wranglerignore` or the purge. **NOTHING `needs: deploy-dashboard`, and it carries its
-    four post-deploy gates as STEPS INSIDE ITSELF**, so a cap that fires on it runs no further step:
-    the gates are deleted, the job concludes `cancelled`, and nothing downstream replaces them
+    `/.wranglerignore` or the purge. **`deploy-dashboard` carries three post-deploy gates as STEPS
+    INSIDE ITSELF** (the onboarding-doc byte check moved to the blocking
+    `verify-onboarding-doc` job, which `needs: [deploy, deploy-dashboard]` and is skipped when
+    this job is cancelled), so a cap that fires on it runs no further step:
+    the gates are deleted, the job concludes `cancelled`, and the downstream job is skipped
     (measured class on #11063 — job `143684239820`, `timeout-minutes: 20`, gating step `cancelled`,
     successor `skipped`). So the bound must also leave room for the WORK: a cap that the healthy
     path's own retry budgets nearly consume is a deadline for the deploy, not a bound on a stall.
@@ -31188,7 +31190,7 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
     #: Both jobs run in the workflow's single `deploy-pages` concurrency group, so either one
     #: parking queues the next website push's deploy. `deploy-dashboard` carries no `needs:` pointing
     #: at it, which is why it needs its own bound rather than inheriting `deploy`'s.
-    TIMED_JOBS = ("deploy", "deploy-dashboard")
+    TIMED_JOBS = ("deploy", "deploy-dashboard", "verify-onboarding-doc")
 
     #: The jobs whose cap must also cover the POST-STEP term — see the composition assertion in
     #: `test_the_bound_covers_the_measured_work_on_top_of_the_waiting`. A tuple rather than an inline
@@ -31336,7 +31338,11 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
     #: median 69s). Neither is the slowest sample — the
     #: dashboard's slowest SUCCESS was 932s, and a pin on that would demand a 38-minute cap, i.e. it
     #: would grade the outlier instead of the work.
-    MEASURED_REAL_WORK_SECONDS: ClassVar[dict[str, int]] = {"deploy": 695, "deploy-dashboard": 92}
+    MEASURED_REAL_WORK_SECONDS: ClassVar[dict[str, int]] = {
+        "deploy": 695,
+        "deploy-dashboard": 92,
+        "verify-onboarding-doc": 30,
+    }
 
     #: ⛔ THE CONSTANT ABOVE IS GRADED AGAINST A LITERAL, not merely key-checked. Measured in
     #: review: `deploy: 15` (the value this joint pin exists to reject) plus
@@ -31344,7 +31350,11 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
     #: check on the constant is a KEY-SET comparison. That is the same one-line-revert vector this
     #: class removed from the floor and the ceiling by inlining them; a number the pin SUBTRACTS needs
     #: the same treatment, and an assertion is how a dict gets it in one place.
-    MEASURED_REAL_WORK_PINNED: ClassVar[dict[str, int]] = {"deploy": 695, "deploy-dashboard": 92}
+    MEASURED_REAL_WORK_PINNED: ClassVar[dict[str, int]] = {
+        "deploy": 695,
+        "deploy-dashboard": 92,
+        "verify-onboarding-doc": 30,
+    }
 
     #: The longest measured HEALTHY cache save, in seconds: 12m48s / 768s on run 37348573400 (run and
     #: job both `success`). It is the POST-phase term the joint constraint above cannot see, because
@@ -31859,10 +31869,12 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
         Parsed out of the step bodies rather than kept as a table here on purpose: a hand-kept table
         drifts silently, and the defect this grades (#15069 review, P2) was a cap sized against
         `deploy`'s numbers and then applied to `deploy-dashboard`, whose four polls declare 4x the
-        waiting. `deploy` -> 555s, `deploy-dashboard` -> 1370s at this head; both re-derivable by
-        hand from the workflow, which is the point of computing them rather than quoting them. The
-        1370 carries one BARE `sleep 30` (the bundle poll's, unguarded, so it runs on all 20
-        attempts) — an earlier revision charged it 570s and published 1340s (#15069 review, P2).
+        waiting at this head: `deploy` -> 555s, `deploy-dashboard` -> 800s and
+        `verify-onboarding-doc` -> 570s; all re-derivable by hand from the workflow, which is the
+        point of computing them rather than quoting them. The dashboard's 800 carries one BARE
+        `sleep 30` (the bundle poll's, unguarded, so it runs on all 20 attempts) — an earlier
+        revision charged it 570s and published 1340s (#15069 review, P2). The moved
+        served-onboarding poll is the guarded 570s now counted on `verify-onboarding-doc`.
         """
         budgets: dict[str, int] = {}
         steps = job.get("steps")
@@ -31952,9 +31964,10 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
         """The amplitude half the band cannot see: a legal bound can still be a gate-deleter.
 
         `15 <= T <= 30` was green for `deploy-dashboard` at 25 while that job's OWN documented retry
-        budgets already summed to 22m50s, leaving 2m10s for the checkout, two `npm ci`, two vite
-        builds and the wrangler download/upload — on the one job whose four post-deploy gates are
-        steps INSIDE it, so a cap that fires deletes them and concludes `cancelled` (non-red).
+        budgets then summed to 22m50s, leaving 2m10s for the checkout, two `npm ci`, two vite
+        builds and the wrangler download/upload — on the one job whose post-deploy gates are
+        steps INSIDE it (three today; the onboarding-doc check now waits in its own job), so a cap
+        that fires deletes them and concludes `cancelled` (non-red).
         Measured class: #11063 job `143684239820`, `timeout-minutes: 20`, gating step `cancelled`,
         its successor `skipped`.
         """
@@ -32049,7 +32062,7 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
             "for a job it names — so emptying it, or dropping `deploy` from it, silently removes "
             "the one constraint that reds `deploy: 24` and leaves all 10 pins GREEN (measured, "
             "#15106 review). Adding a job is a decision to state here WITH its reason: on "
-            "`deploy-dashboard` the waiting term dominates (1370s against 92s of real work), so "
+            "`deploy-dashboard` the waiting term dominates (800s against 92s of real work), so "
             "its post term can never be the binding one")
         assert set(self.MEASURED_REAL_WORK_SECONDS) == set(timed), (
             f"MEASURED_REAL_WORK_SECONDS covers {sorted(self.MEASURED_REAL_WORK_SECONDS)} but the "
@@ -32090,7 +32103,7 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
             # and nothing weaker.
             #
             # `deploy` ONLY — stated as a TUPLE with a reason rather than as an inline
-            # `if job_name == "deploy"`: on `deploy-dashboard` the waiting term dominates (1370s
+            # `if job_name == "deploy"`: on `deploy-dashboard` the waiting term dominates (800s
             # against 92s of real work), so 92 + 768 = 860s against 1800s is strictly weaker than the
             # constraint above and this term can never be the binding one there. ⚠️ A third job added
             # to `TIMED_JOBS` would inherit no post-step term (#15106 review) — so the guard is the
@@ -32127,12 +32140,12 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
     def test_the_declared_wait_census_matches_the_workflow(self) -> None:
         """The exact per-job figure, so a parser regression or a new poll is a DECISION, not drift.
 
-        `555s` / `1370s` are re-derivable by hand from the step bodies at this head (the PR body
-        carries the per-step table). The obvious simplification of `_step_wait_seconds` — one maximum
-        per STEP — reports 380s / 1335s instead, because one `deploy` step runs two polls (10 × 10s
-        then 5 × 10s) and one dashboard step has a one-shot `sleep 5` ahead of its loop. Under-
-        reporting waiting is the direction that makes the headroom check too permissive, so that
-        simplification is graded here rather than left to review.
+        `555s` / `800s` / `570s` are re-derivable by hand from the step bodies at this head (the PR
+        body carries the per-step table). The obvious simplification of `_step_wait_seconds` — one
+        maximum per STEP — reports 380s instead of 555s for `deploy`, because one `deploy` step
+        runs two polls (10 × 10s then 5 × 10s), and a dashboard step has a one-shot `sleep 5` ahead
+        of its loop. Under-reporting waiting is the direction that makes the headroom check too
+        permissive, so that simplification is graded here rather than left to review.
 
         A new `sleep`-shaped waiting step in either job reds this pin too, deliberately: the numbers
         are what the headroom is computed from, so they are a decision to restate, not a figure to
@@ -32144,7 +32157,11 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
         jobs = workflow.get("jobs")
         assert isinstance(jobs, dict), (
             ".github/workflows/deploy-pages.yml has no `jobs:` mapping")
-        expected = {"deploy": 555, "deploy-dashboard": 1370}
+        expected = {
+            "deploy": 555,
+            "deploy-dashboard": 800,
+            "verify-onboarding-doc": 570,
+        }
         census = {
             job_name: sum(self._declared_wait_seconds(jobs[job_name]).values())
             for job_name in self.TIMED_JOBS

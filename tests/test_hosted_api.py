@@ -15033,8 +15033,11 @@ class TestOverLimitSurfacesOfferTheHumanPath:
                # Leaving it out made the boundary implicit: a future edit that
                # dropped the seam on the ceiling would have reddened nothing.
                "tortoise/allowance_gate.py")
-    LIMIT_WORDS = ("limit", "quota", "upgrade", " cap ", "cap ", "plan ",
-                   "tier", "maximum", " max ", "allowance", "ceiling",
+    # Whole words, matched with word boundaries (#16641): the earlier substring
+    # rule treated "frontier" as "tier" and "unlimited"/"rate-limited" as
+    # "limit", pulling unrelated validation errors into the #5425 universe.
+    LIMIT_WORDS = ("limit", "quota", "upgrade", "cap", "plan", "tier",
+                   "maximum", "max", "allowance", "ceiling",
                    # round 5: a ceiling worded as a COUNT. "You can only have
                    # one free organization" is a limit with none of the words
                    # above — the property is ABOUT A CEILING, not the noun.
@@ -15095,6 +15098,11 @@ class TestOverLimitSurfacesOfferTheHumanPath:
         # the universe, and no other row matches it. Registered as a CATEGORY
         # entry, never by rewording the message (the rule #10142/f8970b536 set).
         "pricing.json tier",
+        # #16641: the stored-limit coercion fault (`quota.coerce_limit`) —
+        # corrupt state on OUR side, the same fail-closed SERVER-fault category
+        # as "unreadable for resource" above. No plan a customer buys lifts a
+        # stored limit that cannot be read as an int.
+        " unreadable (",
         "has an allowance configured for team",
         "usage has no reading for team",
         # #15647: the three fail-closed arms whose bodies used to interpolate the
@@ -15195,9 +15203,31 @@ class TestOverLimitSurfacesOfferTheHumanPath:
         # plan/quota limit, so offering an upgrade would be a false promise.
         "demand rate cap exceeded",
         "integration-key cardinality cap reached",
+        # #16641: whole-word matching put three messages that mention a cap in
+        # the universe that the old space-padded substrings skipped. Each is a
+        # category already covered above, not a customer ceiling:
+        #   - the claim-attempt throttle names its next step and returns 429
+        #     with Retry-After (same THROTTLE category as the two signup rows);
+        #   - the DERIVED-cap encoder fault is an internal gap, not a refusal of
+        #     the caller (the write gate DOES enforce the cap);
+        #   - a malformed cohort start is an operator misconfiguration refused
+        #     fail-closed before it can silently disarm the cap.
+        "Too many claim attempts",
+        "has a DERIVED cap",
+        "is not ISO-8601",
         # the seam's own body: it IS the contact path (and must not recurse)
         "Need more? Contact support@premiselabs.co.",
     )
+
+    @classmethod
+    def _mentions_limit(cls, text):
+        """True when ``text`` names a limit as a whole word (plural allowed)."""
+        for word in cls.LIMIT_WORDS:
+            pattern = rf"\b{re.escape(word)}s?\b" if " " not in word \
+                else rf"\b{re.escape(word)}\b"
+            if re.search(pattern, text, re.IGNORECASE):
+                return True
+        return False
 
     def _refusal_class_names(self, trees):
         """Every class name in MODULES that IS or SUBCLASSES a refusal error.
@@ -15309,14 +15339,21 @@ class TestOverLimitSurfacesOfferTheHumanPath:
 
     @staticmethod
     def _render(node, consts):
-        """The string constants a node contributes, with `Name`s resolved."""
-        text = ""
+        """The string constants a node contributes, with `Name`s resolved.
+
+        Joined with a space so independent fragments stay separate words: the
+        old concatenation fabricated tokens like "usedlimitunit" across dict
+        keys, which whole-word limit matching would mistake for prose (#16641).
+        """
+        parts = []
         for child in ast.walk(node):
             if isinstance(child, ast.Constant) and isinstance(child.value, str):
-                text += child.value
-            elif isinstance(child, ast.Name) and child.id in consts:
-                text += consts[child.id]
-        return text
+                if child.value:
+                    parts.append(child.value)
+            elif isinstance(child, ast.Name) and child.id in consts \
+                    and consts[child.id]:
+                parts.append(consts[child.id])
+        return " ".join(parts)
 
     @classmethod
     def _prose(cls, val, consts):
@@ -15423,7 +15460,7 @@ class TestOverLimitSurfacesOfferTheHumanPath:
                     text = self._prose(val, str_constants.get(rel, {}))
                     if not text.strip():
                         continue    # non-literal (e.g. str(exc)) — see class doc
-                    if not any(w in text.lower() for w in self.LIMIT_WORDS):
+                    if not self._mentions_limit(text):
                         continue    # not about a limit — outside the universe
                     seg = ast.get_source_segment(src, val) or ""
                     yield rel, node.lineno, construct, text, (
@@ -15465,6 +15502,31 @@ class TestOverLimitSurfacesOfferTheHumanPath:
             "(#12992 review P1)")
         assert all(ok for *_r, ok in ingest), (
             f"a compliance check was LOST, not re-verdicted: {ingest}")
+
+    def test_limit_matching_is_whole_word_and_separates_read_errors(self):
+        """#16641: "frontier" is not a tier, and an unreadable limit is not a
+        customer ceiling; genuine over-limit refusals must still be in-universe."""
+        assert not self._mentions_limit(
+            "sync_cursor on an analytic connector cannot be forged or regressed "
+            "— it must match the latest contiguous committed frontier cursor")
+        assert not self._mentions_limit("the figure as unlimited")
+        assert not self._mentions_limit("Signup is rate-limited right now")
+        for genuine in (
+            "Team points limit reached (1). Upgrade your plan to increase it.",
+            "API key limit reached.",
+            "You can only have one free organization",
+            "Team limits reached for this plan tier.",
+        ):
+            assert self._mentions_limit(genuine), genuine
+        rows = list(self._refusal_messages())
+        assert not any("frontier cursor" in text for _r, _l, _c, text, _ok in rows), (
+            "the analytic-connector cursor validation re-entered the over-limit "
+            "universe (#16641)")
+        unreadable = [text for _r, _l, _c, text, _ok in rows
+                      if "team limit" in text and "unreadable" in text]
+        assert unreadable and all(
+            any(x in text for x in self.NO_CONTACT_NEEDED) for text in unreadable
+        ), f"unreadable stored limit is not exempt as a server fault: {unreadable}"
 
     def test_every_over_limit_refusal_offers_the_human_path(self):
         missed = [f"{rel}:{line} [{c}] {t[:66]!r}"
@@ -15876,7 +15938,18 @@ class TestHostedErrorBoundary16026:
                           "partial_gap_fill": {
                               "armed": True, "fired": False,
                               "error": "ConnectError: 402 Payment Required at "
-                                       "https://api.deepseek.com/v1"}},
+                                       "https://api.deepseek.com/v1",
+                              # #11002 sibling key: the grounding-gate crash
+                              # marker must be scrubbed too if it ever carries
+                              # raw text (today it is a bool, but the boundary
+                              # covers the key).
+                              "sourcing_check_error": "ValueError: leak "
+                                                      "fixture-provider-secret"},
+                          "renarrate": {
+                              "fired": False,
+                              "retry_failed": "ConnectError: leaked "
+                                              "fixture-renarrate-secret at "
+                                              "https://api.deepseek.com/v1"}},
                 "error_census": {"upstream_payment_required": 1},
             }
 
@@ -15895,7 +15968,8 @@ class TestHostedErrorBoundary16026:
         # one `https://` the receipt is SUPPOSED to carry — it is our curated
         # bug-report link, and the per-leak assertions below never match it.)
         for leak in ("Payment Required", "Key limit exceeded", "openrouter.ai",
-                     "api.deepseek.com", "RuntimeError", "openrouter"):
+                     "api.deepseek.com", "RuntimeError", "openrouter",
+                     "fixture-provider-secret", "fixture-renarrate-secret"):
             assert leak not in r.text, (leak, r.text)
         assert body["diagnostics"] == [], body["diagnostics"]
         ref = body["error_ref"]

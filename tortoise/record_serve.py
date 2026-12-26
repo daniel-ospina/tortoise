@@ -1057,7 +1057,11 @@ def open_record(record_dsn: str | None = None,
     # also called `record_dsn`, and a same-named import rebinds the name so the
     # call would pass the FUNCTION as the DSN (a malformed-DSN refusal naming a
     # hash of a `<function ...>` repr — measured by the live S9 test).
-    from .record_writer import RecordWriteError, _default_connect
+    from .record_writer import (
+        RecordConnectionBusyError,
+        RecordWriteError,
+        _default_connect,
+    )
     from .record_writer import record_dsn as _resolve_record_dsn
 
     # The RESOLUTION is inside the guard: `record_dsn` refuses a non-Postgres
@@ -1088,13 +1092,19 @@ def open_record(record_dsn: str | None = None,
             "cannot be read, so an absence is NOT established")
     try:
         conn = _default_connect(dsn)
+    except RecordConnectionBusyError as e:
+        # Saturated connection cap (#17428) is an outage-shaped refusal, not a
+        # structural driver defect.
+        raise RecordUnavailable(
+            f"the record connection cap is saturated ({type(e).__name__}) — "
+            f"an absence is NOT established") from e
     except RecordWriteError as e:
         # A MISSING DRIVER is a deployment defect, not an outage: retrying never
         # installs `psycopg2`, and the message names the fix ("install the
         # 'postgres' extra") — which the availability arm below would replace
-        # with a 503 whose detail is a type name. `_default_connect` raises
-        # `RecordWriteError` ONLY for that import (a failed `psycopg2.connect`
-        # propagates as the driver's own exception, handled below).
+        # with a 503 whose detail is a type name. Apart from the busy arm above,
+        # `_default_connect` raises `RecordWriteError` only for that import (a
+        # failed `psycopg2.connect` propagates as the driver's own exception).
         raise RecordServeError(f"the record is armed but its driver is not usable ({e})") from e
     except Exception as e:  # the driver's own message can carry the DSN
         raise RecordUnavailable(

@@ -528,6 +528,10 @@
       [
         "inbound-relay-sweep.yml",
         "sweep"
+      ],
+      [
+        "memory-feedback-cron.yml",
+        "sweep"
       ]
     ],
     "test (${{ matrix.half }})": [
@@ -608,6 +612,18 @@
         "verify-legal"
       ]
     ],
+    "verify-onboarding-doc": [
+      [
+        "deploy-pages.yml",
+        "verify-onboarding-doc"
+      ]
+    ],
+    "watch": [
+      [
+        "capacity-watch.yml",
+        "watch"
+      ]
+    ],
     "website-functions-typecheck": [
       [
         "ci.yml",
@@ -631,7 +647,7 @@
       ]
     ]
   },
-  "gate_digest": "693c3ecd796b6c5bed899515fbda07b8cd8f2ced3182f1aafb6d4ec8bce80d0f",
+  "gate_digest": "44baa483a5f36688aa6359d1e1fbf8021930de6e54e740a6869d104c790f92f4",
   "live_checked_at": "2026-12-07T00:39:50Z",
   "live_observed_contexts": [
     "ai-review-gate",
@@ -659,5 +675,5 @@
     "test-isolation"
   ],
   "settings_home_consistent": false,
-  "verified_at": "2026-12-25T11:23:49Z"
+  "verified_at": "2026-12-26T08:41:47Z"
 }

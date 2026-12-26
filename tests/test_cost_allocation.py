@@ -1347,6 +1347,9 @@ _BOOT_SWEEPS = (
     # abandon-the-rest rationale; this one carries "every step is guarded".
     ("metering", "_reconcile_metering_periods",
      "boot metering period reconciliation sweep"),
+    # #17428: bounds FalkorDB telemetry{...} Redis Streams.
+    ("telemetry-streams", "_sweep_telemetry_streams",
+     "boot telemetry stream sweep"),
 )
 
 

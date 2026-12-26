@@ -187,6 +187,32 @@ def e2e_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[dic
     sdk.link_entities("addresses", svc_api, root_goal, direction="->")
     sdk.link_entities("consideredIn", svc_api, arch_dec)
 
+    # Seed planning cycle, dated work with non-blocking drift advisory, dependency arrow & unscheduled item (#17153)
+    planning_cycle = sdk.create_entity(
+        "object",
+        "Q1 2027",
+        objectKind="product-strategy:planningCycle",
+        validFrom="2027-01-01",
+        validTo="2027-03-31",
+    )["node"]["id"]
+    unsched_work = sdk.create_entity("object", "Backfill webhook logs", objectKind="core:WorkItem")["node"]["id"]
+    sdk.link_entities("hasPart", planning_cycle, child_init)
+    sdk.link_entities("hasPart", planning_cycle, grand_task)
+    sdk.update_knowledge(grand_task, validFrom="2027-02-01", validTo="2027-04-20")
+    sdk.link_entities("ownedBy", child_init, team_plat)
+    sdk.link_entities("ownedBy", grand_task, team_plat)
+    dep_blocker = sdk.create_entity(
+        "object", "Verify canary metrics", objectKind="pm:card", validFrom="2027-01-10", validTo="2027-02-05"
+    )["node"]["id"]
+    dep_blocked = sdk.create_entity(
+        "object", "Promote canary to 100%", objectKind="pm:card", validFrom="2027-02-06", validTo="2027-03-10"
+    )["node"]["id"]
+    sdk.link_entities("hasPart", planning_cycle, dep_blocker)
+    sdk.link_entities("hasPart", planning_cycle, dep_blocked)
+    sdk.link_entities("ownedBy", dep_blocker, team_plat)
+    sdk.link_entities("ownedBy", dep_blocked, team_plat)
+    sdk.link_entities("blocks", dep_blocker, dep_blocked, direction="->")
+
     wrapper = FastAPI()
 
     @wrapper.get("/api/session")
@@ -320,6 +346,7 @@ window.addEventListener('message', (ev) => {
             "xss_goal": xss_goal,
             "dec_id": dec_id,
             "zero_opt_dec": zero_opt_dec,
+            "unsched_work": unsched_work,
         }
     finally:
         server.should_exit = True
@@ -486,12 +513,48 @@ def test_sense_making_goal_cascade_decision_graph_readonly_xss_and_strict_csp(br
             page.wait_for_timeout(300)
             page.screenshot(path=str(shot_dir / "verify_entity_neighborhood.png"))
 
-        # Switch to Work tab -> verify collapsible Work Cascade tree-table + Focus Bar
-        page.get_by_role("button", name="Work", exact=True).click()
+        # Switch to unified Goals & Work -> Cascade -> verify tree-table, Role / Owner grouping & Focus Bar
+        page.get_by_role("button", name="Goals & Work", exact=True).click()
+        page.get_by_role("button", name="Cascade", exact=True).click()
         expect(page.get_by_role("table", name="Work cascade")).to_be_visible(timeout=15_000)
+        expect(page.get_by_role("button", name="Group by Role / Owner", exact=True)).to_be_visible()
         expect(page.get_by_label("Filter by product or area")).to_be_visible()
         work_toolbar = page.locator(".sm-map-toolbar").bounding_box()
         assert work_toolbar and work_toolbar["height"] < 68, f"Toolbar wrapped on Work view: {work_toolbar}"
+
+        page.get_by_role("button", name="Group by Role / Owner", exact=True).click()
+        expect(page.get_by_role("table", name="Work cascade").get_by_text("Platform Engineering")).to_be_visible(timeout=15_000)
+
+        # Switch to Timeline -> cycle band, bars, SVG dependency arrow, drift advisory & unscheduled tray (#17153)
+        page.get_by_role("button", name="Timeline", exact=True).click()
+        expect(page).to_have_url(re.compile(r"#/map/work\?.*view=timeline"), timeout=10_000)
+        expect(page.get_by_role("region", name="Schedule timeline")).to_be_visible(timeout=15_000)
+        expect(page.get_by_text(re.compile(r"Q1 2027 · Jan 1 – Mar 31"))).to_be_visible()
+        expect(page.locator("[data-dep-edge]").first).to_be_attached()
+        expect(page.get_by_text("Outside cycle").first).to_be_visible()
+        unsched_tray = page.get_by_role("region", name="Unscheduled / No target date").locator(".sm-tray-header")
+        expect(unsched_tray).to_have_attribute("aria-expanded", "false")
+        unsched_tray.click()
+        unsched_row = page.locator("tr", has_text="Backfill webhook logs")
+        expect(unsched_row).to_be_visible(timeout=10_000)
+        unsched_row.get_by_role("button", name="Set dates").click()
+        page.get_by_label("Start date").fill("2027-02-10")
+        page.get_by_label("Target / end date").fill("2027-02-25")
+        page.get_by_role("button", name="Save dates").click()
+        expect(page.get_by_role("button", name=re.compile(r"Backfill webhook logs \(Feb 10 – Feb 25\)"))).to_be_visible(timeout=15_000)
+
+        # Deep-link compatibility: #/map/goals -> Strategy Map, #/map/work -> Cascade
+        page.goto(f"{base_url}/#/map/goals", wait_until="domcontentloaded", timeout=20_000)
+        expect(page.get_by_role("button", name=re.compile(r"^Strategy Map \(4\)$"))).to_have_attribute("aria-pressed", "true", timeout=15_000)
+        page.goto(f"{base_url}/#/map/work", wait_until="domcontentloaded", timeout=20_000)
+        expect(page.get_by_role("table", name="Work cascade")).to_be_visible(timeout=15_000)
+
+        # Mobile (360px) sanity check: no horizontal document overflow on unified Goals & Work
+        page.set_viewport_size({"width": 360, "height": 780})
+        page.wait_for_timeout(200)
+        overflow = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
+        assert overflow <= 2, f"Unexpected mobile horizontal overflow: {overflow}px"
+        page.set_viewport_size({"width": 1440, "height": 900})
 
         # Switch to Data Model tab -> renders unpopulated conceptual schema map
         page.get_by_role("button", name="Data Model", exact=True).click()
@@ -1107,6 +1170,194 @@ def test_spine_inline_website_seed_degraded_banner_and_search_placeholder(
         # Refresh CTA pulls the newly seeded Spine immediately
         page.get_by_role("link", name="Refresh Business Map").click()
         expect(page.locator('[data-spine-id="e1"]')).to_be_visible(timeout=10_000)
+        assert errors == [], f"Unexpected console/page errors: {errors}"
+    finally:
+        context.close()
+
+
+def test_17153_work_invalid_date_and_mobile_viewport(
+    browser: Browser, e2e_server: dict
+) -> None:
+    """Real Chromium check for R2 P2-10 (invalid date never clears validFrom)
+    and 360x800 narrow-viewport layout for Work Cascade & Timeline."""
+    import json as _json
+
+    base_url = e2e_server["base_url"]
+    context = browser.new_context(viewport={"width": 360, "height": 800})
+    page = context.new_page()
+    errors: list[str] = []
+    patch_bodies: list[dict] = []
+    page.on("pageerror", lambda err: errors.append(str(err)))
+    page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+
+    work_item = {
+        "id": "wk-e2e-1",
+        "layer": "Object",
+        "title": "Mobile Timeline Feature with a Reasonably Long Title",
+        "kind_label": "Work item",
+        "status": "live",
+        "parent_groups": [
+            {
+                "id": "g-e2e-1",
+                "title": "Growth Goal",
+                "kind_label": "Goal",
+                "measurement_status": "met",
+            }
+        ],
+        "schedule": {
+            "valid_from": "2027-01-10",
+            "valid_to": "2027-01-25",
+            "own_valid_from": "2027-01-10",
+            "own_valid_to": "2027-01-25",
+            "source": "explicit",
+            "is_scheduled": True,
+        },
+    }
+
+    def _handle_work(route):
+        if "view=timeline" in route.request.url:
+            body = {
+                "mode": "timeline",
+                "view": "timeline",
+                "group_by": "goal",
+                "items": [work_item],
+                "total_scheduled": 1,
+                "has_more": False,
+                "unscheduled": {
+                    "label": "Unscheduled / No target date",
+                    "collapsed_by_default": True,
+                    "items": [],
+                    "total_count": 0,
+                    "has_more": False,
+                },
+                "planning_cycles": [],
+                "dependencies": [],
+                "capabilities": {"can_write": True},
+            }
+        else:
+            body = {
+                "groups": [work_item],
+                "total_groups": 1,
+                "has_more": False,
+                "unlinked": {
+                    "label": "Not linked",
+                    "collapsed_by_default": True,
+                    "items": [],
+                    "total_count": 0,
+                    "has_more": False,
+                },
+                "capabilities": {"can_write": True},
+            }
+        route.fulfill(status=200, content_type="application/json", body=_json.dumps(body))
+
+    def _handle_patch(route):
+        patch_bodies.append(_json.loads(route.request.post_data or "{}"))
+        route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=_json.dumps({"entity": {"id": "wk-e2e-1"}}),
+        )
+
+    page.route("**/api/v1/sense-making/work**", _handle_work)
+    page.route("**/api/v1/sense-making/entities/wk-e2e-1**", _handle_patch)
+
+    try:
+        page.goto(f"{base_url}/#/map/work?view=timeline", wait_until="domcontentloaded", timeout=20_000)
+        expect(page.get_by_text("On target")).to_be_visible(timeout=15_000)
+
+        overflow_tl = page.evaluate(
+            "document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1"
+        )
+        assert overflow_tl, "Timeline caused horizontal document overflow at 360px"
+
+        page.get_by_role("button", name="Mobile Timeline Feature with a Reasonably Long Title").first.click()
+        page.get_by_role("button", name="Edit dates").click()
+
+        # Clear a single segment of the existing date via Backspace in real Chromium
+        # so native validity.badInput becomes true and input_value() becomes "" across locales.
+        start_input = page.get_by_label("Start date")
+        start_input.focus()
+        page.keyboard.press("Backspace")
+        assert start_input.evaluate("el => el.validity.badInput") is True, (
+            f"Expected badInput=True, got value={start_input.input_value()!r}"
+        )
+        assert start_input.input_value() == ""
+        page.get_by_role("button", name="Save dates").click()
+        expect(page.locator(".sm-field-error[role='alert']")).to_be_visible(timeout=5_000)
+        assert patch_bodies == [], f"Invalid date must not PATCH: {patch_bodies}"
+
+        # Explicit Clear start resets the stuck badInput segment and removes validFrom cleanly
+        page.get_by_role("button", name="Clear start").click()
+        assert start_input.evaluate("el => el.validity.badInput") is False
+        # R3 P1-2: typing an incomplete replacement ('1') after Clear start MUST revoke clear intent and block Save
+        start_input.focus()
+        page.keyboard.type("1")
+        assert start_input.evaluate("el => el.validity.badInput") is True
+        page.get_by_role("button", name="Save dates").click()
+        expect(page.locator(".sm-field-error[role='alert']")).to_be_visible(timeout=5_000)
+        assert patch_bodies == [], f"Incomplete replacement after Clear start must not PATCH: {patch_bodies}"
+
+        # Clear end + incomplete replacement ('1') in Timeline from a fresh form
+        # so a stale start-date badInput cannot mask an end-date guard regression.
+        page.get_by_role("button", name="Cancel").click()
+        page.get_by_role("button", name="Edit dates").click()
+        start_input = page.get_by_label("Start date")
+        end_input = page.get_by_label("Target / end date")
+        page.get_by_role("button", name="Clear end").click()
+        assert start_input.evaluate("el => el.validity.badInput") is False
+        assert end_input.evaluate("el => el.validity.badInput") is False
+        end_input.focus()
+        page.keyboard.type("1")
+        assert start_input.evaluate("el => el.validity.badInput") is False
+        assert end_input.evaluate("el => el.validity.badInput") is True
+        page.get_by_role("button", name="Save dates").click()
+        expect(page.locator(".sm-field-error[role='alert']")).to_be_visible(timeout=5_000)
+        assert patch_bodies == [], f"Incomplete replacement after Clear end must not PATCH: {patch_bodies}"
+
+        # Fresh Edit dates -> Clear start -> Save dates succeeds cleanly
+        page.get_by_role("button", name="Cancel").click()
+        page.get_by_role("button", name="Edit dates").click()
+        page.get_by_role("button", name="Clear start").click()
+        page.get_by_role("button", name="Save dates").click()
+        expect(page.locator(".sm-schedule-form")).to_have_count(0, timeout=10_000)
+        assert patch_bodies == [{"validFrom": "", "layer": "Object"}], patch_bodies
+
+        # Verify Cascade at 360px AND both Clear start/end + partial replacement ('1') sequences
+        page.goto(f"{base_url}/#/map/work", wait_until="domcontentloaded", timeout=20_000)
+        expect(page.get_by_text("Mobile Timeline Feature with a Reasonably Long Title")).to_be_visible(timeout=15_000)
+        overflow_cascade = page.evaluate(
+            "document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1"
+        )
+        assert overflow_cascade, "Cascade caused horizontal document overflow at 360px"
+
+        page.get_by_text("Mobile Timeline Feature with a Reasonably Long Title").click()
+        page.get_by_role("button", name="Edit dates").click()
+        c_start = page.get_by_label("Start date")
+        page.get_by_role("button", name="Clear start").click()
+        assert c_start.evaluate("el => el.validity.badInput") is False
+        c_start.focus()
+        page.keyboard.type("1")
+        assert c_start.evaluate("el => el.validity.badInput") is True
+        page.get_by_role("button", name="Save dates").click()
+        expect(page.locator(".sm-field-error[role='alert']")).to_be_visible(timeout=5_000)
+        assert patch_bodies == [{"validFrom": "", "layer": "Object"}], patch_bodies
+
+        # Clear end + incomplete replacement ('1') in Cascade from a fresh form
+        # so a stale start-date badInput cannot mask an end-date guard regression.
+        page.get_by_role("button", name="Cancel").click()
+        page.get_by_role("button", name="Edit dates").click()
+        c_start = page.get_by_label("Start date")
+        c_end = page.get_by_label("Target / end date")
+        page.get_by_role("button", name="Clear end").click()
+        assert c_start.evaluate("el => el.validity.badInput") is False
+        assert c_end.evaluate("el => el.validity.badInput") is False
+        c_end.focus()
+        page.keyboard.type("1")
+        assert c_start.evaluate("el => el.validity.badInput") is False
+        assert c_end.evaluate("el => el.validity.badInput") is True
+        page.get_by_role("button", name="Save dates").click()
+        expect(page.locator(".sm-field-error[role='alert']")).to_be_visible(timeout=5_000)
+        assert patch_bodies == [{"validFrom": "", "layer": "Object"}], patch_bodies
         assert errors == [], f"Unexpected console/page errors: {errors}"
     finally:
         context.close()

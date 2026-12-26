@@ -1,27 +1,43 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { sanitizeDisplayText, statusBadgeForNode } from './vocabulary.js'
-
-function formatProgress(workProgress) {
-  if (!workProgress || typeof workProgress !== 'object') return null
-  const done = Number(workProgress.done || 0)
-  const total = Number(workProgress.total || 0)
-  if (total <= 0) return null
-  const pct = Math.max(0, Math.min(100, Math.round((done / total) * 100)))
-  return { done, total, pct, label: `${done}/${total} done` }
-}
+import { measurementBadgeForNode, sanitizeDisplayText, statusBadgeForNode } from './vocabulary.js'
+import {
+  formatScheduleWindow,
+  formatWorkProgress,
+  isGoalEntity,
+  nodeBranchKey,
+  parseIsoDayMs,
+  scheduleSourceLabel,
+  toDateInputValue,
+} from './workScheduleHelpers.js'
 
 function matchesQuickFilter(node, qLower) {
   if (!qLower) return true
   const ownerText = Array.isArray(node?.owners)
     ? node.owners.map((o) => o?.title || '').join(' ')
     : ''
-  const hay = `${node?.title || ''} ${node?.kind_label || ''} ${ownerText}`.toLowerCase()
+  const agentText = Array.isArray(node?.delegated_agents)
+    ? node.delegated_agents.map((a) => a?.title || '').join(' ')
+    : ''
+  const hay = `${node?.title || ''} ${node?.kind_label || ''} ${ownerText} ${agentText}`.toLowerCase()
   return hay.includes(qLower)
 }
 
-function isGoalNode(node) {
-  const kind = String(node?.canonical_kind || node?.kind || '').toLowerCase()
-  return kind === 'goal' || kind === 'core:goal' || kind.endsWith(':goal')
+function unlinkedFallbackForGroup(groupBy) {
+  if (groupBy === 'feature') return 'Not linked to any Feature'
+  if (groupBy === 'owner') return 'Unassigned / No owner'
+  return 'Not linked to any Goal'
+}
+
+function emptyCopyForGroup(groupBy) {
+  if (groupBy === 'feature') return 'No features with active work match the current filters.'
+  if (groupBy === 'owner') return 'No owners with active work match the current filters.'
+  return 'No goals with active work match the current filters.'
+}
+
+function groupUnitLabel(groupBy, count) {
+  if (groupBy === 'feature') return count === 1 ? 'feature' : 'features'
+  if (groupBy === 'owner') return count === 1 ? 'owner' : 'owners'
+  return count === 1 ? 'goal' : 'goals'
 }
 
 export function WorkCascadeView({
@@ -52,15 +68,27 @@ export function WorkCascadeView({
   const [expandedIds, setExpandedIds] = useState(() => new Set())
   const [branchMap, setBranchMap] = useState(() => new Map())
   const [unlinkedOpen, setUnlinkedOpen] = useState(false)
-  const [selectedId, setSelectedId] = useState(focusedItemId || null)
+  const [selectedKey, setSelectedKey] = useState(focusedItemId || null)
 
-  const [editingId, setEditingId] = useState(null)
+  const [editingKey, setEditingKey] = useState(null)
   const [editTitle, setEditTitle] = useState('')
-  const [confirmRetractId, setConfirmRetractId] = useState(null)
+  const [editingScheduleKey, setEditingScheduleKey] = useState(null)
+  const [initialSchedule, setInitialSchedule] = useState(null)
+  const [scheduleFrom, setScheduleFrom] = useState('')
+  const [scheduleTo, setScheduleTo] = useState('')
+  const [scheduleFromDirty, setScheduleFromDirty] = useState(false)
+  const [scheduleToDirty, setScheduleToDirty] = useState(false)
+  const [clearFromIntent, setClearFromIntent] = useState(false)
+  const [clearToIntent, setClearToIntent] = useState(false)
+  const [fromInputKey, setFromInputKey] = useState(0)
+  const [toInputKey, setToInputKey] = useState(0)
+  const [scheduleError, setScheduleError] = useState('')
+  const fromInputRef = useRef(null)
+  const toInputRef = useRef(null)
+  const [confirmRetractKey, setConfirmRetractKey] = useState(null)
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState('')
 
-  // Reset cached branches when the root projection context (groupBy / filters / graph / writes) changes
   const projectionKey = useMemo(() => {
     const f = workData?.filters || {}
     return [
@@ -74,8 +102,6 @@ export function WorkCascadeView({
     ].join('|')
   }, [groupBy, workData?.filters, workData?.workspace_url, cacheRevision])
 
-  // Bumped whenever the projection changes, so a branch request that was already in
-  // flight cannot write pre-change children into the freshly cleared cache.
   const branchGenerationRef = useRef(0)
 
   useEffect(() => {
@@ -86,8 +112,13 @@ export function WorkCascadeView({
   }, [projectionKey])
 
   useEffect(() => {
-    setSelectedId(focusedItemId || null)
-  }, [focusedItemId])
+    if (!canWrite) {
+      setEditingKey(null)
+      setEditingScheduleKey(null)
+      setConfirmRetractKey(null)
+      setScheduleError('')
+    }
+  }, [canWrite])
 
   const groups = useMemo(
     () => (Array.isArray(workData?.groups) ? workData.groups : []),
@@ -100,30 +131,44 @@ export function WorkCascadeView({
   )
   const unlinkedTotal = Number(unlinked?.total_count ?? unlinkedItems.length)
   const unlinkedLabel = sanitizeDisplayText(
-    unlinked?.label || (groupBy === 'feature' ? 'Not linked to any Feature' : 'Not linked to any Goal'),
+    unlinked?.label || unlinkedFallbackForGroup(groupBy),
     'Not linked',
   )
 
-  const allNodesById = useMemo(() => {
-    const map = new Map()
-    for (const g of groups) {
-      if (g?.id) map.set(g.id, g)
+  const { allNodesByKey, firstNodeById } = useMemo(() => {
+    const byKey = new Map()
+    const byId = new Map()
+    const register = (node) => {
+      if (!node?.id) return
+      const key = nodeBranchKey(node.id, node.layer)
+      byKey.set(key, node)
+      if (!byId.has(node.id)) byId.set(node.id, node)
     }
-    for (const u of unlinkedItems) {
-      if (u?.id && !map.has(u.id)) map.set(u.id, u)
-    }
+    for (const g of groups) register(g)
+    for (const u of unlinkedItems) register(u)
     for (const branch of branchMap.values()) {
-      for (const item of branch?.items || []) {
-        if (item?.id) map.set(item.id, item)
-      }
+      for (const item of branch?.items || []) register(item)
     }
-    if (focusedItem?.id && !map.has(focusedItem.id)) {
-      map.set(focusedItem.id, focusedItem)
+    if (focusedItem?.id) {
+      const fKey = nodeBranchKey(focusedItem.id, focusedItem.layer)
+      if (!byKey.has(fKey)) byKey.set(fKey, focusedItem)
+      if (!byId.has(focusedItem.id)) byId.set(focusedItem.id, focusedItem)
     }
-    return map
+    return { allNodesByKey: byKey, firstNodeById: byId }
   }, [groups, unlinkedItems, branchMap, focusedItem])
 
-  // If a deep-linked item lives in the unlinked tray, auto-expand the tray so the row is visible
+  useEffect(() => {
+    if (!focusedItemId) {
+      setSelectedKey(null)
+      return
+    }
+    setSelectedKey((prev) => {
+      if (prev && allNodesByKey.get(prev)?.id === focusedItemId) return prev
+      const match = firstNodeById.get(focusedItemId)
+      return match ? nodeBranchKey(match.id, match.layer) : focusedItemId
+    })
+  }, [focusedItemId, allNodesByKey, firstNodeById])
+
   useEffect(() => {
     if (focusedItemId && unlinkedItems.some((u) => u?.id === focusedItemId)) {
       setUnlinkedOpen(true)
@@ -131,27 +176,29 @@ export function WorkCascadeView({
   }, [focusedItemId, unlinkedItems])
 
   const fetchBranch = useCallback(
-    async (parentId, { offset = 0, append = false } = {}) => {
+    async (parentId, { offset = 0, append = false, parentLayer = null } = {}) => {
       if (typeof onLoadChildren !== 'function') return
+      const key = nodeBranchKey(parentId, parentLayer)
       const generation = branchGenerationRef.current
       setBranchMap((prev) => {
         const next = new Map(prev)
-        const existing = next.get(parentId) || { items: [], total_count: 0, has_more: false }
-        next.set(parentId, { ...existing, loading: true, error: '' })
+        const existing = next.get(key) || { items: [], total_count: 0, has_more: false, parentLayer }
+        next.set(key, { ...existing, parentLayer: parentLayer ?? existing.parentLayer ?? null, loading: true, error: '' })
         return next
       })
       try {
-        const res = await onLoadChildren(parentId, { offset })
+        const res = await onLoadChildren(parentId, { offset, parentLayer })
         if (branchGenerationRef.current !== generation) return
         const incoming = Array.isArray(res?.items) ? res.items : []
         setBranchMap((prev) => {
           const next = new Map(prev)
-          const existing = next.get(parentId)
+          const existing = next.get(key)
           const baseItems = append && Array.isArray(existing?.items) ? existing.items : []
-          const seen = new Set(baseItems.map((it) => it.id))
-          const merged = [...baseItems, ...incoming.filter((it) => it?.id && !seen.has(it.id))]
-          next.set(parentId, {
+          const seen = new Set(baseItems.map((it) => nodeBranchKey(it.id, it.layer)))
+          const merged = [...baseItems, ...incoming.filter((it) => it?.id && !seen.has(nodeBranchKey(it.id, it.layer)))]
+          next.set(key, {
             items: merged,
+            parentLayer: parentLayer ?? existing?.parentLayer ?? res?.parent_layer ?? null,
             total_count: Number(res?.total_count ?? merged.length),
             has_more: Boolean(res?.has_more),
             loading: false,
@@ -164,9 +211,10 @@ export function WorkCascadeView({
         if (branchGenerationRef.current !== generation) return
         setBranchMap((prev) => {
           const next = new Map(prev)
-          const existing = next.get(parentId) || { items: [], total_count: 0, has_more: false }
-          next.set(parentId, {
+          const existing = next.get(key) || { items: [], total_count: 0, has_more: false, parentLayer }
+          next.set(key, {
             ...existing,
+            parentLayer: parentLayer ?? existing.parentLayer ?? null,
             loading: false,
             loaded: false,
             error: err?.message || 'Could not load nested items.',
@@ -181,17 +229,18 @@ export function WorkCascadeView({
   const handleToggleExpand = useCallback(
     (node) => {
       if (!node?.id) return
-      const isOpen = expandedIds.has(node.id)
+      const key = nodeBranchKey(node.id, node.layer)
+      const isOpen = expandedIds.has(key)
       setExpandedIds((prev) => {
         const next = new Set(prev)
-        if (next.has(node.id)) next.delete(node.id)
-        else next.add(node.id)
+        if (next.has(key)) next.delete(key)
+        else next.add(key)
         return next
       })
       if (!isOpen) {
-        const existing = branchMap.get(node.id)
+        const existing = branchMap.get(key)
         if (!existing || (!existing.loaded && !existing.loading)) {
-          fetchBranch(node.id, { offset: 0, append: false })
+          fetchBranch(node.id, { offset: 0, append: false, parentLayer: node.layer || null })
         }
       }
     },
@@ -201,22 +250,28 @@ export function WorkCascadeView({
   const handleRowSelect = useCallback(
     (node) => {
       if (!node?.id) return
-      setEditingId(null)
-      setConfirmRetractId(null)
+      setEditingKey(null)
+      setEditingScheduleKey(null)
+      setScheduleError('')
+      setConfirmRetractKey(null)
       setActionError('')
-      setSelectedId(node.id)
+      setSelectedKey(nodeBranchKey(node.id, node.layer))
       onSelectItem?.(node.id)
     },
     [onSelectItem],
   )
 
-  const handleSaveRename = async (entityId) => {
-    if (!editTitle.trim() || typeof onPatchEntity !== 'function') return
+  const handleSaveRename = async (node) => {
+    if (!canWrite || !node?.id || !editTitle.trim() || typeof onPatchEntity !== 'function') return
     setBusy(true)
     setActionError('')
     try {
-      await onPatchEntity(entityId, { name: editTitle.trim(), title: editTitle.trim() })
-      setEditingId(null)
+      await onPatchEntity(node.id, {
+        name: editTitle.trim(),
+        title: editTitle.trim(),
+        ...(node.layer ? { layer: node.layer } : {}),
+      })
+      setEditingKey(null)
     } catch (err) {
       setActionError(err?.message || 'Could not rename item.')
     } finally {
@@ -224,12 +279,114 @@ export function WorkCascadeView({
     }
   }
 
-  const handlePromote = async (entityId) => {
-    if (typeof onPromoteEntity !== 'function') return
+  const openScheduleEditor = (node) => {
+    if (!canWrite || typeof onPatchEntity !== 'function') return
+    const sched = node.schedule || null
+    const isInherited = sched?.source === 'cycle_inherited'
+    const rawFrom = sched?.own_valid_from !== undefined
+      ? (sched.own_valid_from || '')
+      : (isInherited ? '' : (sched?.valid_from || ''))
+    const rawTo = sched?.own_valid_to !== undefined
+      ? (sched.own_valid_to || '')
+      : (isInherited ? '' : (sched?.valid_to || ''))
+    const fromDate = toDateInputValue(rawFrom)
+    const toDate = toDateInputValue(rawTo)
+    setEditingScheduleKey(nodeBranchKey(node.id, node.layer))
+    setInitialSchedule({ fromDate, toDate, rawFrom, rawTo, isInherited })
+    setScheduleFrom(fromDate)
+    setScheduleTo(toDate)
+    setScheduleFromDirty(false)
+    setScheduleToDirty(false)
+    setClearFromIntent(false)
+    setClearToIntent(false)
+    setScheduleError('')
+  }
+
+  const handleSaveSchedule = async (node, { clear = false } = {}) => {
+    if (!canWrite || typeof onPatchEntity !== 'function' || !node?.id) return
+    const layerProp = node.layer ? { layer: node.layer } : {}
+    let patch
+    if (clear) {
+      patch = { validFrom: '', validTo: '', ...layerProp }
+    } else {
+      if (fromInputRef.current?.validity?.badInput) {
+        setScheduleError('Enter a valid start date (YYYY-MM-DD).')
+        return
+      }
+      if (toInputRef.current?.validity?.badInput) {
+        setScheduleError('Enter a valid target / end date (YYYY-MM-DD).')
+        return
+      }
+      patch = {}
+      const trimAscii = (s) => s.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '')
+      const nextFrom = trimAscii(scheduleFrom)
+      const nextTo = trimAscii(scheduleTo)
+      const initFrom = initialSchedule?.fromDate ?? ''
+      const initTo = initialSchedule?.toDate ?? ''
+      if (scheduleFromDirty) {
+        if (nextFrom !== '' && parseIsoDayMs(nextFrom, { isEnd: false }) === null) {
+          setScheduleError('Enter a valid start date (YYYY-MM-DD).')
+          return
+        }
+        if (nextFrom === '' && initFrom !== '' && !clearFromIntent) {
+          setScheduleError('Enter a valid start date (YYYY-MM-DD), or use "Clear start" / "Clear dates" to remove it.')
+          return
+        }
+        if (nextFrom !== initFrom) {
+          patch.validFrom = nextFrom
+        }
+      }
+      if (scheduleToDirty) {
+        if (nextTo !== '' && parseIsoDayMs(nextTo, { isEnd: true }) === null) {
+          setScheduleError('Enter a valid target / end date (YYYY-MM-DD).')
+          return
+        }
+        if (nextTo === '' && initTo !== '' && !clearToIntent) {
+          setScheduleError('Enter a valid target / end date (YYYY-MM-DD), or use "Clear end" / "Clear dates" to remove it.')
+          return
+        }
+        if (nextTo !== initTo) {
+          patch.validTo = nextTo
+        }
+      }
+      if (Object.keys(patch).length === 0) {
+        setEditingScheduleKey(null)
+        setScheduleError('')
+        return
+      }
+      const effFrom = 'validFrom' in patch ? patch.validFrom : (initialSchedule?.rawFrom || '')
+      const effTo = 'validTo' in patch ? patch.validTo : (initialSchedule?.rawTo || '')
+      const effFromMs = effFrom ? parseIsoDayMs(effFrom, { isEnd: false }) : null
+      const effToMs = effTo ? parseIsoDayMs(effTo, { isEnd: true }) : null
+      if (effFromMs !== null && effToMs !== null && effFromMs > effToMs) {
+        setScheduleError('Start date must be on or before target date.')
+        return
+      }
+      patch = { ...patch, ...layerProp }
+    }
+    setBusy(true)
+    setScheduleError('')
+    setActionError('')
+    try {
+      await onPatchEntity(node.id, patch)
+      setEditingScheduleKey(null)
+      setScheduleFromDirty(false)
+      setScheduleToDirty(false)
+      setClearFromIntent(false)
+      setClearToIntent(false)
+    } catch (err) {
+      setScheduleError(err?.message || 'Could not save dates.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handlePromote = async (node) => {
+    if (!canWrite || typeof onPromoteEntity !== 'function' || !node?.id) return
     setBusy(true)
     setActionError('')
     try {
-      await onPromoteEntity(entityId)
+      await onPromoteEntity(node.id, node.layer ? { layer: node.layer } : {})
     } catch (err) {
       setActionError(err?.message || 'Could not publish draft.')
     } finally {
@@ -237,14 +394,14 @@ export function WorkCascadeView({
     }
   }
 
-  const handleRetract = async (entityId) => {
-    if (typeof onRetractEntity !== 'function') return
+  const handleRetract = async (node) => {
+    if (!canWrite || typeof onRetractEntity !== 'function' || !node?.id) return
     setBusy(true)
     setActionError('')
     try {
-      await onRetractEntity(entityId)
-      setConfirmRetractId(null)
-      setSelectedId(null)
+      await onRetractEntity(node.id, node.layer ? { layer: node.layer } : {})
+      setConfirmRetractKey(null)
+      setSelectedKey(null)
     } catch (err) {
       setActionError(err?.message || 'Could not retract item.')
     } finally {
@@ -258,48 +415,73 @@ export function WorkCascadeView({
     (roots) => {
       const out = []
       const visit = (node, depth, ancestors) => {
-        if (!node?.id || ancestors.has(node.id)) return
-        const branch = branchMap.get(node.id)
-        const isExpanded = expandedIds.has(node.id)
+        if (!node?.id) return
+        const key = nodeBranchKey(node.id, node.layer)
+        if (ancestors.has(key)) return
+        const branch = branchMap.get(key)
+        const isExpanded = expandedIds.has(key)
         const childRows = []
 
         if (isExpanded) {
           if (branch?.loading && (!branch.items || branch.items.length === 0)) {
-            childRows.push({ type: 'loading', key: `loading:${node.id}`, parentId: node.id, depth: depth + 1 })
+            childRows.push({
+              type: 'loading',
+              key: `loading:${key}`,
+              parentId: node.id,
+              parentLayer: node.layer || null,
+              depth: depth + 1,
+            })
           } else if (branch?.error && (!branch.items || branch.items.length === 0)) {
             childRows.push({
               type: 'error',
-              key: `error:${node.id}`,
+              key: `error:${key}`,
               parentId: node.id,
+              parentLayer: branch.parentLayer ?? node.layer ?? null,
               message: branch.error,
               depth: depth + 1,
             })
           } else if (branch?.items?.length) {
             const nextAncestors = new Set(ancestors)
-            nextAncestors.add(node.id)
+            nextAncestors.add(key)
             for (const child of branch.items) {
               const collect = (c, d, anc) => {
-                if (!c?.id || anc.has(c.id)) return []
-                const cBranch = branchMap.get(c.id)
-                const cOpen = expandedIds.has(c.id)
+                if (!c?.id) return []
+                const cKey = nodeBranchKey(c.id, c.layer)
+                if (anc.has(cKey)) return []
+                const cBranch = branchMap.get(cKey)
+                const cOpen = expandedIds.has(cKey)
                 const descendants = []
                 const sub = []
                 if (cOpen) {
                   if (cBranch?.loading && (!cBranch.items || cBranch.items.length === 0)) {
-                    sub.push({ type: 'loading', key: `loading:${c.id}`, parentId: c.id, depth: d + 1 })
+                    sub.push({
+                      type: 'loading',
+                      key: `loading:${cKey}`,
+                      parentId: c.id,
+                      parentLayer: c.layer || null,
+                      depth: d + 1,
+                    })
                   } else if (cBranch?.error && (!cBranch.items || cBranch.items.length === 0)) {
-                    sub.push({ type: 'error', key: `error:${c.id}`, parentId: c.id, message: cBranch.error, depth: d + 1 })
+                    sub.push({
+                      type: 'error',
+                      key: `error:${cKey}`,
+                      parentId: c.id,
+                      parentLayer: cBranch.parentLayer ?? c.layer ?? null,
+                      message: cBranch.error,
+                      depth: d + 1,
+                    })
                   } else if (cBranch?.items?.length) {
                     const nextAnc = new Set(anc)
-                    nextAnc.add(c.id)
+                    nextAnc.add(cKey)
                     for (const gc of cBranch.items) {
                       descendants.push(...collect(gc, d + 1, nextAnc))
                     }
                     if (cBranch.has_more && !cBranch.error) {
                       sub.push({
                         type: 'load_more',
-                        key: `more:${c.id}`,
+                        key: `more:${cKey}`,
                         parentId: c.id,
+                        parentLayer: cBranch.parentLayer ?? c.layer ?? null,
                         remaining: Math.max(0, cBranch.total_count - cBranch.items.length),
                         offset: cBranch.items.length,
                         loading: Boolean(cBranch.loading),
@@ -307,13 +489,21 @@ export function WorkCascadeView({
                       })
                     }
                     if (cBranch.error) {
-                      sub.push({ type: 'error', key: `error:${c.id}`, parentId: c.id, message: cBranch.error, depth: d + 1, offset: cBranch.items.length })
+                      sub.push({
+                        type: 'error',
+                        key: `error:${cKey}`,
+                        parentId: c.id,
+                        parentLayer: cBranch.parentLayer ?? c.layer ?? null,
+                        message: cBranch.error,
+                        depth: d + 1,
+                        offset: cBranch.items.length,
+                      })
                     }
                   }
                 }
                 if (!qLower || matchesQuickFilter(c, qLower) || descendants.length > 0) {
                   return [
-                    { type: 'node', key: `node:${c.id}`, node: c, depth: d, isExpanded: cOpen },
+                    { type: 'node', key: `node:${cKey}`, node: c, depth: d, isExpanded: cOpen },
                     ...descendants,
                     ...sub,
                   ]
@@ -325,22 +515,21 @@ export function WorkCascadeView({
             if (branch.has_more && !branch.error) {
               childRows.push({
                 type: 'load_more',
-                key: `more:${node.id}`,
+                key: `more:${key}`,
                 parentId: node.id,
+                parentLayer: branch.parentLayer ?? node.layer ?? null,
                 remaining: Math.max(0, branch.total_count - branch.items.length),
                 offset: branch.items.length,
                 loading: Boolean(branch.loading),
                 depth: depth + 1,
               })
             }
-            // A failed "Load more" keeps the already-loaded items, so the error row
-            // must render BESIDE them — otherwise the failure is silent and no Retry
-            // button ever appears.
             if (branch.error) {
               childRows.push({
                 type: 'error',
-                key: `error:${node.id}`,
+                key: `error:${key}`,
                 parentId: node.id,
+                parentLayer: branch.parentLayer ?? node.layer ?? null,
                 message: branch.error,
                 depth: depth + 1,
                 offset: branch.items.length,
@@ -350,7 +539,7 @@ export function WorkCascadeView({
         }
 
         if (!qLower || matchesQuickFilter(node, qLower) || childRows.some((r) => r.type === 'node')) {
-          out.push({ type: 'node', key: `node:${node.id}`, node, depth, isExpanded })
+          out.push({ type: 'node', key: `node:${key}`, node, depth, isExpanded })
           out.push(...childRows)
         }
       }
@@ -369,7 +558,9 @@ export function WorkCascadeView({
     [buildRows, unlinkedItems, unlinkedOpen],
   )
 
-  const inspectedNode = selectedId ? allNodesById.get(selectedId) || null : null
+  const inspectedNode = selectedKey
+    ? allNodesByKey.get(selectedKey) || firstNodeById.get(selectedKey) || null
+    : null
   const inspectorOpen = Boolean(externalInspector || inspectedNode)
 
   function renderTreeRows(rows) {
@@ -391,7 +582,13 @@ export function WorkCascadeView({
               <button
                 type="button"
                 className="sm-chip-btn sm-btn-xs"
-                onClick={() => fetchBranch(row.parentId, { offset: row.offset ?? 0, append: Boolean(row.offset) })}
+                onClick={() =>
+                  fetchBranch(row.parentId, {
+                    offset: row.offset ?? 0,
+                    append: Boolean(row.offset),
+                    parentLayer: row.parentLayer || null,
+                  })
+                }
               >
                 Retry
               </button>
@@ -407,7 +604,13 @@ export function WorkCascadeView({
                 type="button"
                 className="sm-chip-btn sm-btn-xs"
                 disabled={row.loading}
-                onClick={() => fetchBranch(row.parentId, { offset: row.offset, append: true })}
+                onClick={() =>
+                  fetchBranch(row.parentId, {
+                    offset: row.offset,
+                    append: true,
+                    parentLayer: row.parentLayer || null,
+                  })
+                }
               >
                 {row.loading ? 'Loading…' : `Load more (${row.remaining} remaining)`}
               </button>
@@ -419,9 +622,15 @@ export function WorkCascadeView({
       const { node, depth, isExpanded } = row
       const hasChildren = Boolean(node.has_children || Number(node.child_count || 0) > 0)
       const st = statusBadgeForNode(node)
-      const progress = formatProgress(node.work_progress)
+      const progress = formatWorkProgress(node.work_progress)
       const owners = Array.isArray(node.owners) ? node.owners : []
-      const isSelected = selectedId === node.id
+      const delegatedAgents = Array.isArray(node.delegated_agents) ? node.delegated_agents : []
+      const schedWindow = formatScheduleWindow(node.schedule)
+      const drift = node.schedule?.drift_advisory || null
+      const goalBadge = isGoalEntity(node) && node.measurement_status
+        ? measurementBadgeForNode(node)
+        : null
+      const isSelected = selectedKey === nodeBranchKey(node.id, node.layer)
       const cleanTitle = sanitizeDisplayText(node.title || node.id, 'Untitled')
       const kindLabel = sanitizeDisplayText(node.kind_label || 'Work item', 'Work item')
 
@@ -459,19 +668,41 @@ export function WorkCascadeView({
               )}
               <span className="sm-pill dim">{kindLabel}</span>
               <span className="sm-work-title">{cleanTitle}</span>
+              {node.is_agent && <span className="sm-pill accent">AI agent</span>}
               {Number(node.child_count || 0) > 0 && (
                 <span className="sm-dim" style={{ fontSize: 11 }}>
                   ({node.child_count})
                 </span>
               )}
+              {schedWindow && (
+                <span
+                  className="sm-pill dim sm-schedule-pill"
+                  title={scheduleSourceLabel(node.schedule?.source)}
+                >
+                  {schedWindow}
+                </span>
+              )}
+              {drift && (
+                <span
+                  className="sm-pill warn sm-drift-pill"
+                  title={sanitizeDisplayText(drift.message, 'Outside planning cycle')}
+                >
+                  Outside cycle
+                </span>
+              )}
             </div>
           </td>
           <td>
-            {owners.length > 0 ? (
+            {owners.length > 0 || delegatedAgents.length > 0 ? (
               <div className="sm-pill-group">
                 {owners.slice(0, 2).map((o) => (
-                  <span key={o.id} className="sm-pill dim">
+                  <span key={o.id} className={`sm-pill ${o.is_agent ? 'accent' : 'dim'}`}>
                     {sanitizeDisplayText(o.title || o.id, 'Owner')}
+                  </span>
+                ))}
+                {delegatedAgents.slice(0, 2).map((agent) => (
+                  <span key={agent.id} className="sm-pill accent">
+                    AI: {sanitizeDisplayText(agent.title || agent.id, 'Agent')}
                   </span>
                 ))}
               </div>
@@ -480,7 +711,12 @@ export function WorkCascadeView({
             )}
           </td>
           <td>
-            <span className={`sm-pill ${st.tone}`}>{st.label}</span>
+            <div className="sm-pill-group">
+              <span className={`sm-pill ${st.tone}`}>{st.label}</span>
+              {goalBadge && (
+                <span className={`sm-pill ${goalBadge.tone}`}>{goalBadge.label}</span>
+              )}
+            </div>
           </td>
           <td>
             {progress ? (
@@ -501,17 +737,30 @@ export function WorkCascadeView({
 
   function renderInspector(node) {
     const st = statusBadgeForNode(node)
-    const progress = formatProgress(node.work_progress)
+    const goalBadge = isGoalEntity(node) && node.measurement_status
+      ? measurementBadgeForNode(node)
+      : null
+    const progress = formatWorkProgress(node.work_progress)
     const owners = Array.isArray(node.owners) ? node.owners : []
+    const delegatedAgents = Array.isArray(node.delegated_agents) ? node.delegated_agents : []
+    const sched = node.schedule || null
+    const schedWindow = formatScheduleWindow(sched)
+    const drift = sched?.drift_advisory || null
     const cleanTitle = sanitizeDisplayText(node.title || node.id, 'Untitled')
     const kindLabel = sanitizeDisplayText(node.kind_label || 'Work item', 'Work item')
+    const nodeKey = nodeBranchKey(node.id, node.layer)
+    const hasOwnSchedule = Boolean(
+      sched?.own_valid_from ||
+        sched?.own_valid_to ||
+        (sched?.source !== 'cycle_inherited' && (sched?.valid_from || sched?.valid_to)),
+    )
 
     return (
       <div className="sm-root" aria-label="Selected work item details">
         <div className="sm-card-header">
           <div style={{ flex: 1, minWidth: 0 }}>
             <span className="sm-kicker">{kindLabel}</span>
-            {editingId === node.id ? (
+            {canWrite && typeof onPatchEntity === 'function' && editingKey === nodeKey ? (
               <div className="sm-pill-group" style={{ marginTop: 6 }}>
                 <input
                   className="sm-input"
@@ -524,11 +773,11 @@ export function WorkCascadeView({
                   type="button"
                   className="sm-btn primary"
                   disabled={busy}
-                  onClick={() => handleSaveRename(node.id)}
+                  onClick={() => handleSaveRename(node)}
                 >
                   Save
                 </button>
-                <button type="button" className="sm-btn" onClick={() => setEditingId(null)}>
+                <button type="button" className="sm-btn" onClick={() => setEditingKey(null)}>
                   Cancel
                 </button>
               </div>
@@ -541,7 +790,8 @@ export function WorkCascadeView({
             className="sm-chip-btn sm-btn-xs"
             aria-label="Close inspector"
             onClick={() => {
-              setSelectedId(null)
+              setSelectedKey(null)
+              setEditingScheduleKey(null)
               onSelectItem?.(null)
             }}
           >
@@ -551,6 +801,10 @@ export function WorkCascadeView({
 
         <div className="sm-pill-group">
           <span className={`sm-pill ${st.tone}`}>Status: {st.label}</span>
+          {node.is_agent && <span className="sm-pill accent">AI agent</span>}
+          {goalBadge && (
+            <span className={`sm-pill ${goalBadge.tone}`}>Goal: {goalBadge.label}</span>
+          )}
           {progress && (
             <span className="sm-pill accent">Work progress: {progress.label}</span>
           )}
@@ -560,6 +814,172 @@ export function WorkCascadeView({
         </div>
 
         {node.description && <p className="sm-dim">{node.description}</p>}
+
+        {(sched || (canWrite && typeof onPatchEntity === 'function')) && (
+          <div className="sm-inspector-section">
+            <span className="sm-kicker">Schedule</span>
+            {schedWindow ? (
+              <div className="sm-pill-group">
+                <span className="sm-pill dim">{schedWindow}</span>
+                <span className="sm-pill dim">{scheduleSourceLabel(sched?.source)}</span>
+              </div>
+            ) : (
+              <span className="sm-dim" style={{ fontSize: 12 }}>No dates set</span>
+            )}
+            {sched?.planning_cycle?.id && (
+              <div className="sm-pill-group">
+                <button
+                  type="button"
+                  className="sm-owner-chip"
+                  onClick={() => onOpenEntity?.(sched.planning_cycle.id)}
+                >
+                  Cycle: {sanitizeDisplayText(sched.planning_cycle.title || sched.planning_cycle.id, 'Planning cycle')}
+                </button>
+              </div>
+            )}
+            {drift && (
+              <div className="sm-drift-advisory-box" role="note">
+                <strong className="sm-drift-advisory-title">Outside planning cycle (advisory)</strong>
+                <span>{sanitizeDisplayText(drift.message, 'Dates fall outside the assigned planning cycle.')}</span>
+              </div>
+            )}
+            {canWrite && typeof onPatchEntity === 'function' && editingScheduleKey === nodeKey ? (
+              <div className="sm-schedule-form">
+                {sched?.planning_cycle?.title && sched?.source === 'cycle_inherited' && (
+                  <p className="sm-dim" style={{ margin: 0, fontSize: 11.5 }}>
+                    Inherited from {sanitizeDisplayText(sched.planning_cycle.title, 'planning cycle')}
+                    {schedWindow ? `: ${schedWindow}` : ''}. Leave blank to keep inheriting.
+                  </p>
+                )}
+                <label className="sm-field">
+                  <span>Start date</span>
+                  <div className="sm-pill-group">
+                    <input
+                      key={`from-${fromInputKey}`}
+                      ref={fromInputRef}
+                      type="date"
+                      className="sm-input"
+                      aria-label="Start date"
+                      value={scheduleFrom}
+                      onInput={() => {
+                        setClearFromIntent(false)
+                        if (scheduleError) setScheduleError('')
+                      }}
+                      onChange={(e) => {
+                        const val = e.target.value
+                        setScheduleFrom(val)
+                        setScheduleFromDirty(true)
+                        setClearFromIntent(false)
+                        if (scheduleError) setScheduleError('')
+                      }}
+                    />
+                    {initialSchedule?.fromDate && !clearFromIntent && (
+                      <button
+                        type="button"
+                        className="sm-chip-btn sm-btn-xs"
+                        disabled={busy}
+                        onClick={() => {
+                          setScheduleFrom('')
+                          setScheduleFromDirty(true)
+                          setClearFromIntent(true)
+                          setFromInputKey((k) => k + 1)
+                          setScheduleError('')
+                        }}
+                      >
+                        Clear start
+                      </button>
+                    )}
+                  </div>
+                </label>
+                <label className="sm-field">
+                  <span>Target / end date</span>
+                  <div className="sm-pill-group">
+                    <input
+                      key={`to-${toInputKey}`}
+                      ref={toInputRef}
+                      type="date"
+                      className="sm-input"
+                      aria-label="Target / end date"
+                      value={scheduleTo}
+                      onInput={() => {
+                        setClearToIntent(false)
+                        if (scheduleError) setScheduleError('')
+                      }}
+                      onChange={(e) => {
+                        const val = e.target.value
+                        setScheduleTo(val)
+                        setScheduleToDirty(true)
+                        setClearToIntent(false)
+                        if (scheduleError) setScheduleError('')
+                      }}
+                    />
+                    {initialSchedule?.toDate && !clearToIntent && (
+                      <button
+                        type="button"
+                        className="sm-chip-btn sm-btn-xs"
+                        disabled={busy}
+                        onClick={() => {
+                          setScheduleTo('')
+                          setScheduleToDirty(true)
+                          setClearToIntent(true)
+                          setToInputKey((k) => k + 1)
+                          setScheduleError('')
+                        }}
+                      >
+                        Clear end
+                      </button>
+                    )}
+                  </div>
+                </label>
+                {scheduleError && (
+                  <p className="sm-field-error" role="alert">{scheduleError}</p>
+                )}
+                <div className="sm-pill-group">
+                  <button
+                    type="button"
+                    className="sm-btn primary"
+                    disabled={busy}
+                    onClick={() => handleSaveSchedule(node)}
+                  >
+                    Save dates
+                  </button>
+                  {hasOwnSchedule && (
+                    <button
+                      type="button"
+                      className="sm-chip-btn"
+                      disabled={busy}
+                      onClick={() => handleSaveSchedule(node, { clear: true })}
+                    >
+                      Clear dates
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="sm-btn"
+                    onClick={() => {
+                      setEditingScheduleKey(null)
+                      setScheduleError('')
+                    }}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ) : (
+              canWrite && typeof onPatchEntity === 'function' && (
+                <div>
+                  <button
+                    type="button"
+                    className="sm-chip-btn sm-btn-xs"
+                    onClick={() => openScheduleEditor(node)}
+                  >
+                    {schedWindow ? 'Edit dates' : 'Set dates'}
+                  </button>
+                </div>
+              )
+            )}
+          </div>
+        )}
 
         {owners.length > 0 && (
           <div className="sm-inspector-section">
@@ -579,8 +999,26 @@ export function WorkCascadeView({
           </div>
         )}
 
+        {delegatedAgents.length > 0 && (
+          <div className="sm-inspector-section">
+            <span className="sm-kicker">Delegated AI agents ({delegatedAgents.length})</span>
+            <div className="sm-pill-group">
+              {delegatedAgents.map((agent) => (
+                <button
+                  key={agent.id}
+                  type="button"
+                  className="sm-owner-chip"
+                  onClick={() => onOpenEntity?.(agent.id)}
+                >
+                  AI: {sanitizeDisplayText(agent.title || agent.id, 'Agent')}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         <div className="sm-pill-group">
-          {isGoalNode(node) && typeof onOpenGoal === 'function' && (
+          {isGoalEntity(node) && typeof onOpenGoal === 'function' && (
             <button type="button" className="sm-btn primary" onClick={() => onOpenGoal(node.id)}>
               Open in Goals →
             </button>
@@ -600,12 +1038,12 @@ export function WorkCascadeView({
               + Connect
             </button>
           )}
-          {canWrite && typeof onPatchEntity === 'function' && editingId !== node.id && (
+          {canWrite && typeof onPatchEntity === 'function' && editingKey !== nodeKey && (
             <button
               type="button"
               className="sm-chip-btn"
               onClick={() => {
-                setEditingId(node.id)
+                setEditingKey(nodeKey)
                 setEditTitle(node.title || '')
               }}
             >
@@ -617,18 +1055,18 @@ export function WorkCascadeView({
               type="button"
               className="sm-btn primary"
               disabled={busy}
-              onClick={() => handlePromote(node.id)}
+              onClick={() => handlePromote(node)}
             >
               Publish
             </button>
           )}
           {canWrite && typeof onRetractEntity === 'function' && (
-            confirmRetractId === node.id ? (
+            confirmRetractKey === nodeKey ? (
               <button
                 type="button"
                 className="sm-btn danger"
                 disabled={busy}
-                onClick={() => handleRetract(node.id)}
+                onClick={() => handleRetract(node)}
               >
                 Confirm retract
               </button>
@@ -636,7 +1074,7 @@ export function WorkCascadeView({
               <button
                 type="button"
                 className="sm-chip-btn"
-                onClick={() => setConfirmRetractId(node.id)}
+                onClick={() => setConfirmRetractKey(nodeKey)}
               >
                 Retract
               </button>
@@ -684,9 +1122,17 @@ export function WorkCascadeView({
             >
               Group by Feature
             </button>
+            <button
+              type="button"
+              className={`sm-seg-btn ${groupBy === 'owner' ? 'active' : ''}`}
+              aria-pressed={groupBy === 'owner'}
+              onClick={() => onChangeGroupBy?.('owner')}
+            >
+              Group by Role / Owner
+            </button>
           </div>
           <span className="sm-dim" style={{ fontSize: 12 }}>
-            {totalGroups} {groupBy === 'feature' ? (totalGroups === 1 ? 'feature' : 'features') : (totalGroups === 1 ? 'goal' : 'goals')}
+            {totalGroups} {groupUnitLabel(groupBy, totalGroups)}
             {unlinkedTotal > 0 ? ` · ${unlinkedTotal} unlinked` : ''}
           </span>
         </div>
@@ -730,9 +1176,7 @@ export function WorkCascadeView({
               <p className="sm-dim" style={{ margin: 0 }}>
                 {qLower
                   ? `No visible work items match "${quickFilter.trim()}".`
-                  : groupBy === 'feature'
-                    ? 'No features with active work match the current filters.'
-                    : 'No goals with active work match the current filters.'}
+                  : emptyCopyForGroup(groupBy)}
               </p>
             </div>
           )}

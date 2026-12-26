@@ -14,6 +14,7 @@ import {
   MapFocusBar,
   ProjectionStatusBanner,
   WorkCascadeView,
+  WorkTimelineView,
   confidenceBadgeForNode,
   driftHeadlineForSystem,
   formatLastSyncedAgo,
@@ -89,6 +90,7 @@ function targetKey(
   mode,
   goalId,
   workId,
+  workView,
   workGroupBy,
   spineFilterKey,
   decisionId,
@@ -106,6 +108,7 @@ function targetKey(
     mode || '',
     goalId || '',
     workId || '',
+    workView || '',
     workGroupBy || '',
     spineFilterKey || '',
     decisionId || '',
@@ -197,7 +200,14 @@ export function MapView({
   const undoTimerRef = useRef(null)
   const keepToastOnNextDrawerExitRef = useRef(false)
   const pendingDriftEntityRef = useRef(null)
-  const [workGroupBy, setWorkGroupBy] = useState('goal')
+  const [workView, setWorkView] = useState(
+    initialNormKind === 'work' && initialRoute?.view === 'timeline' ? 'timeline' : 'cascade',
+  )
+  const [workGroupBy, setWorkGroupBy] = useState(
+    initialNormKind === 'work' && (initialRoute?.groupBy === 'feature' || initialRoute?.groupBy === 'owner')
+      ? initialRoute.groupBy
+      : 'goal',
+  )
   const [selectedDecisionId, setSelectedDecisionId] = useState(
     initialNormKind === 'decisions' ? initialRoute.id : null,
   )
@@ -255,8 +265,23 @@ export function MapView({
 
   const loadSeqRef = useRef(0)
   const historySeqRef = useRef(0)
+  const scopeGenRef = useRef(0)
+  const activeScopeRef = useRef({ orgId: null, graphId: null })
+  const prevScopeKeyRef = useRef(null)
+  const selectedWorkIdRef = useRef(selectedWorkId)
+  const loadedWorkCollectionKeyRef = useRef(null)
+  const lastFetchedFocusKeyRef = useRef(null)
+  const workFocusReqSeqRef = useRef(0)
+  const reloadWorkspaceRef = useRef(null)
+  const syncRouteRef = useRef(null)
+  const viewContextKeyRef = useRef('')
   const autoSelectedTargetRef = useRef(null)
   const explicitGoalsViewRef = useRef(initialNormKind === 'goals')
+  const lastGoalsWorkViewRef = useRef(
+    initialNormKind === 'work'
+      ? (initialRoute?.view === 'timeline' ? 'timeline' : 'cascade')
+      : 'strategy',
+  )
   const lastSyncedHashRef = useRef(null)
   const lastRequestedKeyRef = useRef(null)
   const blueprintFetchKeyRef = useRef(null)
@@ -343,6 +368,8 @@ export function MapView({
   const initialOwner = initialRoute?.owner || null
   const initialLifecycle = initialRoute?.lifecycle || null
   const initialDrawer = initialRoute?.drawer || null
+  const initialView = initialRoute?.view || null
+  const initialGroupBy = initialRoute?.groupBy || null
 
   useEffect(() => {
     if (!initialKind) return
@@ -359,6 +386,8 @@ export function MapView({
       graphId: initialGraphId,
       orgId: orgIdForHash(initialKind),
       ...nextQuery,
+      view: initialKind === 'work' ? initialView : null,
+      groupBy: initialKind === 'work' ? initialGroupBy : null,
     })
     if (lastSyncedHashRef.current === routeHash) {
       lastSyncedHashRef.current = null
@@ -368,6 +397,7 @@ export function MapView({
     setRouteQuery(nextQuery)
     const nextGraphId = initialGraphId || 'default'
     if (nextGraphId !== graphId) {
+      scopeGenRef.current += 1
       clearGraphView()
       setLoading(true)
       setReloadNonce((n) => n + 1)
@@ -391,7 +421,15 @@ export function MapView({
       setSelectedEntityId(null)
       setSelectedModelKind(null)
     } else if (initialKind === 'work') {
+      const nextWorkView = initialView === 'timeline' ? 'timeline' : 'cascade'
+      const nextGroupBy =
+        initialGroupBy === 'goal' || initialGroupBy === 'feature' || initialGroupBy === 'owner'
+          ? initialGroupBy
+          : 'goal'
       setMode('work')
+      setWorkView(nextWorkView)
+      setWorkGroupBy(nextGroupBy)
+      lastGoalsWorkViewRef.current = nextWorkView
       setSelectedWorkId(initialId || null)
       setSelectedSpineId(null)
       setSelectedGoalId(null)
@@ -399,6 +437,7 @@ export function MapView({
       setSelectedEntityId(null)
       setSelectedModelKind(null)
     } else if (initialKind === 'goals') {
+      lastGoalsWorkViewRef.current = 'strategy'
       setMode('goal')
       setSelectedGoalId(initialId || null)
       setSelectedSpineId(null)
@@ -425,6 +464,7 @@ export function MapView({
       setSelectedDecisionId(null)
       setSelectedModelKind(null)
     } else {
+      lastGoalsWorkViewRef.current = 'strategy'
       setMode('goal')
       setSelectedSpineId(null)
       setSelectedGoalId(null)
@@ -443,6 +483,8 @@ export function MapView({
     initialOwner,
     initialLifecycle,
     initialDrawer,
+    initialView,
+    initialGroupBy,
   ])
 
   const api = useMemo(
@@ -475,18 +517,50 @@ export function MapView({
     ],
   )
 
+  const currentScopeKey = `${orgId || ''}|${resolvedGraphId || ''}`
+  if (prevScopeKeyRef.current !== null && prevScopeKeyRef.current !== currentScopeKey) {
+    scopeGenRef.current += 1
+  }
+  prevScopeKeyRef.current = currentScopeKey
+  activeScopeRef.current = { orgId, graphId: resolvedGraphId }
+  selectedWorkIdRef.current = selectedWorkId
+
+  useEffect(() => () => {
+    scopeGenRef.current += 1
+  }, [])
+
+  const workCollectionKey = useMemo(
+    () => [
+      orgId || '',
+      resolvedGraphId || '',
+      workView || '',
+      workGroupBy || '',
+      routeQueryKey || '',
+    ].join('|'),
+    [orgId, resolvedGraphId, workView, workGroupBy, routeQueryKey],
+  )
+
   const reloadWorkspace = useCallback(async (opts = {}) => {
     if (!orgId) return
+    const startScopeGen = scopeGenRef.current
+    const startOrgId = orgId
+    const startGraphId = resolvedGraphId
+    const isScopeCurrent = () =>
+      scopeGenRef.current === startScopeGen &&
+      activeScopeRef.current.orgId === startOrgId &&
+      activeScopeRef.current.graphId === startGraphId
+    if (!isScopeCurrent()) return
     const effectiveSelectedWorkId =
       Object.prototype.hasOwnProperty.call(opts, 'selectedWorkId')
         ? opts.selectedWorkId
-        : selectedWorkId
+        : selectedWorkIdRef.current
     lastRequestedKeyRef.current = targetKey(
       orgId,
       resolvedGraphId,
       mode,
       selectedGoalId,
-      effectiveSelectedWorkId,
+      mode === 'work' ? '' : effectiveSelectedWorkId,
+      workView,
       workGroupBy,
       spineFilterKey,
       selectedDecisionId,
@@ -499,13 +573,14 @@ export function MapView({
       routeQueryKey,
     )
     const seq = ++loadSeqRef.current
+    const isCurrent = () => loadSeqRef.current === seq && isScopeCurrent()
     setLoading(true)
     setUnavailableError('')
 
     async function loadDecisionDetail(targetDid, { autoSelected = false } = {}) {
       try {
         const dGraph = await api.getDecisionGraph(targetDid)
-        if (loadSeqRef.current !== seq) return
+        if (!isCurrent()) return
         setDecisionGraph(dGraph)
         setCascade(null)
         setModelInstances(null)
@@ -520,6 +595,7 @@ export function MapView({
             'decision',
             null,
             null,
+            workView,
             workGroupBy,
             spineFilterKey,
             targetDid,
@@ -541,7 +617,7 @@ export function MapView({
           setSelectedModelKind(null)
         }
       } catch (err) {
-        if (loadSeqRef.current !== seq) return
+        if (!isCurrent()) return
         if (err?.status === 403 || err?.status === 404) {
           setUnavailableError('Requested decision is not found or unavailable in this graph.')
           setDecisionGraph(null)
@@ -554,7 +630,7 @@ export function MapView({
     async function loadGoalDetail(targetGid, { autoSelected = false } = {}) {
       try {
         const cRes = await api.getGoalCascade(targetGid, 2)
-        if (loadSeqRef.current !== seq) return
+        if (!isCurrent()) return
         setCascade(cRes)
         setDecisionGraph(null)
         setModelInstances(null)
@@ -569,6 +645,7 @@ export function MapView({
             'goal',
             targetGid,
             null,
+            workView,
             workGroupBy,
             spineFilterKey,
             null,
@@ -590,7 +667,7 @@ export function MapView({
           setSelectedModelKind(null)
         }
       } catch (err) {
-        if (loadSeqRef.current !== seq) return
+        if (!isCurrent()) return
         if (err?.status === 403 || err?.status === 404) {
           setUnavailableError('Requested item is not found or unavailable in this graph.')
           setCascade(null)
@@ -613,13 +690,13 @@ export function MapView({
             offset: 0,
             includeDrafts: true,
           })
-          if (loadSeqRef.current !== seq) return
+          if (!isCurrent()) return
           setModelInstances(instRes)
           if (typeof instRes?.capabilities?.can_write === 'boolean') {
             setCanWrite(instRes.capabilities.can_write)
           }
         } catch (err) {
-          if (loadSeqRef.current !== seq) return
+          if (!isCurrent()) return
           setModelInstances(null)
           setActionError(err?.message || 'Could not load model instances.')
         }
@@ -633,6 +710,7 @@ export function MapView({
           'model',
           null,
           null,
+          workView,
           workGroupBy,
           spineFilterKey,
           null,
@@ -702,7 +780,7 @@ export function MapView({
           total_open: 0,
         })),
       ])
-      if (loadSeqRef.current !== seq) return
+      if (!isCurrent()) return
       if (driftRes !== null) {
         if (driftRes.ok) {
           setDriftQueue(driftRes.data)
@@ -771,7 +849,7 @@ export function MapView({
             limit: 200,
             offset: 0,
           })
-          if (loadSeqRef.current !== seq) return
+          if (!isCurrent()) return
           setSpineData(sRes)
           if (sRes?.focus_options) {
             setFocusOptions(sRes.focus_options)
@@ -780,7 +858,7 @@ export function MapView({
             setCanWrite(sRes.capabilities.can_write)
           }
         } catch (spineErr) {
-          if (loadSeqRef.current !== seq) return
+          if (!isCurrent()) return
           setSpineData(null)
           setActionError(spineErr?.message || 'Could not load Business Map.')
         }
@@ -792,13 +870,15 @@ export function MapView({
         try {
           const wRes = await api.getWorkCascade({
             groupBy: workGroupBy,
+            view: workView,
             ...focusParams,
             limit: 50,
             offset: 0,
             unlinkedLimit: 25,
             unlinkedOffset: 0,
           })
-          if (loadSeqRef.current !== seq) return
+          if (!isCurrent()) return
+          loadedWorkCollectionKeyRef.current = workCollectionKey
           setWorkData(wRes)
           if (wRes?.focus_options) {
             setFocusOptions(wRes.focus_options)
@@ -808,10 +888,15 @@ export function MapView({
           }
           if (effectiveSelectedWorkId) {
             const inGroups = (wRes?.groups || []).find((g) => g?.id === effectiveSelectedWorkId)
+            const inItems = (wRes?.items || []).find((it) => it?.id === effectiveSelectedWorkId)
             const inUnlinked = (wRes?.unlinked?.items || []).find((u) => u?.id === effectiveSelectedWorkId)
-            if (inGroups || inUnlinked) {
-              setFocusedWorkItem(inGroups || inUnlinked)
+            const inUnscheduled = (wRes?.unscheduled?.items || []).find((u) => u?.id === effectiveSelectedWorkId)
+            const foundLocal = inGroups || inItems || inUnlinked || inUnscheduled
+            if (foundLocal) {
+              lastFetchedFocusKeyRef.current = `${workCollectionKey}|${effectiveSelectedWorkId}`
+              setFocusedWorkItem(foundLocal)
             } else {
+              lastFetchedFocusKeyRef.current = `${workCollectionKey}|${effectiveSelectedWorkId}`
               try {
                 const childRes = await api.getWorkCascade({
                   groupBy: workGroupBy,
@@ -820,10 +905,10 @@ export function MapView({
                   limit: 1,
                   offset: 0,
                 })
-                if (loadSeqRef.current !== seq) return
+                if (!isCurrent()) return
                 setFocusedWorkItem(childRes?.parent || null)
               } catch (focusErr) {
-                if (loadSeqRef.current !== seq) return
+                if (!isCurrent()) return
                 setFocusedWorkItem(null)
                 if (focusErr?.status === 403 || focusErr?.status === 404) {
                   setUnavailableError('Requested item is not found or unavailable in this graph.')
@@ -831,10 +916,13 @@ export function MapView({
               }
             }
           } else {
+            lastFetchedFocusKeyRef.current = null
             setFocusedWorkItem(null)
           }
         } catch (workErr) {
-          if (loadSeqRef.current !== seq) return
+          if (!isCurrent()) return
+          loadedWorkCollectionKeyRef.current = null
+          lastFetchedFocusKeyRef.current = null
           setWorkData(null)
           setActionError(workErr?.message || 'Could not load work cascade.')
         }
@@ -866,23 +954,23 @@ export function MapView({
               neighborKinds: neighborhoodFilters.neighborKinds,
               includeDrafts: true,
             })
-            if (loadSeqRef.current !== seq) return
+            if (!isCurrent()) return
             setEntityNeighborhood(nhRes)
             setHistoryState({ data: null, loading: false, error: '' })
             if (typeof nhRes?.capabilities?.can_write === 'boolean') {
               setCanWrite(nhRes.capabilities.can_write)
             }
           } catch (nhErr) {
-            if (loadSeqRef.current !== seq) return
+            if (!isCurrent()) return
             setEntityNeighborhood(null)
             if (nhErr?.status === 404 || nhErr?.status === 403 || !nhErr?.status) {
               setHistoryState({ data: null, loading: true, error: '' })
               try {
                 const hist = await api.getEntityHistory(selectedEntityId)
-                if (loadSeqRef.current !== seq) return
+                if (!isCurrent()) return
                 setHistoryState({ data: hist, loading: false, error: '' })
               } catch (err) {
-                if (loadSeqRef.current !== seq) return
+                if (!isCurrent()) return
                 setHistoryState({ data: null, loading: false, error: '' })
                 if (err?.status === 403 || err?.status === 404) {
                   setUnavailableError('Requested item is not found or unavailable in this graph.')
@@ -927,10 +1015,10 @@ export function MapView({
         setEntityNeighborhood(null)
       }
     } catch (err) {
-      if (loadSeqRef.current !== seq) return
+      if (!isCurrent()) return
       setActionError(err?.message || 'Could not load knowledge map.')
     } finally {
-      if (loadSeqRef.current === seq) {
+      if (isCurrent()) {
         setLoading(false)
         setLoadedOnce(true)
       }
@@ -941,8 +1029,9 @@ export function MapView({
     resolvedGraphId,
     mode,
     selectedGoalId,
-    selectedWorkId,
+    workView,
     workGroupBy,
+    workCollectionKey,
     spineFilterKey,
     spineFilters.q,
     spineFilters.contestedOnly,
@@ -963,6 +1052,16 @@ export function MapView({
     reloadNonce,
   ])
 
+  reloadWorkspaceRef.current = reloadWorkspace
+  viewContextKeyRef.current = [
+    orgId || '',
+    resolvedGraphId || '',
+    mode || '',
+    workView || '',
+    workGroupBy || '',
+    routeQueryKey || '',
+  ].join('|')
+
   useEffect(() => {
     if (graphsPending) return
     const currentKey = targetKey(
@@ -970,7 +1069,8 @@ export function MapView({
       resolvedGraphId,
       mode,
       selectedGoalId,
-      selectedWorkId,
+      mode === 'work' ? '' : selectedWorkId,
+      workView,
       workGroupBy,
       spineFilterKey,
       selectedDecisionId,
@@ -1001,7 +1101,7 @@ export function MapView({
     resolvedGraphId,
     mode,
     selectedGoalId,
-    selectedWorkId,
+    workView,
     workGroupBy,
     spineFilterKey,
     selectedDecisionId,
@@ -1014,6 +1114,75 @@ export function MapView({
     routeQueryKey,
     graphsPending,
     reloadNonce,
+  ])
+
+  useEffect(() => {
+    if (mode !== 'work') return
+    if (!selectedWorkId) {
+      workFocusReqSeqRef.current += 1
+      lastFetchedFocusKeyRef.current = null
+      setFocusedWorkItem(null)
+      return
+    }
+    if (!workData || loadedWorkCollectionKeyRef.current !== workCollectionKey) return
+    const inGroups = (workData?.groups || []).find((g) => g?.id === selectedWorkId)
+    const inItems = (workData?.items || []).find((it) => it?.id === selectedWorkId)
+    const inUnlinked = (workData?.unlinked?.items || []).find((u) => u?.id === selectedWorkId)
+    const inUnscheduled = (workData?.unscheduled?.items || []).find((u) => u?.id === selectedWorkId)
+    const foundLocal = inGroups || inItems || inUnlinked || inUnscheduled
+    const focusKey = `${workCollectionKey}|${selectedWorkId}`
+    if (foundLocal) {
+      workFocusReqSeqRef.current += 1
+      lastFetchedFocusKeyRef.current = focusKey
+      setFocusedWorkItem(foundLocal)
+      return
+    }
+    if (lastFetchedFocusKeyRef.current === focusKey) return
+    lastFetchedFocusKeyRef.current = focusKey
+    const fSeq = ++workFocusReqSeqRef.current
+    const startScopeGen = scopeGenRef.current
+    const startOrgId = orgId
+    const startGraphId = resolvedGraphId
+    const isFocusCurrent = () =>
+      workFocusReqSeqRef.current === fSeq &&
+      scopeGenRef.current === startScopeGen &&
+      activeScopeRef.current.orgId === startOrgId &&
+      activeScopeRef.current.graphId === startGraphId
+    api
+      .getWorkCascade({
+        groupBy: workGroupBy,
+        parentId: selectedWorkId,
+        product: routeQuery.product,
+        segment: routeQuery.segment,
+        owner: routeQuery.owner,
+        lifecycle: routeQuery.lifecycle,
+        limit: 1,
+        offset: 0,
+      })
+      .then((childRes) => {
+        if (!isFocusCurrent()) return
+        setFocusedWorkItem(childRes?.parent || null)
+      })
+      .catch((focusErr) => {
+        if (!isFocusCurrent()) return
+        setFocusedWorkItem(null)
+        if (focusErr?.status === 403 || focusErr?.status === 404) {
+          setUnavailableError('Requested item is not found or unavailable in this graph.')
+        }
+      })
+  }, [
+    mode,
+    selectedWorkId,
+    workData,
+    workCollectionKey,
+    workGroupBy,
+    routeQuery.product,
+    routeQuery.segment,
+    routeQuery.owner,
+    routeQuery.lifecycle,
+    api,
+    orgId,
+    resolvedGraphId,
   ])
 
   // A different org or graph means different capabilities — do not carry the
@@ -1031,6 +1200,8 @@ export function MapView({
     setGoalsTruncated(false)
     setGoalEdges([])
     setListProjectionStatus({ goals: null, decisions: null })
+    loadedWorkCollectionKeyRef.current = null
+    lastFetchedFocusKeyRef.current = null
     setWorkData(null)
     setSpineData(null)
     setDriftQueue(null)
@@ -1069,7 +1240,7 @@ export function MapView({
     setFirstGoalTitle('')
   }, [orgId, resolvedGraphId])
 
-  const syncRoute = useCallback((nextKind, nextId, nextGraph = resolvedGraphId, queryOverride = null) => {
+  const syncRoute = useCallback((nextKind, nextId, nextGraph = resolvedGraphId, queryOverride = null, workOpts = null) => {
     if (typeof onNavigateHash !== 'function') return
     const q = queryOverride || routeQuery
     const nextHash = buildMapHash({
@@ -1078,10 +1249,13 @@ export function MapView({
       graphId: nextGraph,
       ...q,
       orgId: orgIdForHash(nextKind),
+      view: nextKind === 'work' ? (workOpts?.view ?? workView) : null,
+      groupBy: nextKind === 'work' ? (workOpts?.groupBy ?? workGroupBy) : null,
     })
     lastSyncedHashRef.current = nextHash
     onNavigateHash(nextHash)
-  }, [onNavigateHash, resolvedGraphId, routeQuery, orgId])
+  }, [onNavigateHash, resolvedGraphId, routeQuery, orgId, workView, workGroupBy])
+  syncRouteRef.current = syncRoute
 
   function clearGraphView() {
     autoSelectedTargetRef.current = null
@@ -1094,6 +1268,8 @@ export function MapView({
     setGoalsTruncated(false)
     setGoalEdges([])
     setListProjectionStatus({ goals: null, decisions: null })
+    loadedWorkCollectionKeyRef.current = null
+    lastFetchedFocusKeyRef.current = null
     setWorkData(null)
     setSpineData(null)
     setDriftQueue(null)
@@ -1140,6 +1316,7 @@ export function MapView({
   function handleShowAllGoals() {
     autoSelectedTargetRef.current = null
     explicitGoalsViewRef.current = true
+    lastGoalsWorkViewRef.current = 'strategy'
     lastRequestedKeyRef.current = null
     setMode('goal')
     setSelectedSpineId(null)
@@ -1163,6 +1340,7 @@ export function MapView({
       drawer: null,
     }
     dismissUndoToast()
+    scopeGenRef.current += 1
     setGraphId(nextGraphId)
     setRouteQuery(clearedQuery)
     setSpineFilters({ q: '', contestedOnly: false })
@@ -1180,34 +1358,51 @@ export function MapView({
   }
 
   const runWrite = useCallback(async (fn, opts = {}) => {
+    const startScopeGen = scopeGenRef.current
+    const startOrgId = orgId
+    const startGraphId = resolvedGraphId
+    const startViewContextKey = viewContextKeyRef.current
+    const isStaleScope = () =>
+      scopeGenRef.current !== startScopeGen ||
+      activeScopeRef.current.orgId !== startOrgId ||
+      activeScopeRef.current.graphId !== startGraphId
     setActionError('')
     try {
       const res = await fn()
+      if (isStaleScope()) return res
       // A successful write changes counts/kinds, so invalidate cached blueprint, focus options & work branches.
       blueprintFetchKeyRef.current = null
       focusOptionsFetchKeyRef.current = null
       driftQueueFetchKeyRef.current = null
       setWorkMutationRev((v) => v + 1)
-      const clearingWork = Boolean(opts.clearWorkSelectionId && opts.clearWorkSelectionId === selectedWorkId)
+      const sameViewContext = viewContextKeyRef.current === startViewContextKey
+      const clearingWork = Boolean(
+        sameViewContext &&
+          opts.clearWorkSelectionId &&
+          opts.clearWorkSelectionId === selectedWorkIdRef.current,
+      )
       if (clearingWork) {
         setSelectedWorkId(null)
         setFocusedWorkItem(null)
-        syncRoute('work', null)
+        syncRouteRef.current?.('work', null)
       }
-      await reloadWorkspace(clearingWork ? { selectedWorkId: null } : {})
+      await reloadWorkspaceRef.current?.(clearingWork ? { selectedWorkId: null } : {})
       return res
     } catch (err) {
+      if (isStaleScope()) throw err
       if (opts.reloadOnError) {
         driftQueueFetchKeyRef.current = null
         setWorkMutationRev((v) => v + 1)
-        await reloadWorkspace()
+        await reloadWorkspaceRef.current?.()
       }
-      setActionError(err?.message || 'Action was rejected by the server.')
+      if (!isStaleScope()) {
+        setActionError(err?.message || 'Action was rejected by the server.')
+      }
       // Rethrow so callers do not treat a rejected write as success (e.g. a failed
       // Retract must not show a green "retracted" notice or close the editor).
       throw err
     }
-  }, [reloadWorkspace, selectedWorkId, syncRoute])
+  }, [orgId, resolvedGraphId])
 
   const activeRouteDescriptor = useCallback(() => {
     const activeKind =
@@ -1282,25 +1477,34 @@ export function MapView({
     syncRoute('spine', spineId || null, resolvedGraphId, nextQuery)
   }, [routeQuery, resolvedGraphId, syncRoute])
 
-  const handleOpenWork = useCallback((workId = null) => {
+  const handleOpenWork = useCallback((workId = null, nextView = null, nextGroupBy = null) => {
+    const targetView = nextView === 'timeline' || nextView === 'cascade' ? nextView : workView
+    const targetGroup =
+      nextGroupBy === 'goal' || nextGroupBy === 'feature' || nextGroupBy === 'owner'
+        ? nextGroupBy
+        : workGroupBy
     autoSelectedTargetRef.current = null
     explicitGoalsViewRef.current = false
+    lastGoalsWorkViewRef.current = targetView
     lastRequestedKeyRef.current = null
     setMode('work')
+    setWorkView(targetView)
+    setWorkGroupBy(targetGroup)
     setSelectedWorkId(workId || null)
     setSelectedSpineId(null)
     setSelectedGoalId(null)
     setSelectedDecisionId(null)
     setSelectedEntityId(null)
     setSelectedModelKind(null)
-    syncRoute('work', workId || null)
-  }, [syncRoute])
+    syncRoute('work', workId || null, resolvedGraphId, null, { view: targetView, groupBy: targetGroup })
+  }, [syncRoute, resolvedGraphId, workView, workGroupBy])
 
   const handleLoadWorkChildren = useCallback(
-    (parentId, { offset = 0 } = {}) =>
+    (parentId, { offset = 0, parentLayer = null } = {}) =>
       api.getWorkCascade({
         groupBy: workGroupBy,
         parentId,
+        parentLayer,
         product: routeQuery.product,
         segment: routeQuery.segment,
         owner: routeQuery.owner,
@@ -1311,26 +1515,67 @@ export function MapView({
     [api, workGroupBy, routeQuery.product, routeQuery.segment, routeQuery.owner, routeQuery.lifecycle],
   )
 
+  const mergeWorkDependencies = (prevDeps, nextDeps) => {
+    const out = []
+    const seen = new Set()
+    for (const dep of [...(Array.isArray(prevDeps) ? prevDeps : []), ...(Array.isArray(nextDeps) ? nextDeps : [])]) {
+      if (!dep?.blocker_id || !dep?.blocked_id) continue
+      const key = `${dep.blocker_id}->${dep.blocked_id}:${dep.predicate || 'blocks'}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push(dep)
+    }
+    return out
+  }
+
   const handleLoadMoreWorkGroups = useCallback(async () => {
     if (!workData || loadingMoreWorkGroups) return
     const seq = loadSeqRef.current
-    const currentGroups = Array.isArray(workData.groups) ? workData.groups : []
+    const startScopeGen = scopeGenRef.current
+    const startOrgId = orgId
+    const startGraphId = resolvedGraphId
+    const startCollectionKey = workCollectionKey
+    const isPageCurrent = () =>
+      loadSeqRef.current === seq &&
+      scopeGenRef.current === startScopeGen &&
+      activeScopeRef.current.orgId === startOrgId &&
+      activeScopeRef.current.graphId === startGraphId &&
+      loadedWorkCollectionKeyRef.current === startCollectionKey
+    const isTimeline = workView === 'timeline'
+    const currentEntries = isTimeline
+      ? (Array.isArray(workData.items) ? workData.items : [])
+      : (Array.isArray(workData.groups) ? workData.groups : [])
     setLoadingMoreWorkGroups(true)
     try {
       const nextRes = await api.getWorkCascade({
         groupBy: workGroupBy,
+        view: workView,
         product: routeQuery.product,
         segment: routeQuery.segment,
         owner: routeQuery.owner,
         lifecycle: routeQuery.lifecycle,
         limit: 50,
-        offset: currentGroups.length,
+        offset: currentEntries.length,
         unlinkedLimit: 1,
         unlinkedOffset: 0,
       })
-      if (loadSeqRef.current !== seq) return
+      if (!isPageCurrent()) return
       setWorkData((prev) => {
         if (!prev) return nextRes
+        if (isTimeline) {
+          const seen = new Set((prev.items || []).map((it) => it.id))
+          const merged = [
+            ...(prev.items || []),
+            ...((nextRes?.items || []).filter((it) => it?.id && !seen.has(it.id))),
+          ]
+          return {
+            ...prev,
+            items: merged,
+            total_scheduled: nextRes?.total_scheduled ?? prev.total_scheduled,
+            has_more: Boolean(nextRes?.has_more),
+            dependencies: mergeWorkDependencies(prev.dependencies, nextRes?.dependencies),
+          }
+        }
         const seen = new Set((prev.groups || []).map((g) => g.id))
         const merged = [
           ...(prev.groups || []),
@@ -1344,21 +1589,34 @@ export function MapView({
         }
       })
     } catch (err) {
-      if (loadSeqRef.current !== seq) return
-      setActionError(err?.message || 'Could not load more work groups.')
+      if (!isPageCurrent()) return
+      setActionError(err?.message || (isTimeline ? 'Could not load more scheduled items.' : 'Could not load more work groups.'))
     } finally {
       setLoadingMoreWorkGroups(false)
     }
-  }, [api, workData, loadingMoreWorkGroups, workGroupBy, routeQuery.product, routeQuery.segment, routeQuery.owner, routeQuery.lifecycle])
+  }, [api, orgId, resolvedGraphId, workCollectionKey, workData, loadingMoreWorkGroups, workView, workGroupBy, routeQuery.product, routeQuery.segment, routeQuery.owner, routeQuery.lifecycle])
 
   const handleLoadMoreWorkUnlinked = useCallback(async () => {
-    if (!workData?.unlinked || loadingMoreWorkUnlinked) return
+    const isTimeline = workView === 'timeline'
+    const bucket = isTimeline ? workData?.unscheduled : workData?.unlinked
+    if (!bucket || loadingMoreWorkUnlinked) return
     const seq = loadSeqRef.current
-    const currentItems = Array.isArray(workData.unlinked.items) ? workData.unlinked.items : []
+    const startScopeGen = scopeGenRef.current
+    const startOrgId = orgId
+    const startGraphId = resolvedGraphId
+    const startCollectionKey = workCollectionKey
+    const isPageCurrent = () =>
+      loadSeqRef.current === seq &&
+      scopeGenRef.current === startScopeGen &&
+      activeScopeRef.current.orgId === startOrgId &&
+      activeScopeRef.current.graphId === startGraphId &&
+      loadedWorkCollectionKeyRef.current === startCollectionKey
+    const currentItems = Array.isArray(bucket.items) ? bucket.items : []
     setLoadingMoreWorkUnlinked(true)
     try {
       const nextRes = await api.getWorkCascade({
         groupBy: workGroupBy,
+        view: workView,
         product: routeQuery.product,
         segment: routeQuery.segment,
         owner: routeQuery.owner,
@@ -1368,9 +1626,28 @@ export function MapView({
         unlinkedLimit: 25,
         unlinkedOffset: currentItems.length,
       })
-      if (loadSeqRef.current !== seq) return
+      if (!isPageCurrent()) return
       setWorkData((prev) => {
-        if (!prev?.unlinked) return nextRes
+        if (!prev) return nextRes
+        if (isTimeline) {
+          if (!prev.unscheduled) return nextRes
+          const seen = new Set((prev.unscheduled.items || []).map((u) => u.id))
+          const merged = [
+            ...(prev.unscheduled.items || []),
+            ...((nextRes?.unscheduled?.items || []).filter((u) => u?.id && !seen.has(u.id))),
+          ]
+          return {
+            ...prev,
+            dependencies: mergeWorkDependencies(prev.dependencies, nextRes?.dependencies),
+            unscheduled: {
+              ...prev.unscheduled,
+              items: merged,
+              total_count: nextRes?.unscheduled?.total_count ?? prev.unscheduled.total_count,
+              has_more: Boolean(nextRes?.unscheduled?.has_more),
+            },
+          }
+        }
+        if (!prev.unlinked) return nextRes
         const seen = new Set((prev.unlinked.items || []).map((u) => u.id))
         const merged = [
           ...(prev.unlinked.items || []),
@@ -1387,12 +1664,12 @@ export function MapView({
         }
       })
     } catch (err) {
-      if (loadSeqRef.current !== seq) return
-      setActionError(err?.message || 'Could not load more unlinked work items.')
+      if (!isPageCurrent()) return
+      setActionError(err?.message || (isTimeline ? 'Could not load more unscheduled items.' : 'Could not load more unlinked work items.'))
     } finally {
       setLoadingMoreWorkUnlinked(false)
     }
-  }, [api, workData, loadingMoreWorkUnlinked, workGroupBy, routeQuery.product, routeQuery.segment, routeQuery.owner, routeQuery.lifecycle])
+  }, [api, orgId, resolvedGraphId, workCollectionKey, workData, loadingMoreWorkUnlinked, workView, workGroupBy, routeQuery.product, routeQuery.segment, routeQuery.owner, routeQuery.lifecycle])
 
   const handleBulkPlaceGoals = useCallback(
     (goalIds, targetParentId) =>
@@ -1489,6 +1766,7 @@ export function MapView({
     if (!goalId) return
     autoSelectedTargetRef.current = null
     explicitGoalsViewRef.current = false
+    lastGoalsWorkViewRef.current = 'strategy'
     setMode('goal')
     setSelectedGoalId(goalId)
     setSelectedWorkId(null)
@@ -1621,6 +1899,8 @@ export function MapView({
       graphId: resolvedGraphId,
       ...routeQuery,
       orgId: orgIdForHash(activeKind),
+      view: activeKind === 'work' ? workView : null,
+      groupBy: activeKind === 'work' ? workGroupBy : null,
     })
     if (typeof onNavigateHash === 'function') onNavigateHash(hash)
     const fullUrl =
@@ -2174,8 +2454,14 @@ export function MapView({
   ])
 
   const totalModelEntities = Number(blueprint?.total_entities || 0)
-  const totalWorkItems =
-    Number(workData?.total_groups || 0) + Number(workData?.unlinked?.total_count || 0)
+  const totalWorkItems = workData?.view === 'timeline'
+    ? Number(workData?.total_scheduled || 0) + Number(workData?.unscheduled?.total_count || 0)
+    : Number(workData?.total_groups || 0) + Number(workData?.unlinked?.total_count || 0)
+  const workDataMatchesView = Boolean(
+    workData &&
+      ((workView === 'timeline' && workData.view === 'timeline') ||
+        (workView === 'cascade' && workData.view !== 'timeline')),
+  )
   const hasActiveFocusFilters = Boolean(
     routeQuery.product ||
       routeQuery.segment ||
@@ -2213,7 +2499,7 @@ export function MapView({
     mode === 'model' &&
     (Boolean(modelInstances) || (!shouldExpectInstances && Boolean(blueprint)))
   const hasEntityCanvas = mode === 'entity' && Boolean(entityNeighborhood)
-  const hasWorkView = mode === 'work' && Boolean(workData)
+  const hasWorkView = mode === 'work' && workDataMatchesView
   const hasSpineView = mode === 'spine' && Boolean(spineData)
   const hasSpatialCanvas =
     (mode === 'goal' && (Boolean(cascade) || isAllGoalsOverview)) ||
@@ -2453,7 +2739,7 @@ export function MapView({
       : mode === 'goal'
         ? selectedGoalObj?.title || (isAllGoalsOverview ? `All goals (${goals.length})` : cascade?.root?.title || '')
         : mode === 'work'
-          ? focusedWorkItem?.title || 'Work Cascade'
+          ? focusedWorkItem?.title || (workView === 'timeline' ? 'Work Timeline' : 'Work Cascade')
           : mode === 'decision'
             ? selectedDecisionObj?.title || decisionGraph?.decision?.title || ''
             : mode === 'entity'
@@ -2526,23 +2812,32 @@ export function MapView({
                 </button>
                 <button
                   type="button"
-                  className={`sm-seg-btn ${mode === 'goal' ? 'active' : ''}`}
+                  className={`sm-seg-btn ${mode === 'goal' || mode === 'work' ? 'active' : ''}`}
+                  aria-pressed={mode === 'goal' || mode === 'work'}
                   onClick={() => {
-                    if (goals.length === 1 && goals[0]?.id && !hasActiveFocusFilters) {
+                    if (mode === 'goal') {
+                      if (goals.length === 1 && goals[0]?.id && !hasActiveFocusFilters) {
+                        handleOpenGoal(goals[0].id)
+                      } else {
+                        handleShowAllGoals()
+                      }
+                      return
+                    }
+                    if (mode === 'work') {
+                      handleOpenWork(null, workView, workGroupBy)
+                      return
+                    }
+                    const remembered = lastGoalsWorkViewRef.current
+                    if (remembered === 'cascade' || remembered === 'timeline') {
+                      handleOpenWork(null, remembered, workGroupBy)
+                    } else if (goals.length === 1 && goals[0]?.id && !hasActiveFocusFilters) {
                       handleOpenGoal(goals[0].id)
                     } else {
                       handleShowAllGoals()
                     }
                   }}
                 >
-                  Goals ({goals.length})
-                </button>
-                <button
-                  type="button"
-                  className={`sm-seg-btn ${mode === 'work' ? 'active' : ''}`}
-                  onClick={() => handleOpenWork(null)}
-                >
-                  Work
+                  Goals &amp; Work
                 </button>
                 <button
                   type="button"
@@ -2639,6 +2934,43 @@ export function MapView({
       </div>
 
       <ProjectionStatusBanner status={activeProjectionStatus} />
+
+      {(mode === 'goal' || mode === 'work') && !unavailableError && (
+        <div className="sm-submode-bar">
+          <div className="sm-seg" role="group" aria-label="Goals and Work view">
+            <button
+              type="button"
+              className={`sm-seg-btn ${mode === 'goal' ? 'active' : ''}`}
+              aria-pressed={mode === 'goal'}
+              onClick={() => {
+                if (goals.length === 1 && goals[0]?.id && !hasActiveFocusFilters) {
+                  handleOpenGoal(goals[0].id)
+                } else {
+                  handleShowAllGoals()
+                }
+              }}
+            >
+              Strategy Map ({goals.length})
+            </button>
+            <button
+              type="button"
+              className={`sm-seg-btn ${mode === 'work' && workView === 'cascade' ? 'active' : ''}`}
+              aria-pressed={mode === 'work' && workView === 'cascade'}
+              onClick={() => handleOpenWork(null, 'cascade', workGroupBy)}
+            >
+              Cascade
+            </button>
+            <button
+              type="button"
+              className={`sm-seg-btn ${mode === 'work' && workView === 'timeline' ? 'active' : ''}`}
+              aria-pressed={mode === 'work' && workView === 'timeline'}
+              onClick={() => handleOpenWork(null, 'timeline', workGroupBy)}
+            >
+              Timeline
+            </button>
+          </div>
+        </div>
+      )}
 
       {showFocusBar && (
         <MapFocusBar
@@ -2825,8 +3157,8 @@ export function MapView({
           }}
           onDeleteOperator={(opId) => runWrite(() => api.deleteOperator(opId)).catch(() => {})}
           onPatchEntity={(eid, body) => runWrite(() => api.patchEntity(eid, body))}
-          onPromoteEntity={(eid) => runWrite(() => api.promoteEntity(eid))}
-          onRetractEntity={(eid) => runWrite(() => api.retractEntity(eid), { clearWorkSelectionId: eid })}
+          onPromoteEntity={(eid, body = {}) => runWrite(() => api.promoteEntity(eid, body))}
+          onRetractEntity={(eid, body = {}) => runWrite(() => api.retractEntity(eid, body), { clearWorkSelectionId: eid })}
         />
       )}
 
@@ -2910,14 +3242,14 @@ export function MapView({
         />
       )}
 
-      {mode === 'work' && (workData || !isLoadingCanvas) && !unavailableError && (
+      {mode === 'work' && workView === 'cascade' && (workDataMatchesView || !isLoadingCanvas) && !unavailableError && (
         <WorkCascadeView
-          workData={workData}
+          workData={workDataMatchesView ? workData : null}
           focusedItem={focusedWorkItem}
           focusedItemId={selectedWorkId}
           cacheRevision={`${resolvedGraphId}:${workMutationRev}`}
           groupBy={workGroupBy}
-          loading={loading && !workData}
+          loading={loading && !workDataMatchesView}
           loadingMoreGroups={loadingMoreWorkGroups}
           loadingMoreUnlinked={loadingMoreWorkUnlinked}
           canWrite={canWrite}
@@ -2926,13 +3258,14 @@ export function MapView({
             if (nextGroup === workGroupBy) return
             lastRequestedKeyRef.current = null
             setWorkGroupBy(nextGroup)
+            syncRoute('work', selectedWorkId, resolvedGraphId, null, { view: workView, groupBy: nextGroup })
           }}
           onLoadChildren={handleLoadWorkChildren}
           onLoadMoreGroups={handleLoadMoreWorkGroups}
           onLoadMoreUnlinked={handleLoadMoreWorkUnlinked}
           onSelectItem={(wid) => {
             setSelectedWorkId(wid)
-            syncRoute('work', wid)
+            syncRoute('work', wid, resolvedGraphId, null, { view: workView, groupBy: workGroupBy })
           }}
           onOpenGoal={handleOpenGoal}
           onOpenEntity={handleOpenEntity}
@@ -2953,8 +3286,55 @@ export function MapView({
             })
           }}
           onPatchEntity={(eid, body) => runWrite(() => api.patchEntity(eid, body))}
-          onPromoteEntity={(eid) => runWrite(() => api.promoteEntity(eid))}
-          onRetractEntity={(eid) => runWrite(() => api.retractEntity(eid), { clearWorkSelectionId: eid })}
+          onPromoteEntity={(eid, body = {}) => runWrite(() => api.promoteEntity(eid, body))}
+          onRetractEntity={(eid, body = {}) => runWrite(() => api.retractEntity(eid, body), { clearWorkSelectionId: eid })}
+        />
+      )}
+
+      {mode === 'work' && workView === 'timeline' && (workDataMatchesView || !isLoadingCanvas) && !unavailableError && (
+        <WorkTimelineView
+          workData={workDataMatchesView ? workData : null}
+          focusedItem={focusedWorkItem}
+          focusedItemId={selectedWorkId}
+          groupBy={workGroupBy}
+          loading={loading && !workDataMatchesView}
+          loadingMoreScheduled={loadingMoreWorkGroups}
+          loadingMoreUnscheduled={loadingMoreWorkUnlinked}
+          canWrite={canWrite}
+          externalInspector={externalInspector}
+          onChangeGroupBy={(nextGroup) => {
+            if (nextGroup === workGroupBy) return
+            lastRequestedKeyRef.current = null
+            setWorkGroupBy(nextGroup)
+            syncRoute('work', selectedWorkId, resolvedGraphId, null, { view: workView, groupBy: nextGroup })
+          }}
+          onLoadMoreScheduled={handleLoadMoreWorkGroups}
+          onLoadMoreUnscheduled={handleLoadMoreWorkUnlinked}
+          onSelectItem={(wid) => {
+            setSelectedWorkId(wid)
+            syncRoute('work', wid, resolvedGraphId, null, { view: workView, groupBy: workGroupBy })
+          }}
+          onOpenGoal={handleOpenGoal}
+          onOpenEntity={handleOpenEntity}
+          onOpenHistory={handleOpenHistory}
+          onOpenConnect={(fromEntity, opts = {}) => {
+            setHistoryState({ data: null, loading: false, error: '' })
+            setDriftDrawerOpen(false)
+            setDriftDrawerEntityId(null)
+            setClarifyDrawerOpen(false)
+            setClarifyNotice('')
+            setClarifyError('')
+            if (routeQuery.drawer === 'drift' || routeQuery.drawer === 'clarify') clearDrawerQuery()
+            setConnectState({
+              fromEntity,
+              toEntity: opts.toEntity || null,
+              contextView: opts.contextView || null,
+              defaultPredicate: opts.defaultPredicate || null,
+            })
+          }}
+          onPatchEntity={(eid, body) => runWrite(() => api.patchEntity(eid, body))}
+          onPromoteEntity={(eid, body = {}) => runWrite(() => api.promoteEntity(eid, body))}
+          onRetractEntity={(eid, body = {}) => runWrite(() => api.retractEntity(eid, body), { clearWorkSelectionId: eid })}
         />
       )}
 
@@ -3019,6 +3399,7 @@ export function MapView({
           topLevelGoalIds={topLevelGoalIds}
           onZoom={(id) => {
             autoSelectedTargetRef.current = null
+            lastGoalsWorkViewRef.current = 'strategy'
             setMode('goal')
             setSelectedGoalId(id)
             setSelectedWorkId(null)
@@ -3056,8 +3437,8 @@ export function MapView({
           onDeleteOperator={(opId) => runWrite(() => api.deleteOperator(opId)).catch(() => {})}
           onCreateTarget={(gid, body) => runWrite(() => api.createGoalTarget(gid, body))}
           onPatchEntity={(eid, body) => runWrite(() => api.patchEntity(eid, body))}
-          onPromoteEntity={(eid) => runWrite(() => api.promoteEntity(eid))}
-          onRetractEntity={(eid) => runWrite(() => api.retractEntity(eid), { clearWorkSelectionId: eid })}
+          onPromoteEntity={(eid, body = {}) => runWrite(() => api.promoteEntity(eid, body))}
+          onRetractEntity={(eid, body = {}) => runWrite(() => api.retractEntity(eid, body), { clearWorkSelectionId: eid })}
           onBulkPlaceGoals={handleBulkPlaceGoals}
           onMarkTopLevelGoals={handleMarkTopLevelGoals}
           onOpenDataSources={onOpenDataSources}

@@ -139,6 +139,18 @@ HIGH_VALUE_UNMEASURED_POINT_KINDS = frozenset({
 #: Soft time budget (ms) for optional lexical-only `:Object`/`:Event` Stage-3 reads.
 _STRUCTURAL_READ_SOFT_BUDGET_MS = 500.0
 
+#: Per-leg hybrid search budget (ms) for remote parallel volunteer retrieval (#17402).
+#: Default VECTOR_LEG_BUDGET_MS (500 ms) is divided by RECORD_LEG_STATEMENTS_PER_READ
+#: (3 -> 166 ms) for point/event and FOLD_ARM_DIVISOR (5 -> 100 ms) for object/subject.
+#: On a remote pgvector HNSW index, a single cold turn can exceed 100-166 ms across
+#: the 3 parallel legs, triggering 3 consecutive QueryCanceled failures and opening
+#: the global 30s vector circuit breaker across all subsequent turns. Giving each
+#: parallel leg 1200 ms (400 ms / 240 ms per statement) absorbs cold HNSW page faults
+#: while warm pgvector queries still complete in ~35-50 ms.
+#: SCOPED to the three parallel legs only: the sequential superseded-point arm keeps
+#: the 500 ms default so stage3 + arm cannot cross the SLO_MS * 8 transport ceiling.
+VOLUNTEER_REMOTE_LEG_BUDGET_MS = 1200
+
 #: Shared wire entity-ref regex (exported for hosted_api / selfhost_api parity).
 ENTITY_REF_RE = re.compile(
     r"^(?:(?:point|object|event|subject)/)?[A-Za-z0-9_.:-]{4,128}\Z"
@@ -199,6 +211,13 @@ _DENSE_RELEVANCE_FLOOR = 0.58
 #: is rejected unless the turn names the entity directly or hits >= 3 specific
 #: subject tokens. Un-embedded rows (`scores.vector is None`) are unaffected.
 _DENSE_CORROBORATION_FLOOR = 0.42
+#: Graduated weak-cosine corroboration ceiling (#17442): when hybrid search
+#: positively measured a dense cosine score in `[0.42, 0.52)` on a turn that
+#: names specific subject-matter tokens, require `>= 2` specific-token hits
+#: instead of `1 specific + 1 meta` (or a 1-token concise-title carve-out).
+#: Preserves un-embedded rows (`explicit_vec is None`), pure meta queries, and
+#: stronger dense matches (`>= 0.52`, including the pinned `0.56` band).
+_DENSE_WEAK_CORROBORATION_CEILING = 0.52
 _LABEL_FOR_ENTITY_TYPE = {
     "point": "Point",
     "object": "Object",
@@ -596,7 +615,7 @@ _GENERIC_TOPIC_META_WORDS: tuple[str, ...] = (
     "decision", "decisions", "decide", "decided",
     "architecture", "architectural", "design", "system", "model",
     "plan", "planning", "record", "doc", "docs", "document", "documents",
-    "rule", "rules", "policy", "policies", "goal", "goals",
+    "rule", "rules", "policy", "policies", "goal", "goals", "valueproposition",
     "objective", "objectives", "strategy", "standard", "standards",
     "requirement", "requirements", "feature", "component", "capability",
     "capabilities", "process", "flow",
@@ -649,6 +668,7 @@ def _entity_match_details(
     window_lower: str,
     content_text: str,
     entity_type: str = "",
+    kind_tokens: set[str] | None = None,
 ) -> tuple[bool, int, int, int, int]:
     """Principled query-relevance gate & lead-focus scorer for `:Object`/`:Event`.
 
@@ -658,6 +678,13 @@ def _entity_match_details(
     (unless exact entity name or ID appears in the window), preventing generic
     meta-word collisions (`architecture` + `decision`) from hijacking unrelated
     topics.
+
+    `kind_tokens` (from `objectKind`/`eventKind`) participates in admission
+    ONLY for pure meta queries (empty `specific_window`), so a generic coding
+    turn mentioning 'component'/'feature'/'issue' cannot satisfy `min_req = 2`
+    via a free kind-label hit; on specific queries, matching `kind_tokens`
+    contributes only a +1 ranking tie-breaker to `topic_score` (so asking
+    "What decisions about permissions?" still ranks `eventKind=decision` first).
 
     For concise `:Object` titles whose ENTIRE subject matter is a single
     specific token (e.g. `core:standard: 'privacy model'`, where `entity_specific`
@@ -670,9 +697,15 @@ def _entity_match_details(
     if not window_tokens:
         return False, 0, 0, 0, 0
     pid = (hit.get("id") or "").strip().lower()
+    _has_specific_window = bool(window_tokens - _GENERIC_TOPIC_META_TOKENS)
+    _extra_kind = (kind_tokens - entity_tokens) if kind_tokens else set()
+    _match_tokens = entity_tokens if _has_specific_window else (entity_tokens | _extra_kind)
     total_hits, specific_hits, topic_score, has_specific = _topic_match_stats(
-        window_tokens, entity_tokens
+        window_tokens, _match_tokens
     )
+    if has_specific and _extra_kind:
+        # Ranking tie-breaker only: never inflates `total_hits` for admission.
+        topic_score += len(window_tokens & _extra_kind)
     specific_window = window_tokens - _GENERIC_TOPIC_META_TOKENS if has_specific else set()
     lead_specific_hits = (
         len(specific_window & _significant_tokens(content_text[:SNIPPET_MAX]))
@@ -695,6 +728,13 @@ def _entity_match_details(
         return True, total_hits, max(specific_hits, 1), max(lead_specific_hits, 1), max(topic_score, 4)
     explicit_vec = _explicit_dense_cosine(hit)
     if explicit_vec is not None and explicit_vec < _DENSE_CORROBORATION_FLOOR and specific_hits < 3:
+        return False, total_hits, specific_hits, lead_specific_hits, topic_score
+    if (
+        has_specific
+        and explicit_vec is not None
+        and explicit_vec < _DENSE_WEAK_CORROBORATION_CEILING
+        and specific_hits < 2
+    ):
         return False, total_hits, specific_hits, lead_specific_hits, topic_score
 
     if has_specific:
@@ -865,12 +905,22 @@ def _point_matches_window(
         vec_sim = _dense_cosine_similarity(hit)
         if vec_sim is not None and vec_sim >= _DENSE_RELEVANCE_FLOOR:
             return True
-    # #17309: reject weak lexical coincidences when hybrid search positively
-    # measured low dense cosine similarity (un-embedded rows have None and pass).
-    if not is_dispute:
-        explicit_vec = _explicit_dense_cosine(hit)
-        if explicit_vec is not None and explicit_vec < _DENSE_CORROBORATION_FLOOR and specific_hits < 3:
-            return False
+    # #17309 / #17442: reject weak lexical coincidences when hybrid search
+    # positively measured low dense cosine similarity (un-embedded rows have
+    # None and pass). Disputes also honor the hard 0.42 floor so unrelated
+    # contested points cannot hijack generic turns via 1 token, while keeping
+    # [0.42, 0.52) open for disputes whose NAND counterargument matches.
+    explicit_vec = _explicit_dense_cosine(hit)
+    if explicit_vec is not None and explicit_vec < _DENSE_CORROBORATION_FLOOR and specific_hits < 3:
+        return False
+    if (
+        not is_dispute
+        and has_specific
+        and explicit_vec is not None
+        and explicit_vec < _DENSE_WEAK_CORROBORATION_CEILING
+        and specific_hits < 2
+    ):
+        return False
     if has_specific:
         specific_window = window_tokens - _GENERIC_TOPIC_META_TOKENS
         min_req = 1 if len(specific_window) == 1 else 2
@@ -1950,9 +2000,10 @@ def run_volunteer_pipeline(
                 skip_cold=bool(kwargs.get("_skip_cold_embed_warmup")),
             )
 
-        def _run_struct_leg(_etype: str, _kinds_arg: tuple[str, ...], _lim: int) -> list[dict]:
+        def _run_struct_leg(_etype: str, _kinds_arg: tuple[str, ...], _lim: int,
+                            _base_kwargs: dict | None = None) -> list[dict]:
             struct_trace: list[dict] = []
-            struct_kwargs = dict(kwargs)
+            struct_kwargs = dict(kwargs if _base_kwargs is None else _base_kwargs)
             struct_kwargs["leg_trace"] = struct_trace
             if _is_sdk_hybrid:
                 # #17309: run hybrid FTS + dense vector on :Object/:Event reusing
@@ -2008,24 +2059,28 @@ def run_volunteer_pipeline(
             and _is_sdk_hybrid
         )
         if _remote_parallel:
+            leg_kwargs = dict(kwargs)
+            leg_kwargs.setdefault(
+                "_elevated_timeout_ms", VOLUNTEER_REMOTE_LEG_BUDGET_MS
+            )
             _preencode_shared_query_vec()
             with ThreadPoolExecutor(max_workers=3) as _pool:
                 def _run_point_leg() -> list[dict]:
                     return [
                         h for h in search(
                             stage["query_text"], entity_type="point", limit=pool_limit,
-                            exclude_status=list(VOLUNTEER_EXCLUDED_STATUS), **kwargs)
+                            exclude_status=list(VOLUNTEER_EXCLUDED_STATUS), **leg_kwargs)
                         if not _is_zero_overlap_fallback(h)
                     ]
 
                 f_pt = _pool.submit(contextvars.copy_context().run, _run_point_leg)
                 f_obj = _pool.submit(
                     contextvars.copy_context().run,
-                    _run_struct_leg, "object", VOLUNTEER_OBJECT_KINDS, 8,
+                    _run_struct_leg, "object", VOLUNTEER_OBJECT_KINDS, 8, leg_kwargs,
                 )
                 f_evt = _pool.submit(
                     contextvars.copy_context().run,
-                    _run_struct_leg, "event", ("decision",), 6,
+                    _run_struct_leg, "event", ("decision",), 6, leg_kwargs,
                 )
                 current_hits = f_pt.result()
                 object_hits = f_obj.result()
@@ -2235,7 +2290,8 @@ def run_volunteer_pipeline(
                 kind_tok = _kind_local_name(
                     hit.get("objectKind") or hit.get("eventKind") or hit.get("point_kind")
                 )
-                entity_tokens = _significant_tokens(f"{content_text} {kind_tok}")
+                entity_tokens = _significant_tokens(content_text)
+                kind_tokens = _significant_tokens(kind_tok) if kind_tok else set()
                 matches_window, _stem_hits, spec_hits, lead_spec_hits, topic_score = _entity_match_details(
                     hit,
                     window_tokens=window_tokens,
@@ -2243,6 +2299,7 @@ def run_volunteer_pipeline(
                     window_lower=window_lower,
                     content_text=content_text,
                     entity_type=etype,
+                    kind_tokens=kind_tokens,
                 )
                 pri = 1 if matches_window else 4
                 ranked_finalists.append((
@@ -2378,25 +2435,85 @@ def run_volunteer_pipeline(
                 why_labels_by_id[pid] = _LABEL_FOR_ENTITY_TYPE.get(etype, "Point")
 
         blocks: dict[str, dict] = {}
+        prefetched_ont_links: dict[str, list[dict]] | None = None
+
+        def _assemble_why_for_finalists() -> dict[str, dict]:
+            if not why_ids:
+                return {}
+            # #2081 / #17441: read precomputed :WhySnapshot blocks for :Point
+            # finalists strictly when EP visibility is inactive (vis is None),
+            # since :WhySnapshot does not filter hidden incident edges (#16596).
+            # `read_blocks` joins :Point non-terminal status at read time and
+            # fails open to `{}`.
+            snap_blocks: dict[str, dict] = {}
+            if vis is None and proj is not None and getattr(proj, "g", None) is not None:
+                point_why_ids = [
+                    wid for wid in why_ids if why_labels_by_id.get(wid) == "Point"
+                ]
+                if point_why_ids:
+                    try:
+                        from . import why_snapshot as _why_snapshot
+
+                        snap_blocks = _why_snapshot.read_blocks(proj, point_why_ids) or {}
+                    except Exception:  # noqa: BLE001, RUF100 — fail open to live assembly
+                        snap_blocks = {}
+            missing_why_ids = [wid for wid in why_ids if wid not in snap_blocks]
+            assembled: dict[str, dict] = dict(snap_blocks)
+            if missing_why_ids:
+                missing_labels = {
+                    wid: why_labels_by_id[wid]
+                    for wid in missing_why_ids
+                    if wid in why_labels_by_id
+                }
+                try:
+                    if vis is not None:
+                        live_blocks = assemble_why_blocks(
+                            proj, missing_why_ids,
+                            labels_by_id=missing_labels,
+                            compact_non_point=True,
+                            visible_ids=vis,
+                        )
+                    else:
+                        live_blocks = assemble_why_blocks(
+                            proj, missing_why_ids,
+                            labels_by_id=missing_labels,
+                            compact_non_point=True,
+                        )
+                except TypeError:
+                    # Hermetic test monkeypatch replacing assemble_why_blocks with
+                    # the 2-positional-arg signature.
+                    live_blocks = assemble_why_blocks(proj, missing_why_ids)
+                if live_blocks:
+                    assembled.update(live_blocks)
+            return assembled
+
         if why_ids:
-            try:
-                if vis is not None:
-                    raw_blocks = assemble_why_blocks(
-                        proj, why_ids,
-                        labels_by_id=why_labels_by_id,
-                        compact_non_point=True,
+            if getattr(proj, "_is_embedded", True) is False:
+                # #17441: overlap bounded ontology-link lookup over the <= 5
+                # finalists with why-block assembly so Stage 7b adds 0 extra
+                # sequential latency on remote graphs.
+                finalist_stubs = [
+                    {"id": pid, "entity_type": entity_types[pid]}
+                    for _, pid in chosen_pairs
+                ]
+                with ThreadPoolExecutor(max_workers=2) as _stage5_pool:
+                    f_why = _stage5_pool.submit(
+                        contextvars.copy_context().run, _assemble_why_for_finalists
+                    )
+                    f_ont = _stage5_pool.submit(
+                        contextvars.copy_context().run,
+                        _fetch_ontology_links,
+                        proj,
+                        finalist_stubs,
                         visible_ids=vis,
                     )
-                else:
-                    raw_blocks = assemble_why_blocks(
-                        proj, why_ids,
-                        labels_by_id=why_labels_by_id,
-                        compact_non_point=True,
-                    )
-            except TypeError:
-                # Hermetic test monkeypatch replacing assemble_why_blocks with
-                # the 2-positional-arg signature.
-                raw_blocks = assemble_why_blocks(proj, why_ids)
+                    raw_blocks = f_why.result()
+                    try:
+                        prefetched_ont_links = f_ont.result()
+                    except Exception:  # noqa: BLE001, RUF100 — fail open
+                        prefetched_ont_links = {}
+            else:
+                raw_blocks = _assemble_why_for_finalists()
             if not raw_blocks and not synthesized_event_blocks:
                 return degraded_response(DEGRADED_ASSEMBLY)
             for bid, blk in (raw_blocks or {}).items():
@@ -2437,9 +2554,8 @@ def run_volunteer_pipeline(
                 )
                 if etype != "point" else ""
             )
-            content_tokens = _significant_tokens(
-                f"{content_text} {kind_tok}" if kind_tok else content_text
-            )
+            content_tokens = _significant_tokens(content_text)
+            kind_tokens = _significant_tokens(kind_tok) if kind_tok else set()
             nand_tokens = _significant_tokens(" ".join(
                 (n.get("content_snippet") or "") for n in nands))
             ent_matches_window, stem_hits, spec_hits, lead_spec_hits, topic_score = _entity_match_details(
@@ -2449,6 +2565,7 @@ def run_volunteer_pipeline(
                 window_lower=window_lower,
                 content_text=content_text,
                 entity_type=etype,
+                kind_tokens=kind_tokens,
             )
             exact_name = bool(
                 etype in ("object", "event")
@@ -2619,7 +2736,10 @@ def run_volunteer_pipeline(
 
         # ── Stage 7b: the NEIGHBOURHOOD (#14607) + bounded 1-hop ontology
         # expansion (goal cascade, linked decisions, built/in-flight work).
-        ont_links_by_id = _fetch_ontology_links(proj, selected, visible_ids=vis)
+        if prefetched_ont_links is not None:
+            ont_links_by_id = prefetched_ont_links
+        else:
+            ont_links_by_id = _fetch_ontology_links(proj, selected, visible_ids=vis)
         neighborhoods: dict[str, dict] = {}
         for cand in selected:
             neighborhoods[cand["id"]] = neighborhood(

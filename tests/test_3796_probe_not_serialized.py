@@ -669,10 +669,8 @@ def test_the_shipped_generation_was_bumped_for_this_behaviour_change():
 
     The claude hooks share ONE contract generation (``contract_version``
     refuses a disagreement), so all of them must move together.  The set is
-    read from the INSTALL LAYOUT, not from a directory glob: the directory also
-    holds hooks that carry no contract marker at all (``volunteer-turn.sh``),
-    and globbing it would assert a contract over a file that never agreed to
-    one.
+    read from the INSTALL LAYOUT, not from a directory glob, so any non-hook
+    helper file placed alongside the scripts cannot distort the contract check.
 
     Mutation: revert the bump — the marker no longer exceeds the generation
     that shipped the serialized order (10) and this REDs."""

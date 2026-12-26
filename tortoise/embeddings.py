@@ -352,6 +352,11 @@ JOURNAL_VECTOR_WIDTH_KEY = "embedding_width"
 JOURNAL_VECTOR_WIDTH_F32 = "f32"
 #: The vector is stored at whatever width its owner wrote — untouched.
 JOURNAL_VECTOR_WIDTH_F64 = "f64"
+#: Payload marker on a re-emitted snapshot that deliberately OMITS the duplicate
+#: vector (``PointPromoted``, #17426). The creating record owns the vector and
+#: its attestation; replay preserves the existing node's vector instead of
+#: re-encoding (an absent key with no marker is a legacy record and recomputes).
+JOURNAL_EMBEDDING_OMITTED_KEY = "embedding_omitted"
 
 
 def shortest_float32_vector(vector: list[float]) -> list[float] | None:
@@ -444,7 +449,18 @@ def shortest_float32_vector(vector: list[float]) -> list[float] | None:
     return candidates
 
 
-def stamp_journal_embedding(payload: dict, *, creating: bool) -> dict:
+def omit_journal_embedding(payload: dict) -> dict:
+    """Drop a re-emitted snapshot's duplicate vector and declare the omission."""
+    for key in ("embedding", JOURNAL_VECTOR_WIDTH_KEY,
+                "embedding_model", "embedding_revision",
+                "embedding_text_hash", "embedding_preserved"):
+        payload.pop(key, None)
+    payload[JOURNAL_EMBEDDING_OMITTED_KEY] = True
+    return payload
+
+
+def stamp_journal_embedding(payload: dict, *, creating: bool,
+                            omit_embedding: bool = False) -> dict:
     """#5004: normalise and stamp a point payload's embedding + its identity.
 
     THE single seam both journal producers use (`TortoiseSDK._emit_event`,
@@ -473,11 +489,14 @@ def stamp_journal_embedding(payload: dict, *, creating: bool) -> dict:
     ``creating`` gates the ATTESTATION, not the vector. `creating=True` stamps
     `embedding_text_hash` plus the model identity, because a creating event's
     vector was computed from the content in the same write. `creating=False`
-    (a re-emitted snapshot such as `PointPromoted`) still carries the vector —
-    without it the replay would RE-ENCODE and silently change the point's
-    vector — but stamps NO identity, because that vector may predate a model
-    change and the record cannot attest its origin. The creating record owns
-    the attestation.
+    (a non-creating snapshot) stamps NO identity, because that vector may
+    predate a model change and the record cannot attest its origin.
+
+    ``omit_embedding=True`` is the #17426 shape for `PointPromoted`: the
+    creating record owns the vector, so the duplicate array is dropped and
+    :data:`JOURNAL_EMBEDDING_OMITTED_KEY` tells replay to preserve the existing
+    node's vector (and never re-encode it). Historical rows that still carry
+    `embedding` keep restoring it verbatim.
 
     **THE VECTOR'S WIDTH IS DECLARED HERE (#11821 P0).** The embedder emits
     **float32**; widening it to float64 and printing float64's shortest repr is
@@ -498,6 +517,8 @@ def stamp_journal_embedding(payload: dict, *, creating: bool) -> dict:
     truncatable, writable by an older build), and `json` round-trips
     `NaN`/`Infinity` and unbounded ints by default.
     """
+    if omit_embedding:
+        return omit_journal_embedding(payload)
     if "embedding" not in payload:
         return payload
     raw = payload.get("embedding")
@@ -669,7 +690,8 @@ def _stamp_journal_vector_width(payload: dict) -> None:
     3. **A vector our embedder produced** → narrowed (see
        :func:`shortest_float32_vector`) and declared ``f32``.
 
-    Which is correct for a NON-creating snapshot too (``PointPromoted`` &c.):
+    Which is correct for a NON-creating snapshot too (``OperatorPromoted`` &c.;
+    ``PointPromoted`` omits the vector via ``JOURNAL_EMBEDDING_OMITTED_KEY``):
     the store writes ``vecf32($embedding)`` for every non-verbatim vector
     (`stored_form.node_statement`), so a non-verbatim vector the writer hands
     over is ALREADY on the float32 grid — narrowing it keeps the float32 bits

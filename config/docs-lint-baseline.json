@@ -17,7 +17,7 @@
     "lychee": "lychee 0.24.2",
     "population": "git ls-files '*.md' (minus vendored) \u2014 772 files",
     "counts": {
-      "markdownlint": 3066,
+      "markdownlint": 3064,
       "lychee": 42,
       "relative_links": 0
     },
@@ -3068,7 +3068,6 @@
     "tools/longmem_eval/README.md|MD037|8|Spaces inside emphasis markers [Context: \"_ /\"]",
     "tools/mini_beir/README.md|MD004|1|Unordered list style [Expected: dash; Actual: plus]",
     "tools/mini_beir/README.md|MD040|1|Fenced code blocks should have a language specified [Context: \"```\"]",
-    "tortoise/onboarding/SKILL.md|MD034|3|Bare URL used [Context: \"https://tortoise.premiselabs.c...\"]",
     "tortoise/onboarding/archive/AGENT_ONBOARDING.md|MD026|17|Trailing punctuation in heading [Punctuation: '!']",
     "tortoise/onboarding/archive/AGENT_ONBOARDING.md|MD034|33|Bare URL used [Context: \"https://app.premiselabs.co\"]",
     "tortoise/onboarding/archive/AGENT_ONBOARDING.md|MD034|7|Bare URL used [Context: \"https://app.premiselabs.co\"]",
@@ -3087,7 +3086,6 @@
     "website/apps/dashboard/public/skills/how-to-use-tortoise/SKILL.md|MD040|1|Fenced code blocks should have a language specified [Context: \"```\"]",
     "website/apps/dashboard/public/skills/how-to-use-tortoise/SKILL.md|MD040|1|Fenced code blocks should have a language specified [Context: \"```\"]",
     "website/apps/dashboard/public/skills/tortoise-decide/SKILL.md|MD040|1|Fenced code blocks should have a language specified [Context: \"```\"]",
-    "website/apps/dashboard/public/skills/tortoise-onboarding/SKILL.md|MD034|3|Bare URL used [Context: \"https://tortoise.premiselabs.c...\"]",
     "website/website_architecture.md|MD018|1|No space after hash on atx style heading [Context: \"#1225 (post-signup cross-subdo...\"]",
     "website/website_architecture.md|MD040|1|Fenced code blocks should have a language specified [Context: \"```\"]"
   ],

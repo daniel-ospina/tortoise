@@ -948,8 +948,8 @@ test('#9660: WORKFLOWS_PROMPT is a pointer to the served skills, never a second 
   // to it rather than rewritten — one origin, no second host.
   assert.ok(SKILLS_INSTALL_URL.startsWith(`${SERVED_SKILLS_ORIGIN}/`),
     'SKILLS_INSTALL_URL must live on SERVED_SKILLS_ORIGIN')
-  assert.equal(ONBOARDING_INSTRUCTIONS_URL, servedSkillUrl('tortoise-onboarding'),
-    'ONBOARDING_INSTRUCTIONS_URL must be the servedSkillUrl form of the same document')
+  assert.equal(ONBOARDING_INSTRUCTIONS_URL, 'https://premiselabs.co/setup.md',
+    'ONBOARDING_INSTRUCTIONS_URL must point at the canonical docs setup guide')
   // The live connector leaves still receive the pointer (Claude Desktop/Web via
   // wizardWorkflowsText), so the user-facing prompt cannot lose it silently.
   assert.ok(wizardWorkflowsText('', 'included').includes(WORKFLOWS_PROMPT),

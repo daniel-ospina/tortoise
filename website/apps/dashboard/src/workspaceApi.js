@@ -215,7 +215,9 @@ export function createWorkspaceApi({
       }),
     getWorkCascade: ({
       groupBy = 'goal',
+      view = 'cascade',
       parentId = null,
+      parentLayer = null,
       product = null,
       segment = null,
       owner = null,
@@ -230,7 +232,9 @@ export function createWorkspaceApi({
       requestJson('/sense-making/work', {
         params: {
           group_by: groupBy,
+          view: view && view !== 'cascade' ? view : undefined,
           parent_id: parentId,
+          parent_layer: parentLayer || undefined,
           product,
           segment,
           owner,
@@ -410,8 +414,8 @@ export function createWorkspaceApi({
       requestJson(`/sense-making/goals/${encodeURIComponent(goalId)}/targets`, { method: 'POST', body }),
     patchEntity: (entityId, body) =>
       requestJson(`/sense-making/entities/${encodeURIComponent(entityId)}`, { method: 'PATCH', body }),
-    promoteEntity: (entityId) =>
-      requestJson(`/sense-making/entities/${encodeURIComponent(entityId)}/promote`, { method: 'POST', body: {} }),
+    promoteEntity: (entityId, body = {}) =>
+      requestJson(`/sense-making/entities/${encodeURIComponent(entityId)}/promote`, { method: 'POST', body }),
     retractEntity: (entityId, body = {}) =>
       requestJson(`/sense-making/entities/${encodeURIComponent(entityId)}/retract`, { method: 'POST', body }),
     deleteOperator: (operatorId) =>

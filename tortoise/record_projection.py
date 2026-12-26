@@ -1959,6 +1959,9 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
     ),
     "PointPromoted": Mutation(
         NodeSnapshot(Node("point", "Point", "id"), path="point", key_from="id"),
+        note="#17426 — a marked (embedding_omitted) promotion carries no "
+             "embedding column, preserving the existing row's vector; a "
+             "historical promotion that still carries `embedding` writes it",
     ),
     "OperatorPromoted": Mutation(
         NodeSnapshot(Node("point", "Point", "id"), path="point", key_from="id"),
@@ -4009,6 +4012,10 @@ _RECORD_ONLY_KEYS: frozenset[str] = frozenset({
     # where `cache_projection._props_from_row` would copy it back onto the node
     # as a live-only property a rebuild never restores.
     "embedding_width",
+    # #17426: a marked `PointPromoted` omits the duplicate vector; the missing
+    # `embedding` column leaves an existing row's vector untouched. Never a
+    # record column or a props-tail key.
+    "embedding_omitted",
     # #10010 review P1: the dedup fold's RECORD flag (a description of the
     # record, never node state — `_POINT_HANDLED` drops it on replay too). It
     # states that this creation-shaped record folded evidence into an EXISTING
@@ -10820,6 +10827,11 @@ def _declared_mutations(
                 "project — registering from a record that does not carry "
                 "the node would materialize a row the journal never wrote"
             )
+        _omitted_embedding = (
+            record_type == "PointPromoted"
+            and isinstance(snapshot, Mapping)
+            and snapshot.get("embedding_omitted") is True
+        )
         # Envelope key FIRST (every producer that carries one is unchanged),
         # then the snapshot's — the capture writer puts the id ONLY in the
         # snapshot (#9078, measured; see `_key_value`).
@@ -10852,6 +10864,8 @@ def _declared_mutations(
             else:
                 props = {k: v for k, v in snapshot.items() if k not in _keys}
                 props[effect.key_from] = key
+        if _omitted_embedding:
+            props.pop("embedding", None)
         if record_type in dict(_OPERATOR_RELATION_RECORDS) and isinstance(snapshot, Mapping):
             _project_operator_identity(record_type, snapshot, props)
         # ── #15708: the alias MIRROR on the SNAPSHOT arm too ──

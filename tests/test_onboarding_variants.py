@@ -1,10 +1,11 @@
 """M8 archive integrity tests for the onboarding script (epic #1976, #1998 W2).
 
-Guarantees the ONE-live-script contract (DE2E-5 M8): after W2, the single live
-onboarding artifact is `tortoise/onboarding/SKILL.md` (the tortoise-onboarding
-INSTRUCTIONS document — delivered as instructions the agent reads, never an
-installed skill since #4365; the skill-shaped filename is the served path);
-the old `AGENT_ONBOARDING.md` prompt + its per-harness variant headers
+Guarantees the ONE-live-guide contract (DE2E-5 M8): #17423 consolidated the live
+onboarding guide onto `website/setup.md`, archived the former
+`tortoise/onboarding/SKILL.md` at `tortoise/onboarding/archive/SKILL.md`, and
+retired the served `/skills/tortoise-onboarding/SKILL.md` mirror (kept as a
+`301` to the guide). Onboarding is delivered as instructions the agent reads,
+never an installed skill since #4365; the old `AGENT_ONBOARDING.md` prompt + its per-harness variant headers
 are ARCHIVED under `tortoise/onboarding/archive/` and the deploy-time staging
 pipeline (`stage_variants.py`, `website/onboarding-prompt.md`,
 `website/onboarding/<h>.md`) is retired. A two-live-scripts regression must
@@ -31,8 +32,11 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ONBOARDING_DIR = REPO_ROOT / "tortoise" / "onboarding"
-LIVE_SKILL = ONBOARDING_DIR / "SKILL.md"
 ARCHIVE_DIR = ONBOARDING_DIR / "archive"
+# #17423 archived the onboarding SKILL.md; the live guide is website/setup.md.
+# LIVE_SKILL keeps its historical name (the document the archive preserves).
+LIVE_SKILL = ARCHIVE_DIR / "SKILL.md"
+SETUP_MD = REPO_ROOT / "website" / "setup.md"
 ARCHIVED_PROMPT = ARCHIVE_DIR / "AGENT_ONBOARDING.md"
 ARCHIVE_VARIANTS_DIR = ARCHIVE_DIR / "variants"
 
@@ -59,7 +63,8 @@ MIRROR_SKILL = PUBLIC_SKILLS / "tortoise-onboarding" / "SKILL.md"
 #
 # ⛔ `tortoise-onboarding` is NOT among them (#4365): onboarding is delivered as
 # instructions the agent READS at its served URL, never installed as a skill, so
-# there is no archive for it. Its served document is MIRROR_SKILL.
+# there is no archive for it. The served guide is SETUP_MD (#17423 retired the
+# `/skills/tortoise-onboarding/SKILL.md` mirror).
 SERVED_SKILL_NAMES = ("how-to-use-tortoise", "tortoise-decide")
 
 # The archived prompt's per-harness headers (variants from epic #529).
@@ -80,17 +85,21 @@ def _registered_mcp_tool_names() -> set[str]:
 # ── M8: exactly ONE live onboarding script ────────────────────────────────
 
 def test_live_skill_exists_at_the_defined_path():
-    """DE2E-5: SKILL.md exists at the defined path and reads onboarding
-    state (the state-vocabulary contract: canonical step ids + fork values
-    from tortoise/onboarding/state.py appear in it)."""
-    assert LIVE_SKILL.exists(), f"live skill missing: {LIVE_SKILL}"
+    """#17423: canonical setup guide is website/setup.md; archived SKILL.md preserves history."""
+    assert SETUP_MD.exists(), f"live setup guide missing: {SETUP_MD}"
+    setup_text = SETUP_MD.read_text(encoding="utf-8")
+    assert "## 1. Identify Your Harness" in setup_text
+    assert "## 2. Verify the Connection" in setup_text
+    assert "## 3. Optional Local Add-Ons" in setup_text
+    assert LIVE_SKILL.exists(), f"archived skill missing: {LIVE_SKILL}"
     content = LIVE_SKILL.read_text(encoding="utf-8")
-    assert content.startswith("---\n"), "SKILL.md must carry frontmatter"
+    assert content.startswith("---\n"), "archived SKILL.md must carry valid frontmatter"
+    assert "ARCHIVED" in content, "archived SKILL.md must carry an ARCHIVED banner"
     for step in ("harness-connected", "capture-disclosed", "catalog-presented"):
         assert step in content, f"SKILL.md must reference the canonical step {step}"
     for fork in ("'self'", "'build'"):
         assert fork in content, f"SKILL.md must reference fork {fork}"
-    # #5439: the served document must not INSTRUCT a retired tool. The COUNT is the
+    # #5439: the archived onboarding document must not INSTRUCT a retired tool. The COUNT is the
     # assertion, not a presence check — and that distinction is the whole point:
     # the document legitimately keeps exactly ONE mention, the ChatGPT carve-out's
     # retirement disclosure ("the legacy `tortoise_health` name is retired, so it is
@@ -134,11 +143,11 @@ def test_live_skill_exists_at_the_defined_path():
     # Matched against the whitespace-normalised document so re-wrapping the
     # paragraph cannot red a correct document the way a line-shaped pin would; a
     # legitimate REWORD of the disclosure moves this pin with it, deliberately,
-    # because the sentence is what the served document promises the ChatGPT
+    # because the sentence is what the archived document promises the ChatGPT
     # reader.
     _flat = " ".join(content.split())
     assert "tortoise_health" not in content, (
-        "the served onboarding document must not name the retired "
+        "the archived onboarding document must not name the retired "
         "`tortoise_health` tool; use `tortoise_graph_overview(section=\"health\")` "
         "or `tortoise_check_connection` instead")
     # ⛔ THE VERIFY PIN IS WRAP-INSENSITIVE TOO, for the same reason the two
@@ -162,13 +171,12 @@ def test_live_skill_exists_at_the_defined_path():
 
 
 def test_m8_one_live_script_top_level_md():
-    """Exactly ONE live script: the only top-level *.md in
-    tortoise/onboarding/ is SKILL.md (a two-live-scripts regression — any
-    new AGENT_ONBOARDING.md, *-header.md, or other onboarding .md at the
-    live path — must fail)."""
-    assert _live_md_files() == [LIVE_SKILL], (
-        f"top-level onboarding markdown must be exactly {{SKILL.md}}, got: "
+    """#17423: exactly ONE live setup guide (website/setup.md); tortoise/onboarding/
+    holds no live top-level *.md (SKILL.md moved to archive/)."""
+    assert _live_md_files() == [], (
+        f"top-level onboarding markdown must be empty once retired to website/setup.md, got: "
         f"{_live_md_files()}")
+    assert SETUP_MD.is_file() and SETUP_MD.read_text(encoding="utf-8").strip()
 
 
 def test_m8_old_prompt_archived_not_deleted():
@@ -216,23 +224,19 @@ def assert_copies_parity(canonical: Path, mirror: Path) -> None:
 
 
 def test_m8_deploy_mirror_matches_canonical():
-    """The dashboard deploy mirror is byte-identical to the canonical SKILL.md
-    (drift-proofing — the old stage_variants concat guarantee carried forward).
-
-    #3673: a copy that cannot be read is a FAILURE, not a skip (see
-    assert_copies_parity), so this gate can never report a comparison it did not
-    perform. It compares the TWO copies of the onboarding document that exist —
-    the canonical live skill and the dashboard deploy mirror; #9660 briefly made
-    it three (a docs-origin copy, to build an archive that made onboarding an
-    installed skill) and removed it with that archive, because #4365 says
-    onboarding is READ, not installed. The `.skill` archives of the two served
-    skills are a different hop and are covered by
-    test_9660_skill_archive_holds_exactly_its_own_skill (archive payload vs the
-    served `SKILL.md`, byte for byte) plus
-    test_9660_skill_archive_is_built_from_the_SERVED_source (no third copy).
-    Watched failing in BOTH directions — a canonical-only edit and a mirror-only
-    edit each exit non-zero — then restored to green."""
-    assert_copies_parity(LIVE_SKILL, MIRROR_SKILL)
+    """#17423 (owner decision 1a2af8e19b0-c145e5944097): legacy mirror removed
+    so Cloudflare Pages honors the 301 redirect to https://premiselabs.co/setup.md."""
+    assert SETUP_MD.is_file() and SETUP_MD.read_bytes(), f"canonical setup guide missing: {SETUP_MD}"
+    assert not MIRROR_SKILL.exists(), (
+        f"retired mirror {MIRROR_SKILL} must not exist so Pages honors the 301 redirect")
+    redirects = (
+        REPO_ROOT / "website" / "apps" / "dashboard" / "public" / "_redirects"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"^/skills/tortoise-onboarding/SKILL\.md\s+https://premiselabs\.co/setup\.md\s+301$",
+        redirects,
+        re.M,
+    ), "dashboard _redirects must 301-redirect legacy onboarding URL to https://premiselabs.co/setup.md"
 
 
 @pytest.mark.parametrize("name", SERVED_SKILL_NAMES)
@@ -367,9 +371,11 @@ def _build_skill_names() -> tuple[str, ...]:
 def test_9660_onboarding_is_never_installed_as_a_skill():
     """#4365: `tortoise-onboarding` is READ, never INSTALLED — pin every list.
 
-    The served document states this twice in its own first screen: the ⛔ banner
+    The onboarding artifacts state this two ways: the archived SKILL.md's ⛔ banner
     ("delivered as INSTRUCTIONS, never installed as a skill … never copied into a
-    harness's skills namespace") and the ChatGPT note, which originally told a
+    harness's skills namespace") and the live `website/setup.md` guide ("not an
+    installed skill"), which also records that connecting over hosted MCP
+    installs zero local skills; the ChatGPT note originally told a
     ChatGPT user to install this very document. #4365 records the rule as an owner
     decision, with an exception allowed only if it is named and justified there.
 
@@ -414,14 +420,14 @@ def test_9660_onboarding_is_never_installed_as_a_skill():
     assert not (REPO_ROOT / "website" / "skills" / "tortoise-onboarding").exists(), (
         "the docs-origin copy of the onboarding document has no consumer once "
         "onboarding is not archived; it would be an unpinned duplicate")
-    # The served document must not contradict itself either: the banner that
-    # forbids the install is still there, so the two halves of the journey agree.
-    served = LIVE_SKILL.read_text(encoding="utf-8")
-    assert "never installed as a skill" in served, (
-        "the served onboarding document must keep the #4365 banner — it is the "
-        "artifact a ChatGPT user reads, and it must not be reworded into "
-        "agreeing with an install it forbids")
-    assert "never copied into a harness's skills namespace" in served
+    # The served document must not contradict itself either: the guide says it is
+    # not an installed skill, so the two halves of the journey agree.
+    served = SETUP_MD.read_text(encoding="utf-8")
+    assert "not an installed skill" in served, (
+        "the served setup guide must say onboarding is not an installed skill — it is the "
+        "artifact a ChatGPT user reads, and it must not be reworded into agreeing with an "
+        "install it forbids")
+    assert "installs **zero** local CLIs, skills, or capture hooks" in served
     # The docs card is the reference copy of the same journey: a link to a
     # removed archive is a 404 that nothing else observes.
     docs = (REPO_ROOT / "website" / "docs.html").read_text(encoding="utf-8")
@@ -577,16 +583,16 @@ def test_parity_gate_compares_bytes_not_newline_normalised_text(tmp_path):
 
 
 def test_4365_served_document_sends_chatgpt_to_a_path_that_exists():
-    """#4365/#2698: the served document's §2 note must not send a ChatGPT user to
+    """#4365/#2698: the ARCHIVED SKILL.md §2 note must not send a ChatGPT user to
     the dashboard's "ChatGPT tab" — #2698 deleted that tab, and #2912's
     four-family HARNESS_FAMILIES has no chatgpt entry. Reverting the note to the
     retired tab tripped no test at all (mutation-verified, #4365 review round 4).
 
-    Canonical only: the mirror is pinned byte-identical by
-    `test_m8_deploy_mirror_matches_canonical`, so this covers both copies."""
+    #17423 retired the served SKILL.md; the live guide's equivalent assertions
+    are in tests/test_harness_mcp_config.py against website/setup.md."""
     skill = LIVE_SKILL.read_text(encoding="utf-8")
     assert "chatgpt.com/plugins" in skill, (
-        "the served document must name the ChatGPT connector surface")
+        "the archived SKILL.md must name the ChatGPT connector surface")
     # #9660: the note carried OpenAI's OLD path (Settings → Security and login →
     # Developer mode, then a Developer-mode app). Read off a signed-in Plus
     # account on 2026-10-23 that page has no Developer-mode switch at all and the
@@ -595,16 +601,16 @@ def test_4365_served_document_sends_chatgpt_to_a_path_that_exists():
     # path sends it hunting a toggle that does not exist.
     for stale in ("Security and login", "Scan Tools", "Developer-mode app"):
         assert stale not in skill, (
-            f"the served document must not carry the retired ChatGPT path {stale!r} "
+            f"the archived SKILL.md must not carry the retired ChatGPT path {stale!r} "
             "(#9660)")
     assert "Add custom MCP server" in skill, (
-        "the served document must name the real connector entry point (#9660)")
+        "the archived SKILL.md must name the real connector entry point (#9660)")
     # #9660: the grant is three clicks, and the middle one opens a dialog the user
     # has to answer. The note said "connect the plugin", which left the consent
     # dialog between Connect and Authorize unmentioned — the live run stopped
     # there until it was answered (2026-10-23).
     assert "Connect Tortoise" in skill, (
-        "the served document must name the consent dialog's button, not just "
+        "the archived SKILL.md must name the consent dialog's button, not just "
         "'connect the plugin' — the grant does not complete without it")
     # …and the ORGANIZATION act survives on BOTH consent shapes. The consent page
     # NAMES the organization only when the account has one selectable org; with
@@ -614,7 +620,7 @@ def test_4365_served_document_sends_chatgpt_to_a_path_that_exists():
     # at text a multi-org account never sees — the same class of defect as the
     # unnamed consent dialog — so the pick is pinned here (#9660 review).
     assert "pick the Organization you are onboarding" in skill, (
-        "the served document must keep the multi-org act: the consent page shows "
+        "the archived SKILL.md must keep the multi-org act: the consent page shows "
         "a CHOOSER (and no named organization) when the account has more than "
         "one selectable org, and Authorize stays disabled until one is picked")
     # …and the pick must be placed BEFORE Authorize: on the chooser branch the
@@ -628,20 +634,20 @@ def test_4365_served_document_sends_chatgpt_to_a_path_that_exists():
     note_at = skill.index("ChatGPT is a 9th harness")
     note = skill[note_at:skill.index("installing the two reusable skills", note_at)]
     assert note.index("pick the Organization") < note.index("**Authorize**"), (
-        "the served document's ChatGPT recipe must pick the Organization before "
+        "the archived SKILL.md's ChatGPT recipe must pick the Organization before "
         "Authorize — an agent reads this list aloud to a user who cannot see "
         "which control is disabled")
     assert "ChatGPT tab" not in skill, (
-        "the served document must not name the retired dashboard ChatGPT tab")
+        "the archived SKILL.md must not name the retired dashboard ChatGPT tab")
     # #9660 OWNER RULING (2026-10-23): the chooser DOES carry a ChatGPT
     # surface now (the exclusion above was reversed), so the document must say
     # so — while keeping the docs page as the reference copy. This replaces the
     # old "there is no ChatGPT chooser surface" pin, which is now false.
     assert "no ChatGPT surface in the dashboard chooser" not in skill, (
-        "the served document still claims ChatGPT is absent from the dashboard "
+        "the archived SKILL.md still claims ChatGPT is absent from the dashboard "
         "chooser — the #9660 owner ruling added it")
     assert "dashboard's connect step (the ChatGPT" in skill, (
-        "the served document must tell a ChatGPT user it has a dashboard surface")
+        "the archived SKILL.md must tell a ChatGPT user it has a dashboard surface")
     # #11767: re-aimed off the retiring host, ONCE, so the copy does not have to
     # be pasted again. ⚠️ MEASURED TWICE, because #12031's deploy landed between:
     # before it (2026-11-12 05:49Z) the replaced value
@@ -660,7 +666,7 @@ def test_4365_served_document_sends_chatgpt_to_a_path_that_exists():
     # is what makes only the canonical origin match.
     assert ("https://premiselabs.co/docs#chatgpt" in skill
             or "https://premiselabs.co/tortoise/docs#chatgpt" in skill), (
-        "the served document must still point at the reference copy of those "
+        "the archived SKILL.md must still point at the reference copy of those "
         "steps, on the canonical origin — BOTH spellings terminate on the same "
         "page, so pinning one would red the 0-hop re-point #12049 owns while "
         "the sibling guard in test_runtime_urls_are_canonical.py accepts either")
@@ -729,7 +735,7 @@ def _env_names_the_client_reads() -> set[str] | None:
 
 
 def test_5153_served_document_pins_the_canonical_mcp_key_variable():
-    """#5153: the served document's Pi step must name the CANONICAL key variable
+    """#5153: the archived SKILL.md's Pi step must name the CANONICAL key variable
     and say that a differently-named MCP credential — a #3615 policy difference,
     not a defect — must therefore be aliased. Without that, a profile following
     the doc exports only its own name, the committed `.mcp.json` expands
@@ -812,7 +818,7 @@ def test_5153_served_document_pins_the_canonical_mcp_key_variable():
             r'"Authorization":\s*"Bearer \$\{(?:env:)?([A-Z0-9_]+)\}',
             skill))
     assert referenced, (
-        "the served document must carry an env-indirect Bearer snippet")
+        "the archived SKILL.md must carry an env-indirect Bearer snippet")
     assert '"Authorization": "Bearer ${env:TORTOISE_API_KEY}"' in skill, (
         "the Cursor `.cursor/mcp.json` snippet must interpolate `${env:NAME}` — "
         "Cursor does not expand the plain `${NAME}` form in `headers`, so a "
@@ -872,7 +878,7 @@ def test_5153_served_document_pins_the_canonical_mcp_key_variable():
 
 
 def test_16048_served_document_supports_password_manager_without_mandatory_shell_profile():
-    """#16048: the served onboarding doc must offer a first-class password-manager /
+    """#16048: the archived onboarding doc must offer a first-class password-manager /
     secret-store environment-injection path across every keyed harness and must not
     treat a ~/.zshrc / ~/.bashrc append as mandatory in separate-key mode."""
     skill = LIVE_SKILL.read_text(encoding="utf-8")
@@ -910,7 +916,7 @@ def test_16048_served_document_supports_password_manager_without_mandatory_shell
     assert "1. Export the key to your shell profile." not in flat, (
         "Pi step 1 must not present a shell-profile export as mandatory (#16048)")
     assert "Key separate from prompt" in flat and "password manager" in flat.lower(), (
-        "served doc must explicitly handle separate-key / password-manager mode (#16048)")
+        "the archived SKILL.md must explicitly handle separate-key / password-manager mode (#16048)")
 
 
 
@@ -1010,9 +1016,9 @@ def test_m8_installer_still_delivers_the_onboarding_instructions():
     fn_start = installer.index("emit_codex_agents_block() {")
     fn_end = installer.index("\n}\n", fn_start)
     emitted = installer[fn_start:fn_end]
-    assert "tortoise-onboarding/SKILL.md" in emitted, (
-        "the installer's emitted AGENTS.md block must point at the served "
-        "instructions")
+    assert "https://premiselabs.co/setup.md" in emitted, (
+        "the installer's emitted AGENTS.md block must point at the canonical "
+        "setup guide")
     assert "Onboarding is delivered as INSTRUCTIONS" in emitted, (
         "the emitted block must state that onboarding is instructions")
     # …and the installer names them in its SUCCESS output for every harness,
@@ -1023,8 +1029,8 @@ def test_m8_installer_still_delivers_the_onboarding_instructions():
     # (mutation-verified, #4365 review round 4).
     assert re.search(
         r'echo "Onboarding is NOT a skill[^\n]*\n\s*echo "   '
-        r'\$SKILLS_BASE/tortoise-onboarding/SKILL\.md"', installer), (
-        "the installer's success output must name the onboarding instructions")
+        r'https://premiselabs\.co/setup\.md"', installer), (
+        "the installer's success output must name the onboarding setup guide")
     # name-grep contract: the installer validates each downloaded SKILL.md's
     # frontmatter name (not a literal skill name baked into the script).
     assert 'grep -q "^name: $s$"' in installer, (
@@ -1087,8 +1093,8 @@ def test_4365_served_connect_copy_names_two_skills_plus_the_instructions():
         f"ONBOARDING_INSTRUCTIONS_URL must be defined exactly once, found {m}")
     url = m[0]
     assert url == (
-        "https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md"
-    ), "the instruction URL must be the served instruction document"
+        "https://premiselabs.co/setup.md"
+    ), "the instruction URL must be the canonical docs setup guide"
 
     # Job 1 — the CROSS-FILE contract Python can check and node cannot: the set
     # the dashboard CLAIMS is the set the SHELL installer ships.
@@ -1105,13 +1111,10 @@ def test_4365_served_connect_copy_names_two_skills_plus_the_instructions():
         "the committed rendered snapshot is stale — regenerate it with "
         "`cd website/apps/dashboard && node scripts/gen-wizard-prompts-snapshot.mjs`")
     sentence = snap["onboardingInstructions"]
-    assert "do not install them as a skill" in sentence.lower() and "instructions" in sentence.lower(), (
-        "the shared onboarding sentence must state that setup instructions are "
-        "read once and not installed as a skill")
+    assert "do not install them as a skill" not in sentence.lower(), (
+        "setup.md is a docs page, so the legacy skill-refusal clause is removed")
     assert url in sentence, (
-        "the shared onboarding sentence must name the served instructions "
-        "document — that is what makes onboarding reachable with no skill "
-        "installed")
+        "the shared onboarding sentence must name the canonical setup guide")
 
     surfaces = dict(snap["prompts"])
     surfaces["workflows"] = snap["workflows"]
@@ -1174,10 +1177,16 @@ def test_4365_served_connect_copy_names_two_skills_plus_the_instructions():
     # (#15545), and the JS twin of this test derives the same set.
     for label in ("pi/1", "cursor/1", "claude/1", "codex/1", "hermes/1"):
         assert sentence in snap["prompts"][label], (
-            f"prompt {label} must carry the onboarding instructions")
-    assert sentence in snap["workflows"], (
-        "the teach-human workflows prompt is the connector leaves' ONLY "
-        "delivery surface and must carry the onboarding instructions")
+            f"prompt {label} must carry the setup guide pointer")
+    for label in ("chatgpt/1", "grokbot/1"):
+        assert sentence not in snap["prompts"][label], (
+            f"cloud-connector prompt {label} must omit the CLI setup guide pointer")
+        assert url not in snap["prompts"][label], (
+            f"cloud-connector prompt {label} must omit the setup.md URL")
+    assert sentence not in snap["workflows"], (
+        "cloud-connector workflows prompt must omit the CLI setup guide pointer")
+    assert url not in snap["workflows"], (
+        "cloud-connector workflows prompt must omit the setup.md URL")
     # The step-2 skills primer inside the LEGACY_WIZARD_ARCHIVED block
     # (main.jsx:7845-8122, flag=false) is deliberately NOT pinned: it is dead
     # code kept byte-identical for the A0 rollback path, and editing it breaks
@@ -1456,7 +1465,7 @@ def test_m8_no_live_reference_to_old_paths_outside_archive():
 # ── decide-protocol contract (DE2E-5, I-4) ────────────────────────────────
 
 def test_skill_decide_protocol_tools_are_registered_mcp_tools():
-    """Every tortoise_* token in the SKILL.md's decide-protocol section is a
+    """Every tortoise_* token in the archived SKILL.md's decide-protocol section is a
     registered MCP tool — the generic protocol must run on ALL 6 harnesses
     with no local skill file (a typo'd tool name would strand the protocol)."""
     skill = LIVE_SKILL.read_text(encoding="utf-8")
@@ -1524,7 +1533,7 @@ def test_skill_decide_protocol_tools_are_registered_mcp_tools():
 
 def test_skill_capture_announcement_copy_contract_present():
     """W2 owns the capture-announcement COPY CONTRACT — the literal one-line
-    copy must be in the SKILL.md (W6 consumes it; a wording drift must fail)."""
+    copy must be in the archived SKILL.md (W6 consumes it; a wording drift must fail)."""
     skill = LIVE_SKILL.read_text(encoding="utf-8")
     assert "I'll remember this session so you can recall it later" in skill
     assert "View/delete in Settings" in skill
@@ -4739,7 +4748,14 @@ def test_3232_agents_standing_block_orders_the_restart_before_the_verify():
     # trains the next author to delete the pin instead of keeping the order.
     write_at = flat.index("Write the MCP config")
     restart_at = flat.index("restart the client so the new session reads it")
-    verify_at = flat.index("run the verify with tortoise_health")
+    # The block is a double-quoted printf argument, so the SOURCE carries the
+    # quotes escaped; the emitted AGENTS.md has them unescaped (pinned against a
+    # real install in tests/test_installer_agents_block_3429.py).
+    verify_at = flat.index(
+        'run the verify with tortoise_graph_overview(section=\\"health\\")')
+    assert "tortoise_health" not in flat, (
+        "the AGENTS.md block must not name the retired tortoise_health tool — "
+        "it is absent from tools/list, so the verify could never succeed")
     assert write_at < restart_at < verify_at, (
         "the AGENTS.md block must write the config, RESTART the client, and "
         "only then verify — the standing block is re-read every session, so a "

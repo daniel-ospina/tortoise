@@ -1,830 +1,150 @@
-"""#8500 — the live S4 stage (`run_s4`) cannot be deleted or switched off by accident.
+"""#11002 — `run_s4` is REMOVED, and S2.2b-ADD is its relocated successor.
 
-THE DEFECT THIS PINS
---------------------
-`docs/architecture/EXTRACTOR-V4-ARCHITECTURE.md` states *"There is no S4"* and lists
-eight steps (S0/S1/S2.1/S2.2/S2.3/S3/S5/S6). `tortoise/extractor_v2.py` runs a stage
-under the S4 slot whenever a story exists, and that stage's output is unioned into
-the embed list that gets committed.
+The historical #8500 guard pinned that the live S4 stage could not be deleted
+by accident while its gap-filling had no ADD-capable replacement.  `#11002`
+relocated that gap-filling into `S2.2b-ADD` (`run_partial_gap_fill`, armed by
+default, with verifiable sourcing) and THEN removed `run_s4`.
 
-The claims below are the ones a lane would act on DESTRUCTIVELY: reading *"there is
-no S4"* and deleting `run_s4`, or reaching for `TORTOISE_S4_DELTA=0` to turn S4 off
-and silently shipping the legacy contract to production instead. They are pinned
-against the SHIPPED CODE, not against the passage that says them.
+WHAT THIS PINS NOW
+------------------
+  * `run_s4` no longer exists in `extractor_v2` (not a function, not in
+    `__all__`) and has ZERO call sites in `extract_session_v2`;
+  * `render_s4_prompt` / `S4_TMPL*` survive ONLY for the historical
+    measurement instrument (`tools/s4_reeemit_tax.py`) — no pipeline path
+    calls them;
+  * the replacement IS the ADD stage: `run_partial_gap_fill(` is called in
+    `extract_session_v2` before `search_graph` (S3), and the stage is armed
+    by default (`TORTOISE_PARTIAL_GAP_FILL` unset → ON) and disarmable;
+  * the replacement refuses an added point/event whose `quote` is not
+    verifiable in the raw source (verifiable sourcing) — behaviourally, with
+    a scripted model;
+  * the fold's other half still cannot ADD: `check_batch` stays a detector
+    (`BATCH_SIGNAL_ALLOW`), `apply_vet` stays removal-only, and classify only
+    labels.
 
-WHAT THIS PINS (`#14924`, updated `#14936`)
--------------------------------------------
-The shipped-code facts, resolved with `ast` so whitespace reformatting cannot red
-them, plus live behavioural checks:
-
-  * `run_s4` is called under `if story:` (synthetic fixtures) or `if story and
-    extract_mode == 'session':` (live entry point) and under NO OTHER guard at
-    all — an ALLOW-LIST over the enclosing `If` tests, not a deny-list of flag
-    spellings (a nested `if s4_delta:` makes `TORTOISE_S4_DELTA=0` a real off
-    switch while a spelling check reports clean);
-  * `_s4_delta_enabled()` defaults True, selects the `delta` OUTPUT-contract
-    kwarg, and never acts as a call gate (also verified live in
-    `test_session_s4_runs_even_when_delta_flag_is_zero`);
-  * `merge_embed_lists`'s union is ASSIGNED and is STILL the merged value when it
-    reaches `result["embed_list"]` — no bare rebinding of the merge target, and no
-    clearing of the S4 result, in between (assignment to a name with a matching
-    spelling alone left a replace-not-merge green; #8601 review);
-  * the surviving empty-conversation early return (`not edus`) runs before S4
-    and reports `degraded: True` (`v1`/`summary=` dispatch paths were deleted with
-    `commit_session` in #4282);
-  * and the NEGATIVE half: a SOURCE-ORDER scan of `extract_session_v2` — no early
-    `return`/`raise` appears before the S4 call site other than the enumerated
-    empty-conversation return and entry `ValueError` validation (`extract_mode` /
-    `piece_chars`), so a new unenumerated exit on the entry-to-call path reds
-    the guard instead of landing invisibly.
-
-Three tests are BEHAVIOURAL: they import the shipped modules in-process
-(`tortoise.vet_gate`, `tortoise.extractor_v2`) and CALL them, because the claims are
-about what those functions DO — VET's coverage signal reports and cannot gap-fill,
-`apply_vet` cannot emit an item, and classify labels without adding candidates.
-Neither import touches the network, the DB or the graph.
-
-WHAT IT NO LONGER PINS. It used to grade the design document's prose and
-`extractor_v2.py`'s module docstring: that the document still said "there is no S4",
-that its drift marker still named `#8500`, that the marker never told a reader to
-delete `run_s4`, that the purpose table's VET row still carried the fold statement,
-that the successor had "landed", and that the `G5 record` block was still in the
-module docstring — each with its own mutation control. Those are document-shape
-pins: they red on a re-wording, and the file's own history shows why a prose pin is
-the wrong instrument here — a marker that is PRESENT but wrong reads exactly like a
-true one, and the marker's line citations had already moved by the time it landed.
-A document that drifts is fixed in the document; the shipped code is what these
-arms hold.
+The behavioural tests import `tortoise.vet_gate` / `tortoise.extractor_v2`
+in-process; none touches the network, the DB or the graph.
 """
-
 from __future__ import annotations
 
 import ast
+import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 EXTRACTOR = ROOT / "tortoise" / "extractor_v2.py"
-SDK = ROOT / "tortoise" / "sdk.py"
 
 
-def _call_name(node: ast.expr) -> str:
-    """The bare name of a call target (`run_s4`, `mod.fn` -> `fn`)."""
-    if isinstance(node, ast.Name):
-        return node.id
-    if isinstance(node, ast.Attribute):
-        return node.attr
-    return ""
-
-
-def _dict_constant(expr: ast.expr, key: str) -> ast.expr | None:
-    """The value bound to `key` in the first dict in `expr`'s subtree that has
-    it. Structural, so `"degraded" in body` cannot pass for `degraded: False`."""
-    for node in ast.walk(expr):
-        if not isinstance(node, ast.Dict):
-            continue
-        for k, v in zip(node.keys, node.values, strict=True):
-            if isinstance(k, ast.Constant) and k.value == key:
-                return v
-    return None
-
-
-def _env_flag_default_true(call: ast.expr) -> bool:
-    """`env_flag("TORTOISE_S4_DELTA", True)` — as a structure, not a spelling.
-
-    `ast.unparse` renders the string with single quotes, so a source-literal
-    comparison would red on the renderer rather than on the code.
-    """
-    return (
-        isinstance(call, ast.Call)
-        and _call_name(call.func) == "env_flag"
-        and len(call.args) == 2
-        and isinstance(call.args[0], ast.Constant)
-        and call.args[0].value == "TORTOISE_S4_DELTA"
-        and isinstance(call.args[1], ast.Constant)
-        and call.args[1].value is True
-    )
-
-
-def _mentions_name(call: ast.Call, name: str) -> bool:
-    """`name` appears as a bare Name anywhere in `call`'s arguments."""
-    for arg in [*call.args, *(kw.value for kw in call.keywords)]:
-        if any(
-            isinstance(sub, ast.Name) and sub.id == name
-            for sub in ast.walk(arg)
-        ):
-            return True
-    return False
-
-
-def _union_consumption_violations(source: str) -> list[str]:
-    """Every reason the E4 union is NOT the value that reaches the output.
-
-    The #8601 review proved that pinning NAME IDENTITY (`merge_target` is not
-    None and `result["embed_list"]` reads a name with the same spelling) stays
-    green when the merged value is REBOUND on the way out:
-
-      * `complete_list = s4` — replace-not-merge; S2 items S4 omitted are
-        dropped, exactly the state the assertion's own message names;
-      * `complete_list = embed_list` — union computed, then discarded;
-      * `s4 = {}` after the call — the S4 half of the union emptied.
-
-    The property pinned here is the EDGE, not the spelling: between the merge
-    and the output, every rebinding of the merge target must be a CALL that
-    still reads the merge value (the VET / entity-resolution / chain passes do
-    exactly that), and the S4 result must not be rebound before the merge.
-    """
-    scan = _scan(source)
-    if scan.merge_call is None:
-        return ["`merge_embed_lists` is no longer called"]
-    if not scan.merge_target or scan.result_embed_list_lineno is None:
-        return [
-            "the union or the `result[\"embed_list\"]` output assignment is gone"
-        ]
-    merge_line = scan.merge_call.lineno
-    output_line = scan.result_embed_list_lineno
-    s4_line = scan.s4_call.lineno if scan.s4_call is not None else -1
-    violations: list[str] = []
-    for name, lineno, value in scan.assignment_sites:
-        if name == scan.s4_result and s4_line < lineno < merge_line:
-            violations.append(
-                f"`{name}` is REBOUND at line {lineno} after `run_s4` and before "
-                "the merge, so the union consumes a value that is not S4's output"
-            )
-        if name != scan.merge_target or not (merge_line < lineno < output_line):
-            continue
-        if not isinstance(value, ast.Call) or not _mentions_name(
-            value, scan.merge_target
-        ):
-            violations.append(
-                f"`{scan.merge_target}` is rebound at line {lineno} to "
-                f"`{ast.unparse(value)}` before the output — the merged list does "
-                "not reach `result[\"embed_list\"]`"
-            )
-    return violations
-
-
-def _function(tree: ast.Module, name: str) -> ast.FunctionDef:
-    for node in tree.body:
-        if isinstance(node, ast.FunctionDef) and node.name == name:
-            return node
-    raise AssertionError(f"{name}() is gone from {EXTRACTOR.name} — re-verify the claim")
-
-
-class _StageScan(ast.NodeVisitor):
-    """Collect the S4 call, the guards enclosing it, and the E4 union.
-
-    Guards are tracked as a stack of `If` test expressions so the assertion is
-    structural: a future `if <flag> and story:` reds because a flag test appears
-    in the stack, not because a line of text moved. The `orelse` branch is
-    visited with the test NEGATED, because a call there is gated by `not story`
-    (the #8601 review proved that visiting it with the positive test made
-    `if story: … else: s4 = run_s4(…)` report clean).
-    """
-
-    def __init__(self) -> None:
-        self.guard_stack: list[ast.expr] = []
-        self.s4_call: ast.Call | None = None
-        self.s4_result: str | None = None
-        self.s4_guards: list[ast.expr] = []
-        self.merge_call: ast.Call | None = None
-        self.merge_target: str | None = None
-        #: EVERY `merge_embed_lists` site, in source order. There is more than
-        #: one since #11534 (the partial-gap fill unions its additions into the
-        #: S2 base before S3, which is a different union from the E4 one this
-        #: file pins), so the E4 site is selected by WHICH VALUE it consumes —
-        #: the one that mentions S4's result — not by being the only one.
-        self.merges: list[tuple[ast.Call, str | None]] = []
-        self.result_embed_list: ast.expr | None = None
-        self.result_embed_list_lineno: int | None = None
-        self.assignments: dict[str, ast.expr] = {}
-        #: Every `name = value` site, so a REBINDING between two anchors is
-        #: visible. The #8601 review proved name identity is not consumption:
-        #: `complete_list = s4` after the merge kept both spellings equal while
-        #: the union went dead, so the check must see the rebinding itself.
-        self.assignment_sites: list[tuple[str, int, ast.expr]] = []
-
-    def visit_If(self, node: ast.If) -> None:
-        self.guard_stack.append(node.test)
-        for child in node.body:
-            self.visit(child)
-        self.guard_stack.pop()
-        # The `orelse` branch is gated by the NEGATION of the test: a call in
-        # `else:` sits under `if (not story):`, not under `if story:`. Pushing
-        # the positive test again would report it as the documented gate.
-        self.guard_stack.append(ast.UnaryOp(op=ast.Not(), operand=node.test))
-        for child in node.orelse:
-            self.visit(child)
-        self.guard_stack.pop()
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        targets = [t.id for t in node.targets if isinstance(t, ast.Name)]
-        for target in targets:
-            self.assignments[target] = node.value
-            self.assignment_sites.append((target, node.lineno, node.value))
-        for target in node.targets:
-            if (
-                isinstance(target, ast.Subscript)
-                and isinstance(target.value, ast.Name)
-                and target.value.id == "result"
-                and isinstance(target.slice, ast.Constant)
-                and target.slice.value == "embed_list"
-            ):
-                self.result_embed_list = node.value
-                self.result_embed_list_lineno = node.lineno
-        if isinstance(node.value, ast.Call):
-            called = _call_name(node.value.func)
-            if called == "run_s4" and self.s4_call is None:
-                self.s4_call = node.value
-                self.s4_guards = list(self.guard_stack)
-                self.s4_result = targets[0] if targets else None
-            elif called == "merge_embed_lists":
-                self.merges.append((node.value, targets[0] if targets else None))
-        self.generic_visit(node)
-
-
-def _scan(source: str | None = None) -> _StageScan:
-    text = EXTRACTOR.read_text(encoding="utf-8") if source is None else source
-    scan = _StageScan()
-    scan.visit(_function(ast.parse(text), "extract_session_v2"))
-    # The E4 union is the merge that CONSUMES S4's output (#11534 added a
-    # second, earlier merge that does not). Selected by value, not by order: a
-    # merge whose arguments mention the S4 result. Falling back to the first
-    # site keeps the diagnostics working on a tree whose S4 call moved.
-    chosen = next((site for site in scan.merges
-                   if scan.s4_result and _mentions_name(site[0], scan.s4_result)),
-                  scan.merges[0] if scan.merges else (None, None))
-    scan.merge_call, scan.merge_target = chosen
-    return scan
-
-
-def _is_allowed_s4_guard(test: ast.expr) -> bool:
-    """True for the documented S4 call guard (`story` or session-mode variant)."""
-    if isinstance(test, ast.Name) and test.id == "story":
-        return True
-    return ast.unparse(test) == "story and extract_mode == 'session'"
-
-
-def _s4_call_gate_violations(source: str) -> list[str]:
-    """Every reason `run_s4`'s call site is not gated ONLY by the documented
-    `if story:` / `if story and extract_mode == 'session':` guard.
-
-    POLARITY, not another deny-list (the #8601 review proved the four-spelling
-    deny-list let a NESTED gate through): a bare `story` name survived in the
-    guard stack and `s4_delta` was not one of the spellings, so
-    ``if s4_delta: s4 = run_s4(...)`` kept the guard green while making
-    ``TORTOISE_S4_DELTA=0`` a real S4 off switch — the destructive misreading
-    this file exists to prevent. The property is an ALLOW-LIST: EVERY `If`
-    test enclosing the call must satisfy :func:`_is_allowed_s4_guard`.
-    """
-    scan = _scan(source)
-    if scan.s4_call is None:
-        return ["`run_s4` is no longer called from `extract_session_v2`"]
-    violations: list[str] = []
-    if not any(_is_allowed_s4_guard(test) for test in scan.s4_guards):
-        violations.append(
-            "the S4 call is no longer guarded by `if story:` / "
-            "`if story and extract_mode == 'session':` — "
-            f"enclosing guards: {[ast.unparse(t) for t in scan.s4_guards]}"
-        )
-    for test in scan.s4_guards:
-        if not _is_allowed_s4_guard(test):
-            violations.append(
-                "the S4 call is gated by "
-                f"`{ast.unparse(test)}`, not the documented S4 guard — a "
-                "non-documented gate is an S4 OFF SWITCH"
-            )
-    return violations
-
-
-def _own_exits(body: list[ast.stmt]) -> list[ast.stmt]:
-    """Every `return`/`raise` in THIS statement list, ignoring nested defs.
-
-    A `return` inside a nested function is not an exit from the entry point.
-    """
-    exits: list[ast.stmt] = []
-    for node in body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            continue
-        if isinstance(node, (ast.Return, ast.Raise)):
-            exits.append(node)
-        for field in ("body", "orelse", "finalbody"):
-            block = getattr(node, field, None)
-            if isinstance(block, list):
-                exits.extend(_own_exits(block))
-        for case in getattr(node, "cases", []) or []:
-            exits.extend(_own_exits(case.body))
-        for handler in getattr(node, "handlers", []) or []:
-            exits.extend(_own_exits(handler.body))
-    return exits
-
-
-def _own_ifs(body: list[ast.stmt]) -> list[ast.If]:
-    """Every `If` in THIS statement list, ignoring nested defs."""
-    found: list[ast.If] = []
-    for node in body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            continue
-        if isinstance(node, ast.If):
-            found.append(node)
-        for field in ("body", "orelse", "finalbody"):
-            block = getattr(node, field, None)
-            if isinstance(block, list):
-                found.extend(_own_ifs(block))
-        for case in getattr(node, "cases", []) or []:
-            found.extend(_own_ifs(case.body))
-        for handler in getattr(node, "handlers", []) or []:
-            found.extend(_own_ifs(handler.body))
-    return found
-
-
-def _empty_conversation_returns(fn: ast.FunctionDef) -> list[ast.stmt]:
-    """The `if not edus: return {...}` early exit — the marker's bypass (iii)."""
-    returns: list[ast.stmt] = []
-    for node in _own_ifs(fn.body):
-        if ast.unparse(node.test) == "not edus":
-            returns.extend(n for n in node.body if isinstance(n, ast.Return))
-    return returns
-
-
-def _entry_validation_raises(fn: ast.FunctionDef) -> list[ast.stmt]:
-    """Entry-point ``ValueError`` checks before any stage runs (invalid
-    ``extract_mode`` or legacy ``piece_chars < 500``; #14936/#16916)."""
-    raises: list[ast.stmt] = []
-    allowed_tests = {
-        "extract_mode not in ('session', 'document')",
-        "piece_chars is not None and piece_chars < 500",
-        "piece_chars is not None and piece_tokens is not None",
-    }
-    for node in _own_ifs(fn.body):
-        if ast.unparse(node.test) in allowed_tests:
-            raises.extend(n for n in node.body if isinstance(n, ast.Raise))
-    return raises
-
-
-def _undocumented_exits(source: str) -> list[ast.stmt]:
-    """Early `return`/`raise` in `extract_session_v2` BEFORE the S4 call IN
-    SOURCE ORDER that the record does not enumerate — an undocumented exit on
-    the entry->call path.
-
-    Documented here: (iii) the empty-conversation return, and the entry-point
-    ``ValueError`` raises on invalid ``extract_mode`` / ``piece_chars``.
-    """
-    fn = _function(ast.parse(source), "extract_session_v2")
-    s4 = _scan(source).s4_call
-    if s4 is None:
-        return []
-    documented = {
-        node.lineno for node in _empty_conversation_returns(fn)
-    } | {
-        node.lineno for node in _entry_validation_raises(fn)
-    }
-    return [
-        node for node in _own_exits(fn.body)
-        if node.lineno < s4.lineno and node.lineno not in documented
-    ]
-
-
-# ── the divergence is RECORDED ─────────────────────────────────────────────
-
-
-# ── the shipped-code facts ─────────────────────────────────────────────────
-
-
-def test_run_s4_is_called_under_if_story_with_no_flag_gate():
-    """The record states S4 has NO off switch; this is an ALLOW-LIST over the
-    guards enclosing the call, not a deny-list of flag spellings (#8601 review).
-    """
+def _pipeline_body() -> str:
     source = EXTRACTOR.read_text(encoding="utf-8")
-    assert _scan(source).s4_call is not None, (
-        "`run_s4` is no longer called from `extract_session_v2`. If the stage "
-        "was genuinely migrated out, DELETE this guard together with the marker "
-        "and the docstring record — do not let them describe a stage that is gone."
-    )
-    violations = _s4_call_gate_violations(source)
-    assert not violations, (
-        "an S4 call gate was added. The marker states S4 has NO flag gate and "
-        "that the only skips are side effects of other paths; either the code "
-        "or the marker is now false. " + "; ".join(violations)
-    )
+    node = next(
+        (n for n in ast.parse(source).body
+         if isinstance(n, ast.FunctionDef) and n.name == "extract_session_v2"),
+        None)
+    assert node is not None, "extract_session_v2 is gone — re-point this guard"
+    lines = source.splitlines()
+    return "\n".join(lines[node.lineno - 1:node.end_lineno])
 
-def test_session_s4_runs_even_when_delta_flag_is_zero(monkeypatch):
-    """Behavioural S4 non-gating pin: `TORTOISE_S4_DELTA=0` changes only the
-    S4 output contract — S4 (`GAP REVIEWER`) must still execute whenever a story
-    exists in session mode (`#14936` replacement for AST `if story:` pin)."""
-    import json
 
+def test_run_s4_is_removed_and_never_called():
+    """`run_s4` was removed (function + call site) only after the ADD-capable
+    replacement landed — the #8500 precondition, discharged by #11002."""
+    source = EXTRACTOR.read_text(encoding="utf-8")
+    assert "def run_s4(" not in source, "run_s4 still exists in extractor_v2"
+    tree = ast.parse(source)
+    names = set()
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for tgt in node.targets:
+                if isinstance(tgt, ast.Name) and tgt.id == "__all__":
+                    try:
+                        names = {e.value for e in ast.literal_eval(node.value)}
+                    except Exception:
+                        names = set()
+    assert "run_s4" not in names, "run_s4 is still exported in __all__"
+    assert "run_s4(" not in _pipeline_body(), (
+        "extract_session_v2 still calls run_s4 — the stage was removed")
+    # The retired prompt renderer may survive ONLY for the historical
+    # measurement instrument; the pipeline must never reference it.
+    assert "render_s4_prompt(" not in _pipeline_body(), (
+        "the pipeline still renders the retired S4 prompt")
+
+
+def test_the_replacement_stage_is_the_add_stage_before_s3():
+    """S2.2b-ADD (`run_partial_gap_fill`) is the relocated gap-filler: it is a
+    call site in the pipeline and it precedes S3 (`search_graph`) so an added
+    candidate goes through identity resolution (§4.4 I1)."""
+    body = _pipeline_body()
+    assert body.count("run_partial_gap_fill(") == 1, (
+        "the replacement ADD stage must have exactly one call site")
+    assert body.index("run_partial_gap_fill(") < body.index("search_graph("), (
+        "the ADD stage must run BEFORE S3 identity resolution")
+
+
+def test_the_replacement_stage_is_armed_by_default_and_disarmable(monkeypatch):
     from tortoise import extractor_v2 as v2
 
-    story = "We shipped the ticket fix."
-    s2_body = {
-        "entities": [{"name": "the ticket fix", "kind": "core:plan",
-                      "lifecycle": "created", "note": None}],
-        "events": [], "points": [], "operators": [], "relations": [],
-        "chain_notes": [], "link_before_create": [],
-    }
-    s4_body = {
-        "entities": [], "events": [], "points": [], "operators": [],
-        "chain_notes": [], "link_before_create": [],
-    }
-
-    class _Model:
-        def __init__(self) -> None:
-            self.stage_calls: list[str] = []
-            self.last_prompt_tokens = 0
-            self.last_completion_tokens = 0
-
-        def complete(self, *, system: str, user: str,
-                     max_tokens: int | None = None) -> str:
-            if "STORY SUMMARIZER" in system:
-                self.stage_calls.append("S1")
-                return story
-            if "GRAPH MAPPER" in system:
-                self.stage_calls.append("S2")
-                return json.dumps(s2_body)
-            if "GAP REVIEWER" in system:
-                self.stage_calls.append("S4")
-                return json.dumps(s4_body)
-            raise AssertionError(f"unexpected stage prompt: {system[:120]}")
-
-    for delta_flag in ("0", "1"):
-        for key in ("TORTOISE_DB_URI", "TORTOISE_API_URL", "TORTOISE_CLASSIFY_LATER",
-                    "TORTOISE_S2_DECISION_SEAM", "TORTOISE_REFERENTIALITY",
-                    "TORTOISE_EXTRACTOR_PROMPT"):
-            monkeypatch.delenv(key, raising=False)
-        monkeypatch.setenv("TORTOISE_VET", "0")
-        monkeypatch.setenv("TORTOISE_VALUE_GATE", "0")
-        monkeypatch.setenv("TORTOISE_S4_DELTA", delta_flag)
-
-        model = _Model()
-        v2.extract_session_v2(model, [{"role": "user", "content": story}],
-                              extract_mode="session",
-                              session_id=f"s4-non-gate-{delta_flag}")
-        assert model.stage_calls.count("S4") == 1, (
-            f"TORTOISE_S4_DELTA={delta_flag} prevented S4 from running: {model.stage_calls}"
-        )
+    monkeypatch.delenv("TORTOISE_PARTIAL_GAP_FILL", raising=False)
+    assert v2._partial_gap_fill_enabled() is True, (
+        "after S4's removal the ADD stage is the live gap-filler — it must be "
+        "armed by default or the default pipeline loses gap-filling")
+    monkeypatch.setenv("TORTOISE_PARTIAL_GAP_FILL", "0")
+    assert v2._partial_gap_fill_enabled() is False
 
 
-def test_the_s4_flag_selects_the_output_contract_not_whether_s4_runs():
-    """`TORTOISE_S4_DELTA=0` is the misreading this pins: it is NOT an off switch."""
-    tree = ast.parse(EXTRACTOR.read_text(encoding="utf-8"))
-    helper = _function(tree, "_s4_delta_enabled")
-    returns = [n for n in ast.walk(helper) if isinstance(n, ast.Return)]
-    assert returns, "`_s4_delta_enabled()` no longer returns — the toggle moved"
-    assert any(_env_flag_default_true(n.value) for n in returns if n.value is not None), (
-        "`_s4_delta_enabled()` must resolve `TORTOISE_S4_DELTA` through "
-        "`env_flag(..., True)` — the DEFAULT-ON delta contract, never a call "
-        f"gate. It returns {[ast.unparse(n.value) for n in returns if n.value]}."
-    )
+def test_an_addition_must_carry_a_verifiable_source_quote(monkeypatch):
+    """The replacement adds missing facts WHILE RETAINING VERIFIABLE SOURCES
+    (#14936 follow-up): a point whose quote is verbatim in the source merges;
+    one whose quote is absent or fabricated is REFUSED."""
+    from tortoise import extractor_v2 as v2
 
-    scan = _scan()
-    assert scan.s4_call is not None
-    kwargs = {k.arg: k.value for k in scan.s4_call.keywords if k.arg is not None}
-    assert "delta" in kwargs, (
-        "`run_s4` no longer receives the `delta` contract kwarg — the marker's "
-        "claim that the flag selects the OUTPUT contract has become false."
-    )
-    assert isinstance(kwargs["delta"], ast.Name) and kwargs["delta"].id == "s4_delta", (
-        "`delta=` must be the per-session value read once from "
-        f"`_s4_delta_enabled()`; it is {ast.unparse(kwargs['delta'])}."
-    )
-    resolved = scan.assignments.get("s4_delta")
-    assert isinstance(resolved, ast.Call) and _call_name(resolved.func) == "_s4_delta_enabled", (
-        "`s4_delta` must be assigned from `_s4_delta_enabled()` — the marker "
-        "states the toggle is read ONCE per session and threaded into the call."
-    )
+    monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
+    monkeypatch.delenv("TORTOISE_API_URL", raising=False)
+    monkeypatch.setenv("TORTOISE_VET", "0")
+    monkeypatch.setenv("TORTOISE_VALUE_GATE", "0")
 
+    conv = [{"role": "user", "content": "The lease expires after thirty seconds."},
+            {"role": "assistant", "content": "Noted."}]
+    narrative = "The lease expires after thirty seconds."
 
-def test_the_e4_union_is_consumed_not_discarded():
-    """The union must be what REACHES the output, not merely assigned to a name
-    with a matching spelling.
+    def _model(gap_answer):
+        class _M:
+            last_finish_reason = "stop"
 
-    The #8601 review proved name identity is not consumption: `complete_list =
-    s4` (replace-not-merge) and `complete_list = embed_list` (union discarded)
-    inserted after the merge kept every assertion here green. The
-    consumption-edge check below closes that, and
-    `test_the_union_consumption_check_sees_a_rebinding` pins its non-vacuity.
-    """
-    scan = _scan()
-    assert scan.merge_call is not None, (
-        "`merge_embed_lists` is no longer called — the E4 'merges, not replaces' "
-        "property the design DEPENDS ON (§15's `§1 v2 → v3 → v4` row) is gone."
-    )
-    assert scan.s4_result and len(scan.merge_call.args) == 2, (
-        "`merge_embed_lists` must take the S2 list and the S4 result: "
-        f"{ast.unparse(scan.merge_call)}"
-    )
-    second = scan.merge_call.args[1]
-    assert isinstance(second, ast.Name) and second.id == scan.s4_result, (
-        "the union no longer merges the S4 result into the S2 base — the marker "
-        f"claims S4's output IS consumed. Call: {ast.unparse(scan.merge_call)}"
-    )
-    assert scan.merge_target is not None, (
-        "the union's result is DISCARDED (a bare expression statement): a merge "
-        "that is computed and thrown away loses the capability just as surely "
-        "as deleting it."
-    )
-    output = scan.result_embed_list
-    assert isinstance(output, ast.Name) and output.id == scan.merge_target, (
-        "the union is ASSIGNED but never reaches the function's output — "
-        "`result[\"embed_list\"]` must carry the merged list, or S2 items S4 "
-        "omitted are silently dropped (the E4 capability loss the marker claims "
-        "is guarded). Output is "
-        f"{ast.unparse(output) if output is not None else '<no result[embed_list] assignment>'} "
-        f"but the merge target is {scan.merge_target!r}."
-    )
-    violations = _union_consumption_violations(EXTRACTOR.read_text(encoding="utf-8"))
-    assert not violations, (
-        "the merged list is REBOUND on its way to the output — a "
-        "replace-not-merge (`complete_list = s4`) drops every S2 item S4 "
-        "omitted, which is the E4 capability loss this test exists to catch; "
-        "a name-spelling check cannot see it (the #8601 review proved that). "
-        + "; ".join(violations)
-    )
+            def complete(self, *, system, user, max_tokens=None):
+                if "STORY SUMMARIZER" in system:
+                    return narrative
+                if "GRAPH MAPPER" in system:
+                    return json.dumps({
+                        "entities": [],
+                        "events": [],
+                        "points": [{"content": "The lease is durable.",
+                                    "pointKind": "statement"}],
+                        "operators": []})
+                if "GAP REVIEWER" in system:
+                    return json.dumps(gap_answer)
+                raise AssertionError(f"unexpected prompt: {system[:60]}")
+        return _M()
+
+    good = {"points": [{"content": "The lease expires after thirty seconds.",
+                        "pointKind": "statement",
+                        "quote": "The lease expires after thirty seconds.",
+                        "source_turn_id": 0}]}
+    out = v2.extract_session_v2(_model(good), conv)
+    contents = [p.get("content") for p in out["embed_list"]["points"]]
+    assert "The lease expires after thirty seconds." in contents
+    assert out["stats"]["partial_gap_fill"].get("ungrounded_additions") is None
+
+    bad = {"points": [{"content": "A fabricated addition.",
+                       "pointKind": "statement",
+                       "quote": "this sentence is absent from the conversation"}]}
+    out2 = v2.extract_session_v2(_model(bad), conv)
+    contents2 = [p.get("content") for p in out2["embed_list"]["points"]]
+    assert "A fabricated addition." not in contents2, (
+        "an addition whose quote is not verbatim in the source must be refused")
+    assert out2["stats"]["partial_gap_fill"].get("ungrounded_additions") >= 1
 
 
-def test_the_three_side_effect_bypass_paths_exist():
-    """The surviving path (iii) (empty-conversation early return before S4) is
-    verified here alongside its `degraded: True` return payload.
-
-    The `sdk.py` arm USED to be pinned as a ROUTING, not merely as a predicate:
-    the #8601 review swapped the two callees and every test stayed green while
-    bypass paths (i)/(ii) went false. That routing pin was
-    `_v1_dispatch_routing_violations`, and it went with the door it graded — see
-    the block below.
-    """
-    # #4282 (owner ruling 2026-10-27) DELETED `TortoiseSDK.commit_session`, and
-    # paths (i) and (ii) of the record's bypass list WERE that door's `v1` /
-    # `summary=` routing — so the two guards that pinned its predicate and its
-    # routing go with it. A synthetic fixture asserting a dispatch that no
-    # longer exists anywhere pins nothing. Path (iii) below is the one that
-    # survived, and it lives in `extractor_v2.extract_session_v2`, untouched.
-    scan = _scan()
-    assert scan.s4_call is not None
-    fn = _function(
-        ast.parse(EXTRACTOR.read_text(encoding="utf-8")), "extract_session_v2")
-    empty_guards = [
-        node for node in _own_ifs(fn.body)
-        if ast.unparse(node.test) == "not edus"
-    ]
-    assert empty_guards, (
-        "the empty-conversation early return (the record's bypass path (iii)) is "
-        "gone — S4 can now be reached with no content, contradicting the record."
-    )
-    assert min(node.lineno for node in empty_guards) < scan.s4_call.lineno, (
-        "the empty-conversation return must run BEFORE the S4 call, or it is not "
-        "a bypass of S4 at all."
-    )
-    returns = [n for n in empty_guards[0].body if isinstance(n, ast.Return)]
-    assert returns, (
-        "the empty-conversation guard no longer returns — path (iii) is gone"
-    )
-    degraded = _dict_constant(returns[0].value, "degraded")
-    assert isinstance(degraded, ast.Constant) and degraded.value is True, (
-        "the empty-conversation early return must report the VALUE `degraded: "
-        "True` — the marker's path (iii) describes that degraded return, not a "
-        "silent `{}` and not `degraded: False` (a substring check cannot tell "
-        "them apart, which is what the #8601 review proved). Found "
-        f"{ast.unparse(degraded) if degraded is not None else '<no degraded key>'}"
-    )
-
-
-def test_no_undocumented_early_exit_skips_s4():
-    """NEGATIVE half of the bypass enumeration (#8601 review finding 2).
-
-    Asserts that the only ways `extract_session_v2` leaves BEFORE the S4 call
-    in SOURCE ORDER are the enumerated empty-conversation return and entry
-    validation raises.
-    """
-    undocumented = _undocumented_exits(EXTRACTOR.read_text(encoding="utf-8"))
-    assert not undocumented, (
-        "a new early `return`/`raise` now skips S4 without being enumerated in "
-        "the G5 record and the design marker. Either route it through a "
-        "documented path or extend the marker's bypass list (and this guard): "
-        f"{[(n.lineno, ast.unparse(n)) for n in undocumented]}"
-    )
-
-
-def test_the_undocumented_exit_scan_is_not_vacuous():
-    """Non-vacuity for the negative half: the fourth-bypass shape the #8601
-    review proved landed invisibly must red `_undocumented_exits`."""
-    source = EXTRACTOR.read_text(encoding="utf-8")
-    anchor = (
-        "    # ── S4: review gaps → complete embed list (E4: merges-not-replaces) ───"
-    )
-    assert anchor in source, (
-        "the S4 section anchor moved — re-point this non-vacuity fixture"
-    )
-    injected = (
-        "    if story and not _s4_wanted(story):\n"
-        "        return {'session_id': session_id, 'story_arc': story,"
-        " 'embed_list': embed_list}\n"
-    )
-    mutated = source.replace(anchor, injected + anchor, 1)
-    assert mutated != source, "the injection did not apply — fixture is stale"
-    baseline = _undocumented_exits(source)
-    assert not baseline, (
-        "the unmutated tree already has an undocumented exit — this fixture "
-        "cannot attribute the detection to the injection"
-    )
-    undocumented = _undocumented_exits(mutated)
-    assert undocumented, (
-        "the scan failed to see a new early return before the S4 call, so the "
-        "negative half of the guard is vacuous"
-    )
-    assert any(
-        "'story_arc': story" in ast.unparse(node) for node in undocumented
-    ), f"the injected early return was not the one detected: {undocumented}"
-
-
-def test_the_undocumented_exit_scan_sees_a_match_case_body():
-    """#8601 review finding (P3) — `_own_exits` did not recurse into `match`."""
-    source = EXTRACTOR.read_text(encoding="utf-8")
-    anchor = (
-        "    # ── S4: review gaps → complete embed list (E4: merges-not-replaces) ───"
-    )
-    assert anchor in source, "the S4 section anchor moved — re-point this fixture"
-    injected = (
-        "    match story:\n"
-        "        case None:\n"
-        "            return {'session_id': session_id}\n"
-    )
-    mutated = source.replace(anchor, injected + anchor, 1)
-    assert mutated != source, "the injection did not apply — fixture is stale"
-    assert not _undocumented_exits(source), (
-        "the unmutated tree already has an undocumented exit — this fixture "
-        "cannot attribute the detection to the injection"
-    )
-    undocumented = _undocumented_exits(mutated)
-    assert undocumented, (
-        "the exit scan missed a `return` inside a `match` case body, so a fourth "
-        "bypass of this shape would land invisibly"
-    )
-
-
-def test_the_union_consumption_check_reds_when_the_merge_does_not_reach_output():
-    """#8601 review finding — `merge_target is not None` stayed green when the
-    merge was renamed away or the output bypassed it. Both mutations must be
-    visible to the scan, or the marker's `union IS consumed` claim is unguarded."""
-    source = EXTRACTOR.read_text(encoding="utf-8")
-    output_bypassed = source.replace(
-        '    result["embed_list"] = complete_list\n',
-        '    result["embed_list"] = embed_list\n',
-        1,
-    )
-    assert output_bypassed != source, "fixture is stale (output assignment moved)"
-    scan = _scan(output_bypassed)
-    assert scan.merge_target == "complete_list"
-    assert not (
-        isinstance(scan.result_embed_list, ast.Name)
-        and scan.result_embed_list.id == scan.merge_target
-    ), "the scan cannot see that the merged list is no longer the output"
-
-    merge_discarded = source.replace(
-        "                complete_list = merge_embed_lists(embed_list, s4)\n",
-        "                _discarded_union = merge_embed_lists(embed_list, s4)\n",
-        1,
-    )
-    assert merge_discarded != source, "fixture is stale (merge assignment moved)"
-    scan2 = _scan(merge_discarded)
-    assert scan2.merge_target == "_discarded_union"
-    assert not (
-        isinstance(scan2.result_embed_list, ast.Name)
-        and scan2.result_embed_list.id == scan2.merge_target
-    ), "a merge renamed away from the output must red the consumption check"
-
-
-def test_the_union_consumption_check_sees_a_rebinding():
-    """#8601 review finding (P2) — name identity is not consumption.
-
-    The review's three mutations each left every test in this file green: a
-    replace-not-merge (`complete_list = s4`), a discard (`complete_list =
-    embed_list`), and S4's output cleared after the call (`s4 = {}`). The first
-    is precisely the state `test_the_e4_union_is_consumed_not_discarded`'s own
-    failure message names (S2 items S4 omitted silently dropped). All three
-    must red the consumption-edge check.
-    """
-    source = EXTRACTOR.read_text(encoding="utf-8")
-    merge = "                complete_list = merge_embed_lists(embed_list, s4)\n"
-    assert merge in source, "the merge assignment moved — re-point this fixture"
-    assert _union_consumption_violations(source) == [], (
-        "the unmutated tree already reds the consumption check — this fixture "
-        "cannot attribute the detection to the mutation"
-    )
-    for label, insertion in (
-        ("replace-not-merge", "                complete_list = s4\n"),
-        ("discard-the-union", "                complete_list = embed_list\n"),
-    ):
-        mutated = source.replace(merge, merge + insertion, 1)
-        assert mutated != source, f"the {label} injection did not apply"
-        violations = _union_consumption_violations(mutated)
-        assert violations, (
-            f"the consumption check cannot see a `{label}` rebinding, so the "
-            "record's `union IS consumed` claim is unguarded"
-        )
-        assert any("complete_list" in v for v in violations), (
-            f"the `{label}` rebinding was not the violation reported: {violations}"
-        )
-
-    s4_call_end = "                        core_only=classify_later, delta=s4_delta)\n"
-    assert s4_call_end in source, "the S4 call tail moved — re-point this fixture"
-    cleared = source.replace(s4_call_end, s4_call_end + "            s4 = {}\n", 1)
-    assert cleared != source, "the s4-clearing injection did not apply"
-    violations = _union_consumption_violations(cleared)
-    assert violations, (
-        "the consumption check cannot see S4's output cleared after the call, "
-        "so the S4 half of the union can be emptied while the guard is green"
-    )
-    assert any("REBOUND" in v for v in violations), (
-        f"the S4 rebinding was not the violation reported: {violations}"
-    )
-
-
-def test_the_degraded_check_pins_the_value_not_the_word():
-    """#8601 review finding — `assert "degraded" in body` passed for
-    `degraded: False`; the VALUE must be pinned."""
-    false_arm = ast.parse(
-        '{"search": {"mode": "m", "degraded": False}}', mode="eval"
-    ).body
-    true_arm = ast.parse(
-        '{"search": {"mode": "m", "degraded": True}}', mode="eval"
-    ).body
-    assert _dict_constant(false_arm, "degraded").value is False
-    assert _dict_constant(true_arm, "degraded").value is True
-
-
-def test_a_nested_flag_gate_reds_the_off_switch_check():
-    """#8601 review finding — the four-spelling deny-list let a NESTED gate
-    through, and a nested gate is behaviourally an off switch."""
-    source = EXTRACTOR.read_text(encoding="utf-8")
-    call = (
-        "            s4 = run_s4(model, story, search, embed_list, master,\n"
-        "                        session_date=session_date, edus=edus,\n"
-        "                        stats=stage_stats,\n"
-        "                        core_only=classify_later, delta=s4_delta)"
-    )
-    assert call in source, "the S4 call text moved — re-point this fixture"
-    assert _s4_call_gate_violations(source) == [], (
-        "the unmutated tree already reds the off-switch check — this fixture "
-        "cannot attribute the detection to the injection"
-    )
-    nested = (
-        "            s4 = None\n"
-        "            if s4_delta:\n"
-        + "\n".join("    " + line for line in call.splitlines())
-        + "\n"
-    )
-    mutated = source.replace(call, nested, 1)
-    assert mutated != source, "the injection did not apply — fixture is stale"
-    violations = _s4_call_gate_violations(mutated)
-    assert violations, (
-        "the off-switch check cannot see a nested `if s4_delta:` gate, so "
-        "`TORTOISE_S4_DELTA=0` would disable S4 while the guard reported clean"
-    )
-    assert any("s4_delta" in v for v in violations), (
-        f"the nested gate was not the violation reported: {violations}"
-    )
-
-
-def test_an_else_branch_call_reds_the_off_switch_check():
-    """#8601 review finding — `visit_If` kept the POSITIVE test on the stack for
-    BOTH branches, so a call in the `else:` of `if story:` — gated by
-    `not story` — read as the documented `if story:` gate and stayed clean.
-
-    That rewrite runs S4 exactly when there is NO story, falsifying the record's
-    "runs whenever a story exists" claim while the guard reported green.
-    """
-    positive = (
-        "def extract_session_v2(story, embed_list):\n"
-        "    if story:\n"
-        "        s4 = run_s4(story, embed_list)\n"
-        "    else:\n"
-        "        s4 = {}\n"
-        "    return s4\n"
-    )
-    assert _s4_call_gate_violations(positive) == [], (
-        "the positive `if story:` shape must stay clean — or this fixture "
-        "proves nothing"
-    )
-    negated = (
-        "def extract_session_v2(story, embed_list):\n"
-        "    if story:\n"
-        "        s4 = {}\n"
-        "    else:\n"
-        "        s4 = run_s4(story, embed_list)\n"
-        "    return s4\n"
-    )
-    violations = _s4_call_gate_violations(negated)
-    assert violations, (
-        "a call in the `else:` of `if story:` is gated by `not story`, but the "
-        "scan reports it as the documented gate — S4 could run only when there "
-        "is no story while the off-switch check stayed green"
-    )
-
-
-#: `check_batch`'s DOCUMENTED signals (its docstring: coverage + abstraction).
-#: An ALLOW-LIST, because the successor's first appearance would be a new,
-#: ACTIONABLE key here (``missing``, ``additions``, ``remedy`` …). A deny-list
-#: is satisfied by every spelling it does not name.
 BATCH_SIGNAL_ALLOW = frozenset({
     "narrative_statements", "candidates", "by_section",
     "coverage_ratio", "coverage_suspect", "partial_gaps",
@@ -833,7 +153,7 @@ BATCH_SIGNAL_ALLOW = frozenset({
     # the same test the others are: `check_batch` performs no action on it, and
     # nothing in `vet_gate` can emit a candidate. The ACTION it enables lives in
     # a separate stage (`extractor_v2.run_partial_gap_fill`, `TORTOISE_PARTIAL_
-    # GAP_FILL`, DEFAULT OFF), which is why the G5 record's "no successor can
+    # GAP_FILL`, DEFAULT ON since #11002), which is why the G5 record's "no successor can
     # emit a candidate" universal was reconciled rather than left standing: that
     # stage CAN add, its measured reach is 8/12 point additions and 1/9 operator
     # additions, and the record now states both halves of that.

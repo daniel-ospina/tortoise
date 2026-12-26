@@ -11201,6 +11201,33 @@ def _apply_one(points: dict[str, dict], ev: dict,
                 if _carried or _dropped:
                     p = {**{_k: _v for _k, _v in p.items() if _k not in _dropped},
                          **_carried}
+        # #17153: `_upsert_point_props` gates `validFrom`/`validTo` with
+        # `_storable_bound` (and `coalesce`) and `_persist_extra_props` gates
+        # `validFromPrecision`/`validToPrecision` with `_store_holds_prop_value`
+        # (and rejects lists/tuples and `None`). Run on EVERY creation (both
+        # fresh and non-recreate re-emit) so `fold()` matches live storage and
+        # `rebuild_all`, while `journal_recreate` still wipes prior values.
+        _prev_validity = None if journal_recreate else points.get(p["id"])
+        for _vk in ("validFrom", "validTo"):
+            if not _storable_bound(p.get(_vk)):
+                if isinstance(_prev_validity, dict) and _storable_bound(_prev_validity.get(_vk)):
+                    p = {**p, _vk: _prev_validity[_vk]}
+                elif _vk in p:
+                    p = {k: v for k, v in p.items() if k != _vk}
+        for _pk in ("validFromPrecision", "validToPrecision"):
+            _pv = p.get(_pk)
+            if (
+                _pv is None
+                or isinstance(_pv, (list, tuple))
+                or not _store_holds_prop_value(_pv)
+            ):
+                if (
+                    isinstance(_prev_validity, dict)
+                    and _prev_validity.get(_pk) is not None
+                ):
+                    p = {**p, _pk: _prev_validity[_pk]}
+                elif _pk in p:
+                    p = {k: v for k, v in p.items() if k != _pk}
         _prev_sem = None if journal_recreate else points.get(p["id"])
         if "semantics" in p:
             _sem_v = p["semantics"]
@@ -11465,8 +11492,19 @@ def _apply_one(points: dict[str, dict], ev: dict,
             # `_annotator_value_ok` `mitigation_strength` uses (it keeps
             # `None`, so a clear still folds): a corrupt journal's
             # non-persistable value must DROP, never strand the rebuild.
+            for _vk in ("validFrom", "validTo"):
+                if _vk not in ev:
+                    continue
+                if ev[_vk] is None or not _storable_bound(ev[_vk]):
+                    p.pop(_vk, None)
+                else:
+                    p[_vk] = ev[_vk]
             for _pk in ("validFromPrecision", "validToPrecision"):
-                if _pk in ev and _annotator_value_ok(ev[_pk]):
+                if _pk not in ev:
+                    continue
+                if ev[_pk] is None:
+                    p.pop(_pk, None)
+                elif _store_holds_prop_value(ev[_pk]):
                     p[_pk] = ev[_pk]
             # #9350: fold the capture provenance stamp's four fields. The
             # live write is the capture's own ``PointRevised`` carrier (one
@@ -15230,9 +15268,13 @@ class FalkorProjection(
                     detail="apply: retract matched no Point",
                 )
         elif t == "PointPromoted":
-            # #785: re-apply the full promoted snapshot (status live +
-            # reviewed + promotedAt) — rebuild parity for reviewer-gated
-            # promotions (PointRetracted-style lifecycle event).
+            # #785: re-apply the promoted snapshot (status live + reviewed +
+            # promotedAt) — rebuild parity for reviewer-gated promotions
+            # (PointRetracted-style lifecycle event). #17426: a payload marked
+            # `embedding_omitted` carries no vector; `_upsert_point_props`
+            # preserves the existing node's embedding without re-encoding
+            # (PointAdded owns it), while a historical promotion that still
+            # carries `embedding` restores it verbatim.
             # #6239: the STATUS half is gated on live's own promote
             # precondition — a promote replayed over a status it could not
             # have overwritten live (a supersede is status-TERMINAL) is a
@@ -18045,6 +18087,8 @@ class FalkorProjection(
         # over-suppress the revision's value for the prop nobody restated).
         last_vfp_write_by_source: dict[tuple[tuple[str, str], int], int] = {}
         last_vtp_write_by_source: dict[tuple[tuple[str, str], int], int] = {}
+        last_vf_write_by_source: dict[tuple[tuple[str, str], int], int] = {}
+        last_vt_write_by_source: dict[tuple[tuple[str, str], int], int] = {}
         # #9350: the same open-set conditional-write class, per PROP, for the
         # four capture provenance fields — an open-set prop the creation's
         # ``_persist_extra_props`` writes only when the payload carries a
@@ -18406,7 +18450,9 @@ class FalkorProjection(
                         "    n.quantityMinor = NULL, n.quantityExponent = NULL, "
                         "    n.unit = NULL, n.verbatim = NULL, "
                         "    n.eventId = NULL, n.source_session = NULL, "
-                        "    n.source_harness = NULL, n.ingested_at = NULL",
+                        "    n.source_harness = NULL, n.ingested_at = NULL, "
+                        "    n.validFrom = NULL, n.validTo = NULL, "
+                        "    n.validFromPrecision = NULL, n.validToPrecision = NULL",
                         params={"id": p["id"]})
                 # Property parity with apply()/apply_one (#330): the shared
                 # helper writes ALL node properties incl. authoredBy,
@@ -18502,6 +18548,10 @@ class FalkorProjection(
                         last_vfp_write_by_source[key] = seq
                     if "validToPrecision" in persisted_extras:
                         last_vtp_write_by_source[key] = seq
+                    if "validFrom" in persisted_extras:
+                        last_vf_write_by_source[key] = seq
+                    if "validTo" in persisted_extras:
+                        last_vt_write_by_source[key] = seq
                     # #4305: the id-wide counterpart (see the sets'
                     # declaration). A re-creation explicitly cleared both
                     # conditional fields before the upsert, so it owns them
@@ -18948,6 +18998,11 @@ class FalkorProjection(
                         )
             elif t == "PointPromoted":
                 # #785: rebuild parity — re-apply the promoted snapshot.
+                # #17426: an `embedding_omitted` payload leaves the existing
+                # node's embedding untouched (no re-encode); a promote-only
+                # journal without a prior PointAdded still materializes the
+                # point with no invented vector. Historical rows carrying
+                # `embedding` keep restoring it verbatim.
                 p = ev.get("point")
                 if isinstance(p, dict) and _writable_id(p.get("id")):
                     if isinstance(p["id"], str):
@@ -19273,6 +19328,8 @@ class FalkorProjection(
                 skip_mentions = False
                 skip_semantics = semantics_superseded(rid, seq) if isinstance(rid, str) else False
                 skip_quantity_fields: frozenset[str] = frozenset()
+                skip_valid_from = False
+                skip_valid_to = False
                 skip_valid_from_precision = False
                 skip_valid_to_precision = False
                 skip_provenance: frozenset[str] = frozenset()
@@ -19344,6 +19401,12 @@ class FalkorProjection(
                         # anchor, so a creation that restated only ONE end
                         # does not suppress the revision's value for the
                         # other.
+                        skip_valid_from = (
+                            last_recreate_seq_by_source.get(key, -1) > seq
+                            or last_vf_write_by_source.get(key, -1) > seq)
+                        skip_valid_to = (
+                            last_recreate_seq_by_source.get(key, -1) > seq
+                            or last_vt_write_by_source.get(key, -1) > seq)
                         skip_valid_from_precision = (
                             last_recreate_seq_by_source.get(key, -1) > seq
                             or last_vfp_write_by_source.get(key, -1) > seq)
@@ -19381,6 +19444,8 @@ class FalkorProjection(
                     skip_mentions=skip_mentions,
                     skip_semantics=skip_semantics,
                     skip_quantity_fields=skip_quantity_fields,
+                    skip_valid_from=skip_valid_from,
+                    skip_valid_to=skip_valid_to,
                     skip_valid_from_precision=skip_valid_from_precision,
                     skip_valid_to_precision=skip_valid_to_precision,
                     skip_provenance=skip_provenance)
@@ -27617,6 +27682,8 @@ class FalkorProjection(
                       skip_mentions: bool = False,
                       skip_semantics: bool = False,
                       skip_quantity_fields: frozenset[str] = frozenset(),
+                      skip_valid_from: bool = False,
+                      skip_valid_to: bool = False,
                       skip_valid_from_precision: bool = False,
                       skip_valid_to_precision: bool = False,
                       skip_provenance: frozenset[str] = frozenset(),
@@ -27938,12 +28005,26 @@ class FalkorProjection(
         # same-file creation that omitted the prop never cleared it live, so
         # it must not suppress this revision's value — hence one flag per
         # prop rather than one shared anchor.
+        if not skip_valid_from and "validFrom" in ev:
+            if ev["validFrom"] is None or not _storable_bound(ev["validFrom"]):
+                set_clauses.append("n.validFrom = NULL")
+            else:
+                set_clauses.append("n.validFrom = $validFrom")
+                params["validFrom"] = ev["validFrom"]
+        if not skip_valid_to and "validTo" in ev:
+            if ev["validTo"] is None or not _storable_bound(ev["validTo"]):
+                set_clauses.append("n.validTo = NULL")
+            else:
+                set_clauses.append("n.validTo = $validTo")
+                params["validTo"] = ev["validTo"]
         if (not skip_valid_from_precision and "validFromPrecision" in ev
-                and _annotator_value_ok(ev["validFromPrecision"])):
+                and (ev["validFromPrecision"] is None
+                     or _store_holds_prop_value(ev["validFromPrecision"]))):
             set_clauses.append("n.validFromPrecision = $validFromPrecision")
             params["validFromPrecision"] = ev["validFromPrecision"]
         if (not skip_valid_to_precision and "validToPrecision" in ev
-                and _annotator_value_ok(ev["validToPrecision"])):
+                and (ev["validToPrecision"] is None
+                     or _store_holds_prop_value(ev["validToPrecision"]))):
             set_clauses.append("n.validToPrecision = $validToPrecision")
             params["validToPrecision"] = ev["validToPrecision"]
 

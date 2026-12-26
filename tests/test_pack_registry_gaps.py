@@ -841,9 +841,11 @@ class TestRelationWriteVerdict:
         # to CORE_RELATIONS, added `core:WorkItem -> core:goal` (`addresses`) and
         # `core:goal -> core:goal` (`dependsOn`) to CORE_RELATIONS, and added
         # cross-pack/spine bridges across `product-strategy`, `dev`, `gtm`, and `pm`.
+        # 151 -> 152 IS A NAMED ADDITION (#17439): `core:WorkItem -> core:WorkItem`
+        # `dependsOn` in CORE_RELATIONS for WorkItem prerequisite DAGs.
         # A FURTHER drop would be a deletion; a rise is a new declaration that must
         # be named here.
-        assert len(relations) == 151, (
+        assert len(relations) == 152, (
             "the declared relation population must not be reduced by deleting "
             "a declaration to make the verdict counts green, got "
             f"{len(relations)} — 36 before #11001's KIN-2 three goal "
@@ -855,7 +857,8 @@ class TestRelationWriteVerdict:
             "capability), 45 since #15643 added `component —realises→ "
             "capability` and `component —hasPart→ interface`, and 148 with "
             "product-strategy `product -> product` `hasPart` for bundles, "
-            "151 with #17200 WorkItem, plan and experiment testing a statement"
+            "151 with #17200 WorkItem, plan and experiment testing a statement, "
+            "152 with #17439 WorkItem -> WorkItem dependsOn"
         )
         reported = {
             (r["pack"], r["predicate"])
