@@ -7042,3 +7042,58 @@ def test_pin_helpers_idempotent_and_corrupt_fail_soft(caplog):
         "backups/team_p/default/bid1/dump.enc") == "team_p/default/bid1"
     assert _backup_id_from_object_key("ops/other") == ""
     assert _backup_id_from_object_key(None) == ""
+
+
+def test_mid_dump_recovery_promotes_quarantine_archive_to_backups(
+        shared_proj, monkeypatch):
+    if shared_proj is None:
+        return
+    wipe(shared_proj)
+    proj = shared_proj
+    org = "team_recover"
+    ns = _team_graph(org)
+    _seed_points_on(proj, ns, 2)
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    store = MemoryStorage()
+    store.upload(_graph_state_key(org, "default"), json.dumps({
+        "graph_name": ns, "node_count": 10,
+        "label_counts": {"Point": 10},
+        "latest_object_key": f"backups/{org}/default/old/dump.enc",
+        "updated_at": "2026-01-01T00:00:00+00:00",
+    }).encode())
+
+    import tortoise.backup_sweep as bs
+    orig_create = bs.create_backup
+
+    def _grow_and_backup(*args, **kwargs):
+        assert kwargs.get("prefix") == "quarantine", kwargs
+        _seed_points_on(proj, ns, 8)
+        return orig_create(*args, **kwargs)
+
+    monkeypatch.setattr(bs, "create_backup", _grow_and_backup)
+    orig_eval = bs._evaluate_nonempty_data_loss_guard
+    calls = {"n": 0}
+
+    def _eval_once_breach_then_ok(**kw):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            kw = dict(kw, node_count=10, label_counts={"Point": 10})
+        return orig_eval(**kw)
+
+    monkeypatch.setattr(bs, "_evaluate_nonempty_data_loss_guard",
+                        _eval_once_breach_then_ok)
+    res = run_backup_sweep(
+        db=proj.db, registry=reg, storage=store,
+        config=_config(retention_weekly=0), org_ids=[org],
+    )
+    gr = res["results"][org]["graphs"]["default"]
+    assert gr["status"] == "backed_up", gr
+    state = read_graph_state(store, org, "default")
+    assert state["latest_object_key"].startswith(f"backups/{org}/default/")
+    bid = _backup_id_from_object_key(state["latest_object_key"])
+    assert store.download(f"backups/{bid}/dump.enc")
+    assert store.download(f"backups/{bid}/manifest.json")
+    ledger = json.loads(store.download(f"backups/{bid}/ledger.json").decode())
+    assert ledger["self_key"].startswith(f"backups/{bid}/")
+    assert all(o["key"].startswith(f"backups/{bid}/") for o in ledger["objects"])
+    assert not any(bid in k for k in store.list(f"quarantine/{org}/default/"))

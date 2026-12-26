@@ -1915,31 +1915,56 @@ def _prune_quarantine(storage, org_id: str, graph_id: str,
                        org_id, graph_id, e)
 
 
-def _quarantine_uploaded(storage, org_id: str, graph_id: str, backup_id: str,
-                         config: BackupConfig) -> bool:
-    """Move one fresh non-empty suspect archive into the quarantine prefix.
+def _rewrite_ledger_prefix(data: bytes, backup_id: str,
+                           *, src_prefix: str, dst_prefix: str) -> bytes:
+    """Rewrite ledger key prefixes when moving an archive between pools."""
+    parsed = json.loads(data.decode("utf-8"))
+    if not isinstance(parsed, dict):
+        return data
+    old_root = f"{src_prefix}/{backup_id}/"
+    new_root = f"{dst_prefix}/{backup_id}/"
+    self_key = parsed.get("self_key")
+    if isinstance(self_key, str) and self_key.startswith(old_root):
+        parsed["self_key"] = new_root + self_key[len(old_root):]
+    objs = parsed.get("objects")
+    if isinstance(objs, list):
+        for entry in objs:
+            if isinstance(entry, dict):
+                k = entry.get("key")
+                if isinstance(k, str) and k.startswith(old_root):
+                    entry["key"] = new_root + k[len(old_root):]
+    return json.dumps(parsed, indent=2, sort_keys=True).encode("utf-8")
 
-    Copies every present object in :data:`BACKUP_OBJECT_SUFFIXES` (ledger.json
-    is optional only when absent), verifies the copy by reading it back, then
-    deletes the ``backups/`` copy and runs bounded quarantine retention. Never
-    deletes the source until every copied object verifies; returns False (not
-    raising) on any failure so the incident is never lost.
+
+def _move_backup_prefix(storage, backup_id: str, *,
+                        src_prefix: str, dst_prefix: str) -> bool:
+    """Copy-verify every archive object from ``src_prefix`` to ``dst_prefix``.
+
+    Rewrites ``ledger.json`` key prefixes so destination read-back verification
+    stays truthful, reads back every destination object before deleting the
+    source, and cleans up partial destination uploads on copy failure.
+    Returns True iff the copy verified AND the source objects were deleted.
     """
     if not backup_id:
         return False
     copied: list[tuple[str, bytes, str | None]] = []
     try:
         for suffix in BACKUP_OBJECT_SUFFIXES:
-            src = f"backups/{backup_id}/{suffix}"
+            src = f"{src_prefix}/{backup_id}/{suffix}"
             try:
                 data = storage.download(src)
             except KeyError:
                 if suffix == LEDGER_SUFFIX:
                     continue
                 logger.warning(
-                    "quarantine: required object %s is missing — leaving %s "
-                    "in backups/", src, backup_id)
+                    "archive move %s->%s: required object %s is missing — "
+                    "leaving %s in %s/", src_prefix, dst_prefix, src,
+                    backup_id, src_prefix)
                 return False
+            if suffix == LEDGER_SUFFIX:
+                data = _rewrite_ledger_prefix(
+                    data, backup_id,
+                    src_prefix=src_prefix, dst_prefix=dst_prefix)
             content_type = (
                 None if suffix == BACKUP_OBJECT_SUFFIXES[0]
                 else "application/json")
@@ -1947,17 +1972,18 @@ def _quarantine_uploaded(storage, org_id: str, graph_id: str, backup_id: str,
         uploaded: list[str] = []
         try:
             for suffix, data, content_type in copied:
-                dst = f"quarantine/{backup_id}/{suffix}"
+                dst = f"{dst_prefix}/{backup_id}/{suffix}"
                 storage.upload(dst, data, content_type=content_type)
                 uploaded.append(dst)
             for suffix, data, _content_type in copied:
-                dst = f"quarantine/{backup_id}/{suffix}"
+                dst = f"{dst_prefix}/{backup_id}/{suffix}"
                 if storage.download(dst) != data:
-                    raise ValueError(f"quarantine read-back mismatch for {dst}")
+                    raise ValueError(f"move read-back mismatch for {dst}")
         except Exception as e:
             logger.warning(
-                "quarantine copy failed for %s: %s — removing partial copy and "
-                "leaving the backups/ copy intact", backup_id, e)
+                "archive move %s->%s failed for %s: %s — removing partial "
+                "copy and leaving %s/ intact",
+                src_prefix, dst_prefix, backup_id, e, src_prefix)
             for dst in uploaded:
                 try:  # noqa: SIM105
                     storage.delete(dst)
@@ -1965,16 +1991,26 @@ def _quarantine_uploaded(storage, org_id: str, graph_id: str, backup_id: str,
                     pass
             return False
     except Exception as e:
-        logger.warning("quarantine copy failed for %s: %s", backup_id, e)
+        logger.warning("archive move %s->%s failed for %s: %s",
+                       src_prefix, dst_prefix, backup_id, e)
         return False
-    moved = _delete_backup_objects(storage, backup_id, prefix="backups")
+    moved = _delete_backup_objects(storage, backup_id, prefix=src_prefix)
     if not moved:
         logger.warning(
-            "quarantined %s but the backups/ copy could not be fully deleted "
-            "(lock/transient) — it remains listed until the retry", backup_id)
-    _prune_quarantine(storage, org_id, graph_id, config)
+            "moved %s %s->%s but the %s/ copy could not be fully deleted "
+            "(lock/transient) — it remains listed until the retry",
+            backup_id, src_prefix, dst_prefix, src_prefix)
     return moved
 
+
+def _quarantine_uploaded(storage, org_id: str, graph_id: str, backup_id: str,
+                         config: BackupConfig) -> bool:
+    """Move one fresh non-empty suspect archive into the quarantine prefix."""
+    moved = _move_backup_prefix(
+        storage, backup_id, src_prefix="backups", dst_prefix="quarantine")
+    if moved:
+        _prune_quarantine(storage, org_id, graph_id, config)
+    return moved
 
 def _sweep_graph_list(source, org_id: str, *,
                       active_rows: list[dict] | None = None) -> list[dict[str, Any]]:
@@ -3182,9 +3218,22 @@ def _backup_graph(
         return {"p0_checked": p0_checked, "status": "data_loss_candidate", "org_id": org_id,
                 "graph_id": graph_id, "node_count": node_count,
                 "quarantined_backup_id": backup_id}
-    # Every breach was an audited repair's own removal (or none). The archive is
-    # good — do NOT delete it — and FALL THROUGH to the state write so the
-    # baseline ADVANCES.
+    # Every breach was an audited repair's own removal (or none). If a pre-dump
+    # check uploaded this snapshot to ``quarantine/`` and the graph recovered
+    # mid-dump so post-dump accepted it, promote it to ``backups/`` BEFORE
+    # mirroring or writing ``state.json`` (never leave latest_object_key
+    # pointing at a non-existent ``backups/`` object).
+    if upload_prefix == "quarantine":
+        backup_id = manifest.get("backup_id", "")
+        promoted = _move_backup_prefix(
+            storage, backup_id, src_prefix="quarantine", dst_prefix="backups")
+        if not promoted:
+            err = RuntimeError(
+                f"mid-dump recovery archive {backup_id} could not be promoted "
+                "from quarantine/ to backups/")
+            result = _graph_read_error(org_id, graph_id, err)
+            result["p0_checked"] = p0_checked
+            return result
     explained_accepted = explained_breaches
 
     # ── #2319 geo-mirror (env-guarded second-store copy): an ACCEPTED
