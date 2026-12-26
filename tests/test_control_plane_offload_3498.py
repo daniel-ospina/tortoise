@@ -23,9 +23,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import gc
 import logging
 import threading
 import time
+import weakref
 from pathlib import Path
 
 import pytest
@@ -1965,3 +1967,52 @@ def test_control_plane_module_is_still_synchronous_by_construction():
         f"supabase_control gained async defs {async_defs} — revisit the #3498 "
         "offload seam (it assumes a synchronous control plane)"
     )
+
+
+
+def test_idle_export_workers_release_completed_results(monkeypatch):
+    pool = monitoring.control_plane_worker("export-read")
+    both_running = threading.Barrier(pool.workers + 1)
+    release = threading.Event()
+    both_idle = threading.Event()
+    idle_threads = set()
+    original_get = pool._queue.get
+
+    def get(*args, **kwargs):
+        idle_threads.add(threading.get_ident())
+        if len(idle_threads) == pool.workers:
+            both_idle.set()
+        return original_get(*args, **kwargs)
+
+    class Export:
+        pass
+
+    def snapshot():
+        both_running.wait(timeout=5)
+        assert release.wait(timeout=5)
+        return Export()
+
+    # Wait for the workers to reach their next queue.get() so the collection
+    # assertion cannot race with the final instructions of a completed job.
+    futures = [pool.submit(snapshot) for _ in range(pool.workers)]
+    both_running.wait(timeout=5)
+    monkeypatch.setattr(pool._queue, "get", get)
+    release.set()
+    references = [weakref.ref(future.result(timeout=5)) for future in futures]
+    del futures
+    assert both_idle.wait(timeout=5)
+    gc.collect()
+    assert all(reference() is None for reference in references)
+
+
+
+def test_queue_deadline_leaves_started_work_running():
+    def read():
+        time.sleep(0.1)
+        return "finished"
+
+    async def run():
+        return await monitoring.run_control_plane_call(
+            read, op="test-queue-deadline", pool="read", timeout=3, queue_timeout=0.05)
+
+    assert asyncio.run(run()) == "finished"

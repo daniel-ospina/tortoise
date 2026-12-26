@@ -19972,7 +19972,7 @@ async def _graph_offload(fn, *, op: str, timeout: float | None = None):
         unavailable=_graph_unavailable)
 
 
-def _record_read_unavailable() -> HTTPException:
+def _record_read_unavailable(*, retry_after: bool = False) -> HTTPException:
     """#10602 review P2: the fail-closed 503 for an armed read's RECORD phase.
 
     ⛔ NAMED ``_record_read`` DELIBERATELY. A module-level ``_record_unavailable``
@@ -20002,6 +20002,8 @@ def _record_read_unavailable() -> HTTPException:
     """
     return HTTPException(
         status_code=503,
+        headers=({"Retry-After": str(_mcp_auth._TRANSPORT_WAIT_RETRY_AFTER_S)}
+                 if retry_after else None),
         detail={
             "error_code": "record_unavailable",
             "message": ("The record service is temporarily unavailable — try "
@@ -20166,6 +20168,10 @@ async def _read_offload(fn, *, op: str, unavailable=None, timeout=None, pool="re
         owner = current_load_owner()
     reference = time.monotonic()
     exempted = False
+    # Longer execution budgets still need prompt refusal when all workers
+    # are occupied, before the REST transport's 10 s deadline.
+    admission = ({"queue_timeout": 1.0}
+                 if bound >= _mcp_auth._TRANSPORT_WAIT_BOUND_S else {})
     while True:
         # A FRESH copy per ATTEMPT (see the docstring's #10602 review P1 note).
         # The copy is taken by the SHARED seam, `monitoring.confine_context`
@@ -20180,7 +20186,7 @@ async def _read_offload(fn, *, op: str, unavailable=None, timeout=None, pool="re
         submitted = _monitoring.confine_context(fn)
         try:
             return await run_control_plane_call(
-                submitted, op=op, pool=pool, timeout=bound)
+                submitted, op=op, pool=pool, timeout=bound, **admission)
         except ControlPlaneOffloadError as exc:
             from tortoise.read_stages import (
                 note_exception as _note_stage_exception,
@@ -21850,6 +21856,8 @@ async def events_poll(
         # would strip the graph name, the refusal and the remedy out of a state
         # that exists to be readable. 503 says "the feed's store is broken,
         # not your request", and the detail relays the named diagnosis verbatim.
+        # poll_events validates cursor and types before attaching the projection.
+        # Retain that order and allow cold attachment in the execution budget.
         result = await _read_offload(
             functools.partial(sdk.poll_events, after=after, types=type_list or None, limit=limit),
             op="events_poll.page", timeout=graph_offload_timeout_s())
@@ -38349,7 +38357,7 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
             _record_answer = await _read_offload(
                 _read_record_turns,
                 op="get_session_detail.record_turns",
-                unavailable=lambda _exc: _record_read_unavailable(),
+                unavailable=lambda _exc: _record_read_unavailable(retry_after=True),
                 timeout=_session_record_read_timeout())
         except HTTPException:
             raise

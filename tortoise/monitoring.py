@@ -4567,15 +4567,16 @@ class _SingleSlotWorker:
             if item is None:
                 return
             fn, future = item
-            if not future.set_running_or_notify_cancel():
-                self._settle(future)
-                continue
             try:
-                future.set_result(fn())
-            except BaseException as exc:
-                future.set_exception(exc)
+                if future.set_running_or_notify_cancel():
+                    try:
+                        future.set_result(fn())
+                    except BaseException as exc:
+                        future.set_exception(exc)
             finally:
                 self._settle(future)
+                # An idle worker must release the last callable and its result.
+                del item, fn, future
 
     def _settle(self, future: concurrent.futures.Future) -> None:
         """Mark ``future`` complete and wake a ``drain()`` waiter."""
@@ -6156,7 +6157,8 @@ async def run_abuse_hook_off_loop(fn, *, op: str) -> None:
 async def run_control_plane_call(fn, *, op: str,
                                  timeout: float | None = None,
                                  pool: str = "auth",
-                                 cancel_on_timeout: bool = True):
+                                 cancel_on_timeout: bool = True,
+                                 queue_timeout: float | None = None):
     """Offload ONE blocking control-plane helper to a bounded pool.
 
     The unit of offload is the RESOLUTION, not an individual HTTP call:
@@ -6200,10 +6202,21 @@ async def run_control_plane_call(fn, *, op: str,
     used by the Stripe billing notify, whose event is already claimed and can
     never be re-fired. The raised error's public ``refused`` attribute still
     tells the two apart.
+
+    A ``queue_timeout`` cancels only work that is still pending in the queue.
+    Started work keeps the original submission deadline.
     """
     bound = CONTROL_PLANE_OFFLOAD_TIMEOUT_S if timeout is None else timeout
     future = control_plane_worker(pool).submit(fn)
     started = time.monotonic()
+    queue_expired = False
+
+    def _expire_queued_call():
+        nonlocal queue_expired
+        queue_expired = future.cancel()
+
+    queue_timer = (None if queue_timeout is None else
+                   asyncio.get_running_loop().call_later(queue_timeout, _expire_queued_call))
     # #5840: exactly ONE record per terminal state, on EVERY path. ``outcome``
     # is assigned before each exit and read by the ``finally``, so a future
     # early return or raise cannot silently reopen the success-only hole this
@@ -6211,9 +6224,14 @@ async def run_control_plane_call(fn, *, op: str,
     outcome = "domain_error"
     try:
         try:
-            result = await _await_future(future, timeout=bound,
-                                         cancel_on_timeout=cancel_on_timeout)
-        except TimeoutError as exc:
+            result = await _await_future(
+                future, timeout=bound, cancel_on_timeout=cancel_on_timeout)
+        except (TimeoutError, asyncio.CancelledError) as exc:
+            if isinstance(exc, asyncio.CancelledError):
+                # A cancelled request still propagates cancellation, even
+                # when its queue deadline also fired.
+                if not queue_expired or asyncio.current_task().cancelling():
+                    raise
             # Distinguish the three sources of TimeoutError that meet here:
             #   1. `fn` raised it              -> a domain error, propagate
             #   2. the pool refused the submit -> `_WorkerBacklogFull`, fail closed
@@ -6246,8 +6264,12 @@ async def run_control_plane_call(fn, *, op: str,
                 # ``from None`` when there is no cause, and the honest "direct
                 # cause" chain when there is.
                 raise future_exc from future_exc.__cause__
-            reason = ("pool backlog full" if isinstance(future_exc, _WorkerBacklogFull)
-                      else f"exceeded its {bound}s bound")
+            if isinstance(future_exc, _WorkerBacklogFull):
+                reason = "pool backlog full"
+            elif queue_expired:
+                reason = f"exceeded its {queue_timeout}s queue bound"
+            else:
+                reason = f"exceeded its {bound}s bound"
             if not future.done():
                 # The callable is still QUEUED or RUNNING: the bound abandoned the
                 # AWAIT, not the work. Attribute whatever it eventually does at the
@@ -6279,6 +6301,8 @@ async def run_control_plane_call(fn, *, op: str,
             future.add_done_callback(_log_abandoned_outcome(op))
         raise
     finally:
+        if queue_timer is not None:
+            queue_timer.cancel()
         record_control_plane_offload(
             op, time.monotonic() - started, outcome=outcome, pool=pool
         )

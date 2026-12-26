@@ -2949,8 +2949,60 @@ def test_a_read_lane_refusal_keeps_its_503_on_the_read_routes(
             response = await ac.get(f"/v1/sessions/{_SEEDED_SESSION}")
             assert response.status_code == 503, response.text
             assert response.json()["detail"]["error_code"] == "record_unavailable"
+            assert response.headers["Retry-After"] == str(
+                ha._mcp_auth._TRANSPORT_WAIT_RETRY_AFTER_S)
 
     asyncio.run(_run())
+
+
+def test_events_refuses_a_queued_read_before_the_transport_deadline(
+    client, monkeypatch,
+):
+    import tortoise.hosted_api as ha
+    from tortoise import monitoring
+
+    pool = monitoring.control_plane_worker("read")
+    occupied = threading.Barrier(pool.workers + 1)
+    release = threading.Event()
+
+    def occupy():
+        occupied.wait(timeout=10)
+        release.wait(timeout=15)
+
+    polled = threading.Event()
+
+    def unexpected_poll(*args, **kwargs):
+        polled.set()
+
+    async def _sdk(org):
+        return TortoiseSDK.__new__(TortoiseSDK)
+
+    monkeypatch.setattr(ha, "_data_sdk_offloaded", _sdk)
+    monkeypatch.setattr(TortoiseSDK, "poll_events", unexpected_poll)
+    blockers = [pool.submit(occupy) for _ in range(pool.workers)]
+    try:
+        occupied.wait(timeout=10)
+
+        async def request():
+            transport = httpx.ASGITransport(app=ha.app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+                return await asyncio.wait_for(ac.get("/v1/events"), timeout=4)
+
+        response = asyncio.run(request())
+        assert response.status_code == 503, response.text
+        assert response.json()["detail"]["error_code"] == "graph_unavailable"
+        assert response.headers["Retry-After"] == str(
+            ha._mcp_auth._TRANSPORT_WAIT_RETRY_AFTER_S)
+        assert any(
+            op == "events_poll.page" and outcome == "bound_miss_refused"
+            for op, _, outcome, _ in monitoring.control_plane_offload_records()
+        )
+    finally:
+        release.set()
+        for blocker in blockers:
+            blocker.result(timeout=5)
+        assert pool.drain(timeout=5)
+    assert not polled.is_set()
 
 
 def test_the_anchored_point_read_serves_on_the_read_lane_in_prefer_mode(client):
