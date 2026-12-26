@@ -487,10 +487,10 @@ def test_3513_the_renumbered_skill_sections_are_cited_by_their_real_numbers():
     assert decide_n != contract_n, "the two cited sections must be distinct"
     mcp = _read(os.path.join(REPO_ROOT, "tortoise", "mcp_server.py"))
     api = _read(os.path.join(REPO_ROOT, "tortoise", "hosted_api.py"))
-    assert f"`tortoise/onboarding/SKILL.md` §{decide_n}" in mcp, (
+    assert f"`tortoise/onboarding/archive/SKILL.md` §{decide_n}" in mcp, (
         "mcp_server.py cites the decide protocol's home by a stale section "
         "number — renumber it with the section (#3513)")
-    assert f"tortoise/onboarding/SKILL.md §{contract_n}" in api, (
+    assert f"tortoise/onboarding/archive/SKILL.md §{contract_n}" in api, (
         "hosted_api.py cites the capture-announcement copy contract by a stale "
         "section number — renumber it with the section (#3513)")
     for rel, token in (

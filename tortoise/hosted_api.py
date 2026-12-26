@@ -33628,7 +33628,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         # written (idempotent keyed-MERGE step edge; FWW — a later capture is a
         # 200 no-op) and the response marks first_capture=true so the calling
         # in-conversation agent fires the ONE-line announcement whose COPY
-        # CONTRACT lives in tortoise/onboarding/SKILL.md §8 (W2 owns the copy;
+        # CONTRACT lives in tortoise/onboarding/archive/SKILL.md §8 (W2 owns the copy;
         # #3517: the wording itself is RENDERED from
         # tortoise/config/capture_disclosure.json — the §8 section names the render
         # rather than repeating it, so the copy has exactly one home.
