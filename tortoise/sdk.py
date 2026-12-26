@@ -36235,7 +36235,8 @@ class TortoiseSDK:
         out = {"superseded": True, "id": old_id, "label": label,
                "superseded_by": successor_name, "superseded_at": instant}
         if _prob_meta is not None:
-            stamp_settled_supersession(proj, old_id, new_id, _prob_meta)
+            stamp_settled_supersession(
+                proj, old_id, new_id, _prob_meta, sdk=self, label=label)
             out.update({
                 "band": _prob_meta["band"],
                 "band_label": _prob_meta["band_label"],
@@ -38082,13 +38083,8 @@ class TortoiseSDK:
             "edges_transferred": transferred,
         }
         if _prob_point_meta is not None:
-            stamp_settled_supersession(proj, old_id, new_id, _prob_point_meta)
-            out.update({
-                "band": _prob_point_meta["band"],
-                "band_label": _prob_point_meta["band_label"],
-                "transition_id": _prob_point_meta["transition_id"],
-                "should_stop_verifying": True,
-            })
+            stamp_settled_supersession(
+                proj, old_id, new_id, _prob_point_meta, sdk=self, label="Point")
         return out
 
     @_declares_live_write_lane("retract_point")

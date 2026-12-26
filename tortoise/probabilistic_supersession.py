@@ -649,6 +649,77 @@ def _node_props_by_id(proj: Any, node_id: str) -> tuple[list[str], dict[str, Any
     return (res[1], res[2]) if res is not None else None
 
 
+# Review-queue props written alongside a contested Point challenge. They ride
+# the same EntityMutated state record so a rebuild keeps the live queue state
+# rather than dropping it (the #17215 live/replay divergence class).
+_SUPERSESSION_POINT_REVIEW_PROPS: tuple[str, ...] = (
+    "temporal_candidate",
+    "temporal_target_id",
+    "reviewDecision",
+    "reviewConfidence",
+    "reviewDecisionAt",
+    "reviewVerdictCandidate",
+    "reviewVerdict",
+    "reviewVerdictAt",
+    "reviewVerdictBy",
+)
+
+# The Event replay writer's atomic-monotonicity guard decides `_allow_full`
+# from these props; omitting them from a state record on an already-terminal
+# analytic Event makes it discard every plain prop (including supersession*).
+_EVENT_MONOTONIC_GUARD_PROPS: tuple[str, ...] = (
+    "status",
+    "eventStatus",
+    "outdated",
+    "isClosed",
+    "pipelineSlot",
+    "supersededBy",
+)
+
+
+def _journal_supersession_state(
+    sdk: Any,
+    proj: Any,
+    label: str,
+    node_id: str,
+    *,
+    gid: int | None = None,
+    include_point_review: bool = False,
+) -> None:
+    """Journal the node's current supersession props as an EntityMutated state.
+
+    The supersession writers mutate supersession* props directly on the graph;
+    without a journal record the projection's live state and ``replay(journal)``
+    diverge (#17215), and a rebuild drops contested/settled band + lock-in state.
+    Read the APPLIED values back so the record states what the graph actually
+    holds, including keys the write cleared (present as ``None`` so the replay
+    fold removes them).
+    """
+    if sdk is None or not isinstance(node_id, str) or not node_id:
+        return
+    journal = getattr(sdk, "_journal_entity_mutation", None)
+    if not callable(journal):
+        return
+    props: dict[str, Any] | None = None
+    if gid is not None:
+        rows = proj.g.ro_query(
+            "MATCH (n) WHERE ID(n) = $gid RETURN properties(n) LIMIT 1",
+            params={"gid": int(gid)},
+        ).result_set
+        if rows:
+            props = dict(rows[0][0] or {})
+    if props is None:
+        res = _resolve_node(proj, node_id)
+        props = dict(res[2]) if res is not None else {}
+    keys = tuple(SUPERSESSION_STATE_PROPS)
+    if label == "Event":
+        keys += _EVENT_MONOTONIC_GUARD_PROPS
+    if include_point_review:
+        keys += _SUPERSESSION_POINT_REVIEW_PROPS
+    state = {k: props.get(k) for k in keys}
+    journal(label, node_id, "revise", state=state)
+
+
 def _decision_downstream_review(
     proj: Any,
     decision_id: str,
@@ -1047,6 +1118,20 @@ def evaluate_and_record_supersession(
                 params={"old_gid": old_gid, "new_id": new_id},
             )
 
+    _jlabel = label if label in ("Point", "Object", "Subject", "Event") else "Point"
+    if label == "Point":
+        if old_gid is not None:
+            _journal_supersession_state(
+                sdk, proj, _jlabel, old_id, gid=old_gid, include_point_review=True)
+        if new_gid is not None:
+            _journal_supersession_state(
+                sdk, proj, _jlabel, new_id, gid=new_gid, include_point_review=True)
+    else:
+        if old_gid is not None:
+            _journal_supersession_state(sdk, proj, _jlabel, old_id, gid=old_gid)
+        if new_gid is not None:
+            _journal_supersession_state(sdk, proj, _jlabel, new_id, gid=new_gid)
+
     return False, {
         "superseded": False,
         "contested": True,
@@ -1083,6 +1168,8 @@ def stamp_settled_supersession(
     actor_id: str | None = None,
     old_gid: int | None = None,
     new_gid: int | None = None,
+    sdk: Any = None,
+    label: str | None = None,
 ) -> None:
     """Stamp Band 3 (``settled``) metadata on ``old_id`` and ``new_id``."""
     old_res = _resolve_node(proj, old_id)
@@ -1158,6 +1245,21 @@ def stamp_settled_supersession(
                 "now": now,
             },
         )
+    if sdk is not None:
+        _olabel = (
+            label if label in ("Point", "Object", "Subject", "Event")
+            else _supersession_label(old_res[1] if old_res is not None else ())
+        )
+        _nlabel = (
+            label if label in ("Point", "Object", "Subject", "Event")
+            else _supersession_label(new_res[1] if new_res is not None else ())
+        )
+        if resolved_old_gid is not None:
+            _journal_supersession_state(
+                sdk, proj, _olabel, old_id, gid=resolved_old_gid)
+        if resolved_new_gid is not None:
+            _journal_supersession_state(
+                sdk, proj, _nlabel, new_id, gid=resolved_new_gid)
 
 
 def corroborate_supersession(
@@ -1203,7 +1305,8 @@ def corroborate_supersession(
         sdk, label, old_id, new_id, visibility=visibility
     )
     stamp_settled_supersession(
-        proj, old_id, new_id, payload, locked_in=False, old_gid=old_gid, new_gid=new_gid
+        proj, old_id, new_id, payload, locked_in=False, old_gid=old_gid,
+        new_gid=new_gid, sdk=sdk, label=label,
     )
     return {
         **res,
@@ -1617,6 +1720,8 @@ def approve_and_lock_in_supersession(
         actor_id=actor_id,
         old_gid=old_gid,
         new_gid=new_gid,
+        sdk=sdk,
+        label=label,
     )
     return {
         **res,
@@ -1780,6 +1885,18 @@ def reject_supersession_challenge(
                 "    nw.reviewVerdictBy = $actor",
                 params={"nw_gid": nw_gid, "now": now, "actor": actor_id},
             )
+            _nw_label = _supersession_label(_nw_labels)
+            if clear_target or remaining_inbound is not None or _nw_label == "Point":
+                _journal_supersession_state(
+                    sdk, proj, _nw_label, nw_canon, gid=nw_gid,
+                    include_point_review=(_nw_label == "Point"))
+    _jlabel = (
+        label if label in ("Point", "Object", "Subject", "Event")
+        else _supersession_label(old_res[1] if old_res is not None else ())
+    )
+    _journal_supersession_state(
+        sdk, proj, _jlabel, old_id, gid=old_gid,
+        include_point_review=(_jlabel == "Point"))
     return {
         "action": "rejected_keep_previous",
         "old_id": old_id,
