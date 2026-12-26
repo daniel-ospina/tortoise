@@ -138,6 +138,74 @@ def test_supersede_chain_each_link_stays_superseded(sup):
     assert {_corr(proj, x, y) for x, y in ((a, b), (b, c))} == pre_corr
 
 
+def test_supersession_state_is_journaled_across_rebuild(sup):
+    """#17215: supersession* state written by supersede must be journaled so
+    check_consistency agrees with the live graph and a rebuild keeps the
+    band/lock-in/target state instead of dropping it."""
+    from tortoise.consistency import check_consistency
+
+    _, events, sdk = sup
+    log = str(events / "events.jsonl")
+    keys = (
+        "status", "outdated", "supersededBy", "supersededAt",
+        "validTo", "validToPrecision", "expiredAt",
+        "supersessionBand", "supersessionCandidateId",
+        "supersessionChallengeId", "supersessionLockedIn",
+        "supersessionTargetId", "supersessionUpdatedAt",
+    )
+
+    def snap(pid):
+        rows = _gq(
+            sdk._get_proj(),
+            "MATCH (n:Point {id:$id}) RETURN properties(n)",
+            {"id": pid})
+        return {k: (rows[0][0] if rows else {}).get(k) for k in keys}
+
+    old = sdk._create_point("statement", "old", status="live")["id"]
+    new = sdk._create_point("statement", "new", status="live")["id"]
+    sdk._supersede_point(old, new)
+    pre = {pid: snap(pid) for pid in (old, new)}
+    assert pre[old]["supersessionBand"] == "settled"
+    assert pre[new]["supersessionTargetId"] == old
+    result = check_consistency(log, sdk._get_proj())
+    assert result["ok"], result.get("divergent_points")
+    _rebuild(sdk, events)
+    assert {pid: snap(pid) for pid in (old, new)} == pre
+
+
+def test_analytic_event_supersession_state_survives_rebuild(sup):
+    """#17215 follow-up: an analytic :Event is already terminal when the
+    supersession state record replays, so its monotonic guard must still
+    accept the supersession props (status/outdated/supersededBy included)."""
+    from tortoise.probabilistic_supersession import approve_and_lock_in_supersession
+
+    _, events, sdk = sup
+    keys = (
+        "observedAt", "status", "supersededBy", "supersessionBand",
+        "supersessionCandidateId", "supersessionChallengeId",
+        "supersessionUpdatedAt", "supersessionLockedIn",
+    )
+
+    def snap(pid):
+        rows = _gq(
+            sdk._get_proj(),
+            "MATCH (n:Event {id:$id}) RETURN properties(n)",
+            {"id": pid})
+        return {k: (rows[0][0] if rows else {}).get(k) for k in keys}
+
+    old = sdk.create_entity(
+        "event", "old decision", eventKind="decision", status="live",
+        observedAt="2024-01-01T00:00:00Z")["node"]["id"]
+    new = sdk.create_entity(
+        "event", "new decision", eventKind="decision", status="live",
+        observedAt="2024-02-01T00:00:00Z")["node"]["id"]
+    approve_and_lock_in_supersession(sdk, old, new_id=new, actor_id="u1")
+    pre = {pid: snap(pid) for pid in (old, new)}
+    assert pre[old]["supersessionBand"] == "settled"
+    _rebuild(sdk, events)
+    assert {pid: snap(pid) for pid in (old, new)} == pre
+
+
 # ═══════════════════════════════════════════════════════════════════════
 # Indicator 2 + 4: operator edge re-point — zero semantic edges incident
 # to the superseded old point; successor holds the transferred edges

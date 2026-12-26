@@ -1973,7 +1973,8 @@ def _apply_subject_supersession(proj, sdk, ref, supersedes_by,
              f"next write")
         _skip(ref, supersedes_by, f"journal append failed: {exc}")
         return False
-    stamp_settled_supersession(proj, str(target_id), _succ_id, _prob_meta)
+    stamp_settled_supersession(
+        proj, str(target_id), _succ_id, _prob_meta, sdk=sdk, label="Subject")
     return True
 
 
@@ -2960,7 +2961,9 @@ def apply_supersessions(proj, sdk, records, *, session_id, warn=None,
                     _skip(ref, supersedes_by,
                           "fold lost a concurrent race")
             else:
-                stamp_settled_supersession(proj, str(obj_id), _succ_obj_id, _prob_obj_meta)
+                stamp_settled_supersession(
+                    proj, str(obj_id), _succ_obj_id, _prob_obj_meta,
+                    sdk=sdk, label="Object")
                 applied += 1
         except Exception as exc:
             warn(f"ObjectSuperseded emit/fold failed for {obj_name!r}: {exc}")
