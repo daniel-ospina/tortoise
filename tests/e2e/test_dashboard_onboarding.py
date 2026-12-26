@@ -3054,7 +3054,7 @@ def test_advance_without_a_connection_warns_and_never_blocks(page: Page) -> None
     expect(warn.locator(".wizard-prompt-text")).to_contain_text(
         "Tortoise isn't working yet. Find out why and tell me what to do.")
     expect(warn.locator(".wizard-prompt-text")).to_contain_text(
-        'follow the section "Verify, then checkpoint harness-connected"')
+        'follow the section "2. Verify the Connection"')
     expect(warn.get_by_role("button", name="Copy the prompt")).to_be_visible()
 
     # (1) staying is a real outcome — the dialog closes and the step does not move
