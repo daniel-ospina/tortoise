@@ -40,7 +40,6 @@ INSTALLER = os.path.join(
     "install-tortoise-skills.sh")
 DECIDE = os.path.join(SERVED, "tortoise-decide", "SKILL.md")
 WIZARD_DOC = os.path.join(REPO_ROOT, "docs", "onboarding.md")
-ONBOARD = os.path.join(REPO_ROOT, "tortoise", "onboarding", "SKILL.md")
 
 # #1652: the two skills this issue ships.
 NEW_SKILLS = ("research-domain", "analyse-for-contradictions")
@@ -193,8 +192,9 @@ def test_1652_served_skills_name_only_advertised_tools():
 # must name the live door for it. `tortoise_ingest_knowledge(text=...)` is what
 # makes a README/roadmap/memo one call instead of N hand-transcribed claims, and
 # it is advertised (asserted above), so it is executable by any granted client.
+# #17423: tortoise-onboarding is no longer a served skill (consolidated onto
+# website/setup.md), so only the two live served skills remain here.
 INGEST_DOC_SKILLS = (
-    ONBOARD,                                                    # authored here
     os.path.join(SERVED, "how-to-use-tortoise", "SKILL.md"),     # upstream mirror
     os.path.join(SERVED, "tortoise-decide", "SKILL.md"),        # upstream mirror
 )
@@ -469,7 +469,9 @@ def test_1652_installer_core_set_unchanged_and_new_skills_are_documented():
 # section and nothing failed, because no test pinned a section NUMBER. These
 # derive the number from the heading and assert the referrers cite it, so the
 # next insertion cannot re-stale them silently.
-_ONBOARDING_SKILL = os.path.join(SERVED, "tortoise-onboarding", "SKILL.md")
+_ONBOARDING_SKILL = os.path.join(
+    REPO_ROOT, "tortoise", "onboarding", "archive", "SKILL.md"
+)
 
 
 def _skill_section_number(title: str) -> str:
@@ -485,10 +487,10 @@ def test_3513_the_renumbered_skill_sections_are_cited_by_their_real_numbers():
     assert decide_n != contract_n, "the two cited sections must be distinct"
     mcp = _read(os.path.join(REPO_ROOT, "tortoise", "mcp_server.py"))
     api = _read(os.path.join(REPO_ROOT, "tortoise", "hosted_api.py"))
-    assert f"`tortoise/onboarding/SKILL.md` §{decide_n}" in mcp, (
+    assert f"`tortoise/onboarding/archive/SKILL.md` §{decide_n}" in mcp, (
         "mcp_server.py cites the decide protocol's home by a stale section "
         "number — renumber it with the section (#3513)")
-    assert f"tortoise/onboarding/SKILL.md §{contract_n}" in api, (
+    assert f"tortoise/onboarding/archive/SKILL.md §{contract_n}" in api, (
         "hosted_api.py cites the capture-announcement copy contract by a stale "
         "section number — renumber it with the section (#3513)")
     for rel, token in (

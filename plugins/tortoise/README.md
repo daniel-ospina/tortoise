@@ -133,7 +133,7 @@ or per-graph ceiling in Settings → Data sources and the Graphs tab.
 - Documentation: <https://premiselabs.co/tortoise/docs>
 - Hosted service: <https://api.premiselabs.co/mcp> (free tier available)
 - Source: <https://github.com/daniel-ospina/tortoise>
-- Onboarding instructions: <https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md>
+- Onboarding instructions: <https://premiselabs.co/setup.md>
 
 A product of [Premise Labs](https://premiselabs.co). Licensed under the
 Business Source License 1.1 — see `LICENSE` in the source repository.

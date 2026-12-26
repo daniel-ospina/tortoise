@@ -38,6 +38,10 @@
 /team      /  200
 /team/     /  200
 
+# #17423 (owner decision 1a2af8e19b0-c145e5944097): onboarding lives in docs,
+# not under /skills/. Keep the legacy URL working via permanent redirect.
+/skills/tortoise-onboarding/SKILL.md  https://premiselabs.co/setup.md  301
+
 # NO `/welcome` RULE — deliberately removed in the #4104 x #4006 merge.
 #
 # main added `/welcome / 200` for the in-app first-run wizard (#1287, #1566),

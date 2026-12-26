@@ -640,6 +640,8 @@ SOURCE_PATTERNS = {
                    # would vanish the moment the test left `tier1`). Worse, the
                    # installer ran NO guard at all — its guard is on `core` and is
                    # not in `tier1` — the #1349/#3332/#3616 silent-drop class.
+                   "website/setup.md",
+                   "website/apps/dashboard/public/_redirects",
                    "website/apps/dashboard/public/skills/",
                    "website/apps/dashboard/public/install-tortoise-skills.sh",
                    # #4643: the served-skill mirror AND its gate. `tools/` is in

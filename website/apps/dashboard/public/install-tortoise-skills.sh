@@ -85,8 +85,8 @@ SKILLS_BASE="https://app.premiselabs.co/skills"
 # v4 (#17419): -tortoise-file-finding (retired — covered by how-to-use-tortoise / tortoise_ingest_knowledge).
 # v3 (#4365): -tortoise-onboarding. Onboarding is a one-time SETUP FLOW, not a
 # reusable capability, so it is NOT installed into a harness's skills
-# namespace — it is DELIVERED as instructions (the served document at
-# $SKILLS_BASE/tortoise-onboarding/SKILL.md, also printed by `tortoise init`)
+# namespace — it is DELIVERED as instructions (the setup guide at
+# https://premiselabs.co/setup.md, also printed by `tortoise init`)
 # plus the per-harness MCP config the dashboard's universal command writes.
 # This installer ships the two reusable capabilities only. v2 (#1998 W2) had
 # added the 4th; it is also the one basename with no upstream counterpart, so
@@ -1654,7 +1654,7 @@ run_skills_delivery
 # version line is inside the marker window, so the replace below refreshes it
 # too. BUMP `AGENTS_BLOCK_VERSION` whenever the block's text changes; the
 # upgrade path needs nothing else.
-AGENTS_BLOCK_VERSION="3"
+AGENTS_BLOCK_VERSION="4"
 
 emit_codex_agents_block() {
   local file="AGENTS.md"
@@ -1783,12 +1783,12 @@ emit_codex_agents_block() {
   being asked to: after a decision or a research finding, file it; search the graph
   before answering from memory; say plainly when nothing relevant is stored.
 - When the user says \"Set up Tortoise\", follow the onboarding instructions at
-  $SKILLS_BASE/tortoise-onboarding/SKILL.md. Write the MCP config FIRST, then
+  https://premiselabs.co/setup.md. Write the MCP config FIRST, then
   restart the client so the new session reads it — the server is loaded at
   session start, so the rest of THIS session cannot see it. Only in that NEW
-  session run the verify with tortoise_health, and report done from there.
+  session run the verify with tortoise_graph_overview(section=\"health\"), and report done from there.
   Onboarding is delivered as INSTRUCTIONS, not as an installed skill.
-- First-time MCP calls may prompt for approval — tortoise_health and the read tools
+- First-time MCP calls may prompt for approval — tortoise_graph_overview and the read tools
   are safe to allow.
 ${me}" > "$block" || _emit_fail "could not build the new block text — nothing was changed"
 
@@ -2303,7 +2303,7 @@ if [ ${#missing[@]} -eq 0 ]; then
   # #4365: onboarding is NOT one of the installed skills — say where it lives,
   # unconditionally (before only the codex harness learned it, via AGENTS.md).
   echo "Onboarding is NOT a skill — it is the instructions your agent reads:"
-  echo "   $SKILLS_BASE/tortoise-onboarding/SKILL.md"
+  echo "   https://premiselabs.co/setup.md"
   echo ""
   # #4365: an earlier v2 installer wrote tortoise-onboarding into this same
   # namespace. #4327 forbids deleting content we did not write, so it stays —

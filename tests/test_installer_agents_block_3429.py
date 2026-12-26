@@ -266,6 +266,12 @@ def test_fresh_install_writes_a_versioned_block(tmp_path):
     assert agents.index(START) < agents.index("tortoise:block v") < agents.index(END)
     assert "created" in _agents_report(done.stdout), (
         f"a fresh install must say it CREATED the block:\n{done.stdout}")
+    # Shell-quoting regression guard: the block is a double-quoted printf
+    # argument, so an unescaped inner `"` is silently stripped from the emitted
+    # file — assert the EMITTED text, not the installer source.
+    assert 'tortoise_graph_overview(section="health")' in agents, (
+        "the emitted AGENTS.md block lost the quotes around section=\"health\" — "
+        "an unescaped quote in the installer's printf string is stripped by the shell")
 
 
 def test_installer_upgrades_a_legacy_block_without_duplicating_or_clobbering(tmp_path):
@@ -475,7 +481,7 @@ def test_an_older_installer_says_so_instead_of_calling_it_an_upgrade(tmp_path):
 #: report "refreshed (same version, updated text)" and mean it. So the text is
 #: pinned: edit it → update this pin AND bump AGENTS_BLOCK_VERSION, in one commit.
 #: The version line is excluded so a bump alone does not red this pin.
-BLOCK_PROSE_SHA256 = "4f85903b70dc3e214b26f57ff8203c2019c6d58435d28d12ee1660b0f005e620"
+BLOCK_PROSE_SHA256 = "a6f5b753c401a2efa97a4d47d80b55fcc821a2fc80a5ef77f96a0af3db0350cc"
 
 
 def _current_version() -> int:
@@ -859,7 +865,7 @@ def test_a_non_numeric_version_is_reported_as_such(tmp_path):
     assert "updated text" not in report, report
     # The report says so AND the file was really upgraded (not just claimed).
     assert "<!-- tortoise:block v2-rc1 -->" not in agents
-    assert "<!-- tortoise:block v3 -->" in agents
+    assert f"<!-- tortoise:block v{_current_version()} -->" in agents
     assert "integer expression expected" not in (done.stdout + done.stderr), (
         "a shell comparison must not be fed a non-number")
 

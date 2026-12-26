@@ -1286,14 +1286,14 @@ def test_the_own_site_fragment_guard_is_selected_by_every_tree_it_scans():
     witnesses = (
         "tortoise/abuse.py",                                   # AST literals, core
         "tortoise/capacity_notice.py",                         # AST literals, core
-        "tortoise/onboarding/SKILL.md",                        # markdown links, onboarding
+        "website/setup.md",                                    # markdown links, onboarding
         "website/docs.html",                                   # same-page hrefs, onboarding
         "website/faq.html",                                    # 15 of the 24 same-page anchors
         "website/_redirects",                                  # the resolution table's source
         "website/functions/_middleware.ts",                    # the resolution table's source
         "website/functions/contact/submit.ts",                 # CONTACT_AT_ROOT's source
         "website/apps/dashboard/src/billingCta.js",            # quoted own-host URL, onboarding
-        "website/apps/dashboard/public/skills/tortoise-onboarding/SKILL.md",
+        "website/apps/dashboard/public/_redirects",
         "tests/_html_links.py",                                # the id extractor it imports
     )
     for changed in witnesses:
@@ -1974,9 +1974,9 @@ def test_the_onboarding_copy_gate_is_wired_not_left_to_the_tier1_fallback():
     after, which is the only evidence that distinguishes the two.
     """
     cases = (
-        # the two tracked copies whose byte-identity IS the parity contract
-        ("tortoise/onboarding/SKILL.md", "test_onboarding_variants.py"),
-        ("website/apps/dashboard/public/skills/tortoise-onboarding/SKILL.md",
+        # the canonical docs setup guide and the dashboard 301 redirect
+        ("website/setup.md", "test_onboarding_variants.py"),
+        ("website/apps/dashboard/public/_redirects",
          "test_onboarding_variants.py"),
         # a served sibling — the same directory, the same gate
         ("website/apps/dashboard/public/skills/how-to-use-tortoise/SKILL.md",

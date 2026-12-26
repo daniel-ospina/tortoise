@@ -99,4 +99,3 @@ Every tool below is part of Tortoise's active MCP surface. Three tools are **std
 - Concise overview: `https://premiselabs.co/llms.txt`
 - Harness setup guide: `https://premiselabs.co/setup.md`
 - MCP discovery JSON: `https://premiselabs.co/.well-known/mcp.json`
-- Full stateful onboarding instructions: `https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md`

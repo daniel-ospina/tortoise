@@ -612,6 +612,12 @@
         "verify-legal"
       ]
     ],
+    "verify-onboarding-doc": [
+      [
+        "deploy-pages.yml",
+        "verify-onboarding-doc"
+      ]
+    ],
     "website-functions-typecheck": [
       [
         "ci.yml",
@@ -635,7 +641,7 @@
       ]
     ]
   },
-  "gate_digest": "26b04f03259ad2e72e27c16234f0994b5934e8300e167e20e7c6bdbfee650c36",
+  "gate_digest": "ee10dbc82ed2ad1f181a7a7782cd28d198e941f4ab16024dd2816db88ffd775e",
   "live_checked_at": "2026-12-07T00:39:50Z",
   "live_observed_contexts": [
     "ai-review-gate",
@@ -663,5 +669,5 @@
     "test-isolation"
   ],
   "settings_home_consistent": false,
-  "verified_at": "2026-12-26T03:38:33Z"
+  "verified_at": "2026-12-26T07:00:46Z"
 }

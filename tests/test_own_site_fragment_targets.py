@@ -32,9 +32,10 @@ WHAT IT READS (and why each shape is here):
     quotes the dead ``product.html#pricing`` link it removed — from being read
     back as live. A JSX block-comment CONTINUATION line is not skipped (it
     begins with the URL, not with a marker); that is declared in RESIDUALS.
-  * markdown under ``tortoise/`` and ``website/apps/dashboard/public/skills/``
-    — ``[text](url#frag)`` links and ``<url#frag>`` autolinks, which are how
-    the onboarding copies carry ``#chatgpt``.
+  * ``website/setup.md`` and markdown under ``tortoise/`` and
+    ``website/apps/dashboard/public/skills/`` — ``[text](url#frag)`` links and
+    ``<url#frag>`` autolinks, which are how the onboarding setup guide carries
+    ``#chatgpt`` and ``#grokbot``.
   * ``website/functions/**/*.ts`` — every quoted own-host URL on a non-comment
     line. The blog renderer emits the pricing link into every page it writes
     (``blog/_lib.ts``), so a tree that skipped this one would miss a link with
@@ -237,12 +238,8 @@ _PAGE_ID_CACHE: dict[str, set[str]] = {}
 EXPECTED_POPULATION: frozenset[tuple[str, str]] = frozenset({
     ("tortoise/abuse.py", "https://premiselabs.co/docs#appeal"),
     ("tortoise/capacity_notice.py", "https://premiselabs.co/tortoise/docs#storage"),
-    ("tortoise/onboarding/SKILL.md", "https://premiselabs.co/docs#chatgpt"),
-    ("tortoise/onboarding/SKILL.md", "https://premiselabs.co/docs#grokbot"),
-    ("website/apps/dashboard/public/skills/tortoise-onboarding/SKILL.md",
-     "https://premiselabs.co/docs#chatgpt"),
-    ("website/apps/dashboard/public/skills/tortoise-onboarding/SKILL.md",
-     "https://premiselabs.co/docs#grokbot"),
+    ("website/setup.md", "https://premiselabs.co/docs#chatgpt"),
+    ("website/setup.md", "https://premiselabs.co/docs#grokbot"),
     ("website/apps/dashboard/src/billingCta.js", "https://tortoise.premiselabs.co/#pricing-section"),
     ("website/apps/dashboard/src/billingCta.test.js", "https://tortoise.premiselabs.co/#pricing-section"),
     ("website/faq.html", "https://premiselabs.co/tortoise#pricing-section"),
@@ -427,16 +424,18 @@ def own_site_targets() -> list[tuple[str, int, str, str]]:
                 if match:
                     found.append((str(fn.relative_to(REPO)), lineno, match.group(0), match.group("frag")))
 
-    md_roots = [REPO / "tortoise", WEBSITE / "apps" / "dashboard" / "public" / "skills"]
-    for root in md_roots:
-        if not root.is_dir():
+    md_files: list[Path] = [WEBSITE / "setup.md"]
+    for root in (REPO / "tortoise", WEBSITE / "apps" / "dashboard" / "public" / "skills"):
+        if root.is_dir():
+            md_files.extend(sorted(root.rglob("*.md")))
+    for md in md_files:
+        if not md.is_file():
             continue
-        for md in sorted(root.rglob("*.md")):
-            for lineno, line in enumerate(md.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
-                for link in (*_MD_LINK.finditer(line), *_MD_AUTOLINK.finditer(line)):
-                    match = _OWN_URL.search(link.group("url"))
-                    if match:
-                        found.append((str(md.relative_to(REPO)), lineno, match.group(0), match.group("frag")))
+        for lineno, line in enumerate(md.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            for link in (*_MD_LINK.finditer(line), *_MD_AUTOLINK.finditer(line)):
+                match = _OWN_URL.search(link.group("url"))
+                if match:
+                    found.append((str(md.relative_to(REPO)), lineno, match.group(0), match.group("frag")))
 
     return found
 

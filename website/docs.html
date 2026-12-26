@@ -289,12 +289,14 @@ grok plugin install tortoise</code></pre>
 }</code></pre>
 
       <h4>Codex CLI</h4>
-      <p>Store your key in your password manager or secret store, expose <code>TORTOISE_API_KEY</code> in your environment, and register the server:</p>
-      <pre><code>export TORTOISE_API_KEY=YOUR_KEY
-codex mcp add tortoise --url https://api.premiselabs.co/mcp/ --bearer-token-env-var TORTOISE_API_KEY</code></pre>
+      <p>Codex CLI connects over <strong>OAuth 2.1</strong> — no API key needed. Register the server, then sign in:</p>
+      <pre><code>codex mcp add tortoise --url https://api.premiselabs.co/mcp
+codex mcp login tortoise</code></pre>
+      <p>If you prefer a static API key instead of OAuth, store it in your password manager or secret store, expose <code>TORTOISE_API_KEY</code> in your environment, and pass <code>--bearer-token-env-var TORTOISE_API_KEY</code>.</p>
 
       <h4>Codex Desktop (no terminal)</h4>
-      <p>Codex Desktop shares <code>~/.codex/config.toml</code> with the CLI but does <em>not</em> read shell exports. Add an <code>[mcp_servers.tortoise]</code> block with <code>url = "https://api.premiselabs.co/mcp/"</code> and <code>bearer_token_env_var = "TORTOISE_API_KEY"</code>, and expose that variable to the app environment (<code>launchctl setenv</code> on macOS, <code>setx</code> on Windows).</p>
+      <p>Codex Desktop shares <code>~/.codex/config.toml</code> with the CLI but does <em>not</em> read shell exports. Add an <code>[mcp_servers.tortoise]</code> block with <code>url = "https://api.premiselabs.co/mcp"</code> (remove any <code>bearer_token_env_var</code> or <code>Authorization</code> header so Codex uses OAuth), restart Codex Desktop, and open <strong>Settings → MCP Servers → Tortoise → Authenticate</strong> (or type <code>/mcp login tortoise</code>).</p>
+      <p>If you prefer a static API key instead of OAuth, set <code>bearer_token_env_var = "TORTOISE_API_KEY"</code> in the <code>[mcp_servers.tortoise]</code> block and expose that variable to the app environment (<code>launchctl setenv</code> on macOS, <code>setx</code> on Windows).</p>
 
       <h4 id="antigravity">Google Antigravity — <code>~/.gemini/config/mcp_config.json</code></h4>
       <p>Antigravity connects over <strong>OAuth 2.1</strong> with no API key needed. Add the server to <code>~/.gemini/config/mcp_config.json</code> (or run <code>agy mcp add --type http tortoise https://api.premiselabs.co/mcp</code> in Antigravity CLI):</p>
@@ -334,7 +336,7 @@ codex mcp add tortoise --url https://api.premiselabs.co/mcp/ --bearer-token-env-
             <li><a href="/skills/how-to-use-tortoise.skill" download>how-to-use-tortoise</a> — how to store claims, link relationships, adjust relevance, and supersede outdated beliefs</li>
             <li><a href="/skills/tortoise-decide.skill" download>tortoise-decide</a> — running a decision end to end</li>
           </ul>
-          Then open <code>chatgpt.com/skills</code> → <strong>Add</strong> → <strong>Upload from your computer</strong> and select both files together. The Tortoise setup document is deliberately <em>not</em> one of them: onboarding is a one-time flow you read, not a reusable skill — read it at <a href="https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md">the Tortoise onboarding document</a>. To update a skill later, upload the file again and choose <strong>Replace existing</strong>.
+          Then open <code>chatgpt.com/skills</code> → <strong>Add</strong> → <strong>Upload from your computer</strong> and select both files together. The Tortoise setup document is deliberately <em>not</em> one of them: onboarding is a one-time flow you read, not a reusable skill — read it at <a href="https://premiselabs.co/setup.md">the Tortoise setup guide</a>. To update a skill later, upload the file again and choose <strong>Replace existing</strong>.
         </li>
         <li>Start a new chat and ask it to set up Tortoise: it verifies the connection and files your first memory — that first <strong>write</strong> is what the dashboard reads as connected. Once it has landed, ask the same chat to call <code>tortoise_graph_overview(section="graphs")</code> to see which graph the write went into — and check the pack set in the dashboard's <strong>Settings → Configured packs</strong> (or <code>GET /v1/packs</code>), since those packs are the vocabulary its extractions use. Which <code>tortoise_*</code> tools appear can be plan-dependent — if none do, re-open <code>chatgpt.com/settings/plugins-settings</code> and check <strong>Tortoise</strong> shows as connected. A grant of read tools only can read your graph but cannot finish connecting: write tools may not be granted on your OpenAI plan, so if no write tools were granted, connect a keyed harness (Claude Code, Cursor, Pi, or Codex) to the same Organization to complete onboarding.</li>
       </ol>
