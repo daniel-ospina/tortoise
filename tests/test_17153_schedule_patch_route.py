@@ -691,7 +691,7 @@ def test_r3_point_schedule_edits_and_clears_survive_journal_replay(tmp_path, mon
         _teardown_client()
 
     # Rebuild isolated projection after setting validTo
-    reb1 = TortoiseSDK(db_path=str(tmp_path / "reb1.db"), namespace="reb1")
+    reb1 = TortoiseSDK(db_path=str(tmp_path / "reb1.db"), namespace="test_17153_reb1")
     try:
         reb1._get_proj().rebuild_all(str(events), confirm_destructive=True)
         row1 = reb1._get_proj().g.query(
@@ -720,7 +720,7 @@ def test_r3_point_schedule_edits_and_clears_survive_journal_replay(tmp_path, mon
     finally:
         _teardown_client()
 
-    reb2 = TortoiseSDK(db_path=str(tmp_path / "reb2.db"), namespace="reb2")
+    reb2 = TortoiseSDK(db_path=str(tmp_path / "reb2.db"), namespace="test_17153_reb2")
     try:
         reb2._get_proj().rebuild_all(str(events), confirm_destructive=True)
         r1 = reb2._get_proj().g.query(
@@ -917,7 +917,7 @@ def test_r4_sparse_point_added_snapshot_preserves_validity_replay_parity(tmp_pat
         ) == ("2027-02-01", "2027-03-01", "day", "day"), f1
         c1 = check_consistency(str(log_path), proj)
         assert c1["ok"], c1.get("divergent_points")
-        reb1 = TortoiseSDK(db_path=str(tmp_path / "reb_r4_1.db"), namespace="reb_r4_1")
+        reb1 = TortoiseSDK(db_path=str(tmp_path / "reb_r4_1.db"), namespace="test_17153_reb_r4_1")
         try:
             reb1._get_proj().rebuild_all(str(events), confirm_destructive=True)
             row1 = reb1._get_proj().g.query(
@@ -944,7 +944,7 @@ def test_r4_sparse_point_added_snapshot_preserves_validity_replay_parity(tmp_pat
         ) == ("2027-02-01", "2027-04-01", "day", "day"), f2
         c2 = check_consistency(str(log_path), proj)
         assert c2["ok"], c2.get("divergent_points")
-        reb2 = TortoiseSDK(db_path=str(tmp_path / "reb_r4_2.db"), namespace="reb_r4_2")
+        reb2 = TortoiseSDK(db_path=str(tmp_path / "reb_r4_2.db"), namespace="test_17153_reb_r4_2")
         try:
             reb2._get_proj().rebuild_all(str(events), confirm_destructive=True)
             row2 = reb2._get_proj().g.query(
@@ -972,7 +972,7 @@ def test_r4_sparse_point_added_snapshot_preserves_validity_replay_parity(tmp_pat
         ) == (None, None, None, None), f3
         c3 = check_consistency(str(log_path), proj)
         assert c3["ok"], c3.get("divergent_points")
-        reb3 = TortoiseSDK(db_path=str(tmp_path / "reb_r4_3.db"), namespace="reb_r4_3")
+        reb3 = TortoiseSDK(db_path=str(tmp_path / "reb_r4_3.db"), namespace="test_17153_reb_r4_3")
         try:
             reb3._get_proj().rebuild_all(str(events), confirm_destructive=True)
             row3 = reb3._get_proj().g.query(
@@ -1167,7 +1167,7 @@ def test_r5_out_of_range_numeric_bounds_and_precisions_preserve_replay_parity(tm
         assert c3["ok"], c3.get("divergent_points")
 
         # Full rebuild agrees on all three points and passes check_consistency
-        reb = TortoiseSDK(db_path=str(tmp_path / "reb_r5.db"), namespace="reb_r5")
+        reb = TortoiseSDK(db_path=str(tmp_path / "reb_r5.db"), namespace="test_17153_reb_r5")
         try:
             reb._get_proj().rebuild_all(str(events), confirm_destructive=True)
             assert _read_all(reb._get_proj().g, pid1) == ["2027-01-01", None, "day", None]
@@ -1308,7 +1308,7 @@ def test_r6_unprojected_journal_writes_enforced_by_patch_and_sdk_validity_guards
     finally:
         _teardown_client()
 
-    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r6.db"), namespace="reb_r6")
+    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r6.db"), namespace="test_17153_reb_r6")
     try:
         reb._get_proj().rebuild_all(str(events), confirm_destructive=True)
         rg = reb._get_proj().g
@@ -1456,7 +1456,7 @@ def test_r7_failed_patch_rollback_preserves_unprojected_schedule_on_point_object
     finally:
         _teardown_client()
 
-    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r7_rb.db"), namespace="reb_r7_rb")
+    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r7_rb.db"), namespace="test_17153_reb_r7_rb")
     try:
         reb._get_proj().rebuild_all(str(events), confirm_destructive=True)
         rg = reb._get_proj().g
@@ -1553,7 +1553,7 @@ def test_r7_untargeted_hybrid_updates_enforce_pending_bounds_and_isolate_same_id
     finally:
         _teardown_client()
 
-    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r7_hu.db"), namespace="reb_r7_hu")
+    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r7_hu.db"), namespace="test_17153_reb_r7_hu")
     try:
         reb._get_proj().rebuild_all(str(events), confirm_destructive=True)
         rg = reb._get_proj().g
@@ -1622,7 +1622,7 @@ def test_r7_point_backed_hybrid_object_layer_patch_replays_without_state_op_miss
     finally:
         _teardown_client()
 
-    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r7_pb.db"), namespace="reb_r7_pb")
+    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r7_pb.db"), namespace="test_17153_reb_r7_pb")
     try:
         reb._get_proj().rebuild_all(str(events), confirm_destructive=True)
         rg = reb._get_proj().g
@@ -1710,7 +1710,7 @@ def test_r8_hybrid_durable_mapping_replayability_and_symmetric_point_guard(
     finally:
         _teardown_client()
 
-    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r8.db"), namespace="reb_r8")
+    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r8.db"), namespace="test_17153_reb_r8")
     try:
         reb._get_proj().rebuild_all(str(events), confirm_destructive=True)
         rg = reb._get_proj().g
@@ -1834,7 +1834,7 @@ def test_r9_exact_durable_pairs_object_event_timeline_and_eventid_only_hybrid(
     finally:
         _teardown_client()
 
-    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r9.db"), namespace="reb_r9")
+    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r9.db"), namespace="test_17153_reb_r9")
     try:
         reb._get_proj().rebuild_all(str(events), confirm_destructive=True)
         rg = reb._get_proj().g
@@ -1980,7 +1980,7 @@ def test_r10_sota_fail_closed_hybrid_schedule_and_empty_durable_pairs(
         sdk_chk.close()
 
     # Rebuild succeeds cleanly with zero NonFoldedEventsError and zero divergence
-    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r10.db"), namespace="reb_r10")
+    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r10.db"), namespace="test_17153_reb_r10")
     try:
         reb._get_proj().rebuild_all(str(events), confirm_destructive=True)
         tl_reb = work_cascade_projection(reb, view="timeline")
@@ -2134,7 +2134,7 @@ def test_r11_durable_vs_live_hybrid_temporal_validation(tmp_path, monkeypatch):
     finally:
         _teardown_client()
 
-    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r11.db"), namespace="reb_r11")
+    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r11.db"), namespace="test_17153_reb_r11")
     try:
         reb._get_proj().rebuild_all(str(events), confirm_destructive=True)
         rg = reb._get_proj().g
