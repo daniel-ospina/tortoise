@@ -1647,28 +1647,34 @@ _mark_cls = "".join(
     for a, b in _mark_ranges
 )
 _TOKEN_UNICODE_RE = re.compile(rf"[^\W_](?:[^\W_]|[{_mark_cls}'\-])+")
-_CURRENCY_SYMBOL_RE = re.compile("[" + re.escape("".join(_sc_chars)) + "]")
-_SIMPLE_CURRENCY_RE = re.compile(
-    r"(?:(?<![a-zA-Z])|(?<=\d[kKmMbB]))(?:"
+_CURRENCY_SYM_CLS: str = re.escape("".join(_sc_chars))
+_CURRENCY_SYMBOL_RE = re.compile(f"[{_CURRENCY_SYM_CLS}]")
+_ISO_TIER1_CODES: str = (
     r"aed|afn|aoa|aud|awg|azn|bbd|bdt|bgn|bhd|bmd|bnd|brl|bwp|byn|bzd|cad|chf|clp|cny|czk|"
     r"djf|dkk|dzd|egp|etb|eur|fjd|fkp|gbp|ghs|gmd|gnf|gtq|gyd|hkd|hnl|htg|huf|idr|ils|inr|"
     r"iqd|isk|jmd|jod|jpy|kes|khr|kmf|kpw|krw|kwd|kyd|kzt|lkr|lrd|lyd|mga|mkd|mmk|mur|mvr|"
     r"mwk|mxn|myr|mzn|ngn|nok|npr|nzd|omr|pgk|pkr|pln|pyg|qar|rmb|rsd|rwf|sar|sbd|sek|sgd|"
     r"sle|sll|srd|syp|szl|thb|tjs|tmt|tnd|ttd|twd|tzs|uah|ugx|usd|uyu|uzs|ved|ves|vnd|vuv|"
-    r"wst|xaf|xcd|xcg|xof|xpf|yer|zar|zmw|zwg|zwl|"
+    r"wst|xaf|xcd|xcg|xof|xpf|yer|zar|zmw|zwg|zwl"
+)
+_ISO_TIER2_CODES: str = (
+    r"ALL|AMD|ANG|ARS|BAM|BIF|BOB|BOV|BSD|BTN|CDF|CHE|CHW|CLF|COP|COU|CRC|CUC|CUP|CVE|DOP|"
+    r"ERN|GEL|GIP|HRK|IRR|KGS|LAK|LBP|LSL|MAD|MDL|MNT|MOP|MRU|MXV|NAD|NIO|PAB|PEN|RON|RUB|"
+    r"SCR|SDG|SHP|SOS|SSP|STN|SVC|TOP|TRY|USN|UYI|UYW|WON|XAD|XAG|XAU|XBA|XBB|XBC|XBD|XDR|"
+    r"XPD|XPT|XSU|XTS|XUA"
+)
+_CURRENCY_WORDS_PAT: str = (
     r"dollars?|euros?|pounds?|cents?|rupees?|yen|yuan|francs?|pesos?|riyals?|dirhams?|"
-    r"rubles?|shillings?|dinars?)(?![a-zA-Z])",
+    r"rubles?|shillings?|dinars?"
+)
+_SIMPLE_CURRENCY_RE = re.compile(
+    rf"(?:(?<![a-zA-Z])|(?<=\d[kKmMbB]))(?:{_ISO_TIER1_CODES}|{_CURRENCY_WORDS_PAT})(?![a-zA-Z])",
     re.IGNORECASE,
 )
 _CASE_SENSITIVE_ISO_CURRENCY_RE = re.compile(
-    r"(?:(?<![A-Za-z])(?:ALL|ANG|ARS|BAM|BIF|BOB|BTN|CDF|COP|CUP|DOP|ERN|GEL|GIP|IRR|KGS|"
-    r"LAK|LBP|LSL|MAD|MDL|MNT|MOP|MRU|NAD|NIO|PAB|PEN|RON|RUB|SCR|SDG|SHP|SOS|SSP|STN|SVC|"
-    r"TOP|TRY|WON)\s*\d"
+    rf"(?:(?<![A-Za-z])(?:{_ISO_TIER2_CODES})\s*\d"
     r"|(?<![A-Za-z])PHP\s*(?:\d{2,}|\d,\d{3})"
-    r"|(?<![A-Za-z])(?:AMD|BSD|CRC|CVE)\s*(?:\d{1,3},\d{3}|\d{5,})"
-    r"|\d[kKmMbB]?\s*(?:ALL|AMD|ANG|ARS|BAM|BIF|BOB|BSD|BTN|CDF|COP|CRC|CUP|CVE|DOP|ERN|GEL|"
-    r"GIP|IRR|KGS|LAK|LBP|LSL|MAD|MDL|MNT|MOP|MRU|NAD|NIO|PAB|PEN|PHP|RON|RUB|SCR|SDG|SHP|"
-    r"SOS|SSP|STN|SVC|TOP|TRY|WON)(?![A-Za-z]))",
+    rf"|\d[kKmMbB]?\s*(?:{_ISO_TIER2_CODES}|PHP)(?![A-Za-z]))",
 )
 _SENT_STRIP_CHARS: str = (
     " .!;:\"'?\u3002\uff01\uff1b\uff1a\uff1f" + "".join(sorted(_QUESTION_CHARS))
@@ -1724,12 +1730,9 @@ _CLAUSE_QUALIFIER_WORDS: frozenset[str] = frozenset({
     "when", "while", "until", "whenever", "provided", "assuming",
     "depending", "subject", "although", "though", "whereas", "but",
 })
-_ENTITLEMENT_NON_PAID_STANDALONE_WORDS: frozenset[str] = frozenset({
-    "upgrade", "upgrades", "separately", "addon", "add-on",
+_ENTITLEMENT_STANDALONE_WORDS: frozenset[str] = frozenset({
+    "paid", "upgrade", "upgrades", "separately", "addon", "add-on",
 })
-_ENTITLEMENT_STANDALONE_WORDS: frozenset[str] = (
-    _ENTITLEMENT_NON_PAID_STANDALONE_WORDS | frozenset({"paid"})
-)
 _ENTITLEMENT_COST_VERBS: frozenset[str] = frozenset({
     "cost", "costs", "charge", "charges",
 })
@@ -1757,37 +1760,14 @@ _ENTITLEMENT_OBJ_BOUNDARIES: frozenset[str] = frozenset({
 def _has_entitlement_restriction(
     toks: Sequence[str] | AbstractSet[str],
     raw_text: str = "",
-    *,
-    allow_bare_paid: bool = True,
 ) -> bool:
     seq = (
         list(toks)
         if isinstance(toks, Sequence)
         else (_raw_token_seq(raw_text) if raw_text else list(toks))
     )
-    if allow_bare_paid:
-        if any(t in _ENTITLEMENT_STANDALONE_WORDS for t in seq):
-            return True
-    else:
-        if any(t in _ENTITLEMENT_NON_PAID_STANDALONE_WORDS for t in seq):
-            return True
-        paid_seq = (
-            re.findall(r"[^\W_]+", _normalize_width_and_fold(raw_text))
-            if raw_text
-            else seq
-        )
-        for idx, tok in enumerate(paid_seq):
-            if tok != "paid":
-                continue
-            if idx > 0:
-                prev = paid_seq[idx - 1]
-                if prev not in ("a", "the") and not any(ch.isdigit() for ch in prev):
-                    continue
-            for nxt in paid_seq[idx + 1:idx + 3]:
-                if nxt in _ENTITLEMENT_OBJ_BOUNDARIES:
-                    break
-                if nxt in _ENTITLEMENT_OBJECT_NOUNS or nxt in _GENERIC_PART_NOUNS:
-                    return True
+    if any(t in _ENTITLEMENT_STANDALONE_WORDS for t in seq):
+        return True
     cost_objs = _ENTITLEMENT_OBJECT_NOUNS | _ENTITLEMENT_COST_EXTRA_OBJECTS
     has_curr = bool(raw_text and _has_currency(raw_text))
     for idx, tok in enumerate(seq):
@@ -2518,7 +2498,7 @@ def _nothing_is_benign(tok_seq: Sequence[str], ti: int) -> bool:
         return True
     if ti + 1 < len(tok_seq) and tok_seq[ti + 1] in _NOTHING_ADDITIVE_MODS:
         return _nothing_exception_complement_start(tok_seq, ti) is None
-    return list(tok_seq[ti + 1 : ti + 3]) == ["to", "do"]
+    return ti + 2 < len(tok_seq) and tok_seq[ti + 1] == "to" and tok_seq[ti + 2] == "do"
 
 
 def _nothing_exception_affirms_part(
@@ -2654,24 +2634,30 @@ def _nothing_exception_affirms_part(
 
 def _has_negative_nothing(tok_seq: Sequence[str]) -> bool:
     """True when ``nothing`` acts as a denial (object denial or contested subject)."""
-    for ti, tok in enumerate(tok_seq):
-        if tok != "nothing":
+    n = len(tok_seq)
+    earliest_subj_ti: int | None = None
+    for ti in range(n):
+        if tok_seq[ti] != "nothing":
             continue
         if _nothing_is_benign(tok_seq, ti):
             continue
         if ti == 0 or tok_seq[ti - 1] in _CLAUSE_INTRO_WORDS:
-            tail = tok_seq[ti + 1 :]
-            if any(t in _FOLLOWUP_CONTEST_CUES for t in tail):
-                return True
-            if any(
-                tail[j] in ("come", "comes", "came")
-                and j + 1 < len(tail)
-                and tail[j + 1] in ("with", "in", "inside")
-                for j in range(len(tail))
-            ):
-                return True
+            if earliest_subj_ti is None:
+                earliest_subj_ti = ti
             continue
         return True
+    if earliest_subj_ti is None:
+        return False
+    for j in range(earliest_subj_ti + 1, n):
+        tj = tok_seq[j]
+        if tj in _FOLLOWUP_CONTEST_CUES:
+            return True
+        if (
+            tj in ("come", "comes", "came")
+            and j + 1 < n
+            and tok_seq[j + 1] in ("with", "in", "inside")
+        ):
+            return True
     return False
 
 
@@ -2991,7 +2977,7 @@ _BARE_RETRACTION_PASSIVE_NEXT: frozenset[str] = (
     | frozenset({
         "without", "since", "after", "before", "during", "until", "as", "due",
         "yesterday", "today", "tomorrow", "now", "already", "again", "anymore",
-        "lately", "forever", "last", "next", "effective",
+        "lately", "forever", "last", "next", "effective", "over", "about", "around",
     })
 )
 _DURATION_TIME_UNITS: frozenset[str] = frozenset({
@@ -2999,10 +2985,11 @@ _DURATION_TIME_UNITS: frozenset[str] = frozenset({
     "week", "weeks", "month", "months", "year", "years",
     "quarter", "quarters", "release", "releases", "version", "versions",
 })
-_DURATION_QUANTIFIERS: frozenset[str] = frozenset({
-    "a", "an", "one", "two", "three", "four", "five", "six", "seven",
-    "eight", "nine", "ten", "few", "couple", "of", "several", "many", "some",
-})
+_DURATION_QUANT_RE = re.compile(
+    r"^(?:\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten|"
+    r"eleven|twelve|[a-z]+teen|(?:twen|thir|for|fif|six|seven|eigh|nine)ty(?:-[a-z]+)?|"
+    r"hundred|dozen|dozens|half|few|couple|of|several|many|some|more|less|than|almost|just)$"
+)
 
 
 def _is_bare_retraction_ly_adv(tok: str) -> bool:
@@ -3010,17 +2997,14 @@ def _is_bare_retraction_ly_adv(tok: str) -> bool:
 
 
 def _is_duration_ago_adjunct(toks: Sequence[str], start: int) -> bool:
-    """True when ``toks[start:]`` begins with a bare duration + ``ago`` adjunct (e.g. ``two months ago``)."""
-    end = min(len(toks), start + 6)
+    """True when ``toks[start:]`` begins with a bare duration + ``ago`` adjunct (e.g. ``eleven months ago``)."""
+    end = min(len(toks), start + 7)
     for k in range(start + 1, end):
         if toks[k] != "ago":
             continue
         if toks[k - 1] not in _DURATION_TIME_UNITS:
             return False
-        return all(
-            toks[m] in _DURATION_QUANTIFIERS or toks[m].isdigit()
-            for m in range(start, k - 1)
-        )
+        return all(bool(_DURATION_QUANT_RE.match(toks[m])) for m in range(start, k - 1))
     return False
 
 
@@ -3922,17 +3906,60 @@ def _followup_vetoes_fast_path(
     return False
 
 
-_COND_SPLIT_RE = re.compile(r"\b(?:unless|if|except|when)\b", re.IGNORECASE)
-_ONLY_FOR_PREFIX_RE = re.compile(r"^only\s+for\b", re.IGNORECASE)
-_COND_PAYMENT_TAIL_WORDS: frozenset[str] = frozenset({
-    "pay", "paying", "payment", "payments",
-    "purchase", "purchasing", "buy", "buying",
-    "subscription", "subscriptions", "plan", "tier",
-    "license", "licenses", "fee", "fees",
-})
-_ONLY_FOR_PRICE_MODS: frozenset[str] = frozenset({
-    "a", "an", "per", "mo", "month", "year", "user", "seat", "extra", "more",
-})
+_MONEY_NUM_PAT: str = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?[kKmMbB]?"
+_MONEY_CADENCE_PAT: str = r"(?:\s*(?:/\s*|(?:per|a|an)\s+)(?:mo|month|yr|year|user|seat|day|week)\b)*"
+_MONEY_EXPR_RE = re.compile(
+    rf"(?:"
+    rf"[{_CURRENCY_SYM_CLS}]\s*{_MONEY_NUM_PAT}"
+    rf"(?:\s*(?:(?i:{_ISO_TIER1_CODES})|(?:{_ISO_TIER2_CODES}|PHP))(?![A-Za-z]))?"
+    rf"|(?<![A-Za-z])(?:(?i:{_ISO_TIER1_CODES})|(?:{_ISO_TIER2_CODES}))\s*{_MONEY_NUM_PAT}"
+    rf"|(?<![A-Za-z])PHP\s*(?:\d{{2,}}(?:,\d{{3}})*(?:\.\d+)?[kKmMbB]?|\d,\d{{3}}(?:,\d{{3}})*(?:\.\d+)?[kKmMbB]?)"
+    rf"|(?<![A-Za-z0-9_]){_MONEY_NUM_PAT}\s*(?:(?i:{_ISO_TIER1_CODES}|{_CURRENCY_WORDS_PAT})|(?:{_ISO_TIER2_CODES}|PHP))(?![A-Za-z])"
+    rf"|(?<![A-Za-z])(?i:a|an|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?i:{_CURRENCY_WORDS_PAT})(?![A-Za-z])"
+    rf"){_MONEY_CADENCE_PAT}"
+)
+_PRICE_PROD_NOUN_PAT: str = r"(?:add-on|addon|upgrades?|plan|tier|subscriptions?|licenses?|fees?|features?)"
+_PRICE_TAIL_PAT: str = (
+    rf"(?:\s+(?:extra|more|total|annually|monthly|yearly|upfront|one-time|"
+    rf"paid\s+(?:annually|monthly|yearly|upfront)|(?:paid\s+)?{_PRICE_PROD_NOUN_PAT}))?[\s.!?]*$"
+)
+_PRICE_COST_REQ_RE = re.compile(
+    rf"^(?:"
+    rf"(?:(?:it|that|this|they|which)\s+(?:does\s+not\s+|do\s+not\s+|never\s+|not\s+only\s+|also\s+|still\s+)?)?"
+    rf"(?:costs?|charges?|requires?)\s+(?:(?:a|an|the|extra)\s+)?(?:paid\s+)?__MONEY__{_PRICE_TAIL_PAT}"
+    rf"|(?:it|that|this)\s+is\s+the\s+only\s+(?:thing|one|feature)\s+that\s+"
+    rf"(?:costs?|charges?|requires?)\s+(?:(?:a|an|the|extra)\s+)?__MONEY__{_PRICE_TAIL_PAT}"
+    rf"|(?:(?:the|a|an|this|that)\s+)?{_PRICE_PROD_NOUN_PAT}\s+"
+    rf"(?:costs?|charges?|requires?)\s+(?:(?:a|an|the|extra)\s+)?__MONEY__{_PRICE_TAIL_PAT}"
+    rf"|__MONEY__\s+is\s+required[\s.!?]*$"
+    rf")",
+    re.IGNORECASE,
+)
+_PRICE_PAID_NP_RE = re.compile(
+    rf"^(?:(?:it|that|this)\s+is\s+)?(?:(?:a|the)\s+)?(?:"
+    rf"paid\s+__MONEY__\s+{_PRICE_PROD_NOUN_PAT}"
+    rf"|__MONEY__\s+paid\s+{_PRICE_PROD_NOUN_PAT}"
+    rf"|__MONEY__\s+(?:add-on|addon|upgrades?|plan|tier|subscriptions?|licenses?|fees?)"
+    rf")[\s.!?]*$",
+    re.IGNORECASE,
+)
+_PRICE_ONLY_FOR_RE = re.compile(
+    rf"^only\s+for\s+(?:(?:a|an|the)\s+)?__MONEY__(?:\s+(?:extra|more|{_PRICE_PROD_NOUN_PAT}))?[\s.!?]*$",
+    re.IGNORECASE,
+)
+_COND_SPLIT_RE = re.compile(r"\b(?:unless|if|except|only\s+when)\b", re.IGNORECASE)
+_COND_SUBJ_PAT: str = r"(?:(?:you|they|we|one|customers?|users?|a\s+customer|a\s+user)\s+)?"
+_PRICE_COND_TAIL_RE = re.compile(
+    rf"^\s*(?:"
+    rf"{_COND_SUBJ_PAT}(?:pay|pays|paying|purchase|purchases|purchasing|buy|buys|buying)\s+"
+    rf"(?:(?:a|an|the|extra)\s+)?__MONEY__(?:\s+(?:extra|more|{_PRICE_PROD_NOUN_PAT}))?[\s.!?]*$"
+    rf"|{_COND_SUBJ_PAT}(?:(?:have|has|had|get|gets|got|buy|buys|bought|purchase|purchases|purchased|"
+    rf"need|needs|upgrade\s+to|on|with|for)\s+)?(?:a|an|the)\s+(?:paid\s+)?__MONEY__\s+"
+    rf"(?:paid\s+)?{_PRICE_PROD_NOUN_PAT}[\s.!?]*$"
+    rf"|(?:with|for)\s+__MONEY__\s+{_PRICE_PROD_NOUN_PAT}[\s.!?]*$"
+    rf")",
+    re.IGNORECASE,
+)
 _PRIVATE_COMPENSATION_WORDS: frozenset[str] = frozenset({
     "salary", "salaries", "compensation", "payroll", "wage", "wages",
     "bonus", "bonuses", "stipend", "stipends",
@@ -3941,61 +3968,51 @@ _PRIVATE_COMPENSATION_WORDS: frozenset[str] = frozenset({
 })
 
 
+def _clause_is_disclosable_price(cl: str) -> bool:
+    """True only when a currency-bearing clause positively binds one monetary amount to a product price."""
+    norm = cl.strip() if cl.isascii() else unicodedata.normalize("NFKC", cl.translate(_CF_TRANS)).strip()
+    body = norm
+    while body:
+        low_chk = _normalize_width_and_fold(body).replace("\u2019", "'")
+        if not _starts_with_opener(low_chk, _DISCOURSE_OPENERS):
+            break
+        stripped = _DISCOURSE_STRIP_RE.sub("", body).strip()
+        if not stripped or stripped == body:
+            break
+        body = stripped
+    replaced, count = _MONEY_EXPR_RE.subn("__MONEY__", body)
+    if count != 1 or _has_currency(replaced):
+        return False
+    if (
+        _PRICE_COST_REQ_RE.match(replaced)
+        or _PRICE_PAID_NP_RE.match(replaced)
+        or _PRICE_ONLY_FOR_RE.match(replaced)
+    ):
+        return True
+    m_cond = _COND_SPLIT_RE.search(replaced)
+    return bool(m_cond and _PRICE_COND_TAIL_RE.match(replaced[m_cond.end():]))
+
+
 def _is_private_currency_text(text: str) -> bool:
-    """True when any currency-bearing clause is neither an entitlement nor a conditional payment restriction."""
+    """True when any currency-bearing clause lacks positive product-pricing grammar binding."""
     if not _has_currency(text):
         return False
     for sc, _sd in _split_sentences(str(text or "").strip()):
         sc_clean = sc.strip()
         if not sc_clean or not _has_currency(sc_clean):
             continue
-        sc_toks = _raw_token_seq(sc_clean)
-        if frozenset(sc_toks) & _PRIVATE_COMPENSATION_WORDS:
+        if frozenset(_raw_token_seq(sc_clean)) & _PRIVATE_COMPENSATION_WORDS:
             return True
-        sent_has_payment_clause = _has_entitlement_restriction(
-            sc_toks, sc_clean, allow_bare_paid=False,
-        )
+        sent_has_price_clause = False
         for cl in _scoped_followup_clauses(sc_clean)[0]:
             if not _has_currency(cl):
                 continue
+            if _clause_is_disclosable_price(cl):
+                sent_has_price_clause = True
+                continue
             cl_toks = _raw_token_seq(cl)
-            if _has_entitlement_restriction(cl_toks, cl, allow_bare_paid=False):
-                sent_has_payment_clause = True
+            if sent_has_price_clause and len(cl_toks) <= 1 and not any(ch.isdigit() for ch in cl):
                 continue
-            if sent_has_payment_clause and len(cl_toks) <= 1 and not any(ch.isdigit() for ch in cl):
-                continue
-            cl_orig_body = cl.strip()
-            while cl_orig_body:
-                cl_low_check = _normalize_width_and_fold(cl_orig_body).replace("\u2019", "'")
-                if not _starts_with_opener(cl_low_check, _DISCOURSE_OPENERS):
-                    break
-                stripped = _DISCOURSE_STRIP_RE.sub("", cl_orig_body).strip()
-                if not stripped or stripped == cl_orig_body:
-                    break
-                cl_orig_body = stripped
-            m_of = _ONLY_FOR_PREFIX_RE.match(cl_orig_body)
-            if m_of:
-                of_raw_toks = re.findall(r"[^\W_]+", cl_orig_body[m_of.end():])
-                if of_raw_toks and all(
-                    any(ch.isdigit() for ch in rt)
-                    or rt.casefold() in _COND_PAYMENT_TAIL_WORDS
-                    or rt.casefold() in _ONLY_FOR_PRICE_MODS
-                    or _has_currency(f"100 {rt}")
-                    for rt in of_raw_toks
-                ):
-                    sent_has_payment_clause = True
-                    continue
-            m_cond = _COND_SPLIT_RE.search(cl)
-            if m_cond:
-                prefix = cl[:m_cond.start()]
-                tail = cl[m_cond.end():]
-                if (
-                    not _has_currency(prefix)
-                    and _has_currency(tail)
-                    and bool(frozenset(_raw_token_seq(tail)) & _COND_PAYMENT_TAIL_WORDS)
-                ):
-                    sent_has_payment_clause = True
-                    continue
             return True
     return False
 

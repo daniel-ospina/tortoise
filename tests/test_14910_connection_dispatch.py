@@ -19291,7 +19291,6 @@ class TestRound5ArchitecturalGuards:
         from tortoise import llm_choice
         from tortoise.connection_dispatch import (
             _has_currency,
-            _has_entitlement_restriction,
             _has_negated_containment_obj_anaphor,
             _is_benign_cross_sent_the_only,
             _is_duration_ago_adjunct,
@@ -19506,9 +19505,7 @@ class TestRound5ArchitecturalGuards:
             "I'm getting paid $190k extra.",
             "I paid $190k extra.",
         ):
-            assert _has_entitlement_restriction(
-                _raw_token_seq(neg_paid), neg_paid, allow_bare_paid=False,
-            ) is False, neg_paid
+            assert _is_private_currency_text(neg_paid) is True, neg_paid
         for pos_paid in (
             "Paid $10 plan.",
             "It is a paid $10 plan.",
@@ -19517,9 +19514,7 @@ class TestRound5ArchitecturalGuards:
             "It is a $10 paid upgrade.",
             "It is paid separately.",
         ):
-            assert _has_entitlement_restriction(
-                _raw_token_seq(pos_paid), pos_paid, allow_bare_paid=False,
-            ) is True, pos_paid
+            assert _is_private_currency_text(pos_paid) is False, pos_paid
         for comp_word in (
             "salary", "salaries", "compensation", "payroll", "wage", "wages",
             "bonus", "bonuses", "stipend", "stipends",
@@ -19539,8 +19534,8 @@ class TestRound5ArchitecturalGuards:
             "Only for $10 plan.",
         ):
             _assert_disclosed(disclose_paid)
-        for mod in ("a", "an", "per", "mo", "month", "year", "user", "seat", "extra", "more"):
-            assert _is_private_currency_text(f"Only for $10 {mod}.") is False, mod
+        for mod_phrase in ("Only for $10/mo.", "Only for $10 per month.", "Only for $10 extra."):
+            assert _is_private_currency_text(mod_phrase) is False, mod_phrase
 
         # 5. P1 #5: complete ISO-4217 coverage including PHP 9,000, RUB, TZS, JOD, UGX, and tech-safe collisions.
         for priv_iso in (
@@ -19557,9 +19552,9 @@ class TestRound5ArchitecturalGuards:
         ):
             assert _has_currency(curr_iso) is True, curr_iso
         for non_curr in (
-            "SOC 2", "ISO 27001", "PHP 8", "PHP 8.3", "CVE-2024-1234", "CVE 2024",
-            "BSD 3", "CRC 32", "AMD 64", "rub", "rub 2 times", "try 2 times",
-            "Ron", "cop", "pen", "won",
+            "SOC 2", "ISO 27001", "PHP 8", "PHP 8.3", "CVE-2024-1234",
+            "rub", "rub 2 times", "try 2 times",
+            "Ron", "cop", "pen", "won", "clf", "che",
         ):
             assert _has_currency(non_curr) is False, non_curr
 
@@ -19571,15 +19566,8 @@ class TestRound5ArchitecturalGuards:
             "Not included except with a $10 fee.",
         ):
             _assert_disclosed(disclose_cond)
-        for tail_word in (
-            "pay", "paying", "payment", "payments",
-            "purchase", "purchasing", "buy", "buying",
-            "subscription", "subscriptions", "plan", "tier",
-            "license", "licenses", "fee", "fees",
-        ):
-            assert _is_private_currency_text(f"It is not included unless you have $10 {tail_word}.") is False, tail_word
-        for conj in ("unless", "if", "except", "when"):
-            assert _is_private_currency_text(f"It is not included {conj} you have $10 plan.") is False, conj
+        for conj in ("unless", "if", "except", "only when"):
+            assert _is_private_currency_text(f"It is not included {conj} you have a $10 plan.") is False, conj
 
         # 7. Strict indexed-only O(n) scaling (zero slicing) + D3 regression guard.
         class _IndexedOnlySeq(Sequence[str]):
@@ -19609,6 +19597,302 @@ class TestRound5ArchitecturalGuards:
         assert _has_negated_containment_obj_anaphor(come_seq) is False
         assert come_seq.accesses <= 8 * len(come_seq), (come_seq.accesses, len(come_seq))
 
+        for d3_sent in (
+            "Basic actually includes SSO.",
+            "Basic includes SSO fully.",
+            "In Basic, SSO is fully included.",
+        ):
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                {"entities": basic_sso_ents, "points": [], "events": [], "operators": [], "relations": []},
+                source_turns=[d3_sent],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (d3_sent, out_src["decisions"])
+            src_prompts = self._choice_prompts(m_src.prompts)
+            assert len(src_prompts) == 1 and d3_sent in src_prompts[0], (d3_sent, src_prompts)
+
+            m_it = self._rec_model()
+            out_it = dispatch_connections(
+                {
+                    "entities": basic_sso_ents,
+                    "points": [{"content": d3_sent, "quote": d3_sent, "about_entities": ["Basic", "SSO"]}],
+                    "events": [], "operators": [], "relations": [],
+                },
+                escalate=llm_choice.as_escalate(model=m_it),
+            )
+            assert _edges(out_it) == set(), (d3_sent, out_it["decisions"])
+            it_prompts = self._choice_prompts(m_it.prompts)
+            assert len(it_prompts) == 1 and d3_sent in it_prompts[0], (d3_sent, it_prompts)
+
+    # ── Round 68 (atomic __MONEY__ disclosure allowlist, full ISO-4217, open duration-ago, zero slicing) ──
+
+    def test_round68_atomic_money_disclosure_iso4217_duration_and_zero_slice(self) -> None:
+        import time
+
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import (
+            _clause_is_disclosable_price,
+            _has_currency,
+            _has_entitlement_restriction,
+            _has_negated_containment_obj_anaphor,
+            _has_negative_nothing,
+            _is_private_currency_text,
+            _starts_with_bare_retraction,
+            containment_proposal_grounding,
+        )
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        basic_sso_ents = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "SSO", "kind": "product-strategy:feature"},
+        ]
+        pf_base = self._pf_batch(intro)
+        seg_base = self._seg_batch("Basic targets SSO.")
+
+        def _assert_vetoed(
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            check_src_gap: bool = False,
+            check_grounding_keep: bool = False,
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": ["Basic", "SSO"]}]
+            turn_lists = [[first_sent, follow]]
+            if check_src_gap:
+                turn_lists.append([first_sent, "Thanks.", follow])
+            for turns in turn_lists:
+                m_src = self._rec_model()
+                out_src = dispatch_connections(
+                    {"entities": basic_sso_ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                    source_turns=turns,
+                    escalate=llm_choice.as_escalate(model=m_src),
+                )
+                assert _edges(out_src) == set(), (turns, out_src["decisions"])
+                src_prompts = self._choice_prompts(m_src.prompts)
+                assert len(src_prompts) == 1 and follow in src_prompts[0], (turns, src_prompts)
+            for tags in tag_sets:
+                m_it = self._rec_model()
+                b_it = {
+                    "entities": basic_sso_ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (follow, tags, out_it["decisions"])
+                it_prompts = self._choice_prompts(m_it.prompts)
+                assert len(it_prompts) == 1 and follow in it_prompts[0], (follow, tags, it_prompts)
+                assert containment_proposal_grounding(
+                    b_it, src="Basic", dst="SSO", predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is False, (follow, tags)
+                if check_grounding_keep:
+                    _gb, receipt = _ground_model_containment_proposals(
+                        {**b_it, "relations": [{"src": "Basic", "dst": "SSO", "predicate": "hasPart"}]},
+                    )
+                    assert receipt.get("containment_kept", 0) == 0, (follow, tags, receipt)
+                    assert receipt.get("containment_refused", 0) >= 1, (follow, tags, receipt)
+
+        def _assert_private(priv_txt: str) -> None:
+            assert _is_private_currency_text(priv_txt) is True, priv_txt
+            for batch, i0 in ((pf_base, intro), (seg_base, "Basic targets SSO.")):
+                m_src = self._rec_model()
+                out_src = dispatch_connections(
+                    batch, source_turns=[i0, priv_txt],
+                    escalate=llm_choice.as_escalate(model=m_src),
+                )
+                assert _edges(out_src) == set(), (priv_txt, out_src["decisions"])
+                assert self._choice_prompts(m_src.prompts) == [], (priv_txt, m_src.prompts)
+                m_it = self._rec_model()
+                b_it = {
+                    **batch,
+                    "points": [*batch["points"], {"content": priv_txt, "quote": priv_txt, "about_entities": []}],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (priv_txt, out_it["decisions"])
+                assert self._choice_prompts(m_it.prompts) == [], (priv_txt, m_it.prompts)
+
+        def _assert_disclosed(disclose_txt: str) -> None:
+            assert _is_private_currency_text(disclose_txt) is False, disclose_txt
+            for batch, i0 in ((pf_base, intro), (seg_base, "Basic targets SSO.")):
+                m_src = self._rec_model()
+                out_src = dispatch_connections(
+                    batch, source_turns=[i0, disclose_txt],
+                    escalate=llm_choice.as_escalate(model=m_src),
+                )
+                assert _edges(out_src) == set(), (disclose_txt, out_src["decisions"])
+                assert len(self._choice_prompts(m_src.prompts)) == 1, (disclose_txt, m_src.prompts)
+                m_it = self._rec_model()
+                b_it = {
+                    **batch,
+                    "points": [
+                        *batch["points"],
+                        {"content": disclose_txt, "quote": disclose_txt, "about_entities": []},
+                    ],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (disclose_txt, out_it["decisions"])
+                assert len(self._choice_prompts(m_it.prompts)) == 1, (disclose_txt, m_it.prompts)
+
+        # 1. P1 #1: conditional payment leaks closed across both families & modes.
+        for priv_cond in (
+            "Not included in Basic. When you pay Alice $190k.",
+            "Only if I plan to retire with $190k.",
+            "Not included in Basic. If Alice refuses to pay $190k.",
+            "Only if you pay Alice $190k.",
+            "Only if you pay $190k to Alice.",
+            "Not included in Basic. If I pay $190k.",
+            "Only if you pay $190k unless Alice pays $5.",
+            "It costs $10 and $20.",
+            "It costs $10 EUR $20.",
+        ):
+            _assert_private(priv_cond)
+        assert _clause_is_disclosable_price("$10 unless you pay $20.") is False
+        assert _clause_is_disclosable_price("Not included USD unless you pay $10.") is False
+        assert _clause_is_disclosable_price("Not included unless you pay $10.") is True
+        assert _clause_is_disclosable_price("Not included if you pay $10.") is True
+        assert _clause_is_disclosable_price("Not included except with $10 fee.") is True
+        assert _clause_is_disclosable_price("Not included only when you pay $10.") is True
+        assert _clause_is_disclosable_price("It costs $10.") is True
+        assert _clause_is_disclosable_price("It is a paid $10 plan.") is True
+        assert _clause_is_disclosable_price("Only for $10.") is True
+
+        # 2. P1 #2: personal expenditure & identifier leaks closed across both families & modes.
+        for priv_exp in (
+            "Not included in Basic. I was paid $190k separately.",
+            "Not included in Basic. My mortgage costs $5,000.",
+            "Not included in Basic. The mortgage costs $5,000.",
+            "Not included in Basic. User2 paid $190k fee.",
+            "Only for $190k account1234.",
+            "It costs $10 for account1234.",
+            "It costs $10 to Alice.",
+        ):
+            _assert_private(priv_exp)
+
+        # Pure veto detector keeps every standalone entitlement word active (kills addon/add-on/upgrades mutants).
+        for ent_word in ("paid", "upgrade", "upgrades", "separately", "addon", "add-on"):
+            assert _has_entitlement_restriction((ent_word,)) is True, ent_word
+
+        # Non-shadowed membership killers for all 18 `_PRIVATE_COMPENSATION_WORDS`.
+        for comp_word in (
+            "salary", "salaries", "compensation", "payroll", "wage", "wages",
+            "bonus", "bonuses", "stipend", "stipends",
+            "earn", "earns", "earned", "earning", "earnings",
+            "income", "paycheck", "paychecks",
+        ):
+            assert _is_private_currency_text(f"{comp_word}: it costs $190k.") is True, comp_word
+
+        # 3. P1 #3: official SIX Group ISO-4217 List One codes (incl. BSD/CRC/CVE/AMD & 23 fund/special codes).
+        for code in (
+            "BSD", "CRC", "CVE", "AMD", "USN", "CLF", "XAD", "XDR", "XAU",
+            "BOV", "CHE", "CUC", "UYI", "UYW", "CHW", "COU", "HRK", "MXV",
+            "XAG", "XBA", "XBB", "XBC", "XBD", "XPD", "XPT", "XSU", "XTS", "XUA",
+        ):
+            priv_iso = f"Not included in Basic. My salary is {code} 5000."
+            assert _has_currency(priv_iso) is True, priv_iso
+            if code in ("BSD", "CRC", "CVE", "AMD", "USN", "CLF", "XAD", "XDR", "XAU"):
+                _assert_private(priv_iso)
+            else:
+                assert _is_private_currency_text(priv_iso) is True, priv_iso
+        for non_curr in (
+            "CVE-2024-1234", "PHP 8", "PHP 8.3", "clf", "che", "cou",
+            "xbb", "xbd", "rub", "try 2 times", "Ron", "cop", "pen", "won",
+        ):
+            assert _has_currency(non_curr) is False, non_curr
+
+        # 4. P1 #4: passive `-ly` + open duration-`ago` + chained `-ly` adverbs.
+        for ly_veto in (
+            "Basic works. Officially removed over two months ago.",
+            "Basic works. Officially removed about a week ago.",
+            "Basic works. Officially removed eleven months ago.",
+            "Basic works. Officially removed around three weeks ago.",
+            "Basic works. Officially removed eighteen days ago.",
+            "Basic works. Officially removed twenty-four hours ago.",
+            "Basic works. Officially removed more than two months ago.",
+            "Basic works. Officially removed almost a year ago.",
+            "Basic works. Officially removed quietly permanently.",
+        ):
+            _assert_vetoed(
+                intro, ly_veto, ([], ["Basic"]),
+                check_src_gap=True, check_grounding_keep=True,
+            )
+        for prep in ("over", "about", "around"):
+            assert _starts_with_bare_retraction(("officially", "removed", prep)) is True, prep
+        for unit in (
+            "minute", "minutes", "hour", "hours", "day", "days",
+            "week", "weeks", "month", "months", "year", "years",
+            "quarter", "quarters", "release", "releases", "version", "versions",
+        ):
+            assert _starts_with_bare_retraction(("officially", "removed", "eleven", unit, "ago")) is True, unit
+        for keep_follow in (
+            "Emily removed her tax documents over two months ago.",
+            "Emily removed her tax documents eleven months ago.",
+            "Emily removed a file about a week ago.",
+            "Emily removed sixteen files two months ago.",
+            "Emily removed almost all files a year ago.",
+        ):
+            m_kp = self._rec_model()
+            out_kp = dispatch_connections(
+                pf_base, source_turns=[intro, keep_follow],
+                escalate=llm_choice.as_escalate(model=m_kp),
+            )
+            assert _edges(out_kp) == {("Basic", "SSO")}, (keep_follow, out_kp["decisions"])
+            assert self._choice_prompts(m_kp.prompts) == [], (keep_follow, m_kp.prompts)
+
+        # 5. P2 #5: multi-token monetary amounts + NFKC width normalization disclose cleanly.
+        for disclose_amt in (
+            "Not included in Basic. It is a paid $10.99 plan.",
+            "Not included in Basic. It is a paid $1,000 plan.",
+            "Not included in Basic. It is a paid USD 10 plan.",
+            "Not included in Basic. It is a paid $10/mo plan.",
+            "Not included in Basic. It is a \uff50\uff41\uff49\uff44 \uff04\uff11\uff10 plan.",
+            "Not included in Basic. It costs $100 paid annually.",
+            "Not included in Basic. It requires a $10 fee.",
+            "Not included in Basic. It costs $10 USD.",
+            "Only for $10 per user per month.",
+        ):
+            _assert_disclosed(disclose_amt)
+
+        # 6. P2 #6: strict zero-slicing across ALL indexed-only scanners + O(n) scaling.
+        class _IndexedOnlySeq(Sequence[str]):
+            def __init__(self, items: Sequence[str]) -> None:
+                self._items = tuple(items)
+                self.accesses = 0
+
+            def __len__(self) -> int:
+                return len(self._items)
+
+            def __getitem__(self, idx: Any) -> Any:
+                if isinstance(idx, slice):
+                    raise AssertionError("unexpected slice in O(n) scanner")
+                self.accesses += 1
+                return self._items[idx]
+
+        assert _starts_with_bare_retraction(_IndexedOnlySeq(("officially", "removed", "nothing", "to", "do"))) is False
+        assert _has_negated_containment_obj_anaphor(_IndexedOnlySeq(("support", "nothing"))) is True
+        assert _has_negated_containment_obj_anaphor(_IndexedOnlySeq(("support", "nothing", "to", "do"))) is False
+        assert _has_negative_nothing(_IndexedOnlySeq(("nothing", "to", "do"))) is False
+        assert _has_negative_nothing(_IndexedOnlySeq(("nothing", "comes", "with", "it"))) is True
+        assert _has_negative_nothing(_IndexedOnlySeq(("nothing", "changed"))) is False
+        assert _has_negative_nothing(_IndexedOnlySeq(("nothing", "includes", "it"))) is True
+        assert _has_negative_nothing(_IndexedOnlySeq(("support", "nothing"))) is True
+
+        neg_nothing_raw = tuple(["if", "nothing"] * 1024)
+        neg_nothing_seq = _IndexedOnlySeq(neg_nothing_raw)
+        assert _has_negative_nothing(neg_nothing_seq) is False
+        assert neg_nothing_seq.accesses <= 6 * len(neg_nothing_seq), (neg_nothing_seq.accesses, len(neg_nothing_seq))
+
+        ly_raw = tuple(["explicitly", "removed"] + ["quietly"] * 2048 + ["alpha"])
+        ly_seq = _IndexedOnlySeq(ly_raw)
+        assert _starts_with_bare_retraction(ly_seq) is False
+        assert ly_seq.accesses <= 4 * len(ly_seq), (ly_seq.accesses, len(ly_seq))
+        t0 = time.process_time()
+        assert _starts_with_bare_retraction(ly_raw) is False
+        assert time.process_time() - t0 < 0.02
+
+        # 7. D3 regression guard.
         for d3_sent in (
             "Basic actually includes SSO.",
             "Basic includes SSO fully.",
