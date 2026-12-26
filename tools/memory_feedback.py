@@ -122,6 +122,35 @@ def _cmd_judge(args) -> int:
             conn.close()
 
 
+def _cmd_sweep(args) -> int:
+    from tortoise import memory_feedback as mf
+
+    if args.allow_unfiltered_visibility:
+        from tortoise import ep_visibility
+
+        ep_visibility.set_ep_visibility_resolver(lambda context: None)
+    conn = _open_record()
+    try:
+        report = mf.run_feedback_sweep(
+            conn,
+            org_id=args.org,
+            graph_id=args.graph,
+            since_days=args.since_days,
+            max_sessions=args.max_sessions,
+            run_tier2=not args.no_tier2,
+            max_judge_calls=args.max_judge_calls,
+            model_id=args.model,
+        )
+        conn.commit()
+        _emit(report)
+        return 0
+    finally:
+        with contextlib.suppress(Exception):
+            conn.rollback()
+        with contextlib.suppress(Exception):
+            conn.close()
+
+
 def _cmd_purge(args) -> int:
     from tortoise import memory_feedback as mf
 
@@ -185,6 +214,20 @@ def main(argv: list[str] | None = None) -> int:
         help="explicitly declare a single-tenant deployment with no EP "
              "visibility policy (skip the hidden-node filter)")
     p_judge.set_defaults(func=_cmd_judge)
+
+    p_sweep = sub.add_parser("sweep")
+    p_sweep.add_argument("--org", required=True)
+    p_sweep.add_argument("--graph", required=True)
+    p_sweep.add_argument("--since-days", type=int, default=7)
+    p_sweep.add_argument("--max-sessions", type=int, default=25)
+    p_sweep.add_argument("--max-judge-calls", type=int, default=40)
+    p_sweep.add_argument("--no-tier2", action="store_true")
+    p_sweep.add_argument("--model")
+    p_sweep.add_argument(
+        "--allow-unfiltered-visibility", action="store_true",
+        help="explicitly declare a single-tenant deployment with no EP "
+             "visibility policy (skip the hidden-node filter)")
+    p_sweep.set_defaults(func=_cmd_sweep)
 
     p_purge = sub.add_parser("purge")
     p_purge.add_argument("--retention-days", type=int, default=180)

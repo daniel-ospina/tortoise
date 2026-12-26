@@ -68381,6 +68381,214 @@ async def billing_reconcile(request: Request):
                 _BILLING_RECONCILE_INFLIGHT.release()
 
 
+# ── Memory-injection feedback sweep & metrics (#17224 Phase 2) ──────────
+_FEEDBACK_SWEEP_INFLIGHT = asyncio.Lock()
+_FEEDBACK_SWEEP_STALE_S = 1800.0
+_FEEDBACK_SWEEP_STARTED_AT: float | None = None
+
+
+def _run_fleet_memory_feedback_sweep(
+    *,
+    since_days: int = 7,
+    max_graphs: int = 50,
+    max_sessions_per_graph: int = 25,
+    max_judge_calls: int = 40,
+    run_tier2: bool = True,
+    org_id: str | None = None,
+    graph_id: str | None = None,
+) -> dict:
+    """Enumerate active org/graph pairs and run bounded Tier-1 + Tier-2 sweeps."""
+    from tortoise import memory_feedback as mf
+    from tortoise.record_serve import open_record
+    from tortoise.security import redact_error
+    from tortoise.supabase_control import get_control_plane, is_supabase_enabled
+
+    targets: list[tuple[str, str, object]] = []
+    cp_client = get_control_plane() if is_supabase_enabled() else None
+    if org_id and graph_id:
+        targets.append((org_id, graph_id, mf._UNSET))
+    elif cp_client is not None:
+        filters: list[tuple[str, str, object]] = [("status", "eq", "active")]
+        if org_id:
+            filters.append(("org_id", "eq", org_id))
+        rows = cp_client.query_all(
+            "graphs",
+            select=["org_id", "graph_id", "recording"],
+            filters=filters,
+        )
+        for row in rows or []:
+            oid = row.get("org_id")
+            gid = row.get("graph_id")
+            if isinstance(oid, str) and oid and isinstance(gid, str) and gid:
+                targets.append((oid, gid, row.get("recording", mf._UNSET)))
+                if len(targets) >= max_graphs:
+                    break
+
+    remaining_calls = max(0, int(max_judge_calls))
+    summary: dict = {
+        "graphs_scanned": 0,
+        "tier1_sessions_scanned": 0,
+        "tier1_signals_written": 0,
+        "tier2_judged": 0,
+        "tier2_skipped_clear": 0,
+        "tier2_skipped_existing": 0,
+        "tier2_failed": 0,
+        "tier2_visibility_unavailable": 0,
+        "tier2_opt_out": 0,
+        "budget_exhausted": False,
+        "verdict_counts": {},
+        "failed": [],
+    }
+    for oid, gid, rec in targets:
+        summary["graphs_scanned"] += 1
+        conn = None
+        try:
+            conn = open_record(statement_timeout_ms=15000)
+            do_t2 = bool(run_tier2 and remaining_calls > 0)
+            res = mf.run_feedback_sweep(
+                conn,
+                org_id=oid,
+                graph_id=gid,
+                since_days=since_days,
+                max_sessions=max_sessions_per_graph,
+                run_tier2=do_t2,
+                max_judge_calls=remaining_calls,
+                graph_recording=rec,
+                control_plane=cp_client,
+            )
+            conn.commit()
+        except Exception as exc:  # noqa: BLE001, RUF100 — isolate per-graph failures
+            if conn is not None:
+                with suppress(Exception):
+                    conn.rollback()
+            summary["failed"].append({"error": redact_error(exc)})
+            continue
+        finally:
+            if conn is not None:
+                with suppress(Exception):
+                    conn.close()
+
+        t1 = res.get("tier1") or {}
+        summary["tier1_sessions_scanned"] += int(t1.get("sessions_scanned", 0))
+        summary["tier1_signals_written"] += int(t1.get("written", 0))
+        t2 = res.get("tier2")
+        if isinstance(t2, dict):
+            if t2.get("gated"):
+                reason = t2.get("reason")
+                if reason == "visibility_unavailable":
+                    summary["tier2_visibility_unavailable"] += 1
+                elif reason == "org_opt_out_or_unavailable":
+                    summary["tier2_opt_out"] += 1
+            else:
+                summary["tier2_judged"] += int(t2.get("judged", 0))
+                summary["tier2_skipped_clear"] += int(t2.get("skipped_clear", 0))
+                summary["tier2_skipped_existing"] += int(t2.get("skipped_existing", 0))
+                summary["tier2_failed"] += int(t2.get("failed", 0))
+                used = int(t2.get("judge_calls", 0))
+                remaining_calls = max(0, remaining_calls - used)
+                if t2.get("budget_exhausted") or remaining_calls <= 0:
+                    summary["budget_exhausted"] = True
+                for k, v in (t2.get("verdict_counts") or {}).items():
+                    summary["verdict_counts"][k] = summary["verdict_counts"].get(k, 0) + int(v)
+    return summary
+
+
+@app.post("/v1/internal/memory-feedback/sweep")
+async def internal_memory_feedback_sweep(
+    request: Request,
+    since_days: int = 7,
+    max_graphs: int = 50,
+    max_sessions_per_graph: int = 25,
+    max_judge_calls: int = 40,
+    run_tier2: bool = True,
+    org_id: str | None = None,
+    graph_id: str | None = None,
+):
+    """Run one bounded Phase-2 memory-injection feedback sweep (#17224).
+
+    Internal-key only (`_check_internal`). Single-flight guarded (`202
+    already_running`, `503 sweep_stuck`) and offloaded via `asyncio.to_thread`
+    + `asyncio.shield` so scheduled GitHub Actions cron sweeps never block
+    the request loop or overlap.
+    """
+    _check_internal(request)
+    global _FEEDBACK_SWEEP_STARTED_AT
+    if _FEEDBACK_SWEEP_INFLIGHT.locked():
+        started = _FEEDBACK_SWEEP_STARTED_AT
+        if started is not None and (time.monotonic() - started) > _FEEDBACK_SWEEP_STALE_S:
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "status": "sweep_stuck",
+                    "detail": "a previous memory-feedback sweep has held the lock past the staleness bound",
+                },
+            )
+        return JSONResponse(status_code=202, content={"status": "already_running"})
+
+    await _FEEDBACK_SWEEP_INFLIGHT.acquire()
+    _FEEDBACK_SWEEP_STARTED_AT = time.monotonic()
+    handed_off = False
+    try:
+        def _release_when_finished(_f: asyncio.Future) -> None:
+            global _FEEDBACK_SWEEP_STARTED_AT
+            _FEEDBACK_SWEEP_STARTED_AT = None
+            with suppress(Exception):
+                _FEEDBACK_SWEEP_INFLIGHT.release()
+
+        fut = asyncio.ensure_future(
+            asyncio.to_thread(
+                _run_fleet_memory_feedback_sweep,
+                since_days=max(1, min(int(since_days), 30)),
+                max_graphs=max(1, min(int(max_graphs), 200)),
+                max_sessions_per_graph=max(1, min(int(max_sessions_per_graph), 100)),
+                max_judge_calls=max(0, min(int(max_judge_calls), 200)),
+                run_tier2=bool(run_tier2),
+                org_id=org_id,
+                graph_id=graph_id,
+            )
+        )
+        handed_off = True
+        fut.add_done_callback(_release_when_finished)
+        return await asyncio.shield(fut)
+    finally:
+        if not handed_off:
+            _FEEDBACK_SWEEP_STARTED_AT = None
+            with suppress(Exception):
+                _FEEDBACK_SWEEP_INFLIGHT.release()
+
+
+@app.get("/v1/internal/memory-feedback/metrics")
+async def internal_memory_feedback_metrics(
+    request: Request,
+    org_id: str,
+    graph_id: str,
+    since_days: int = 30,
+    anonymized: bool = False,
+):
+    """Read memory-injection feedback metrics for an org/graph (#17224 Ph2)."""
+    _check_internal(request)
+
+    def _read() -> dict:
+        from tortoise import memory_feedback as mf
+        from tortoise.record_serve import open_record
+
+        conn = open_record(statement_timeout_ms=10000)
+        try:
+            bounded_days = max(1, min(int(since_days), mf.RETENTION_DAYS_MAX))
+            if anonymized:
+                return mf.export_anonymized_summary(
+                    conn, org_id=org_id, graph_id=graph_id, since_days=bounded_days,
+                )
+            return mf.compute_metrics(
+                conn, org_id=org_id, graph_id=graph_id, since_days=bounded_days,
+            )
+        finally:
+            with suppress(Exception):
+                conn.close()
+
+    return await asyncio.to_thread(_read)
+
+
 # ── OAuth 2.1 for remote MCP (#524) ─────────────────────────────────────
 # Authorization-code + PKCE server with DCR + RFC 8707 resource indicators,
 # Supabase-auth-backed (D2). Locked decisions in

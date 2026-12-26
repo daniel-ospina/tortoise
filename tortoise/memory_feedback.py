@@ -1035,6 +1035,76 @@ def correlate_session(
     return {"events": len(events), "signals": signals_count, "written": written}
 
 
+def _pending_tier1_session_ids(
+    conn: Any,
+    *,
+    org_id: str,
+    graph_id: str,
+    since_days: int,
+    limit: int,
+) -> list[str]:
+    """Return recent session IDs with at least one unjudged injection event."""
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT e.session_id, max(e.created_at) AS latest "
+        "FROM public.memory_injection_events AS e "
+        "WHERE e.org_id = %s AND e.graph_id = %s "
+        "  AND e.session_id IS NOT NULL "
+        "  AND e.created_at >= now() - make_interval(days => %s) "
+        "  AND NOT EXISTS ("
+        "      SELECT 1 FROM public.memory_feedback_judgements AS j "
+        "      WHERE j.org_id = e.org_id AND j.graph_id = e.graph_id "
+        "        AND j.event_id = e.id AND j.tier IN ('tier1_implicit', 'tier2_judge')"
+        "  ) "
+        "GROUP BY e.session_id ORDER BY latest DESC LIMIT %s",
+        (
+            org_id,
+            graph_id,
+            max(1, min(int(since_days), RETENTION_DAYS_MAX)),
+            max(1, min(int(limit), 500)),
+        ),
+    )
+    return [str(row[0]) for row in (cur.fetchall() or []) if row and row[0]]
+
+
+def correlate_pending_sessions(
+    conn: Any,
+    *,
+    org_id: str,
+    graph_id: str,
+    since_days: int = 7,
+    max_sessions: int = DEFAULT_SESSIONS_PER_RUN,
+    lookahead_turns: int = LOOKAHEAD_TURNS,
+) -> dict[str, Any]:
+    """Run deterministic Tier-1 correlation across recent unjudged sessions (#17224 Ph2).
+
+    Idempotent and zero-LLM. Scopes ``conn`` via ``scope_connection(conn, org_id)``
+    and does not commit (the caller owns the transaction).
+    """
+    tenant = _valid_tenant((org_id, graph_id))
+    if tenant is None:
+        return {"sessions_scanned": 0, "events": 0, "signals": 0, "written": 0}
+    org_id, graph_id = tenant
+    from tortoise.record_projection import scope_connection
+
+    scope_connection(conn, org_id)
+    sids = _pending_tier1_session_ids(
+        conn, org_id=org_id, graph_id=graph_id,
+        since_days=since_days, limit=max_sessions,
+    )
+    totals = {"sessions_scanned": 0, "events": 0, "signals": 0, "written": 0}
+    for sid in sids:
+        res = correlate_session(
+            conn, org_id=org_id, graph_id=graph_id,
+            session_id=sid, lookahead_turns=lookahead_turns,
+        )
+        totals["sessions_scanned"] += 1
+        totals["events"] += int(res.get("events", 0))
+        totals["signals"] += int(res.get("signals", 0))
+        totals["written"] += int(res.get("written", 0))
+    return totals
+
+
 def sanitize_tool_call_signal(tool_name: object,
                               arguments: object) -> dict[str, Any] | None:
     """Extract only the correlation-relevant shape from an MCP tool call.
@@ -1595,12 +1665,20 @@ def run_tier2_judge(
     graph_recording: object = _UNSET,
     control_plane: Any = None,
     model_id: str | None = None,
+    skip_existing_tier2: bool = False,
+    max_judge_calls: int | None = None,
 ) -> dict[str, Any]:
     """Run the offline uncertainty-routed Tier-2 judge over stored sessions.
 
     Skips LLM calls on clear Tier-1 positives and clear quiet negatives
     (recording ``skipped_clear``), and calls the judge only on suspect turns:
     injected-but-untouched, or empty/degraded followed by a manual search.
+
+    Pass ``skip_existing_tier2=True`` for scheduled sweeps so events that
+    already have a ``tier2_judge`` row are skipped before invoking the LLM
+    (preventing duplicate token burn while keeping explicit reruns idempotent
+    when ``skip_existing_tier2=False``). ``max_judge_calls`` caps total LLM
+    invocations for the run.
     """
     tenant = _valid_tenant((org_id, graph_id))
     if tenant is None:
@@ -1631,6 +1709,11 @@ def run_tier2_judge(
     caller = judge_callable or _default_judge_callable(model_id)
     visible = _resolve_visibility_filter(org_id, graph_id)
 
+    call_cap: int | None = None
+    if max_judge_calls is not None:
+        call_cap = max(0, int(max_judge_calls))
+    calls_made = 0
+
     report: dict[str, Any] = {
         "gated": False,
         "org_id": org_id,
@@ -1639,9 +1722,11 @@ def run_tier2_judge(
         "events_scanned": 0,
         "tier1_signals": 0,
         "skipped_clear": 0,
+        "skipped_existing": 0,
         "judged": 0,
         "failed": 0,
         "visibility_suppressed": 0,
+        "budget_exhausted": False,
         "verdict_counts": {},
         "miss_cause_counts": {},
         "_confidence_sum": 0.0,
@@ -1651,6 +1736,9 @@ def run_tier2_judge(
         report[bucket][key] = report[bucket].get(key, 0) + 1
 
     for sid in sids:
+        if call_cap is not None and calls_made >= call_cap:
+            report["budget_exhausted"] = True
+            break
         report["sessions_scanned"] += 1
         cursor.execute(_SESSION_EVENTS_SQL, (org_id, graph_id, sid))
         events = []
@@ -1668,6 +1756,18 @@ def run_tier2_judge(
             })
         if not events:
             continue
+        existing_tier2_ids: set[int] = set()
+        if skip_existing_tier2:
+            ev_ids = [int(ev["id"]) for ev in events]
+            cursor.execute(
+                "SELECT DISTINCT event_id FROM public.memory_feedback_judgements "
+                "WHERE org_id = %s AND graph_id = %s AND tier = 'tier2_judge' "
+                "  AND event_id = ANY(%s)",
+                (org_id, graph_id, ev_ids),
+            )
+            existing_tier2_ids = {
+                int(r[0]) for r in (cursor.fetchall() or []) if r and r[0] is not None
+            }
         turn_texts = _session_turn_texts(
             conn, org_id=org_id, graph_id=graph_id, session_id=sid)
         # Resolve visibility BEFORE fetching labels, so hidden refs never
@@ -1682,6 +1782,10 @@ def run_tier2_judge(
         labels = _fetch_entity_labels(
             conn, org_id=org_id, graph_id=graph_id, refs=visible_refs)
         for event, raw_surfaced, visible_surfaced in events_view:
+            ev_id = int(event["id"])
+            if skip_existing_tier2 and ev_id in existing_tier2_ids:
+                report["skipped_existing"] += 1
+                continue
             report["events_scanned"] += 1
             if raw_surfaced and not visible_surfaced:
                 report["visibility_suppressed"] += 1
@@ -1698,7 +1802,7 @@ def run_tier2_judge(
             for sig in signals:
                 write_judgement(
                     conn, org_id=org_id, graph_id=graph_id,
-                    event_id=int(event["id"]), tier="tier1_implicit",
+                    event_id=ev_id, tier="tier1_implicit",
                     verdict=sig["verdict"], miss_cause=sig.get("miss_cause"),
                     entity_id=sig.get("entity_id"),
                     confidence=sig.get("confidence"),
@@ -1709,15 +1813,19 @@ def run_tier2_judge(
                 report["skipped_clear"] += 1
                 write_judgement(
                     conn, org_id=org_id, graph_id=graph_id,
-                    event_id=int(event["id"]), tier="tier2_judge",
+                    event_id=ev_id, tier="tier2_judge",
                     verdict="skipped_clear", confidence=1.0)
                 continue
+            if call_cap is not None and calls_made >= call_cap:
+                report["budget_exhausted"] = True
+                break
             prompt = build_judge_prompt(
                 event=event_for_eval, later_turn_texts=later,
                 suspect_kind=suspect_kind, entity_labels=event_labels)
             allowed = (("post_empty_search_fn",) if suspect_kind == "miss"
                        else ("silently_useful", "irrelevant_noise",
                              "too_terse", "stale"))
+            calls_made += 1
             try:
                 reply = caller(system=_JUDGE_SYSTEM, user=prompt)
             except Exception:
@@ -1733,7 +1841,7 @@ def run_tier2_judge(
                 continue
             write_judgement(
                 conn, org_id=org_id, graph_id=graph_id,
-                event_id=int(event["id"]), tier="tier2_judge",
+                event_id=ev_id, tier="tier2_judge",
                 verdict=parsed["verdict"],
                 miss_cause=parsed.get("miss_cause"),
                 entity_id=parsed.get("entity_id"),
@@ -1749,7 +1857,62 @@ def run_tier2_judge(
     conf_sum = report.pop("_confidence_sum", 0.0)
     report["confidence_mean"] = (
         round(conf_sum / report["judged"], 6) if report["judged"] else None)
+    report["judge_calls"] = calls_made
     return report
+
+
+def run_feedback_sweep(
+    conn: Any,
+    *,
+    org_id: str,
+    graph_id: str,
+    since_days: int = 7,
+    max_sessions: int = 25,
+    run_tier2: bool = True,
+    max_judge_calls: int = 40,
+    judge_callable: Callable[..., str] | None = None,
+    onboarding_state: Mapping[str, Any] | None = None,
+    graph_recording: object = _UNSET,
+    control_plane: Any = None,
+    model_id: str | None = None,
+) -> dict[str, Any]:
+    """Run one bounded Phase-2 feedback sweep (Tier-1 pending + idempotent Tier-2)."""
+    tenant = _valid_tenant((org_id, graph_id))
+    if tenant is None:
+        return {"gated": True, "reason": "invalid_tenant"}
+    org_id, graph_id = tenant
+    tier1 = correlate_pending_sessions(
+        conn, org_id=org_id, graph_id=graph_id,
+        since_days=since_days, max_sessions=max_sessions,
+    )
+    tier2: dict[str, Any] | None = None
+    if run_tier2:
+        tier2 = run_tier2_judge(
+            conn,
+            org_id=org_id,
+            graph_id=graph_id,
+            since_days=since_days,
+            max_sessions=max_sessions,
+            judge_callable=judge_callable,
+            onboarding_state=onboarding_state,
+            graph_recording=graph_recording,
+            control_plane=control_plane,
+            model_id=model_id,
+            skip_existing_tier2=True,
+            max_judge_calls=max_judge_calls,
+        )
+    metrics = compute_metrics(
+        conn, org_id=org_id, graph_id=graph_id,
+        since_days=max(1, min(int(since_days), 30)),
+    )
+    return {
+        "gated": False,
+        "org_id": org_id,
+        "graph_id": graph_id,
+        "tier1": tier1,
+        "tier2": tier2,
+        "metrics": metrics,
+    }
 
 
 # ── Retention purge / anonymized summary ────────────────────────────────────

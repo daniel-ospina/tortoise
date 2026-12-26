@@ -1,0 +1,271 @@
+"""Tests for #17224 Phase 2: automated memory-feedback sweep, idempotent Tier-2, and internal API."""
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+import pytest
+
+from tortoise import ep_visibility
+from tortoise import memory_feedback as mf
+
+
+class _FakeFeedbackCursor:
+    def __init__(self, *, events_by_sid=None, pending_sids=None, existing_tier2=None):
+        self.events_by_sid = dict(events_by_sid or {})
+        self.pending_sids = list(pending_sids or [])
+        self.existing_tier2 = set(existing_tier2 or ())
+        self.executed: list[tuple[str, tuple]] = []
+        self._last_rows: list[tuple] = []
+
+    def execute(self, sql: str, params=()):
+        self.executed.append((sql, tuple(params) if params is not None else ()))
+        s = sql.upper()
+        if "FROM PUBLIC.MEMORY_INJECTION_EVENTS AS E" in s and "NOT EXISTS" in s:
+            self._last_rows = [(sid, datetime.now(UTC)) for sid in self.pending_sids]
+        elif "SELECT DISTINCT EVENT_ID FROM PUBLIC.MEMORY_FEEDBACK_JUDGEMENTS" in s:
+            wanted = set(params[2] or ()) if len(params) >= 3 else set()
+            self._last_rows = [(eid,) for eid in sorted(self.existing_tier2 & wanted)]
+        elif "FROM PUBLIC.MEMORY_INJECTION_EVENTS" in s and "SESSION_ID = %S" in s:
+            sid = params[2]
+            self._last_rows = list(self.events_by_sid.get(sid, ()))
+        elif "GROUP BY SESSION_ID" in s:
+            self._last_rows = [(sid, datetime.now(UTC)) for sid in self.events_by_sid]
+        else:
+            self._last_rows = []
+
+    def fetchall(self):
+        return list(self._last_rows)
+
+    def fetchone(self):
+        return self._last_rows[0] if self._last_rows else None
+
+
+class _FakeConn:
+    def __init__(self, cur: _FakeFeedbackCursor):
+        self._cur = cur
+        self.committed = 0
+        self.rolled_back = 0
+        self.closed = False
+
+    def cursor(self):
+        return self._cur
+
+    def commit(self):
+        self.committed += 1
+
+    def rollback(self):
+        self.rolled_back += 1
+
+    def close(self):
+        self.closed = True
+
+
+def _sample_event_row(event_id: int, sid: str, surfaced: list[str]):
+    return (
+        event_id,
+        sid,
+        1,
+        "turn_recall",
+        surfaced,
+        "balanced",
+        180,
+        None,
+        datetime.now(UTC),
+    )
+
+
+def test_run_tier2_judge_skip_existing_tier2_avoids_rejudging_and_respects_budget(monkeypatch):
+    """Scheduled sweeps (`skip_existing_tier2=True`) must skip events that already
+    have a `tier2_judge` row before calling the LLM, while honoring `max_judge_calls`.
+    """
+    cur = _FakeFeedbackCursor(
+        events_by_sid={
+            "sess_1": [
+                _sample_event_row(101, "sess_1", ["point/pt_a"]),
+                _sample_event_row(102, "sess_1", ["point/pt_b"]),
+                _sample_event_row(103, "sess_1", ["point/pt_c"]),
+            ]
+        },
+        existing_tier2={101},
+    )
+    conn = _FakeConn(cur)
+    monkeypatch.setattr("tortoise.record_projection.scope_connection", lambda c, org: cur)
+    monkeypatch.setattr(mf, "tier2_opt_in_allowed", lambda *a, **kw: True)
+    monkeypatch.setattr(mf, "_session_turn_texts", lambda *a, **kw: [])
+    monkeypatch.setattr(mf, "_fetch_entity_labels", lambda *a, **kw: {"point/pt_a": ["A"], "point/pt_b": ["B"], "point/pt_c": ["C"]})
+
+    written: list[dict] = []
+    monkeypatch.setattr(mf, "write_judgement", lambda *a, **kw: (written.append(kw) or 1))
+
+    prev_resolver = ep_visibility.get_ep_visibility_resolver()
+    ep_visibility.set_ep_visibility_resolver(lambda ctx: None)
+    try:
+        calls: list[str] = []
+
+        def _fake_judge(*, system: str, user: str) -> str:
+            calls.append(user)
+            return '{"verdict": "silently_useful", "miss_cause": null, "entity_id": null, "confidence": 0.9}'
+
+        report = mf.run_tier2_judge(
+            conn,
+            org_id="org_test_1234",
+            graph_id="g_test_1234",
+            session_ids=["sess_1"],
+            judge_callable=_fake_judge,
+            skip_existing_tier2=True,
+            max_judge_calls=1,
+        )
+    finally:
+        ep_visibility.set_ep_visibility_resolver(prev_resolver)
+
+    assert report["gated"] is False
+    # Event 101 skipped before LLM; event 102 judged; event 103 stopped by max_judge_calls=1
+    assert report["skipped_existing"] == 1
+    assert report["judged"] == 1
+    assert report["judge_calls"] == 1
+    assert report["budget_exhausted"] is True
+    assert len(calls) == 1
+    assert any(w["event_id"] == 102 and w["tier"] == "tier2_judge" for w in written)
+    assert not any(w["event_id"] == 101 for w in written)
+
+
+def test_correlate_pending_sessions_runs_only_unjudged_sessions(monkeypatch):
+    cur = _FakeFeedbackCursor(pending_sids=["sess_a", "sess_b"])
+    conn = _FakeConn(cur)
+    scoped_orgs: list[str] = []
+    monkeypatch.setattr(
+        "tortoise.record_projection.scope_connection",
+        lambda c, org: (scoped_orgs.append(org) or cur),
+    )
+
+    correlated: list[str] = []
+
+    def _fake_corr(_conn, *, org_id, graph_id, session_id, lookahead_turns=3):
+        correlated.append(session_id)
+        return {"events": 2, "signals": 1, "written": 1}
+
+    monkeypatch.setattr(mf, "correlate_session", _fake_corr)
+
+    out = mf.correlate_pending_sessions(
+        conn, org_id="org_test_1234", graph_id="g_test_1234", since_days=7, max_sessions=10,
+    )
+    assert scoped_orgs == ["org_test_1234"]
+    assert correlated == ["sess_a", "sess_b"]
+    assert out == {"sessions_scanned": 2, "events": 4, "signals": 2, "written": 2}
+
+
+def test_run_feedback_sweep_surfaces_visibility_unavailable_loudly(monkeypatch):
+    """When EP visibility resolver is unregistered, run_feedback_sweep still runs
+    Tier-1 deterministic correlation and reports Tier-2 gated=True reason=visibility_unavailable.
+    """
+    cur = _FakeFeedbackCursor(pending_sids=[])
+    conn = _FakeConn(cur)
+    monkeypatch.setattr("tortoise.record_projection.scope_connection", lambda c, org: cur)
+    monkeypatch.setattr(mf, "tier2_opt_in_allowed", lambda *a, **kw: True)
+    monkeypatch.setattr(mf, "compute_metrics", lambda *a, **kw: {"events_total": 5})
+
+    prev_resolver = ep_visibility.get_ep_visibility_resolver()
+    ep_visibility.set_ep_visibility_resolver(None)
+    try:
+        res = mf.run_feedback_sweep(
+            conn, org_id="org_test_1234", graph_id="g_test_1234", run_tier2=True,
+        )
+    finally:
+        ep_visibility.set_ep_visibility_resolver(prev_resolver)
+
+    assert res["gated"] is False
+    assert res["tier1"]["sessions_scanned"] == 0
+    assert res["tier2"] == {"gated": True, "reason": "visibility_unavailable"}
+    assert res["metrics"] == {"events_total": 5}
+
+
+def test_hosted_fleet_feedback_sweep_tracks_budget_and_isolates_graph_failures(monkeypatch):
+    from tortoise import hosted_api
+
+    class _FakeCP:
+        def query_all(self, table, *, select=None, filters=None):
+            assert table == "graphs"
+            return [
+                {"org_id": "org_1", "graph_id": "g_1", "recording": True},
+                {"org_id": "org_2", "graph_id": "g_2", "recording": True},
+                {"org_id": "org_3", "graph_id": "g_3", "recording": True},
+            ]
+
+    opened: list[_FakeConn] = []
+
+    def _fake_open(**kw):
+        c = _FakeConn(_FakeFeedbackCursor())
+        opened.append(c)
+        return c
+
+    monkeypatch.setattr("tortoise.supabase_control.is_supabase_enabled", lambda: True)
+    monkeypatch.setattr("tortoise.supabase_control.get_control_plane", lambda: _FakeCP())
+    monkeypatch.setattr("tortoise.record_serve.open_record", _fake_open)
+
+    calls: list[tuple[str, bool, int]] = []
+
+    def _fake_sweep(conn, *, org_id, graph_id, run_tier2=True, max_judge_calls=40, **kw):
+        calls.append((org_id, run_tier2, max_judge_calls))
+        if org_id == "org_1":
+            return {
+                "tier1": {"sessions_scanned": 2, "written": 3},
+                "tier2": {
+                    "gated": False, "judged": 2, "skipped_clear": 1,
+                    "skipped_existing": 4, "failed": 0, "judge_calls": 2,
+                    "budget_exhausted": False,
+                    "verdict_counts": {"silently_useful": 2},
+                },
+            }
+        if org_id == "org_2":
+            raise RuntimeError("transient db error")
+        return {
+            "tier1": {"sessions_scanned": 1, "written": 1},
+            "tier2": {"gated": True, "reason": "visibility_unavailable"},
+        }
+
+    monkeypatch.setattr(mf, "run_feedback_sweep", _fake_sweep)
+
+    summary = hosted_api._run_fleet_memory_feedback_sweep(
+        since_days=7, max_graphs=10, max_judge_calls=2, run_tier2=True,
+    )
+
+    assert summary["graphs_scanned"] == 3
+    assert summary["tier1_sessions_scanned"] == 3
+    assert summary["tier1_signals_written"] == 4
+    assert summary["tier2_judged"] == 2
+    assert summary["tier2_skipped_existing"] == 4
+    assert summary["verdict_counts"] == {"silently_useful": 2}
+    assert len(summary["failed"]) == 1
+    assert summary["budget_exhausted"] is True
+    # After org_1 consumed 2/2 judge calls, org_3 receives run_tier2=False
+    assert calls == [("org_1", True, 2), ("org_2", False, 0), ("org_3", False, 0)]
+    assert all(c.closed for c in opened)
+    assert opened[0].committed == 1 and opened[1].rolled_back == 1 and opened[2].committed == 1
+
+
+@pytest.mark.asyncio
+async def test_internal_memory_feedback_endpoints_enforce_auth_and_single_flight(monkeypatch):
+    from fastapi import HTTPException
+    from starlette.requests import Request
+
+    from tortoise import hosted_api
+
+    def _req() -> Request:
+        return Request({"type": "http", "headers": [], "method": "POST", "path": "/v1/internal/memory-feedback/sweep"})
+
+    # 1. Missing internal key must fail closed (401/403/503)
+    with pytest.raises(HTTPException):
+        await hosted_api.internal_memory_feedback_sweep(_req())
+    with pytest.raises(HTTPException):
+        await hosted_api.internal_memory_feedback_metrics(_req(), org_id="o", graph_id="g")
+
+    # 2. Single-flight lock returns 202 already_running while held
+    monkeypatch.setattr(hosted_api, "_check_internal", lambda req: None)
+    await hosted_api._FEEDBACK_SWEEP_INFLIGHT.acquire()
+    hosted_api._FEEDBACK_SWEEP_STARTED_AT = 1e12  # recent
+    try:
+        resp = await hosted_api.internal_memory_feedback_sweep(_req())
+        assert resp.status_code == 202
+    finally:
+        hosted_api._FEEDBACK_SWEEP_STARTED_AT = None
+        hosted_api._FEEDBACK_SWEEP_INFLIGHT.release()
