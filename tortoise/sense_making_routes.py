@@ -2598,39 +2598,104 @@ async def patch_sense_making_entity(
         else:
             updates_for_sdk = dict(updates)
 
+        _canon_labels = tuple(
+            lbl for lbl in labels_list if lbl in _INDEXED_ENTITY_LAYER_LABELS
+        )
+        is_event = "Event" in labels_list
+        _point_replayable_fields = frozenset({
+            "content",
+            "validFrom",
+            "validTo",
+            "validFromPrecision",
+            "validToPrecision",
+            "status",
+            "tags",
+        })
+        _planned_keys = set(updates_for_sdk.keys())
         if temporal_updates:
-            is_event = "Event" in labels_list
-            _rec_labels = tuple(
-                lbl for lbl in labels_list if lbl in _INDEXED_ENTITY_LAYER_LABELS
+            if is_event:
+                if "validFrom" in temporal_updates:
+                    _planned_keys.add("startedAt")
+                    if temporal_updates["validFrom"] is None:
+                        _planned_keys.add("validFrom")
+                if "validTo" in temporal_updates:
+                    _planned_keys.add("endedAt")
+                    if temporal_updates["validTo"] is None:
+                        _planned_keys.add("validTo")
+            else:
+                _planned_keys.update(temporal_updates.keys())
+
+        _durable_labels: tuple[str, ...] = ()
+        if len(_canon_labels) > 1 and (
+            sdk._pg_record_scope() is not None
+            or bool(getattr(sdk, "_event_log_path", None))
+        ):
+            _hybrid_rec = sdk._lookup_nodes_by_label_in_record(
+                [canonical_id], labels=_canon_labels
             )
-            _rec_rows = (
-                sdk._truth_store_value_rows(
-                    canonical_id,
-                    labels=_rec_labels,
-                    graph_rows_empty=False,
+            _durable_labels = tuple(
+                lbl for lbl in _canon_labels if (lbl, canonical_id) in _hybrid_rec
+            )
+        if _durable_labels and target_layer not in _durable_labels:
+            if req.layer is None:
+                _chosen = "Point" if "Point" in _durable_labels else _durable_labels[0]
+                if _sdk_write_match_gids(g, _chosen, canonical_id) != {_matched_gid}:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Ambiguous entity ID matches additional graph nodes in the durable target layer.",
+                    )
+                target_layer = _chosen
+            elif (
+                len(_durable_labels) == 1
+                and _sdk_write_match_gids(g, _durable_labels[0], canonical_id) == {_matched_gid}
+                and (
+                    _durable_labels[0] != "Point"
+                    or _planned_keys <= _point_replayable_fields
                 )
-                if _rec_labels
-                else {}
+            ):
+                target_layer = _durable_labels[0]
+            else:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        f"Requested layer {target_layer!r} cannot replay against this "
+                        f"entity's durable record ({', '.join(_durable_labels)})."
+                    ),
+                )
+
+        _rec_rows = (
+            sdk._truth_store_value_rows(
+                canonical_id,
+                labels=_canon_labels,
+                graph_rows_empty=False,
             )
-            _temporal_keys = (
+            if _canon_labels
+            else {}
+        )
+        _auth_keys = (
+            set(updates_for_sdk.keys())
+            | set(temporal_updates.keys())
+            | {
                 "validFrom",
                 "validTo",
                 "startedAt",
                 "endedAt",
                 FROM_PRECISION_PROP,
                 TO_PRECISION_PROP,
-            )
-            _rec_target = _rec_rows.get(f":{target_layer}")
-            if isinstance(_rec_target, dict):
-                auth_props = dict(orig_props)
-                for _tk in _temporal_keys:
-                    auth_props.pop(_tk, None)
-                auth_props.update(_rec_target)
-            else:
-                auth_props = orig_props
-            _rec_pt = _rec_rows.get(":Point") if "Point" in labels_list else None
-            pt_auth_props = _rec_pt if isinstance(_rec_pt, dict) else auth_props
+            }
+        )
+        _rec_target = _rec_rows.get(f":{target_layer}")
+        if isinstance(_rec_target, dict):
+            auth_props = dict(orig_props)
+            for _ak in _auth_keys:
+                auth_props.pop(_ak, None)
+            auth_props.update(_rec_target)
+        else:
+            auth_props = orig_props
+        _rec_pt = _rec_rows.get(":Point") if "Point" in labels_list else None
+        pt_auth_props = _rec_pt if isinstance(_rec_pt, dict) else auth_props
 
+        if temporal_updates:
             if "validFrom" in temporal_updates:
                 eff_from_raw: Any = temporal_updates["validFrom"]
             elif is_event:
@@ -2707,8 +2772,10 @@ async def patch_sense_making_entity(
                 explicit_goal, _ = _resolve_admitted_entity(g, visibility, req.goal_id, label="Goal")
             if req.indicator_id:
                 explicit_ind, _ = _resolve_admitted_entity(g, visibility, req.indicator_id, label="Indicator")
-        update_snapshot = {k: orig_props.get(k) for k in updates_for_sdk}
+        _snapshot_source = pt_auth_props if target_layer == "Point" else auth_props
+        update_snapshot = {k: _snapshot_source.get(k) for k in updates_for_sdk}
         derived_started = False
+        patch_landed = False
         try:
             patch_res = sdk._update_entity(
                 canonical_id, _target_label=target_layer, **updates_for_sdk
@@ -2718,6 +2785,7 @@ async def patch_sense_making_entity(
                     status_code=422,
                     detail=f"Entity update did not match a writable {target_layer} node.",
                 )
+            patch_landed = bool(updates_for_sdk and patch_res)
             # Snapshot the updated entity BEFORE any derived write. A history read
             # failure must roll back the patch without leaving a re-judged target;
             # once derived writes start, the target must not be rolled back under
@@ -2856,11 +2924,13 @@ async def patch_sense_making_entity(
                 {"fields": sorted(updates_for_sdk.keys())},
             )
         except Exception:
-            if not derived_started:
+            if patch_landed and not derived_started:
                 try:
                     sdk._update_entity(canonical_id, _target_label=target_layer, **update_snapshot)
                 except Exception:
                     logger.warning("failed to restore patched fields for %s", canonical_id)
+            elif not patch_landed:
+                logger.debug("skipping rollback for %s because patch did not land", canonical_id)
             else:
                 logger.warning(
                     "leaving patched fields on %s after derived-state write failure so "

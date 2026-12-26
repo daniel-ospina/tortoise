@@ -78369,7 +78369,18 @@ class TortoiseSDK:
         # (mirroring _update_point), consulting the truth store whenever
         # unprojected journal writes or Postgres record state are active.
         _vp_keys = ("validFrom", "validTo", "validFromPrecision", "validToPrecision")
-        if any(k in props for k in _vp_keys) and (_target_label is None or "Point" in _guard_labels):
+        _has_vp_keys = any(k in props for k in _vp_keys)
+        _canon_hybrid_order = ("Point", "Object", "Subject", "Event", "Source")
+        _need_hybrid_replay_guard = (
+            _target_label is not None
+            and _target_label != "Point"
+            and "Point" in _guard_labels
+            and (
+                self._pg_record_scope() is not None
+                or bool(getattr(self, "_event_log_path", None))
+            )
+        )
+        if (_has_vp_keys and (_target_label is None or "Point" in _guard_labels)) or _need_hybrid_replay_guard:
             from tortoise.commit_schema import validate_validity_window as _val_win
             from tortoise.validity import (
                 FROM_PRECISION_PROP,
@@ -78390,58 +78401,98 @@ class TortoiseSDK:
                     props.get(TO_PRECISION_PROP, _stp),
                 )
 
-            def _pt_truth(_pid_key, *, empty: bool):
-                if not isinstance(_pid_key, str) or not _pid_key:
-                    return None
-                _tlabels = (
-                    ("Point", _target_label)
-                    if _target_label not in (None, "Point")
-                    else ("Point",)
+            def _node_truth_dicts(_node_lbls, _node_pid, _node_evid=None):
+                _nlabels = tuple(
+                    _lbl for _lbl in _canon_hybrid_order if _lbl in (_node_lbls or ())
                 )
-                _trows = self._truth_store_value_rows(
-                    _pid_key, labels=_tlabels, graph_rows_empty=empty
+                if not _nlabels:
+                    return []
+                _dicts: list[dict] = []
+                _seen_lbl_key: set[tuple[str, str]] = set()
+                for _lbl in _nlabels:
+                    if _lbl == "Event":
+                        _keys = tuple(
+                            dict.fromkeys(
+                                k for k in (_node_pid, _node_evid, id_val)
+                                if isinstance(k, str) and k
+                            )
+                        )
+                    else:
+                        _keys = tuple(
+                            dict.fromkeys(
+                                k for k in (_node_pid, id_val if _node_pid is None else None)
+                                if isinstance(k, str) and k
+                            )
+                        )
+                    for _k in _keys:
+                        if (_lbl, _k) in _seen_lbl_key:
+                            continue
+                        _seen_lbl_key.add((_lbl, _k))
+                        _trow = self._truth_store_value_rows(
+                            _k, labels=(_lbl,), graph_rows_empty=False
+                        ).get(f":{_lbl}")
+                        if isinstance(_trow, dict):
+                            _dicts.append(_trow)
+                return _dicts
+
+            def _check_hybrid_replayable(_node_lbls, _node_pid):
+                if not _need_hybrid_replay_guard or not isinstance(_node_pid, str) or not _node_pid:
+                    return
+                _nlabels = tuple(
+                    _lbl for _lbl in _canon_hybrid_order if _lbl in (_node_lbls or ())
                 )
-                return _trows.get(":Point") or (
-                    _trows.get(f":{_target_label}")
-                    if _target_label not in (None, "Point")
-                    else None
-                )
+                if len(_nlabels) <= 1 or "Point" not in _nlabels:
+                    return
+                _dur = self._lookup_nodes_by_label_in_record([_node_pid], labels=_nlabels)
+                if _dur and (_target_label, _node_pid) not in _dur:
+                    raise ValueError(
+                        f"update_entity refused: hybrid node {_node_pid!r} has no "
+                        f"durable {_target_label} record and cannot replay under "
+                        f"{_target_label}"
+                    )
 
             if _target_label is None:
                 _vw_rows = proj.g.query(
                     "MATCH (n:Point {id:$id}) RETURN 1 AS rank, n.id AS pid, "
+                    "n.eventId AS pevid, labels(n) AS lbls, "
                     "n.validFrom AS vf, n.validTo AS vt, "
                     "n.validFromPrecision AS vfp, n.validToPrecision AS vtp "
                     "UNION "
                     "MATCH (n:Event {eventId:$id}) WHERE n:Point RETURN 2 AS rank, n.id AS pid, "
+                    "n.eventId AS pevid, labels(n) AS lbls, "
                     "n.validFrom AS vf, n.validTo AS vt, "
                     "n.validFromPrecision AS vfp, n.validToPrecision AS vtp "
                     "UNION "
                     "MATCH (n:Source {id:$id}) RETURN 3 AS rank, null AS pid, "
+                    "null AS pevid, null AS lbls, "
                     "null AS vf, null AS vt, null AS vfp, null AS vtp "
                     "UNION "
                     "MATCH (n:Point:Source) WHERE n.url = $id RETURN 4 AS rank, n.id AS pid, "
+                    "n.eventId AS pevid, labels(n) AS lbls, "
                     "n.validFrom AS vf, n.validTo AS vt, "
                     "n.validFromPrecision AS vfp, n.validToPrecision AS vtp",
                     params={"id": id_val},
                 ).result_set
                 _has_src_id = any(r[0] == 3 for r in _vw_rows)
                 _has_rank1 = any(r[0] == 1 for r in _vw_rows)
-                for _rank, _rpid, _svf, _svt, _sfp, _stp in _vw_rows:
+                for _rank, _rpid, _pevid, _rlbls, _svf, _svt, _sfp, _stp in _vw_rows:
                     if _rank == 3 or (_rank == 4 and _has_src_id):
                         continue
-                    _tpt = _pt_truth(_rpid, empty=False)
-                    if isinstance(_tpt, dict):
-                        _grade_pt_validity(
-                            _tpt.get("validFrom"),
-                            _tpt.get("validTo"),
-                            _tpt.get(FROM_PRECISION_PROP),
-                            _tpt.get(TO_PRECISION_PROP),
-                        )
+                    _tdicts = _node_truth_dicts(_rlbls, _rpid, _pevid)
+                    if _tdicts:
+                        for _tpt in _tdicts:
+                            _grade_pt_validity(
+                                _tpt.get("validFrom"),
+                                _tpt.get("validTo"),
+                                _tpt.get(FROM_PRECISION_PROP),
+                                _tpt.get(TO_PRECISION_PROP),
+                            )
                     else:
                         _grade_pt_validity(_svf, _svt, _sfp, _stp)
                 if not _has_rank1 and isinstance(id_val, str) and id_val:
-                    _tpt = _pt_truth(id_val, empty=True)
+                    _tpt = self._truth_store_value_rows(
+                        id_val, labels=("Point",), graph_rows_empty=True
+                    ).get(":Point")
                     if isinstance(_tpt, dict):
                         _grade_pt_validity(
                             _tpt.get("validFrom"),
@@ -78454,32 +78505,38 @@ class TortoiseSDK:
                 for _vp_lbl, _vp_key in _active_probes:
                     _vp_rows = proj.g.query(
                         f"MATCH (n{_vp_lbl} {{{_vp_key}:$id}}) "
-                        "RETURN n.id, labels(n), n.validFrom, n.validTo, "
+                        "RETURN n.id, n.eventId, labels(n), n.validFrom, n.validTo, "
                         "n.validFromPrecision, n.validToPrecision",
                         params={"id": id_val},
                     ).result_set
                     if _vp_rows:
                         _matched_probe = True
-                        for _vpid, _vlbls, _svf, _svt, _sfp, _stp in _vp_rows:
+                        for _vpid, _vevid, _vlbls, _svf, _svt, _sfp, _stp in _vp_rows:
                             if "Point" in (_vlbls or ()):
-                                _tpt = _pt_truth(_vpid or id_val, empty=False)
-                                if isinstance(_tpt, dict):
-                                    _grade_pt_validity(
-                                        _tpt.get("validFrom"),
-                                        _tpt.get("validTo"),
-                                        _tpt.get(FROM_PRECISION_PROP),
-                                        _tpt.get(TO_PRECISION_PROP),
-                                    )
-                                else:
-                                    _grade_pt_validity(_svf, _svt, _sfp, _stp)
+                                _check_hybrid_replayable(_vlbls, _vpid)
+                                if _has_vp_keys:
+                                    _tdicts = _node_truth_dicts(_vlbls, _vpid, _vevid)
+                                    if _tdicts:
+                                        for _tpt in _tdicts:
+                                            _grade_pt_validity(
+                                                _tpt.get("validFrom"),
+                                                _tpt.get("validTo"),
+                                                _tpt.get(FROM_PRECISION_PROP),
+                                                _tpt.get(TO_PRECISION_PROP),
+                                            )
+                                    else:
+                                        _grade_pt_validity(_svf, _svt, _sfp, _stp)
                         break
                 if (
-                    not _matched_probe
+                    _has_vp_keys
+                    and not _matched_probe
                     and _target_label == "Point"
                     and isinstance(id_val, str)
                     and id_val
                 ):
-                    _tpt = _pt_truth(id_val, empty=True)
+                    _tpt = self._truth_store_value_rows(
+                        id_val, labels=("Point",), graph_rows_empty=True
+                    ).get(":Point")
                     if isinstance(_tpt, dict):
                         _grade_pt_validity(
                             _tpt.get("validFrom"),

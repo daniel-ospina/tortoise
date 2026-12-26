@@ -1328,3 +1328,308 @@ def test_r6_unprojected_journal_writes_enforced_by_patch_and_sdk_validity_guards
         assert cc["ok"], cc.get("divergent_points")
     finally:
         reb.close()
+
+
+def _setup_journaled_patch_client(tmp_path, monkeypatch, name: str):
+    events = tmp_path / f"events_{name}"
+    events.mkdir()
+    log_path = events / "events.jsonl"
+    db_file = str(tmp_path / f"{name}.db")
+    monkeypatch.setenv("TORTOISE_DB_PATH", db_file)
+    monkeypatch.setenv("TORTOISE_DASHBOARD_URL", "https://dash.example.com")
+
+    orig_init = TortoiseSDK.__init__
+
+    def _patched_init(self, *args, **kwargs):
+        kwargs["db_path"] = db_file
+        kwargs["event_log_path"] = str(log_path)
+        return orig_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(ha.TortoiseSDK, "__init__", _patched_init)
+
+    async def _noop(*_a, **_kw):
+        return None
+
+    monkeypatch.setattr(ha, "_check_org_limit_off_loop", _noop)
+    monkeypatch.setattr(ha, "_async_audit", _noop)
+    monkeypatch.setattr(ha, "_record_write_op", lambda *a, **kw: None)
+    monkeypatch.setattr(ha, "_enqueue_dream", lambda *a, **kw: None)
+
+    org = {
+        "org_id": f"test_team_{name}",
+        "key_id": f"k-{name}",
+        "tier": "pro",
+        "graph_id": None,
+        "graph_namespace": f"test_team_{name}",
+        "scopes": ["graphs:read", "graphs:write"],
+        "legacy_full_access": False,
+        "delegation_depth": None,
+        "created_by_key_id": None,
+        "actor_user_id": "9f2c1a40-0000-4a00-8000-000000000004",
+        "max_users": 25,
+        "max_graphs": 10,
+        "max_points": 50000,
+        "max_api_keys": 5,
+        "max_sessions": None,
+        "membership_role": "owner",
+    }
+
+    async def _override_org():
+        return dict(org)
+
+    app.dependency_overrides[get_current_org_session_ungated] = _override_org
+    return TestClient(app), db_file, events, log_path, f"test_team_{name}"
+
+
+def test_r7_failed_patch_rollback_preserves_unprojected_schedule_on_point_object_and_event(
+    tmp_path, monkeypatch
+):
+    from tortoise import sense_making_routes as smr
+    from tortoise.allowance_gate import CacheFoldDenial, cache_fold_denial_scope
+    from tortoise.consistency import check_consistency
+
+    client, db_file, events, log_path, ns = _setup_journaled_patch_client(
+        tmp_path, monkeypatch, "r7_rollback"
+    )
+    denial = CacheFoldDenial("graph_storage", 200, 150, 100, False, "test")
+
+    def _journal_count() -> int:
+        return len([ln for ln in log_path.read_text().splitlines() if ln.strip()])
+
+    seed = TortoiseSDK(db_path=db_file, namespace=ns, event_log_path=str(log_path))
+    try:
+        pt_id = seed._create_point("statement", "R7 rollback point")["id"]
+        obj_id = seed.create_entity("object", "R7 rollback card", objectKind="pm:card")["node"]["id"]
+        ev_id = seed.create_entity("event", "R7 rollback event", eventKind="milestone")["node"]["eventId"]
+        pt_clr_id = seed._create_point(
+            "statement", "R7 rollback cleared", validFrom="2028-01-01"
+        )["id"]
+
+        with cache_fold_denial_scope(denial):
+            seed.update_knowledge(pt_id, validFrom="2028-01-01")
+            seed.update_knowledge(obj_id, validFrom="2028-01-01")
+            seed.update_knowledge(ev_id, startedAt="2028-01-01")
+            seed.update_knowledge(pt_clr_id, validFrom=None)
+    finally:
+        seed.close()
+
+    # Refused write before landing must NOT trigger compensating rollback.
+    orig_ue = TortoiseSDK._update_entity
+    rollback_calls: list[dict] = []
+
+    def _boom_before_write(self, *args, **kwargs):
+        if kwargs.get("validTo") == "2029-01-01" and args and args[0] == pt_id:
+            raise RuntimeError("pre-write boom")
+        rollback_calls.append({"args": args, "kwargs": kwargs})
+        return orig_ue(self, *args, **kwargs)
+
+    monkeypatch.setattr(TortoiseSDK, "_update_entity", _boom_before_write)
+    try:
+        lines_before_refuse = _journal_count()
+        r_pre = client.patch(
+            f"/v1/sense-making/entities/{pt_id}",
+            json={"layer": "Point", "validTo": "2029-01-01"},
+        )
+        assert r_pre.status_code == 500, r_pre.text
+        assert rollback_calls == []
+        assert _journal_count() == lines_before_refuse
+    finally:
+        monkeypatch.setattr(TortoiseSDK, "_update_entity", orig_ue)
+
+    # Inject history-read failure after patch lands on Point, Object, Event, and cleared Point.
+    def _boom_hist(*_a, **_kw):
+        raise RuntimeError("history boom")
+
+    monkeypatch.setattr(smr, "entity_history_and_sources", _boom_hist)
+    try:
+        for eid, layer in (
+            (pt_id, "Point"),
+            (obj_id, "Object"),
+            (ev_id, "Event"),
+            (pt_clr_id, "Point"),
+        ):
+            r = client.patch(
+                f"/v1/sense-making/entities/{eid}",
+                json={"layer": layer, "validFrom": "2029-01-01"},
+            )
+            assert r.status_code == 500, f"{layer}: {r.status_code} {r.text}"
+    finally:
+        _teardown_client()
+
+    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r7_rb.db"), namespace="reb_r7_rb")
+    try:
+        reb._get_proj().rebuild_all(str(events), confirm_destructive=True)
+        rg = reb._get_proj().g
+        assert rg.query(
+            "MATCH (n:Point {id:$id}) RETURN n.validFrom", params={"id": pt_id}
+        ).result_set[0] == ["2028-01-01"]
+        assert rg.query(
+            "MATCH (n:Object {id:$id}) RETURN n.validFrom", params={"id": obj_id}
+        ).result_set[0] == ["2028-01-01"]
+        assert rg.query(
+            "MATCH (n:Event {eventId:$id}) RETURN n.startedAt", params={"id": ev_id}
+        ).result_set[0] == ["2028-01-01"]
+        assert rg.query(
+            "MATCH (n:Point {id:$id}) RETURN n.validFrom", params={"id": pt_clr_id}
+        ).result_set[0] == [None]
+        cc = check_consistency(str(log_path), reb._get_proj())
+        assert cc["ok"], cc.get("divergent_points")
+    finally:
+        reb.close()
+
+
+def test_r7_untargeted_hybrid_updates_enforce_pending_bounds_and_isolate_same_id_nodes(
+    tmp_path, monkeypatch
+):
+    from tortoise.allowance_gate import CacheFoldDenial, cache_fold_denial_scope
+    from tortoise.consistency import check_consistency
+
+    client, db_file, events, log_path, ns = _setup_journaled_patch_client(
+        tmp_path, monkeypatch, "r7_hybrid_untargeted"
+    )
+    denial = CacheFoldDenial("graph_storage", 200, 150, 100, False, "test")
+
+    def _journal_count() -> int:
+        return len([ln for ln in log_path.read_text().splitlines() if ln.strip()])
+
+    seed = TortoiseSDK(db_path=db_file, namespace=ns, event_log_path=str(log_path))
+    try:
+        g = seed._get_proj().g
+        hy = seed.create_entity("object", "R7 Obj-backed Hybrid", objectKind="pm:card")["node"]["id"]
+        g.query("MATCH (n:Object {id:$id}) SET n:Point, n.content = 'Hybrid'", params={"id": hy})
+
+        # Separate same-ID :Point and :Object nodes must stay isolated.
+        iso_id = "iso-r7-same-id"
+        g.query("CREATE (p:Point {id:$id, content: 'Isolated Point', status: 'live'})", params={"id": iso_id})
+        g.query("CREATE (o:Object {id:$id, name: 'Isolated Object', objectKind: 'pm:card', status: 'live'})", params={"id": iso_id})
+        # Journal both creation records cleanly so replay sees both distinct labels.
+        import json as _json
+
+        from tortoise.projection import _replay_write_scope
+
+        with _replay_write_scope():
+            for ev in (
+                {"type": "PointAdded", "point": {"id": iso_id, "content": "Isolated Point", "status": "live"}},
+                {"type": "ObjectRegistered", "id": iso_id, "name": "Isolated Object", "objectKind": "pm:card", "status": "live"},
+            ):
+                with log_path.open("a", encoding="utf-8") as fh:
+                    fh.write(_json.dumps(ev) + "\n")
+
+        with cache_fold_denial_scope(denial):
+            seed._update_entity(hy, _target_label="Object", validFrom="2028-01-01")
+            seed._update_entity(iso_id, _target_label="Object", validFrom="2028-01-01")
+
+        # Untargeted public SDK call on Object-backed hybrid MUST refuse inverted end.
+        lines_before = _journal_count()
+        with pytest.raises(ValueError, match="after validTo"):
+            seed.update_knowledge(hy, validTo="2027-01-01")
+        assert _journal_count() == lines_before
+    finally:
+        seed.close()
+
+    try:
+        # HTTP PATCH without layer refuses inverted end (zero new journal entries).
+        lines_before = _journal_count()
+        r_bad = client.patch(
+            f"/v1/sense-making/entities/{hy}",
+            json={"validTo": "2027-01-01"},
+        )
+        assert r_bad.status_code == 422, r_bad.text
+        assert _journal_count() == lines_before
+
+        # HTTP PATCH without layer accepts valid end and routes to durable Object layer.
+        r_ok = client.patch(
+            f"/v1/sense-making/entities/{hy}",
+            json={"validTo": "2029-01-01"},
+        )
+        assert r_ok.status_code == 200, r_ok.text
+
+        # Separate same-ID :Point is NOT blocked by separate :Object's pending validFrom.
+        r_iso = client.patch(
+            f"/v1/sense-making/entities/{iso_id}",
+            json={"layer": "Point", "validTo": "2027-01-01"},
+        )
+        assert r_iso.status_code == 200, r_iso.text
+    finally:
+        _teardown_client()
+
+    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r7_hu.db"), namespace="reb_r7_hu")
+    try:
+        reb._get_proj().rebuild_all(str(events), confirm_destructive=True)
+        rg = reb._get_proj().g
+        assert rg.query(
+            "MATCH (n:Object {id:$id}) RETURN n.validFrom, n.validTo", params={"id": hy}
+        ).result_set[0] == ["2028-01-01", "2029-01-01"]
+        assert rg.query(
+            "MATCH (p:Point {id:$id}) RETURN p.validTo", params={"id": iso_id}
+        ).result_set[0] == ["2027-01-01"]
+        assert rg.query(
+            "MATCH (o:Object {id:$id}) RETURN o.validFrom, o.validTo", params={"id": iso_id}
+        ).result_set[0] == ["2028-01-01", None]
+        cc = check_consistency(str(log_path), reb._get_proj())
+        assert cc["ok"], cc.get("divergent_points")
+    finally:
+        reb.close()
+
+
+def test_r7_point_backed_hybrid_object_layer_patch_replays_without_state_op_miss(
+    tmp_path, monkeypatch
+):
+    from tortoise.allowance_gate import CacheFoldDenial, cache_fold_denial_scope
+    from tortoise.consistency import check_consistency
+
+    client, db_file, events, log_path, ns = _setup_journaled_patch_client(
+        tmp_path, monkeypatch, "r7_hybrid_pt_backed"
+    )
+    denial = CacheFoldDenial("graph_storage", 200, 150, 100, False, "test")
+
+    def _journal_count() -> int:
+        return len([ln for ln in log_path.read_text().splitlines() if ln.strip()])
+
+    seed = TortoiseSDK(db_path=db_file, namespace=ns, event_log_path=str(log_path))
+    try:
+        g = seed._get_proj().g
+        hy = seed._create_point("statement", "R7 Pt-backed Hybrid")["id"]
+        g.query("MATCH (n:Point {id:$id}) SET n:Object, n.objectKind = 'pm:card'", params={"id": hy})
+
+        with cache_fold_denial_scope(denial):
+            seed.update_knowledge(hy, validFrom="2028-01-01")
+
+        # Direct targeted Object write on Point-backed hybrid refuses before mutation.
+        lines_before_sdk = _journal_count()
+        with pytest.raises(ValueError, match="cannot replay under Object"):
+            seed._update_entity(hy, _target_label="Object", validTo="2029-01-01")
+        assert _journal_count() == lines_before_sdk
+    finally:
+        seed.close()
+
+    try:
+        # Temporal Object-layer PATCH routes to durable Point layer and replays cleanly.
+        r_ok = client.patch(
+            f"/v1/sense-making/entities/{hy}",
+            json={"layer": "Object", "validTo": "2029-01-01"},
+        )
+        assert r_ok.status_code == 200, r_ok.text
+
+        # Non-Point-replayable Object-layer PATCH refuses with 422 and zero new entries.
+        lines_before_422 = _journal_count()
+        r_bad = client.patch(
+            f"/v1/sense-making/entities/{hy}",
+            json={"layer": "Object", "description": "not-point-replayable"},
+        )
+        assert r_bad.status_code == 422, r_bad.text
+        assert _journal_count() == lines_before_422
+    finally:
+        _teardown_client()
+
+    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r7_pb.db"), namespace="reb_r7_pb")
+    try:
+        reb._get_proj().rebuild_all(str(events), confirm_destructive=True)
+        rg = reb._get_proj().g
+        assert rg.query(
+            "MATCH (n:Point {id:$id}) RETURN n.validFrom, n.validTo", params={"id": hy}
+        ).result_set[0] == ["2028-01-01", "2029-01-01"]
+        cc = check_consistency(str(log_path), reb._get_proj())
+        assert cc["ok"], cc.get("divergent_points")
+    finally:
+        reb.close()
