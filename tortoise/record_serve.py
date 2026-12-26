@@ -1172,10 +1172,7 @@ def open_record(record_dsn: str | None = None,
         #      the read transaction beside `statement_timeout` as
         #      defense-in-depth for transaction-mode poolers.
         #   3. Bind `idle_value` strictly as a SQL parameter (`%s`, never
-        #      interpolated) and keep `str(bound_ms)` as `params[0]` (guarded
-        #      by `CASE WHEN %s IS NOT NULL` in statement 1 so `bound_ms` never
-        #      cancels `COMMIT; BEGIN;` while callers/pins reading `params[0]`
-        #      still observe `statement_timeout`).
+        #      interpolated).
         operator_idle = dsn_idle_in_transaction_timeout(dsn)
         idle_value = (
             operator_idle
@@ -1188,12 +1185,11 @@ def open_record(record_dsn: str | None = None,
             else "BEGIN; "
         )
         cur.execute(
-            "SELECT CASE WHEN %s IS NOT NULL THEN "
-            "set_config('idle_in_transaction_session_timeout', %s, false) END; "
+            "SELECT set_config('idle_in_transaction_session_timeout', %s, false); "
             f"COMMIT; {begin_clause}"
             "SELECT set_config('statement_timeout', %s, true), "
             "set_config('idle_in_transaction_session_timeout', %s, true)",
-            (str(bound_ms), idle_value, str(bound_ms), idle_value),
+            (idle_value, str(bound_ms), idle_value),
         )
         cur.close()
         return conn

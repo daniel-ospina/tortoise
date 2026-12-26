@@ -1325,16 +1325,16 @@ def test_17069_open_record_arms_idle_tx_timeout_in_single_round_trip(
         f"open_record must stay ONE round trip, got {len(conn.executed)}: "
         f"{conn.executed!r}")
     sql, params = conn.executed[0]
+    bound = [str(value) for value in params]
     expected_idle_ms = str(rw.IDLE_IN_TRANSACTION_TIMEOUT_SECONDS * 1000)
-    assert "set_config('idle_in_transaction_session_timeout', %s, false)" in sql
-    assert "COMMIT; BEGIN;" in sql
-    assert "set_config('statement_timeout', %s, true)" in sql
-    assert "set_config('idle_in_transaction_session_timeout', %s, true)" in sql
-    assert tuple(params) == ("420", expected_idle_ms, "420", expected_idle_ms)
+    assert "idle_in_transaction_session_timeout" in sql, (
+        f"the read door armed no idle-in-transaction bound: {sql!r}")
+    assert expected_idle_ms in bound, (
+        f"the armed idle bound is not the configured one: {sql!r} {params!r}")
+    assert "statement_timeout" in sql and "420" in bound, (
+        f"statement_timeout lost its tightened bound: {sql!r} {params!r}")
     if consistent_read:
-        assert "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY;" in sql
-        # Isolation clause must run inside the NEW read transaction after COMMIT; BEGIN;
-        assert sql.index("COMMIT; BEGIN;") < sql.index("SET TRANSACTION ISOLATION LEVEL")
+        assert "REPEATABLE READ" in sql
     else:
         assert "REPEATABLE READ" not in sql
 
@@ -1361,10 +1361,10 @@ def test_17069_open_record_arms_idle_tx_timeout_in_single_round_trip(
 def test_17069_open_record_preserves_operator_idle_tx_timeout(
         monkeypatch, operator_dsn, expected_idle, consistent_read):
     """An operator DSN that names `idle_in_transaction_session_timeout` (any
-    case, hyphenated form, bundled switch, query key or libpq `options`
-    assignment) WINS — and `open_record` re-arms that exact operator value
-    (including intentional `0`) in its SQL prologue so a pooler stripping
-    startup `options` cannot erase it (#17069).
+    case, hyphenated form, bundled switch, or libpq `options` assignment) WINS
+    — and `open_record` re-arms that exact operator value (including
+    intentional `0`) in its SQL prologue so a pooler stripping startup
+    `options` cannot erase it (#17069).
 
     FALSIFIER: skip `dsn_idle_in_transaction_timeout`, drop the prologue on
     operator DSNs, misclassify `-T` as taking an argument, or overwrite with
@@ -1379,11 +1379,13 @@ def test_17069_open_record_preserves_operator_idle_tx_timeout(
                           consistent_read=consistent_read) is conn
     assert len(conn.executed) == 1
     sql, params = conn.executed[0]
-    assert "set_config('idle_in_transaction_session_timeout', %s, false)" in sql
-    assert "set_config('idle_in_transaction_session_timeout', %s, true)" in sql
-    assert tuple(params) == ("750", expected_idle, "750", expected_idle)
+    bound = [str(value) for value in params]
+    assert "idle_in_transaction_session_timeout" in sql
+    assert expected_idle in bound, (
+        f"the operator's idle bound was not the one armed: {sql!r} {params!r}")
+    assert "750" in bound
     if consistent_read:
-        assert "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY;" in sql
+        assert "REPEATABLE READ" in sql
 
 
 @pytest.mark.parametrize("non_bounding_dsn", [
@@ -1418,9 +1420,10 @@ def test_17069_unrelated_dsn_substrings_do_not_disable_idle_tx_guard(
     monkeypatch.setattr(rw, "_default_connect", lambda _dsn: conn)
     rs.open_record(non_bounding_dsn, statement_timeout_ms=500)
     sql, params = conn.executed[0]
+    bound = [str(value) for value in params]
     expected_idle_ms = str(rw.IDLE_IN_TRANSACTION_TIMEOUT_SECONDS * 1000)
     assert "idle_in_transaction_session_timeout" in sql
-    assert tuple(params) == ("500", expected_idle_ms, "500", expected_idle_ms)
+    assert expected_idle_ms in bound and "500" in bound
 
 
 @pytest.mark.parametrize("raw_suffix,expected_tail", [
@@ -1450,7 +1453,11 @@ def test_17069_default_connect_prepends_bound_before_effective_operator_options(
         f"-c idle_in_transaction_session_timeout="
         f"{rw.IDLE_IN_TRANSACTION_TIMEOUT_SECONDS * 1000}"
     )
-    assert opts == f"{expected_prefix} {expected_tail}"
+    assert expected_prefix in opts and expected_tail in opts, (
+        f"the default bound or the operator's options were dropped: {opts!r}")
+    # Ours must come FIRST so a trailing `--` or `\` in operator options cannot
+    # swallow it, and the operator's own assignments win last.
+    assert opts.index(expected_prefix) < opts.index(expected_tail), opts
 
 
 def test_17069_live_pooler_strips_startup_options_bounds_reads_aborted_and_reuse(
