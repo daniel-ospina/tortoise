@@ -309,6 +309,13 @@ def test_portfolio_read_mapping_filters_cursor_order_and_scope(tmp_path):
         with pytest.raises(ValueError):
             read_talking_points(sdk, status="bogus")
 
+        # Existing SDK read layer still reaches the raw talking-point rows.
+        listed = sdk.list_knowledge(
+            kind="claim", point_kind=MARKETING_TALKING_POINT_KIND, limit=100,
+            include_retracted=True,
+        )
+        assert listed["total"] == 12
+
         provider = KnowledgeProvider(sdk)
         assert isinstance(provider, KnowledgeProviderProtocol)
         env = provider.poll_talking_points(since="2026-12-25T00:00:00Z")
@@ -377,12 +384,39 @@ def test_selfhost_rest_talking_points_route_uses_contract(tmp_path, monkeypatch)
         sdk.close()
 
 
+def test_hosted_rest_talking_points_route_uses_contract(tmp_path, monkeypatch):
+    from fastapi import HTTPException
+
+    import tortoise.hosted_api as hosted_api
+
+    sdk = _sdk(tmp_path, "hosted-rest")
+    try:
+        seed_talking_points(sdk)
+
+        async def _fake_offload(org, **kwargs):
+            return sdk
+
+        monkeypatch.setattr(hosted_api, "_data_sdk_offloaded", _fake_offload)
+        body = asyncio.run(
+            hosted_api.list_talking_points(org={}, tag="category-architecture"),
+        )
+        assert body["schema_version"] == TALKING_POINTS_SCHEMA_VERSION
+        assert body["count"] == 3
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(hosted_api.list_talking_points(org={}, since="not-iso"))
+        assert exc.value.status_code == 400
+    finally:
+        sdk.close()
+
+
 # ── OutcomeSink contract ────────────────────────────────────────────────────
 
 def test_outcome_sink_valid_ingestion_idempotency_and_graph_reading(tmp_path):
     payload = _valid_outcome_payload()
     normalized = validate_outcome_sink_payload(payload)
     assert normalized == payload
+    nullable_tier = dict(payload, tier=None)
+    assert validate_outcome_sink_payload(nullable_tier)["tier"] is None
 
     sdk = _sdk(tmp_path, "sink")
     try:
