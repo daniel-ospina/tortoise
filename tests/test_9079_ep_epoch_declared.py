@@ -115,9 +115,9 @@ def _record_authorizations(monkeypatch):
     real = _GuardedGraph.query
     seen: list[tuple[str, str | None]] = []
 
-    def query(self, cypher: str, params=None, timeout=None):
+    def query(self, cypher: str, params=None, timeout=None, **kwargs):
         seen.append((cypher, _CACHE_WRITE_AUTHORIZED.get()))
-        return real(self, cypher, params=params, timeout=timeout)
+        return real(self, cypher, params=params, timeout=timeout, **kwargs)
 
     monkeypatch.setattr(_GuardedGraph, "query", query)
     return seen
@@ -183,16 +183,16 @@ def test_the_declaration_survives_a_retry(sdk_with_journal, monkeypatch):
     real = _GuardedGraph.query
     attempts: list[str | None] = []
 
-    def query(self, cypher: str, params=None, timeout=None):
+    def query(self, cypher: str, params=None, timeout=None, **kwargs):
         if "EpMeta" not in cypher:
-            return real(self, cypher, params=params, timeout=timeout)
+            return real(self, cypher, params=params, timeout=timeout, **kwargs)
         attempts.append(_CACHE_WRITE_AUTHORIZED.get())
         if len(attempts) == 1:
             # The engine's write-slot refusal: state-INDEPENDENT, so the retry
             # predicate authorizes it without an EXISTS probe (`retry.py`).
             raise redis.exceptions.ResponseError(
                 "another write is in progress, retry the query")
-        return real(self, cypher, params=params, timeout=timeout)
+        return real(self, cypher, params=params, timeout=timeout, **kwargs)
 
     monkeypatch.setattr(_GuardedGraph, "query", query)
 
@@ -253,14 +253,14 @@ def test_a_create_path_is_not_refused_for_its_epoch_write(sdk_with_journal,
     real = _GuardedGraph.query
     refused: list[str] = []
 
-    def query(self, cypher: str, params=None, timeout=None):
+    def query(self, cypher: str, params=None, timeout=None, **kwargs):
         if ("EpMeta" in cypher and _statement_writes(cypher)
                 and _CACHE_WRITE_AUTHORIZED.get() is None):
             refused.append(cypher)
             raise DirectCacheWriteRefused(
                 "§17.1: an unauthorized `:EpMeta` write reached the derived "
                 f"cache. statement={cypher[:120]}")
-        return real(self, cypher, params=params, timeout=timeout)
+        return real(self, cypher, params=params, timeout=timeout, **kwargs)
 
     monkeypatch.setattr(_GuardedGraph, "query", query)
 

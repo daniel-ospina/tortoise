@@ -66,9 +66,9 @@ def _spy_on_handle_writes(monkeypatch):
     seen: list[tuple[str, str | None, object]] = []
     real = _GuardedGraph.query
 
-    def query(self, cypher, params=None, timeout=None):
+    def query(self, cypher, params=None, timeout=None, **kwargs):
         seen.append((cypher, projection._CACHE_WRITE_AUTHORIZED.get(), self._proj))
-        return real(self, cypher, params, timeout)
+        return real(self, cypher, params, timeout, **kwargs)
 
     monkeypatch.setattr(_GuardedGraph, "query", query)
     return seen
@@ -381,7 +381,7 @@ class _NamedHandle:
         self.name = name
         self.queries: list[str] = []
 
-    def query(self, cypher, params=None, timeout=None):
+    def query(self, cypher, params=None, timeout=None, **kwargs):
         self.queries.append(cypher)
         return "OK"
 

@@ -2194,7 +2194,7 @@ def test_replay_log_reports_the_marker_shape_it_observed(tmp_path, caplog,
     _orig_query = _G.query
     mode = {"raise": False}
 
-    def _patched(obj, cypher, params=None, timeout=None):
+    def _patched(obj, cypher, params=None, timeout=None, **kwargs):
         if "MERGE (s:" in cypher:
             if mode["raise"]:
                 raise RuntimeError("write refused")
@@ -2204,7 +2204,7 @@ def test_replay_log_reports_the_marker_shape_it_observed(tmp_path, caplog,
                 props = dict(params.get("props") or {})
                 props["revision"] = 7
                 params = {**params, "props": props}
-        return _orig_query(obj, cypher, params=params, timeout=timeout)
+        return _orig_query(obj, cypher, params=params, timeout=timeout, **kwargs)
 
     monkeypatch.setattr(_G, "query", _patched)
 

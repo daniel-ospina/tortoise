@@ -1011,9 +1011,9 @@ def test_assembly_bounded_batch_reads(monkeypatch):
         def _count_for(batch: list[str]) -> int:
             calls: list[str] = []
 
-            def _counting_query(self, cypher, params=None, timeout=None):
+            def _counting_query(self, cypher, params=None, timeout=None, **kwargs):
                 calls.append(cypher)
-                return real_query(cypher, params=params, timeout=timeout)
+                return real_query(cypher, params=params, timeout=timeout, **kwargs)
 
             monkeypatch.setattr(_GuardedGraph, "query", _counting_query)
             monkeypatch.setattr(_GuardedGraph, "ro_query", _counting_query)
@@ -1072,7 +1072,7 @@ def test_assembly_partial_dimension_fail_open(w4_flag, monkeypatch):
 
         fired: list[str] = []
 
-        def _flaky_query(self, cypher, params=None, timeout=None):
+        def _flaky_query(self, cypher, params=None, timeout=None, **kwargs):
             # Fail ONLY the tradeoffs read. It is matched by IDENTITY, not by
             # a substring: since #3990 the operator-mediated SUPPORT query also
             # carries a `mitigated_by` optional match, so a substring selector
@@ -1086,7 +1086,7 @@ def test_assembly_partial_dimension_fail_open(w4_flag, monkeypatch):
                 # now the substituted query, not the template.
                 fired.append(cypher)
                 raise RuntimeError("forced tradeoffs failure")
-            return real_query(cypher, params=params, timeout=timeout)
+            return real_query(cypher, params=params, timeout=timeout, **kwargs)
 
         monkeypatch.setattr(_GuardedGraph, "query", _flaky_query)
         monkeypatch.setattr(_GuardedGraph, "ro_query", _flaky_query)

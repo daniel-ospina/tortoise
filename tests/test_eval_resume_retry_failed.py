@@ -298,13 +298,13 @@ def _write_checkpoint(path, *, outcomes=None, failures=None):
 
 def _write_fault(monkeypatch):
     """Persistent write-statement fault (reads + the SDK health probe pass)."""
-    def _flaky(self, cypher, params=None, timeout=None):
+    def _flaky(self, cypher, params=None, timeout=None, **kwargs):
         is_probe = ("WHERE n.id IN $ids" in cypher
                     or "WHERE p.id IN $ids" in cypher)
         if not is_probe and any(kw in cypher.upper()
                                 for kw in ("CREATE", "MERGE", "SET")):
             raise redis_exc.TimeoutError("simulated stall")
-        return _ORIGINAL_QUERY(self, cypher, params=params, timeout=timeout)
+        return _ORIGINAL_QUERY(self, cypher, params=params, timeout=timeout, **kwargs)
 
     monkeypatch.setattr(proj_mod._GuardedGraph, "query", _flaky)
 

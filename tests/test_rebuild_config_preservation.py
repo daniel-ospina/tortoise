@@ -825,9 +825,11 @@ def test_rebuild_all_wipe_statement_is_byte_identical_and_classified_bulk(
     seen: list[str] = []
     real = pr._GuardedGraph.query
 
-    def spy(self, cypher, params=None, timeout=None):
+    def spy(self, cypher, params=None, timeout=None, *,
+            confirm_destructive=False):
         seen.append(cypher)
-        return real(self, cypher, params=params, timeout=timeout)
+        return real(self, cypher, params=params, timeout=timeout,
+                    confirm_destructive=confirm_destructive)
 
     monkeypatch.setattr(pr._GuardedGraph, "query", spy)
     sdk._get_proj().rebuild_all(str(events), confirm_destructive=True)
