@@ -76,7 +76,7 @@ from urllib import request as urlrequest
 #: Calibrated against the 2026-12-25 live production reading.
 EVENTS_PER_DEU = 125_000
 STORAGE_BYTES_PER_DEU = 10 * 1024 ** 3  # 10 GiB
-MIB = 1024 * 1024
+MB = 1000 * 1000  # decimal megabyte, matches the >750 MB tripwire wording
 
 YELLOW_ACTIVE_ORGS = 7
 RED_ACTIVE_ORGS = 8
@@ -84,7 +84,7 @@ YELLOW_DEU = 6.0
 RED_DEU = 8.0
 YELLOW_RESOURCE_PCT = 60.0
 RED_RESOURCE_PCT = 70.0
-FALKORDB_RSS_WARN_BYTES = 750 * MIB
+FALKORDB_RSS_WARN_BYTES = 750 * MB
 
 #: Stable dedupe key for `.github/scripts/auto-file-issue.sh` (issue title AND
 #: the search key). Never embed a run id or a timestamp here.
@@ -151,8 +151,14 @@ def _per_org(census: dict) -> list[dict]:
     for row in raw:
         if not isinstance(row, dict):
             continue
-        events = int(_num(row.get("journal_events_7d")) or 0)
-        stored = int(_num(row.get("stored_bytes")) or 0)
+        events_n = _num(row.get("journal_events_7d"))
+        stored_n = _num(row.get("stored_bytes"))
+        if events_n is None or stored_n is None:
+            raise CapacityWatchError(
+                "CENSUS_ORG_FIELDS_MISSING",
+                "a census org row lacks journal_events_7d or stored_bytes")
+        events = int(events_n)
+        stored = int(stored_n)
         parts = org_deu(events, stored)
         orgs.append({
             "journal_events_7d": events,
@@ -206,9 +212,9 @@ def evaluate(census: dict, health: dict, falkordb: dict) -> dict:
                         falkordb_memory_pct) if pct is not None]
     resource_pct = round(max(resource_candidates), 3) if resource_candidates else None
 
-    used_mb = round(used / MIB, 1) if used is not None else None
-    rss_mb = round(rss / MIB, 1) if rss is not None else None
-    maxmemory_mb = round(maxmemory / MIB, 1) if maxmemory is not None else None
+    used_mb = round(used / MB, 1) if used is not None else None
+    rss_mb = round(rss / MB, 1) if rss is not None else None
+    maxmemory_mb = round(maxmemory / MB, 1) if maxmemory is not None else None
     cache_hit = _num(census.get("postgres_cache_hit_ratio"))
 
     reasons: list[str] = []
@@ -219,7 +225,7 @@ def evaluate(census: dict, health: dict, falkordb: dict) -> dict:
     if resource_pct is not None and resource_pct > RED_RESOURCE_PCT:
         reasons.append(f"resource_pct={resource_pct} > {RED_RESOURCE_PCT}")
     if rss is not None and rss > FALKORDB_RSS_WARN_BYTES:
-        reasons.append(f"falkordb_rss_mb={rss_mb} > {FALKORDB_RSS_WARN_BYTES / MIB}")
+        reasons.append(f"falkordb_rss_mb={rss_mb} > {FALKORDB_RSS_WARN_BYTES / MB}")
     level = "RED" if reasons else "GREEN"
 
     if not reasons:
@@ -264,7 +270,7 @@ def evaluate(census: dict, health: dict, falkordb: dict) -> dict:
             "red_deu": RED_DEU,
             "yellow_resource_pct": YELLOW_RESOURCE_PCT,
             "red_resource_pct": RED_RESOURCE_PCT,
-            "falkordb_rss_warn_mb": FALKORDB_RSS_WARN_BYTES // MIB,
+            "falkordb_rss_warn_mb": FALKORDB_RSS_WARN_BYTES // MB,
             "events_per_deu": EVENTS_PER_DEU,
             "storage_bytes_per_deu": STORAGE_BYTES_PER_DEU,
         },
@@ -303,7 +309,7 @@ def compose_telegram(verdict: dict) -> str:
         f"[Fly load {verdict['fly_cpu_load_pct']}%]",
         f"FalkorDB memory: logical {verdict['falkordb_used_memory_mb']} MB, "
         f"RSS {verdict['falkordb_rss_mb']} MB "
-        f"(Red > {FALKORDB_RSS_WARN_BYTES // MIB} MB)",
+        f"(Red > {FALKORDB_RSS_WARN_BYTES // MB} MB)",
         f"Postgres cache hit ratio: {verdict['postgres_cache_hit_ratio']}",
     ]
     if verdict["reasons"]:
@@ -340,7 +346,7 @@ def compose_issue_body(verdict: dict) -> str:
         f"> {YELLOW_RESOURCE_PCT}% | > {RED_RESOURCE_PCT}% |",
         f"| FalkorDB logical memory | {verdict['falkordb_used_memory_mb']} MB | — | — |",
         f"| FalkorDB RSS | {verdict['falkordb_rss_mb']} MB | — | "
-        f"> {FALKORDB_RSS_WARN_BYTES // MIB} MB |",
+        f"> {FALKORDB_RSS_WARN_BYTES // MB} MB |",
         f"| Postgres cache hit ratio | {verdict['postgres_cache_hit_ratio']} | — | — |",
         f"| Postgres database bytes | {verdict['database_bytes']} | — | — |",
         f"| journal_event relation bytes | {verdict['journal_event_total_bytes']} | — | — |",
@@ -613,11 +619,11 @@ def run(args: argparse.Namespace) -> int:
         census = collect_census()
         health = collect_health()
         falkordb = collect_falkordb()
+        verdict = evaluate(census, health, falkordb)
     except CapacityWatchError as exc:
         print(json.dumps({"status": "error", "reason": exc.reason,
                           "detail": exc.detail}, sort_keys=True))
         return 2
-    verdict = evaluate(census, health, falkordb)
     print(public_summary(verdict))
     dispatch_failed = False
     if args.dispatch:

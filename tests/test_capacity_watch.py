@@ -21,7 +21,7 @@ MIGRATION = REPO_ROOT / "supabase" / "migrations" / "20261226000000_capacity_cen
 SQL_SUITE = REPO_ROOT / "supabase" / "tests" / "20261226000000_capacity_census.sql"
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "capacity-watch.yml"
 
-MIB = 1024 * 1024
+MB = 1000 * 1000
 GIB = 1024 ** 3
 
 _ENV_VARS = (
@@ -72,9 +72,9 @@ def _health(per_cpu=0.08, share=0.0, psi=1.0) -> dict:
 
 def _falkordb(used_mb=275.0, rss_mb=590.0, maxmemory_mb=1024.0) -> dict:
     return {
-        "used_memory_bytes": used_mb * MIB,
-        "used_memory_rss_bytes": rss_mb * MIB,
-        "maxmemory_bytes": maxmemory_mb * MIB,
+        "used_memory_bytes": used_mb * MB,
+        "used_memory_rss_bytes": rss_mb * MB,
+        "maxmemory_bytes": maxmemory_mb * MB,
     }
 
 
@@ -169,6 +169,7 @@ def test_falkordb_rss_at_750mb_is_not_red():
     census, health, _ = _baseline()
     verdict = cw.evaluate(census, health, _falkordb(rss_mb=750.0))
     assert verdict["level"] == "GREEN"
+    assert verdict["falkordb_rss_mb"] == 750.0
 
 
 # ── 4. Calibrated formula, NOT the obsolete 1,000 writes/7d ─────────────────
@@ -309,17 +310,17 @@ def test_collect_falkordb_requires_uri_and_reads_info_memory(monkeypatch):
     class _Client:
         def info(self, section):
             assert section == "memory"
-            return {"used_memory": 275 * MIB, "used_memory_rss": 590 * MIB,
-                    "maxmemory": 1024 * MIB}
+            return {"used_memory": 275 * MB, "used_memory_rss": 590 * MB,
+                    "maxmemory": 1024 * MB}
 
     out = cw.collect_falkordb(client_factory=lambda _uri: _Client())
-    assert out["used_memory_bytes"] == 275 * MIB
-    assert out["used_memory_rss_bytes"] == 590 * MIB
+    assert out["used_memory_bytes"] == 275 * MB
+    assert out["used_memory_rss_bytes"] == 590 * MB
 
 
 class _IncompleteMemoryClient:
     def info(self, _section):
-        return {"used_memory": 275 * MIB}  # no used_memory_rss
+        return {"used_memory": 275 * MB}  # no used_memory_rss
 
 
 def test_unreadable_falkordb_memory_fails_loud_instead_of_green(monkeypatch):
@@ -378,6 +379,20 @@ def test_run_cli_evaluate_fixture_and_error_exit_codes(tmp_path):
 
     # Missing credentials on `run` exits 2 with a named reason.
     assert cw.main(["run", "--dry-run"]) == 2
+
+
+def test_evaluate_failures_exit_named_error_in_run(monkeypatch, tmp_path):
+    """A census shape/schema error inside run() must exit 2, not traceback."""
+    monkeypatch.setattr(cw, "collect_census",
+                        lambda: {"active_orgs_7d": 1, "orgs": None})
+    monkeypatch.setattr(cw, "collect_health", lambda: _health())
+    monkeypatch.setattr(cw, "collect_falkordb", lambda: _falkordb())
+    assert cw.main(["run", "--dry-run", "--out-dir", str(tmp_path)]) == 2
+
+    # A per-org row missing a required field must not silently read as 0 DEU.
+    with pytest.raises(cw.CapacityWatchError) as exc:
+        cw.evaluate(_census([{"journal_events_7d": 5}]), _health(), _falkordb())
+    assert exc.value.reason == "CENSUS_ORG_FIELDS_MISSING"
 
 
 # ── 7. Workflow YAML contract ───────────────────────────────────────────────
