@@ -1005,6 +1005,9 @@ def test_namespace_template_addresses_an_existing_convention(monkeypatch):
     monkeypatch.setenv(caa.NAMESPACE_TEMPLATE_ENV, "team_eval_{qid}")
     assert caa.resolve_namespace("q1") == "team_eval_q1"
     assert caa.namespace_provenance()["template"] == "team_eval_{qid}"
+    # An empty explicit template is treated as absent by BOTH seams.
+    assert caa.resolve_namespace("q1", template="") == "team_eval_q1"
+    assert caa.namespace_provenance("")["template"] == "team_eval_{qid}"
     with pytest.raises(ValueError):
         caa.resolve_namespace("q1", template="probe2578w1")
 

@@ -1096,7 +1096,7 @@ def resolve_namespace(qid: str, *, template: str | None = None) -> str:
     reproduce every existing convention. Without a template the #2578
     convention applies.
     """
-    if template is None:
+    if not template:
         template = os.environ.get(NAMESPACE_TEMPLATE_ENV) or None
     if template:
         if "{qid}" not in template:
