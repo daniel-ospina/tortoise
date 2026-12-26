@@ -62,7 +62,6 @@ from __future__ import annotations
 
 import contextlib
 import errno
-import fnmatch
 import hashlib
 import json
 import math
@@ -3664,39 +3663,6 @@ def _expand_grok_env_pass(
     return "".join(parts)
 
 
-def _shell_glob_to_regex(pat: str) -> re.Pattern[str]:
-    """Translate a basic POSIX shell glob (``*``, ``?``, ``[...]``) to regex."""
-    out: list[str] = []
-    i = 0
-    n = len(pat)
-    while i < n:
-        ch = pat[i]
-        if ch == "\\" and i + 1 < n:
-            out.append(re.escape(pat[i + 1]))
-            i += 2
-        elif ch == "*":
-            out.append(".*")
-            i += 1
-        elif ch == "?":
-            out.append(".")
-            i += 1
-        elif ch == "[":
-            end = pat.find("]", i + 1)
-            if end == -1:
-                out.append(re.escape(ch))
-                i += 1
-            else:
-                body = pat[i + 1:end]
-                if body.startswith("!"):
-                    body = "^" + body[1:]
-                out.append(f"[{body}]")
-                i = end + 1
-        else:
-            out.append(re.escape(ch))
-            i += 1
-    return re.compile("".join(out), re.DOTALL)
-
-
 def _find_balanced_brace(text: str, start: int) -> int:
     """Return index of the ``}`` matching ``${`` opened at ``start - 2``, or ``-1``."""
     depth = 1
@@ -3758,22 +3724,6 @@ def _split_unescaped_slash(body: str) -> tuple[str, str]:
     return body, ""
 
 
-_POSIX_CHAR_CLASSES: dict[str, str] = {
-    "alnum": "A-Za-z0-9",
-    "alpha": "A-Za-z",
-    "blank": " \t",
-    "cntrl": r"\x00-\x1f\x7f",
-    "digit": "0-9",
-    "graph": r"\x21-\x7e",
-    "lower": "a-z",
-    "print": r"\x20-\x7e",
-    "punct": r"""!"#$%&'()*+,\-./:;<=>?@\[\\\]\^_`{|}~""",
-    "space": r" \t\n\r\f\v",
-    "upper": "A-Z",
-    "xdigit": "0-9A-Fa-f",
-}
-
-
 def _escape_re_char_class_literal(ch: str) -> str:
     """Escape a single character for safe literal placement inside Python ``[...]``."""
     if ch in r"\[]-^&~|":
@@ -3791,7 +3741,9 @@ def _compile_shell_bracket_expr(raw: str, start: int) -> tuple[str, str | None, 
     Returns ``(status, regex_frag, next_index)`` where ``status`` is:
     - ``"ok"``: compiled regex fragment and index immediately after closing ``]``.
     - ``"unclosed"``: no unquoted closing ``]``; caller should treat ``[`` literally.
-    - ``"invalid"``: unclosed quote or unsupported POSIX sub-expression.
+    - ``"invalid"``: unclosed quote or locale-dependent POSIX bracket
+      sub-expression (``[:...:]``, ``[=...=]``, ``[....]``); callers preserve
+      uncertainty by emitting ``raw_ref``.
     """
     n = len(raw)
     j = start + 1
@@ -3850,19 +3802,7 @@ def _compile_shell_bracket_expr(raw: str, start: int) -> tuple[str, str | None, 
             j += 1
             break
         if ch == "[" and j + 1 < n and raw[j + 1] in ":=.":
-            delim = raw[j + 1]
-            end = raw.find(delim + "]", j + 2)
-            if end != -1:
-                inner = raw[j + 2:end]
-                if delim == ":" and inner.isascii() and inner.isalpha():
-                    cls = _POSIX_CHAR_CLASSES.get(inner)
-                    if cls is None:
-                        return "invalid", None, j
-                    items.append(("class", cls))
-                    j = end + 2
-                    continue
-                if delim in ("=", ".") and inner and not any(q in inner for q in "'\"\\"):
-                    return "invalid", None, j
+            return "invalid", None, j
         if ch == "-":
             items.append(("dash", "-"))
             j += 1
@@ -3879,16 +3819,8 @@ def _compile_shell_bracket_expr(raw: str, start: int) -> tuple[str, str | None, 
     k = 0
     m = len(items)
     while k < m:
-        kind, val = items[k]
-        if kind == "class":
-            if k + 1 < m and items[k + 1][0] == "dash" and k + 2 < m:
-                return "invalid", None, j
-            class_parts.append(val)
-            k += 1
-            continue
+        _kind, val = items[k]
         if k + 2 < m and items[k + 1][0] == "dash":
-            if items[k + 2][0] == "class":
-                return "invalid", None, j
             lo = val
             hi = items[k + 2][1]
             if ord(lo) <= ord(hi):
@@ -3914,8 +3846,9 @@ def _shell_modifier_pattern_regex(raw: str, *, anchored: bool = True) -> tuple[r
     metacharacter is LITERAL both outside and inside bracket expressions:
     ``${HOOK%%"*"}`` strips one trailing ``*`` rather than matching every suffix,
     and ``${HOOK%["-"]}`` strips a trailing ``-`` rather than forming a range.
-    Returns ``(compiled, has_glob)``; ``compiled`` is ``None`` for a pattern this
-    compiler cannot model, so the caller can fall back.
+    Returns ``(compiled, has_glob)``; ``compiled`` is ``None`` for unclosed
+    quotes or locale-dependent POSIX bracket sub-expressions (``[:...:]``,
+    ``[=...=]``, ``[....]``), so callers preserve uncertainty via ``raw_ref``.
     """
     out: list[str] = ["^" if anchored else ""]
     has_glob = False
@@ -4200,36 +4133,31 @@ def _expand_grok_shell_env(
                     else:
                         op = mod[:2] if mod.startswith(("%%", "##")) else mod[0]
                         pat_raw = _sub(mod[len(op):])
-                        pat = _unquote_shell_word(pat_raw)
                         pat_re, _pat_glob = _shell_modifier_pattern_regex(pat_raw)
-
-                        def _pmatch(candidate: str, _re=pat_re, _pat=pat) -> bool:
-                            if _re is not None:
-                                return _re.fullmatch(candidate) is not None
-                            return fnmatch.fnmatchcase(candidate, _pat)
-
-                        if op == "%":
+                        if pat_re is None:
+                            emit = raw_ref
+                        elif op == "%":
                             emit = val
                             for idx in range(len(val), -1, -1):
-                                if _pmatch(val[idx:]):
+                                if pat_re.fullmatch(val[idx:]) is not None:
                                     emit = val[:idx]
                                     break
                         elif op == "%%":
                             emit = val
                             for idx in range(0, len(val) + 1):
-                                if _pmatch(val[idx:]):
+                                if pat_re.fullmatch(val[idx:]) is not None:
                                     emit = val[:idx]
                                     break
                         elif op == "#":
                             emit = val
                             for idx in range(0, len(val) + 1):
-                                if _pmatch(val[:idx]):
+                                if pat_re.fullmatch(val[:idx]) is not None:
                                     emit = val[idx:]
                                     break
                         else:
                             emit = val
                             for idx in range(len(val), -1, -1):
-                                if _pmatch(val[:idx]):
+                                if pat_re.fullmatch(val[:idx]) is not None:
                                     emit = val[idx:]
                                     break
                 elif mod.startswith("/"):
@@ -4247,13 +4175,9 @@ def _expand_grok_shell_env(
                         pat_re, pat_glob = _shell_modifier_pattern_regex(
                             pat_sub, anchored=False,
                         )
-
-                        def _pfull(candidate: str, _re=pat_re, _pat=pat) -> bool:
-                            if _re is not None:
-                                return _re.fullmatch(candidate) is not None
-                            return fnmatch.fnmatchcase(candidate, _pat)
-
-                        if not pat_glob:
+                        if pat_re is None:
+                            emit = raw_ref
+                        elif not pat_glob:
                             if not pat:
                                 emit = val
                             elif anchor_prefix:
@@ -4272,7 +4196,7 @@ def _expand_grok_shell_env(
                             else:
                                 emit = val
                                 for idx in range(len(val), -1, -1):
-                                    if _pfull(val[:idx]):
+                                    if pat_re.fullmatch(val[:idx]) is not None:
                                         emit = rep + val[idx:]
                                         break
                         elif anchor_suffix:
@@ -4281,23 +4205,16 @@ def _expand_grok_shell_env(
                             else:
                                 emit = val
                                 for idx in range(0, len(val) + 1):
-                                    if _pfull(val[idx:]):
+                                    if pat_re.fullmatch(val[idx:]) is not None:
                                         emit = val[:idx] + rep
                                         break
                         else:
                             try:
-                                if pat_re is not None:
-                                    emit = pat_re.sub(
-                                        lambda _m, _rep=rep: _rep,
-                                        val,
-                                        count=0 if replace_all else 1,
-                                    )
-                                else:
-                                    emit = _shell_glob_to_regex(pat).sub(
-                                        lambda _m, _rep=rep: _rep,
-                                        val,
-                                        count=0 if replace_all else 1,
-                                    )
+                                emit = pat_re.sub(
+                                    lambda _m, _rep=rep: _rep,
+                                    val,
+                                    count=0 if replace_all else 1,
+                                )
                             except re.error:
                                 emit = raw_ref
                 elif mod in (",,", ",", "^^", "^"):
