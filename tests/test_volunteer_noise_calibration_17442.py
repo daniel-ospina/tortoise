@@ -123,6 +123,7 @@ def test_weak_cosine_band_on_points_and_dispute_hard_floor():
     ) is False
 
     # Off-topic dispute below 0.42 with < 3 specific hits -> BLOCK
+    # (uses 2 lexical overlaps 'python'+'component' so ONLY the 0.42 floor rejects it)
     offtopic_dispute = {
         "id": "pt_disp_01",
         "content": "Tortoise pins Python 3.12 for CI",
@@ -133,7 +134,7 @@ def test_weak_cosine_band_on_points_and_dispute_hard_floor():
         offtopic_dispute,
         window_tokens=w_toks,
         content_tokens=volunteer._significant_tokens(offtopic_dispute["content"]),
-        nand_tokens=volunteer._significant_tokens("Python 3.13 migration proposed"),
+        nand_tokens=volunteer._significant_tokens("component deprecation pending"),
         window_lower=window.lower(),
         content_text=offtopic_dispute["content"],
         is_dispute=True,
