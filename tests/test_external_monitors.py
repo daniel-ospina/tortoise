@@ -191,10 +191,21 @@ def test_email_key_probe_sends_no_email_and_grades_refusal() -> None:
         result = module.probe_email_key("re_test", f"{srv.base}/domains?limit=1", timeout=5)
         assert result.failures == [], result.failures
         assert srv.requests == [("GET", "/domains?limit=1")], "the probe must only GET — no email is sent"
-        # a revoked key is refused (401) and the failure names the refusal
-        srv.routes["/domains?limit=1"] = (401, "application/json", '{"message":"invalid"}')
+        # a sending-access key is VALID: Resend answers 401 restricted_api_key on a
+        # management endpoint (the hosted key is sending-restricted)
+        srv.routes["/domains?limit=1"] = (
+            401, "application/json",
+            '{"statusCode":401,"name":"restricted_api_key",'
+            '"message":"This API key is restricted to only send emails."}')
+        result = module.probe_email_key("re_sending", f"{srv.base}/domains?limit=1", timeout=5)
+        assert result.failures == [], result.failures
+        # a revoked key is refused (401 validation_error) and the failure names the refusal
+        srv.routes["/domains?limit=1"] = (
+            401, "application/json",
+            '{"statusCode":401,"name":"validation_error","message":"API key is invalid"}')
         result = module.probe_email_key("re_revoked", f"{srv.base}/domains?limit=1", timeout=5)
         assert any("refused" in f for f in result.failures), result.failures
+        assert any("validation_error" in f for f in result.failures), result.failures
     # a missing secret fails before any request is attempted
     result = module.probe_email_key("", "http://127.0.0.1:1/domains", timeout=1)
     assert any("RESEND_API_KEY is not set" in f for f in result.failures), result.failures

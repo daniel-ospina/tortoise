@@ -4070,7 +4070,7 @@ the other half of #4367 (drift with no code change is a monitor's job):
 
 | job | what it asserts | red means |
 |---|---|---|
-| `email-key` | `GET https://api.resend.com/domains` with the hosted `RESEND_API_KEY` answers 2xx (sends NO email; prints no key material) | the key is missing or refused — a revoked key would otherwise only show up as a swallowed warning when a real send fails (`tortoise/email_notify.py`) |
+| `email-key` | `GET https://api.resend.com/domains` with the hosted `RESEND_API_KEY` answers 2xx, or 401 `restricted_api_key` (the key is recorded sending-restricted, `docs/scoping-310-stripe-billing.md` 2026-08-08, and Resend answers that for a VALID sending key on a management endpoint); sends NO email; prints no key material | the key is missing or refused — a revoked key would otherwise only show up as a swallowed warning when a real send fails (`tortoise/email_notify.py`) |
 | `blog` | the deployed public contract on `https://premiselabs.co`: site root, blog SSR index, an article from the index (JSON-LD), RSS feed, blog sitemap, and the sitemap `robots.txt` advertises | the public site/blog drifted between deploys (cert/DNS/purge/SSR) — `verify-blog` runs only on a deploy and is `continue-on-error: true` |
 
 - **Script:** `.github/scripts/external-monitors.py` (stdlib only; metadata-only

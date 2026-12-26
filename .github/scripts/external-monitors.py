@@ -11,8 +11,14 @@ here:
       that failure is logged as a warning inside the app (``tortoise/email_notify.py``).
       This probe asserts the key still authenticates — it sends NO email and
       prints no key material (the repo is public, the Actions log is a
-      publication). The LLM provider key is NOT probed: the no-provider 200 is
-      a deliberate owner ruling (#3892) and its failure path is a chosen 200.
+      publication). The hosted key is recorded as sending-restricted
+      (``docs/scoping-310-stripe-billing.md`` 2026-08-08 decision), and Resend
+      answers 401 ``restricted_api_key`` for a VALID sending key on a
+      management endpoint, so that response is the key-authenticates answer —
+      an invalid/deleted/inactive key answers ``validation_error`` or a 403
+      instead. The LLM provider key is NOT probed: the
+      no-provider 200 is a deliberate owner ruling (#3892) and its failure path
+      is a chosen 200.
 
   ``blog``
       The deployed public blog contract, outside a deploy: the site root, the
@@ -88,6 +94,28 @@ def _fetch(
 # ── email-key ────────────────────────────────────────────────────────────────
 
 
+def _error_field(body: bytes) -> dict[str, str]:
+    """The Resend error envelope (`name`, `message`) when the body is JSON."""
+    try:
+        payload = json.loads(body.decode("utf-8", "replace"))
+    except ValueError:
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    return {k: str(payload.get(k) or "") for k in ("name", "message")}
+
+
+def _is_sending_only_refusal(status: int, body: bytes) -> bool:
+    """Resend answers 401 `restricted_api_key` for a VALID sending-access key.
+    Status is part of the test: the same name on 403 means the key is inactive."""
+    if status != 401:
+        return False
+    fields = _error_field(body)
+    if fields.get("name") == "restricted_api_key":
+        return True
+    return "restricted to only send" in fields.get("message", "").lower()
+
+
 def probe_email_key(
     api_key: str, url: str = DEFAULT_RESEND_URL, timeout: float = 20.0,
 ) -> _Result:
@@ -112,9 +140,14 @@ def probe_email_key(
         except (ValueError, AttributeError):
             pass
         r.add("resend-key-valid", True, f"HTTP {status}; domains={count}")
+    elif _is_sending_only_refusal(status, body):
+        r.add("resend-key-valid", True,
+              "key authenticates (sending-access key: HTTP 401 restricted_api_key "
+              "on a management endpoint)")
     elif status in (401, 403):
+        name = _error_field(body).get("name") or "unknown"
         r.add("resend-key-valid", False,
-              f"the Resend API refused the key (HTTP {status})")
+              f"the Resend API refused the key (HTTP {status}, {name})")
     else:
         r.add("resend-key-valid", False, f"unexpected answer HTTP {status} (expected 2xx)")
     return r

@@ -91,10 +91,11 @@ jobs:
           {
             echo 'The scheduled Resend key-validity probe failed.'
             echo
-            echo '`GET https://api.resend.com/domains` with the hosted `RESEND_API_KEY`'
-            echo 'did not answer 2xx. A missing secret or a refused key means no'
-            echo 'transactional email can be sent, and the app only logs a warning when'
-            echo 'a send fails (`tortoise/email_notify.py`).'
+            echo 'The probe could not authenticate the hosted `RESEND_API_KEY`'
+            echo '(`GET https://api.resend.com/domains` failed; a sending-access key'
+            echo 'answering 401 `restricted_api_key` counts as AUTHENTICATED, not red).'
+            echo 'A missing or revoked key means no transactional email can be sent, and'
+            echo 'the app only logs a warning when a send fails (`tortoise/email_notify.py`).'
             echo
             echo 'Probe log (tail; metadata only, no key):'
             echo
@@ -126,7 +127,7 @@ jobs:
         run: |
           bash .github/scripts/auto-file-issue.sh resolve \
             --title "$MONITOR_TITLE" \
-            --why 'The scheduled Resend key-validity probe answered 2xx: the hosted RESEND_API_KEY authenticates. No email was sent.'
+            --why 'The scheduled Resend key-validity probe authenticated the hosted RESEND_API_KEY (2xx, or 401 restricted_api_key for a sending-access key). No email was sent.'
 
   blog:
     runs-on: ubuntu-latest
