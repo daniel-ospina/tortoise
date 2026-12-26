@@ -139,6 +139,18 @@ HIGH_VALUE_UNMEASURED_POINT_KINDS = frozenset({
 #: Soft time budget (ms) for optional lexical-only `:Object`/`:Event` Stage-3 reads.
 _STRUCTURAL_READ_SOFT_BUDGET_MS = 500.0
 
+#: Per-leg hybrid search budget (ms) for remote parallel volunteer retrieval (#17402).
+#: Default VECTOR_LEG_BUDGET_MS (500 ms) is divided by RECORD_LEG_STATEMENTS_PER_READ
+#: (3 -> 166 ms) for point/event and FOLD_ARM_DIVISOR (5 -> 100 ms) for object/subject.
+#: On a remote pgvector HNSW index, a single cold turn can exceed 100-166 ms across
+#: the 3 parallel legs, triggering 3 consecutive QueryCanceled failures and opening
+#: the global 30s vector circuit breaker across all subsequent turns. Giving each
+#: parallel leg 1200 ms (400 ms / 240 ms per statement) absorbs cold HNSW page faults
+#: while warm pgvector queries still complete in ~35-50 ms.
+#: SCOPED to the three parallel legs only: the sequential superseded-point arm keeps
+#: the 500 ms default so stage3 + arm cannot cross the SLO_MS * 8 transport ceiling.
+VOLUNTEER_REMOTE_LEG_BUDGET_MS = 1200
+
 #: Shared wire entity-ref regex (exported for hosted_api / selfhost_api parity).
 ENTITY_REF_RE = re.compile(
     r"^(?:(?:point|object|event|subject)/)?[A-Za-z0-9_.:-]{4,128}\Z"
@@ -1950,9 +1962,10 @@ def run_volunteer_pipeline(
                 skip_cold=bool(kwargs.get("_skip_cold_embed_warmup")),
             )
 
-        def _run_struct_leg(_etype: str, _kinds_arg: tuple[str, ...], _lim: int) -> list[dict]:
+        def _run_struct_leg(_etype: str, _kinds_arg: tuple[str, ...], _lim: int,
+                            _base_kwargs: dict | None = None) -> list[dict]:
             struct_trace: list[dict] = []
-            struct_kwargs = dict(kwargs)
+            struct_kwargs = dict(kwargs if _base_kwargs is None else _base_kwargs)
             struct_kwargs["leg_trace"] = struct_trace
             if _is_sdk_hybrid:
                 # #17309: run hybrid FTS + dense vector on :Object/:Event reusing
@@ -2008,24 +2021,28 @@ def run_volunteer_pipeline(
             and _is_sdk_hybrid
         )
         if _remote_parallel:
+            leg_kwargs = dict(kwargs)
+            leg_kwargs.setdefault(
+                "_elevated_timeout_ms", VOLUNTEER_REMOTE_LEG_BUDGET_MS
+            )
             _preencode_shared_query_vec()
             with ThreadPoolExecutor(max_workers=3) as _pool:
                 def _run_point_leg() -> list[dict]:
                     return [
                         h for h in search(
                             stage["query_text"], entity_type="point", limit=pool_limit,
-                            exclude_status=list(VOLUNTEER_EXCLUDED_STATUS), **kwargs)
+                            exclude_status=list(VOLUNTEER_EXCLUDED_STATUS), **leg_kwargs)
                         if not _is_zero_overlap_fallback(h)
                     ]
 
                 f_pt = _pool.submit(contextvars.copy_context().run, _run_point_leg)
                 f_obj = _pool.submit(
                     contextvars.copy_context().run,
-                    _run_struct_leg, "object", VOLUNTEER_OBJECT_KINDS, 8,
+                    _run_struct_leg, "object", VOLUNTEER_OBJECT_KINDS, 8, leg_kwargs,
                 )
                 f_evt = _pool.submit(
                     contextvars.copy_context().run,
-                    _run_struct_leg, "event", ("decision",), 6,
+                    _run_struct_leg, "event", ("decision",), 6, leg_kwargs,
                 )
                 current_hits = f_pt.result()
                 object_hits = f_obj.result()
