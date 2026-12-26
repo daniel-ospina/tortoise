@@ -80,7 +80,8 @@ def main() -> int:
         return 0 if not missing else 1
     finally:
         try:
-            sdk._get_proj().g.query("MATCH (n) DETACH DELETE n")
+            sdk._get_proj().g.query("MATCH (n) DETACH DELETE n",
+                                    confirm_destructive=True)
         finally:
             sdk.close()
 

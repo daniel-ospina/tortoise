@@ -257,7 +257,7 @@ def test_d4_bulk_wipe_graph_guard(leg, tmp_path):
     if leg == "embedded":
         proj = _projection(leg, tmp_path, "d4.db")
         try:
-            proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)  # guard disabled — no raise
+            proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)  # token satisfies L1 on embedded
         finally:
             proj.close()
         return

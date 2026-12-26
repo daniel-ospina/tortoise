@@ -220,7 +220,7 @@ def main() -> int:
         g = proj.g
         # A fresh graph per arm: the corpus delta must not include a previous
         # arm's rows (and a re-run must be repeatable).
-        g.query("MATCH (n) DETACH DELETE n")
+        g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
 
         if args.arm == ARM_AFTER_ARMED:
             sdk._bind_record_tenant(*tenant)

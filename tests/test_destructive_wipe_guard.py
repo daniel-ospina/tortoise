@@ -1206,7 +1206,7 @@ def test_raw_query_lane_requires_the_token_on_both_entry_points():
 
     `test_prod_tortoise` is refused by spelling alone on BOTH raw-query
     entry points, and the token lets a disposable graph through. The projection
-    entry point forwards the token to its guarded handle."""
+    entry point forwards the caller's token to its guarded handle."""
     proj = _bare_projection(graph_name="test_prod_tortoise", embedded=False)
     guarded = _GuardedGraph(_RecordingGraph(), proj)
     proj.g = guarded

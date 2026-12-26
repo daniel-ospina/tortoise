@@ -1760,7 +1760,8 @@ def _is_bulk_wipe(cypher: str) -> bool:
     ``MATCH (n) DELETE n`` deletes every node exactly as ``MATCH (n) DETACH
     DELETE n`` does; requiring the two-word spelling left that whole-graph wipe
     unclassified on every L2 call site (the guarded handle's ``query`` /
-    ``call_procedure`` and the raw-query lane, where L2 is the only layer).
+    ``call_procedure`` and the raw-query lane, where L2 is defence in depth
+    alongside the L1 per-call token).
 
     #3007: a label-scoped / LIMIT-bounded delete (``MATCH (n:GraphEvent) WITH n
     ORDER BY n.seq ASC LIMIT $overflow DETACH DELETE n``) is a maintenance
@@ -1772,8 +1773,8 @@ def _is_bulk_wipe(cypher: str) -> bool:
     #8215: the same attribution applies to the property-map and WHERE signals,
     which used to be read over the WHOLE statement. ``MATCH (n:Point {id:$id})
     WITH n MATCH (m) DETACH DELETE m`` therefore read as "targeted" and, on the
-    raw-query lane where L2 is the only layer, executed a whole-graph wipe on a
-    production server graph with no name check and no token.
+    raw-query lane, executed a whole-graph wipe on a production server graph
+    with no name check and no token (both layers now gate that lane).
 
     #8256 round 2: the per-target rule applies to EVERY ``DELETE`` clause, not
     to the first one. A statement may carry several (``... DELETE r WITH old
@@ -6822,11 +6823,9 @@ class _GuardedGraph:
     confirmation reaches the guarded bulk-delete handle only through the
     ``_PRODUCTION_WIPE_CONFIRMATION`` ContextVar that ``_wipe_all_nodes`` binds
     around its own wipe — an ordinary raw-handle caller cannot pass a keyword
-    to self-authorize. It is also the ONLY layer on the raw-query lane
-    (``proj.g.query`` / ``query``), where a bulk DELETE on an embedded or
-    test-named graph is allowed through without a token. The rebuild lane additionally requires L1 —
-    ``FalkorProjection._wipe_all_nodes()`` asserts the caller's explicit
-    per-call opt-in BEFORE reaching here.
+    to self-authorize. Both lanes additionally require L1 — the per-call
+    ``confirm_destructive=True`` token — checked AFTER this name rule, so a
+    bulk DELETE on an embedded or test-named graph is refused without it.
 
     #3595: also refuses the unsupported Cypher ``=~`` operator, so a future
     ``=~`` written directly against ``proj.g`` fails loudly. This class covers
@@ -24116,7 +24115,7 @@ class FalkorProjection(
                 confirm_destructive, "raw-query bulk delete")
         if isinstance(self.g, _GuardedGraph):
             return self.g.query(cypher, params=params or None,
-                                confirm_destructive=True)
+                                confirm_destructive=confirm_destructive)
         return self.g.query(cypher, params=params or None)
 
     def _assert_destructive_confirmed(self, confirm_destructive: bool,
@@ -24213,11 +24212,10 @@ class FalkorProjection(
         # replay that follows it. Measured without it: `rebuild_all` raises
         # `DirectCacheWriteRefused` on this literal statement and the rebuild
         # path breaks (#9124's own acceptance run found it).
-        # The operator confirmation is bound to THIS wipe through the ContextVar
-        # rather than a keyword on the guarded handle, so the protected bulk
-        # delete cannot be authorized by passing a guessable keyword; the
-        # per-call `confirm_destructive=True` below is this machine lane's own
-        # L1 opt-in, not a public authorization door.
+        # The operator confirmation is bound to THIS wipe through the
+        # ContextVar rather than a keyword on the guarded handle, and the
+        # separate `confirm_destructive=True` below is this machine lane's own
+        # L1 per-call opt-in.
         token = _PRODUCTION_WIPE_CONFIRMATION.set(allow_production_graph)
         try:
             with _replay_write_scope():
@@ -24251,11 +24249,9 @@ class FalkorProjection(
         rule does not apply to it. That is a name-check exemption, NOT a
         supervision exemption: an embedded DB opened with ``path`` is a
         persistent user database (``python -m tortoise rebuild --db <path>``),
-        and a raw-query wipe on it is supervised by NEITHER layer (L1 is only
-        consulted on the rebuild lane). Embedded REBUILDS are supervised —
-        ``_assert_destructive_confirmed`` / ``_wipe_all_nodes`` require the
-        per-call token in embedded mode too. See KNOWN GAPS in the module
-        comment.
+        and both the rebuild lane and the raw-query lane require the per-call
+        ``confirm_destructive=True`` token (L1) on it too. See KNOWN GAPS in
+        the module comment.
 
         #2944 scope note: this is DEFENCE IN DEPTH, not the structural gate.
         The structural gate (L1, per-call ``confirm_destructive=True``) lives
