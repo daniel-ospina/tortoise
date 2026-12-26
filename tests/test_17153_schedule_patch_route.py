@@ -2052,10 +2052,11 @@ def test_r11_durable_vs_live_hybrid_temporal_validation(tmp_path, monkeypatch):
     def _journal_count() -> int:
         return len([ln for ln in log_path.read_text().splitlines() if ln.strip()])
 
+    # Phase 1 — Clean journal (ZERO pending unprojected writes):
+    # durable Event bounds and durable Point precision must win over live graph overrides.
     seed = TortoiseSDK(db_path=db_file, namespace=ns, event_log_path=str(log_path))
     try:
         g = seed._get_proj().g
-        # R11 P2-1 (no pending writes, both directions): durable conflicts with live graph override
         e_dur_s = seed.create_entity(
             "event", "R11 DurStart", eventKind="milestone", startedAt="2031-01-01"
         )["node"]["eventId"]
@@ -2072,41 +2073,64 @@ def test_r11_durable_vs_live_hybrid_temporal_validation(tmp_path, monkeypatch):
             "n.content = 'DurEndPt'",
             params={"eid": e_dur_e},
         )
-
-        # R11 P2-2 (unprojected description write, both directions): graph-only Event bound preserved
-        e_unp_s = seed.create_entity(
-            "event", "R11 UnpStart", eventKind="milestone"
-        )["node"]["eventId"]
+        p_dur_prec = seed._create_point(
+            "statement", "R11 DurPointPrec", validToPrecision="unknown"
+        )["id"]
         g.query(
-            "MATCH (n:Event {eventId:$eid}) SET n:Point, n.startedAt = '2031-01-01', "
-            "n.content = 'UnpStartPt'",
-            params={"eid": e_unp_s},
+            "MATCH (n:Point {id:$pid}) REMOVE n.validToPrecision",
+            params={"pid": p_dur_prec},
         )
-        e_unp_e = seed.create_entity(
-            "event", "R11 UnpEnd", eventKind="milestone"
-        )["node"]["eventId"]
-        g.query(
-            "MATCH (n:Event {eventId:$eid}) SET n:Point, n.endedAt = '2028-01-01', "
-            "n.content = 'UnpEndPt'",
-            params={"eid": e_unp_e},
-        )
-        with cache_fold_denial_scope(denial):
-            seed._update_entity(e_unp_s, _target_label="Event", description="pending")
-            seed._update_entity(e_unp_e, _target_label="Event", description="pending")
+        assert not seed._has_unprojected_jsonl_writes()
     finally:
         seed.close()
 
     try:
-        lines_before = _journal_count()
+        lines_before_p1 = _journal_count()
         for eid, payload, label in (
             (e_dur_s, {"validTo": "2029-01-01"}, "P2-1 startedAt"),
             (e_dur_e, {"validFrom": "2030-01-01"}, "P2-1 endedAt"),
+            (p_dur_prec, {"validTo": "2029-01-01"}, "P2-1 Point validToPrecision"),
+        ):
+            r = client.patch(f"/v1/sense-making/entities/{eid}", json=payload)
+            assert r.status_code == 422, f"{label}: {r.status_code} {r.text}"
+            assert _journal_count() == lines_before_p1
+
+        # Phase 2 — Pending unprojected description writes (R11 P2-2):
+        # graph-only Event bounds preserved on the live node must still reject inverted PATCH.
+        seed2 = TortoiseSDK(db_path=db_file, namespace=ns, event_log_path=str(log_path))
+        try:
+            g2 = seed2._get_proj().g
+            e_unp_s = seed2.create_entity(
+                "event", "R11 UnpStart", eventKind="milestone"
+            )["node"]["eventId"]
+            g2.query(
+                "MATCH (n:Event {eventId:$eid}) SET n:Point, n.startedAt = '2031-01-01', "
+                "n.content = 'UnpStartPt'",
+                params={"eid": e_unp_s},
+            )
+            e_unp_e = seed2.create_entity(
+                "event", "R11 UnpEnd", eventKind="milestone"
+            )["node"]["eventId"]
+            g2.query(
+                "MATCH (n:Event {eventId:$eid}) SET n:Point, n.endedAt = '2028-01-01', "
+                "n.content = 'UnpEndPt'",
+                params={"eid": e_unp_e},
+            )
+            with cache_fold_denial_scope(denial):
+                seed2._update_entity(e_unp_s, _target_label="Event", description="pending")
+                seed2._update_entity(e_unp_e, _target_label="Event", description="pending")
+            assert seed2._has_unprojected_jsonl_writes()
+        finally:
+            seed2.close()
+
+        lines_before_p2 = _journal_count()
+        for eid, payload, label in (
             (e_unp_s, {"validTo": "2029-01-01"}, "P2-2 startedAt"),
             (e_unp_e, {"validFrom": "2030-01-01"}, "P2-2 endedAt"),
         ):
             r = client.patch(f"/v1/sense-making/entities/{eid}", json=payload)
             assert r.status_code == 422, f"{label}: {r.status_code} {r.text}"
-            assert _journal_count() == lines_before
+            assert _journal_count() == lines_before_p2
     finally:
         _teardown_client()
 
@@ -2122,6 +2146,10 @@ def test_r11_durable_vs_live_hybrid_temporal_validation(tmp_path, monkeypatch):
             "MATCH (n:Event {eventId:$eid}) RETURN n.startedAt, n.endedAt",
             params={"eid": e_dur_e},
         ).result_set[0] == ["", "2028-01-01"]
+        assert rg.query(
+            "MATCH (n:Point {id:$pid}) RETURN n.validTo, n.validToPrecision",
+            params={"pid": p_dur_prec},
+        ).result_set[0] == [None, "unknown"]
         cc = check_consistency(str(log_path), reb._get_proj())
         assert cc["ok"], cc.get("divergent_points")
     finally:
