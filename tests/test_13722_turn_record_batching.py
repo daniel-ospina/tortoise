@@ -158,9 +158,7 @@ def test_embedded_turns_cap_point_batch_size_for_hnsw_budget():
                      if s.sql.startswith("INSERT INTO public.point")]
     relation_inserts = [s for s in statements
                         if s.sql.startswith("INSERT INTO public.relation")]
-    assert [_row_count(s) for s in point_inserts] == [
-        15, 15, 15, 15, 15, 15, 10,
-    ]
+    assert [_row_count(s) for s in point_inserts] == [4] * 25
     assert len(relation_inserts) == 1
     assert [k for s in point_inserts for k in _node_keys(s)] == [
         f"{_SESSION}_t{i}" for i in range(100)
@@ -168,7 +166,8 @@ def test_embedded_turns_cap_point_batch_size_for_hnsw_budget():
 
 
 def test_large_content_turns_cap_point_batch_by_text_budget():
-    for embedding in (None, [0.1, 0.2]):
+    for embedding, expected in ((None, [6, 6, 6, 2]),
+                                ([0.1, 0.2], [4, 4, 4, 4, 4])):
         carrier = _carrier(20)
         for turn in carrier["turns"]:
             turn["content"] = "x" * 5000
@@ -176,7 +175,7 @@ def test_large_content_turns_cap_point_batch_by_text_budget():
         statements = rp.replay_plan([carrier], org_id=_ORG, graph_id=_GRAPH)
         point_inserts = [s for s in statements
                          if s.sql.startswith("INSERT INTO public.point")]
-        assert [_row_count(s) for s in point_inserts] == [6, 6, 6, 2], (
+        assert [_row_count(s) for s in point_inserts] == expected, (
             embedding, [_row_count(s) for s in point_inserts])
         assert [k for s in point_inserts for k in _node_keys(s)] == [
             f"{_SESSION}_t{i}" for i in range(20)
@@ -248,7 +247,7 @@ def test_mixed_vectorless_and_embedded_turns_never_exceed_embedded_cap():
     statements = rp.replay_plan([carrier], org_id=_ORG, graph_id=_GRAPH)
     point_inserts = [s for s in statements
                      if s.sql.startswith("INSERT INTO public.point")]
-    assert [_row_count(s) for s in point_inserts] == [30, 15, 5], (
+    assert [_row_count(s) for s in point_inserts] == [30, 4, 4, 4, 4, 4], (
         [_row_count(s) for s in point_inserts])
     assert [k for s in point_inserts for k in _node_keys(s)] == [
         f"{_SESSION}_t{i}" for i in range(50)
@@ -262,7 +261,7 @@ def test_mixed_vectorless_and_embedded_turns_never_exceed_embedded_cap():
     rev_statements = rp.replay_plan([rev_carrier], org_id=_ORG, graph_id=_GRAPH)
     rev_point_inserts = [s for s in rev_statements
                          if s.sql.startswith("INSERT INTO public.point")]
-    assert [_row_count(s) for s in rev_point_inserts] == [15, 20], (
+    assert [_row_count(s) for s in rev_point_inserts] == [4, 4, 27], (
         [_row_count(s) for s in rev_point_inserts])
     assert [k for s in rev_point_inserts for k in _node_keys(s)] == [
         f"{_SESSION}_t{i}" for i in range(35)
@@ -334,8 +333,10 @@ class _SplittingCursor:
             return
         columns = [c.strip().strip('"') for c in match.group(1).split(",")]
         width = len(columns)
-        rows = [list(params[i:i + width])
-                for i in range(0, len(params), width)]
+        values_sql = sql.split(" VALUES ", 1)[1].split(" ON CONFLICT ", 1)[0]
+        row_count = values_sql.count("), (") + 1
+        rows = [list(params[i * width:(i + 1) * width])
+                for i in range(row_count)]
         self._conn.point_attempts.append(len(rows))
         error = self._conn.fail_point_row_count(len(rows))
         if error is not None:
@@ -379,7 +380,7 @@ def test_record_writer_adaptive_split_recovers_timed_out_turn_batch(monkeypatch)
         turn["embedding"] = [0.1, 0.2]
     conn = _SplittingConnection(
         fail_point_row_count=(
-            lambda rows: _QueryCanceled() if rows > 8 else None))
+            lambda rows: _QueryCanceled() if rows > 2 else None))
     writer = rw.RecordWriter(
         dsn="postgresql://u:p@127.0.0.1:5432/db",
         connect=lambda _dsn: conn,
@@ -389,9 +390,9 @@ def test_record_writer_adaptive_split_recovers_timed_out_turn_batch(monkeypatch)
         position=False, statement_timeout_ms=5000,
     )
     assert result.applied is True, result
-    assert conn.point_attempts[0] == 15, conn.point_attempts
-    assert conn.point_attempts.count(15) == 1, conn.point_attempts
-    assert conn.point_max_succeeded <= 8, conn.point_attempts
+    assert conn.point_attempts[0] == 4, conn.point_attempts
+    assert conn.point_attempts.count(4) == 1, conn.point_attempts
+    assert conn.point_max_succeeded <= 2, conn.point_attempts
     assert conn.point_keys == [
         f"{_SESSION}_t{i}" for i in range(100)
     ]
@@ -404,9 +405,7 @@ def test_record_writer_adaptive_split_recovers_timed_out_turn_batch(monkeypatch)
 
 
 def test_adaptive_split_bounds_timeouts_and_stays_retryable_for_the_live_door():
-    carrier = _carrier(15)
-    for turn in carrier["turns"]:
-        turn["embedding"] = [0.1, 0.2]
+    carrier = _carrier(100)
     conn = _SplittingConnection(
         fail_point_row_count=lambda rows: _QueryCanceled())
     with pytest.raises(rp.RecordStatementError) as caught:
@@ -414,6 +413,8 @@ def test_adaptive_split_bounds_timeouts_and_stays_retryable_for_the_live_door():
             [carrier], conn, org_id=_ORG, graph_id=_GRAPH,
             position=False, adaptive_turn_batches=True,
         )
+    assert conn.point_attempts[0] == 100, conn.point_attempts
+    assert conn.point_attempts[-1] == 1, conn.point_attempts
     assert len(conn.point_attempts) == (
         rp._ADAPTIVE_TURN_SPLIT_MAX_TIMEOUTS + 1)
     assert rw._retryable_cause(caught.value) == "query_cancelled"
@@ -421,8 +422,6 @@ def test_adaptive_split_bounds_timeouts_and_stays_retryable_for_the_live_door():
 
 def test_adaptive_split_is_off_for_backfill_and_never_splits_non_timeouts():
     carrier = _carrier(15)
-    for turn in carrier["turns"]:
-        turn["embedding"] = [0.1, 0.2]
 
     default_conn = _SplittingConnection(
         fail_point_row_count=(
@@ -446,3 +445,82 @@ def test_adaptive_split_is_off_for_backfill_and_never_splits_non_timeouts():
         )
     assert other_conn.point_attempts == [15]
     assert rw._retryable_cause(other_caught.value) is None
+
+
+def test_446_turn_embedded_batch_runs_in_bounded_chunks_without_loss_or_dups():
+    carrier = _carrier(446)
+    for turn in carrier["turns"]:
+        turn["embedding"] = [0.1, 0.2]
+    conn = _SplittingConnection(fail_point_row_count=lambda rows: None)
+    rp.replay(
+        [carrier], conn, org_id=_ORG, graph_id=_GRAPH,
+        position=False, adaptive_turn_batches=True,
+    )
+    expected_keys = [f"{_SESSION}_t{i}" for i in range(446)]
+    assert conn.point_attempts == [4] * 111 + [2], conn.point_attempts
+    assert conn.point_max_succeeded == 4, conn.point_attempts
+    assert conn.point_keys == expected_keys
+    assert len(set(conn.point_keys)) == len(expected_keys)
+
+
+def test_adaptive_split_halves_a_chunk_past_the_old_three_event_budget():
+    carrier = _carrier(100)
+    conn = _SplittingConnection(
+        fail_point_row_count=(
+            lambda rows: _QueryCanceled() if rows > 8 else None))
+    rp.replay(
+        [carrier], conn, org_id=_ORG, graph_id=_GRAPH,
+        position=False, adaptive_turn_batches=True,
+    )
+    assert conn.point_attempts[0] == 100, conn.point_attempts
+    assert conn.point_attempts.count(100) == 1, conn.point_attempts
+    assert conn.point_max_succeeded <= 8, conn.point_attempts
+    assert conn.point_keys == [f"{_SESSION}_t{i}" for i in range(100)]
+    timeouts = sum(
+        sql == f"ROLLBACK TO SAVEPOINT {rp._ADAPTIVE_TURN_SAVEPOINT}"
+        for sql, _ in conn.executed)
+    assert timeouts == 4, timeouts
+
+
+def test_transient_timeout_retries_whole_carrier_without_duplicate_rows(
+        monkeypatch):
+    monkeypatch.setattr(rw, "LIVE_WRITE_RETRY_BACKOFF_SECONDS", 0.0)
+    carrier = _carrier(100)
+    for turn in carrier["turns"]:
+        turn["embedding"] = [0.1, 0.2]
+    attempts: list[int] = []
+    state: dict[str, object] = {}
+
+    def seam(records, **kwargs):
+        attempts.append(1)
+        fail_all = len(attempts) == 1
+        conn = _SplittingConnection(
+            fail_point_row_count=(
+                (lambda rows: _QueryCanceled()) if fail_all else
+                (lambda rows: None)))
+        writer = rw.RecordWriter(
+            dsn="postgresql://u:p@127.0.0.1:5432/db",
+            connect=lambda _dsn: conn,
+        )
+        try:
+            result = writer.write(
+                records, org_id=_ORG, graph_id=_GRAPH,
+                position=kwargs.get("position", False),
+                statement_timeout_ms=5000,
+            )
+        except Exception:
+            conn.point_keys.clear()  # the server rolled the aborted tx back
+            raise
+        state["conn"] = conn
+        return result
+
+    monkeypatch.setattr(rw, "write_records", seam)
+    result = rw._write_records_with_retry(
+        carrier, org_id=_ORG, graph_id=_GRAPH,
+        position=False, first_seq=1, allocate=False, lost=True)
+    assert result.applied is True, result
+    assert len(attempts) == 2, attempts
+    conn = state["conn"]
+    assert isinstance(conn, _SplittingConnection)
+    assert conn.point_keys == [f"{_SESSION}_t{i}" for i in range(100)]
+    assert len(set(conn.point_keys)) == 100
