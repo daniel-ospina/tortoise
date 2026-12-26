@@ -2612,13 +2612,16 @@ def _backup_graph(
     # guard use, so a bookkeeping-only graph is correctly EMPTY for carry-
     # forward and pre-dump breach decisions.
     content_count = count
+    content_count_known = True
     if count > 0:
         try:
             content_count = count_data_nodes(db, graph_name)
         except Exception as e:
+            content_count_known = False
             logger.warning(
                 "content-node count failed for %s/%s: %s — using raw probe "
-                "count %d", org_id, graph_name, e, count)
+                "count %d (carry-forward fails closed)",
+                org_id, graph_name, e, count)
 
     prior = read_graph_state(storage, org_id, graph_id)
     # Seamless default-graph promotion / rename baseline carry-forward.
@@ -2656,10 +2659,11 @@ def _backup_graph(
             legacy_rename = _is_legacy_default_rename(
                 org_id, prior_graph_name, graph_name)
             inactive = False
-            if content_count > 0 and not legacy_rename:
+            if content_count_known and content_count > 0 and not legacy_rename:
                 inactive = _prior_graph_confirmed_inactive(
                     registry, org_id, prior_graph_name)
-            if content_count > 0 and (legacy_rename or inactive):
+            if (content_count_known and content_count > 0
+                    and (legacy_rename or inactive)):
                 if old_backup_id:
                     pin_backup_id(
                         storage, org_id, graph_id, old_backup_id,
@@ -2674,6 +2678,13 @@ def _backup_graph(
                     else "prior graph confirmed inactive",
                     old_backup_id or "<none>")
                 prior = {}
+            elif not content_count_known:
+                logger.warning(
+                    "default_graph_baseline_not_migrated_content_count_"
+                    "unavailable: %s/%s default graph is now %r (was %r) but "
+                    "the content-node count could not be read — NOT migrating "
+                    "the baseline (fail-closed)",
+                    org_id, graph_id, graph_name, prior_graph_name)
             elif content_count == 0:
                 logger.warning(
                     "default_graph_baseline_not_migrated_empty: %s/%s default "

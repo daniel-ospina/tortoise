@@ -7066,13 +7066,22 @@ def test_data_loss_candidate_post_dump_catch_quarantines_from_backups(
     assert first["results"]["team_x"]["status"] == "backed_up"
     prior_bid = _backup_id_from_object_key(
         read_org_state(store, "team_x")["latest_object_key"])
-    g = proj.db.select_graph(_team_graph("team_x"))
-    g.query("MATCH (p:Point) WITH p LIMIT 6 DETACH DELETE p")  # content: 4
-    g.query("UNWIND range(1, 20) AS i CREATE (:EpMeta {i: i})")  # raw: 24
-    def _boom(_g):
-        raise RuntimeError("label census unavailable")
-    monkeypatch.setattr(backup_sweep, "query_label_counts", _boom)
+    # Mid-dump race: pre-dump content count sees all 10 Points (no breach) and
+    # uploads to backups/; the graph then loses 6 Points BEFORE the dump runs,
+    # so the manifest reports 4 and the post-dump guard must quarantine the
+    # just-uploaded backups/ archive via _quarantine_uploaded.
+    prefixes: list[str] = []
+    orig_create = backup_sweep.create_backup
+
+    def _shrink_then_dump(*args, **kwargs):
+        prefixes.append(kwargs.get("prefix", "backups"))
+        proj.db.select_graph(_team_graph("team_x")).query(
+            "MATCH (p:Point) WITH p LIMIT 6 DETACH DELETE p")
+        return orig_create(*args, **kwargs)
+
+    monkeypatch.setattr(backup_sweep, "create_backup", _shrink_then_dump)
     res = run_backup_sweep(db=proj.db, registry=reg, storage=store, config=cfg)
+    assert prefixes == ["backups"], prefixes
     org_res = res["results"]["team_x"]
     assert org_res["status"] == "data_loss_candidate", org_res
     new_bid = org_res["quarantined_backup_id"]
@@ -7090,6 +7099,38 @@ def test_data_loss_candidate_post_dump_catch_quarantines_from_backups(
     assert verify_ledger(store, qledger).ok
     assert prior_bid in read_pinned_backup_ids(store, "team_x", "default")
     assert read_org_state(store, "team_x")["node_count"] == 10
+
+
+def test_default_graph_content_count_failure_fails_closed_no_migration(
+        shared_proj, monkeypatch, caplog):
+    if shared_proj is None:
+        return
+    proj = _make_env(None, shared_proj)
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    store = MemoryStorage()
+    store.upload(_graph_state_key("team_x", "default"), json.dumps({
+        "graph_name": "team_old_count_fail", "node_count": 10,
+        "label_counts": {"Point": 10},
+        "updated_at": "2020-01-01T00:00:00+00:00",
+    }).encode())
+    def _boom(*_a, **_k):
+        raise RuntimeError("content count unavailable")
+    monkeypatch.setattr(backup_sweep, "count_data_nodes", _boom)
+    incidents: list[dict] = []
+    res = backup_sweep._backup_graph(
+        db=proj.db, registry=reg, storage=store, config=_config(),
+        org_id="team_x",
+        graph={"graph_id": "default", "graph_name": _team_graph("team_x")},
+        now=datetime.now(UTC), incidents=incidents,
+    )
+    assert res["status"] == "data_loss_candidate", res
+    assert "default_graph_pointer_changed" not in caplog.text
+    assert any("content_count_unavailable" in r.getMessage()
+               or "content-node count could not be read" in r.getMessage()
+               for r in caplog.records)
+    assert read_pinned_backup_ids(store, "team_x", "default") == frozenset()
+    assert read_graph_state(store, "team_x", "default")["graph_name"] == (
+        "team_old_count_fail")
 
 
 def test_empty_data_loss_candidate_still_deletes_and_never_quarantines(shared_proj):
