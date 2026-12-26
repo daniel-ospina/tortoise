@@ -147,6 +147,18 @@ def test_marketing_talking_point_manifest_registry_and_ontology_conformance():
     )
     assert tests_verdict.verdict == "ok", tests_verdict
 
+    # The core statement pair keeps binding supports/refutes on generic claims.
+    for predicate in ("supports", "refutes"):
+        core_verdict = kind_pair_verdict(
+            predicate=predicate,
+            from_kind="core:statement",
+            to_kind="core:statement",
+            from_label="Point",
+            to_label="Point",
+            registry=reg,
+        )
+        assert core_verdict.verdict == "ok", core_verdict
+
 
 def test_about_object_and_tests_links_work_for_talking_points(tmp_path):
     sdk = _sdk(tmp_path, "links")
