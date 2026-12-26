@@ -155,7 +155,8 @@ def _per_org(census: dict) -> list[dict]:
     orgs: list[dict] = []
     for row in raw:
         if not isinstance(row, dict):
-            continue
+            raise CapacityWatchError(
+                "CENSUS_MALFORMED", "a census org row is not an object")
         events_n = _num(row.get("journal_events_7d"))
         stored_n = _num(row.get("stored_bytes"))
         if events_n is None or stored_n is None:

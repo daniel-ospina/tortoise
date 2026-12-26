@@ -95,7 +95,9 @@ CREATE TABLE IF NOT EXISTS public.capacity_census_snapshot (
     graph_id    text   NOT NULL,
     seq         bigint NOT NULL CHECK (seq >= 0),
     captured_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (org_id, graph_id, captured_at)
+    PRIMARY KEY (org_id, graph_id, captured_at),
+    FOREIGN KEY (org_id, graph_id) REFERENCES public.graphs (org_id, id)
+        ON DELETE CASCADE
 );
 COMMENT ON TABLE public.capacity_census_snapshot IS
     '#17427: per-graph journal seq snapshots recorded by capacity_census_sample() '
