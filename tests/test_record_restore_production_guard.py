@@ -246,7 +246,7 @@ def test_production_confirmation_is_scoped_to_the_wipe_and_always_reset(
         def __init__(self, fail: bool = False) -> None:
             self.fail = fail
 
-        def query(self, cypher: str):
+        def query(self, cypher: str, *, confirm_destructive: bool = False):
             seen.append(_PRODUCTION_WIPE_CONFIRMATION.get())
             if self.fail:
                 raise RuntimeError("wipe failed")

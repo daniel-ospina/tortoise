@@ -1006,7 +1006,7 @@ def test_capture_metadata_creates_document_no_points():
     # Flush the test graph (test-prefixed — safe) for hermetic Point count
     from tortoise.projection import FalkorProjection as _FP
     _f = _FP.from_uri(uri)
-    _f.g.query("MATCH (n) DETACH DELETE n")
+    _f.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     _f.close()
     # Sample .md with topics/summary frontmatter
     t = _tmp("sess.md")
@@ -1085,7 +1085,7 @@ def test_full_ingest_unaffected_and_not_blocked_by_capture():
     # Flush test graph for hermetic assertions
     from tortoise.projection import FalkorProjection as _FP
     _f = _FP.from_uri(uri)
-    _f.g.query("MATCH (n) DETACH DELETE n")
+    _f.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     _f.close()
     log2 = _tmp("events_full.jsonl")
     t = _tmp("sess2.md")
@@ -1126,7 +1126,7 @@ def test_capture_defaults_needs_extraction():
     log = _tmp("events_133_capdefault.jsonl")
     from tortoise.projection import FalkorProjection as _FP
     _f = _FP.from_uri(uri)
-    _f.g.query("MATCH (n) DETACH DELETE n")
+    _f.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     _f.close()
     t = _tmp("capdefault.md")
     Path(t).write_text(
@@ -1163,7 +1163,7 @@ def test_needs_extraction_flag_surfaces_and_drives_upgrade_all():
     log = _tmp("events_133_ne.jsonl")
     from tortoise.projection import FalkorProjection as _FP
     _f = _FP.from_uri(uri)
-    _f.g.query("MATCH (n) DETACH DELETE n")
+    _f.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     _f.close()
     t = _tmp("ne.md")
     Path(t).write_text(
@@ -1200,7 +1200,7 @@ def test_upgrade_on_already_extracted_is_noop():
     log = _tmp("events_133_noop.jsonl")
     from tortoise.projection import FalkorProjection as _FP
     _f = _FP.from_uri(uri)
-    _f.g.query("MATCH (n) DETACH DELETE n")
+    _f.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     _f.close()
     # The document Source id MUST equal the file path so _do_upgrade finds it
     # and exercises the "already extracted → skip" path (review P1).

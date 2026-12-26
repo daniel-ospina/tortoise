@@ -140,7 +140,7 @@ class LaneProbe:
         original = _GuardedGraph.query
         probe = self
 
-        def instrumented(handle, cypher, params=None, timeout=None):
+        def instrumented(handle, cypher, params=None, timeout=None, **kwargs):
             text = " ".join((cypher or "").split())
             # ⛔ Classify the RAW statement, never the normalized one. The
             # product guard classifies the raw argument
@@ -170,7 +170,7 @@ class LaneProbe:
                     "reached `proj.g` with no declaration in flight — "
                     "statement=" + text[:160]
                 )
-            return original(handle, cypher, params=params, timeout=timeout)
+            return original(handle, cypher, params=params, timeout=timeout, **kwargs)
 
         monkeypatch.setattr(_GuardedGraph, "query", instrumented)
         return self

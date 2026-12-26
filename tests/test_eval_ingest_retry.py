@@ -476,7 +476,7 @@ def _install_write_fault(monkeypatch, *, fail_which: str = "write"):
     state = {"probe_seen": 0, "writes_after_probe": 0, "failed": False,
              "failed_statement": None}
 
-    def _flaky(self, cypher, params=None, timeout=None):
+    def _flaky(self, cypher, params=None, timeout=None, **kwargs):
         is_probe = ("WHERE n.id IN $ids" in cypher
                     or "WHERE p.id IN $ids" in cypher)
         if is_probe:
@@ -496,7 +496,7 @@ def _install_write_fault(monkeypatch, *, fail_which: str = "write"):
                 state["failed"] = True
                 state["failed_statement"] = cypher
                 raise redis_exc.TimeoutError("simulated write stall")
-        return real(self, cypher, params=params, timeout=timeout)
+        return real(self, cypher, params=params, timeout=timeout, **kwargs)
 
     monkeypatch.setattr(proj_mod._GuardedGraph, "query", _flaky)
     return state
@@ -681,7 +681,7 @@ def test_misconf_write_refusal_is_retried(tmp_path, monkeypatch):
         real = proj_mod._GuardedGraph.query
         state = {"probe_seen": False, "fired": False}
 
-        def _misconf(self, cypher, params=None, timeout=None):
+        def _misconf(self, cypher, params=None, timeout=None, **kwargs):
             is_probe = ("WHERE n.id IN $ids" in cypher
                         or "WHERE p.id IN $ids" in cypher)
             if is_probe:
@@ -691,7 +691,7 @@ def test_misconf_write_refusal_is_retried(tmp_path, monkeypatch):
                 raise redis_exc.ResponseError(
                     "MISCONF Errors writing to the AOF file: "
                     "No space left on device")
-            return real(self, cypher, params=params, timeout=timeout)
+            return real(self, cypher, params=params, timeout=timeout, **kwargs)
 
         monkeypatch.setattr(proj_mod._GuardedGraph, "query", _misconf)
         stats = ingest_haystack_v2(sdk, _v2_question(), object())
@@ -713,13 +713,13 @@ def test_consolidation_write_timeout_absorbed_no_r2(tmp_path, monkeypatch):
         real = proj_mod._GuardedGraph.query
         state = {"fired": False}
 
-        def _flaky(self, cypher, params=None, timeout=None):
+        def _flaky(self, cypher, params=None, timeout=None, **kwargs):
             # the noop fold's duplicates stamp is a MATCH…SET write
             if "p.duplicates" in cypher and "SET" in cypher \
                     and not state["fired"]:
                 state["fired"] = True
                 raise redis_exc.TimeoutError("stall at consolidation")
-            return real(self, cypher, params=params, timeout=timeout)
+            return real(self, cypher, params=params, timeout=timeout, **kwargs)
 
         monkeypatch.setattr(proj_mod._GuardedGraph, "query", _flaky)
         # a payload whose extractor result carries a NOOP fold
@@ -890,7 +890,7 @@ def _install_r2_fault(sdk_maker_holder, *, persistent: bool):
 
     real_query = proj_mod._GuardedGraph.query
 
-    def _flaky(self, cypher, params=None, timeout=None):
+    def _flaky(self, cypher, params=None, timeout=None, **kwargs):
         # fail WRITE statements only (CREATE/MERGE/SET — MATCH…SET collision-
         # OR writes included); reads (the SDK health probe, the pool-count
         # query, retrieval) always pass so the R2 path is a WRITE-path fault.
@@ -900,7 +900,7 @@ def _install_r2_fault(sdk_maker_holder, *, persistent: bool):
                 kw in cypher.upper() for kw in ("CREATE", "MERGE", "SET")):
             state["writes"] += 1
             raise redis_exc.TimeoutError("simulated stall")
-        return real_query(self, cypher, params=params, timeout=timeout)
+        return real_query(self, cypher, params=params, timeout=timeout, **kwargs)
 
     return state, creations, real_make, _wrapped, _flaky
 

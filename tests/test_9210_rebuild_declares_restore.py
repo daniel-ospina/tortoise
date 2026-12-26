@@ -300,9 +300,9 @@ def _record_authorizations(monkeypatch):
     real = _GuardedGraph.query
     seen: list[tuple[str, str | None]] = []
 
-    def query(self, cypher: str, params=None, timeout=None):
+    def query(self, cypher: str, params=None, timeout=None, **kwargs):
         seen.append((cypher, _CACHE_WRITE_AUTHORIZED.get()))
-        return real(self, cypher, params=params, timeout=timeout)
+        return real(self, cypher, params=params, timeout=timeout, **kwargs)
 
     monkeypatch.setattr(_GuardedGraph, "query", query)
     return seen
@@ -327,9 +327,9 @@ def _record_writes_with_params(monkeypatch):
     real = _GuardedGraph.query
     seen: list[tuple[str, str | None, dict | None]] = []
 
-    def query(self, cypher: str, params=None, timeout=None):
+    def query(self, cypher: str, params=None, timeout=None, **kwargs):
         seen.append((cypher, _CACHE_WRITE_AUTHORIZED.get(), params))
-        return real(self, cypher, params=params, timeout=timeout)
+        return real(self, cypher, params=params, timeout=timeout, **kwargs)
 
     monkeypatch.setattr(_GuardedGraph, "query", query)
     return seen

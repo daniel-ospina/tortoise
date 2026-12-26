@@ -633,7 +633,7 @@ class LocalTarget:
         """Remove the throwaway graph. Best-effort and reported either way."""
         try:
             graph = self.sdk._get_proj().g
-            graph.query("MATCH (n) DETACH DELETE n")
+            graph.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
             return f"graph {self.namespace}: nodes deleted"
         except Exception as exc:
             return f"graph {self.namespace}: NOT dropped ({type(exc).__name__})"

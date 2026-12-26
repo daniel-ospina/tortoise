@@ -2390,7 +2390,7 @@ def test_document_fts_index_created():
     from tortoise.projection import FalkorProjection
     proj = FalkorProjection.from_uri(
         _current_uri(), graph_name=f"test_seg_fts_{os.urandom(4).hex()}")
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     proj._ensure_indexes()
     # db.indexes() output: [label, properties, ...] — label is col 0, props col 1
     rows = proj.g.query("CALL db.indexes()").result_set
@@ -2408,7 +2408,7 @@ def test_backfill_document_search_text():
     from tortoise.projection import FalkorProjection
     proj = FalkorProjection.from_uri(
         _current_uri(), graph_name=f"test_seg_fts_{os.urandom(4).hex()}")
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     # Create a document Source WITHOUT _searchText (simulating pre-125)
     proj.g.query(
         "CREATE (s:Source {url:'old-1', id:'old-1', title:'Old Doc', "
@@ -2431,7 +2431,7 @@ def test_document_fts_search_by_topic():
     import tortoise.search_engine as se
     proj = FalkorProjection.from_uri(
         _current_uri(), graph_name=f"test_seg_fts_{os.urandom(4).hex()}")
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     proj._ensure_indexes()
     proj.g.query(
         "CREATE (s:Source {url:'doc-t1', id:'doc-t1', title:'Licensing Talk', "
@@ -2455,7 +2455,7 @@ def test_document_structural_topic_any():
     from tortoise.projection import FalkorProjection
     proj = FalkorProjection.from_uri(
         _current_uri(), graph_name=f"test_seg_fts_{os.urandom(4).hex()}")
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     proj.g.query(
         "CREATE (d:Source {url:'doc-a', id:'doc-a', topics:['licensing','AGPL'], documentKind:'transcript'})"
     )
@@ -2945,7 +2945,7 @@ def test_source_document_partition_every_leg():
 
     proj = FalkorProjection.from_uri(
         _current_uri(), graph_name=f"test_seg_d10_{os.urandom(4).hex()}")
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     proj._ensure_indexes()
 
     DOC_URL = "doc-licensing"

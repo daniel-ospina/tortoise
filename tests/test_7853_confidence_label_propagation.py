@@ -1303,7 +1303,7 @@ def test_boundary_matrix_reference_and_graph_agree(
             proj = FalkorProjection(path=db, skip_health_check=True)
             try:
                 # It only replays a store it believes was LOST — node-free.
-                proj.g.query("MATCH (n) DETACH DELETE n")
+                proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
                 res = recover_from_log(str(events_dir), proj)
                 if res["recovered"]:
                     return False
@@ -1797,7 +1797,7 @@ def _replay_verdicts(events, tmp_path):
 
     proj = FalkorProjection(path=_db("recover"), skip_health_check=True)
     try:
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         res = recover_from_log(str(log_dir), proj)
         # `recovered=False` has two causes: the belief/state boundary refusing
         # (the signal) and a journal whose final graph is EMPTY (an orthogonal

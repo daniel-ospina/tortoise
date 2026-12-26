@@ -87,7 +87,7 @@ def sdk_factory():
 
     for sdk, _dir in created:
         with contextlib.suppress(Exception):
-            sdk._get_proj().g.query("MATCH (n) DETACH DELETE n")
+            sdk._get_proj().g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         with contextlib.suppress(Exception):
             sdk.close()
     for _sdk, _dir in created:

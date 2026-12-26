@@ -172,7 +172,7 @@ def _fresh_projection(tmp_path, monkeypatch):
 
     client = TortoiseSDK(db_path=str(tmp_path / "replay.db"))
     proj = client._get_proj()
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     assert proj.g.query("MATCH (n) RETURN count(n)").result_set[0][0] == 0
     return client, proj
 
@@ -465,7 +465,7 @@ def _replay_both(tmp_path, monkeypatch, records) -> list:
         assert report["recovered"] is True, report
         first = _assert_no_turn_state(proj)
 
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(directory, confirm_destructive=True)
         second = _assert_no_turn_state(proj)
     finally:

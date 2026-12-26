@@ -527,7 +527,7 @@ def test_concurrent_writers_live_falkor_no_lost_writes():
 
     # Reset the shared graph (test-prefixed name passes _assert_test_graph).
     proj = FalkorProjection.from_uri(uri, graph_name="test_live_mw_tortoise")
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     proj.close()
 
     procs = [_spawn_live_writer(i, writes=10) for i in range(5)]

@@ -218,7 +218,7 @@ def test_session_outcome_counters_survive_recover_from_log(journal_sdk):
         and live["entity_links_created"] is not None, (
         "capture did not record the entity-link outcome counters", live)
 
-    g.query("MATCH (n) DETACH DELETE n")
+    g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     r = recover_from_log(str(events), proj)
     assert r["recovered"] is True, r
     post = _session_props(g, sid)
@@ -252,7 +252,7 @@ def test_capture_about_edges_survive_recover_from_log(journal_sdk, tmp_path):
                   if label == ("Point",) and not s.endswith("_t0")}
     assert live_claim, "no journaled claim edge to check"
 
-    g.query("MATCH (n) DETACH DELETE n")
+    g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     r = recover_from_log(str(events), proj)
     assert r["recovered"] is True, r
     post = _about_edges(g)
@@ -303,7 +303,7 @@ def test_capture_ok_and_extractor_survive_journal_only_replay(journal_sdk):
     assert post.get("capture_extractor") == "v2", (live, post)
 
     # (2) recover_from_log (apply-based).
-    g.query("MATCH (n) DETACH DELETE n")
+    g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     r = recover_from_log(str(events), proj)
     assert r["recovered"] is True, r
     post2 = _session_props(g, sid)
@@ -400,7 +400,7 @@ def test_entity_linked_not_resurrected_in_apply_engines(journal_sdk):
     proj.rebuild(_Log(), confirm_destructive=True)
     assert _live_link_count(g, pid, oid) == 0, "rebuild() resurrected the link"
 
-    g.query("MATCH (n) DETACH DELETE n")
+    g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     r = recover_from_log(str(events), proj)
     assert r["recovered"] is True, r
     assert _live_link_count(g, pid, oid) == 0, (
@@ -492,7 +492,7 @@ def test_noop_link_after_hard_delete_does_not_resurrect(journal_sdk):
     assert _live_link_count(g, pid, oid) == 0, (
         "rebuild_all resurrected a link the live graph never had")
 
-    g.query("MATCH (n) DETACH DELETE n")
+    g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     r = recover_from_log(str(events), proj)
     assert r["recovered"] is True, r
     assert _live_link_count(g, pid, oid) == 0, (
@@ -526,15 +526,15 @@ def _replay_every_engine(proj, events_dir, query):
                 return [json.loads(line) for line in fh if line.strip()]
 
     out = {}
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     proj.rebuild_all(str(events_dir), confirm_destructive=True)
     out["rebuild_all"] = proj.g.query(query).result_set[0][0]
 
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     proj.rebuild(_Log(), confirm_destructive=True)
     out["rebuild"] = proj.g.query(query).result_set[0][0]
 
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     r = recover_from_log(str(events_dir), proj)
     assert r["recovered"] is True, r
     out["recover_from_log"] = proj.g.query(query).result_set[0][0]
@@ -759,15 +759,15 @@ def _replay_all_four_engines(proj, tmp_path, events_dir, queries):
         return [p.g.query(q).result_set[0][0] for q in queries]
 
     out = {}
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     proj.rebuild_all(str(events_dir), confirm_destructive=True)
     out["rebuild_all"] = _read(proj)
 
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     proj.rebuild(_Log(), confirm_destructive=True)
     out["rebuild"] = _read(proj)
 
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     r = recover_from_log(str(events_dir), proj)
     assert r["recovered"] is True, r
     out["recover_from_log"] = _read(proj)
@@ -1049,7 +1049,7 @@ def test_recover_from_log_does_not_count_dropped_links_as_applied(tmp_path):
         with open(events_dir / "events.jsonl", "w", encoding="utf-8") as fh:
             for ev in events:
                 fh.write(json.dumps(ev) + "\n")
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         r = recover_from_log(str(events_dir), proj)
         assert r["recovered"] is True, r
         # 2 non-link events + exactly 1 applied link = 3 (not 5).
@@ -1290,7 +1290,7 @@ def test_entity_linked_session_source_without_session_recorded_survives_rebuild_
         with open(events_dir / "events.jsonl", "w", encoding="utf-8") as fh:
             for ev in events:
                 fh.write(json.dumps(ev) + "\n")
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         assert proj.g.query(
             "MATCH (:Session {id:'s1'}) RETURN count(*)"
@@ -1367,7 +1367,7 @@ def test_entity_linked_forward_reference_folds_in_recover_from_log(tmp_path):
                 fh.write(json.dumps(ev) + "\n")
         # recover_from_log only rebuilds a graph that reports 0 nodes; the
         # projection's own schema/init writes must be wiped first.
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         r = recover_from_log(str(events_dir), proj)
         assert r["recovered"] is True, r
         assert proj.g.query(

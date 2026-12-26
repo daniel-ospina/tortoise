@@ -450,7 +450,7 @@ def test_compute_confidence_live_invariant_with_draft_subgraph(sdk, tmp_path):
             s._get_proj().g.query(
                 "MATCH (o:Point {id:$oid})-[r]->() DELETE r",
                 params={"oid": ids["o2"]},
-            )
+            confirm_destructive=True)
         return s, ids
 
     leak_sdk, leak_ids = build(True, str(tmp_path / "leak.db"))

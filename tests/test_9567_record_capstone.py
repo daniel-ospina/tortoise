@@ -765,9 +765,9 @@ def _instrument(mp, entries: list[Door], *, measured_projection=None) -> dict:
             return actual == expected
         return True
 
-    def query(self, cypher, params=None, timeout=None):
+    def query(self, cypher, params=None, timeout=None, **kwargs):
         if not _in_measured_scope(self):
-            return orig_query(self, cypher, params=params, timeout=timeout)
+            return orig_query(self, cypher, params=params, timeout=timeout, **kwargs)
         mutating = False
         try:
             mutating = bool(_statement_writes(cypher))
@@ -785,7 +785,7 @@ def _instrument(mp, entries: list[Door], *, measured_projection=None) -> dict:
                     statement=" ".join(str(cypher).split()),
                 )
             )
-        return orig_query(self, cypher, params=params, timeout=timeout)
+        return orig_query(self, cypher, params=params, timeout=timeout, **kwargs)
 
     mp.setattr(tlog.EventLog, "append", append)
     mp.setattr(record_writer, "write_live_record", write_live_record)

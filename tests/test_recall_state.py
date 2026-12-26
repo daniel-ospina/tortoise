@@ -371,7 +371,8 @@ def _raw(sdk, cypher: str, **params):
     raw `CORRECTS` edge (the product door that writes one also decays the old
     row's belief, which would decide that test's order for the wrong reason).
     """
-    return sdk._get_proj().g.query(cypher, params=params or None).result_set
+    return sdk._get_proj().g.query(
+        cypher, params=params or None, confirm_destructive=True).result_set
 
 
 def _set_posterior(sdk, pid: str, alpha: float, beta: float):

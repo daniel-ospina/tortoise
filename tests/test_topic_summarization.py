@@ -69,7 +69,7 @@ def sdk(tmp_path_factory):
     try:
         sdk._test_guard()
         proj = sdk._get_proj()
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     except Exception:
         pass
     sdk.close()

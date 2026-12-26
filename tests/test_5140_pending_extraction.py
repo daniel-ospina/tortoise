@@ -94,7 +94,7 @@ def _require_live_falkor() -> bool:
 def _reset(uri: str) -> None:
     f = FalkorProjection.from_uri(uri)
     try:
-        f.g.query("MATCH (n) DETACH DELETE n")
+        f.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     finally:
         f.close()
 

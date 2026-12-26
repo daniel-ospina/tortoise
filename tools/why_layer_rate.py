@@ -210,7 +210,8 @@ def _fresh_sdk():
     db_path = os.path.join(tempfile.mkdtemp(prefix="why_layer_rate_"), "g.db")
     sdk = TortoiseSDK(db_path)
     try:  # noqa: SIM105
-        sdk._get_proj().g.query("MATCH (n) DETACH DELETE n")
+        sdk._get_proj().g.query("MATCH (n) DETACH DELETE n",
+                                confirm_destructive=True)
     except Exception:
         pass
     return sdk

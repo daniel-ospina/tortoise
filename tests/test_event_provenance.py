@@ -1259,7 +1259,7 @@ def live_sdk_212():
         s._test_guard()  # ensures we're not on production
         # Clean the test graph before each test
         proj = s._get_proj()
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         yield s
         s.close()
     finally:

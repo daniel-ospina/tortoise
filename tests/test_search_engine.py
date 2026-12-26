@@ -385,7 +385,7 @@ def test_sdk_document_search_returns_metadata():
     # a per-test test_* graph instead.
     proj = FalkorProjection.from_uri(
         uri, graph_name=f"test_search_engine_doc_{os.urandom(4).hex()}")
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     proj._ensure_indexes()
     # D10 (ONTOLOGY v3.15 §4.4): a document is a :Source keyed ``url`` — the
     # :Document label is retired. ``id`` stays the document id (the SDK's
@@ -501,7 +501,7 @@ class TestR2OrUnionAndSearchKeys:
         # this fixture bulk-DETACHes its graph on every test.
         p = FalkorProjection.from_uri(
             _LIVE_URI, graph_name=f"test_search_engine_fts_{os.urandom(4).hex()}")
-        p.g.query("MATCH (n) DETACH DELETE n")
+        p.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         yield p
         reset_circuit_breakers()
         p.close()
@@ -921,7 +921,7 @@ class TestFtsSpecialCharEscape:
         p = FalkorProjection.from_uri(
             _FTS_LANE_URI,
             graph_name=f"test_fts_escape_{os.urandom(4).hex()}")
-        p.g.query("MATCH (n) DETACH DELETE n")
+        p.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         yield p
         reset_circuit_breakers()
         p.close()

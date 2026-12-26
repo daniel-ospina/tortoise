@@ -976,7 +976,7 @@ def test_restore_graph_asks_the_gate(proj, monkeypatch):
     # `Subject` branch, or turning the `:Source` both-ask's `and not` into `or not`
     # (retire on ONE half's answer) each reddened nothing.
     _gate_map(monkeypatch, set())
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     kept = _dump(
         {"dump_id": 2, "labels": ["Object"],
          "props": {"id": "obj-13826-restore", "name": "w",
@@ -998,7 +998,7 @@ def test_restore_graph_asks_the_gate(proj, monkeypatch):
     # (b) the OTHER direction per label: a label the gate KEEPS keeps its vector while
     # its siblings are dropped — a mutant that pops unconditionally reddens here.
     _gate_map(monkeypatch, {"object"})
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     mixed = _dump(
         {"dump_id": 4, "labels": ["Object"],
          "props": {"id": "obj-13826-keep", "name": "w2",
@@ -1020,7 +1020,7 @@ def test_restore_graph_asks_the_gate(proj, monkeypatch):
     # `source` STOPs: an `or` would retire the node and lose the vector the record may
     # not hold — the #11395 direction the both-ask exists to prevent.
     _gate_map(monkeypatch, {"document"})
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     both = _dump({"dump_id": 6, "labels": ["Source"],
                   "props": {"url": "https://example.com/restore-both-13826",
                             "title": "both-ask", "embedding": list(VEC)}})
@@ -1031,7 +1031,7 @@ def test_restore_graph_asks_the_gate(proj, monkeypatch):
         "`document` keep) — the both-ask rule is what forbids that")
     assert "retired_vectors" not in result, result
     _gate_map(monkeypatch, {"source"})
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     both2 = _dump({"dump_id": 7, "labels": ["Source"],
                    "props": {"url": "https://example.com/restore-both2-13826",
                              "title": "both-ask-2", "embedding": list(VEC)}})
@@ -1041,7 +1041,7 @@ def test_restore_graph_asks_the_gate(proj, monkeypatch):
         "the restore retired a `:Source` vector on the `source` half alone while "
         "`document` was unverified")
     _gate_map(monkeypatch, set())
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     both3 = _dump({"dump_id": 8, "labels": ["Source"],
                    "props": {"url": "https://example.com/restore-both3-13826",
                              "title": "both-ask-3", "embedding": list(VEC)}})
@@ -1102,7 +1102,7 @@ def test_restore_graph_retires_only_when_every_gated_label_stops(proj, monkeypat
         f"a half-stopped node was reported as retired: {result}")
 
     # ── arm 2: BOTH stop → dropped, and only the STOPPING label is reported ──
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     _gate_map(monkeypatch, keep={""})
     result = restore_graph(proj.g, dump)
     assert _prop(proj.g, "(n:Object {id:'obj-13826-co'})", "embedding") is None, (
@@ -1119,7 +1119,7 @@ def test_restore_graph_retires_only_when_every_gated_label_stops(proj, monkeypat
     # this arm still needs is a label NO gate answers for — `:Session` is one — because a
     # restored node carrying it may carry a vector that is not a mirror at all, and
     # retiring on the gated labels' answer would drop a copy the record need not hold.
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     mixed = _dump({"dump_id": 1, "labels": ["Object", "Session"],
                    "props": {"id": "obj-13826-mixed", "name": "mixed-13826",
                              "embedding": list(VEC)}})
@@ -1135,7 +1135,7 @@ def test_restore_graph_retires_only_when_every_gated_label_stops(proj, monkeypat
     # question `#13854` raised is not moot — it CHANGED: a Point's vector may be retired
     # only when the `point`/`operator` counters stop as well as the Object one, AND the
     # record holds the id (`#13971`). The record is where a stripped vector still lives.
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     both = _dump({"dump_id": 1, "labels": ["Object", "Point"],
                   "props": {"id": "pt-13826-co", "content": "x",
                             "embedding": list(VEC)}})
@@ -1156,14 +1156,14 @@ def test_restore_graph_retires_only_when_every_gated_label_stops(proj, monkeypat
     # only `keep={"point"}`, a mutant that asks `point` ALONE and dropped the `operator`
     # conjunct still passes (`point` True -> keep); `keep={"operator"}` is satisfied by no
     # such mutant, because `point` answers stop.
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     _gate_map(monkeypatch, keep={"operator"})
     result = restore_graph(proj.g, both)
     assert _prop(proj.g, "(n:Point {id:'pt-13826-co'})", "embedding") is not None, (
         "the restore retired a `:Point` vector while `point` answered STOP but `operator` "
         "said keep — one label, two populations (`#13854`'s rule)")
     assert "retired_vectors" not in result, result
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     _gate_map(monkeypatch, keep={""})
     result = restore_graph(proj.g, both)
     assert _prop(proj.g, "(n:Point {id:'pt-13826-co'})", "embedding") is None, (

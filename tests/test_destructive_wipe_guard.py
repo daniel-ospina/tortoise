@@ -95,13 +95,19 @@ class _RecordingGraph:
     def __init__(self):
         self.queries: list[str] = []
 
-    def query(self, cypher, params=None, timeout=None):
+    def query(self, cypher, params=None, timeout=None, *,
+              confirm_destructive=False):
         return self._query(cypher, params=params, timeout=timeout)
 
     def ro_query(self, cypher, params=None, timeout=None):
         return self._query(cypher, params=params, timeout=timeout, read_only=True)
 
-    def _query(self, cypher, params=None, timeout=None, read_only=False):
+    def call_procedure(self, procedure, read_only=True, args=None, emit=None):
+        self.queries.append(f"CALL {procedure}()")
+        return _Result([])
+
+    def _query(self, cypher, params=None, timeout=None, read_only=False,
+               **kwargs):
         self.queries.append(cypher)
         if "COUNT(" in cypher.upper():
             return _Result([[0]])
@@ -317,6 +323,36 @@ _TOKEN_LESS_BY_DESIGN = {
     ("tests/test_15195_choice_sets.py",
      "test_a_journal_records_the_fold_needs_are_replayed_not_dropped"): (
         1, "`lane.rebuild()` — same helper, token threaded there"),
+    ("tests/test_15195_choice_sets.py",
+     "test_all_invalid_create_writes_nothing_before_or_after_rebuild"): (
+        1, "`lane.rebuild()` — the file's own helper threads confirm_destructive=True"),
+    ("tests/test_15195_choice_sets.py",
+     "test_mixed_valid_and_invalid_create_writes_nothing"): (
+        1, "`lane.rebuild()` — the file's own helper threads confirm_destructive=True"),
+    ("tests/test_15195_choice_sets.py",
+     "test_existing_live_set_invalid_add_leaves_set_intact"): (
+        1, "`lane.rebuild()` — the file's own helper threads confirm_destructive=True"),
+    ("tests/test_15195_choice_sets.py",
+     "test_merge_retire_plus_invalid_add_keeps_retired_member_live"): (
+        1, "`lane.rebuild()` — the file's own helper threads confirm_destructive=True"),
+    ("tests/test_15195_choice_sets.py",
+     "test_unexpected_create_operator_failure_rolls_back_partial_mints"): (
+        1, "`lane.rebuild()` — the file's own helper threads confirm_destructive=True"),
+    ("tests/test_15195_choice_sets.py",
+     "test_merge_readd_preflights_changed_kind_before_retiring"): (
+        1, "`lane.rebuild()` — the file's own helper threads confirm_destructive=True"),
+    ("tests/test_15195_choice_sets.py",
+     "test_merge_readd_operator_failure_keeps_prior_member_and_operator"): (
+        1, "`lane.rebuild()` — the file's own helper threads confirm_destructive=True"),
+    ("tests/test_15195_choice_sets.py",
+     "test_merge_readd_rolls_back_minted_pairs_when_membership_write_fails"): (
+        2, "`lane.rebuild()` — the file's own helper threads confirm_destructive=True"),
+    ("tests/test_15195_choice_sets.py",
+     "test_add_record_snapshots_failure_keeps_committed_membership_and_operators_consistent"): (
+        1, "`lane.rebuild()` — the file's own helper threads confirm_destructive=True"),
+    ("tests/test_15195_choice_sets.py",
+     "test_merge_record_snapshots_failure_keeps_prior_and_new_operators_consistent"): (
+        1, "`lane.rebuild()` — the file's own helper threads confirm_destructive=True"),
 }
 
 
@@ -1135,23 +1171,64 @@ def test_rebuild_parses_before_wipe(tmp_path):
     assert proj.g.wipes() == [], "no wipe may run when the log cannot be read"
 
 
-def test_embedded_raw_wipe_on_test_graph_still_allowed():
-    """(b) L2's embedded exemption is unchanged — no regression for the raw
-    ``MATCH (n) DETACH DELETE n`` reset sites in the suite."""
+def test_embedded_raw_wipe_requires_the_token():
+    """(b) The raw-query lane needs the per-call token on embedded too.
+
+    "Embedded" means isolated, not unsupervised: an embedded raw wipe resets
+    the reload-test DBs in the suite, but a wipe must be opted into at the call
+    site rather than authorized by the backend mode (#2944)."""
     proj = _bare_projection(graph_name="tortoise", embedded=True)
     guarded = _GuardedGraph(_RecordingGraph(), proj)
-    guarded.query("MATCH (n) DETACH DELETE n")
+    with pytest.raises(RuntimeError, match="confirm_destructive"):
+        guarded.query("MATCH (n) DETACH DELETE n")
+    assert guarded._g.wipes() == []
+    guarded.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     assert len(guarded._g.queries) == 1
 
 
-def test_server_test_named_graph_raw_wipe_without_token_is_allowed():
-    """(b) The other half of L2's exemption, pinned: on the RAW-QUERY lane a
-    test-named SERVER graph wipes with no token (L1 is not on that lane). This
-    is the counterpart to the non-test server refusal above."""
+def test_server_test_named_graph_raw_wipe_requires_the_token():
+    """(b) A test-named SERVER graph is not wiped by its spelling alone.
+
+    This is the #2944 target — `test_prod_tortoise` / `test_raw_server` are
+    unregistered names; the per-call token is the structural authorization and
+    L2's naming rule stays as defence in depth."""
     proj = _bare_projection(graph_name="test_raw_server", embedded=False)
     guarded = _GuardedGraph(_RecordingGraph(), proj)
-    guarded.query("MATCH (n) DETACH DELETE n")
+    with pytest.raises(RuntimeError, match="confirm_destructive"):
+        guarded.query("MATCH (n) DETACH DELETE n")
+    assert guarded._g.wipes() == []
+    guarded.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     assert len(guarded._g.queries) == 1
+
+
+def test_raw_query_lane_requires_the_token_on_both_entry_points():
+    """(a)/(c) `FalkorProjection.query` and `_GuardedGraph.query` agree.
+
+    `test_prod_tortoise` is refused by spelling alone on BOTH raw-query
+    entry points, and the token lets a disposable graph through. The projection
+    entry point forwards the caller's token to its guarded handle."""
+    proj = _bare_projection(graph_name="test_prod_tortoise", embedded=False)
+    guarded = _GuardedGraph(_RecordingGraph(), proj)
+    proj.g = guarded
+    with pytest.raises(RuntimeError, match="confirm_destructive"):
+        proj.query("MATCH (n) DETACH DELETE n")
+    assert guarded._g.wipes() == []
+    proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
+    assert len(guarded._g.queries) == 1
+
+
+def test_call_procedure_bulk_wipe_requires_the_token():
+    """The procedure verb is the same statement door and the same gate."""
+    proj = _bare_projection(graph_name="test_proc", embedded=False)
+    guarded = _GuardedGraph(_RecordingGraph(), proj)
+    with pytest.raises(RuntimeError, match="confirm_destructive"):
+        guarded.call_procedure(
+            "db.labels() MATCH (n) DETACH DELETE n //", False)
+    assert guarded._g.wipes() == []
+    guarded.call_procedure(
+        "db.labels() MATCH (n) DETACH DELETE n //", False,
+        confirm_destructive=True)
+    assert len(guarded._g.wipes()) == 1
 
 
 # ── (c) DISCRIMINATING pins: the chokepoint body, not just caller shape ───
@@ -1495,7 +1572,8 @@ def test_recover_from_log_refuses_the_wipe_when_a_writer_lands_in_the_window(
                             graph_name="test_recover_3044",
                             skip_health_check=True)
     try:
-        proj.g.query("MATCH (n) DETACH DELETE n")  # the 0-node probe's subject
+        proj.g.query("MATCH (n) DETACH DELETE n",
+                     confirm_destructive=True)  # the 0-node probe's subject
 
         real_load = consistency_mod._load_prewipe_snapshot
 
@@ -1559,7 +1637,8 @@ def test_recover_from_log_reports_an_unmeasurable_refusal_as_unknown(
                             graph_name="test_recover_3044_unmeasured",
                             skip_health_check=True)
     try:
-        proj.g.query("MATCH (n) DETACH DELETE n")  # the 0-node probe's subject
+        proj.g.query("MATCH (n) DETACH DELETE n",
+                     confirm_destructive=True)  # the 0-node probe's subject
 
         real_g = proj.g
         seen = {"total_count_reads": 0}
@@ -1572,12 +1651,14 @@ def test_recover_from_log_reports_an_unmeasurable_refusal_as_unknown(
             def __getattr__(self, name):
                 return getattr(real_g, name)
 
-            def query(self, cypher, params=None, timeout=None):
+            def query(self, cypher, params=None, timeout=None, *,
+                      confirm_destructive=False):
                 if " ".join((cypher or "").split()).upper() == \
                         "MATCH (N) RETURN COUNT(N)":
                     seen["total_count_reads"] += 1
                     return _Result([])  # the guard's "could not be MEASURED" row
-                return real_g.query(cypher, params=params, timeout=timeout)
+                return real_g.query(cypher, params=params, timeout=timeout,
+                                    confirm_destructive=confirm_destructive)
 
         proj.g = _UnmeasurableTotalCount()
         result = consistency_mod.recover_from_log(str(events), proj)
@@ -1636,7 +1717,8 @@ def test_recover_from_log_leaves_the_window_node_when_the_journal_fails_before_t
                             graph_name="test_recover_before_wipe",
                             skip_health_check=True)
     try:
-        proj.g.query("MATCH (n) DETACH DELETE n")  # the 0-node probe's subject
+        proj.g.query("MATCH (n) DETACH DELETE n",
+                     confirm_destructive=True)  # the 0-node probe's subject
 
         real_load = consistency_mod._load_prewipe_snapshot
 

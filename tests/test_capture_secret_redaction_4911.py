@@ -953,7 +953,7 @@ def test_capture_redactions_survives_a_journal_only_replay(tmp_path, monkeypatch
         proj = sdk._get_proj()
         assert _session_redactions(sdk, sid) == 1
 
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         from tortoise.consistency import recover_from_log
         result = recover_from_log(str(events), proj)
         assert result["recovered"] is True, result

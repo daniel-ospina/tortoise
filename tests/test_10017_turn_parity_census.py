@@ -1553,7 +1553,7 @@ def _embedded_store_with_NO_nodes(tmp_path, monkeypatch):
     db_path = str(tmp_path / "census_lost.db")
     proj = FalkorProjection(db_path, graph_name="tortoise")
     try:
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         assert _tpc_total_nodes(proj.g) == 0, _tpc_total_nodes(proj.g)
     finally:
         proj.close()

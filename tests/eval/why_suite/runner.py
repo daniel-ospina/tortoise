@@ -101,7 +101,7 @@ def _open_graph(run_id: str, log: list[str] | None = None) -> object:
     if uri and os.environ.get("TORTOISE_TEST_MODE") != "1":
         sdk = TortoiseSDK(namespace=namespace)
         try:
-            sdk._get_proj().g.query("MATCH (n) DETACH DELETE n")
+            sdk._get_proj().g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         except Exception as exc:
             sdk.close()
             raise RuntimeError(
@@ -116,7 +116,7 @@ def _open_graph(run_id: str, log: list[str] | None = None) -> object:
     import contextlib
 
     with contextlib.suppress(Exception):
-        sdk._get_proj().g.query("MATCH (n) DETACH DELETE n")
+        sdk._get_proj().g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     log.append(f"opened embedded transient graph {namespace} (fresh)")
     return sdk
 
@@ -125,7 +125,7 @@ def _teardown_graph(sdk) -> None:
     import contextlib
 
     with contextlib.suppress(Exception):
-        sdk._get_proj().g.query("MATCH (n) DETACH DELETE n")
+        sdk._get_proj().g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     with contextlib.suppress(Exception):
         sdk.close()
 

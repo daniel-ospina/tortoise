@@ -65,7 +65,7 @@ def _fresh_sdk():
     import contextlib
 
     with contextlib.suppress(Exception):
-        sdk._get_proj().g.query("MATCH (n) DETACH DELETE n")
+        sdk._get_proj().g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     return sdk
 
 

@@ -1446,7 +1446,7 @@ def test_apply_replay_matches_rebuild_all_when_a_promote_is_the_only_record(
         # ``rebuild_all`` snapshots GRAPH-ONLY nodes and injects them as
         # synthetic ``PointAdded`` (#548) — which would restore exactly the
         # ``PointAdded`` for ``b`` this shape removes. Empty the graph first.
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(synth_dir), confirm_destructive=True)
         via_all = _point_state(sdk, b)
         assert via_all["status"] == "live", (
@@ -1460,7 +1460,7 @@ def test_apply_replay_matches_rebuild_all_when_a_promote_is_the_only_record(
             f"{via_apply} != {via_all}")
 
         # The DB-loss recovery engine shares the same plan.
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         assert recover_from_log(str(synth_dir), proj)["recovered"]
         assert _point_state(sdk, b) == via_all, (
             f"{promote_type}: recover_from_log != rebuild_all")
@@ -1498,7 +1498,7 @@ def test_apply_replay_routes_a_type_in_point_terminalizer_through_the_plan(
             params={"old": a}).result_set)
 
     proj = sdk._get_proj()
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     proj.rebuild_all(str(synth_dir), confirm_destructive=True)
     via_all = _point_state(sdk, a)
     assert via_all["status"] == "superseded"
@@ -1534,7 +1534,7 @@ def test_apply_replay_matches_rebuild_all_on_a_nested_terminalizer_payload(
     ])
 
     proj = sdk._get_proj()
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     proj.rebuild_all(str(synth_dir), confirm_destructive=True)
     via_all = _point_state(sdk, a)
     assert via_all["status"] == "superseded"
@@ -1788,7 +1788,7 @@ def test_rebuild_does_not_read_a_fold_as_the_delete_recreate(sup):
                                   "confidence": 0.1}),
     ])
     proj = sdk._get_proj()
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     proj.rebuild_all(str(synth_dir), confirm_destructive=True)
     got = sdk._get_point(a) or {}
     # ⛔ The existence assertion is not decoration: a rebuild that produced NO
@@ -1874,7 +1874,7 @@ def test_terminalizer_successor_created_later_folds_the_same_on_every_engine(
                     (sdk._get_point("a") or {}).get("confidence"))
 
         # rebuild_all (trailing sweep) — the reference value.
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(synth_dir), confirm_destructive=True)
         via_all = _observable()
 
@@ -1883,7 +1883,7 @@ def test_terminalizer_successor_created_later_folds_the_same_on_every_engine(
         via_apply = _observable()
 
         # recover_from_log — the DB-loss engine, sharing the same plan.
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         assert recover_from_log(str(synth_dir), proj)["recovered"]
         via_recover = _observable()
 
@@ -1928,14 +1928,14 @@ def test_supersede_then_revision_does_not_end_at_the_supersede_ts(sup):
             params={"id": a}).result_set[0]
         return out[0], out[1], out[2]
 
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     proj.rebuild_all(str(events), confirm_destructive=True)
     via_all = _row()
 
     _apply_replay(sdk, events)
     via_apply = _row()
 
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     assert recover_from_log(str(events), proj)["recovered"]
     via_recover = _row()
 
@@ -2000,14 +2000,14 @@ def test_deferred_corrects_sweep_does_not_resurrect_a_deleted_successor(sup):
         synth_dir.mkdir()
         _synthesize_journal(synth_dir / "events.jsonl", entries)
 
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(synth_dir), confirm_destructive=True)
         via_all = _corr(proj, "a", "s2")
 
         _apply_replay(sdk, synth_dir)
         via_apply = _corr(proj, "a", "s2")
 
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         assert recover_from_log(str(synth_dir), proj)["recovered"]
         via_recover = _corr(proj, "a", "s2")
 
@@ -2068,12 +2068,12 @@ def test_terminalizer_successor_field_is_type_scoped_on_every_engine(sup):
                 "MATCH (s:Point)-[:CORRECTS]->(b:Point {id:'a'}) "
                 "RETURN s.id").result_set)
 
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(synth_dir), confirm_destructive=True)
         via_all = _edges()
         _apply_replay(sdk, synth_dir)
         via_apply = _edges()
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         assert recover_from_log(str(synth_dir), proj)["recovered"]
         via_recover = _edges()
 
@@ -2173,7 +2173,7 @@ def test_promote_materialized_target_successor_later_folds_on_every_engine(
         # rebuild_all (after-creations sweep) — the reference value. Wipe the
         # graph first: rebuild_all snapshots GRAPH-ONLY nodes and injects them
         # as synthetic PointAdded (#548), which is not this journal.
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(synth_dir), confirm_destructive=True)
         via_all = _observable()
 
@@ -2182,7 +2182,7 @@ def test_promote_materialized_target_successor_later_folds_on_every_engine(
         via_apply = _observable()
 
         # recover_from_log — the DB-loss engine, sharing the same plan.
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         assert recover_from_log(str(synth_dir), proj)["recovered"]
         via_recover = _observable()
 

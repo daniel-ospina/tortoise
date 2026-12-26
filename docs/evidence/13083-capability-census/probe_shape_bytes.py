@@ -193,7 +193,7 @@ def main() -> int:
     try:
         proj = sdk._get_proj()
         g = proj.g
-        g.query("MATCH (n) DETACH DELETE n")
+        g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
 
         before = _used_memory(g)
 

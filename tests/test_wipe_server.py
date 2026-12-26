@@ -591,7 +591,7 @@ def test_bare_test_graph_wipe_still_raises_on_server(uri_env):
         _live_utils.docker_base_uri(), graph_name="test")
     try:
         with pytest.raises(RuntimeError, match="test graph"):
-            proj.g.query("MATCH (n) DETACH DELETE n")
+            proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     finally:
         proj.close()
 

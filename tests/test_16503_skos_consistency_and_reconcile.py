@@ -664,7 +664,7 @@ def test_consistency_skos_lifecycle_recovery_tamper_and_sidecar_migration(tmp_pa
         baseline_hash = first["db_hash"]
 
         # 2b. Clean parity after recover_from_log (wipe + recover).
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         after_recover = consistency.check_consistency(log_path, proj)
@@ -900,12 +900,12 @@ def test_consistency_skos_fold_ordering_and_graph_duplicate_detection(tmp_path):
         # Both replay engines must reproduce the SAME chronological resolution
         # (concept created after the tag -> deterministic placeholder, matching
         # live; concept renamed after the tag -> keeps the original Concept).
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         rebuilt = consistency.check_consistency(log_path, proj)
         assert rebuilt["ok"] is True, rebuilt
         assert rebuilt["skos_ok"] is True, rebuilt
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         assert consistency.recover_from_log(str(events_dir), proj)["recovered"] is True
         recovered = consistency.check_consistency(log_path, proj)
         assert recovered["ok"] is True, recovered
@@ -1322,7 +1322,7 @@ def test_consistency_skos_chronological_retype_reupsert_url_source_and_supersede
         baseline_hash = live_res["db_hash"]
 
         # 2. Clean parity after wipe + recover_from_log().
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         after_rec = consistency.check_consistency(log_path, proj)
@@ -1451,7 +1451,7 @@ def test_consistency_skos_forward_link_absorbed_alias_scheme_and_invalid_edge(tm
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         _rec = consistency.recover_from_log(str(events_dir), proj)
         assert _rec["recovered"] is True, _rec
         rec = consistency.check_consistency(log_path, proj)
@@ -1466,7 +1466,7 @@ def test_consistency_skos_forward_link_absorbed_alias_scheme_and_invalid_edge(tm
             params={"cid": topic_placeholder},
         ).result_set == [[1]]
         # Rebuild resolves the same hints (absorbed alias + scheme exclusion).
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         rebuilt = consistency.check_consistency(log_path, proj)
         assert rebuilt["ok"] is True, rebuilt
@@ -1591,7 +1591,7 @@ def test_consistency_skos_idless_core_create_and_placeholder_supersede_parity(tm
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         _rec = consistency.recover_from_log(str(events_dir), proj)
         assert _rec["recovered"] is True, _rec
         rec = consistency.check_consistency(log_path, proj)
@@ -1613,7 +1613,7 @@ def test_consistency_skos_idless_core_create_and_placeholder_supersede_parity(tm
             params={"a": survivor, "b": child},
         ).result_set == [[1]]
         # Both rebuild engines reach the same SKOS view.
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         rebuilt_all = consistency.check_consistency(log_path, proj)
         assert rebuilt_all["ok"] is True, rebuilt_all
@@ -1626,7 +1626,7 @@ def test_consistency_skos_idless_core_create_and_placeholder_supersede_parity(tm
             "MATCH (:Concept {id:$a})-[:RELATED]->(:Concept {id:$b}) RETURN count(*)",
             params={"a": survivor, "b": child},
         ).result_set == [[1]]
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(log, confirm_destructive=True)
         rebuilt_log = consistency.check_consistency(log_path, proj)
         assert rebuilt_log["ok"] is True, rebuilt_log
@@ -1718,14 +1718,14 @@ def test_consistency_skos_supersede_before_later_creation_stays_live(tmp_path):
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_live_placeholder("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_live_placeholder("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(log, confirm_destructive=True)
         _assert_live_placeholder("rebuild")
     finally:
@@ -1806,14 +1806,14 @@ def test_consistency_skos_tag_untag_deferral_preserves_journal_order(tmp_path):
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -1862,7 +1862,7 @@ def test_consistency_skos_reconciled_placeholder_retag_resolves_to_target(tmp_pa
         for ev in events:
             log.append(ev)
         for eng in ("recover", "rebuild_all", "rebuild"):
-            proj.query("MATCH (n) DETACH DELETE n")
+            proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
             if eng == "recover":
                 consistency.recover_from_log(str(events_dir), proj)
             elif eng == "rebuild_all":
@@ -1936,14 +1936,14 @@ def test_consistency_skos_entity_tagged_hint_does_not_backdate_concept_presence(
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -1999,14 +1999,14 @@ def test_consistency_skos_untag_before_later_snapshot_tag_keeps_later_edge(tmp_p
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -2063,14 +2063,14 @@ def test_consistency_skos_hint_placeholder_kept_while_another_holder_survives(tm
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -2124,14 +2124,14 @@ def test_consistency_skos_forward_tag_deferred_past_later_point_snapshot(tmp_pat
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -2186,14 +2186,14 @@ def test_consistency_skos_supersede_before_later_same_id_create_keeps_later_live
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -2249,14 +2249,14 @@ def test_consistency_skos_reconcile_keeps_superseded_placeholder(tmp_path):
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -2308,14 +2308,14 @@ def test_consistency_skos_superseded_placeholder_survives_later_tag_restatement(
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -2360,7 +2360,7 @@ def test_consistency_skos_malformed_tag_records_drop_not_crash_or_false_green(tm
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         assert rec.get("malformed_skipped") == 3, rec
@@ -2370,14 +2370,14 @@ def test_consistency_skos_malformed_tag_records_drop_not_crash_or_false_green(tm
         verdict = consistency.check_consistency(log_path, proj)
         assert verdict["ok"] is True, verdict
 
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         assert proj.g.query(
             "MATCH (:Point {id:'p1'}) RETURN count(*)"
         ).result_set == [[1]]
         assert consistency.check_consistency(log_path, proj)["ok"] is True
 
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(log, confirm_destructive=True)
         assert proj.g.query(
             "MATCH (:Point {id:'p1'}) RETURN count(*)"
@@ -2406,17 +2406,17 @@ def test_consistency_skos_malformed_supersede_id_drops_not_crashes(tmp_path):
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         assert consistency.check_consistency(log_path, proj)["ok"] is True
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         assert proj.g.query(
             "MATCH (:Point {id:'p1'}) RETURN count(*)"
         ).result_set == [[1]]
         assert consistency.check_consistency(log_path, proj)["ok"] is True
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(log, confirm_destructive=True)
         assert proj.g.query(
             "MATCH (:Point {id:'p1'}) RETURN count(*)"
@@ -2464,14 +2464,14 @@ def test_consistency_skos_deferred_entity_tag_applies_before_snapshot_clear(tmp_
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -2531,14 +2531,14 @@ def test_consistency_skos_replaced_snapshot_tag_keeps_placeholder_concept(tmp_pa
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -2586,14 +2586,14 @@ def test_consistency_skos_snapshot_clear_drops_deferred_forward_tag(tmp_path):
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -2648,14 +2648,14 @@ def test_consistency_skos_entity_tagged_reconciles_between_snapshots(tmp_path):
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -2700,14 +2700,14 @@ def test_consistency_skos_deleted_point_snapshot_tag_keeps_placeholder_concept(t
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -2755,14 +2755,14 @@ def test_consistency_skos_deleted_point_predelete_tag_reconciles_placeholder(tmp
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -2813,14 +2813,14 @@ def test_consistency_skos_entity_tagged_keeps_holderless_placeholder(tmp_path):
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -2871,14 +2871,14 @@ def test_consistency_skos_reconcile_keeps_placeholder_held_by_later_deleted_enti
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -2928,14 +2928,14 @@ def test_consistency_skos_deferred_tag_for_deleted_entity_does_not_retry_edge(tm
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -2987,14 +2987,14 @@ def test_consistency_skos_unlabeled_delete_prunes_sim_tags_for_reconcile(tmp_pat
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -3042,14 +3042,14 @@ def test_consistency_skos_deferred_tag_for_recreated_entity_retries_edge(tmp_pat
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -3096,14 +3096,14 @@ def test_consistency_skos_inline_tag_before_delete_recreate_dropped(tmp_path):
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -3154,14 +3154,14 @@ def test_consistency_skos_pending_untag_kept_with_pending_tag(tmp_path):
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -3212,14 +3212,14 @@ def test_consistency_skos_promoted_only_snapshot_tags_feed_hints(tmp_path):
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -3278,14 +3278,14 @@ def test_consistency_skos_dead_point_snapshots_mint_no_phantom_concepts(tmp_path
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -3339,14 +3339,14 @@ def test_consistency_skos_deleted_point_cids_do_not_hold_placeholder_in_hints(tm
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -3400,14 +3400,14 @@ def test_consistency_skos_revised_tags_none_clears_hint_holder(tmp_path):
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -3466,14 +3466,14 @@ def test_consistency_skos_snapshot_clear_resets_entity_tag_holders(tmp_path):
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -3535,14 +3535,14 @@ def test_consistency_skos_reconcile_before_later_supersede_deletes_placeholder(t
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -3598,14 +3598,14 @@ def test_consistency_skos_reconcile_requires_entity_to_hold_placeholder(tmp_path
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -3652,14 +3652,14 @@ def test_consistency_skos_entity_tagged_to_same_placeholder_keeps_it(tmp_path):
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -3717,14 +3717,14 @@ def test_consistency_skos_hint_reconcile_uses_resolved_supersede_target(tmp_path
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -3796,14 +3796,14 @@ def test_consistency_skos_hint_resolves_supersede_for_non_point_entities(tmp_pat
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -3855,14 +3855,14 @@ def test_consistency_skos_supersede_repoint_requires_target_present_at_seq(tmp_p
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:
@@ -3913,14 +3913,14 @@ def test_consistency_skos_supersede_broader_repoint_requires_target_present(tmp_
     try:
         for ev in events:
             log.append(ev)
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         rec = consistency.recover_from_log(str(events_dir), proj)
         assert rec["recovered"] is True, rec
         _assert_parity("recover_from_log")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild_all(str(events_dir), confirm_destructive=True)
         _assert_parity("rebuild_all")
-        proj.query("MATCH (n) DETACH DELETE n")
+        proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj.rebuild(log, confirm_destructive=True)
         _assert_parity("rebuild")
     finally:

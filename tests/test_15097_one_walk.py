@@ -68,7 +68,7 @@ def sdk(tmp_path):
     yield sdk
     try:
         sdk._test_guard()
-        sdk._get_proj().g.query("MATCH (n) DETACH DELETE n")
+        sdk._get_proj().g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     except Exception:
         pass
     sdk.close()

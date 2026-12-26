@@ -342,7 +342,7 @@ def test_evicted_entities_update_tags_in_postgres_and_refuse_missing_ids(
         # Evict EVERY entity + Concept from FalkorDB (simulating cold cache eviction).
         proj = sdk._get_proj()
         with _live_write_scope("test_evict"):
-            proj.g.query("MATCH (n) WHERE NOT n:Meta DETACH DELETE n")
+            proj.g.query("MATCH (n) WHERE NOT n:Meta DETACH DELETE n", confirm_destructive=True)
         assert proj.g.ro_query("MATCH (n) WHERE NOT n:Meta RETURN count(n)").result_set[0][0] == 0
 
         # 1. Evicted Point tag update via _update_point.

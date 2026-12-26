@@ -38,7 +38,7 @@ def _fresh_sdk():
     # Wipe before use (shared DB — hermeticity comes from the wipe, not a
     # fresh path). Embedded mode bypasses the test-graph guard (#99).
     try:  # noqa: SIM105
-        sdk._get_proj().g.query("MATCH (n) DETACH DELETE n")
+        sdk._get_proj().g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     except Exception:
         pass
     return sdk

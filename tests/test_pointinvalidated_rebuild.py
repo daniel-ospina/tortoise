@@ -190,7 +190,7 @@ def test_rebuilt_invalidated_claim_does_not_vote_in_ep(sup, tmp_path):
         ctrl._get_proj().g.query(
             "MATCH (o:Point {id:$id})-[r]->() DELETE r",
             params={"id": ctrl_ids["op1"]},
-        )
+        confirm_destructive=True)
         _run_ep(ctrl, [ctrl_ids["op1"], ctrl_ids["op2"]])
         deletion_ref = posterior_mean(ctrl, ctrl_ids["c"])
     finally:
