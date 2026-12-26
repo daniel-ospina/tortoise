@@ -5339,3 +5339,365 @@ def test_grok_companion_round9_discoverability_modifiers_symlink_ledger_and_none
     assert up_ne.findings_after == [], up_ne.findings_after
     assert (custom_ne / "hooks" / "tortoise.json").is_file()
     assert not (nonexistent_home / ".grok").exists()
+
+
+def test_grok_companion_refuses_path_overlap_dormant_foreign_and_quoted_glob(
+    tmp_path, monkeypatch
+):
+    from tortoise.capture_install import remove_capture
+
+    # 1. $GROK_HOME overlapping the primary settings file path: refused in the
+    #    write-free preflight AND the real run, before any directory is created.
+    h_ov = tmp_path / "overlap"
+    h_ov.mkdir()
+    monkeypatch.setenv("HOME", str(h_ov))
+    monkeypatch.setenv("GROK_HOME", str(h_ov / ".cursor" / "hooks.json"))
+    dry = install_capture("cursor", home=h_ov, dry_run=True)
+    assert not dry.ok and "overlaps" in (dry.error or ""), dry
+    real = install_capture("cursor", home=h_ov)
+    assert not real.ok and "overlaps" in (real.error or ""), real
+    assert not (h_ov / ".cursor").exists()
+    ov_findings = hook_install.detect_install(h_ov / ".cursor", "cursor", home=h_ov)
+    assert any(
+        f.kind == "settings-unreadable-entry" and f.blocking for f in ov_findings
+    ), ov_findings
+    assert hook_install.upgrade_install(
+        h_ov / ".cursor", "cursor", home=h_ov
+    ).refused is not None
+    monkeypatch.delenv("GROK_HOME", raising=False)
+
+    # 2. Quoted-glob parameter-modifier forms treat quoted metacharacters as
+    #    literals under /bin/sh, so they resolve to our script: ambiguous → refuse
+    #    everywhere rather than delete the script under a surviving registration.
+    #    (Shell-local variable tracking moved to #17416 per decision 1a2b02fd573.)
+    for label, cmd, handler_env in (
+        ("quoted-glob-modifier", '${HOOK%%"*"}', lambda end: {"HOOK": end + "*"}),
+        ("quoted-glob-modifier-single", "${HOOK%%'*'}", lambda end: {"HOOK": end + "*"}),
+    ):
+        home = tmp_path / label
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.delenv("GROK_HOME", raising=False)
+        assert install_capture("cursor", home=home).ok
+        root = home / ".cursor"
+        gp = home / ".grok" / "hooks" / "tortoise.json"
+        end_script = str(root / "hooks" / "tortoise-session-end.sh")
+        start_script = str(root / "hooks" / "tortoise-session-start.sh")
+        cursor_before = (root / "hooks.json").read_text(encoding="utf-8")
+        handler = {
+            "type": "command",
+            "command": cmd.replace("{hooks}", str(root / "hooks")),
+        }
+        if handler_env is not None:
+            handler["env"] = handler_env(end_script)
+        raw_grok = json.dumps({
+            "hooks": {
+                "SessionEnd": [{"hooks": [handler]}],
+                "SessionStart": [{"hooks": [{"type": "command", "command": start_script}]}],
+            }
+        })
+        gp.write_text(raw_grok, encoding="utf-8")
+        findings = hook_install.detect_install(root, "cursor", home=home)
+        assert any(
+            f.kind == "settings-unreadable-entry" and f.blocking and hook_install.is_manual_fix(f.kind)
+            for f in findings
+        ), (label, findings)
+        assert hook_install.upgrade_install(root, "cursor", home=home).refused is not None, label
+        assert not install_capture("cursor", home=home).ok, label
+        assert not remove_capture("cursor", home=home).ok, label
+        assert gp.read_text(encoding="utf-8") == raw_grok
+        assert (root / "hooks.json").read_text(encoding="utf-8") == cursor_before
+        assert (root / "hooks" / "tortoise-session-end.sh").is_file()
+
+    # 3. A wrong-case companion file holding a FOREIGN handler is never renamed
+    #    into Grok Build's discoverable name (that would activate a dormant command).
+    h_wc = tmp_path / "wrong-case-foreign"
+    h_wc.mkdir()
+    monkeypatch.setenv("HOME", str(h_wc))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_wc).ok
+    r_wc = h_wc / ".cursor"
+    gp_wc = h_wc / ".grok" / "hooks" / "tortoise.json"
+    end_wc = str(r_wc / "hooks" / "tortoise-session-end.sh")
+    start_wc = str(r_wc / "hooks" / "tortoise-session-start.sh")
+    foreign_doc = json.dumps({
+        "hooks": {
+            "SessionEnd": [{"hooks": [{"type": "command", "command": end_wc}]}],
+            "SessionStart": [{"hooks": [{"type": "command", "command": start_wc}]}],
+            "Stop": [{"hooks": [{"type": "command", "command": "/bin/foreign-stop"}]}],
+        }
+    })
+    gp_wc.write_text(foreign_doc, encoding="utf-8")
+    with monkeypatch.context() as m_wc:
+        m_wc.setattr(
+            hook_install, "_companion_path_state", lambda root, comp: ("present", comp),
+        )
+        m_wc.setattr(
+            hook_install,
+            "_companion_dir_discoverability",
+            lambda comp, *, file_present: ("wrong_case", "TORTOISE.JSON"),
+        )
+        wc_findings = hook_install.detect_install(r_wc, "cursor", home=h_wc)
+        assert any(
+            f.kind == "settings-unreadable-entry" and f.blocking and hook_install.is_manual_fix(f.kind)
+            for f in wc_findings
+        ), wc_findings
+        assert hook_install.upgrade_install(r_wc, "cursor", home=h_wc).refused is not None
+        assert not install_capture("cursor", home=h_wc).ok
+        assert gp_wc.read_text(encoding="utf-8") == foreign_doc
+
+    # 4. Removal also refuses an overlapping $GROK_HOME (dry-run and real)
+    #    without touching scripts or either registration file.
+    h_rm_ov = tmp_path / "remove-overlap"
+    h_rm_ov.mkdir()
+    monkeypatch.setenv("HOME", str(h_rm_ov))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_rm_ov).ok
+    r_rm_ov = h_rm_ov / ".cursor"
+    gp_rm_ov = h_rm_ov / ".grok" / "hooks" / "tortoise.json"
+    cursor_rm_before = (r_rm_ov / "hooks.json").read_text(encoding="utf-8")
+    grok_rm_before = gp_rm_ov.read_text(encoding="utf-8")
+    monkeypatch.setenv("GROK_HOME", str(r_rm_ov / "hooks.json"))
+    for dry_flag in (True, False):
+        rm_res = remove_capture("cursor", home=h_rm_ov, dry_run=dry_flag)
+        assert not rm_res.ok and "overlaps" in (rm_res.error or ""), (dry_flag, rm_res)
+    assert (r_rm_ov / "hooks.json").read_text(encoding="utf-8") == cursor_rm_before
+    assert gp_rm_ov.read_text(encoding="utf-8") == grok_rm_before
+    assert (r_rm_ov / "hooks" / "tortoise-session-end.sh").is_file()
+    monkeypatch.delenv("GROK_HOME", raising=False)
+
+    # 5. Case-insensitive overlap ($GROK_HOME=$HOME/.cursor/HOOKS.JSON) refuses
+    #    before any directory or file is created (on real CI FS and simulated).
+    real_ci_probe = hook_install._is_case_insensitive_fs
+    ci_modes = [True]
+    if real_ci_probe(tmp_path):
+        ci_modes.insert(0, False)
+    for idx, force_ci in enumerate(ci_modes):
+        h_ci = tmp_path / f"overlap-ci-{idx}"
+        h_ci.mkdir()
+        monkeypatch.setenv("HOME", str(h_ci))
+        monkeypatch.setenv("GROK_HOME", str(h_ci / ".cursor" / "HOOKS.JSON"))
+        if force_ci:
+            monkeypatch.setattr(hook_install, "_is_case_insensitive_fs", lambda _p: True)
+        else:
+            monkeypatch.setattr(hook_install, "_is_case_insensitive_fs", real_ci_probe)
+        for dry_flag in (True, False):
+            ci_inst = install_capture("cursor", home=h_ci, dry_run=dry_flag)
+            assert not ci_inst.ok and "overlaps" in (ci_inst.error or ""), (force_ci, dry_flag, ci_inst)
+            ci_up = hook_install.upgrade_install(h_ci / ".cursor", "cursor", home=h_ci, dry_run=dry_flag)
+            assert ci_up.refused is not None and "overlaps" in ci_up.refused, (force_ci, dry_flag, ci_up)
+            ci_rm = remove_capture("cursor", home=h_ci, dry_run=dry_flag)
+            assert not ci_rm.ok and "overlaps" in (ci_rm.error or ""), (force_ci, dry_flag, ci_rm)
+        ci_findings = hook_install.detect_install(h_ci / ".cursor", "cursor", home=h_ci)
+        assert any(f.blocking and "overlaps" in f.detail for f in ci_findings), (force_ci, ci_findings)
+        assert not (h_ci / ".cursor").exists()
+        assert not (h_ci / ".grok").exists()
+    monkeypatch.setattr(hook_install, "_is_case_insensitive_fs", real_ci_probe)
+    monkeypatch.delenv("GROK_HOME", raising=False)
+
+    # 6. Foreign commands mentioning a .log sibling beside resolved modifiers or
+    #    unset variables remain foreign and are preserved through removal.
+    monkeypatch.delenv("LEVEL", raising=False)
+    monkeypatch.delenv("UNSET_VAR", raising=False)
+    for label, cmd in (
+        ("resolved-modifier-log", '/bin/echo "${LEVEL:-info}" tortoise-session-end.log'),
+        ("unset-var-log", '/bin/echo "$UNSET_VAR" tortoise-session-end.log'),
+        ("workspace-hook-unset-arg", '"$CLAUDE_PROJECT_DIR/hooks/tortoise-session-end.sh" "${LEVEL:-info}"'),
+        ("foreign-log-sha256", 'LOG=/tmp/tortoise-session-end.log; echo "${LOG%.log}.sha256"'),
+    ):
+        h_ok = tmp_path / label
+        h_ok.mkdir()
+        monkeypatch.setenv("HOME", str(h_ok))
+        monkeypatch.delenv("GROK_HOME", raising=False)
+        assert install_capture("cursor", home=h_ok).ok
+        r_ok = h_ok / ".cursor"
+        gp_ok = h_ok / ".grok" / "hooks" / "tortoise.json"
+        doc_ok = json.loads(gp_ok.read_text(encoding="utf-8"))
+        doc_ok["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": cmd}]}]
+        gp_ok.write_text(json.dumps(doc_ok), encoding="utf-8")
+        assert hook_install.detect_install(r_ok, "cursor", home=h_ok) == [], label
+        assert install_capture("cursor", home=h_ok).ok, label
+        assert hook_install.upgrade_install(r_ok, "cursor", home=h_ok).refused is None, label
+        rm_ok = remove_capture("cursor", home=h_ok)
+        assert rm_ok.ok, (label, rm_ok)
+        kept = json.loads(gp_ok.read_text(encoding="utf-8"))
+        assert kept["hooks"]["Stop"] == [{"hooks": [{"type": "command", "command": cmd}]}], label
+
+    # 7. Equivalent filesystem paths (double leading slash and NFC/NFD forms)
+    #    refuse overlap cleanly across detect, install, upgrade, and remove.
+    for label, make_home, make_grok in (
+        (
+            "double-slash",
+            lambda base: base / "double-slash",
+            lambda h: "/" + str(h / ".cursor" / "hooks.json"),
+        ),
+        (
+            "nfc-nfd",
+            lambda base: base / "caf\u00e9",
+            lambda h: str((h.parent / "cafe\u0301") / ".cursor" / "hooks.json"),
+        ),
+    ):
+        h_eq = make_home(tmp_path)
+        h_eq.mkdir()
+        r_eq = h_eq / ".cursor"
+        monkeypatch.setenv("HOME", str(h_eq))
+        monkeypatch.delenv("GROK_HOME", raising=False)
+        assert install_capture("cursor", home=h_eq).ok, label
+        monkeypatch.setenv("GROK_HOME", make_grok(h_eq))
+        with monkeypatch.context() as m_eq:
+            if label == "nfc-nfd" and not real_ci_probe(tmp_path):
+                m_eq.setattr(hook_install, "_is_case_insensitive_fs", lambda _p: True)
+            eq_findings = hook_install.detect_install(r_eq, "cursor", home=h_eq)
+            assert any(f.blocking and "overlaps" in f.detail for f in eq_findings), (
+                label, eq_findings,
+            )
+            for dry_flag in (True, False):
+                eq_inst = install_capture("cursor", home=h_eq, dry_run=dry_flag)
+                assert not eq_inst.ok and "overlaps" in (eq_inst.error or ""), (
+                    label, dry_flag, eq_inst,
+                )
+                eq_up = hook_install.upgrade_install(r_eq, "cursor", home=h_eq, dry_run=dry_flag)
+                assert eq_up.refused is not None and "overlaps" in eq_up.refused, (
+                    label, dry_flag, eq_up,
+                )
+                eq_rm = remove_capture("cursor", home=h_eq, dry_run=dry_flag)
+                assert not eq_rm.ok and "overlaps" in (eq_rm.error or ""), (
+                    label, dry_flag, eq_rm,
+                )
+        assert (r_eq / "hooks.json").is_file(), label
+        assert (r_eq / "hooks" / "tortoise-session-end.sh").is_file(), label
+    monkeypatch.delenv("GROK_HOME", raising=False)
+
+    # 8. Wrong-case TORTOISE.JSON under a '$'-containing HOME refuses cleanly
+    #    with blocking settings-unreadable-entry instead of raising ValueError.
+    h_cash = tmp_path / "cash$root"
+    h_cash.mkdir()
+    monkeypatch.setenv("HOME", str(h_cash))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    p_cash = h_cash / ".grok" / "hooks" / "TORTOISE.JSON"
+    p_cash.parent.mkdir(parents=True)
+    p_cash.write_text(
+        json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "/bin/echo ok"}]}]}}),
+        encoding="utf-8",
+    )
+    cash_findings = hook_install.detect_install(h_cash / ".cursor", "cursor", home=h_cash)
+    assert any(
+        f.kind == "settings-unreadable-entry" and f.blocking and f.source == "companion"
+        for f in cash_findings
+    ), cash_findings
+    cash_up = hook_install.upgrade_install(h_cash / ".cursor", "cursor", home=h_cash)
+    assert cash_up.refused is not None, cash_up
+
+    # 9. Non-ASCII homes containing Unicode special-casing letters (Işık, Straße)
+    #    must still detect case-insensitive overlap without partial writes.
+    if real_ci_probe(tmp_path):
+        for non_ascii_name in ("Işık", "Straße"):
+            h_na = tmp_path / non_ascii_name
+            h_na.mkdir()
+            assert hook_install._is_case_insensitive_fs(h_na) is True, non_ascii_name
+        h_tr = tmp_path / "Işık"
+        r_tr = h_tr / ".cursor"
+        with monkeypatch.context() as m_tr:
+            m_tr.setenv("HOME", str(h_tr))
+            m_tr.setenv("GROK_HOME", str(r_tr / "HOOKS.JSON"))
+            tr_findings = hook_install.detect_install(r_tr, "cursor", home=h_tr)
+            assert any(f.blocking and "overlaps" in f.detail for f in tr_findings), tr_findings
+            for dry_flag in (True, False):
+                tr_inst = install_capture("cursor", home=h_tr, dry_run=dry_flag)
+                assert not tr_inst.ok and "overlaps" in (tr_inst.error or ""), (dry_flag, tr_inst)
+                tr_up = hook_install.upgrade_install(r_tr, "cursor", home=h_tr, dry_run=dry_flag)
+                assert tr_up.refused is not None and "overlaps" in tr_up.refused, (dry_flag, tr_up)
+                tr_rm = remove_capture("cursor", home=h_tr, dry_run=dry_flag)
+                assert not tr_rm.ok and "overlaps" in (tr_rm.error or ""), (dry_flag, tr_rm)
+            assert not (h_tr / ".cursor").exists()
+            assert not (h_tr / ".grok").exists()
+
+    # 10. Stem-only case variant TORTOISE.json (already discoverable lowercase .json)
+    #     with a foreign Stop handler stays repairable and preserves the handler,
+    #     while dormant TORTOISE.JSON with the same handler still refuses everywhere.
+    stop_handler = [{"hooks": [{"type": "command", "command": "/bin/echo ok"}]}]
+    stem_doc = json.dumps({"hooks": {"Stop": stop_handler}})
+    stem_modes = ["mock"]
+    if real_ci_probe(tmp_path):
+        stem_modes.insert(0, "real")
+    for stem_mode in stem_modes:
+        for op in ("install", "upgrade"):
+            h_stem = tmp_path / f"stem-case-{stem_mode}-{op}"
+            h_stem.mkdir()
+            r_stem = h_stem / ".cursor"
+            gp_dir = h_stem / ".grok" / "hooks"
+            gp_dir.mkdir(parents=True)
+            disk_name = "TORTOISE.json" if stem_mode == "real" else "tortoise.json"
+            (gp_dir / disk_name).write_text(stem_doc, encoding="utf-8")
+            with monkeypatch.context() as m_stem:
+                m_stem.setenv("HOME", str(h_stem))
+                m_stem.delenv("GROK_HOME", raising=False)
+                rename_calls: list[tuple[Path, Path]] = []
+                if stem_mode == "mock":
+                    m_stem.setattr(
+                        hook_install,
+                        "_companion_dir_discoverability",
+                        lambda comp, *, file_present: ("wrong_case", "TORTOISE.json"),
+                    )
+                    real_rename = os.rename
+
+                    def _fake_rename(src, dst, _real=real_rename, _calls=rename_calls, _dir=gp_dir):
+                        _calls.append((Path(src), Path(dst)))
+                        if Path(src) == _dir / "TORTOISE.json" and Path(dst) == _dir / "tortoise.json":
+                            return None
+                        return _real(src, dst)
+
+                    m_stem.setattr(os, "rename", _fake_rename)
+                stem_findings = hook_install.detect_install(r_stem, "cursor", home=h_stem)
+                assert any(f.kind == "settings-case-mismatch" for f in stem_findings), (
+                    stem_mode, op, stem_findings,
+                )
+                assert not any(f.kind == "settings-unreadable-entry" for f in stem_findings), (
+                    stem_mode, op, stem_findings,
+                )
+                for dry_flag in (True, False):
+                    if op == "install":
+                        res = install_capture("cursor", home=h_stem, dry_run=dry_flag)
+                        assert res.ok, (stem_mode, op, dry_flag, res)
+                    else:
+                        res = hook_install.upgrade_install(
+                            r_stem, "cursor", home=h_stem, dry_run=dry_flag
+                        )
+                        assert res.refused is None and res.ok, (stem_mode, op, dry_flag, res)
+                    if stem_mode == "mock":
+                        expected_renames = (
+                            [] if dry_flag else [(gp_dir / "TORTOISE.json", gp_dir / "tortoise.json")]
+                        )
+                        assert rename_calls == expected_renames, (
+                            stem_mode, op, dry_flag, rename_calls,
+                        )
+                assert "tortoise.json" in os.listdir(gp_dir), (stem_mode, op, os.listdir(gp_dir))
+                saved_doc = json.loads((gp_dir / "tortoise.json").read_text(encoding="utf-8"))
+                assert saved_doc["hooks"]["Stop"] == stop_handler, (stem_mode, op, saved_doc)
+    # Dormant TORTOISE.JSON with the exact same foreign Stop handler still refuses.
+    h_dorm = tmp_path / "stem-dormant-upper"
+    h_dorm.mkdir()
+    r_dorm = h_dorm / ".cursor"
+    gp_dorm_dir = h_dorm / ".grok" / "hooks"
+    gp_dorm_dir.mkdir(parents=True)
+    dorm_name = "TORTOISE.JSON" if real_ci_probe(tmp_path) else "tortoise.json"
+    (gp_dorm_dir / dorm_name).write_text(stem_doc, encoding="utf-8")
+    with monkeypatch.context() as m_dorm:
+        m_dorm.setenv("HOME", str(h_dorm))
+        m_dorm.delenv("GROK_HOME", raising=False)
+        if not real_ci_probe(tmp_path):
+            m_dorm.setattr(
+                hook_install,
+                "_companion_dir_discoverability",
+                lambda comp, *, file_present: ("wrong_case", "TORTOISE.JSON"),
+            )
+        dorm_findings = hook_install.detect_install(r_dorm, "cursor", home=h_dorm)
+        assert any(
+            f.kind == "settings-unreadable-entry" and f.blocking and f.source == "companion"
+            for f in dorm_findings
+        ), dorm_findings
+        for dry_flag in (True, False):
+            d_inst = install_capture("cursor", home=h_dorm, dry_run=dry_flag)
+            assert not d_inst.ok, (dry_flag, d_inst)
+            d_up = hook_install.upgrade_install(r_dorm, "cursor", home=h_dorm, dry_run=dry_flag)
+            assert d_up.refused is not None, (dry_flag, d_up)
