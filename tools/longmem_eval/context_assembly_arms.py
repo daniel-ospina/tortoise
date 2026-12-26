@@ -46,6 +46,22 @@ Controls (§5) enforced here
 * ``measure_temporal.assert_reader_constancy`` is called over the four
   methodology blocks before any report is written.
 
+Pre-run gates (refuse the run, score nothing)
+---------------------------------------------
+The 2026-09-12 stage-6 validation gate found two silent-zero paths, both of
+which would make a blank run read as an H4 falsification:
+
+* **namespace addressing** — the SDK silently *creates* a graph for a
+  namespace that does not exist, and the #2578 ``__`` convention cannot
+  reproduce every existing convention. :func:`resolve_namespace` therefore
+  accepts a ``{qid}`` template (``--namespace-template`` /
+  ``TORTOISE_LME_NAMESPACE_TEMPLATE``); :class:`EmptyNamespaceError` refuses
+  a Point-less namespace before activation, render or metrics.
+* **zero seed** — :class:`ZeroSeedGateError` refuses the run when a B/C arm
+  renders the zero-seed sentinel, so ``zero_seed == false`` holds for every
+  evidence-arm question before any metric is consumed. ``main`` exits 3 and
+  writes the refusal to ``<work-dir>/context-assembly-gate.json``.
+
 Two dates convention (resolved ambiguity, recorded in the run manifest)
 -----------------------------------------------------------------------
 ``render_context`` embeds the ``Current Date:`` header for arms A and D,
@@ -137,10 +153,14 @@ __all__ = [
     "CENSUS_DEFAULT",
     "DEFAULT_GOLD_ARTIFACT",
     "DEFAULT_MAX_WORDS",
+    "NAMESPACE_TEMPLATE_ENV",
     "ArmContext",
+    "ContextAssemblyGateError",
+    "EmptyNamespaceError",
     "GraphPoint",
     "GraphScan",
     "QuestionContext",
+    "ZeroSeedGateError",
     "answer_bearing_point_ids",
     "build_arg_parser",
     "build_context_arm",
@@ -152,9 +172,11 @@ __all__ = [
     "load_gold_claims",
     "load_question_context",
     "main",
+    "namespace_provenance",
     "reader_prompt_hash",
     "reader_prompt_sha256",
     "repo_git_sha",
+    "resolve_namespace",
     "run_experiment",
     "scan_eval_graph",
 ]
@@ -199,6 +221,10 @@ SESSION_INDEX_PERMUTATION_SEED = 0xD1CE
 
 #: Turn-node id suffix ``…:s<si>:t<ti>`` (ti is 0-based).
 _TURN_ID_RE = re.compile(r":s(\d+):t(\d+)$")
+
+#: Namespace template env (``{qid}`` placeholder) — addresses an existing
+#: eval-graph namespace convention verbatim (#3011 stage-6 finding).
+NAMESPACE_TEMPLATE_ENV = "TORTOISE_LME_NAMESPACE_TEMPLATE"
 
 _EP_UNSET = object()
 
@@ -1005,20 +1031,114 @@ def _call_with_backoff(
 # ── orchestration ─────────────────────────────────────────────────────────
 
 
-def _default_sdk_factory(qid: str) -> tuple[Any, str]:
-    """Fresh per-question SDK scoped to the eval graph namespace (§5).
+class ContextAssemblyGateError(RuntimeError):
+    """A pre-run gate refused the run, so no metric may be consumed."""
 
-    The namespace mirrors the #2578 run's convention
-    (``question_graph_namespace``): the env ``TORTOISE_LME_NAMESPACE_MODEL``
-    (default ``default``) and ``TORTOISE_LME_QUERY_PROMPT`` are recorded so a
-    boundary difference between runs is visible.
+    gate = "gate"
+
+    def __init__(self, *, qid: str, namespace: str | None, message: str):
+        super().__init__(message)
+        self.qid = qid
+        self.namespace = namespace
+
+    def as_record(self) -> dict[str, Any]:
+        return {"gate": self.gate, "question_id": self.qid,
+                "namespace": self.namespace, "message": str(self)}
+
+
+class EmptyNamespaceError(ContextAssemblyGateError):
+    """The target namespace holds no Points — blank graph / wrong namespace.
+
+    The SDK *creates* a nonexistent graph on first use, so a namespace
+    derivation that does not match the ingested graph is a silent zero:
+    arms B/C render the empty-context sentinel and a corpus-wide null reads
+    as a falsification of H4 (2026-09-12 stage-6 finding on #3011).
     """
+
+    gate = "empty_namespace"
+
+    def __init__(self, *, qid: str, namespace: str | None):
+        super().__init__(
+            qid=qid, namespace=namespace,
+            message=(f"{qid}: eval namespace {namespace!r} holds no Points — "
+                     "arms B/C would render the empty-context sentinel "
+                     "(silent zero). Address the ingested graph with "
+                     f"--namespace-template / {NAMESPACE_TEMPLATE_ENV}."))
+
+
+class ZeroSeedGateError(ContextAssemblyGateError):
+    """An evidence arm zero-seeded on a populated graph.
+
+    The stage-6 gate: a corpus-wide zero-seed run would be read as an H4
+    falsification, so the run refuses before any metric is consumed.
+    """
+
+    gate = "zero_seed"
+
+    def __init__(self, *, qid: str, namespace: str | None,
+                 arms: Sequence[str]):
+        super().__init__(
+            qid=qid, namespace=namespace,
+            message=(f"{qid}: arm(s) {', '.join(arms)} rendered zero_seed on "
+                     f"namespace {namespace!r} — refusing to consume metrics "
+                     "(zero_seed == false is asserted for every B/C "
+                     "question before any metric)."))
+        self.arms = tuple(arms)
+
+
+def resolve_namespace(qid: str, *, template: str | None = None) -> str:
+    """Resolve the eval-graph namespace for one question.
+
+    ``template`` (``--namespace-template``, else
+    ``TORTOISE_LME_NAMESPACE_TEMPLATE``) addresses an existing namespace
+    convention verbatim — ``probe2578w1_{qid}`` — because the #2578
+    ``<model>__<prompt>__<qid>`` convention's ``__`` separator cannot
+    reproduce every existing convention. Without a template the #2578
+    convention applies.
+    """
+    if template is None:
+        template = os.environ.get(NAMESPACE_TEMPLATE_ENV) or None
+    if template:
+        if "{qid}" not in template:
+            raise ValueError(
+                f"namespace template {template!r} has no '{{qid}}' "
+                "placeholder — every question would address the same graph")
+        return template.replace("{qid}", qid)
     from tools.longmem_eval.run import question_graph_namespace
-    from tortoise.sdk import TortoiseSDK
 
     model = os.environ.get("TORTOISE_LME_NAMESPACE_MODEL", "default")
     prompt = os.environ.get("TORTOISE_LME_QUERY_PROMPT") or None
-    namespace = question_graph_namespace(model, prompt, qid)
+    return question_graph_namespace(model, prompt, qid)
+
+
+def namespace_provenance(template: str | None = None) -> dict[str, Any]:
+    """The manifest block naming which namespace convention addressed the run."""
+    if template is None:
+        template = os.environ.get(NAMESPACE_TEMPLATE_ENV) or None
+    return {
+        "template": template,
+        "convention": (
+            f"template:{template}" if template else
+            "question_graph_namespace(TORTOISE_LME_NAMESPACE_MODEL, "
+            "TORTOISE_LME_QUERY_PROMPT, qid)"),
+    }
+
+
+def _default_sdk_factory(qid: str, *,
+                         template: str | None = None) -> tuple[Any, str]:
+    """Fresh per-question SDK scoped to the eval graph namespace (§5).
+
+    The namespace resolves through :func:`resolve_namespace`: a template
+    (``--namespace-template`` / ``TORTOISE_LME_NAMESPACE_TEMPLATE``) addresses
+    an existing convention, else the #2578
+    ``question_graph_namespace(model, prompt, qid)`` convention applies (the
+    env ``TORTOISE_LME_NAMESPACE_MODEL``, default ``default``, and
+    ``TORTOISE_LME_QUERY_PROMPT`` are recorded so a boundary difference
+    between runs is visible).
+    """
+    from tortoise.sdk import TortoiseSDK
+
+    namespace = resolve_namespace(qid, template=template)
     return TortoiseSDK(namespace=namespace), namespace
 
 
@@ -1071,6 +1191,7 @@ def run_experiment(
     reader: Any,
     judge: Any,
     sdk_factory: Callable[[str], tuple[Any, str]] | None = None,
+    namespace_template: str | None = None,
     arms: Sequence[str] = ARMS,
     gold_claims: Mapping[str, list[dict]] | None = None,
     qid_to_class: Mapping[str, str] | None = None,
@@ -1091,7 +1212,8 @@ def run_experiment(
     its gold read is confined to ``build_context_arm``'s arm-A branch.
     """
     if sdk_factory is None:
-        sdk_factory = _default_sdk_factory
+        sdk_factory = lambda qid: _default_sdk_factory(  # noqa: E731
+            qid, template=namespace_template)
     if scan_fn is None:
         scan_fn = scan_eval_graph
     activation = activate_beliefs if ep_fn is _EP_UNSET else ep_fn
@@ -1099,6 +1221,7 @@ def run_experiment(
     rows = list(instances)
     if limit is not None:
         rows = rows[:limit]
+    evidence_arms = tuple(a for a in arms if a in ("B", "C"))
 
     per_arm: dict[str, list[dict]] = {arm: [] for arm in arms}
     per_question_graph_metrics: dict[str, dict[str, Any]] = {}
@@ -1111,6 +1234,15 @@ def run_experiment(
     for row in rows:
         qctx = load_question_context(row)
         sdk, namespace = sdk_factory(qctx.qid)
+
+        # §10 stage-6 gate: read the graph ONCE, BEFORE activation, render and
+        # metrics. The SDK creates a blank graph for a namespace that does not
+        # exist, so a Point-less namespace must refuse the run rather than
+        # let arms B/C render the sentinel and publish a null that reads as an
+        # H4 falsification.
+        scan = scan_fn(sdk)
+        if evidence_arms and not scan.points:
+            raise EmptyNamespaceError(qid=qctx.qid, namespace=namespace)
 
         ep_manifest: dict[str, Any] | None = None
         if activation is not None and any(a in ("B", "C") for a in arms):
@@ -1130,13 +1262,15 @@ def run_experiment(
             contexts[arm] = build_context_arm(
                 arm, qctx, sdk, namespace=namespace, max_words=max_words)
 
+        # §10 stage-6 gate: zero_seed == false for every B/C question, asserted
+        # BEFORE any metric is consumed (§3 records the flag; the gate refuses
+        # the run on it).
+        zero_seeded = [a for a in evidence_arms if contexts[a].zero_seed]
+        if zero_seeded:
+            raise ZeroSeedGateError(qid=qctx.qid, namespace=namespace,
+                                    arms=zero_seeded)
+
         # ── metrics layer: graph scan + gold artifact (outside render) ────
-        try:
-            scan = scan_fn(sdk)
-        except Exception as exc:
-            # silently fabricate a metric; record and re-raise for the run.
-            logger.error("graph scan failed for %s: %s", qctx.qid, exc)
-            raise
         gm = graph_metrics(
             scan, gold_by_qid.get(qctx.qid, []), qctx.answer_session_ids)
         per_question_graph_metrics[qctx.qid] = gm
@@ -1363,6 +1497,7 @@ def build_manifest(
     serializer_path: str = SERIALIZER_MODULE_PATH,
     serializer_git_sha: str | None = None,
     session_index_permutation_seed: int = SESSION_INDEX_PERMUTATION_SEED,
+    namespace_template: str | None = None,
     extra: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The run manifest: provenance + every resolved ambiguity (spec §3/§5/§9).
@@ -1408,6 +1543,8 @@ def build_manifest(
         "serializer_engine_path": "tortoise/subgraph.py",
         # §10.1 — the one fixed permutation applied to lme_session_index.
         "session_index_permutation_seed": int(session_index_permutation_seed),
+        # which namespace convention addressed the run (stage-6 finding).
+        "namespace": namespace_provenance(namespace_template),
         # §3 seed policy provenance + the §3 reserved-overflow flag.
         "seed_selection": _seed_selection_manifest(seed_selection,
                                                    embedder_model),
@@ -1509,6 +1646,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="gold-evidence claim artifact path")
     parser.add_argument("--census", default=CENSUS_DEFAULT,
                         help="qid → class census for metric 4")
+    parser.add_argument("--namespace-template", default=None,
+                        help="eval-graph namespace template with a {qid} "
+                             "placeholder — addresses an existing namespace "
+                             "convention verbatim (default: the #2578 "
+                             "<model>__<prompt>__<qid>, or "
+                             f"{NAMESPACE_TEMPLATE_ENV})")
     return parser
 
 
@@ -1544,10 +1687,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     work_dir = Path(args.work_dir)
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    result = run_experiment(
-        rows, reader=reader, judge=judge, arms=arms,
-        gold_claims=gold_claims, qid_to_class=qid_to_class,
-        limit=args.limit, gold_artifact_sha=gold_sha)
+    try:
+        result = run_experiment(
+            rows, reader=reader, judge=judge, arms=arms,
+            gold_claims=gold_claims, qid_to_class=qid_to_class,
+            limit=args.limit, gold_artifact_sha=gold_sha,
+            namespace_template=args.namespace_template)
+    except ContextAssemblyGateError as exc:
+        # A gate refused the run: nothing is scored, and the reason is durable.
+        gate_path = work_dir / "context-assembly-gate.json"
+        gate_path.write_text(
+            json.dumps(exc.as_record(), indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8")
+        print(f"error: [{exc.gate}] {exc}", file=sys.stderr)
+        print(f"wrote {gate_path}", file=sys.stderr)
+        return 3
 
     for arm in arms:
         path = write_report(result["reports"][arm], out_dir)
@@ -1558,6 +1712,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         max_words=DEFAULT_MAX_WORDS, reader=reader, judge=judge,
         seed_selection=result["seed_selection"],
         reserved_overflow=result["reserved_overflow"],
+        namespace_template=args.namespace_template,
         extra={"graph_metrics": result["graph_metrics"],
                "ep_summary": result["ep_summary"]})
     manifest_path = work_dir / "context-assembly-manifest.json"
