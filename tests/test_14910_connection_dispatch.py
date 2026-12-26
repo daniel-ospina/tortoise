@@ -17917,3 +17917,234 @@ class TestRound5ArchitecturalGuards:
         elapsed = time.process_time() - t0
         assert fast_hit.accesses <= 16, fast_hit.accesses
         assert elapsed < 0.01, f"expected immediate full-scan hit, took {elapsed:.4f}s CPU"
+
+    # ── Round 61 (multi-verb denials, unrelated-object guards, _is_embedded_subject_pronoun mutants) ──
+
+    def test_round61_multi_verb_denials_and_unrelated_object_guards(self) -> None:
+        import time
+
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import (
+            _clause_only_denies_unrelated_objects,
+            _is_governed_obj_ref,
+            _ObjScanCache,
+            _raw_token_seq,
+            containment_proposal_grounding,
+        )
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        basic_sso_ents = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "SSO", "kind": "product-strategy:feature"},
+        ]
+        banks_ents = [
+            *basic_sso_ents,
+            {"name": "Banks", "kind": "product-strategy:customerSegment"},
+        ]
+
+        def _assert_vetoed(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            container: str = "Basic",
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": [container, part]}]
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (follow, out_src["decisions"])
+            src_prompts = self._choice_prompts(m_src.prompts)
+            assert len(src_prompts) == 1 and follow in src_prompts[0], (follow, src_prompts)
+            for tags in tag_sets:
+                m_it = self._rec_model()
+                b_it = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (follow, tags, out_it["decisions"])
+                it_prompts = self._choice_prompts(m_it.prompts)
+                assert len(it_prompts) == 1 and follow in it_prompts[0], (follow, tags, it_prompts)
+                assert containment_proposal_grounding(
+                    b_it, src=container, dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is False, (follow, tags)
+                _gb, receipt = _ground_model_containment_proposals(
+                    {**b_it, "relations": [{"src": container, "dst": part, "predicate": "hasPart"}]},
+                )
+                assert receipt.get("containment_kept", 0) == 0, (follow, tags, receipt)
+                assert receipt.get("containment_refused", 0) >= 1, (follow, tags, receipt)
+
+        def _assert_kept(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": ["Basic", part]}]
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+            )
+            assert _edges(out_src) == {("Basic", part)}, (follow, out_src["decisions"])
+            for tags in tag_sets:
+                b_kp = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                assert containment_proposal_grounding(
+                    b_kp, src="Basic", dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is True, (follow, tags)
+                assert _edges(dispatch_connections(b_kp)) == {("Basic", part)}, (follow, tags)
+                _gb, k_rec = _ground_model_containment_proposals(
+                    {**b_kp, "relations": [{"src": "Basic", "dst": part, "predicate": "hasPart"}]},
+                )
+                assert k_rec.get("containment_kept", 0) == 1, (follow, tags, k_rec)
+
+        # 1. All 3 Codex Round 60 P1 repros + multi-verb/passive/retraction/entitlement/possession matrix.
+        for follow in (
+            "It does not include this or offer backups.",
+            "It ships without this every time it includes backups.",
+            "It does not include this when it includes backups.",
+            "It excludes this or removes backups.",
+            "It excludes this when it includes backups.",
+            "It does not include this when it removes backups.",
+            "It removes backups or excludes this.",
+            "It does not include this when it is wrong about backups.",
+            "It is wrong about this when it includes backups.",
+            "It does not include backups when it is wrong.",
+            "It does not include backups when it is withdrawn.",
+            "It does not include backups when it is removed.",
+            "It does not include backups when it is not included.",
+            "It does not include backups when it is not included in Pro.",
+            "It does not include backups when it costs extra.",
+            "Basic is available and it does not include backups when it costs extra.",
+            "It offers no support for this or includes backups.",
+            "It has no access to this when it includes backups.",
+            "It does not come with it when it offers backups.",
+            "It does not have it or include backups.",
+            "It does not ship with it or include backups.",
+            "It does not ship right now with it or include backups.",
+            "We retract that when it includes backups.",
+            "It does not include backups when it does not have it.",
+            "It does not include backups when it has no access to it.",
+            "It does not include backups when it has no support for it.",
+            "It does not include backups when it does not come with it.",
+            "It does not include backups or have it.",
+            "It does not include backups nor have it.",
+            "It does not include backups or support it.",
+            "It does not include backups or come with it.",
+            "Basic is available and it does not grant it.",
+            "Basic is available and it does not have to grant it.",
+            "Basic is available and it has not taken it out.",
+            "Basic is available and it has been excluded.",
+            "Basic does not grant it.",
+            "We confirmed that Basic plan works and it does not grant it.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        # D1-masked Banks variant: vetoed with zero Stage-3 prompts (registered third-party entity).
+        banks_grant = "Banks confirmed that Basic plan works and it does not grant it."
+        m_banks = self._rec_model()
+        out_banks = dispatch_connections(
+            {
+                "entities": banks_ents,
+                "points": [{"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]}],
+                "events": [], "operators": [], "relations": [],
+            },
+            source_turns=[intro, banks_grant],
+            escalate=llm_choice.as_escalate(model=m_banks),
+        )
+        assert _edges(out_banks) == set(), out_banks["decisions"]
+        assert self._choice_prompts(m_banks.prompts) == []
+
+        # 2. All 3 Codex Round 60 P2 #1 repros + single-clause, Banks confirmed, have/support/come, and PP/relative keeps.
+        for keep_follow in (
+            "Basic is available and it does not include backups for one vendor.",
+            "Basic is available and it does not include reports that cover backups.",
+            "Basic is available and it does not include a guide about this feature.",
+            "Basic does not include backups for one vendor.",
+            "Basic does not include reports that cover backups.",
+            "Basic does not include a guide about this feature.",
+            "Basic is available and it does not have backups for one vendor.",
+            "Basic is available and it has no backups for one vendor.",
+            "Basic is available and it does not support backups for one vendor.",
+            "Basic is available and it does not come with backups for one vendor.",
+            "It does not include backups or offer dark mode.",
+            "It ships with backups and excludes dark mode.",
+            "It is available when it excludes backups.",
+            "It does not include backups when it is wrong about dark mode.",
+            "It does not ship backups without it.",
+            "It does not offer backups with support for it.",
+            "It does not ship backups for users who have it.",
+            "It offers no support for backups before customers enjoy access to it.",
+            "It offers no support for backups after customers have dark mode or it.",
+        ):
+            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+
+        _assert_kept(
+            banks_ents,
+            intro,
+            "Banks confirmed that Basic plan works and it does not include backups for one vendor.",
+            (["Basic", "Banks"], []),
+        )
+
+        # 3. Codex Round 60 P2 #2 surviving-mutation witnesses for `_is_embedded_subject_pronoun`.
+        for follow in (
+            "It does not include it even once.",
+            "It ships without it now too.",
+            "It ships without it now.",
+            "It does not include it completely.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        for sample, start_i, rp, expected in (
+            ("It does not include it even once.", 4, None, True),
+            ("It ships without it now too.", 3, "without", True),
+            ("It ships without it now.", 3, "without", True),
+            ("It does not include it completely.", 4, None, True),
+        ):
+            stoks = _raw_token_seq(sample)
+            forced_cache = _ObjScanCache(stoks)
+            forced_cache.ensure_tables()
+            assert _is_governed_obj_ref(stoks, start_i, repeat_prep=rp, _cache=None) is expected, sample
+            assert _is_governed_obj_ref(stoks, start_i, repeat_prep=rp, _cache=forced_cache) is expected, sample
+
+        # 4. Direct `_clause_only_denies_unrelated_objects` checks + shared-cache parity + O(n) scaling.
+        assert _clause_only_denies_unrelated_objects(()) is False
+        for sample, expected in (
+            ("It does not include this or offer backups.", False),
+            ("It ships without this every time it includes backups.", False),
+            ("It does not include this when it includes backups.", False),
+            ("It does not include backups or offer dark mode.", True),
+            ("Basic does not include backups for one vendor.", True),
+            ("Basic does not have backups for one vendor.", True),
+        ):
+            stoks = _raw_token_seq(sample)
+            forced_cache = _ObjScanCache(stoks)
+            forced_cache.ensure_tables()
+            assert _clause_only_denies_unrelated_objects(stoks) is expected, sample
+            assert _clause_only_denies_unrelated_objects(stoks, forced_cache) is expected, sample
+
+        for repeated_clause, expected in (
+            ("It does not " + "include backups or " * 1024 + "offer dark mode.", True),
+            ("It does " + "not have backups or " * 1024 + "not support dark mode.", True),
+            ("It does not include this or " + "offer backups or " * 1024 + "offer dark mode.", False),
+        ):
+            rtoks = _raw_token_seq(repeated_clause)
+            t0 = time.process_time()
+            assert _clause_only_denies_unrelated_objects(rtoks) is expected
+            elapsed = time.process_time() - t0
+            assert elapsed < 0.05, f"expected linear unrelated-object scan, took {elapsed:.4f}s CPU"

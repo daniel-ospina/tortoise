@@ -3251,6 +3251,125 @@ def _has_unrelated_proper_noun(
     return False
 
 
+_NON_OBJECT_RETRACTION_WORDS: frozenset[str] = (
+    _FOLLOWUP_RETRACTION_WORDS
+    - _TRANSITIVE_CONTEST_VERBS
+    - frozenset({"wrong", "incorrect", "mistaken"})
+)
+
+
+def _clause_only_denies_unrelated_objects(
+    toks: Sequence[str],
+    obj_scan_cache: _ObjScanCache | None = None,
+) -> bool:
+    """True when object-taking containment/contest verbs in ``toks`` target only unrelated objects.
+
+    A clause with BOTH a governed denial (active containment/transitive verb,
+    passive containment/contest participle, retraction, or negated possession/
+    support/come-with ref) AND another verb targeting an unrelated object
+    (e.g. ``It does not include this or offer backups.``, ``It ships without
+    this every time it includes backups.``) returns ``False`` so the explicit
+    denial is never canceled by the unrelated predicate.
+    """
+    n = len(toks)
+    if not n:
+        return False
+    cache = obj_scan_cache if obj_scan_cache is not None else _ObjScanCache(toks)
+    allowed_preps = frozenset({"in", "on", "for", "by", "with"})
+    saw_governed_obj = False
+    saw_unrelated_obj = False
+    first_unrelated_idx = n
+    seen_passive_aux = False
+    for idx, tok in enumerate(toks):
+        if tok in _PASSIVE_AUX:
+            seen_passive_aux = True
+        if tok in _NON_OBJECT_RETRACTION_WORDS:
+            saw_governed_obj = True
+        if seen_passive_aux and tok in _NOTHING_PASSIVE_PARTICIPLES:
+            saw_governed_obj = True
+        if tok in _FAST_VERB_CUES and idx + 1 < n:
+            nxt = toks[idx + 1]
+            if nxt in allowed_preps:
+                if _is_governed_obj_ref(toks, idx + 2, repeat_prep=nxt, _cache=cache) or (
+                    tok in ("ship", "ships")
+                    and _has_negated_containment_obj_anaphor(toks, at_verb_index=idx, _cache=cache)
+                ):
+                    saw_governed_obj = True
+            elif nxt == "without":
+                if _is_governed_obj_ref(toks, idx + 2, repeat_prep="without", _cache=cache):
+                    saw_governed_obj = True
+                else:
+                    saw_unrelated_obj = True
+                    if first_unrelated_idx == n:
+                        first_unrelated_idx = idx
+            elif _is_governed_obj_ref(toks, idx + 1, _cache=cache) or (
+                tok in ("ship", "ships")
+                and _has_negated_containment_obj_anaphor(toks, at_verb_index=idx, _cache=cache)
+            ):
+                saw_governed_obj = True
+            else:
+                saw_unrelated_obj = True
+                if first_unrelated_idx == n:
+                    first_unrelated_idx = idx
+        if tok in _TRANSITIVE_CONTEST_VERBS:
+            if seen_passive_aux and tok.endswith("ed"):
+                saw_governed_obj = True
+            elif idx + 1 < n:
+                if (
+                    (tok in _FOLLOWUP_RETRACTION_WORDS and toks[idx + 1] in _OBJECT_ANAPHORS)
+                    or _is_governed_obj_ref(toks, idx + 1, _cache=cache)
+                ):
+                    saw_governed_obj = True
+                else:
+                    saw_unrelated_obj = True
+                    if first_unrelated_idx == n:
+                        first_unrelated_idx = idx
+        if tok in ("wrong", "incorrect", "mistaken"):
+            if idx + 2 < n and toks[idx + 1] == "about":
+                if toks[idx + 2] in _OBJECT_ANAPHORS:
+                    saw_governed_obj = True
+                else:
+                    saw_unrelated_obj = True
+                    if first_unrelated_idx == n:
+                        first_unrelated_idx = idx
+            else:
+                saw_governed_obj = True
+        if idx + 1 < n and (
+            (
+                tok in ("have", "has", "had")
+                and ((idx > 0 and toks[idx - 1] in ("not", "never")) or toks[idx + 1] == "no")
+                and toks[idx + 1] != "to"
+            )
+            or (
+                tok in ("support", "supports")
+                and idx > 0
+                and toks[idx - 1] in ("not", "never")
+            )
+            or (
+                tok in ("come", "comes")
+                and idx + 2 < n
+                and toks[idx + 1] in ("with", "in", "inside")
+                and idx > 0
+                and toks[idx - 1] in ("not", "never")
+            )
+        ):
+            if _has_negated_containment_obj_anaphor(toks, at_verb_index=idx, _cache=cache):
+                saw_governed_obj = True
+            else:
+                saw_unrelated_obj = True
+                if first_unrelated_idx == n:
+                    first_unrelated_idx = idx
+    if saw_governed_obj or not saw_unrelated_obj:
+        return False
+    for idx in range(n):
+        if (
+            idx < first_unrelated_idx
+            or (idx > 0 and toks[idx - 1] in (_FOLLOWUP_NEGATIONS | {"or", "nor"}))
+        ) and _has_negated_containment_obj_anaphor(toks, at_verb_index=idx, _cache=cache):
+            return False
+    return True
+
+
 def _clause_has_contest_signal(
     clause: str,
     delim: str = "",
@@ -3261,51 +3380,10 @@ def _clause_has_contest_signal(
         return False
     if _has_zero_quantifier(clause):
         return True
+    if _has_entitlement_restriction(toks, clause):
+        return True
     obj_scan_cache = _ObjScanCache(toks)
-    allowed_preps_after_verb = frozenset({"in", "on", "for", "by", "with"})
-
-    def _fast_verb_object_ok(idx: int, tok: str) -> bool:
-        nxt = toks[idx + 1]
-        if nxt in allowed_preps_after_verb:
-            return True
-        if nxt == "without":
-            return _is_governed_obj_ref(
-                toks, idx + 2, repeat_prep="without", _cache=obj_scan_cache,
-            )
-        if _is_governed_obj_ref(toks, idx + 1, _cache=obj_scan_cache):
-            return True
-        if tok in ("ship", "ships"):
-            return _has_negated_containment_obj_anaphor(
-                toks, at_verb_index=idx, _cache=obj_scan_cache,
-            )
-        return False
-
-    if any(
-        tok in _FAST_VERB_CUES
-        and idx + 1 < len(toks)
-        and not _fast_verb_object_ok(idx, tok)
-        for idx, tok in enumerate(toks)
-    ):
-        return False
-    seen_passive_aux = False
-    for idx, tok in enumerate(toks):
-        if tok in _PASSIVE_AUX:
-            seen_passive_aux = True
-        if tok not in _TRANSITIVE_CONTEST_VERBS or idx + 1 >= len(toks):
-            continue
-        if seen_passive_aux:
-            continue
-        if tok in _FOLLOWUP_RETRACTION_WORDS and toks[idx + 1] in _OBJECT_ANAPHORS:
-            continue
-        if not _is_governed_obj_ref(toks, idx + 1, _cache=obj_scan_cache):
-            return False
-    if any(
-        tok in {"wrong", "incorrect", "mistaken"}
-        and idx + 2 < len(toks)
-        and toks[idx + 1] == "about"
-        and toks[idx + 2] not in _OBJECT_ANAPHORS
-        for idx, tok in enumerate(toks)
-    ):
+    if _clause_only_denies_unrelated_objects(toks, obj_scan_cache):
         return False
     has_question = _is_question_text(delim) or _is_question_text(clause)
     removal_stops = (
@@ -3353,8 +3431,6 @@ def _clause_has_contest_signal(
     has_non_present = any(t in (_POSSESSIVE_NON_PRESENT_AUX | {"did"}) for t in toks)
     has_modal = any(t in _FOLLOWUP_MODAL_HEDGES for t in toks)
     has_neg = any(t in _FOLLOWUP_NEGATIONS for t in toks) or _has_negative_nothing(toks)
-    if _has_entitlement_restriction(toks, clause):
-        return True
     if has_removal or has_retraction:
         return True
     has_eff_cue = has_cue or _has_negated_containment_obj_anaphor(toks, _cache=obj_scan_cache)
@@ -3850,10 +3926,14 @@ def _analyze_followup_clauses(
                 ):
                     has_subjless_present_vp = True
                 continue
-            if _has_object_anaphor(nxt_toks) and (
-                _followup_has_contest_signal(nxt_cl)
-                or bool(frozenset(nxt_toks) & _FOLLOWUP_NEGATIONS)
-                or _has_negative_nothing(nxt_toks)
+            if (
+                not _clause_only_denies_unrelated_objects(nxt_toks)
+                and _has_object_anaphor(nxt_toks)
+                and (
+                    _followup_has_contest_signal(nxt_cl)
+                    or bool(frozenset(nxt_toks) & _FOLLOWUP_NEGATIONS)
+                    or _has_negative_nothing(nxt_toks)
+                )
             ):
                 has_denial = True
                 continue
@@ -4377,6 +4457,7 @@ def _sentences_match_candidate_clause(
                     )
                     or (
                         (bool(cl_tok_set & _FOLLOWUP_NEGATIONS) or _has_negative_nothing(cl_tok_seq))
+                        and not _clause_only_denies_unrelated_objects(cl_tok_seq)
                         and _has_object_anaphor(cl_tok_seq)
                     )
                 )
@@ -4406,6 +4487,8 @@ def _cand_sentence_relates_to_part(
         return False
     if _followup_has_contest_signal(sc, sd, extra_cues):
         return True
+    if _clause_only_denies_unrelated_objects(seq):
+        return False
     return bool(stoks & (_FOLLOWUP_CONTEST_CUES | _FOLLOWUP_NEGATIONS | _FAST_STOP_WORDS))
 
 
