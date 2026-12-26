@@ -33,14 +33,6 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 
 ---
 
-> **Changelog v3.53 (2026-12-26 — `marketing:talkingPoint` pack point kind, `D4` two-tier boundary, `D6` seed fixture — #17449):**
->
-> **Owner approval of the exact changes:** issued under #17449 (W5), honoring concluded decisions `D4` (`1a2b04922d8`, two-tier memory) and `D6` (`1a2b0492cf6`, seed 8–12 initial Talking Points).
->
-> **What the model now says:** `packs/marketing/manifest.yaml` declares `marketing:talkingPoint` in `core:pointTypes` under SKOS `BROADER core:statement`, with `supports` / `refutes` epistemic relations (self and to `product-strategy:valueProposition`). §5 records the pack point-kind mechanism and the **OVERRIDES** line for the literal marketing-pack durability wording: raw daily post bodies, raw reply text, and bulk competitor scrapes stay outside Tortoise in DMeer Tier-1 SQLite (`D4`), while Tortoise stores only distilled talking points, edit-drift telemetry, and aggregate metric snapshots via the vendor-agnostic `dmeer.outcome_sink.v1` contract and serves the portfolio through `tortoise.talking_points.v1`.
-
----
-
 > **Changelog v3.52 (2026-12-26 — #3644: the Object/Subject valid-time window closes on supersession):**
 >
 > **Owner approval of the exact changes:** issue **#3644** (owner-authored) states the

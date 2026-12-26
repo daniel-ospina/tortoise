@@ -1,5 +1,5 @@
 ---
-title: "Tortoise — Canonical Ontology v3.53"
+title: "Tortoise — Canonical Ontology v3.52"
 type: data
 domain: data
 status: live
@@ -11,7 +11,7 @@ aboutObjects: tortoise
 doc_status: live
 ---
 
-# Tortoise — Canonical Ontology v3.53
+# Tortoise — Canonical Ontology v3.52
 
 > **Status:** LIVE — canonical. Co-located with the code it governs (tortoise repo).
 > **Supersedes:** ONTOLOGY_v2.5.md (eldato repo, deprecated).
@@ -600,10 +600,6 @@ decision, vision, strategy, plan, goal, target, observation, hypothesis, humanAp
 > **State-centric alignment:** Points are the LOGIC layer only, and the logic has one live SKOS Concept in `core:pointTypes`: **`core:statement`** — the asserted belief. `hypothesis`, `observation`, `vision`, `goal`, `plan`, `strategy`, `target`, and `decision` carry `status: deprecated` in `core:pointTypes` (archived from active extraction menus while remaining readable for historical graphs); `humanApproval`/`decision` are TIMELINE kinds → Event nodes; `vision`/`strategy`/`plan`/`goal`/`target` are STATE kinds → Object kinds; `event` is removed (episodic records are Event nodes with eventKind `occurrence`/`turn`).
 
 **Hypothesis.** A `statement` plays the role of a hypothesis—derived from context rather than a stored kind or flag, and independent of confidence—when it is a candidate answer or explanation for an open question, a premise a strategy or plan relies on, or the target of a `tests` link (§3.2).
-
-> **Pack point kinds — `marketing:talkingPoint` (`D6`).** A pack may declare a specialized Point kind in `core:pointTypes` as a SKOS `BROADER` child of `core:statement`. `marketing:talkingPoint` is the strategic-claim portfolio kind: each node carries EP confidence and variance, a lifecycle status (`active` | `invalidated` | `retracted`) with an optional invalidation reason, and tags, and it participates in `supports` (`IMPL`) / `refutes` (`NAND`) relations and core `tests` targeting via `BROADER core:statement`.
->
-> **`D4` two-tier memory boundary (OVERRIDES literal marketing-pack durability).** Raw daily post bodies, raw reply text, and bulk scraped competitor feeds stay **outside** Tortoise's epistemic graph in DMeer's Tier-1 embedded SQLite (`D4`, decision `1a2b04922d8`). Tortoise receives only distilled talking-point IDs, edit-drift telemetry, and aggregate metric snapshots through the vendor-agnostic `OutcomeSink` (`dmeer.outcome_sink.v1`); the `marketing:talkingPoint` portfolio is read through `tortoise.talking_points.v1`.
 >
 > **The point↔object and point↔event kind overlap is CORRECT, not compatibility residue.** Four kinds sit in BOTH the point and object sets — `goal`, `plan`, `strategy`, `target` — and `decision` and `humanApproval` sit in both the point and event sets. Confidence (EP) propagates across `:Point`, `:Subject`, `:Object` and `:Event`, so a belief written as an Object or Event is genuinely epistemic and must propagate. Do NOT clean up the overlap as legacy — it is the layer split being unwound. The *operator* node itself stays `:Point {is_operator:true}`; only its children and targets may be any of the four labels.
 >

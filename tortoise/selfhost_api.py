@@ -905,3 +905,5 @@ async def list_talking_points(
         )
     except (InvalidISO8601Error, TalkingPointContractError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        sdk.close()

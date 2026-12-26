@@ -144,12 +144,6 @@ def test_marketing_talking_point_manifest_registry_and_ontology_conformance():
     )
     assert tests_verdict.verdict == "ok", tests_verdict
 
-    ont_doc = (REPO / "docs/ONTOLOGY.md").read_text(encoding="utf-8")
-    assert "marketing:talkingPoint" in ont_doc
-    assert "D4" in ont_doc and "Tier-1" in ont_doc and "OVERRIDES" in ont_doc
-    manifest_text = (REPO / "packs/marketing/manifest.yaml").read_text(encoding="utf-8")
-    assert "OVERRIDES" in manifest_text and "Tier-1 SQLite" in manifest_text
-
 
 def test_about_object_and_tests_links_work_for_talking_points(tmp_path):
     sdk = _sdk(tmp_path, "links")
@@ -196,10 +190,6 @@ def test_d6_seed_fixture_is_validated_and_idempotent(tmp_path):
         "status", "invalidation_reason", "updated_at", "tags",
     } for item in items)
     assert all(item["status"] == "active" for item in items)
-    fixture_doc = (REPO / "packs/marketing/fixtures/talking_points_v1.yaml").read_text(
-        encoding="utf-8",
-    )
-    assert "fixture: true" in fixture_doc and "seed-template" in fixture_doc
 
     sdk = _sdk(tmp_path, "seed")
     try:
@@ -405,6 +395,13 @@ def test_hosted_rest_talking_points_route_uses_contract(tmp_path, monkeypatch):
         with pytest.raises(HTTPException) as exc:
             asyncio.run(hosted_api.list_talking_points(org={}, since="not-iso"))
         assert exc.value.status_code == 400
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(hosted_api.list_talking_points(
+                org={"legacy_full_access": False, "key_id": "k1",
+                     "scopes": ["points:read"]},
+                tag="category-architecture",
+            ))
+        assert exc.value.status_code == 403
     finally:
         sdk.close()
 

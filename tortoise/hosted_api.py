@@ -70790,7 +70790,12 @@ async def list_talking_points(
     )
 
     _require_scope(org, "graphs:read", "list_talking_points")
-    sdk = await _data_sdk_offloaded(org)
+    try:
+        sdk = await _data_sdk_offloaded(org, attach_projection=True)
+    except HTTPException:
+        raise
+    except _ProjectionOpenError as exc:
+        raise _graph_unavailable(exc) from exc
     try:
         return await _read_offload(
             lambda: poll_talking_points(
@@ -70800,3 +70805,5 @@ async def list_talking_points(
         )
     except (InvalidISO8601Error, TalkingPointContractError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        sdk.close()
