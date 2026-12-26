@@ -1357,8 +1357,6 @@ def test_17069_open_record_arms_idle_tx_timeout_in_single_round_trip(
 
 
 @pytest.mark.parametrize("operator_dsn", [
-    "postgresql://record@127.0.0.1/db?idle_in_transaction_session_timeout=900000",
-    "postgresql://record@127.0.0.1/db?IDLE_IN_TRANSACTION_SESSION_TIMEOUT=900000",
     "postgresql://record@127.0.0.1/db?options=-c%20idle_in_transaction_session_timeout%3D900000",
     "postgresql://record@127.0.0.1/db?options=-c%20IDLE_IN_TRANSACTION_SESSION_TIMEOUT%3D0",
     "postgresql://record@127.0.0.1/db?options=-cidle_in_transaction_session_timeout%3D900000",
@@ -1374,13 +1372,16 @@ def test_17069_open_record_arms_idle_tx_timeout_in_single_round_trip(
     # `options` key still resolves last-value-wins.
     "postgresql://record@127.0.0.1/db?options=-c%20application_name%3Dfoo#frag"
     "&options=-c%20idle_in_transaction_session_timeout%3D5s",
+    # A literal `?` in the password is not the query delimiter (libpq scans
+    # userinfo to the first `@` or `/`).
+    "postgresql://user:p?ss@127.0.0.1/db?options=-c%20idle_in_transaction_session_timeout%3D5s",
 ])
 @pytest.mark.parametrize("consistent_read", [False, True])
 def test_17069_open_record_preserves_operator_idle_tx_timeout(
         monkeypatch, operator_dsn, consistent_read):
     """An operator DSN that names `idle_in_transaction_session_timeout` (any
-    case, hyphenated form, bundled switch, query key or libpq `options`
-    assignment) WINS (#17069).
+    case, hyphenated form, bundled switch, or libpq `options` assignment) WINS
+    (#17069).
 
     FALSIFIER: skip `dsn_sets_idle_in_transaction_timeout`, compare case-
     sensitively, omit hyphen normalization, or miss bundled switches and this
@@ -1414,6 +1415,9 @@ def test_17069_open_record_preserves_operator_idle_tx_timeout(
     # still wins (and does not name the setting).
     "postgresql://record@127.0.0.1/db?options=-c%20idle_in_transaction_session_timeout%3D5s#frag"
     "&options=-c%20application_name%3Dabc",
+    # A literal `?` in the password is not the query delimiter, so no setting is
+    # named at all (this DSN has no query).
+    "postgresql://user:p?idle_in_transaction_session_timeout=5s@127.0.0.1/db",
 ])
 def test_17069_unrelated_dsn_substrings_do_not_disable_idle_tx_guard(
         monkeypatch, non_bounding_dsn):

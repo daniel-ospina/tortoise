@@ -1170,18 +1170,36 @@ _PG_BACKEND_SWITCHES_NO_ARG = frozenset("bEeFijlnOPsT")
 _PG_BACKEND_SWITCHES_WITH_ARG = frozenset("BCDdfhkNpSrWtv")
 
 
+def _libpq_uri_query(dsn: str) -> str:
+    """The URI query string as libpq locates it (`conninfo_uri_parse_options`).
+
+    libpq scans the userinfo to the first ``@`` or ``/`` (so a literal ``?`` in
+    a password is not a query delimiter), then the host/port/dbname to the
+    first ``?``. It has no URI fragment, so a ``#`` stays inside the query.
+    """
+    rest = dsn.split("://", 1)[1] if "://" in dsn else dsn
+    i = 0
+    while i < len(rest) and rest[i] not in "@/":
+        i += 1
+    if i < len(rest) and rest[i] == "@":
+        i += 1
+    else:
+        i = 0
+    while i < len(rest) and rest[i] != "?":
+        i += 1
+    return rest[i + 1:] if i < len(rest) else ""
+
+
 def _parse_libpq_uri_query(dsn: str) -> dict[str, str]:
     """Parse URI query parameters with libpq's exact decoding semantics.
 
     Matches `conninfo_uri_parse_params` (`src/interfaces/libpq/fe-connect.c`):
-    the query is everything after the first `?` (libpq has no URI fragment, so
-    a `#` is an ordinary character — `urlsplit` would truncate the query there),
-    splits on `&`, percent-decodes via `unquote` (never `unquote_plus`, so
-    literal `+` stays `+`), and applies last-occurrence-wins (including empty
-    values overriding earlier occurrences).
+    the query is located as libpq does (see `_libpq_uri_query`), split on `&`,
+    percent-decoded via `unquote` (never `unquote_plus`, so literal `+` stays
+    `+`), and last-occurrence-wins (including empty values overriding earlier
+    occurrences).
     """
-    rest = dsn.split("://", 1)[1] if "://" in dsn else dsn
-    _, sep, query = rest.partition("?")
+    query = _libpq_uri_query(dsn)
     if not query:
         return {}
     params: dict[str, str] = {}
@@ -1288,16 +1306,16 @@ def _pg_option_param_names(options_text: str) -> set[str]:
 def dsn_sets_idle_in_transaction_timeout(dsn: str) -> bool:
     """Return True when `dsn` explicitly configures `idle_in_transaction_session_timeout`.
 
-    Evaluated strictly against the libpq-decoded query string (non-empty
-    top-level query key or exact normalized parameter names in the effective
-    final `options` parameter), never as a substring of the full URI or
-    `options` string, so neither credentials nor unrelated option values/names
-    can disable the safety bound (#9558 cycle 5, #17069).
+    Evaluated strictly against the libpq-decoded query string (exact normalized
+    parameter names in the effective final `options` parameter), never as a
+    substring of the full URI or `options` string, so neither credentials nor
+    unrelated option values/names can disable the safety bound (#9558 cycle 5,
+    #17069). A top-level `?idle_in_transaction_session_timeout=` key is NOT a
+    libpq parameter (libpq rejects it as an invalid URI query parameter), so it
+    does not count as an operator setting.
     """
     target = "idle_in_transaction_session_timeout"
     params = _parse_libpq_uri_query(dsn)
-    if any(k.lower() == target and v != "" for k, v in params.items()):
-        return True
     effective_options = params.get("options", "")
     return bool(
         effective_options
