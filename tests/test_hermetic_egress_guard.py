@@ -17,12 +17,14 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import subprocess
 import sys
 import threading
 import types
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
 import httpx
 import pytest
@@ -338,6 +340,23 @@ def test_the_suite_declares_an_offline_embedder_posture(monkeypatch,
     monkeypatch.setenv("HF_HUB_OFFLINE", "0")
     conftest._declare_offline_embedder_default()
     assert os.environ.get("HF_HUB_OFFLINE") == "0"
+    # The module-level call must apply the default on import, not just the
+    # helper when invoked by hand: assert it with both vars unset in a clean
+    # subprocess that imports the conftest.
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")}
+    conftest_path = Path(__file__).resolve().with_name("conftest.py")
+    out = subprocess.run(
+        [sys.executable, "-c",
+         "import importlib.util, os; "
+         f"spec = importlib.util.spec_from_file_location('_c', {str(conftest_path)!r}); "
+         "mod = importlib.util.module_from_spec(spec); "
+         "spec.loader.exec_module(mod); "
+         "print(os.environ.get('HF_HUB_OFFLINE'), "
+         "os.environ.get('TRANSFORMERS_OFFLINE'))"],
+        cwd=str(conftest_path.parent.parent), env=env,
+        capture_output=True, text=True, timeout=120, check=True)
+    assert out.stdout.split() == ["1", "1"], out.stdout + out.stderr
 
 
 def test_live_item_bypass_restores_offline_env_and_constants(hermetic_egress,

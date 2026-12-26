@@ -17469,6 +17469,10 @@ def test_d14_lane_provisions_the_embedder_offline():
         "and an implicit post save here adds an unbounded write to its cap"
     assert hf_cache.get("continue-on-error") is True, \
         "the d14 HF restore must be continue-on-error: true"
+    hf_timeout = hf_cache.get("timeout-minutes")
+    assert isinstance(hf_timeout, int) and not isinstance(hf_timeout, bool) \
+        and 0 < hf_timeout <= 5, \
+        "the d14 HF restore must carry a bounded timeout-minutes in (0, 5]"
     job = wf["jobs"]["test-d14-hosted-api"]
     embedder_cap = steps[prov_i].get("timeout-minutes") or 0
     assert job["timeout-minutes"] >= _save_arm_cap(

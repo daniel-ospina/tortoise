@@ -4023,6 +4023,7 @@ jobs:
         # would add a second unbounded write against this job's cap.
         uses: actions/cache/restore@v4
         continue-on-error: true
+        timeout-minutes: 3
         with:
           path: ~/.cache/huggingface
           key: hf-embedding-cache-v2-${{ runner.os }}
@@ -4874,7 +4875,7 @@ jobs:
         #
         # Nothing is lost by not saving here: the key is SHARED
         # (`pip-<os>-<hash uv.lock>`) and is written by ONLY `test-d14-hosted-api`
-        # (50m, headroom this job does not have) and `test-slow` (60m, at its cap).
+        # (60m, headroom this job does not have) and `test-slow` (60m, at its cap).
         # ⛔ NOT `test`: restore-only on this path since #11063, it saves
         # `.pytest_cache` and `~/.cache/uv`. This job only ever READ the key.
         uses: actions/cache/restore@v4
