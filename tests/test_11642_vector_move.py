@@ -892,7 +892,8 @@ def test_halfvec_knn_filters_before_overfetch_and_returns_exact_distances(monkey
     kwargs = dict(where=["t.embedding_vec IS NOT NULL", "t.id <> ALL(%s)"],
                   key_params=[["seen"]])
     sql, params = record_vector.knn_statement(*args, **kwargs)
-    assert "t.embedding_vec <=> %s::public.vector) AS distance" in sql
+    assert ("public.l2_normalize(t.embedding_vec) "
+            "<=> public.l2_normalize(%s::public.vector)) AS distance") in sql
     assert "t.id <> ALL(%s) ORDER BY (public.record_embedding_halfvec(t.embedding_vec)::public.halfvec(384))" in sql
     assert "<=> (public.record_embedding_halfvec(%s::public.vector(384))::public.halfvec(384))" in sql
     assert sql.endswith("LIMIT %s) AS t ORDER BY distance LIMIT %s")
@@ -908,6 +909,8 @@ def test_halfvec_knn_filters_before_overfetch_and_returns_exact_distances(monkey
 @pytest.mark.parametrize("label", ["point", "object"])
 @pytest.mark.parametrize(("code", "message", "retry"), [
     ("42883", "function public.record_embedding_halfvec(vector) does not exist", True),
+    ("42883", "function record_embedding_halfvec(vector) does not exist", True),
+    ("42883", "function public.record_embedding_halfvec_aux(vector) does not exist", False),
     ("42883", "unknown operator\nLINE 1: public.record_embedding_halfvec", False),
     ("42501", "permission denied for public.record_embedding_halfvec", False),
 ])

@@ -3844,9 +3844,11 @@ def _read_with_index_fallback(
     except Exception as exc:
         # psycopg2 includes the failing SQL in str(exc). Match the primary
         # diagnostic only, never a reference in the echoed ORDER BY.
-        primary = getattr(getattr(exc, "diag", None), "message_primary", None)
-        if (getattr(exc, "pgcode", None) != "42883"
-                or "public.record_embedding_halfvec" not in (primary or str(exc).partition("\n")[0])):
+        primary = (getattr(getattr(exc, "diag", None), "message_primary", None)
+                   or str(exc).partition("\n")[0])
+        if getattr(exc, "pgcode", None) != "42883" or not primary.startswith((
+            "function public.record_embedding_halfvec(", "function record_embedding_halfvec(",
+        )):
             raise
         cur.execute("ROLLBACK TO SAVEPOINT record_vector_halfvec")
         cur.execute("RELEASE SAVEPOINT record_vector_halfvec")
@@ -3907,9 +3909,11 @@ def knn_statement(
     if halfvec:
         # The inner LIMIT bounds the exact sort. Keep all filters (including
         # previous folded rounds) inside it, and the expression identical to
-        # the index. Only the original float32 distance leaves this query.
+        # the index. Normalize both float32 operands before reranking so
+        # cosine's squared norms cannot overflow or underflow at extreme scales.
         sql = (
-            f"SELECT t.{id_column}, (t.embedding_vec <=> %s::public.vector) AS distance, "
+            f"SELECT t.{id_column}, (public.l2_normalize(t.embedding_vec) "
+            "<=> public.l2_normalize(%s::public.vector)) AS distance, "
             f"t.recency FROM ("
             f"SELECT t.{id_column}, t.embedding_vec, {recency} AS recency "
             f"{source}"
