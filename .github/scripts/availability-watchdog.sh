@@ -1781,7 +1781,11 @@ probe_up_contract() {
 }
 
 render_body() { # <kind> <kindlabel> <selfheal-note>
-  local kind="$1" kindlabel="$2" heal="$3" summary what assertion
+  local kind="$1" kindlabel="$2" heal="$3" summary what assertion arm_tolerance_s
+  # Worst-case wall time for THIS step's configured knobs; the machine-backed
+  # non-restartable arm has two members (liveness 35 s, readiness 65 s), so the
+  # incident body must derive it rather than name one target's number.
+  arm_tolerance_s=$(( PROBE_ATTEMPTS * PROBE_TIMEOUT_S + (PROBE_ATTEMPTS - 1) * PROBE_RETRY_SLEEP_S ))
   if [ "$kind" = "DOWN" ]; then
     summary="🔴 **${PROBE_HOST_LABEL} is DOWN** — the probe got no answer from the app."
     what="no answer (timeout / connection error / 5xx) after ${PROBE_ATTEMPTS} attempts"
@@ -1831,8 +1835,8 @@ that machine, and a second arm would spend \`MAX_RESTARTS_PER_HOUR\` twice on on
 wedged machine. So do not go looking for a CDN or a Pages deploy — check the
 machine (\`flyctl logs\`/\`flyctl checks list\`). If the primary API probe is
 ALSO red, its automated restart owns the remediation — but do not wait for that
-page before acting: this arm's tolerance is 35 s while the primary probe's
-budget is 95 s, so at page time the primary may not have paged (a deploy window
+page before acting: this arm's tolerance is ${arm_tolerance_s} s while the primary
+probe's budget is 95 s, so at page time the primary may not have paged (a deploy window
 is exactly that case)."
     else
       assertion="${assertion} This surface has **no Fly machine** behind it (it is served by

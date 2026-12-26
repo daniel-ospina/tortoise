@@ -142,7 +142,7 @@ def test_each_job_schedules_the_script_files_and_resolves_one_dedupe_title(
             "the probe needs its credential in env, not run text"
         )
     # runner tool contract + auto-file/resolve substrate
-    assert any("runner-tools.sh ensure gh" in (s.get("run") or "") for s in job["steps"])
+    assert any("runner-tools.sh ensure gh jq" in (s.get("run") or "") for s in job["steps"])
     file_step = _step(job, lambda s: "auto-file-issue.sh file" in (s.get("run") or ""))
     assert "--title \"$MONITOR_TITLE\"" in file_step["run"]
     resolve_step = _step(job, lambda s: "auto-file-issue.sh resolve" in (s.get("run") or ""))

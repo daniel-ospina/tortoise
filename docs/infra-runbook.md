@@ -3519,7 +3519,7 @@ Three further safeguards worth knowing:
 | Secret | Needed for | If missing |
 |---|---|---|
 | `FLY_API_TOKEN` | the automated restart of the **Fly API** target — **not** the Pages auth step, which is hard-disarmed regardless | **Already exists** (used by `deploy-hosted.yml`). If absent, the restart leg is skipped, the log says so, and the incident **body** (plus any comment that is not throttled away) names the secret — **alerting still works** |
-| `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` | transition paging (**optional**) **and** the sustained-incident escalation leg (**required once an incident is sustained**) | A transition page is skipped with a log line. A **sustained** incident's escalation is **fail-closed**: the run FAILS with `escalation REQUIRED and NOT DELIVERED`, nothing is stamped as delivered, and the incident body records `escalate_state=failed` — a broken pager is never rendered as “all clear”. Every one of the three probe steps gets them at STEP level |
+| `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` | transition paging (**optional**) **and** the sustained-incident escalation leg (**required once an incident is sustained**) | A transition page is skipped with a log line. A **sustained** incident's escalation is **fail-closed**: the run FAILS with `escalation REQUIRED and NOT DELIVERED`, nothing is stamped as delivered, and the incident body records `escalate_state=failed` — a broken pager is never rendered as “all clear”. Every one of the four probe steps gets them at STEP level |
 | `ESCALATION_CHAT_ID` | **optional** recipient override for the sustained-escalation leg only (restart / failed-restart / cap / INCONCLUSIVE pages keep going to `TELEGRAM_CHAT_ID`) | Defaults to `TELEGRAM_CHAT_ID`, so point it at an on-call group without moving any existing page |
 
 `GITHUB_TOKEN` is supplied by Actions and needs `issues: write` (granted in the
@@ -3711,11 +3711,12 @@ machinery (§7, §7.7). Two consequences:
    and sends on-call to check a Pages deploy during a machine outage, which is
    the #10892 misdirection itself.
 
-**All three targets are probed on every run**, drills included: the auth and
-liveness steps always use their production URLs and are hard-disarmed from the
-restart leg — the auth one because it has no Fly machine behind it, the
-liveness one because it IS that machine and a second restart arm would spend
-`MAX_RESTARTS_PER_HOUR` twice on one wedged machine (§6.4.2). Note the auth
+**All four targets are probed on every run**, drills included: the auth,
+liveness and readiness steps always use their production URLs and are
+hard-disarmed from the restart leg — the auth one because it has no Fly machine
+behind it, the liveness and readiness ones because they ARE that machine and a
+second restart arm would spend `MAX_RESTARTS_PER_HOUR` twice on one wedged
+machine (§6.4.2). Note the auth
 probe is **not** side-effect-free — asserting the PKCE header means the GET must
 reach `/auth/start`, which **writes an `auth_flows` row** (one per run). That row
 used to leak: the table's only deletion paths ran on flow *completion*, which an

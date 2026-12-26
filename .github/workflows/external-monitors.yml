@@ -66,10 +66,11 @@ jobs:
           persist-credentials: false
       # ── THE RUNNER TOOL CONTRACT (#9018) ──────────────────────────────
       # The auto-file/resolve steps run `auto-file-issue.sh`, which shells out
-      # to `gh`. A bare pool runner has no `gh` and the monitor would die
-      # `exit 127`, reading as a product fault instead of a runner fault.
-      - name: Runner tool contract — provide gh (#9018)
-        run: bash .github/scripts/runner-tools.sh ensure gh
+      # to `gh` AND `jq` (`af_have_gh` requires both). A bare pool runner has
+      # neither and the monitor would die `exit 127`, reading as a product
+      # fault instead of a runner fault.
+      - name: Runner tool contract — provide gh and jq (#9018)
+        run: bash .github/scripts/runner-tools.sh ensure gh jq
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -82,7 +83,7 @@ jobs:
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
         run: |
           set -o pipefail
-          python3 .github/scripts/external-monitors.py email-key \
+          python3 .github/scripts/external-monitors.py email-key 2>&1 \
             | tee "$RUNNER_TEMP/email-key-probe.log"
       - name: Compose the finding body
         if: failure()
@@ -136,8 +137,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Runner tool contract — provide gh (#9018)
-        run: bash .github/scripts/runner-tools.sh ensure gh
+      - name: Runner tool contract — provide gh and jq (#9018)
+        run: bash .github/scripts/runner-tools.sh ensure gh jq
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -145,7 +146,7 @@ jobs:
         id: probe
         run: |
           set -o pipefail
-          python3 .github/scripts/external-monitors.py blog \
+          python3 .github/scripts/external-monitors.py blog 2>&1 \
             | tee "$RUNNER_TEMP/blog-probe.log"
       - name: Compose the finding body
         if: failure()

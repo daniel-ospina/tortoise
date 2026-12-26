@@ -126,7 +126,7 @@ def probe_email_key(
 def _rebase_for_test(base_url: str, advertised: str) -> str:
     """Rebase an advertised absolute sitemap URL onto ``base_url`` when probing a
     non-production origin (``robots.txt`` names production URLs that a local
-    server does not serve — the same rule ``tests/e2e/test_blog.py`` applies)."""
+    server does not serve — the same intent as ``tests/e2e/test_blog.py``)."""
     parsed_base = urllib.parse.urlparse(base_url)
     if parsed_base.hostname in ("premiselabs.co", "www.premiselabs.co"):
         return advertised
@@ -192,7 +192,7 @@ def probe_blog(base_url: str = DEFAULT_BLOG_BASE_URL, timeout: float = 20.0) -> 
     else:
         r.add("blog-article", True, "no published post in the index (nothing to fetch)")
 
-    # 4. feed + sitemap parse as XML and stay on the canonical host
+    # 4. feed and sitemap parse as XML; the sitemap also stays on the canonical host
     got = _get("blog-feed", f"{base}/blog/feed.xml")
     if got is not None:
         _hdr, body = got
@@ -224,7 +224,7 @@ def probe_blog(base_url: str = DEFAULT_BLOG_BASE_URL, timeout: float = 20.0) -> 
     if got is not None:
         _hdr, body = got
         named = [
-            line.split("Sitemap:", 1)[1].strip()
+            line.strip().split(":", 1)[1].strip()
             for line in body.decode("utf-8", "replace").splitlines()
             if line.lower().startswith("sitemap:")
         ]
