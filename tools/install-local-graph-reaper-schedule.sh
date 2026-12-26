@@ -52,7 +52,7 @@ while [[ $# -gt 0 ]]; do
     --uninstall) UNINSTALL=1 ;;
     --status) STATUS=1 ;;
     --interval) INTERVAL="${2:?--interval needs a value}"; shift ;;
-    -h|--help) sed -n '2,42p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h|--help) sed -n '2,35p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
@@ -118,7 +118,25 @@ fi
 
 xml_escape() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 
+# Carry any container password env set at install time into the plist, so the
+# scheduled job does not lose the auth the operator had in their shell. The
+# dry-run render redacts the values; --apply writes the plist 0600 via mktemp.
+extra_env_entries() {
+  local redact="${1:-}"
+  local _v _val
+  for _v in TORTOISE_TEST_DOCKER_PASSWORD FALKORDB_PASSWORD; do
+    if [[ -n "${!_v:-}" ]]; then
+      _val="${!_v}"
+      [[ "$redact" == "redact" ]] && _val="<REDACTED>"
+      printf '    <key>%s</key><string>%s</string>\n' "$_v" "$(xml_escape "$_val")"
+    fi
+  done
+}
+
 render_plist() {
+  local redact="${1:-}"
+  local extra_env
+  extra_env="$(extra_env_entries "$redact")"
   cat <<PLIST_EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -140,6 +158,7 @@ render_plist() {
   <dict>
     <key>PATH</key><string>/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$(xml_escape "$HOME/.local/bin")</string>
     <key>HOME</key><string>$(xml_escape "$HOME")</string>
+${extra_env}
   </dict>
   <key>ProcessType</key><string>Background</string>
 </dict>
@@ -156,22 +175,22 @@ echo "plist:    $PLIST"
 if [[ "$APPLY" != 1 ]]; then
   echo
   echo "DRY RUN (no --apply). Rendered plist would be:"
-  render_plist
+  render_plist redact
   exit 0
 fi
 
 mkdir -p "$PLIST_DIR" "$LOG_DIR"
 # Render to a temp file, lint, then move into place so a plist that fails lint
 # is never left where launchd could try to load it.
-_tmp="$PLIST.tmp.$$"
-render_plist > "$_tmp"
-if ! plutil -lint "$_tmp" >/dev/null; then
+tmp="$(mktemp)"
+render_plist > "$tmp"
+if ! plutil -lint "$tmp" >/dev/null; then
   echo "ERROR: rendered plist is invalid; nothing installed" >&2
-  plutil -lint "$_tmp" >&2 || true
-  rm -f "$_tmp"
+  plutil -lint "$tmp" >&2 || true
+  rm -f "$tmp"
   exit 1
 fi
-mv "$_tmp" "$PLIST"
+mv "$tmp" "$PLIST"
 
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$PLIST"

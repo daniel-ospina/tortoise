@@ -33,6 +33,8 @@ from tools.reap_local_test_graphs import (
     Config,
     ContainerSpec,
     DockerFalkorContainer,
+    GraphAbsent,
+    Refusal,
     SnapshotResult,
     apply_plan,
     build_report,
@@ -402,6 +404,24 @@ def test_dry_run_over_the_three_containers_reports_zero_protected_reapable(tmp_p
 # ── 4. age gate ──────────────────────────────────────────────────────────────
 
 
+def test_deleted_name_recreated_does_not_inherit_its_old_age(tmp_path):
+    store = FakeStore("c", {"test_old": {"nodes": 0}})
+    ledger = tmp_path / "seen.json"
+    _write_ledger(ledger, ["c:test_old"], OLD)
+    cfg = _config(min_age=24.0)
+    report = build_report(config=cfg, state_file=ledger, now=NOW, containers=[store])
+    assert report["containers"][0]["graphs"][0]["bucket"] == BUCKET_REAPABLE
+    outcome = apply_plan(
+        report, stores=[store], backup_dir=tmp_path / "b", now=NOW, state_file=ledger
+    )
+    assert outcome["containers"][0]["deleted"] == ["test_old"]
+    assert "c:test_old" not in json.loads(ledger.read_text())["seen"]
+
+    recreated = FakeStore("c", {"test_old": {"nodes": 0}})
+    after = build_report(config=cfg, state_file=ledger, now=NOW + 60, containers=[recreated])
+    assert after["containers"][0]["graphs"][0]["bucket"] == BUCKET_KEPT_TOO_YOUNG
+
+
 def test_age_gate_never_reaps_a_graph_younger_than_the_floor(tmp_path):
     store = FakeStore("c", {"test_new": {"nodes": 0}})
     ledger = tmp_path / "seen.json"
@@ -420,10 +440,36 @@ def test_age_gate_never_reaps_a_graph_younger_than_the_floor(tmp_path):
     assert later["containers"][0]["graphs"][0]["bucket"] == BUCKET_REAPABLE
 
 
-def test_a_corrupt_age_ledger_refuses_the_run(tmp_path):
+def test_negative_or_non_finite_min_age_is_refused(tmp_path):
     import pytest
 
-    from tools.reap_local_test_graphs import Refusal
+    store = FakeStore("c", {"test_x": {"nodes": 0}})
+    for bad in (-1.0, float("nan"), float("inf")):
+        with pytest.raises(Refusal):
+            build_report(
+                config=_config(),
+                state_file=tmp_path / "seen.json",
+                now=NOW,
+                containers=[store],
+                min_age_hours=bad,
+            )
+
+
+def test_refused_unreadable_graph_exits_2(tmp_path, monkeypatch):
+    from tools import reap_local_test_graphs as reaper
+
+    cfg = tmp_path / "reaper.yml"
+    cfg.write_text("nominate: ['test_*']\ncontainers: [c]\n", encoding="utf-8")
+    store = FakeStore("c", {"test_x": {"nodes": 0, "content_error": True}})
+    monkeypatch.setattr(reaper, "resolve_containers", lambda _cfg, docker=None: [store])
+    rc = reaper.main(
+        ["--config", str(cfg), "--state-file", str(tmp_path / "seen.json")]
+    )
+    assert rc == 2
+
+
+def test_a_corrupt_age_ledger_refuses_the_run(tmp_path):
+    import pytest
 
     ledger = tmp_path / "seen.json"
     ledger.write_text("{not json", encoding="utf-8")
@@ -433,6 +479,98 @@ def test_a_corrupt_age_ledger_refuses_the_run(tmp_path):
 
 
 # ── 5. deletes route through safe_graph_delete (#2961) ───────────────────────
+
+
+def test_unprovable_content_never_authorises_a_delete():
+    import pytest
+
+    class _EmptyCountGraph:
+        def query(self, cypher, *a, **k):
+            return types.SimpleNamespace(result_set=[])
+
+    class _PresenceDb:
+        def __init__(self, names):
+            self.names = names
+            self.connection = _FakeConn()
+
+        def list_graphs(self):
+            return list(self.names)
+
+        def select_graph(self, name):
+            return _EmptyCountGraph()
+
+    # An empty result_set is unreadable, never 0 nodes.
+    store = DockerFalkorContainer(
+        "c", host="127.0.0.1", port=6379, db=_PresenceDb(["test_present"])
+    )
+    with pytest.raises(RuntimeError):
+        store.read_content("test_present")
+
+    # An absent graph is never read (a read would materialise a phantom, #2961).
+    absent = DockerFalkorContainer("c", host="127.0.0.1", port=6379, db=_PresenceDb([]))
+    with pytest.raises(GraphAbsent):
+        absent.read_content("test_absent")
+
+    # A malformed row is unreadable, not an absence.
+    class _MalformedCountGraph(_EmptyCountGraph):
+        def query(self, cypher, *a, **k):
+            return types.SimpleNamespace(result_set=[[]])
+
+    class _MalformedDb(_PresenceDb):
+        def select_graph(self, name):
+            return _MalformedCountGraph()
+
+    malformed = DockerFalkorContainer(
+        "c", host="127.0.0.1", port=6379, db=_MalformedDb(["test_bad"])
+    )
+    with pytest.raises(Exception) as excinfo:
+        malformed.read_content("test_bad")
+    assert not isinstance(excinfo.value, GraphAbsent)
+
+
+def test_graph_that_vanishes_before_the_read_is_skipped_not_refused(tmp_path):
+    class _VanishingDb(_FakeDb):
+        def __init__(self):
+            super().__init__({"test_gone": {"nodes": 0}})
+            self._lists = 0
+
+        def list_graphs(self):
+            self._lists += 1
+            return ["test_gone"] if self._lists == 1 else []
+
+    store = DockerFalkorContainer(
+        "c", host="127.0.0.1", port=6379, db=_VanishingDb()
+    )
+    ledger = tmp_path / "seen.json"
+    _write_ledger(ledger, ["c:test_gone"], OLD)
+    report = build_report(config=_config(), state_file=ledger, now=NOW, containers=[store])
+    assert report["containers"][0]["graphs"] == []
+    assert "c:test_gone" not in json.loads(ledger.read_text())["seen"]
+
+
+def test_connect_falls_back_to_the_docker_lane_default_password(monkeypatch):
+    from redis.exceptions import AuthenticationError
+
+    import tortoise.cypher_guard as cg
+    from tools import reap_local_test_graphs as reaper
+
+    tried: list[str | None] = []
+
+    class _Db:
+        def list_graphs(self):
+            return []
+
+    def fake_guarded_client(_cls, *, host, port, password=None, **kwargs):
+        tried.append(password)
+        if password != "falkordb":
+            raise AuthenticationError("WRONGPASS")
+        return _Db()
+
+    monkeypatch.setattr(cg, "guarded_client", fake_guarded_client)
+    monkeypatch.delenv("FALKORDB_PASSWORD", raising=False)
+    db = reaper._connect(ContainerSpec("falkordb"), "127.0.0.1", 6379)
+    assert isinstance(db, _Db)
+    assert tried == ["falkordb"]
 
 
 def test_delete_routes_through_safe_graph_delete_no_blind_detach():
@@ -455,28 +593,43 @@ def test_delete_routes_through_safe_graph_delete_no_blind_detach():
 
 def test_installer_renders_the_apply_job_and_refuses_a_worktree_install(tmp_path):
     installer = ROOT / "tools" / "install-local-graph-reaper-schedule.sh"
-    dry = subprocess.run(["bash", str(installer)], cwd=str(ROOT), capture_output=True, text=True)
+
+    def fake_repo(base: Path) -> Path:
+        (base / "tools").mkdir(parents=True)
+        (base / ".venv" / "bin").mkdir(parents=True)
+        py = base / ".venv" / "bin" / "python"
+        py.write_text("#!/bin/sh\n")
+        py.chmod(0o755)
+        (base / "tools" / "reap_local_test_graphs.py").write_text("")
+        script = base / "tools" / installer.name
+        script.write_text(installer.read_text(encoding="utf-8"), encoding="utf-8")
+        return script
+
+    env = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_")}
+    env["HOME"] = str(tmp_path / "home")
+    env["TORTOISE_TEST_DOCKER_PASSWORD"] = "s3cret-pw"
+
+    repo = tmp_path / "checkout"
+    dry = subprocess.run(
+        ["bash", str(fake_repo(repo))],
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+        env=env,
+    )
     assert dry.returncode == 0, dry.stderr
     assert "com.tortoise.local-graph-reaper" in dry.stdout
     assert "--apply" in dry.stdout
     assert "tools/reap_local_test_graphs.py" in dry.stdout
+    assert "s3cret-pw" not in dry.stdout
+    assert "REDACTED" in dry.stdout
+    assert not (tmp_path / "home" / "Library" / "LaunchAgents").exists()
 
     # A worktree install would name a directory the worktree reaper deletes.
-    fake_repo = tmp_path / ".worktrees" / "lane"
-    (fake_repo / "tools").mkdir(parents=True)
-    (fake_repo / ".venv" / "bin").mkdir(parents=True)
-    py = fake_repo / ".venv" / "bin" / "python"
-    py.write_text("#!/bin/sh\n")
-    py.chmod(0o755)
-    (fake_repo / "tools" / "reap_local_test_graphs.py").write_text("")
-    script = fake_repo / "tools" / installer.name
-    script.write_text(installer.read_text(encoding="utf-8"), encoding="utf-8")
-
-    env = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_")}
-    env["HOME"] = str(tmp_path / "home")
+    lane = tmp_path / ".worktrees" / "lane"
     refused = subprocess.run(
-        ["bash", str(script), "--apply"],
-        cwd=str(fake_repo),
+        ["bash", str(fake_repo(lane)), "--apply"],
+        cwd=str(lane),
         capture_output=True,
         text=True,
         env=env,

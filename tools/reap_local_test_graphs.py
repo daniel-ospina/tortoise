@@ -79,6 +79,7 @@ import argparse
 import contextlib
 import fnmatch
 import json
+import math
 import os
 import subprocess
 import time
@@ -131,6 +132,10 @@ STATE_VERSION = 1
 
 class Refusal(Exception):
     """The run cannot produce an honest report — exit 2, never a clean report."""
+
+
+class GraphAbsent(Exception):
+    """The graph disappeared between GRAPH.LIST and the in-lock presence check."""
 
 
 # ── config ────────────────────────────────────────────────────────────────────
@@ -187,8 +192,8 @@ def load_config(path: Path | None = None) -> Config:
         min_age = float(raw.get("min_age_hours", 24))
     except (TypeError, ValueError) as e:
         raise Refusal(f"config `min_age_hours` is not a number: {e}") from e
-    if min_age < 0:
-        raise Refusal(f"config `min_age_hours` must be >= 0 (got {min_age})")
+    if not math.isfinite(min_age) or min_age < 0:
+        raise Refusal(f"config `min_age_hours` must be finite and >= 0 (got {min_age})")
     return Config(
         protected=protected, nominate=nominate, containers=tuple(containers), min_age_hours=min_age
     )
@@ -367,21 +372,39 @@ class DockerFalkorContainer:
         return [str(g) for g in (self._db.list_graphs() or [])]
 
     def read_content(self, graph: str) -> tuple[int, list[str]]:
-        g = self._db.select_graph(graph)
-        rows = g.query("MATCH (n) RETURN count(n)").result_set
-        total = int(rows[0][0]) if rows else 0
-        if total == 0:
-            return 0, []
-        present: list[str] = []
-        for label in CORE_LABELS:
-            try:
-                r = g.query(f"MATCH (n:{label}) RETURN count(n)").result_set
-                if r and int(r[0][0]) > 0:
-                    present.append(label)
-            except Exception:
-                # A failed label count cannot authorise a delete: total > 0 keeps it.
-                continue
-        return total, present
+        """Node count + core labels, read only after proving the graph is present.
+
+        A Cypher read on an absent graph auto-creates an empty, record-less phantom
+        (#2961); deleting that phantom would poison the shared AOF. Presence is
+        checked inside the same cross-process lock ``safe_graph_delete`` takes.
+        """
+        from tortoise.graph_delete_guard import _raw_connection, graph_delete_lock, graph_exists
+
+        with graph_delete_lock(self._db) as acquired:
+            if not acquired and _raw_connection(self._db) is not None:
+                raise RuntimeError(
+                    "graph-delete lock unavailable — refusing to read a graph without "
+                    "guaranteeing it is present"
+                )
+            if not graph_exists(self._db, graph):
+                raise GraphAbsent(f"graph {graph!r} is absent — skipped without reading")
+            g = self._db.select_graph(graph)
+            rows = g.query("MATCH (n) RETURN count(n)").result_set
+            if not rows:
+                raise RuntimeError("empty result_set for node count — refusing to assume empty")
+            total = int(rows[0][0])
+            if total == 0:
+                return 0, []
+            present: list[str] = []
+            for label in CORE_LABELS:
+                try:
+                    r = g.query(f"MATCH (n:{label}) RETURN count(n)").result_set
+                    if r and int(r[0][0]) > 0:
+                        present.append(label)
+                except Exception:
+                    # A failed label count cannot authorise a delete: total > 0 keeps it.
+                    continue
+            return total, present
 
     def graph_exists(self, graph: str) -> bool:
         return graph in set(self.list_graphs())
@@ -498,6 +521,8 @@ def _connect(spec: ContainerSpec, host: str, port: int):
     env_pw = os.environ.get("FALKORDB_PASSWORD")
     if env_pw is not None:
         candidates.append(env_pw)
+    # The docker-lane default password (tests/_live_utils.docker_password).
+    candidates.append("falkordb")
     candidates.append(None)
     last: Exception | None = None
     for pw in dict.fromkeys(candidates):
@@ -532,6 +557,10 @@ def resolve_containers(config: Config, *, docker=None) -> list:
             out.append(e)
         except Refusal as e:
             out.append(ContainerUnavailable(spec.name, "unreadable", str(e)))
+        except Exception as e:
+            out.append(
+                ContainerUnavailable(spec.name, "unreadable", f"{type(e).__name__}: {e}")
+            )
     return out
 
 
@@ -574,6 +603,8 @@ def build_report(
     """Classify every graph on every configured container. NEVER deletes."""
     now = time.time() if now is None else float(now)
     min_age = config.min_age_hours if min_age_hours is None else float(min_age_hours)
+    if not math.isfinite(min_age) or min_age < 0:
+        raise Refusal(f"min_age_hours must be finite and >= 0 (got {min_age})")
     seen = load_seen(Path(state_file))
     stores = containers if containers is not None else resolve_containers(config, docker=docker)
     new_seen = dict(seen)
@@ -616,19 +647,41 @@ def build_report(
             first_seen = seen.get(key, now)
             new_seen[key] = first_seen
             age_hours = max(0.0, (now - first_seen) / 3600.0)
-            try:
-                node_count, core_labels = store.read_content(name)
-            except Exception:
-                node_count, core_labels = None, []
-            bucket, reason = classify_graph(
-                name,
-                protected=config.protected,
-                nominate=config.nominate,
-                node_count=node_count,
-                core_labels=core_labels,
-                age_hours=age_hours,
-                min_age_hours=min_age,
-            )
+            node_count: int | None = None
+            core_labels: list[str] = []
+            if _matches_any(name, config.protected) or not _matches_any(
+                name, config.nominate
+            ):
+                # Name settles protected / not-nominated: never issue a content read
+                # (a read on an absent graph materialises a phantom, #2961).
+                bucket, reason = classify_graph(
+                    name,
+                    protected=config.protected,
+                    nominate=config.nominate,
+                    node_count=0,
+                    core_labels=[],
+                    age_hours=age_hours,
+                    min_age_hours=min_age,
+                )
+            else:
+                try:
+                    node_count, core_labels = store.read_content(name)
+                except GraphAbsent:
+                    # The graph vanished between list and read (concurrent teardown):
+                    # absent, not unreadable. Forget its age and skip the row.
+                    new_seen.pop(key, None)
+                    continue
+                except Exception:
+                    node_count, core_labels = None, []
+                bucket, reason = classify_graph(
+                    name,
+                    protected=config.protected,
+                    nominate=config.nominate,
+                    node_count=node_count,
+                    core_labels=core_labels,
+                    age_hours=age_hours,
+                    min_age_hours=min_age,
+                )
             rows.append(
                 {
                     "graph": name,
@@ -675,6 +728,7 @@ def apply_plan(
     backup_dir: Path,
     snapshot_timeout: float = 60.0,
     now: float | None = None,
+    state_file: Path | None = None,
 ) -> dict:
     """Snapshot each container with a reapable graph, then delete those graphs.
 
@@ -728,6 +782,17 @@ def apply_plan(
         if entry["failed"]:
             exit_code = max(exit_code, 1)
         outcomes.append(entry)
+    if state_file is not None:
+        # Forget deleted names so a graph later recreated under the same name starts
+        # a fresh observation window instead of inheriting its predecessor's age.
+        seen = load_seen(Path(state_file))
+        removed = False
+        for entry in outcomes:
+            for graph in entry["deleted"]:
+                if seen.pop(f"{entry['container']}:{graph}", None) is not None:
+                    removed = True
+        if removed:
+            save_seen(Path(state_file), seen)
     return {"applied": True, "containers": outcomes, "exit_code": exit_code}
 
 
@@ -815,7 +880,9 @@ def main(argv: list[str] | None = None) -> int:
 
     exit_code = 0
     for crow in report["containers"]:
-        if crow["status"] == "unreadable":
+        if crow["status"] == "unreadable" or any(
+            row["bucket"] == BUCKET_REFUSED_UNREADABLE for row in crow["graphs"]
+        ):
             exit_code = 2
     applied = None
     if args.apply:
@@ -824,6 +891,7 @@ def main(argv: list[str] | None = None) -> int:
             stores=stores,
             backup_dir=Path(args.backup_dir),
             snapshot_timeout=args.snapshot_timeout,
+            state_file=Path(args.state_file),
         )
         exit_code = max(exit_code, applied["exit_code"])
 
