@@ -537,6 +537,16 @@ CORE_RELATIONS: tuple[dict[str, Any], ...] = (
         "cardinality": "one_to_many",
         "extractable": True,
     },
+    # #17439 — WorkItem prerequisite DAG (`dependsOn`, coherence <-)
+    {
+        "predicate": "dependsOn",
+        "mechanism": "coherence",
+        "semantics": "dependsOn",
+        "fromKind": "core:WorkItem",
+        "toKind": "core:WorkItem",
+        "cardinality": "many_to_many",
+        "extractable": True,
+    },
     # Core risk-to-goal relationship (moved from product-strategy pack)
     {
         "predicate": "related",
