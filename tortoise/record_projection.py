@@ -579,6 +579,8 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # Phase 1A single-term cap + `300`-row candidate bounds across `point`,
     # `object`, and `event`). Function-only; listed for registry closure.
     "20261225090000_record_lexical_bounded_all.sql",
+    # #17475 — additive halfvec HNSW indexes alongside the float32 indexes.
+    "20261226010000_record_embedding_halfvec_hnsw.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).

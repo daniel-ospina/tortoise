@@ -894,3 +894,66 @@ def test_the_migration_pass_releases_a_parked_handle_before_it_applies_DDL(tenan
         "the pass's `CREATE POLICY` takes AccessExclusive on those same tables "
         "— which is the `DeadlockDetected` that reds the whole "
         "`test_12894_record_cursor_live.py` module (#13466)")
+
+
+def test_halfvec_index_accepts_all_float32_writes(schema, point_rows):
+    """#5004 inputs must survive maintaining both HNSW indexes during expand."""
+    for key, pair in (("large", [70000.0, 1.0]), ("huge", [1e30, 0.0]),
+                      ("zero", [0.0, 0.0])):
+        point_rows(key, embedding=json.dumps(pair + [0.0] * (DIM - 2)))
+    point_rows("missing", embedding=None)
+    with schema.cursor() as cur:
+        cur.execute(
+            "SELECT id, embedding_vec IS NOT NULL, "
+            "public.record_embedding_halfvec(embedding_vec)::public.vector::real[] "
+            "FROM public.point WHERE org_id=%s AND graph_id=%s", (ORG, GRAPH))
+        values = {key: (present, vector) for key, present, vector in cur.fetchall()}
+    assert values["missing"] == (False, None)
+    assert values["zero"] == (True, [0.0] * DIM)
+    assert values["huge"] == (True, _unit(0))
+    assert values["large"][1][:2] == pytest.approx([1.0, 1 / 70000], abs=1e-7)
+
+
+def test_halfvec_index_plan_and_exact_rerank(point_rows, monkeypatch):
+    """Plan the served statement under RLS and compare it to a full float32 sort."""
+    import psycopg2
+
+    from tests.test_9078_record_written_by_production_path import _app_role_dsn
+    from tortoise.record_projection import scope_connection
+
+    monkeypatch.delenv("TORTOISE_RECORD_VECTOR_HALFVEC", raising=False)
+    # These first two round to the same halfvec. Only the f32 rerank can
+    # distinguish them. A terminal row closer than either must be filtered.
+    for i, y in enumerate((0.5002, 0.5001, 0.6, 0.7, 0.8, 0.9)):
+        point_rows(f"p{i}", embedding=json.dumps([1.0, y] + [0.0] * (DIM - 2)),
+                   created_at=f"2026-01-0{i + 1}")
+    point_rows("hidden", embedding=_vec(0), status="retracted")
+    scope = record_vector._Scope(ORG, GRAPH)
+    sql, params = record_vector.knn_statement("point", scope, _unit(0), 2)
+    dsn = _app_role_dsn(os.environ[RECORD_DB_ENV])
+    conn = psycopg2.connect(dsn)
+    try:
+        with scope_connection(conn, ORG) as cur:
+            cur.execute("SELECT current_user, rolbypassrls FROM pg_roles WHERE rolname=current_user")
+            assert cur.fetchone() == ("tortoise_record_app", False)
+            cur.execute(
+                "SELECT id, (embedding_vec <=> %s::public.vector) + 0 AS distance, created_at "
+                "FROM public.point WHERE org_id=%s AND graph_id=%s AND status IS NULL "
+                "ORDER BY distance LIMIT 2",
+                (_vec(0), ORG, GRAPH))
+            expected = cur.fetchall()
+            assert [r[0] for r in expected] == ["p1", "p0"]
+            # Tiny tables otherwise prefer the tenant btree or a sequential
+            # scan. Discourage sorting the inner window to test eligibility.
+            cur.execute("SET LOCAL enable_sort = off")
+            cur.execute("SET LOCAL enable_seqscan = off")
+            cur.execute("SET LOCAL jit = off")
+            cur.execute("SET LOCAL hnsw.iterative_scan = strict_order")
+            cur.execute("EXPLAIN (ANALYZE, COSTS OFF) " + sql, params)
+            plan = "\n".join(r[0] for r in cur.fetchall())
+            assert "Index Scan using idx_point_embedding_vec_halfvec_hnsw" in plan, plan
+            cur.execute(sql, params)
+            assert cur.fetchall() == expected
+    finally:
+        conn.close()
+    assert _search_vec(limit=2) == expected

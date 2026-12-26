@@ -37,7 +37,7 @@ THE THREE THINGS THIS MODULE REFUSES TO DO
 3. **It never changes the ranking silently.** The graph index it replaces was
    created with ``similarityFunction: 'cosine'``, and `run_vector_query`
    converts its ``1 - cosine`` distance back to a similarity; the Postgres
-   indexes are ``vector_cosine_ops`` for that reason, this module returns the
+   indexes use cosine for candidate selection and this module returns the
    same **distance** shape the engine's YIELD produced, and the caller's ONE
    ordering pass (``#6214``/``#10121``) then runs over it unchanged. Measured
    top-10 parity against an exact scan on a 20,000 x 384 clustered corpus:
@@ -92,6 +92,7 @@ __all__ = [
     "coverage_verified",
     "cutover_armed",
     "graph_kind_filter",
+    "halfvec_enabled",
     "journal_ready",
     "knn_statement",
     "mirror_required",
@@ -2742,7 +2743,8 @@ def _folded_vector_search(
     table: str,
     kind_filter: str,
     excluded_statuses: tuple | None,
-    timeout_ms: int | None = None,
+    arm: _FoldedArmBudget,
+    halfvec: bool,
 ) -> list[tuple[str, float, Any]]:
     """Candidate-scoped HNSW post-folding dense search for folded labels (`#13629`).
 
@@ -2758,7 +2760,6 @@ def _folded_vector_search(
     :data:`_FOLDED_TERMINAL_KEY_BUDGET`, which clamps W and declines the read
     once the exclusion array would pass the budget.
     """
-    arm = _FoldedArmBudget(timeout_ms)
     target_limit = int(limit)
     base_where = [
         "t.embedding_vec IS NOT NULL",
@@ -2772,7 +2773,7 @@ def _folded_vector_search(
 
     if excluded_statuses == ():
         statement = knn_statement(entity_type, scope, vec, target_limit,
-                                  where=base_where)
+                                  where=base_where, halfvec=halfvec)
         if statement is None:
             return []
         sql, params = statement
@@ -2831,7 +2832,8 @@ def _folded_vector_search(
             round_where.append(f"t.{id_column} <> ALL(%s)")
             round_key_params.append(list(seen_ids))
         statement = knn_statement(entity_type, scope, vec, window,
-                                  where=round_where, key_params=round_key_params)
+                                  where=round_where, key_params=round_key_params,
+                                  halfvec=halfvec)
         if statement is None:
             return []
         sql, params = statement
@@ -3822,6 +3824,39 @@ def _safe_population(graph_population: Callable[[str], int | None],
         return None
 
 
+def halfvec_enabled() -> bool:
+    """Set TORTOISE_RECORD_VECTOR_HALFVEC=0 to use the original float32 HNSW."""
+    from .env_truthy import env_flag
+
+    return env_flag("TORTOISE_RECORD_VECTOR_HALFVEC", True)
+
+
+def _read_with_index_fallback(
+    cur: Any, read: Callable[[bool], list[tuple[str, float, Any]]],
+) -> list[tuple[str, float, Any]]:
+    """Retry only a missing expand migration, preserving tenant and snapshot."""
+    if not halfvec_enabled():
+        return read(False)
+
+    cur.execute("SAVEPOINT record_vector_halfvec")
+    try:
+        rows = read(True)
+    except Exception as exc:
+        # psycopg2 includes the failing SQL in str(exc). Match the primary
+        # diagnostic only, never a reference in the echoed ORDER BY.
+        primary = getattr(getattr(exc, "diag", None), "message_primary", None)
+        if (getattr(exc, "pgcode", None) != "42883"
+                or "public.record_embedding_halfvec" not in (primary or str(exc).partition("\n")[0])):
+            raise
+        cur.execute("ROLLBACK TO SAVEPOINT record_vector_halfvec")
+        cur.execute("RELEASE SAVEPOINT record_vector_halfvec")
+        logging.getLogger(LOG_NAME).info(
+            "record_embedding_halfvec missing, using float32 HNSW")
+        return read(False)
+    cur.execute("RELEASE SAVEPOINT record_vector_halfvec")
+    return rows
+
+
 def knn_statement(
     entity_type: str,
     scope: _Scope,
@@ -3830,6 +3865,7 @@ def knn_statement(
     *,
     where: Sequence[str] | None = None,
     key_params: Sequence[Any] = (),
+    halfvec: bool | None = None,
 ) -> tuple[str, tuple[Any, ...]] | None:
     """The kNN SELECT this module runs, as ``(sql, params)`` — ONE definition.
 
@@ -3860,18 +3896,37 @@ def knn_statement(
             built.append(kind_filter)
         built.extend(_status_predicates(entity_type, None))
         where, key_params = built, ()
-    sql = (
-        f"SELECT t.{id_column}, "
-        f"(t.embedding_vec <=> %s::vector) AS distance, "
-        f"{_recency_sql(recency_columns)} AS recency "
+    source = (
         f"FROM public.{table} AS t "
         f"WHERE t.org_id = %s AND t.graph_id = %s "
         f"AND {' AND '.join(where)} "
-        f"ORDER BY t.embedding_vec <=> %s::vector "
-        f"LIMIT %s"
     )
-    params = (literal, scope.org_id, scope.graph_id, *key_params,
-              literal, int(limit))
+    recency = _recency_sql(recency_columns)
+    if halfvec is None:
+        halfvec = halfvec_enabled()
+    if halfvec:
+        # The inner LIMIT bounds the exact sort. Keep all filters (including
+        # previous folded rounds) inside it, and the expression identical to
+        # the index. Only the original float32 distance leaves this query.
+        sql = (
+            f"SELECT t.{id_column}, (t.embedding_vec <=> %s::public.vector) AS distance, "
+            f"t.recency FROM ("
+            f"SELECT t.{id_column}, t.embedding_vec, {recency} AS recency "
+            f"{source}"
+            "ORDER BY (public.record_embedding_halfvec(t.embedding_vec)::public.halfvec(384)) "
+            "<=> (public.record_embedding_halfvec(%s::public.vector(384))::public.halfvec(384)) "
+            "LIMIT %s) AS t ORDER BY distance LIMIT %s"
+        )
+        params = (literal, scope.org_id, scope.graph_id, *key_params,
+                  literal, 2 * int(limit), int(limit))
+    else:
+        sql = (
+            f"SELECT t.{id_column}, (t.embedding_vec <=> %s::public.vector) AS distance, "
+            f"{recency} AS recency {source}"
+            "ORDER BY t.embedding_vec <=> %s::public.vector LIMIT %s"
+        )
+        params = (literal, scope.org_id, scope.graph_id, *key_params,
+                  literal, int(limit))
     return sql, params
 
 
@@ -4008,19 +4063,21 @@ def vector_search(
             "leg did not answer") from e
     try:
         cur = scope_connection(conn, scope.org_id)
-        try:
+        arm = _FoldedArmBudget(timeout_ms) if folded else None
+
+        def read(halfvec: bool) -> list[tuple[str, float, Any]]:
             # ── THE PREDICATE, built HERE because one arm needs the record ──
             # A label whose status is a COLUMN filters in SQL. A label whose
             # status is FOLDED (object/subject) cannot: the value is a
             # projection-owned cache the schema refuses as a column, so dense
             # reads post-fold a bounded HNSW candidate window instead of
             # prefetching the whole table (#13629).
-            if folded:
+            if arm is not None:
                 return _folded_vector_search(
                     conn, cur, scope, entity_type, vec, limit,
                     id_column=id_column, table=table, kind_filter=kind_filter,
                     excluded_statuses=excluded_statuses,
-                    timeout_ms=timeout_ms)
+                    arm=arm, halfvec=halfvec)
             where = ["t.embedding_vec IS NOT NULL"]
             key_params: list[Any] = []
             if kind_filter:
@@ -4032,7 +4089,8 @@ def vector_search(
             # cannot disagree about which rows were selected.
             predicate = " AND ".join(where)
             statement = knn_statement(entity_type, scope, vec, limit,
-                                      where=where, key_params=key_params)
+                                      where=where, key_params=key_params,
+                                      halfvec=halfvec)
             if statement is None:          # unreachable: both were checked above
                 return []
             sql, params = statement
@@ -4066,6 +4124,10 @@ def vector_search(
                         f"(limit {int(limit)}, hnsw.iterative_scan="
                         f"{HNSW_ITERATIVE_SCAN}) — a SHORT answer, not a small "
                         "corpus")
+            return _parse_knn_rows(rows)
+
+        try:
+            return _read_with_index_fallback(cur, read)
         finally:
             with contextlib.suppress(Exception):
                 cur.close()
@@ -4078,5 +4140,3 @@ def vector_search(
     finally:
         with contextlib.suppress(Exception):
             conn.close()
-
-    return _parse_knn_rows(rows)
