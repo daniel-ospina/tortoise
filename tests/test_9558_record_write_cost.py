@@ -1364,15 +1364,22 @@ def test_17069_open_record_arms_idle_tx_timeout_in_single_round_trip(
     "postgresql://record@127.0.0.1/db?options=-c%20IDLE_IN_TRANSACTION_SESSION_TIMEOUT%3D0",
     "postgresql://record@127.0.0.1/db?options=-cidle_in_transaction_session_timeout%3D900000",
     "postgresql://record@127.0.0.1/db?options=--idle_in_transaction_session_timeout%3D900000",
+    "postgresql://record@127.0.0.1/db?options=--idle-in-transaction-session-timeout%3D5s",
+    "postgresql://record@127.0.0.1/db?options=-c%20idle-in-transaction-session-timeout%3D5s",
+    "postgresql://record@127.0.0.1/db?options=-ecidle_in_transaction_session_timeout%3D5s",
+    "postgresql://record@127.0.0.1/db?options=-ec%20idle_in_transaction_session_timeout%3D5s",
+    "postgresql://record@127.0.0.1/db?options=-e-idle_in_transaction_session_timeout%3D5s",
 ])
 @pytest.mark.parametrize("consistent_read", [False, True])
 def test_17069_open_record_preserves_operator_idle_tx_timeout(
         monkeypatch, operator_dsn, consistent_read):
     """An operator DSN that names `idle_in_transaction_session_timeout` (any
-    case, query key or libpq `options` assignment) WINS (#17069).
+    case, hyphenated form, bundled switch, query key or libpq `options`
+    assignment) WINS (#17069).
 
-    FALSIFIER: skip `dsn_sets_idle_in_transaction_timeout` or compare case-
-    sensitively and this reds by overwriting the operator's bound.
+    FALSIFIER: skip `dsn_sets_idle_in_transaction_timeout`, compare case-
+    sensitively, omit hyphen normalization, or miss bundled switches and this
+    reds by overwriting the operator's bound.
     """
     from tortoise import record_serve as rs
 
@@ -1392,15 +1399,22 @@ def test_17069_open_record_preserves_operator_idle_tx_timeout(
     "postgresql://svc:idle_in_transaction_session_timeout_pw@127.0.0.1/db",
     "postgresql://record@127.0.0.1/db?options=-c%20application_name%3Didle_in_transaction_session_timeout",
     "postgresql://record@127.0.0.1/db?options=-c%20audit.idle_in_transaction_session_timeout_extra%3D1",
+    "postgresql://record@127.0.0.1/db?options=-c%20idle_in_transaction_session_timeout%3D900000&options=-c%20application_name%3Dabc",
+    "postgresql://record@127.0.0.1/db?options=-c%20idle_in_transaction_session_timeout%3D900000&options=",
+    "postgresql://record@127.0.0.1/db?options=-c%20application_name%3Dfoo+-cidle_in_transaction_session_timeout%3D5s",
+    "postgresql://record@127.0.0.1/db?options=-c%20application_name%3Dabc%C2%A0-cidle_in_transaction_session_timeout%3D2s",
+    "postgresql://record@127.0.0.1/db?options=-c%20application_name%3Dfoo%20--%20-c%20idle_in_transaction_session_timeout%3D5s",
+    "postgresql://record@127.0.0.1/db?options=-d%20-cidle_in_transaction_session_timeout%3D5s",
 ])
 def test_17069_unrelated_dsn_substrings_do_not_disable_idle_tx_guard(
         monkeypatch, non_bounding_dsn):
-    """Credentials, option values, or similarly named custom GUCs must NOT
-    disable either `_default_connect` or `open_record`'s bound (#9558 cycle 5,
-    #17069 review).
+    """Credentials, option values, superseded `options` params, literal `+`,
+    non-ASCII whitespace, or post-`--` tokens must NOT disable either
+    `_default_connect` or `open_record`'s bound (#9558 cycle 5, #17069 review).
 
-    FALSIFIER: match `idle_in_transaction_session_timeout` as a raw substring
-    of `options` and this reds on `application_name=...` and `audit.*_extra`.
+    FALSIFIER: match `idle_in_transaction_session_timeout` as a raw substring,
+    decode with `parse_qs`/`unquote_plus`, split on Unicode whitespace, or
+    inspect superseded `options` occurrences and this reds.
     """
     from tortoise import record_serve as rs
 
@@ -1411,6 +1425,36 @@ def test_17069_unrelated_dsn_substrings_do_not_disable_idle_tx_guard(
     sql, params = conn.executed[0]
     assert "idle_in_transaction_session_timeout" in sql
     assert params[0] == "500"
+
+
+@pytest.mark.parametrize("raw_suffix,expected_tail", [
+    (
+        "?options=-c%20application_name%3Didle_in_transaction_session_timeout%20--",
+        "-c application_name=idle_in_transaction_session_timeout --",
+    ),
+    (
+        "?options=-c%20application_name%3Didle_in_transaction_session_timeout%5C",
+        "-c application_name=idle_in_transaction_session_timeout\\",
+    ),
+    (
+        "?options=-c%20idle_in_transaction_session_timeout%3D900000&options=-c%20application_name%3Dabc",
+        "-c application_name=abc",
+    ),
+])
+def test_17069_default_connect_prepends_bound_before_effective_operator_options(
+        monkeypatch, raw_suffix, expected_tail):
+    """`_default_connect` must PREPEND the default bound before the effective
+    final operator `options` value so trailing `--` or `\\` never corrupt
+    command-line parsing (#17069 review round 2).
+    """
+    made = _fake_driver(monkeypatch)
+    rw._default_connect(f"postgresql://record@127.0.0.1/db{raw_suffix}")
+    opts = made["kwargs"][0]["options"]
+    expected_prefix = (
+        f"-c idle_in_transaction_session_timeout="
+        f"{rw.IDLE_IN_TRANSACTION_TIMEOUT_SECONDS * 1000}"
+    )
+    assert opts == f"{expected_prefix} {expected_tail}"
 
 
 def test_17069_live_pooler_strips_startup_options_bounds_reads_aborted_and_reuse(
@@ -1519,5 +1563,50 @@ def test_17069_live_pooler_strips_startup_options_bounds_reads_aborted_and_reuse
             assert tenant2 == "", f"tenant GUC leaked across pooled borrow: {tenant2!r}"
         finally:
             c2.close()
+    finally:
+        rw._release_pooled_connections()
+
+
+def test_17069_live_startup_options_parity_with_postgres(monkeypatch):
+    """Live PostgreSQL proof (#17069 round 2): `dsn_sets_idle_in_transaction_timeout`,
+    `_default_connect`, and `open_record` agree with real libpq/PostgreSQL on
+    hyphenated names, combined short switches, repeated `options`, literal `+`,
+    non-ASCII whitespace, and trailing `--` / `\\`.
+    """
+    from tortoise import record_serve as rs
+
+    dsn = os.environ.get("TEST_RECORD_DB_URI", "").strip()
+    if not dsn:
+        pytest.skip("TEST_RECORD_DB_URI is unset — armed in test-record-postgres")
+    pytest.importorskip("psycopg2")
+
+    sep = "&" if "?" in dsn else "?"
+    monkeypatch.setattr(rw, "IDLE_IN_TRANSACTION_TIMEOUT_SECONDS", 60)
+
+    cases = [
+        # Operator-specified timeout MUST be preserved (5s).
+        ("options=--idle-in-transaction-session-timeout%3D5s", "5s"),
+        ("options=-ecidle_in_transaction_session_timeout%3D5s", "5s"),
+        # Non-bounding / tricky operator options MUST connect cleanly and get 1min.
+        ("options=-c%20idle_in_transaction_session_timeout%3D900000&options=-c%20application_name%3Dabc", "1min"),
+        ("options=-c%20application_name%3Dfoo+-cidle_in_transaction_session_timeout%3D5s", "1min"),
+        ("options=-c%20application_name%3Dabc%C2%A0-cidle_in_transaction_session_timeout%3D2s", "1min"),
+        ("options=-c%20application_name%3Didle_in_transaction_session_timeout%20--", "1min"),
+        ("options=-c%20application_name%3Didle_in_transaction_session_timeout%5C", "1min"),
+    ]
+    try:
+        for query_part, expected_idle in cases:
+            rw._release_pooled_connections()
+            case_dsn = f"{dsn}{sep}{query_part}"
+            conn = rs.open_record(case_dsn, statement_timeout_ms=5000)
+            try:
+                with conn.cursor() as cur:
+                    cur.execute("SHOW idle_in_transaction_session_timeout")
+                    got = cur.fetchone()[0]
+                assert got == expected_idle, (
+                    f"{query_part!r}: expected idle timeout {expected_idle!r}, got {got!r}"
+                )
+            finally:
+                conn.close()
     finally:
         rw._release_pooled_connections()

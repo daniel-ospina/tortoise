@@ -212,7 +212,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import unquote, urlsplit
 
 from . import derived_embedding as _derived_embedding
 from . import postgres_bytes, record_projection, status_vocabulary
@@ -1161,11 +1161,43 @@ def _refused_tenant_env_note() -> str:
     )
 
 
+_PG_ASCII_WHITESPACE = frozenset(" \t\n\r\v\f")
+
+#: PostgreSQL backend command-line switches from `process_postgres_switches`
+#: (`src/backend/tcop/postgres.c`) used when scanning combined short options
+#: (e.g. `-ecidle_in_transaction_session_timeout=5s`).
+_PG_BACKEND_SWITCHES_NO_ARG = frozenset("bEeFijlnOPs")
+_PG_BACKEND_SWITCHES_WITH_ARG = frozenset("BCDdfhkNpSrTtWAv")
+
+
+def _parse_libpq_uri_query(dsn: str) -> dict[str, str]:
+    """Parse URI query parameters with libpq's exact decoding semantics.
+
+    Matches `conninfo_uri_parse_params` (`src/interfaces/libpq/fe-connect.c`):
+    splits on `&`, percent-decodes via `unquote` (never `unquote_plus`, so
+    literal `+` stays `+`), and applies last-occurrence-wins (including empty
+    values overriding earlier occurrences).
+    """
+    query = urlsplit(dsn).query
+    if not query:
+        return {}
+    params: dict[str, str] = {}
+    for part in query.split("&"):
+        if not part:
+            continue
+        raw_key, sep, raw_val = part.partition("=")
+        if not sep:
+            continue
+        params[unquote(raw_key)] = unquote(raw_val)
+    return params
+
+
 def _split_pg_options(options_text: str) -> list[str]:
     """Tokenise a libpq/PostgreSQL `options` string per `pg_split_opts`.
 
-    PostgreSQL splits `options` on ASCII whitespace with backslash escaping the
-    following character (no shell quote parsing).
+    PostgreSQL splits `options` on ASCII whitespace only (`isspace` in C
+    locale: space, tab, newline, CR, VT, FF — never Unicode whitespace such as
+    U+00A0 NBSP) with backslash escaping the following character.
     """
     tokens: list[str] = []
     buf: list[str] = []
@@ -1176,7 +1208,7 @@ def _split_pg_options(options_text: str) -> list[str]:
             escaped = False
         elif ch == "\\":
             escaped = True
-        elif ch.isspace():
+        elif ch in _PG_ASCII_WHITESPACE:
             if buf:
                 tokens.append("".join(buf))
                 buf.clear()
@@ -1190,10 +1222,13 @@ def _split_pg_options(options_text: str) -> list[str]:
 
 
 def _pg_option_param_names(options_text: str) -> set[str]:
-    """Extract lowercased PostgreSQL parameter names assigned in `options`.
+    """Extract normalized PostgreSQL parameter names assigned in `options`.
 
-    Handles all three PostgreSQL startup option forms: `-c name=val`,
-    `-cname=val`, and `--name=val`. Parameter values (e.g.
+    Mirrors `process_postgres_switches` (`postgres.c`) and `ParseLongOption`
+    (`guc.c`): handles `-c name=val`, `-cname=val`, `--name=val`, combined
+    short switches such as `-ecname=val` or `-e-name=val`, stops switch
+    parsing at bare `--`, and normalizes parameter names case-insensitively
+    with `-` mapped to `_`. Parameter values (e.g.
     `-c application_name=idle_in_transaction_session_timeout`) are never
     mistaken for parameter names (#17069 review).
     """
@@ -1202,22 +1237,46 @@ def _pg_option_param_names(options_text: str) -> set[str]:
     i = 0
     while i < len(tokens):
         tok = tokens[i]
-        assignment: str | None = None
         if tok == "--":
             break
-        if tok == "-c":
-            if i + 1 < len(tokens):
-                assignment = tokens[i + 1]
-                i += 2
-            else:
-                i += 1
-        elif tok.startswith(("-c", "--")) and len(tok) > 2:
-            assignment = tok[2:]
+        if not tok.startswith("-") or tok == "-":
             i += 1
-        else:
+            continue
+        assignment: str | None = None
+        j = 1
+        advanced = False
+        while j < len(tok):
+            ch = tok[j]
+            if ch in ("c", "-"):
+                if j + 1 < len(tok):
+                    assignment = tok[j + 1:]
+                    i += 1
+                elif i + 1 < len(tokens):
+                    assignment = tokens[i + 1]
+                    i += 2
+                else:
+                    i += 1
+                advanced = True
+                break
+            if ch in _PG_BACKEND_SWITCHES_WITH_ARG:
+                if j + 1 < len(tok):
+                    i += 1
+                elif i + 1 < len(tokens):
+                    i += 2
+                else:
+                    i += 1
+                advanced = True
+                break
+            if ch in _PG_BACKEND_SWITCHES_NO_ARG:
+                j += 1
+                continue
+            i += 1
+            advanced = True
+            break
+        if not advanced:
             i += 1
         if assignment and "=" in assignment:
-            name = assignment.split("=", 1)[0].strip().lower()
+            name = assignment.split("=", 1)[0].lower().replace("-", "_")
             if name:
                 names.add(name)
     return names
@@ -1226,22 +1285,21 @@ def _pg_option_param_names(options_text: str) -> set[str]:
 def dsn_sets_idle_in_transaction_timeout(dsn: str) -> bool:
     """Return True when `dsn` explicitly configures `idle_in_transaction_session_timeout`.
 
-    Evaluated strictly against `urlsplit(dsn).query` (case-insensitive query
-    keys and exact parameter names parsed from `options` assignments), never as
-    a substring of the full URI or `options` string, so neither credentials nor
-    unrelated option values/names can disable the safety bound (#9558 cycle 5,
-    #17069).
+    Evaluated strictly against libpq-decoded `urlsplit(dsn).query` (non-empty
+    top-level query key or exact normalized parameter names in the effective
+    final `options` parameter), never as a substring of the full URI or
+    `options` string, so neither credentials nor unrelated option values/names
+    can disable the safety bound (#9558 cycle 5, #17069).
     """
     target = "idle_in_transaction_session_timeout"
-    query = parse_qs(urlsplit(dsn).query)
-    if any(k.lower() == target for k in query):
+    params = _parse_libpq_uri_query(dsn)
+    if any(k.lower() == target and v != "" for k, v in params.items()):
         return True
-    for key, values in query.items():
-        if key.lower() == "options":
-            for raw_opts in values:
-                if target in _pg_option_param_names(raw_opts):
-                    return True
-    return False
+    effective_options = params.get("options", "")
+    return bool(
+        effective_options
+        and target in _pg_option_param_names(effective_options)
+    )
 
 
 def _default_connect(dsn: str, *,
@@ -1300,9 +1358,9 @@ def _default_connect(dsn: str, *,
         # the substring mistake for one cycle, and a password that merely ENDS in
         # `idle_in_transaction_session_timeout` silently removed the bound (#9558
         # review cycle 5).
-        query = parse_qs(urlsplit(dsn).query)
+        params = _parse_libpq_uri_query(dsn)
         connect_kwargs: dict[str, Any] = {}
-        if "connect_timeout" in query:
+        if params.get("connect_timeout"):
             # The operator bounded it already; do not replace their number.
             pass
         else:
@@ -1317,14 +1375,21 @@ def _default_connect(dsn: str, *,
         # the DSN already carries (`extensions.make_dsn` — verified, not assumed), so
         # passing only our `-c` would silently drop the operator's own startup
         # options (`-c statement_timeout=…`, `-c search_path=…`, `application_name`)
-        # on every connect. Theirs is PRESERVED and the bound APPENDED.
-        operator_options = " ".join(query.get("options", []))
+        # on every connect. We PREPEND our default before the operator's effective
+        # final `options` value so (a) trailing `--` or trailing `\` in operator
+        # options cannot break option parsing (#17069 review round 2) and (b) any
+        # operator option parsed afterward naturally takes precedence.
+        operator_options = params.get("options", "")
         already_bounded = dsn_sets_idle_in_transaction_timeout(dsn)
         if not already_bounded:
-            connect_kwargs["options"] = (
-                f"{operator_options} -c idle_in_transaction_session_timeout="
+            default_opt = (
+                f"-c idle_in_transaction_session_timeout="
                 f"{IDLE_IN_TRANSACTION_TIMEOUT_SECONDS * 1000}"
-            ).strip()
+            )
+            connect_kwargs["options"] = (
+                f"{default_opt} {operator_options}"
+                if operator_options else default_opt
+            )
         raw = psycopg2.connect(dsn, **connect_kwargs)
         return _pooled_connection(raw, dsn, holds_slot=True)
     except BaseException:
