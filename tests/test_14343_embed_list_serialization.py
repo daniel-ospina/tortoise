@@ -16,8 +16,9 @@ taken from, and it pins the two things a *future* lever (keys-declared-once, see
    580 items). They are pinned as constants, **not re-derived**, because
    `tiktoken.get_encoding("cl100k_base")` downloads ~1.6 MB of BPE ranks from
    `openaipublic.blob.core.windows.net` on a cold cache — real egress from a
-   deterministic test, which `tests/conftest.py`'s egress guard cannot even see
-   (it goes over `requests`/`urllib`, not `httpx`). The same reason, and the same
+   deterministic test, which `tests/conftest.py`'s egress guard now blocks (the
+   vendored blob is seeded into the session cache only where a live tokenizer
+   is genuinely needed). The same reason, and the same
    pattern, as `tests/test_s2_decision_record_5087.py`'s `_S7_TOKEN_CELLS`. What
    reds if a receipt changes is the **character** count, which needs no tokenizer.
 

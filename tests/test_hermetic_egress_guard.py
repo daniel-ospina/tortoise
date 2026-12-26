@@ -272,6 +272,10 @@ def test_guard_install_is_reference_counted_across_nested_sessions(
         "_hermetic_handle_request")
     assert httpx.AsyncHTTPTransport.handle_async_request.__qualname__ == (
         "_hermetic_handle_async_request")
+    assert requests.adapters.HTTPAdapter.send.__qualname__ == (
+        "_hermetic_requests_send")
+    assert urllib.request.OpenerDirector.open.__qualname__ == (
+        "_hermetic_opener_open")
 
 
 def test_requests_non_loopback_is_blocked_and_recorded(hermetic_egress):
@@ -429,3 +433,12 @@ def test_production_e2e_suites_are_marked_live_by_design():
             assert "test_testclient_transport_is_not_blocked" not in out.stdout, (
                 "the hosted remote-mode hook marked a non-hosted test: "
                 + out.stdout)
+    # Local mode leaves hosted items UNMARKED (they run hermetic).
+    local_env = {k: v for k, v in base.items() if k != "E2E_BASE_URL"}
+    local_env.update({"RUN_HOSTED_E2E": "1", "TORTOISE_TEST_CARVE_OUT": "1"})
+    out = subprocess.run(
+        [sys.executable, "-m", "pytest", "tests/e2e/hosted", "--collect-only",
+         "-q", "-m", "integration", "-p", "no:cacheprovider"],
+        cwd=root, env=local_env, capture_output=True, text=True)
+    assert "no tests collected" in out.stdout.lower(), (
+        "local-mode hosted items must stay unmarked integration: " + out.stdout)

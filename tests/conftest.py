@@ -176,6 +176,21 @@ from tests._tmpdir_hygiene import (  # noqa: E402
 )
 
 install_session_tmpdir()
+# #4387: tiktoken caches its BPE ranks under tempfile.gettempdir()/data-gym-cache,
+# which the redirect above just moved to a fresh session root — so even a warm
+# host cache is cold inside the suite and tiktoken would fetch cl100k_base over
+# `requests`, which the egress guard blocks. Seed the vendored blob so the
+# deterministic cost-measurement tests stay offline.
+_TIKTOKEN_SEED_DIR = Path(__file__).resolve().parent / "fixtures" / "tiktoken"
+try:
+    _TIKTOKEN_SESSION_CACHE = Path(tempfile.gettempdir()) / "data-gym-cache"
+    _TIKTOKEN_SESSION_CACHE.mkdir(parents=True, exist_ok=True)
+    for _seed in _TIKTOKEN_SEED_DIR.iterdir():
+        _dst = _TIKTOKEN_SESSION_CACHE / _seed.name
+        if _seed.is_file() and not _dst.exists():
+            shutil.copyfile(_seed, _dst)
+except OSError:
+    pass
 # AFTER the redirect, deliberately: this scans HOST_TMPDIR (the module constant,
 # captured before the redirect) and its pid+start probe lazily imports
 # tortoise.embedded_reaper — which must happen only once the private root is
@@ -2835,7 +2850,8 @@ def _isolated_audit_fallback_dir(monkeypatch, tmp_path):
 #      `session_auth._jwks` cache from cold to warm and change every
 #      fail-closed session-auth surface in the suite, and a canned EMPTY 200
 #      would be the exact #2922 misreport ("0 usable keys" during a transport
-#      outage). The stub is deterministic, not a fabricated upstream.
+#      outage). The stub is deterministic, not a fabricated upstream. (This wire
+#      stub is on the httpx seams only; `requests`/`urllib` implement 1/2/4.)
 #   4. anything else raises the stack's own connection error (httpx.ConnectError,
 #      requests.exceptions.ConnectionError, urllib.error.URLError) — the same
 #      class blocked egress produces — and is recorded. It is raised, not
@@ -3044,9 +3060,9 @@ def _hermetic_blocked_message(method, url, transport):
     return (
         "hermetic egress guard (#4387): blocked a real network request to "
         f"{method} {url} from {transport} — the test suite allows only "
-        "loopback and the stubbed analytics/JWKS endpoints. Mark the test "
-        "@pytest.mark.live (or @pytest.mark.integration) if it genuinely "
-        "needs the network."
+        "loopback (the httpx seams also stub the analytics/JWKS endpoints). "
+        "Mark the test @pytest.mark.live (or @pytest.mark.integration) if it "
+        "genuinely needs the network."
     )
 
 
