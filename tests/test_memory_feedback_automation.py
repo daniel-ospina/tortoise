@@ -110,25 +110,43 @@ def test_correlate_session_marks_no_signal_events_skipped_clear(monkeypatch):
 
 
 def test_run_tier2_judge_skip_existing_tier2_avoids_rejudging_and_respects_budget(monkeypatch):
-    """Scheduled sweeps (`skip_existing_tier2=True`) must skip events that already
-    have a `tier2_judge` row before calling the LLM, while honoring `max_judge_calls`.
+    """Scheduled sweeps (`skip_existing_tier2=True`) must:
+    - select sessions via `_pending_tier2_session_ids` (ignoring already-judged `sess_done`),
+    - skip uncaptured sessions (`sess_uncaptured` with no turn_texts) without writing rows,
+    - skip events that already have a `tier2_judge` row before calling the LLM,
+    - leave visibility-suppressed events pending (incrementing `visibility_suppressed`,
+      writing no `skipped_clear` row),
+    - honor `max_judge_calls`.
     """
     cur = _FakeFeedbackCursor(
         events_by_sid={
+            "sess_done": [
+                _sample_event_row(100, "sess_done", ["point/pt_done"]),
+            ],
+            "sess_uncaptured": [
+                _sample_event_row(104, "sess_uncaptured", ["point/pt_uncap"]),
+            ],
             "sess_1": [
                 _sample_event_row(101, "sess_1", ["point/pt_a"]),
                 _sample_event_row(102, "sess_1", ["point/pt_b"]),
                 _sample_event_row(103, "sess_1", ["point/pt_c"]),
-            ]
+            ],
         },
-        pending_sids=["sess_1"],
+        pending_sids=["sess_uncaptured", "sess_1"],
         existing_tier2={101},
     )
     conn = _FakeConn(cur)
     monkeypatch.setattr("tortoise.record_projection.scope_connection", lambda c, org: cur)
     monkeypatch.setattr(mf, "tier2_opt_in_allowed", lambda *a, **kw: True)
-    monkeypatch.setattr(
-        mf, "_session_turn_texts", lambda *a, **kw: [(1, "[assistant] hello", None)])
+    visited_sids: list[str] = []
+
+    def _turn_texts(_conn, *, session_id: str, **kw):
+        visited_sids.append(session_id)
+        if session_id == "sess_uncaptured":
+            return []
+        return [(1, "[assistant] hello", None)]
+
+    monkeypatch.setattr(mf, "_session_turn_texts", _turn_texts)
     monkeypatch.setattr(mf, "_fetch_entity_labels", lambda *a, **kw: {"point/pt_a": ["A"], "point/pt_b": ["B"], "point/pt_c": ["C"]})
 
     written: list[dict] = []
@@ -155,6 +173,10 @@ def test_run_tier2_judge_skip_existing_tier2_avoids_rejudging_and_respects_budge
         ep_visibility.set_ep_visibility_resolver(prev_resolver)
 
     assert report["gated"] is False
+    # `sess_done` was excluded by `_pending_tier2_session_ids`; `sess_uncaptured`
+    # had no turn evidence and was skipped without sealing any row.
+    assert "sess_done" not in visited_sids
+    assert not any(w["event_id"] == 104 for w in written)
     # Event 101 skipped before LLM; event 102 judged; event 103 stopped by max_judge_calls=1
     assert report["skipped_existing"] == 1
     assert report["judged"] == 1
@@ -163,6 +185,33 @@ def test_run_tier2_judge_skip_existing_tier2_avoids_rejudging_and_respects_budge
     assert len(calls) == 1
     assert any(w["event_id"] == 102 and w["tier"] == "tier2_judge" for w in written)
     assert not any(w["event_id"] == 101 for w in written)
+
+    # Visibility-suppressed events must increment `visibility_suppressed` and stay
+    # pending (NEVER sealed with a `skipped_clear` row).
+    vis_cur = _FakeFeedbackCursor(
+        events_by_sid={"sess_vis": [_sample_event_row(201, "sess_vis", ["point/pt_hidden"])]},
+        pending_sids=["sess_vis"],
+    )
+    vis_conn = _FakeConn(vis_cur)
+    monkeypatch.setattr("tortoise.record_projection.scope_connection", lambda c, org: vis_cur)
+    vis_written: list[dict] = []
+    monkeypatch.setattr(mf, "write_judgement", lambda *a, **kw: (vis_written.append(kw) or 1))
+    prev_resolver = ep_visibility.get_ep_visibility_resolver()
+    ep_visibility.set_ep_visibility_resolver(lambda ctx: frozenset())
+    try:
+        vis_report = mf.run_tier2_judge(
+            vis_conn,
+            org_id="org_test_1234",
+            graph_id="g_test_1234",
+            judge_callable=lambda **kw: (_ for _ in ()).throw(AssertionError("must not call LLM")),
+            skip_existing_tier2=True,
+        )
+    finally:
+        ep_visibility.set_ep_visibility_resolver(prev_resolver)
+    assert vis_report["visibility_suppressed"] == 1
+    assert vis_report["judged"] == 0
+    assert vis_report["skipped_clear"] == 0
+    assert vis_written == []
 
 
 def test_correlate_pending_sessions_runs_only_unjudged_sessions(monkeypatch):
@@ -267,7 +316,8 @@ def test_hosted_fleet_feedback_sweep_tracks_budget_and_isolates_graph_failures(m
                 "tier1": {"sessions_scanned": 2, "written": 3},
                 "tier2": {
                     "gated": False, "judged": 2, "skipped_clear": 1,
-                    "skipped_existing": 4, "failed": 0, "judge_calls": 2,
+                    "skipped_existing": 4, "visibility_suppressed": 2,
+                    "failed": 0, "judge_calls": 2,
                     "budget_exhausted": False,
                     "verdict_counts": {"silently_useful": 2},
                 },
@@ -292,6 +342,7 @@ def test_hosted_fleet_feedback_sweep_tracks_budget_and_isolates_graph_failures(m
     assert summary["tier1_signals_written"] == 4
     assert summary["tier2_judged"] == 2
     assert summary["tier2_skipped_existing"] == 4
+    assert summary["tier2_visibility_suppressed"] == 2
     assert summary["verdict_counts"] == {"silently_useful": 2}
     assert len(summary["failed"]) == 1
     assert summary["budget_exhausted"] is True
@@ -378,14 +429,24 @@ async def test_internal_memory_feedback_endpoints_enforce_auth_and_single_flight
     assert not hosted_api._FEEDBACK_SWEEP_INFLIGHT.locked()
     assert hosted_api._FEEDBACK_SWEEP_STARTED_AT is None
 
-    # 4. Happy-path 200 sweep runs via to_thread, returns summary, and releases lock
-    monkeypatch.setattr(
-        hosted_api,
-        "_run_fleet_memory_feedback_sweep",
-        lambda **kw: {"graphs_scanned": 1, "failed": []},
+    # 4. Happy-path 200 sweep forwards cursor/visibility flags via to_thread and releases lock
+    forwarded: dict = {}
+
+    def _capture_sweep(**kw):
+        forwarded.update(kw)
+        return {"graphs_scanned": 1, "failed": []}
+
+    monkeypatch.setattr(hosted_api, "_run_fleet_memory_feedback_sweep", _capture_sweep)
+    ok_resp = await hosted_api.internal_memory_feedback_sweep(
+        _req(),
+        since_days=3,
+        after_graph_id="g_prev",
+        allow_unfiltered_visibility=True,
     )
-    ok_resp = await hosted_api.internal_memory_feedback_sweep(_req(), since_days=3)
     assert ok_resp == {"graphs_scanned": 1, "failed": []}
+    assert forwarded["since_days"] == 3
+    assert forwarded["after_graph_id"] == "g_prev"
+    assert forwarded["allow_unfiltered_visibility"] is True
     assert not hosted_api._FEEDBACK_SWEEP_INFLIGHT.locked()
     assert hosted_api._FEEDBACK_SWEEP_STARTED_AT is None
 

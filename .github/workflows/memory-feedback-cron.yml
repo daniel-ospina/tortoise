@@ -127,7 +127,8 @@ jobs:
                   sys.exit(1)
               if status != 200:
                   print(f"::error::memory-feedback sweep returned HTTP {status}")
-                  print("    " + redact(body)[:2000])
+                  for ln in redact(body)[:2000].splitlines():
+                      print("    " + ln)
                   sys.exit(1)
               data = json.loads(body)
               missing = sorted(required - set(data))
