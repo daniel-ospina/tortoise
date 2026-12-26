@@ -465,6 +465,48 @@ def test_unreadable_health_capacity_fails_loud():
     assert exc.value.reason == "HEALTH_CAPACITY_UNREADABLE"
 
 
+def test_http_transport_failure_exits_named_error(monkeypatch, capsys):
+    import urllib.error
+
+    real_collect_health = cw.collect_health
+    real_collect_census = cw.collect_census
+
+    def _dead(_url):
+        raise urllib.error.URLError("connection refused")
+
+    def _dead_post(*_a, **_k):
+        raise urllib.error.URLError("dns")
+
+    # The HTTP boundary itself maps transport errors to a named reason.
+    with pytest.raises(cw.CapacityWatchError) as exc:
+        real_collect_health(http_get=_dead)
+    assert exc.value.reason == "HEALTH_UNAVAILABLE"
+    with pytest.raises(cw.CapacityWatchError) as exc:
+        real_collect_census(http_post=_dead_post, token="tok", project_ref="r")
+    assert exc.value.reason == "CENSUS_QUERY_FAILED"
+
+    monkeypatch.setattr(cw, "collect_census", lambda **_k: _baseline()[0])
+    monkeypatch.setattr(cw, "collect_health", _dead)
+    monkeypatch.setattr(cw, "collect_falkordb", lambda: _falkordb())
+    assert cw.main(["run", "--dry-run"]) == 2
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert out["status"] == "error"
+
+
+def test_malformed_capacity_subbocks_fail_loud():
+    census, health, falkordb = _baseline()
+    bad_throttle = json.loads(json.dumps(health))
+    bad_throttle["capacity"]["throttle"] = "nope"
+    with pytest.raises(cw.CapacityWatchError) as exc:
+        cw.evaluate(census, bad_throttle, falkordb)
+    assert exc.value.reason == "HEALTH_CAPACITY_UNREADABLE"
+    bad_share = json.loads(json.dumps(health))
+    bad_share["capacity"]["throttle"]["window_share"] = "nan"
+    with pytest.raises(cw.CapacityWatchError) as exc:
+        cw.evaluate(census, bad_share, falkordb)
+    assert exc.value.reason == "HEALTH_CAPACITY_UNREADABLE"
+
+
 def test_malformed_census_inputs_raise_named_errors_not_tracebacks():
     _, health, falkordb = _baseline()
     for bad in ({"active_orgs_7d": "x", "orgs": []},

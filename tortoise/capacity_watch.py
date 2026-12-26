@@ -34,7 +34,7 @@ THRESHOLDS
 ----------
 * YELLOW: active_orgs_7d >= 7 OR deu_total >= 6.0 OR resource_pct > 60
 * RED:    active_orgs_7d >= 8 OR deu_total >= 8.0 OR resource_pct > 70
-          OR falkordb_rss > 750 MiB
+          OR falkordb_rss > 750 MB
 * GREEN:  baseline 1 heavy org (~1.1 DEU, 590 MB FalkorDB RSS) — zero alerts
 
 `resource_pct` is the highest known resource utilisation: Fly CPU load per
@@ -212,22 +212,39 @@ def evaluate(census: dict, health: dict, falkordb: dict) -> dict:
         raise CapacityWatchError(
             "HEALTH_CAPACITY_UNREADABLE",
             f"capacity block is degraded: {capacity.get('error')}")
-    load = capacity.get("load")
-    throttle = capacity.get("throttle")
-    pressure = capacity.get("pressure")
-    load = load if isinstance(load, dict) else {}
-    throttle = throttle if isinstance(throttle, dict) else {}
-    pressure = pressure if isinstance(pressure, dict) else {}
+    def _block(key: str) -> dict:
+        value = capacity.get(key)
+        if value is None:
+            return {}
+        if not isinstance(value, dict):
+            raise CapacityWatchError(
+                "HEALTH_CAPACITY_UNREADABLE",
+                f"capacity.{key} is not an object")
+        return value
+
+    load = _block("load")
+    throttle = _block("throttle")
+    pressure = _block("pressure")
 
     per_cpu = _num(load.get("per_cpu"))
     if per_cpu is None:
         raise CapacityWatchError(
             "HEALTH_CAPACITY_UNREADABLE",
             "capacity.load.per_cpu is unreadable — refusing a silent GREEN")
-    fly_cpu_load_pct = round(per_cpu * 100.0, 3) if per_cpu is not None else None
-    share = _num(throttle.get("window_share"))
+    fly_cpu_load_pct = round(per_cpu * 100.0, 3)
+    share_raw = throttle.get("window_share")
+    share = _num(share_raw)
+    if share_raw is not None and share is None:
+        raise CapacityWatchError(
+            "HEALTH_CAPACITY_UNREADABLE",
+            "capacity.throttle.window_share is unreadable")
     fly_cpu_throttle_pct = round(share * 100.0, 3) if share is not None else None
-    psi_some = _num(pressure.get("cpu_some_avg10"))
+    psi_raw = pressure.get("cpu_some_avg10")
+    psi_some = _num(psi_raw)
+    if psi_raw is not None and psi_some is None:
+        raise CapacityWatchError(
+            "HEALTH_CAPACITY_UNREADABLE",
+            "capacity.pressure.cpu_some_avg10 is unreadable")
 
     used = _num(falkordb.get("used_memory_bytes"))
     rss = _num(falkordb.get("used_memory_rss_bytes"))
@@ -456,7 +473,14 @@ def collect_census(*, http_post: Callable | None = None,
                "Content-Type": "application/json"}
 
     def _query(sql: str, label: str) -> list:
-        status, payload = post(url, headers, {"query": sql})
+        try:
+            status, payload = post(url, headers, {"query": sql})
+        except CapacityWatchError:
+            raise
+        except Exception as exc:
+            raise CapacityWatchError(
+                "CENSUS_QUERY_FAILED",
+                f"{label} transport error: {type(exc).__name__}") from exc
         if status not in (200, 201):
             detail = payload if isinstance(payload, str) else json.dumps(payload)[:300]
             low = detail.lower()
@@ -493,7 +517,14 @@ def collect_health(*, http_get: Callable | None = None,
     """Fetch the hosted `/health` payload (reads the cached `capacity` block)."""
     url = url or (os.environ.get(HEALTH_URL_ENV) or "").strip() or DEFAULT_HEALTH_URL
     get = http_get or _http_get
-    status, payload = get(url)
+    try:
+        status, payload = get(url)
+    except CapacityWatchError:
+        raise
+    except Exception as exc:
+        raise CapacityWatchError(
+            "HEALTH_UNAVAILABLE",
+            f"GET {url} transport error: {type(exc).__name__}") from exc
     if status != 200 or not isinstance(payload, dict):
         raise CapacityWatchError(
             "HEALTH_UNAVAILABLE", f"GET {url} returned HTTP {status}")
@@ -666,6 +697,10 @@ def run(args: argparse.Namespace) -> int:
     except CapacityWatchError as exc:
         print(json.dumps({"status": "error", "reason": exc.reason,
                           "detail": exc.detail}, sort_keys=True))
+        return 2
+    except OSError as exc:
+        print(json.dumps({"status": "error", "reason": "NETWORK_ERROR",
+                          "detail": type(exc).__name__}, sort_keys=True))
         return 2
     except (AttributeError, KeyError, TypeError, ValueError, OverflowError) as exc:
         print(json.dumps({"status": "error", "reason": "EVALUATE_INPUT_INVALID",
