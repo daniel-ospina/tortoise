@@ -22968,13 +22968,14 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                        piece_tokens: int | None = None,
                        source_url: str | None = None) -> dict:
     """The v2 production entry: conversation → S1 (chunked+compiled) → S2 →
-    S3 (real-backend search) → S4 (gap review) → S5 (embed execution).
+    S3 (real-backend search) → S5 (embed execution).  (S4 removed under #11002;
+    its gap review is S2.2b-ADD, BEFORE S3.)
 
     ``extract_mode`` (#14936) selects which FRONT the pipeline uses, and nothing
     else:
 
     * ``"session"`` (the default, and every existing caller) — S1 narrates the
-      turns, S2 maps the narrative, S4 gap-reviews it against that narrative.
+      turns, S2 maps the narrative, and S2.2b-ADD reviews the gaps against it.
     * ``"document"`` — a prose document is CUT at structural boundaries into
       token-budgeted pieces (``piece_tokens``, or the fail-loud config
       default; legacy ``piece_chars`` still accepted, floor 500), each piece is mapped
@@ -23037,7 +23038,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     / ``classify_later``) are always present — only ``classify_later`` is
     an empty block when the flag is off.
     When set (or the env toggle is on), the stage order becomes
-    S1 → S2 → classify(S2) → S3 → S4 → E4+re-stamp → classify(union,
+    S1 → S2 → classify(S2) → S3 → (S4 removed, #11002) → E4+re-stamp → classify(union,
     kind-missing only) → slot re-key → resolve_entities → post-resolution
     re-key → chain_enforcer → execute_embed, with core-only S2/S4 renders
     (pack vocabulary + chains out of the prompt).
@@ -25365,6 +25366,9 @@ _DEADLINE_ABORTS_LOCK = threading.Lock()
 # The E2E token-ratio threshold lives with the gate script; the two share the
 # numeric value by design and diverge in meaning (a compliant high-gap
 # session can trip the token ratio but never the item-ratio flag).
+# ⛔ #11002: S4 left the pipeline; this threshold is read by the historical
+# measurement instrument (`tools/s4_reeemit_tax.py`), which is why it stays.
+_S4_REEMIT_SUSPECT_RATIO = 0.5
 
 
 _S1_MAX_TOKENS = 1500
@@ -28021,7 +28025,7 @@ def _renarrate_pick(first: dict, second: dict) -> dict:
     docstring is invisible to the reader holding the spec.
 
     **The narrative: §4.4's tie-break, verbatim.** There is exactly ONE narrative
-    in a run (`story`/`story_arc` reach S4's prompt and `execute_embed`), so
+    in a run (`story`/`story_arc` reach the gap-review prompt and `execute_embed`), so
     "which narrative" is what the tie-break decides, and the metric is fixed
     before the retry fires: *keep the FIRST unless the second is STRICTLY better*
     on the keep-rate. A tie keeps the first — a rule that kept the second on a
