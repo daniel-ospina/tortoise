@@ -317,6 +317,49 @@ def test_collect_falkordb_requires_uri_and_reads_info_memory(monkeypatch):
     assert out["used_memory_rss_bytes"] == 590 * MIB
 
 
+class _IncompleteMemoryClient:
+    def info(self, _section):
+        return {"used_memory": 275 * MIB}  # no used_memory_rss
+
+
+def test_unreadable_falkordb_memory_fails_loud_instead_of_green(monkeypatch):
+    monkeypatch.setenv("FALKORDB_CLOUD_URI", "rediss://user:pass@example:6379")
+    with pytest.raises(cw.CapacityWatchError) as exc:
+        cw.collect_falkordb(client_factory=lambda _uri: _IncompleteMemoryClient())
+    assert exc.value.reason == "FALKORDB_MEMORY_UNREADABLE"
+    census, health, _ = _baseline()
+    with pytest.raises(cw.CapacityWatchError):
+        cw.evaluate(census, health, {"used_memory_bytes": 1.0})
+
+
+def test_alert_delivery_failure_is_a_nonzero_run(monkeypatch, tmp_path):
+    """A YELLOW page that did not deliver must not end as a green run."""
+    census = _census([_org(1) for _ in range(7)])
+    health, falkordb = _health(), _falkordb()
+    monkeypatch.setattr(cw, "collect_census", lambda: census)
+    monkeypatch.setattr(cw, "collect_health", lambda: health)
+    monkeypatch.setattr(cw, "collect_falkordb", lambda: falkordb)
+
+    def _fail_telegram(_text):
+        raise cw.CapacityWatchError("TELEGRAM_CHANNELS_UNSET", "missing")
+
+    class _P:
+        returncode = 0
+
+    monkeypatch.setattr(cw, "_send_telegram_live", _fail_telegram)
+    monkeypatch.setattr(cw, "_run_issue_substrate", lambda *a, **k: _P())
+    rc = cw.main(["run", "--dispatch", "--out-dir", str(tmp_path)])
+    assert rc == 2
+
+    # A failed issue-file call also reds the run.
+    class _FailP:
+        returncode = 1
+
+    monkeypatch.setattr(cw, "_send_telegram_live", lambda _text: None)
+    monkeypatch.setattr(cw, "_run_issue_substrate", lambda *a, **k: _FailP())
+    assert cw.main(["run", "--dispatch", "--out-dir", str(tmp_path)]) == 2
+
+
 def test_run_cli_evaluate_fixture_and_error_exit_codes(tmp_path):
     census, health, falkordb = _baseline()
     reading = tmp_path / "reading.json"

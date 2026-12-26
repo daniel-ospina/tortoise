@@ -169,6 +169,11 @@ def evaluate(census: dict, health: dict, falkordb: dict) -> dict:
     org identifiers (the public issue/telegram payload must not publish tenant
     ids), and the verdict is deterministic from the readings.
     """
+    if _num(falkordb.get("used_memory_bytes")) is None or _num(
+            falkordb.get("used_memory_rss_bytes")) is None:
+        raise CapacityWatchError(
+            "FALKORDB_MEMORY_UNREADABLE",
+            "used_memory and used_memory_rss are required for the RSS tripwire")
     orgs = _per_org(census)
     active_orgs = int(_num(census.get("active_orgs_7d"))
                       if census.get("active_orgs_7d") is not None
@@ -482,9 +487,15 @@ def collect_falkordb(*, client_factory: Callable[[str], Any] | None = None) -> d
     if not isinstance(info, dict):
         raise CapacityWatchError("FALKORDB_INFO_MALFORMED",
                                  "INFO memory returned a non-dict payload")
+    used = _num(info.get("used_memory"))
+    rss = _num(info.get("used_memory_rss"))
+    if used is None or rss is None:
+        raise CapacityWatchError(
+            "FALKORDB_MEMORY_UNREADABLE",
+            "INFO memory did not carry used_memory and used_memory_rss")
     return {
-        "used_memory_bytes": _num(info.get("used_memory")),
-        "used_memory_rss_bytes": _num(info.get("used_memory_rss")),
+        "used_memory_bytes": used,
+        "used_memory_rss_bytes": rss,
         "maxmemory_bytes": _num(info.get("maxmemory")),
         "mem_fragmentation_ratio": _num(info.get("mem_fragmentation_ratio")),
     }
@@ -578,6 +589,19 @@ def dispatch_alerts(
     return result
 
 
+def _dispatch_failures(result: dict) -> list[str]:
+    """Names of alert channels that did NOT deliver (empty = all good)."""
+    failures: list[str] = []
+    telegram = str(result.get("telegram") or "")
+    if telegram.startswith("failed"):
+        failures.append(f"telegram:{telegram}")
+    issue = str(result.get("issue") or "")
+    if issue.endswith("_failed") or issue.startswith("file_error:") \
+            or issue.startswith("resolve_error:"):
+        failures.append(f"issue:{issue}")
+    return failures
+
+
 # ── CLI ─────────────────────────────────────────────────────────────────────
 
 def run(args: argparse.Namespace) -> int:
@@ -595,12 +619,19 @@ def run(args: argparse.Namespace) -> int:
         return 2
     verdict = evaluate(census, health, falkordb)
     print(public_summary(verdict))
+    dispatch_failed = False
     if args.dispatch:
         result = dispatch_alerts(verdict, out_dir=out_dir, dry_run=dry_run)
         (out_dir / "verdict.json").write_text(
             json.dumps(verdict, sort_keys=True), encoding="utf-8")
-        print(json.dumps({"status": "dispatched", "level": verdict["level"],
-                          "dry_run": dry_run, "alerts": result}, sort_keys=True))
+        dispatch_failed = bool(_dispatch_failures(result))
+        print(json.dumps({"status": "dispatch_failed" if dispatch_failed
+                          else "dispatched",
+                          "level": verdict["level"],
+                          "dry_run": dry_run, "alerts": result,
+                          "failures": _dispatch_failures(result)}, sort_keys=True))
+    if dispatch_failed:
+        return 2
     return 1 if verdict["level"] == "RED" else 0
 
 
