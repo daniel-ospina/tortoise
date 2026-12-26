@@ -16765,9 +16765,9 @@ async def _apply_project_narrowing_to_org(org: dict, request: Request) -> dict:
     rows = None
     if _mcp_auth.project_narrowing_needs_graph_rows(request.headers):
         try:
-            rows = await _graph_offload(
-                lambda: _registry_graph_list(org_id),
-                op="project_narrowing.graphs")
+            rows = await _offload_graph_metadata(org_id, op="project_narrowing.graphs")
+        except HTTPException:
+            raise
         except Exception:
             rows = None
     try:
@@ -19305,7 +19305,7 @@ async def _check_register_rate_limit(request: Request) -> None:
         retry_after_s=3600)
 
 
-def _control_plane_unavailable() -> HTTPException:
+def _control_plane_unavailable(*, retry_after: bool = False) -> HTTPException:
     """#1719: honest 503 for a mint/claim-path control-plane failure.
 
     The mint-path and claim-funnel ``org_memberships`` reads were unwrapped
@@ -19318,6 +19318,8 @@ def _control_plane_unavailable() -> HTTPException:
     """
     return HTTPException(
         status_code=503,
+        headers=({"Retry-After": str(_mcp_auth._TRANSPORT_WAIT_RETRY_AFTER_S)}
+                 if retry_after else None),
         detail={
             "error_code": "control_plane_unavailable",
             "message": "Sign-in is temporarily unavailable — try again in a moment.",
@@ -40143,6 +40145,20 @@ def _graph_list_for(org_id: str) -> list[dict]:
     return _registry_anchor().list_memory_graphs(org_id)
 
 
+async def _offload_graph_metadata(org_id: str, *, op: str) -> list[dict]:
+    """Resolve graph references on the metadata store's bounded worker pool."""
+    from tortoise.supabase_control import is_supabase_enabled
+
+    if is_supabase_enabled():
+        return await _cp_offload(
+            functools.partial(_graph_list_for, org_id), op=op,
+            queue_timeout=_REST_READ_QUEUE_TIMEOUT_S,
+            unavailable=lambda: _control_plane_unavailable(retry_after=True))
+    return await _graph_offload(
+        functools.partial(_registry_graph_list, org_id), op=op,
+        queue_timeout=_REST_READ_QUEUE_TIMEOUT_S)
+
+
 #: Orgs per off-loop submission when the switcher lists graphs, PER LANE
 #: (#3718). Each submission gets ONE wait bound and the two lanes do not do
 #: equal work per org: the registry read is one query under the graph lane's
@@ -44107,7 +44123,7 @@ async def _ingest_target_row(org_id: str, graph_ref: str) -> dict | None:
     if not wanted:
         return None
     try:
-        rows = await asyncio.to_thread(_registry_graph_list, org_id)
+        rows = await _offload_graph_metadata(org_id, op="ingest_target.graphs")
     except Exception as _exc:
         _raise_503_if_cp_outage(_exc)
         raise

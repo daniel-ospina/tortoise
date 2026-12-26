@@ -125,6 +125,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -2790,8 +2791,17 @@ READ_ANSWER_BOUND_S = 3.0
 DEFAULT_EXECUTOR_STALL_S = 30.0
 
 # The additional requests only need the shared-executor occupancy driver.
+_PROJECT_GRAPH = "g_one"
+_PROJECT_SESSION = "read-loop-project-session"
+
 _BOUNDED_READ_CASES = [
     *_READ_CASES,
+    ("project-sessions-list", "list_sessions",
+     lambda: {"method": "GET", "url": "/v1/sessions",
+              "headers": {"X-Tortoise-Write-Graph": _PROJECT_GRAPH}}),
+    ("project-session-get", "get_session_detail",
+     lambda: {"method": "GET", "url": f"/v1/sessions/{_PROJECT_SESSION}",
+              "headers": {"X-Tortoise-Write-Graph": _PROJECT_GRAPH}}),
     ("events", "events_poll", lambda: {"method": "GET", "url": "/v1/events"}),
     ("subscriptions", "list_context_subscriptions",
      lambda: {"method": "GET", "url": "/v1/context/subscriptions"}),
@@ -2813,7 +2823,7 @@ _READ_LANE_CASES = frozenset({
     "points-list", "point-get", "search", "topic-summary", "team",
     "sessions-list", "session-get", "session-context", "issue-insight",
     "events", "subscriptions", "deliveries", "trash", "trash-points",
-    "export-org", "export-org-portable",
+    "export-org", "export-org-portable", "project-sessions-list", "project-session-get",
 })
 
 
@@ -2835,6 +2845,24 @@ def bounded_read_surface(client, monkeypatch, force_sparse_tfidf):
         )
     finally:
         sdk.close()
+
+    project_namespace = f"org_{TEST_ORG_ID}_{_PROJECT_GRAPH}"
+    registry = ha._make_sdk(namespace="registry")
+    project = ha._make_sdk(graph_name=project_namespace)
+    try:
+        registry._get_registry().query(
+            "CREATE (:Graph {id:$id, org_id:$org, namespace:$namespace, "
+            "name:'Read test project', kind:'custom', status:'active'})",
+            params={"id": _PROJECT_GRAPH, "org": TEST_ORG_ID,
+                    "namespace": project_namespace},
+        )
+        project._get_proj().g.query(
+            "CREATE (:Session {id:$id, created_at:'2026-01-01T00:00:00Z', turn_count:0})",
+            params={"id": _PROJECT_SESSION},
+        )
+    finally:
+        project.close()
+        registry.close()
 
     async def owner():
         return {"user_id": "read-loop-owner"}
@@ -3010,15 +3038,19 @@ def test_events_refuses_a_queued_read_before_the_transport_deadline(
 
 
 @pytest.mark.parametrize("supabase", [True, False], ids=["supabase", "registry"])
+@pytest.mark.parametrize("narrowed", [True, False], ids=["narrowed", "plain"])
 def test_trash_listing_with_all_graph_workers_occupied(
-    bounded_read_surface, monkeypatch, supabase,
+    bounded_read_surface, monkeypatch, supabase, narrowed,
 ):
     import tortoise.hosted_api as ha
     from tortoise import monitoring
     from tortoise import supabase_control as sb
 
     constructed = threading.Event()
-    rows = [{"graph_id": _READ_LANE_TRASH_GRAPH, "name": "Trashed graph"}]
+    allowed = {"graph_id": "g_trash_allowed", "name": "Allowed trashed graph"}
+    excluded = {"graph_id": "g_trash_excluded", "name": "Excluded trashed graph"}
+    rows = [allowed, excluded]
+    metadata = [{**row, "org_id": TEST_ORG_ID, "status": "deleted"} for row in rows]
 
     def construct_registry(*args, **kwargs):
         constructed.set()
@@ -3032,23 +3064,45 @@ def test_trash_listing_with_all_graph_workers_occupied(
     monkeypatch.setattr(sb, "is_supabase_enabled", lambda: supabase)
     monkeypatch.setattr(sb, "get_control_plane", object)
     monkeypatch.setattr(sb, "trash_graphs", lambda cp, org_id: rows)
+    monkeypatch.setattr(sb, "graph_metadata", lambda cp, org_id: metadata)
+
+    if narrowed and not supabase:
+        # Isolate the later metadata submission from the earlier trash SDK open.
+        # The latter still runs through the real pool in the plain registry case.
+        graph_offload = ha._graph_offload
+
+        async def skip_initial_open(fn, *, op, **kwargs):
+            if op == "list_trash.registry_sdk":
+                return SimpleNamespace(_trash_graphs=lambda org_id: rows)
+            return await graph_offload(fn, op=op, **kwargs)
+
+        monkeypatch.setattr(ha, "_graph_offload", skip_initial_open)
 
     async def request():
         transport = httpx.ASGITransport(app=ha.app)
+        headers = {"X-Tortoise-Read-Graphs": allowed["graph_id"]} if narrowed else {}
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
             return await asyncio.wait_for(
-                ac.get("/v1/graphs/trash", params={"org_id": TEST_ORG_ID}), timeout=4)
+                ac.get("/v1/graphs/trash", params={"org_id": TEST_ORG_ID}, headers=headers),
+                timeout=4)
 
     with _occupy_workers(monitoring.control_plane_worker("graph")):
         response = asyncio.run(request())
         if supabase:
             assert response.status_code == 200, response.text
-            assert response.json() == [{**rows[0], "kind": "custom", "deleted_at": None}]
+            expected = [allowed] if narrowed else rows
+            assert response.json() == [
+                {**row, "kind": "custom", "deleted_at": None} for row in expected]
         else:
             assert response.status_code == 503, response.text
             assert response.json()["detail"]["error_code"] == "graph_unavailable"
             assert response.headers["Retry-After"] == str(
                 ha._mcp_auth._TRANSPORT_WAIT_RETRY_AFTER_S)
+            expected_op = "project_narrowing.graphs" if narrowed else "list_trash.registry_sdk"
+            assert any(
+                op == expected_op and outcome == "bound_miss_refused"
+                for op, _, outcome, _ in monitoring.control_plane_offload_records()
+            )
     assert not constructed.is_set()
 
 
@@ -3846,6 +3900,9 @@ def test_the_read_path_answers_while_the_default_executor_is_stalled(bounded_rea
                         failures.append(
                             f"[{label}] {handler} answered "
                             f"{response.status_code}: {response.text[:200]}")
+                    elif label == "project-sessions-list":
+                        assert [row["id"] for row in response.json()["sessions"]] == [
+                            _PROJECT_SESSION]
                 finally:
                     release.set()
                     await asyncio.gather(*blockers, return_exceptions=True)
