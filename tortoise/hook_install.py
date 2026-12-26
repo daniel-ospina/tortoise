@@ -2944,7 +2944,14 @@ def _real_home_for_companion_root(layout: HarnessLayout, root: Path) -> Path | N
         resolved_home = Path(os.path.abspath(raw_home))
     if (
         layout.root_home_default
-        and root.name == layout.root_home_default
+        and (
+            root.name == layout.root_home_default
+            or (
+                _is_case_insensitive_fs(resolved_home)
+                and unicodedata.normalize("NFD", root.name).casefold()
+                == unicodedata.normalize("NFD", layout.root_home_default).casefold()
+            )
+        )
         and root.parent.is_absolute()
     ):
         raw_base = root.parent
@@ -3022,8 +3029,15 @@ def _companion_root(
         return grok_home(real_home)
     if (
         layout.root_home_default
-        and root.name == layout.root_home_default
         and root.parent.is_absolute()
+        and (
+            root.name == layout.root_home_default
+            or (
+                _is_case_insensitive_fs(root.parent)
+                and unicodedata.normalize("NFD", root.name).casefold()
+                == unicodedata.normalize("NFD", layout.root_home_default).casefold()
+            )
+        )
     ):
         base_home = root.parent
         with contextlib.suppress(OSError, RuntimeError):
@@ -3450,10 +3464,15 @@ def _companion_overlap_refusal(
         primary_files.append(hooks_root / spec.name)
         if spec.windows_name:
             primary_files.append(hooks_root / spec.windows_name)
-    if home is not None:
+    ledger_home = home
+    if ledger_home is None:
+        ledger_home = _real_home_for_companion_root(layout, root)
+    if ledger_home is not None:
         with contextlib.suppress(RuntimeError):
-            primary_files.append(Path(home).expanduser() / COMPANION_ROOTS_RELPATH)
-    elif layout.root_home_default and root_resolved.name == layout.root_home_default:
+            primary_files.append(Path(ledger_home).expanduser() / COMPANION_ROOTS_RELPATH)
+    elif layout.root_home_default and (
+        _norm_part(root_resolved.name) == _norm_part(layout.root_home_default)
+    ):
         primary_files.append(root_resolved.parent / COMPANION_ROOTS_RELPATH)
     for primary in primary_files:
         primary_resolved, primary_key, primary_anchors = _path_identity(primary)
@@ -5185,8 +5204,13 @@ def _has_unresolved_script_modifier_ref(
             return leaf, ""
         return leaf[:first_dyn], leaf[last_dyn_end:]
 
-    def _var_has_nonempty_sub_rewrite(var: str) -> bool:
+    def _is_subsequence(sub: str, text: str) -> bool:
+        it = iter(text)
+        return all(ch in it for ch in sub)
+
+    def _var_sub_mode(var: str) -> Literal["none", "delete", "rewrite"]:
         prefix = f"${{{var}/"
+        found_delete = False
         for cmd_str in unresolved_cmds:
             start = 0
             while True:
@@ -5196,7 +5220,7 @@ def _has_unresolved_script_modifier_ref(
                 body_start = idx + 2
                 close = _find_balanced_brace(cmd_str, body_start)
                 if close == -1:
-                    return True
+                    return "rewrite"
                 mod = cmd_str[body_start + len(var):close]
                 replace_all = mod.startswith("//")
                 anchor_prefix = not replace_all and mod.startswith("/#")
@@ -5208,11 +5232,12 @@ def _has_unresolved_script_modifier_ref(
                 )
                 _pat_raw, rep_raw = _split_unescaped_slash(body)
                 if rep_raw != "":
-                    return True
+                    return "rewrite"
+                found_delete = True
                 start = close + 1
-        return False
+        return "delete" if found_delete else "none"
 
-    def _dir_matches_target_parent(val_dir: str) -> bool:
+    def _dir_matches_target_parent(val_dir: str, *, allow_delete: bool = False) -> bool:
         if "\x00" in val_dir:
             return False
         p_dir = Path(val_dir)
@@ -5240,21 +5265,60 @@ def _has_unresolved_script_modifier_ref(
                 fp.endswith("/" + fc.lstrip("/")) for fp in folded_parents
             ):
                 return True
-        if target_parent_inode is not None and is_abs:
-            try:
-                st = os.stat(p_dir)
-            except (OSError, ValueError):
-                st = None
-            if st is not None and (st.st_dev, st.st_ino) == target_parent_inode:
-                return True
+            if allow_delete:
+                if any(_is_subsequence(fp, fc) for fp in folded_parents):
+                    return True
+                if not is_abs and p_dir.parts:
+                    for tp in target_parents:
+                        tp_parts = Path(tp.rstrip("/")).parts
+                        if len(p_dir.parts) <= len(tp_parts):
+                            tp_tail = "/".join(tp_parts[-len(p_dir.parts):])
+                            if _is_subsequence(_fold(tp_tail), fc.lstrip("/")):
+                                return True
+        if is_abs:
+            if target_parent_inode is not None:
+                try:
+                    st = os.stat(p_dir)
+                except (OSError, ValueError):
+                    st = None
+                if st is not None and (st.st_dev, st.st_ino) == target_parent_inode:
+                    return True
+            if allow_delete and p_dir.parent != p_dir:
+                try:
+                    parent_st = os.stat(p_dir.parent)
+                except (OSError, ValueError):
+                    parent_st = None
+                if parent_st is not None:
+                    for tp in target_parents:
+                        tp_path = Path(tp)
+                        try:
+                            tp_parent_st = os.stat(tp_path.parent)
+                        except (OSError, ValueError):
+                            continue
+                        if (
+                            (parent_st.st_dev, parent_st.st_ino)
+                            == (tp_parent_st.st_dev, tp_parent_st.st_ino)
+                            and _is_subsequence(_fold(tp_path.name), _fold(p_dir.name))
+                        ):
+                            return True
         return False
 
-    def _leaf_can_match_spec(val_leaf: str, var: str, has_rewrite: bool) -> bool:
+    def _leaf_can_match_spec(
+        val_leaf: str,
+        var: str,
+        sub_mode: Literal["none", "delete", "rewrite"],
+    ) -> bool:
         fl = _fold(val_leaf)
-        if needle not in fl:
-            return False
-        if spec_needle in fl or spec_needle.startswith(fl) or has_rewrite:
-            return True
+        if sub_mode == "delete":
+            if _is_subsequence(spec_needle, fl):
+                return True
+            if not _is_subsequence(needle, fl):
+                return False
+        else:
+            if needle not in fl:
+                return False
+            if spec_needle in fl or spec_needle.startswith(fl) or sub_mode == "rewrite":
+                return True
         for tok in unresolved_tokens:
             tok_vars = {b or n for b, n in var_re.findall(tok) if (b or n)}
             if var not in tok_vars:
@@ -5265,6 +5329,50 @@ def _has_unresolved_script_modifier_ref(
             if f_suf and spec_needle.endswith(f_suf):
                 return True
         return False
+
+    def _dyn_mid_can_produce(dyn_mid: str, req_mid: str) -> bool:
+        if not (dyn_mid.startswith("${") and dyn_mid.endswith("}")):
+            return True
+        if _find_balanced_brace(dyn_mid, 2) != len(dyn_mid) - 1:
+            return True
+        inner = dyn_mid[2:-1]
+        n_end = 0
+        while n_end < len(inner) and inner[n_end].isascii() and (
+            inner[n_end].isalnum() or inner[n_end] == "_"
+        ):
+            n_end += 1
+        vname = inner[:n_end]
+        if (
+            not vname
+            or not (vname[0].isalpha() or vname[0] == "_")
+            or vname in _GROK_RUNNER_ALWAYS_SET_ENV
+            or vname not in runtime_env
+        ):
+            return True
+        mod = inner[n_end:]
+        fv = _fold(runtime_env[vname])
+        if not mod:
+            return fv == req_mid
+        if mod.startswith("%"):
+            return fv.startswith(req_mid)
+        if mod.startswith("#"):
+            return fv.endswith(req_mid)
+        if mod.startswith("/"):
+            replace_all = mod.startswith("//")
+            anchor_prefix = not replace_all and mod.startswith("/#")
+            anchor_suffix = not replace_all and mod.startswith("/%")
+            body = (
+                mod[2:]
+                if (replace_all or anchor_prefix or anchor_suffix)
+                else mod[1:]
+            )
+            _pat_raw, rep_raw = _split_unescaped_slash(body)
+            if rep_raw == "":
+                return _is_subsequence(req_mid, fv)
+            return True
+        if mod.startswith(":") and not mod.startswith((":-", ":=", ":?", ":+")):
+            return req_mid in fv
+        return True
 
     # Case 1: component-aware check when a referenced non-reserved env var carries our stem.
     for braced_name, bare_name in var_re.findall(command):
@@ -5282,11 +5390,12 @@ def _has_unresolved_script_modifier_ref(
             home_prefix = _fold(resolved_val.rstrip("/")) + "/"
             if not any(fp.startswith(home_prefix) for fp in folded_parents):
                 continue
-        if needle not in _fold(val):
+        sub_mode = _var_sub_mode(var)
+        fv = _fold(val)
+        if needle not in fv and not (sub_mode == "delete" and _is_subsequence(needle, fv)):
             continue
-        has_rewrite = _var_has_nonempty_sub_rewrite(var)
         if "/" not in val:
-            if not _leaf_can_match_spec(val, var, has_rewrite):
+            if not _leaf_can_match_spec(val, var, sub_mode):
                 continue
             var_tokens = [
                 tok
@@ -5319,15 +5428,19 @@ def _has_unresolved_script_modifier_ref(
         else:
             vparts = val.split("/")
             for pidx, vleaf in enumerate(vparts):
-                if needle not in _fold(vleaf):
+                fl = _fold(vleaf)
+                if needle not in fl and not (
+                    sub_mode == "delete" and _is_subsequence(needle, fl)
+                ):
                     continue
                 vdir = (
                     "/"
                     if pidx == 1 and vparts[0] == ""
                     else "/".join(vparts[:pidx])
                 )
-                if _leaf_can_match_spec(vleaf, var, has_rewrite) and (
-                    has_rewrite or _dir_matches_target_parent(vdir)
+                if _leaf_can_match_spec(vleaf, var, sub_mode) and (
+                    sub_mode == "rewrite"
+                    or _dir_matches_target_parent(vdir, allow_delete=(sub_mode == "delete"))
                 ):
                     return True
 
@@ -5428,6 +5541,10 @@ def _has_unresolved_script_modifier_ref(
                 or not spec_needle.endswith(f_suf)
                 or len(f_pre) + len(f_suf) > len(spec_needle)
             ):
+                continue
+            req_mid = spec_needle[len(f_pre): len(spec_needle) - len(f_suf)]
+            dyn_mid = leaf[len(lit_pre): len(leaf) - len(lit_suf)]
+            if not _dyn_mid_can_produce(dyn_mid, req_mid):
                 continue
             leaf_vars = [
                 b or n

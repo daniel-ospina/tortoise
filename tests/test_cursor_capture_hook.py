@@ -5527,6 +5527,31 @@ def test_grok_companion_refuses_path_overlap_dormant_foreign_and_quoted_glob(
             lambda _home, hooks, _end: {"LOG": f"{hooks}/tortoise-session-end.log"},
         ),
         (
+            "stop-delete-sub-leaf-xsh",
+            "${LOG//[[=X=]]/}",
+            lambda _home, hooks, _end: {"LOG": f"{hooks}/tortoise-session-end.Xsh"},
+        ),
+        (
+            "stop-delete-sub-dir-hooksx",
+            "${LOG//[[=X=]]/}",
+            lambda _home, hooks, _end: {"LOG": f"{hooks}X/tortoise-session-end.sh"},
+        ),
+        (
+            "stop-delete-sub-leaf-xend",
+            "${LOG//[[=X=]]/}",
+            lambda _home, hooks, _end: {"LOG": f"{hooks}/tortoise-session-Xend.sh"},
+        ),
+        (
+            "stop-dynamic-leaf-prefix-strip-xend",
+            "$HOME/.cursor/hooks/tortoise-session-${EVENT#${MISSING:-$(echo X)}}.sh",
+            lambda _home, _hooks, _end: {"EVENT": "Xend"},
+        ),
+        (
+            "stop-dynamic-leaf-delete-sub-exnd",
+            "$HOME/.cursor/hooks/tortoise-session-${EVENT//[[=X=]]/}.sh",
+            lambda _home, _hooks, _end: {"EVENT": "eXnd"},
+        ),
+        (
             "stop-nested-dquote-default",
             '${HOOK%${MISSING:-"X"}}',
             lambda _home, _hooks, end: {"HOOK": end + "X"},
@@ -5700,6 +5725,21 @@ def test_grok_companion_refuses_path_overlap_dormant_foreign_and_quoted_glob(
             "foreign-dynamic-leaf-cmdsub-log",
             "$HOME/.cursor/hooks/tortoise-session-${EVENT%${MISSING:-$(echo X)}}.log",
             lambda _root, _hooks: {"EVENT": "endX"},
+        ),
+        (
+            "foreign-dynamic-leaf-suffix-strip-audit",
+            "$HOME/.cursor/hooks/tortoise-session-${EVENT%${MISSING:-$(echo X)}}.sh",
+            lambda _root, _hooks: {"EVENT": "auditX"},
+        ),
+        (
+            "foreign-dynamic-leaf-prefix-strip-audit",
+            "$HOME/.cursor/hooks/tortoise-session-${EVENT#${MISSING:-$(echo X)}}.sh",
+            lambda _root, _hooks: {"EVENT": "Xaudit"},
+        ),
+        (
+            "foreign-dynamic-leaf-delete-sub-audit",
+            "$HOME/.cursor/hooks/tortoise-session-${EVENT//[[=X=]]/}.sh",
+            lambda _root, _hooks: {"EVENT": "auditX"},
         ),
         (
             "foreign-dotdot-cmdsub-plugins",
@@ -6345,6 +6385,44 @@ def test_grok_companion_refuses_path_overlap_dormant_foreign_and_quoted_glob(
         assert install_capture("cursor", home=h_led_ok).ok
         assert hook_install.detect_install(h_led_ok / ".cursor", "cursor", home=h_led_ok) == []
         assert remove_capture("cursor", home=h_led_ok).ok
+
+    # 15. Root aliases (symlinked ~/.cursor -> actual, and .CURSOR on CI FS)
+    #     must catch ledger overlap even when callers omit home=.
+    h_led_sym = tmp_path / "ledger-symlink-root"
+    h_led_sym.mkdir()
+    actual_led_root = h_led_sym / "actual"
+    actual_led_root.mkdir()
+    (h_led_sym / ".cursor").symlink_to(actual_led_root)
+    with monkeypatch.context() as m_led_sym:
+        m_led_sym.setenv("HOME", str(h_led_sym))
+        m_led_sym.setenv("GROK_HOME", str(h_led_sym / hook_install.COMPANION_ROOTS_RELPATH))
+        sym_led_findings = hook_install.detect_install(actual_led_root, "cursor")
+        assert any(f.blocking and "overlaps" in f.detail for f in sym_led_findings), (
+            sym_led_findings,
+        )
+        for dry_flag in (True, False):
+            sym_led_up = hook_install.upgrade_install(actual_led_root, "cursor", dry_run=dry_flag)
+            assert sym_led_up.refused is not None and "overlaps" in sym_led_up.refused, (
+                dry_flag, sym_led_up,
+            )
+        assert not (h_led_sym / hook_install.COMPANION_ROOTS_RELPATH).exists()
+    h_led_ci = tmp_path / "ledger-case-root"
+    h_led_ci.mkdir()
+    if hook_install._is_case_insensitive_fs(h_led_ci):
+        ci_root = h_led_ci / ".CURSOR"
+        with monkeypatch.context() as m_led_ci:
+            m_led_ci.setenv("HOME", str(h_led_ci))
+            m_led_ci.setenv("GROK_HOME", str(h_led_ci / hook_install.COMPANION_ROOTS_RELPATH))
+            ci_led_findings = hook_install.detect_install(ci_root, "cursor")
+            assert any(f.blocking and "overlaps" in f.detail for f in ci_led_findings), (
+                ci_led_findings,
+            )
+            for dry_flag in (True, False):
+                ci_led_up = hook_install.upgrade_install(ci_root, "cursor", dry_run=dry_flag)
+                assert ci_led_up.refused is not None and "overlaps" in ci_led_up.refused, (
+                    dry_flag, ci_led_up,
+                )
+            assert not (h_led_ci / ".tortoise").exists()
 
 
 def test_shell_modifier_pattern_regex_quoted_brackets():
