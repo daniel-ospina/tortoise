@@ -24043,7 +24043,16 @@ class TortoiseSDK:
             # content_hash is still stripped — it is a PURE function of
             # content, so it is genuinely recomputable (#2795 D2).
             clean = {k: v for k, v in point.items() if k != "content_hash"}
-            if type_ != "PointPromoted":
+            # #17426: PointPromoted omits the duplicate SERVER-owned vector
+            # (PointAdded owns it). A vectorless node keeps the owned-null clear
+            # (get_point omits NULL, so the key must stay present), and a
+            # caller-owned verbatim vector stays so live==replay remains exact.
+            _omit_promoted_embedding = (
+                type_ == "PointPromoted"
+                and point.get("embedding") is not None
+                and not point.get("embedding_verbatim")
+            )
+            if not _omit_promoted_embedding:
                 # #5004 round-3: PRESENCE IS OWNERSHIP. `get_point` omits a
                 # NULL property, so a point with no vector would arrive here
                 # with the key ABSENT — and the replay would read that as
@@ -24056,8 +24065,8 @@ class TortoiseSDK:
             # to remove. `creating` gates the text-hash attestation: only a
             # PointAdded/OperatorAdded vector was computed from the content
             # riding with it (see `stamp_journal_embedding`). `omit_embedding`
-            # drops PointPromoted's duplicate vector: PointAdded owns it, and
-            # replay preserves the existing node's vector (#17426).
+            # drops PointPromoted's duplicate server vector: PointAdded owns it,
+            # and replay preserves the existing node's vector (#17426).
             try:
                 from .embeddings import stamp_journal_embedding
             except Exception:  # noqa: BLE001, RUF100
@@ -24079,8 +24088,8 @@ class TortoiseSDK:
             if stamp_journal_embedding is not None:
                 clean = stamp_journal_embedding(
                     clean, creating=type_ in ("PointAdded", "OperatorAdded"),
-                    omit_embedding=type_ == "PointPromoted")
-            elif type_ == "PointPromoted":
+                    omit_embedding=_omit_promoted_embedding)
+            elif _omit_promoted_embedding:
                 # #5148: the seam import failed; still omit the duplicate
                 # vector and mark the omission so replay sees the intent.
                 for _k in ("embedding", "embedding_width", "embedding_model",

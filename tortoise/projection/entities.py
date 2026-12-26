@@ -3908,7 +3908,8 @@ class _EntityHandlers:
         from tortoise.embeddings import JOURNAL_EMBEDDING_OMITTED_KEY
         embedding_omitted = p.get(JOURNAL_EMBEDDING_OMITTED_KEY) is True
         owns_embedding = "embedding" in p or embedding_omitted
-        journalled = _writable_journalled_vector(p.get("embedding"))
+        journalled = (None if embedding_omitted
+                      else _writable_journalled_vector(p.get("embedding")))
         if not op and journalled is not None:
             # Guard the width exactly as `encode_for_store` does for the
             # recompute path: a vector of the wrong width is not a near-miss,

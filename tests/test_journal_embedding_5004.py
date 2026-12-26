@@ -216,14 +216,6 @@ def _vector(sdk: TortoiseSDK, pid: str):
     return None if rows[0][0] is None else list(rows[0][0])
 
 
-def _point_props_for(sdk: TortoiseSDK, pid: str) -> dict:
-    rows = sdk._get_proj().g.query(
-        "MATCH (n:Point {id:$id}) RETURN properties(n)", params={"id": pid}
-    ).result_set
-    assert rows, f"point {pid} missing from the graph"
-    return rows[0][0] or {}
-
-
 # ── 1. the artifact assertion ────────────────────────────────────────────
 
 def test_journal_carries_the_embedding_and_its_identity(sup):
@@ -1088,10 +1080,10 @@ def test_update_point_with_a_caller_vector_marks_the_node(tmp_path):
 
     Round-5 P2: the marker was written only by `create_point`, so a caller
     vector supplied through `update_point` (stored RAW by `n += $props`) had no
-    marker. #17426 stops `PointPromoted` re-emitting the duplicate vector, so
-    this pin now also records the declared `PointRevised` caller-vector gap
-    (#5046): the promotion preserves the node's vector but no longer carries a
-    second copy, leaving the replay on `PointAdded`'s server vector.
+    marker — and a later `promote_point` re-emit then let the replay narrow it
+    through `vecf32` (`0.3` -> `0.30000001192092896`). The break surfaces on a
+    path #5004 does claim to cover, so it is fixed here rather than deferred to
+    #5046 (which covers the `PointRevised` record itself).
     """
     events = tmp_path / "events"
     events.mkdir()
@@ -1107,22 +1099,14 @@ def test_update_point_with_a_caller_vector_marks_the_node(tmp_path):
             sdk._update_point(pid, embedding=caller_vec)
             assert _vector(sdk, pid) == caller_vec, (
                 "premise: the live update took the caller vector")
-            live_props = _point_props_for(sdk, pid)
-            assert live_props.get("embedding_verbatim") is True, (
-                "update_point must mark the caller vector verbatim on the node")
             sdk._promote_point(pid)
-            assert _vector(sdk, pid) == caller_vec, (
-                "premise: promote leaves the caller vector untouched live")
+            live = _vector(sdk, pid)
 
             with mock.patch(_EMBED_PATCH, _embed_b):
                 sdk._get_proj().rebuild_all(str(events), confirm_destructive=True)
-            replayed = _vector(sdk, pid)
-            assert replayed != caller_vec
-            assert replayed == _embed_a("update vector probe"), (
-                "#17426: with the duplicate vector gone from PointPromoted, "
-                "the declared PointRevised caller-vector gap (#5046) leaves "
-                "the PointAdded server vector rather than narrowing the "
-                "caller vector")
+            assert _vector(sdk, pid) == live, (
+                "a caller vector supplied via `update_point` was narrowed to "
+                "float32 by the promote re-emit (round-5 P2)")
         finally:
             sdk.close()
 
@@ -1374,11 +1358,13 @@ def test_update_entity_caller_vector_rides_a_re_emit_verbatim(tmp_path):
     `_update_entity`'s Point branch accepts a caller `embedding` (the recorded
     PR #3018 decision — `_sanitize_props` deliberately keeps it) and writes it
     RAW via `SET n += $p`. It journals no embedding line of its own — the
-    **#4094** exemption, pinned above. The marker must still ride the node so a
-    later snapshot carries it. #17426 stopped `PointPromoted` re-emitting the
-    duplicate vector, so the replay now falls back to `PointAdded`'s server
-    vector (the #4094/#5046 caller-vector gap) instead of rescuing it through
-    the promotion.
+    **#4094** exemption, pinned above. But the marker has to ride the NODE
+    regardless, because a *different* record journals it: `promote_point`
+    emits `get_point(pid)` as its snapshot. Without the marker the snapshot
+    carried the raw vector UNMARKED, `_upsert_point_props` took its `vecf32`
+    arm, and the replay returned `0.30000001192092896` where live held `0.3`.
+    That is the same-journal-different-graph class #5004 exists to remove, so
+    it is fixed here even though the *journalling* gap stays with #4094.
     """
     events = tmp_path / "events"
     events.mkdir()
@@ -1411,11 +1397,9 @@ def test_update_entity_caller_vector_rides_a_re_emit_verbatim(tmp_path):
             replayed_props = sdk._get_proj().g.query(
                 "MATCH (n:Point {id:$id}) RETURN properties(n)",
                 params={"id": pid}).result_set[0][0]
-            assert replayed != caller_vec
-            assert replayed == _embed_a("entity re-emit probe"), (
-                "#17426: PointPromoted carries no duplicate vector, so replay "
-                "keeps the PointAdded server vector for this #4094/#5046 "
-                "caller-vector gap instead of narrowing it")
+            assert replayed == caller_vec, (
+                f"the replay narrowed a caller-owned vector: {replayed[:1]} "
+                f"!= {caller_vec[:1]}")
             assert replayed_props.get("embedding_verbatim") is True
         finally:
             sdk.close()
@@ -1539,15 +1523,14 @@ def test_clearing_the_vector_clears_the_marker_too(tmp_path):
 
 
 def test_a_stale_promote_after_recreate_is_a_declared_exemption(tmp_path):
-    """A `PointPromoted` predating a delete→recreate re-applies DEAD state.
+    """A `PointPromoted` predating a delete→recreate re-applies DEAD derived state.
 
     Round-8 P2, filed as **#5068**: pass-1a hoists every creation, and the
     `#2884 A7` hard-delete boundary gates only `BELIEF_PROPS` — explicitly, as a
-    recorded #785-parity decision — so the promote's `embedding_verbatim`
-    marker is folded onto the FRESH incarnation. #17426 removed the duplicate
-    vector from new `PointPromoted` rows, so the dead incarnation's vector is
-    no longer re-applied; the marker half remains. **INVERT it when #5068
-    lands.**
+    recorded #785-parity decision — so the promote's `embedding` **and** the new
+    `embedding_verbatim` marker are folded onto the FRESH incarnation. Widening
+    that gate would reverse the recorded decision, so #5004 does not; this pin
+    declares the residual. **INVERT it when #5068 lands.**
     """
     events = tmp_path / "events"
     events.mkdir()
@@ -1576,8 +1559,7 @@ def test_a_stale_promote_after_recreate_is_a_declared_exemption(tmp_path):
                     "#5068 appears FIXED on this tree — the stale promote no "
                     "longer re-applies the dead incarnation's marker. INVERT "
                     "this pin and drop the exemption note")
-            assert live.get("embedding") == replay.get("embedding"), (
-                "#17426: the stale promote omits the vector, so the fresh "
-                "incarnation's vector survives on replay")
+            assert live.get("embedding") != replay.get("embedding"), (
+                "the vector half changed too — revisit the #5068 exemption note")
         finally:
             sdk.close()

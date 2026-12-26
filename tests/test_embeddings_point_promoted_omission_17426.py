@@ -202,6 +202,39 @@ def test_point_added_to_promoted_rebuild_preserves_embedding_without_reembed(
             sdk.close()
 
 
+def test_promote_of_cleared_vector_keeps_the_owned_null_clear(tmp_path):
+    events = tmp_path / "events"
+    events.mkdir()
+    with mock.patch(_EMBED_PATCH, _embed_a), mock.patch(_BATCH_PATCH, _batch_a):
+        sdk = _sdk(tmp_path, "cleared", events)
+        try:
+            pid = sdk._create_point("statement", "clear then promote",
+                                    status="draft")["id"]
+            assert _point_props(sdk, pid).get("embedding") is not None
+            sdk._update_point(pid, embedding=None)
+            assert _point_props(sdk, pid).get("embedding") is None
+            sdk._promote_point(pid)
+            evs = _events(events)
+            prom = next(e for e in evs if e.get("type") == "PointPromoted"
+                        and e["point"].get("id") == pid)
+            assert "embedding" in prom["point"]
+            assert prom["point"]["embedding"] is None, (
+                "a vectorless node must keep the owned-null clear, not the "
+                "omission marker")
+            assert JOURNAL_EMBEDDING_OMITTED_KEY not in prom["point"]
+
+            def _boom(*_a, **_k):
+                raise AssertionError("embedder was re-invoked during replay")
+
+            with mock.patch(_EMBED_PATCH, side_effect=_boom), \
+                    mock.patch(_BATCH_PATCH, side_effect=_boom):
+                sdk._get_proj().rebuild_all(str(events), confirm_destructive=True)
+            assert _point_props(sdk, pid).get("embedding") is None, (
+                "replay resurrected the cleared vector after promote")
+        finally:
+            sdk.close()
+
+
 def test_historical_promoted_with_embedding_still_replays_bit_exact(tmp_path):
     events = tmp_path / "events"
     events.mkdir()
