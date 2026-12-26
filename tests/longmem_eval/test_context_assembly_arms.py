@@ -1012,6 +1012,24 @@ def test_namespace_template_addresses_an_existing_convention(monkeypatch):
         caa.resolve_namespace("q1", template="probe2578w1")
 
 
+def test_default_sdk_factory_scopes_the_sdk_to_the_template_namespace(
+        monkeypatch):
+    import tortoise.sdk
+    monkeypatch.delenv(caa.NAMESPACE_TEMPLATE_ENV, raising=False)
+    seen: dict = {}
+
+    class _FakeSDK:
+        def __init__(self, namespace: str) -> None:
+            seen["namespace"] = namespace
+
+    monkeypatch.setattr(tortoise.sdk, "TortoiseSDK", _FakeSDK)
+    sdk, namespace = caa._default_sdk_factory(
+        "q1", template="probe2578w1_{qid}")
+    assert namespace == "probe2578w1_q1"
+    assert seen["namespace"] == namespace
+    assert isinstance(sdk, _FakeSDK)
+
+
 def test_main_records_a_gate_refusal_and_exits_nonzero(monkeypatch, tmp_path,
                                                        capsys):
     instances = tmp_path / "instances.json"
