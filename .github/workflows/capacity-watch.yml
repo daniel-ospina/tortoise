@@ -1,0 +1,116 @@
+# capacity-watch (#17427) — daily OUT-OF-BAND scaling tripwire for the hosted
+# deployment: Yellow at >=7 active orgs (7d) / >=6.0 calibrated DEU / resource
+# >60%, Red at >=8 active orgs / >=8.0 DEU / resource >70% / FalkorDB RSS
+# >750 MB.
+#
+# WHY THIS EXISTS
+# ---------------
+# The owner decision `2026-12-infra-d1-postgres-memory-vendor` (2026-12-25,
+# Supabase Medium) and the goal "scale hosted capacity just-in-time 1→10→100
+# power users" require the Phase 2 trigger to fire with 2–3 weeks of runway.
+# The live calibration on 2026-12-25 measured 1 heavy user = 125k–165k journal
+# events/7d and 11 GB total DB, 590 MB FalkorDB RSS — so the calibrated formula
+# is DEU(org) = max(journal_events_7d / 125000, stored_bytes / 10 GiB), NOT the
+# obsolete 1,000 writes/7d estimate. Baseline (1 heavy org, ~1.1 DEU, 590 MB
+# RSS) evaluates GREEN with 0 alerts.
+#
+# WHY GITHUB ACTIONS AND NOT THE APP
+# ----------------------------------
+# A monitor inside the process it monitors is blind to the exact failures that
+# matter (crash-loop, OOM, a saturated machine) — the same reasoning that
+# produced `availability-watchdog.yml` and `provider-balance-watch.yml`.
+#
+# READINGS (all read-only)
+# ------------------------
+# * `public.capacity_census()` via the Supabase Management API — uses the
+#   EXISTING `SUPABASE_ACCESS_TOKEN` secret and the same project-ref default
+#   `check-migration-append-only` carries. The RPC reads small control tables /
+#   catalog stats and PRIMARY-KEY probes only (no sequential scan on
+#   `public.journal_event`).
+# * Hosted `/health` (`capacity` block: Fly CPU load per effective CPU, cgroup
+#   throttle share, PSI cpu_some, cached by the app — #2850/#13722).
+# * FalkorDB `INFO memory` (logical `used_memory` + `used_memory_rss`) via the
+#   EXISTING `FALKORDB_CLOUD_URI` secret — the same secret test-graph-reaper
+#   already reads.
+#
+# ALERTS
+# ------
+# * Telegram via the canonical `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`
+#   secrets, reusing `tortoise.telegram_push.send_message`.
+# * ONE deduplicated GitHub tracking issue through
+#   `.github/scripts/auto-file-issue.sh` (stable title
+#   `ops(capacity): hosted capacity tripwire fired`); a GREEN run resolves it.
+# * Credentials are bound at STEP level, never job level. The run text is
+#   literal (no `${{ }}` substitution) — see `test_workflow_secret_interpolation`.
+#
+# OWNER-GATED MIGRATION (#2240)
+# -----------------------------
+# This workflow assumes migration `20261226000000_capacity_census_rpc.sql` has
+# been applied. Production DDL stays owner-gated via `supabase-deploy.yml`;
+# until the RPC exists the run exits 2 with a named `CENSUS_RPC_MISSING` reason
+# (fail-loud, never a silent GREEN).
+#
+# Manual drill: dispatch with `dry_run: true` — collects and evaluates, prints
+# the metadata-only summary, sends nothing, files nothing.
+name: capacity-watch
+
+on:
+  schedule:
+    # Daily. Off-peak minute to reduce GitHub schedule jitter.
+    - cron: '17 9 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: >-
+          Collect and evaluate only — send no Telegram page and file/resolve
+          no GitHub issue. Use this for a drill.
+        required: false
+        default: false
+        type: boolean
+
+# Never overlap: a GREEN resolve must not race a YELLOW/RED file in the same
+# tracking issue.
+concurrency:
+  group: capacity-watch
+  cancel-in-progress: false
+
+# contents: read for actions/checkout only. issues: write for the deduped
+# tracking issue through auto-file-issue.sh (the Actions token is required by
+# its author assertion).
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  watch:
+    # HOSTED-ONLY — the secrets do not exist on forks.
+    if: github.repository == 'daniel-ospina/tortoise'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # auto-file-issue.sh files the tracking issue through `gh`.
+      - name: Runner tool contract — provide gh
+        run: bash .github/scripts/runner-tools.sh ensure gh
+      - name: Install the package (redis client + tortoise.telegram_push)
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet --upgrade pip
+          python -m pip install --quiet -e .
+      - name: Collect capacity census, evaluate thresholds, dispatch alerts
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          FALKORDB_CLOUD_URI: ${{ secrets.FALKORDB_CLOUD_URI }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CAPACITY_SUPABASE_PROJECT_REF: ${{ vars.CAPACITY_SUPABASE_PROJECT_REF }}
+          CAPACITY_WATCH_OUT_DIR: ${{ runner.temp }}
+          CAPACITY_WATCH_DRY_RUN: ${{ inputs.dry_run }}
+        # A literal command, no `${{ }}` in the run text (#4361's class).
+        run: python3 -m tortoise.capacity_watch run --dispatch

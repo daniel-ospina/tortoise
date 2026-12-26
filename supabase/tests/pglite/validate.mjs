@@ -810,6 +810,12 @@ const suites = [
   // exists" is then mistaken for "the suite passes". Add the entry in the same
   // commit as the file.
   '20261114000001_per_org_postgres_bytes.sql',  // #12762
+  // #17427 — capacity_census(): active orgs (7d), PK-probe 7d journal event
+  // counts (cursor and uncut graphs), calibrated DEU (125000 events / 10 GiB,
+  // NOT 1000/7d), cache hit ratio key, service_role-only grants and INDEX-scan
+  // planner proof for the journal probes. NOTE: this list is EXPLICIT, not a
+  // glob — add the entry in the same commit as the file.
+  '20261226000000_capacity_census.sql',  // #17427
   // #4492 — the Postgres storage footprint + per-org analytics row growth,
   // driven against the REAL SQL functions. NOTE: this list is EXPLICIT, not a
   // glob — a suite file that is not named here never runs, and "the suite
