@@ -80,7 +80,7 @@ def _delete_op_edges(ctrl: TortoiseSDK, op_id: str) -> None:
     ctrl._get_proj().g.query(
         "MATCH (o:Point {id:$id})-[r]->() DELETE r",
         params={"id": op_id},
-    )
+    confirm_destructive=True)
 
 
 def test_retracted_claim_does_not_vote(sdk, tmp_path):
@@ -134,7 +134,7 @@ def test_invalidated_claim_does_not_vote(sdk, tmp_path):
     ctrl._get_proj().g.query(
         "MATCH (o:Point {id:$id})-[r]->() DELETE r",
         params={"id": ctrl_ids["op1"]},
-    )
+    confirm_destructive=True)
     run_ep(ctrl, [ctrl_ids["op1"], ctrl_ids["op2"]])
     deletion_ref = posterior_mean(ctrl, ctrl_ids["c"])
 

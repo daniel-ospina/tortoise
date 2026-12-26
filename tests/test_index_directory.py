@@ -2561,7 +2561,7 @@ def test_e2e18_hard_crash_sigkill_resume(tmp_path):
     # (line-tolerant) and materialized graph structure
     assert counts.get("events", 0) >= 24
     assert isinstance(counts.get("edges"), int)
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
 
 
 # ═══════════════════════════════════════════════════════════════════════

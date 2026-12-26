@@ -105,7 +105,7 @@ def _seed_event_log(db, graph_name: str, n: int = 3):
     from tortoise.projection import FalkorProjection
 
     proj = FalkorProjection.from_uri(_uri(), graph_name=graph_name)
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     shim = _Proj(proj.g)
     for i in range(n):
         seq = next_seq(shim)

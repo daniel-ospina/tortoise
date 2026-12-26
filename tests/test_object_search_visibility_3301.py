@@ -122,7 +122,7 @@ def graph():
     gname = f"test_object_search_vis_{uuid.uuid4().hex[:10]}"
     proj = FalkorProjection.from_uri(_current_uri(), graph_name=gname)
     g = proj.g
-    g.query("MATCH (n) DETACH DELETE n")
+    g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     # Object FTS index (name) — production creates this for 'Object'.
     with contextlib.suppress(Exception):
         g.query("CALL db.idx.fulltext.createNodeIndex('Object', 'name')")

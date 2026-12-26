@@ -439,10 +439,10 @@ class TestFailureInjection:
             orig_query = guarded_type.query
             seen: list[str] = []
 
-            def _record_query(self, cypher, params=None, timeout=None):
+            def _record_query(self, cypher, params=None, timeout=None, **kwargs):
                 seen.append(cypher)
                 return orig_query(self, cypher, params=params,
-                                  timeout=timeout)
+                                  timeout=timeout, **kwargs)
 
             monkeypatch.setattr(guarded_type, "query", _record_query)
             sdk.create_entity("subject", "fail-open-person",

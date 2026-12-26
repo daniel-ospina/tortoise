@@ -424,7 +424,7 @@ def test_deleted_endpoints_cannot_donate_old_membership(tmp_path, engine):
 
             # SDK initialization seeds concepts. Simulate a lost projection.
             proj = sdk._get_proj()
-            proj.g.query("MATCH (n) DETACH DELETE n")
+            proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
             receipt = recover_from_log(str(tmp_path), proj)
             assert receipt["recovered"], receipt
         else:

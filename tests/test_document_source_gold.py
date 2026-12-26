@@ -234,7 +234,7 @@ def gold_graph(shared_embedded_db):
     sdk = TortoiseSDK(shared_embedded_db, namespace="gold")
     g = sdk._get_proj().g
     _, rows = _load()
-    g.query("MATCH (n) DETACH DELETE n")
+    g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     for r in _source_rows(rows):
         inp = r["input"]
         g.query(

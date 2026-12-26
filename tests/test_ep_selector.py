@@ -54,7 +54,7 @@ def _fresh_sdk():
     # Wipe before use (shared DB — hermeticity comes from the wipe, not a
     # fresh path). Scoped to the test's own graph (embedded = whole file).
     try:  # noqa: SIM105
-        sdk._get_proj().g.query("MATCH (n) DETACH DELETE n")
+        sdk._get_proj().g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     except Exception:
         pass
     return sdk

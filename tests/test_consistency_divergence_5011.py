@@ -841,7 +841,7 @@ def test_projection_state_is_a_sidecar_and_never_makes_a_graph_non_empty(
     assert read_projection_state(log_path)[0] is not None
 
     # Wipe every node: the graph is empty, and the sidecar does not change that.
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     rows = proj.g.query("MATCH (n) RETURN count(n)").result_set
     assert rows[0][0] == 0
 
@@ -1502,7 +1502,7 @@ def test_terminalizing_events_are_folded_like_the_writer(proj, tmp_path, termina
 
     # Rebuild from the journal with the writer's own repair path: the graph is
     # then `replay(journal)` by construction, so a red verdict is the check's bug.
-    proj.query("MATCH (n) DETACH DELETE n")
+    proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     proj.rebuild_all(str(events_dir), confirm_destructive=True)
 
     r = check_consistency(log_path, proj)
@@ -1525,7 +1525,7 @@ def test_a_tamper_of_the_restored_validity_fields_is_caught(proj, tmp_path):
          "valid_to": "2026-02-01T00:00:00Z",
          "expired_at": "2026-02-01T00:00:00Z"},
     ])
-    proj.query("MATCH (n) DETACH DELETE n")
+    proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     proj.rebuild_all(str(events_dir), confirm_destructive=True)
     assert check_consistency(log_path, proj)["ok"] is True
 
@@ -1648,7 +1648,7 @@ def test_a_belief_write_after_a_terminalizer_wins(proj, tmp_path, terminal):
         {"type": "PointRevised", "id": "x", "new_content": "a2",
          "confidence": 0.8},
     ])
-    proj.query("MATCH (n) DETACH DELETE n")
+    proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     proj.rebuild_all(str(events_dir), confirm_destructive=True)
 
     r = check_consistency(log_path, proj)
@@ -1717,7 +1717,7 @@ def test_a_supersede_without_new_id_is_a_no_op_like_the_writer(proj, tmp_path):
         {"type": "PointSuperseded", "id": "x",
          "valid_to": "2026-02-01T00:00:00Z"},
     ])
-    proj.query("MATCH (n) DETACH DELETE n")
+    proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     proj.rebuild_all(str(events_dir), confirm_destructive=True)
     r = check_consistency(log_path, proj)
     assert r["ok"] is True, r["divergent_points"]
@@ -1811,7 +1811,7 @@ def test_a_repair_that_drops_an_uncarried_key_is_not_an_unrecorded_mutation(
     assert first["ok"] is True and first["state_recorded"] is True
     assert "custom_list" in first["uncarried_journal_fields"]
 
-    proj.query("MATCH (n) DETACH DELETE n")
+    proj.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     proj.rebuild_all(str(events_dir), confirm_destructive=True)
     r = check_consistency(log_path, proj)
     assert r["ok"] is True, r["divergent_points"]

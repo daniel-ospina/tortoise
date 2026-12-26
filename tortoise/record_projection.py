@@ -9434,9 +9434,11 @@ _TURN_IDENTITY_BATCH_SIZE = 1000
 #: index over `content`/`search_keys`/`quote`/`_aliasText`, and per-row SKOS
 #: triggers. A 100-row embedded or large-text batch exceeded the 5 s live write
 #: `statement_timeout` (`QueryCanceled/57014`), tripping the per-turn FalkorDB
-#: rescue fallback. Cap chunks carrying embeddings and total indexed text while
-#: keeping cheap vectorless batches at `_TURN_ROW_BATCH_SIZE`.
-_TURN_POINT_EMBEDDED_BATCH_SIZE = 15
+#: rescue fallback. 15-row embedded batches still breached the 5 s live timeout
+#: under HNSW maintenance after #17403, so bound embedded inserts to 4 rows
+#: (~3.7x less per-statement HNSW work than 15) while keeping cheap vectorless
+#: batches at `_TURN_ROW_BATCH_SIZE`.
+_TURN_POINT_EMBEDDED_BATCH_SIZE = 4
 _TURN_POINT_TEXT_BATCH_MAX_CHARS = 32_000
 _TURN_POINT_TEXT_COLUMNS = ("content", "search_keys", "quote")
 #: Savepoint for one turn-point batch statement (#17162). Released after every
@@ -9445,8 +9447,10 @@ _ADAPTIVE_TURN_SAVEPOINT = "tortoise_turn_batch"
 #: How many 57014 split events one replay attempt may spend (#17162). A normal
 #: spike costs one (split once, remember the smaller chunk for the rest of this
 #: write); a persistent single-row timeout still raises for the live writer's
-#: bounded whole-write retry instead of looping.
-_ADAPTIVE_TURN_SPLIT_MAX_TIMEOUTS = 3
+#: bounded whole-write retry instead of looping. Sized to the full halving
+#: depth of the largest turn chunk (`_TURN_ROW_BATCH_SIZE`) so even a large
+#: vectorless batch can shrink to single rows before a timeout surfaces.
+_ADAPTIVE_TURN_SPLIT_MAX_TIMEOUTS = max(3, _TURN_ROW_BATCH_SIZE.bit_length())
 
 
 def _turn_row_has_embedding(col_values: Mapping[str, Any]) -> bool:
@@ -9527,7 +9531,8 @@ def _batch_identity_statement(
 
 def _turn_update_condition(
     col_names: tuple[str, ...], tail_expr: str, schema: frozenset[str],
-) -> str:
+    org_id: str, graph_id: str,
+) -> tuple[str, tuple[Any, ...]]:
     """Avoid rewriting unchanged turn rows and their indexes (#17162).
 
     Compare the locked row to the SET expressions, including merged props.
@@ -9537,7 +9542,7 @@ def _turn_update_condition(
     """
     if ("point_kind" not in col_names or "kind_concept_id" in col_names
             or not {"kind_concept_id", "_skos_kind_auto", "search_tsv"} <= schema):
-        return ""
+        return "", ()
     changed = [
         f"point.{col} IS DISTINCT FROM EXCLUDED.{col}"
         for col in map(_node_column_sql, col_names)
@@ -9555,13 +9560,15 @@ def _turn_update_condition(
         "point.kind_concept_id IS DISTINCT FROM EXCLUDED.kind_concept_id)",
         # _skos_sync_relation removes stale targets and restores the idx=0
         # edge. Probe by source only: a popular target can span the graph.
+        # Bind the tenant pair as parameters so the tenant-scoped statement
+        # guards can verify every tenant site positionally.
         "(SELECT count(*) FILTER (WHERE r.tgt_key IS DISTINCT FROM point.kind_concept_id) > 0 "
         "OR (point.kind_concept_id IS NOT NULL AND count(*) FILTER (WHERE r.idx = 0) = 0) "
-        "FROM public.relation r WHERE r.org_id = point.org_id AND r.graph_id = point.graph_id "
+        "FROM public.relation r WHERE r.org_id = %s AND r.graph_id = %s "
         "AND r.src_label = point.node_label AND r.src_key = point.node_key "
         "AND r.rel_type = 'HAS_KIND' AND r.tgt_label = 'Concept')",
     ))
-    return " WHERE " + " OR ".join(changed)
+    return " WHERE " + " OR ".join(changed), (org_id, graph_id)
 
 
 def _batch_turn_rows_statements(
@@ -9588,10 +9595,13 @@ def _batch_turn_rows_statements(
             for c in col_names
         )
         updates += (", " if updates else "") + f"props = {tail_expr}"
-        updates += _turn_update_condition(col_names, tail_expr, schema)
+        condition, update_params = _turn_update_condition(
+            col_names, tail_expr, schema, org_id, graph_id)
+        updates += condition
         for chunk in _iter_turn_row_chunks(group):
             statements.append(_render_turn_row_chunk_statement(
-                org_id, graph_id, node, col_names, updates, chunk))
+                org_id, graph_id, node, col_names, updates, chunk,
+                update_params=update_params))
     return statements
 
 
@@ -9611,13 +9621,15 @@ class _AdaptiveTurnPointBatch:
     col_names: tuple[str, ...]
     updates: str
     rows: tuple[tuple[str, Mapping[str, Any], Mapping[str, Any]], ...]
+    update_params: tuple[Any, ...] = ()
 
     def statements(self, max_rows: int) -> list[Statement]:
         size = max(1, int(max_rows))
         return [
             _render_turn_row_chunk_statement(
                 self.org_id, self.graph_id, self.node, self.col_names,
-                self.updates, list(self.rows[start:start + size]))
+                self.updates, list(self.rows[start:start + size]),
+                update_params=self.update_params)
             for start in range(0, len(self.rows), size)
         ]
 
@@ -9626,6 +9638,7 @@ def _render_turn_row_chunk_statement(
     org_id: str, graph_id: str, node: Node,
     col_names: tuple[str, ...], updates: str,
     chunk: Sequence[tuple[str, Mapping[str, Any], Mapping[str, Any]]],
+    *, update_params: tuple[Any, ...] = (),
 ) -> Statement:
     params: list[Any] = []
     param_columns: list[str] = []
@@ -9660,6 +9673,11 @@ def _render_turn_row_chunk_statement(
         "org_id", "graph_id", "node_label", "node_key",
         *col_names, "props",
     ]))
+    written_columns = tuple(param_columns)
+    if update_params:
+        params.extend(update_params)
+        condition_columns = ("org_id", "graph_id")
+        param_columns.extend(condition_columns[:len(update_params)])
     return Statement(
         f"INSERT INTO public.point ({columns_sql}) "
         f"VALUES {', '.join(values_sql)} "
@@ -9667,11 +9685,11 @@ def _render_turn_row_chunk_statement(
         + updates,
         tuple(params),
         param_columns=tuple(param_columns),
-        columns=tuple(param_columns) if exact else None,
+        columns=written_columns if exact else None,
         adaptive=_AdaptiveTurnPointBatch(
             org_id=org_id, graph_id=graph_id, node=node,
             col_names=col_names, updates=updates,
-            rows=tuple(chunk),
+            rows=tuple(chunk), update_params=update_params,
         ),
     )
 

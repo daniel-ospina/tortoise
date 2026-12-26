@@ -51,6 +51,11 @@ from tortoise.subgraph_render import EMPTY_CONTEXT_SENTINEL  # noqa: E402
 _ROWS = _REPO_ROOT / "tests" / "_assembly_census.json"
 _ARTIFACT = _REPO_ROOT / caa.DEFAULT_GOLD_ARTIFACT
 
+#: The default fake graph scan's one Point: a populated namespace (so the
+#: empty-namespace gate is satisfied) whose session is not any row's gold
+#: session (so metrics 5/8/9 stay 0 for every default run).
+_SCAN_POINT = caa.GraphPoint("P1", "content one", None)
+
 
 # ── fixtures / helpers ────────────────────────────────────────────────────
 
@@ -247,7 +252,7 @@ def _run_arms(monkeypatch, reader, judge, *, rows=None, arms=caa.ARMS,
         sdk_factory=_factory, gold_claims={},
         qid_to_class=qid_to_class or {"q1": "interval"},
         scan_fn=scan_fn or (lambda sdk: caa.GraphScan(
-            points=(), typed_relation_endpoint_ids=frozenset())),
+            points=(_SCAN_POINT,), typed_relation_endpoint_ids=frozenset())),
         ep_fn=None, max_retries=0, max_words=max_words)
 
 
@@ -526,7 +531,9 @@ def test_seed_ids_and_seed_fn_are_recorded_in_rank_order(monkeypatch):
         "seed_fn": "vector", "seed_ids": ["P2", "P1"]}
 
 
-def test_manifest_records_seeds_serializer_and_permutation_provenance():
+def test_manifest_records_seeds_serializer_and_permutation_provenance(
+        monkeypatch):
+    monkeypatch.delenv(caa.NAMESPACE_TEMPLATE_ENV, raising=False)
     reader = types.SimpleNamespace(model_spec="r", model_id="r")
     judge = types.SimpleNamespace(model_spec="j", model_id="j")
     manifest = caa.build_manifest(
@@ -542,6 +549,9 @@ def test_manifest_records_seeds_serializer_and_permutation_provenance():
     assert manifest["serializer_git_sha"] == "abc123"
     # (c) the fixed §10.1 permutation seed, matching the leakage guard's own.
     assert manifest["session_index_permutation_seed"] == 0xD1CE
+    assert manifest["namespace"]["template"] is None
+    assert manifest["namespace"]["convention"].startswith(
+        "question_graph_namespace(")
     assert manifest["session_index_permutation_seed"] == inspect.signature(
         lg.fixed_session_index_permutation).parameters["seed"].default
     # (a) eight selected seed ids in rank order + seed_fn + embedder model id.
@@ -916,13 +926,181 @@ def test_per_class_counts_sum_to_52():
 
 
 def test_zero_seed_rate_is_reported_for_b_and_c_only(monkeypatch):
+    """Runner-level: A/D report no zero_seed_rate; B/C report a number."""
     model = _RecordingModel(reply="Lisbon")
     reader = LLMReader(model, model_id="test-reader", model_spec="test:reader")
-    result = _run_arms(monkeypatch, reader, _FakeJudge(),
-                       subgraph=_sg(zero_seed=True))
-    assert result["reports"]["B"]["metrics"]["zero_seed_rate"] == 1.0
-    assert result["reports"]["C"]["metrics"]["zero_seed_rate"] == 1.0
+    result = _run_arms(monkeypatch, reader, _FakeJudge())
     assert result["reports"]["A"]["metrics"]["zero_seed_rate"] is None
+    assert result["reports"]["D"]["metrics"]["zero_seed_rate"] is None
+    assert result["reports"]["A"]["metrics"]["zero_seed_n"] == 0
+    assert result["reports"]["B"]["metrics"]["zero_seed_rate"] == 0.0
+    assert result["reports"]["C"]["metrics"]["zero_seed_rate"] == 0.0
+    assert result["reports"]["B"]["metrics"]["zero_seed_n"] == 1
+    assert result["reports"]["C"]["metrics"]["zero_seed_n"] == 1
+
+
+def test_arm_metrics_excludes_none_zero_seed_flags():
+    outcomes = [
+        {"question_id": "q1", "label": True, "context_words": 10,
+         "zero_seed": None},
+        {"question_id": "q1", "label": True, "context_words": 10,
+         "zero_seed": True},
+        {"question_id": "q1", "label": True, "context_words": 10,
+         "zero_seed": True},
+    ]
+    assert caa.arm_metrics(outcomes[:1])["zero_seed_rate"] is None
+    assert caa.arm_metrics(outcomes[1:])["zero_seed_rate"] == 1.0
+    assert caa.arm_metrics(outcomes[1:])["zero_seed_n"] == 2
+
+
+def test_zero_seed_gate_refuses_the_run_before_any_metric(monkeypatch):
+    """Stage-6 gate: zero_seed == false for every B/C question.
+
+    A zero-seed B/C render is recorded as a flag (§3), but the run must not
+    consume a metric on it — a corpus of zero-seed renders reads as an H4
+    falsification.
+    """
+    model = _RecordingModel(reply="Lisbon")
+    reader = LLMReader(model, model_id="test-reader", model_spec="test:reader")
+    judge = _FakeJudge()
+    with pytest.raises(caa.ZeroSeedGateError) as exc:
+        _run_arms(monkeypatch, reader, judge, subgraph=_sg(zero_seed=True))
+    assert exc.value.gate == "zero_seed"
+    assert exc.value.qid == "q1"
+    assert exc.value.namespace == "ns-q1"
+    assert exc.value.arms == ("B", "C")
+    assert model.calls == [] and judge.calls == []
+
+
+def test_a_blank_namespace_refuses_the_run_before_any_metric(monkeypatch):
+    """The silent-zero root cause: the SDK creates a namespace that does not
+    exist, so a Point-less namespace must refuse the run up front."""
+    model = _RecordingModel(reply="Lisbon")
+    reader = LLMReader(model, model_id="test-reader", model_spec="test:reader")
+    judge = _FakeJudge()
+    empty = lambda sdk: caa.GraphScan(  # noqa: E731
+        points=(), typed_relation_endpoint_ids=frozenset())
+    with pytest.raises(caa.EmptyNamespaceError) as exc:
+        _run_arms(monkeypatch, reader, judge, scan_fn=empty)
+    assert exc.value.gate == "empty_namespace"
+    assert exc.value.namespace == "ns-q1"
+    assert model.calls == [] and judge.calls == []
+    # Arms A/D never read the graph, so an empty scan is not a gate for them.
+    result = _run_arms(monkeypatch, reader, judge, arms=("A", "D"),
+                       scan_fn=empty)
+    assert result["reports"]["A"]["n_outcomes"] == 1
+
+
+def test_namespace_template_addresses_an_existing_convention(monkeypatch):
+    monkeypatch.delenv(caa.NAMESPACE_TEMPLATE_ENV, raising=False)
+    monkeypatch.delenv("TORTOISE_LME_NAMESPACE_MODEL", raising=False)
+    monkeypatch.delenv("TORTOISE_LME_QUERY_PROMPT", raising=False)
+    # #2578 convention by default: <model>__<prompt>__<qid>.
+    assert caa.resolve_namespace("gpt4_4929293a") == (
+        "default__default__gpt4_4929293a")
+    # A template addresses a convention the '__' separator cannot reproduce.
+    assert caa.resolve_namespace(
+        "gpt4_4929293a", template="probe2578w1_{qid}") == (
+            "probe2578w1_gpt4_4929293a")
+    monkeypatch.setenv(caa.NAMESPACE_TEMPLATE_ENV, "team_eval_{qid}")
+    assert caa.resolve_namespace("q1") == "team_eval_q1"
+    assert caa.namespace_provenance()["template"] == "team_eval_{qid}"
+    # An empty explicit template is treated as absent by BOTH seams.
+    assert caa.resolve_namespace("q1", template="") == "team_eval_q1"
+    assert caa.namespace_provenance("")["template"] == "team_eval_{qid}"
+    with pytest.raises(ValueError):
+        caa.resolve_namespace("q1", template="probe2578w1")
+
+
+def test_default_sdk_factory_scopes_the_sdk_to_the_template_namespace(
+        monkeypatch):
+    import tortoise.sdk
+    monkeypatch.delenv(caa.NAMESPACE_TEMPLATE_ENV, raising=False)
+    seen: dict = {}
+
+    class _FakeSDK:
+        def __init__(self, namespace: str) -> None:
+            seen["namespace"] = namespace
+
+    monkeypatch.setattr(tortoise.sdk, "TortoiseSDK", _FakeSDK)
+    sdk, namespace = caa._default_sdk_factory(
+        "q1", template="probe2578w1_{qid}")
+    assert namespace == "probe2578w1_q1"
+    assert seen["namespace"] == namespace
+    assert isinstance(sdk, _FakeSDK)
+
+
+def test_main_records_a_gate_refusal_and_exits_nonzero(monkeypatch, tmp_path,
+                                                       capsys):
+    instances = tmp_path / "instances.json"
+    instances.write_text(json.dumps([_row()]), encoding="utf-8")
+    gold = tmp_path / "gold.json"
+    gold.write_text(json.dumps({"q1": [
+        {"claim": "alpha beta gamma delta", "trivial": False}]}),
+        encoding="utf-8")
+    # The stub honours the template, so the asserted namespace depends on the
+    # whole --namespace-template wiring (CLI -> run_experiment -> factory).
+    monkeypatch.setattr(
+        caa, "_default_sdk_factory",
+        lambda qid, *, template=None: (
+            object(), caa.resolve_namespace(qid, template=template)))
+    monkeypatch.setattr(caa, "scan_eval_graph", lambda sdk: caa.GraphScan(
+        points=(), typed_relation_endpoint_ids=frozenset()))
+    work = tmp_path / "work"
+    rc = caa.main([
+        "--instances", str(instances), "--work-dir", str(work),
+        "--out-dir", str(tmp_path / "out"), "--gold-artifact", str(gold),
+        "--census", str(_ROWS), "--mock",
+        "--namespace-template", "team_eval_{qid}"])
+    assert rc == 3
+    gate = json.loads((work / "context-assembly-gate.json").read_text())
+    assert gate["gate"] == "empty_namespace"
+    assert gate["namespace"] == "team_eval_q1"
+    assert "empty_namespace" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
+
+
+def test_main_records_the_namespace_template_in_the_manifest(
+        monkeypatch, tmp_path):
+    instances = tmp_path / "instances.json"
+    instances.write_text(json.dumps([_row()]), encoding="utf-8")
+    gold = tmp_path / "gold.json"
+    gold.write_text(json.dumps({"q1": [
+        {"claim": "alpha beta gamma delta", "trivial": False}]}),
+        encoding="utf-8")
+    monkeypatch.setattr(caa, "_default_sdk_factory",
+                        lambda qid, *, template=None: (object(), "ns-q1"))
+    monkeypatch.setattr(caa, "scan_eval_graph", lambda sdk: caa.GraphScan(
+        points=(_SCAN_POINT,), typed_relation_endpoint_ids=frozenset()))
+    work = tmp_path / "work"
+    rc = caa.main([
+        "--instances", str(instances), "--work-dir", str(work),
+        "--out-dir", str(tmp_path / "out"), "--gold-artifact", str(gold),
+        "--census", str(_ROWS), "--mock", "--arm", "A",
+        "--namespace-template", "probe2578w1_{qid}"])
+    assert rc == 0
+    manifest = json.loads(
+        (work / "context-assembly-manifest.json").read_text())
+    assert manifest["namespace"]["template"] == "probe2578w1_{qid}"
+    assert manifest["namespace"]["convention"] == (
+        "template:probe2578w1_{qid}")
+
+
+def test_main_rejects_a_template_without_the_qid_placeholder(tmp_path,
+                                                            capsys):
+    instances = tmp_path / "instances.json"
+    instances.write_text(json.dumps([_row()]), encoding="utf-8")
+    gold = tmp_path / "gold.json"
+    gold.write_text(json.dumps({"q1": []}), encoding="utf-8")
+    rc = caa.main([
+        "--instances", str(instances),
+        "--work-dir", str(tmp_path / "work"),
+        "--out-dir", str(tmp_path / "out"),
+        "--gold-artifact", str(gold), "--mock",
+        "--namespace-template", "probe2578w1"])
+    assert rc == 2
+    assert "{qid}" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
 
 
 def test_arm_metrics_reports_metric6_and_answerable_correct(monkeypatch):

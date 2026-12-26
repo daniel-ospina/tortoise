@@ -202,7 +202,7 @@ def _live_proj() -> FalkorProjection:
     try:
         proj = FalkorProjection.from_uri(
             _live_uri(), graph_name=f"test_8870_{os.urandom(4).hex()}")
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     except Exception as exc:
         pytest.skip(
             f"{_live_utils.LIVE_URI_SKIP_REASON} (the lane is reachable but "

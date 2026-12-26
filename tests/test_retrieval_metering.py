@@ -1127,3 +1127,169 @@ class TestTheDropReporterStaysOffTheLoop:
             "is written by the still-running submission, so this manufactures "
             "a durable unmetered-increments row plus an operator alert for a "
             "flush that landed")
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# #9944 — work-OWNING retrieval boundaries for background runners
+# ════════════════════════════════════════════════════════════════════════════
+
+class TestOwnedBackgroundBoundaries:
+    """Background work must own its retrieval tally instead of inheriting a
+    request's.
+
+    A background task created during a request copies the request's ContextVar,
+    which points at the request's mutable tally. The request's middleware
+    settles that tally at request end — so work that lands after it was lost
+    silently, and work landing before didn't help: an org-less request (the
+    GitHub OAuth callback, an internal job) flushed a non-empty org-less tally
+    and fired the lane=retrieval ``RuntimeError`` UNMETERED alert (#9944).
+    """
+
+    @staticmethod
+    async def _call(mw, scope=None):
+        async def _receive():
+            return {"type": "http.request"}
+
+        async def _send(_msg):
+            return None
+
+        await mw(scope or {"type": "http", "method": "GET", "state": {}},
+                 _receive, _send)
+
+    def test_sync_metered_owns_and_flushes_its_org(self, monkeypatch):
+        calls = _capture_writer(monkeypatch)
+        alerts = _capture_alert(monkeypatch)
+        outer = rm.arm("outer-org")
+        with rm.metered(ORG):
+            rm.note_query(wall_ms=2.5)
+            rm.note_leg("fts", ran=True, degraded=False)
+        assert rm.current_tally() is outer
+        assert outer.queries == 0 and outer.leg_runs == 0
+        assert [(c["org_id"], c["queries"], c["leg_runs"]) for c in calls] == [
+            (ORG, 1, 1)]
+        assert alerts == []
+
+    def test_orgless_metered_hides_inherited_tally_and_does_not_alert(
+            self, monkeypatch):
+        calls = _capture_writer(monkeypatch)
+        alerts = _capture_alert(monkeypatch)
+        outer = rm.arm()
+        with rm.metered(None):
+            rm.note_query(wall_ms=1.0)
+            rm.note_leg("fts", ran=True, degraded=False)
+        assert rm.current_tally() is outer
+        assert outer.is_empty()
+        assert calls == [] and alerts == []
+
+    def test_orgless_request_running_an_owned_runner_attributes_its_work(
+            self, monkeypatch):
+        """The exact #9944 failure path: a request with no org in scope state
+        performs retrieval. An OWNED runner gives the work the runner's org; a
+        plain inherited-context call would make the request tally non-empty
+        with no org and flush the RuntimeError UNMETERED alert.
+
+        Mutation: replace ``run_metered_coro(ORG, work)`` with ``await work()``
+        → the middleware reports lane=retrieval RuntimeError → RED.
+        """
+        calls = _capture_writer(monkeypatch)
+        alerts = _capture_alert(monkeypatch)
+
+        async def _scenario():
+            async def _work():
+                rm.note_query(wall_ms=3.0)
+                rm.note_leg("vector", ran=True, degraded=False)
+
+            async def _app(scope, receive, send):
+                await rm.run_metered_coro(ORG, _work)
+
+            mw = rm.RetrievalMeteringMiddleware(_app)
+            await self._call(mw)
+
+        asyncio.run(_scenario())
+        assert [(c["org_id"], c["queries"], c["leg_runs"]) for c in calls] == [
+            (ORG, 1, 1)]
+        assert alerts == []
+
+    def test_detached_runner_flushes_its_own_org_after_the_request_ends(
+            self, monkeypatch):
+        """Retrieval work that lands AFTER the request returned must still be
+        recorded on the runner's org — before the fix it mutated a dead tally
+        and no boundary ever wrote it.
+
+        Mutation: drop the ``run_metered_coro`` boundary → ``calls == []`` → RED.
+        """
+        calls = _capture_writer(monkeypatch)
+        alerts = _capture_alert(monkeypatch)
+
+        async def _scenario():
+            release = asyncio.Event()
+            state: dict = {}
+
+            async def _work():
+                await release.wait()
+                rm.note_query(wall_ms=2.0)
+                rm.note_leg("fts", ran=True, degraded=False)
+
+            async def _app(scope, receive, send):
+                state["request_tally"] = rm.current_tally()
+                state["task"] = asyncio.create_task(
+                    rm.run_metered_coro(ORG, _work))
+
+            mw = rm.RetrievalMeteringMiddleware(_app)
+            await self._call(mw)
+            release.set()
+            await state["task"]
+            return state["request_tally"]
+
+        request_tally = asyncio.run(_scenario())
+        assert request_tally is not None
+        assert request_tally.queries == 0 and request_tally.leg_runs == 0
+        assert [(c["org_id"], c["queries"], c["leg_runs"]) for c in calls] == [
+            (ORG, 1, 1)]
+        assert alerts == []
+
+    def test_middleware_settles_an_empty_request_tally(self, monkeypatch):
+        """Mutation: leaving the empty claimed tally un-settled lets a late
+        inherited-context note mutate a dead object — the tally must be
+        consumed at the request boundary."""
+        calls = _capture_writer(monkeypatch)
+        alerts = _capture_alert(monkeypatch)
+        captured: list = []
+
+        async def _app(scope, receive, send):
+            captured.append(rm.current_tally())
+
+        mw = rm.RetrievalMeteringMiddleware(_app)
+        asyncio.run(self._call(mw))
+        tally = captured[0]
+        assert tally is not None and tally.is_empty()
+        tally.note_query(wall_ms=1.0)
+        tally.note_leg("fts", ran=True, degraded=False)
+        assert tally.is_empty()
+        assert calls == [] and alerts == []
+
+    def test_retrieval_metered_decorator_handles_both_runner_shapes(
+            self, monkeypatch):
+        """Mirrors ``_embed_metered``'s contract for retrieval: org pulled by
+        signature bind, async and sync runners, an exception still flushes."""
+        import tortoise.hosted_api as ha
+
+        calls = _capture_writer(monkeypatch)
+        alerts = _capture_alert(monkeypatch)
+
+        @ha._retrieval_metered
+        async def _async_runner(job_id, org_id, org, repos=None):
+            rm.note_query(wall_ms=1.0)
+            rm.note_leg("fts", ran=True, degraded=False)
+
+        @ha._retrieval_metered
+        def _sync_runner(org, *, thing=None):
+            rm.note_query(wall_ms=1.0)
+            raise RuntimeError("runner failed")
+
+        asyncio.run(_async_runner("job-1", ORG, "acme"))
+        with pytest.raises(RuntimeError, match="runner failed"):
+            _sync_runner({"org_id": ORG}, thing="x")
+        assert [(c["org_id"], c["queries"]) for c in calls] == [
+            (ORG, 1), (ORG, 1)]
+        assert alerts == []

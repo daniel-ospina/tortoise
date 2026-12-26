@@ -69,7 +69,7 @@ def _hub(sdk: TortoiseSDK, n_ops: int) -> tuple[str, str]:
     and ``n_ops`` binary factors that converges in a couple of iterations.
     """
     proj = sdk._get_proj()
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     proj.g.query(
         "UNWIND $ids AS id CREATE (n:Point) "
         "SET n.id = id, n.is_operator = false, n.status = 'live', "

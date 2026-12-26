@@ -267,7 +267,7 @@ def test_the_tag_survives_on_every_replay_arm(env):
     }
     missing = []
     for name, run in arms.items():
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         run()
         if _tag_hits(sdk, "alpha") != [pid] or _tag_nodes(sdk) != {"alpha"}:
             missing.append(name)

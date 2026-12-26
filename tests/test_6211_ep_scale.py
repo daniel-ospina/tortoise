@@ -85,7 +85,7 @@ def _build_scale_graph(sdk: TortoiseSDK) -> None:
         real operator volume, so the hop is measured on a graph of this size.
     """
     proj = sdk._get_proj()
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     claims = [_HUB, *_FILLERS, *_BACKGROUND]
     for s in range(0, len(claims), 2_000):
         part = claims[s : s + 2_000]

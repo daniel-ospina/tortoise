@@ -603,11 +603,11 @@ class TestFailureInjection:
             guarded_type = type(proj.g)
             orig_query = guarded_type.query
 
-            def _raise_on_probe(self, cypher, params=None, timeout=None):
+            def _raise_on_probe(self, cypher, params=None, timeout=None, **kwargs):
                 if "id:$cid" in cypher:
                     raise RuntimeError("probe boom")
                 return orig_query(self, cypher, params=params,
-                                  timeout=timeout)
+                                  timeout=timeout, **kwargs)
 
             monkeypatch.setattr(guarded_type, "query", _raise_on_probe)
             with caplog.at_level(logging.WARNING, logger="tortoise.sdk"):

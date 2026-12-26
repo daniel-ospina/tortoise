@@ -59,7 +59,7 @@ def _fresh_sdk():
     db_path = os.path.join(td, "test.db")
     sdk = TortoiseSDK(db_path)
     try:
-        sdk._get_proj().g.query("MATCH (n) DETACH DELETE n")
+        sdk._get_proj().g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         yield sdk
     finally:
         try:  # noqa: SIM105

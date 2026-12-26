@@ -205,12 +205,12 @@ def test_the_row_write_swallow_is_not_silent_either(armed_sdk, monkeypatch):
     sdk = armed_sdk
     real = _GuardedGraph.query
 
-    def query(self, cypher, params=None, timeout=None):
+    def query(self, cypher, params=None, timeout=None, **kwargs):
         if cypher.lstrip().startswith("CREATE (e:GraphEvent"):
             raise DirectCacheWriteRefused(
                 "Refusing a mutating statement issued at the projection's "
                 "write handle (`proj.g`) ... statement=CREATE (e:GraphEvent ...")
-        return real(self, cypher, params=params, timeout=timeout)
+        return real(self, cypher, params=params, timeout=timeout, **kwargs)
 
     monkeypatch.setattr(_GuardedGraph, "query", query)
 
@@ -250,7 +250,7 @@ def test_a_duplicate_append_is_not_reported_as_a_loss(armed_sdk, monkeypatch):
     real = _GuardedGraph.query
     pre_checks = {"n": 0}
 
-    def query(self, cypher, params=None, timeout=None):
+    def query(self, cypher, params=None, timeout=None, **kwargs):
         # The FIRST `event_id` lookup (the pre-check) lies and reports 0, so the
         # write is attempted; the CREATE then fails on the unique constraint; the
         # post-failure re-read is truthful and finds the row already there.
@@ -261,7 +261,7 @@ def test_a_duplicate_append_is_not_reported_as_a_loss(armed_sdk, monkeypatch):
             raise RuntimeError(
                 "Constraint Validation failed: unique constraint "
                 "tortoise_ge_uid violated")
-        return real(self, cypher, params=params, timeout=timeout)
+        return real(self, cypher, params=params, timeout=timeout, **kwargs)
 
     monkeypatch.setattr(_GuardedGraph, "query", query)
 
@@ -406,7 +406,7 @@ def test_an_unverifiable_append_is_reported_as_unverified_not_as_a_loss(
     # read-back AFTER it is unreadable.
     create_refused = {"armed": False}
 
-    def query(self, cypher, params=None, timeout=None):
+    def query(self, cypher, params=None, timeout=None, **kwargs):
         if cypher.lstrip().startswith("CREATE (e:GraphEvent"):
             create_refused["armed"] = True
             raise RuntimeError("Connection closed by server")
@@ -415,7 +415,7 @@ def test_an_unverifiable_append_is_reported_as_unverified_not_as_a_loss(
             # The post-failure READ-BACK is unreadable, so the loss is not
             # provable either way.
             raise RuntimeError("Connection closed by server")
-        return real(self, cypher, params=params, timeout=timeout)
+        return real(self, cypher, params=params, timeout=timeout, **kwargs)
 
     monkeypatch.setattr(_GuardedGraph, "query", query)
 

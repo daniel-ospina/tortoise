@@ -752,7 +752,7 @@ def test_a_point_that_lost_its_arrow_is_rewired_on_the_next_pass(sdk):
     # simulate the failure: remove the arrow
     sdk._get_proj().g.query(
         "MATCH (p:Point {id:$i})-[:INPUT]->(op) DETACH DELETE op",
-        params={"i": res["point_id"]})
+        params={"i": res["point_id"]}, confirm_destructive=True)
     assert _operators_of(sdk, res["point_id"]) == []
 
     again = judge_and_record(sdk, goal_id=goal["id"], indicator_id=indicator["id"],

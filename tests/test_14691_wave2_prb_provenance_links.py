@@ -92,7 +92,7 @@ def test_event_provenance_source_is_additive_and_survives_rebuild(tmp_path):
 
         # Journal replay reproduces both edges and keeps node props clean
         proj = sdk._get_proj()
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         assert _event_sources(sdk, eid) == []
         proj.rebuild_all(str(log_path.parent), confirm_destructive=True)
 

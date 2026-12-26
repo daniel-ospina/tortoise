@@ -480,7 +480,7 @@ def test_v2_leftover_with_a_live_reset_counter_reports_the_loss(
     # Simulate the earlier legacy run's wipe + one post-wipe emit: the counter
     # survives at a value the pre-wipe graph had already passed.
     proj = sdk._get_proj()
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     proj.g.query(
         "MERGE (m:GraphEventMeta) ON CREATE SET m.last_seq = 1, "
         "m.first_seq = 1")

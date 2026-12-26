@@ -1300,7 +1300,7 @@ def test_a_rebuild_window_answers_absent_and_records_nothing_today(tmp_path):
         proj = sdk._get_proj()
         # The replacement's wipe: the graph holds nothing, the journal still
         # holds this Point's PointAdded, and the replay has not run.
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
 
         # The residual, in one line: the door is told the Point is absent.
         assert sdk._delete_point(pid) is False, (
@@ -1359,7 +1359,7 @@ def test_a_rebuild_window_must_not_lose_a_delete_at_the_existence_probe(tmp_path
         proj = sdk._get_proj()
         # The replacement's wipe: the graph holds nothing, the journal still
         # holds this Point's PointAdded, and the replay has not run.
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
 
         sdk._delete_point(pid)          # today: False, and nothing is recorded
         proj.rebuild_all(str(log_dir), confirm_destructive=True)

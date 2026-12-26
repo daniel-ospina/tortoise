@@ -493,7 +493,7 @@ def test_rebuild_all_reports_a_marker_collapse(tmp_path, caplog):
     sdk, events = _mk_sdk(tmp_path)
     _write_journal(events)
     proj = _proj(sdk)
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     # The invariant `pack_state` maintains is one marker per graph; a graph
     # holding two is already in violation of it, which is exactly the case the
     # warning exists to surface to the operator.
@@ -828,7 +828,7 @@ def test_recover_from_log_reports_a_conflict_not_a_loss(tmp_path, monkeypatch):
            _sidecar_payload(pack_selection=[{"revision": 1,
                                              "updated_by": "admin"}]))
     proj = _proj(sdk)
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     real_restore = proj._restore_write
 
     def _restore_a_different_marker(cypher, *, params=None, reason):
@@ -876,7 +876,7 @@ def test_recover_from_log_forwards_the_unverified_discriminator(
            _sidecar_payload(pack_selection=[{"revision": 1,
                                              "updated_by": "admin"}]))
     proj = _proj(sdk)
-    proj.g.query("MATCH (n) DETACH DELETE n")
+    proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     real_g = proj.g
     reads = {"n": 0}
 
@@ -1138,7 +1138,7 @@ def test_pack_selection_gap_is_visible_to_recover_from_log(tmp_path):
     sdk, events = _mk_sdk(tmp_path)
     _write_journal(events)
     _plant(Path(_sidecar_path(events)), _pack_selection_only_gap_sidecar())
-    _proj(sdk).g.query("MATCH (n) DETACH DELETE n")
+    _proj(sdk).g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
 
     rec = recover_from_log(str(events), _proj(sdk))
 
@@ -1172,7 +1172,7 @@ def test_auto_health_recover_warns_on_the_pack_selection_gap(
     sdk, events = _mk_sdk(tmp_path)
     _write_journal(events)
     _plant(Path(_sidecar_path(events)), _pack_selection_only_gap_sidecar())
-    _proj(sdk).g.query("MATCH (n) DETACH DELETE n")
+    _proj(sdk).g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     proj = _proj(sdk)
     monkeypatch.setattr(type(proj), "_find_local_jsonl_dir",
                         lambda self: str(events))
@@ -1265,7 +1265,7 @@ def test_auto_health_recover_does_not_mask_the_team_meta_gap(
     payload.pop("onboarding_snapshot")
     payload.pop("onboarding_step_links")
     _plant(Path(_sidecar_path(events)), payload)
-    _proj(sdk).g.query("MATCH (n) DETACH DELETE n")
+    _proj(sdk).g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     proj = _proj(sdk)
     monkeypatch.setattr(type(proj), "_find_local_jsonl_dir",
                         lambda self: str(events))
@@ -1299,7 +1299,7 @@ def test_pack_selection_gap_warns_in_the_recover_or_raise_caller(
     sdk, events = _mk_sdk(tmp_path)
     _write_journal(events)
     _plant(Path(_sidecar_path(events)), _pack_selection_only_gap_sidecar())
-    _proj(sdk).g.query("MATCH (n) DETACH DELETE n")
+    _proj(sdk).g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
 
     with caplog.at_level(logging.WARNING, logger="tortoise.projection"):
         _proj(sdk)._recover_or_raise(str(events))  # must not raise
@@ -2194,7 +2194,7 @@ def test_replay_log_reports_the_marker_shape_it_observed(tmp_path, caplog,
     _orig_query = _G.query
     mode = {"raise": False}
 
-    def _patched(obj, cypher, params=None, timeout=None):
+    def _patched(obj, cypher, params=None, timeout=None, **kwargs):
         if "MERGE (s:" in cypher:
             if mode["raise"]:
                 raise RuntimeError("write refused")
@@ -2204,7 +2204,7 @@ def test_replay_log_reports_the_marker_shape_it_observed(tmp_path, caplog,
                 props = dict(params.get("props") or {})
                 props["revision"] = 7
                 params = {**params, "props": props}
-        return _orig_query(obj, cypher, params=params, timeout=timeout)
+        return _orig_query(obj, cypher, params=params, timeout=timeout, **kwargs)
 
     monkeypatch.setattr(_G, "query", _patched)
 
@@ -2262,7 +2262,7 @@ def test_pack_selection_gap_is_not_masked_by_a_co_occurring_gap(
     payload.pop("pack_selection")
     payload.pop("team_meta")
     _plant(Path(_sidecar_path(events)), payload)
-    _proj(sdk).g.query("MATCH (n) DETACH DELETE n")
+    _proj(sdk).g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     proj = _proj(sdk)
     monkeypatch.setattr(type(proj), "_find_local_jsonl_dir",
                         lambda self: str(events))

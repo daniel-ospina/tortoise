@@ -92,7 +92,7 @@ def sdk_factory(monkeypatch):
     yield _make
     for sdk, _dir in created:
         with contextlib.suppress(Exception):  # #2174-lint SIM105
-            sdk._get_proj().g.query("MATCH (n) DETACH DELETE n")
+            sdk._get_proj().g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         with contextlib.suppress(Exception):  # #2174-lint SIM105
             sdk.close()
     for _sdk, _dir in created:
@@ -433,7 +433,7 @@ def test_capture_session_fails_over_on_403_key_limit(monkeypatch, tmp_path):
         )
     finally:
         with contextlib.suppress(Exception):
-            sdk._get_proj().g.query("MATCH (n) DETACH DELETE n")
+            sdk._get_proj().g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         with contextlib.suppress(Exception):
             sdk.close()
 

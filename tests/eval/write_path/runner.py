@@ -2702,7 +2702,7 @@ def _close_and_wipe(sdk) -> None:
     """
     with contextlib.suppress(Exception):  # #2174-lint SIM105
         proj = sdk._get_proj()
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     with contextlib.suppress(Exception):  # #2174-lint SIM105
         sdk.close()
 

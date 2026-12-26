@@ -166,6 +166,8 @@ class RetrievalTally:
         still running at boundary time could be observed mid-increment.
         """
         with _LOCK:
+            if self.consumed:
+                return
             self.queries += 1
             self.wall_ms += max(0.0, float(wall_ms))
             if legs is None:
@@ -197,6 +199,8 @@ class RetrievalTally:
         advances the total and no per-leg counter (the bounded fold).
         """
         with _LOCK:
+            if self.consumed:
+                return
             if ran:
                 self.leg_runs += 1
                 if leg in _KNOWN_LEGS:
@@ -398,6 +402,97 @@ def flush(org_id: str | None = None) -> dict | None:
     return flush_tally(take_and_reset(), org_id)
 
 
+def discard_tally(tally: RetrievalTally | None) -> None:
+    """Settle a claimed tally with no ledger write. TOTAL — never raises.
+
+    Marks the tally consumed so a context that inherited it (a background task
+    spawned during the request) cannot keep accumulating into a dead object.
+    """
+    if tally is None:
+        return
+    with _LOCK:
+        tally.consumed = True
+
+
+@contextlib.contextmanager
+def metered(org_id: str | None):
+    """Own a FRESH retrieval tally for *org_id* and flush it on exit.
+
+    A work-owning background runner (a seed/index/extraction job) outlives the
+    request that started it: the request-scoped tally it inherited is already
+    flushed or discarded, so notes into it would either contaminate the parent
+    request's figure or be silently dropped. Installing a fresh org-bound tally
+    gives the runner its own boundary — mirroring ``embed_metering.meted``.
+
+    When *org_id* is falsy the runner is left UNARMED (and any inherited tally
+    is hidden), so org-less work cannot file a false UNMETERED alert into a
+    parent request's tally.
+    """
+    if not org_id:
+        token = _ACTIVE.set(None)
+        try:
+            yield None
+        finally:
+            _ACTIVE.reset(token)
+        return
+    tally = RetrievalTally(org_id=org_id)
+    token = _ACTIVE.set(tally)
+    try:
+        yield tally
+    finally:
+        _ACTIVE.reset(token)
+        flush_tally(tally)
+
+
+async def _flush_off_loop(tally: RetrievalTally,
+                          org_id: str | None) -> None:
+    """Flush one owned tally on the telemetry lane, reporting a refused flush.
+
+    Awaited on a worker thread: the ledger write blocks, so it must not run on
+    the loop. ``cancel_on_timeout=False`` preserves a queued row after a bound
+    miss (the delivery-preserving arm), and only a REFUSED submission is
+    reported as a drop (see the middleware's original #10602 rationale).
+    """
+    if tally.is_empty():
+        return
+    with contextlib.suppress(Exception):
+        from tortoise.monitoring import ControlPlaneOffloadError, run_control_plane_call
+        try:
+            await run_control_plane_call(
+                functools.partial(contextvars.copy_context().run,
+                                  flush_tally, tally, org_id),
+                op="retrieval.flush", pool="telemetry",
+                cancel_on_timeout=False)
+        except ControlPlaneOffloadError as exc:
+            if exc.refused:
+                _report_off_loop(org_id=org_id, error=exc)
+
+
+@contextlib.asynccontextmanager
+async def metered_async(org_id: str | None):
+    """Async twin of :func:`metered` — see its docstring."""
+    if not org_id:
+        token = _ACTIVE.set(None)
+        try:
+            yield None
+        finally:
+            _ACTIVE.reset(token)
+        return
+    tally = RetrievalTally(org_id=org_id)
+    token = _ACTIVE.set(tally)
+    try:
+        yield tally
+    finally:
+        _ACTIVE.reset(token)
+        await _flush_off_loop(tally, org_id)
+
+
+async def run_metered_coro(org_id: str | None, fn, /, *args, **kwargs):
+    """Run ``await fn(*args, **kwargs)`` under its own org-bound tally."""
+    async with metered_async(org_id):
+        return await fn(*args, **kwargs)
+
+
 def _report_off_loop(*, org_id: str | None, error: BaseException) -> None:
     """Announce a dropped increment WITHOUT running the reporter on the loop.
 
@@ -500,57 +595,13 @@ class RetrievalMeteringMiddleware:
             # ⛔ NO ``return`` IN THIS ``finally``: a return here would DISCARD
             # any exception the app raised, turning every failing request into a
             # silent success. The guard is an ``if`` for that reason, not style.
-            if pending is not None and not pending.is_empty():
-                state = scope.get("state")
-                org = pending.org_id or (
-                    state.get("org_id") if isinstance(state, dict) else None)
-                with contextlib.suppress(Exception):
-                    # Awaited on a worker thread (never fire-and-forget): the
-                    # ledger write is blocking, so it must not run on the loop,
-                    # and the row is committed before the wrap-up completes
-                    # (on the completed path — see the refused arm below).
-                    #
-                    # #10602: the worker is the BEST-EFFORT lane (``telemetry``),
-                    # not the loop's shared default executor. The flush sits on
-                    # every read request's wrap-up, and ``asyncio.to_thread``
-                    # queues on a pool whose wait is UNBOUNDED and which ~180
-                    # other sites share — so a query the store answered in 40 ms
-                    # could still keep its request task parked behind an
-                    # unrelated tenant's stall, and the read surface that
-                    # exists to measure work became a reason a read could not
-                    # finish.
-                    #
-                    # ⚠️ ``cancel_on_timeout=False`` is NOT a detail. The tally
-                    # was already DETACHED by ``take_and_reset`` above, so a
-                    # bound that cancels a QUEUED submission would DROP the row
-                    # silently — the delivery-preserving arm still runs it, and
-                    # the bound abandons only the await (the #4456 semantics).
-                    # A refusal that leaves no row is REPORTED on this module's
-                    # own drop lane, so the loss is attributable rather than
-                    # invisible: under the old unbounded ``to_thread`` the flush
-                    # always eventually ran, and a refused flush must not be the
-                    # one drop this module cannot name.
-                    from tortoise.monitoring import ControlPlaneOffloadError, run_control_plane_call
-                    try:
-                        await run_control_plane_call(
-                            functools.partial(contextvars.copy_context().run,
-                                              flush_tally, pending, org),
-                            op="retrieval.flush", pool="telemetry",
-                            cancel_on_timeout=False)
-                    except ControlPlaneOffloadError as exc:
-                        # ⚠️ ONLY a REFUSED submission is a drop. The
-                        # delivery-preserving arm above leaves a bound miss
-                        # that is still RUNNING (or still QUEUED on this lane)
-                        # to complete, so its row IS written — reporting it
-                        # would manufacture a durable `unmetered_increments`
-                        # row plus an operator alert for a flush that landed,
-                        # poisoning the one record of real ledger shortfalls
-                        # (the seam exposes `refused` for exactly this, and the
-                        # billing-notify caller escalates on it the same way).
-                        if exc.refused:
-                            # ⛔ NOT ``_report`` here: this arm runs on the
-                            # EVENT LOOP (the middleware's ``finally``), and
-                            # the reporter does blocking control-plane I/O.
-                            # Queued, never awaited — see
-                            # ``_report_off_loop`` (#10602 review P1).
-                            _report_off_loop(org_id=org, error=exc)
+            if pending is not None:
+                if pending.is_empty():
+                    # Settle the empty tally so a background task that inherited
+                    # it cannot accumulate into a dead object later.
+                    discard_tally(pending)
+                else:
+                    state = scope.get("state")
+                    org = pending.org_id or (
+                        state.get("org_id") if isinstance(state, dict) else None)
+                    await _flush_off_loop(pending, org)

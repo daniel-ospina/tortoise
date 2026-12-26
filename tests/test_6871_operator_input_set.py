@@ -62,7 +62,7 @@ def sdk(tmp_path, force_sparse_tfidf):
     pins must not move with the ambient model cache.
     """
     s = TortoiseSDK(str(tmp_path / "6871.db"))
-    s._get_proj().g.query("MATCH (n) DETACH DELETE n")
+    s._get_proj().g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     yield s
 
 

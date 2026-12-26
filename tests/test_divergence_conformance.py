@@ -257,7 +257,7 @@ def test_d4_bulk_wipe_graph_guard(leg, tmp_path):
     if leg == "embedded":
         proj = _projection(leg, tmp_path, "d4.db")
         try:
-            proj.g.query("MATCH (n) DETACH DELETE n")  # guard disabled — no raise
+            proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)  # token satisfies L1 on embedded
         finally:
             proj.close()
         return
@@ -268,7 +268,7 @@ def test_d4_bulk_wipe_graph_guard(leg, tmp_path):
                             graph_name="divergence_guard_probe")
     try:
         with pytest.raises(RuntimeError, match="Graph guard"):
-            proj.g.query("MATCH (n) DETACH DELETE n")  # non-test graph → refused
+            proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)  # non-test graph → refused
     finally:
         with contextlib.suppress(Exception):  # tidy: drop the probe graph (it
             # is not a test_ graph — the session sweep will never touch it)
@@ -281,7 +281,7 @@ def test_d4_bulk_wipe_graph_guard(leg, tmp_path):
                              password=_live_utils.docker_password(),
                              graph_name="test_d4_guard_probe")
     try:
-        proj2.g.query("MATCH (n) DETACH DELETE n")  # allowed
+        proj2.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)  # allowed
     finally:
         _drop_own_graph(proj2)  # review P2-1: fixed-name graph, not journaled
         proj2.close()
@@ -379,7 +379,7 @@ def test_d7_boolean_index_purge(leg, tmp_path):
                             password=_live_utils.docker_password(),
                             graph_name="test_d7_sweep")
     try:
-        proj.g.query("MATCH (n) DETACH DELETE n")
+        proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         proj._ensure_indexes()
         proj.g.query("CREATE INDEX FOR (n:Point) ON (n.is_operator)")
         proj.close()

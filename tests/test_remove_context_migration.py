@@ -361,7 +361,7 @@ class TestGuard99:
             proj._is_embedded = False
             proj._graph_name = "tortoise"
             with pytest.raises(RuntimeError, match="Graph guard"):
-                proj.g.query("MATCH (n) DETACH DELETE n")
+                proj.g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
             # Targeted delete still allowed
             proj.g.query("MATCH (n:Point {id:'nonexistent'}) DETACH DELETE n")
         finally:

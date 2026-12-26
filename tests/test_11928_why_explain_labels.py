@@ -60,7 +60,7 @@ def sdk(sdk_factory):
     s = sdk_factory()
     # A fresh graph has nothing to clear; a namespace-reused one might.
     with contextlib.suppress(Exception):
-        s._get_proj().g.query("MATCH (n) DETACH DELETE n")
+        s._get_proj().g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     yield s
     s.close()
 

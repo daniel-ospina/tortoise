@@ -40,7 +40,7 @@ def _build_graph(proj, n_ops: int, claims_per_zone: int = 20,
     """
     n_zones = max(1, n_ops // (claims_per_zone + 1))
     g = proj.g
-    g.query("MATCH (n) DETACH DELETE n")
+    g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     n_claims = n_zones * claims_per_zone
     n_ops_actual = n_zones * (claims_per_zone + 1) - (0 if connect_zones else n_zones - 1)
     # Claims
@@ -245,7 +245,8 @@ def main() -> int:
     # 2g. Evidence maintenance (hydrate/source-inheritance — per-call cost)
     from tortoise.sdk import TortoiseSDK
     sdk = TortoiseSDK(os.path.join(td, "sdk.db"))
-    sdk._get_proj().g.query("MATCH (n) DETACH DELETE n")
+    sdk._get_proj().g.query("MATCH (n) DETACH DELETE n",
+                            confirm_destructive=True)
     sdk._get_proj().g.query(
         "UNWIND $rows AS r CREATE (n:Point {id: r.id, is_operator: false, status: 'live'})",
         params={"rows": [{"id": c} for c in [f"c{i}" for i in range(2000)]]},

@@ -150,7 +150,7 @@ def _fresh_sdk():
     db_path = os.path.join(tempfile.mkdtemp(prefix="tortoise_ranking_"), "test.db")
     sdk = TortoiseSDK(db_path)
     try:  # noqa: SIM105
-        sdk._get_proj().g.query("MATCH (n) DETACH DELETE n")
+        sdk._get_proj().g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
     except Exception:
         pass
     return sdk
@@ -271,7 +271,7 @@ def test_order_by_graph_surfaces_contestation_without_penalty():
     db_path = os.path.join(_tf.mkdtemp(prefix="tortoise_rankcontest_"), "test.db")
     sdk = TortoiseSDK(db_path)
     try:
-        sdk._get_proj().g.query("MATCH (n) DETACH DELETE n")
+        sdk._get_proj().g.query("MATCH (n) DETACH DELETE n", confirm_destructive=True)
         # Identical content → identical FTS/vector similarity.
         pa = sdk._create_point("statement", "zebra finch migration phenology contested claim")
         # #15700: identical content means the second write folds by default, so

@@ -188,7 +188,7 @@ class _GuardProbe:
         original = _GuardedGraph.query
         probe = self
 
-        def instrumented(self, cypher, params=None, timeout=None):
+        def instrumented(self, cypher, params=None, timeout=None, **kwargs):
             statement = " ".join((cypher or "").split())
             writes = _statement_writes(statement)
             scope = _CACHE_WRITE_AUTHORIZED.get()
@@ -199,7 +199,7 @@ class _GuardProbe:
                     "§17.1: direct cache write through the projection write "
                     f"handle (test probe of #9124's third door): {statement[:120]}"
                 )
-            return original(self, cypher, params, timeout)
+            return original(self, cypher, params, timeout, **kwargs)
 
         monkeypatch.setattr(_GuardedGraph, "query", instrumented)
         return self
