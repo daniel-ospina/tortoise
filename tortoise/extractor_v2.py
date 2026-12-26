@@ -8950,11 +8950,30 @@ def _refuse_rewritten_value(content: object, quote: object, *,
 
 #: A bare determiner is NOT a state value: `one`/`two` bind as a value in
 #: `_value_bindings` ("the one that added …", "One risk"), and the census
-#: classifier skips exactly these two cores (`#11730`).  A slot qualifies only
-#: when it carries a sign, a unit or a scale — there is no mechanical
-#: discriminator between a determiner and a bare count, so the arm skips them
-#: rather than inventing a second classifier.
+#: classifier skips exactly these two cores (`#11730`).  The engine maps a word
+#: and a digit to the same core, so this cannot tell `the retry limit is 2`
+#: from `the one that …`: a bare 1/2 is skipped either way, and a real bare
+#: count of one or two is NOT retained (stated in the registry row).
 _STATE_VALUE_DETERMINER_SLOTS = frozenset({("", "1", None), ("", "2", None)})
+
+
+def _value_form_excluded_in(text: object) -> bool:
+    """True when ``text`` states a value in a form OUTSIDE the judged set.
+
+    Clocks, ISO dates and separator-bearing numerals are excluded from the
+    judged set (``_value_form_outside_judged``), and an accounting-parenthetical
+    numeral voids the whole side (``_PAREN_NUMERAL_RE``).  On such a side the
+    value engine READ NOTHING, so a quote slot with no content counterpart is
+    not evidence of a drop — the arm fails open rather than accusing a truthful
+    point (`the p95 hit 4,2 seconds` against a `4.2 seconds` quote).
+    """
+    s = str(text or "")
+    if not s:
+        return False
+    if _PAREN_NUMERAL_RE.search(s):
+        return True
+    return any(_value_form_outside_judged(value)
+               for _anchor, value in _value_bindings(s))
 
 
 def _dropped_quote_values(content: object, quote: object,
@@ -8977,8 +8996,11 @@ def _dropped_quote_values(content: object, quote: object,
     (``_value_slots_scaled`` already excludes it) or when it is a bare
     determiner (``_STATE_VALUE_DETERMINER_SLOTS``). A pair where EITHER side
     carries a SCALE WORD is unjudgeable here (residual ``(m)``/``(m2)`` of the
-    row — the divergence rule applies the same exclusion), so it fails open
-    rather than calling a form-only difference a drop.
+    row — the divergence rule applies the same exclusion), and so is a content
+    that states a value in a form OUTSIDE the judged set (clock, ISO date,
+    separator numeral, accounting parenthetical: ``_value_form_excluded_in``) —
+    the content side was never read, so a quote slot with no counterpart there
+    is not a drop (``(c)``/``(l)``).
     """
     if (len(str(content or "")) > _MAX_JUDGED_TEXT
             or len(str(quote or "")) > _MAX_JUDGED_TEXT):
@@ -8990,6 +9012,8 @@ def _dropped_quote_values(content: object, quote: object,
     if any(scale for _a, _c, scale in quote_slots) or any(
             scale for _a, _c, scale in content_slots):
         return ()   # a SCALE WORD is outside the judged set (m)/(m2)
+    if _value_form_excluded_in(content):
+        return ()   # the content's value is in an excluded form (c)/(l) — unread
     dropped: list[tuple[str, tuple, str]] = []
     for anchor, core, scale in quote_slots:
         hit: int | None = None
@@ -17366,7 +17390,9 @@ def _parse_mitigates_target(op: Mapping) -> tuple[str | None, str, str, str | No
 
 
 def _resolve_dispatch_supersessions(payload_points: list, pairs,
-                                    seen: set, warnings: list) -> list[dict]:
+                                    seen: set, warnings: list,
+                                    aliases: Mapping[str, str] | None = None,
+                                    ) -> list[dict]:
     """Turn the dispatch's CONTENT-keyed state-change pairs into CORRECTS records.
 
     ⛔ A state change is not a contradiction: *"the office is in Lisbon"* then *"we
@@ -17391,6 +17417,12 @@ def _resolve_dispatch_supersessions(payload_points: list, pairs,
         content = _norm(str(pt.get("content") or "")[: _MAX_CONTENT])
         if pid and content and content not in by_content:
             by_content[content] = pid
+    # #10360: a retained rewrite keeps the pair's content key (the model's own
+    # text) resolvable to the point it was written as.
+    _payload_ids = set(by_content.values())
+    for _alias, _pid in (aliases or {}).items():
+        if _alias and _pid in _payload_ids and _alias not in by_content:
+            by_content[_alias] = _pid
     for pair in pairs or ():
         if not isinstance(pair, Mapping):
             continue
@@ -18207,6 +18239,11 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
     # ── points (dependency order 3) ───────────────────────────────────────
     payload_points: list[dict] = []
     point_ids: dict[str, str] = {}   # norm content → point id
+    #: #10360: pre-retention content norms → the point id a retained rewrite was
+    #: written under.  The model's own refs (operators, mentions, supersede
+    #: pairs) name the content IT wrote, so every content-keyed lookup consults
+    #: this alias map as well as the written content.
+    _retained_aliases: dict[str, str] = {}
     #: #10360: the CONTENTS the value-fidelity rule refused. `_mint_endpoint`
     #: reads it so a refused value cannot re-enter the graph through the
     #: operator path — measured: without this, an operator naming a refused
@@ -18797,6 +18834,7 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             point_ids[n] = pid
             if _retained_alias:
                 point_ids.setdefault(_retained_alias, pid)
+                _retained_aliases[_retained_alias] = pid
             link_before_create.append({
                 "searched_for": f"point '{content[:60]}'", "found": True,
                 "note": f"duplicate of existing {pid} ({decision.reason}) — "
@@ -18838,6 +18876,7 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             point_ids[n] = pid
             if _retained_alias:
                 point_ids.setdefault(_retained_alias, pid)
+                _retained_aliases[_retained_alias] = pid
             link_before_create.append({
                 "searched_for": f"point '{content[:60]}'", "found": True,
                 "note": f"near-duplicate merge into existing {pid} "
@@ -18896,6 +18935,7 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         if _retained_alias:
             point_ids.setdefault(_retained_alias, pid)
             _point_source_by_norm.setdefault(_retained_alias, _pt_source)
+            _retained_aliases[_retained_alias] = pid
         turn_idx = _resolve_source_turn(p, edus, warnings=warnings)
         pt_entry = {
             "id": pid, "content": content, "pointKind": pkind,
@@ -18911,7 +18951,8 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         # is ever minted as an :Object.
         _mentions = _mentions_for_claim(
             embed_list, content, armed=_referentiality.enabled(),
-            narrative=story_arc or summary)
+            narrative=story_arc or summary,
+            aliases=(_retained_alias,) if _retained_alias else ())
         if _mentions:
             pt_entry["mentions"] = _mentions
         # #2684 (Slice B) / #5007: a point carries the verbatim source SPAN —
@@ -19014,6 +19055,10 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
     _payload_id_by_norm = {
         _norm(str(pt.get("content") or "")[: _MAX_CONTENT]): str(pt.get("id") or "")
         for pt in payload_points if isinstance(pt, Mapping) and pt.get("id")}
+    # #10360: the retained rewrite's pre-retention key resolves to the same id
+    for _alias, _apid in _retained_aliases.items():
+        if _apid and _apid in _payload_id_by_norm.values():
+            _payload_id_by_norm.setdefault(_alias, _apid)
     _valid_supersede_pairs: list[dict] = []
     for _pair in embed_list.get("supersede_pairs") or ():
         if not isinstance(_pair, Mapping):
@@ -19046,7 +19091,7 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         _valid_supersede_pairs.append(_pair)
     supersessions.extend(_resolve_dispatch_supersessions(
         payload_points, _valid_supersede_pairs,
-        pt_record_pairs, warnings))
+        pt_record_pairs, warnings, aliases=_retained_aliases))
 
     # ── operators (dependency order 4) — TWO-PASS ─────────────────────────
     # Pass 1 emits IMPL/NAND and collects the emitted edges; pass 2 processes
@@ -20121,6 +20166,12 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         if _armed else [])
     _emitted_refs = {_norm(str(p.get("content") or "")) for p in payload_points
                      if isinstance(p, dict)}   # payload content IS the write's form
+    _payload_ids = {str(p.get("id") or "") for p in payload_points
+                    if isinstance(p, dict)}
+    # #10360: a mention naming the model's pre-retention content is not
+    # "folded away" — the retained point is the same claim.
+    _emitted_refs |= {a for a, pid in _retained_aliases.items()
+                      if pid and pid in _payload_ids}
     unresolved = [m for m in _records
                   if _norm(str(m.get("claim_ref") or "")) not in _emitted_refs]
     if unresolved:
@@ -22276,7 +22327,8 @@ def _clamped_mention(m: dict, *, narrative: str = "") -> dict | None:
 
 
 def _mentions_for_claim(embed_list: dict, content: str,
-                        *, armed: bool, narrative: str = "") -> list[dict]:
+                        *, armed: bool, narrative: str = "",
+                        aliases: tuple[str, ...] = ()) -> list[dict]:
     """The mentions whose ``claim_ref`` is THIS claim — in the committed shape.
 
     Resolution is by the claim's own text (:func:`_norm`), never by position: S4
@@ -22306,6 +22358,12 @@ def _mentions_for_claim(embed_list: dict, content: str,
     key = _norm(_mention_ref({"content": str(content or "")}))
     if not key:
         return []
+    # #10360: a retained rewrite keeps the model's own `claim_ref` resolvable
+    # — the mention names the content the model wrote, not the retained one.
+    keys = {key} | {
+        _norm(_mention_ref({"content": str(alias or "")}))
+        for alias in aliases if alias
+    }
     out: list[dict] = []
     for m in embed_list.get("mentions") or []:
         if not isinstance(m, dict):
@@ -22315,7 +22373,7 @@ def _mentions_for_claim(embed_list: dict, content: str,
         # claim, so comparing it to the model's RAW ref failed for any claim over
         # `_MAX_CONTENT` — the entry was skipped as "not this claim" and a
         # HAD-emitted claim was reported unresolved (review at `b791a3eb2`, P2).
-        if not ref or _norm(_mention_ref({"content": ref})) != key:
+        if not ref or _norm(_mention_ref({"content": ref})) not in keys:
             continue
         record = _clamped_mention(m, narrative=narrative)
         if record is not None:

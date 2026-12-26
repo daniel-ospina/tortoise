@@ -898,6 +898,103 @@ def test_an_operator_naming_the_pre_retention_content_still_RESOLVES():
     assert "thirty seconds" in result["payload"]["points"][0]["content"]
 
 
+def test_a_FOLDED_points_operator_resolves_through_the_retained_alias():
+    """A NOOP-folded retained point keeps the model's own content key."""
+    content = "the lease grace period is policy"
+    quote = "the lease grace period is sized to thirty seconds"
+    retained = f"{content} — {quote}"
+    search = dict(_RESOLVED_SEARCH)
+    search["points"] = [{"id": "pt_prior_retained", "content": retained}]
+    embed = _embed(content, quote)
+    embed["points"].append({"content": "a policy is durable",
+                            "pointKind": "statement", "about_entities": [],
+                            "quote": "a policy is durable"})
+    embed["operators"] = [{"src": content, "dst": "a policy is durable",
+                           "op_type": "IMPL"}]
+    result = v2.execute_embed(embed, search, session_id="s_10360")
+    ops = result["payload"]["operators"]
+    assert len(ops) == 1, result["warnings"]
+    assert ops[0]["src"] == "pt_prior_retained", ops
+    assert not any("did not resolve" in w for w in result["warnings"])
+
+
+def test_a_mention_is_not_detached_when_its_claim_is_retained(monkeypatch):
+    """The mention's `claim_ref` names the model's pre-retention content."""
+    monkeypatch.setenv("TORTOISE_REFERENTIALITY", "1")
+    content = "the lease grace period is policy"
+    quote = "the lease grace period is sized to thirty seconds"
+    embed = _embed(content, quote)
+    embed["mentions"] = [{"surface": "the grace window",
+                          "claim_ref": content,
+                          "quote": "the grace window"}]
+    result = v2.execute_embed(embed, _RESOLVED_SEARCH, session_id="s_10360")
+    point = result["payload"]["points"][0]
+    assert "thirty seconds" in point["content"]
+    assert [m["surface"] for m in point.get("mentions") or []] == [
+        "the grace window"]
+    assert not any("mention record(s) name a claim" in w
+                   for w in result["warnings"])
+
+
+def test_a_dispatch_supersede_pair_resolves_through_the_retained_alias():
+    """The dispatch's state-change pair carries the model's content key."""
+    old = "the lease grace period is a fixed window"
+    new = "the lease grace period is policy"
+    quote = "the lease grace period is sized to thirty seconds"
+    embed = _embed(old, old)
+    embed["points"].append({"content": new, "pointKind": "statement",
+                            "about_entities": [], "quote": quote})
+    embed["supersede_pairs"] = [{
+        "superseded_content": old, "supersedes_by_content": new,
+        "reason": "explicit state change"}]
+    result = v2.execute_embed(embed, _RESOLVED_SEARCH, session_id="s_10360")
+    contents = [p["content"] for p in result["payload"]["points"]]
+    assert any("thirty seconds" in c for c in contents), contents
+    supers = result["payload"].get("supersessions") or []
+    assert len(supers) == 1, result["warnings"]
+    ids = {p["id"] for p in result["payload"]["points"]}
+    assert supers[0]["superseded"] in ids
+    assert supers[0]["supersedes_by"] in ids
+
+
+def test_the_adjacency_adjudicator_is_sent_the_RETAINED_content(monkeypatch):
+    """The dedup adjudicator must read the content that will be written."""
+    content = "the lease grace period is policy"
+    quote = "the lease grace period is sized to thirty seconds"
+    search = dict(_RESOLVED_SEARCH)
+    search["points"] = [{
+        "id": "pt_prior_gray",
+        "content": "The lease grace period is a fixed window sized to thirty seconds"}]
+    seen: dict = {}
+
+    def _capture(model, requests, stats=None):
+        seen["requests"] = list(requests)
+        return {}
+
+    monkeypatch.setattr(v2, "_batch_adjudicate_claims", _capture)
+    result = v2.execute_embed(_embed(content, quote), search,
+                              session_id="s_10360", adjudicate_model=object())
+    reqs = seen.get("requests") or []
+    assert len(reqs) == 1, (reqs, result["warnings"])
+    assert reqs[0]["candidate"] == f"{content} — {quote}"
+    assert "thirty seconds" in result["payload"]["points"][0]["content"]
+
+
+def test_an_excluded_form_in_the_content_fails_open():
+    """(c)/(l)/(o): a content whose value is in an excluded form was never read,
+    so a quote slot with no counterpart there is NOT called a drop."""
+    for content, quote in (
+        ("the p95 hit 4,2 seconds", "the p95 hit 4.2 seconds"),
+        ("latency was 1,200 ms", "latency was 1200 ms"),
+        ("we cut 20% ($4)", "we cut 20 percent of the fleet"),
+    ):
+        assert v2._dropped_quote_values(content, quote) == (), (content, quote)
+        result = _write(content, quote)
+        assert [p["content"] for p in result["payload"]["points"]] == [content], (
+            content, result["warnings"])
+        assert not any("DROPS a value" in w for w in result["warnings"])
+
+
 def test_the_retention_does_NOT_fire_when_the_value_is_stated_or_rewritten():
     """A RETENTION, not a filter: stated values pass byte-identical, a same-slot
     rewrite is still REFUSED (never repaired beside the wrong value), and a bare
@@ -915,6 +1012,11 @@ def test_the_retention_does_NOT_fire_when_the_value_is_stated_or_rewritten():
     det = _write("A cache is a risk", "One risk is a stale cache entry")
     assert [p["content"] for p in det["payload"]["points"]] == [
         "A cache is a risk"], det["warnings"]
+    # (3b) STATED RESIDUAL: the engine maps a word and a digit to the same core,
+    # so a bare 1/2 is skipped either way — a real bare count is NOT retained
+    bare = _write("the retry limit is a fixed policy", "the retry limit is 2")
+    assert [p["content"] for p in bare["payload"]["points"]] == [
+        "the retry limit is a fixed policy"], bare["warnings"]
     # (4) the engine's own tolerance: `20%`/`20 percent` is ONE stated value
     tol = _write("we cut 20% of the fleet", "we cut 20 percent of the fleet")
     assert [p["content"] for p in tol["payload"]["points"]] == [
@@ -954,9 +1056,12 @@ def test_the_retention_is_OFF_under_the_switch_and_ON_by_default(monkeypatch):
     assert "thirty seconds" in on["payload"]["points"][0]["content"]
 
 
-def test_the_retention_reads_the_switch_ONCE_for_the_point(monkeypatch):
-    """One switch reading per point — the retention reuses the emit site's
-    reading (`armed=`) instead of resolving the switch a second time.
+def test_the_retention_reuses_the_emit_sites_ONE_switch_read(monkeypatch):
+    """The emit site's per-point reading is handed to the retention (`armed=`)
+    instead of resolving the switch a second time for the same point.
+
+    (The adjacency pre-pass — which only runs when an `adjudicate_model` is
+    supplied — has its own per-candidate read, as it did before this arm.)
 
     MUTATION CHECK TARGET: read the switch again inside the retention (or call
     it without `armed=`) and this reds on the read count (2 for one point).
