@@ -465,6 +465,7 @@ def _journal_event_value_state(log, event_id: str) -> dict | None:
 #: at the individual doors was tried first and was measurably incomplete.
 _SERVER_MANAGED_EMBEDDING_KEYS = frozenset({
     "embedding_width",
+    "embedding_omitted",
     "embedding_verbatim",
     "embedding_preserved",
     "embedding_model",
@@ -595,6 +596,7 @@ _BASELINE_RECORD_NAMES = frozenset({
 _UNCALLERABLE_RECORD_KEYS = frozenset({
     "embedding_verbatim",
     "embedding_preserved",
+    "embedding_omitted",
     EVIDENCE_FOLD_KEY,
     "embeddingText",
     "extractedFromAll",

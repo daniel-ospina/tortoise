@@ -5376,6 +5376,8 @@ _SERVER_MANAGED_PROPS = frozenset({  # #3947: envelope capture directive (not a 
     # declare a width the text does not have, which is exactly the claim a later
     # width/base64 migration would act on.
     "embedding_width",
+    # #17426: payload-only omission marker for PointPromoted snapshots.
+    "embedding_omitted",
     # #8488 scope 1: the enriched text a turn's vector describes (schema A′ on
     # #8932) is writer-minted by the capture path and replayed from the
     # journaled snapshot; no `PointRevised` arm carries a caller-set value, so

@@ -5,9 +5,11 @@ reason differs between them: `embedding_width` / `embedding_model` /
 `embedding_revision` / `embedding_text_hash` are DERIVED by the writer beside a
 vector, while `embedding_verbatim` / `embedding_preserved` / `embeddingText` are
 INPUTS the writer READS (`tortoise/embeddings.py:539`, `:550`, `:692`) — a caller
-value there forges the reading rather than duplicating a derivation. (Stated per
-key because "the family is minted from the values" is false for the second half;
-#11858 review cycles 2 and 3 both caught that sentence.)
+value there forges the reading rather than duplicating a derivation, and
+`embedding_omitted` is a #17426 journal-payload omission marker describing a
+`PointPromoted` record. (Stated per key because "the family is minted from the
+values" is false for the second half; #11858 review cycles 2 and 3 both caught
+that sentence.)
 
 `create_source` builds its own payload and passes `_skip_sanitize=True`, so the
 intake strip in `_sanitize_props` never sees it — and the door writes the node
@@ -62,6 +64,7 @@ from tortoise.sdk import TortoiseSDK
 #: whose mere presence is the forgery.
 MARKER_VALUES = {
     "embedding_width": "f16",
+    "embedding_omitted": True,
     "embedding_verbatim": True,
     "embedding_preserved": True,
     "embedding_model": "forged-model",

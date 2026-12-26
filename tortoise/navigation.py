@@ -28,8 +28,8 @@ _logger = logging.getLogger(__name__)
 #: leave navigation payloads (root or neighbours). Matches ``sdk._ROW_VECTOR_PROPS``.
 _NAV_VECTOR_PROPS: frozenset[str] = frozenset({
     "embedding", "embeddingText", "embedding_verbatim",
-    "embedding_width", "embedding_model", "embedding_preserved",
-    "embedding_revision", "embedding_text_hash",
+    "embedding_width", "embedding_omitted", "embedding_model",
+    "embedding_preserved", "embedding_revision", "embedding_text_hash",
 })
 
 #: Root-lookup branches for _resolve_root (issue #327). Every branch is a
