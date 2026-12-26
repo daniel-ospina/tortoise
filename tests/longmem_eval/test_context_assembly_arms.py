@@ -531,7 +531,9 @@ def test_seed_ids_and_seed_fn_are_recorded_in_rank_order(monkeypatch):
         "seed_fn": "vector", "seed_ids": ["P2", "P1"]}
 
 
-def test_manifest_records_seeds_serializer_and_permutation_provenance():
+def test_manifest_records_seeds_serializer_and_permutation_provenance(
+        monkeypatch):
+    monkeypatch.delenv(caa.NAMESPACE_TEMPLATE_ENV, raising=False)
     reader = types.SimpleNamespace(model_spec="r", model_id="r")
     judge = types.SimpleNamespace(model_spec="j", model_id="j")
     manifest = caa.build_manifest(

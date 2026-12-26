@@ -1113,7 +1113,7 @@ def resolve_namespace(qid: str, *, template: str | None = None) -> str:
 
 def namespace_provenance(template: str | None = None) -> dict[str, Any]:
     """The manifest block naming which namespace convention addressed the run."""
-    if template is None:
+    if not template:
         template = os.environ.get(NAMESPACE_TEMPLATE_ENV) or None
     return {
         "template": template,
@@ -1206,10 +1206,12 @@ def run_experiment(
     """Run the four arms over ``instances`` and return per-arm reports.
 
     Seams (all injectable for hermetic tests): ``sdk_factory``,
-    ``scan_fn``, ``ep_fn``. The metrics layer (5/8/9) runs **after** the
-    context slot is rendered. The B/C render path never receives gold data;
-    arm A is the gold-verbatim oracle ceiling by construction (spec §3) and
-    its gold read is confined to ``build_context_arm``'s arm-A branch.
+    ``scan_fn``, ``ep_fn``. The graph scan reads the namespace once per
+    question BEFORE activation and render (the empty-namespace gate), and
+    the metrics layer (5/8/9) computes from it after the context slot is
+    rendered. The B/C render path never receives gold data; arm A is the
+    gold-verbatim oracle ceiling by construction (spec §3) and its gold read
+    is confined to ``build_context_arm``'s arm-A branch.
     """
     if sdk_factory is None:
         sdk_factory = lambda qid: _default_sdk_factory(  # noqa: E731
@@ -1686,6 +1688,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     out_dir = Path(args.out_dir)
     work_dir = Path(args.work_dir)
     work_dir.mkdir(parents=True, exist_ok=True)
+
+    if args.namespace_template and "{qid}" not in args.namespace_template:
+        print(f"error: --namespace-template {args.namespace_template!r} has "
+              "no '{qid}' placeholder — every question would address the "
+              "same graph", file=sys.stderr)
+        return 2
 
     try:
         result = run_experiment(
