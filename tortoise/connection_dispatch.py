@@ -1649,7 +1649,9 @@ _mark_cls = "".join(
 _TOKEN_UNICODE_RE = re.compile(rf"[^\W_](?:[^\W_]|[{_mark_cls}'\-])+")
 _CURRENCY_SYMBOL_RE = re.compile("[" + re.escape("".join(_sc_chars)) + "]")
 _SIMPLE_CURRENCY_RE = re.compile(
-    r"\b(?:usd|eur|gbp|cad|aud|jpy|chf|dollars?|euros?|pounds?|cents?)\b",
+    r"(?<![a-zA-Z])(?:usd|eur|gbp|cad|aud|jpy|chf|inr|cny|rmb|hkd|sgd|nzd|"
+    r"sek|nok|dkk|pln|brl|mxn|krw|twd|zar|aed|ils|czk|huf|thb|myr|idr|vnd|"
+    r"ngn|kes|clp|dollars?|euros?|pounds?|cents?|rupees?|yen|yuan|francs?|pesos?)(?![a-zA-Z])",
     re.IGNORECASE,
 )
 _SENT_STRIP_CHARS: str = (
@@ -1857,7 +1859,7 @@ _FOLLOWUP_MODAL_HEDGES: frozenset[str] = frozenset({
     "may", "might", "could", "would", "should", "maybe", "perhaps", "probably", "usually",
 })
 _EVALUATIVE_RETRACTION_WORDS: frozenset[str] = frozenset({
-    "mistake", "error", "wrong", "false", "untrue", "incorrect",
+    "mistake", "mistaken", "error", "wrong", "false", "untrue", "incorrect",
 })
 _FOLLOWUP_RETRACTION_WORDS: frozenset[str] = _EVALUATIVE_RETRACTION_WORDS | frozenset({
     "denied", "refuted", "refute", "refutes", "withdrawn", "retracted",
@@ -2327,7 +2329,7 @@ _SAFE_SENTENCE_STARTERS: frozenset[str] = frozenset({
 })
 _CLAUSE_SPLIT_RE = re.compile(
     r"(?:,\s*|\s+)(?:and|but|while|whereas|so|even\s+though|although|though|because|since)\s+"
-    r"|[,;:\uff1a]|\s*[\u2014\u2013]\s*|\s*--\s*|\(([^()]*)\)",
+    r"|[,;\uff1b:\uff1a]|\s*[\u2014\u2013]\s*|\s*--\s*|\s+[-/\uff0f]\s+|\(([^()]*)\)",
     re.IGNORECASE,
 )
 _FRONTED_SUBORDINATOR_RE = re.compile(
@@ -2792,9 +2794,10 @@ def _has_currency(text: str) -> bool:
     raw = str(text or "")
     if _CURRENCY_SYMBOL_RE.search(raw):
         return True
-    if not raw.isascii() and _CURRENCY_SYMBOL_RE.search(unicodedata.normalize("NFKC", raw.translate(_CF_TRANS))):
+    norm = raw if raw.isascii() else unicodedata.normalize("NFKC", raw.translate(_CF_TRANS))
+    if norm is not raw and _CURRENCY_SYMBOL_RE.search(norm):
         return True
-    return bool(_SIMPLE_CURRENCY_RE.search(raw))
+    return bool(_SIMPLE_CURRENCY_RE.search(norm))
 
 
 def _starter_root(word: str) -> str:
@@ -2858,7 +2861,11 @@ def _clause_has_contest_signal(
     if _has_entitlement_restriction(toks, clause):
         return True
     has_question = _is_question_text(delim) or _is_question_text(clause)
-    has_removal = any(t in _FOLLOWUP_REMOVAL_STOPS for t in toks)
+    has_removal = any(
+        t in _FOLLOWUP_REMOVAL_STOPS
+        and not (t == "only" and i > 0 and toks[i - 1] == "the")
+        for i, t in enumerate(toks)
+    )
     retraction_idxs = [i for i, t in enumerate(toks) if t in _FOLLOWUP_RETRACTION_WORDS]
     inf_to = (
         next((k for k in range(retraction_idxs[-1] + 1, len(toks) - 2) if toks[k] == "to"), None)
@@ -2933,7 +2940,9 @@ _BARE_RETRACTION_OPENERS: frozenset[str] = frozenset({
 })
 _BARE_RETRACTION_PREFIX_ADVS: frozenset[str] = frozenset({
     "now", "still", "already", "also", "just", "even", "almost",
-    "very", "quite", "rather",
+    "very", "quite", "rather", "permanently", "temporarily", "completely",
+    "totally", "entirely", "fully", "partially", "officially", "formally",
+    "recently", "previously", "formerly", "currently", "really",
 })
 
 
@@ -2941,7 +2950,7 @@ def _starts_with_bare_retraction(toks: Sequence[str]) -> bool:
     """True when a clause opens with a removal/retraction/absence head after optional adverbs."""
     i = 0
     n = len(toks)
-    while i < n and (toks[i] in _BARE_RETRACTION_PREFIX_ADVS or toks[i].endswith("ly")):
+    while i < n and toks[i] in _BARE_RETRACTION_PREFIX_ADVS:
         i += 1
     return i < n and toks[i] in _BARE_RETRACTION_OPENERS
 
@@ -3808,6 +3817,40 @@ def _followup_vetoes_fast_path(
     return False
 
 
+_THOUSANDS_COMMA_RE = re.compile(r"(?<=\d),(?=\d{3}\b)")
+_COND_PAYMENT_WORDS: frozenset[str] = frozenset({"unless", "if", "except"})
+
+
+def _is_private_currency_text(text: str) -> bool:
+    """True when any currency-bearing clause is neither an entitlement nor a conditional payment restriction."""
+    if not _has_currency(text):
+        return False
+    for sc, _sd in _split_sentences(str(text or "").strip()):
+        sc_clean = sc.strip()
+        if not sc_clean or not _has_currency(sc_clean):
+            continue
+        sc_norm_num = _THOUSANDS_COMMA_RE.sub("", sc_clean)
+        for cl in _scoped_followup_clauses(sc_norm_num)[0]:
+            if not _has_currency(cl):
+                continue
+            cl_toks = _raw_token_seq(cl)
+            if _has_entitlement_restriction(cl_toks, cl):
+                continue
+            cl_low = _normalize_width_and_fold(cl).replace("\u2019", "'").strip()
+            while cl_low and _starts_with_opener(cl_low, _DISCOURSE_OPENERS):
+                stripped = _DISCOURSE_STRIP_RE.sub("", cl_low).strip()
+                if not stripped or stripped == cl_low:
+                    break
+                cl_low = stripped
+            if _starts_with_opener(cl_low, _ELLIPTICAL_CONTINUATION_OPENERS):
+                continue
+            cl_tok_set = frozenset(cl_toks)
+            if (cl_tok_set & _COND_PAYMENT_WORDS) and (cl_tok_set & _ENTITLEMENT_OBJECT_NOUNS):
+                continue
+            return True
+    return False
+
+
 def _is_followup_continuation(
     turn: str,
     other_entities: Sequence[str],
@@ -3820,11 +3863,7 @@ def _is_followup_continuation(
         return False
     if any(name and _contains_anchor(turn, name) for name in other_entities):
         return False
-    if _has_currency(turn) and not _has_entitlement_restriction(_raw_token_seq(turn), turn):
-        tlow = _normalize_width_and_fold(turn).replace("\u2019", "'").strip()
-        if not _starts_with_opener(tlow, _ELLIPTICAL_CONTINUATION_OPENERS):
-            return False
-    return True
+    return not _is_private_currency_text(turn)
 
 
 def _item_is_contested(
@@ -3871,11 +3910,16 @@ def _item_is_followup(
     """True when an untagged batch item's ``quote`` or ``content`` is an isolated contesting follow-up."""
     if item.get("about_entities"):
         return False
+    fields = [str(item.get(fn) or "") for fn in ("quote", "content")]
+    if any(
+        (fv and any(name and _contains_anchor(fv, name) for name in other_entities))
+        or _is_private_currency_text(fv)
+        for fv in fields
+    ):
+        return False
     return any(
-        _is_followup_continuation(
-            str(item.get(fn) or ""), other_entities, extra_cues,
-        )
-        for fn in ("quote", "content")
+        _is_followup_continuation(fv, other_entities, extra_cues)
+        for fv in fields
     )
 
 
@@ -3948,7 +3992,7 @@ def _sentences_match_candidate_clause(
                 ):
                     return True
             elif (
-                saw_cand_clause
+                (saw_cand_clause or saw_prev_cand_sent)
                 and (
                     (
                         (
@@ -3962,17 +4006,15 @@ def _sentences_match_candidate_clause(
                         (bool(cl_tok_set & _FOLLOWUP_NEGATIONS) or _has_negative_nothing(cl_tok_seq))
                         and _has_object_anaphor(cl_tok_seq)
                     )
+                    or _sentence_qualifies_followup(
+                        cl, eff_sd, extra_cues,
+                        allow_bare_fragment=False, allow_subject_anaphor=False,
+                    )
                 )
             ) or (
                 saw_cand_header
                 and _sentence_qualifies_followup(
                     cl, eff_sd, extra_cues, allow_bare_fragment=False,
-                )
-            ) or (
-                (saw_cand_clause or saw_prev_cand_sent)
-                and _sentence_qualifies_followup(
-                    cl, eff_sd, extra_cues,
-                    allow_bare_fragment=False, allow_subject_anaphor=False,
                 )
             ):
                 return True
@@ -3992,7 +4034,10 @@ def _cand_sentence_relates_to_part(
     seq = stoks_seq if stoks_seq is not None else _raw_token_seq(sc)
     if _has_negative_nothing(seq):
         return True
-    if _starts_with_bare_retraction(seq):
+    if _sentence_qualifies_followup(
+        sc, sd, extra_cues,
+        allow_bare_fragment=False, allow_subject_anaphor=False,
+    ):
         return True
     if not (stoks & _PART_REF_ANAPHORA) and not _has_object_anaphor(seq):
         return False
@@ -4447,7 +4492,7 @@ def _relevant_turns_and_veto(
                 f"{cn}:" in pt.norm_turn or f"{cn} :" in pt.norm_turn or f"{cn}\uff1a" in pt.norm_turn
                 for cn in cand_norms
             )
-            if not pt.has_turn_anaphora and not has_cand_header:
+            if not pt.has_turn_anaphora and not has_cand_header and not pt.is_contested:
                 continue
             if _sentences_match_candidate_clause(
                 [(sc, sd) for sc, sd, _, _ in pt.sentences],

@@ -18522,7 +18522,7 @@ class TestRound5ArchitecturalGuards:
             ("Basic works \u2014 removed.", True),
             ("Basic works. It is the only thing on the price list.", False),
             ("Basic works. Maybe.", False),
-            ("Basic works. We do not include it.", False),
+            ("Basic works. We do not include it.", True),
             ("Basic works. Costs $10.", False),
             ("Basic: it is not included.", True),
             ("Basic works; however, not included.", True),
@@ -18562,6 +18562,351 @@ class TestRound5ArchitecturalGuards:
         assert elapsed < 0.02, f"expected linear bare-retraction scan, took {elapsed:.4f}s CPU"
 
         # 6. D3 regression guard (source and item-only modes).
+        for d3_sent in (
+            "Basic actually includes SSO.",
+            "Basic includes SSO fully.",
+            "In Basic, SSO is fully included.",
+        ):
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                {"entities": basic_sso_ents, "points": [], "events": [], "operators": [], "relations": []},
+                source_turns=[d3_sent],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (d3_sent, out_src["decisions"])
+            src_prompts = self._choice_prompts(m_src.prompts)
+            assert len(src_prompts) == 1 and d3_sent in src_prompts[0], (d3_sent, src_prompts)
+
+            m_it = self._rec_model()
+            out_it = dispatch_connections(
+                {
+                    "entities": basic_sso_ents,
+                    "points": [{"content": d3_sent, "quote": d3_sent, "about_entities": ["Basic", "SSO"]}],
+                    "events": [], "operators": [], "relations": [],
+                },
+                escalate=llm_choice.as_escalate(model=m_it),
+            )
+            assert _edges(out_it) == set(), (d3_sent, out_it["decisions"])
+            it_prompts = self._choice_prompts(m_it.prompts)
+            assert len(it_prompts) == 1 and d3_sent in it_prompts[0], (d3_sent, it_prompts)
+
+    # ── Round 65 (currency isolation, spaced dash/slash splits, bare-neg candidate parity, source prefilter) ──
+
+    def test_round65_currency_punctuation_bare_neg_and_prefilter_parity(self) -> None:
+        import time
+
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import (
+            _BARE_RETRACTION_OPENERS,
+            _BARE_RETRACTION_PREFIX_ADVS,
+            _has_currency,
+            _has_negated_containment_obj_anaphor,
+            _is_private_currency_text,
+            _item_is_followup,
+            _sentence_qualifies_followup,
+            _sentences_match_candidate_clause,
+            _split_clauses,
+            _split_sentences,
+            _starts_with_bare_retraction,
+            containment_proposal_grounding,
+        )
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        basic_sso_ents = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "SSO", "kind": "product-strategy:feature"},
+        ]
+        banks_ents = [
+            *basic_sso_ents,
+            {"name": "Banks", "kind": "product-strategy:customerSegment"},
+        ]
+        pf_base = self._pf_batch(intro)
+        seg_base = self._seg_batch("Basic targets SSO.")
+
+        def _assert_vetoed(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            check_src_gap: bool = False,
+            check_grounding_keep: bool = False,
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": ["Basic", "SSO"]}]
+            turn_lists = [[first_sent, follow]]
+            if check_src_gap:
+                turn_lists.append([first_sent, "Thanks.", follow])
+            for turns in turn_lists:
+                m_src = self._rec_model()
+                out_src = dispatch_connections(
+                    {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                    source_turns=turns,
+                    escalate=llm_choice.as_escalate(model=m_src),
+                )
+                assert _edges(out_src) == set(), (turns, out_src["decisions"])
+                src_prompts = self._choice_prompts(m_src.prompts)
+                assert len(src_prompts) == 1 and follow in src_prompts[0], (turns, src_prompts)
+            for tags in tag_sets:
+                m_it = self._rec_model()
+                b_it = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (follow, tags, out_it["decisions"])
+                it_prompts = self._choice_prompts(m_it.prompts)
+                assert len(it_prompts) == 1 and follow in it_prompts[0], (follow, tags, it_prompts)
+                assert containment_proposal_grounding(
+                    b_it, src="Basic", dst="SSO", predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is False, (follow, tags)
+                if check_grounding_keep:
+                    _gb, receipt = _ground_model_containment_proposals(
+                        {**b_it, "relations": [{"src": "Basic", "dst": "SSO", "predicate": "hasPart"}]},
+                    )
+                    assert receipt.get("containment_kept", 0) == 0, (follow, tags, receipt)
+                    assert receipt.get("containment_refused", 0) >= 1, (follow, tags, receipt)
+
+        def _assert_kept(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            *,
+            check_src_gap: bool = False,
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": ["Basic", "SSO"]}]
+            turn_lists = [[first_sent, follow]]
+            if check_src_gap:
+                turn_lists.append([first_sent, "Thanks.", follow])
+            for turns in turn_lists:
+                m_src = self._rec_model()
+                out_src = dispatch_connections(
+                    {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                    source_turns=turns,
+                    escalate=llm_choice.as_escalate(model=m_src),
+                )
+                assert _edges(out_src) == {("Basic", "SSO")}, (turns, out_src["decisions"])
+                assert self._choice_prompts(m_src.prompts) == [], (turns, m_src.prompts)
+
+        # 1. P1 #1: private currency variants (adjacent digits, INR, full-width USD, commas, mixed clauses).
+        for private_turn in (
+            "They canceled Alice's salary increase of CHF190000.",
+            "They canceled Alice's salary increase of 190000CHF.",
+            "It was wrong about their salary of USD190k.",
+            "It was wrong about their salary of INR 190000.",
+            "It was wrong about their salary of \uff35\uff33\uff24 190k.",
+            "They canceled Alice's salary of CHF 190,000.",
+            "Correction: only if they pay \u20ac20: my salary is $190k.",
+            "It costs $10, and my salary is $190k.",
+            "Only if they pay \u20ac20 \u2014 my salary is $190k.",
+            "Only if they pay \u20ac20. My salary is $190k.",
+            "They canceled Alice's salary unless she leaves ($190k).",
+            "They canceled Alice's salary unless she leaves $190k.",
+            "They canceled Alice's pay of $190k.",
+        ):
+            assert _has_currency(private_turn) is True, private_turn
+            assert _is_private_currency_text(private_turn) is True, private_turn
+            for batch, i0 in ((pf_base, intro), (seg_base, "Basic targets SSO.")):
+                m_src = self._rec_model()
+                out_src = dispatch_connections(
+                    batch, source_turns=[i0, private_turn],
+                    escalate=llm_choice.as_escalate(model=m_src),
+                )
+                assert _edges(out_src) == set(), (private_turn, out_src["decisions"])
+                assert self._choice_prompts(m_src.prompts) == [], (private_turn, m_src.prompts)
+
+                m_it = self._rec_model()
+                b_it = {
+                    **batch,
+                    "points": [
+                        *batch["points"],
+                        {"content": private_turn, "quote": private_turn, "about_entities": []},
+                    ],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (private_turn, out_it["decisions"])
+                assert self._choice_prompts(m_it.prompts) == [], (private_turn, m_it.prompts)
+
+        # 2. P1 #2: mixed content/quote items withhold the entire item across both families.
+        for content_txt, quote_txt in (
+            ("Removed.", "Removed. My salary is $190k."),
+            ("Removed. My salary is $190k.", "Removed."),
+            ("Removed.", "Removed. Banks confirmed it."),
+        ):
+            for batch in (pf_base, seg_base):
+                ents = (
+                    banks_ents
+                    if batch is pf_base
+                    else [*batch["entities"], {"name": "Banks", "kind": "product-strategy:customerSegment"}]
+                )
+                m_it = self._rec_model()
+                b_it = {
+                    **batch,
+                    "entities": ents,
+                    "points": [
+                        *batch["points"],
+                        {"content": content_txt, "quote": quote_txt, "about_entities": []},
+                    ],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (content_txt, quote_txt, out_it["decisions"])
+                prompts = self._choice_prompts(m_it.prompts)
+                if "Banks" in quote_txt:
+                    # For Basic -> SSO, the Banks-bearing item must never be disclosed (only SSO -> Banks may ask about Banks itself).
+                    assert [p for p in prompts if "to Banks?" not in p] == [], (content_txt, quote_txt, prompts)
+                else:
+                    assert prompts == [], (content_txt, quote_txt, prompts)
+
+        # 3. P1 #3: 35-case candidate-led punctuation sweep + compound non-regression.
+        for sep in (" - ", " / ", " \u2014 ", " -- ", "; ", ": ", ". "):
+            for denial in ("removed.", "never included.", "not included.", "no longer available.", "wrong again."):
+                _assert_vetoed(
+                    basic_sso_ents, intro, f"Basic works{sep}{denial}",
+                    ([], ["Basic"]), check_src_gap=True,
+                )
+        for compound, expected_parts in (
+            ("Pro-Paket includes Audit-Logs.", ["Pro-Paket includes Audit-Logs."]),
+            ("Add-on costs $10/mo with 24/7 support.", ["Add-on costs $10/mo with 24/7 support."]),
+            ("SOC 2 and ISO 27001 apply.", ["SOC 2", "ISO 27001 apply."]),
+        ):
+            assert _split_clauses(compound) == expected_parts, compound
+        assert _split_clauses("Basic works\uff1bremoved.") == ["Basic works", "removed."]
+        assert _split_clauses("Basic works \uff0f removed.") == ["Basic works", "removed."]
+
+        # 4. P1 #4: bare negations naming the candidate.
+        for follow in (
+            "Never included in Basic.",
+            "Not included in Basic.",
+            "No longer available in Basic.",
+            "Does not ship with Basic.",
+            "Basic works. Never included in Basic.",
+            "Actually, not included in Basic.",
+        ):
+            _assert_vetoed(
+                basic_sso_ents, intro, follow,
+                ([], ["Basic"], ["SSO"]),
+                check_src_gap=True, check_grounding_keep=True,
+            )
+
+        # 5. P1 #5: explicit cross-sentence retractions + benign "the only" superlative vs "only available".
+        for follow in (
+            "Basic works. It was removed.",
+            "Basic works; it was removed.",
+            "Basic works. It is not included.",
+            "Basic works; it is not included.",
+            "Basic works. It was permanently removed from the starter plan yesterday.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"]), check_src_gap=True)
+        _assert_vetoed(basic_sso_ents, intro, "It is only available in Pro.", ([], ["Basic"], ["SSO"]))
+
+        # 6. P1 #6: source prefilter with intervening neutral turn ("Thanks.") + benign/Banks keeps.
+        for follow in (
+            "Removed from Basic.",
+            "Never included in Basic.",
+            "Not included in Basic.",
+            "Basic works - removed.",
+            "Basic works. It was removed.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"]), check_src_gap=True)
+        _assert_kept(basic_sso_ents, intro, "Basic works.", check_src_gap=True)
+        _assert_kept(banks_ents, intro, "Basic works, Banks is fast, removed.", check_src_gap=True)
+
+        # 7. P2 #7: legitimate currency restrictions still disclose to Stage-3 across both families & modes.
+        for disclose_turn in (
+            "Actually, only if they pay \u20ac20.",
+            "Correction: only if they pay \u20ac20.",
+            "It is not included unless you pay $10.",
+            "It costs 10,000 USD.",
+            "Only for \u20ac20.",
+            "It is not included, actually, only if they pay \u20ac20.",
+            "It is not included, actually only for \u20ac20.",
+        ):
+            assert _is_private_currency_text(disclose_turn) is False, disclose_turn
+            for batch, i0 in ((pf_base, intro), (seg_base, "Basic targets SSO.")):
+                m_src = self._rec_model()
+                out_src = dispatch_connections(
+                    batch, source_turns=[i0, disclose_turn],
+                    escalate=llm_choice.as_escalate(model=m_src),
+                )
+                assert _edges(out_src) == set(), (disclose_turn, out_src["decisions"])
+                assert len(self._choice_prompts(m_src.prompts)) == 1, (disclose_turn, m_src.prompts)
+
+                m_it = self._rec_model()
+                b_it = {
+                    **batch,
+                    "points": [
+                        *batch["points"],
+                        {"content": disclose_turn, "quote": disclose_turn, "about_entities": []},
+                    ],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (disclose_turn, out_it["decisions"])
+                assert len(self._choice_prompts(m_it.prompts)) == 1, (disclose_turn, m_it.prompts)
+
+        # 8. P2 #8: closed adverb list never consumes unrelated `-ly` subjects.
+        for keep_follow in (
+            "Emily removed her tax documents.",
+            "Kimberly deleted the draft.",
+            "Beverly canceled the meeting.",
+            "Family removed the old files.",
+            "Supply dropped 20%.",
+        ):
+            _assert_kept(basic_sso_ents, intro, keep_follow)
+
+        # 9. Bonus `mistaken`, `Discontinued.`, and exhaustive opener/adverb member coverage.
+        _assert_vetoed(basic_sso_ents, intro, "It is mistaken about being included.", ([], ["Basic"], ["SSO"]))
+        _assert_vetoed(basic_sso_ents, intro, "Discontinued.", ([], ["Basic"], ["SSO"]))
+        for opener in sorted(_BARE_RETRACTION_OPENERS):
+            assert _starts_with_bare_retraction((opener,)) is True, opener
+        for adv in sorted(_BARE_RETRACTION_PREFIX_ADVS):
+            assert _starts_with_bare_retraction((adv, "removed")) is True, adv
+        assert _starts_with_bare_retraction(("emily", "removed")) is False
+        assert _item_is_followup({"content": "Removed.", "quote": "Removed. Banks confirmed it."}, ("Banks",)) is False
+        assert _sentences_match_candidate_clause(_split_sentences("Basic: costs $10."), ("basic",), ("banks",)) is True
+        assert _sentence_qualifies_followup(
+            "We do not include it.", ".", allow_bare_fragment=False, allow_subject_anaphor=False,
+        ) is False
+        assert _sentence_qualifies_followup(
+            "We do not include it.", ".", allow_bare_fragment=False, allow_subject_anaphor=True,
+        ) is True
+        assert _sentence_qualifies_followup(
+            "Costs $10.", ".", allow_bare_fragment=False, allow_subject_anaphor=False,
+        ) is False
+        assert _sentence_qualifies_followup(
+            "Costs $10.", ".", allow_bare_fragment=False, allow_subject_anaphor=True,
+        ) is True
+
+        # 10. Linear O(n) scaling + D3 regression guard.
+        class _LinearCountingSeq(Sequence[str]):
+            def __init__(self, items: Sequence[str]) -> None:
+                self._items = tuple(items)
+                self.accesses = 0
+
+            def __len__(self) -> int:
+                return len(self._items)
+
+            def __getitem__(self, idx: Any) -> Any:
+                self.accesses += 1
+                return self._items[idx]
+
+        come_raw = tuple(["come"] * 2048 + ["it"])
+        come_seq = _LinearCountingSeq(come_raw)
+        assert _has_negated_containment_obj_anaphor(come_seq) is False
+        assert come_seq.accesses <= 8 * len(come_seq), (come_seq.accesses, len(come_seq))
+        t0 = time.process_time()
+        assert _has_negated_containment_obj_anaphor(come_raw) is False
+        assert time.process_time() - t0 < 0.02
+
+        retract_raw = tuple(["now", "permanently"] * 2048 + ["removed"])
+        retract_seq = _LinearCountingSeq(retract_raw)
+        assert _starts_with_bare_retraction(retract_seq) is True
+        assert retract_seq.accesses <= 4 * len(retract_seq), (retract_seq.accesses, len(retract_seq))
+        t0 = time.process_time()
+        assert _starts_with_bare_retraction(retract_raw) is True
+        assert time.process_time() - t0 < 0.02
+
         for d3_sent in (
             "Basic actually includes SSO.",
             "Basic includes SSO fully.",
