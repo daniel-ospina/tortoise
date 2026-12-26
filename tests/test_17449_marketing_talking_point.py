@@ -276,6 +276,23 @@ def test_d6_seed_refuses_restricted_visibility_and_reports_authoritative_counts(
     finally:
         sdk.close()
 
+    # A pre-existing same-identity Point (no talkingPointId) is merged, not
+    # minted: seed must report it skipped rather than falsely created.
+    merged = _sdk(tmp_path, "seed-merged")
+    try:
+        fixture = load_seed_fixture()
+        seed_first = fixture[0]
+        merged.create_entity(
+            "point", seed_first["statement"],
+            pointKind=MARKETING_TALKING_POINT_KIND,
+            key=f"seed:{seed_first['talking_point_id']}",
+        )
+        outcome = seed_talking_points(merged)
+        assert outcome["created"] == len(fixture) - 1
+        assert outcome["skipped"] == 1
+        assert seed_first["talking_point_id"] in outcome["skipped_ids"]
+    finally:
+        merged.close()
 
 def test_portfolio_read_mapping_filters_cursor_order_and_scope(tmp_path):
     sdk = _sdk(tmp_path, "portfolio")
@@ -471,6 +488,16 @@ def test_talking_point_scope_rejects_unverified_or_disagreeing_wrapper(tmp_path)
             read_talking_points(unverifiable, graph_id=canonical)
         with pytest.raises(TalkingPointScopeError):
             read_talking_points(unverifiable)
+
+        # Projection identity disagreeing with the bound handle fails closed.
+        disagreeing = SimpleNamespace(
+            _get_proj=lambda: SimpleNamespace(
+                graph_name="claimed-graph", g=real_g,
+            ),
+        )
+        assert resolve_graph_scope(disagreeing) is None
+        with pytest.raises(TalkingPointScopeError):
+            read_talking_points(disagreeing, graph_id="claimed-graph")
     finally:
         sdk.close()
 
@@ -704,9 +731,9 @@ def test_rest_talking_points_routes_reject_mismatched_graph_id(tmp_path, monkeyp
             "/v1/talking-points", params={"graph_id": scope},
         ).json()["count"] == 10
         r = sh.get("/v1/talking-points", params={"graph_id": "foreign"})
-        assert r.status_code in (400, 403) and "items" not in r.json()
+        assert r.status_code == 403 and "items" not in r.json()
         r = sh.get("/v1/talking-points?graph_id=")
-        assert r.status_code in (400, 403) and "items" not in r.json()
+        assert r.status_code == 400 and "items" not in r.json()
 
         # Registered hosted ASGI route.
         prev = dict(hosted_api.app.dependency_overrides)
@@ -725,9 +752,9 @@ def test_rest_talking_points_routes_reject_mismatched_graph_id(tmp_path, monkeyp
                 "/v1/talking-points", params={"graph_id": scope},
             ).json()["count"] == 10
             r = hc.get("/v1/talking-points", params={"graph_id": "foreign"})
-            assert r.status_code in (400, 403) and "items" not in r.json()
+            assert r.status_code == 403 and "items" not in r.json()
             r = hc.get("/v1/talking-points?graph_id=")
-            assert r.status_code in (400, 403) and "items" not in r.json()
+            assert r.status_code == 400 and "items" not in r.json()
         finally:
             hosted_api.app.dependency_overrides.clear()
             hosted_api.app.dependency_overrides.update(prev)
