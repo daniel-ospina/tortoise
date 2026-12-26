@@ -74,6 +74,8 @@ from typing import Any
 from urllib import error as urlerror
 from urllib import request as urlrequest
 
+from tortoise.env_truthy import env_flag
+
 #: Calibrated against the 2026-12-25 live production reading.
 EVENTS_PER_DEU = 125_000
 STORAGE_BYTES_PER_DEU = 10 * 1024 ** 3  # 10 GiB
@@ -112,10 +114,6 @@ class CapacityWatchError(RuntimeError):
         self.reason = reason
         self.detail = detail
         super().__init__(f"{reason}{': ' + detail if detail else ''}")
-
-
-def _bool_env(name: str) -> bool:
-    return (os.environ.get(name) or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _num(value: Any) -> float | None:
@@ -551,11 +549,14 @@ def collect_falkordb(*, client_factory: Callable[[str], Any] | None = None) -> d
     if client_factory is None:
         try:
             import redis  # lazy: the evaluator itself is stdlib-only
+
+            from tortoise.projection import _bounded_server_socket_kwargs
         except ModuleNotFoundError as exc:  # pragma: no cover - installed dep
             raise CapacityWatchError(
                 "FALKORDB_CLIENT_MISSING",
                 f"redis client not importable: {type(exc).__name__}") from exc
-        client = redis.Redis.from_url(uri, socket_timeout=5, socket_connect_timeout=5)
+        socket_kwargs = _bounded_server_socket_kwargs()
+        client = redis.Redis.from_url(uri, **socket_kwargs)
     else:
         client = client_factory(uri)
     try:
@@ -685,7 +686,7 @@ def _dispatch_failures(result: dict) -> list[str]:
 # ── CLI ─────────────────────────────────────────────────────────────────────
 
 def run(args: argparse.Namespace) -> int:
-    dry_run = bool(args.dry_run) or _bool_env(DRY_RUN_ENV)
+    dry_run = bool(args.dry_run) or env_flag(DRY_RUN_ENV, default=False)
     out_dir = Path(args.out_dir
                    or (os.environ.get(OUT_DIR_ENV) or "").strip()
                    or ".")

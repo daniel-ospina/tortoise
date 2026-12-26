@@ -62,6 +62,9 @@ _EXPECTED_SITES = {
     "tortoise/session_indexer.py": 1,    # graph-entity keyword lookup
     "tortoise/acl_graph_users.py": 1,    # the ACL admin client
     "tortoise/hosted_backup.py": 1,      # the restore-swap copy client
+    # #17427: the out-of-band capacity tripwire's FalkorDB INFO memory read;
+    # spreads `_bounded_server_socket_kwargs()` (TORTOISE_DB_SOCKET_TIMEOUT).
+    "tortoise/capacity_watch.py": 1,
 }
 
 #: Sites whose read bound lives OUTSIDE the constructor call, each pinned to the
