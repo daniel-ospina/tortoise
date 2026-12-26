@@ -12107,9 +12107,7 @@ async def _async_audit(
     if _rec_ctx is not None:
         detail = dict(detail or {})
         detail["recorded_by"] = _rec_ctx.to_dict()
-    await _run_off_loop(
-        _AUDIT_EXECUTOR,
-        _audit_logger.append,
+    fields = dict(
         org_id=org_id,
         actor_user_id=actor_user_id,
         operation=operation,
@@ -12119,6 +12117,12 @@ async def _async_audit(
         user_agent=ua,
         detail=detail,
     )
+    if operation == "team_export" and _bounded_rest_read.get():
+        await _read_offload(
+            functools.partial(_audit_logger.append, **fields),
+            op="export_org.audit", pool="export-read")
+    else:
+        await _run_off_loop(_AUDIT_EXECUTOR, _audit_logger.append, **fields)
 
 
 # ── Per-org Event Log (tenant replay surface, #692) ────────────
@@ -19458,6 +19462,9 @@ async def _cp_offload(fn, *, op: str, best_effort: bool = False,
     # Best-effort work routes to the telemetry pool unless the caller named a
     # pool explicitly (#3498 review P1, preserved by #3669's ``pool`` param).
     effective_pool = "telemetry" if (best_effort and pool == "auth") else pool
+    prompt_admission = cancel_on_timeout and _bounded_rest_read.get()
+    if queue_timeout is None and prompt_admission:
+        queue_timeout = _REST_READ_QUEUE_TIMEOUT_S
     admission = {} if queue_timeout is None else {"queue_timeout": queue_timeout}
     try:
         return await run_control_plane_call(
@@ -19473,7 +19480,7 @@ async def _cp_offload(fn, *, op: str, best_effort: bool = False,
         _note_stage_exception(exc)
         if unavailable is not None:
             raise unavailable() from None
-        raise _control_plane_unavailable() from None
+        raise _control_plane_unavailable(retry_after=prompt_admission) from None
     except _ContextNotReproduced as exc:
         # ⚠️ Ownership, not type: map it only when the wrapper that raised it IS
         # the one this call submitted. A NESTED confine_context that fails while
@@ -19506,7 +19513,7 @@ async def _cp_offload(fn, *, op: str, best_effort: bool = False,
             return OFFLOAD_REFUSED
         if unavailable is not None:
             raise unavailable() from None
-        raise _control_plane_unavailable() from None
+        raise _control_plane_unavailable(retry_after=prompt_admission) from None
 
 
 #: #10893: strong references to the telemetry tasks this process has scheduled
@@ -19895,6 +19902,16 @@ def _capture_control_plane_unavailable() -> HTTPException:
 # Leave room for the REST transport to return a typed refusal when a cold
 # read has not yet started.
 _REST_READ_QUEUE_TIMEOUT_S = 1.0
+_bounded_rest_read = contextvars.ContextVar("bounded_rest_read", default=False)
+
+
+async def _bounded_read_admission():
+    """Limit queue waits for the whole read, including its auth and SDK setup."""
+    token = _bounded_rest_read.set(True)
+    try:
+        yield
+    finally:
+        _bounded_rest_read.reset(token)
 
 
 async def _graph_offload(fn, *, op: str, timeout: float | None = None,
@@ -20182,7 +20199,7 @@ async def _read_offload(fn, *, op: str, unavailable=None, timeout=None, pool="re
     # Longer execution budgets still need prompt refusal when all workers
     # are occupied, before the REST transport's 10 s deadline.
     admission = ({"queue_timeout": _REST_READ_QUEUE_TIMEOUT_S}
-                 if bound >= _mcp_auth._TRANSPORT_WAIT_BOUND_S else {})
+                 if _bounded_rest_read.get() or bound >= _mcp_auth._TRANSPORT_WAIT_BOUND_S else {})
     while True:
         # A FRESH copy per ATTEMPT (see the docstring's #10602 review P1 note).
         # The copy is taken by the SHARED seam, `monitoring.confine_context`
@@ -21837,7 +21854,7 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     return _point_response_payload(result)
 
 
-@app.get("/v1/events")
+@app.get("/v1/events", dependencies=[Depends(_bounded_read_admission)])
 async def events_poll(
     after: str | None = None,
     types: str | None = None,
@@ -24523,7 +24540,8 @@ def _billing_usage_allowances(tier: str) -> dict:
     }
 
 
-@app.get("/v1/team", response_model=OrgInfoResponse)
+@app.get("/v1/team", response_model=OrgInfoResponse,
+         dependencies=[Depends(_bounded_read_admission)])
 async def org_info(org: dict = Depends(get_current_org_session_ungated)):  # noqa: B008
     """Get current org info: tier, usage, limits.
 
@@ -37634,7 +37652,7 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
 # are imported above; this note is the pointer to the single source.
 
 
-@app.get("/v1/sessions")
+@app.get("/v1/sessions", dependencies=[Depends(_bounded_read_admission)])
 async def list_sessions(request: Request, org: dict = Depends(get_current_org_session_ungated)):  # noqa: B008
     """List captured sessions with turn and extracted point counts (#714).
 
@@ -38137,7 +38155,7 @@ def _record_session_turn_ids(session_id: str,
                 conn.close()
 
 
-@app.get("/v1/sessions/{session_id}")
+@app.get("/v1/sessions/{session_id}", dependencies=[Depends(_bounded_read_admission)])
 async def get_session_detail(session_id: str, org: dict = Depends(get_current_org_session_ungated), request: Request = None):  # type: ignore[assignment]  # noqa: B008
     """Get a single session with its conversation turns and extracted points (#714).
 
@@ -40151,7 +40169,7 @@ async def _offload_graph_metadata(org_id: str, *, op: str) -> list[dict]:
 
     if is_supabase_enabled():
         return await _cp_offload(
-            functools.partial(_graph_list_for, org_id), op=op,
+            confine_context(functools.partial(_graph_list_for, org_id)), op=op,
             queue_timeout=_REST_READ_QUEUE_TIMEOUT_S,
             unavailable=lambda: _control_plane_unavailable(retry_after=True))
     return await _graph_offload(
@@ -44744,7 +44762,7 @@ async def _trash_name_conflict(org_id: str, name: str,
         raise
 
 
-@app.get("/v1/graphs/trash")
+@app.get("/v1/graphs/trash", dependencies=[Depends(_bounded_read_admission)])
 async def list_trash(org_id: str, request: Request,
                      user: dict = Depends(get_current_user)):  # noqa: B008
     """#2304 — org trash (tombstoned custom graphs not yet purged).
@@ -44981,7 +44999,7 @@ def _trash_artifact_unavailable(_exc: object) -> HTTPException:
     )
 
 
-@app.get("/v1/graphs/trash/{graph_id}/points")
+@app.get("/v1/graphs/trash/{graph_id}/points", dependencies=[Depends(_bounded_read_admission)])
 async def trash_graph_points(graph_id: str, org_id: str, request: Request,
                              user: dict = Depends(get_current_user)):  # noqa: B008
     """#2304 — READ-ONLY rescue surface for a tombstoned graph (owner/admin
@@ -48294,7 +48312,7 @@ def _export_snapshot_read_timeout() -> float:
     return graph_offload_timeout_s() + 2 * query_seconds + 120.0
 
 
-@app.get("/v1/organizations/{org_id}/export")
+@app.get("/v1/organizations/{org_id}/export", dependencies=[Depends(_bounded_read_admission)])
 @_deferred_sensitive_op("export")
 async def export_org(
     org_id: str,
@@ -53949,7 +53967,7 @@ def _emit_context_injection_telemetry(
             "injection telemetry emit failed", exc_info=True)
 
 
-@app.get("/v1/context")
+@app.get("/v1/context", dependencies=[Depends(_bounded_read_admission)])
 async def session_context(
     intent: Literal["auto", "manual"] = Query("auto"),
     session_id: str | None = Query(None, max_length=256),
@@ -54091,7 +54109,7 @@ async def create_context_subscription(
         ) from e
 
 
-@app.get("/v1/context/subscriptions")
+@app.get("/v1/context/subscriptions", dependencies=[Depends(_bounded_read_admission)])
 async def list_context_subscriptions(
     org: dict = Depends(get_current_org_gated),  # noqa: B008
 ):
@@ -54128,7 +54146,7 @@ async def delete_context_subscription(
     return {"deleted": True, "sub_id": sub_id}
 
 
-@app.get("/v1/context/subscriptions/{sub_id}/deliveries")
+@app.get("/v1/context/subscriptions/{sub_id}/deliveries", dependencies=[Depends(_bounded_read_admission)])
 async def list_context_deliveries(
     sub_id: str,
     limit: int = Query(50, ge=1, le=200),
@@ -54342,7 +54360,7 @@ async def volunteer_context(
     return _finish_context(result)
 
 
-@app.get("/v1/issue-insight")
+@app.get("/v1/issue-insight", dependencies=[Depends(_bounded_read_admission)])
 async def issue_insight(title: str, body: str | None = None,
                         repo: str | None = None, limit: int = Query(2, ge=1, le=20),
                         org: dict = Depends(get_current_org_gated)):  # noqa: B008

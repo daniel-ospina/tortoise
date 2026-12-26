@@ -124,6 +124,7 @@ import sys
 import threading
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -3002,27 +3003,38 @@ def _occupy_workers(pool):
         assert pool.drain(timeout=5)
 
 
-def test_events_refuses_a_queued_read_before_the_transport_deadline(
-    client, monkeypatch,
+@pytest.mark.parametrize(("url", "op"), [
+    ("/v1/events", "events_poll.page"),
+    ("/v1/context/subscriptions", "list_context_subscriptions.list"),
+])
+def test_read_refuses_a_queued_call_before_the_transport_deadline(
+    client, monkeypatch, url, op,
 ):
     import tortoise.hosted_api as ha
-    from tortoise import monitoring
+    from tortoise import monitoring, webhook_delivery
 
-    polled = threading.Event()
+    read = threading.Event()
+    queue_timeouts = []
+    run_control_plane_call = ha.run_control_plane_call
 
-    def unexpected_poll(*args, **kwargs):
-        polled.set()
+    async def record_admission(fn, *, op: str, **kwargs):
+        queue_timeouts.append((op, kwargs.get("queue_timeout")))
+        return await run_control_plane_call(fn, op=op, **kwargs)
 
-    async def _sdk(org):
-        return TortoiseSDK.__new__(TortoiseSDK)
+    def unexpected_read(*args, **kwargs):
+        read.set()
 
-    monkeypatch.setattr(ha, "_data_sdk_offloaded", _sdk)
-    monkeypatch.setattr(TortoiseSDK, "poll_events", unexpected_poll)
+    async def sdk(org):
+        return SimpleNamespace(poll_events=unexpected_read, _get_proj=object)
+
+    monkeypatch.setattr(ha, "run_control_plane_call", record_admission)
+    monkeypatch.setattr(ha, "_data_sdk_offloaded", sdk)
+    monkeypatch.setattr(webhook_delivery, "list_subscriptions", unexpected_read)
 
     async def request():
         transport = httpx.ASGITransport(app=ha.app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
-            return await asyncio.wait_for(ac.get("/v1/events"), timeout=4)
+            return await asyncio.wait_for(ac.get(url), timeout=4)
 
     with _occupy_workers(monitoring.control_plane_worker("read")):
         response = asyncio.run(request())
@@ -3031,10 +3043,72 @@ def test_events_refuses_a_queued_read_before_the_transport_deadline(
         assert response.headers["Retry-After"] == str(
             ha._mcp_auth._TRANSPORT_WAIT_RETRY_AFTER_S)
         assert any(
-            op == "events_poll.page" and outcome == "bound_miss_refused"
+            recorded_op == op and outcome == "bound_miss_refused"
+            for recorded_op, _, outcome, _ in monitoring.control_plane_offload_records()
+        )
+    assert (op, ha._REST_READ_QUEUE_TIMEOUT_S) in queue_timeouts
+    assert not read.is_set()
+
+
+@pytest.mark.parametrize("url", [
+    "/v1/sessions",
+    f"/v1/sessions/{_PROJECT_SESSION}",
+    "/v1/events",
+    "/v1/team",
+    "/v1/context?intent=manual",
+    "/v1/context/subscriptions",
+    f"/v1/context/subscriptions/{_READ_LANE_SUBSCRIPTION}/deliveries",
+    "/v1/issue-insight?title=seed",
+])
+def test_read_refuses_queued_graph_construction(client, monkeypatch, url):
+    import tortoise.hosted_api as ha
+    from tortoise import monitoring
+    from tortoise import supabase_control as sb
+
+    project_request = url.startswith("/v1/sessions")
+    headers = {"X-Tortoise-Write-Graph": _PROJECT_GRAPH} if project_request else {}
+    metadata_contexts = []
+    actor = ContextVar("test_graph_metadata_actor", default=None)
+    constructed = threading.Event()
+
+    def graph_metadata(cp, org_id):
+        assert org_id == TEST_ORG_ID
+        metadata_contexts.append(actor.get())
+        return [{"graph_id": _PROJECT_GRAPH, "org_id": TEST_ORG_ID,
+                 "namespace": f"org_{TEST_ORG_ID}_{_PROJECT_GRAPH}"}]
+
+    def unexpected_construction(org):
+        constructed.set()
+        pytest.fail("cancelled SDK construction ran")
+
+    monkeypatch.setattr(sb, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(sb, "get_control_plane", object)
+    monkeypatch.setattr(sb, "graph_metadata", graph_metadata)
+    monkeypatch.setattr(ha, "_data_sdk", unexpected_construction)
+    monkeypatch.setattr(ha, "_org_sdk_for_credential", unexpected_construction)
+
+    async def request():
+        token = actor.set("actor-A")
+        try:
+            transport = httpx.ASGITransport(app=ha.app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+                return await asyncio.wait_for(ac.get(url, headers=headers), timeout=4)
+        finally:
+            actor.reset(token)
+
+    with _occupy_workers(monitoring.control_plane_worker("graph")):
+        response = asyncio.run(request())
+        assert response.status_code == 503, response.text
+        assert response.json()["detail"]["error_code"] == "graph_unavailable"
+        assert response.headers["Retry-After"] == str(
+            ha._mcp_auth._TRANSPORT_WAIT_RETRY_AFTER_S)
+        expected_op = "org_sdk" if url == "/v1/team" else "data_sdk"
+        assert any(
+            op == expected_op and outcome == "bound_miss_refused"
             for op, _, outcome, _ in monitoring.control_plane_offload_records()
         )
-    assert not polled.is_set()
+    assert not constructed.is_set()
+    assert metadata_contexts == (["actor-A", "actor-A"] if project_request else [])
 
 
 @pytest.mark.parametrize("supabase", [True, False], ids=["supabase", "registry"])
@@ -3104,6 +3178,93 @@ def test_trash_listing_with_all_graph_workers_occupied(
                 for op, _, outcome, _ in monitoring.control_plane_offload_records()
             )
     assert not constructed.is_set()
+
+
+@pytest.mark.parametrize("url", [
+    f"/v1/graphs/trash?org_id={TEST_ORG_ID}",
+    f"/v1/graphs/trash/{_READ_LANE_TRASH_GRAPH}/points?org_id={TEST_ORG_ID}",
+    f"/v1/organizations/{TEST_ORG_ID}/export",
+])
+def test_owner_reads_refuse_a_queued_control_plane_lookup(
+    bounded_read_surface, monkeypatch, url,
+):
+    import tortoise.hosted_api as ha
+    from tortoise import monitoring
+    from tortoise import supabase_control as sb
+
+    queried = threading.Event()
+
+    def unexpected_query(cp, org_id):
+        queried.set()
+        pytest.fail("cancelled organization lookup ran")
+
+    monkeypatch.setattr(sb, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(sb, "get_control_plane", object)
+    monkeypatch.setattr(sb, "org_by_id", unexpected_query)
+
+    async def request():
+        transport = httpx.ASGITransport(app=ha.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            return await asyncio.wait_for(ac.get(url), timeout=4)
+
+    with _occupy_workers(monitoring.control_plane_worker("auth")):
+        response = asyncio.run(request())
+        assert response.status_code == 503, response.text
+        assert response.json()["detail"]["error_code"] == "control_plane_unavailable"
+        assert response.headers["Retry-After"] == str(
+            ha._mcp_auth._TRANSPORT_WAIT_RETRY_AFTER_S)
+        assert any(
+            op == "org_by_id" and outcome == "bound_miss_refused"
+            for op, _, outcome, _ in monitoring.control_plane_offload_records()
+        )
+    assert not queried.is_set()
+
+
+@pytest.mark.parametrize("saturated", [False, True], ids=["context", "saturation"])
+def test_export_audit_has_bounded_admission_and_request_context(
+    bounded_read_surface, monkeypatch, saturated,
+):
+    import tortoise.hosted_api as ha
+    from tortoise import monitoring
+
+    actor = ContextVar("test_export_audit_actor", default=None)
+    audited = []
+    read_offload = ha._read_offload
+
+    async def read(fn, *, op, **kwargs):
+        if op == "export_org.snapshot":
+            # Isolate the audit from the earlier full snapshot on the same pool.
+            return {}, [], [], [], []
+        return await read_offload(fn, op=op, **kwargs)
+
+    monkeypatch.setattr(ha, "_read_offload", read)
+    monkeypatch.setattr(ha._audit_logger, "append", lambda **kwargs: audited.append(actor.get()))
+
+    async def request():
+        token = actor.set("export-actor")
+        try:
+            transport = httpx.ASGITransport(app=ha.app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+                return await asyncio.wait_for(
+                    ac.get(f"/v1/organizations/{TEST_ORG_ID}/export"), timeout=6)
+        finally:
+            actor.reset(token)
+
+    if saturated:
+        with _occupy_workers(monitoring.control_plane_worker("export-read")):
+            response = asyncio.run(request())
+            assert response.status_code == 503, response.text
+            assert response.headers["Retry-After"] == str(
+                ha._mcp_auth._TRANSPORT_WAIT_RETRY_AFTER_S)
+            assert any(
+                op == "export_org.audit" and outcome == "bound_miss_refused"
+                for op, _, outcome, _ in monitoring.control_plane_offload_records()
+            )
+        assert audited == []
+    else:
+        response = asyncio.run(request())
+        assert response.status_code == 200, response.text
+        assert audited == ["export-actor"]
 
 
 def test_org_export_allows_a_cold_members_lookup(bounded_read_surface, monkeypatch):
