@@ -83,8 +83,9 @@ details and capture opt-in instructions.
   - `tortoise-decide` — structured decision workflow (decision Event, option
     entities, `consideredIn` / `selectedIn` edges, and read-only scenario
     ranking via `tortoise_rank_options`).
-- **Onboarding instructions (read during setup, not installed as a skill):**
-  `https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md`
+- **Onboarding setup guide (read during setup, not an installed skill):**
+  `https://premiselabs.co/setup.md` (the legacy
+  `https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md` URL 301s here)
 - **Optional skills (available at `https://app.premiselabs.co/skills/<name>/SKILL.md`, not installed by default):**
   - `research-domain` — graph-guided research loop using
     `tortoise_check_confidence(recall=True, mode="gaps", ...)`.

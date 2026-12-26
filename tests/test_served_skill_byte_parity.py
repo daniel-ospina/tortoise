@@ -1,19 +1,18 @@
-"""#4914 — the SERVED onboarding document must be byte-checked, not marker-checked.
+"""#4914 + #17423 — the served onboarding guide must be byte-checked, not marker-checked.
 
-The onboarding copy family has three members:
+The onboarding copy family, after #17423 consolidated onboarding onto the docs
+setup guide:
 
-  1. ``tortoise/onboarding/SKILL.md`` — the canonical reference.
-  2. ``website/apps/dashboard/public/skills/tortoise-onboarding/SKILL.md`` — the
-     tracked served mirror, asserted byte-identical to (1).
+  1. ``website/setup.md`` — the canonical setup guide.
+  2. ``https://premiselabs.co/setup.md`` — the bytes an agent ACTUALLY fetches.
   3. ``https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md`` — the
-     bytes an agent ACTUALLY fetches.
+     legacy URL existing prompts and agents still hold, which must answer a
+     single ``301`` onto (2).
 
-Copy 3 is produced by ``dist`` copying ``public/``, so it is correct *by
-construction*. Construction is not observation. A deploy that fails or only
-partially publishes, a CDN/cache anomaly, or a custom domain pointing at the
-wrong Pages project (``deploy-pages.yml`` records ``tortoise.premiselabs.co``
-previously serving ``tortoise-landing-v2``) leaves the OLD document live while
-every repo-side check stays green.
+Copy 2 is published by the separate ``deploy`` job, so construction is not
+observation. A deploy that fails or only partially publishes, a CDN/cache
+anomaly, or a custom domain pointing at the wrong Pages project leaves the OLD
+document live while every repo-side check stays green.
 
 The pre-existing coverage does not close this: ``welcome-e2e-monitor`` fetches
 the URL but asserts CONTENT MARKERS (``text/markdown``, ``---``, ``name:``, a
@@ -45,8 +44,9 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "deploy-pages.yml"
 
-STEP_NAME = "The served onboarding document is byte-identical to the canonical"
+STEP_NAME = "The legacy onboarding URL redirects and setup.md is served byte-identically"
 SERVED_URL = "https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md"
+TARGET_URL = "https://premiselabs.co/setup.md"
 CANONICAL = "website/setup.md"
 
 
@@ -109,10 +109,17 @@ def _job_block(text: str, job: str) -> str:
 def test_the_deploy_has_a_served_skill_byte_parity_step() -> None:
     block = _step_block(_workflow_text())
     assert SERVED_URL in block, (
-        "the step must fetch the URL an agent actually follows (#4914)"
+        "the step must check the URL existing prompts and agents hold (#4914)"
+    )
+    assert TARGET_URL in block, (
+        "the step must name the canonical setup guide URL the legacy URL redirects to"
     )
     assert CANONICAL in block, (
         "the step must compare against the canonical repo copy"
+    )
+    assert "%{redirect_url}" in block and '"301 $TARGET_URL"' in block, (
+        "the step must assert the legacy URL's 301 hop itself — following the "
+        "redirect would hide a missing or wrong redirect behind the target bytes"
     )
 
 

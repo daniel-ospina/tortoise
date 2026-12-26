@@ -119,16 +119,17 @@ class TestSingleSourceOfTruth:
     def test_no_disclosure_sentence_is_written_anywhere_else(self):
         """The sentences live in the JSON and nowhere else.
 
-        Scans the surfaces that could carry a copy: the live onboarding
-        document (both tracked copies — byte-identity is the parity contract)
-        and the dashboard source tree. Mutation: paste a rendered sentence
-        into `tortoise/onboarding/SKILL.md`.
+        Scans the surfaces that could carry a copy: the live setup guide
+        (`website/setup.md`, #17423), the archived onboarding SKILL.md, and the
+        dashboard source tree. Mutation: paste a rendered sentence into
+        `website/setup.md`.
 
         ONE exemption, named rather than implied: the `first_capture_line` is
-        ALSO quoted in SKILL.md §8 because `test_onboarding_variants.py` pins
-        that literal as the W2 copy contract (#2002). It is exempt ONLY in the
-        two SKILL copies, and the test below asserts the quote is byte-equal
-        to the render — so the exemption is a pinned equality, not a hole.
+        ALSO quoted in the archived SKILL.md §8 because
+        `test_onboarding_variants.py` pins that literal as the W2 copy contract
+        (#2002). It is exempt ONLY in that archived copy, and the test below
+        asserts the quote is byte-equal to the render — so the exemption is a
+        pinned equality, not a hole.
         """
         scanned = [SKILL, SETUP_MD, *sorted(
             (REPO_ROOT / "website" / "apps" / "dashboard" / "src")
@@ -153,10 +154,11 @@ class TestSingleSourceOfTruth:
     def test_the_w2_pinned_line_in_the_skill_equals_the_template(self):
         """The one exemption above is a PINNED EQUALITY, not a hole.
 
-        SKILL.md §8 quotes the W2 copy contract literal (#2002). If either
-        side is edited alone the two diverge and this reds — so the quote
+        The archived SKILL.md §8 quotes the W2 copy contract literal (#2002). If
+        either side is edited alone the two diverge and this reds — so the quote
         cannot drift away from the template it is supposed to render.
-        Mutation: change the template wording without editing SKILL.md §8.
+        Mutation: change the template wording without editing the archived
+        SKILL.md §8.
         """
         rendered = cd.render_first_capture_line(
             harness="claude", hosted=True, api_host=None)
@@ -165,7 +167,7 @@ class TestSingleSourceOfTruth:
             f"verbatim (template renders: {rendered!r})")
 
     def test_the_skill_points_at_the_renderer_for_every_branch(self):
-        """The agent prompt must name the renderer, not restate the copy.
+        """The archived agent prompt must name the renderer, not restate the copy.
 
         Mutation: replace a `tortoise session disclosure` invocation with the
         sentence it prints.

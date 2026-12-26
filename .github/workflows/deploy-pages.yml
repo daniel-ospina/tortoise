@@ -1262,17 +1262,14 @@ jobs:
       # `dist/`. (The #4643 sibling two steps below is NOT local — it reads
       # upstream — and carries its own setup + token.)
       - name: Onboarding instructions are staged for the dashboard deploy
-        # #1998 (W2, M8): the OLD prompt-staging pipeline (the
-        # archived prompt + harness variants -> deployed .md copies via the
-        # retired staging script) is ARCHIVED — never two live onboarding
-        # scripts. The ONE live script is the tortoise-onboarding
-        # SKILL.md, mirrored byte-identically into
-        # website/apps/dashboard/public/skills/tortoise-onboarding/ (parity
-        # test) and served at
-        # app.premiselabs.co/skills/tortoise-onboarding/SKILL.md by THIS job
-        # (dist build copies public/).
-        # (The trailing-slash DIRECTORY URL is not a route — since #3523 an
-        # unknown path on the app host is an honest 404, not the dashboard.)
+        # #1998 (W2, M8) archived the old prompt-staging pipeline; #17423 then
+        # consolidated onboarding onto `website/setup.md` (served at
+        # premiselabs.co/setup.md), retired the served
+        # `public/skills/tortoise-onboarding/SKILL.md` mirror, and left the
+        # legacy `/skills/tortoise-onboarding/SKILL.md` path working as a 301
+        # in `public/_redirects`. This step asserts the retired mirror is gone
+        # and the redirect that replaces it is present, before `public/` is
+        # staged into `dist/`.
         run: |
           test -s website/setup.md
           ! test -e website/apps/dashboard/public/skills/tortoise-onboarding/SKILL.md
@@ -1477,13 +1474,14 @@ jobs:
           echo "::error::dashboard bundle not live after $MAX_ATTEMPTS attempts (~10 min) — expected: $EXPECTED"
           exit 1
 
-      # #4914: the THIRD copy in the onboarding family — the one an agent actually
-      # fetches — was never byte-checked. Copies 1 (canonical) and 2 (tracked served
-      # mirror) are asserted identical by the "staged for the dashboard deploy" step
-      # above, and copy 3 is *produced* by `dist` copying `public/`, so it is correct
-      # BY CONSTRUCTION. Construction is not observation: a deploy that fails or
-      # partially publishes, a CDN/cache anomaly, or a custom domain pointing at the
-      # wrong Pages project (which HAS happened — deploy-pages.yml:56 records the
+      # #4914 + #17423: a served onboarding document was never live-checked. The
+      # legacy URL is what existing prompts and agents still hold, so the
+      # contract has two halves and this step asserts both: the legacy URL
+      # answers a single `301` onto `https://premiselabs.co/setup.md`, and the
+      # bytes that URL now serves match the canonical `website/setup.md`.
+      # Construction is not observation: a deploy that fails or partially
+      # publishes, a CDN/cache anomaly, or a custom domain pointing at the wrong
+      # Pages project (which HAS happened — deploy-pages.yml:56 records the
       # `tortoise.premiselabs.co` CNAME previously serving `tortoise-landing-v2`)
       # leaves the OLD document live while every repo-side check stays green.
       #
@@ -1501,41 +1499,46 @@ jobs:
       #
       # Both sha256 values are printed so a GREEN run PROVES the live bytes rather
       # than asserting it in prose.
-      - name: The served onboarding document is byte-identical to the canonical
+      - name: The legacy onboarding URL redirects and setup.md is served byte-identically
         run: |
           CANONICAL="website/setup.md"
-          URL="https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md"
+          LEGACY_URL="https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md"
+          TARGET_URL="https://premiselabs.co/setup.md"
           SERVED_FILE="$(mktemp)"
           EXPECTED=$(sha256sum "$CANONICAL" | cut -d' ' -f1)
           echo "canonical: $CANONICAL sha256=$EXPECTED"
           MAX_ATTEMPTS=20
           SERVED=""
+          HOP=""
           for i in $(seq 1 $MAX_ATTEMPTS); do
-            # -L: today the URL answers 200 directly, so this is belt-and-braces.
-            # If a legitimate 301/308 is ever added for /skills/*, curl without -L
-            # would hash the REDIRECT BODY and red a healthy deploy with a digest
-            # nobody can interpret, while an agent following the URL still gets
-            # the right document. The bytes are still compared either way, so a
-            # redirect to the WRONG content still reds.
-            if ! curl -fsSL --max-time 20 "$URL" -o "$SERVED_FILE"; then
+            # Assert the hop itself rather than only its endpoint: following the
+            # redirect would hide a missing or wrong redirect behind the target's
+            # bytes, and a redirect to the WRONG content must still red.
+            HOP=$(curl -sS --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}' "$LEGACY_URL" || true)
+            if [ "$HOP" != "301 $TARGET_URL" ]; then
+              echo "attempt $i/$MAX_ATTEMPTS: legacy URL answered '$HOP', expected '301 $TARGET_URL', retrying in 30s..."
+              [ "$i" -lt "$MAX_ATTEMPTS" ] && sleep 30
+              continue
+            fi
+            if ! curl -fsS --max-time 20 "$TARGET_URL" -o "$SERVED_FILE"; then
               # Reset so a STALE digest from an earlier attempt cannot be
               # reported as "the served value" — the diagnostic must distinguish
               # "the document differs" from "the last attempts did not connect".
               SERVED=""
-              echo "attempt $i/$MAX_ATTEMPTS: fetch failed, retrying in 30s..."
+              echo "attempt $i/$MAX_ATTEMPTS: fetch of $TARGET_URL failed, retrying in 30s..."
               [ "$i" -lt "$MAX_ATTEMPTS" ] && sleep 30
               continue
             fi
             SERVED=$(sha256sum "$SERVED_FILE" | cut -d' ' -f1)
             if [ "$SERVED" = "$EXPECTED" ]; then
-              echo "served onboarding document verified — $URL sha256=$SERVED (attempt $i)"
+              echo "served setup guide verified — $LEGACY_URL -> $TARGET_URL sha256=$SERVED (attempt $i)"
               rm -f "$SERVED_FILE"
               exit 0
             fi
             echo "attempt $i/$MAX_ATTEMPTS: served sha256=$SERVED != canonical sha256=$EXPECTED, retrying in 30s..."
             [ "$i" -lt "$MAX_ATTEMPTS" ] && sleep 30
           done
-          echo "::error::the served onboarding document is not byte-identical after $MAX_ATTEMPTS attempts (~10 min) — canonical sha256=$EXPECTED, served sha256=${SERVED:-<never fetched>} (#4914)"
+          echo "::error::onboarding parity not live after $MAX_ATTEMPTS attempts (~10 min) — legacy hop '$HOP', canonical sha256=$EXPECTED, served sha256=${SERVED:-<never fetched>} (#4914)"
           rm -f "$SERVED_FILE"
           exit 1
 

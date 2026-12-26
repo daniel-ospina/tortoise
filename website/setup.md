@@ -1,6 +1,6 @@
 # Set Up Tortoise in Your Agent Harness
 
-> Follow these instructions to connect your coding or AI agent **harness** to Tortoise over MCP. This is the single live Tortoise setup guide — read it once during setup (it is not an installed skill). The legacy `/skills/tortoise-onboarding/SKILL.md` URL redirects here permanently.
+> Follow these instructions to connect your coding or AI agent **harness** to Tortoise over MCP. This is the single live Tortoise setup guide — read it once during setup (it is not an installed skill). The legacy `https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md` URL redirects here permanently (`301`).
 
 ## Security Rules (Read First)
 

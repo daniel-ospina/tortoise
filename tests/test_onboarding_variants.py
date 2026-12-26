@@ -89,8 +89,8 @@ def test_live_skill_exists_at_the_defined_path():
     assert "## 3. Optional Local Add-Ons" in setup_text
     assert LIVE_SKILL.exists(), f"archived skill missing: {LIVE_SKILL}"
     content = LIVE_SKILL.read_text(encoding="utf-8")
-    assert "ARCHIVED" in content.splitlines()[0] or "ARCHIVED" in content[:400], (
-        "archived SKILL.md must carry an ARCHIVED banner")
+    assert content.startswith("---\n"), "archived SKILL.md must carry valid frontmatter"
+    assert "ARCHIVED" in content, "archived SKILL.md must carry an ARCHIVED banner"
     for step in ("harness-connected", "capture-disclosed", "catalog-presented"):
         assert step in content, f"SKILL.md must reference the canonical step {step}"
     for fork in ("'self'", "'build'"):
@@ -414,14 +414,14 @@ def test_9660_onboarding_is_never_installed_as_a_skill():
     assert not (REPO_ROOT / "website" / "skills" / "tortoise-onboarding").exists(), (
         "the docs-origin copy of the onboarding document has no consumer once "
         "onboarding is not archived; it would be an unpinned duplicate")
-    # The served document must not contradict itself either: the banner that
-    # forbids the install is still there, so the two halves of the journey agree.
-    served = LIVE_SKILL.read_text(encoding="utf-8")
-    assert "never installed as a skill" in served, (
-        "the served onboarding document must keep the #4365 banner — it is the "
-        "artifact a ChatGPT user reads, and it must not be reworded into "
-        "agreeing with an install it forbids")
-    assert "never copied into a harness's skills namespace" in served
+    # The served document must not contradict itself either: the guide says it is
+    # not an installed skill, so the two halves of the journey agree.
+    served = SETUP_MD.read_text(encoding="utf-8")
+    assert "not an installed skill" in served, (
+        "the served setup guide must say onboarding is not an installed skill — it is the "
+        "artifact a ChatGPT user reads, and it must not be reworded into agreeing with an "
+        "install it forbids")
+    assert "installs **zero** local CLIs, skills, or capture hooks" in served
     # The docs card is the reference copy of the same journey: a link to a
     # removed archive is a 404 that nothing else observes.
     docs = (REPO_ROOT / "website" / "docs.html").read_text(encoding="utf-8")

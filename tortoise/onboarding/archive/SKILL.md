@@ -1,13 +1,9 @@
-> **⛔ ARCHIVED — #17423 (owner decision `1a2af8e19b0-c145e5944097`):** this document is SUPERSEDED by
-> `website/setup.md` (`https://premiselabs.co/setup.md`) — the single live Tortoise setup guide.
-> The legacy `/skills/tortoise-onboarding/SKILL.md` URL returns a `301` redirect to `https://premiselabs.co/setup.md`.
-
 ---
 name: tortoise-onboarding
 description: "Install and connect Tortoise for your agent — self-adjudicate your harness (Claude Code / Grok Build (Cursor) / Codex / Pi / Hermes = self-install; Claude Desktop / Claude Web = teach-human), write the MCP config, verify with tortoise_graph_overview(section=\"health\"), checkpoint harness-connected, and reach the decide protocol without any local skill file. Self-hosted: Docker-first install (Compose daemon + FalkorDB sidecar); embedded is the eval-only fallback. Successor to AGENT_ONBOARDING.md (archived)."
 domain: capability
 type: Workflow
-status: live
+status: archived
 tags: [tortoise, onboarding, mcp, harness, install, self-hosted, connect, onboarding-state, decide]
 summary: "The ONE live Tortoise onboarding script — reads onboarding state, self-adjudicates the harness, installs/connects (self-hosted: Docker-first, Compose + FalkorDB; embedded = eval-only fallback), verifies via tortoise_graph_overview(section=\"health\"), checkpoints harness-connected, and runs the generic MCP-tool decide protocol."
 created: 2026-09-02
@@ -15,7 +11,13 @@ updated: 2026-10-14
 allowed-tools: read write bash
 ---
 
-> ⛔ **This is the single live onboarding script.** Edit THIS file; the deployed mirror (`website/apps/dashboard/public/skills/tortoise-onboarding/SKILL.md`) is kept byte-identical.
+> **⛔ ARCHIVED — #17423 (owner decision `1a2af8e19b0-c145e5944097`):** this document is SUPERSEDED by
+> `website/setup.md` (`https://premiselabs.co/setup.md`) — the single live Tortoise setup guide.
+> The legacy `https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md` URL returns a `301`
+> redirect to `https://premiselabs.co/setup.md`.
+>
+> **This was the single live onboarding script until #17423.** The deployed mirror
+> (`website/apps/dashboard/public/skills/tortoise-onboarding/SKILL.md`) was retired with it.
 >
 > **Delivered as INSTRUCTIONS, never installed as a skill.** Onboarding is a
 > one-time setup FLOW, not a reusable capability, so this document is READ — at the
