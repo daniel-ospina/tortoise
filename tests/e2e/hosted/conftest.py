@@ -109,6 +109,16 @@ def is_remote_mode() -> bool:
     return bool(os.environ.get("E2E_BASE_URL", "").strip())
 
 
+def pytest_collection_modifyitems(config, items):
+    # #4387: remote-mode runs drive a deployed target over `urllib.request`,
+    # so mark them live-by-design for the suite egress guard. Local mode stays
+    # unmarked; its loopback calls are delegated by the guard anyway.
+    if not is_remote_mode():
+        return
+    for item in items:
+        item.add_marker(pytest.mark.integration)
+
+
 # ── JWKS mock + session JWT mint (session-auth endpoints, E2E-6/8-D) ─────────
 
 

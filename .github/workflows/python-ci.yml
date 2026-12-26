@@ -3618,11 +3618,11 @@ jobs:
         # -r fEs (the manifest's observed-set source); pytest-rc for the
         # guard/orphan gates.
         env:
-          # #4387: the same deterministic-embeddings pair the four
-          # embedder-provisioning pytest steps carry (see the `test` job's step
-          # env). This job was the one PROVISIONING lane WITHOUT it — the two
-          # other lanes that carry neither are track-b and d14, and neither
-          # provisions — and that gap is why its shards died on the 15m
+          # #4387: the same deterministic-embeddings pair the embedder-
+          # provisioning pytest steps carry (see the `test` job's step env).
+          # This job was the one PROVISIONING lane WITHOUT it — the remaining
+          # lane that carries neither is track-b, and it does not provision —
+          # and that gap is why its shards died on the 15m
           # watchdog with 0 failures (rc=124): see this job's cache step above
           # for the mechanism. The request/backoff/test counts observed on the
           # pre-`pytest_configure` revision are deliberately NOT restated here or

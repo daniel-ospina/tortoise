@@ -392,3 +392,30 @@ def test_live_item_bypass_restores_offline_env_and_constants(hermetic_egress,
     assert (os.environ.get("HF_HUB_OFFLINE"),
             os.environ.get("TRANSFORMERS_OFFLINE")) == before
     assert imported.HF_HUB_OFFLINE is (before[0] == "1")
+
+
+def test_production_e2e_suites_are_marked_live_by_design():
+    """The requests/urllib guard must stay out of the way of the env-gated
+    production e2e suites (test_blog and hosted remote mode)."""
+    root = Path(__file__).resolve().parent.parent
+    base = {k: v for k, v in os.environ.items()
+            if k not in ("ALLOW_PROD", "E2E_BASE_URL")}
+    cases = (
+        ("tests/e2e/test_blog.py", {
+            "RUN_BLOG_E2E": "1", "ALLOW_PROD": "1",
+            "BASE_URL": "https://premiselabs.co",
+            "TORTISE_HOST": "https://tortoise.premiselabs.co",
+            "APP_HOST": "https://app.premiselabs.co"}),
+        ("tests/e2e/hosted", {
+            "RUN_HOSTED_E2E": "1", "ALLOW_PROD": "1",
+            "E2E_BASE_URL": "https://staging.example.co"}),
+    )
+    for target, extra in cases:
+        env = {**base, **extra, "TORTOISE_TEST_CARVE_OUT": "1"}
+        out = subprocess.run(
+            [sys.executable, "-m", "pytest", target, "--collect-only", "-q",
+             "-m", "integration", "-p", "no:cacheprovider"],
+            cwd=root, env=env, capture_output=True, text=True)
+        assert out.returncode == 0, out.stdout + out.stderr
+        assert "no tests collected" not in out.stdout.lower(), (
+            f"{target} carries no integration marker: {out.stdout}")
