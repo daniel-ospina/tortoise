@@ -20216,3 +20216,385 @@ class TestRound5ArchitecturalGuards:
             assert _edges(out_it) == set(), (d3_sent, out_it["decisions"])
             it_prompts = self._choice_prompts(m_it.prompts)
             assert len(it_prompts) == 1 and d3_sent in it_prompts[0], (d3_sent, it_prompts)
+
+
+    # ── Round 70 (ASCII WS parity, NFKC/context price guards, cap/cond, compound duration, O(n), cancel) ──
+
+    def test_round70_ws_separators_price_context_cap_cond_duration_linear_and_cancel(self) -> None:
+        import threading
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import (
+            _WS_RE,
+            _analyze_followup_clauses,
+            _bounded_escalate,
+            _collapse_ws,
+            _ends_with_nothing_prep,
+            _is_duration_ago_adjunct,
+            _is_private_currency_text,
+            _split_clauses,
+        )
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        basic_sso_ents = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "SSO", "kind": "product-strategy:feature"},
+        ]
+        pf_base = self._pf_batch(intro)
+        seg_base = self._seg_batch("Basic targets SSO.")
+
+        def _assert_private(priv_txt: str, *, ep_norms: Sequence[str] = ()) -> None:
+            assert _is_private_currency_text(priv_txt, endpoint_norms=ep_norms) is True, priv_txt
+            for batch, i0 in ((pf_base, intro), (seg_base, "Basic targets SSO.")):
+                m_src = self._rec_model()
+                out_src = dispatch_connections(
+                    batch, source_turns=[i0, priv_txt],
+                    escalate=llm_choice.as_escalate(model=m_src),
+                )
+                assert _edges(out_src) == set(), (priv_txt, out_src["decisions"])
+                assert self._choice_prompts(m_src.prompts) == [], (priv_txt, m_src.prompts)
+                m_it = self._rec_model()
+                b_it = {
+                    **batch,
+                    "points": [
+                        *batch["points"],
+                        {"content": priv_txt, "quote": priv_txt, "about_entities": []},
+                    ],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (priv_txt, out_it["decisions"])
+                assert self._choice_prompts(m_it.prompts) == [], (priv_txt, m_it.prompts)
+
+        def _assert_disclosed(disclose_txt: str, *, ep_norms: Sequence[str] = ()) -> None:
+            assert _is_private_currency_text(disclose_txt, endpoint_norms=ep_norms) is False, disclose_txt
+            for batch, i0 in ((pf_base, intro), (seg_base, "Basic targets SSO.")):
+                m_src = self._rec_model()
+                out_src = dispatch_connections(
+                    batch, source_turns=[i0, disclose_txt],
+                    escalate=llm_choice.as_escalate(model=m_src),
+                )
+                assert _edges(out_src) == set(), (disclose_txt, out_src["decisions"])
+                assert len(self._choice_prompts(m_src.prompts)) == 1, (disclose_txt, m_src.prompts)
+                m_it = self._rec_model()
+                b_it = {
+                    **batch,
+                    "points": [
+                        *batch["points"],
+                        {"content": disclose_txt, "quote": disclose_txt, "about_entities": []},
+                    ],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (disclose_txt, out_it["decisions"])
+                assert len(self._choice_prompts(m_it.prompts)) == 1, (disclose_txt, m_it.prompts)
+
+        def _assert_vetoed(
+            follow: str,
+            *,
+            check_grounding_refusal: bool = True,
+        ) -> None:
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                pf_base, source_turns=[intro, follow],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (follow, out_src["decisions"])
+            assert len(self._choice_prompts(m_src.prompts)) == 1, (follow, m_src.prompts)
+            m_it = self._rec_model()
+            b_it = {
+                **pf_base,
+                "points": [
+                    *pf_base["points"],
+                    {"content": follow, "quote": follow, "about_entities": []},
+                ],
+            }
+            out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+            assert _edges(out_it) == set(), (follow, out_it["decisions"])
+            assert len(self._choice_prompts(m_it.prompts)) == 1, (follow, m_it.prompts)
+            if check_grounding_refusal:
+                _gb, receipt = _ground_model_containment_proposals(
+                    {**b_it, "relations": [{"src": "Basic", "dst": "SSO", "predicate": "hasPart"}]},
+                )
+                assert receipt.get("containment_kept", 0) == 0, (follow, receipt)
+                assert receipt.get("containment_refused", 0) >= 1, (follow, receipt)
+
+        def _assert_kept(follow: str) -> None:
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                pf_base, source_turns=[intro, follow],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == {("Basic", "SSO")}, (follow, out_src["decisions"])
+            assert self._choice_prompts(m_src.prompts) == [], (follow, m_src.prompts)
+            m_it = self._rec_model()
+            b_it = {
+                **pf_base,
+                "points": [
+                    *pf_base["points"],
+                    {"content": follow, "quote": follow, "about_entities": []},
+                ],
+            }
+            out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+            assert _edges(out_it) == {("Basic", "SSO")}, (follow, out_it["decisions"])
+            assert self._choice_prompts(m_it.prompts) == [], (follow, m_it.prompts)
+
+        # 1. P1 #1: ASCII separator bytes \x1c-\x1f in _collapse_ws + registered-entity isolation.
+        for code in range(128):
+            ch = chr(code)
+            for s in (ch, f"a{ch}b", f"{ch}a{ch}"):
+                assert _collapse_ws(s) == _WS_RE.sub(" ", s), (hex(code), repr(s))
+        payroll_team_ents = [
+            *basic_sso_ents,
+            {"name": "Payroll Team", "kind": "core:Subject"},
+        ]
+        for sep in ("\x1c", "\x1d", "\x1e", "\x1f"):
+            follow_sep = f"Not included. Payroll{sep}Team works."
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                {
+                    "entities": payroll_team_ents,
+                    "points": [{"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]}],
+                    "events": [], "operators": [], "relations": [],
+                },
+                source_turns=[intro, follow_sep],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (repr(sep), out_src["decisions"])
+            assert self._choice_prompts(m_src.prompts) == [], (repr(sep), m_src.prompts)
+            m_it = self._rec_model()
+            out_it = dispatch_connections(
+                {
+                    "entities": payroll_team_ents,
+                    "points": [
+                        {"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]},
+                        {"content": follow_sep, "quote": follow_sep, "about_entities": []},
+                    ],
+                    "events": [], "operators": [], "relations": [],
+                },
+                escalate=llm_choice.as_escalate(model=m_it),
+            )
+            assert _edges(out_it) == set(), (repr(sep), out_it["decisions"])
+            assert self._choice_prompts(m_it.prompts) == [], (repr(sep), m_it.prompts)
+
+        # 2. P1 #2: NFKC + apostrophe normalization before first-person & compensation guards.
+        assert _is_private_currency_text("\uff2d\uff59 mortgage is $190k.") is True
+        assert _is_private_currency_text("I\u2019m paying $10.") is True
+        for priv_norm in (
+            "\uff29 support it unless you pay $10.",
+            "Not included in Basic. \uff2d\uff59 mortgage is $190k.",
+            "Not included. I\u2019m paying $10.",
+        ):
+            _assert_private(priv_norm, ep_norms=("basic", "sso"))
+
+        # 3. P1 #3: turn-level compensation & endpoint-scoped pricing context.
+        for priv_ctx in (
+            "It costs $190k. It includes salary.",
+            "It costs $10 (available for account1234).",
+            "It costs $10 (available for Alice).",
+            "It costs $10. It includes mortgage.",
+            "It costs $10. Alice works.",
+        ):
+            _assert_private(priv_ctx, ep_norms=("basic", "sso"))
+        for disc_ctx in (
+            "Not included in Basic. It costs $10.",
+            "Basic works. It costs $10.",
+            "It costs $10 (available for Basic).",
+        ):
+            _assert_disclosed(disc_ctx, ep_norms=("basic", "sso"))
+
+        # 4. P1 #4: capitalized sentence starters & cadence tokens still veto offline + extractor.
+        for cap_veto in (
+            "Included only if you pay $10.",
+            "Only available if you pay $10.",
+            "Costs $10/MO.",
+            "Costs $10 per User per Month.",
+            "Costs $10 USD.",
+        ):
+            _assert_vetoed(cap_veto, check_grounding_refusal=True)
+        _assert_kept("Alice costs $10/MO.")
+
+        # 5. P1 #5: unrelated conditionals stay fast-pathed while real paid conditionals veto.
+        for benign_cond in (
+            "We can meet if you plan ahead.",
+            "If payroll approves the plan, notify finance.",
+            "Alice works unless she pays $20.",
+        ):
+            _assert_kept(benign_cond)
+        for real_cond in (
+            "$10 unless you pay $20.",
+            "$10 unless you pay.",
+            "$10 unless $20.",
+            "If you pay $10.",
+        ):
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                pf_base, source_turns=[intro, real_cond],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (real_cond, out_src["decisions"])
+            m_it = self._rec_model()
+            out_it = dispatch_connections(
+                {
+                    **pf_base,
+                    "points": [
+                        *pf_base["points"],
+                        {"content": real_cond, "quote": real_cond, "about_entities": []},
+                    ],
+                },
+                escalate=llm_choice.as_escalate(model=m_it),
+            )
+            assert _edges(out_it) == set(), (real_cond, out_it["decisions"])
+
+        # 6. P1 #6: compound/fractional duration-ago adjuncts (zero-slice).
+        class _IndexedOnlySeq(Sequence[str]):
+            def __init__(self, items: Sequence[str]) -> None:
+                self._items = tuple(items)
+
+            def __len__(self) -> int:
+                return len(self._items)
+
+            def __getitem__(self, idx: Any) -> Any:
+                if isinstance(idx, slice):
+                    raise AssertionError("unexpected slice in duration scanner")
+                return self._items[idx]
+
+        assert _is_duration_ago_adjunct(
+            _IndexedOnlySeq(("a", "year", "and", "a", "half", "ago")), 0,
+        ) is True
+        assert _is_duration_ago_adjunct(_IndexedOnlySeq(("two", "ago")), 0) is False
+        for dur_veto in (
+            "Officially removed a year and a half ago.",
+            "Officially removed an hour and a half ago.",
+            "Officially removed half a year ago.",
+            "Officially removed a second ago.",
+        ):
+            _assert_vetoed(dur_veto, check_grounding_refusal=True)
+        for dur_keep in (
+            "Emily removed her files a year and a half ago.",
+            "Officially removed two ago.",
+        ):
+            _assert_kept(dur_keep)
+
+        # 7. P2 #7: linear O(n) scaling in _split_clauses and _analyze_followup_clauses.
+        t0 = time.process_time()
+        _split_clauses("nothing but " * 4000 + "SSO.")
+        assert time.process_time() - t0 < 0.05
+        for text_nb, expected_nb in (
+            ("nothing", True),
+            ("nothing else", True),
+            ("nothing more", True),
+            ("nothing further", True),
+            ("do-nothing", True),
+            ("unnothing", False),
+            ("nothing,", False),
+            ("\uff4e\uff4f\uff54\uff48\uff49\uff4e\uff47", True),
+        ):
+            assert _ends_with_nothing_prep(text_nb, 0, len(text_nb)) is expected_nb, text_nb
+        t0 = time.process_time()
+        _analyze_followup_clauses("Alice " * 4000 + "says no.", ["alice"])
+        assert time.process_time() - t0 < 0.05
+        t0 = time.process_time()
+        _analyze_followup_clauses("Alice this that " * 2000 + "says no.", ["alice"])
+        assert time.process_time() - t0 < 0.05
+
+        # 8. P2 #8: late Stage-2 completion returns None after cancellation (choice + NLI).
+        for item_id, offered, stage1, stage2 in (
+            (
+                "part_of:SSO",
+                ["Basic", "none"],
+                "Basic",
+                "REASON: explicitly included.\nLABEL: Basic",
+            ),
+            (
+                "nli:pair-1",
+                ["entailment", "contradiction", "replacement", "neutral"],
+                "contradiction",
+                "NEWER: B\nKIND: contradiction\nREASON: directly opposed.\nLABEL: contradiction",
+            ),
+        ):
+            entered_stage2 = threading.Event()
+            release_stage2 = threading.Event()
+
+            class _BlockingModel:
+                def __init__(
+                    self,
+                    s1: str,
+                    s2: str,
+                    entered_ev: threading.Event,
+                    release_ev: threading.Event,
+                ) -> None:
+                    self._calls = 0
+                    self._s1 = s1
+                    self._s2 = s2
+                    self._entered = entered_ev
+                    self._release = release_ev
+
+                def complete(self, *, system: str, user: str, max_tokens: int | None = None) -> str:
+                    self._calls += 1
+                    if self._calls == 1:
+                        return self._s1
+                    self._entered.set()
+                    self._release.wait(timeout=5.0)
+                    return self._s2
+
+            stats_c: dict = {}
+            base_esc = llm_choice.as_escalate(
+                model=_BlockingModel(stage1, stage2, entered_stage2, release_stage2),
+                stats=stats_c,
+            )
+            futures: list[Any] = []
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                def _abandoning_esc(
+                    iid: str,
+                    txt: str,
+                    off: Sequence[str],
+                    *,
+                    _esc: Any = base_esc,
+                    _futs: list[Any] = futures,
+                    _entered: threading.Event = entered_stage2,
+                ) -> str | None:
+                    bound = llm_choice.bind_confirm_budget_context(_esc)
+                    fut = pool.submit(bound, iid, txt, off)
+                    _futs.append(fut)
+                    assert _entered.wait(timeout=5.0)
+                    return None
+
+                bounded = _bounded_escalate(_abandoning_esc, {"calls": 0})
+                assert bounded is not None
+                outer_res = bounded(item_id, "Basic includes SSO.", offered)
+                assert outer_res is None
+                release_stage2.set()
+                worker_res = futures[0].result(timeout=5.0)
+            assert worker_res is None, (item_id, worker_res)
+            assert int(stats_c.get("confirm_held") or 0) >= 1, (item_id, stats_c)
+
+        # 9. D3 regression guard.
+        for d3_sent in (
+            "Basic actually includes SSO.",
+            "Basic includes SSO fully.",
+            "In Basic, SSO is fully included.",
+        ):
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                {"entities": basic_sso_ents, "points": [], "events": [], "operators": [], "relations": []},
+                source_turns=[d3_sent],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (d3_sent, out_src["decisions"])
+            src_prompts = self._choice_prompts(m_src.prompts)
+            assert len(src_prompts) == 1 and d3_sent in src_prompts[0], (d3_sent, src_prompts)
+
+            m_it = self._rec_model()
+            out_it = dispatch_connections(
+                {
+                    "entities": basic_sso_ents,
+                    "points": [{"content": d3_sent, "quote": d3_sent, "about_entities": ["Basic", "SSO"]}],
+                    "events": [], "operators": [], "relations": [],
+                },
+                escalate=llm_choice.as_escalate(model=m_it),
+            )
+            assert _edges(out_it) == set(), (d3_sent, out_it["decisions"])
+            it_prompts = self._choice_prompts(m_it.prompts)
+            assert len(it_prompts) == 1 and d3_sent in it_prompts[0], (d3_sent, it_prompts)

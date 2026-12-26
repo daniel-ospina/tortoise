@@ -2460,10 +2460,6 @@ _NOTHING_SUBJ_CONT_PREPS: frozenset[str] = frozenset({
 })
 _DROPPED_A_RE = re.compile(r"(?:^|\W)a(?:\W|$)", re.IGNORECASE)
 _NOTHING_DISQUALIFYING_PUNCT_RE = re.compile(r"[(),;:\uff1a\u2014\u2013]|--")
-_NOTHING_PREP_BUT_RE = re.compile(
-    r"\bnothing(?:\s+(?:else|more|further))?$",
-    re.IGNORECASE,
-)
 _BARE_BUT_DELIM_RE = re.compile(r"^but$", re.IGNORECASE)
 _CLAUSE_INTRO_WORDS: frozenset[str] = frozenset({
     "when", "while", "if", "unless", "until", "because", "since",
@@ -2831,6 +2827,37 @@ def _has_negated_containment_obj_anaphor(toks: Sequence[str]) -> bool:
     return False
 
 
+def _ends_with_nothing_prep(s: str, pos: int, end: int) -> bool:
+    """True in O(1) tail time when ``s[pos:end]`` ends with ``nothing [else|more|further]``."""
+    i = end
+    while i > pos and s[i - 1].isspace():
+        i -= 1
+    if i == pos:
+        return False
+    w2_start = i
+    while w2_start > pos and (s[w2_start - 1].isalnum() or s[w2_start - 1] == "_"):
+        w2_start -= 1
+    if w2_start == i:
+        return False
+    w2 = s[w2_start:i]
+    w2_fold = w2.casefold() if w2.isascii() else _normalize_width_and_fold(w2)
+    if w2_fold == "nothing":
+        return True
+    if w2_fold not in _NOTHING_ADDITIVE_MODS:
+        return False
+    j = w2_start
+    while j > pos and s[j - 1].isspace():
+        j -= 1
+    if j in (w2_start, pos):
+        return False
+    w1_start = j
+    while w1_start > pos and (s[w1_start - 1].isalnum() or s[w1_start - 1] == "_"):
+        w1_start -= 1
+    w1 = s[w1_start:j]
+    w1_fold = w1.casefold() if w1.isascii() else _normalize_width_and_fold(w1)
+    return w1_fold == "nothing"
+
+
 def _split_clauses(text: str) -> list[str]:
     """Split a sentence into independent clauses across commas, parens, colons, dashes, semicolons, and coordinators."""
     s = str(text or "")
@@ -2840,11 +2867,12 @@ def _split_clauses(text: str) -> list[str]:
     out: list[str] = []
     pos = 0
     for m in _CLAUSE_SPLIT_RE.finditer(s):
-        if m.group(1) is None and _BARE_BUT_DELIM_RE.fullmatch(m.group(0)):
-            prefix = s[pos : m.start()]
-            prefix_fold = prefix.casefold() if prefix.isascii() else _normalize_width_and_fold(prefix)
-            if _NOTHING_PREP_BUT_RE.search(prefix_fold.rstrip()):
-                continue
+        if (
+            m.group(1) is None
+            and _BARE_BUT_DELIM_RE.fullmatch(m.group(0))
+            and _ends_with_nothing_prep(s, pos, m.start())
+        ):
+            continue
         seg = s[pos : m.start()].strip()
         if seg:
             out.append(seg)
@@ -3038,14 +3066,19 @@ def _is_bare_retraction_ly_adv(tok: str) -> bool:
 
 
 def _is_duration_ago_adjunct(toks: Sequence[str], start: int) -> bool:
-    """True when ``toks[start:]`` begins with a bare duration + ``ago`` adjunct (e.g. ``eleven months ago``)."""
-    end = min(len(toks), start + 7)
+    """True when ``toks[start:]`` begins with a bare duration + ``ago`` adjunct (e.g. ``a year and a half ago``)."""
+    end = min(len(toks), start + 8)
     for k in range(start + 1, end):
         if toks[k] != "ago":
             continue
-        if toks[k - 1] not in _DURATION_TIME_UNITS:
-            return False
-        return all(bool(_DURATION_QUANT_RE.match(toks[m])) for m in range(start, k - 1))
+        has_unit = False
+        for m in range(start, k):
+            tok = toks[m]
+            if tok in _DURATION_TIME_UNITS:
+                has_unit = True
+            elif not _DURATION_QUANT_RE.match(tok):
+                return False
+        return has_unit
     return False
 
 
@@ -3083,6 +3116,59 @@ def _starts_with_bare_retraction(toks: Sequence[str]) -> bool:
         or _is_duration_ago_adjunct(toks, j)
         or any(_has_object_anaphor(toks, at_index=k) for k in range(i + 1, n))
     )
+
+
+_COND_QUAL_PREFIX_RE = re.compile(
+    r"^(?:"
+    r"(?:(?:it|that|this|they)\s+(?:is|are|was|were)\s+)?(?:not\s+|never\s+|no\s+longer\s+)?(?:only\s+)?"
+    r"(?:included|excluded|available|unavailable|free|supported|unsupported|enabled|disabled|offered|shipped|bundled|provided)"
+    r"(?:\s+only)?"
+    r"|only"
+    r")[\s.!?]*$",
+    re.IGNORECASE,
+)
+_COND_PAYMENT_TAIL_RE = re.compile(
+    r"^\s*(?:(?:you|they|we|one|customers?|users?|a\s+customer|a\s+user)\s+)?"
+    r"(?:pay|pays|paying|paid|purchase|purchases|purchasing|purchased|buy|buys|buying|bought|"
+    r"upgrade|upgrades|upgrading|upgraded|subscribe|subscribes|subscribing|subscribed)\b"
+    r"|\b(?:paid\s+(?:plan|tier|upgrade|add-on|addon|subscription|license|feature)"
+    r"|add-on|addon|extra\s+fee|license\s+fee|subscription\s+fee|separately)\b",
+    re.IGNORECASE,
+)
+_ENTITLEMENT_PROPER_NOUN_EXEMPT: frozenset[str] = (
+    _ENTITLEMENT_OBJECT_NOUNS
+    | _ENTITLEMENT_STANDALONE_WORDS
+    | _ENTITLEMENT_REQUIRE_VERBS
+    | _ENTITLEMENT_COST_VERBS
+    | _FOLLOWUP_NEGATIONS
+    | _FOLLOWUP_CONTEST_CUES
+    | frozenset({
+        "it", "its", "this", "that", "they", "their",
+        "excluded", "omitted", "unavailable", "unsupported",
+        "enabled", "disabled", "free", "sold", "billed", "priced", "access",
+    })
+)
+
+
+def _conditional_qualifies_followup(clow_body: str) -> bool:
+    """True when a conditional clause genuinely restricts containment/pricing (not unrelated prose)."""
+    m_cond = _COND_SPLIT_RE.search(clow_body)
+    if m_cond is None:
+        return False
+    prefix = clow_body[:m_cond.start()].strip()
+    tail = clow_body[m_cond.end():].strip()
+    if not tail:
+        return False
+    if _has_currency(prefix) or _COND_QUAL_PREFIX_RE.match(prefix):
+        return bool(_has_currency(tail) or _COND_PAYMENT_TAIL_RE.search(tail))
+    if not prefix:
+        if "," in tail:
+            return False
+        return bool(
+            _COND_PAYMENT_TAIL_RE.match(tail)
+            or _PRICE_COND_TAIL_RE.match(_MONEY_EXPR_RE.sub(_MONEY_SENTINEL, tail))
+        )
+    return False
 
 
 def _sentence_qualifies_followup(
@@ -3123,19 +3209,11 @@ def _sentence_qualifies_followup(
         allow_subject_anaphor
         and (
             _has_entitlement_restriction(cl_toks, clow_body)
-            or (
-                (m_cond := _COND_SPLIT_RE.search(clow_body)) is not None
-                and (
-                    _has_currency(clow_body[m_cond.end():])
-                    or bool(frozenset(_raw_token_seq(clow_body[m_cond.end():])) & _ENTITLEMENT_OBJECT_NOUNS)
-                )
-            )
+            or _conditional_qualifies_followup(clow_body)
         )
         and not _has_unrelated_proper_noun(
-            chunk,
-            _ENTITLEMENT_OBJECT_NOUNS | _ENTITLEMENT_STANDALONE_WORDS
-            | _ENTITLEMENT_REQUIRE_VERBS | _ENTITLEMENT_COST_VERBS
-            | _FOLLOWUP_NEGATIONS | {"it", "its", "this", "that", "they", "their"},
+            _MONEY_EXPR_RE.sub(" ", _normalize_price_text(chunk)),
+            _ENTITLEMENT_PROPER_NOUN_EXEMPT,
             include_initial=True,
         )
     ):
@@ -3271,48 +3349,64 @@ def _analyze_followup_clauses(
         | _FAST_VERB_CUES
     )
 
-    def _has_pred_starter_after(toks: Sequence[str], pred_i: int) -> bool:
-        for j in range(pred_i, len(toks)):
-            if toks[j] in embedded_pred_starters:
-                return True
-            if toks[j] in non_np_mod:
-                return False
-        return False
+    def _build_pred_ok(toks: Sequence[str]) -> list[bool]:
+        n = len(toks)
+        ok = [False] * (n + 1)
+        for j in range(n - 1, -1, -1):
+            t = toks[j]
+            if t in embedded_pred_starters:
+                ok[j] = True
+            elif t in non_np_mod:
+                ok[j] = False
+            else:
+                ok[j] = ok[j + 1]
+        return ok
 
-    def _entity_np_spans(toks: Sequence[str], norms: Sequence[str]) -> list[tuple[int, int, int]]:
+    def _build_prev_det(toks: Sequence[str]) -> list[int]:
+        n = len(toks)
+        pdet = [-1] * n
+        open_det = -1
+        for j in range(n):
+            pdet[j] = open_det
+            t = toks[j]
+            if t in _SUBJECT_LEAD_DETS:
+                open_det = j
+            elif t in non_np_mod:
+                open_det = -1
+        return pdet
+
+    def _entity_np_spans(
+        toks: Sequence[str],
+        norms: Sequence[str],
+        *,
+        pred_ok: Sequence[bool],
+        prev_det: Sequence[int],
+        last_anaph: int,
+    ) -> list[tuple[int, int, int]]:
         spans: list[tuple[int, int, int]] = []
+        n_toks = len(toks)
         for n in norms:
             for s, e in _contiguous_entity_spans(toks, n):
                 np_s = s
-                pred_i = (
-                    e + 1
-                    if e < len(toks) and toks[e] in entity_head_nouns
-                    else e
-                )
-                heads_pred = _has_pred_starter_after(toks, pred_i)
+                pred_i = e + 1 if e < n_toks and toks[e] in entity_head_nouns else e
+                heads_pred = pred_ok[pred_i]
                 if np_s > 0 and toks[np_s - 1] in _SUBJECT_LEAD_DETS:
                     np_s -= 1
                 elif np_s > 0:
-                    for k in range(1, np_s):
-                        if toks[np_s - k] in non_np_mod:
-                            break
-                        cand_d = np_s - k - 1
-                        if toks[cand_d] in _SUBJECT_LEAD_DETS:
-                            if (
-                                heads_pred
-                                and cand_d > 0
-                                and toks[cand_d - 1] in _ENDPOINT_COMPLEMENT_PREPS
+                    cand_d = prev_det[np_s]
+                    if cand_d != -1 and not (
+                        heads_pred
+                        and cand_d > 0
+                        and toks[cand_d - 1] in _ENDPOINT_COMPLEMENT_PREPS
+                    ):
+                        if toks[cand_d] in ("this", "that"):
+                            if e < n_toks and (
+                                toks[e] in det_np_followers
+                                or last_anaph >= e
                             ):
-                                break
-                            if toks[cand_d] in ("this", "that"):
-                                if e < len(toks) and (
-                                    toks[e] in det_np_followers
-                                    or any(t in _PART_REF_ANAPHORA for t in toks[e:])
-                                ):
-                                    np_s = cand_d
-                            else:
                                 np_s = cand_d
-                            break
+                        else:
+                            np_s = cand_d
                 if np_s > 0 and toks[np_s - 1] == "that" and toks[np_s] in _SUBJECT_LEAD_DETS:
                     np_s -= 1
                 spans.append((np_s, s, e))
@@ -3324,32 +3418,44 @@ def _analyze_followup_clauses(
         *,
         after_spans: Sequence[tuple[int, int, int]] = (),
     ) -> list[int]:
+        n_toks = len(toks)
+        max_after_oe = max((oe for _os, _obs, oe in after_spans), default=-1)
+        diff = [0] * (n_toks + 1)
+        max_np_ns = -1
+        for ns, _bs, ne in np_spans:
+            if ns > max_np_ns:
+                max_np_ns = ns
+            lo = max(0, ns)
+            hi = min(n_toks, ne)
+            if lo < hi:
+                diff[lo] += 1
+                diff[hi] -= 1
+        in_np = [False] * n_toks
+        depth = 0
+        last_free_anaph = -1
+        for i in range(n_toks):
+            depth += diff[i]
+            covered = depth > 0
+            in_np[i] = covered
+            t = toks[i]
+            if t in _PART_REF_ANAPHORA and not (t in ("this", "that") and covered):
+                last_free_anaph = i
         idxs: list[int] = []
         for i, t in enumerate(toks):
             if t not in _PART_REF_ANAPHORA:
                 continue
-            if after_spans and any(i < oe for _os, _obs, oe in after_spans):
+            if i < max_after_oe:
                 continue
             if t in ("this", "that"):
-                if any(ns <= i < ne for ns, _bs, ne in np_spans):
+                if in_np[i]:
                     continue
                 if (
                     t == "that"
                     and i > 0
-                    and i + 1 < len(toks)
+                    and i + 1 < n_toks
                     and toks[i - 1] not in non_comp_prev
                     and toks[i + 1] not in subj_followers
-                    and (
-                        any(ns > i for ns, _bs, _ne in np_spans)
-                        or any(
-                            toks[j] in _PART_REF_ANAPHORA
-                            and not (
-                                toks[j] in ("this", "that")
-                                and any(ns <= j < ne for ns, _bs, ne in np_spans)
-                            )
-                            for j in range(i + 1, len(toks))
-                        )
-                    )
+                    and (max_np_ns > i or last_free_anaph > i)
                 ):
                     continue
             idxs.append(i)
@@ -3625,6 +3731,8 @@ def _analyze_followup_clauses(
         ci: int,
         raw: str,
         starts: Sequence[int],
+        *,
+        pred_ok: Sequence[bool],
     ) -> int | None:
         """Return the embedded endpoint start when a clause-taking ``that`` clause introduces it.
 
@@ -3639,7 +3747,7 @@ def _analyze_followup_clauses(
                 continue
             head_is_plural = ee < len(toks) and toks[ee] in plural_head_nouns
             pred_i = ee + 1 if ee < len(toks) and toks[ee] in entity_head_nouns else ee
-            if _has_pred_starter_after(toks, pred_i):
+            if pred_ok[pred_i]:
                 return bare_s
             explicit_comp_that = _is_explicit_comp_that(np_s, toks, raw, starts)
             has_comp_that = explicit_comp_that or (
@@ -3776,7 +3884,21 @@ def _analyze_followup_clauses(
         cl_norm = _norm_ws_fold(cl)
         cl_other_norms = [on for on in other_norms if _contains_anchor_precomputed(cl_norm, on)]
         cl_ep_norms = [en for en in endpoint_norms if _contains_anchor_precomputed(cl_norm, en)]
-        ep_np_spans = _entity_np_spans(cl_toks, cl_ep_norms) if cl_ep_norms else []
+        cl_pred_ok = _build_pred_ok(cl_toks) if (cl_ep_norms or cl_other_norms) else ()
+        cl_prev_det = _build_prev_det(cl_toks) if (cl_ep_norms or cl_other_norms) else ()
+        cl_last_anaph = (
+            max((k for k, t in enumerate(cl_toks) if t in _PART_REF_ANAPHORA), default=-1)
+            if (cl_ep_norms or cl_other_norms)
+            else -1
+        )
+        ep_np_spans = (
+            _entity_np_spans(
+                cl_toks, cl_ep_norms,
+                pred_ok=cl_pred_ok, prev_det=cl_prev_det, last_anaph=cl_last_anaph,
+            )
+            if cl_ep_norms
+            else []
+        )
         has_endpoint = bool(cl_ep_norms)
         has_topic_ep = any(
             not _is_contrast_complement_ep(cl_toks, np_s)
@@ -3787,7 +3909,10 @@ def _analyze_followup_clauses(
         )
         is_fronted = ci == 0 and fronted_sub
         if cl_other_norms:
-            other_np_spans = _entity_np_spans(cl_toks, cl_other_norms)
+            other_np_spans = _entity_np_spans(
+                cl_toks, cl_other_norms,
+                pred_ok=cl_pred_ok, prev_det=cl_prev_det, last_anaph=cl_last_anaph,
+            )
             subj_start = _clause_subject_start(
                 cl_toks, {ns for ns, _bs, _ne in other_np_spans},
             )
@@ -3837,7 +3962,9 @@ def _analyze_followup_clauses(
                 eligible.append((ci, out_cl, False))
                 continue
             ep_emb_start = (
-                _embedded_endpoint_subject_start(cl_toks, ep_np_spans, ci, cl_raw, cl_starts)
+                _embedded_endpoint_subject_start(
+                    cl_toks, ep_np_spans, ci, cl_raw, cl_starts, pred_ok=cl_pred_ok,
+                )
                 if has_endpoint else None
             )
             if ep_emb_start is not None:
@@ -4024,13 +4151,13 @@ _COND_SUBJ_PAT: str = r"(?:(?:you|they|we|one|customers?|users?|a\s+customer|a\s
 _PRICE_COND_PREFIX_RE = re.compile(
     r"^(?:"
     r"(?:only)?"
-    r"|(?:(?:it|that|this|they)\s+(?:is|are|was|were)\s+)?(?:not\s+|never\s+|no\s+longer\s+)?"
+    r"|(?:(?:it|that|this|they)\s+(?:is|are|was|were)\s+)?(?:not\s+|never\s+|no\s+longer\s+)?(?:only\s+)?"
     r"(?:included|excluded|available|unavailable|free|supported|unsupported|enabled|disabled|offered|shipped|bundled|provided)"
-    r"(?:\s+(?:in|with|on|for)\s+[A-Za-z0-9_-]+)?(?:\s+only)?"
-    r"|(?:(?:it|that|this|they|[A-Za-z0-9_-]+)\s+)"
+    r"(?:\s+(?P<prep>in|with|on|for)\s+(?P<prep_ref>[^\s.!?]+(?:\s+(?!only\b)[^\s.!?]+)?))?(?:\s+only)?"
+    r"|(?P<subj>[^\s.!?]+(?:\s+[^\s.!?]+)?)\s+"
     r"(?:(?:does\s+not|do\s+not|never)\s+(?:include|contain|ship|offer|provide|bundle|support|cover)"
     r"|excludes?|omits?|includes?|contains?|ships?|offers?|provides?|bundles?|supports?)\s+"
-    r"(?:it|this|that|them|[A-Za-z0-9_-]+)(?:\s+only)?"
+    r"(?P<obj>[^\s.!?]+(?:\s+(?!only\b)[^\s.!?]+)?)(?:\s+only)?"
     r")[\s.!?]*$",
     re.IGNORECASE,
 )
@@ -4053,9 +4180,15 @@ _PRICE_SIBLING_CLAUSE_RE = re.compile(
     re.IGNORECASE,
 )
 _PRICE_BENIGN_STATUS_RE = re.compile(
-    r"^[A-Za-z][A-Za-z0-9_-]*\s+(?:works|exists|runs|ships|applies)[\s.!?]*$",
+    r"^(?P<subj>[^\s.!?]+(?:\s+[^\s.!?]+)?)\s+(?:works|exists|runs|ships|applies)[\s.!?]*$",
     re.IGNORECASE,
 )
+_PRICE_GENERIC_REF_RE = re.compile(
+    rf"^(?:(?:the|a|an|this|that)\s+)?(?:{_PRICE_PROD_NOUN_PAT}|package|bundle|product|edition|suite)$",
+    re.IGNORECASE,
+)
+_PRICE_FALLBACK_NAME_RE = re.compile(r"^[A-Z][A-Za-z]+$")
+_PRICE_PRONOUN_REFS: frozenset[str] = frozenset({"it", "this", "that", "them", "they"})
 _FIRST_PERSON_CURRENCY_RE = re.compile(
     r"(?<![A-Za-z])(?:i|my|mine|me|i'm|i've|i'd|i'll)(?![A-Za-z])",
     re.IGNORECASE,
@@ -4068,9 +4201,76 @@ _PRIVATE_COMPENSATION_WORDS: frozenset[str] = frozenset({
 })
 
 
-def _clause_is_disclosable_price(cl: str) -> bool:
+def _normalize_price_text(text: object) -> str:
+    raw = str(text or "").strip()
+    if raw.isascii():
+        return raw
+    return unicodedata.normalize("NFKC", raw.translate(_CF_TRANS)).translate(_APOSTROPHES).strip()
+
+
+def _is_allowed_price_ref(
+    ref: str,
+    endpoint_norm_set: AbstractSet[str] = frozenset(),
+    *,
+    allow_fallback_name: bool = True,
+) -> bool:
+    cleaned = ref.strip()
+    if not cleaned:
+        return False
+    rf = _norm_ws_fold(cleaned).strip()
+    if rf in _PRICE_PRONOUN_REFS or _PRICE_GENERIC_REF_RE.match(rf):
+        return True
+    if endpoint_norm_set:
+        return rf in endpoint_norm_set
+    return (
+        allow_fallback_name
+        and bool(_PRICE_FALLBACK_NAME_RE.fullmatch(cleaned))
+        and rf not in _PRIVATE_COMPENSATION_WORDS
+    )
+
+
+def _price_prefix_matches(
+    text: str,
+    endpoint_norm_set: AbstractSet[str] = frozenset(),
+) -> bool:
+    m = _PRICE_COND_PREFIX_RE.match(text)
+    if not m:
+        return False
+    prep_ref = m.group("prep_ref")
+    if prep_ref is not None:
+        prep = m.group("prep") or ""
+        return _is_allowed_price_ref(
+            prep_ref,
+            endpoint_norm_set,
+            allow_fallback_name=(prep.lower() != "for"),
+        )
+    subj = m.group("subj")
+    if subj is not None:
+        obj = m.group("obj") or ""
+        return (
+            _is_allowed_price_ref(subj, endpoint_norm_set)
+            and _is_allowed_price_ref(obj, endpoint_norm_set)
+        )
+    return True
+
+
+def _price_benign_status_matches(
+    text: str,
+    endpoint_norm_set: AbstractSet[str] = frozenset(),
+) -> bool:
+    m = _PRICE_BENIGN_STATUS_RE.match(text)
+    if not m:
+        return False
+    return _is_allowed_price_ref(m.group("subj"), endpoint_norm_set)
+
+
+def _clause_is_disclosable_price(
+    cl: str,
+    *,
+    endpoint_norm_set: AbstractSet[str] = frozenset(),
+) -> bool:
     """True only when a currency-bearing clause positively binds one monetary amount to a product price."""
-    norm = cl.strip() if cl.isascii() else unicodedata.normalize("NFKC", cl.translate(_CF_TRANS)).strip()
+    norm = _normalize_price_text(cl)
     if _MONEY_SENTINEL in norm:
         return False
     body = _strip_discourse_openers_linear(norm)
@@ -4088,21 +4288,80 @@ def _clause_is_disclosable_price(cl: str) -> bool:
         return False
     prefix = replaced[:m_cond.start()].strip()
     return bool(
-        _PRICE_COND_PREFIX_RE.match(prefix)
+        _price_prefix_matches(prefix, endpoint_norm_set)
         and _PRICE_COND_TAIL_RE.match(replaced[m_cond.end():])
     )
 
 
-def _is_private_currency_text(text: str) -> bool:
+def _anchored_price_refs(
+    base_names: Iterable[str],
+    primary_texts: Iterable[str] = (),
+    other_norms: AbstractSet[str] = frozenset(),
+) -> tuple[str, ...]:
+    """In-scope endpoints plus already-disclosed capitalized names from non-currency primary text."""
+    refs: list[str] = []
+    seen: set[str] = set()
+    for name in base_names:
+        na = _norm_anchor_key(name)
+        if na and _has_word_char(na) and na not in seen:
+            seen.add(na)
+            refs.append(na)
+    for txt in primary_texts:
+        s = str(txt or "")
+        if not s or _has_currency(s):
+            continue
+        for w in _CASED_WORD_RE.findall(s):
+            if not w[0].isupper():
+                continue
+            wf = _norm_ws_fold(w).strip()
+            if (
+                wf
+                and wf not in seen
+                and wf not in other_norms
+                and wf not in _SAFE_SENTENCE_STARTERS
+                and wf not in _PRIVATE_COMPENSATION_WORDS
+            ):
+                seen.add(wf)
+                refs.append(wf)
+    return tuple(refs)
+
+
+def _lazy_anchored_price_refs(
+    base_names: Iterable[str],
+    primary_texts: Iterable[str] = (),
+    other_norms: AbstractSet[str] = frozenset(),
+) -> Callable[[], tuple[str, ...]]:
+    cached: tuple[str, ...] | None = None
+
+    def _get() -> tuple[str, ...]:
+        nonlocal cached
+        if cached is None:
+            cached = _anchored_price_refs(base_names, primary_texts, other_norms)
+        return cached
+
+    return _get
+
+
+def _is_private_currency_text(
+    text: str,
+    *,
+    endpoint_norms: Sequence[str] | Callable[[], Sequence[str]] = (),
+) -> bool:
     """True when any currency-bearing turn lacks affirmative product-pricing verification across its full context."""
     total_curr = _count_currency_matches(text)
     if total_curr == 0:
         return False
-    raw_text = str(text or "").strip()
-    if _FIRST_PERSON_CURRENCY_RE.search(raw_text):
+    norm_text = _normalize_price_text(text)
+    if _FIRST_PERSON_CURRENCY_RE.search(norm_text):
         return True
+    if frozenset(_raw_token_seq(norm_text)) & _PRIVATE_COMPENSATION_WORDS:
+        return True
+    resolved_eps = endpoint_norms() if callable(endpoint_norms) else endpoint_norms
+    ep_set = frozenset(
+        _norm_ws_fold(n).strip() for n in resolved_eps if n and str(n).strip()
+    )
     verified_curr = 0
-    for sc, _sd in _split_sentences(raw_text):
+    for sc, _sd in _split_sentences(norm_text):
         sc_clean = sc.strip()
         if not sc_clean:
             continue
@@ -4110,21 +4369,22 @@ def _is_private_currency_text(text: str) -> bool:
         if sc_curr == 0:
             if not (
                 _PRICE_SIBLING_CLAUSE_RE.match(sc_clean)
-                or _PRICE_COND_PREFIX_RE.match(sc_clean)
-                or _PRICE_BENIGN_STATUS_RE.match(sc_clean)
+                or _price_prefix_matches(sc_clean, ep_set)
+                or _price_benign_status_matches(sc_clean, ep_set)
             ):
                 return True
             continue
-        if frozenset(_raw_token_seq(sc_clean)) & _PRIVATE_COMPENSATION_WORDS:
-            return True
         sent_has_price_clause = False
         for cl in _scoped_followup_clauses(sc_clean)[0]:
             cl_curr = _count_currency_matches(cl)
             if cl_curr == 0:
-                if not (_PRICE_SIBLING_CLAUSE_RE.match(cl) or _PRICE_COND_PREFIX_RE.match(cl)):
+                if not (
+                    _PRICE_SIBLING_CLAUSE_RE.match(cl)
+                    or _price_prefix_matches(cl, ep_set)
+                ):
                     return True
                 continue
-            if _clause_is_disclosable_price(cl):
+            if _clause_is_disclosable_price(cl, endpoint_norm_set=ep_set):
                 sent_has_price_clause = True
                 verified_curr += cl_curr
                 continue
@@ -4142,13 +4402,15 @@ def _is_followup_continuation(
     extra_cues: Sequence[str] | frozenset[str] = (),
     *,
     endpoint_norms: Sequence[str] = (),
+    price_endpoint_norms: Sequence[str] | Callable[[], Sequence[str]] | None = None,
 ) -> bool:
     """True when a contesting follow-up turn names no unrelated entity (message-level isolation)."""
     if not _followup_vetoes_fast_path(turn, other_entities, extra_cues, endpoint_norms=endpoint_norms):
         return False
     if any(name and _contains_anchor(turn, name) for name in other_entities):
         return False
-    return not _is_private_currency_text(turn)
+    price_ep = endpoint_norms if price_endpoint_norms is None else price_endpoint_norms
+    return not _is_private_currency_text(turn, endpoint_norms=price_ep)
 
 
 def _item_is_contested(
@@ -4191,19 +4453,29 @@ def _item_is_followup(
     extra_cues: Sequence[str] | frozenset[str] = (),
     *,
     endpoint_names: Sequence[str] = (),
+    price_endpoint_norms: Sequence[str] | Callable[[], Sequence[str]] | None = None,
 ) -> bool:
     """True when an untagged batch item's ``quote`` or ``content`` is an isolated contesting follow-up."""
     if item.get("about_entities"):
         return False
     fields = [str(item.get(fn) or "") for fn in ("quote", "content")]
+    ep_norms = tuple(
+        na for n in endpoint_names
+        if (na := _norm_anchor_key(n)) and _has_word_char(na)
+    )
+    price_ep = ep_norms if price_endpoint_norms is None else price_endpoint_norms
     if any(
         (fv and any(name and _contains_anchor(fv, name) for name in other_entities))
-        or _is_private_currency_text(fv)
+        or _is_private_currency_text(fv, endpoint_norms=price_ep)
         for fv in fields
     ):
         return False
     return any(
-        _is_followup_continuation(fv, other_entities, extra_cues)
+        _is_followup_continuation(
+            fv, other_entities, extra_cues,
+            endpoint_norms=ep_norms,
+            price_endpoint_norms=price_ep,
+        )
         for fv in fields
     )
 
@@ -4413,6 +4685,10 @@ def _collapse_ws(s: str) -> str:
         and "\r" not in s
         and "\x0b" not in s
         and "\x0c" not in s
+        and "\x1c" not in s
+        and "\x1d" not in s
+        and "\x1e" not in s
+        and "\x1f" not in s
     ):
         return s
     core = " ".join(s.split())
@@ -4599,7 +4875,8 @@ def _classify_part_evidence_item(
         _contains_anchor_precomputed(_norm_ws_fold(fv), on)
         for fv in fields for on in other_norms
     )
-    has_priv_curr = any(_is_private_currency_text(fv) for fv in fields)
+    ep_norms = tuple(x for x in (part_norm, *connected_cand_norms) if x)
+    has_priv_curr = any(_is_private_currency_text(fv, endpoint_norms=ep_norms) for fv in fields)
     if (part_fold and part_fold in item_ents) or (
         part_norm and _contains_anchor_precomputed(blob_norm, part_norm)
     ):
@@ -4824,6 +5101,16 @@ def _relevant_turns_and_veto(
             if _turns_matching_anchor(na, pturns, cache) & all_selected_or_veto:
                 cand_norms.append(na)
                 seen_cn.add(na)
+    endpoint_norms = [
+        na for name in (*valid_anchors, *cand_names)
+        if (na := _norm_anchor_key(name)) and _has_word_char(na)
+    ]
+    other_norm_set = frozenset(other_norms)
+    price_ep_norms = _lazy_anchored_price_refs(
+        (*valid_anchors, *cand_names),
+        [pturns[idx_a].turn for idx_a in anchored_set],
+        other_norm_set,
+    )
     if cand_norms:
         cand_hit_idxs: set[int] = set()
         for cn in cand_norms:
@@ -4840,23 +5127,28 @@ def _relevant_turns_and_veto(
                 [(sc, sd) for sc, sd, _, _ in pt.sentences],
                 cand_norms, other_norms, extra_cues,
             ):
-                if i not in other_hit_set and not _is_private_currency_text(pt.raw_turn):
+                if i not in other_hit_set and not _is_private_currency_text(
+                    pt.raw_turn, endpoint_norms=price_ep_norms,
+                ):
                     anchored_set.add(i)
                 else:
                     veto_only_idx.add(i)
     anchored_idx = sorted(anchored_set)
     selected_idx = set(anchored_idx)
     extra_idx: set[int] = set()
-    endpoint_norms = [
-        na for name in (*valid_anchors, *cand_names)
-        if (na := _norm_anchor_key(name)) and _has_word_char(na)
-    ]
+    price_ep_norms = _lazy_anchored_price_refs(
+        (*valid_anchors, *cand_names),
+        [pturns[idx_a].turn for idx_a in anchored_idx],
+        other_norm_set,
+    )
     for i in anchored_idx:
         j = i + 1
         while j < len(pturns) and j not in selected_idx and j not in veto_only_idx:
             raw_next = pturns[j].raw_turn
             if _is_followup_continuation(
-                raw_next, other_entities, extra_cues, endpoint_norms=endpoint_norms,
+                raw_next, other_entities, extra_cues,
+                endpoint_norms=endpoint_norms,
+                price_endpoint_norms=price_ep_norms,
             ):
                 selected_idx.add(j)
                 extra_idx.add(j)
@@ -4880,7 +5172,9 @@ def _relevant_turns_and_veto(
                 nxt_raw = pturns[k].raw_turn
                 prefixed = f"{pturns[k - 1].turn} {nxt_raw}"
                 if _is_followup_continuation(
-                    prefixed, other_entities, extra_cues, endpoint_norms=endpoint_norms,
+                    prefixed, other_entities, extra_cues,
+                    endpoint_norms=endpoint_norms,
+                    price_endpoint_norms=price_ep_norms,
                 ):
                     for idx_h in range(j, k + 1):
                         selected_idx.add(idx_h)
@@ -6681,9 +6975,17 @@ def _dispatch_part_of(
                     selected_turns=relevant_turns,
                     _precomputed_norms=precomputed_norms)
                 raw_passage, selected_units = sel if sel is not None else (None, [])
+            part_ep_norms = _lazy_anchored_price_refs(
+                (str(_part_name or ""), *cand_names_list),
+                selected_units,
+                frozenset(other_norms),
+            )
             disclosure_ok = (
                 raw_passage is not None
-                and not any(_is_private_currency_text(u) for u in selected_units)
+                and not any(
+                    _is_private_currency_text(u, endpoint_norms=part_ep_norms)
+                    for u in selected_units
+                )
                 and _passage_disclosable_for_other_entities(
                     selected_units,
                     other_norms,
@@ -7491,6 +7793,18 @@ def _dispatch_declared(
         ]
         unanchored_followup_items: set[int] = set()
         decl_veto_only_items: set[int] = set()
+        decl_other_norm_set = frozenset(
+            na for n in other_names
+            if (na := _norm_anchor_key(n)) and _has_word_char(na)
+        )
+        decl_primary_texts = [
+            f"{item_texts[i].get('content') or ''} {item_texts[i].get('quote') or ''}"
+            for i in evidence_items
+            if i in item_texts
+        ]
+        decl_price_refs = _lazy_anchored_price_refs(
+            (src, dst), decl_primary_texts, decl_other_norm_set,
+        )
         for idx, it in item_texts.items():
             if idx in evidence_items:
                 continue
@@ -7499,7 +7813,9 @@ def _dispatch_declared(
                     or _contains_anchor(blob, dst)):
                 evidence_items.add(idx)
             elif _item_is_followup(
-                it, other_names, declared_cue_tokens, endpoint_names=(src, dst),
+                it, other_names, declared_cue_tokens,
+                endpoint_names=(src, dst),
+                price_endpoint_norms=decl_price_refs,
             ):
                 evidence_items.add(idx)
                 unanchored_followup_items.add(idx)
@@ -7613,9 +7929,17 @@ def _dispatch_declared(
                     selected_turns=relevant_turns,
                     _precomputed_norms=precomputed_norms)
                 raw_passage, selected_units = sel if sel is not None else (None, [])
+            decl_ep_norms = _lazy_anchored_price_refs(
+                (src, dst),
+                (*decl_primary_texts, *selected_units),
+                decl_other_norm_set,
+            )
             decl_disclosure_ok = (
                 raw_passage is not None
-                and not any(_is_private_currency_text(u) for u in selected_units)
+                and not any(
+                    _is_private_currency_text(u, endpoint_norms=decl_ep_norms)
+                    for u in selected_units
+                )
                 and _passage_disclosable_for_other_entities(
                     selected_units, other_norms, ((src,), (dst,)),
                     prepared_by_raw=prepared_by_raw,

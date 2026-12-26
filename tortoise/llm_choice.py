@@ -1012,6 +1012,11 @@ def confirm(text: str, offered: Sequence[str], proposed: object, *, model: Any,
                       _choice_confirm_user(plain_text, labels, matched),
                       max_tokens=CHOICE_CONFIRM_MAX_TOKENS, stats=stats,
                       counter="confirm_calls", plain_text=True)
+        if getattr(gate, "is_cancelled", False):
+            if stats is not None:
+                stats["confirm_overrides"] = int(stats.get("confirm_overrides") or 0) + 1
+                stats["confirm_held"] = int(stats.get("confirm_held") or 0) + 1
+            return None
         confirmed = _parse_choice_confirm(reply, labels)
         if stats is not None and confirmed != matched:
             stats["confirm_overrides"] = int(stats.get("confirm_overrides") or 0) + 1
@@ -1033,6 +1038,11 @@ def confirm(text: str, offered: Sequence[str], proposed: object, *, model: Any,
                   _confirm_user(plain_text, labels, matched),
                   max_tokens=CONFIRM_MAX_TOKENS, stats=stats,
                   counter="confirm_calls")
+    if getattr(gate, "is_cancelled", False):
+        if stats is not None:
+            stats["confirm_overrides"] = int(stats.get("confirm_overrides") or 0) + 1
+            stats["confirm_held"] = int(stats.get("confirm_held") or 0) + 1
+        return None
     # ⛔ `None` PROPAGATES: an unparseable or failed confirmation does NOT fall back to
     # the proposed write. The pair is held, which writes nothing — the same fail-closed
     # direction every other unparseable reply in this module takes.
