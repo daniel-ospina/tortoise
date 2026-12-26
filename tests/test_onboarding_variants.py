@@ -4748,7 +4748,11 @@ def test_3232_agents_standing_block_orders_the_restart_before_the_verify():
     # trains the next author to delete the pin instead of keeping the order.
     write_at = flat.index("Write the MCP config")
     restart_at = flat.index("restart the client so the new session reads it")
-    verify_at = flat.index('run the verify with tortoise_graph_overview(section="health")')
+    # The block is a double-quoted printf argument, so the SOURCE carries the
+    # quotes escaped; the emitted AGENTS.md has them unescaped (pinned against a
+    # real install in tests/test_installer_agents_block_3429.py).
+    verify_at = flat.index(
+        'run the verify with tortoise_graph_overview(section=\\"health\\")')
     assert "tortoise_health" not in flat, (
         "the AGENTS.md block must not name the retired tortoise_health tool — "
         "it is absent from tools/list, so the verify could never succeed")

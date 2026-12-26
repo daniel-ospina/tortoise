@@ -1786,7 +1786,7 @@ emit_codex_agents_block() {
   https://premiselabs.co/setup.md. Write the MCP config FIRST, then
   restart the client so the new session reads it — the server is loaded at
   session start, so the rest of THIS session cannot see it. Only in that NEW
-  session run the verify with tortoise_graph_overview(section="health"), and report done from there.
+  session run the verify with tortoise_graph_overview(section=\"health\"), and report done from there.
   Onboarding is delivered as INSTRUCTIONS, not as an installed skill.
 - First-time MCP calls may prompt for approval — tortoise_graph_overview and the read tools
   are safe to allow.
