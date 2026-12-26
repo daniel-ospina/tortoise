@@ -433,6 +433,36 @@ def test_telemetry_sweep_persists_stream_when_graph_reappears(monkeypatch):
     assert "telemetry{g2}" not in redis.ttls
 
 
+def test_telemetry_zero_ttl_is_preserved_not_treated_as_no_expiry(monkeypatch):
+    redis = _FakeRedis()
+    redis.add_stream("telemetry{g4}", 10)
+    redis.ttls["telemetry{g4}"] = 0  # active key with <1s remaining
+    redis.keys["g4"] = "graphdata"
+    redis.add_stream("telemetry{orphan0}", 10)
+    redis.ttls["telemetry{orphan0}"] = 0  # orphan already expiring
+
+    monkeypatch.setenv(mon.TELEMETRY_STREAM_MAXLEN_ENV, "100")
+    summary = mon.trim_telemetry_streams(redis)
+
+    assert summary["errors"] == 0
+    assert ("PERSIST", "telemetry{g4}") in redis.commands
+    assert "telemetry{g4}" not in redis.ttls
+    assert ("EXPIRE", "telemetry{orphan0}", 300) not in redis.commands
+    assert redis.ttls["telemetry{orphan0}"] == 0
+
+
+def test_telemetry_orphan_ttl_floor_is_at_least_one_sweep_interval(monkeypatch):
+    monkeypatch.setenv(mon.TELEMETRY_STREAM_SWEEP_INTERVAL_ENV, "600")
+    monkeypatch.setenv(mon.TELEMETRY_STREAM_ORPHAN_TTL_ENV, "60")
+    assert mon.telemetry_stream_orphan_ttl_s() == 600
+
+    redis = _FakeRedis()
+    redis.add_stream("telemetry{orphan_fast}", 10)
+    summary = mon.trim_telemetry_streams(redis)
+    assert summary["orphans_expired"] == 1
+    assert redis.ttls["telemetry{orphan_fast}"] == 600
+
+
 def test_telemetry_stream_growth_stays_bounded_across_sweeps(monkeypatch):
     redis = _FakeRedis()
     redis.keys["g3"] = "graphdata"

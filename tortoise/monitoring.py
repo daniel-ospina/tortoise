@@ -10453,12 +10453,18 @@ def telemetry_stream_maxlen() -> int:
 
 
 def telemetry_stream_orphan_ttl_s() -> int:
-    """Expiry applied to a telemetry stream whose graph key is gone (#17428)."""
+    """Expiry applied to a telemetry stream whose graph key is gone (#17428).
+
+    Floored at one sweep interval: an orphan TTL shorter than the cadence could
+    expire a stream whose graph is re-created between passes, before the next
+    sweep can PERSIST it (Redis XADD keeps an existing key TTL).
+    """
     value = _resolve_positive_int_env(
         TELEMETRY_STREAM_ORPHAN_TTL_ENV,
         DEFAULT_TELEMETRY_STREAM_ORPHAN_TTL_S)
-    return max(MIN_TELEMETRY_STREAM_ORPHAN_TTL_S,
-               min(value, MAX_TELEMETRY_STREAM_ORPHAN_TTL_S))
+    bounded = max(MIN_TELEMETRY_STREAM_ORPHAN_TTL_S,
+                  min(value, MAX_TELEMETRY_STREAM_ORPHAN_TTL_S))
+    return max(bounded, math.ceil(telemetry_stream_sweep_interval_s()))
 
 
 def telemetry_stream_sweep_interval_s() -> float:
@@ -10482,6 +10488,17 @@ def _telemetry_text(value: Any) -> str:
     if isinstance(value, (bytes, bytearray)):
         return bytes(value).decode("utf-8", "replace")
     return str(value)
+
+
+def _telemetry_ttl(client: Any, key: str) -> int:
+    """Redis TTL with 0 preserved (under 1s remaining is an existing expiry)."""
+    raw = client.execute_command("TTL", key)
+    if raw is None:
+        return -1
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return -1
 
 
 def _telemetry_stream_graph(key: str) -> str | None:
@@ -10539,6 +10556,7 @@ def trim_telemetry_streams(
     ttl_s = (max(MIN_TELEMETRY_STREAM_ORPHAN_TTL_S,
                  min(int(orphan_ttl_s), MAX_TELEMETRY_STREAM_ORPHAN_TTL_S))
              if orphan_ttl_s is not None else telemetry_stream_orphan_ttl_s())
+    ttl_s = max(ttl_s, math.ceil(telemetry_stream_sweep_interval_s()))
     summary = {"streams": 0, "trimmed": 0, "entries_removed": 0,
                "orphans_expired": 0, "retained": 0, "errors": 0}
     for key in _scan_telemetry_stream_keys(client, count=scan_count):
@@ -10559,11 +10577,10 @@ def trim_telemetry_streams(
             summary["trimmed"] += 1
             summary["entries_removed"] += max(0, removed)
             if int(client.execute_command("EXISTS", graph) or 0):
-                ttl = int(client.execute_command("TTL", key) or -1)
-                if ttl > 0:
+                if _telemetry_ttl(client, key) >= 0:
                     client.execute_command("PERSIST", key)
                 continue
-            ttl = int(client.execute_command("TTL", key) or -1)
+            ttl = _telemetry_ttl(client, key)
             if ttl == -1 and int(
                     client.execute_command("EXPIRE", key, ttl_s) or 0):
                 summary["orphans_expired"] += 1
