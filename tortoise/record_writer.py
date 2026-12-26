@@ -288,6 +288,7 @@ __all__ = [
     "clear_uncut_graph",
     "current_record_tenant",
     "dsn_fingerprint",
+    "dsn_idle_in_transaction_timeout",
     "dsn_sets_idle_in_transaction_timeout",
     "is_usable_tenant",
     "live_write_refusal",
@@ -1164,18 +1165,21 @@ def _refused_tenant_env_note() -> str:
 _PG_ASCII_WHITESPACE = frozenset(" \t\n\r\v\f")
 
 #: PostgreSQL backend command-line switches from `process_postgres_switches`
-#: (`src/backend/tcop/postgres.c`) used when scanning combined short options
-#: (e.g. `-ecidle_in_transaction_session_timeout=5s`).
+#: (`src/backend/tcop/postgres.c`, optstring
+#: `"B:bC:c:D:d:EeFf:h:ijk:lN:nOPp:r:S:sTt:v:W:-:"`) used when scanning
+#: combined short options (e.g. `-ecidle_in_transaction_session_timeout=5s`,
+#: `-Tcidle_in_transaction_session_timeout=5s`).
 _PG_BACKEND_SWITCHES_NO_ARG = frozenset("bEeFijlnOPsT")
-_PG_BACKEND_SWITCHES_WITH_ARG = frozenset("BCDdfhkNpSrWtv")
+_PG_BACKEND_SWITCHES_WITH_ARG = frozenset("BCDdfhkNprStvW")
 
 
 def _libpq_uri_query(dsn: str) -> str:
-    """The URI query string as libpq locates it (`conninfo_uri_parse_options`).
+    """Locate the URI query string exactly as libpq does (`conninfo_uri_parse_options`).
 
-    libpq scans the userinfo to the first ``@`` or ``/`` (so a literal ``?`` in
-    a password is not a query delimiter), then the host/port/dbname to the
-    first ``?``. It has no URI fragment, so a ``#`` stays inside the query.
+    libpq scans userinfo to the first ``@`` or ``/`` (so a literal ``?`` inside
+    a password is not treated as the query delimiter), then scans host/port/db
+    to the first ``?``. libpq has no URI fragment, so a literal ``#`` remains
+    part of the query string.
     """
     rest = dsn.split("://", 1)[1] if "://" in dsn else dsn
     i = 0
@@ -1193,11 +1197,11 @@ def _libpq_uri_query(dsn: str) -> str:
 def _parse_libpq_uri_query(dsn: str) -> dict[str, str]:
     """Parse URI query parameters with libpq's exact decoding semantics.
 
-    Matches `conninfo_uri_parse_params` (`src/interfaces/libpq/fe-connect.c`):
-    the query is located as libpq does (see `_libpq_uri_query`), split on `&`,
-    percent-decoded via `unquote` (never `unquote_plus`, so literal `+` stays
-    `+`), and last-occurrence-wins (including empty values overriding earlier
-    occurrences).
+    Matches `conninfo_uri_parse_options` / `conninfo_uri_parse_params`
+    (`src/interfaces/libpq/fe-connect.c`): locates the query via
+    `_libpq_uri_query`, splits on `&`, percent-decodes via `unquote` (never
+    `unquote_plus`, so literal `+` stays `+`), and applies last-occurrence-wins
+    (including empty values overriding earlier occurrences).
     """
     query = _libpq_uri_query(dsn)
     if not query:
@@ -1242,18 +1246,19 @@ def _split_pg_options(options_text: str) -> list[str]:
     return tokens
 
 
-def _pg_option_param_names(options_text: str) -> set[str]:
-    """Extract normalized PostgreSQL parameter names assigned in `options`.
+def _pg_option_params(options_text: str) -> dict[str, str]:
+    """Extract normalized PostgreSQL parameter assignments from `options`.
 
     Mirrors `process_postgres_switches` (`postgres.c`) and `ParseLongOption`
     (`guc.c`): handles `-c name=val`, `-cname=val`, `--name=val`, combined
-    short switches such as `-ecname=val` or `-e-name=val`, stops switch
-    parsing at bare `--`, and normalizes parameter names case-insensitively
-    with `-` mapped to `_`. Parameter values (e.g.
+    short switches such as `-ecname=val`, `-Tcidle...=5s`, or `-e-name=val`,
+    stops switch parsing at bare `--`, normalizes parameter names
+    case-insensitively with `-` mapped to `_`, and applies last-assignment-wins.
+    Parameter values (e.g.
     `-c application_name=idle_in_transaction_session_timeout`) are never
     mistaken for parameter names (#17069 review).
     """
-    names: set[str] = set()
+    assigned: dict[str, str] = {}
     tokens = _split_pg_options(options_text)
     i = 0
     while i < len(tokens):
@@ -1297,30 +1302,36 @@ def _pg_option_param_names(options_text: str) -> set[str]:
         if not advanced:
             i += 1
         if assignment and "=" in assignment:
-            name = assignment.split("=", 1)[0].lower().replace("-", "_")
+            raw_name, raw_val = assignment.split("=", 1)
+            name = raw_name.lower().replace("-", "_")
             if name:
-                names.add(name)
-    return names
+                assigned[name] = raw_val
+    return assigned
 
 
-def dsn_sets_idle_in_transaction_timeout(dsn: str) -> bool:
-    """Return True when `dsn` explicitly configures `idle_in_transaction_session_timeout`.
+def dsn_idle_in_transaction_timeout(dsn: str) -> str | None:
+    """Return the operator's effective `idle_in_transaction_session_timeout`
+    value from `dsn`, or `None` when not explicitly configured.
 
     Evaluated strictly against the libpq-decoded query string (exact normalized
-    parameter names in the effective final `options` parameter), never as a
-    substring of the full URI or `options` string, so neither credentials nor
-    unrelated option values/names can disable the safety bound (#9558 cycle 5,
-    #17069). A top-level `?idle_in_transaction_session_timeout=` key is NOT a
-    libpq parameter (libpq rejects it as an invalid URI query parameter), so it
-    does not count as an operator setting.
+    parameter assignment in the effective final `options` parameter), never as
+    a substring of the full URI or `options` string (#9558 cycle 5, #17069). A
+    top-level `?idle_in_transaction_session_timeout=` key is not a libpq
+    parameter (libpq rejects it), so it does not count as an operator setting.
     """
     target = "idle_in_transaction_session_timeout"
     params = _parse_libpq_uri_query(dsn)
     effective_options = params.get("options", "")
-    return bool(
-        effective_options
-        and target in _pg_option_param_names(effective_options)
-    )
+    if effective_options:
+        opt_map = _pg_option_params(effective_options)
+        if target in opt_map:
+            return opt_map[target]
+    return None
+
+
+def dsn_sets_idle_in_transaction_timeout(dsn: str) -> bool:
+    """Return True when `dsn` explicitly configures `idle_in_transaction_session_timeout`."""
+    return dsn_idle_in_transaction_timeout(dsn) is not None
 
 
 def _default_connect(dsn: str, *,
@@ -1374,11 +1385,11 @@ def _default_connect(dsn: str, *,
         # (needs no percent-encoding, passes `_DSN_SCHEMES`) would otherwise take
         # the "already bounded" branch and restore libpq's wait-forever default on
         # the per-record connect this constant exists to cap (#9231 review P2).
-        # ⛔ `urlsplit().query` — never the whole `dsn` — is the surface EVERY one of
-        # these questions is asked against: the parked-handle bound below repeated
-        # the substring mistake for one cycle, and a password that merely ENDS in
-        # `idle_in_transaction_session_timeout` silently removed the bound (#9558
-        # review cycle 5).
+        # ⛔ `_parse_libpq_uri_query(dsn)` — never the whole `dsn` — is the
+        # surface EVERY one of these questions is asked against: the parked-
+        # handle bound below repeated the substring mistake for one cycle, and
+        # a password that merely ENDS in `idle_in_transaction_session_timeout`
+        # silently removed the bound (#9558 review cycle 5, #17069).
         params = _parse_libpq_uri_query(dsn)
         connect_kwargs: dict[str, Any] = {}
         if params.get("connect_timeout"):

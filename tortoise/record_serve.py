@@ -1032,17 +1032,19 @@ def open_record(record_dsn: str | None = None,
 
     ⚠️ Hosted connection poolers (e.g. Supavisor) can strip startup ``options``,
     leaving ``_default_connect``'s startup ``idle_in_transaction_session_timeout``
-    inert (#17069). Unless the operator's DSN explicitly specifies its own
-    ``idle_in_transaction_session_timeout``, ``open_record`` re-arms it in the
-    same single SQL round trip — committing the session-level bound before
-    opening the read transaction (so aborted reads in ``idle in transaction
-    (aborted)`` still expire on session-affine poolers such as Supavisor :5432)
-    and also setting the transaction-local bound inside the read transaction
-    (so normal idle reads remain bounded even on transaction-mode poolers; an
-    aborted read on a transaction-mode pooler that resets session state between
-    transactions still relies on the pooler/role default because PostgreSQL
-    rolls back uncommitted GUCs on ``TBLOCK_ABORT``). Healthy writes through
-    ``record_writer`` pay zero extra round trips.
+    — and even an operator's explicit startup ``options`` timeout — inert
+    (#17069). ``open_record`` therefore always re-arms the effective timeout
+    (the operator's explicit DSN value, including an intentional ``0``, or
+    :data:`IDLE_IN_TRANSACTION_TIMEOUT_SECONDS` otherwise) in the same single
+    SQL round trip — committing the session-level bound before opening the read
+    transaction (so aborted reads in ``idle in transaction (aborted)`` still
+    expire on session-affine poolers such as Supavisor :5432) and also setting
+    the transaction-local bound inside the read transaction (so normal idle
+    reads remain bounded even on transaction-mode poolers; an aborted read on a
+    transaction-mode pooler that resets session state between transactions still
+    relies on the pooler/role default because PostgreSQL rolls back uncommitted
+    GUCs on ``TBLOCK_ABORT``). Healthy writes through ``record_writer`` pay zero
+    extra round trips.
 
     ⛔ ``statement_timeout_ms`` LETS A CALLER **TIGHTEN** THE BOUND AND NEVER LOOSEN
     IT (#11691). :data:`RECORD_STATEMENT_TIMEOUT_MS` is the DOOR'S ceiling — what a
@@ -1076,7 +1078,7 @@ def open_record(record_dsn: str | None = None,
         RecordConnectionBusyError,
         RecordWriteError,
         _default_connect,
-        dsn_sets_idle_in_transaction_timeout,
+        dsn_idle_in_transaction_timeout,
     )
     from .record_writer import record_dsn as _resolve_record_dsn
 
@@ -1157,10 +1159,11 @@ def open_record(record_dsn: str | None = None,
         # transaction only. The next pooled writer still uses READ COMMITTED.
         #
         # #17069: hosted poolers (e.g. Supavisor) can silently strip startup
-        # `options`, leaving `_default_connect`'s startup
-        # `idle_in_transaction_session_timeout` inert (0 ms). Re-arm it here
-        # in the SAME single SQL round trip when the operator's DSN did not
-        # set its own value:
+        # `options`, leaving both `_default_connect`'s default AND an
+        # operator's explicit `options=-c idle_in_transaction_session_timeout=…`
+        # inert (0 ms). Always re-arm the effective timeout (operator value,
+        # including an intentional `0`, or the server default) here in the SAME
+        # single SQL round trip:
         #   1. Commit a session-level `set_config(..., false)` BEFORE opening
         #      the read transaction so the timeout survives a failed/aborted
         #      read query (`idle in transaction (aborted)` reverts any
@@ -1168,29 +1171,30 @@ def open_record(record_dsn: str | None = None,
         #   2. Also bind the transaction-local `set_config(..., true)` inside
         #      the read transaction beside `statement_timeout` as
         #      defense-in-depth for transaction-mode poolers.
-        #   3. Keep `str(bound_ms)` as `params[0]` so callers/pins reading the
-        #      first parameter observe `statement_timeout`, and format the
-        #      trusted server-side int `idle_ms` in statement 1 so a short
-        #      `bound_ms` cannot cancel the prologue `COMMIT; BEGIN;`.
-        if not dsn_sets_idle_in_transaction_timeout(dsn):
-            idle_ms = max(1, round(IDLE_IN_TRANSACTION_TIMEOUT_SECONDS * 1000))
-            begin_clause = (
-                "BEGIN; SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY; "
-                if consistent_read
-                else "BEGIN; "
-            )
-            cur.execute(
-                f"SELECT set_config('idle_in_transaction_session_timeout', '{idle_ms}', false); "
-                f"COMMIT; {begin_clause}"
-                "SELECT set_config('statement_timeout', %s, true), "
-                "set_config('idle_in_transaction_session_timeout', %s, true)",
-                (str(bound_ms), str(idle_ms)),
-            )
-        elif consistent_read:
-            cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY; "
-                        "SELECT set_config('statement_timeout', %s, true)", (str(bound_ms),))
-        else:
-            cur.execute("SELECT set_config('statement_timeout', %s, true)", (str(bound_ms),))
+        #   3. Bind `idle_value` strictly as a SQL parameter (`%s`, never
+        #      interpolated) and keep `str(bound_ms)` as `params[0]` (guarded
+        #      by `CASE WHEN %s IS NOT NULL` in statement 1 so `bound_ms` never
+        #      cancels `COMMIT; BEGIN;` while callers/pins reading `params[0]`
+        #      still observe `statement_timeout`).
+        operator_idle = dsn_idle_in_transaction_timeout(dsn)
+        idle_value = (
+            operator_idle
+            if operator_idle is not None
+            else str(max(1, round(IDLE_IN_TRANSACTION_TIMEOUT_SECONDS * 1000)))
+        )
+        begin_clause = (
+            "BEGIN; SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY; "
+            if consistent_read
+            else "BEGIN; "
+        )
+        cur.execute(
+            "SELECT CASE WHEN %s IS NOT NULL THEN "
+            "set_config('idle_in_transaction_session_timeout', %s, false) END; "
+            f"COMMIT; {begin_clause}"
+            "SELECT set_config('statement_timeout', %s, true), "
+            "set_config('idle_in_transaction_session_timeout', %s, true)",
+            (str(bound_ms), idle_value, str(bound_ms), idle_value),
+        )
         cur.close()
         return conn
     except Exception as e:
