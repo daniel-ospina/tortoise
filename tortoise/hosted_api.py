@@ -19391,7 +19391,8 @@ def _log_billing_notify_refused(org_id: str | None,
 
 async def _cp_offload(fn, *, op: str, best_effort: bool = False,
                       pool: str = "auth", timeout: float | None = None,
-                      unavailable=None, cancel_on_timeout: bool = True):
+                      unavailable=None, cancel_on_timeout: bool = True,
+                      queue_timeout: float | None = None):
     """#3498: run ONE blocking control-plane helper off the event loop.
 
     Thin hosted-side wrapper over ``monitoring.run_control_plane_call``. For
@@ -19455,10 +19456,11 @@ async def _cp_offload(fn, *, op: str, best_effort: bool = False,
     # Best-effort work routes to the telemetry pool unless the caller named a
     # pool explicitly (#3498 review P1, preserved by #3669's ``pool`` param).
     effective_pool = "telemetry" if (best_effort and pool == "auth") else pool
+    admission = {} if queue_timeout is None else {"queue_timeout": queue_timeout}
     try:
         return await run_control_plane_call(
             fn, op=op, pool=effective_pool, timeout=timeout,
-            cancel_on_timeout=cancel_on_timeout)
+            cancel_on_timeout=cancel_on_timeout, **admission)
     except ControlPlaneOffloadError as exc:
         if best_effort:
             logging.getLogger("tortoise.api").warning(
@@ -19888,7 +19890,13 @@ def _capture_control_plane_unavailable() -> HTTPException:
     )
 
 
-async def _graph_offload(fn, *, op: str, timeout: float | None = None):
+# Leave room for the REST transport to return a typed refusal when a cold
+# read has not yet started.
+_REST_READ_QUEUE_TIMEOUT_S = 1.0
+
+
+async def _graph_offload(fn, *, op: str, timeout: float | None = None,
+                         queue_timeout: float | None = None):
     """#3773: run ONE synchronous graph helper (data-plane OR registry) off loop.
 
     REGISTRY reads belong here too (#3718): ``_get_registry()`` uses the
@@ -19966,10 +19974,11 @@ async def _graph_offload(fn, *, op: str, timeout: float | None = None):
     graph worker for the lane's full cold-start allowance. Callers that write
     leave it unset.
     """
+    admission = {} if queue_timeout is None else {"queue_timeout": queue_timeout}
     return await _cp_offload(
         confine_context(fn), op=op, pool="graph",
         timeout=graph_offload_timeout_s() if timeout is None else timeout,
-        unavailable=_graph_unavailable)
+        unavailable=_graph_unavailable, **admission)
 
 
 def _record_read_unavailable(*, retry_after: bool = False) -> HTTPException:
@@ -20170,7 +20179,7 @@ async def _read_offload(fn, *, op: str, unavailable=None, timeout=None, pool="re
     exempted = False
     # Longer execution budgets still need prompt refusal when all workers
     # are occupied, before the REST transport's 10 s deadline.
-    admission = ({"queue_timeout": 1.0}
+    admission = ({"queue_timeout": _REST_READ_QUEUE_TIMEOUT_S}
                  if bound >= _mcp_auth._TRANSPORT_WAIT_BOUND_S else {})
     while True:
         # A FRESH copy per ATTEMPT (see the docstring's #10602 review P1 note).
@@ -44729,8 +44738,6 @@ async def list_trash(org_id: str, request: Request,
     if org is None:
         raise HTTPException(status_code=404, detail="Unknown organization")
     _ensure_not_suspended(org)
-    sdk = await _graph_offload(
-        lambda: _make_sdk(namespace="registry"), op="list_trash.registry_sdk")
     from tortoise.supabase_control import (
         get_control_plane,
         is_supabase_enabled,
@@ -44742,6 +44749,9 @@ async def list_trash(org_id: str, request: Request,
             functools.partial(sb_trash, cp, org_id),
             op="list_trash.registry", timeout=graph_offload_timeout_s())
     else:
+        sdk = await _graph_offload(
+            lambda: _make_sdk(namespace="registry"), op="list_trash.registry_sdk",
+            queue_timeout=_REST_READ_QUEUE_TIMEOUT_S)
         trash = await _read_offload(
             functools.partial(sdk._trash_graphs, org_id),
             op="list_trash.registry", timeout=graph_offload_timeout_s())
@@ -48416,7 +48426,7 @@ async def export_org(
     plan = {"tier": tier, "limits": tier_limits(tier)}
     members = await _read_offload(
         functools.partial(_org_members_sync, org_id),
-        op="export_org.members")
+        op="export_org.members", timeout=graph_offload_timeout_s())
     await _async_audit(
         request, org_id, "team_export",
         resource_type="team", resource_id=org_id,

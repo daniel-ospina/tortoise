@@ -123,6 +123,7 @@ import os
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import httpx
@@ -2953,19 +2954,31 @@ def test_a_read_lane_refusal_keeps_its_503_on_the_read_routes(
     asyncio.run(_run())
 
 
-def test_events_refuses_a_queued_read_before_the_transport_deadline(
-    client, monkeypatch,
-):
-    import tortoise.hosted_api as ha
-    from tortoise import monitoring
-
-    pool = monitoring.control_plane_worker("read")
+@contextmanager
+def _occupy_workers(pool):
     occupied = threading.Barrier(pool.workers + 1)
     release = threading.Event()
 
     def occupy():
         occupied.wait(timeout=10)
         release.wait(timeout=15)
+
+    blockers = [pool.submit(occupy) for _ in range(pool.workers)]
+    try:
+        occupied.wait(timeout=10)
+        yield
+    finally:
+        release.set()
+        for blocker in blockers:
+            blocker.result(timeout=5)
+        assert pool.drain(timeout=5)
+
+
+def test_events_refuses_a_queued_read_before_the_transport_deadline(
+    client, monkeypatch,
+):
+    import tortoise.hosted_api as ha
+    from tortoise import monitoring
 
     polled = threading.Event()
 
@@ -2977,15 +2990,13 @@ def test_events_refuses_a_queued_read_before_the_transport_deadline(
 
     monkeypatch.setattr(ha, "_data_sdk_offloaded", _sdk)
     monkeypatch.setattr(TortoiseSDK, "poll_events", unexpected_poll)
-    blockers = [pool.submit(occupy) for _ in range(pool.workers)]
-    try:
-        occupied.wait(timeout=10)
 
-        async def request():
-            transport = httpx.ASGITransport(app=ha.app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
-                return await asyncio.wait_for(ac.get("/v1/events"), timeout=4)
+    async def request():
+        transport = httpx.ASGITransport(app=ha.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            return await asyncio.wait_for(ac.get("/v1/events"), timeout=4)
 
+    with _occupy_workers(monitoring.control_plane_worker("read")):
         response = asyncio.run(request())
         assert response.status_code == 503, response.text
         assert response.json()["detail"]["error_code"] == "graph_unavailable"
@@ -2995,12 +3006,74 @@ def test_events_refuses_a_queued_read_before_the_transport_deadline(
             op == "events_poll.page" and outcome == "bound_miss_refused"
             for op, _, outcome, _ in monitoring.control_plane_offload_records()
         )
-    finally:
-        release.set()
-        for blocker in blockers:
-            blocker.result(timeout=5)
-        assert pool.drain(timeout=5)
     assert not polled.is_set()
+
+
+@pytest.mark.parametrize("supabase", [True, False], ids=["supabase", "registry"])
+def test_trash_listing_with_all_graph_workers_occupied(
+    bounded_read_surface, monkeypatch, supabase,
+):
+    import tortoise.hosted_api as ha
+    from tortoise import monitoring
+    from tortoise import supabase_control as sb
+
+    constructed = threading.Event()
+    rows = [{"graph_id": _READ_LANE_TRASH_GRAPH, "name": "Trashed graph"}]
+
+    def construct_registry(*args, **kwargs):
+        constructed.set()
+        pytest.fail("the saturated graph pool must never open this SDK")
+
+    async def org_node(org_id):
+        return {"id": org_id}
+
+    monkeypatch.setattr(ha, "_org_node", org_node)
+    monkeypatch.setattr(ha, "_make_sdk", construct_registry)
+    monkeypatch.setattr(sb, "is_supabase_enabled", lambda: supabase)
+    monkeypatch.setattr(sb, "get_control_plane", object)
+    monkeypatch.setattr(sb, "trash_graphs", lambda cp, org_id: rows)
+
+    async def request():
+        transport = httpx.ASGITransport(app=ha.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            return await asyncio.wait_for(
+                ac.get("/v1/graphs/trash", params={"org_id": TEST_ORG_ID}), timeout=4)
+
+    with _occupy_workers(monitoring.control_plane_worker("graph")):
+        response = asyncio.run(request())
+        if supabase:
+            assert response.status_code == 200, response.text
+            assert response.json() == [{**rows[0], "kind": "custom", "deleted_at": None}]
+        else:
+            assert response.status_code == 503, response.text
+            assert response.json()["detail"]["error_code"] == "graph_unavailable"
+            assert response.headers["Retry-After"] == str(
+                ha._mcp_auth._TRANSPORT_WAIT_RETRY_AFTER_S)
+    assert not constructed.is_set()
+
+
+def test_org_export_allows_a_cold_members_lookup(bounded_read_surface, monkeypatch):
+    import tortoise.hosted_api as ha
+
+    hot_timeout = 0.05
+    members = [{"user_id": "read-loop-owner", "role": "owner", "joined_at": None}]
+
+    def cold_members(org_id):
+        assert org_id == TEST_ORG_ID
+        time.sleep(3 * hot_timeout)
+        return members
+
+    monkeypatch.setattr(ha, "read_offload_timeout_s", lambda: hot_timeout)
+    monkeypatch.setattr(ha, "_org_members_sync", cold_members)
+
+    async def request():
+        transport = httpx.ASGITransport(app=ha.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            return await ac.get(f"/v1/organizations/{TEST_ORG_ID}/export")
+
+    response = asyncio.run(request())
+    assert response.status_code == 200, response.text
+    assert response.json()["members"] == members
 
 
 def test_the_anchored_point_read_serves_on_the_read_lane_in_prefer_mode(client):
