@@ -35,6 +35,31 @@ def _close_keepalive_anchors(module) -> None:
                 pass
 
 
+def _close_opened_embedded_clients(before: set) -> None:
+    """#3685: close the embedded clients THIS fixture's context opened.
+
+    The keepalive anchors are only HALF of what a context opens: ``_make_sdk``
+    returns a FRESH TortoiseSDK per request, and each holds its own embedded
+    client — nothing in ``_FALLBACK_KEEPALIVE`` names those. Left open, they
+    are closed by atexit/GC only after pytest (or a fixture's
+    ``TemporaryDirectory``) has already removed the temp dir their redislite
+    socket lived in, which is the ``Exception ignored in atexit callback`` /
+    ``redis.socket: No such file or directory`` traceback #3685 names.
+
+    Delegates to the canonical opened-since seam
+    (``tests._live_utils.close_embedded_clients_opened_since``) with the quiet
+    wait and budget pinned to zero so a per-test fixture adds no latency. It
+    closes only clients absent from ``before``, so a session-scoped co-tenant
+    (``shared_proj`` / ``live_proj``) predating this context is untouched.
+    """
+    try:
+        from tests._live_utils import close_embedded_clients_opened_since
+
+        close_embedded_clients_opened_since(before, quiet_s=0.0, budget_s=0.0)
+    except Exception:
+        pass  # teardown must never fail the suite; the session sweep still runs
+
+
 @contextlib.contextmanager
 def patched_tortoise_sdk(db_path: str) -> Iterator[None]:
     """Run one test's hosted-API SDK constructions against a temp embedded DB.
@@ -84,7 +109,10 @@ def patched_tortoise_sdk(db_path: str) -> Iterator[None]:
       ``__init__``, then close every keepalive anchor deterministically
       (clear-without-close leaked anchors — #1950 lesson,
       tests/test_hosted_api.py:135-153; SHUTDOWN SAVE, not GC-timed NOSAVE),
-      then clear ``app.dependency_overrides`` (fixture teardown convention,
+      then close every OTHER embedded client this context opened (#3685 —
+      the per-request SDKs ``_make_sdk`` returns are not in the anchor dict,
+      so the anchors alone left their server/socket alive at return), then
+      clear ``app.dependency_overrides`` (fixture teardown convention,
       mirrors test_export_delete ``_restore_sdk_init``).
 
     Import-pure module: no module-level env writes, no hosted_api import at
@@ -121,6 +149,12 @@ def patched_tortoise_sdk(db_path: str) -> Iterator[None]:
     # clear() kept for parity with the #1497/#1950 precedents (a no-op after
     # the deterministic close above).
     ha_mod._FALLBACK_KEEPALIVE.clear()
+    # #3685: remember what was already live at enter, so the exit can close
+    # every embedded client this context opened (see
+    # `_close_opened_embedded_clients`).
+    from tortoise.embedded_lifecycle import embedded_clients_snapshot
+
+    _embedded_before = embedded_clients_snapshot()
     # Snapshot-restore the pin (code-review P3): a pre-existing
     # TORTOISE_DB_PATH from the outer env is restored at exit, never deleted
     # for the rest of the pytest session. CI never sets it (the precedents
@@ -137,6 +171,7 @@ def patched_tortoise_sdk(db_path: str) -> Iterator[None]:
             os.environ["TORTOISE_DB_PATH"] = _prev_db_path
         ha_mod.TortoiseSDK.__init__ = _orig_init
         _close_keepalive_anchors(ha_mod)
+        _close_opened_embedded_clients(_embedded_before)
         ha_mod.app.dependency_overrides.clear()
 
 

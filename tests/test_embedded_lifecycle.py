@@ -6274,3 +6274,49 @@ def test_the_embedded_start_timeout_floor_reaches_the_client_tortoise_builds(
     assert raise_embedded_start_timeout_floor() == EMBEDDED_START_TIMEOUT_FLOOR + 30
     assert _rc.Redis.start_timeout == EMBEDDED_START_TIMEOUT_FLOOR + 30, (
         "the floor must never LOWER a bound a caller raised deliberately")
+
+
+# ── #3685: the shared hosted-API fixture tears its embedded DB down explicitly ──
+
+def test_patched_tortoise_sdk_tears_down_every_embedded_client_it_opened(tmp_path):
+    """#3685: explicit teardown, not atexit ordering — the socket is gone on return.
+
+    `tests._http_fixtures.patched_tortoise_sdk` closes the keepalive anchors but
+    nothing else the context opened: `_make_sdk` hands a FRESH TortoiseSDK to
+    each request, and each one holds its own embedded client. Left to
+    atexit/GC, those clients close only after pytest (or a fixture's
+    `TemporaryDirectory`) has already removed the dir their redislite socket
+    lived in — the `Exception ignored in atexit callback` / `redis.socket: No
+    such file or directory` traceback this issue names.
+
+    The assertion is the observable end state: on return, every embedded client
+    the context opened is closed and its server's socket is gone — while
+    tmp_path (removed only after this test returns) is untouched.
+    """
+    import tortoise.hosted_api as ha_mod
+    from tests._http_fixtures import patched_tortoise_sdk
+    from tortoise import embedded_lifecycle
+
+    db_path = str(tmp_path / "teardown-3685.db")
+    before = embedded_lifecycle.embedded_clients_snapshot()
+    with patched_tortoise_sdk(db_path):
+        sdk = ha_mod._make_sdk(namespace="teardown-3685")
+        sdk._get_proj()
+        inner = sdk._proj.db.client
+        sock, pid = inner.socket_file, inner.pid
+        assert sock and os.path.exists(sock), (
+            "the test needs a live embedded server to tear down")
+
+    assert not os.path.exists(sock), (
+        "patched_tortoise_sdk returned with its embedded server's socket still "
+        "alive — the teardown is still left to atexit/GC ordering after the "
+        "temp dir is removed (#3685)")
+    assert wait_for(lambda: not _server_still_alive(pid), timeout_s=5.0), (
+        f"embedded server pid {pid} outlived the fixture context (#3685)")
+    still_open = [
+        c for c in embedded_lifecycle._embedded_clients
+        if c not in before and not getattr(c, "_t_closed", False)
+    ]
+    assert not still_open, (
+        f"{len(still_open)} embedded client(s) opened inside the fixture are "
+        "still open after it returned (#3685)")
