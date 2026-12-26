@@ -3342,48 +3342,102 @@ def _companion_overlap_refusal(
     past the not-yet-existing file and passes, then ``mkdir`` turns
     ``hooks.json`` into a directory and the primary write fails with
     ``IsADirectoryError`` after the scripts and ledger were already written.
+
+    Resolves symlinks before collapsing ``..`` and compares both normalized
+    path prefixes and ``(st_dev, st_ino)`` identities of every existing
+    ancestor so APFS firmlinks (e.g. ``/System/Volumes/Data/...``), bind
+    mounts, hardlinks, and symlinked ``..`` parents are caught.
     """
     companion = layout.companion
     if companion is None:
         return ""
-    def _collapse_norm(p: Path) -> Path:
-        s = os.path.normpath(str(p))
-        if s.startswith("//"):
-            s = "/" + s.lstrip("/")
-        return Path(s)
 
-    comp_norm = _collapse_norm(companion.registration_path(companion_root))
-    ci = _is_case_insensitive_fs(_collapse_norm(root)) or _is_case_insensitive_fs(
-        _collapse_norm(companion_root)
+    def _collapse_root_slashes(p: Path) -> Path:
+        s = str(p)
+        if s.startswith("//"):
+            return Path("/" + s.lstrip("/"))
+        return p
+
+    def _resolve_symlinks_first(p: Path) -> Path:
+        base = _collapse_root_slashes(p)
+        if not base.is_absolute():
+            base = Path.cwd() / base
+        try:
+            return _collapse_root_slashes(base.resolve(strict=False))
+        except (OSError, RuntimeError):
+            pass
+        cur = base
+        tail: list[str] = []
+        while cur.parent != cur:
+            tail.append(cur.name)
+            cur = cur.parent
+            try:
+                resolved_prefix = _collapse_root_slashes(cur.resolve(strict=False))
+                return resolved_prefix.joinpath(*reversed(tail))
+            except (OSError, RuntimeError):
+                continue
+        return base
+
+    root_resolved = _resolve_symlinks_first(root)
+    comp_root_resolved = _resolve_symlinks_first(companion_root)
+    comp_resolved = _resolve_symlinks_first(companion.registration_path(companion_root))
+    ci = _is_case_insensitive_fs(root_resolved) or _is_case_insensitive_fs(
+        comp_root_resolved
     )
     nfd_norm = ci or sys.platform == "darwin"
 
-    def _fs_key(p: Path) -> tuple[str, ...]:
-        cur = _collapse_norm(p)
-        tail: list[str] = []
-        while cur.parent != cur:
-            try:
-                if os.path.lexists(cur):
-                    break
-            except OSError:
-                break
-            tail.append(cur.name)
-            cur = cur.parent
-        try:
-            base = _collapse_norm(cur.resolve())
-        except (OSError, RuntimeError):
-            base = cur
-        parts = base.parts + tuple(reversed(tail))
-        norm_parts: list[str] = []
-        for part in parts:
-            if nfd_norm:
-                part = unicodedata.normalize("NFD", part)
-            if ci:
-                part = part.casefold()
-            norm_parts.append(part)
-        return tuple(norm_parts)
+    def _norm_part(part: str) -> str:
+        if nfd_norm:
+            part = unicodedata.normalize("NFD", part)
+        if ci:
+            part = part.casefold()
+        return part
 
-    comp_key = _fs_key(comp_norm)
+    def _path_identity(
+        p: Path,
+    ) -> tuple[Path, tuple[str, ...], dict[tuple[int, int], tuple[str, ...]]]:
+        resolved = _resolve_symlinks_first(p)
+        norm_parts = tuple(_norm_part(part) for part in resolved.parts)
+        anchors: dict[tuple[int, int], tuple[str, ...]] = {}
+        cur = resolved
+        tail: list[str] = []
+        while True:
+            try:
+                st = os.stat(cur)
+            except OSError:
+                st = None
+            if st is not None:
+                key = (st.st_dev, st.st_ino)
+                if key not in anchors:
+                    anchors[key] = tuple(reversed(tail))
+            if cur.parent == cur:
+                break
+            tail.append(_norm_part(cur.name))
+            cur = cur.parent
+        return resolved, norm_parts, anchors
+
+    def _is_prefix_overlap(a: tuple[str, ...], b: tuple[str, ...]) -> bool:
+        return (
+            a == b
+            or (len(a) < len(b) and b[: len(a)] == a)
+            or (len(b) < len(a) and a[: len(b)] == b)
+        )
+
+    def _paths_overlap(
+        ka: tuple[str, ...],
+        aa: dict[tuple[int, int], tuple[str, ...]],
+        kb: tuple[str, ...],
+        ab: dict[tuple[int, int], tuple[str, ...]],
+    ) -> bool:
+        if _is_prefix_overlap(ka, kb):
+            return True
+        for dev_ino, ta in aa.items():
+            tb = ab.get(dev_ino)
+            if tb is not None and _is_prefix_overlap(ta, tb):
+                return True
+        return False
+
+    comp_resolved, comp_key, comp_anchors = _path_identity(comp_resolved)
     primary_files: list[Path] = []
     settings_path = layout.settings_path(root)
     if settings_path is not None:
@@ -3394,22 +3448,11 @@ def _companion_overlap_refusal(
         if spec.windows_name:
             primary_files.append(hooks_root / spec.windows_name)
     for primary in primary_files:
-        primary_norm = _collapse_norm(primary)
-        primary_key = _fs_key(primary_norm)
-        if (
-            comp_key == primary_key
-            or (
-                len(primary_key) < len(comp_key)
-                and comp_key[: len(primary_key)] == primary_key
-            )
-            or (
-                len(comp_key) < len(primary_key)
-                and primary_key[: len(comp_key)] == comp_key
-            )
-        ):
+        primary_resolved, primary_key, primary_anchors = _path_identity(primary)
+        if _paths_overlap(comp_key, comp_anchors, primary_key, primary_anchors):
             return (
-                f"$GROK_HOME resolves the Grok companion file to {comp_norm}, "
-                f"which overlaps {primary_norm} — set $GROK_HOME to a "
+                f"$GROK_HOME resolves the Grok companion file to {comp_resolved}, "
+                f"which overlaps {primary_resolved} — set $GROK_HOME to a "
                 "directory that holds no Tortoise settings or hook-script path"
             )
     return ""

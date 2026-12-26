@@ -5828,6 +5828,192 @@ def test_grok_companion_refuses_path_overlap_dormant_foreign_and_quoted_glob(
             d_up = hook_install.upgrade_install(r_dorm, "cursor", home=h_dorm, dry_run=dry_flag)
             assert d_up.refused is not None, (dry_flag, d_up)
 
+    # 11. Real APFS firmlink alias (/System/Volumes/Data${HOME}) refuses
+    #     overlap pre-install and post-install without partial writes while
+    #     leaving non-overlapping firmlinked $GROK_HOME usable.
+    h_fm = tmp_path / "firmlink-overlap"
+    h_fm.mkdir()
+    h_fm_res = h_fm.resolve()
+    data_fm = Path("/System/Volumes/Data" + str(h_fm_res))
+    if data_fm.exists() and h_fm_res.samefile(data_fm):
+        r_fm = h_fm / ".cursor"
+        fm_groks = [str(data_fm / ".cursor" / "hooks.json")]
+        if real_ci_probe(tmp_path):
+            fm_groks.append(str(data_fm / ".CURSOR" / "HOOKS.JSON"))
+        for fm_grok in fm_groks:
+            with monkeypatch.context() as m_fm:
+                m_fm.setenv("HOME", str(h_fm))
+                m_fm.setenv("GROK_HOME", fm_grok)
+                fm_findings = hook_install.detect_install(r_fm, "cursor", home=h_fm)
+                assert any(f.blocking and "overlaps" in f.detail for f in fm_findings), (
+                    fm_grok, fm_findings,
+                )
+                for dry_flag in (True, False):
+                    fm_inst = install_capture("cursor", home=h_fm, dry_run=dry_flag)
+                    assert not fm_inst.ok and "overlaps" in (fm_inst.error or ""), (
+                        fm_grok, dry_flag, fm_inst,
+                    )
+                    fm_up = hook_install.upgrade_install(r_fm, "cursor", home=h_fm, dry_run=dry_flag)
+                    assert fm_up.refused is not None and "overlaps" in fm_up.refused, (
+                        fm_grok, dry_flag, fm_up,
+                    )
+                    fm_rm = remove_capture("cursor", home=h_fm, dry_run=dry_flag)
+                    assert not fm_rm.ok and "overlaps" in (fm_rm.error or ""), (
+                        fm_grok, dry_flag, fm_rm,
+                    )
+                assert not (h_fm / ".cursor").exists(), fm_grok
+                assert not (h_fm / ".grok").exists(), fm_grok
+        # Post-install overlap through the firmlink alias refuses without touching files.
+        with monkeypatch.context() as m_fm_post:
+            m_fm_post.setenv("HOME", str(h_fm))
+            m_fm_post.delenv("GROK_HOME", raising=False)
+            assert install_capture("cursor", home=h_fm).ok
+            hooks_before = (r_fm / "hooks.json").read_text(encoding="utf-8")
+            gp_fm = h_fm / ".grok" / "hooks" / "tortoise.json"
+            grok_before = gp_fm.read_text(encoding="utf-8")
+            m_fm_post.setenv("GROK_HOME", str(data_fm / ".cursor" / "hooks.json"))
+            fm_post_findings = hook_install.detect_install(r_fm, "cursor", home=h_fm)
+            assert any(f.blocking and "overlaps" in f.detail for f in fm_post_findings), (
+                fm_post_findings,
+            )
+            for dry_flag in (True, False):
+                assert not install_capture("cursor", home=h_fm, dry_run=dry_flag).ok, dry_flag
+                assert hook_install.upgrade_install(
+                    r_fm, "cursor", home=h_fm, dry_run=dry_flag
+                ).refused is not None, dry_flag
+                assert not remove_capture("cursor", home=h_fm, dry_run=dry_flag).ok, dry_flag
+            assert (r_fm / "hooks.json").is_file()
+            assert (r_fm / "hooks.json").read_text(encoding="utf-8") == hooks_before
+            assert gp_fm.read_text(encoding="utf-8") == grok_before
+            assert (r_fm / "hooks" / "tortoise-session-end.sh").is_file()
+        # Non-overlapping firmlink control stays usable.
+        h_fm_ok = tmp_path / "firmlink-control"
+        h_fm_ok.mkdir()
+        data_fm_ok = Path("/System/Volumes/Data" + str(h_fm_ok.resolve()))
+        with monkeypatch.context() as m_fm_ok:
+            m_fm_ok.setenv("HOME", str(h_fm_ok))
+            m_fm_ok.setenv("GROK_HOME", str(data_fm_ok / ".grok"))
+            assert install_capture("cursor", home=h_fm_ok).ok
+            assert hook_install.detect_install(h_fm_ok / ".cursor", "cursor", home=h_fm_ok) == []
+            assert remove_capture("cursor", home=h_fm_ok).ok
+
+    # 12. Portable (st_dev, st_ino) ancestor-alias and hardlink overlap checks.
+    h_alias = tmp_path / "alias-inode"
+    h_alias.mkdir()
+    r_alias = h_alias / ".cursor"
+    alias_root = tmp_path / "mount-alias-root"
+    real_stat = os.stat
+    h_alias_stat = real_stat(h_alias)
+
+    def _alias_stat(path, *args, **kwargs):
+        if Path(os.fspath(path)) == alias_root:
+            return h_alias_stat
+        return real_stat(path, *args, **kwargs)
+
+    with monkeypatch.context() as m_alias:
+        m_alias.setenv("HOME", str(h_alias))
+        m_alias.setenv("GROK_HOME", str(alias_root / ".cursor" / "hooks.json"))
+        m_alias.setattr(os, "stat", _alias_stat)
+        alias_findings = hook_install.detect_install(r_alias, "cursor", home=h_alias)
+        assert any(f.blocking and "overlaps" in f.detail for f in alias_findings), alias_findings
+        for dry_flag in (True, False):
+            a_inst = install_capture("cursor", home=h_alias, dry_run=dry_flag)
+            assert not a_inst.ok and "overlaps" in (a_inst.error or ""), (dry_flag, a_inst)
+            a_up = hook_install.upgrade_install(r_alias, "cursor", home=h_alias, dry_run=dry_flag)
+            assert a_up.refused is not None and "overlaps" in a_up.refused, (dry_flag, a_up)
+            a_rm = remove_capture("cursor", home=h_alias, dry_run=dry_flag)
+            assert not a_rm.ok and "overlaps" in (a_rm.error or ""), (dry_flag, a_rm)
+        assert not (h_alias / ".cursor").exists()
+        assert not (h_alias / ".grok").exists()
+
+    h_hl = tmp_path / "hardlink-overlap"
+    h_hl.mkdir()
+    r_hl = h_hl / ".cursor"
+    alt_hl = tmp_path / "hardlink-grok"
+    (alt_hl / "hooks").mkdir(parents=True)
+    with monkeypatch.context() as m_hl:
+        m_hl.setenv("HOME", str(h_hl))
+        m_hl.delenv("GROK_HOME", raising=False)
+        assert install_capture("cursor", home=h_hl).ok
+        os.link(r_hl / "hooks.json", alt_hl / "hooks" / "tortoise.json")
+        m_hl.setenv("GROK_HOME", str(alt_hl))
+        hl_findings = hook_install.detect_install(r_hl, "cursor", home=h_hl)
+        assert any(f.blocking and "overlaps" in f.detail for f in hl_findings), hl_findings
+        for dry_flag in (True, False):
+            hl_inst = install_capture("cursor", home=h_hl, dry_run=dry_flag)
+            assert not hl_inst.ok and "overlaps" in (hl_inst.error or ""), (dry_flag, hl_inst)
+            hl_up = hook_install.upgrade_install(r_hl, "cursor", home=h_hl, dry_run=dry_flag)
+            assert hl_up.refused is not None and "overlaps" in hl_up.refused, (dry_flag, hl_up)
+            hl_rm = remove_capture("cursor", home=h_hl, dry_run=dry_flag)
+            assert not hl_rm.ok and "overlaps" in (hl_rm.error or ""), (dry_flag, hl_rm)
+
+    # 13. Symlink + '..' traversal (HOME=<temp>/link/..) resolves symlinks
+    #     before collapsing '..' across pre-install, post-install, and control.
+    sym_parent = tmp_path / "sym-parent"
+    actual_dir = sym_parent / "actual"
+    actual_child = actual_dir / "child"
+    actual_child.mkdir(parents=True)
+    link_dir = sym_parent / "link"
+    link_dir.symlink_to(actual_child)
+    h_link = link_dir / ".."
+    r_link = h_link / ".cursor"
+    with monkeypatch.context() as m_lnk:
+        m_lnk.setenv("HOME", str(h_link))
+        m_lnk.setenv("GROK_HOME", str(actual_dir / ".cursor" / "hooks.json"))
+        lnk_findings = hook_install.detect_install(r_link, "cursor", home=h_link)
+        assert any(f.blocking and "overlaps" in f.detail for f in lnk_findings), lnk_findings
+        for dry_flag in (True, False):
+            l_inst = install_capture("cursor", home=h_link, dry_run=dry_flag)
+            assert not l_inst.ok and "overlaps" in (l_inst.error or ""), (dry_flag, l_inst)
+            l_up = hook_install.upgrade_install(r_link, "cursor", home=h_link, dry_run=dry_flag)
+            assert l_up.refused is not None and "overlaps" in l_up.refused, (dry_flag, l_up)
+            l_rm = remove_capture("cursor", home=h_link, dry_run=dry_flag)
+            assert not l_rm.ok and "overlaps" in (l_rm.error or ""), (dry_flag, l_rm)
+        assert not (actual_dir / ".cursor").exists()
+        assert not (actual_dir / ".grok").exists()
+    with monkeypatch.context() as m_lnk_post:
+        m_lnk_post.setenv("HOME", str(actual_dir))
+        m_lnk_post.delenv("GROK_HOME", raising=False)
+        assert install_capture("cursor", home=actual_dir).ok
+        hooks_lnk_before = (actual_dir / ".cursor" / "hooks.json").read_text(encoding="utf-8")
+        m_lnk_post.setenv("HOME", str(h_link))
+        m_lnk_post.setenv("GROK_HOME", str(actual_dir / ".cursor" / "hooks.json"))
+        lnk_post_findings = hook_install.detect_install(r_link, "cursor", home=h_link)
+        assert any(f.blocking and "overlaps" in f.detail for f in lnk_post_findings), (
+            lnk_post_findings,
+        )
+        for dry_flag in (True, False):
+            assert not install_capture("cursor", home=h_link, dry_run=dry_flag).ok, dry_flag
+            assert hook_install.upgrade_install(
+                r_link, "cursor", home=h_link, dry_run=dry_flag
+            ).refused is not None, dry_flag
+            assert not remove_capture("cursor", home=h_link, dry_run=dry_flag).ok, dry_flag
+        assert (actual_dir / ".cursor" / "hooks.json").read_text(encoding="utf-8") == hooks_lnk_before
+        assert (actual_dir / ".cursor" / "hooks" / "tortoise-session-end.sh").is_file()
+    sym_ctrl = tmp_path / "sym-parent-ctrl"
+    actual_ctrl = sym_ctrl / "actual"
+    actual_ctrl_child = actual_ctrl / "child"
+    actual_ctrl_child.mkdir(parents=True)
+    link_ctrl = sym_ctrl / "link"
+    link_ctrl.symlink_to(actual_ctrl_child)
+    h_link_ctrl = link_ctrl / ".."
+    with monkeypatch.context() as m_lnk_ok:
+        m_lnk_ok.setenv("HOME", str(h_link_ctrl))
+        m_lnk_ok.setenv("GROK_HOME", str(actual_ctrl / ".grok"))
+        assert (
+            hook_install._companion_overlap_refusal(
+                hook_install.get_layout("cursor"),
+                h_link_ctrl / ".cursor",
+                actual_ctrl / ".grok",
+            )
+            == ""
+        )
+        assert not any(
+            "overlaps" in f.detail
+            for f in hook_install.detect_install(h_link_ctrl / ".cursor", "cursor", home=h_link_ctrl)
+        )
+        assert install_capture("cursor", home=h_link_ctrl, dry_run=True).ok
+
 
 def test_shell_modifier_pattern_regex_quoted_brackets():
     """Quote-aware bracket compilation matches POSIX shell rules with zero warnings."""
