@@ -529,7 +529,7 @@ class TestSelfHostedStdioShapes:
         assert "install the tortoise-onboarding skill" not in low, (
             "self-hosted.html must not tell the reader to install onboarding")
         assert "https://premiselabs.co/setup.md" in html, (
-        "self-hosted.html must link the canonical setup guide")
+            "self-hosted.html must link the canonical setup guide")
         assert "never an installed skill" in low, (
             "self-hosted.html must say onboarding is not an installed skill")
         # The retired framing must stay retired — the meta description and the

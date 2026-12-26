@@ -52,7 +52,8 @@ from tortoise.hosted_api import (
 from tortoise.onboarding import state as onboarding_state
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SKILL = REPO_ROOT / "tortoise" / "onboarding" / "SKILL.md"
+# #17423 archived the onboarding SKILL.md; the documented capture flow lives there.
+SKILL = REPO_ROOT / "tortoise" / "onboarding" / "archive" / "SKILL.md"
 
 #: The state keys BOTH surfaces write. Pinned as a literal: the parity claim is
 #: worthless if the expected set is derived from the code under test.
