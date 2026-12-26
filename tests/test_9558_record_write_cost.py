@@ -1354,6 +1354,8 @@ def test_17069_open_record_arms_idle_tx_timeout_in_single_round_trip(
     ("postgresql://record@127.0.0.1/db?options=-c%20idle_in_transaction_session_timeout%3D5s%20-c%20idle_in_transaction_session_timeout%3D250ms", "250ms"),
     ("postgresql://record@127.0.0.1/db?options=-c%20application_name%3Dfoo#frag&options=-c%20idle_in_transaction_session_timeout%3D5s", "5s"),
     ("postgresql://user:p?ss@127.0.0.1/db?options=-c%20idle_in_transaction_session_timeout%3D5s", "5s"),
+    ("postgresql://record@127.0.0.1/db?options=-c%20idle_in_transaction_session_timeout%3D250ms%5C", "250ms"),
+    ("postgresql://record@127.0.0.1/db?options=-c%20idle_in_transaction_session_timeout%3D0%5C", "0"),
 ])
 @pytest.mark.parametrize("consistent_read", [False, True])
 def test_17069_open_record_preserves_operator_idle_tx_timeout(
@@ -1613,6 +1615,8 @@ def test_17069_live_startup_options_parity_with_postgres(monkeypatch):
         ("options=-ecidle_in_transaction_session_timeout%3D5s", "5s"),
         ("options=-Tcidle_in_transaction_session_timeout%3D5s", "5s"),
         ("options=-T%20-cidle_in_transaction_session_timeout%3D5s", "5s"),
+        ("options=-c%20idle_in_transaction_session_timeout%3D250ms%5C", "250ms"),
+        ("options=-c%20idle_in_transaction_session_timeout%3D0%5C", "0"),
         # Non-bounding / tricky operator options MUST connect cleanly and get 1min.
         ("options=-c%20idle_in_transaction_session_timeout%3D900000&options=-c%20application_name%3Dabc", "1min"),
         ("options=-cidle_in_transaction_session_timeout%3D5s&application_name=svc#1&options=", "1min"),

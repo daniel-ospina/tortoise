@@ -1222,7 +1222,8 @@ def _split_pg_options(options_text: str) -> list[str]:
 
     PostgreSQL splits `options` on ASCII whitespace only (`isspace` in C
     locale: space, tab, newline, CR, VT, FF — never Unicode whitespace such as
-    U+00A0 NBSP) with backslash escaping the following character.
+    U+00A0 NBSP) with backslash escaping the following character (and an
+    unmatched trailing backslash discarded per `src/backend/utils/init/postinit.c`).
     """
     tokens: list[str] = []
     buf: list[str] = []
@@ -1239,8 +1240,6 @@ def _split_pg_options(options_text: str) -> list[str]:
                 buf.clear()
         else:
             buf.append(ch)
-    if escaped:
-        buf.append("\\")
     if buf:
         tokens.append("".join(buf))
     return tokens
