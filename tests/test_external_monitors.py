@@ -4,7 +4,8 @@
 ``.github/scripts/external-monitors.py``, on a daily cron:
 
 * ``email-key`` — ``GET https://api.resend.com/domains`` with the hosted
-  ``RESEND_API_KEY``; 2xx = key accepted, 401/403 = refused. Sends NO email.
+  ``RESEND_API_KEY``; 2xx or 401 ``restricted_api_key`` = key accepted,
+  401 other / 403 = refused. Sends NO email.
 * ``blog`` — the deployed public site + blog contract between deploys (site
   root, blog SSR index, an article's JSON-LD, feed, sitemap, robots.txt's
   advertised sitemap).
@@ -199,6 +200,13 @@ def test_email_key_probe_sends_no_email_and_grades_refusal() -> None:
             '"message":"This API key is restricted to only send emails."}')
         result = module.probe_email_key("re_sending", f"{srv.base}/domains?limit=1", timeout=5)
         assert result.failures == [], result.failures
+        # the same name on 403 means the key is inactive and stays a refusal
+        srv.routes["/domains?limit=1"] = (
+            403, "application/json",
+            '{"statusCode":403,"name":"restricted_api_key",'
+            '"message":"This API key is restricted to only send emails."}')
+        result = module.probe_email_key("re_inactive", f"{srv.base}/domains?limit=1", timeout=5)
+        assert any("refused" in f for f in result.failures), result.failures
         # a revoked key is refused (401 validation_error) and the failure names the refusal
         srv.routes["/domains?limit=1"] = (
             401, "application/json",

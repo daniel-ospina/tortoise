@@ -9,8 +9,10 @@
 #   email-key — `RESEND_API_KEY` is blind. A revoked key is only noticed when a
 #     real send fails, and the app logs that as a warning
 #     (`tortoise/email_notify.py`). This job GETs the Resend domains endpoint
-#     with the hosted key: 2xx means the key authenticates, 401/403 means it is
-#     refused. It sends NO email and prints no key material. NOT probed here:
+#     with the hosted key: 2xx, or 401 `restricted_api_key` (a valid
+#     sending-access key on a management endpoint), means it authenticates;
+#     401 other (e.g. `validation_error`) or 403 means it is refused. It sends
+#     NO email and prints no key material. NOT probed here:
 #     the LLM provider key — the no-provider 200 is a deliberate owner ruling
 #     (#3892) and its failure path is a chosen 200, so instrumenting that path
 #     is a separate job (not a key probe).
