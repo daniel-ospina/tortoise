@@ -24,6 +24,7 @@ import traceback
 from collections import deque
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
+from typing import Any
 
 from prometheus_client import REGISTRY, Counter, Gauge, Histogram, generate_latest
 
@@ -10418,6 +10419,159 @@ def _cache_write_targets() -> dict[str, int] | None:
         return cache_write_targets()
     except Exception:  # noqa: BLE001, RUF100 — a health surface always answers
         return None
+
+
+# ── #17428: FalkorDB `telemetry{<graph>}` Redis Streams policy ─────────────
+# FalkorDB publishes one telemetry stream per graph (`telemetry{<graph>}`) for
+# every instrumented query unless query-statistics collection is disabled
+# (`GRAPH.CONFIG SET CMD_INFO no`, FalkorDB docs: Run FalkorDB on Redis or
+# Valkey). The engine exposes no per-stream MAXLEN setting, so this process
+# bounds them application-side with `XTRIM ... MAXLEN ~` (Redis docs: XTRIM)
+# and gives orphan streams (graph key absent) an expiry instead of deleting
+# them outright.
+TELEMETRY_STREAM_PATTERN = "telemetry{*}"
+TELEMETRY_STREAM_MAXLEN_ENV = "TORTOISE_TELEMETRY_STREAM_MAXLEN"
+TELEMETRY_STREAM_ORPHAN_TTL_ENV = "TORTOISE_TELEMETRY_STREAM_ORPHAN_TTL_S"
+TELEMETRY_STREAM_SWEEP_INTERVAL_ENV = "TORTOISE_TELEMETRY_STREAM_SWEEP_INTERVAL_S"
+DEFAULT_TELEMETRY_STREAM_MAXLEN = 1000
+MIN_TELEMETRY_STREAM_MAXLEN = 10
+MAX_TELEMETRY_STREAM_MAXLEN = 1_000_000
+DEFAULT_TELEMETRY_STREAM_ORPHAN_TTL_S = 86_400
+MIN_TELEMETRY_STREAM_ORPHAN_TTL_S = 60
+MAX_TELEMETRY_STREAM_ORPHAN_TTL_S = 30 * 86_400
+DEFAULT_TELEMETRY_STREAM_SWEEP_INTERVAL_S = 300.0
+TELEMETRY_STREAM_SCAN_COUNT = 200
+TELEMETRY_STREAM_MAX_SCAN_STEPS = 1000
+
+
+def telemetry_stream_maxlen() -> int:
+    """Per-stream entry cap for `XTRIM ... MAXLEN ~` (#17428)."""
+    value = _resolve_positive_int_env(
+        TELEMETRY_STREAM_MAXLEN_ENV, DEFAULT_TELEMETRY_STREAM_MAXLEN)
+    return max(MIN_TELEMETRY_STREAM_MAXLEN,
+               min(value, MAX_TELEMETRY_STREAM_MAXLEN))
+
+
+def telemetry_stream_orphan_ttl_s() -> int:
+    """Expiry applied to a telemetry stream whose graph key is gone (#17428)."""
+    value = _resolve_positive_int_env(
+        TELEMETRY_STREAM_ORPHAN_TTL_ENV,
+        DEFAULT_TELEMETRY_STREAM_ORPHAN_TTL_S)
+    return max(MIN_TELEMETRY_STREAM_ORPHAN_TTL_S,
+               min(value, MAX_TELEMETRY_STREAM_ORPHAN_TTL_S))
+
+
+def telemetry_stream_sweep_interval_s() -> float:
+    """Period between telemetry stream trim/expiry passes (#17428)."""
+    raw = os.environ.get(TELEMETRY_STREAM_SWEEP_INTERVAL_ENV)
+    if raw is None or raw.strip() == "":
+        return DEFAULT_TELEMETRY_STREAM_SWEEP_INTERVAL_S
+    try:
+        value = float(raw)
+        if not math.isfinite(value):
+            raise ValueError("not finite")
+    except (TypeError, ValueError, OverflowError):
+        logger.warning("%s=%r is not a finite number — using the default %.0fs",
+                       TELEMETRY_STREAM_SWEEP_INTERVAL_ENV, raw,
+                       DEFAULT_TELEMETRY_STREAM_SWEEP_INTERVAL_S)
+        return DEFAULT_TELEMETRY_STREAM_SWEEP_INTERVAL_S
+    return max(1.0, value)
+
+
+def _telemetry_text(value: Any) -> str:
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value).decode("utf-8", "replace")
+    return str(value)
+
+
+def _telemetry_stream_graph(key: str) -> str | None:
+    """Extract `<graph>` from `telemetry{<graph>}`; None for any other key."""
+    prefix, suffix = "telemetry{", "}"
+    if not (key.startswith(prefix) and key.endswith(suffix)):
+        return None
+    graph = key[len(prefix):-len(suffix)]
+    return graph or None
+
+
+def _scan_telemetry_stream_keys(client: Any, *,
+                                count: int = TELEMETRY_STREAM_SCAN_COUNT
+                                ) -> list[str]:
+    keys: list[str] = []
+    seen: set[str] = set()
+    cursor: Any = "0"
+    for _ in range(TELEMETRY_STREAM_MAX_SCAN_STEPS):
+        reply = client.execute_command(
+            "SCAN", cursor, "MATCH", TELEMETRY_STREAM_PATTERN, "COUNT", count)
+        if not isinstance(reply, (list, tuple)) or len(reply) != 2:
+            raise RuntimeError(
+                "SCAN returned an unexpected reply shape for telemetry streams")
+        next_cursor, batch = reply
+        for raw_key in batch or ():
+            key = _telemetry_text(raw_key)
+            if key not in seen:
+                seen.add(key)
+                keys.append(key)
+        cursor = _telemetry_text(next_cursor)
+        if cursor == "0":
+            break
+    return keys
+
+
+def trim_telemetry_streams(
+    client: Any,
+    *,
+    maxlen: int | None = None,
+    orphan_ttl_s: int | None = None,
+    scan_count: int = TELEMETRY_STREAM_SCAN_COUNT,
+) -> dict[str, int]:
+    """Bound FalkorDB `telemetry{<graph>}` streams and expire orphans (#17428).
+
+    `client` is a redis-like connection (`execute_command`). Each stream is
+    trimmed with `XTRIM <key> MAXLEN ~ <maxlen>` (approximate trim keeps the
+    newest entries, preserving the recent observability window), non-stream
+    keys are left untouched, and a stream whose graph key no longer exists is
+    trimmed and given a TTL once (an existing TTL is left alone so it is not
+    extended forever). Never raises for a single-key failure; returns counts.
+    """
+    cap = (max(MIN_TELEMETRY_STREAM_MAXLEN,
+               min(int(maxlen), MAX_TELEMETRY_STREAM_MAXLEN))
+           if maxlen is not None else telemetry_stream_maxlen())
+    ttl_s = (max(MIN_TELEMETRY_STREAM_ORPHAN_TTL_S,
+                 min(int(orphan_ttl_s), MAX_TELEMETRY_STREAM_ORPHAN_TTL_S))
+             if orphan_ttl_s is not None else telemetry_stream_orphan_ttl_s())
+    summary = {"streams": 0, "trimmed": 0, "entries_removed": 0,
+               "orphans_expired": 0, "retained": 0, "errors": 0}
+    for key in _scan_telemetry_stream_keys(client, count=scan_count):
+        graph = _telemetry_stream_graph(key)
+        if graph is None:
+            continue
+        summary["streams"] += 1
+        try:
+            key_type = _telemetry_text(
+                client.execute_command("TYPE", key) or "")
+            if key_type not in ("stream", "none"):
+                summary["retained"] += 1
+                continue
+            if key_type == "none":
+                continue
+            removed = int(client.execute_command(
+                "XTRIM", key, "MAXLEN", "~", cap) or 0)
+            summary["trimmed"] += 1
+            summary["entries_removed"] += max(0, removed)
+            if int(client.execute_command("EXISTS", graph) or 0):
+                ttl = int(client.execute_command("TTL", key) or -1)
+                if ttl > 0:
+                    client.execute_command("PERSIST", key)
+                continue
+            ttl = int(client.execute_command("TTL", key) or -1)
+            if ttl == -1 and int(
+                    client.execute_command("EXPIRE", key, ttl_s) or 0):
+                summary["orphans_expired"] += 1
+        except Exception:
+            summary["errors"] += 1
+            logger.warning("telemetry stream policy failed for %s", key,
+                           exc_info=True)
+    return summary
 
 
 def metrics(sdk=None, setup_timeout=None, graph_size_timeout=None) -> dict:

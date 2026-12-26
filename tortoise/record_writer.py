@@ -203,6 +203,7 @@ import contextlib
 import contextvars
 import hashlib
 import logging
+import math
 import os
 import select
 import threading
@@ -266,12 +267,17 @@ __all__ = [
     "POSITION_ORDINAL_SOURCE",
     "POSITION_UNPROVEN_WARN_SECONDS",
     "RECORD_ALLOCATE_ENV",
+    "RECORD_CONNECTION_WAIT_SECONDS",
+    "RECORD_CONNECTION_WAIT_SECONDS_ENV",
     "RECORD_DSN_ENV",
     "RECORD_GRAPH_ENV",
+    "RECORD_MAX_CONCURRENT_CONNECTIONS",
+    "RECORD_MAX_CONCURRENT_CONNECTIONS_ENV",
     "RECORD_ORG_ENV",
     "RECORD_POOL_MAX_CONNECTIONS",
     "RECORD_SINGLE_TENANT_ENV",
     "RecordConnectError",
+    "RecordConnectionBusyError",
     "RecordWrite",
     "RecordWriteError",
     "RecordWriteOutcome",
@@ -505,6 +511,15 @@ class RecordConnectError(RecordWriteError):
     A totality refusal or a statement-level Postgres error must NOT trip it —
     the connection was fine, and hiding real record errors behind a 60 s silence
     would be worse than the cost the breaker saves.
+    """
+
+
+class RecordConnectionBusyError(RecordWriteError):
+    """The record is ARMED but its concurrency cap is saturated (#17428).
+
+    A bounded-wait backpressure refusal: NOT a :class:`RecordConnectError`, so
+    the live door counts it `write_failed` rather than tripping the outage
+    breaker for an unreachable DB.
     """
 
 
@@ -1173,60 +1188,66 @@ def _default_connect(dsn: str, *,
     given, which is what this module's two disposal sites already do.
 
     A connection is reused only when it is provably still attached to a live
-    server (see :func:`_connection_is_reusable`), and a burst larger than the
-    idle set opens new connections rather than queueing: a write is never
-    delayed or refused because the pool is busy.
+    server (see :func:`_connection_is_reusable`). Active borrows are bounded by
+    :data:`RECORD_MAX_CONCURRENT_CONNECTIONS` with a bounded wait
+    (:data:`RECORD_CONNECTION_WAIT_SECONDS`), so a burst queues with
+    backpressure instead of over-subscribing the database's connection ceiling.
     """
-    reused = _take_idle_connection(dsn)
-    if reused is not None:
-        return _pooled_connection(reused, dsn)
+    _acquire_record_connection_slot()
     try:
-        import psycopg2
-    except ImportError as exc:  # pragma: no cover - exercised by install lanes
-        raise RecordWriteError(
-            "the record is armed but no Postgres driver is installed — install "
-            "the 'postgres' extra (pip install -e '.[postgres]')"
-        ) from exc
-    # The operator's bound is a QUERY KEY, not a substring: `dsn` is the whole
-    # URI, and a password such as `postgresql://svc:connect_timeout@host/db`
-    # (needs no percent-encoding, passes `_DSN_SCHEMES`) would otherwise take
-    # the "already bounded" branch and restore libpq's wait-forever default on
-    # the per-record connect this constant exists to cap (#9231 review P2).
-    # ⛔ `urlsplit().query` — never the whole `dsn` — is the surface EVERY one of
-    # these questions is asked against: the parked-handle bound below repeated
-    # the substring mistake for one cycle, and a password that merely ENDS in
-    # `idle_in_transaction_session_timeout` silently removed the bound (#9558
-    # review cycle 5).
-    query = parse_qs(urlsplit(dsn).query)
-    connect_kwargs: dict[str, Any] = {}
-    if "connect_timeout" in query:
-        # The operator bounded it already; do not replace their number.
-        pass
-    else:
-        connect_kwargs["connect_timeout"] = (connect_timeout
-                                             or CONNECT_TIMEOUT_SECONDS)
-    # ⛔ EVERY connect carries the parked-handle bound (#9558 review cycle 4,
-    # P1), because the handle it opens can be PARKED later and the bound has to
-    # be on the session, not on the call that happened to create it. `options`
-    # is a STARTUP parameter, so this adds no round trip and cannot be lost on
-    # reuse. An operator's own value wins, same rule as `connect_timeout`.
-    # ⛔ And `options` is ONE STARTUP field: psycopg2's keyword REPLACES a value
-    # the DSN already carries (`extensions.make_dsn` — verified, not assumed), so
-    # passing only our `-c` would silently drop the operator's own startup
-    # options (`-c statement_timeout=…`, `-c search_path=…`, `application_name`)
-    # on every connect. Theirs is PRESERVED and the bound APPENDED.
-    operator_options = " ".join(query.get("options", []))
-    already_bounded = (
-        "idle_in_transaction_session_timeout" in query
-        or "idle_in_transaction_session_timeout" in operator_options
-    )
-    if not already_bounded:
-        connect_kwargs["options"] = (
-            f"{operator_options} -c idle_in_transaction_session_timeout="
-            f"{IDLE_IN_TRANSACTION_TIMEOUT_SECONDS * 1000}"
-        ).strip()
-    raw = psycopg2.connect(dsn, **connect_kwargs)
-    return _pooled_connection(raw, dsn)
+        reused = _take_idle_connection(dsn)
+        if reused is not None:
+            return _pooled_connection(reused, dsn, holds_slot=True)
+        try:
+            import psycopg2
+        except ImportError as exc:  # pragma: no cover - exercised by install lanes
+            raise RecordWriteError(
+                "the record is armed but no Postgres driver is installed — install "
+                "the 'postgres' extra (pip install -e '.[postgres]')"
+            ) from exc
+        # The operator's bound is a QUERY KEY, not a substring: `dsn` is the whole
+        # URI, and a password such as `postgresql://svc:connect_timeout@host/db`
+        # (needs no percent-encoding, passes `_DSN_SCHEMES`) would otherwise take
+        # the "already bounded" branch and restore libpq's wait-forever default on
+        # the per-record connect this constant exists to cap (#9231 review P2).
+        # ⛔ `urlsplit().query` — never the whole `dsn` — is the surface EVERY one of
+        # these questions is asked against: the parked-handle bound below repeated
+        # the substring mistake for one cycle, and a password that merely ENDS in
+        # `idle_in_transaction_session_timeout` silently removed the bound (#9558
+        # review cycle 5).
+        query = parse_qs(urlsplit(dsn).query)
+        connect_kwargs: dict[str, Any] = {}
+        if "connect_timeout" in query:
+            # The operator bounded it already; do not replace their number.
+            pass
+        else:
+            connect_kwargs["connect_timeout"] = (connect_timeout
+                                                 or CONNECT_TIMEOUT_SECONDS)
+        # ⛔ EVERY connect carries the parked-handle bound (#9558 review cycle 4,
+        # P1), because the handle it opens can be PARKED later and the bound has to
+        # be on the session, not on the call that happened to create it. `options`
+        # is a STARTUP parameter, so this adds no round trip and cannot be lost on
+        # reuse. An operator's own value wins, same rule as `connect_timeout`.
+        # ⛔ And `options` is ONE STARTUP field: psycopg2's keyword REPLACES a value
+        # the DSN already carries (`extensions.make_dsn` — verified, not assumed), so
+        # passing only our `-c` would silently drop the operator's own startup
+        # options (`-c statement_timeout=…`, `-c search_path=…`, `application_name`)
+        # on every connect. Theirs is PRESERVED and the bound APPENDED.
+        operator_options = " ".join(query.get("options", []))
+        already_bounded = (
+            "idle_in_transaction_session_timeout" in query
+            or "idle_in_transaction_session_timeout" in operator_options
+        )
+        if not already_bounded:
+            connect_kwargs["options"] = (
+                f"{operator_options} -c idle_in_transaction_session_timeout="
+                f"{IDLE_IN_TRANSACTION_TIMEOUT_SECONDS * 1000}"
+            ).strip()
+        raw = psycopg2.connect(dsn, **connect_kwargs)
+        return _pooled_connection(raw, dsn, holds_slot=True)
+    except BaseException:
+        _release_record_connection_slot()
+        raise
 
 
 #: How many IDLE connections the pool keeps per DSN (#9558 / R10, #16804).
@@ -1234,9 +1255,8 @@ def _default_connect(dsn: str, *,
 #: Sized to the 8-worker interactive write lane so concurrent interactive and
 #: capture writes reuse live TLS sockets instead of re-handshaking per record,
 #: while capping idle sockets at ``8 × RECORD_POOL_MAX_IDLE_KEYS(4) = 32`` per
-#: process. ⛔ This is an UPPER bound on IDLENESS, never on connections — a
-#: cache miss opens a fresh connection and a write is never delayed or refused
-#: for want of a pooled one.
+#: process. This is an UPPER bound on IDLENESS; ACTIVE borrows are bounded
+#: separately by :data:`RECORD_MAX_CONCURRENT_CONNECTIONS` (#17428).
 RECORD_POOL_MAX_CONNECTIONS = 16
 
 #: How many DSN BUCKETS may hold idle handles at once. `RECORD_POOL_MAX_CONNECTIONS`
@@ -1254,6 +1274,75 @@ RECORD_POOL_MAX_IDLE_KEYS = 4
 #: pool is not a new place for a credential to sit in memory).
 _IDLE_CONNECTIONS: dict[str, list[Any]] = {}
 _IDLE_CONNECTIONS_LOCK = threading.Lock()
+
+#: Cap on concurrently BORROWED record connections (#17428). Sized below the
+#: hosted default executor (16) to leave worker headroom, and with the idle
+#: pool ceiling (64 sockets across buckets) keeps the process under Supabase
+#: Medium's 120 direct-connection ceiling (32 + 64 = 96 < 120).
+RECORD_MAX_CONCURRENT_CONNECTIONS_ENV = "TORTOISE_RECORD_MAX_CONNECTIONS"
+RECORD_MAX_CONCURRENT_CONNECTIONS = 12
+RECORD_MAX_CONCURRENT_CONNECTIONS_CEILING = 32
+RECORD_CONNECTION_WAIT_SECONDS_ENV = "TORTOISE_RECORD_CONNECTION_WAIT_S"
+RECORD_CONNECTION_WAIT_SECONDS = 30.0
+RECORD_CONNECTION_WAIT_SECONDS_MAX = 300.0
+_CONNECTION_SLOTS_COND = threading.Condition()
+_ACTIVE_RECORD_CONNECTIONS = 0
+
+
+def _record_max_concurrent_connections() -> int:
+    raw = os.environ.get(RECORD_MAX_CONCURRENT_CONNECTIONS_ENV)
+    if raw is None or raw.strip() == "":
+        return RECORD_MAX_CONCURRENT_CONNECTIONS
+    try:
+        value = int(raw)
+        if value < 1:
+            raise ValueError("non-positive")
+    except (TypeError, ValueError):
+        return RECORD_MAX_CONCURRENT_CONNECTIONS
+    return min(value, RECORD_MAX_CONCURRENT_CONNECTIONS_CEILING)
+
+
+def _record_connection_wait_seconds() -> float:
+    raw = os.environ.get(RECORD_CONNECTION_WAIT_SECONDS_ENV)
+    if raw is None or raw.strip() == "":
+        return RECORD_CONNECTION_WAIT_SECONDS
+    try:
+        value = float(raw)
+        if not math.isfinite(value) or value < 0:
+            raise ValueError("invalid wait")
+    except (TypeError, ValueError, OverflowError):
+        return RECORD_CONNECTION_WAIT_SECONDS
+    return min(value, RECORD_CONNECTION_WAIT_SECONDS_MAX)
+
+
+def _active_record_connection_count() -> int:
+    with _CONNECTION_SLOTS_COND:
+        return _ACTIVE_RECORD_CONNECTIONS
+
+
+def _acquire_record_connection_slot() -> None:
+    global _ACTIVE_RECORD_CONNECTIONS
+    timeout = _record_connection_wait_seconds()
+    deadline = time.monotonic() + timeout
+    with _CONNECTION_SLOTS_COND:
+        while _record_max_concurrent_connections() <= _ACTIVE_RECORD_CONNECTIONS:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RecordConnectionBusyError(
+                    "the record connection concurrency cap "
+                    f"({_record_max_concurrent_connections()}) is saturated "
+                    f"— waited {timeout:.3f}s for an active socket slot; "
+                    f"set {RECORD_MAX_CONCURRENT_CONNECTIONS_ENV} or retry")
+            _CONNECTION_SLOTS_COND.wait(remaining)
+        _ACTIVE_RECORD_CONNECTIONS += 1
+
+
+def _release_record_connection_slot() -> None:
+    global _ACTIVE_RECORD_CONNECTIONS
+    with _CONNECTION_SLOTS_COND:
+        if _ACTIVE_RECORD_CONNECTIONS > 0:
+            _ACTIVE_RECORD_CONNECTIONS -= 1
+            _CONNECTION_SLOTS_COND.notify()
 
 
 def _pool_key(dsn: str) -> str:
@@ -1506,9 +1595,10 @@ def _take_idle_connection(dsn: str) -> Any | None:
             candidate.close()
 
 
-def _pooled_connection(raw: Any, dsn: str) -> _PooledConnection:
+def _pooled_connection(raw: Any, dsn: str, *,
+                       holds_slot: bool = False) -> _PooledConnection:
     """Wrap `raw` so its `close()` RETURNS it to the pool instead of closing it."""
-    return _PooledConnection(raw, _pool_key(dsn))
+    return _PooledConnection(raw, _pool_key(dsn), holds_slot=holds_slot)
 
 
 class _PooledConnection:
@@ -1555,13 +1645,26 @@ class _PooledConnection:
     read borrow, after the rows were fetched and before the answer was returned.
     """
 
-    def __init__(self, raw: Any, key: str) -> None:
+    def __init__(self, raw: Any, key: str, *,
+                 holds_slot: bool = False) -> None:
         object.__setattr__(self, "_raw", raw)
         object.__setattr__(self, "_key", key)
         object.__setattr__(self, "_returned", False)
+        object.__setattr__(self, "_holds_slot", bool(holds_slot))
         # Cursors this borrow ISSUED and has not been told are closed. Bounded
         # by one borrow's worth: the wrapper is built per borrow, never reused.
         object.__setattr__(self, "_issued_cursors", [])
+
+    def _release_slot(self) -> None:
+        if object.__getattribute__(self, "_holds_slot"):
+            object.__setattr__(self, "_holds_slot", False)
+            _release_record_connection_slot()
+
+    def __del__(self) -> None:
+        # An abandoned wrapper must not permanently consume a concurrency slot
+        # (tests or an early-exit caller); release is idempotent.
+        with contextlib.suppress(Exception):
+            self._release_slot()
 
     # — the DB-API surface the record path uses —
     def _live(self) -> Any:
@@ -1609,7 +1712,10 @@ class _PooledConnection:
             return
         object.__setattr__(self, "_returned", True)
         self._close_issued_cursors()
-        _park_connection(self._key, self._raw)
+        try:
+            _park_connection(self._key, self._raw)
+        finally:
+            self._release_slot()
 
     def _close_issued_cursors(self) -> None:
         """Invalidate the cursors this borrow handed out. **Never raises.**
