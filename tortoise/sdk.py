@@ -16277,18 +16277,21 @@ def _resolve_family_supersession_end(*, label, old_id, new_id, old_vfs,
     successor's own ``validFrom`` (a declaration annotates a bound, it cannot
     summon one). Returns ``(valid_to, valid_to_precision)``.
     """
+    from .validity import PRECISION_UNKNOWN as _PREC_UNKNOWN
     end_precision = None
     if (successor_vf is not None
             and _supersede_window_start_source(
                 successor_vf, successor_created_at) is successor_vf):
         end_precision = successor_vfp or None
+    _end_is_unknown = end_precision == _PREC_UNKNOWN
     succ_vf = _supersede_window_end(
         old_id=old_id, new_id=new_id, old_vfs=old_vfs,
         valid_from=None, stored_vf=successor_vf,
         successor_created_at=successor_created_at, now=now,
         door=door or f"supersede_knowledge({label})",
+        skip_inversion_guard=_end_is_unknown,
     )
-    return succ_vf, end_precision
+    return (None if _end_is_unknown else succ_vf), end_precision
 
 
 def _family_supersession_window(proj, *, label, old_id, new_id, now, door=None):

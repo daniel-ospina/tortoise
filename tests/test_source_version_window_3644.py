@@ -790,6 +790,23 @@ def test_supersession_by_an_undated_successor_clears_a_stale_precision(src, labe
 
 
 @pytest.mark.parametrize("label", ["Object", "Subject"])
+def test_supersession_by_a_successor_with_unknown_start_precision_stamps_end_unknown(src, label):
+    """A successor carrying validFromPrecision='unknown' must not stamp the
+    contradictory pair validTo=<date> + validToPrecision='unknown'."""
+    _events, sdk = src
+    old = _create_obj_or_subj(
+        sdk, label, f"UnkSuccOld{label}", validFrom="2026-01-01T00:00:00Z")
+    new = _create_obj_or_subj(
+        sdk, label, f"UnkSuccNew{label}", validFrom="2026-03-01T00:00:00Z")
+    sdk.update_knowledge(new, validFromPrecision="unknown")
+    sdk.supersede_knowledge(old, new)
+    p = _node_props(sdk, label, old)
+    assert "validTo" not in p and p.get("validToPrecision") == "unknown", p
+    from tortoise.validity import end_state
+    assert end_state(p.get("validTo"), p.get("validToPrecision")) == "unknown"
+
+
+@pytest.mark.parametrize("label", ["Object", "Subject"])
 def test_supersession_refuses_an_inverted_family_window_before_writing(src, label):
     """The Point lane's #4021 guard reaches the family arm: a successor dated
     before the predecessor's own validFrom is refused before any mutation."""
@@ -820,15 +837,21 @@ def test_capture_supersession_lane_closes_the_family_window_and_replays(src):
     sa = _create_obj_or_subj(
         sdk, "Subject", "CapSA", validFrom="2026-01-01T00:00:00Z")
     _create_obj_or_subj(sdk, "Subject", "CapSB", validFrom="2026-04-01T00:00:00Z")
+    ou = _create_obj_or_subj(
+        sdk, "Object", "CapUnkOld", validFrom="2026-01-01T00:00:00Z")
+    un = _create_obj_or_subj(
+        sdk, "Object", "CapUnkNew", validFrom="2026-03-01T00:00:00Z")
+    sdk.update_knowledge(un, validFromPrecision="unknown")
     sdk.update_knowledge(oa, validToPrecision="unknown")
     sdk.update_knowledge(sa, validToPrecision="unknown")
     warns: list = []
     applied = commit_ops.apply_supersessions(
         proj, sdk,
         [{"superseded": "CapOA", "supersedes_by": "CapOB"},
-         {"superseded": "CapSA", "supersedes_by": "CapSB"}],
+         {"superseded": "CapSA", "supersedes_by": "CapSB"},
+         {"superseded": "CapUnkOld", "supersedes_by": "CapUnkNew"}],
         session_id="cap-window", warn=warns.append)
-    assert applied == 2 and not warns, (applied, warns)
+    assert applied == 3 and not warns, (applied, warns)
     pa = _node_props(sdk, "Object", oa)
     assert pa["validTo"] == "2026-03-01T00:00:00Z"
     assert pa["expiredAt"] == "2026-02-02T00:00:00Z"
@@ -836,8 +859,11 @@ def test_capture_supersession_lane_closes_the_family_window_and_replays(src):
     assert ps["validTo"] == "2026-04-01T00:00:00Z"
     assert "validToPrecision" not in pa and "validToPrecision" not in ps
     rec = [r for r in _records(events)
-           if r.get("type") == "ObjectSuperseded"][-1]
+           if r.get("type") == "ObjectSuperseded"
+           and r.get("id") == oa][-1]
     assert rec["valid_to"] == "2026-03-01T00:00:00Z"
+    pu = _node_props(sdk, "Object", ou)
+    assert "validTo" not in pu and pu.get("validToPrecision") == "unknown", pu
     live = (_temporal_props(sdk, "Object", oa),
             _temporal_props(sdk, "Subject", sa))
     proj.rebuild_all(str(events), confirm_destructive=True)
@@ -851,6 +877,8 @@ def test_capture_supersession_lane_closes_the_family_window_and_replays(src):
             f"Subject {field} moved across rebuild: {live[1]} -> {now_subj}")
     assert "validToPrecision" not in _node_props(sdk, "Object", oa)
     assert "validToPrecision" not in _node_props(sdk, "Subject", sa)
+    pua = _node_props(sdk, "Object", ou)
+    assert "validTo" not in pua and pua.get("validToPrecision") == "unknown"
 
 
 def test_capture_supersession_lane_skips_an_inverted_family_window(src):

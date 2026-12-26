@@ -1640,16 +1640,39 @@ def test_the_lifecycle_patch_carriers_store_their_primary_columns():
 
 
 def test_object_superseded_patch_stores_the_window_end():
-    """#3644: the ObjectSuperseded patch must project `valid_to` and its
-    precision into the record's props tail, like PointSuperseded."""
-    stored = _stored_names(rp.mutations_for(
+    """#3644: the ObjectSuperseded patch must carry the window end under the
+    graph's canonical names (`validTo`/`validToPrecision`), so a record-sourced
+    rebuild keeps the predecessor's closed window (not a snake-key prop the
+    graph reads as absent)."""
+    import json as _json
+
+    statements = rp.mutations_for(
         {"type": "ObjectSuperseded", "ts": "T", "id": "o1", "name": "n1",
          "supersedes_by": "o2", "valid_to": "2026-03-01T00:00:00Z",
          "valid_to_precision": "day"},
-        org_id="o", graph_id="g"))
-    assert {"valid_to", "valid_to_precision"} <= stored, (
-        "ObjectSuperseded dropped the window end from the record projection"
-    )
+        org_id="o", graph_id="g")
+    raw: set[str] = set()
+    tail_json = None
+    for st in statements:
+        for p in st.params:
+            if isinstance(p, str) and p.startswith("{") and p.endswith("}"):
+                parsed = _json.loads(p)
+                raw |= set(parsed)
+                tail_json = p
+    assert {"validTo", "validToPrecision"} <= raw, (
+        "ObjectSuperseded wrote the window end under a non-canonical name: "
+        f"{sorted(raw)}")
+    assert "valid_to" not in raw and "valid_to_precision" not in raw
+    # …and the record-sourced rebuild materialises the canonical names.
+    from tortoise import cache_projection as cp
+    node = cp.node_from_row("Object", {
+        "id": "o1", "name": "n1", "object_kind": "product",
+        "created_at": "2026-01-01T00:00:00Z", "props": tail_json,
+    })
+    assert node.props.get("validTo") == "2026-03-01T00:00:00Z"
+    assert node.props.get("validToPrecision") == "day"
+    stmt = cp.node_statement(node)
+    assert stmt.params["props"].get("validTo") == "2026-03-01T00:00:00Z"
 
 
 def test_point_superseded_does_not_rewrite_the_predecessors_valid_from():

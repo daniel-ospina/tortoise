@@ -7129,11 +7129,13 @@ class _EntityHandlers:
 
         _vt_cas = ""
         _vt_set = ""
-        if valid_to is not None:
+        _has_valid_to = "valid_to" in ev
+        if _has_valid_to:
             # #3644: the bound and its precision annotation move together —
             # writing a dated end with no precision must CLEAR a stale token
             # (e.g. a prior END_UNKNOWN 'unknown' marker) rather than leave
-            # the pair incoherent.
+            # the pair incoherent; an explicit null valid_to writes the
+            # closed-unknown END_UNKNOWN pair (no bound + 'unknown').
             _vt_cas += (", o.validTo = CASE WHEN live THEN $vt "
                         "ELSE o.validTo END, "
                         "o.validToPrecision = CASE WHEN live THEN $vtp "
@@ -7159,7 +7161,7 @@ class _EntityHandlers:
                     "    o.supersededAt=$sa" + _vt_set +
                     " RETURN o.id LIMIT 1")
         common_params = {"sb": supersedes_by, "sa": superseded_at}
-        if valid_to is not None:
+        if _has_valid_to:
             common_params["vt"] = valid_to
             common_params["vtp"] = valid_to_precision
         if cas:
