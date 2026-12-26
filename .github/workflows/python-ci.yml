@@ -3970,10 +3970,11 @@ jobs:
     # cancelled leg certifies nothing), so a job whose work was green reddened
     # a REQUIRED check on a diff that touches three Markdown files.
     #
-    # The arithmetic that forces this number is the SUM of the job's own in-step
+    # The arithmetic that forces this number is the SUM of every bounded in-step
     # cap and its post-step save, never its duration: `timeout … 20m` (below) +
-    # ~1m setup/install + ~9m for a cold save ≈ 30m → ×1.5 → 45 → next 10 = 50
-    # (docs/ops/ci-wall-clock.md §2, the save-arm rule). The measured norms are
+    # 10m embedder provisioning (#4387) + ~1m setup/install + ~9m for a cold pip
+    # save = 40m → ×1.5 → 60 (docs/ops/ci-wall-clock.md §2, the save-arm rule).
+    # The measured norms are
     # thinner than they look — whole-job p50 4.71m / p95 7.23m / max 8.03m are
     # taken over `success`/`failure` jobs only, so they CANNOT see a save that
     # ran to cancellation (#10182's blind spot), and against a ~9m save this
@@ -3986,7 +3987,7 @@ jobs:
     # the whole step (docs/ci-timing.md); all 256 selected tests passed in 200s
     # and the kill still reddened a REQUIRED check with no failing test in the
     # artifact. SIZED FROM THAT (#10212): 15 → 20m, not the 3.6 GB save.
-    timeout-minutes: 50
+    timeout-minutes: 60
     env:
       TORTOISE_TEST_CARVE_OUT: "1"
     steps:
@@ -4017,8 +4018,11 @@ jobs:
         # #4387: this lane runs embedded_only-marked tests across tests/, some of
         # which embed through the real model — so it needs the same cache +
         # provisioning + offline pair the sibling suite jobs carry. Same v2 key,
-        # so the cache is shared and a warm restore is a no-op.
-        uses: actions/cache@v4
+        # so the cache is shared and a warm restore is a no-op. RESTORE-ONLY: the
+        # sibling jobs already write this key, and an implicit post-step save here
+        # would add a second unbounded write against this job's cap.
+        uses: actions/cache/restore@v4
+        continue-on-error: true
         with:
           path: ~/.cache/huggingface
           key: hf-embedding-cache-v2-${{ runner.os }}

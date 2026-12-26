@@ -17463,6 +17463,18 @@ def test_d14_lane_provisions_the_embedder_offline():
         "the d14 suite step must set HF_HUB_OFFLINE=1"
     assert env.get("TRANSFORMERS_OFFLINE") == "1", \
         "the d14 suite step must set TRANSFORMERS_OFFLINE=1"
+    hf_cache = steps[cache_i]
+    assert str(hf_cache.get("uses") or "").startswith("actions/cache/restore@"), \
+        "d14 must be HF-cache restore-only: the sibling jobs write the key, "\
+        "and an implicit post save here adds an unbounded write to its cap"
+    assert hf_cache.get("continue-on-error") is True, \
+        "the d14 HF restore must be continue-on-error: true"
+    job = wf["jobs"]["test-d14-hosted-api"]
+    embedder_cap = steps[prov_i].get("timeout-minutes") or 0
+    assert job["timeout-minutes"] >= _save_arm_cap(
+        in_step=_SAVE_ARM_IN_STEP_FLOORS["test-d14-hosted-api"] + embedder_cap), \
+        "d14's cap must hold every bounded in-step cap plus the cold pip save"\
+        " (docs/ops/ci-wall-clock.md §2)"
 
 
 def test_pmv_job_carries_uri_manifest_guard():
@@ -20934,7 +20946,7 @@ def test_the_carve_out_job_restores_the_pip_cache_without_saving_it():
 # So the rule is stated over the class: a job may only carry an IMPLICIT SAVE of
 # the pip cache when its cap can absorb one. `_PIP_CACHE_SAVE_MIN_CAP_MINUTES` is
 # the measured floor: the jobs at or above it WRITE the shared key (`test-slow`
-# 60m, `test-d14-hosted-api` 50m), and every job below it (carve-out 30m,
+# 60m, `test-d14-hosted-api` 60m), and every job below it (carve-out 30m,
 # record-postgres 20m, concurrency-falkor 15m) only ever READS it.
 #
 # `test` (90m) is NOT a pip writer in the merged tree: it restores pip and saves

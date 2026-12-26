@@ -19,6 +19,7 @@ import json
 import os
 import sys
 import threading
+import types
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -282,13 +283,19 @@ def test_requests_non_loopback_is_blocked_and_recorded(hermetic_egress):
 
 
 def test_urllib_request_non_loopback_is_blocked_and_recorded(hermetic_egress):
-    """urllib.request egress is hermetic by design, not by accident of DNS."""
-    host = "urllib-guard.invalid"
-    with pytest.raises(urllib.error.URLError) as ei:
-        urllib.request.urlopen(f"https://{host}/probe", timeout=2)
-    assert "#4387" in str(ei.value), str(ei.value)
-    blocked = [c.host for c in hermetic_egress.blocked if c.host == host]
-    assert blocked == [host], hermetic_egress.calls
+    """urllib.request egress is hermetic by design, not by accident of DNS.
+
+    `ftp:` is network egress too (its handler opens a socket), so only local
+    schemes like `file:`/`data:` are outside the guard.
+    """
+    for host, url in (
+            ("urllib-guard.invalid", "https://urllib-guard.invalid/probe"),
+            ("ftp-guard.invalid", "ftp://ftp-guard.invalid/probe")):
+        with pytest.raises(urllib.error.URLError) as ei:
+            urllib.request.urlopen(url, timeout=2)
+        assert "#4387" in str(ei.value), str(ei.value)
+        blocked = [c.host for c in hermetic_egress.blocked if c.host == host]
+        assert blocked == [host], hermetic_egress.calls
 
 
 def test_requests_and_urllib_loopback_are_not_blocked():
@@ -331,3 +338,38 @@ def test_the_suite_declares_an_offline_embedder_posture(monkeypatch,
     monkeypatch.setenv("HF_HUB_OFFLINE", "0")
     conftest._declare_offline_embedder_default()
     assert os.environ.get("HF_HUB_OFFLINE") == "0"
+
+
+def test_live_item_bypass_restores_offline_env_and_constants(hermetic_egress,
+                                                             monkeypatch):
+    """A live/integration item gets the network and online embedder, and both
+    the env pair and a constants module first imported DURING the item are
+    restored afterward (the module latches the bypass while it is in effect)."""
+    conftest = sys.modules[type(hermetic_egress).__module__]
+    marker = object()
+
+    class _Node:
+        def get_closest_marker(self, name):
+            return marker if name == "live" else None
+
+    class _Request:
+        node = _Node()
+
+    if "huggingface_hub.constants" in sys.modules:
+        monkeypatch.delitem(sys.modules, "huggingface_hub.constants")
+    before = (os.environ.get("HF_HUB_OFFLINE"),
+              os.environ.get("TRANSFORMERS_OFFLINE"))
+    imported = types.SimpleNamespace(HF_HUB_OFFLINE=False)
+    gen = conftest._hermetic_egress_live_bypass.__wrapped__(_Request())
+    next(gen)
+    try:
+        assert conftest._HERMETIC_EGRESS.allow_live is True
+        assert os.environ["HF_HUB_OFFLINE"] == "0"
+        assert os.environ["TRANSFORMERS_OFFLINE"] == "0"
+        monkeypatch.setitem(sys.modules, "huggingface_hub.constants", imported)
+    finally:
+        gen.close()
+    assert conftest._HERMETIC_EGRESS.allow_live is False
+    assert (os.environ.get("HF_HUB_OFFLINE"),
+            os.environ.get("TRANSFORMERS_OFFLINE")) == before
+    assert imported.HF_HUB_OFFLINE is (before[0] == "1")

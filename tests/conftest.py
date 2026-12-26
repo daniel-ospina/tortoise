@@ -3135,8 +3135,9 @@ def _hermetic_opener_open(self, fullurl, data=None,
         get_method = getattr(fullurl, "get_method", None)
         method = get_method() if callable(get_method) else "GET"
     parts = urlsplit(url)
-    # Non-HTTP schemes (file:, data:, ftp:) are not this guard's surface.
-    if parts.scheme not in ("http", "https"):
+    # Only local, non-network schemes are outside this guard's surface; `ftp:`
+    # is network egress (its handler opens a socket) and gets the policy below.
+    if parts.scheme in ("file", "data"):
         return _ORIGINAL_OPENER_OPEN(self, fullurl, data, timeout)
     transport = "urllib.request.OpenerDirector"
     target = _HermeticEgressTarget(method, url, transport)
@@ -3259,8 +3260,15 @@ def _hermetic_egress_live_bypass(request):
                 os.environ.pop(name, None)
             else:
                 os.environ[name] = value
-        if hf_constants is not None and hf_offline_prev is not None:
-            hf_constants.HF_HUB_OFFLINE = hf_offline_prev
+        # Re-resolve the module: a live item can import huggingface_hub for the
+        # first time, latching HF_HUB_OFFLINE=False under the bypass env. Restore
+        # the pre-fixture latch when one existed, else the restored env posture.
+        hf_constants = sys.modules.get("huggingface_hub.constants")
+        if hf_constants is not None:
+            if hf_offline_prev is not None:
+                hf_constants.HF_HUB_OFFLINE = hf_offline_prev
+            else:
+                hf_constants.HF_HUB_OFFLINE = offline_prev[0] == "1"
 
 
 @pytest.fixture
