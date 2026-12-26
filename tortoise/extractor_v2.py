@@ -23308,14 +23308,31 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                     added, _ground_report = _ground_gap_fill_additions(
                         added, edus,
                         transcript_in_prompt=_transcript_in_prompt)
-                    gap_fill_stats["grounded_additions"] = (
-                        _ground_report["checked"] - _ground_report["dropped"])
-                    if _ground_report["dropped"]:
-                        gap_fill_stats["ungrounded_additions"] = (
-                            _ground_report["dropped"])
+                    if _ground_report.get("error"):
+                        # ⛔ A grounding-check CRASH is not a clean pass: the
+                        # additions are kept unverified, and that is recorded
+                        # loudly (error + census), never silently.
+                        gap_fill_stats["sourcing_check_error"] = (
+                            _ground_report["error"])
+                        errors.append(
+                            "gap-fill sourcing check failed: "
+                            f"{_ground_report['error']} — additions kept "
+                            "unverified")
+                        _bump_census_class(error_census,
+                                           "gap_fill_sourcing_error")
                         vet_warnings.append(
-                            f"gap-fill refused {_ground_report['dropped']} "
-                            "addition(s): source quote not verifiable")
+                            "gap-fill sourcing check failed — additions kept "
+                            "unverified")
+                    else:
+                        gap_fill_stats["grounded_additions"] = (
+                            _ground_report["checked"]
+                            - _ground_report["dropped"])
+                        if _ground_report["dropped"]:
+                            gap_fill_stats["ungrounded_additions"] = (
+                                _ground_report["dropped"])
+                            vet_warnings.append(
+                                f"gap-fill refused {_ground_report['dropped']} "
+                                "addition(s): source quote not verifiable")
                 _base_before = embed_list
                 if isinstance(added, dict) and any(
                         _s4_section_is_content(k, v) for k, v in added.items()):
@@ -23387,9 +23404,6 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                     # where the cost/benefit is argued, not a per-session
                     # warning.
                     gap_fill_stats["added_items"] = 0
-                    merge_accounting = _s4_merge_stats(
-                        _base_before, added if isinstance(added, dict) else {},
-                        embed_list)
         except Exception as e:  # noqa: BLE001, RUF100 — never block capture (P1)
             from tortoise.document_budget import DocumentBudgetStopped
             if not isinstance(e, DocumentBudgetStopped):

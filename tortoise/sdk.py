@@ -9216,6 +9216,7 @@ def _v2_extractor_prompt_digest(model: str) -> str:
             str(getattr(_ev2, "S2_TMPL", "")),
             str(getattr(_ev2, "S2_TMPL_CORE_ONLY", "")),
             str(getattr(_ev2, "S4_TMPL", "")),
+            str(getattr(_ev2, "PARTIAL_GAP_TMPL", "")),
             str(getattr(_ev2, "OUTPUT_CONTRACT", "")),
             str(getattr(_ev2, "OUTPUT_CONTRACT_CORE_ONLY", "")),
             str(getattr(_ev2, "UNTRUSTED_DATA_CLAUSE", "")),
@@ -13741,8 +13742,12 @@ def _emit_capture_observation(*, session_id: str, lane: str, mode: str,
             vals = [v for v in (tok, trunc) if v]
             if vals:
                 out[f"{seam}_max_out_tokens"] = max(vals)
-        if st.get("s4_full_rescues"):
-            out["s4_full_rescues"] = st["s4_full_rescues"]
+        # #11002: the rescue counter moved with the relocated gap review
+        # (S2.2b-ADD) — read the new location, keep the observation key.
+        _rescue = ((st.get("partial_gap_fill") or {}).get("full_rescue")
+                   or st.get("s4_full_rescues"))
+        if _rescue:
+            out["s4_full_rescues"] = _rescue
         ec = meta.get("error_census")
         if ec:
             out["error_census"] = ec

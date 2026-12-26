@@ -153,7 +153,7 @@ BATCH_SIGNAL_ALLOW = frozenset({
     # the same test the others are: `check_batch` performs no action on it, and
     # nothing in `vet_gate` can emit a candidate. The ACTION it enables lives in
     # a separate stage (`extractor_v2.run_partial_gap_fill`, `TORTOISE_PARTIAL_
-    # GAP_FILL`, DEFAULT OFF), which is why the G5 record's "no successor can
+    # GAP_FILL`, DEFAULT ON since #11002), which is why the G5 record's "no successor can
     # emit a candidate" universal was reconciled rather than left standing: that
     # stage CAN add, its measured reach is 8/12 point additions and 1/9 operator
     # additions, and the record now states both halves of that.

@@ -1006,7 +1006,7 @@ def test_check_batch_gained_no_actionable_key():
     because it is a REPORT, not a remedy: it names WHICH clause span no candidate
     accounts for (with a char span into the narrative) and nothing in this module
     acts on it. The consumer is the `S2.2b-ADD` stage behind
-    `TORTOISE_PARTIAL_GAP_FILL`, which is DEFAULT OFF — so the gate itself still
+    `TORTOISE_PARTIAL_GAP_FILL`, which is DEFAULT ON since #11002 — so the gate itself still
     selects and never fills, which is the property this arm pins. A key that a
     SELECTOR could act on (e.g. a pre-computed candidate to append) would not
     belong in this set.
@@ -1781,4 +1781,4 @@ def test_the_retry_fires_at_most_once_even_on_a_second_poor_verdict(monkeypatch)
     ren = result["stats"]["renarrate"]
     assert ren["fired"] is True
     assert ren["second"]["coverage_suspect"] is True
-    assert len(model.s4_prompts) >= 0  # the replacement stage runs once
+    assert len(model.s4_prompts) == 1  # the replacement gap review runs once

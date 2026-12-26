@@ -728,8 +728,8 @@ unfirable (block at the top of §10).
 **⚠️ There is no S4 — do not restore one.** *"S4 — granularity review"* is **not a step**: its purpose is identical to question 2 above. **The step list is the EIGHT steps of §4.1: S0, S1, S2.1, S2.2, S2.3, S3, S5, S6 — there is no S4 and no pre-load step; the lookup lives in S3 (§4.2).** ⚠️ **The count is EIGHT — §4.0 and §4.1 agree; do not write "seven".**
 
 > **⛔ DRIFT MARKER — this sentence is about the v4 PROPOSAL, not the shipped code.**
-> A lane reading *"do not restore one"* while looking at `run_s4` will conclude the stage is vestigial and
-> delete it. **It is not vestigial: the live pipeline runs S4 whenever a story exists.**
+> A lane reading *"do not restore one"* will find that `run_s4` was the live GAP REVIEWER stage until
+> `#11002` — its gap-filling was relocated into S2.2b-ADD and the stage was then REMOVED (see the table).
 >
 > | | this design (v4) | shipped code |
 > |---|---|---|
@@ -780,7 +780,7 @@ unfirable (block at the top of §10).
 > from `extractor_v2.py`** — `S3` and `S5` appear 51 and 22 times
 > in `extractor_v2.py`, including as production stage comments.
 >
-> ⚠️ **No fourth exit (`return`/`raise`) appears between `extract_session_v2`'s entry and the S4 call beyond the enumerated empty-conversation one** — an exit on the `not story` side of the call's own guard is textually after the call and is **not** an S4 bypass, since S4 is already gated off there.
+> ⚠️ **No unenumerated early exit appears between `extract_session_v2`'s entry and the S2.2b-ADD gap review beyond the enumerated empty-conversation one**; the gap review is the pipeline stage that inherited S4's ADD-capable role.
 >
 > ⚠️ **These claims are pinned mechanically, not by prose: `tests/test_extractor_v4_s4_stage_claims.py` resolves the removal and the replacement stage against the tree at HEAD** — a change that falsifies one reds a test instead of being discovered.
 

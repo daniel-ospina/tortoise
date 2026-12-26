@@ -5778,11 +5778,15 @@ class TestS4DeltaContract1789:
         """#11002 retired the S4 delta-compliance signal with the stage: no
         `s4_delta` / `s4_delta_empty` / `s4_delta_reemit_suspect` key is
         published, while the E4 union accounting still lands on `s4_merge`."""
-        out = self._run(monkeypatch, self._two_point_s2())
+        gap = self._two_point_s2()
+        gap["points"] = [{**pt, "quote": "x", "source_turn_id": 0}
+                         for pt in gap["points"]]
+        out = self._run(monkeypatch, gap)
         assert "s4_delta" not in out["stats"]
         assert "s4_delta_reemit_suspect" not in out["stats"]
         assert "s4_delta_empty" not in out["stats"]
         assert out["stats"]["s4_merge"]["s2_items"] == 2
+        assert out["stats"]["s4_merge"]["merged_items"] == 2
 
 
 class TestE4Orchestrator:
