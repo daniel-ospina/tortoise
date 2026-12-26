@@ -13103,6 +13103,9 @@ _CAPTURE_ERROR_CONTRACT: dict[str, str] = {
     "S4 output partial — truncated tail dropped (embed list incomplete)": (
         "The final review pass produced an incomplete result. "
         "Retry the capture — the retry will re-attempt it."),
+    "gap-fill output partial — truncated tail dropped (gap unclosed)": (
+        "The gap-review pass produced an incomplete result. "
+        "Retry the capture — the retry will re-attempt it."),
     "no embed list produced (S2/S4 empty) — nothing to embed": (
         "Extraction could not find anything to store from this "
         "session. Retry the capture, or try again with more "
@@ -13124,6 +13127,9 @@ _CAPTURE_ERROR_PREFIX_CONTRACT: list[tuple[str, str]] = [
      "capture — the retry will re-attempt it."),
     ("S4 failed: ",
      "The final review pass failed and the earlier result was kept as-is. "
+     "Retry the capture — the retry will re-attempt it."),
+    ("gap-fill failed: ",
+     "The gap-review pass failed and the earlier result was kept as-is. "
      "Retry the capture — the retry will re-attempt it."),
     ("S5 failed: ",
      "A consolidation pass after extraction failed. Retry the capture — "

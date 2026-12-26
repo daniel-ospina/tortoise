@@ -2231,8 +2231,15 @@ def _render_regions() -> dict[str, dict[str, int]]:
     A region is a value the renderer SPLICES into the template; everything
     else in the prompt is the template's own prose (the instructions the
     stage is written in). Both are computed from the real render — the fill
-    map is captured by wrapping ``_fill_template`` — so the numbers describe
-    the prompt the pipeline sends, not a reconstruction of it.
+    map is captured by wrapping ``_fill_template``.
+
+    ⛔ #11002: this table models the HISTORICAL S4 prompt contract the
+    #14277/#14343 evidence bundle was measured on (``render_s4_prompt``). The
+    live pipeline now prompts with S2.2b-ADD's ``PARTIAL_GAP_TMPL``
+    (``render_partial_gap_prompt``), whose regions differ (``gap_spans``,
+    ``existing_items``, no ``search_results``/``chains_text``); the committed
+    numbers are NOT rewritten, and ``compose_one``'s dynamic capture already
+    maps the live PARTIAL_GAP_TMPL render to stage ``s4``.
 
     ⛔ No provider call is made: this is the render path only. It is the one
     part of the decomposition that is exact — the dynamic regions (the story

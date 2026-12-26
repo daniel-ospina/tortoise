@@ -1368,3 +1368,40 @@ def test_the_replacement_prompt_carries_both_gap_classes_and_the_source():
         "prompt asking for quotes without the source cannot deliver sourcing")
     # the narrative and the existing items ride framed, untrusted regions
     assert "S1 STORY" in prompt and "EXISTING ITEMS" in prompt
+
+
+def test_a_grounding_gate_crash_refuses_the_additions(monkeypatch):
+    """#11002 review: a grounding-check CRASH fails CLOSED on the additions —
+    they are refused (the S2 list is kept) and the crash is recorded loudly,
+    never reported as a clean pass."""
+    from tortoise import admission
+
+    def _boom(*a, **kw):
+        raise RuntimeError("verifier exploded")
+
+    monkeypatch.setattr(admission, "verify_quote_in_source", _boom)
+    edus = v2._edus_from_conversation(
+        [{"role": "user", "content": NARRATIVE}])
+    added = {"points": [{"content": _MISSING_POINT, "pointKind": "statement",
+                         "quote": _MISSING_QUOTE}]}
+    kept, report = v2._ground_gap_fill_additions(added, edus)
+    assert kept == {}, (
+        "a gate crash must refuse the unverified additions, not keep them")
+    assert report["error"].startswith("RuntimeError: verifier exploded")
+    assert report["dropped"] == 1
+
+    # pipeline-level: the run records the error + census and keeps the S2 list
+    from tests.test_extractor_reliability import _conv
+    model = _Model()
+    monkeypatch.setenv("TORTOISE_PARTIAL_GAP_FILL", "1")
+    out = v2.extract_session_v2(model, _conv())
+    stats = out["stats"]["partial_gap_fill"]
+    assert stats.get("sourcing_check_error") is True, (
+        "the marker is a BOOLEAN — no raw exception text in the stats block")
+    assert out["error_census"].get("gap_fill_sourcing_error") == 1
+    contents = [str(p.get("content") or "")
+                for p in out["embed_list"]["points"]]
+    assert any("retry loop" in c for c in contents), (
+        "the S2 list survives a grounding-gate crash")
+    assert not any("shares the same code" in c for c in contents), (
+        "the unverified addition was refused")

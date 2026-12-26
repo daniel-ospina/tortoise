@@ -6788,8 +6788,12 @@ def _ground_gap_fill_additions(added: dict, edus: list[dict] | None, *,
                         or _norm(str(op.get("dst") or "")) in dropped_norm))]
         return kept, report
     except Exception as e:  # noqa: BLE001, RUF100 — never block capture (P1)
+        # ⛔ FAIL CLOSED ON THE ADDITIONS (not on the capture): an unverified
+        # addition is REFUSED. Dropping the stage's additions keeps the S2 list
+        # intact, and the caller records the error loudly (`errors` + census).
         report["error"] = f"{type(e).__name__}: {e}"
-        return (dict(added) if isinstance(added, Mapping) else added), report
+        report["dropped"] = int(report.get("checked") or 0)
+        return {}, report
 
 
 # ── E4 (#1536): S4 merges-not-replaces — programmatic union (S2 ∪ S4) ──────
@@ -23309,20 +23313,23 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                         added, edus,
                         transcript_in_prompt=_transcript_in_prompt)
                     if _ground_report.get("error"):
-                        # ⛔ A grounding-check CRASH is not a clean pass: the
-                        # additions are kept unverified, and that is recorded
-                        # loudly (error + census), never silently.
-                        gap_fill_stats["sourcing_check_error"] = (
-                            _ground_report["error"])
+                        # ⛔ A grounding-check CRASH fails CLOSED on the
+                        # additions: `_ground_gap_fill_additions` returns `{}`,
+                        # so an unverified addition is REFUSED while the S2 list
+                        # is kept intact. Recorded loudly (error + census).
+                        # ⛔ a BOOLEAN in the copied-through stats: the raw
+                        # exception text rides `errors` (which the hosted
+                        # boundary scrubs) — never a raw-copy sibling key.
+                        gap_fill_stats["sourcing_check_error"] = True
                         errors.append(
                             "gap-fill sourcing check failed: "
-                            f"{_ground_report['error']} — additions kept "
-                            "unverified")
+                            f"{_ground_report['error']} — additions refused "
+                            "(unverified)")
                         _bump_census_class(error_census,
                                            "gap_fill_sourcing_error")
                         vet_warnings.append(
-                            "gap-fill sourcing check failed — additions kept "
-                            "unverified")
+                            "gap-fill sourcing check failed — additions "
+                            "refused (unverified)")
                     else:
                         gap_fill_stats["grounded_additions"] = (
                             _ground_report["checked"]

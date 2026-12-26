@@ -484,7 +484,11 @@ def sanitize_hosted_capture_stats(
     for key, value in stats.items():
         if not isinstance(value, dict):
             continue
-        for sub in ("error", "errors"):
+        # ONE mutable copy per stats block, carried across subkeys: replacing
+        # `error` and then rebuilding from the ORIGINAL `value` for
+        # `sourcing_check_error` restored the raw text of the first key.
+        inner: dict | None = None
+        for sub in ("error", "errors", "sourcing_check_error"):
             raw = value.get(sub)
             texts = ([raw] if isinstance(raw, str)
                      else [x for x in raw if isinstance(x, str)]
@@ -506,10 +510,12 @@ def sanitize_hosted_capture_stats(
                 )
             if out is None:
                 out = dict(stats)
-            inner = dict(value)
+            if inner is None:
+                inner = dict(value)
             replacement = _HOSTED_POST_STEP_FALLBACK.format(ref=ref_out)
             inner[sub] = (replacement if isinstance(raw, str)
                           else [replacement])
+        if inner is not None:
             out[key] = inner
     if out is None:
         return stats, None
