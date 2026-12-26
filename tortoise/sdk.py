@@ -70677,6 +70677,24 @@ class TortoiseSDK:
                     query_vec,
                     timeout_ms=entity_timeout.get("timeout"),
                 )
+                # Backfill any FTS-only survivors whose FalkorDB node carries no
+                # embedding (e.g. :Event rows and retired-mirror rows) from
+                # Postgres embedding_vec via a bounded PK index scan (#17348).
+                _fts_missing_dense = [
+                    pid for pid in _fts_only_ids if pid not in _fts_dense_scores
+                ]
+                if _fts_missing_dense:
+                    from .record_vector import score_record_dense_similarity
+
+                    _pg_dense_scores = score_record_dense_similarity(
+                        entity_type,
+                        _fts_missing_dense,
+                        query_vec,
+                        carried=getattr(self, "_record_tenant", None),
+                        timeout_ms=entity_timeout.get("timeout"),
+                    )
+                    if _pg_dense_scores:
+                        _fts_dense_scores = {**_fts_dense_scores, **_pg_dense_scores}
 
         # 8. Build SearchResult objects, filter, and order
         results = []
