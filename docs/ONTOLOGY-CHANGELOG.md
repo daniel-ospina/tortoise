@@ -33,6 +33,28 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 
 ---
 
+> **Changelog v3.52 (2026-12-26 — #3644: the Object/Subject valid-time window closes on supersession):**
+>
+> **Owner approval of the exact changes:** issue **#3644** (owner-authored) states the
+> acceptance verbatim — *"Supersession on Object sets `validTo` (contiguous with the
+> successor) **and** `supersededAt`, and leaves `expiredAt` alone"* and *"`docs/ONTOLOGY.md`
+> §4.7's matrix flips ❌ → ✅ per type as each lands"*. This entry records that flip for
+> the Object and Subject window rows; no model concept changed.
+>
+> **What changed (build status only, in §4.7's matrix):** the Object and Subject
+> valid-**end** cells move ❌ → ✅ and the valid-**start** cells ❌ → ⚠️ (a caller-supplied
+> start round-trips; an undated write stamps none, so absent is an open start).
+> Supersession on an Object or Subject now writes the predecessor's `validTo` to the
+> successor's valid-time start — its stored `validFrom` when orderable, else its
+> `createdAt`, else `now` — through the Point lane's contiguity and inversion guards
+> (a successor start strictly before the predecessor's own `validFrom` is refused
+> before any mutation), in the same journaled write as `supersededAt`. `expiredAt` is
+> left alone and stays ❌ — it awaits the removal path. Both the SDK family door
+> (`supersede_knowledge`) and the capture/commit supersession lane (`commit_ops`, with
+> `valid_to` on the `ObjectSuperseded` record) set it, and replay reproduces it.
+
+---
+
 > **Changelog v3.51 (2026-12-22 — canonical 3-axis decision constraints in §4.5, resolving the `concluded`/`superseded` contradiction — #17093):**
 >
 > **Owner approval of the exact changes:** Approved by Daniel Ospina on **2026-12-22** (relayed on `#17093`).

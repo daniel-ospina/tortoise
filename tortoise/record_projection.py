@@ -2208,11 +2208,17 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
             key_from="id",
             from_payload=frozenset(),
             renames=(("superseded_by", "supersedes_by"),
-                     ("superseded_at", "ts")),
+                     ("superseded_at", "ts"),
+                     ("validTo", "valid_to"),
+                     ("validToPrecision", "valid_to_precision")),
         ),
         note="#1350 — `supersededBy` is journal-carried verbatim (PRIMARY); "
              "`Object.status` is NOT written (projection-owned cache, §2.6) "
              "and `supersededAt` comes from the record's own envelope `ts`; "
+             "#3644 — the payload's `valid_to`/`valid_to_precision` are renamed "
+             "to the graph's canonical `validTo`/`validToPrecision` in the "
+             "`props` tail, so a record-sourced rebuild keeps the predecessor's "
+             "closed window; "
              "#9881 — keyed by the node's `id`, and there is NO `name` "
              "fallback: a line carrying no `id` is REFUSED at the door by "
              "`_key_value`. That refusal is what keeps the failure LOUD, and "
