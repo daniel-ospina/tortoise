@@ -1279,13 +1279,17 @@ def test_the_pool_is_bounded_across_dsns():
 
 
 def test_the_read_door_bounds_its_read_transaction_locally(monkeypatch):
-    """`open_record` must set its bound TRANSACTION-locally, not per session.
+    """`open_record` must set `statement_timeout` TRANSACTION-locally, not per session.
 
     `_default_connect` is pooled, so a session-level `SET statement_timeout` set
     by a read would outlive the read and bound the next BORROWER — a write door's
     record, or another tenant's read. `set_config(..., true)` scopes it to the
     read's own transaction, and the pool's reset-at-reuse clears the transaction
     — and the bound with it — before the next borrower sees the handle.
+
+    (#17069 deliberately commits a session-level
+    `idle_in_transaction_session_timeout` prologue inside the read door's SQL so
+    aborted reads stay bounded; that is the idle bound, not `statement_timeout`.)
 
     FALSIFIER: restore `SET statement_timeout = %s` and this reds on the
     statement text — nothing else in the tree asserts it, which is exactly why
@@ -1306,7 +1310,9 @@ def test_the_read_door_bounds_its_read_transaction_locally(monkeypatch):
     assert executed[0].rstrip().endswith("true)"), (
         f"`set_config` was called without the transaction-local flag: "
         f"{executed[0]!r}")
-    assert conn.commits == 0, "the read door committed; a read must not"
+    assert conn.commits == 0, (
+        "the read door called conn.commit(); only the idle-bound SQL prologue "
+        "may COMMIT, and statement_timeout must stay transaction-local")
 
 
 # ── #17069: hosted pooler startup-options stripping ──────────────────────────

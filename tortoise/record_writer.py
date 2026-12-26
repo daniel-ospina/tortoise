@@ -261,6 +261,7 @@ def _record_write_substage(stage: str, started: float, *,
 
 __all__ = [
     "CONNECT_TIMEOUT_SECONDS",
+    "IDLE_IN_TRANSACTION_TIMEOUT_SECONDS",
     "LIVE_WRITE_BREAKER_SECONDS",
     "LIVE_WRITE_REFUSALS",
     "NON_DURABLE_JOURNAL_REFUSAL",
@@ -287,6 +288,7 @@ __all__ = [
     "clear_uncut_graph",
     "current_record_tenant",
     "dsn_fingerprint",
+    "dsn_sets_idle_in_transaction_timeout",
     "is_usable_tenant",
     "live_write_refusal",
     "note_uncut_graph",
