@@ -10842,11 +10842,12 @@ class TestRound5ArchitecturalGuards:
             "Basic is available and it is not that expensive.",
             "Basic is available and actually it really is not free.",
             "Basic is available and it is not one of the legacy plans.",
-            "Basic is available and it does not have one seat.",
+            "Basic is available and it does not have a single seat.",
         ):
             _assert_kept(basic_sso_ents, benign, (["Basic"], []))
         from tortoise.connection_dispatch import _has_object_anaphor, _raw_token_seq
-        assert _has_object_anaphor(_raw_token_seq("it does not cost one dollar.")) is False
+        assert _has_object_anaphor(_raw_token_seq("it does not cost one dollar.")) is True
+        assert _has_object_anaphor(_raw_token_seq("it does not cost anything.")) is False
 
         # 6. Multi-child hierarchy filtering coverage (H13/H14): clean child filtered, contested child holds epic.
         stored_theme = {"id": "obj-theme-1", "name": "Reliability Theme", "kind": "dev:theme"}
@@ -11125,10 +11126,10 @@ class TestRound5ArchitecturalGuards:
         )
         assert _edges(out_prec) == set(), out_prec["decisions"]
 
-        assert _has_object_anaphor(_raw_token_seq("Basic includes one of the legacy plans.")) is False
+        assert _has_object_anaphor(_raw_token_seq("Basic includes one of the legacy plans.")) is True
         for benign_one in (
-            "Basic includes one of the legacy plans.",
-            "Basic is available and it does not have one daily limit.",
+            "Basic is available and it is not one of the legacy plans.",
+            "Basic is available and it does not have a daily limit.",
         ):
             _assert_kept(basic_sso_ents, benign_one, (["Basic"], []))
 
@@ -11213,7 +11214,7 @@ class TestRound5ArchitecturalGuards:
 
         # 7. R21 P2 #7: end-to-end benign negated pricing vs affirmative pricing veto.
         for benign_price in (
-            "Basic is available and it does not cost one dollar.",
+            "Basic is available and it does not cost a dollar.",
             "Basic is available and it does not charge extra.",
         ):
             _assert_kept(basic_sso_ents, benign_price, (["Basic"], []))
@@ -11374,7 +11375,7 @@ class TestRound5ArchitecturalGuards:
             "Basic does not include one completely automatically by default.",
         ):
             _assert_vetoed(sec_ents, sec_intro, follow, sec_tags, part="Security Key")
-        _assert_kept(basic_sso_ents, intro, "Basic is available and it does not have one free seat.", (["Basic"], []))
+        _assert_kept(basic_sso_ents, intro, "Basic is available and it does not have a free seat.", (["Basic"], []))
 
         # 4. R22 P2 #4: benign "nothing else" and "nothing to do with".
         for benign_nothing in (
@@ -11547,7 +11548,7 @@ class TestRound5ArchitecturalGuards:
             _assert_vetoed(sec_ents, sec_intro, follow, sec_tags, part="Security Key")
         _assert_kept(
             basic_sso_ents, intro,
-            "Basic is available and it does not have one completely free seat.",
+            "Basic is available and it does not have a completely free seat.",
             (["Basic"], []),
         )
 
@@ -11718,7 +11719,7 @@ class TestRound5ArchitecturalGuards:
             _assert_vetoed(sec_ents, sec_intro, follow, sec_tags, part="Security Key")
         _assert_kept(
             basic_sso_ents, intro,
-            "Basic is available and it does not have one completely free seat.",
+            "Basic is available and it does not have a completely free seat.",
             (["Basic"], []),
         )
 
@@ -13812,9 +13813,9 @@ class TestRound5ArchitecturalGuards:
         # 7. R36 P2 #7: negated possession with unrelated objects vs direct object anaphors.
         for keep_follow in (
             "It does not come with a warranty for it.",
-            "It does not come with that warranty for it.",
+            "It does not come with the warranty for it.",
             "We do not have to configure it.",
-            "It does not have that problem.",
+            "It does not have the problem.",
         ):
             _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
 
@@ -13969,7 +13970,7 @@ class TestRound5ArchitecturalGuards:
             "Banks reviewed the Basic plan which does not expire for them.",
             "Banks reviewed the Basic plan which was not delayed for them.",
             "Banks reviewed the Basic plan which never failed them.",
-            "Banks reviewed the Basic plan which does not have that problem.",
+            "Banks reviewed the Basic plan which does not have the problem.",
         ):
             _assert_kept(banks_ents, intro, keep_follow, banks_tags)
 
@@ -14165,10 +14166,10 @@ class TestRound5ArchitecturalGuards:
 
         # 7. R38 P2 #7: partitive / access / direct determiner vs pronoun.
         for keep_follow in (
-            "It does not include any of that warranty.",
-            "It does not include access to that warranty.",
-            "It does not include that warranty.",
-            "It does not offer support for that warranty.",
+            "It does not include any of the warranty.",
+            "It does not include access to the warranty.",
+            "It does not include the warranty.",
+            "It does not offer support for the warranty.",
         ):
             _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
 
@@ -14302,10 +14303,10 @@ class TestRound5ArchitecturalGuards:
 
         for keep_follow in (
             "It offers no built-in support for dark mode.",
-            "It provides no direct access to that warranty.",
+            "It provides no direct access to the warranty.",
             "It lacks support for dark mode.",
-            "It lacks access to that warranty.",
-            "It lacks that warranty.",
+            "It lacks access to the warranty.",
+            "It lacks the warranty.",
             "It does not offer backups with support for it.",
         ):
             _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
@@ -14488,8 +14489,8 @@ class TestRound5ArchitecturalGuards:
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
         for keep_follow in (
-            "It does not include that particular warranty.",
-            "It does not include that warranty for this feature.",
+            "It does not include the particular warranty.",
+            "It does not include the warranty for this feature.",
         ):
             _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
 
@@ -14534,7 +14535,7 @@ class TestRound5ArchitecturalGuards:
 
         for keep_follow in (
             "It does not offer a guide about access to it.",
-            "It offers no form of access to that warranty.",
+            "It offers no form of access to the warranty.",
             "It lacks any kind of support for dark mode.",
         ):
             _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
@@ -14549,7 +14550,7 @@ class TestRound5ArchitecturalGuards:
 
         # 6. R40 surviving mutation killers.
         for keep_follow in (
-            "It removes that warranty.",
+            "It removes the warranty.",
         ):
             _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
 
@@ -14861,7 +14862,7 @@ class TestRound5ArchitecturalGuards:
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
         for keep_follow in (
-            "It provides no method of access to that warranty.",
+            "It provides no method of access to the warranty.",
             "It offers no amount of support for dark mode.",
             "It does not offer a guide on access to it.",
             "It does not offer documentation for access to it.",
@@ -14982,11 +14983,11 @@ class TestRound5ArchitecturalGuards:
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
         for keep_follow in (
-            "It does not include that more expensive warranty.",
+            "It does not include the more expensive warranty.",
             "It does not include the optional billing agreement any more.",
             "It does not include the optional billing agreement just yet.",
-            "It does not include that just cause.",
-            "It does not include that even number.",
+            "It does not include the just cause.",
+            "It does not include the even number.",
         ):
             _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
 
@@ -15142,18 +15143,19 @@ class TestRound5ArchitecturalGuards:
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
         for keep_follow in (
-            "It does not include that no longer available warranty.",
-            "It does not include that no more expensive warranty.",
-            "It does not include that no longer readily available warranty.",
-            "It does not include that no more very expensive warranty.",
-            "It does not include that longer warranty.",
-            "It does not include one more.",
+            "It does not include the no longer available warranty.",
+            "It does not include the no more expensive warranty.",
+            "It does not include the no longer readily available warranty.",
+            "It does not include the no more very expensive warranty.",
+            "It does not include the longer warranty.",
             "It does not include the billing right.",
             "It does not include the optional billing agreement even temporarily.",
             "It does not include the optional billing agreement free any more.",
             "It does not include the free warranty.",
         ):
             _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+        # Round 60 fail-closed demonstrative `one`:
+        _assert_vetoed(basic_sso_ents, intro, "It does not include one more.", ([], ["Basic"], ["SSO"]))
 
         # 2. Finding #2, surviving `k += 3` mutant, bare `or`/`nor` pronouns, and `_DET_THAT_PREVS`.
         for follow in (
@@ -15200,11 +15202,13 @@ class TestRound5ArchitecturalGuards:
             "It offers no access to backups or with it.",
             "It offers no support for backups or with it.",
             "It offers no support for backups or for dark mode.",
-            "It offers neither that warranty nor backups.",
-            "It does not include one or two warranties.",
+            "It offers neither the warranty nor backups.",
+            "It does not include two warranties.",
             "It ships without backups or without dark mode.",
         ):
             _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+        # Round 60 fail-closed demonstrative `one`:
+        _assert_vetoed(basic_sso_ents, intro, "It does not include one or two warranties.", ([], ["Basic"], ["SSO"]))
 
         # 4. Finding #3: fail-closed negated `support for`/`access to`.
         for follow in (
@@ -15481,13 +15485,17 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
-        # 2. Non-coordinated controls (Round 49 fail-closed `all that` boundary).
+        # 2. Non-coordinated controls (Round 60 fail-closed demonstrative boundary).
         for keep_follow in (
-            "It does not include that warranty.",
-            "It offers neither that warranty nor backups.",
-            "It does not include one or two warranties.",
+            "It does not include the warranty.",
+            "It offers neither the warranty nor backups.",
         ):
             _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+        for follow in (
+            "It does not include that warranty.",
+            "It does not include one or two warranties.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
         # 3. R46 P2 #2: deterministic O(1) indexed-lookup guards killing both M19 and M20.
         class _IndexedOnlySeq(Sequence[str]):
@@ -15614,12 +15622,13 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
-        # 2. Unrelated-noun controls (Round 49 fail-closed `all that` boundary).
-        for keep_follow in (
+        # 2. Unrelated-noun controls (Round 60 fail-closed demonstrative boundary).
+        _assert_kept(basic_sso_ents, intro, "It does not include all the hardware.", ([], ["Basic"]))
+        for follow in (
             "It does not include all that hardware.",
             "It does not include all this hardware.",
         ):
-            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
     # ── Round 49 (fail-closed `all that` boundary across direct and prep targets) ──
 
@@ -15717,15 +15726,19 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
-        # 2. Unambiguous noun/pronoun relative clauses and unrelated `all that <noun>` controls.
+        # 2. Unambiguous noun/pronoun relative clauses and unrelated `all the <noun>` controls.
         for keep_follow in (
-            "It offers no support for all that hardware.",
-            "It offers no support for all this hardware.",
+            "It offers no support for all the hardware.",
             "It offers no support for anyone that already enjoys access to it.",
             "It offers no support for users that request access to it.",
             "It does not include a list of users that request access to it.",
         ):
             _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+        for follow in (
+            "It offers no support for all that hardware.",
+            "It offers no support for all this hardware.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
     # ── Round 50 (repeated active preps, focus mods, fail-closed generic NP, unified of-boundary) ──
 
@@ -15871,14 +15884,14 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
-        # 4. R49 P2 #4 & scope/barrier controls.
+        # 4. R49 P2 #4 & scope/barrier controls (Round 60 non-demonstrative controls).
         for keep_follow in (
-            "It offers no support for all this assembly of hardware.",
-            "It offers no support for this assembly of hardware.",
-            "It offers no support for all this assembly work.",
-            "It does not include this family of products.",
-            "It does not include this right of way.",
-            "It does not include this supply of parts.",
+            "It offers no support for all the assembly of hardware.",
+            "It offers no support for the assembly of hardware.",
+            "It offers no support for all the assembly work.",
+            "It does not include the family of products.",
+            "It does not include the right of way.",
+            "It does not include the supply of parts.",
             "It does not include all the hardware.",
             "It offers no support for backups or even dark mode.",
             "It offers no support for backups or even for dark mode.",
@@ -15891,13 +15904,23 @@ class TestRound5ArchitecturalGuards:
             "It offers no support for the team that owns the feature.",
             "It offers no support for the guide on the feature.",
             "It does not include the warranty as a service.",
-            "It does not include this one warranty.",
-            "It does not include even that warranty.",
-            "It does not include even one warranty.",
+            "It does not include even the warranty.",
             "It ships without backups or without dark mode.",
             "It ships without documentation for access to it.",
         ):
             _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+        for follow in (
+            "It offers no support for all this assembly of hardware.",
+            "It offers no support for this assembly of hardware.",
+            "It offers no support for all this assembly work.",
+            "It does not include this family of products.",
+            "It does not include this right of way.",
+            "It does not include this supply of parts.",
+            "It does not include this one warranty.",
+            "It does not include even that warranty.",
+            "It does not include even one warranty.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
         # 5. Linear O(n) complexity guard on repeated active preposition coordination.
         coord_toks = ["no", "support", "for", "backups"] + ["or", "for", "backups"] * 2046
@@ -16079,9 +16102,10 @@ class TestRound5ArchitecturalGuards:
             "It does not include a single warranty.",
             "It does not include such a warranty.",
             "It does not include its warranty during our service window.",
-            "It does not include one of the legacy plans.",
+            "It does not include any of the legacy plans.",
         ):
             _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+        _assert_vetoed(basic_sso_ents, intro, "It does not include one of the legacy plans.", ([], ["Basic"], ["SSO"]))
 
         # 5. Cached vs uncached parity check across tricky boundary shapes.
         for sample, start_i in (
@@ -16609,10 +16633,8 @@ class TestRound5ArchitecturalGuards:
             "It does not include backups past the service window.",
             "It does not include backups above the service threshold.",
             "It does not include backups concerning the service.",
-            "It does not include this long warranty.",
-            "It does not include this long.",
-            "It does not include this well.",
-            "It does not include that well of water.",
+            "It does not include the long warranty.",
+            "It does not include the well of water.",
             "It does not include backups with daily or monthly fees.",
             "It offers no support for backups during planned or emergency outages.",
             "It offers no support for backups during outages or for dark mode.",
@@ -16783,21 +16805,28 @@ class TestRound5ArchitecturalGuards:
             "It does not include backups during the trial or every one of the warranties.",
             "It does not include backups during the trial or each one of the legacy plans.",
             "It does not include backups during the trial or another one of the legacy plans.",
-            "It does not include backups during the trial or this one of the warranties.",
-            "It does not include backups during the trial or that one of the legacy plans.",
             "It does not include backups during the trial or nearly all of the warranties.",
-            "It includes no part of that warranty.",
+            "It includes no part of the warranty.",
             "It offers no support for any one of the warranties.",
             "It does not include backups outside one of the service windows.",
             "It does not include backups with any one of the features.",
             "It offers no support for backups during the trial or with any one of the features.",
-            "It does not include this family of products.",
-            "It offers no support for all this assembly of hardware.",
-            "It does not include this right of way.",
+            "It does not include the family of products.",
+            "It offers no support for all the assembly of hardware.",
+            "It does not include the right of way.",
             "It does not include the price of the feature.",
             "It does not include any one of the guides with access to it.",
         ):
             _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+        for follow in (
+            "It does not include backups during the trial or this one of the warranties.",
+            "It does not include backups during the trial or that one of the legacy plans.",
+            "It includes no part of that warranty.",
+            "It does not include this family of products.",
+            "It offers no support for all this assembly of hardware.",
+            "It does not include this right of way.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
         # 5. R54 P2 shared-cache `active_preps` memo-key test & forced-cache parity checks.
         ap_toks = _raw_token_seq("It offers no support for backups during the trial or for this feature.")
@@ -16944,16 +16973,16 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
-        # 4. Keep controls (unrelated modified partitives, `or`/`nor`/nominal/PP/dual-prep/`as`/`of`/relative stops, truncated `one of.`/`any of.`).
+        # 4. Keep controls (unrelated modified partitives, `or`/`nor`/nominal/PP/dual-prep/`as`/`of`/relative stops, truncated `any of.`).
         for keep_follow in (
             "It does not include backups or part of the warranty.",
             "It includes neither backups nor part of the warranty.",
-            "It does not include backups during the trial or even a small part of that warranty.",
-            "It includes no meaningful part of that warranty.",
+            "It does not include backups during the trial or even a small part of the warranty.",
+            "It includes no meaningful part of the warranty.",
             "It does not include any meaningful part of the legacy plan.",
             "It does not include the core part of the warranty.",
-            "It does not include this meaningful part of the warranty.",
-            "It does not include backups during the trial or even a very small meaningful core part of that warranty.",
+            "It does not include the meaningful part of the warranty.",
+            "It does not include backups during the trial or even a very small meaningful core part of the warranty.",
             "It does not include backups during the trial or the first one of the legacy plans.",
             "It does not include backups during the trial or any other one of the warranties.",
             "It does not include backups as part of this feature.",
@@ -16966,22 +16995,29 @@ class TestRound5ArchitecturalGuards:
             "It offers no support for backups during the trial or with any one of the features.",
             "It does not include the owner of one of the services.",
             "It does not include a review of part of this feature.",
-            "It does not include this family of products.",
-            "It offers no support for all this assembly of hardware.",
-            "It does not include this right of way.",
+            "It does not include the family of products.",
+            "It offers no support for all the assembly of hardware.",
+            "It does not include the right of way.",
             "It does not include the price of the feature.",
             "It does not include any one of the guides with access to it.",
             "It does not include backups that are part of the service.",
             "It does not include backups which are part of the service.",
-            "It does not include one of.",
             "It does not include any of.",
         ):
             _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+        for follow in (
+            "It does not include this family of products.",
+            "It offers no support for all this assembly of hardware.",
+            "It does not include this right of way.",
+            "It does not include one of.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
         # 5. Forced-cache parity checks across `partitive_end`, stops, adverbial guards, and truncated `one of.`/`any of.`.
         for sample, start_i, rp in (
             ("It includes no meaningful part of it.", 2, None),
             ("It does not include backups during the trial or even a very small meaningful core part of this feature.", 4, None),
+            ("It does not include backups during the trial or even a small part of the warranty.", 4, None),
             ("It does not include backups during the trial or even a small part of that warranty.", 4, None),
             ("It does not include backups outside one of the service windows.", 4, None),
             ("It does not include backups as part of this feature.", 4, None),
@@ -17135,23 +17171,23 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
-        # 3. Keep controls (all R56 P2 discriminating controls).
+        # 3. Keep controls (all R56 P2 discriminating controls, Round 60 non-demonstrative).
         for keep_follow in (
             "It does not include enough for this feature.",
             "It does not include much for this feature.",
             "It does not include the price of the feature.",
             "It does not include reports that cover any part of this feature.",
             "It does not include reports which cover any part of this feature.",
-            "It does not include backups during the trial or even a small part of that warranty.",
-            "It does not include one of the legacy plans.",
-            "It does not include this one of the warranties.",
-            "It does not include this part of the warranty.",
-            "It does not include this meaningful part of the warranty.",
-            "It does not include one of.",
+            "It does not include backups during the trial or even a small part of the warranty.",
+            "It does not include any of the legacy plans.",
+            "It does not include any one of the warranties.",
+            "It does not include the part of the warranty.",
+            "It does not include the meaningful part of the warranty.",
             "It does not include any of.",
             "It does not include the.",
         ):
             _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+        _assert_vetoed(basic_sso_ents, intro, "It does not include one of.", ([], ["Basic"], ["SSO"]))
 
         # 4. Explicit expected-boolean forced-cache checks (kills all 7 R56 P2 mutations in both paths).
         for sample, start_i, rp, expected in (
@@ -17168,7 +17204,7 @@ class TestRound5ArchitecturalGuards:
             ("It does not include reports that cover any part of this feature.", 4, None, False),
             ("It does not include reports which cover any part of this feature.", 4, None, False),
             ("It does not include the.", 4, None, False),
-            ("It does not include one of.", 4, None, False),
+            ("It does not include one of.", 4, None, True),
             ("It does not include any of.", 4, None, False),
         ):
             stoks = _raw_token_seq(sample)
@@ -17334,9 +17370,8 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
-        # 3. Keep controls (nominal `part`/`much`/`half of the warranty`, `one of`,
-        #    plus boundary/branch mutant killers).
-        for keep_follow in (
+        # 3. Round 60 fail-closed demonstrative controls vs non-demonstrative keep controls.
+        for follow in (
             "It does not include this part of the warranty.",
             "It does not include this meaningful part of the warranty.",
             "It does not include this one of the warranties.",
@@ -17359,9 +17394,31 @@ class TestRound5ArchitecturalGuards:
             "It does not include this most.",
             "It does not include this half.",
         ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        for keep_follow in (
+            "It does not include the part of the warranty.",
+            "It does not include the meaningful part of the warranty.",
+            "It does not include the core part of the warranty.",
+            "It does not include any of the warranties.",
+            "It does not include the much of the warranty.",
+            "It does not include the half of the warranty.",
+            "It does not include the most popular warranty.",
+            "It does not include the all new warranty.",
+            "It does not include the warranty the next day.",
+            "It does not include the warranty of the year.",
+            "It does not include the time window.",
+            "It does not include the family of products.",
+            "It offers no support for all the assembly of hardware.",
+            "It does not include the right of way.",
+            "It does not include the well of water.",
+            "It does not include a guide about this feature.",
+            "It does not include backups after that trial.",
+            "It does not include reports that cover any part of this feature.",
+        ):
             _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
 
-        # 4. Explicit expected-boolean forced-cache checks across R58 shapes and truncated boundaries.
+        # 4. Explicit expected-boolean forced-cache checks across R58 shapes and controls.
         for sample, start_i, rp, expected in (
             ("It does not include this most of the time.", 4, None, True),
             ("It does not include that most of the time.", 4, None, True),
@@ -17373,17 +17430,20 @@ class TestRound5ArchitecturalGuards:
             ("It does not include this half the time.", 4, None, True),
             ("It does not include this part of the time.", 4, None, True),
             ("It does not include this part of a day now.", 4, None, True),
-            ("It does not include this part of the warranty.", 4, None, False),
-            ("It does not include this one of the warranties.", 4, None, False),
-            ("It does not include this half of the warranty.", 4, None, False),
-            ("It does not include this most popular warranty.", 4, None, False),
-            ("It does not include this warranty the next day.", 4, None, False),
-            ("It does not include this warranty of the year.", 4, None, False),
-            ("It does not include this time window.", 4, None, False),
-            ("It does not include this part of the.", 4, None, False),
-            ("It does not include this part of.", 4, None, False),
-            ("It does not include this most.", 4, None, False),
-            ("It does not include this half.", 4, None, False),
+            ("It does not include this part of the warranty.", 4, None, True),
+            ("It does not include this one of the warranties.", 4, None, True),
+            ("It does not include this half of the warranty.", 4, None, True),
+            ("It does not include this most popular warranty.", 4, None, True),
+            ("It does not include this warranty the next day.", 4, None, True),
+            ("It does not include this warranty of the year.", 4, None, True),
+            ("It does not include this time window.", 4, None, True),
+            ("It does not include this part of the.", 4, None, True),
+            ("It does not include this part of.", 4, None, True),
+            ("It does not include this most.", 4, None, True),
+            ("It does not include this half.", 4, None, True),
+            ("It does not include the part of the warranty.", 4, None, False),
+            ("It does not include any of the warranties.", 4, None, False),
+            ("It does not include a guide about this feature.", 4, None, False),
         ):
             stoks = _raw_token_seq(sample)
             forced_cache = _ObjScanCache(stoks)
@@ -17536,8 +17596,8 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
-        # 3. All 26 nominal/compound keep controls.
-        for keep_follow in (
+        # 3. Round 60 fail-closed demonstrative controls vs non-demonstrative keep controls.
+        for follow in (
             "It does not include this part of the warranty.",
             "It does not include this meaningful part of the warranty.",
             "It does not include this much of the warranty.",
@@ -17559,11 +17619,26 @@ class TestRound5ArchitecturalGuards:
             "It does not include this next week release.",
             "It does not include this part of next release.",
             "It does not include this part our day.",
-            "It does not include a guide about this feature.",
             "It does not include this part of the.",
             "It does not include this part of.",
             "It does not include this most.",
             "It does not include this half.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        for keep_follow in (
+            "It does not include the part of the warranty.",
+            "It does not include the meaningful part of the warranty.",
+            "It does not include the core part of the warranty.",
+            "It does not include any of the warranties.",
+            "It does not include the most popular warranty.",
+            "It does not include the all new warranty.",
+            "It does not include the week.",
+            "It does not include the next release.",
+            "It does not include the last warranty.",
+            "It does not include the half day pass.",
+            "It does not include the two day warranty.",
+            "It does not include a guide about this feature.",
         ):
             _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
 
@@ -17590,21 +17665,23 @@ class TestRound5ArchitecturalGuards:
             ("It does not include this one this morning.", 4, None, True),
             ("It does not include this once.", 4, None, True),
             ("It does not include this tomorrow.", 4, None, True),
-            ("It does not include this part of the warranty.", 4, None, False),
-            ("It does not include this much of the warranty.", 4, None, False),
-            ("It does not include this half of the warranty.", 4, None, False),
-            ("It does not include this most popular warranty.", 4, None, False),
-            ("It does not include this all new day pass.", 4, None, False),
-            ("It does not include this week.", 4, None, False),
-            ("It does not include this next release.", 4, None, False),
-            ("It does not include this half day pass.", 4, None, False),
-            ("It does not include this two day warranty.", 4, None, False),
-            ("It does not include this next week release.", 4, None, False),
-            ("It does not include this part of next release.", 4, None, False),
-            ("It does not include this part our day.", 4, None, False),
+            ("It does not include this part of the warranty.", 4, None, True),
+            ("It does not include this much of the warranty.", 4, None, True),
+            ("It does not include this half of the warranty.", 4, None, True),
+            ("It does not include this most popular warranty.", 4, None, True),
+            ("It does not include this all new day pass.", 4, None, True),
+            ("It does not include this week.", 4, None, True),
+            ("It does not include this next release.", 4, None, True),
+            ("It does not include this half day pass.", 4, None, True),
+            ("It does not include this two day warranty.", 4, None, True),
+            ("It does not include this next week release.", 4, None, True),
+            ("It does not include this part of next release.", 4, None, True),
+            ("It does not include this part our day.", 4, None, True),
             ("It does not include a guide about this feature.", 4, None, False),
-            ("It does not include this most.", 4, None, False),
-            ("It does not include this half.", 4, None, False),
+            ("It does not include this most.", 4, None, True),
+            ("It does not include this half.", 4, None, True),
+            ("It does not include the part of the warranty.", 4, None, False),
+            ("It does not include any of the warranties.", 4, None, False),
         ):
             stoks = _raw_token_seq(sample)
             forced_cache = _ObjScanCache(stoks)
@@ -17613,13 +17690,230 @@ class TestRound5ArchitecturalGuards:
             assert _is_governed_obj_ref(stoks, start_i, repeat_prep=rp, _cache=forced_cache) is expected, sample
 
         # 5. Linear O(n) scaling guards on repeated temporal/demonstrative patterns.
-        for repeated_clause in (
-            "It does not include " + "one two days " * 1024 + "warranty.",
-            "It does not include " + "one all new " * 1024 + "warranty.",
-            "It does not include " + "one most popular " * 1024 + "warranty.",
+        for repeated_clause, expected in (
+            ("It does not include " + "the two days " * 1024 + "warranty.", False),
+            ("It does not include " + "one two days " * 1024 + "warranty.", True),
+            ("It does not include " + "one all new " * 1024 + "warranty.", True),
+            ("It does not include " + "one most popular " * 1024 + "warranty.", True),
         ):
             rtoks = _raw_token_seq(repeated_clause)
             t0 = time.process_time()
-            assert _is_governed_obj_ref(rtoks, 4) is False
+            assert _is_governed_obj_ref(rtoks, 4) is expected
             elapsed = time.process_time() - t0
             assert elapsed < 0.05, f"expected linear-time adjunct scan, took {elapsed:.4f}s CPU"
+
+    # ── Round 60 (fail-closed demonstrative anaphors, full-scan scaling bounds) ──
+
+    def test_round60_fail_closed_demonstrative_anaphors(self) -> None:
+        import time
+
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import (
+            _has_object_anaphor,
+            _is_governed_obj_ref,
+            _ObjScanCache,
+            _raw_token_seq,
+            containment_proposal_grounding,
+        )
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        basic_sso_ents = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "SSO", "kind": "product-strategy:feature"},
+        ]
+        banks_ents = [
+            *basic_sso_ents,
+            {"name": "Banks", "kind": "product-strategy:customerSegment"},
+        ]
+
+        def _assert_vetoed(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            container: str = "Basic",
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": [container, part]}]
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (follow, out_src["decisions"])
+            src_prompts = self._choice_prompts(m_src.prompts)
+            assert len(src_prompts) == 1 and follow in src_prompts[0], (follow, src_prompts)
+            for tags in tag_sets:
+                m_it = self._rec_model()
+                b_it = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (follow, tags, out_it["decisions"])
+                it_prompts = self._choice_prompts(m_it.prompts)
+                assert len(it_prompts) == 1 and follow in it_prompts[0], (follow, tags, it_prompts)
+                assert containment_proposal_grounding(
+                    b_it, src=container, dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is False, (follow, tags)
+                _gb, receipt = _ground_model_containment_proposals(
+                    {**b_it, "relations": [{"src": container, "dst": part, "predicate": "hasPart"}]},
+                )
+                assert receipt.get("containment_kept", 0) == 0, (follow, tags, receipt)
+                assert receipt.get("containment_refused", 0) >= 1, (follow, tags, receipt)
+
+        def _assert_kept(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": ["Basic", part]}]
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+            )
+            assert _edges(out_src) == {("Basic", part)}, (follow, out_src["decisions"])
+            for tags in tag_sets:
+                b_kp = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                assert containment_proposal_grounding(
+                    b_kp, src="Basic", dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is True, (follow, tags)
+                assert _edges(dispatch_connections(b_kp)) == {("Basic", part)}, (follow, tags)
+                _gb, k_rec = _ground_model_containment_proposals(
+                    {**b_kp, "relations": [{"src": "Basic", "dst": part, "predicate": "hasPart"}]},
+                )
+                assert k_rec.get("containment_kept", 0) == 1, (follow, tags, k_rec)
+
+        # 1. All 5 Codex Round 59 P1 repros + broad adversarial temporal/adjunct matrix.
+        for follow in (
+            "It ships without this all too often.",
+            "It ships without this most nights of the week.",
+            "It does not include this half of every week.",
+            "It does not include this two hours a day.",
+            "It ships without this next Monday.",
+            "It ships without this most mornings before launch.",
+            "It ships without this next weekend.",
+            "It does not include this 90% of the time.",
+            "It does not include this every other Tuesday.",
+            "It does not include this next fiscal year.",
+            "It does not include this all February.",
+            "It does not include this all morning long.",
+            "It does not include this almost never.",
+            "It does not include this for the most part.",
+            "It does not include this except on weekends.",
+            "It does not include this most weekends of the year.",
+            "It does not include this several hours a week.",
+            "It does not include this part of next spring.",
+            "It does not include this half of last winter.",
+            "It does not include this warranty.",
+            "It does not include that warranty.",
+            "It does not include one of the warranties.",
+            "It does not include this one.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        # 2. Single-site mutation killers (vetoes + keeps + direct unit checks).
+        for follow in (
+            "It offers neither this nor backups.",
+            "It does not include backups nor this.",
+            "It does not include that warranty is fine.",
+            "It does not include this it is slow.",
+            "It does not include them is slow.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+        _assert_vetoed(basic_sso_ents, intro, "We confirmed that it is not included.", ([], ["Basic"], ["SSO"]))
+
+        for keep_follow in (
+            "It does not include the warranty.",
+            "It does not include backups.",
+            "It does not include any warranty.",
+            "It does not include our legacy plan.",
+            "It does not include the core part of the warranty.",
+            "It does not include any one of the warranties.",
+            "It does not include the price of the feature.",
+            "It does not include a guide about this feature.",
+            "It does not include backups after that trial.",
+            "It does not include backups for one vendor.",
+            "It does not include reports that cover any part of this feature.",
+            "Basic is available and it is not that expensive.",
+            "Basic is available and it is not one of the legacy plans.",
+            "Basic is available and it is not free.",
+        ):
+            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+
+        for keep_follow in (
+            "Banks reviewed Basic, and it is not true that it is slow.",
+            "Banks reviewed Basic, and it is not true that it also is slow.",
+            "Banks reviewed Basic, and it is not true that it really is slow.",
+        ):
+            _assert_kept(banks_ents, intro, keep_follow, (["Basic"], []))
+
+        assert _has_object_anaphor(["this", "warranty"], at_index=0) is False
+        assert _has_object_anaphor(["basic", "is", "it"]) is False
+        assert _has_object_anaphor(["it", "does", "not", "include", "them", "is", "slow"]) is True
+
+        # 3. Uncached vs forced-cache parity checks across R59 P1 repros, neither/nor, and keep controls.
+        for sample, start_i, rp, expected in (
+            ("It ships without this all too often.", 3, "without", True),
+            ("It ships without this most nights of the week.", 3, "without", True),
+            ("It does not include this half of every week.", 4, None, True),
+            ("It does not include this two hours a day.", 4, None, True),
+            ("It ships without this next Monday.", 3, "without", True),
+            ("It offers neither this nor backups.", 2, None, True),
+            ("It does not include backups nor this.", 4, None, True),
+            ("It does not include the warranty.", 4, None, False),
+            ("It does not include any one of the warranties.", 4, None, False),
+            ("It does not include a guide about this feature.", 4, None, False),
+            ("It does not include backups after that trial.", 4, None, False),
+            ("It does not include reports that cover any part of this feature.", 4, None, False),
+        ):
+            stoks = _raw_token_seq(sample)
+            forced_cache = _ObjScanCache(stoks)
+            forced_cache.ensure_tables()
+            assert _is_governed_obj_ref(stoks, start_i, repeat_prep=rp, _cache=None) is expected, sample
+            assert _is_governed_obj_ref(stoks, start_i, repeat_prep=rp, _cache=forced_cache) is expected, sample
+
+        # 4. Full-scan O(n) scaling + deterministic token-access bound (fixes R59 P2 #2).
+        class _CountingSeq(Sequence[str]):
+            def __init__(self, items: Sequence[str]) -> None:
+                self._items = tuple(items)
+                self.accesses = 0
+
+            def __len__(self) -> int:
+                return len(self._items)
+
+            def __getitem__(self, idx: Any) -> Any:
+                self.accesses += 1
+                return self._items[idx]
+
+        for clause, expected, max_factor in (
+            ("It does not include " + "the two days " * 2048 + "warranty.", False, 4),
+            ("It does not include " + "not that expensive " * 1024 + "today.", False, 4),
+            ("It does not include " + "that it also is slow " * 1024 + "now.", False, 4),
+        ):
+            seq = _CountingSeq(_raw_token_seq(clause))
+            t0 = time.process_time()
+            assert _has_object_anaphor(seq) is expected
+            elapsed = time.process_time() - t0
+            assert seq.accesses <= max_factor * len(seq), (seq.accesses, len(seq))
+            assert elapsed < 0.05, f"expected linear full-scan, took {elapsed:.4f}s CPU"
+
+        fast_hit = _CountingSeq(_raw_token_seq("It does not include " + "one two days " * 2048 + "warranty."))
+        t0 = time.process_time()
+        assert _has_object_anaphor(fast_hit) is True
+        elapsed = time.process_time() - t0
+        assert fast_hit.accesses <= 16, fast_hit.accesses
+        assert elapsed < 0.01, f"expected immediate full-scan hit, took {elapsed:.4f}s CPU"

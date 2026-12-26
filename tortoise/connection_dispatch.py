@@ -2357,27 +2357,14 @@ _OBJ_ANAPHOR_BLOCKED_PREV: frozenset[str] = (
 _OBJ_ANAPHOR_NEG_PREV: frozenset[str] = _OBJ_ANAPHOR_BLOCKED_PREV | (
     _FOLLOWUP_NEGATIONS - {"without"}
 )
-_OBJ_ANAPHOR_TAIL_WORDS: frozenset[str] = frozenset({
-    "anymore", "either", "yet", "today", "yesterday", "tomorrow", "now", "too", "here", "there",
-    "once", "twice",
-    "as", "out", "without", "except", "unless", "until",
-    "when", "while", "if", "before", "after", "because", "since",
-    "though", "although", "away", "far",
-    "any", "every", "each", "the", "some", "none", "enough", "this",
-})
-_OBJ_ANAPHOR_MOD_PREF: frozenset[str] = frozenset({
-    "right", "so", "very", "too", "all", "straight", "quite",
-    "just", "even", "no", "well", "long", "almost",
-})
-# Pure non-adjectival English prepositions shared across anaphor boundaries,
-# NP scan stops, and coordinated object phrase barriers. Prepositions that
-# double as prenominal adjectives before generic part nouns live in
-# `_DUAL_PREP_ADJS` below: they stay in `_OBJ_ANAPHOR_NEXT` (fail-closed after
-# bare `this`/`that`/`one`) and are omitted from `_OBJ_MOD_STOP_WORDS` so
-# modified prenominal adjectives (`this very concerning feature`, `a single
-# outside service`, `this particular outside service`) still reach the generic
-# part noun while definite/possessive/an-headed PPs (`outside the/an/our
-# service window`) stop on `_NESTED_NP_DETS`.
+# Pure non-adjectival English prepositions shared across NP scan stops and
+# coordinated object phrase barriers. Prepositions that double as prenominal
+# adjectives before generic part nouns live in `_DUAL_PREP_ADJS` below: they
+# stay in `_PARTITIVE_HEADER_STOP` and `_is_that_det_prev`, and are omitted
+# from `_OBJ_MOD_STOP_WORDS` so modified prenominal adjectives (`a single
+# outside service`, `any outside services`, `this very concerning feature`)
+# still reach the generic part noun while definite/possessive/an-headed PPs
+# (`outside the/an/our service window`) stop on `_NESTED_NP_DETS`.
 _DUAL_PREP_ADJS: frozenset[str] = frozenset({
     "outside", "past", "inside", "above", "below", "near", "concerning",
 })
@@ -2389,15 +2376,6 @@ _EXTRA_OBJ_PREPS: frozenset[str] = frozenset({
     "upon", "onto", "behind", "unlike", "except", "versus", "vs",
     "underneath", "along", "over", "about",
 })
-_OBJ_ANAPHOR_NEXT: frozenset[str] = (
-    (_ENDPOINT_COMPLEMENT_PREPS - {"of"})
-    | _EXTRA_OBJ_PREPS
-    | _DUAL_PREP_ADJS
-    | _OBJ_ANAPHOR_TAIL_WORDS
-)
-_OBJ_ANAPHOR_FREE_NEXT: frozenset[str] = _OBJ_ANAPHOR_NEXT | {"of"}
-_OBJ_ANAPHOR_OF_ADVERBS: frozenset[str] = frozenset({"course", "late", "necessity"})
-_OBJ_ANAPHOR_NOMINAL_PART_HEADS: frozenset[str] = frozenset({"part", "much", "half"})
 _NOTHING_ADDITIVE_MODS: frozenset[str] = frozenset({
     "else", "more", "further",
 })
@@ -2477,7 +2455,7 @@ _NP_OBJECT_ONLY_VERBS: frozenset[str] = frozenset({
 })
 _TEMPORAL_FREQ_CORE: frozenset[str] = frozenset({
     "once", "twice", "today", "yesterday", "tomorrow", "ago",
-    "time", "times", "day", "days", "week", "weeks", "weekend", "weekends",
+    "time", "times", "day", "days", "week", "weeks",
     "month", "months", "year", "years", "quarter", "quarters",
 })
 _TEMPORAL_FREQ_ALL: frozenset[str] = _TEMPORAL_FREQ_CORE | frozenset({
@@ -2675,39 +2653,22 @@ _SUBJ_AUX_INTERVENERS: frozenset[str] = frozenset({
 })
 
 
-def _is_anaphor_tail_boundary(
-    toks: Sequence[str],
-    i: int,
-    boundaries: frozenset[str],
-) -> bool:
-    tok = toks[i]
-    if tok in boundaries:
-        return True
-    if tok in ("longer", "more") and i > 0 and toks[i - 1] == "no":
-        nxt = i + 1
-        n = len(toks)
-        while nxt < n and (toks[nxt].endswith("ly") or toks[nxt] in _OBJ_ANAPHOR_MOD_PREF):
-            nxt += 1
-        return nxt == n or toks[nxt] in _OBJ_NP_BOUNDARIES
-    return False
-
-
-def _is_anaphor_adjunct_tail(tok_seq: Sequence[str], start: int) -> bool:
-    """True when ``tok_seq[start:]`` ends or hits an anaphor boundary after optional modifiers/temporal units.
-
-    Guaranteed O(n) across all callers because ``_TEMPORAL_FREQ_CORE``,
-    ``_OBJ_ANAPHOR_MOD_PREF``, and ``-ly`` tokens are strictly disjoint from
-    ``_OBJECT_ANAPHORS``.
-    """
+def _is_embedded_subject_pronoun(tok_seq: Sequence[str], ti: int) -> bool:
+    """True when ``tok_seq[ti]`` is subject ``it`` before an embedded auxiliary."""
     n = len(tok_seq)
-    m = start
-    while m < n and (
-        tok_seq[m].endswith("ly")
-        or tok_seq[m] in _OBJ_ANAPHOR_MOD_PREF
-        or tok_seq[m] in _TEMPORAL_FREQ_CORE
-    ):
-        m += 1
-    return m == n or _is_anaphor_tail_boundary(tok_seq, m, _OBJ_ANAPHOR_NEXT)
+    if ti >= n or tok_seq[ti] != "it":
+        return False
+    return ti + 1 < n and (
+        tok_seq[ti + 1] in _EMBEDDED_SUBJECT_AUX
+        or (
+            ti + 2 < n
+            and tok_seq[ti + 2] in _EMBEDDED_SUBJECT_AUX
+            and (
+                tok_seq[ti + 1] in _SUBJ_AUX_INTERVENERS
+                or tok_seq[ti + 1].endswith("ly")
+            )
+        )
+    )
 
 
 def _has_object_anaphor(
@@ -2717,51 +2678,21 @@ def _has_object_anaphor(
 ) -> bool:
     """True when ``tok_seq`` contains a non-subject object/complement anaphor.
 
-    Fail-closed boundary (Round 47): a bare demonstrative (``this``/``that`` or
-    ``this``/``that one``) immediately followed by ``or``/``nor`` conservatively
-    routes to Stage-3 semantic review rather than guessing whether a coordinated
-    phrase shares an unrelated head (``warranty``) vs a hypernym
-    (``authentication method``), ellipsis (``any other``), or temporal suffix
-    (``feature starting tomorrow``). Numeral ranges (``one or two warranties``)
-    remain kept.
-
-    Fail-closed boundary (Round 50-53): bare ``this``/``that`` immediately
-    followed by ``of`` (``k == ti + 1``, e.g. ``this of course``, ``that of
-    late``), fixed adverbial ``of``-idioms (``of course``, ``of late``,
-    ``of necessity``), ``free of ...``, and dual preposition/adjectives
-    (``_DUAL_PREP_ADJS`` in ``_OBJ_ANAPHOR_NEXT``) after bare
-    ``this``/``that``/``one`` conservatively route to Stage-3 semantic review
-    because without a POS tagger temporal/locative adjuncts (``this outside
-    regular business hours``, ``this past midnight``, ``this outside of the
-    trial period``) are indistinguishable from adjectival uses (``this outside
-    warranty``, ``that past warranty``); nominal ``of``-complements after an
-    intervening ``-ly``/modifier word (``k > ti + 1``, e.g. ``all this
-    assembly of hardware``, ``this family of products``, ``this right of
-    way``) or after ``one`` (``one of the legacy plans``) remain kept.
-    Clause-final or non-``of``-bounded ``-ly`` words after bare
-    ``this``/``that``/``one`` (``this completely``, ``one automatically by
-    default``) conservatively route to Stage-3 semantic review because without
-    a POS tagger ``-ly`` adverbs and rare bare ``-ly`` nouns (``this
-    assembly.``) are lexically indistinguishable.
-
-    Fail-closed boundary (Round 58-59): after bare ``this``/``that``/``one``/
-    ``this one``/``that one``, preposition ``about`` (in ``_EXTRA_OBJ_PREPS``),
-    non-stackable quantifiers/determiners/adverbs
-    (``any``/``every``/``each``/``the``/``some``/``none``/``enough``/``this``/
-    ``once``/``twice``/``yesterday``/``tomorrow`` in ``_OBJ_ANAPHOR_TAIL_WORDS``),
-    ``all``/``most`` temporal or adjunct tails (including ``all of``, ``most
-    of``, ``all <unit>``, ``most <unit>``, or trailing modifiers/boundaries),
-    ``half <det>``, ``_TEMPORAL_FREQ_ALL``/``last``/``half`` followed by a
-    ``_TEMPORAL_FREQ_CORE`` unit and adjunct tail, and nominal
-    ``part``/``much``/``half of [det|next|last] <_TEMPORAL_FREQ_CORE>`` route
-    to Stage-3 semantic review so trailing temporal/partitive adjuncts (``this
-    most days``, ``this much of this week``, ``this about half the time``,
-    ``this all weekend``, ``this one any part of the day``) cannot be swallowed
-    by a subsequent partitive skip; nominal ``this part/much/half of the
-    warranty``, ``this one of the warranties``, ``this week``, ``this time
-    window``, ``this next release``, ``this last warranty``, ``this half day
-    pass``, ``this two day warranty``, ``this all new warranty``, and ``this
-    most popular warranty`` remain kept.
+    Fail-closed boundary (Round 60): non-negation-preceded ``this``/``that``/
+    ``one`` in object/complement positions conservatively route to Stage-3
+    semantic review rather than guessing with an open-class denylist whether
+    trailing words form an unrelated nominal NP (``this warranty``) vs a bare
+    demonstrative anaphor followed by an arbitrary adverbial, temporal,
+    duration, or quantifier adjunct (``this all too often``, ``this most
+    nights of the week``, ``this half of every week``, ``this two hours a
+    day``, ``this next Monday``). Complementizer ``that`` immediately
+    introducing an embedded subject ``it`` (``that it is/also is/really is
+    slow``), negation-preceded copular/comparative forms (``is not that
+    expensive``, ``is not one of the legacy plans``), and non-demonstrative
+    unrelated objects (``the warranty``, ``backups``, ``any warranty``,
+    ``our legacy plan``, ``the core part of the warranty``, ``any one of the
+    warranties``, ``a guide about this feature``, ``backups after that
+    trial``, ``reports that cover ...``) remain kept.
     """
     n = len(tok_seq)
     indices = (at_index,) if at_index is not None else range(1, n)
@@ -2773,19 +2704,7 @@ def _has_object_anaphor(
             continue
         prev = tok_seq[ti - 1]
         if tok in ("it", "them"):
-            if prev in _OBJ_ANAPHOR_BLOCKED_PREV:
-                continue
-            if ti + 1 < n and (
-                tok_seq[ti + 1] in _EMBEDDED_SUBJECT_AUX
-                or (
-                    ti + 2 < n
-                    and tok_seq[ti + 2] in _EMBEDDED_SUBJECT_AUX
-                    and (
-                        tok_seq[ti + 1] in _SUBJ_AUX_INTERVENERS
-                        or tok_seq[ti + 1].endswith("ly")
-                    )
-                )
-            ):
+            if prev in _OBJ_ANAPHOR_BLOCKED_PREV or _is_embedded_subject_pronoun(tok_seq, ti):
                 continue
             return True
         if tok in ("anything", "nothing"):
@@ -2798,67 +2717,9 @@ def _has_object_anaphor(
             return True
         if prev in _OBJ_ANAPHOR_NEG_PREV and prev not in ("neither", "nor"):
             continue
-        if ti + 1 == n:
-            return True
-        k = ti + 1
-        while k < n and (tok_seq[k].endswith("ly") or tok_seq[k] in _OBJ_ANAPHOR_MOD_PREF):
-            k += 1
-        if k == n:
-            if k > ti + 1 and (tok_seq[k - 1].endswith("ly") or tok_seq[k - 1] in _OBJ_ANAPHOR_NEXT):
-                return True
-        else:
-            tail_tok = tok_seq[k]
-            allow_of = (
-                (tok in ("this", "that") and k == ti + 1)
-                or tok_seq[k - 1] == "all"
-                or (k + 1 < n and tail_tok == "of" and tok_seq[k + 1] in _OBJ_ANAPHOR_OF_ADVERBS)
-            )
-            tail_boundaries = _OBJ_ANAPHOR_FREE_NEXT if allow_of else _OBJ_ANAPHOR_NEXT
-            if _is_anaphor_tail_boundary(tok_seq, k, tail_boundaries):
-                return True
-            if tok_seq[k - 1] == "all" and (
-                tail_tok in _TEMPORAL_FREQ_CORE
-                or _is_anaphor_adjunct_tail(tok_seq, k + 1)
-            ):
-                return True
-            if k + 1 < n:
-                nxt_tok = tok_seq[k + 1]
-                if tail_tok == "half" and nxt_tok in _GENERIC_PART_START_DETS:
-                    return True
-                if tail_tok == "most" and (
-                    nxt_tok == "of"
-                    or nxt_tok in _TEMPORAL_FREQ_CORE
-                    or _is_anaphor_adjunct_tail(tok_seq, k + 2)
-                ):
-                    return True
-                if (
-                    (tail_tok in _TEMPORAL_FREQ_ALL or tail_tok in ("last", "half"))
-                    and nxt_tok in _TEMPORAL_FREQ_CORE
-                    and _is_anaphor_adjunct_tail(tok_seq, k + 2)
-                ):
-                    return True
-                if nxt_tok == "of" and tail_tok in _OBJ_ANAPHOR_NOMINAL_PART_HEADS and k + 2 < n:
-                    u = k + 2
-                    if u + 1 < n and (
-                        tok_seq[u] in _GENERIC_PART_START_DETS or tok_seq[u] in ("next", "last")
-                    ):
-                        u += 1
-                    if tok_seq[u] in _TEMPORAL_FREQ_CORE:
-                        return True
-            if (
-                tail_tok in ("or", "nor")
-                and (tok in ("this", "that") or tok_seq[ti - 1] in ("this", "that"))
-            ):
-                return True
-            if tail_tok == "free":
-                m = k + 1
-                while m < n and (tok_seq[m].endswith("ly") or tok_seq[m] in _OBJ_ANAPHOR_MOD_PREF):
-                    m += 1
-                if m == n:
-                    if m == k + 1 or tok_seq[m - 1].endswith("ly") or tok_seq[m - 1] in _OBJ_ANAPHOR_FREE_NEXT:
-                        return True
-                elif _is_anaphor_tail_boundary(tok_seq, m, _OBJ_ANAPHOR_FREE_NEXT):
-                    return True
+        if tok == "that" and _is_embedded_subject_pronoun(tok_seq, ti + 1):
+            continue
+        return True
     return False
 
 
@@ -2870,7 +2731,6 @@ _NESTED_NP_DETS: frozenset[str] = frozenset({
     "the", "an", "these", "those",
     "our", "its", "their", "your", "my", "his", "her",
 })
-_GENERIC_PART_START_DETS: frozenset[str] = _NESTED_NP_DETS | {"this", "that"}
 
 
 _OBJ_MOD_STOP_WORDS: frozenset[str] = (
@@ -2882,7 +2742,6 @@ _OBJ_MOD_STOP_WORDS: frozenset[str] = (
     | _OBJECT_ANAPHORS
     | {"without", "who", "whom", "whose", "which"}
 )
-_OBJ_NP_BOUNDARIES: frozenset[str] = _OBJ_MOD_STOP_WORDS | _OBJ_ANAPHOR_TAIL_WORDS
 _OBJ_NP_SCAN_STOP: frozenset[str] = (_OBJ_MOD_STOP_WORDS - {"one"}) | _NESTED_NP_DETS | {"as"}
 _PARTITIVE_HEADER_STOP: frozenset[str] = _OBJ_NP_SCAN_STOP | _DUAL_PREP_ADJS
 _OBJ_PP_MOD_PREPS: frozenset[str] = (
@@ -2906,14 +2765,13 @@ _OBJ_FOCUS_MODS: frozenset[str] = frozenset({
     "exclusively", "especially", "specifically", "particularly",
 })
 # Closed-class non-noun prefixes before determiner `that`.
-# Fail-closed boundary (Round 49): `all` is included here because English
+# Fail-closed boundary (Round 49-60): `all` is included here because English
 # `all that <word>` is syntactically ambiguous without a POS tagger between
-# predeterminer (`all that hardware`, `all that kind of access`) and
-# substantive-pronoun relative clauses (`all that request access`), so clauses
-# reaching a governed object or `support for`/`access to` past `all that`
-# conservatively escalate to Stage-3 semantic review. Unambiguous noun/pronoun
-# relative antecedents (`customers that`, `users that`, `ally that`, `tier that`,
-# `anyone that`) and unrelated `all that <noun>` phrases remain kept.
+# predeterminer and substantive-pronoun relative clauses, and governed
+# `this`/`that`/`one` now route fail-closed via `_has_object_anaphor`.
+# Unambiguous noun/pronoun relative antecedents (`customers that`, `users
+# that`, `ally that`, `tier that`, `anyone that`) and non-demonstrative
+# `all the <noun>` phrases remain kept.
 _DET_THAT_PREVS: frozenset[str] = (
     frozenset({"of", "or", "nor", "neither", "either", "all"})
     | _OBJ_FOCUS_MODS
@@ -2997,7 +2855,7 @@ def _skip_partitive_prefix(
     if idx >= n:
         return idx
     first = toks[idx]
-    if first in _GENERIC_PART_START_DETS:
+    if first in _NESTED_NP_DETS:
         scan_start = idx + 1
     elif first not in _PARTITIVE_HEADER_STOP:
         scan_start = idx
@@ -3027,10 +2885,12 @@ def _is_single_governed_obj_ref(
     (``this feature most of the time``, ``one of course``/``late``/
     ``necessity``) cannot be swallowed by a trailing partitive header.
 
-    Fail-closed boundary (Round 50-54): any NP starting with a determiner
-    (``_GENERIC_PART_START_DETS``) or any non-stop token (``first not in
+    Fail-closed boundary (Round 50-60): any NP starting with a nested
+    determiner (``_NESTED_NP_DETS``) or any non-stop token (``first not in
     _OBJ_NP_SCAN_STOP``) conservatively routes to Stage-3 semantic review if
-    any ``_GENERIC_PART_NOUNS`` token appears before ``_OBJ_NP_SCAN_STOP``.
+    any ``_GENERIC_PART_NOUNS`` token appears before ``_OBJ_NP_SCAN_STOP``,
+    and non-negation-preceded ``this``/``that``/``one`` fail closed directly
+    in ``_has_object_anaphor``.
     Definite/possessive/``an``-headed dual-prep PPs (``outside the/an/our/their
     service window``, ``past the service window``, ``above the service
     threshold``, ``concerning the service``) stop on ``_NESTED_NP_DETS`` and
@@ -3041,8 +2901,7 @@ def _is_single_governed_obj_ref(
     service window``) dual-prep phrases containing a generic part noun
     conservatively route to Stage-3 review because without a POS tagger/parser
     bare dual-preps cannot be separated from modified prenominal adjectives
-    (``a single outside service``, ``any outside services``, ``this particular
-    outside service``, ``this very concerning feature``) and quantifier
+    (``a single outside service``, ``any outside services``) and quantifier
     determiners (``any``/``every``/``each``/``some``) cannot be NP scan stops
     without dropping degree-modified quantified object denials (``almost any
     feature``, ``hardly any features``, ``nearly every feature``, ``virtually
@@ -3053,7 +2912,7 @@ def _is_single_governed_obj_ref(
         return False
     first = toks[obj_i]
     scan_start: int | None = None
-    if first in _GENERIC_PART_START_DETS:
+    if first in _NESTED_NP_DETS:
         scan_start = obj_i + 1
     elif first not in _OBJ_NP_SCAN_STOP:
         scan_start = obj_i
@@ -3067,12 +2926,6 @@ def _is_single_governed_obj_ref(
                 if toks[k] in _GENERIC_PART_NOUNS:
                     return True
                 k += 1
-    if (
-        first in ("this", "that")
-        and obj_i + 1 < n
-        and toks[obj_i + 1] == "one"
-    ):
-        return _has_object_anaphor(toks, at_index=obj_i + 1)
     return _has_object_anaphor(toks, at_index=obj_i)
 
 
@@ -3085,23 +2938,22 @@ def _is_governed_obj_ref(
 ) -> bool:
     """True when ``toks[obj_i:]`` reaches a direct governed ref or nested ``support for``/``access to`` target.
 
-    Fail-closed structural boundary (Round 43-57): unified single-pass object
+    Fail-closed structural boundary (Round 43-60): unified single-pass object
     traversal across direct targets, nested ``support for``/``access to``
     frames, repeated active prepositions (``for``/``to``/``without``/``with``)
     after ``or``/``nor``, intervening focus modifiers (``_OBJ_FOCUS_MODS``),
-    inline ``neither``/``either``, ``all this``/``all that``/``all the``,
-    ``such an``, and structurally modified partitive headers
-    (``_skip_partitive_prefix``, stopping at ``_PARTITIVE_HEADER_STOP`` —
-    prepositions, ``as``, nested determiners, dual prepositions, and
-    clause/relative barriers — with O(1) lookup via
+    inline ``neither``/``either``, ``all the``, ``such an``, and structurally
+    modified partitive headers (``_skip_partitive_prefix``, stopping at
+    ``_PARTITIVE_HEADER_STOP`` — prepositions, ``as``, nested determiners,
+    dual prepositions, and clause/relative barriers — with O(1) lookup via
     ``_ObjScanCache.partitive_end``). Each prefix/partitive consumption step
     returns to the memoized outer loop (``_cache.memo``) for strict O(n)
     scaling, and ``_is_single_governed_obj_ref`` runs before
-    ``_skip_partitive_prefix`` so already-recognized denials (``this feature
-    most of the time``, ``one of course``/``late``/``necessity``) are never
-    swallowed by a trailing partitive header. Hard clause/relative barriers
-    (``_OBJ_HARD_STOP`` and relative-clause ``that`` after an unambiguous
-    noun/pronoun) terminate traversal.
+    ``_skip_partitive_prefix`` so already-recognized denials (including
+    fail-closed ``this``/``that``/``one`` targets in ``_has_object_anaphor``)
+    are never swallowed by a trailing partitive header. Hard clause/relative
+    barriers (``_OBJ_HARD_STOP`` and relative-clause ``that`` after an
+    unambiguous noun/pronoun) terminate traversal.
 
     Fail-closed PP-coordination attachment boundary (Round 54): modifying PPs
     (``_OBJ_PP_MOD_PREPS``) suppress nested ``support for``/``access to``
