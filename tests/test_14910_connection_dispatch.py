@@ -16231,7 +16231,7 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
-        # 3. R51 P2 #3: `_DUAL_PREP_ADJS + det` adjuncts and preserved prenominal adjectives.
+        # 3. R51 P2 #3 & Round 53 fail-closed dual-prep boundary.
         for follow in (
             "It does not include this outside the trial period.",
             "It offers no support for that past the trial period.",
@@ -16241,6 +16241,13 @@ class TestRound5ArchitecturalGuards:
             "It does not include a past feature.",
             "It does not include outside services.",
             "It does not include one outside service.",
+            "It does not include backups outside service hours.",
+            "It does not include the warranty outside service hours.",
+            "It does not include the warranty past service hours.",
+            "It does not include backups concerning service fees.",
+            "It does not include this outside warranty.",
+            "It does not include that past warranty.",
+            "It does not include one warranty outside service hours.",
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
@@ -16251,15 +16258,8 @@ class TestRound5ArchitecturalGuards:
         ):
             _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
 
-        # 5. Bare post-nominal PP, modifying-PP frame suppression, and dual-prep non-part controls.
+        # 5. Modifying-PP frame suppression controls.
         for keep_follow in (
-            "It does not include backups outside service hours.",
-            "It does not include the warranty outside service hours.",
-            "It does not include the warranty past service hours.",
-            "It does not include backups concerning service fees.",
-            "It does not include this outside warranty.",
-            "It does not include that past warranty.",
-            "It does not include one warranty outside service hours.",
             "It offers no support for backups with dark mode or with it.",
             "It does not include backups during the trial or during the service period.",
             "It does not include backups during the trial or beyond the service period.",
@@ -16290,3 +16290,170 @@ class TestRound5ArchitecturalGuards:
         assert _has_negated_containment_obj_anaphor(sf_toks) is False
         elapsed = time.process_time() - t0
         assert elapsed < 0.05, f"expected linear-time standalone containment scan, took {elapsed:.4f}s CPU"
+
+    # ── Round 53 (fail-closed dual preps, temporal PP coord, in-PP modifier coordination) ──
+
+    def test_round53_dual_prep_fail_closed_temporal_pp_and_in_pp_coord(self) -> None:
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import (
+            _is_governed_obj_ref,
+            _ObjScanCache,
+            _raw_token_seq,
+            containment_proposal_grounding,
+        )
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        basic_sso_ents = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "SSO", "kind": "product-strategy:feature"},
+        ]
+
+        def _assert_vetoed(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            container: str = "Basic",
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": [container, part]}]
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (follow, out_src["decisions"])
+            src_prompts = self._choice_prompts(m_src.prompts)
+            assert len(src_prompts) == 1 and follow in src_prompts[0], (follow, src_prompts)
+            for tags in tag_sets:
+                m_it = self._rec_model()
+                b_it = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (follow, tags, out_it["decisions"])
+                it_prompts = self._choice_prompts(m_it.prompts)
+                assert len(it_prompts) == 1 and follow in it_prompts[0], (follow, tags, it_prompts)
+                assert containment_proposal_grounding(
+                    b_it, src=container, dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is False, (follow, tags)
+                _gb, receipt = _ground_model_containment_proposals(
+                    {**b_it, "relations": [{"src": container, "dst": part, "predicate": "hasPart"}]},
+                )
+                assert receipt.get("containment_kept", 0) == 0, (follow, tags, receipt)
+                assert receipt.get("containment_refused", 0) >= 1, (follow, tags, receipt)
+
+        def _assert_kept(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": ["Basic", part]}]
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+            )
+            assert _edges(out_src) == {("Basic", part)}, (follow, out_src["decisions"])
+            for tags in tag_sets:
+                b_kp = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                assert containment_proposal_grounding(
+                    b_kp, src="Basic", dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is True, (follow, tags)
+                assert _edges(dispatch_connections(b_kp)) == {("Basic", part)}, (follow, tags)
+                _gb, k_rec = _ground_model_containment_proposals(
+                    {**b_kp, "relations": [{"src": "Basic", "dst": part, "predicate": "hasPart"}]},
+                )
+                assert k_rec.get("containment_kept", 0) == 1, (follow, tags, k_rec)
+
+        # 1. R52 P1 #1: modified prenominal dual-prep adjectives.
+        for follow in (
+            "It does not include this very concerning feature.",
+            "It does not include a single outside service.",
+            "It does not include any outside services.",
+            "It does not include this particular outside service.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        # 2. R52 P1 #2: temporal prepositions `after`/`before`/`until` resuming coordination.
+        for follow in (
+            "It offers no support for backups after that trial or for this feature.",
+            "It offers no support for backups before that trial or for it.",
+            "It offers no support for backups until that date or for this feature.",
+            "It does not include backups after the trial or this feature.",
+            "It does not include backups before launch or this feature.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        # 3. R52 P1 #3: bare anaphors followed by `_DUAL_PREP_ADJS` adjuncts.
+        for follow in (
+            "It does not include this outside of the trial period.",
+            "It does not include this outside regular business hours.",
+            "It does not include this past midnight.",
+            "It does not include this outside any trial period.",
+            "It does not include one outside regular business hours.",
+            "It does not include one past midnight.",
+            "It does not include this completely outside regular business hours.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        # 4. Explicit/repeated-prep resumption past modifying-PP coordination.
+        for follow in (
+            "It offers no support for backups during outages or for emergency features.",
+            "It offers no support for backups during planned or emergency outages or for a single feature.",
+            "It offers no support for backups during planned or emergency outages or for this feature.",
+            "It does not include backups during planned or emergency outages or this feature.",
+            "It does not include backups during the trial or any feature.",
+            "It offers no support for backups with daily or monthly service fees or for this feature.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        # 5. R52 P2 #4: coordination inside modifying PPs + temporal PP barriers.
+        for keep_follow in (
+            "It does not include backups with daily or monthly service fees.",
+            "It offers no support for backups during planned or emergency service outages.",
+            "It offers no support for backups during planned or emergency access to it.",
+            "It offers no support for backups with daily or monthly access to it.",
+            "It offers no support for backups during planned or emergency service outages or for dark mode.",
+            "It offers no support for backups during outages or for a guide with daily or monthly service fees.",
+            "It offers no support for backups after access to it.",
+            "It offers no support for backups before customers enjoy access to it.",
+            "It offers no support for backups after customers have dark mode or it.",
+            "It does not include the warranty after the service period.",
+            "It does not include the warranty before the service period.",
+            "It does not include the warranty until the service period.",
+        ):
+            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+
+        # 6. Cached vs uncached parity & shared-cache `in_pp` memo-key test (kills R52 surviving mutant #1).
+        for sample, start_i, rp in (
+            ("It offers no support for backups during the trial or with access to it.", 5, "for"),
+            ("It does not include backups with daily or monthly service fees.", 4, None),
+            ("It offers no support for backups during planned or emergency service outages.", 5, "for"),
+            ("It offers no support for backups after that trial or for this feature.", 5, "for"),
+        ):
+            stoks = _raw_token_seq(sample)
+            forced_cache = _ObjScanCache(stoks)
+            forced_cache.ensure_tables()
+            assert _is_governed_obj_ref(stoks, start_i, repeat_prep=rp, _cache=None) == _is_governed_obj_ref(
+                stoks, start_i, repeat_prep=rp, _cache=forced_cache,
+            ), sample
+
+        fee_toks = _raw_token_seq("It does not include backups with daily or monthly service fees.")
+        shared_cache = _ObjScanCache(fee_toks)
+        shared_cache.ensure_tables()
+        assert _is_governed_obj_ref(fee_toks, fee_toks.index("backups"), _cache=shared_cache) is False
+        assert _is_governed_obj_ref(fee_toks, fee_toks.index("monthly"), _cache=shared_cache) is True
