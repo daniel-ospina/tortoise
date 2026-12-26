@@ -16266,7 +16266,7 @@ def _supersede_window_end(*, old_id, new_id, old_vfs, valid_from,
 
 def _resolve_family_supersession_end(*, label, old_id, new_id, old_vfs,
                                      successor_vf, successor_created_at,
-                                     successor_vfp, now):
+                                     successor_vfp, now, door=None):
     """Resolve an :Object/:Subject predecessor's ``validTo`` on supersession (#3644).
 
     The Point lane's contiguous-window rule (§4.7): the predecessor's end is
@@ -16286,12 +16286,12 @@ def _resolve_family_supersession_end(*, label, old_id, new_id, old_vfs,
         old_id=old_id, new_id=new_id, old_vfs=old_vfs,
         valid_from=None, stored_vf=successor_vf,
         successor_created_at=successor_created_at, now=now,
-        door=f"supersede_knowledge({label})",
+        door=door or f"supersede_knowledge({label})",
     )
     return succ_vf, end_precision
 
 
-def _family_supersession_window(proj, *, label, old_id, new_id, now):
+def _family_supersession_window(proj, *, label, old_id, new_id, now, door=None):
     """Graph-reading wrapper for the capture/commit supersession lanes."""
     old_rows = proj.g.query(
         f"MATCH (n:{label} {{id:$id}}) RETURN collect(n.validFrom) AS vfs",
@@ -16309,7 +16309,7 @@ def _family_supersession_window(proj, *, label, old_id, new_id, now):
         successor_vf=row[0] if row else None,
         successor_created_at=row[1] if row else None,
         successor_vfp=row[2] if row else None,
-        now=now,
+        now=now, door=door,
     )
 
 

@@ -6651,6 +6651,14 @@ class _EntityHandlers:
                 "            s._stub=NULL, "
                 "            s.subjectKind=coalesce($sk, s.subjectKind), "
                 "            s.kindConceptId=coalesce($kcid, s.kindConceptId), "
+                # #3644 review F1: fill-only ON MATCH, like createdAt — a
+                # legacy/adopted node with no stored bound takes the caller's,
+                # and an existing bound is never clobbered.
+                "            s.validFrom=coalesce(s.validFrom, $vf), "
+                "            s.validTo=coalesce(s.validTo, $vt), "
+                "            s.expiredAt=coalesce(s.expiredAt, $ea), "
+                "            s.validFromPrecision=coalesce(s.validFromPrecision, $vfp), "
+                "            s.validToPrecision=coalesce(s.validToPrecision, $vtp), "
                 # #2295: ON MATCH createdAt ADOPTS only when absent
                 # (coalesce(s.createdAt, $ca) — existing value wins): mirrors the
                 # #2194 Object clause (_upsert_object) for the Subject stub-
@@ -6934,6 +6942,12 @@ class _EntityHandlers:
                 "            o._stub=NULL, "
                 "            o.objectKind=coalesce($ok, o.objectKind), "
                 "            o.kindConceptId=coalesce($kcid, o.kindConceptId), "
+                # #3644 review F1: fill-only ON MATCH (see _upsert_subject).
+                "            o.validFrom=coalesce(o.validFrom, $vf), "
+                "            o.validTo=coalesce(o.validTo, $vt), "
+                "            o.expiredAt=coalesce(o.expiredAt, $ea), "
+                "            o.validFromPrecision=coalesce(o.validFromPrecision, $vfp), "
+                "            o.validToPrecision=coalesce(o.validToPrecision, $vtp), "
                 "            o.createdAt=coalesce(o.createdAt, $ca), "
                 "            o.title=coalesce($title, o.title), "
                 "            " + _set_emb + " RETURN o.kindConceptId",

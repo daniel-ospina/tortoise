@@ -2135,7 +2135,12 @@ def restore_superseded_node(
             "    old.supersessionRestoredBy = $actor, "
             "    old.supersessionUpdatedAt = $now"
             f"{goal_reset}"
-            "REMOVE old.supersededBy, old.supersededAt, "
+            # #3644: the family supersession stamps validTo, so restoring the
+            # row must clear it (a live entity with a closed window would read
+            # as invalidated); no Object/Subject counterpart of the Point
+            # CORRECTS edge holds one open.
+            "REMOVE old.validTo, old.validToPrecision, "
+            "       old.supersededBy, old.supersededAt, "
             f"{lock_remove}"
             "       old.supersessionConfidence, old.supersessionRatio, "
             "       old.supersessionSources, old.supersessionVerifications, old.supersessionPriorStatus",

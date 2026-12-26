@@ -1904,7 +1904,7 @@ def _apply_subject_supersession(proj, sdk, ref, supersedes_by,
     try:
         _win_to, _win_prec = _family_supersession_window(
             proj, label="Subject", old_id=str(target_id),
-            new_id=_succ_id, now=_instant)
+            new_id=_succ_id, now=_instant, door="apply_supersessions")
     except ValueError as exc:
         warn(f"subject supersession {ref!r} -> {supersedes_by!r} refused: {exc}")
         _skip(ref, supersedes_by, "inverted window")
@@ -2912,7 +2912,8 @@ def apply_supersessions(proj, sdk, records, *, session_id, warn=None,
         try:
             _win_to, _win_prec = _family_supersession_window(
                 proj, label="Object", old_id=str(obj_id),
-                new_id=_succ_obj_id, now=_now_iso())
+                new_id=_succ_obj_id, now=_now_iso(),
+                door="apply_supersessions")
         except ValueError as exc:
             warn(f"entity supersession {ref!r} -> {supersedes_by!r} refused: {exc}")
             _skip(ref, supersedes_by, "inverted window")

@@ -47,9 +47,10 @@ WHAT IS DELIBERATELY *NOT* DONE HERE (`Refs`, not `Closes`)
     written by nothing because no `:Source` REMOVAL path exists yet; the
     removal-field decision is `#3590` S2's (`expiredAt`), so declaring or
     writing either now would open a surface with nothing behind it;
-  * `Subject`/`Object` windows — the issue's other rows (§4.2/§4.3), still
-    `❌` in §4.7's matrix; Object supersession additionally needs the successor
-    window on the `ObjectSuperseded` payload, which is a separate design;
+  * `Subject`/`Object` windows — the issue's other rows (§4.2/§4.3) — land in
+    the Object/Subject slice: supersession closes the predecessor's `validTo`
+    contiguously (the family tests at §8b); `expiredAt` and the `:Source`
+    removal path remain open;
   * a caller-asserted valid-time input (a known publication date). The window
     start here is an OBSERVATION boundary, which is definitional for a version
     ("the content as read at an instant") and is what §4.6 requires to be able
@@ -841,6 +842,49 @@ def test_capture_supersession_lane_skips_an_inverted_family_window(src):
     assert any("inverted window" in str(s.get("reason")) for s in skips), skips
     p = _node_props(sdk, "Object", old)
     assert p.get("status") != "superseded" and "validTo" not in p
+
+
+@pytest.mark.parametrize("label", ["Object", "Subject"])
+def test_temporal_bounds_fill_an_absent_bound_without_clobbering(src, label):
+    """#3644 review F1: an ON MATCH re-registration (legacy/adopted node) fills
+    an ABSENT bound from the caller and never overwrites a stored one."""
+    _events, sdk = src
+    proj = sdk._get_proj()
+    name = f"Adopt{label}"
+    node = _create_obj_or_subj(sdk, label, name)
+    fold = proj._upsert_object if label == "Object" else proj._upsert_subject
+    kind = ({"object_kind": "product"} if label == "Object"
+            else {"subject_kind": "team"})
+    ev = {"id": node, "name": name, **kind,
+          "validFrom": "2026-01-01T00:00:00Z",
+          "expiredAt": "2026-02-02T00:00:00Z"}
+    fold(ev)
+    p = _node_props(sdk, label, node)
+    assert p.get("validFrom") == "2026-01-01T00:00:00Z"
+    assert p.get("expiredAt") == "2026-02-02T00:00:00Z"
+    fold({**ev, "validFrom": "2026-09-09T00:00:00Z",
+          "expiredAt": "2026-10-10T00:00:00Z"})
+    p2 = _node_props(sdk, label, node)
+    assert p2.get("validFrom") == "2026-01-01T00:00:00Z"
+    assert p2.get("expiredAt") == "2026-02-02T00:00:00Z"
+
+
+@pytest.mark.parametrize("label", ["Object", "Subject"])
+def test_restoring_a_superseded_family_node_clears_the_window_end(src, label):
+    """#3644 review F2: restore_superseded_node clears the validTo the
+    supersession stamped, so a restored live node is not reported ended."""
+    _events, sdk = src
+    old = _create_obj_or_subj(
+        sdk, label, f"RestOld{label}", validFrom="2026-01-01T00:00:00Z")
+    new = _create_obj_or_subj(
+        sdk, label, f"RestNew{label}", validFrom="2026-03-01T00:00:00Z")
+    sdk.supersede_knowledge(old, new)
+    assert _node_props(sdk, label, old)["validTo"] == "2026-03-01T00:00:00Z"
+    from tortoise.probabilistic_supersession import restore_superseded_node
+    restore_superseded_node(sdk, old, actor_id="test-restore")
+    p = _node_props(sdk, label, old)
+    assert p.get("status") != "superseded"
+    assert "validTo" not in p and "validToPrecision" not in p
 
 
 # ── 9. the OTHER :Source version writers do NOT maintain the window ──────
