@@ -892,8 +892,12 @@ def test_halfvec_knn_filters_before_overfetch_and_returns_exact_distances(monkey
     kwargs = dict(where=["t.embedding_vec IS NOT NULL", "t.id <> ALL(%s)"],
                   key_params=[["seen"]])
     sql, params = record_vector.knn_statement(*args, **kwargs)
-    assert ("public.l2_normalize(t.embedding_vec) "
-            "<=> public.l2_normalize(%s::public.vector)) AS distance") in sql
+    assert ("CASE WHEN public.vector_norm(t.embedding_vec) BETWEEN 1e-18 AND 1e18 "
+            "AND public.vector_norm(q.vec) BETWEEN 1e-18 AND 1e18 "
+            "THEN t.embedding_vec <=> q.vec "
+            "ELSE public.l2_normalize(t.embedding_vec) <=> public.l2_normalize(q.vec) "
+            "END AS distance") in sql
+    assert "FROM (SELECT %s::public.vector AS vec) AS q CROSS JOIN (" in sql
     assert "t.id <> ALL(%s) ORDER BY (public.record_embedding_halfvec(t.embedding_vec)::public.halfvec(384))" in sql
     assert "<=> (public.record_embedding_halfvec(%s::public.vector(384))::public.halfvec(384))" in sql
     assert sql.endswith("LIMIT %s) AS t ORDER BY distance LIMIT %s")

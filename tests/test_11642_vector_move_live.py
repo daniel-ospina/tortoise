@@ -1013,10 +1013,19 @@ def test_halfvec_index_plan_and_exact_rerank(point_rows, indexed_cursor):
     point_rows("hidden", embedding=_vec(0), status="retracted")
     expected = _exact_points(indexed_cursor, _unit(0), 2)
     assert [r[0] for r in expected] == ["p1", "p0"]
-    for rows in (_indexed_points(indexed_cursor, _unit(0), 2), _search_vec(limit=2)):
-        # Unit scaling can change the last float32 digit, but never the order here.
-        assert [(key, date) for key, _, date in rows] == [(key, date) for key, _, date in expected]
-        assert [d for _, d, _ in rows] == pytest.approx([d for _, d, _ in expected], abs=1e-7)
+    assert _indexed_points(indexed_cursor, _unit(0), 2) == expected
+    assert _search_vec(limit=2) == expected
+
+
+def test_halfvec_preserves_close_float32_ranking(point_rows, indexed_cursor):
+    # Rounding both operands to unit float32 vectors can reverse this order.
+    query = [1.0] * DIM
+    point_rows("closer", embedding=json.dumps([1.027, *query[1:]]))
+    point_rows("farther", embedding=json.dumps([0.946, *query[1:]]))
+
+    expected = _indexed_points(indexed_cursor, query, 1, halfvec=False)
+    assert [key for key, _, _ in expected] == ["closer"]
+    assert _indexed_points(indexed_cursor, query, 1) == expected
 
 
 @pytest.mark.parametrize("scale", [1e38, 1e-38])

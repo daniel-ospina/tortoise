@@ -3909,12 +3909,17 @@ def knn_statement(
     if halfvec:
         # The inner LIMIT bounds the exact sort. Keep all filters (including
         # previous folded rounds) inside it, and the expression identical to
-        # the index. Normalize both float32 operands before reranking so
-        # cosine's squared norms cannot overflow or underflow at extreme scales.
+        # the index. Scaling ordinary vectors to unit float32 can reorder
+        # near ties. Only normalize when either squared norm risks float32
+        # overflow or underflow (vector_norm itself accumulates in float64).
         sql = (
-            f"SELECT t.{id_column}, (public.l2_normalize(t.embedding_vec) "
-            "<=> public.l2_normalize(%s::public.vector)) AS distance, "
-            f"t.recency FROM ("
+            f"SELECT t.{id_column}, "
+            "CASE WHEN public.vector_norm(t.embedding_vec) BETWEEN 1e-18 AND 1e18 "
+            "AND public.vector_norm(q.vec) BETWEEN 1e-18 AND 1e18 "
+            "THEN t.embedding_vec <=> q.vec "
+            "ELSE public.l2_normalize(t.embedding_vec) <=> public.l2_normalize(q.vec) "
+            "END AS distance, t.recency "
+            "FROM (SELECT %s::public.vector AS vec) AS q CROSS JOIN ("
             f"SELECT t.{id_column}, t.embedding_vec, {recency} AS recency "
             f"{source}"
             "ORDER BY (public.record_embedding_halfvec(t.embedding_vec)::public.halfvec(384)) "
