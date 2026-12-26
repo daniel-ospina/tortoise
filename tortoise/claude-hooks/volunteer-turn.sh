@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tortoise-hook-version: 16
+# tortoise-hook-version: 17
 # Tortoise per-turn volunteering-memory injection (epic #2080 end-state seams).
 #
 # UserPromptSubmit / BeforeAgent hook for the command-hook harness family
@@ -43,12 +43,19 @@ set -euo pipefail
 
 # 0ms kill-switch fast-path (#15816): TORTOISE_INJECT falsy or
 # TORTOISE_VOLUNTEER_DISABLE truthy skips per-turn injection with zero spawns.
+# For `devin`, user-turn capture rides this same UserPromptSubmit hook (so
+# Devin keeps a single UserPromptSubmit entry), so Devin defers the inject
+# exit until after best-effort spooling — preserving bidirectional decoupling.
+_INJECT_DISABLED=0
 case "${TORTOISE_INJECT:-}" in
-  0|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]|[Oo][Ff][Ff]) exit 0 ;;
+  0|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]|[Oo][Ff][Ff]) _INJECT_DISABLED=1 ;;
 esac
 case "${TORTOISE_VOLUNTEER_DISABLE:-}" in
-  1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn]) exit 0 ;;
+  1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn]) _INJECT_DISABLED=1 ;;
 esac
+if [ "$_INJECT_DISABLED" = "1" ] && [ "${1:-codex}" != "devin" ]; then
+  exit 0
+fi
 
 # ── The interpreter guard (#4848) ─────────────────────────────────────────
 # BEGIN tortoise-interp-guard (#4848)
@@ -347,6 +354,86 @@ _record_breadcrumb() {
 
 HARNESS="${1:-codex}"
 IN="$(cat)"
+
+# ── Devin CLI per-turn user capture spool (#2124) ─────────────────────────
+# Runs before the inject-disabled exit so TORTOISE_INJECT=0 leaves Devin
+# session capture intact (bidirectional decoupling). Respects TORTOISE_CAPTURE=0,
+# TORTOISE_CAPTURE_CONSENT=0, and ~/.tortoise/settings.json capture.harnesses.devin.
+if [ "$HARNESS" = "devin" ] && [ -n "$IN" ]; then
+  _DEVIN_CAP_OFF=0
+  case "${TORTOISE_CAPTURE:-}" in
+    0|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]|[Oo][Ff][Ff]) _DEVIN_CAP_OFF=1 ;;
+  esac
+  case "${TORTOISE_CAPTURE_CONSENT:-}" in
+    0|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]|[Oo][Ff][Ff]) _DEVIN_CAP_OFF=1 ;;
+  esac
+  if [ "$_DEVIN_CAP_OFF" = "0" ] && command -v python3 >/dev/null 2>&1; then
+    printf '%s' "$IN" | python3 -c '
+import sys
+sys.path[:] = [p for p in sys.path if p not in ("", ".")]
+import datetime, hashlib, json, os, re
+from pathlib import Path
+
+raw = sys.stdin.read()
+try:
+    d = json.loads(raw)
+except Exception:
+    raise SystemExit(0)
+if not isinstance(d, dict):
+    raise SystemExit(0)
+try:
+    sp = Path.home() / ".tortoise" / "settings.json"
+    if sp.is_file():
+        sdoc = json.loads(sp.read_text(encoding="utf-8"))
+        cap = sdoc.get("capture") if isinstance(sdoc, dict) else None
+        hm = cap.get("harnesses") if isinstance(cap, dict) else None
+        if isinstance(hm, dict) and hm.get("devin") is False:
+            raise SystemExit(0)
+except SystemExit:
+    raise
+except Exception:
+    pass
+
+prompt = d.get("prompt")
+if not isinstance(prompt, str) or not prompt.strip():
+    raise SystemExit(0)
+sid_raw = d.get("session_id") or d.get("sessionId") or ""
+sid = str(sid_raw).replace("\r", "").replace("\n", "").replace("\x00", "").strip()[:256]
+if not sid:
+    raise SystemExit(0)
+pid_raw = d.get("prompt_id") or d.get("promptId") or ""
+pid = str(pid_raw).replace("\r", "").replace("\n", "").replace("\x00", "").strip()[:256]
+
+spool_override = os.environ.get("TORTOISE_DEVIN_SPOOL_DIR", "").strip()
+spool_dir = Path(spool_override) if spool_override else (Path.home() / ".tortoise" / "devin-turns")
+spool_dir.mkdir(parents=True, exist_ok=True)
+try:
+    os.chmod(spool_dir, 0o700)
+except OSError:
+    pass
+slug = re.sub(r"[^A-Za-z0-9._-]+", "_", sid).lstrip("._-")[:80].rstrip("._-") or "session"
+digest = hashlib.sha256(sid.encode("utf-8")).hexdigest()[:12]
+out_path = spool_dir / f"{slug}-{digest}.jsonl"
+rec = {
+    "session_id": sid,
+    "prompt_id": pid,
+    "ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+    "role": "user",
+    "text": prompt.strip(),
+}
+line = (json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8")
+fd = os.open(str(out_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+try:
+    os.write(fd, line)
+finally:
+    os.close(fd)
+' >/dev/null 2>&1 || true
+  fi
+fi
+
+if [ "$_INJECT_DISABLED" = "1" ]; then
+  exit 0
+fi
 
 # ── Extract validated SESSION_ID + JSON-wrapped PROMPT in one python3 call ─
 # Wrapping the user prompt via `json.dumps(...)` guarantees user prompt text

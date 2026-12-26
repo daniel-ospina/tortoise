@@ -231,6 +231,9 @@ tortoise = ["config/routing.yaml", "config/inject_settings_vectors.json", "../te
           # the wheel — `tortoise install` resolves volunteer-turn.sh from
           # package __file__, so site-package installs need the real script.
           "claude-hooks/*.sh", "claude-hooks/*.md",
+          # #2124: Devin CLI Stop capture hook ships alongside volunteer-turn.sh
+          # so `tortoise install devin` gives full two-way capture + injection.
+          "devin-hooks/*.sh",
           # #3818: the Codex capture seam ships too — `tortoise install codex`
           # copies the hook out of the PACKAGE into $CODEX_HOME/hooks, so a
           # wheel without it fails the install with "shipped capture hook not

@@ -1645,6 +1645,66 @@ def parse_cline(path: str | Path) -> list[dict]:
     return turns
 
 
+def parse_devin(path: str | Path) -> list[dict]:
+    """Parse a Tortoise Devin CLI hook-capture JSONL spool into turns (#2124).
+
+    Devin CLI's local SQLite store has no documented public schema, so
+    ``tortoise install devin`` captures both sides of each turn via Devin's
+    documented lifecycle hooks into ``~/.tortoise/devin-turns/<session>.jsonl``:
+      * ``UserPromptSubmit`` (``volunteer-turn.sh devin``) → ``role: "user"``
+      * ``Stop`` (``devin-hooks/capture-stop.sh``) → ``role: "assistant"``
+
+    Records are grouped by ``session_id`` in first-seen order, stably sorted by
+    timestamp, and consecutive identical ``(prompt_id, role, text)`` entries
+    (from a Stop retry loop) are deduplicated.
+    """
+    p = Path(path)
+    try:
+        raw = p.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        raise ValueError(f"cannot read Devin CLI spool file {p}: {e}") from e
+
+    groups: dict[str, list[tuple[str, int, str, str, str]]] = {}
+    order: list[str] = []
+    for seq, line in enumerate(raw.splitlines()):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(rec, dict):
+            continue
+        role = rec.get("role")
+        body = rec.get("text")
+        if role not in _KEEP_ROLES or not isinstance(body, str):
+            continue
+        content = body.strip()
+        if not content:
+            continue
+        key = str(rec.get("session_id") or "")
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        stamp = rec.get("ts") if isinstance(rec.get("ts"), str) else ""
+        pid = rec.get("prompt_id") if isinstance(rec.get("prompt_id"), str) else ""
+        groups[key].append((stamp, seq, pid, role, content))
+
+    turns: list[dict] = []
+    for key in order:
+        last_dedup: tuple[str, str, str] | None = None
+        for _stamp, _seq, pid, role, content in sorted(
+            groups[key], key=lambda r: (r[0], r[1])
+        ):
+            sig = (pid, role, content)
+            if pid and sig == last_dedup:
+                continue
+            last_dedup = sig
+            turns.append({"role": role, "content": content})
+    return turns
+
+
 PARSERS: dict[str, Callable[[str | Path], list[dict]]] = {
     "codex": parse_codex,
     "claude-desktop": parse_claude_desktop,
@@ -1656,6 +1716,7 @@ PARSERS: dict[str, Callable[[str | Path], list[dict]]] = {
     "gemini": parse_gemini,
     "opencode": parse_opencode,
     "cline": parse_cline,
+    "devin": parse_devin,
 }
 
 

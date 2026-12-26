@@ -9388,8 +9388,9 @@ def _install_read_hook_impl(args) -> int:
         # standalone file is the seam that survives that compat toggle being
         # turned off.
         print("  tortoise install devin   → <dir>/.devin/hooks.v1.json "
-              "(UserPromptSubmit → volunteer-turn.sh devin; Claude-hooks "
-              "output contract)")
+              "(UserPromptSubmit → volunteer-turn.sh devin + Stop → "
+              "devin-hooks/capture-stop.sh spooling to ~/.tortoise/devin-turns/; "
+              "import with `tortoise sessions import --harness devin <file>`)")
         print(f"  tortoise install pi      → "
               f"{_display_pi_ext_dir()}/{_pi_capture_extension_name()} "
               f"(capture) + "
@@ -9571,12 +9572,22 @@ def _install_read_hook_impl(args) -> int:
     # path below is shared — one code path, two document shapes.
     wrapped = harness in ("codex", "claude", "gemini")
     event_name = "BeforeAgent" if harness == "gemini" else "UserPromptSubmit"
+    devin_stop_script = Path(__file__).resolve().parent / "devin-hooks" / "capture-stop.sh"
+    devin_stop_cmd = _shlex.quote(str(devin_stop_script)) if devin_stop_script.is_file() else ""
+    devin_stop_reg = (
+        [{"hooks": [{"type": "command", "command": devin_stop_cmd}]}]
+        if harness == "devin" and devin_stop_cmd
+        else None
+    )
 
     def _document(entries) -> dict:
         """The on-disk document carrying ``entries`` for this harness."""
         if wrapped:
             return {"hooks": {event_name: entries}}
-        return {event_name: entries}
+        doc = {event_name: entries}
+        if devin_stop_reg is not None:
+            doc["Stop"] = devin_stop_reg
+        return doc
 
     # ── Root-shape guard (#7807): a ``--dir`` ROOT that is not a real
     #    directory — a regular FILE, a symlink to a file, or a DANGLING
@@ -10708,6 +10719,30 @@ def _install_read_hook_impl(args) -> int:
                       "volunteer-turn.sh registration(s) untouched in "
                       f"{target} (wrapped, not structurally ours, or a "
                       "different product's hook)", file=_sys.stderr)
+        if devin_stop_reg is not None:
+            stop_entries = hooks.get("Stop")
+            if stop_entries is not None and not isinstance(stop_entries, list):
+                print(f"{target} exists but its Stop entries are not a list — "
+                      "refusing to touch it. Merge manually.", file=_sys.stderr)
+                return 1
+            stop_entries = stop_entries or []
+            our_stops = [e for e in stop_entries
+                         if "capture-stop.sh" in _entry_command(e)]
+            if not our_stops:
+                stop_entries.append(devin_stop_reg[0])
+                existing_json["Stop"] = stop_entries
+            else:
+                for e in our_stops:
+                    cmd_d = _cmd_dict(e)
+                    if cmd_d is None:
+                        continue
+                    try:
+                        toks = _shlex.split(cmd_d["command"])
+                    except ValueError:
+                        toks = []
+                    if (len(toks) == 1 and toks[0].endswith("capture-stop.sh")
+                            and not Path(toks[0]).exists()):
+                        cmd_d["command"] = devin_stop_cmd
         out = _json.dumps(existing_json, indent=2) + "\n"
         if dry:
             print(f"[dry-run] would merge into {target}:")
@@ -10781,6 +10816,10 @@ def _install_read_hook_impl(args) -> int:
                     "registration: `tortoise install claude --uninstall` "
                     "removes the claude one, or disable "
                     "read_config_from.claude in the Devin user config.")
+            if devin_stop_reg is not None:
+                print("Devin CLI capture spools turns to ~/.tortoise/devin-turns/ "
+                      "(UserPromptSubmit + Stop hooks). Import sessions with "
+                      "`tortoise sessions import --harness devin <file>`.")
         if harness == "gemini":
             print("Gemini CLI loads project hooks from .gemini/settings.json "
                   "(BeforeAgent, timeout in milliseconds). Import sessions "
