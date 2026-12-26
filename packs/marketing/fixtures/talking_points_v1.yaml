@@ -1,0 +1,113 @@
+# D6 seed fixture — 10 v1 Talking Points (template/seed data only).
+# This file is a validated fixture: importing or loading it NEVER writes to a
+# graph. `tortoise.talking_points_seed.seed_talking_points()` is the explicit
+# idempotent writer, invoked only against a caller-supplied graph handle.
+fixture: true
+kind: seed-template
+schema_version: tortoise.talking_points.v1
+note: >-
+  Fixture/seed templates modeled on category-architecture and epistemic-strategy
+  themes. Replace/extend with the live positioning document before production
+  seeding; these values are deterministic test/seed inputs, not live beliefs.
+items:
+  - talking_point_id: tp-category-01
+    statement: >-
+      Category creation beats feature comparison: buyers adopt a new mental model
+      before they can evaluate a checklist of capabilities.
+    ep_confidence: 0.86
+    ep_variance: 0.028
+    status: active
+    invalidation_reason: null
+    updated_at: "2026-12-20T09:00:00Z"
+    tags: [category-architecture, positioning]
+  - talking_point_id: tp-category-02
+    statement: >-
+      A category narrative must name the old way, the pain it creates, and the
+      new operating model in one coherent arc.
+    ep_confidence: 0.82
+    ep_variance: 0.032
+    status: active
+    invalidation_reason: null
+    updated_at: "2026-12-20T10:00:00Z"
+    tags: [category-architecture, narrative]
+  - talking_point_id: tp-category-03
+    statement: >-
+      Epistemic memory is the missing layer between raw data stores and agent
+      reasoning: confidence, contradiction, and provenance are first-class.
+    ep_confidence: 0.9
+    ep_variance: 0.021
+    status: active
+    invalidation_reason: null
+    updated_at: "2026-12-21T09:30:00Z"
+    tags: [epistemic-strategy, product-thesis]
+  - talking_point_id: tp-category-04
+    statement: >-
+      A belief graph should keep decisions and their rationale in one timeline so
+      teams can see why a strategy changed, not only what shipped.
+    ep_confidence: 0.78
+    ep_variance: 0.04
+    status: active
+    invalidation_reason: null
+    updated_at: "2026-12-21T11:00:00Z"
+    tags: [epistemic-strategy, decision-memory]
+  - talking_point_id: tp-epistemic-01
+    statement: >-
+      Two-tier memory keeps raw posts and replies in a local operational store
+      while only distilled claims enter the shared epistemic graph.
+    ep_confidence: 0.88
+    ep_variance: 0.025
+    status: active
+    invalidation_reason: null
+    updated_at: "2026-12-22T09:00:00Z"
+    tags: [epistemic-strategy, two-tier-memory]
+  - talking_point_id: tp-epistemic-02
+    statement: >-
+      Confidence without variance hides uncertainty; portfolio decisions need
+      both the mean belief and its spread.
+    ep_confidence: 0.84
+    ep_variance: 0.03
+    status: active
+    invalidation_reason: null
+    updated_at: "2026-12-22T12:00:00Z"
+    tags: [epistemic-strategy, uncertainty]
+  - talking_point_id: tp-epistemic-03
+    statement: >-
+      Invalidation is a first-class signal: a retracted or invalidated talking
+      point must immediately park scheduled content that depends on it.
+    ep_confidence: 0.81
+    ep_variance: 0.034
+    status: active
+    invalidation_reason: null
+    updated_at: "2026-12-23T08:45:00Z"
+    tags: [epistemic-strategy, invalidation]
+  - talking_point_id: tp-channel-01
+    statement: >-
+      Perennial drafts should be allocated across strategic themes, while
+      time-sensitive replies respond to live demand without starving the core
+      portfolio.
+    ep_confidence: 0.71
+    ep_variance: 0.055
+    status: active
+    invalidation_reason: null
+    updated_at: "2026-12-23T14:00:00Z"
+    tags: [content-strategy, allocation]
+  - talking_point_id: tp-channel-02
+    statement: >-
+      Edit-drift telemetry between draft and final talking-point IDs is a
+      strategy signal, not just a copy-editing metric.
+    ep_confidence: 0.68
+    ep_variance: 0.065
+    status: active
+    invalidation_reason: null
+    updated_at: "2026-12-24T09:15:00Z"
+    tags: [content-strategy, edit-drift]
+  - talking_point_id: tp-category-05
+    statement: >-
+      Product proof beats category talk alone: each strategic claim needs an
+      observable capability, demo, or customer outcome behind it.
+    ep_confidence: 0.76
+    ep_variance: 0.045
+    status: active
+    invalidation_reason: null
+    updated_at: "2026-12-25T10:30:00Z"
+    tags: [category-architecture, proof]

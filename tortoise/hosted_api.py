@@ -70771,3 +70771,53 @@ app.include_router(_sense_making_router)
 from tortoise.website_seed_routes import router as _website_seed_router  # noqa: E402
 
 app.include_router(_website_seed_router)
+
+
+# ── #17449: uncertainty-aware marketing:talkingPoint portfolio read ───────────
+# End-of-module route so the module's existing line-number census above this
+# point is unchanged (see the end-of-module note in this file).
+@app.get("/v1/talking-points")
+async def list_talking_points(
+    since: str | None = None,
+    status: str | None = None,
+    tag: str | None = None,
+    graph_id: str | None = None,
+    org: dict = Depends(get_current_org_gated),  # noqa: B008
+):
+    """Read the marketing:talkingPoint strategy portfolio (`tortoise.talking_points.v1`).
+
+    Optional ``since`` is a strict ISO-8601 invalidation cursor; ``status`` and
+    ``tag`` filter the portfolio. ``graph_id`` (when supplied) must match the
+    graph the SDK actually opened. Invalid cursors/filters return 400 and a
+    mismatched ``graph_id`` returns 403.
+    """
+    from tortoise.talking_points import (
+        InvalidISO8601Error,
+        TalkingPointContractError,
+        TalkingPointScopeError,
+        poll_talking_points,
+    )
+
+    _require_scope(org, "graphs:read", "list_talking_points")
+    if graph_id is not None and not graph_id.strip():
+        raise HTTPException(status_code=400, detail="graph_id must be a non-empty string")
+    try:
+        sdk = await _data_sdk_offloaded(org, attach_projection=True)
+    except HTTPException:
+        raise
+    except _ProjectionOpenError as exc:
+        raise _graph_unavailable(exc) from exc
+    try:
+        return await _read_offload(
+            lambda: poll_talking_points(
+                sdk, since=since, status=status, tags=[tag] if tag else None,
+                graph_id=graph_id,
+            ),
+            op="list_talking_points",
+        )
+    except TalkingPointScopeError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except (InvalidISO8601Error, TalkingPointContractError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        sdk.close()
