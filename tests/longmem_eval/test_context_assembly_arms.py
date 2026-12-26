@@ -923,7 +923,21 @@ def test_per_class_counts_sum_to_52():
     assert sum(row["n"] for row in per.values()) == 52
 
 
-def test_zero_seed_rate_is_reported_for_b_and_c_only():
+def test_zero_seed_rate_is_reported_for_b_and_c_only(monkeypatch):
+    """Runner-level: A/D report no zero_seed_rate; B/C report a number."""
+    model = _RecordingModel(reply="Lisbon")
+    reader = LLMReader(model, model_id="test-reader", model_spec="test:reader")
+    result = _run_arms(monkeypatch, reader, _FakeJudge())
+    assert result["reports"]["A"]["metrics"]["zero_seed_rate"] is None
+    assert result["reports"]["D"]["metrics"]["zero_seed_rate"] is None
+    assert result["reports"]["A"]["metrics"]["zero_seed_n"] == 0
+    assert result["reports"]["B"]["metrics"]["zero_seed_rate"] == 0.0
+    assert result["reports"]["C"]["metrics"]["zero_seed_rate"] == 0.0
+    assert result["reports"]["B"]["metrics"]["zero_seed_n"] == 1
+    assert result["reports"]["C"]["metrics"]["zero_seed_n"] == 1
+
+
+def test_arm_metrics_excludes_none_zero_seed_flags():
     outcomes = [
         {"question_id": "q1", "label": True, "context_words": 10,
          "zero_seed": None},
