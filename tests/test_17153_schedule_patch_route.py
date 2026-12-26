@@ -1633,3 +1633,95 @@ def test_r7_point_backed_hybrid_object_layer_patch_replays_without_state_op_miss
         assert cc["ok"], cc.get("divergent_points")
     finally:
         reb.close()
+
+
+def test_r8_hybrid_durable_mapping_replayability_and_symmetric_point_guard(
+    tmp_path, monkeypatch
+):
+    from tortoise.consistency import check_consistency
+
+    client, db_file, events, log_path, ns = _setup_journaled_patch_client(
+        tmp_path, monkeypatch, "r8_hybrid_replay"
+    )
+
+    def _journal_count() -> int:
+        return len([ln for ln in log_path.read_text().splitlines() if ln.strip()])
+
+    seed = TortoiseSDK(db_path=db_file, namespace=ns, event_log_path=str(log_path))
+    try:
+        g = seed._get_proj().g
+        # (1) Point-backed :Point:Event hybrid
+        pe_id = seed._create_point("statement", "R8 Point Event Hybrid")["id"]
+        g.query(
+            "MATCH (n:Point {id:$id}) SET n:Event, n.eventId = $eid, n.eventKind = 'milestone'",
+            params={"id": pe_id, "eid": f"ev-{pe_id}"},
+        )
+        # (2) Point-backed :Point:Object hybrid
+        po_id = seed._create_point("statement", "R8 Point Object Hybrid")["id"]
+        g.query(
+            "MATCH (n:Point {id:$id}) SET n:Object, n.objectKind = 'pm:card'",
+            params={"id": po_id},
+        )
+        # (3) Object-backed :Point:Object hybrid
+        op_id = seed.create_entity("object", "R8 Object Point Hybrid", objectKind="pm:card")["node"]["id"]
+        g.query(
+            "MATCH (n:Object {id:$id}) SET n:Point, n.content = 'ObjPt'",
+            params={"id": op_id},
+        )
+
+        # Direct targeted Point write on Object-backed hybrid MUST refuse before mutation.
+        lines_before_sdk = _journal_count()
+        with pytest.raises(ValueError, match="cannot replay under Point"):
+            seed._update_entity(op_id, _target_label="Point", validTo="2029-01-01")
+        assert _journal_count() == lines_before_sdk
+        assert g.query(
+            "MATCH (n:Object {id:$id}) RETURN n.validTo", params={"id": op_id}
+        ).result_set[0] == [None]
+    finally:
+        seed.close()
+
+    try:
+        # (1) Point-backed :Point:Event untargeted PATCH maps validTo directly -> survives rebuild.
+        r_pe = client.patch(
+            f"/v1/sense-making/entities/{pe_id}",
+            json={"validTo": "2029-01-01"},
+        )
+        assert r_pe.status_code == 200, r_pe.text
+
+        # (2) Point-backed :Point:Object rejects non-Point-replayable description in all forms.
+        lines_before_po = _journal_count()
+        for payload in (
+            {"description": "new desc"},
+            {"layer": "Point", "description": "new desc"},
+            {"description": "new desc", "validTo": "2029-01-01"},
+        ):
+            r_po = client.patch(f"/v1/sense-making/entities/{po_id}", json=payload)
+            assert r_po.status_code == 422, f"{payload}: {r_po.status_code} {r_po.text}"
+            assert _journal_count() == lines_before_po
+
+        # (3) Object-backed :Point:Object with layer='Point' routes to durable Object and replays.
+        r_op = client.patch(
+            f"/v1/sense-making/entities/{op_id}",
+            json={"layer": "Point", "validTo": "2029-01-01"},
+        )
+        assert r_op.status_code == 200, r_op.text
+    finally:
+        _teardown_client()
+
+    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r8.db"), namespace="reb_r8")
+    try:
+        reb._get_proj().rebuild_all(str(events), confirm_destructive=True)
+        rg = reb._get_proj().g
+        assert rg.query(
+            "MATCH (n:Point {id:$id}) RETURN n.validTo", params={"id": pe_id}
+        ).result_set[0] == ["2029-01-01"]
+        assert rg.query(
+            "MATCH (n:Point {id:$id}) RETURN n.description, n.validTo", params={"id": po_id}
+        ).result_set[0] == [None, None]
+        assert rg.query(
+            "MATCH (n:Object {id:$id}) RETURN n.validTo", params={"id": op_id}
+        ).result_set[0] == ["2029-01-01"]
+        cc = check_consistency(str(log_path), reb._get_proj())
+        assert cc["ok"], cc.get("divergent_points")
+    finally:
+        reb.close()

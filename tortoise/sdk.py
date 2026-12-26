@@ -78373,8 +78373,6 @@ class TortoiseSDK:
         _canon_hybrid_order = ("Point", "Object", "Subject", "Event", "Source")
         _need_hybrid_replay_guard = (
             _target_label is not None
-            and _target_label != "Point"
-            and "Point" in _guard_labels
             and (
                 self._pg_record_scope() is not None
                 or bool(getattr(self, "_event_log_path", None))
@@ -78435,18 +78433,26 @@ class TortoiseSDK:
                             _dicts.append(_trow)
                 return _dicts
 
-            def _check_hybrid_replayable(_node_lbls, _node_pid):
-                if not _need_hybrid_replay_guard or not isinstance(_node_pid, str) or not _node_pid:
+            def _check_hybrid_replayable(_node_lbls, _node_pid, _node_evid=None):
+                if not _need_hybrid_replay_guard:
                     return
                 _nlabels = tuple(
                     _lbl for _lbl in _canon_hybrid_order if _lbl in (_node_lbls or ())
                 )
-                if len(_nlabels) <= 1 or "Point" not in _nlabels:
+                if len(_nlabels) <= 1:
                     return
-                _dur = self._lookup_nodes_by_label_in_record([_node_pid], labels=_nlabels)
-                if _dur and (_target_label, _node_pid) not in _dur:
+                _lookup_ids = list(
+                    dict.fromkeys(
+                        k for k in (_node_pid, _node_evid)
+                        if isinstance(k, str) and k
+                    )
+                ) or ([id_val] if isinstance(id_val, str) and id_val else [])
+                if not _lookup_ids:
+                    return
+                _dur = self._lookup_nodes_by_label_in_record(_lookup_ids, labels=_nlabels)
+                if _dur and not any(lbl == _target_label for lbl, _ in _dur):
                     raise ValueError(
-                        f"update_entity refused: hybrid node {_node_pid!r} has no "
+                        f"update_entity refused: hybrid node {_lookup_ids[0]!r} has no "
                         f"durable {_target_label} record and cannot replay under "
                         f"{_target_label}"
                     )
@@ -78512,20 +78518,19 @@ class TortoiseSDK:
                     if _vp_rows:
                         _matched_probe = True
                         for _vpid, _vevid, _vlbls, _svf, _svt, _sfp, _stp in _vp_rows:
-                            if "Point" in (_vlbls or ()):
-                                _check_hybrid_replayable(_vlbls, _vpid)
-                                if _has_vp_keys:
-                                    _tdicts = _node_truth_dicts(_vlbls, _vpid, _vevid)
-                                    if _tdicts:
-                                        for _tpt in _tdicts:
-                                            _grade_pt_validity(
-                                                _tpt.get("validFrom"),
-                                                _tpt.get("validTo"),
-                                                _tpt.get(FROM_PRECISION_PROP),
-                                                _tpt.get(TO_PRECISION_PROP),
-                                            )
-                                    else:
-                                        _grade_pt_validity(_svf, _svt, _sfp, _stp)
+                            _check_hybrid_replayable(_vlbls, _vpid, _vevid)
+                            if "Point" in (_vlbls or ()) and _has_vp_keys:
+                                _tdicts = _node_truth_dicts(_vlbls, _vpid, _vevid)
+                                if _tdicts:
+                                    for _tpt in _tdicts:
+                                        _grade_pt_validity(
+                                            _tpt.get("validFrom"),
+                                            _tpt.get("validTo"),
+                                            _tpt.get(FROM_PRECISION_PROP),
+                                            _tpt.get(TO_PRECISION_PROP),
+                                        )
+                                else:
+                                    _grade_pt_validity(_svf, _svt, _sfp, _stp)
                         break
                 if (
                     _has_vp_keys

@@ -2592,16 +2592,9 @@ async def patch_sense_making_entity(
                 g, visibility, entity_id, layer=req.layer, label="Entity"
             )
         )
-        if "Point" in labels_list and "name" in updates and "content" not in updates:
-            updates_for_sdk = {**updates}
-            updates_for_sdk["content"] = updates_for_sdk.pop("name")
-        else:
-            updates_for_sdk = dict(updates)
-
         _canon_labels = tuple(
             lbl for lbl in labels_list if lbl in _INDEXED_ENTITY_LAYER_LABELS
         )
-        is_event = "Event" in labels_list
         _point_replayable_fields = frozenset({
             "content",
             "validFrom",
@@ -2611,30 +2604,25 @@ async def patch_sense_making_entity(
             "status",
             "tags",
         })
-        _planned_keys = set(updates_for_sdk.keys())
-        if temporal_updates:
-            if is_event:
-                if "validFrom" in temporal_updates:
-                    _planned_keys.add("startedAt")
-                    if temporal_updates["validFrom"] is None:
-                        _planned_keys.add("validFrom")
-                if "validTo" in temporal_updates:
-                    _planned_keys.add("endedAt")
-                    if temporal_updates["validTo"] is None:
-                        _planned_keys.add("validTo")
-            else:
-                _planned_keys.update(temporal_updates.keys())
-
         _durable_labels: tuple[str, ...] = ()
         if len(_canon_labels) > 1 and (
             sdk._pg_record_scope() is not None
             or bool(getattr(sdk, "_event_log_path", None))
         ):
+            _hybrid_keys = list(
+                dict.fromkeys(
+                    k
+                    for k in (canonical_id, orig_props.get("id"), orig_props.get("eventId"))
+                    if isinstance(k, str) and k
+                )
+            )
             _hybrid_rec = sdk._lookup_nodes_by_label_in_record(
-                [canonical_id], labels=_canon_labels
+                _hybrid_keys, labels=_canon_labels
             )
             _durable_labels = tuple(
-                lbl for lbl in _canon_labels if (lbl, canonical_id) in _hybrid_rec
+                lbl
+                for lbl in _canon_labels
+                if any((lbl, hk) in _hybrid_rec for hk in _hybrid_keys)
             )
         if _durable_labels and target_layer not in _durable_labels:
             if req.layer is None:
@@ -2648,10 +2636,6 @@ async def patch_sense_making_entity(
             elif (
                 len(_durable_labels) == 1
                 and _sdk_write_match_gids(g, _durable_labels[0], canonical_id) == {_matched_gid}
-                and (
-                    _durable_labels[0] != "Point"
-                    or _planned_keys <= _point_replayable_fields
-                )
             ):
                 target_layer = _durable_labels[0]
             else:
@@ -2662,6 +2646,14 @@ async def patch_sense_making_entity(
                         f"entity's durable record ({', '.join(_durable_labels)})."
                     ),
                 )
+
+        target_is_point = target_layer == "Point"
+        target_is_event = target_layer == "Event"
+        if target_is_point and "name" in updates and "content" not in updates:
+            updates_for_sdk = {**updates}
+            updates_for_sdk["content"] = updates_for_sdk.pop("name")
+        else:
+            updates_for_sdk = dict(updates)
 
         _rec_rows = (
             sdk._truth_store_value_rows(
@@ -2698,7 +2690,7 @@ async def patch_sense_making_entity(
         if temporal_updates:
             if "validFrom" in temporal_updates:
                 eff_from_raw: Any = temporal_updates["validFrom"]
-            elif is_event:
+            elif target_is_event:
                 s_at, _ = _valid_temporal_bound(auth_props.get("startedAt"), is_end=False)
                 eff_from_raw = s_at if s_at is not None else auth_props.get("validFrom")
             else:
@@ -2706,7 +2698,7 @@ async def patch_sense_making_entity(
 
             if "validTo" in temporal_updates:
                 eff_to_raw: Any = temporal_updates["validTo"]
-            elif is_event:
+            elif target_is_event:
                 e_at, _ = _valid_temporal_bound(auth_props.get("endedAt"), is_end=True)
                 eff_to_raw = e_at if e_at is not None else auth_props.get("validTo")
             else:
@@ -2717,7 +2709,7 @@ async def patch_sense_making_entity(
             if eff_start_dt is not None and eff_end_dt is not None and eff_start_dt > eff_end_dt:
                 raise ValueError("validFrom must be on or before validTo")
 
-            if is_event:
+            if target_is_event:
                 if "validFrom" in temporal_updates:
                     updates_for_sdk["startedAt"] = temporal_updates["validFrom"]
                     if (
@@ -2761,6 +2753,21 @@ async def patch_sense_making_entity(
                     pt_auth_props.get(FROM_PRECISION_PROP),
                     pt_auth_props.get(TO_PRECISION_PROP),
                 )
+
+        if (
+            target_layer == "Point"
+            and len(_canon_labels) > 1
+            and _durable_labels
+            and not (set(updates_for_sdk.keys()) <= _point_replayable_fields)
+        ):
+            _unsupported = sorted(set(updates_for_sdk.keys()) - _point_replayable_fields)
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"Field(s) {', '.join(_unsupported)} cannot replay against this "
+                    "entity's durable Point record."
+                ),
+            )
 
         # Resolve explicit parent ids BEFORE mutating, so a 404 cannot happen
         # after the target edit has already landed.
