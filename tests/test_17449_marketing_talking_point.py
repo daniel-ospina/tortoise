@@ -113,28 +113,10 @@ def test_marketing_talking_point_manifest_registry_and_ontology_conformance():
     assert "core:statement" in broader
     assert reg.effective_altitude("marketing:talkingPoint") == "spine"
 
-    rels = {
-        (r["predicate"], r["fromKind"], r["toKind"], r.get("mechanism"), r.get("semantics"))
-        for r in marketing.relations
-    }
-    assert ("supports", MARKETING_TALKING_POINT_KIND, MARKETING_TALKING_POINT_KIND,
-            "IMPL", "supports") in rels
-    assert ("refutes", MARKETING_TALKING_POINT_KIND, MARKETING_TALKING_POINT_KIND,
-            "NAND", "refutes") in rels
-    assert ("supports", MARKETING_TALKING_POINT_KIND,
-            "product-strategy:valueProposition", "IMPL", "supports") in rels
-
-    # supports/refutes bind on talking-point pairs.
-    for predicate in ("supports", "refutes"):
-        verdict = kind_pair_verdict(
-            predicate=predicate,
-            from_kind=MARKETING_TALKING_POINT_KIND,
-            to_kind=MARKETING_TALKING_POINT_KIND,
-            from_label="Point",
-            to_label="Point",
-            registry=reg,
-        )
-        assert verdict.verdict == "ok", (predicate, verdict)
+    # `supports`/`refutes` are universal core epistemic operators, not pack
+    # relation rows: declaring them closes them over {marketing, core} and
+    # refuses core statement/goal edges graph-wide (#11656). Their live write
+    # round-trips are exercised in the SDK test below.
 
     # `tests` is core-reserved and reaches talkingPoint via BROADER core:statement.
     tests_verdict = kind_pair_verdict(
@@ -147,48 +129,83 @@ def test_marketing_talking_point_manifest_registry_and_ontology_conformance():
     )
     assert tests_verdict.verdict == "ok", tests_verdict
 
-    # The core statement pair keeps binding supports/refutes on generic claims.
-    for predicate in ("supports", "refutes"):
-        core_verdict = kind_pair_verdict(
-            predicate=predicate,
-            from_kind="core:statement",
-            to_kind="core:statement",
-            from_label="Point",
-            to_label="Point",
-            registry=reg,
-        )
-        assert core_verdict.verdict == "ok", core_verdict
 
-
-def test_about_object_and_tests_links_work_for_talking_points(tmp_path):
+def test_talking_point_and_core_operator_links_work_via_sdk(tmp_path):
     sdk = _sdk(tmp_path, "links")
     try:
         campaign = sdk.create_entity(
             "object", "Launch campaign", objectKind="marketing:campaign",
         )["node"]["id"]
-        tp = sdk.create_entity(
+        value_prop = sdk.create_entity(
+            "object", "Faster launches",
+            objectKind="product-strategy:valueProposition",
+        )["node"]["id"]
+        tp_a = sdk.create_entity(
             "point", "Claim about launch", pointKind=MARKETING_TALKING_POINT_KIND,
             talkingPointId="tp-link-1", confidence=0.7,
             posterior_alpha=2.4275, posterior_beta=1.0404,
             updatedAt="2026-12-26T00:00:00Z",
             updated_at="2026-12-26T00:00:00Z",
         )["node"]["id"]
+        tp_b = sdk.create_entity(
+            "point", "Second claim", pointKind=MARKETING_TALKING_POINT_KIND,
+            talkingPointId="tp-link-2", confidence=0.6,
+            posterior_alpha=2.0, posterior_beta=1.0,
+            updatedAt="2026-12-26T00:00:00Z",
+            updated_at="2026-12-26T00:00:00Z",
+        )["node"]["id"]
+        tp_c = sdk.create_entity(
+            "point", "Third claim", pointKind=MARKETING_TALKING_POINT_KIND,
+            talkingPointId="tp-link-3", confidence=0.6,
+            posterior_alpha=2.0, posterior_beta=1.0,
+            updatedAt="2026-12-26T00:00:00Z",
+            updated_at="2026-12-26T00:00:00Z",
+        )["node"]["id"]
         work = sdk.create_entity(
             "object", "Work item", objectKind="core:WorkItem",
         )["node"]["id"]
-        about = sdk.link_entities("aboutObject", tp, campaign)
-        assert isinstance(about, dict) and about.get("error") is None, about
-        tests_rel = sdk.link_entities("tests", work, tp)
-        assert isinstance(tests_rel, dict) and tests_rel.get("error") is None, tests_rel
+        stmt_a = sdk.create_entity(
+            "point", "Statement A", pointKind="statement",
+        )["node"]["id"]
+        stmt_b = sdk.create_entity(
+            "point", "Statement B", pointKind="statement",
+        )["node"]["id"]
+        stmt_c = sdk.create_entity(
+            "point", "Statement C", pointKind="statement",
+        )["node"]["id"]
+        goal = sdk.create_entity(
+            "point", "Goal A", pointKind="goal",
+        )["node"]["id"]
+
+        for relation, src, dst in [
+            ("supports", tp_a, tp_b),
+            # #12067 allows one mechanism per node pair; refutes uses its own pair.
+            ("refutes", tp_b, tp_c),
+            ("supports", tp_a, value_prop),
+            ("aboutObject", tp_a, campaign),
+            ("tests", work, tp_a),
+            ("supports", stmt_a, stmt_b),
+            ("supports", goal, stmt_b),
+            ("refutes", stmt_a, stmt_c),
+        ]:
+            # Pass the relation as the edge label too, so the #11656
+            # kind-pair gate is exercised with the predicate the pack could
+            # wrongly close (a bare semantics-only call skips that gate).
+            kwargs = ({"label": relation}
+                      if relation in ("supports", "refutes") else {})
+            linked = sdk.link_entities(relation, src, dst, **kwargs)
+            assert isinstance(linked, dict) and linked.get("error") is None, (
+                relation, linked)
+
         about_edges = sdk._get_proj().g.query(
             "MATCH (a:Point {id: $a})-[:aboutObject]->(o:Object {id: $o}) "
             "RETURN count(*)",
-            params={"a": tp, "o": campaign},
+            params={"a": tp_a, "o": campaign},
         ).result_set
         assert about_edges[0][0] == 1
         test_edges = sdk._get_proj().g.query(
             "MATCH (w:Object {id: $w})-[:tests]->(p:Point {id: $p}) RETURN count(*)",
-            params={"w": work, "p": tp},
+            params={"w": work, "p": tp_a},
         ).result_set
         assert test_edges[0][0] == 1
     finally:

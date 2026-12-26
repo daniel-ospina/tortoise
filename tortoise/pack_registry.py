@@ -547,26 +547,6 @@ CORE_RELATIONS: tuple[dict[str, Any], ...] = (
         "cardinality": "many_to_many",
         "extractable": True,
     },
-    # #17449 — epistemic supporting/refuting claims over core statements
-    # (pack point subtypes such as marketing:talkingPoint inherit via BROADER).
-    {
-        "predicate": "supports",
-        "mechanism": "IMPL",
-        "semantics": "supports",
-        "fromKind": "core:statement",
-        "toKind": "core:statement",
-        "cardinality": "many_to_many",
-        "extractable": True,
-    },
-    {
-        "predicate": "refutes",
-        "mechanism": "NAND",
-        "semantics": "refutes",
-        "fromKind": "core:statement",
-        "toKind": "core:statement",
-        "cardinality": "many_to_many",
-        "extractable": True,
-    },
     # Core risk-to-goal relationship (moved from product-strategy pack)
     {
         "predicate": "related",

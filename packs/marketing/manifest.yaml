@@ -222,30 +222,10 @@ ontology:
     semantics: authoredBy
     fromKind: marketing:competitorContent
     toKind: product-strategy:competitor
-  # Talking-point epistemic relations (D4/D6): claims support/refute each other and
-  # can support a value proposition. `aboutObject` is core structural and `tests` is
-  # reserved by core (inherited via marketing:talkingPoint BROADER core:statement).
-  - predicate: supports
-    mechanism: IMPL
-    semantics: supports
-    fromKind: marketing:talkingPoint
-    toKind: marketing:talkingPoint
-    cardinality: many_to_many
-    extractable: true
-  - predicate: refutes
-    mechanism: NAND
-    semantics: refutes
-    fromKind: marketing:talkingPoint
-    toKind: marketing:talkingPoint
-    cardinality: many_to_many
-    extractable: true
-  - predicate: supports
-    mechanism: IMPL
-    semantics: supports
-    fromKind: marketing:talkingPoint
-    toKind: product-strategy:valueProposition
-    cardinality: many_to_many
-    extractable: true
+  # `supports`/`refutes` are universal core epistemic operators inherited via
+  # marketing:talkingPoint BROADER core:statement — do not declare them here:
+  # a pack row closes the predicate over {marketing, core} in #11656
+  # kind_pair_binding and refuses core:statement/core:goal edges graph-wide.
   hierarchies:
   - path: Campaign → Content
     type: hasPart

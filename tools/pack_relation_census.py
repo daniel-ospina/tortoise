@@ -735,13 +735,8 @@ def _run_write_probe(rows: list[dict], packs_dir: Path,
             # `direct`. Same kind ⇒ the destination gets its own node.
             same_kind = (row.get("from_kind") or "Object") == \
                 (row.get("to_kind") or "Object")
-            # A same-kind row's destination is keyed per declaring row: two rows
-            # over one kind pair (e.g. IMPL supports + NAND refutes) cannot share
-            # a node pair, since the graph allows at most one mechanism per pair.
             dst = _mint_endpoint(sdk, row.get("to_kind"), cache, minted,
-                                 slot=(f"dst-{row.get('mechanism') or 'IMPL'}"
-                                       f"-{row['predicate']}")
-                                 if same_kind else "")
+                                 slot="dst" if same_kind else "")
             try:
                 if row["write_path"] == "structural":
                     sdk._create_edge(row["predicate"], src, dst)
