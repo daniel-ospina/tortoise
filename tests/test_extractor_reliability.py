@@ -339,9 +339,11 @@ def test_complete_passes_stage_cap(monkeypatch):
     m = _Recorder()
     v2.run_s1(m, "transcript")
     v2.run_s2(m, "story")
-    v2.run_s4(m, "story", {}, {})
-    # #1787: S2/S4 cap raised 8000 → 16000 (V4 ceiling 384K; the old cap was
-    # stale from the V3-era 8K ceiling). The env override still wins (below).
+    v2.run_partial_gap_fill(m, "story", {"points": [{"content": "x"}]},
+                            review_generalisation=True)
+    # #1787: S2/gap-review cap raised 8000 → 16000 (V4 ceiling 384K; the old
+    # cap was stale from the V3-era 8K ceiling). The env override still wins
+    # (below).
     assert m.captured == [1500, 16000, 16000]
 
 
@@ -350,7 +352,8 @@ def test_complete_env_override(monkeypatch):
     m = _Recorder()
     v2.run_s1(m, "transcript")
     v2.run_s2(m, "story")
-    v2.run_s4(m, "story", {}, {})
+    v2.run_partial_gap_fill(m, "story", {"points": [{"content": "x"}]},
+                            review_generalisation=True)
     assert m.captured == [12000, 12000, 12000]
 
 
@@ -412,12 +415,12 @@ def test_extract_census_aggregates_stage_failures(monkeypatch):
         raise _HTTPError(429)
 
     out = v2.extract_session_v2(_model(model_complete), _conv())
-    assert out["error_census"]["transient_429_rate_limit"] == 2  # S2 + S4
+    assert out["error_census"]["transient_429_rate_limit"] == 2  # S2 + gap review
     assert any("S2 failed" in e for e in out["errors"])
-    assert any("S4 failed" in e for e in out["errors"])
+    assert any("gap-fill failed" in e for e in out["errors"])
     llm = out["stats"]["llm"]
-    assert llm["calls"] >= 7    # S1(1) + S2(3) + S4(3)
-    assert llm["retries"] >= 4  # S2 2 + S4 2 exhausted retries
+    assert llm["calls"] >= 7    # S1(1) + S2(3) + gap review(3)
+    assert llm["retries"] >= 4  # S2 2 + gap review 2 exhausted retries
     assert "payload" in out
 
 

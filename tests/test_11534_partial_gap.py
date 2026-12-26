@@ -22,9 +22,10 @@ The measured result (asserted below, and argued in
 items S4 added across both runs — **8/12 of its point additions and 1/9 of its
 operator additions**. That asymmetry is the finding, not a defect to tune away:
 S4's operator additions are GENERALISATIONS of statements the batch already
-covers, so no narrative span is uncovered even though the item is new. It is why
-the ADD stage below is not a like-for-like replacement for `run_s4`, and why the
-stage's removal stays gated (#11534 target 3).
+covers, so no narrative span is uncovered even though the item is new. `#11002`
+relocated S4's gap-filling into the ADD stage below with a prompt that carries
+BOTH gap classes, a default-ON arming, and a verifiable-sourcing gate, and then
+REMOVED `run_s4`; the tests below pin the relocated stage's behaviour.
 """
 from __future__ import annotations
 
@@ -360,6 +361,10 @@ def test_the_detector_reports_on_the_unarmed_arm():
 _MISSING_POINT = ("The hydrate stage shares the same code as the wire stage "
                   "but was audited and found clean.")
 
+#: The verbatim quote the replacement stage must carry (verifiable sourcing,
+#: #14936 follow-up): `_conv()`'s assistant turn is "the plan is durable".
+_MISSING_QUOTE = "the plan is durable"
+
 
 class _Model:
     """A stub model: S1 narrates, S2 covers two of three statements, the
@@ -380,7 +385,7 @@ class _Model:
         if "STORY SUMMARIZER" in system:
             self.calls.append("s1")
             return NARRATIVE
-        if "COVERAGE REVIEWER" in system:
+        if "GAP REVIEWER" in system:
             self.calls.append("gap_fill")
             if self.gap_raises:
                 raise RuntimeError("gap-fill model down")
@@ -388,10 +393,9 @@ class _Model:
                 return self.gap_answer
             return json.dumps({"entities": [], "events": [], "operators": [],
                                "points": [{"content": _MISSING_POINT,
-                                           "pointKind": "statement"}]})
-        if "GAP REVIEWER" in system:
-            self.calls.append("s4")
-            return '{"entities": [], "events": [], "operators": [], "points": []}'
+                                           "pointKind": "statement",
+                                           "quote": _MISSING_QUOTE,
+                                           "source_turn_id": 1}]})
         self.calls.append("s2")
         return json.dumps(self.s2_answer if self.s2_answer is not None
                           else COVERED_ITEMS)
@@ -425,6 +429,43 @@ def test_a_flagged_candidate_reaches_the_embed_list(monkeypatch):
     assert stats["flagged_after"] < stats["flagged_before"], (
         "the stage's own claim is that it CLOSES a gap; flagged_after must fall")
     assert stats["added_items"] >= 1
+    # verifiable sourcing: the added point carries the verbatim quote and the
+    # grounding gate KEPT it (not counted as refused).
+    added = next(p for p in out["embed_list"]["points"]
+                 if "shares the same code" in (p.get("content") or ""))
+    assert added.get("quote") == _MISSING_QUOTE
+    assert stats.get("grounded_additions", 0) >= 1
+    assert "ungrounded_additions" not in stats
+
+
+def test_an_addition_without_a_verifiable_quote_is_refused(monkeypatch):
+    """#14936 follow-up: a replacement must add the missing facts WHILE
+    RETAINING VERIFIABLE SOURCES. An added point whose quote is absent or not
+    verbatim in the source transcript is refused before the merge (and an
+    operator resting on it is pruned); a verbatim-quoted one is kept."""
+    ungrounded = json.dumps({"entities": [], "events": [], "operators": [],
+                             "points": [
+                                 {"content": _MISSING_POINT,
+                                  "pointKind": "statement",
+                                  "quote": "a quote absent from the source"},
+                                 {"content": "A claim with no quote at all",
+                                  "pointKind": "statement"}]})
+    model = _Model(gap_answer=ungrounded)
+    out = _run(monkeypatch, model)
+    contents = [str(p.get("content") or "")
+                for p in out["embed_list"]["points"]]
+    assert not any("shares the same code" in c for c in contents), (
+        "an addition whose quote is not in the source must not merge")
+    assert not any("no quote at all" in c for c in contents), (
+        "a quote-less addition must not merge either")
+    stats = out["stats"]["partial_gap_fill"]
+    assert stats["ungrounded_additions"] == 2
+    assert stats["grounded_additions"] == 0
+
+    # non-vacuity: the verbatim-quoted addition DOES reach the embed list.
+    out2 = _run(monkeypatch, _Model())
+    assert any("shares the same code" in str(p.get("content") or "")
+               for p in out2["embed_list"]["points"])
 
 
 def test_an_operator_only_answer_is_not_recorded_as_zero_additions(monkeypatch):
@@ -512,7 +553,8 @@ def test_an_identity_collision_is_recorded_as_a_replacement_not_a_zero(
     replacement, so the row cannot pass by counting emitted content.
     """
     existing = COVERED_ITEMS["points"][0]
-    collision = {"content": existing["content"], "pointKind": "statement"}
+    collision = {"content": existing["content"], "pointKind": "statement",
+                 "quote": _MISSING_QUOTE, "source_turn_id": 1}
     model = _Model(gap_answer=json.dumps(
         {"entities": [], "events": [], "operators": [],
          "points": [collision]}))
@@ -560,7 +602,8 @@ def test_a_repeated_collision_counts_the_identity_once_not_the_rows(monkeypatch)
     Non-vacuity, measured: against the row-summing form this arm reds ``2 != 1``.
     """
     existing = COVERED_ITEMS["points"][0]
-    collision = {"content": existing["content"], "pointKind": "statement"}
+    collision = {"content": existing["content"], "pointKind": "statement",
+                 "quote": _MISSING_QUOTE, "source_turn_id": 1}
     model = _Model(gap_answer=json.dumps(
         {"entities": [], "events": [], "operators": [],
          "points": [collision, dict(collision)]}))
@@ -580,23 +623,26 @@ def test_coverage_suspect_is_false_on_that_fixture():
     assert batch["partial_gaps"]["flagged_total"] == 1
 
 
-def test_the_stage_is_off_by_default(monkeypatch):
-    """DEFAULT OFF is a measured position, not caution (see the block comment
-    on `_partial_gap_fill_enabled`). Off, the pipeline must not call the model
-    a third time, and `stats` must not grow a key describing a stage that did
-    not run."""
+def test_the_stage_is_armed_by_default_and_can_be_disarmed(monkeypatch):
+    """DEFAULT ON now that S4 is gone (#11002): the stage is the pipeline's live
+    gap-filler, so leaving it OFF by default would lose gap-filling. Explicit
+    `0` still disarms it, and the detector's key still reaches `result["vet"]`
+    on the disarmed arm (the threading guard)."""
     monkeypatch.delenv("TORTOISE_PARTIAL_GAP_FILL", raising=False)
     model = _Model()
     out = v2.extract_session_v2(model, _conv())
-    assert "gap_fill" not in model.calls
-    assert "partial_gap_fill" not in out["stats"]
+    assert "gap_fill" in model.calls, "armed by default after S4's removal"
+    assert out["stats"]["partial_gap_fill"]["armed"] is True
+
+    monkeypatch.setenv("TORTOISE_PARTIAL_GAP_FILL", "0")
+    model2 = _Model()
+    out2 = v2.extract_session_v2(model2, _conv())
+    assert "gap_fill" not in model2.calls
+    assert "partial_gap_fill" not in out2["stats"]
     # ⛔ THE THREADING IS PINNED HERE, not by `test_the_detector_reports_on_the_
     # unarmed_arm` — that row calls `check_batch` directly and never builds a
-    # `result`, so a narrowing of the `_run_vet_pass` → `stats["batch"]` copy
-    # would have left every row green while the key stopped reaching
-    # `result["vet"]` (review round 5, P3). This is the row that runs the unarmed
-    # pipeline, so it is the row that must assert the key arrives.
-    assert out["vet"]["s2"]["batch"]["partial_gaps"]["segments"] > 0
+    # `result`. This is the row that runs the disarmed pipeline.
+    assert out2["vet"]["s2"]["batch"]["partial_gaps"]["segments"] > 0
 
 
 def test_a_malformed_gap_fill_answer_is_not_scored_as_no_claim(monkeypatch):
@@ -632,7 +678,9 @@ def test_a_partly_malformed_gap_fill_answer_still_merges_the_valid_section(
     `merge_embed_lists` filtered the garbage section out — no error, no census.
     """
     answer = json.dumps({"points": [{"content": _MISSING_POINT,
-                                     "pointKind": "statement"}],
+                                     "pointKind": "statement",
+                                     "quote": _MISSING_QUOTE,
+                                     "source_turn_id": 1}],
                          "entities": "garbage"})
     model = _Model(gap_answer=answer)
     out = _run(monkeypatch, model)
@@ -845,54 +893,34 @@ def test_the_span_count_matches_the_gap_when_the_cap_does_not_bind(monkeypatch):
     assert stats["spans_truncated"] is False
 
 
-def test_an_all_empty_s2_batch_is_skipped_without_a_model_call(monkeypatch):
-    """THE ZERO-CANDIDATE POPULATION IS SKIPPED, AND THE SKIP IS RECORDED.
+def test_an_all_empty_s2_batch_is_now_the_replacement_stage_s_rescue(
+        monkeypatch):
+    """THE ZERO-CANDIDATE POPULATION IS RESCUED BY S2.2b-ADD.
 
-    This arm is why review round 3's P1 existed: the skip predicate tested the
-    post-VET dict's FALSINESS, and that dict is always truthy
-    (`{"entities": [], "events": [], "points": [], "operators": []}` is a
-    non-empty mapping) — so the arm never fired, the stage took its FIRING path
-    instead, every narrative span scored coverage 0.0 and was flagged, and one
-    billed call went out. That is the exact inverse of what the evidence record
-    claims, and nothing exercised it.
-
-    The population is real and the pipeline already anticipates it — a model
-    replying with empty arrays, `apply_vet` discarding every item, or `run_s2`
-    returning a well-formed empty list — and it is the session `run_s4` counts
-    as a full rescue (`s4_full_rescues`, #2335). #11534 scopes itself to PARTIAL
-    gaps, so the correct behaviour is: no call, and `skipped` says why.
+    Before #11002 this population was S4's full-rescue class (`s4_full_rescues`,
+    #2335) and #11534's partial-gap stage skipped it. With `run_s4` removed the
+    replacement stage IS the only gap-filler, so an empty S2 batch is reviewed
+    like any other: every narrative span scores coverage 0.0 and is flagged, and
+    the reviewer rebuilds the list (recorded as `full_rescue`).
     """
     empty = {"entities": [], "events": [], "operators": [], "points": []}
     model = _Model(s2_answer=empty)
     out = _run(monkeypatch, model)
-    assert "gap_fill" not in model.calls, (
-        "a zero-candidate batch is S4's rescue, not a partial gap — the stage "
-        "must not spend a call on it")
+    assert "gap_fill" in model.calls, (
+        "the replacement stage must rescue an empty S2 batch now S4 is gone")
     stats = out["stats"]["partial_gap_fill"]
-    assert stats["armed"] is True
-    assert stats["skipped"] == "empty embed_list"
-    assert stats["fired"] is False
-    assert "llm" not in stats
+    assert stats["armed"] is True and stats["fired"] is True
+    assert stats.get("full_rescue") == 1
+    assert stats["added_items"] >= 1
+    assert any("shares the same code" in str(p.get("content") or "")
+               for p in out["embed_list"]["points"])
 
 
-def test_the_skip_also_fires_when_the_mention_channel_wrote_bookkeeping(
+def test_the_mention_channel_bookkeeping_does_not_hide_the_rescue(
         monkeypatch):
-    """THE SKIP PREDICATE TESTS THE CANDIDATE SECTIONS, NOT THE MAPPING.
-
-    Review round 7's P2. The predicate was `any(embed_list.values())`, which is
-    true on a ZERO-candidate batch as soon as any pass has written bookkeeping
-    onto the same mapping — and `route_mentions` writes `mention_stats` (an 8-key
-    dict) plus `mentions` there whenever `TORTOISE_REFERENTIALITY` is armed. So
-    on the exact armed-for-measurement configuration the evidence record
-    prescribes, the skip never fired: every narrative span scored coverage 0.0,
-    one billed call went out, and `skipped` was never recorded — the stage's
-    stated contract inverted, silently, on the population it is scoped to
-    exclude.
-
-    The channel-only shape is not contrived: `route_mentions` documents that a
-    model may emit `mentions[]` and no candidate section, and its own docstring
-    records the SAME hazard defeating `s4_full_rescues` on the unarmed path.
-    """
+    """A bookkeeping key is not a candidate — an empty batch carrying only
+    `mentions`/`mention_stats` is still the rescue class (the `_batch_has_candidates`
+    predicate, not mapping truthiness)."""
     monkeypatch.setenv("TORTOISE_REFERENTIALITY", "1")
     empty_with_channel = {
         "entities": [], "events": [], "operators": [], "points": [],
@@ -901,14 +929,10 @@ def test_the_skip_also_fires_when_the_mention_channel_wrote_bookkeeping(
     }
     model = _Model(s2_answer=empty_with_channel)
     out = _run(monkeypatch, model)
-    assert "gap_fill" not in model.calls, (
-        "a bookkeeping key is not a candidate — the zero-candidate batch is "
-        "still S4's rescue and must not cost a model call")
+    assert "gap_fill" in model.calls
     stats = out["stats"]["partial_gap_fill"]
-    assert stats["armed"] is True
-    assert stats["skipped"] == "empty embed_list"
-    assert stats["fired"] is False
-    assert "llm" not in stats
+    assert stats["armed"] is True and stats["fired"] is True
+    assert stats.get("full_rescue") == 1
 
 
 def test_no_model_call_when_nothing_is_flagged():
@@ -1303,31 +1327,44 @@ def test_the_dedup_block_renders_the_operators_the_batch_carries():
     assert "wire stage -[IMPL]-> hydrate stage" in rendered
 
 
-def test_an_operator_only_batch_is_skipped_with_no_model_call(monkeypatch):
-    """The skip predicate must be the DETECTOR's, not a broader structural one.
-
-    ``_batch_has_candidates`` walks four sections (``operators`` included) while
-    ``check_batch``/``partial_gaps`` count through three, so on an operator-only
-    batch the two disagreed in the fatal direction — measured: ``candidates: 0``,
-    ``coverage_suspect: True``, ``flagged_total: 1``, yet the helper said True and
-    the arm took the FIRING path over a fully-flagged narrative, spending a billed
-    call on exactly the population it documents as excluded (S4's rescue).
-    """
+def test_an_operator_only_batch_is_reviewed_by_the_replacement_stage(
+        monkeypatch):
+    """An operator-only batch is the rescue class too: `_batch_has_candidates`
+    sees its operators (the full-rescue predicate), the detector counts zero
+    candidates over its three sections and flags every span, and the reviewer
+    runs — the population S4's `s4_full_rescues` covered."""
     operator_only = {"entities": [], "events": [], "points": [],
                      "operators": [{"src": "wire stage", "dst": "hydrate stage",
                                     "op_type": "IMPL", "claim": "x"}]}
     batch = v2._vet_gate.check_batch(operator_only, NARRATIVE)
     assert batch["candidates"] == 0 and batch["coverage_suspect"] is True, (
         "the fixture must be the zero-candidate shape the detector reports")
-    assert batch["partial_gaps"]["flagged_total"] > 0, (
-        "…and a fully-flagged narrative, which is why firing here is inverted")
-    assert v2._batch_has_candidates(operator_only) is True, (
-        "the old predicate is True on this shape — that divergence IS the defect")
+    assert batch["partial_gaps"]["flagged_total"] > 0
+    assert v2._batch_has_candidates(operator_only) is True
 
     model = _Model(s2_answer=operator_only)
     out = _run(monkeypatch, model)
-    assert "gap_fill" not in model.calls
+    assert "gap_fill" in model.calls
     stats = out["stats"]["partial_gap_fill"]
-    assert stats["skipped"] == "empty embed_list"
-    assert stats["fired"] is False
-    assert "llm" not in stats
+    assert stats["fired"] is True
+    assert "skipped" not in stats
+
+
+def test_the_replacement_prompt_carries_both_gap_classes_and_the_source():
+    """#11002 relocation: S2.2b-ADD is S4's gap-filling successor — its prompt
+    reviews BOTH measured gap classes (an uncovered span AND a generalisation of
+    a covered claim) and carries the SOURCE TRANSCRIPT so every added quote can
+    be copied verbatim and verified against the raw source."""
+    gaps = vet_gate.partial_gaps(COVERED_ITEMS, NARRATIVE)
+    edus = v2._edus_from_conversation(
+        [{"role": "user", "content": NARRATIVE}])
+    prompt = v2.render_partial_gap_prompt(
+        gaps, COVERED_ITEMS, narrative=NARRATIVE, edus=edus)
+    assert "GAP REVIEWER" in prompt
+    assert "UNCOVERED SPANS" in prompt
+    assert "GENERALISATION" in prompt
+    assert "SOURCE TRANSCRIPT" in prompt, (
+        "the source transcript is what makes a verbatim quote possible — a "
+        "prompt asking for quotes without the source cannot deliver sourcing")
+    # the narrative and the existing items ride framed, untrusted regions
+    assert "S1 STORY" in prompt and "EXISTING ITEMS" in prompt

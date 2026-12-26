@@ -361,9 +361,18 @@ def run_arm(model: Any, sess: dict, arm: str) -> dict:
     started = time.monotonic()
     row: dict = {"arm": arm, "delta": arm == "delta"}
     try:
-        s4 = x.run_s4(model, sess["story"], search_from_s2(sess["s2"]),
-                      sess["s2"], session_date=sess["session_date"],
-                      stats=stats, delta=(arm == "delta"))
+        # #11002: `run_s4` was removed from the pipeline; this historical
+        # instrument replays the S4 prompt/ladder directly through the shared
+        # `_complete_parsed` (the same two calls `run_s4` used to make).
+        s4 = x._complete_parsed(
+            model,
+            x.render_s4_prompt(sess["story"], search_from_s2(sess["s2"]),
+                               sess["s2"],
+                               session_date=sess["session_date"],
+                               delta=(arm == "delta")),
+            "Complete the embed list.",
+            max_tokens=x._stage_cap(x._S2_S4_MAX_TOKENS),
+            stats=stats, seam="s4")
     except Exception as e:  # a failed arm is data, not a crash
         # ⛔ the SPEND is read here too: `_complete` accumulates cost on its
         # SUCCESS return, BEFORE `_complete_parsed` parses, so an arm that

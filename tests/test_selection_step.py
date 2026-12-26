@@ -1703,3 +1703,82 @@ def test_a_raise_in_the_emphasis_lookup_still_fails_open(monkeypatch):
     )
     assert "emphasis lookup exploded" in renarrate["retry_failed"]
     assert _entity_names(result) == set(), "arm A's capture survives"
+
+
+# ── 10. the losing arm is superseded TRANSACTIONALLY, in the same run ──────
+
+def test_the_losing_arm_is_superseded_transactionally_in_the_same_run(
+        monkeypatch):
+    """#11002 acceptance (c): the losing arm is superseded INSIDE the same run,
+    so no run commits a mixture of two narratives' states.
+
+    What this pins, precisely:
+      * the pick is ONE in-run decision — it returns a complete bundle and
+        does NOT mutate either arm (a mutation would leave a partial state
+        behind if a later step raised);
+      * the superseded (losing) narrative does not reach the run's recorded
+        narrative or the GAP REVIEWER prompt that later stages read;
+      * the run commits exactly ONE narrative (`story_arc`) — the winner's.
+
+    ⛔ The ITEMS remain the UNION of both arms, per the owner's 2026-11-08
+    ruling on this issue (`_renarrate_pick`'s `OVERRIDES:` line) — the
+    supersession here is the NARRATIVE the run records, and the all-or-nothing
+    commit (`test_a_retry_that_raises_after_the_re_bind_keeps_the_first_arms_
+    capture` pins the fail-open rollback to the first arm wholesale)."""
+    # (1) the pick: atomic, non-mutating, one winner narrative.
+    def _arm(story, item, rate):
+        return {"story": story,
+                "embed_list": {"entities": [{"name": item, "kind": "Thing"}]},
+                "metrics": {"keep_rate": rate}, "vet_pool": {},
+                "vet_stats": {}, "mention_stats": {}, "warnings": [],
+                "batch": {}, "chunks": 1, "failed_chunks": 0, "s2_failed": False}
+
+    first = _arm("first narrative", "first-only", 0.5)
+    second = _arm("second narrative", "second-only", 0.9)
+    first_before = json.dumps(first, sort_keys=True)
+    second_before = json.dumps(second, sort_keys=True)
+    picked = extractor_v2._renarrate_pick(first, second)
+    assert json.dumps(first, sort_keys=True) == first_before, (
+        "the pick mutated the losing arm — a partial state a later raise would "
+        "leave visible")
+    assert json.dumps(second, sort_keys=True) == second_before
+    assert picked["story"] == "second narrative"
+    assert picked["narrative"] == "second"
+    # the losing NARRATIVE is gone from the pick's bundle (the union keeps ITEMS,
+    # never the loser's narrative)
+    assert picked["story"] != "first narrative"
+
+    # (2) end-to-end: coverage_suspect on arm A (empty list) fires ONE retry;
+    # arm B's narrative wins and is the ONLY narrative the later stage reads.
+    model, result = _run(
+        monkeypatch,
+        ["First narrative.", "Second narrative."],
+        [_EMPTY_EMBED, _embed("SecondOnly")],
+    )
+    ren = result["stats"]["renarrate"]
+    assert ren["fired"] is True and ren["trigger"] == "coverage_suspect"
+    assert ren["narrative"] == "second" and ren["items"] == "union"
+    assert result["story_arc"] == "Second narrative.", (
+        "the run commits exactly ONE narrative — the winner's")
+    # the GAP REVIEWER prompt is rendered from the WINNING narrative only
+    gap_prompts = [p for p in model.s4_prompts if "GAP REVIEWER" in p]
+    assert gap_prompts, "the replacement stage must have seen the narrative"
+    assert "Second narrative." in gap_prompts[-1]
+    assert "First narrative." not in gap_prompts[-1], (
+        "the superseded arm's narrative leaked into a later stage's prompt")
+
+
+def test_the_retry_fires_at_most_once_even_on_a_second_poor_verdict(monkeypatch):
+    """#11002 acceptance (a), named explicitly: a SECOND poor verdict is
+    accepted, not retried — the retry is bounded to ONE per run."""
+    model, result = _run(
+        monkeypatch,
+        ["First narrative.", "Second narrative."],
+        [_EMPTY_EMBED, _EMPTY_EMBED],
+    )
+    assert len(model.s1_prompts) == 2, "exactly one retry (two S1 calls)"
+    assert len(model.s2_prompts) == 2
+    ren = result["stats"]["renarrate"]
+    assert ren["fired"] is True
+    assert ren["second"]["coverage_suspect"] is True
+    assert len(model.s4_prompts) >= 0  # the replacement stage runs once

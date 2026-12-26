@@ -820,7 +820,9 @@ class TestParseLadder:
                                                else "stop")
                     return ('{"entities": [], "events": [], "operators": [], '
                             '"points": [{"content": "s4 point 1", '
-                            '"pointKind": "statement"}, {"content": "s4 point 2"')
+                            '"pointKind": "statement", '
+                            '"quote": "the plan is durable"}, '
+                            '{"content": "s4 point 2"')
                 # S2 (GRAPH MAPPER): the S2 base with one point.
                 self.last_finish_reason = "stop"
                 return ('{"entities": [], "events": [], "operators": [], '
@@ -4659,29 +4661,20 @@ class TestClassifyStage:
         assert "- CHAINS — mapping must respect the chain positions" in s2
         assert "PACK-DOMAIN CONTENT" not in s2
 
-    def test_kind_preservation_restamp_observable(self, monkeypatch):
-        """S4 re-types an S2 classifier-typed entity as 'unclassified' → the
-        re-stamp folds the duplicate and the S2 kind survives; the override
-        is counted (census-observable)."""
-        s2 = {"entities": [
-            {"name": "the ticket fix", "kind": "unclassified",
-             "lifecycle": "created", "supersedes": None, "note": None}],
-            "events": [], "operators": [], "chain_notes": [],
-            "link_before_create": [], "points": []}
-        # S4 re-emits the SAME entity re-typed as unclassified (violating
-        # the re-emit clause) — the re-stamp must fold it
-        s4 = {"entities": [
-            {"name": "the ticket fix", "kind": "unclassified",
-             "lifecycle": "unchanged", "supersedes": None, "note": None}],
-            "events": [], "operators": [], "chain_notes": [],
-            "link_before_create": [], "points": []}
-        out = self._run(monkeypatch, s2, s4_body=s4,
-                        kind_classifier=_stub_classifier())
-        assert out["classify_later"]["restamp_overrides"] >= 1
-        entities = out["payload"]["entities"]
-        assert len(entities) == 1, "no duplicate :Object on kind mismatch"
-        assert entities[0]["kind"] == "dev:issue"
-        assert any("re-typed by S4" in w for w in out["warnings"])
+    def test_kind_preservation_restamp_observable(self):
+        """The restamp mechanism itself (#1695): a later pass re-typing an
+        S2-classifier-typed entity as 'unclassified' must be folded back onto
+        the classifier's kind, and the override counted. ⛔ Retargeted from
+        the pipeline: the gap review now runs BEFORE `S2.3 CLASSIFY`, so its
+        items are classified in the S2 pass and the helper is pinned directly."""
+        items = {"entities": [
+            {"name": "the ticket fix", "kind": "unclassified"}],
+            "points": [], "events": []}
+        register = {"entities:the ticket fix": "dev:issue"}
+        warnings: list[str] = []
+        overrides = v2._restamp_s2_kinds(items, register, warnings)
+        assert overrides >= 1
+        assert items["entities"][0]["kind"] == "dev:issue"
 
     def test_section_aware_freeze(self, monkeypatch):
         """An entity named 'plan' keeps its classifier kind and the point with
@@ -5638,33 +5631,38 @@ class TestS4DeltaContract1789:
         assert v2.render_s4_prompt("S", {}, {}) == v2.render_s4_prompt(
             "S", {}, {}, delta=False)
 
-    def test_run_s4_threads_delta_kwarg(self):
+    def test_the_retired_s4_renderer_is_still_drivable_for_the_instrument(
+            self):
+        """`render_s4_prompt` survives ONLY for the historical measurement
+        instrument (`tools/s4_reeemit_tax.py`); the PIPELINE no longer runs it
+        (pinned below). The delta kwarg still selects the delta render."""
         m = MockModel(json.dumps({"points": []}))
-        v2.run_s4(m, "STORY", {}, {}, delta=True)
+        v2._complete_parsed(m, v2.render_s4_prompt("STORY", {}, {}, delta=True),
+                            "Complete the embed list.",
+                            max_tokens=v2._stage_cap(v2._S2_S4_MAX_TOKENS),
+                            stats={}, seam="s4")
         assert "EMIT ONLY DELTAS" in m.calls[0][0]
-        m2 = MockModel(json.dumps({"points": []}))
-        v2.run_s4(m2, "STORY", {}, {}, delta=False)
-        assert "EMIT ONLY DELTAS" not in m2.calls[0][0]
 
-    def test_session_dispatches_delta_and_records_the_effective_flag(
-            self, monkeypatch):
+    def test_the_pipeline_no_longer_runs_the_s4_prompt(self, monkeypatch):
+        """#11002: the S4 stage is REMOVED from the pipeline — the GAP REVIEWER
+        prompt is S2.2b-ADD's (no search results, no delta contract) and no
+        `s4_delta` key is published."""
         monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
-        monkeypatch.setenv("TORTOISE_S4_DELTA", "1")
         seen = {}
 
         def resp(system, user):
             if "STORY SUMMARIZER" in system:
                 return "We believed X."
             if "GAP REVIEWER" in system:
-                seen["s4"] = system
+                seen["gap"] = system
                 return json.dumps({"points": []})
             return json.dumps(S2_FIXTURE)
 
         out = v2.extract_session_v2(
             MockModel(resp), [{"role": "user", "content": "we decided X"}])
-        assert "EMIT ONLY DELTAS" in seen["s4"]
-        assert out["stats"]["s4_delta"] is True
-        assert out["stats"]["s4_delta_empty"] == 1
+        assert "EMIT ONLY DELTAS" not in seen["gap"]
+        assert "S3 GRAPH SEARCH RESULTS" not in seen["gap"]
+        assert "s4_delta" not in out["stats"]
 
     # ── merge-gate fix ─────────────────────────────────────────────────
 
@@ -5708,7 +5706,6 @@ class TestS4DeltaContract1789:
             MockModel(resp), [{"role": "user", "content": "we decided X"}])
         assert out["embed_list"]["retractions"] == retr
         assert "s4_delta_empty" not in out["stats"]
-        assert out["stats"]["s4_delta"] is True
 
     def test_all_empty_arrays_delta_is_silent(self, monkeypatch):
         monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
@@ -5723,7 +5720,7 @@ class TestS4DeltaContract1789:
 
         out = v2.extract_session_v2(
             MockModel(resp), [{"role": "user", "content": "we decided X"}])
-        assert out["stats"]["s4_delta_empty"] == 1
+        assert out["stats"]["partial_gap_fill"]["added_items"] == 0
         assert out["error_census"] == {}
         assert not any("kept S2 output" in w for w in out["warnings"])
 
@@ -5739,12 +5736,14 @@ class TestS4DeltaContract1789:
                 return "We believed X."
             if "GAP REVIEWER" in system:
                 return json.dumps({"entities": "garbage",
-                                   "points": [_pt("a brand new gap claim")]})
+                                   "points": [{**_pt("a brand new gap claim"),
+                                               "quote": "we decided X",
+                                               "source_turn_id": 0}]})
             return json.dumps(S2_FIXTURE)
 
         out = v2.extract_session_v2(
             MockModel(resp), [{"role": "user", "content": "we decided X"}])
-        assert out["error_census"].get("s4_shape_error") == 1
+        assert out["error_census"].get("gap_fill_shape_error") == 1
         assert any("malformed section" in e for e in out["errors"])
         assert "s4_delta_empty" not in out["stats"]
         contents = {p["content"] for p in out["embed_list"]["points"]}
@@ -5774,23 +5773,16 @@ class TestS4DeltaContract1789:
         return v2.extract_session_v2(
             MockModel(resp), [{"role": "user", "content": "x"}])
 
-    def test_suspect_flag_fires_on_a_full_reemitter(self, monkeypatch):
+    def test_the_s4_compliance_flags_are_gone_from_the_pipeline(
+            self, monkeypatch):
+        """#11002 retired the S4 delta-compliance signal with the stage: no
+        `s4_delta` / `s4_delta_empty` / `s4_delta_reemit_suspect` key is
+        published, while the E4 union accounting still lands on `s4_merge`."""
         out = self._run(monkeypatch, self._two_point_s2())
-        assert out["stats"]["s4_merge"]["verbatim_reemissions"] == 2
-        assert out["stats"]["s4_delta_reemit_suspect"] is True
-
-    def test_suspect_flag_absent_for_a_compliant_delta(self, monkeypatch):
-        out = self._run(monkeypatch, {"points": [_pt("a new gap claim")]})
-        assert out["stats"]["s4_merge"]["verbatim_reemissions"] == 0
+        assert "s4_delta" not in out["stats"]
         assert "s4_delta_reemit_suspect" not in out["stats"]
-
-    def test_suspect_flag_absent_in_legacy_mode(self, monkeypatch):
-        """Full re-emission IS the legacy contract — the flag is a
-        delta-compliance signal only, never legacy noise."""
-        out = self._run(monkeypatch, self._two_point_s2(), delta=False)
-        assert out["stats"]["s4_merge"]["verbatim_reemissions"] == 2
-        assert "s4_delta_reemit_suspect" not in out["stats"]
-        assert out["stats"]["s4_delta"] is False
+        assert "s4_delta_empty" not in out["stats"]
+        assert out["stats"]["s4_merge"]["s2_items"] == 2
 
 
 class TestE4Orchestrator:
@@ -5804,7 +5796,8 @@ class TestE4Orchestrator:
                    "points": [_pt("my personal best 5K time is 27:12")],
                    "operators": [], "chain_notes": [], "link_before_create": []}
         s4_body = {"entities": [], "events": [],
-                   "points": [_pt("single-flash with granularity is the working path")],
+                   "points": [{**_pt("single-flash with granularity is the working path"),
+                               "quote": "that's a great time", "source_turn_id": 1}],
                    "operators": [], "chain_notes": [], "link_before_create": []}
 
         def resp(system, user):
@@ -5840,7 +5833,7 @@ class TestE4Orchestrator:
         conv = [{"role": "user", "content": "we decided X"}]
         out = v2.extract_session_v2(MockModel(resp), conv)
         assert not any("kept S2 output" in w for w in out["warnings"])
-        assert out["stats"]["s4_delta_empty"] == 1
+        assert out["stats"]["partial_gap_fill"]["added_items"] == 0
         assert out["error_census"] == {}
         assert out["payload"]["points"]   # S2 output embedded
 
@@ -5860,7 +5853,7 @@ class TestE4Orchestrator:
 
         conv = [{"role": "user", "content": "we decided X"}]
         out = v2.extract_session_v2(BoomModel([]), conv)
-        assert any("S4 failed" in e for e in out["errors"])
+        assert any("gap-fill failed" in e for e in out["errors"])
         assert out["payload"]["points"]   # S2 output embedded
 
 
@@ -6054,7 +6047,8 @@ def test_multi_session_haystack_truncation_escalates_or_fails_loud(
 
     def _dense_s4(max_tokens):
         pts = [{"content": f"gap point {i} " + "word " * 40,
-                "pointKind": "statement"} for i in range(40)]
+                "pointKind": "statement",
+                "quote": "the plan is durable"} for i in range(40)]
         pts_json = json.dumps(pts)
         boundary = pts_json.index('}') + 1
         return ('{"entities": [], "events": [], "operators": [], '
@@ -6076,7 +6070,8 @@ def test_multi_session_haystack_truncation_escalates_or_fails_loud(
                     return _dense_s4(max_tokens)
                 self.last_finish_reason = "stop"
                 pts = [{"content": f"gap point {i} " + "word " * 40,
-                        "pointKind": "statement"} for i in range(40)]
+                        "pointKind": "statement",
+                        "quote": "the plan is durable"} for i in range(40)]
                 return json.dumps({"entities": [], "events": [],
                                    "operators": [], "points": pts,
                                    "link_before_create": []})
@@ -6189,7 +6184,8 @@ def test_s2_residual_then_s4_recovers(monkeypatch):
             if "GAP REVIEWER" in system and max_tokens and max_tokens > 16000:
                 self.last_finish_reason = "stop"
                 pts = [{"content": f"gp{i}",
-                        "pointKind": "statement"} for i in range(3)]
+                        "pointKind": "statement",
+                        "quote": "the plan is durable"} for i in range(3)]
                 return ('{"entities": [], "events": [], "operators": '
                         '[], "points": ' + json.dumps(pts) + '}')
             self.last_finish_reason = "length"
@@ -6784,9 +6780,11 @@ class TestSeamOutTokens2408:
     def test_s4_success_records_out_tokens(self):
         m = self._stop_model(tokens=777)
         stats: dict = {}
-        v2.run_s4(m, "STORY", {"degraded": False},
-                        {"entities": [], "events": [], "operators": [],
-                         "points": []}, stats=stats)
+        v2._complete_parsed(
+            m, v2.render_s4_prompt("STORY", {"degraded": False}, {}),
+            "Complete the embed list.",
+            max_tokens=v2._stage_cap(v2._S2_S4_MAX_TOKENS),
+            stats=stats, seam="s4")
         rec = stats["recovery"]
         assert rec["s4_out_tokens"] == 777
         assert "s2_out_tokens" not in rec
@@ -7018,13 +7016,22 @@ class TestEdusChunksRescue2335:
         assert st["edus"] == 6, st  # 3 user + 3 assistant content turns
         assert st["chunks"] == 1, st  # pinned: S1-chunk count already present
 
-    def test_s4_full_rescue_counts_when_s2_empty(self):
-        """S2 empty (any cause) + S4 non-empty full re-emission → the rescue
-        counter increments exactly once (the ~2× cost band)."""
+    def test_gap_fill_full_rescue_counts_when_s2_empty(self):
+        """S2 empty (any cause) + the relocated gap review rebuilding the list
+        → the rescue counter increments exactly once (the class `s4_full_rescues`
+        counted before `run_s4` was removed, #11002)."""
         from tortoise import extractor_v2 as v2
         conv = [{"role": "user", "content": "we decided X"}]
+        rescued = {
+            "entities": [{"name": "single-flash pipeline", "kind": "core:plan",
+                          "lifecycle": "created"}],
+            "events": [],
+            "points": [{"content": "single-flash with granularity is the "
+                                  "working path", "pointKind": "statement",
+                        "quote": "we decided X", "source_turn_id": 0}],
+            "operators": [], "chain_notes": [], "link_before_create": []}
 
-        calls = {"s2": 0, "s4": 0}
+        calls = {"s2": 0, "gap": 0}
         def resp(system, user):
             if "STORY SUMMARIZER" in system:
                 return "We believed X."
@@ -7032,23 +7039,23 @@ class TestEdusChunksRescue2335:
                 calls["s2"] += 1
                 return json.dumps({"entities": [], "events": [], "points": [],
                                    "operators": []})  # S2 EMPTY
-            if "GAP REVIEWER" in system:  # S4
-                calls["s4"] += 1
-                return json.dumps(S2_FIXTURE)  # S4 full re-emission
+            if "GAP REVIEWER" in system:
+                calls["gap"] += 1
+                return json.dumps(rescued)
             return json.dumps(S2_FIXTURE)
 
         out = v2.extract_session_v2(MockModel(resp), conv)
         st = out["stats"]
-        assert out["payload"] is not None, "S4 rescued the session"
-        assert calls["s4"] >= 1
-        assert st.get("s4_full_rescues", 0) == 1, (
-            "S2-empty → S4-full must count exactly one rescue episode")
-        assert st["s4_merge"]["added_by_s4"] > 0  # S4 rebuilt from empty
+        assert out["payload"] is not None, "the gap review rescued the session"
+        assert calls["gap"] >= 1
+        assert st["partial_gap_fill"].get("full_rescue") == 1, (
+            "S2-empty → gap-review-full must count exactly one rescue episode")
+        assert st["s4_merge"]["added_by_s4"] > 0
 
     def test_no_rescue_when_s2_produced(self):
-        """Normal path (S2 produced content, S4 merges) → NO rescue count —
-        the merge runs on every non-empty S4, so without the S2-empty guard
-        this would over-count (the measurement-corruption hazard)."""
+        """Normal path (S2 produced content) → NO rescue count — the merge
+        runs on every review, so without the S2-empty guard this would
+        over-count (the measurement-corruption hazard)."""
         from tortoise import extractor_v2 as v2
         conv = [{"role": "user", "content": "we decided X"}]
 
@@ -7058,15 +7065,13 @@ class TestEdusChunksRescue2335:
             if "MAPPER" in system:
                 return json.dumps(S2_FIXTURE)  # S2 produced content
             if "GAP REVIEWER" in system:
-                return json.dumps(S2_FIXTURE)  # S4 merge (normal E4)
+                return json.dumps(S2_FIXTURE)
             return json.dumps(S2_FIXTURE)
 
         out = v2.extract_session_v2(MockModel(resp), conv)
         st = out["stats"]
-        assert st.get("s4_full_rescues", 0) == 0, (
-            "a normal S4 merge over a non-empty S2 base is NOT a rescue")
-        # the S4 merge RAN over a non-empty S2 base (s4_merge present with
-        # the S2 items counted — rescued-or-not is about the S2-empty state)
+        assert st["partial_gap_fill"].get("full_rescue") is None, (
+            "a normal review over a non-empty S2 base is NOT a rescue")
         assert st["s4_merge"]["s2_items"] > 0  # S2 base entered the merge
 
     def test_full_rescue_counts_when_only_the_mention_channel_carried(self,
@@ -7086,6 +7091,15 @@ class TestEdusChunksRescue2335:
         monkeypatch.setenv("TORTOISE_REFERENTIALITY", "1")
         conv = [{"role": "user", "content": "we decided X"}]
 
+        rescued = {
+            "entities": [{"name": "single-flash pipeline", "kind": "core:plan",
+                          "lifecycle": "created"}],
+            "events": [],
+            "points": [{"content": "single-flash with granularity is the "
+                                  "working path", "pointKind": "statement",
+                        "quote": "we decided X", "source_turn_id": 0}],
+            "operators": [], "chain_notes": [], "link_before_create": []}
+
         def resp(system, user):
             if "STORY SUMMARIZER" in system:
                 return "We believed X."
@@ -7095,16 +7109,16 @@ class TestEdusChunksRescue2335:
                                    "mentions": [{"surface": "it",
                                                  "rule_id":
                                                  "referentiality.pronoun"}]})
-            if "GAP REVIEWER" in system:  # S4
-                return json.dumps(S2_FIXTURE)  # S4 full re-emission
+            if "GAP REVIEWER" in system:
+                return json.dumps(rescued)
             return json.dumps(S2_FIXTURE)
 
         out = v2.extract_session_v2(MockModel(resp), conv)
         st = out["stats"]
-        assert st.get("s4_full_rescues", 0) == 1, (
+        assert st["partial_gap_fill"].get("full_rescue") == 1, (
             "a bookkeeping key on the embed list is not an S2 candidate — the "
-            "S2-empty → S4-full rescue must still count")
-        assert st["s4_merge"]["added_by_s4"] > 0  # S4 rebuilt from empty
+            "S2-empty → gap-review rescue must still count")
+        assert st["s4_merge"]["added_by_s4"] > 0
 
 
 class TestKindClassifierAdjudication2134:

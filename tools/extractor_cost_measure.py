@@ -1715,7 +1715,11 @@ def compose_one(*, doc: dict, master: dict | None = None,
         rendered = orig_fill(tmpl, values)
         stage = ("s1" if tmpl == X.S1_TMPL
                  else "s2" if tmpl in (X.S2_TMPL, X.S2_TMPL_CORE_ONLY)
-                 else "s4" if tmpl in (X.S4_TMPL, X.S4_TMPL_CORE_ONLY,
+                 # #11002: the pipeline's GAP REVIEWER prompt is now S2.2b-ADD's
+                 # (PARTIAL_GAP_TMPL); the retired S4 templates are kept for the
+                 # historical instrument.
+                 else "s4" if tmpl in (X.PARTIAL_GAP_TMPL,
+                                       X.S4_TMPL, X.S4_TMPL_CORE_ONLY,
                                        X.S4_TMPL_DELTA,
                                        X.S4_TMPL_CORE_ONLY_DELTA)
                  else None)
