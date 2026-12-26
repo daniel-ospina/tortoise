@@ -3784,9 +3784,10 @@ def _compile_shell_bracket_expr(raw: str, start: int) -> tuple[str, str | None, 
     Returns ``(status, regex_frag, next_index)`` where ``status`` is:
     - ``"ok"``: compiled regex fragment and index immediately after closing ``]``.
     - ``"unclosed"``: no unquoted closing ``]``; caller should treat ``[`` literally.
-    - ``"invalid"``: unclosed quote or locale-dependent POSIX bracket
-      sub-expression (``[:...:]``, ``[=...=]``, ``[....]``); callers preserve
-      uncertainty by emitting ``raw_ref``.
+    - ``"invalid"``: unclosed quote, unquoted leading ``^`` (literal in ``dash``,
+      negation in ``bash``), or locale-dependent POSIX bracket sub-expression
+      (``[:...:]``, ``[=...=]``, ``[....]``); callers preserve uncertainty by
+      emitting ``raw_ref``.
     """
     n = len(raw)
     j = start + 1
@@ -3832,10 +3833,12 @@ def _compile_shell_bracket_expr(raw: str, start: int) -> tuple[str, str | None, 
             in_double = True
             j += 1
             continue
-        if ch in "!^" and not negated and not items:
+        if ch == "!" and not negated and not items:
             negated = True
             j += 1
             continue
+        if ch == "^" and not negated and not items:
+            return "invalid", None, j
         if ch == "]":
             if not items:
                 items.append(("lit", "]"))
@@ -3890,8 +3893,10 @@ def _shell_modifier_pattern_regex(raw: str, *, anchored: bool = True) -> tuple[r
     ``${HOOK%%"*"}`` strips one trailing ``*`` rather than matching every suffix,
     and ``${HOOK%["-"]}`` strips a trailing ``-`` rather than forming a range.
     Returns ``(compiled, has_glob)``; ``compiled`` is ``None`` for unclosed
-    quotes or locale-dependent POSIX bracket sub-expressions (``[:...:]``,
-    ``[=...=]``, ``[....]``), so callers preserve uncertainty via ``raw_ref``.
+    quotes (with ``has_glob`` reflecting whether a glob preceded the quote),
+    unquoted leading ``^`` (literal in ``dash``, negation in ``bash``), or
+    locale-dependent POSIX bracket sub-expressions (``[:...:]``, ``[=...=]``,
+    ``[....]``), so callers preserve uncertainty via ``raw_ref``.
     """
     out: list[str] = ["^" if anchored else ""]
     has_glob = False

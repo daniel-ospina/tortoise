@@ -5462,6 +5462,7 @@ def test_grok_companion_refuses_path_overlap_dormant_foreign_and_quoted_glob(
         ("foreign-posix-neg-alpha-utf8", '${LOG%["x"][![:alpha:]]}', lambda _end: {"LOG": "/tmp/other.logxé"}),
         ("foreign-posix-eq", '${LOG%["X"[=Q=]]}', lambda _end: {"LOG": "/tmp/other.logX"}),
         ("foreign-posix-nosuch-suball", '${LOG//[[:nosuch:]]/}', lambda _end: {"LOG": "/tmp/other.logX"}),
+        ("foreign-leading-caret", '${LOG%[^"X"]}', lambda _end: {"LOG": "/tmp/other.logX"}),
     ):
         home = tmp_path / label
         home.mkdir()
@@ -5505,6 +5506,9 @@ def test_grok_companion_refuses_path_overlap_dormant_foreign_and_quoted_glob(
         ("unmodeled-utf8-alpha", '${HOOK%["x"][[:alpha:]]}', lambda end: {"HOOK": end + "xé"}),
         ("unmodeled-utf8-neg-alpha", '${HOOK%["x"][![:alpha:]]}', lambda end: {"HOOK": end + "xé"}),
         ("unmodeled-nosuch-suball", '${HOOK//[[:nosuch:]]/}', lambda end: {"HOOK": end + "X"}),
+        ("unmodeled-leading-caret-dash", '${HOOK%[^"X"]}', lambda end: {"HOOK": end + "X"}),
+        ("unmodeled-leading-caret-bash", '${HOOK%[^"X"]}', lambda end: {"HOOK": end + "Y"}),
+        ("unmodeled-leading-caret-sub", '${HOOK/[^"X"]/}', lambda end: {"HOOK": end + "X"}),
     ):
         home = tmp_path / label
         home.mkdir()
@@ -6049,6 +6053,9 @@ def test_shell_modifier_pattern_regex_quoted_brackets():
         ("[z-a]", [], ["a", "b", "z", "-"]),
         ("[0z-a]", ["0"], ["a", "b", "z", "-"]),
         ("[!z-a]", ["a", "b", "z", "-"], []),
+        # Non-leading caret stays literal
+        ("[a^]", ["a", "^"], ["b"]),
+        ("[!^a]", ["b", "-"], ["^", "a"]),
         # Quoted POSIX class syntax stays literal characters
         ('["[:alpha:]"]', ["[", ":", "a", "l", "p", "h", "]"], ["b", "Z"]),
         # Nested-set regex warning characters stay escaped
@@ -6072,6 +6079,10 @@ def test_shell_modifier_pattern_regex_quoted_brackets():
         "[[.ch.]]",
         "[a-[:digit:]]",
         "[[:digit:]-z]",
+        "[^a]",
+        '[^"X"]',
+        "[^]]",
+        '[""^a]',
         '["unclosed',
     ]
 
@@ -6091,6 +6102,7 @@ def test_shell_modifier_pattern_regex_quoted_brackets():
         for pat in invalid_cases:
             rx, has_glob = hook_install._shell_modifier_pattern_regex(pat)
             assert rx is None and has_glob is True, (pat, rx, has_glob)
+        assert hook_install._shell_modifier_pattern_regex('"unclosed') == (None, False)
         assert (
             hook_install._expand_grok_shell_env('${HOOK//[[:nosuch:]]/}', {"HOOK": "/tmp/hook"})
             == '${HOOK//[[:nosuch:]]/}'
@@ -6106,6 +6118,14 @@ def test_shell_modifier_pattern_regex_quoted_brackets():
         assert (
             hook_install._expand_grok_shell_env('${HOOK%["x"][![:alpha:]]}', {"HOOK": "/tmp/hookxé"})
             == '${HOOK%["x"][![:alpha:]]}'
+        )
+        assert (
+            hook_install._expand_grok_shell_env('${HOOK%[^"X"]}', {"HOOK": "/tmp/hookX"})
+            == '${HOOK%[^"X"]}'
+        )
+        assert (
+            hook_install._expand_grok_shell_env('${HOOK/[^"X"]/}', {"HOOK": "/tmp/hookX"})
+            == '${HOOK/[^"X"]/}'
         )
 
     assert hook_install._expand_grok_shell_env('${HOOK%["-"]}', {"HOOK": '/tmp/hook"'}) == '/tmp/hook"'
