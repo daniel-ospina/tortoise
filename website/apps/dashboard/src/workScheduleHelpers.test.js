@@ -5,6 +5,7 @@ import {
   barGeometryForSchedule,
   buildTimelineTicks,
   computeTimelineBounds,
+  formatScheduleWindow,
   formatShortDate,
   groupTimelineItems,
   parseIsoDayMs,
@@ -137,4 +138,37 @@ test('R3 P3-1: buildTimelineTicks handles years 0001-0099 without Date.UTC 1900 
       assert.ok(Number.isFinite(tick.pct) && tick.pct >= 0 && tick.pct <= 100)
     }
   }
+})
+
+test('R10 P3: formatScheduleWindow normalizes ISO days and includes years across years', () => {
+  assert.equal(
+    formatScheduleWindow({ valid_from: '2028-01-01', valid_to: '2028-01-01' }),
+    'Jan 1',
+  )
+  assert.equal(
+    formatScheduleWindow({ valid_from: '2028-01-01', valid_to: '2030-01-01' }),
+    'Jan 1, 2028 – Jan 1, 2030',
+  )
+  assert.equal(
+    formatScheduleWindow({ valid_from: '2028-12-20', valid_to: '2029-01-10' }),
+    'Dec 20, 2028 – Jan 10, 2029',
+  )
+  assert.equal(
+    formatScheduleWindow({ valid_from: '2028-01-01', valid_to: '2028-03-15' }),
+    'Jan 1 – Mar 15',
+  )
+  assert.equal(
+    formatScheduleWindow({
+      valid_from: '2027-01-01T23:30:00-07:00',
+      valid_to: '2027-01-02T00:00:00Z',
+    }),
+    'Jan 2',
+  )
+  assert.equal(
+    formatScheduleWindow({ valid_from: '0001-01-01', valid_to: '0002-01-01' }),
+    'Jan 1, 0001 – Jan 1, 0002',
+  )
+  assert.equal(formatScheduleWindow({ valid_from: '2028-01-01', valid_to: null }), 'Starts Jan 1')
+  assert.equal(formatScheduleWindow({ valid_from: null, valid_to: '2028-01-01' }), 'Due Jan 1')
+  assert.equal(formatScheduleWindow({ valid_from: null, valid_to: null }), '')
 })

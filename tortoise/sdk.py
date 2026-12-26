@@ -77177,19 +77177,28 @@ class TortoiseSDK:
             return node_url
         return None
 
+    def _hybrid_has_durable_store(self) -> bool:
+        """Whether this SDK instance has an active durable record store."""
+        return (
+            self._pg_record_scope() is not None
+            or bool(getattr(self, "_event_log_path", None))
+        )
+
     def _hybrid_durable_pairs(
         self,
         canon_labels,
         node_id: object,
         node_event_id: object = None,
         node_url: object = None,
-    ) -> tuple[tuple[str, str], ...]:
-        """Exact ``(label, journal_id)`` durable pairs for a multi-label hybrid."""
-        if len(canon_labels) <= 1 or (
-            self._pg_record_scope() is None
-            and not bool(getattr(self, "_event_log_path", None))
-        ):
-            return ()
+    ) -> tuple[tuple[str, str], ...] | None:
+        """Exact ``(label, journal_id)`` durable pairs for a multi-label hybrid.
+
+        Returns ``None`` when the node is single-label or no durable store is
+        active; returns ``()`` when a durable store is active and zero expected
+        ``(label, journal_id)`` pairs exist so callers fail closed.
+        """
+        if len(canon_labels) <= 1 or not self._hybrid_has_durable_store():
+            return None
         _expected = [
             (lbl, jid)
             for lbl in canon_labels
@@ -78488,7 +78497,7 @@ class TortoiseSDK:
                 _durable_pairs = self._hybrid_durable_pairs(
                     _nlabels, _node_pid, _node_evid, _node_url
                 )
-                if not _durable_pairs:
+                if _durable_pairs is None:
                     return
                 if _target_label == "Source" and match_prop == "url":
                     _actual_jid = (

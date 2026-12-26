@@ -53,6 +53,7 @@ from .sense_making import (
     SenseMakingNotFoundError,
     WriteAuthorityPolicy,
     _admit_node,
+    _effective_temporal_bounds_raw,
     _entity_id_of,
     _ro_resolve_entity,
     _ro_resolve_entity_matches,
@@ -2536,10 +2537,19 @@ def _resolve_unique_writable_entity(
             orig_props.get("url"),
         )
         if sdk is not None and len(canon_labels) > 1
-        else ()
+        else None
     )
-    durable_labels = tuple(lbl for lbl, _ in durable_pairs)
-    durable_id_by_label = dict(durable_pairs)
+    if durable_pairs is not None and not durable_pairs:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Entity {entity_id!r} carries multiple canonical labels "
+                f"({', '.join(canon_labels)}) with no matching durable record "
+                "and cannot be updated safely without breaking replay."
+            ),
+        )
+    durable_labels = tuple(lbl for lbl, _ in durable_pairs) if durable_pairs is not None else ()
+    durable_id_by_label = dict(durable_pairs) if durable_pairs is not None else {}
     if durable_labels_out is not None:
         durable_labels_out[:] = list(durable_labels)
 
@@ -2703,6 +2713,15 @@ async def patch_sense_making_entity(
         pt_auth_props = _rec_pt if isinstance(_rec_pt, dict) else auth_props
 
         if temporal_updates:
+            if "Event" in labels_list and target_layer != "Event" and _durable_labels:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        f"Cannot edit schedule dates on a {target_layer}-backed entity "
+                        "carrying a graph-only Event label because live Event dates and "
+                        f"rebuilt {target_layer} dates would diverge."
+                    ),
+                )
             if target_is_point and "Event" in labels_list:
                 if "validFrom" in temporal_updates and (
                     _valid_temporal_bound(orig_props.get("startedAt"), is_end=False)[0] is not None
@@ -2727,27 +2746,6 @@ async def patch_sense_making_entity(
                         ),
                     )
 
-            if "validFrom" in temporal_updates:
-                eff_from_raw: Any = temporal_updates["validFrom"]
-            elif use_event_temporal:
-                s_at, _ = _valid_temporal_bound(auth_props.get("startedAt"), is_end=False)
-                eff_from_raw = s_at if s_at is not None else auth_props.get("validFrom")
-            else:
-                eff_from_raw = auth_props.get("validFrom")
-
-            if "validTo" in temporal_updates:
-                eff_to_raw: Any = temporal_updates["validTo"]
-            elif use_event_temporal:
-                e_at, _ = _valid_temporal_bound(auth_props.get("endedAt"), is_end=True)
-                eff_to_raw = e_at if e_at is not None else auth_props.get("validTo")
-            else:
-                eff_to_raw = auth_props.get("validTo")
-
-            _, eff_start_dt = _valid_temporal_bound(eff_from_raw, is_end=False)
-            _, eff_end_dt = _valid_temporal_bound(eff_to_raw, is_end=True)
-            if eff_start_dt is not None and eff_end_dt is not None and eff_start_dt > eff_end_dt:
-                raise ValueError("validFrom must be on or before validTo")
-
             if use_event_temporal:
                 if "validFrom" in temporal_updates:
                     updates_for_sdk["startedAt"] = temporal_updates["validFrom"]
@@ -2771,6 +2769,29 @@ async def patch_sense_making_entity(
                         updates_for_sdk["validTo"] = None
             else:
                 updates_for_sdk.update(temporal_updates)
+
+            rebuilt_candidate = {**auth_props, **updates_for_sdk}
+            _, reb_start_dt, _, reb_end_dt = _effective_temporal_bounds_raw(
+                rebuilt_candidate, (target_layer,)
+            )
+            if reb_start_dt is not None and reb_end_dt is not None and reb_start_dt > reb_end_dt:
+                raise ValueError("validFrom must be on or before validTo")
+
+            if len(_canon_labels) == 1:
+                live_candidate = rebuilt_candidate
+            else:
+                live_candidate = dict(orig_props)
+                if isinstance(_rec_target, dict):
+                    if target_layer == "Event":
+                        live_candidate.pop("startedAt", None)
+                        live_candidate.pop("endedAt", None)
+                    live_candidate.update(_rec_target)
+                live_candidate.update(updates_for_sdk)
+            _, live_start_dt, _, live_end_dt = _effective_temporal_bounds_raw(
+                live_candidate, labels_list
+            )
+            if live_start_dt is not None and live_end_dt is not None and live_start_dt > live_end_dt:
+                raise ValueError("validFrom must be on or before validTo")
 
             if "Point" in labels_list and (
                 "validFrom" in updates_for_sdk or "validTo" in updates_for_sdk

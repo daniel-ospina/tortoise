@@ -1681,12 +1681,14 @@ def test_r8_hybrid_durable_mapping_replayability_and_symmetric_point_guard(
         seed.close()
 
     try:
-        # (1) Point-backed :Point:Event untargeted PATCH maps validTo directly -> survives rebuild.
+        # (1) Point-backed :Point:Event temporal PATCH fails closed under Option A (graph-only Event label).
+        lines_before_pe = _journal_count()
         r_pe = client.patch(
             f"/v1/sense-making/entities/{pe_id}",
             json={"validTo": "2029-01-01"},
         )
-        assert r_pe.status_code == 200, r_pe.text
+        assert r_pe.status_code == 422, r_pe.text
+        assert _journal_count() == lines_before_pe
 
         # (2) Point-backed :Point:Object rejects non-Point-replayable description in all forms.
         lines_before_po = _journal_count()
@@ -1714,7 +1716,7 @@ def test_r8_hybrid_durable_mapping_replayability_and_symmetric_point_guard(
         rg = reb._get_proj().g
         assert rg.query(
             "MATCH (n:Point {id:$id}) RETURN n.validTo", params={"id": pe_id}
-        ).result_set[0] == ["2029-01-01"]
+        ).result_set[0] == [None]
         assert rg.query(
             "MATCH (n:Point {id:$id}) RETURN n.description, n.validTo", params={"id": po_id}
         ).result_set[0] == [None, None]
@@ -1783,10 +1785,18 @@ def test_r9_exact_durable_pairs_object_event_timeline_and_eventid_only_hybrid(
         seed.close()
 
     try:
-        # (1a) HTTP PATCH P with layer=Event routes to durable Point (writes PointRevised, never EntityMutated(Event, P)).
-        r_p = client.patch(
+        # (1a) HTTP PATCH P with layer=Event refuses temporal edit on graph-only :Event co-label,
+        # while non-temporal content edit still routes to durable Point (PointRevised, never EntityMutated(Event, P)).
+        lines_before_p = _journal_count()
+        r_p_temp = client.patch(
             f"/v1/sense-making/entities/{p_id}",
             json={"layer": "Event", "validTo": "2030-01-01"},
+        )
+        assert r_p_temp.status_code == 422, r_p_temp.text
+        assert _journal_count() == lines_before_p
+        r_p = client.patch(
+            f"/v1/sense-making/entities/{p_id}",
+            json={"layer": "Event", "content": "R9 Point P Renamed"},
         )
         assert r_p.status_code == 200, r_p.text
 
@@ -1799,42 +1809,21 @@ def test_r9_exact_durable_pairs_object_event_timeline_and_eventid_only_hybrid(
         assert r_pe.status_code == 422, r_pe.text
         assert _journal_count() == lines_before_pe
 
-        # (2) Object-backed :Object:Event PATCH updates and clears endedAt visibly on Timeline.
-        r_o1 = client.patch(
-            f"/v1/sense-making/entities/{o_id}",
-            json={"validTo": "2029-01-01"},
-        )
-        assert r_o1.status_code == 200, r_o1.text
-        r_o_clr = client.patch(
-            f"/v1/sense-making/entities/{o_id}",
-            json={"validTo": None},
-        )
-        assert r_o_clr.status_code == 200, r_o_clr.text
-
-        # Check live Timeline reflects clear right away (item moves to unscheduled.items), then set 2029-06-01.
-        chk = TortoiseSDK(db_path=db_file, namespace=ns, event_log_path=str(log_path))
-        try:
-            tl_clr = work_cascade_projection(chk, view="timeline")
-            all_clr = list(tl_clr.get("items") or []) + list(
-                (tl_clr.get("unscheduled") or {}).get("items") or []
+        # (2) Object-backed :Object:Event refuses temporal set/clear with 422 (zero journal writes),
+        # while non-temporal description edit succeeds and replays cleanly.
+        lines_before_o = _journal_count()
+        for o_payload in ({"validTo": "2029-01-01"}, {"validTo": None}):
+            r_o_bad = client.patch(
+                f"/v1/sense-making/entities/{o_id}",
+                json=o_payload,
             )
-            it_clr = next(it for it in all_clr if it["id"] == o_id)
-            assert it_clr["schedule"]["valid_to"] is None, it_clr
-        finally:
-            chk.close()
-
-        r_o2 = client.patch(
+            assert r_o_bad.status_code == 422, f"{o_payload}: {r_o_bad.status_code} {r_o_bad.text}"
+            assert _journal_count() == lines_before_o
+        r_o_desc = client.patch(
             f"/v1/sense-making/entities/{o_id}",
-            json={"validTo": "2029-06-01"},
+            json={"description": "R9 ObjEvt Desc"},
         )
-        assert r_o2.status_code == 200, r_o2.text
-        chk2 = TortoiseSDK(db_path=db_file, namespace=ns, event_log_path=str(log_path))
-        try:
-            tl_2 = work_cascade_projection(chk2, view="timeline")
-            it_2 = next(it for it in tl_2["items"] if it["id"] == o_id)
-            assert it_2["schedule"]["valid_to"] == "2029-06-01", it_2
-        finally:
-            chk2.close()
+        assert r_o_desc.status_code == 200, r_o_desc.text
 
         # (3) Event-backed :Point:Event with ONLY eventId succeeds on untargeted PATCH.
         r_e2 = client.patch(
@@ -1850,15 +1839,185 @@ def test_r9_exact_durable_pairs_object_event_timeline_and_eventid_only_hybrid(
         reb._get_proj().rebuild_all(str(events), confirm_destructive=True)
         rg = reb._get_proj().g
         assert rg.query(
-            "MATCH (n:Point {id:$pid}) RETURN n.validTo", params={"pid": p_id}
-        ).result_set[0] == ["2030-01-01"]
+            "MATCH (n:Point {id:$pid}) RETURN n.content, n.validTo", params={"pid": p_id}
+        ).result_set[0] == ["R9 Point P Renamed", None]
         assert rg.query(
-            "MATCH (n:Object {id:$oid}) RETURN n.endedAt", params={"oid": o_id}
-        ).result_set[0] == ["2029-06-01"]
-        assert rg.query(
-            "MATCH (n:Event {eventId:$eid}) RETURN n.endedAt", params={"eid": e2_id}
-        ).result_set[0] == ["2029-01-01"]
+            "MATCH (n:Object {id:$oid}) RETURN n.description, n.endedAt", params={"oid": o_id}
+        ).result_set[0] == ["R9 ObjEvt Desc", None]
+        e2_props, e2_labels = rg.query(
+            "MATCH (n:Event {eventId:$eid}) RETURN properties(n), labels(n)",
+            params={"eid": e2_id},
+        ).result_set[0]
+        assert e2_props["endedAt"] == "2029-01-01"
+        from tortoise.sense_making import _build_work_schedule
+
+        e2_sched = _build_work_schedule(e2_props, e2_labels)
+        assert e2_sched["valid_to"] == "2029-01-01", e2_sched
         cc = check_consistency(str(log_path), reb._get_proj())
         assert cc["ok"], cc.get("divergent_points")
     finally:
         reb.close()
+
+
+def test_r10_sota_fail_closed_hybrid_schedule_and_empty_durable_pairs(
+    tmp_path, monkeypatch
+):
+    from tortoise.consistency import check_consistency
+    from tortoise.sense_making import work_cascade_projection
+
+    # --- (A) Journaled store: R10 P2-1, P2-2 (both directions + Event-backed), P2-3 ---
+    client, db_file, events, log_path, ns = _setup_journaled_patch_client(
+        tmp_path, monkeypatch, "r10_sota_journaled"
+    )
+
+    def _journal_count() -> int:
+        return len([ln for ln in log_path.read_text().splitlines() if ln.strip()])
+
+    seed = TortoiseSDK(db_path=db_file, namespace=ns, event_log_path=str(log_path))
+    try:
+        g = seed._get_proj().g
+        # P2-1: Object-backed :Object:Event with endedAt="2028-01-01"
+        o_id = seed.create_entity("object", "R10 ObjEvt", objectKind="pm:card")["node"]["id"]
+        g.query(
+            "MATCH (n:Object {id:$oid}) SET n:Event, n.eventId = $eid, n.endedAt = '2028-01-01'",
+            params={"oid": o_id, "eid": f"ev-{o_id}"},
+        )
+        # P2-2 journaled (both directions): Point-backed :Point:Event with startedAt / endedAt
+        pe_start_id = seed._create_point("statement", "R10 PtEvt startedAt")["id"]
+        g.query(
+            "MATCH (n:Point {id:$pid}) SET n:Event, n.eventId = $eid, n.startedAt = '2031-01-01'",
+            params={"pid": pe_start_id, "eid": f"ev-{pe_start_id}"},
+        )
+        pe_end_id = seed._create_point("statement", "R10 PtEvt endedAt")["id"]
+        g.query(
+            "MATCH (n:Point {id:$pid}) SET n:Event, n.eventId = $eid, n.endedAt = '2028-01-01'",
+            params={"pid": pe_end_id, "eid": f"ev-{pe_end_id}"},
+        )
+        # P2-2 Event-backed :Point:Event carrying graph-only validFrom="2031-01-01"
+        ev_backed_id = seed.create_entity(
+            "event", "R10 EvBacked Hybrid", eventKind="milestone"
+        )["node"]["eventId"]
+        g.query(
+            "MATCH (n:Event {eventId:$eid}) SET n:Point, n.content = 'EvBackedPt', "
+            "n.validFrom = '2031-01-01'",
+            params={"eid": ev_backed_id},
+        )
+        # P2-3: Durable Event E given graph-only :Point and graph-only id="graph-alias"
+        e_alias_id = seed.create_entity(
+            "event", "R10 Alias Hybrid", eventKind="milestone"
+        )["node"]["eventId"]
+        g.query(
+            "MATCH (n:Event {eventId:$eid}) SET n:Point, n.id = 'graph-alias', "
+            "n.content = 'AliasPt'",
+            params={"eid": e_alias_id},
+        )
+    finally:
+        seed.close()
+
+    try:
+        # P2-1: set & clear refused with 422, zero journal writes
+        lines_before = _journal_count()
+        for payload in ({"validTo": "2029-01-01"}, {"validTo": None}):
+            r = client.patch(f"/v1/sense-making/entities/{o_id}", json=payload)
+            assert r.status_code == 422, f"P2-1 {payload}: {r.status_code} {r.text}"
+            assert _journal_count() == lines_before
+
+        # P2-2 journaled: both directions refused with 422, zero journal writes
+        r_s = client.patch(
+            f"/v1/sense-making/entities/{pe_start_id}",
+            json={"validTo": "2029-01-01"},
+        )
+        assert r_s.status_code == 422, r_s.text
+        r_e = client.patch(
+            f"/v1/sense-making/entities/{pe_end_id}",
+            json={"validFrom": "2030-01-01"},
+        )
+        assert r_e.status_code == 422, r_e.text
+        # P2-2 Event-backed graph-only validFrom='2031-01-01' vs PATCH validTo='2029-01-01'
+        r_ev = client.patch(
+            f"/v1/sense-making/entities/{ev_backed_id}",
+            json={"validTo": "2029-01-01"},
+        )
+        assert r_ev.status_code == 422, r_ev.text
+        assert _journal_count() == lines_before
+
+        # P2-3: targeted & untargeted HTTP PATCH refused with 422, zero journal writes
+        for payload in (
+            {"layer": "Event", "validTo": "2030-01-01"},
+            {"validTo": "2030-01-01"},
+        ):
+            r_al = client.patch(
+                f"/v1/sense-making/entities/{e_alias_id}",
+                json=payload,
+            )
+            assert r_al.status_code == 422, f"P2-3 {payload}: {r_al.status_code} {r_al.text}"
+            assert _journal_count() == lines_before
+    finally:
+        _teardown_client()
+
+    # P2-3: direct SDK _update_entity refuses empty durable pairs with ValueError, zero writes
+    sdk_chk = TortoiseSDK(db_path=db_file, namespace=ns, event_log_path=str(log_path))
+    try:
+        lines_before_sdk = _journal_count()
+        with pytest.raises(ValueError, match="cannot replay under Event"):
+            sdk_chk._update_entity(e_alias_id, _target_label="Event", endedAt="2030-01-01")
+        assert _journal_count() == lines_before_sdk
+    finally:
+        sdk_chk.close()
+
+    # Rebuild succeeds cleanly with zero NonFoldedEventsError and zero divergence
+    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r10.db"), namespace="reb_r10")
+    try:
+        reb._get_proj().rebuild_all(str(events), confirm_destructive=True)
+        tl_reb = work_cascade_projection(reb, view="timeline")
+        all_items = list(tl_reb.get("items") or []) + list(
+            (tl_reb.get("unscheduled") or {}).get("items") or []
+        )
+        o_item = next(it for it in all_items if it["id"] == o_id)
+        assert o_item["schedule"]["valid_to"] is None, o_item
+        cc = check_consistency(str(log_path), reb._get_proj())
+        assert cc["ok"], cc.get("divergent_points")
+    finally:
+        reb.close()
+
+    # --- (B) Unjournaled store: P2-2 both directions refuse inverted live Event window ---
+    unj_client, unj_db, _role_box = _setup_client(tmp_path / "unj", monkeypatch)
+    unj_seed = TortoiseSDK(db_path=unj_db, namespace="test_team_17153_patch")
+    try:
+        ug = unj_seed._get_proj().g
+        ug.query(
+            "CREATE (:Point:Event {id: 'u-start', eventId: 'u-start-ev', "
+            "content: 'UnjStart', status: 'live', startedAt: '2031-01-01'})"
+        )
+        ug.query(
+            "CREATE (:Point:Event {id: 'u-end', eventId: 'u-end-ev', "
+            "content: 'UnjEnd', status: 'live', endedAt: '2028-01-01'})"
+        )
+    finally:
+        unj_seed.close()
+
+    try:
+        r_us = unj_client.patch(
+            "/v1/sense-making/entities/u-start",
+            json={"validTo": "2029-01-01"},
+        )
+        assert r_us.status_code == 422, r_us.text
+        r_ue = unj_client.patch(
+            "/v1/sense-making/entities/u-end",
+            json={"validFrom": "2030-01-01"},
+        )
+        assert r_ue.status_code == 422, r_ue.text
+    finally:
+        _teardown_client()
+
+    unj_chk = TortoiseSDK(db_path=unj_db, namespace="test_team_17153_patch")
+    try:
+        ug = unj_chk._get_proj().g
+        assert ug.query(
+            "MATCH (n:Point {id:'u-start'}) RETURN n.validTo"
+        ).result_set[0] == [None]
+        assert ug.query(
+            "MATCH (n:Point {id:'u-end'}) RETURN n.validFrom"
+        ).result_set[0] == [None]
+    finally:
+        unj_chk.close()

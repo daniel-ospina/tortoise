@@ -7834,22 +7834,28 @@ def _temporal_sort_key(val: object, *, is_end: bool) -> tuple[int, datetime]:
     return (0, dt)
 
 
+def _effective_temporal_bounds_raw(
+    props: Mapping[str, Any],
+    labels: Sequence[str],
+) -> tuple[str | None, datetime | None, str | None, datetime | None]:
+    if "Event" in labels:
+        start_str, start_dt = _valid_temporal_bound(props.get("startedAt"), is_end=False)
+        if start_str is None:
+            start_str, start_dt = _valid_temporal_bound(props.get("validFrom"), is_end=False)
+        end_str, end_dt = _valid_temporal_bound(props.get("endedAt"), is_end=True)
+        if end_str is None:
+            end_str, end_dt = _valid_temporal_bound(props.get("validTo"), is_end=True)
+    else:
+        start_str, start_dt = _valid_temporal_bound(props.get("validFrom"), is_end=False)
+        end_str, end_dt = _valid_temporal_bound(props.get("validTo"), is_end=True)
+    return start_str, start_dt, end_str, end_dt
+
+
 def _node_own_temporal_bounds(
     props: Mapping[str, Any],
     labels: Sequence[str],
 ) -> tuple[str | None, str | None]:
-    if "Event" in labels:
-        start_pair = _valid_temporal_bound(props.get("startedAt"), is_end=False)
-        if start_pair[0] is None:
-            start_pair = _valid_temporal_bound(props.get("validFrom"), is_end=False)
-        end_pair = _valid_temporal_bound(props.get("endedAt"), is_end=True)
-        if end_pair[0] is None:
-            end_pair = _valid_temporal_bound(props.get("validTo"), is_end=True)
-    else:
-        start_pair = _valid_temporal_bound(props.get("validFrom"), is_end=False)
-        end_pair = _valid_temporal_bound(props.get("validTo"), is_end=True)
-    start, start_dt = start_pair
-    end, end_dt = end_pair
+    start, start_dt, end, end_dt = _effective_temporal_bounds_raw(props, labels)
     if start_dt is not None and end_dt is not None and start_dt > end_dt:
         return None, None
     return start, end

@@ -89,22 +89,27 @@ export function toDateInputValue(raw) {
   return `${y}-${mo}-${day}`
 }
 
-export function formatShortDate(raw) {
+export function formatShortDate(raw, { includeYear = false } = {}) {
   const ms = parseIsoDayMs(raw, { isEnd: false })
   if (ms === null) return ''
   const d = new Date(ms)
-  return `${MONTH_NAMES[d.getUTCMonth()]} ${d.getUTCDate()}`
+  const label = `${MONTH_NAMES[d.getUTCMonth()]} ${d.getUTCDate()}`
+  if (!includeYear) return label
+  const year = String(d.getUTCFullYear()).padStart(4, '0')
+  return `${label}, ${year}`
 }
 
 export function formatScheduleWindow(schedule) {
   if (!schedule || typeof schedule !== 'object') return ''
-  const fromLabel = formatShortDate(schedule.valid_from)
-  const toLabel = formatShortDate(schedule.valid_to)
-  if (fromLabel && toLabel) {
-    return fromLabel === toLabel ? fromLabel : `${fromLabel} – ${toLabel}`
+  const fromIso = toDateInputValue(schedule.valid_from)
+  const toIso = toDateInputValue(schedule.valid_to)
+  if (fromIso && toIso) {
+    if (fromIso === toIso) return formatShortDate(fromIso)
+    const crossYear = fromIso.slice(0, 4) !== toIso.slice(0, 4)
+    return `${formatShortDate(fromIso, { includeYear: crossYear })} – ${formatShortDate(toIso, { includeYear: crossYear })}`
   }
-  if (fromLabel) return `Starts ${fromLabel}`
-  if (toLabel) return `Due ${toLabel}`
+  if (fromIso) return `Starts ${formatShortDate(fromIso)}`
+  if (toIso) return `Due ${formatShortDate(toIso)}`
   return ''
 }
 
