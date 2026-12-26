@@ -211,6 +211,13 @@ _DENSE_RELEVANCE_FLOOR = 0.58
 #: is rejected unless the turn names the entity directly or hits >= 3 specific
 #: subject tokens. Un-embedded rows (`scores.vector is None`) are unaffected.
 _DENSE_CORROBORATION_FLOOR = 0.42
+#: Graduated weak-cosine corroboration ceiling (#17442): when hybrid search
+#: positively measured a dense cosine score in `[0.42, 0.52)` on a turn that
+#: names specific subject-matter tokens, require `>= 2` specific-token hits
+#: instead of `1 specific + 1 meta` (or a 1-token concise-title carve-out).
+#: Preserves un-embedded rows (`explicit_vec is None`), pure meta queries, and
+#: stronger dense matches (`>= 0.52`, including the pinned `0.56` band).
+_DENSE_WEAK_CORROBORATION_CEILING = 0.52
 _LABEL_FOR_ENTITY_TYPE = {
     "point": "Point",
     "object": "Object",
@@ -608,7 +615,7 @@ _GENERIC_TOPIC_META_WORDS: tuple[str, ...] = (
     "decision", "decisions", "decide", "decided",
     "architecture", "architectural", "design", "system", "model",
     "plan", "planning", "record", "doc", "docs", "document", "documents",
-    "rule", "rules", "policy", "policies", "goal", "goals",
+    "rule", "rules", "policy", "policies", "goal", "goals", "valueproposition",
     "objective", "objectives", "strategy", "standard", "standards",
     "requirement", "requirements", "feature", "component", "capability",
     "capabilities", "process", "flow",
@@ -661,6 +668,7 @@ def _entity_match_details(
     window_lower: str,
     content_text: str,
     entity_type: str = "",
+    kind_tokens: set[str] | None = None,
 ) -> tuple[bool, int, int, int, int]:
     """Principled query-relevance gate & lead-focus scorer for `:Object`/`:Event`.
 
@@ -670,6 +678,13 @@ def _entity_match_details(
     (unless exact entity name or ID appears in the window), preventing generic
     meta-word collisions (`architecture` + `decision`) from hijacking unrelated
     topics.
+
+    `kind_tokens` (from `objectKind`/`eventKind`) participates in admission
+    ONLY for pure meta queries (empty `specific_window`), so a generic coding
+    turn mentioning 'component'/'feature'/'issue' cannot satisfy `min_req = 2`
+    via a free kind-label hit; on specific queries, matching `kind_tokens`
+    contributes only a +1 ranking tie-breaker to `topic_score` (so asking
+    "What decisions about permissions?" still ranks `eventKind=decision` first).
 
     For concise `:Object` titles whose ENTIRE subject matter is a single
     specific token (e.g. `core:standard: 'privacy model'`, where `entity_specific`
@@ -682,9 +697,15 @@ def _entity_match_details(
     if not window_tokens:
         return False, 0, 0, 0, 0
     pid = (hit.get("id") or "").strip().lower()
+    _has_specific_window = bool(window_tokens - _GENERIC_TOPIC_META_TOKENS)
+    _extra_kind = (kind_tokens - entity_tokens) if kind_tokens else set()
+    _match_tokens = entity_tokens if _has_specific_window else (entity_tokens | _extra_kind)
     total_hits, specific_hits, topic_score, has_specific = _topic_match_stats(
-        window_tokens, entity_tokens
+        window_tokens, _match_tokens
     )
+    if has_specific and _extra_kind:
+        # Ranking tie-breaker only: never inflates `total_hits` for admission.
+        topic_score += len(window_tokens & _extra_kind)
     specific_window = window_tokens - _GENERIC_TOPIC_META_TOKENS if has_specific else set()
     lead_specific_hits = (
         len(specific_window & _significant_tokens(content_text[:SNIPPET_MAX]))
@@ -707,6 +728,13 @@ def _entity_match_details(
         return True, total_hits, max(specific_hits, 1), max(lead_specific_hits, 1), max(topic_score, 4)
     explicit_vec = _explicit_dense_cosine(hit)
     if explicit_vec is not None and explicit_vec < _DENSE_CORROBORATION_FLOOR and specific_hits < 3:
+        return False, total_hits, specific_hits, lead_specific_hits, topic_score
+    if (
+        has_specific
+        and explicit_vec is not None
+        and explicit_vec < _DENSE_WEAK_CORROBORATION_CEILING
+        and specific_hits < 2
+    ):
         return False, total_hits, specific_hits, lead_specific_hits, topic_score
 
     if has_specific:
@@ -877,12 +905,22 @@ def _point_matches_window(
         vec_sim = _dense_cosine_similarity(hit)
         if vec_sim is not None and vec_sim >= _DENSE_RELEVANCE_FLOOR:
             return True
-    # #17309: reject weak lexical coincidences when hybrid search positively
-    # measured low dense cosine similarity (un-embedded rows have None and pass).
-    if not is_dispute:
-        explicit_vec = _explicit_dense_cosine(hit)
-        if explicit_vec is not None and explicit_vec < _DENSE_CORROBORATION_FLOOR and specific_hits < 3:
-            return False
+    # #17309 / #17442: reject weak lexical coincidences when hybrid search
+    # positively measured low dense cosine similarity (un-embedded rows have
+    # None and pass). Disputes also honor the hard 0.42 floor so unrelated
+    # contested points cannot hijack generic turns via 1 token, while keeping
+    # [0.42, 0.52) open for disputes whose NAND counterargument matches.
+    explicit_vec = _explicit_dense_cosine(hit)
+    if explicit_vec is not None and explicit_vec < _DENSE_CORROBORATION_FLOOR and specific_hits < 3:
+        return False
+    if (
+        not is_dispute
+        and has_specific
+        and explicit_vec is not None
+        and explicit_vec < _DENSE_WEAK_CORROBORATION_CEILING
+        and specific_hits < 2
+    ):
+        return False
     if has_specific:
         specific_window = window_tokens - _GENERIC_TOPIC_META_TOKENS
         min_req = 1 if len(specific_window) == 1 else 2
@@ -2252,7 +2290,8 @@ def run_volunteer_pipeline(
                 kind_tok = _kind_local_name(
                     hit.get("objectKind") or hit.get("eventKind") or hit.get("point_kind")
                 )
-                entity_tokens = _significant_tokens(f"{content_text} {kind_tok}")
+                entity_tokens = _significant_tokens(content_text)
+                kind_tokens = _significant_tokens(kind_tok) if kind_tok else set()
                 matches_window, _stem_hits, spec_hits, lead_spec_hits, topic_score = _entity_match_details(
                     hit,
                     window_tokens=window_tokens,
@@ -2260,6 +2299,7 @@ def run_volunteer_pipeline(
                     window_lower=window_lower,
                     content_text=content_text,
                     entity_type=etype,
+                    kind_tokens=kind_tokens,
                 )
                 pri = 1 if matches_window else 4
                 ranked_finalists.append((
@@ -2454,9 +2494,8 @@ def run_volunteer_pipeline(
                 )
                 if etype != "point" else ""
             )
-            content_tokens = _significant_tokens(
-                f"{content_text} {kind_tok}" if kind_tok else content_text
-            )
+            content_tokens = _significant_tokens(content_text)
+            kind_tokens = _significant_tokens(kind_tok) if kind_tok else set()
             nand_tokens = _significant_tokens(" ".join(
                 (n.get("content_snippet") or "") for n in nands))
             ent_matches_window, stem_hits, spec_hits, lead_spec_hits, topic_score = _entity_match_details(
@@ -2466,6 +2505,7 @@ def run_volunteer_pipeline(
                 window_lower=window_lower,
                 content_text=content_text,
                 entity_type=etype,
+                kind_tokens=kind_tokens,
             )
             exact_name = bool(
                 etype in ("object", "event")
