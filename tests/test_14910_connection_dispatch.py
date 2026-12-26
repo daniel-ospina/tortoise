@@ -15734,7 +15734,7 @@ class TestRound5ArchitecturalGuards:
 
         from tortoise import llm_choice
         from tortoise.connection_dispatch import (
-            _governed_support_or_access_obj_ok,
+            _is_governed_obj_ref,
             containment_proposal_grounding,
         )
         from tortoise.extractor_v2 import _ground_model_containment_proposals
@@ -15877,7 +15877,8 @@ class TestRound5ArchitecturalGuards:
             "It offers no support for this assembly of hardware.",
             "It offers no support for all this assembly work.",
             "It does not include this family of products.",
-            "It does not include that of Pro.",
+            "It does not include this right of way.",
+            "It does not include this supply of parts.",
             "It does not include all the hardware.",
             "It offers no support for backups or even dark mode.",
             "It offers no support for backups or even for dark mode.",
@@ -15901,6 +15902,214 @@ class TestRound5ArchitecturalGuards:
         # 5. Linear O(n) complexity guard on repeated active preposition coordination.
         coord_toks = ["no", "support", "for", "backups"] + ["or", "for", "backups"] * 2046
         t0 = time.process_time()
-        assert _governed_support_or_access_obj_ok(coord_toks, 1) is False
+        assert _is_governed_obj_ref(coord_toks, 1) is False
         elapsed = time.process_time() - t0
         assert elapsed < 0.05, f"expected linear-time active-prep scan, took {elapsed:.4f}s CPU"
+
+    # ── Round 51 (unified object traversal, adverbial of, generic-part NPs, extra preps, linear clause cache) ──
+
+    def test_round51_unified_obj_traversal_adverbial_of_generic_part_and_linear_clause(self) -> None:
+        import time
+
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import (
+            _clause_has_contest_signal,
+            _has_negated_containment_obj_anaphor,
+            _is_governed_obj_ref,
+            _ObjScanCache,
+            _raw_token_seq,
+            containment_proposal_grounding,
+        )
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        basic_sso_ents = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "SSO", "kind": "product-strategy:feature"},
+        ]
+
+        def _assert_vetoed(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            container: str = "Basic",
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": [container, part]}]
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (follow, out_src["decisions"])
+            src_prompts = self._choice_prompts(m_src.prompts)
+            assert len(src_prompts) == 1 and follow in src_prompts[0], (follow, src_prompts)
+            for tags in tag_sets:
+                m_it = self._rec_model()
+                b_it = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (follow, tags, out_it["decisions"])
+                it_prompts = self._choice_prompts(m_it.prompts)
+                assert len(it_prompts) == 1 and follow in it_prompts[0], (follow, tags, it_prompts)
+                assert containment_proposal_grounding(
+                    b_it, src=container, dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is False, (follow, tags)
+                _gb, receipt = _ground_model_containment_proposals(
+                    {**b_it, "relations": [{"src": container, "dst": part, "predicate": "hasPart"}]},
+                )
+                assert receipt.get("containment_kept", 0) == 0, (follow, tags, receipt)
+                assert receipt.get("containment_refused", 0) >= 1, (follow, tags, receipt)
+
+        def _assert_kept(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": ["Basic", part]}]
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+            )
+            assert _edges(out_src) == {("Basic", part)}, (follow, out_src["decisions"])
+            for tags in tag_sets:
+                b_kp = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                assert containment_proposal_grounding(
+                    b_kp, src="Basic", dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is True, (follow, tags)
+                assert _edges(dispatch_connections(b_kp)) == {("Basic", part)}, (follow, tags)
+                _gb, k_rec = _ground_model_containment_proposals(
+                    {**b_kp, "relations": [{"src": "Basic", "dst": part, "predicate": "hasPart"}]},
+                )
+                assert k_rec.get("containment_kept", 0) == 1, (follow, tags, k_rec)
+
+        # 1. R50 P1 #1: direct `this`/`that + of`, fixed adverbial `of`-idioms, and `_EXTRA_OBJ_PREPS`.
+        for follow in (
+            "It does not include this of course.",
+            "It does not include that of late.",
+            "It offers no support for this of course.",
+            "It does not include this of right.",
+            "It does not include this completely of course.",
+            "It does not include that completely of late.",
+            "It does not include this of necessity.",
+            "Basic does not include one of course.",
+            "Basic does not include one of late.",
+            "It does not include this during the trial.",
+            "It does not include that beyond Q1.",
+            "It does not include that despite the upgrade.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        # 2. R50 P1 #2: unified nested support/access frames + repeated outer preps + both R50 survivors.
+        for follow in (
+            "It ships without support for backups or without this feature.",
+            "It ships without support for backups or without access to it.",
+            "It offers no support for access to backups or for this feature.",
+            "It offers no support for access to backups or for it.",
+            "It offers no access to support for backups or to this feature.",
+            "It offers no support for access to backups or even for this feature.",
+            "It offers no support for access to backups or for even this feature.",
+            "It does not ship with support for backups or with this feature.",
+            "It offers no support for backups or for either this feature or dark mode.",
+            "It does not provide specifically that kind of access to it.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        # 3. R50 P1 #3: `even one feature`, bare/indefinite generic-part NPs, `one of`, `such an`, prenominal adjectives.
+        for follow in (
+            "It does not include even one feature.",
+            "It offers no support for even one feature.",
+            "It does not include one feature.",
+            "It does not include any feature.",
+            "It offers no feature.",
+            "It does not include a single feature.",
+            "It does not include a feature.",
+            "It does not include these features.",
+            "It does not include those features.",
+            "It does not include such a feature.",
+            "It does not include such an interface.",
+            "It does not include even one of the features.",
+            "It does not include one of those features.",
+            "It does not include one of them.",
+            "It does not include one of our features.",
+            "It does not include its feature.",
+            "It does not include the above feature.",
+            "It does not include this outside service.",
+            "It does not include this past feature.",
+            "It does not include this concerning feature.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        # 4. R50 P2 #4: `_EXTRA_OBJ_PREPS`, `_NESTED_NP_DETS`, non-det stop start, nested-frame and nominal `of` controls.
+        for keep_follow in (
+            "It does not include the warranty during the service period.",
+            "It does not include the warranty beyond the service period.",
+            "It does not include the warranty during service hours.",
+            "It does not include the warranty beyond service hours.",
+            "It does not include the warranty throughout the service period.",
+            "It does not include the warranty despite the service outage.",
+            "It does not include the warranty outside the service window.",
+            "It does not include the warranty past the service window.",
+            "It does not include the warranty above the service threshold.",
+            "It does not include the warranty concerning the service.",
+            "It does not include the warranty per service level.",
+            "It does not include the warranty via service partners.",
+            "It offers no support for a guide regarding access to it.",
+            "It offers no support for backups during access to it.",
+            "It offers no support for backups or with features.",
+            "It offers no support for access to backups or for dark mode.",
+            "It ships without support for backups or without dark mode.",
+            "It ships without support for backups or with this feature.",
+            "It does not offer backups or for it.",
+            "It does not include a single warranty.",
+            "It does not include such a warranty.",
+            "It does not include its warranty during our service window.",
+            "It does not include one of the legacy plans.",
+        ):
+            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+
+        # 5. Cached vs uncached parity check across tricky boundary shapes.
+        for sample, start_i in (
+            ("It offers no support for customers that enjoy access to it.", 5),
+            ("It offers no support for all that hardware or for that kind of access to it.", 5),
+            ("It does not include the warranty outside the service window.", 4),
+            ("It does not include the above feature.", 4),
+        ):
+            stoks = _raw_token_seq(sample)
+            forced_cache = _ObjScanCache(stoks)
+            forced_cache.ensure_tables()
+            assert _is_governed_obj_ref(stoks, start_i, _cache=None) == _is_governed_obj_ref(
+                stoks, start_i, _cache=forced_cache,
+            ), sample
+
+        # 6. R50 P2 #5: linear O(n) enclosing-clause guards (cache + seen_passive_aux).
+        for clause_text in (
+            "It does not " + "include backups or " * 2048 + "even this feature.",
+            "It does not " + "include " * 2048 + "support for it.",
+            "It " + "excludes backups or " * 2048 + "even this feature.",
+        ):
+            t0 = time.process_time()
+            assert _clause_has_contest_signal(clause_text) is True
+            elapsed = time.process_time() - t0
+            assert elapsed < 0.1, f"expected linear-time clause scan, took {elapsed:.4f}s CPU"
+
+        has_toks = ["it"] + ["has", "backups", "or"] * 2048 + ["it"]
+        t0 = time.process_time()
+        assert _has_negated_containment_obj_anaphor(has_toks) is True
+        elapsed = time.process_time() - t0
+        assert elapsed < 0.1, f"expected linear-time containment scan, took {elapsed:.4f}s CPU"
