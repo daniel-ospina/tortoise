@@ -570,6 +570,28 @@ def test_a_superseded_object_is_excluded_by_the_CARRIER_fold(tenant):
         "o_13422_current", "o_13422_super"], opt_in
 
 
+def test_halfvec_folded_search_ranks_survivors_across_rounds(tenant, monkeypatch):
+    def embedding(y, z):
+        return json.dumps([1.0, y, z] + [0.0] * (DIM - 3))
+
+    # A0 and the B rows fill the first 64 halfvec candidates after the
+    # superseded rows. Only A0 survives the first 32-row rerank and fold.
+    for i in range(31):
+        _seed_semantic(tenant, "Object", f"old{i}", embedding=_vec(0), superseded_by="A0")
+    _seed_semantic(tenant, "Object", "A0", embedding=embedding(0.7072974, 0.6589158))
+    for i in range(32):
+        _seed_semantic(tenant, "Object", f"B{i}", embedding=embedding(0.7073000, 0.6589180))
+    # Both second-round neighbors beat A0 at float32 precision.
+    _seed_semantic(tenant, "Object", "C0", embedding=embedding(0.8574154, 0.4463798))
+    _seed_semantic(tenant, "Object", "C1", embedding=embedding(0.8574174, 0.4463808))
+
+    monkeypatch.setenv("TORTOISE_RECORD_VECTOR_HALFVEC", "0")
+    expected = _search_vec("object", limit=2)
+    assert [key for key, _, _ in expected] == ["C0", "C1"]
+    monkeypatch.setenv("TORTOISE_RECORD_VECTOR_HALFVEC", "1")
+    assert _search_vec("object", limit=2) == expected
+
+
 def test_an_archived_object_is_excluded_by_the_records_JOURNAL_fold(tenant):
     """⛔ THE WORD THE TWO-VALUE SQL VIEW CANNOT EXPRESS (`#13335`).
 

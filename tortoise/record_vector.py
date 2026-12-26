@@ -2860,12 +2860,7 @@ def _folded_vector_search(
                 raise RecordVectorDeclined(
                     f"the `{entity_type}` fold prefetch is over its "
                     f"event budget ({_FOLDED_PREFETCH_EVENT_BUDGET} events)")
-            for entry in batch_entries:
-                if entry[0] in terminal:
-                    continue
-                survivors.append(entry)
-                if len(survivors) >= target_limit:
-                    break
+            survivors.extend(entry for entry in batch_entries if entry[0] not in terminal)
         if len(survivors) >= target_limit:
             break
         if len(batch) < window:
@@ -2891,6 +2886,13 @@ def _folded_vector_search(
                 f"({len(seen_set)} candidates, "
                 f"{len(survivors)}/{target_limit} live rows)")
         round_idx += 1
+    # Halfvec windows can overlap in float32 distance. Rank the full final
+    # batch with earlier survivors, using the caller's tie-break before slicing.
+    from .search_engine import recency_tie_key
+
+    survivors.sort(key=lambda row: recency_tie_key(row[2], row[0]), reverse=True)
+    # PostgreSQL orders NaN (zero-vector cosine on a sequential scan) last.
+    survivors.sort(key=lambda row: math.inf if math.isnan(row[1]) else row[1])
     return survivors[:target_limit]
 
 
