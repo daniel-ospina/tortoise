@@ -742,7 +742,7 @@ def _expand_contraction(token: str) -> tuple[str, ...]:
 def _fold_for_tokenise(text: object) -> str:
     s = str(text or "")
     if s.isascii():
-        return s.casefold().translate(_APOSTROPHES)
+        return s.casefold()
     return unicodedata.normalize("NFKC", s.translate(_CF_TRANS)).casefold().translate(_APOSTROPHES)
 
 
@@ -758,8 +758,11 @@ def _tokenise(text: object) -> list[str]:
     """
     folded = _fold_for_tokenise(text)
     tok_re = _TOKEN_RE if folded.isascii() else _TOKEN_UNICODE_RE
+    raw_tokens = tok_re.findall(folded)
+    if "'" not in folded:
+        return raw_tokens
     out: list[str] = []
-    for token in tok_re.findall(folded):
+    for token in raw_tokens:
         out.extend(_expand_contraction(token))
     return out
 
@@ -1676,6 +1679,20 @@ _CASE_SENSITIVE_ISO_CURRENCY_RE = re.compile(
     r"|(?<![A-Za-z])PHP\s*(?:\d{2,}|\d,\d{3})"
     rf"|\d[kKmMbB]?\s*(?:{_ISO_TIER2_CODES}|PHP)(?![A-Za-z]))",
 )
+_ALL_CURRENCY_MATCH_RE = re.compile(
+    rf"[{_CURRENCY_SYM_CLS}]"
+    rf"|(?i:(?:(?<![a-zA-Z])|(?<=\d[kKmMbB]))(?:{_ISO_TIER1_CODES}|{_CURRENCY_WORDS_PAT})(?![a-zA-Z]))"
+    rf"|(?<![A-Za-z])(?:{_ISO_TIER2_CODES})\s*\d"
+    r"|(?<![A-Za-z])PHP\s*(?:\d{2,}|\d,\d{3})"
+    rf"|\d[kKmMbB]?\s*(?:{_ISO_TIER2_CODES}|PHP)(?![A-Za-z])",
+)
+
+
+def _count_currency_matches(text: str) -> int:
+    raw = str(text or "")
+    norm = raw if raw.isascii() else unicodedata.normalize("NFKC", raw.translate(_CF_TRANS))
+    extra_lost_sc = 0 if raw.isascii() else sum(1 for ch in raw if ch in ("\u20a8", "\ufdfc"))
+    return len(_ALL_CURRENCY_MATCH_RE.findall(norm)) + extra_lost_sc
 _SENT_STRIP_CHARS: str = (
     " .!;:\"'?\u3002\uff01\uff1b\uff1a\uff1f" + "".join(sorted(_QUESTION_CHARS))
 )
@@ -1687,7 +1704,10 @@ _QUESTION_CHARS_RE = re.compile(
 
 
 def _is_question_text(text: object) -> bool:
-    return bool(_QUESTION_CHARS_RE.search(str(text or "")))
+    s = str(text or "")
+    if s.isascii():
+        return "?" in s
+    return bool(_QUESTION_CHARS_RE.search(s))
 
 _STRICT_CONTAINMENT_VERBS: frozenset[str] = frozenset({
     "contains", "contain", "includes", "include",
@@ -1909,6 +1929,8 @@ _FRAMED_QUOTE_RE = re.compile(
 
 def _has_framed_quote(text: str) -> bool:
     """True when ``text`` frames quoted speech/claims (e.g. ``"X includes Y" was an error``)."""
+    if text.isascii() and '"' not in text and "'" not in text:
+        return False
     return bool(_FRAMED_QUOTE_RE.search(text))
 
 
@@ -1946,6 +1968,12 @@ _DISCOURSE_STRIP_RE = re.compile(
 _CONTINUATION_OPENERS: tuple[str, ...] = (
     _ELLIPTICAL_CONTINUATION_OPENERS + _DISCOURSE_OPENERS
 )
+_CONTINUATION_OPENERS_BY_FIRST: dict[str, tuple[str, ...]] = {}
+for _op in _CONTINUATION_OPENERS:
+    _CONTINUATION_OPENERS_BY_FIRST[_op[0]] = (
+        *_CONTINUATION_OPENERS_BY_FIRST.get(_op[0], ()),
+        _op,
+    )
 _BARE_NEG_OPENERS: tuple[str, ...] = (
     "not", "never", "no longer", "does not", "do not",
 )
@@ -1984,10 +2012,13 @@ def _starts_with_opener(text: str, openers: tuple[str, ...]) -> bool:
 _ZERO_CHARS_RE = re.compile(
     "[" + "".join(re.escape(ch) for ch in sorted(_ZERO_CHARS_SET)) + "]"
 )
+_ASCII_ZERO_QUANTIFIER_RE = re.compile(r"(?<![.\w])0(?!(?:\.\d|\w))", re.ASCII)
 
 
-def _has_zero_quantifier(text: str) -> bool:
-    norm = _normalize_width_and_fold(text)
+def _has_zero_quantifier(text: str, *, _folded: str | None = None) -> bool:
+    norm = _normalize_width_and_fold(text) if _folded is None else _folded
+    if norm.isascii():
+        return "0" in norm and bool(_ASCII_ZERO_QUANTIFIER_RE.search(norm))
     return bool(_ZERO_CHARS_RE.search(norm) and _ZERO_QUANTIFIER_RE.search(norm))
 
 
@@ -1996,23 +2027,29 @@ def _sentence_is_contested(
     delim: str,
     *,
     stoks_seq: Sequence[str] | None = None,
+    stoks_set: frozenset[str] | None = None,
+    norm_chunk: str | None = None,
 ) -> bool:
     """True when one sentence carries a quote, question, retraction, or stop word."""
     if _has_framed_quote(chunk) or _is_question_text(delim) or _is_question_text(chunk):
         return True
-    clow = _normalize_width_and_fold(chunk).replace("\u2019", "'").strip()
-    if (_starts_with_opener(clow, _CONTINUATION_OPENERS)
-            or clow.strip(_SENT_STRIP_CHARS) in _BARE_FRAGMENT_PHRASES):
-        return True
-    if _has_zero_quantifier(chunk):
+    norm = _normalize_width_and_fold(chunk) if norm_chunk is None else norm_chunk
+    clow = (norm.replace("\u2019", "'") if "\u2019" in norm else norm).strip()
+    if clow:
+        ops = _CONTINUATION_OPENERS_BY_FIRST.get(clow[0])
+        if ops and _starts_with_opener(clow, ops):
+            return True
+        if clow.strip(_SENT_STRIP_CHARS) in _BARE_FRAGMENT_PHRASES:
+            return True
+    if _has_zero_quantifier(chunk, _folded=norm):
         return True
     stoks = stoks_seq if stoks_seq is not None else _raw_token_seq(chunk)
-    if _has_negative_nothing(stoks):
+    s_set = stoks_set if stoks_set is not None else frozenset(stoks)
+    if "nothing" in s_set and _has_negative_nothing(stoks):
         return True
-    return any(
-        t in _FAST_STOP_WORDS and not (t == "roadmap" and len(stoks) == 1)
-        for t in stoks
-    )
+    if s_set.isdisjoint(_FAST_STOP_WORDS):
+        return False
+    return not (len(stoks) == 1 and stoks[0] == "roadmap")
 
 
 def _trailing_sentence_is_unsafe(
@@ -2350,8 +2387,12 @@ _SAFE_SENTENCE_STARTERS: frozenset[str] = frozenset({
     "despite",
 })
 _CLAUSE_SPLIT_RE = re.compile(
-    r"(?:,\s*|\s+)(?:and|but|while|whereas|so|even\s+though|although|though|because|since)\s+"
-    r"|(?:(?<!\d),|,(?!\d))|[;\uff1b:\uff1a]|\s*[\u2014\u2013]\s*|\s*--\s*|\s+[-/\uff0f]\s+|\(([^()]*)\)",
+    r",(?:(?<!\d,)|(?!\d))"
+    r"|[;\uff1b:\uff1a\u2014\u2013]"
+    r"|--"
+    r"|(?<=\s)[-/\uff0f](?=\s)"
+    r"|\(([^()]*)\)"
+    r"|(?<=[\s,])(?:and(?!\s+a\s+half(?!-)\b)|but|while|whereas|so|even\s+though|although|though|because|since)(?=\s)",
     re.IGNORECASE,
 )
 _FRONTED_SUBORDINATOR_RE = re.compile(
@@ -2423,7 +2464,7 @@ _NOTHING_PREP_BUT_RE = re.compile(
     r"\bnothing(?:\s+(?:else|more|further))?$",
     re.IGNORECASE,
 )
-_BARE_BUT_DELIM_RE = re.compile(r"^\s+but\s+$", re.IGNORECASE)
+_BARE_BUT_DELIM_RE = re.compile(r"^but$", re.IGNORECASE)
 _CLAUSE_INTRO_WORDS: frozenset[str] = frozenset({
     "when", "while", "if", "unless", "until", "because", "since",
     "before", "after", "although", "though", "whereas", "that",
@@ -2976,19 +3017,19 @@ _BARE_RETRACTION_PASSIVE_NEXT: frozenset[str] = (
     _ENDPOINT_COMPLEMENT_PREPS
     | frozenset({
         "without", "since", "after", "before", "during", "until", "as", "due",
-        "yesterday", "today", "tomorrow", "now", "already", "again", "anymore",
+        "yesterday", "today", "tomorrow", "again", "anymore",
         "lately", "forever", "last", "next", "effective", "over", "about", "around",
     })
 )
 _DURATION_TIME_UNITS: frozenset[str] = frozenset({
-    "minute", "minutes", "hour", "hours", "day", "days",
+    "second", "seconds", "minute", "minutes", "hour", "hours", "day", "days",
     "week", "weeks", "month", "months", "year", "years",
     "quarter", "quarters", "release", "releases", "version", "versions",
 })
 _DURATION_QUANT_RE = re.compile(
     r"^(?:\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten|"
     r"eleven|twelve|[a-z]+teen|(?:twen|thir|for|fif|six|seven|eigh|nine)ty(?:-[a-z]+)?|"
-    r"hundred|dozen|dozens|half|few|couple|of|several|many|some|more|less|than|almost|just)$"
+    r"hundred|dozen|dozens|half|few|couple|of|and|several|many|some|more|less|than)$"
 )
 
 
@@ -3034,7 +3075,7 @@ def _starts_with_bare_retraction(toks: Sequence[str]) -> bool:
     if not used_ly or toks[i] in _BARE_RETRACTION_ADJECTIVES:
         return True
     j = i + 1
-    while j < n and _is_bare_retraction_ly_adv(toks[j]):
+    while j < n and (_is_bare_retraction_ly_adv(toks[j]) or toks[j] in _BARE_RETRACTION_PREFIX_ADVS):
         j += 1
     return (
         j >= n
@@ -3080,7 +3121,16 @@ def _sentence_qualifies_followup(
         return True
     if (
         allow_subject_anaphor
-        and _has_entitlement_restriction(cl_toks, clow_body)
+        and (
+            _has_entitlement_restriction(cl_toks, clow_body)
+            or (
+                (m_cond := _COND_SPLIT_RE.search(clow_body)) is not None
+                and (
+                    _has_currency(clow_body[m_cond.end():])
+                    or bool(frozenset(_raw_token_seq(clow_body[m_cond.end():])) & _ENTITLEMENT_OBJECT_NOUNS)
+                )
+            )
+        )
         and not _has_unrelated_proper_noun(
             chunk,
             _ENTITLEMENT_OBJECT_NOUNS | _ENTITLEMENT_STANDALONE_WORDS
@@ -3093,14 +3143,35 @@ def _sentence_qualifies_followup(
     return allow_bare_fragment and (clow_body.strip(_SENT_STRIP_CHARS) in _BARE_FRAGMENT_PHRASES)
 
 
+def _strip_discourse_openers_linear(text: str) -> str:
+    """Strip stacked leading discourse openers in strict O(n) time without quadratic copying."""
+    s = text.strip()
+    pos = 0
+    n = len(s)
+    while pos < n:
+        while pos < n and s[pos].isspace():
+            pos += 1
+        if pos >= n:
+            break
+        win = s[pos : pos + 16]
+        win_norm = win.casefold() if win.isascii() else _normalize_width_and_fold(win)
+        if not _starts_with_opener(win_norm, _DISCOURSE_OPENERS):
+            break
+        m = _DISCOURSE_STRIP_RE.match(win_norm)
+        if not m or m.end() == 0:
+            break
+        nxt = pos + m.end()
+        while nxt < n and (s[nxt].isspace() or s[nxt] in ",;:\u2014-\uff0c\uff1b\uff1a"):
+            nxt += 1
+        if nxt >= n or nxt == pos:
+            break
+        pos = nxt
+    return s[pos:]
+
+
 def _scoped_followup_clauses(sc_clean: str) -> tuple[list[str], bool]:
     """Strip stacked discourse openers and any fronted subordinator before clause splitting."""
-    body = sc_clean.strip()
-    while body and _starts_with_opener(_normalize_width_and_fold(body), _DISCOURSE_OPENERS):
-        stripped = _DISCOURSE_STRIP_RE.sub("", body).strip()
-        if not stripped or stripped == body:
-            break
-        body = stripped
+    body = _strip_discourse_openers_linear(sc_clean)
     sub_match = _FRONTED_SUBORDINATOR_RE.match(body)
     fronted_sub = False
     if sub_match:
@@ -3906,8 +3977,9 @@ def _followup_vetoes_fast_path(
     return False
 
 
+_MONEY_SENTINEL: str = "\ue000"
 _MONEY_NUM_PAT: str = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?[kKmMbB]?"
-_MONEY_CADENCE_PAT: str = r"(?:\s*(?:/\s*|(?:per|a|an)\s+)(?:mo|month|yr|year|user|seat|day|week)\b)*"
+_MONEY_CADENCE_PAT: str = r"(?i:\s*(?:/\s*|(?:per|a|an)\s+)(?:mo|month|yr|year|user|seat|day|week)\b)*"
 _MONEY_EXPR_RE = re.compile(
     rf"(?:"
     rf"[{_CURRENCY_SYM_CLS}]\s*{_MONEY_NUM_PAT}"
@@ -3926,38 +3998,66 @@ _PRICE_TAIL_PAT: str = (
 _PRICE_COST_REQ_RE = re.compile(
     rf"^(?:"
     rf"(?:(?:it|that|this|they|which)\s+(?:does\s+not\s+|do\s+not\s+|never\s+|not\s+only\s+|also\s+|still\s+)?)?"
-    rf"(?:costs?|charges?|requires?)\s+(?:(?:a|an|the|extra)\s+)?(?:paid\s+)?__MONEY__{_PRICE_TAIL_PAT}"
+    rf"(?:costs?|charges?|requires?)\s+(?:(?:a|an|the|extra)\s+)?(?:paid\s+)?{_MONEY_SENTINEL}{_PRICE_TAIL_PAT}"
     rf"|(?:it|that|this)\s+is\s+the\s+only\s+(?:thing|one|feature)\s+that\s+"
-    rf"(?:costs?|charges?|requires?)\s+(?:(?:a|an|the|extra)\s+)?__MONEY__{_PRICE_TAIL_PAT}"
+    rf"(?:costs?|charges?|requires?)\s+(?:(?:a|an|the|extra)\s+)?{_MONEY_SENTINEL}{_PRICE_TAIL_PAT}"
     rf"|(?:(?:the|a|an|this|that)\s+)?{_PRICE_PROD_NOUN_PAT}\s+"
-    rf"(?:costs?|charges?|requires?)\s+(?:(?:a|an|the|extra)\s+)?__MONEY__{_PRICE_TAIL_PAT}"
-    rf"|__MONEY__\s+is\s+required[\s.!?]*$"
+    rf"(?:costs?|charges?|requires?)\s+(?:(?:a|an|the|extra)\s+)?{_MONEY_SENTINEL}{_PRICE_TAIL_PAT}"
+    rf"|{_MONEY_SENTINEL}\s+is\s+required[\s.!?]*$"
     rf")",
     re.IGNORECASE,
 )
 _PRICE_PAID_NP_RE = re.compile(
     rf"^(?:(?:it|that|this)\s+is\s+)?(?:(?:a|the)\s+)?(?:"
-    rf"paid\s+__MONEY__\s+{_PRICE_PROD_NOUN_PAT}"
-    rf"|__MONEY__\s+paid\s+{_PRICE_PROD_NOUN_PAT}"
-    rf"|__MONEY__\s+(?:add-on|addon|upgrades?|plan|tier|subscriptions?|licenses?|fees?)"
+    rf"paid\s+{_MONEY_SENTINEL}\s+{_PRICE_PROD_NOUN_PAT}"
+    rf"|{_MONEY_SENTINEL}\s+paid\s+{_PRICE_PROD_NOUN_PAT}"
+    rf"|{_MONEY_SENTINEL}\s+(?:add-on|addon|upgrades?|plan|tier|subscriptions?|licenses?|fees?)"
     rf")[\s.!?]*$",
     re.IGNORECASE,
 )
 _PRICE_ONLY_FOR_RE = re.compile(
-    rf"^only\s+for\s+(?:(?:a|an|the)\s+)?__MONEY__(?:\s+(?:extra|more|{_PRICE_PROD_NOUN_PAT}))?[\s.!?]*$",
+    rf"^only\s+for\s+(?:(?:a|an|the)\s+)?{_MONEY_SENTINEL}(?:\s+(?:extra|more|{_PRICE_PROD_NOUN_PAT}))?[\s.!?]*$",
     re.IGNORECASE,
 )
 _COND_SPLIT_RE = re.compile(r"\b(?:unless|if|except|only\s+when)\b", re.IGNORECASE)
 _COND_SUBJ_PAT: str = r"(?:(?:you|they|we|one|customers?|users?|a\s+customer|a\s+user)\s+)?"
+_PRICE_COND_PREFIX_RE = re.compile(
+    r"^(?:"
+    r"(?:only)?"
+    r"|(?:(?:it|that|this|they)\s+(?:is|are|was|were)\s+)?(?:not\s+|never\s+|no\s+longer\s+)?"
+    r"(?:included|excluded|available|unavailable|free|supported|unsupported|enabled|disabled|offered|shipped|bundled|provided)"
+    r"(?:\s+(?:in|with|on|for)\s+[A-Za-z0-9_-]+)?(?:\s+only)?"
+    r"|(?:(?:it|that|this|they|[A-Za-z0-9_-]+)\s+)"
+    r"(?:(?:does\s+not|do\s+not|never)\s+(?:include|contain|ship|offer|provide|bundle|support|cover)"
+    r"|excludes?|omits?|includes?|contains?|ships?|offers?|provides?|bundles?|supports?)\s+"
+    r"(?:it|this|that|them|[A-Za-z0-9_-]+)(?:\s+only)?"
+    r")[\s.!?]*$",
+    re.IGNORECASE,
+)
 _PRICE_COND_TAIL_RE = re.compile(
     rf"^\s*(?:"
     rf"{_COND_SUBJ_PAT}(?:pay|pays|paying|purchase|purchases|purchasing|buy|buys|buying)\s+"
-    rf"(?:(?:a|an|the|extra)\s+)?__MONEY__(?:\s+(?:extra|more|{_PRICE_PROD_NOUN_PAT}))?[\s.!?]*$"
+    rf"(?:(?:a|an|the|extra)\s+)?{_MONEY_SENTINEL}(?:\s+(?:extra|more|{_PRICE_PROD_NOUN_PAT}))?[\s.!?]*$"
     rf"|{_COND_SUBJ_PAT}(?:(?:have|has|had|get|gets|got|buy|buys|bought|purchase|purchases|purchased|"
-    rf"need|needs|upgrade\s+to|on|with|for)\s+)?(?:a|an|the)\s+(?:paid\s+)?__MONEY__\s+"
+    rf"need|needs|upgrade\s+to|on|with|for)\s+)?(?:a|an|the)\s+(?:paid\s+)?{_MONEY_SENTINEL}\s+"
     rf"(?:paid\s+)?{_PRICE_PROD_NOUN_PAT}[\s.!?]*$"
-    rf"|(?:with|for)\s+__MONEY__\s+{_PRICE_PROD_NOUN_PAT}[\s.!?]*$"
+    rf"|(?:with|for)\s+{_MONEY_SENTINEL}\s+{_PRICE_PROD_NOUN_PAT}[\s.!?]*$"
     rf")",
+    re.IGNORECASE,
+)
+_PRICE_SIBLING_CLAUSE_RE = re.compile(
+    r"^(?:"
+    r"(?:actually|however|wait|correction|update|note)"
+    r"|(?:(?:paid|billed)\s+)?(?:annually|monthly|yearly|upfront)"
+    r")[\s.!?]*$",
+    re.IGNORECASE,
+)
+_PRICE_BENIGN_STATUS_RE = re.compile(
+    r"^[A-Za-z][A-Za-z0-9_-]*\s+(?:works|exists|runs|ships|applies)[\s.!?]*$",
+    re.IGNORECASE,
+)
+_FIRST_PERSON_CURRENCY_RE = re.compile(
+    r"(?<![A-Za-z])(?:i|my|mine|me|i'm|i've|i'd|i'll)(?![A-Za-z])",
     re.IGNORECASE,
 )
 _PRIVATE_COMPENSATION_WORDS: frozenset[str] = frozenset({
@@ -3971,16 +4071,10 @@ _PRIVATE_COMPENSATION_WORDS: frozenset[str] = frozenset({
 def _clause_is_disclosable_price(cl: str) -> bool:
     """True only when a currency-bearing clause positively binds one monetary amount to a product price."""
     norm = cl.strip() if cl.isascii() else unicodedata.normalize("NFKC", cl.translate(_CF_TRANS)).strip()
-    body = norm
-    while body:
-        low_chk = _normalize_width_and_fold(body).replace("\u2019", "'")
-        if not _starts_with_opener(low_chk, _DISCOURSE_OPENERS):
-            break
-        stripped = _DISCOURSE_STRIP_RE.sub("", body).strip()
-        if not stripped or stripped == body:
-            break
-        body = stripped
-    replaced, count = _MONEY_EXPR_RE.subn("__MONEY__", body)
+    if _MONEY_SENTINEL in norm:
+        return False
+    body = _strip_discourse_openers_linear(norm)
+    replaced, count = _MONEY_EXPR_RE.subn(_MONEY_SENTINEL, body)
     if count != 1 or _has_currency(replaced):
         return False
     if (
@@ -3990,31 +4084,56 @@ def _clause_is_disclosable_price(cl: str) -> bool:
     ):
         return True
     m_cond = _COND_SPLIT_RE.search(replaced)
-    return bool(m_cond and _PRICE_COND_TAIL_RE.match(replaced[m_cond.end():]))
+    if not m_cond:
+        return False
+    prefix = replaced[:m_cond.start()].strip()
+    return bool(
+        _PRICE_COND_PREFIX_RE.match(prefix)
+        and _PRICE_COND_TAIL_RE.match(replaced[m_cond.end():])
+    )
 
 
 def _is_private_currency_text(text: str) -> bool:
-    """True when any currency-bearing clause lacks positive product-pricing grammar binding."""
-    if not _has_currency(text):
+    """True when any currency-bearing turn lacks affirmative product-pricing verification across its full context."""
+    total_curr = _count_currency_matches(text)
+    if total_curr == 0:
         return False
-    for sc, _sd in _split_sentences(str(text or "").strip()):
+    raw_text = str(text or "").strip()
+    if _FIRST_PERSON_CURRENCY_RE.search(raw_text):
+        return True
+    verified_curr = 0
+    for sc, _sd in _split_sentences(raw_text):
         sc_clean = sc.strip()
-        if not sc_clean or not _has_currency(sc_clean):
+        if not sc_clean:
+            continue
+        sc_curr = _count_currency_matches(sc_clean)
+        if sc_curr == 0:
+            if not (
+                _PRICE_SIBLING_CLAUSE_RE.match(sc_clean)
+                or _PRICE_COND_PREFIX_RE.match(sc_clean)
+                or _PRICE_BENIGN_STATUS_RE.match(sc_clean)
+            ):
+                return True
             continue
         if frozenset(_raw_token_seq(sc_clean)) & _PRIVATE_COMPENSATION_WORDS:
             return True
         sent_has_price_clause = False
         for cl in _scoped_followup_clauses(sc_clean)[0]:
-            if not _has_currency(cl):
+            cl_curr = _count_currency_matches(cl)
+            if cl_curr == 0:
+                if not (_PRICE_SIBLING_CLAUSE_RE.match(cl) or _PRICE_COND_PREFIX_RE.match(cl)):
+                    return True
                 continue
             if _clause_is_disclosable_price(cl):
                 sent_has_price_clause = True
+                verified_curr += cl_curr
                 continue
             cl_toks = _raw_token_seq(cl)
             if sent_has_price_clause and len(cl_toks) <= 1 and not any(ch.isdigit() for ch in cl):
+                verified_curr += cl_curr
                 continue
             return True
-    return False
+    return verified_curr != total_curr
 
 
 def _is_followup_continuation(
@@ -4284,9 +4403,8 @@ def _normalize_width_and_fold(text: object) -> str:
     return unicodedata.normalize("NFC", s).casefold()
 
 
-def _norm_ws_fold(text: object) -> str:
-    """Width-normalize, NFC-compose, casefold, and collapse whitespace runs."""
-    s = str(text or "")
+def _collapse_ws(s: str) -> str:
+    """Collapse Unicode whitespace runs to single ASCII space, preserving edge presence (exact ``_WS_RE.sub(" ", s)``)."""
     if (
         s.isascii()
         and "  " not in s
@@ -4296,8 +4414,18 @@ def _norm_ws_fold(text: object) -> str:
         and "\x0b" not in s
         and "\x0c" not in s
     ):
-        return s.casefold()
-    return _WS_RE.sub(" ", _normalize_width_and_fold(s))
+        return s
+    core = " ".join(s.split())
+    if not core:
+        return " " if s else ""
+    lead = " " if s[0].isspace() else ""
+    trail = " " if s[-1].isspace() else ""
+    return f"{lead}{core}{trail}" if (lead or trail) else core
+
+
+def _norm_ws_fold(text: object) -> str:
+    """Width-normalize, NFC-compose, casefold, and collapse whitespace runs."""
+    return _collapse_ws(_normalize_width_and_fold(text))
 
 
 def _norm_anchor_key(anchor: object) -> str:
@@ -4334,11 +4462,11 @@ def _prepare_source_turns(
             continue
         collapsed = _SINGLE_NEWLINE_RE.sub(" ", turn) if "\n" in turn else turn
         norm_raw = _normalize_width_and_fold(turn)
-        norm_turn = _WS_RE.sub(" ", norm_raw)
+        norm_turn = " ".join(norm_raw.split())
         raw_norm_turn = norm_turn if raw_turn == turn else _norm_ws_fold(raw_turn)
         encoded_len = len(json.dumps(raw_turn, ensure_ascii=False))
         keys: set[str] = set()
-        full_key = _normalize_sentence_key(collapsed)
+        full_key = norm_turn.strip(_SENT_STRIP_CHARS) if collapsed is turn else _normalize_sentence_key(collapsed)
         if full_key:
             keys.add(full_key)
         sents: list[tuple[str, str, str, frozenset[str]]] = []
@@ -4350,13 +4478,20 @@ def _prepare_source_turns(
             cache_key = (chunk, delim)
             cached_sent = sent_cache.get(cache_key)
             if cached_sent is None:
-                ck = _normalize_sentence_key(chunk)
+                chunk_fold = _normalize_width_and_fold(chunk)
+                sc_norm = _collapse_ws(chunk_fold)
+                ck = sc_norm.strip(_SENT_STRIP_CHARS)
                 ck_full = (ck + ("?" if _is_question_text(delim) else "")) if ck else ""
                 stoks_seq = _raw_token_seq(chunk)
                 stoks = frozenset(stoks_seq)
                 s_anaph = bool(stoks & turn_anaphora)
-                s_contested = _sentence_is_contested(chunk, delim, stoks_seq=stoks_seq)
-                sc_norm = _norm_ws_fold(chunk)
+                s_contested = _sentence_is_contested(
+                    chunk,
+                    delim,
+                    stoks_seq=stoks_seq,
+                    stoks_set=stoks,
+                    norm_chunk=chunk_fold,
+                )
                 cached_sent = (ck_full, stoks, s_contested, s_anaph, sc_norm)
                 sent_cache[cache_key] = cached_sent
             ck_full, stoks, s_contested, s_anaph, sc_norm = cached_sent
@@ -5036,11 +5171,77 @@ def _replace_protected_dot(match: re.Match[str]) -> str:
     return match.group(0).replace(".", "\u2024")
 
 
+_SENT_ABBREV_LAST: frozenset[str] = frozenset("cdopsrtCDOPSRT")
+_SENT_ABBREV_WORDS: frozenset[str] = frozenset({
+    "inc", "ltd", "co", "corp", "vs", "dr", "mr", "mrs", "ms", "st", "etc",
+})
+
+
+def _protect_sentence_dots(text: str) -> str:
+    """Exact fast-path equivalent of ``_SENT_PROTECT_RE.sub(_replace_protected_dot, text)``."""
+    if "\u0130" in text or "\u0131" in text or "\u017f" in text:
+        return _SENT_PROTECT_RE.sub(_replace_protected_dot, text)
+    idx = text.find(".")
+    if idx == -1:
+        return text
+    parts: list[str] | None = None
+    last = 0
+    n = len(text)
+    while idx != -1:
+        if idx > 0 and idx + 1 < n and text[idx - 1].isdecimal() and text[idx + 1].isdecimal():
+            if parts is None:
+                parts = []
+            parts.append(text[last:idx])
+            parts.append("\u2024")
+            last = idx + 1
+            idx = text.find(".", last)
+            continue
+        if (
+            idx >= 1
+            and idx + 2 < n
+            and text[idx - 1] in "eiEI"
+            and text[idx + 1] in "geGE"
+            and text[idx + 2] == "."
+            and (idx == 1 or not (text[idx - 2].isalnum() or text[idx - 2] == "_"))
+        ):
+            if parts is None:
+                parts = []
+            parts.append(text[last:idx])
+            parts.append("\u2024")
+            parts.append(text[idx + 1])
+            parts.append("\u2024")
+            last = idx + 3
+            idx = text.find(".", last)
+            continue
+        if idx >= 2 and text[idx - 1] in _SENT_ABBREV_LAST:
+            j = idx - 1
+            lo = max(0, idx - 5)
+            while j > lo and text[j - 1].isascii() and text[j - 1].isalpha():
+                j -= 1
+            if (
+                (idx - j) <= 4
+                and text[j:idx].lower() in _SENT_ABBREV_WORDS
+                and (j == 0 or not (text[j - 1].isalnum() or text[j - 1] == "_"))
+            ):
+                if parts is None:
+                    parts = []
+                parts.append(text[last:idx])
+                parts.append("\u2024")
+                last = idx + 1
+                idx = text.find(".", last)
+                continue
+        idx = text.find(".", idx + 1)
+    if parts is None:
+        return text
+    parts.append(text[last:])
+    return "".join(parts)
+
+
 def _split_sentences(text: object) -> list[tuple[str, str]]:
     """Split text into ``(chunk, delimiter)`` pairs preserving decimals/abbreviations."""
     _text = str(text or "")
     if "." in _text:
-        _text = _SENT_PROTECT_RE.sub(_replace_protected_dot, _text)
+        _text = _protect_sentence_dots(_text)
     pieces = _SENT_SPLIT_RE.split(_text)
     return [
         (pieces[i].replace("\u2024", "."),
