@@ -829,6 +829,169 @@ def test_every_STORED_value_bearing_point_satisfies_the_verbatim_identity(
         "above passes by vacancy")
 
 
+# ── 3b. the RETENTION arm: a value the content DROPS is carried back in ──────
+
+def test_a_value_the_content_DROPS_is_retained_verbatim_from_its_quote():
+    """Row residual (f) closed: the rule no longer only REFUSES rewrites.
+
+    A state/operational value the point's own quote states and the content
+    drops is carried into the WRITTEN content in the SOURCE's own words — a
+    value the model emitted in its quote can no longer be silently dropped on
+    the write path. Nothing is fabricated: the carried text is the quote's own
+    sentence, the stored content states the value verbatim, and the run's
+    warnings name the retention.
+
+    MUTATION CHECK TARGET: drop the `_retain_dropped_state_value` call at the
+    emit site and this reds on the stored content (and on the warning).
+    """
+    content = "the lease grace period is policy"
+    quote = "the lease grace period is sized to thirty seconds"
+    result = _write(content, quote)
+    points = result["payload"]["points"]
+    assert len(points) == 1, result["warnings"]
+    stored = points[0]["content"]
+    assert "thirty seconds" in stored, stored        # the quote's own spelling
+    assert "30 seconds" not in stored                # never normalised into digits
+    assert quote in stored, stored                    # verbatim, not paraphrased
+    assert any("DROPS a value its own verbatim quote" in w
+               for w in result["warnings"]), result["warnings"]
+    # the stored pair reads as ONE value identity — no rewrite was introduced
+    assert v2._value_slot_divergence(stored, quote) == ()
+
+
+def test_a_DROPPED_Tier_A_state_value_is_retained_too():
+    """The marked state-value class (`tier: "A"`) is covered by the same arm."""
+    embed = _embed("the user has a personal best 5K time",
+                   "my personal best 5K time is 27:12")
+    embed["points"][0]["tier"] = "A"
+    result = v2.execute_embed(embed, _RESOLVED_SEARCH, session_id="s_10360")
+    stored = result["payload"]["points"][0]
+    assert stored["tier"] == "A"
+    assert "27:12" in stored["content"], stored["content"]
+    assert stored["quote"] == "my personal best 5K time is 27:12"
+    assert v2._dropped_quote_values(stored["content"], stored["quote"]) == ()
+
+
+def test_an_operator_naming_the_pre_retention_content_still_RESOLVES():
+    """The retained rewrite keeps the model's own content key resolvable.
+
+    Operators name a point by the content the MODEL wrote; a retention that
+    rewrites content without aliasing the original drops every edge on the
+    retained point as "src/dst did not resolve" (measured on the live corpus:
+    two edges dropped on the two retained points).
+
+    MUTATION CHECK TARGET: remove the `_retained_alias` registration and the
+    operator does not resolve (and is dropped).
+    """
+    embed = _embed("the lease grace period is policy",
+                   "the lease grace period is sized to thirty seconds")
+    embed["points"].append({
+        "content": "a policy is durable", "pointKind": "statement",
+        "about_entities": [], "quote": "a policy is durable"})
+    embed["operators"] = [{"src": "the lease grace period is policy",
+                           "dst": "a policy is durable", "op_type": "IMPL"}]
+    result = v2.execute_embed(embed, _RESOLVED_SEARCH, session_id="s_10360")
+    ops = result["payload"]["operators"]
+    assert len(ops) == 1, result["warnings"]
+    ids = [p["id"] for p in result["payload"]["points"]]
+    assert ops[0]["src"] == ids[0] and ops[0]["dst"] == ids[1]
+    assert "thirty seconds" in result["payload"]["points"][0]["content"]
+
+
+def test_the_retention_does_NOT_fire_when_the_value_is_stated_or_rewritten():
+    """A RETENTION, not a filter: stated values pass byte-identical, a same-slot
+    rewrite is still REFUSED (never repaired beside the wrong value), and a bare
+    determiner is not a state value."""
+    # (1) stated — byte-identical, no retention warning
+    stated = _write("the p95 hit 4.2 seconds", "the p95 hit 4.2 seconds")
+    assert [p["content"] for p in stated["payload"]["points"]] == [
+        "the p95 hit 4.2 seconds"]
+    assert not any("DROPS a value" in w for w in stated["warnings"])
+    # (2) rewrite — withheld by the refusal, never repaired
+    rewritten = _write("the p95 hit 4.0 seconds", "the p95 hit 4.2 seconds")
+    assert rewritten["payload"]["points"] == []
+    assert not any("DROPS a value" in w for w in rewritten["warnings"])
+    # (3) a bare determiner (`one`/`two`) is not a state value
+    det = _write("A cache is a risk", "One risk is a stale cache entry")
+    assert [p["content"] for p in det["payload"]["points"]] == [
+        "A cache is a risk"], det["warnings"]
+    # (4) the engine's own tolerance: `20%`/`20 percent` is ONE stated value
+    tol = _write("we cut 20% of the fleet", "we cut 20 percent of the fleet")
+    assert [p["content"] for p in tol["payload"]["points"]] == [
+        "we cut 20% of the fleet"], tol["warnings"]
+
+
+def test_the_dropped_value_judge_uses_the_engines_own_tolerance():
+    """The judge reads the ONE production engine's tolerance, so a spelling the
+    write already accepts is never called a drop."""
+    assert v2._dropped_quote_values(
+        "we cut 20% of the fleet", "we cut 20 percent of the fleet") == ()
+    assert v2._dropped_quote_values(
+        "the batch took 800ms", "the batch took 800 ms") == ()
+    # (m)/(m2): a SCALE WORD is outside the judged set — a magnitude form
+    # difference is fail-open here (never called a drop)
+    assert v2._dropped_quote_values(
+        "we have 12 events", "we have 12 million events") == ()
+    assert v2._dropped_quote_values(
+        "we have 12000000 events", "we have 12 million events") == ()
+    dropped = v2._dropped_quote_values(
+        "the lease grace period is policy",
+        "the lease grace period is sized to thirty seconds")
+    assert len(dropped) == 1, dropped
+    assert dropped[0][0] == "sized"
+    assert v2._value_core_str(dropped[0][1]) == "30s"
+
+
+def test_the_retention_is_OFF_under_the_switch_and_ON_by_default(monkeypatch):
+    content = "the lease grace period is policy"
+    quote = "the lease grace period is sized to thirty seconds"
+    monkeypatch.setenv(v2.STATE_VALUE_VERBATIM_SWITCH, "0")
+    off = _write(content, quote)
+    assert [p["content"] for p in off["payload"]["points"]] == [content]
+    assert not any("DROPS a value" in w for w in off["warnings"])
+    monkeypatch.delenv(v2.STATE_VALUE_VERBATIM_SWITCH, raising=False)
+    on = _write(content, quote)
+    assert "thirty seconds" in on["payload"]["points"][0]["content"]
+
+
+def test_the_retention_reads_the_switch_ONCE_for_the_point(monkeypatch):
+    """One switch reading per point — the retention reuses the emit site's
+    reading (`armed=`) instead of resolving the switch a second time.
+
+    MUTATION CHECK TARGET: read the switch again inside the retention (or call
+    it without `armed=`) and this reds on the read count (2 for one point).
+    """
+    calls: list[int] = []
+
+    def _counting() -> bool:
+        calls.append(1)
+        return True
+
+    monkeypatch.setattr(v2, "_state_value_verbatim_enforced", _counting)
+    result = _write("the lease grace period is policy",
+                    "the lease grace period is sized to thirty seconds")
+    assert calls == [1], calls
+    assert "thirty seconds" in result["payload"]["points"][0]["content"]
+
+
+def test_the_retention_is_idempotent_and_fails_open_past_the_content_cap():
+    content = "the lease grace period is policy"
+    quote = "the lease grace period is sized to thirty seconds"
+    warnings: list[str] = []
+    once = v2._retain_dropped_state_value(content, quote, warnings=warnings)
+    assert once != content and quote in once
+    twice = v2._retain_dropped_state_value(once, quote, warnings=warnings)
+    assert twice == once              # a second pass has nothing left to carry
+    assert v2._dropped_quote_values(once, quote) == ()
+    # a content that cannot hold the quote's clause fails OPEN and NAMES it
+    near_cap = ("y " * 477 + content).strip()
+    assert len(near_cap) <= v2._MAX_CONTENT
+    warnings = []
+    out = v2._retain_dropped_state_value(near_cap, quote, warnings=warnings)
+    assert out == near_cap
+    assert any("NOT retained" in w for w in warnings), warnings
+
+
 def test_the_registry_row_declares_the_off_switch():
     """The row a lane reads must name the switch, its default and what OFF restores.
 

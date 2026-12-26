@@ -8948,6 +8948,121 @@ def _refuse_rewritten_value(content: object, quote: object, *,
     return True
 
 
+#: A bare determiner is NOT a state value: `one`/`two` bind as a value in
+#: `_value_bindings` ("the one that added …", "One risk"), and the census
+#: classifier skips exactly these two cores (`#11730`).  A slot qualifies only
+#: when it carries a sign, a unit or a scale — there is no mechanical
+#: discriminator between a determiner and a bare count, so the arm skips them
+#: rather than inventing a second classifier.
+_STATE_VALUE_DETERMINER_SLOTS = frozenset({("", "1", None), ("", "2", None)})
+
+
+def _dropped_quote_values(content: object, quote: object,
+                          ) -> tuple[tuple[str, tuple, str], ...]:
+    """#10360: the QUOTE's values the CONTENT does not state (the DROP half).
+
+    The dual of ``_value_slot_divergence``: that one judges a point that states
+    a DIFFERENT value in the same slot as its own quote (a rewrite); this one
+    names the quote slots NO content slot states — a value the point's verbatim
+    source carries and the written claim drops. It reads the ONE production
+    value engine (``_value_slots_scaled``) and its own tolerance
+    (``_value_identity_matches``), so ``20 percent``/``20%`` and
+    ``800``/``800ms`` are one value stated, not a drop.
+
+    Returns ``(anchor, core, scale)`` per dropped quote slot. Each quote slot
+    is matched to ONE content slot (exact core+scale, or the engine's
+    ``_value_identity_matches`` tolerance) and the match is CONSUMED, so a
+    duplicate value in the quote cannot be satisfied twice by one content
+    value. A slot is outside the class when its form is outside the judged set
+    (``_value_slots_scaled`` already excludes it) or when it is a bare
+    determiner (``_STATE_VALUE_DETERMINER_SLOTS``). A pair where EITHER side
+    carries a SCALE WORD is unjudgeable here (residual ``(m)``/``(m2)`` of the
+    row — the divergence rule applies the same exclusion), so it fails open
+    rather than calling a form-only difference a drop.
+    """
+    if (len(str(content or "")) > _MAX_JUDGED_TEXT
+            or len(str(quote or "")) > _MAX_JUDGED_TEXT):
+        return ()
+    if not _carries_value(quote):
+        return ()
+    quote_slots = _value_slots_scaled(quote)
+    content_slots = list(_value_slots_scaled(content))
+    if any(scale for _a, _c, scale in quote_slots) or any(
+            scale for _a, _c, scale in content_slots):
+        return ()   # a SCALE WORD is outside the judged set (m)/(m2)
+    dropped: list[tuple[str, tuple, str]] = []
+    for anchor, core, scale in quote_slots:
+        hit: int | None = None
+        for index, (_ca, content_core, content_scale) in enumerate(content_slots):
+            if (str(content_core), content_scale) == (str(core), scale):
+                hit = index
+                break
+            if (not content_scale and not scale
+                    and _value_identity_matches(content_core, core)):
+                hit = index
+                break
+        if hit is not None:
+            content_slots.pop(hit)
+            continue
+        if not scale and tuple(core) in _STATE_VALUE_DETERMINER_SLOTS:
+            continue
+        dropped.append((anchor, core, scale))
+    return tuple(dropped)
+
+
+def _retain_dropped_state_value(content: str, quote: str, *,
+                                warnings: list[str],
+                                armed: bool | None = None) -> str:
+    """#10360: carry a dropped quoted value into the written content verbatim.
+
+    The RETENTION half of the carve-out (row residual ``(f)``), in the write
+    path: when the point's own verbatim quote states a state/operational value
+    the content drops, the point is not written as a value-less claim — the
+    quote's own sentence carrying that value is appended to the content (the
+    source's spelling, verbatim) and the retention is reported.
+
+    ⛔ A same-slot REWRITE is not repaired here: ``_value_slot_divergence``
+    withholds that point, and appending the quote beside the rewritten value
+    would defeat the refusal.  The value-fidelity switch is honoured (``armed``
+    handed by the emit site, read once per point), and a pair the module's own
+    hard cut truncated is NOT judged (fail-open, same as the refusal).
+    """
+    if armed is None:
+        armed = _state_value_verbatim_enforced()
+    if not armed or not quote:
+        return content
+    if _value_slot_divergence(content, quote):
+        return content
+    dropped = _dropped_quote_values(content, quote)
+    if not dropped:
+        return content
+    wanted = {(str(core), scale) for _a, core, scale in dropped}
+    clauses = [
+        sentence for sentence in _split_sentences(quote)
+        if wanted & {(str(core), scale)
+                     for _a, core, scale in _value_slots_scaled(sentence)}
+    ]
+    clause = " ".join(clauses) or str(quote)
+    repaired = f"{content} — {clause}"
+    if len(repaired) > _MAX_CONTENT:
+        warnings.append(
+            f"point '{str(content)[:60]}' drops a value its own verbatim quote "
+            "states, and carrying the quote's clause would exceed "
+            f"{_MAX_CONTENT} chars — NOT retained (#10360: fail-open, named)"
+        )
+        return content
+    shown = "; ".join(
+        f"{anchor or '<start>'}: {_value_core_str(core)}"
+        for anchor, core, _scale in dropped[:3]
+    )
+    warnings.append(
+        f"point '{str(content)[:60]}' DROPS a value its own verbatim quote "
+        f"states — {shown} — carried the quote's own words into the content "
+        "(#10360: the carve-out carries the value verbatim)"
+    )
+    return repaired
+
+
 def _turn_text_by_index(edus: list[dict] | None, index: int) -> str:
     """The raw text of the transcript turn carrying ``index`` ("" when the
     turn does not exist). Resolved by INDEX VALUE, not list position — see
@@ -18220,6 +18335,18 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             _pk = str(_p.get("pointKind", "")).strip() or "statement"
             if _pk.lower() == UNCLASSIFIED or _pk.lower() not in _master_point_kinds:
                 _pk = _POINT_FALLBACK["kind"]
+            _qt = _write_span(str(_p.get("quote") or "").strip(), _MAX_QUOTE)
+            _vf = _state_value_verbatim_enforced()
+            _hc = _vf and (
+                _write_span_is_hard_cut(_rc, _MAX_CONTENT)
+                or _write_span_is_hard_cut(
+                    str(_p.get("quote") or "").strip(), _MAX_QUOTE)
+            )
+            # #10360: the SAME retention the emit loop applies, so the adjacency
+            # adjudicator reads the content that will actually be written.
+            if _vf and not _hc:
+                _ct = _retain_dropped_state_value(
+                    _ct, _qt, warnings=[], armed=_vf)
             _nk = _norm(_ct)
             if _nk in point_ids or _nk in _seen_adj_norms:
                 continue
@@ -18229,13 +18356,6 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 str(a) for a in (_p.get("about_entities") or [])
                 if isinstance(a, str) and a.strip()
             ]
-            _qt = _write_span(str(_p.get("quote") or "").strip(), _MAX_QUOTE)
-            _vf = _state_value_verbatim_enforced()
-            _hc = _vf and (
-                _write_span_is_hard_cut(_rc, _MAX_CONTENT)
-                or _write_span_is_hard_cut(
-                    str(_p.get("quote") or "").strip(), _MAX_QUOTE)
-            )
             if not _hc and _refuse_rewritten_value(_ct, _qt, warnings=None, armed=_vf):
                 continue
             _sk = _clean_search_keys(_p.get("search_keys"), [], f"point '{_ct[:60]}'")
@@ -18393,6 +18513,30 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             # to the survivor, and the emission door collects it below.
             _carry_fold_supersede(p, "", "an empty-content drop")
             continue
+        # #10360: `quote` and the ONE switch reading for this point are resolved
+        # HERE, before the content identity key (`n`), because the RETENTION arm
+        # below may rewrite `content` — and `n` must be the key of what is
+        # actually written.  `_hard_cut` is the same fail-open gate the refusal
+        # reads: the module's own hard cut can read a value short, which is not
+        # evidence of a drop.
+        quote = _write_span(str(p.get("quote") or "").strip(), _MAX_QUOTE)
+        _value_fidelity_judged = _state_value_verbatim_enforced()
+        _hard_cut = _value_fidelity_judged and (
+            _write_span_is_hard_cut(_raw_content, _MAX_CONTENT)
+            or _write_span_is_hard_cut(
+                str(p.get("quote") or "").strip(), _MAX_QUOTE)
+        )
+        if _value_fidelity_judged and not _hard_cut:
+            _pre_retention = content
+            content = _retain_dropped_state_value(
+                content, quote, warnings=warnings,
+                armed=_value_fidelity_judged)
+        else:
+            _pre_retention = content
+        # ⛔ The model's OPERATORS name the point by the content IT wrote, so a
+        # retained rewrite must keep that key resolvable: without the alias the
+        # edge drops as "src/dst did not resolve".
+        _retained_alias = _norm(_pre_retention) if content != _pre_retention else ""
         pkind = str(p.get("pointKind", "")).strip() or "statement"
         if pkind.lower() == UNCLASSIFIED:
             warnings.append(f"point '{content[:60]}' kind 'unclassified' → "
@@ -18450,7 +18594,6 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         # a value the STORED quote states (review cycle-14 P2, measured: two
         # leading spaces moved the cut enough to lose `5.5` from judgment while
         # the stored pair diverged — always fail-open in that direction).
-        quote = _write_span(str(p.get("quote") or "").strip(), _MAX_QUOTE)
         # #10360: the carve-out's ENFORCEMENT half. A value-bearing point whose
         # own verbatim quote holds a DIFFERENT value in the same slot is a
         # rewritten value, and writing it puts a non-verbatim value in the
@@ -18488,12 +18631,6 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         # revision claimed one and the code did not have it — the rule re-read the
         # value, so a mid-batch flip suppressed the disclosure and wrote the
         # divergent value with no warning (review round 2, P3, reproduced).
-        _value_fidelity_judged = _state_value_verbatim_enforced()
-        _hard_cut = _value_fidelity_judged and (
-            _write_span_is_hard_cut(_raw_content, _MAX_CONTENT)
-            or _write_span_is_hard_cut(
-                str(p.get("quote") or "").strip(), _MAX_QUOTE)
-        )
         if _hard_cut:
             warnings.append(
                 f"point '{content[:60]}' is one whitespace-free token longer "
@@ -18658,6 +18795,8 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 "dedup_match": decision.match_method,
                 "reason": decision.reason})   # "identical" | "paraphrase"
             point_ids[n] = pid
+            if _retained_alias:
+                point_ids.setdefault(_retained_alias, pid)
             link_before_create.append({
                 "searched_for": f"point '{content[:60]}'", "found": True,
                 "note": f"duplicate of existing {pid} ({decision.reason}) — "
@@ -18697,6 +18836,8 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 "merged_quote": quote,
                 "reason": "near_dup_merge"})
             point_ids[n] = pid
+            if _retained_alias:
+                point_ids.setdefault(_retained_alias, pid)
             link_before_create.append({
                 "searched_for": f"point '{content[:60]}'", "found": True,
                 "note": f"near-duplicate merge into existing {pid} "
@@ -18752,6 +18893,9 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 "source": _pt_source, "content": content,
                 "supersedes_kind": str(p.get("supersedes_kind") or "").strip().lower()})
         point_ids[n] = pid
+        if _retained_alias:
+            point_ids.setdefault(_retained_alias, pid)
+            _point_source_by_norm.setdefault(_retained_alias, _pt_source)
         turn_idx = _resolve_source_turn(p, edus, warnings=warnings)
         pt_entry = {
             "id": pid, "content": content, "pointKind": pkind,
