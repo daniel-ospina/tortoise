@@ -77161,6 +77161,53 @@ class TortoiseSDK:
                 raise NameAlreadyHeld(label, new_name, others, id_val)
         return renamed
 
+    @staticmethod
+    def _hybrid_expected_journal_id(
+        label: str,
+        node_id: object,
+        node_event_id: object = None,
+        node_url: object = None,
+    ) -> str | None:
+        """Exact durable journal key that `_update_entity` writes for *label*."""
+        if isinstance(node_id, str) and node_id:
+            return node_id
+        if label == "Event" and isinstance(node_event_id, str) and node_event_id:
+            return node_event_id
+        if label == "Source" and isinstance(node_url, str) and node_url:
+            return node_url
+        return None
+
+    def _hybrid_durable_pairs(
+        self,
+        canon_labels,
+        node_id: object,
+        node_event_id: object = None,
+        node_url: object = None,
+    ) -> tuple[tuple[str, str], ...]:
+        """Exact ``(label, journal_id)`` durable pairs for a multi-label hybrid."""
+        if len(canon_labels) <= 1 or (
+            self._pg_record_scope() is None
+            and not bool(getattr(self, "_event_log_path", None))
+        ):
+            return ()
+        _expected = [
+            (lbl, jid)
+            for lbl in canon_labels
+            if (
+                jid := self._hybrid_expected_journal_id(
+                    lbl, node_id, node_event_id, node_url
+                )
+            )
+            is not None
+        ]
+        if not _expected:
+            return ()
+        _rec = self._lookup_nodes_by_label_in_record(
+            list(dict.fromkeys(jid for _, jid in _expected)),
+            labels=tuple(dict.fromkeys(lbl for lbl, _ in _expected)),
+        )
+        return tuple((lbl, jid) for lbl, jid in _expected if (lbl, jid) in _rec)
+
     def _declared_kinds_for_layer(self, layer: str) -> set[str]:
         """Every kind the installed packs (and core) declare on ``layer``'s axis.
 
@@ -78399,7 +78446,7 @@ class TortoiseSDK:
                     props.get(TO_PRECISION_PROP, _stp),
                 )
 
-            def _node_truth_dicts(_node_lbls, _node_pid, _node_evid=None):
+            def _node_truth_dicts(_node_lbls, _node_pid, _node_evid=None, _node_url=None):
                 _nlabels = tuple(
                     _lbl for _lbl in _canon_hybrid_order if _lbl in (_node_lbls or ())
                 )
@@ -78408,32 +78455,29 @@ class TortoiseSDK:
                 _dicts: list[dict] = []
                 _seen_lbl_key: set[tuple[str, str]] = set()
                 for _lbl in _nlabels:
-                    if _lbl == "Event":
-                        _keys = tuple(
-                            dict.fromkeys(
-                                k for k in (_node_pid, _node_evid, id_val)
-                                if isinstance(k, str) and k
-                            )
-                        )
-                    else:
-                        _keys = tuple(
-                            dict.fromkeys(
-                                k for k in (_node_pid, id_val if _node_pid is None else None)
-                                if isinstance(k, str) and k
-                            )
-                        )
-                    for _k in _keys:
-                        if (_lbl, _k) in _seen_lbl_key:
-                            continue
-                        _seen_lbl_key.add((_lbl, _k))
-                        _trow = self._truth_store_value_rows(
-                            _k, labels=(_lbl,), graph_rows_empty=False
-                        ).get(f":{_lbl}")
-                        if isinstance(_trow, dict):
-                            _dicts.append(_trow)
+                    _jid = self._hybrid_expected_journal_id(
+                        _lbl, _node_pid, _node_evid, _node_url
+                    )
+                    if _jid is None and _lbl in ("Event", "Source") and isinstance(id_val, str) and id_val:
+                        _jid = id_val
+                    if _jid is None or (_lbl, _jid) in _seen_lbl_key:
+                        continue
+                    _seen_lbl_key.add((_lbl, _jid))
+                    _trow = self._truth_store_value_rows(
+                        _jid, labels=(_lbl,), graph_rows_empty=False
+                    ).get(f":{_lbl}")
+                    if isinstance(_trow, dict):
+                        _dicts.append(_trow)
                 return _dicts
 
-            def _check_hybrid_replayable(_node_lbls, _node_pid, _node_evid=None):
+            def _check_hybrid_replayable(
+                _node_lbls,
+                _node_pid,
+                _node_evid=None,
+                _node_url=None,
+                *,
+                match_prop: str = "id",
+            ):
                 if not _need_hybrid_replay_guard:
                     return
                 _nlabels = tuple(
@@ -78441,50 +78485,64 @@ class TortoiseSDK:
                 )
                 if len(_nlabels) <= 1:
                     return
-                _lookup_ids = list(
-                    dict.fromkeys(
-                        k for k in (_node_pid, _node_evid)
-                        if isinstance(k, str) and k
-                    )
-                ) or ([id_val] if isinstance(id_val, str) and id_val else [])
-                if not _lookup_ids:
+                _durable_pairs = self._hybrid_durable_pairs(
+                    _nlabels, _node_pid, _node_evid, _node_url
+                )
+                if not _durable_pairs:
                     return
-                _dur = self._lookup_nodes_by_label_in_record(_lookup_ids, labels=_nlabels)
-                if _dur and not any(lbl == _target_label for lbl, _ in _dur):
+                if _target_label == "Source" and match_prop == "url":
+                    _actual_jid = (
+                        _node_pid
+                        if isinstance(_node_pid, str) and _node_pid
+                        else id_val
+                    )
+                elif _target_label == "Event" and match_prop != "id":
+                    _actual_jid = (
+                        _node_pid
+                        if isinstance(_node_pid, str) and _node_pid
+                        else (
+                            _node_evid
+                            if isinstance(_node_evid, str) and _node_evid
+                            else id_val
+                        )
+                    )
+                else:
+                    _actual_jid = id_val
+                if (_target_label, _actual_jid) not in _durable_pairs:
                     raise ValueError(
-                        f"update_entity refused: hybrid node {_lookup_ids[0]!r} has no "
-                        f"durable {_target_label} record and cannot replay under "
-                        f"{_target_label}"
+                        f"update_entity refused: hybrid node {_actual_jid!r} has no "
+                        f"durable ({_target_label}, {_actual_jid!r}) record and cannot "
+                        f"replay under {_target_label}"
                     )
 
             if _target_label is None:
                 _vw_rows = proj.g.query(
                     "MATCH (n:Point {id:$id}) RETURN 1 AS rank, n.id AS pid, "
-                    "n.eventId AS pevid, labels(n) AS lbls, "
+                    "n.eventId AS pevid, n.url AS purl, labels(n) AS lbls, "
                     "n.validFrom AS vf, n.validTo AS vt, "
                     "n.validFromPrecision AS vfp, n.validToPrecision AS vtp "
                     "UNION "
                     "MATCH (n:Event {eventId:$id}) WHERE n:Point RETURN 2 AS rank, n.id AS pid, "
-                    "n.eventId AS pevid, labels(n) AS lbls, "
+                    "n.eventId AS pevid, n.url AS purl, labels(n) AS lbls, "
                     "n.validFrom AS vf, n.validTo AS vt, "
                     "n.validFromPrecision AS vfp, n.validToPrecision AS vtp "
                     "UNION "
                     "MATCH (n:Source {id:$id}) RETURN 3 AS rank, null AS pid, "
-                    "null AS pevid, null AS lbls, "
+                    "null AS pevid, null AS purl, null AS lbls, "
                     "null AS vf, null AS vt, null AS vfp, null AS vtp "
                     "UNION "
                     "MATCH (n:Point:Source) WHERE n.url = $id RETURN 4 AS rank, n.id AS pid, "
-                    "n.eventId AS pevid, labels(n) AS lbls, "
+                    "n.eventId AS pevid, n.url AS purl, labels(n) AS lbls, "
                     "n.validFrom AS vf, n.validTo AS vt, "
                     "n.validFromPrecision AS vfp, n.validToPrecision AS vtp",
                     params={"id": id_val},
                 ).result_set
                 _has_src_id = any(r[0] == 3 for r in _vw_rows)
                 _has_rank1 = any(r[0] == 1 for r in _vw_rows)
-                for _rank, _rpid, _pevid, _rlbls, _svf, _svt, _sfp, _stp in _vw_rows:
+                for _rank, _rpid, _pevid, _purl, _rlbls, _svf, _svt, _sfp, _stp in _vw_rows:
                     if _rank == 3 or (_rank == 4 and _has_src_id):
                         continue
-                    _tdicts = _node_truth_dicts(_rlbls, _rpid, _pevid)
+                    _tdicts = _node_truth_dicts(_rlbls, _rpid, _pevid, _purl)
                     if _tdicts:
                         for _tpt in _tdicts:
                             _grade_pt_validity(
@@ -78511,16 +78569,18 @@ class TortoiseSDK:
                 for _vp_lbl, _vp_key in _active_probes:
                     _vp_rows = proj.g.query(
                         f"MATCH (n{_vp_lbl} {{{_vp_key}:$id}}) "
-                        "RETURN n.id, n.eventId, labels(n), n.validFrom, n.validTo, "
+                        "RETURN n.id, n.eventId, n.url, labels(n), n.validFrom, n.validTo, "
                         "n.validFromPrecision, n.validToPrecision",
                         params={"id": id_val},
                     ).result_set
                     if _vp_rows:
                         _matched_probe = True
-                        for _vpid, _vevid, _vlbls, _svf, _svt, _sfp, _stp in _vp_rows:
-                            _check_hybrid_replayable(_vlbls, _vpid, _vevid)
+                        for _vpid, _vevid, _vurl, _vlbls, _svf, _svt, _sfp, _stp in _vp_rows:
+                            _check_hybrid_replayable(
+                                _vlbls, _vpid, _vevid, _vurl, match_prop=_vp_key
+                            )
                             if "Point" in (_vlbls or ()) and _has_vp_keys:
-                                _tdicts = _node_truth_dicts(_vlbls, _vpid, _vevid)
+                                _tdicts = _node_truth_dicts(_vlbls, _vpid, _vevid, _vurl)
                                 if _tdicts:
                                     for _tpt in _tdicts:
                                         _grade_pt_validity(

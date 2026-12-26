@@ -1725,3 +1725,140 @@ def test_r8_hybrid_durable_mapping_replayability_and_symmetric_point_guard(
         assert cc["ok"], cc.get("divergent_points")
     finally:
         reb.close()
+
+
+def test_r9_exact_durable_pairs_object_event_timeline_and_eventid_only_hybrid(
+    tmp_path, monkeypatch
+):
+    from tortoise.consistency import check_consistency
+    from tortoise.sense_making import work_cascade_projection
+
+    client, db_file, events, log_path, ns = _setup_journaled_patch_client(
+        tmp_path, monkeypatch, "r9_exact_pairs"
+    )
+
+    def _journal_count() -> int:
+        return len([ln for ln in log_path.read_text().splitlines() if ln.strip()])
+
+    seed = TortoiseSDK(db_path=db_file, namespace=ns, event_log_path=str(log_path))
+    try:
+        g = seed._get_proj().g
+        # (1) R9 P2-1: durable Point P referencing separate durable Event E
+        p_id = seed._create_point("statement", "R9 Point P")["id"]
+        e_id = seed.create_entity("event", "R9 Separate Event E", eventKind="milestone")["node"]["eventId"]
+        g.query(
+            "MATCH (n:Point {id:$pid}) SET n:Event, n.eventId = $eid, n.eventKind = 'milestone'",
+            params={"pid": p_id, "eid": e_id},
+        )
+        # Direct targeted Event write on P MUST refuse (unrelated Event E must not authorize it).
+        lines_before_sdk = _journal_count()
+        with pytest.raises(ValueError, match="cannot replay under Event"):
+            seed._update_entity(p_id, _target_label="Event", validTo="2030-01-01")
+        assert _journal_count() == lines_before_sdk
+
+        # Separate Point-backed :Point:Event carrying endedAt refuses untargeted PATCH validTo.
+        pe_end_id = seed._create_point("statement", "R9 PtEvt with endedAt")["id"]
+        g.query(
+            "MATCH (n:Point {id:$pid}) SET n:Event, n.eventId = $eid, n.endedAt = '2028-01-01'",
+            params={"pid": pe_end_id, "eid": f"ev-{pe_end_id}"},
+        )
+
+        # (2) R9 P2-2: Object-backed :Object:Event carrying endedAt="2028-01-01"
+        o_id = seed.create_entity("object", "R9 ObjEvt Card", objectKind="pm:card")["node"]["id"]
+        g.query(
+            "MATCH (n:Object {id:$oid}) SET n:Event, n.eventId = $eid, n.endedAt = '2028-01-01'",
+            params={"oid": o_id, "eid": f"ev-{o_id}"},
+        )
+        tl0 = work_cascade_projection(seed, view="timeline")
+        item0 = next(it for it in tl0["items"] if it["id"] == o_id)
+        assert item0["schedule"]["valid_to"] == "2028-01-01", item0
+
+        # (3) R9 P2-3: Event-backed :Point:Event with ONLY eventId and NO id
+        e2_id = seed.create_entity("event", "R9 EventIdOnly Hybrid", eventKind="milestone")["node"]["eventId"]
+        g.query(
+            "MATCH (n:Event {eventId:$eid}) REMOVE n.id SET n:Point, n.content = 'EvOnlyPt'",
+            params={"eid": e2_id},
+        )
+    finally:
+        seed.close()
+
+    try:
+        # (1a) HTTP PATCH P with layer=Event routes to durable Point (writes PointRevised, never EntityMutated(Event, P)).
+        r_p = client.patch(
+            f"/v1/sense-making/entities/{p_id}",
+            json={"layer": "Event", "validTo": "2030-01-01"},
+        )
+        assert r_p.status_code == 200, r_p.text
+
+        # (1b) Point-backed :Point:Event with endedAt fails closed with 422.
+        lines_before_pe = _journal_count()
+        r_pe = client.patch(
+            f"/v1/sense-making/entities/{pe_end_id}",
+            json={"validTo": "2029-01-01"},
+        )
+        assert r_pe.status_code == 422, r_pe.text
+        assert _journal_count() == lines_before_pe
+
+        # (2) Object-backed :Object:Event PATCH updates and clears endedAt visibly on Timeline.
+        r_o1 = client.patch(
+            f"/v1/sense-making/entities/{o_id}",
+            json={"validTo": "2029-01-01"},
+        )
+        assert r_o1.status_code == 200, r_o1.text
+        r_o_clr = client.patch(
+            f"/v1/sense-making/entities/{o_id}",
+            json={"validTo": None},
+        )
+        assert r_o_clr.status_code == 200, r_o_clr.text
+
+        # Check live Timeline reflects clear right away (item moves to unscheduled.items), then set 2029-06-01.
+        chk = TortoiseSDK(db_path=db_file, namespace=ns, event_log_path=str(log_path))
+        try:
+            tl_clr = work_cascade_projection(chk, view="timeline")
+            all_clr = list(tl_clr.get("items") or []) + list(
+                (tl_clr.get("unscheduled") or {}).get("items") or []
+            )
+            it_clr = next(it for it in all_clr if it["id"] == o_id)
+            assert it_clr["schedule"]["valid_to"] is None, it_clr
+        finally:
+            chk.close()
+
+        r_o2 = client.patch(
+            f"/v1/sense-making/entities/{o_id}",
+            json={"validTo": "2029-06-01"},
+        )
+        assert r_o2.status_code == 200, r_o2.text
+        chk2 = TortoiseSDK(db_path=db_file, namespace=ns, event_log_path=str(log_path))
+        try:
+            tl_2 = work_cascade_projection(chk2, view="timeline")
+            it_2 = next(it for it in tl_2["items"] if it["id"] == o_id)
+            assert it_2["schedule"]["valid_to"] == "2029-06-01", it_2
+        finally:
+            chk2.close()
+
+        # (3) Event-backed :Point:Event with ONLY eventId succeeds on untargeted PATCH.
+        r_e2 = client.patch(
+            f"/v1/sense-making/entities/{e2_id}",
+            json={"validTo": "2029-01-01"},
+        )
+        assert r_e2.status_code == 200, r_e2.text
+    finally:
+        _teardown_client()
+
+    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r9.db"), namespace="reb_r9")
+    try:
+        reb._get_proj().rebuild_all(str(events), confirm_destructive=True)
+        rg = reb._get_proj().g
+        assert rg.query(
+            "MATCH (n:Point {id:$pid}) RETURN n.validTo", params={"pid": p_id}
+        ).result_set[0] == ["2030-01-01"]
+        assert rg.query(
+            "MATCH (n:Object {id:$oid}) RETURN n.endedAt", params={"oid": o_id}
+        ).result_set[0] == ["2029-06-01"]
+        assert rg.query(
+            "MATCH (n:Event {eventId:$eid}) RETURN n.endedAt", params={"eid": e2_id}
+        ).result_set[0] == ["2029-01-01"]
+        cc = check_consistency(str(log_path), reb._get_proj())
+        assert cc["ok"], cc.get("divergent_points")
+    finally:
+        reb.close()
