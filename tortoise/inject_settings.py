@@ -55,7 +55,7 @@ SENSITIVITY_PRESETS: dict[str, dict[str, float | int]] = {
 VALID_SENSITIVITIES: tuple[str, ...] = ("quiet", "balanced")
 
 VALID_VISIBILITIES: tuple[str, ...] = ("silent", "marker")
-MARKER_SUPPORTED_HARNESSES: frozenset[str] = frozenset({"claude", "pi", "antigravity"})
+MARKER_SUPPORTED_HARNESSES: frozenset[str] = frozenset({"claude", "pi", "antigravity", "gemini"})
 
 DEFAULT_MODE = "both"
 DEFAULT_SENSITIVITY = "balanced"
@@ -72,6 +72,7 @@ ALLOWED_REPO_INJECT_KEYS: frozenset[str] = frozenset(
 
 HARNESS_ALIASES: dict[str, str] = {
     "claude-code": "claude",
+    "gemini-cli": "gemini",
 }
 
 

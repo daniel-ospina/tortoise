@@ -9435,19 +9435,24 @@ def _install_read_hook_impl(args) -> int:
               "default on either scope (no API key needed for MCP); the "
               "workspace files never carry a token, so `--api-key` requires "
               "`--scope global` (#15607/#16017/#16022)")
-        print("Other seams (docs/matrix only, this wave): "
-              "gemini, opencode — see "
-              "docs/research/2026-09-01-gbrain-learnings/platform-seams.md")
+        print("  tortoise install gemini  → <dir>/.gemini/settings.json "
+              "(hooks.BeforeAgent → volunteer-turn.sh gemini; timeout 5000 ms; "
+              "import sessions with `tortoise sessions import --harness "
+              "gemini <session.jsonl>`)")
+        print("  tortoise install opencode → <dir>/.opencode/plugins/tortoise/ "
+              "(OpenCode V2 native plugin: session.hook('prompt') + "
+              "session.hook('context') → AI.SystemPart; import sessions with "
+              "`tortoise sessions import --harness opencode <opencode.db>`)")
         return 0
 
     root = _P(getattr(args, "dir", "."))
     harness = args.harness
     script = Path(__file__).resolve().parent / "claude-hooks" / "volunteer-turn.sh"
-    # The shared shell hook is only read by the command-shaped seams. Hermes'
-    # read half is a Python plugin that never executes it, so gating the
-    # install on a file it does not use reported an unrelated failure on any
-    # surface shipping the plugin without the shared hook (#2121 review P3).
-    if harness != "hermes" and not script.exists():
+    # The shared shell hook is only read by the command-shaped seams. Hermes
+    # and OpenCode are native directory plugins that never execute it, so
+    # gating install on a file they do not use reported an unrelated failure on
+    # any surface shipping the plugin without the shared hook (#2121/#2124).
+    if harness not in ("hermes", "opencode") and not script.exists():
         print(f"volunteer-turn.sh not found at {script} — cannot install",
               file=_sys.stderr)
         return 1
@@ -9505,6 +9510,28 @@ def _install_read_hook_impl(args) -> int:
         # and the ownership/idempotency logic below stays single-path.
         registration = [{"hooks": [{"type": "command",
                                     "command": f"{quoted_script} devin"}]}]
+    elif harness == "gemini":
+        # Gemini CLI BeforeAgent (verified against google-gemini/gemini-cli@main
+        # docs/hooks/reference.md & packages/core/src/hooks/types.ts): hooks live
+        # under top-level `"hooks"` in `.gemini/settings.json`, event key is
+        # `"BeforeAgent"`, and `timeout` is in MILLISECONDS (default 60000).
+        target = root / ".gemini" / "settings.json"
+        registration = [{
+            "matcher": "*",
+            "hooks": [{
+                "name": "tortoise-volunteer",
+                "type": "command",
+                "command": f"{quoted_script} gemini",
+                "timeout": 5000,
+            }],
+        }]
+    elif harness == "opencode":
+        # OpenCode V2 native plugin directory (verified against
+        # anomalyco/opencode@v2.6.7 PluginSourceDirectory.discover &
+        # packages/core/src/plugin/module.ts): `.opencode/plugins/tortoise/`
+        # auto-discovers `index.js` default-exporting `{ id, setup(ctx) }`.
+        target = root / ".opencode" / "plugins" / "tortoise"
+        registration = None
     elif harness == "cline":
         # .clinerules/hooks is read by EVERY Cline surface; .cline/hooks only
         # by the SDK/CLI (see the path note above the chain).
@@ -9542,13 +9569,14 @@ def _install_read_hook_impl(args) -> int:
     # key needed). In all other locations, hooks are nested under the
     # \"hooks\" key").  Every other line of the read/merge/repair/uninstall
     # path below is shared — one code path, two document shapes.
-    wrapped = harness in ("codex", "claude")
+    wrapped = harness in ("codex", "claude", "gemini")
+    event_name = "BeforeAgent" if harness == "gemini" else "UserPromptSubmit"
 
     def _document(entries) -> dict:
         """The on-disk document carrying ``entries`` for this harness."""
         if wrapped:
-            return {"hooks": {"UserPromptSubmit": entries}}
-        return {"UserPromptSubmit": entries}
+            return {"hooks": {event_name: entries}}
+        return {event_name: entries}
 
     # ── Root-shape guard (#7807): a ``--dir`` ROOT that is not a real
     #    directory — a regular FILE, a symlink to a file, or a DANGLING
@@ -10380,6 +10408,91 @@ def _install_read_hook_impl(args) -> int:
               "to authorize on first connect (`hermes mcp login tortoise`).")
         return 0
 
+    # ── opencode: OpenCode V2 native plugin directory (`.opencode/plugins/
+    #    tortoise/`), verified against anomalyco/opencode@v2.6.7. Ownership is
+    #    the shipped `tortoise-opencode-plugin` marker line inside `index.js`:
+    #    a foreign directory is never overwritten and never deleted (#2383).
+    if harness == "opencode":
+        src_dir = Path(__file__).resolve().parent / "opencode-plugin"
+        bundled = {
+            name: src_dir / name
+            for name in ("index.js", "package.json", "README.md")
+        }
+        missing = sorted(n for n, p in bundled.items() if not p.is_file())
+        if missing:
+            print(f"shipped OpenCode plugin not found ({', '.join(missing)} "
+                  f"under {src_dir}) — cannot install", file=_sys.stderr)
+            return 1
+        marker = "tortoise-opencode-plugin"
+
+        def _oc_plan(target_path: Path) -> str | None:
+            if target_path.exists() and not target_path.is_dir():
+                return (f"{target_path} exists and is not a directory — "
+                        "refusing to touch it.")
+            if target_path.is_dir():
+                try:
+                    ours = marker in (target_path / "index.js").read_text(
+                        encoding="utf-8", errors="replace")
+                except OSError:
+                    ours = False
+                if not ours:
+                    if uninstall:
+                        return (f"{target_path} is not our {marker} plugin — "
+                                "refusing to delete it.")
+                    return (f"{target_path} already exists and is not our "
+                            f"{marker} plugin — refusing to overwrite it. "
+                            "Move it aside or install into another dir.")
+            return None
+
+        if _escape_refusal([target]):
+            return 1
+
+        refusal = _oc_plan(target)
+        if refusal:
+            print(refusal, file=_sys.stderr)
+            return 1
+
+        if uninstall:
+            if not target.is_dir():
+                print(f"No {harness} registration at {target} — nothing to "
+                      "remove.")
+                return 0
+            if dry:
+                print(f"[dry-run] would uninstall from {target}:")
+                for name in sorted(bundled):
+                    print(f"  {name}")
+                return 0
+            for name in bundled:
+                (target / name).unlink(missing_ok=True)
+            leftovers = sorted(p.name for p in target.iterdir())
+            if leftovers:
+                print(f"Removed the {marker} plugin files from {target} — "
+                      f"left unrelated files in place: {', '.join(leftovers)}")
+            else:
+                target.rmdir()
+                print(f"Removed {target}")
+            return 0
+
+        if dry:
+            print(f"[dry-run] would write {target}:")
+            for name in sorted(bundled):
+                print(f"  {name}")
+            return 0
+
+        ours = target.is_dir()
+        if target.is_symlink() and not target.exists():
+            target.unlink()
+        target.mkdir(parents=True, exist_ok=True)
+        for name, src in sorted(bundled.items()):
+            _atomic_write_text(target / name, src.read_text(encoding="utf-8"))
+        print(f"{'Updated' if ours else 'Installed'} {target}")
+        print("OpenCode V2 auto-discovers local plugins under "
+              ".opencode/plugins/ (hooks: session.hook('prompt') + "
+              "session.hook('context') → AI.SystemPart). Import sessions with "
+              "`tortoise sessions import --harness opencode "
+              "~/.local/share/opencode/opencode.db`.")
+        return 0
+
     # ── codex / claude: JSON registration file (merge-aware). ──────────
     def _entry_command(e) -> str:
         """The command inside any registration entry shape (flat or wrapped).
@@ -10470,9 +10583,9 @@ def _install_read_hook_impl(args) -> int:
             hooks = hooks or {}
         else:
             hooks = existing_json
-        ups = hooks.get("UserPromptSubmit")
+        ups = hooks.get(event_name)
         if ups is not None and not isinstance(ups, list):
-            print(f"{target} exists but its UserPromptSubmit entries are not "
+            print(f"{target} exists but its {event_name} entries are not "
                   "a list — refusing to touch it. Merge manually.",
                   file=_sys.stderr)
             return 1
@@ -10501,9 +10614,9 @@ def _install_read_hook_impl(args) -> int:
                 return 0
             remaining = [e for e in ups if e not in deletable]
             if remaining:
-                hooks["UserPromptSubmit"] = remaining
+                hooks[event_name] = remaining
             else:
-                hooks.pop("UserPromptSubmit", None)
+                hooks.pop(event_name, None)
             if wrapped:
                 existing_json["hooks"] = hooks
                 if not hooks:
@@ -10535,14 +10648,14 @@ def _install_read_hook_impl(args) -> int:
                 _atomic_write_text(target, out)
                 print(f"Uninstalled volunteer-turn.sh from {target}")
             return 0
-        # Merge: append our registration under UserPromptSubmit only when no
+        # Merge: append our registration under event_name only when no
         # volunteer-turn.sh entry is present (idempotent — wrapper-aware).
         if not ours:
             ups.append(registration[0])
             if wrapped:
-                existing_json.setdefault("hooks", {})["UserPromptSubmit"] = ups
+                existing_json.setdefault("hooks", {})[event_name] = ups
             else:
-                existing_json["UserPromptSubmit"] = ups
+                existing_json[event_name] = ups
         else:
             # #2383/R2: an entry whose command points at a STALE script path
             # (venv/python relocation, or a committed config cloned to
@@ -10668,6 +10781,11 @@ def _install_read_hook_impl(args) -> int:
                     "registration: `tortoise install claude --uninstall` "
                     "removes the claude one, or disable "
                     "read_config_from.claude in the Devin user config.")
+        if harness == "gemini":
+            print("Gemini CLI loads project hooks from .gemini/settings.json "
+                  "(BeforeAgent, timeout in milliseconds). Import sessions "
+                  "with `tortoise sessions import --harness gemini "
+                  "<session.jsonl>`.")
         print("Hook fires on every user prompt; empty output = clean silence "
               "(nothing above the confidence gate or reflex unavailable).")
     return 0
@@ -14195,8 +14313,8 @@ def _cmd_sessions_import(args) -> int:
 
     from tortoise.ids import session_id_or_absent
     from tortoise.session_import import (
-        MAX_TURNS, hermes_selected_session_id, parse_transcript,
-        window_turns)
+        MAX_TURNS, hermes_selected_session_id, opencode_selected_session_id,
+        parse_transcript, window_turns)
     # #3615: this is the SECOND transcript-upload primitive (same
     # POST /v1/sessions) — it carries the same explicit-consent gate so it
     # cannot be used as a consent bypass for the first.
@@ -14233,12 +14351,11 @@ def _cmd_sessions_import(args) -> int:
     # argument (it re-splits); we resolve only for the existence check and the
     # DB path the key is derived from.
     read_path = file_path
-    if harness == "hermes":
+    if harness in ("hermes", "opencode"):
         from tortoise.session_import.parsers import _hermes_split_selector
         db_path, _selector = _hermes_split_selector(file_path)
-        # `parse_hermes` accepts the store DIRECTORY too (it appends state.db);
-        # read/hash the real DB file in that case.
-        read_path = db_path / "state.db" if db_path.is_dir() else db_path
+        default_db = "state.db" if harness == "hermes" else "opencode.db"
+        read_path = db_path / default_db if db_path.is_dir() else db_path
         check_path = db_path
     else:
         check_path = file_path
@@ -14274,21 +14391,21 @@ def _cmd_sessions_import(args) -> int:
             file=_sys.stderr,
         )
 
-    if harness == "hermes":
-        # #2121: a Hermes store holds MANY sessions and MUTATES as Hermes runs,
-        # so hashing the store FILE is not a per-session key — `<db>` (newest)
-        # and `<db>::<that same id>` derived two ids for ONE session (filed
-        # twice), an unrelated session's appended turn re-keyed it, and a live
-        # WAL store's byte-identical main file made a genuine re-import look
-        # "already imported". Key on the SESSION the argument resolves to plus
-        # its parsed turns, identically for both spellings (#2121 review).
+    if harness in ("hermes", "opencode"):
+        # #2121/#2124: multi-session SQLite stores mutate as the harness runs,
+        # so hashing the whole store file is not a per-session key. Key on the
+        # selected session ID plus its parsed turns identically for `<db>` and
+        # `<db>::<session-id>`.
+        selector_fn = (
+            hermes_selected_session_id
+            if harness == "hermes"
+            else opencode_selected_session_id
+        )
         try:
-            resolved_session = hermes_selected_session_id(str(file_path))
+            resolved_session = selector_fn(str(file_path))
         except ValueError:
-            # parse_transcript already succeeded, so this is unreachable in
-            # practice; fall back to a content-only key rather than failing.
             resolved_session = ""
-        key_material = ("hermes\x00" + resolved_session + "\x00"
+        key_material = (f"{harness}\x00" + resolved_session + "\x00"
                         + _json.dumps(turns, ensure_ascii=False,
                                       sort_keys=True)).encode("utf-8")
     else:
@@ -22484,9 +22601,9 @@ def main(argv: list[str] | None = None) -> int:
     inst.add_argument(
         "harness", nargs="?",
         choices=["codex", "claude", "cline", "devin", "cursor", "pi",
-                 "hermes", "openclaw", "antigravity"],
+                 "hermes", "openclaw", "antigravity", "gemini", "opencode"],
         help="Harness to install (codex | claude | cline | devin | cursor | "
-             "pi | hermes | openclaw | antigravity)")
+             "pi | hermes | openclaw | antigravity | gemini | opencode)")
     inst.add_argument(
         "--dir", default=".",
         help="Project directory to install into (default: cwd)")

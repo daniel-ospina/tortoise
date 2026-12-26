@@ -57,8 +57,9 @@ command (Hermes, #2121), the callback invokes the same `tortoise volunteer`
 CLI directly — the arrow on the left is the only part that differs.
 
 Install (agent-first onboarding, #2123/#2124 mandate): `tortoise install
-<harness>` for codex / claude / cline / devin / cursor / hermes / pi / openclaw. Everything else
-in this matrix is the documented manual registration.
+<harness>` for codex / claude / cline / devin / cursor / hermes / pi / openclaw /
+gemini / opencode / antigravity. Everything else in this matrix is the documented
+manual registration.
 
 One shape note for reading the table: `codex`, `claude` and `devin` are all
 Claude-hooks-shaped **JSON** seams, but Devin's file is the only one with **no
@@ -75,33 +76,30 @@ warns when a claude registration would make the reflex fire twice per turn.
 |---|---------|-----------|--------------------|-----------------|---------------|
 | #2126 | Claude Code / Desktop | `UserPromptSubmit` | `.claude/settings.json` `hooks` | `hookSpecificOutput.additionalContext` | shipped (`install claude`); MCP priming in `mcp_server.py` |
 | #2123 | Codex | `UserPromptSubmit` | `<repo>/.codex/hooks.json` (also `~/.codex/hooks.json`) | `hookSpecificOutput.additionalContext` (stdin JSON has `prompt`) | shipped (`install codex`) |
-| #2124* | Cline | `UserPromptSubmit` | `<dir>/.clinerules/hooks/UserPromptSubmit` (project — the ONE dir every Cline surface reads) or `~/Documents/Cline/Hooks` (global, extension); enable Hooks in settings | `{"cancel": false, "contextModification": "<text>"}` — **flat string**; stdin is NESTED: `{"userPromptSubmit": {"prompt": …}}` | **shipped and RE-VERIFIED 2026-11-08 against Cline's SOURCE** (indicator 2 closed): `hooks.proto` `string context_modification = 1`, `hook-factory.ts:74-84` rejects a non-string, `disk.ts` `hooksDir: ".clinerules/hooks"`. The seam was broken on three counts until #2124's repair — see the correction log |
+| #2124* | Cline | `UserPromptSubmit` | `<dir>/.clinerules/hooks/UserPromptSubmit` (project — the ONE dir every Cline surface reads) or `~/Documents/Cline/Hooks` (global, extension); enable Hooks in settings | `{"cancel": false, "contextModification": "<text>"}` — **flat string**; stdin is NESTED: `{"userPromptSubmit": {"prompt": …}}` | **shipped two-way (`install cline` + `sessions import --harness cline`)**: RE-VERIFIED 2026-11-08 against Cline's SOURCE (`hooks.proto` `string context_modification = 1`, `hook-factory.ts:74-84`, `disk.ts` `hooksDir: ".clinerules/hooks"`); `parse_cline` ingests `api_conversation_history.json` (2026-12-26) |
 | #2124* | Devin | `UserPromptSubmit` | `.devin/hooks.v1.json` (also `~/.config/devin/config.json` `hooks`) | `hookSpecificOutput.additionalContext` | shipped (`install devin`); primary docs re-fetched 2026-10-11 — file IS the hooks object (no `"hooks"` wrapper), stdin carries `prompt`; `matcher` omitted (tool-events only) |
 | #2119 | Pi (pi-coding-agent) | **`before_agent_start`** — "Fired after user submits prompt, before agent loop. Can inject a message and/or modify the system prompt"; `messageType: "user"` carries `prompt`, a `pi.sendMessage(..., {triggerTurn:true})` run arrives as `"custom"` with no prompt | `~/.pi/agent/extensions/tortoise-volunteer.ts` (TS extension, written by `tortoise install pi` beside the capture extension; Pi loads every top-level file there as an INDEPENDENT extension) | `BeforeAgentStartEventResult.message` — `{customType, content, display}`; `display: false` = silent injection, `true` = rendered with the reflex's `surfaced` disclosure marker. Never `systemPrompt` (that REPLACES the run's prompt) | **shipped** — `tortoise install pi` writes both artifacts; the read seam is graded end to end by `tests/test_pi_volunteer_seam.py` (installed extension → real reflex → seeded graph) and its own `node --test` suite |
 | #2122 | Cursor | `sessionStart` → `additional_context`; per-turn `beforeSubmitPrompt` is observe/block ONLY | `~/.cursor/hooks.json` (flat script entries, absolute command; project `.cursor/hooks.json` is workspace-trust-gated) | `{"additional_context": …}` (snake_case) on `sessionStart` | **shipped** — `tortoise install cursor` registers the `sessionStart` cold-context hook (contract v4) *plus* the `sessionEnd` capture hook; per-turn push stays Cursor-blocked (watch item). **A hosted cloud agent runs neither** (user-level file not loaded, `sessionStart` excluded) — but NOT "IDE-only": Self-Hosted Machines workers fire BOTH events from project hooks — plus team and enterprise-managed hooks on Enterprise; re-measured 2026-11-10, see the correction log |
 | #2120 | OpenClaw | **native plugin** — per-turn hook `before_prompt_build` → `{prependContext}` (in-process; OpenClaw has NO shell-hook surface) | `~/.openclaw/extensions/tortoise/` (plugin dir; `openclaw.plugin.json` + entry `index.mjs`) → `before_prompt_build`; capture via the `llm_output` hook → `$OPENCLAW_STATE_DIR/tortoise/turns/<session>.jsonl` (one file per session) → `tortoise sessions import --harness openclaw <file>` | `PluginHookBeforePromptBuildResult.prependContext` | **shipped** — `tortoise install openclaw` writes the plugin + `plugins.entries.tortoise.enabled`; injection graded by `tortoise/openclaw-plugin/index.test.mjs`, install by `tests/test_openclaw_seam.py`. Continuity: the plugin hands the reflex `prior_context` = the block it injected last turn (local: `tortoise volunteer`'s JSON contract; hosted: the documented `/v1/context` body), so the reflex's own re-mention suppression runs — see the 2026-10-13 correction below |
 | #2121 | Hermes | `pre_llm_call` (directory plugin: `register(ctx)` + `ctx.register_hook`) | `<dir>/.hermes/plugins/tortoise-volunteer/` (`plugin.yaml` + `__init__.py`, written by `tortoise install hermes`) | the callback RETURNS `{"context": "<block>"}`, injected into the current turn's user message | written by `install hermes`, but **INERT until two opt-ins** (`HERMES_ENABLE_PROJECT_PLUGINS=1` + `hermes plugins enable tortoise-volunteer`) — the installer prints both; ingestion: `tortoise sessions import --harness hermes --file <state.db>` (reads `$HERMES_HOME/state.db` read-only) |
-| #2124* | Gemini CLI | **`BeforeAgent`** ("after user submits prompt, before planning") — the model hook `BeforeModel`/`llm_request` also exists, but it fires per LLM CALL | `.gemini/settings.json` (project) > `~/.gemini/settings.json` (user) > `/etc/gemini-cli/settings.json` (system) > extensions, under `hooks` — the SAME matcher-group shape codex/claude/devin use; `timeout` is MILLISECONDS (default 60000) | `hookSpecificOutput.additionalContext` (the Claude field) | **NOT built — demand-gated.** A thin registration, not an unbuilt adapter (re-measured 2026-10-18 — see the correction log); `tortoise install gemini` does not exist yet |
-| #2124* | OpenCode | plugin `chat.message` (`output.parts` → append a Part) / `experimental.chat.system.transform` (`output.system`) | `.opencode/plugins/*.ts` (project) or `~/.config/opencode/plugins/` (global) — a TS plugin module like OpenClaw's, NOT a shell registration | none published in prose; the hook exists in the published TYPE definitions | **NOT built — demand-gated.** `chat.message` is absent from OpenCode's docs hook list and present in `@opencode-ai/plugin@1.19.3` types (measured 2026-10-18) |
+| #2124* | Gemini CLI | **`BeforeAgent`** ("after user submits prompt, before planning") — the model hook `BeforeModel`/`llm_request` also exists, but it fires per LLM CALL | `.gemini/settings.json` (project) > `~/.gemini/settings.json` (user) > `/etc/gemini-cli/settings.json` (system) > extensions, under `hooks` — the SAME matcher-group shape codex/claude/devin use; `timeout` is MILLISECONDS (default 60000) | `hookSpecificOutput.additionalContext` (`hookEventName: "BeforeAgent"`) + optional `systemMessage` on marker visibility | **shipped two-way (`install gemini` + `sessions import --harness gemini`)** — owner ruling 2026-12-26 lifted the demand gate; registers `hooks.BeforeAgent` (`timeout: 5000` ms) in `.gemini/settings.json` → `volunteer-turn.sh gemini`; `parse_gemini` parses `.jsonl` event logs (`MessageRecord`/`$patch`/`$rewindTo`/`$set`) and legacy `.json` snapshots |
+| #2124* | OpenCode | **V2 native plugin** — `ctx.session.hook("prompt")` + `ctx.session.hook("context")` → `event.system.push({ type: "text", text })` (V1 `chat.message` / `experimental.chat.system.transform` do not run in V2) | `<dir>/.opencode/plugins/tortoise/index.js` (auto-discovered by OpenCode V2 `PluginSourceDirectory.discover`; default export `{ id: "tortoise", async setup(ctx) }`) | `AI.SystemPart` (`{ type: "text", text }`) appended to `event.system` with single-turn tool-loop caching and cross-turn `prior_context` continuity | **shipped two-way (`install opencode` + `sessions import --harness opencode`)** — owner ruling 2026-12-26 lifted the demand gate; re-verified against `anomalyco/opencode@v2.6.7`; `parse_opencode` reads `opencode.db` read-only via private WAL snapshot for both V2 (`session_v2`/`session_message`/`session_part`) and V1 (`session`/`message`/`part`) schemas |
 | #2125 | Frameworks (SDK-level middleware: Google ADK / LangGraph / Semantic Kernel) | ADK `before_model_callback`; LangGraph pre-model node; SK Prompt Render Filter | project code imports `tortoise/framework.py` and registers the returned hook | the reflex `block` appended to the prompt (ADK: request instructions; LangGraph: one appended message; SK: `rendered_prompt` prefix) | shipped, **opt-in** — `tortoise/framework.py` + the `#2125` seam grade |
 
-\* #2124 (harness adapters) is **demand-gated by a recorded decision on the
-issue** — "do not build speculative parsers for platforms with unproven
-distribution … a full adapter is built when a user/team actually runs that
-harness against Tortoise". Shipped: the shared reflex script plus the per-turn
-READ registration for **codex / claude / cline / devin**. The two remaining
-harnesses are **measured but deliberately unbuilt**: Gemini CLI's `BeforeAgent`
-(its `BeforeModel`/`llm_request` model hook is real too — `BeforeAgent` is the
-per-turn seam, so it is the one to register) and OpenCode's plugin hooks are
-thin registrations on a real surface (see the correction log), so when demand
-arrives the work is a REGISTRATION, not a research pass — their session-store
-parsers stay deferred with them, and a parser target is recorded only where it
-was VERIFIED (Gemini CLI's is, in the correction log; OpenCode's is not, and
-stays unrecorded). The sentence that stood here — "the shared script's default
-emits the bare block (harmless where unsupported)" — is **retracted**: at
-Gemini CLI a bare-text emission is not an injection at all (non-JSON stdout →
+\* #2124 (harness adapters): **owner ruling 2026-12-26 lifted the prior demand
+gate** (*"we should build this for all the harnesses we support. Otherwise we
+have patchy coverage and we risk forgetting"*). Shipped: the shared reflex
+script + per-turn READ registration for **codex / claude / cline / devin /
+gemini**, the native OpenCode V2 plugin for **opencode**, and session-store
+parsers for **gemini** (`.jsonl` + `.json`), **opencode** (`opencode.db` V2 +
+V1), and **cline** (`api_conversation_history.json`). (Devin's local SQLite
+schema remains undocumented in primary docs, so no unverified parser is
+fabricated.) The earlier sentence — "the shared script's default emits the bare
+block (harmless where unsupported)" — remains **retracted**: at Gemini CLI a
+bare-text emission is not an injection at all (non-JSON stdout →
 `systemMessage`, shown to the user, never the model's context; see the
-correction log).
+correction log). That is why `volunteer-turn.sh` has a dedicated `gemini` arm
+emitting strict JSON with `hookEventName: "BeforeAgent"`.
 
 > **#2125 framework-name drift (recorded 2026-10-15):** this row previously
 > listed *Vercel AI SDK / LangChain / Mastra / OpenAI Agents SDK*. Issue #2125's

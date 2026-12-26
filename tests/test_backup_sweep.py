@@ -17,13 +17,17 @@ import tortoise.backup_sweep as backup_sweep
 from tortoise.backup_config import BackupConfig
 from tortoise.backup_sweep import (
     OPS_STATE_KEY,
+    _backup_id_from_object_key,
     _check_per_label_drift,
     _drop_purged_graphs_from_ops_state,
     _explain_repair_stamped_breaches,
     _graph_state_key,
     _noop_ops_state_write,
+    _pins_key,
     _stamp_purged,
     _write_flat_index_filtered,
+    pin_backup_id,
+    read_pinned_backup_ids,
     read_purge_flat_ghosts,
     resolve_active_graph,
     enumerate_eligible_orgs,
@@ -41,7 +45,7 @@ from tortoise.onboarding.state import (
     count_stamped_repairs,
     remove_decide_completed_edge,
 )
-from tortoise.backup_ledger import BACKUP_OBJECT_SUFFIXES
+from tortoise.backup_ledger import BACKUP_OBJECT_SUFFIXES, verify_ledger
 from tortoise.hosted_backup import MemoryStorage, list_backups, source_dialect
 from tests._embedded import _wipe_or as wipe  # noqa: E402, RUF100
 from tortoise.projection import FalkorProjection
@@ -6670,3 +6674,558 @@ def test_the_cutover_collapse_is_not_a_data_loss_candidate_but_a_wipe_still_is(
         f"data-loss candidate: {res3}")
     assert any(i["kind"] == "DATA_LOSS_CANDIDATE" for i in third["incidents"]), \
         third["incidents"]
+
+
+# ── Resilient backups: default carry-forward, pin-and-quarantine ────────────
+def _seed_points_on(proj, graph_name: str, n: int) -> None:
+    g = proj.db.select_graph(graph_name)
+    g.query(
+        "UNWIND range(1, $n) AS i CREATE (:Point {id:'p-'+toString(i), "
+        "content:'c', pointKind:'claim'})",
+        params={"n": n},
+    )
+
+
+def _seed_pooled_archive(store, backup_id: str, *, created_at: str,
+                         prefix: str = "backups", graph_name: str = "g") -> None:
+    org = backup_id.split("/")[0]
+    manifest = {
+        "backup_id": backup_id, "org_id": org, "graph_name": graph_name,
+        "created_at": created_at, "node_count": 1, "edge_count": 0,
+        "sha256": "x", "format": "tortoise-logical-dump-v1",
+    }
+    store.upload(f"{prefix}/{backup_id}/dump.enc", b"blob")
+    store.upload(f"{prefix}/{backup_id}/manifest.json",
+                 json.dumps(manifest).encode())
+
+
+def test_default_graph_promotion_migrates_baseline_from_alias_and_pins_old(
+        shared_proj, caplog):
+    if shared_proj is None:
+        return
+    wipe(shared_proj)
+    proj = shared_proj
+    org = "team_promo"
+    promoted_gid = "g_promo1"
+    promoted_ns = f"org_{org}_{promoted_gid}"
+    old_ns = f"team_{org}"
+    _seed_points_on(proj, promoted_ns, 2)
+    _seed_points_on(proj, old_ns, 1)
+    cp = FakeControlPlane().seed("organizations", [
+        {"id": org, "graph_name": promoted_ns, "tier": "pro",
+         "backup_enabled": True},
+    ]).seed("graphs", [
+        {"id": "g_olddef", "org_id": org, "name": "default",
+         "kind": "default", "namespace": old_ns, "status": "active",
+         "recording": None, "auto_inject": None, "created_at": "0"},
+        {"id": promoted_gid, "org_id": org, "name": "live",
+         "kind": "custom", "namespace": promoted_ns, "status": "active",
+         "recording": None, "auto_inject": None, "created_at": "1"},
+    ])
+    store = MemoryStorage()
+    old_bid = f"{org}/default/20200101T000000Z_deadbeef"
+    _seed_pooled_archive(store, old_bid, created_at="2020-01-01T00:00:00+00:00")
+    store.upload(_graph_state_key(org, "default"), json.dumps({
+        "graph_name": old_ns, "node_count": 50,
+        "label_counts": {"Point": 50},
+        "latest_object_key": f"backups/{old_bid}/dump.enc",
+        "updated_at": "2020-01-01T00:00:00+00:00",
+    }).encode())
+    store.upload(_graph_state_key(org, promoted_gid), json.dumps({
+        "graph_name": promoted_ns, "node_count": 2,
+        "label_counts": {"Point": 2},
+        "latest_object_key": f"backups/{org}/{promoted_gid}/old/dump.enc",
+        "updated_at": "2026-01-01T00:00:00+00:00",
+    }).encode())
+    res = run_backup_sweep(
+        db=proj.db, registry=cp, storage=store,
+        config=_config(retention_weekly=0), org_ids=[org],
+    )
+    res_default = res["results"][org]["graphs"]["default"]
+    assert res_default["status"] == "backed_up", res_default
+    state = read_graph_state(store, org, "default")
+    assert state["graph_name"] == promoted_ns, state
+    assert state["node_count"] == 2, state
+    pins = read_pinned_backup_ids(store, org, "default")
+    assert old_bid in pins, pins
+    assert any(old_bid in k for k in store.list(f"backups/{org}/default/")), (
+        "the old default archive was pruned despite being pinned")
+    assert "default_graph_baseline_migrated_from_alias" in caplog.text
+    assert not any(i["kind"] == "DATA_LOSS_CANDIDATE" for i in res["incidents"])
+
+
+@pytest.mark.skipif(_DOCKER_LANE, reason="legacy org name is not seamed on docker")
+def test_default_graph_legacy_rename_pins_old_and_starts_fresh(shared_proj, caplog):
+    if shared_proj is None:
+        return
+    proj = _make_env(None, shared_proj, seed_point=False)
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    _seed_team_graph(proj, "team_x", 2)
+    # Keep the OLD namespace as an ACTIVE registry graph row: that makes the
+    # registry-inactive arm return False, so ONLY the legacy rename OR-arm can
+    # carry the baseline forward (isolates the branch against a mutant).
+    reg.query(
+        "CREATE (g:Graph {id:'g_old_legacy', org_id:'team_x', kind:'custom', "
+        "namespace:'team_team_x', status:'active'})")
+    store = MemoryStorage()
+    old_ns = "team_team_x"
+    new_ns = _team_graph("team_x")
+    old_bid = "team_x/default/20200101T000000Z_aaaaaaaa"
+    _seed_pooled_archive(store, old_bid, created_at="2020-01-01T00:00:00+00:00")
+    store.upload(_graph_state_key("team_x", "default"), json.dumps({
+        "graph_name": old_ns, "node_count": 10,
+        "label_counts": {"Point": 10},
+        "latest_object_key": f"backups/{old_bid}/dump.enc",
+        "updated_at": "2020-01-01T00:00:00+00:00",
+    }).encode())
+    res = run_backup_sweep(
+        db=proj.db, registry=reg, storage=store,
+        config=_config(retention_weekly=0), org_ids=["team_x"],
+    )
+    org_res = res["results"]["team_x"]
+    assert org_res["status"] == "backed_up", org_res
+    state = read_graph_state(store, "team_x", "default")
+    assert state["graph_name"] == new_ns, state
+    assert state["node_count"] == 2, state
+    assert old_bid in read_pinned_backup_ids(store, "team_x", "default")
+    assert any(old_bid in k for k in store.list("backups/team_x/default/"))
+    assert "default_graph_pointer_changed" in caplog.text
+    assert not any(i["kind"] == "DATA_LOSS_CANDIDATE" for i in res["incidents"])
+
+
+def test_default_graph_tombstoned_old_pointer_starts_fresh(shared_proj, caplog):
+    if shared_proj is None:
+        return
+    wipe(shared_proj)
+    proj = shared_proj
+    org = "team_repl"
+    new_ns = f"org_{org}_g_new"
+    old_ns = "team_old_deleted"
+    _seed_points_on(proj, new_ns, 2)
+    cp = FakeControlPlane().seed("organizations", [
+        {"id": org, "graph_name": new_ns, "tier": "pro",
+         "backup_enabled": True},
+    ]).seed("graphs", [
+        {"id": "g_old", "org_id": org, "name": "old", "kind": "default",
+         "namespace": old_ns, "status": "deleted", "created_at": "0"},
+    ])
+    store = MemoryStorage()
+    old_bid = f"{org}/default/20200101T000000Z_bbbbbbbb"
+    _seed_pooled_archive(store, old_bid, created_at="2020-01-01T00:00:00+00:00")
+    store.upload(_graph_state_key(org, "default"), json.dumps({
+        "graph_name": old_ns, "node_count": 10,
+        "label_counts": {"Point": 10},
+        "latest_object_key": f"backups/{old_bid}/dump.enc",
+        "updated_at": "2020-01-01T00:00:00+00:00",
+    }).encode())
+    res = run_backup_sweep(
+        db=proj.db, registry=cp, storage=store,
+        config=_config(retention_weekly=0), org_ids=[org],
+    )
+    org_res = res["results"][org]
+    assert org_res["status"] == "backed_up", org_res
+    state = read_graph_state(store, org, "default")
+    assert state["graph_name"] == new_ns, state
+    assert state["node_count"] == 2, state
+    assert old_bid in read_pinned_backup_ids(store, org, "default")
+    assert any(old_bid in k for k in store.list(f"backups/{org}/default/"))
+    assert "default_graph_pointer_changed" in caplog.text
+
+
+def test_default_graph_empty_replacement_still_fires_data_loss(shared_proj):
+    if shared_proj is None:
+        return
+    wipe(shared_proj)
+    proj = shared_proj
+    org = "team_empty"
+    new_ns = f"org_{org}_g_new"
+    old_ns = "team_old_empty"
+    proj.db.select_graph(new_ns)  # exists, 0 nodes
+    cp = FakeControlPlane().seed("organizations", [
+        {"id": org, "graph_name": new_ns, "tier": "pro",
+         "backup_enabled": True},
+    ])
+    store = MemoryStorage()
+    old_bid = f"{org}/default/20200101T000000Z_cccccccc"
+    store.upload(_graph_state_key(org, "default"), json.dumps({
+        "graph_name": old_ns, "node_count": 10,
+        "label_counts": {"Point": 10},
+        "latest_object_key": f"backups/{old_bid}/dump.enc",
+        "updated_at": "2020-01-01T00:00:00+00:00",
+    }).encode())
+    res = run_backup_sweep(
+        db=proj.db, registry=cp, storage=store, config=_config(), org_ids=[org],
+    )
+    org_res = res["results"][org]
+    assert org_res["status"] == "data_loss_candidate", org_res
+    inc = next(i for i in res["incidents"]
+               if i["kind"] == "DATA_LOSS_CANDIDATE")
+    assert inc["detail"]["previous"] == 10 and inc["detail"]["now"] == 0, inc
+    assert read_pinned_backup_ids(store, org, "default") == frozenset()
+    state = read_graph_state(store, org, "default")
+    assert state["graph_name"] == old_ns, state
+    assert state["node_count"] == 10, state
+
+
+def test_default_graph_registry_error_fails_closed_no_migration(
+        shared_proj, caplog):
+    if shared_proj is None:
+        return
+    proj = _make_env(None, shared_proj)
+    store = MemoryStorage()
+    old_bid = "team_x/default/20200101T000000Z_dddddddd"
+    store.upload(_graph_state_key("team_x", "default"), json.dumps({
+        "graph_name": "vanished_old_graph", "node_count": 10,
+        "label_counts": {"Point": 10},
+        "latest_object_key": f"backups/{old_bid}/dump.enc",
+        "updated_at": "2020-01-01T00:00:00+00:00",
+    }).encode())
+    incidents: list[dict] = []
+    res = backup_sweep._backup_graph(
+        db=proj.db, registry=ErrorControlPlane(), storage=store,
+        config=_config(), org_id="team_x",
+        graph={"graph_id": "default", "graph_name": _team_graph("team_x")},
+        now=datetime.now(UTC), incidents=incidents,
+    )
+    assert res["status"] == "data_loss_candidate", res
+    assert "default_graph_pointer_changed" not in caplog.text
+    assert any("NOT migrating" in r.getMessage() for r in caplog.records)
+    raw = json.loads(store.download(_pins_key("team_x", "default")))
+    assert raw["pins"][old_bid]["reason"] == "data_loss_candidate_pre_drop", raw
+    assert read_graph_state(store, "team_x", "default")["graph_name"] == (
+        "vanished_old_graph")
+
+
+def test_default_graph_bookkeeping_only_replacement_is_still_empty(
+        shared_proj, caplog):
+    if shared_proj is None:
+        return
+    wipe(shared_proj)
+    proj = shared_proj
+    org = "team_book"
+    new_ns = f"org_{org}_g_new"
+    old_ns = "team_old_book"
+    g = proj.db.select_graph(new_ns)
+    g.query("CREATE (:Meta {key:'point_fts_v2'})")
+    cp = FakeControlPlane().seed("organizations", [
+        {"id": org, "graph_name": new_ns, "tier": "pro",
+         "backup_enabled": True},
+    ])
+    store = MemoryStorage()
+    old_bid = f"{org}/default/20200101T000000Z_11111111"
+    store.upload(_graph_state_key(org, "default"), json.dumps({
+        "graph_name": old_ns, "node_count": 10,
+        "label_counts": {"Point": 10},
+        "latest_object_key": f"backups/{old_bid}/dump.enc",
+        "updated_at": "2020-01-01T00:00:00+00:00",
+    }).encode())
+    res = run_backup_sweep(
+        db=proj.db, registry=cp, storage=store, config=_config(), org_ids=[org],
+    )
+    org_res = res["results"][org]
+    assert org_res["status"] == "data_loss_candidate", org_res
+    inc = next(i for i in res["incidents"]
+               if i["kind"] == "DATA_LOSS_CANDIDATE")
+    assert inc["detail"]["previous"] == 10 and inc["detail"]["now"] == 0, inc
+    assert "default_graph_pointer_changed" not in caplog.text
+    assert read_pinned_backup_ids(store, org, "default") == frozenset()
+    state = read_graph_state(store, org, "default")
+    assert state["graph_name"] == old_ns and state["node_count"] == 10, state
+
+
+def test_default_graph_active_prior_row_still_no_migration(
+        shared_proj, caplog):
+    if shared_proj is None:
+        return
+    proj = _make_env(None, shared_proj)
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    old_ns = "team_old_active"
+    reg.query(
+        "CREATE (g:Graph {id:'g_old_active', org_id:'team_x', "
+        "kind:'custom', namespace:'team_old_active', status:'active'})")
+    store = MemoryStorage()
+    store.upload(_graph_state_key("team_x", "default"), json.dumps({
+        "graph_name": old_ns, "node_count": 10,
+        "label_counts": {"Point": 10},
+        "updated_at": "2020-01-01T00:00:00+00:00",
+    }).encode())
+    incidents: list[dict] = []
+    res = backup_sweep._backup_graph(
+        db=proj.db, registry=reg, storage=store, config=_config(),
+        org_id="team_x",
+        graph={"graph_id": "default", "graph_name": _team_graph("team_x")},
+        now=datetime.now(UTC), incidents=incidents,
+    )
+    assert res["status"] == "data_loss_candidate", res
+    assert "default_graph_pointer_changed" not in caplog.text
+    assert any("NOT migrating the baseline" in r.getMessage()
+               for r in caplog.records)
+    assert read_pinned_backup_ids(store, "team_x", "default") == frozenset()
+    assert read_graph_state(store, "team_x", "default")["graph_name"] == (
+        old_ns)
+
+
+def test_data_loss_candidate_pin_and_quarantine_overall_drop(
+        shared_proj, monkeypatch):
+    if shared_proj is None:
+        return
+    proj = _make_env(None, shared_proj)
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    _seed_team_graph(proj, "team_x", 9)  # 1 from _make_env + 9 = 10
+    store = MemoryStorage()
+    cfg = _config(retention_weekly=0)
+    first = run_backup_sweep(db=proj.db, registry=reg, storage=store, config=cfg)
+    assert first["results"]["team_x"]["status"] == "backed_up"
+    prior_bid = _backup_id_from_object_key(
+        read_org_state(store, "team_x")["latest_object_key"])
+    old_q_bid = "team_x/default/20200101T000000Z_eeeeeeee"
+    _seed_pooled_archive(store, old_q_bid,
+                         created_at="2020-01-01T00:00:00+00:00",
+                         prefix="quarantine")
+    # drop 6 of 10 Points → 4 remains (<50%)
+    proj.db.select_graph(_team_graph("team_x")).query(
+        "MATCH (p:Point) WITH p LIMIT 6 DETACH DELETE p")
+    prefixes: list[str] = []
+    orig_create = backup_sweep.create_backup
+
+    def _spy_create(*args, **kwargs):
+        prefixes.append(kwargs.get("prefix", "backups"))
+        return orig_create(*args, **kwargs)
+
+    monkeypatch.setattr(backup_sweep, "create_backup", _spy_create)
+    res = run_backup_sweep(db=proj.db, registry=reg, storage=store, config=cfg)
+    assert "quarantine" in prefixes, prefixes
+    org_res = res["results"]["team_x"]
+    assert org_res["status"] == "data_loss_candidate", org_res
+    new_bid = org_res["quarantined_backup_id"]
+    assert new_bid and new_bid != prior_bid
+    inc = next(i for i in res["incidents"]
+               if i["kind"] == "DATA_LOSS_CANDIDATE")
+    assert inc["detail"]["quarantined_backup_id"] == new_bid, inc["detail"]
+    assert inc["detail"]["drop_pct"] == 60.0, inc["detail"]
+    # backups/ has only the baseline archive; the suspect snapshot is in quarantine/
+    backup_manifests = [k for k in store.list("backups/team_x/default/")
+                        if k.endswith("manifest.json")]
+    assert all(prior_bid in k for k in backup_manifests), backup_manifests
+    assert not any(new_bid in k for k in store.list("backups/"))
+    qkeys = store.list(f"quarantine/{new_bid}/")
+    assert any(k.endswith("dump.enc") for k in qkeys), qkeys
+    assert any(k.endswith("manifest.json") for k in qkeys), qkeys
+    assert any(k.endswith("ledger.json") for k in qkeys), qkeys
+    # bounded quarantine prune removed the 2020 quarantine archive, kept fresh
+    assert not any(old_q_bid in k for k in store.list("quarantine/"))
+    # pre-drop healthy baseline pinned with metadata; baseline did NOT advance
+    pins = read_pinned_backup_ids(store, "team_x", "default")
+    assert prior_bid in pins, pins
+    raw_pins = json.loads(store.download(_pins_key("team_x", "default")))
+    assert raw_pins["pins"][prior_bid]["reason"] == "data_loss_candidate_pre_drop"
+    assert read_org_state(store, "team_x")["node_count"] == 10
+
+
+def test_data_loss_candidate_pin_and_quarantine_per_label_drift(shared_proj):
+    if shared_proj is None:
+        return
+    proj = _make_env(None, shared_proj)
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    _seed_team_graph(proj, "team_x", 9)  # 10 Points total
+    store = MemoryStorage()
+    old_bid = "team_x/default/20200101T000000Z_ffffffff"
+    _seed_pooled_archive(store, old_bid, created_at="2020-01-01T00:00:00+00:00")
+    store.upload(_graph_state_key("team_x", "default"), json.dumps({
+        "graph_name": _team_graph("team_x"), "node_count": 15,
+        "label_counts": {"Point": 10, "Invitation": 5},
+        "latest_object_key": f"backups/{old_bid}/dump.enc",
+        "updated_at": "2026-01-01T00:00:00+00:00",
+    }).encode())
+    res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                           config=_config(retention_weekly=0))
+    org_res = res["results"]["team_x"]
+    assert org_res["status"] == "data_loss_candidate", org_res
+    inc = next(i for i in res["incidents"]
+               if i["kind"] == "DATA_LOSS_CANDIDATE")
+    assert "Invitation" in inc["detail"]["label_breaches"], inc["detail"]
+    new_bid = org_res["quarantined_backup_id"]
+    assert inc["detail"]["quarantined_backup_id"] == new_bid
+    assert not any(new_bid in k for k in store.list("backups/"))
+    assert any(k.endswith("manifest.json")
+               for k in store.list(f"quarantine/{new_bid}/"))
+    assert old_bid in read_pinned_backup_ids(store, "team_x", "default")
+    assert read_graph_state(store, "team_x", "default")["node_count"] == 15
+
+
+def test_data_loss_candidate_post_dump_catch_quarantines_from_backups(
+        shared_proj, monkeypatch):
+    if shared_proj is None:
+        return
+    proj = _make_env(None, shared_proj)
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    _seed_team_graph(proj, "team_x", 9)
+    store = MemoryStorage()
+    cfg = _config(retention_weekly=0)
+    first = run_backup_sweep(db=proj.db, registry=reg, storage=store, config=cfg)
+    assert first["results"]["team_x"]["status"] == "backed_up"
+    prior_bid = _backup_id_from_object_key(
+        read_org_state(store, "team_x")["latest_object_key"])
+    # Mid-dump race: pre-dump content count sees all 10 Points (no breach) and
+    # uploads to backups/; the graph then loses 6 Points BEFORE the dump runs,
+    # so the manifest reports 4 and the post-dump guard must quarantine the
+    # just-uploaded backups/ archive via _quarantine_uploaded.
+    prefixes: list[str] = []
+    orig_create = backup_sweep.create_backup
+
+    def _shrink_then_dump(*args, **kwargs):
+        prefixes.append(kwargs.get("prefix", "backups"))
+        proj.db.select_graph(_team_graph("team_x")).query(
+            "MATCH (p:Point) WITH p LIMIT 6 DETACH DELETE p")
+        return orig_create(*args, **kwargs)
+
+    monkeypatch.setattr(backup_sweep, "create_backup", _shrink_then_dump)
+    res = run_backup_sweep(db=proj.db, registry=reg, storage=store, config=cfg)
+    assert prefixes == ["backups"], prefixes
+    org_res = res["results"]["team_x"]
+    assert org_res["status"] == "data_loss_candidate", org_res
+    new_bid = org_res["quarantined_backup_id"]
+    inc = next(i for i in res["incidents"]
+               if i["kind"] == "DATA_LOSS_CANDIDATE")
+    assert inc["detail"]["quarantined_backup_id"] == new_bid
+    assert not any(f"backups/{new_bid}" in k for k in store.list("backups/"))
+    assert any(k.endswith("dump.enc")
+               for k in store.list(f"quarantine/{new_bid}/"))
+    qledger = json.loads(
+        store.download(f"quarantine/{new_bid}/ledger.json").decode())
+    assert qledger["self_key"] == f"quarantine/{new_bid}/ledger.json"
+    assert all(o["key"].startswith(f"quarantine/{new_bid}/")
+               for o in qledger["objects"])
+    assert verify_ledger(store, qledger).ok
+    assert prior_bid in read_pinned_backup_ids(store, "team_x", "default")
+    assert read_org_state(store, "team_x")["node_count"] == 10
+
+
+def test_default_graph_content_count_failure_fails_closed_no_migration(
+        shared_proj, monkeypatch, caplog):
+    if shared_proj is None:
+        return
+    proj = _make_env(None, shared_proj)
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    store = MemoryStorage()
+    store.upload(_graph_state_key("team_x", "default"), json.dumps({
+        "graph_name": "team_old_count_fail", "node_count": 10,
+        "label_counts": {"Point": 10},
+        "updated_at": "2020-01-01T00:00:00+00:00",
+    }).encode())
+    def _boom(*_a, **_k):
+        raise RuntimeError("content count unavailable")
+    monkeypatch.setattr(backup_sweep, "count_data_nodes", _boom)
+    incidents: list[dict] = []
+    res = backup_sweep._backup_graph(
+        db=proj.db, registry=reg, storage=store, config=_config(),
+        org_id="team_x",
+        graph={"graph_id": "default", "graph_name": _team_graph("team_x")},
+        now=datetime.now(UTC), incidents=incidents,
+    )
+    assert res["status"] == "data_loss_candidate", res
+    assert "default_graph_pointer_changed" not in caplog.text
+    assert any("content_count_unavailable" in r.getMessage()
+               or "content-node count could not be read" in r.getMessage()
+               for r in caplog.records)
+    assert read_pinned_backup_ids(store, "team_x", "default") == frozenset()
+    assert read_graph_state(store, "team_x", "default")["graph_name"] == (
+        "team_old_count_fail")
+
+
+def test_empty_data_loss_candidate_still_deletes_and_never_quarantines(shared_proj):
+    if shared_proj is None:
+        return
+    proj = _make_env(None, shared_proj, seed_point=False)
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    store = MemoryStorage()
+    store.upload(_graph_state_key("team_x", "default"), json.dumps({
+        "node_count": 1, "label_counts": {"Point": 1},
+        "updated_at": "2026-01-01T00:00:00+00:00",
+    }).encode())
+    res = run_backup_sweep(db=proj.db, registry=reg, storage=store, config=_config())
+    org_res = res["results"]["team_x"]
+    assert org_res["status"] == "data_loss_candidate", org_res
+    assert "quarantined_backup_id" not in org_res
+    inc = next(i for i in res["incidents"]
+               if i["kind"] == "DATA_LOSS_CANDIDATE")
+    assert "quarantined_backup_id" not in inc["detail"]
+    assert store.list("quarantine/") == []
+    assert not [k for k in store.list("backups/") if k.endswith("dump.enc")]
+
+
+def test_pin_helpers_idempotent_and_corrupt_fail_soft(caplog):
+    store = MemoryStorage()
+    assert read_pinned_backup_ids(store, "team_p", "default") == frozenset()
+    store.upload(_pins_key("team_p", "default"), b"{corrupt")
+    assert read_pinned_backup_ids(store, "team_p", "default") == frozenset()
+    assert "corrupt" in caplog.text
+    now = datetime.now(UTC)
+    pin_backup_id(store, "team_p", "default", "team_p/default/bid1",
+                  reason="why1", now=now)
+    pin_backup_id(store, "team_p", "default", "team_p/default/bid1",
+                  reason="why2", now=now)
+    assert read_pinned_backup_ids(store, "team_p", "default") == frozenset(
+        {"team_p/default/bid1"})
+    raw = json.loads(store.download(_pins_key("team_p", "default")))
+    assert raw["pinned_ids"] == ["team_p/default/bid1"]
+    assert raw["pins"]["team_p/default/bid1"]["reason"] == "why1"
+    assert _backup_id_from_object_key(
+        "backups/team_p/default/bid1/dump.enc") == "team_p/default/bid1"
+    assert _backup_id_from_object_key("ops/other") == ""
+    assert _backup_id_from_object_key(None) == ""
+
+
+def test_mid_dump_recovery_promotes_quarantine_archive_to_backups(
+        shared_proj, monkeypatch):
+    if shared_proj is None:
+        return
+    wipe(shared_proj)
+    proj = shared_proj
+    org = "team_recover"
+    ns = _team_graph(org)
+    _seed_points_on(proj, ns, 2)
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    store = MemoryStorage()
+    store.upload(_graph_state_key(org, "default"), json.dumps({
+        "graph_name": ns, "node_count": 10,
+        "label_counts": {"Point": 10},
+        "latest_object_key": f"backups/{org}/default/old/dump.enc",
+        "updated_at": "2026-01-01T00:00:00+00:00",
+    }).encode())
+
+    import tortoise.backup_sweep as bs
+    orig_create = bs.create_backup
+
+    def _grow_and_backup(*args, **kwargs):
+        assert kwargs.get("prefix") == "quarantine", kwargs
+        _seed_points_on(proj, ns, 8)
+        return orig_create(*args, **kwargs)
+
+    monkeypatch.setattr(bs, "create_backup", _grow_and_backup)
+    orig_eval = bs._evaluate_nonempty_data_loss_guard
+    calls = {"n": 0}
+
+    def _eval_once_breach_then_ok(**kw):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            kw = dict(kw, node_count=10, label_counts={"Point": 10})
+        return orig_eval(**kw)
+
+    monkeypatch.setattr(bs, "_evaluate_nonempty_data_loss_guard",
+                        _eval_once_breach_then_ok)
+    res = run_backup_sweep(
+        db=proj.db, registry=reg, storage=store,
+        config=_config(retention_weekly=0), org_ids=[org],
+    )
+    gr = res["results"][org]["graphs"]["default"]
+    assert gr["status"] == "backed_up", gr
+    state = read_graph_state(store, org, "default")
+    assert state["latest_object_key"].startswith(f"backups/{org}/default/")
+    bid = _backup_id_from_object_key(state["latest_object_key"])
+    assert store.download(f"backups/{bid}/dump.enc")
+    assert store.download(f"backups/{bid}/manifest.json")
+    ledger = json.loads(store.download(f"backups/{bid}/ledger.json").decode())
+    assert ledger["self_key"].startswith(f"backups/{bid}/")
+    assert all(o["key"].startswith(f"backups/{bid}/") for o in ledger["objects"])
+    assert not any(bid in k for k in store.list(f"quarantine/{org}/default/"))

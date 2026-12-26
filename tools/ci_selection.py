@@ -2199,6 +2199,13 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # `core` AND this file's suite (the same #1349/#3332/#3616
              # silent-drop class as queue_resweep/batch_open/next_work above).
              "tools/reap_empty_test_graphs.py",
+             # tortoise#4103 / agent-infra#4543: the LOCAL-container graph reaper.
+             # `tools/` is in NON_PYTHON_PREFIXES, so without this entry a
+             # tool-only diff takes the docs-only early return and its safety
+             # suite (`tests/test_reap_local_test_graphs.py`, registered `core`)
+             # never runs on the one diff that changes what gets deleted.
+             "tools/reap_local_test_graphs.py",
+             "tools/install-local-graph-reaper-schedule.sh",
              # #13099: `tools/text_gate_13099.py` is the text-index quality gate's
              # harness (the measurement `SEARCH-ARCHITECTURE.md` §6.2's stop
              # condition rests on), and `tests/test_text_gate_13099.py` — the pins

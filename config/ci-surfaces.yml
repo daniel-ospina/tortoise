@@ -10425,6 +10425,13 @@ surfaces:
   # imports the tool, it parses the workflow. `fast_pool()` carries it once, so
   # the `fast_shards` partition is unmoved — measured with the row added.
   - test_13205_graph_provision_leak.py
+  # tortoise#4103 / agent-infra#4543: the LOCAL-container graph reaper
+  # (`tools/reap_local_test_graphs.py` + `config/local-graph-reaper.yml` +
+  # `tools/install-local-graph-reaper-schedule.sh`). Registered `core` beside
+  # the hosted reaper's suites so a diff touching the tool, its config or its
+  # schedule selects the safety pins; hermetic (fake containers, no docker, no
+  # database).
+  - test_reap_local_test_graphs.py
   - test_reaper.py
   - test_reaper_orphan.py
   # #3767: the reaper's ownership claim (name/containment is not ownership).

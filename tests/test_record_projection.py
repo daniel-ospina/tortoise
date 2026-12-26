@@ -297,7 +297,9 @@ _MINIMAL_RECORDS: dict[str, dict] = {
                           "src": "p1", "tgt": "p2", "rel": "IMPL",
                           "msg_alpha": 0.5, "msg_beta": 0.5},
     "ObjectRegistered": {"id": "o1", "name": "n1", "objectKind": "document"},
-    "ObjectSuperseded": {"id": "o1", "name": "n1", "supersedes_by": "o2"},
+    "ObjectSuperseded": {"id": "o1", "name": "n1", "supersedes_by": "o2",
+                         "valid_to": "2026-03-01T00:00:00Z",
+                         "valid_to_precision": "day"},
     "SubjectAdded": {"id": "s1", "name": "sub1", "subjectKind": "other"},
     "EventRecorded": {"id": "e1", "eventId": "e1", "eventKind": "x"},
     "SourceCreated": {"id": "u1", "url": "u1", "sourceKind": "web"},
@@ -1635,6 +1637,42 @@ def test_the_lifecycle_patch_carriers_store_their_primary_columns():
             f"{record_type} dropped §17.5 PRIMARY {sorted(required - stored)} — "
             "the fold replays them verbatim, so the record must store them"
         )
+
+
+def test_object_superseded_patch_stores_the_window_end():
+    """#3644: the ObjectSuperseded patch must carry the window end under the
+    graph's canonical names (`validTo`/`validToPrecision`), so a record-sourced
+    rebuild keeps the predecessor's closed window (not a snake-key prop the
+    graph reads as absent)."""
+    import json as _json
+
+    statements = rp.mutations_for(
+        {"type": "ObjectSuperseded", "ts": "T", "id": "o1", "name": "n1",
+         "supersedes_by": "o2", "valid_to": "2026-03-01T00:00:00Z",
+         "valid_to_precision": "day"},
+        org_id="o", graph_id="g")
+    raw: set[str] = set()
+    tail_json = None
+    for st in statements:
+        for p in st.params:
+            if isinstance(p, str) and p.startswith("{") and p.endswith("}"):
+                parsed = _json.loads(p)
+                raw |= set(parsed)
+                tail_json = p
+    assert {"validTo", "validToPrecision"} <= raw, (
+        "ObjectSuperseded wrote the window end under a non-canonical name: "
+        f"{sorted(raw)}")
+    assert "valid_to" not in raw and "valid_to_precision" not in raw
+    # …and the record-sourced rebuild materialises the canonical names.
+    from tortoise import cache_projection as cp
+    node = cp.node_from_row("Object", {
+        "id": "o1", "name": "n1", "object_kind": "product",
+        "created_at": "2026-01-01T00:00:00Z", "props": tail_json,
+    })
+    assert node.props.get("validTo") == "2026-03-01T00:00:00Z"
+    assert node.props.get("validToPrecision") == "day"
+    stmt = cp.node_statement(node)
+    assert stmt.params["props"].get("validTo") == "2026-03-01T00:00:00Z"
 
 
 def test_point_superseded_does_not_rewrite_the_predecessors_valid_from():

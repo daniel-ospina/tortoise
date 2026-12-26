@@ -1,17 +1,17 @@
 ---
-title: "Tortoise — Canonical Ontology v3.51"
+title: "Tortoise — Canonical Ontology v3.52"
 type: data
 domain: data
 status: live
 created: 2026-08-05
-updated: 2026-12-22
+updated: 2026-12-26
 ownedBy: epistemic-team
 aboutSubjects: epistemic-team
 aboutObjects: tortoise
 doc_status: live
 ---
 
-# Tortoise — Canonical Ontology v3.51
+# Tortoise — Canonical Ontology v3.52
 
 > **Status:** LIVE — canonical. Co-located with the code it governs (tortoise repo).
 > **Supersedes:** ONTOLOGY_v2.5.md (eldato repo, deprecated).
@@ -479,8 +479,8 @@ A document is a **`:Source`** (§4.6). Its bytes live **outside the graph**, rea
 
 | Slot | Point | Subject | Object | Event | Source |
 |------|-------|---------|--------|-------|--------|
-| valid start | `validFrom` ⚠️ | `validFrom` ❌ | `validFrom` ❌ | `startedAt` ✅ (alias) | `validFrom` ⚠️ † |
-| valid end | `validTo` ✅ | `validTo` ❌ | `validTo` ❌ | `endedAt` ✅ (alias) | `validTo` ⚠️ † |
+| valid start | `validFrom` ⚠️ | `validFrom` ⚠️ § | `validFrom` ⚠️ § | `startedAt` ✅ (alias) | `validFrom` ⚠️ † |
+| valid end | `validTo` ✅ | `validTo` ✅ § | `validTo` ✅ § | `endedAt` ✅ (alias) | `validTo` ⚠️ † |
 | txn start | `createdAt` ✅ | `createdAt` ✅ | `createdAt` ✅ | `capturedAt` ⚠️ | `ingestedAt` ✅ |
 | txn end | `expiredAt` ✅ | `expiredAt` ❌ | `expiredAt` ❌ | — | `expiredAt` ❌ † |
 | supersession | `status='superseded'` ✅ ‡ | `supersededAt` ✅ | `supersededAt` ✅ | — | — |
@@ -488,6 +488,8 @@ A document is a **`:Source`** (§4.6). Its bytes live **outside the graph**, rea
 > † **A source's temporal slots are the Source column's.** No `:Object`-labelled write path reaches a Source, so the Object-labelled supersession fold cannot stamp a Source — **Source supersession is unreachable, not merely unimplemented (`—`)**. Both Source window rows are **⚠️, not ✅, for two different reasons**: the valid **start** is written on the create/upsert path only (a stub mints none, and absent ⇒ open start; the document and session-capture writers move the version anchor **without** the window, so a stamped source can carry a present-but-stale start), and the valid **end** is a **record-only** fact, because the node holds the CURRENT version whose window is open — a node `validTo` would need a `:Source` **removal** path that does not exist yet, the same decision that owns `expiredAt`.
 >
 > **Point valid start is ⚠️, not ✅** — populated by the date-carrying write paths only; an undated session stamps no `validFrom` at all, so absent is an **open start** and the write wall clock is never borrowed. `validFrom` → `createdAt` is a *render* fallback, not a stamp. The open start is why the supersession **end** is conditional too: an undated successor contributes its `createdAt`, so its overlap with the old window is the open start's consequence — never read contiguity as unconditional.
+>
+> § **Subject/Object window.** Valid **start** is ⚠️, not ✅ — written only when a caller supplies one (a create/upsert records it and replay restores it); an undated write stamps no `validFrom`, so absent is an **open start**. Valid **end** is ✅: supersession sets `validTo` to the successor's valid-time start (`validFrom` when orderable, else `createdAt`, else `now`), refuses an inverted window (`validTo < validFrom`) before any mutation, and leaves `expiredAt` alone. `expiredAt` itself stays ❌ — it needs the removal path, the same open decision the Source column names.
 >
 > ‡ **Point supersession discriminator.** Supersession and invalidation write the **same** four markers — `outdated=true`, `validTo`, `expiredAt`, and a `CORRECTS` edge. Only `status='superseded'` separates them.
 

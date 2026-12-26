@@ -47,9 +47,10 @@ WHAT IS DELIBERATELY *NOT* DONE HERE (`Refs`, not `Closes`)
     written by nothing because no `:Source` REMOVAL path exists yet; the
     removal-field decision is `#3590` S2's (`expiredAt`), so declaring or
     writing either now would open a surface with nothing behind it;
-  * `Subject`/`Object` windows — the issue's other rows (§4.2/§4.3), still
-    `❌` in §4.7's matrix; Object supersession additionally needs the successor
-    window on the `ObjectSuperseded` payload, which is a separate design;
+  * `Subject`/`Object` windows — the issue's other rows (§4.2/§4.3) — land in
+    the Object/Subject slice: supersession closes the predecessor's `validTo`
+    contiguously (the family tests at §8b); `expiredAt` and the `:Source`
+    removal path remain open;
   * a caller-asserted valid-time input (a known publication date). The window
     start here is an OBSERVATION boundary, which is definitional for a version
     ("the content as read at an instant") and is what §4.6 requires to be able
@@ -700,6 +701,233 @@ def test_the_mcp_source_route_still_refuses_a_forged_window(mcp_sdk):
             f"{key} was accepted on the MCP update_entity route: {out}")
     assert _props(sdk, _URL)["validFrom"] == minted, (
         "a forged window landed on the node through the MCP entity route")
+
+
+# ── 8b. Object / Subject windows — supersession closes the predecessor (#3644) ──
+
+def _node_props(sdk, label: str, node_id: str) -> dict:
+    rows = sdk._get_proj().g.query(
+        f"MATCH (n:{label} {{id:$id}}) RETURN properties(n)",
+        params={"id": node_id}).result_set
+    assert rows, f"{label} {node_id!r} missing"
+    return rows[0][0]
+
+
+def _temporal_props(sdk, label: str, node_id: str) -> dict:
+    p = _node_props(sdk, label, node_id)
+    return {k: p[k] for k in (
+        "status", "supersededBy", "supersededAt", "validFrom", "validTo",
+        "expiredAt") if p.get(k) is not None}
+
+
+def _create_obj_or_subj(sdk, label: str, name: str, **props) -> str:
+    kind_key = "objectKind" if label == "Object" else "subjectKind"
+    kind = "product" if label == "Object" else "team"
+    res = sdk.create_entity(label.lower(), name, **{kind_key: kind, **props})
+    return res["node"]["id"]
+
+
+def test_supersession_closes_the_family_window_contiguously_and_replays(src):
+    """Acceptance #3644: supersession on Object/Subject sets validTo contiguous
+    with the successor and leaves expiredAt alone; a rebuild reproduces it."""
+    events, sdk = src
+    o1 = _create_obj_or_subj(
+        sdk, "Object", "WinOA", validFrom="2026-01-01T00:00:00Z",
+        expiredAt="2026-02-02T00:00:00Z")
+    o2 = _create_obj_or_subj(
+        sdk, "Object", "WinOB", validFrom="2026-03-01T00:00:00Z")
+    out = sdk.supersede_knowledge(o1, o2)
+    assert out["valid_to"] == "2026-03-01T00:00:00Z"
+    p = _node_props(sdk, "Object", o1)
+    assert p["validTo"] == "2026-03-01T00:00:00Z"
+    assert p["expiredAt"] == "2026-02-02T00:00:00Z", (
+        "supersession must leave expiredAt alone — a separate fact")
+    assert p["status"] == "superseded" and p["supersededBy"] == "WinOB"
+    assert "validTo" not in _node_props(sdk, "Object", o2)
+
+    s1 = _create_obj_or_subj(
+        sdk, "Subject", "WinSA", validFrom="2026-01-01T00:00:00Z")
+    s2 = _create_obj_or_subj(sdk, "Subject", "WinSB")
+    succ_created = _node_props(sdk, "Subject", s2)["createdAt"]
+    out_s = sdk.supersede_knowledge(s1, s2)
+    assert out_s["valid_to"] == succ_created, (
+        "an undated successor contributes its createdAt as the contiguous end")
+    ps = _node_props(sdk, "Subject", s1)
+    assert ps["validTo"] == succ_created
+    assert "expiredAt" not in ps
+
+    live = (_temporal_props(sdk, "Object", o1),
+            _temporal_props(sdk, "Subject", s1))
+    sdk._get_proj().rebuild_all(str(events), confirm_destructive=True)
+    assert _temporal_props(sdk, "Object", o1) == live[0]
+    assert _temporal_props(sdk, "Subject", s1) == live[1]
+    assert "validToPrecision" not in _node_props(sdk, "Object", o1)
+    assert "validToPrecision" not in _node_props(sdk, "Subject", s1)
+
+
+@pytest.mark.parametrize("label", ["Object", "Subject"])
+def test_supersession_by_an_undated_successor_clears_a_stale_precision(src, label):
+    """Writing a new validTo clears a stored precision token when the resolved
+    end carries none (e.g. a prior END_UNKNOWN marker)."""
+    _events, sdk = src
+    old = _create_obj_or_subj(
+        sdk, label, f"StalePrecOld{label}", validFrom="2026-01-01T00:00:00Z")
+    new = _create_obj_or_subj(sdk, label, f"StalePrecNew{label}")
+    sdk.update_knowledge(old, validToPrecision="unknown")
+    pre = _node_props(sdk, label, old)
+    assert pre.get("validToPrecision") == "unknown" and "validTo" not in pre
+    sdk.supersede_knowledge(old, new)
+    succ_created = _node_props(sdk, label, new)["createdAt"]
+    p = _node_props(sdk, label, old)
+    assert p["validTo"] == succ_created
+    assert "validToPrecision" not in p, (
+        "the stale precision token survived the new bound write")
+    sdk._get_proj().rebuild_all(str(_events), confirm_destructive=True)
+    p2 = _node_props(sdk, label, old)
+    assert p2["validTo"] == succ_created
+    assert "validToPrecision" not in p2, (
+        "the stale precision token came back on replay")
+
+
+@pytest.mark.parametrize("label", ["Object", "Subject"])
+def test_supersession_by_a_successor_with_unknown_start_precision_stamps_end_unknown(src, label):
+    """A successor carrying validFromPrecision='unknown' must not stamp the
+    contradictory pair validTo=<date> + validToPrecision='unknown'."""
+    _events, sdk = src
+    old = _create_obj_or_subj(
+        sdk, label, f"UnkSuccOld{label}", validFrom="2026-01-01T00:00:00Z")
+    new = _create_obj_or_subj(
+        sdk, label, f"UnkSuccNew{label}", validFrom="2026-03-01T00:00:00Z")
+    sdk.update_knowledge(new, validFromPrecision="unknown")
+    sdk.supersede_knowledge(old, new)
+    p = _node_props(sdk, label, old)
+    assert "validTo" not in p and p.get("validToPrecision") == "unknown", p
+    from tortoise.validity import end_state
+    assert end_state(p.get("validTo"), p.get("validToPrecision")) == "unknown"
+
+
+@pytest.mark.parametrize("label", ["Object", "Subject"])
+def test_supersession_refuses_an_inverted_family_window_before_writing(src, label):
+    """The Point lane's #4021 guard reaches the family arm: a successor dated
+    before the predecessor's own validFrom is refused before any mutation."""
+    events, sdk = src
+    old = _create_obj_or_subj(
+        sdk, label, f"InvOld{label}", validFrom="2026-09-01T00:00:00Z")
+    new = _create_obj_or_subj(
+        sdk, label, f"InvNew{label}", validFrom="2026-05-01T00:00:00Z")
+    before = _node_props(sdk, label, old)
+    with pytest.raises(ValueError, match="inverted window"):
+        sdk.supersede_knowledge(old, new)
+    assert _node_props(sdk, label, old) == before
+    assert not [r for r in _records(events)
+                if r.get("type") == "EntityMutated" and r.get("id") == old
+                and r.get("op") == "supersede"]
+
+
+def test_capture_supersession_lane_closes_the_family_window_and_replays(src):
+    """The capture/commit supersession lane (commit_ops) sets the same window;
+    ObjectSuperseded journals the instant so replay reproduces it."""
+    events, sdk = src
+    from tortoise import commit_ops
+    proj = sdk._get_proj()
+    oa = _create_obj_or_subj(
+        sdk, "Object", "CapOA", validFrom="2026-01-01T00:00:00Z",
+        expiredAt="2026-02-02T00:00:00Z")
+    _create_obj_or_subj(sdk, "Object", "CapOB", validFrom="2026-03-01T00:00:00Z")
+    sa = _create_obj_or_subj(
+        sdk, "Subject", "CapSA", validFrom="2026-01-01T00:00:00Z")
+    _create_obj_or_subj(sdk, "Subject", "CapSB", validFrom="2026-04-01T00:00:00Z")
+    ou = _create_obj_or_subj(
+        sdk, "Object", "CapUnkOld", validFrom="2026-01-01T00:00:00Z")
+    un = _create_obj_or_subj(
+        sdk, "Object", "CapUnkNew", validFrom="2026-03-01T00:00:00Z")
+    sdk.update_knowledge(un, validFromPrecision="unknown")
+    sdk.update_knowledge(oa, validToPrecision="unknown")
+    sdk.update_knowledge(sa, validToPrecision="unknown")
+    warns: list = []
+    applied = commit_ops.apply_supersessions(
+        proj, sdk,
+        [{"superseded": "CapOA", "supersedes_by": "CapOB"},
+         {"superseded": "CapSA", "supersedes_by": "CapSB"},
+         {"superseded": "CapUnkOld", "supersedes_by": "CapUnkNew"}],
+        session_id="cap-window", warn=warns.append)
+    assert applied == 3 and not warns, (applied, warns)
+    pa = _node_props(sdk, "Object", oa)
+    assert pa["validTo"] == "2026-03-01T00:00:00Z"
+    assert pa["expiredAt"] == "2026-02-02T00:00:00Z"
+    ps = _node_props(sdk, "Subject", sa)
+    assert ps["validTo"] == "2026-04-01T00:00:00Z"
+    assert "validToPrecision" not in pa and "validToPrecision" not in ps
+    rec = [r for r in _records(events)
+           if r.get("type") == "ObjectSuperseded"
+           and r.get("id") == oa][-1]
+    assert rec["valid_to"] == "2026-03-01T00:00:00Z"
+    pu = _node_props(sdk, "Object", ou)
+    assert "validTo" not in pu and pu.get("validToPrecision") == "unknown", pu
+    live = (_temporal_props(sdk, "Object", oa),
+            _temporal_props(sdk, "Subject", sa))
+    proj.rebuild_all(str(events), confirm_destructive=True)
+    now_obj, now_subj = (_temporal_props(sdk, "Object", oa),
+                         _temporal_props(sdk, "Subject", sa))
+    for field in ("status", "supersededBy", "validFrom", "validTo", "expiredAt"):
+        assert now_obj.get(field) == live[0].get(field), (
+            f"Object {field} moved across rebuild: {live[0]} -> {now_obj}")
+    for field in ("status", "supersededBy", "validFrom", "validTo", "expiredAt"):
+        assert now_subj.get(field) == live[1].get(field), (
+            f"Subject {field} moved across rebuild: {live[1]} -> {now_subj}")
+    assert "validToPrecision" not in _node_props(sdk, "Object", oa)
+    assert "validToPrecision" not in _node_props(sdk, "Subject", sa)
+    pua = _node_props(sdk, "Object", ou)
+    assert "validTo" not in pua and pua.get("validToPrecision") == "unknown"
+
+
+def test_capture_supersession_lane_skips_an_inverted_family_window(src):
+    """Best-effort capture lane: an inverted family window is warned and skipped,
+    never folded live — Object and Subject arms."""
+    _events, sdk = src
+    from tortoise import commit_ops
+    proj = sdk._get_proj()
+    old = _create_obj_or_subj(
+        sdk, "Object", "CapInvOld", validFrom="2026-09-01T00:00:00Z")
+    _create_obj_or_subj(
+        sdk, "Object", "CapInvNew", validFrom="2026-05-01T00:00:00Z")
+    old_s = _create_obj_or_subj(
+        sdk, "Subject", "CapInvSubOld", validFrom="2026-09-01T00:00:00Z")
+    _create_obj_or_subj(
+        sdk, "Subject", "CapInvSubNew", validFrom="2026-05-01T00:00:00Z")
+    warns: list = []
+    skips: list = []
+    applied = commit_ops.apply_supersessions(
+        proj, sdk,
+        [{"superseded": "CapInvOld", "supersedes_by": "CapInvNew"},
+         {"superseded": "CapInvSubOld", "supersedes_by": "CapInvSubNew"}],
+        session_id="cap-inv", warn=warns.append, skipped=skips)
+    assert applied == 0, applied
+    assert sum("inverted window" in str(s.get("reason")) for s in skips) == 2, skips
+    for label, node in (("Object", old), ("Subject", old_s)):
+        p = _node_props(sdk, label, node)
+        assert p.get("status") != "superseded" and "validTo" not in p
+
+
+@pytest.mark.parametrize("label", ["Object", "Subject"])
+def test_restoring_a_superseded_family_node_clears_the_window_end(src, label):
+    """restore_superseded_node clears the validTo the supersession stamped, so
+    a restored live node is not reported ended."""
+    _events, sdk = src
+    old = _create_obj_or_subj(
+        sdk, label, f"RestOld{label}", validFrom="2026-01-01T00:00:00Z")
+    new = _create_obj_or_subj(
+        sdk, label, f"RestNew{label}", validFrom="2026-03-01T00:00:00Z",
+        validFromPrecision="day")
+    sdk.supersede_knowledge(old, new)
+    pre = _node_props(sdk, label, old)
+    assert pre["validTo"] == "2026-03-01T00:00:00Z"
+    assert pre["validToPrecision"] == "day"
+    from tortoise.probabilistic_supersession import restore_superseded_node
+    restore_superseded_node(sdk, old, actor_id="test-restore")
+    p = _node_props(sdk, label, old)
+    assert p.get("status") != "superseded"
+    assert "validTo" not in p and "validToPrecision" not in p
 
 
 # ── 9. the OTHER :Source version writers do NOT maintain the window ──────

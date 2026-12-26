@@ -7105,6 +7105,13 @@ class _EntityHandlers:
         # drifted supersededAt to rebuild time. Live callers (apply_super-
         # sessions' fold_ev carries no ts) fall back to now.
         superseded_at = _journal_instant(ev)
+        # #3644: the predecessor's valid-time window end, resolved by the
+        # producer (contiguous with the successor's start) and carried on the
+        # record so a replay reproduces it rather than re-deriving a clock.
+        # Absent on legacy records — then the fold leaves any stored bound
+        # untouched.
+        valid_to = ev.get("valid_to")
+        valid_to_precision = ev.get("valid_to_precision")
         # #2242: the exclusion tuple is imported from commit_ops at function
         # level (commit_ops has no module-level tortoise imports → no cycle;
         # single source of truth — the keep-first gate tuple).
@@ -7120,6 +7127,20 @@ class _EntityHandlers:
             # cas=False (blind legacy SET): every matched row folded
             return (len(rows), len(rows))
 
+        _vt_cas = ""
+        _vt_set = ""
+        _has_valid_to = "valid_to" in ev
+        if _has_valid_to:
+            # #3644: the bound and its precision annotation move together —
+            # writing a dated end with no precision must CLEAR a stale token
+            # (e.g. a prior END_UNKNOWN 'unknown' marker) rather than leave
+            # the pair incoherent; an explicit null valid_to writes the
+            # closed-unknown END_UNKNOWN pair (no bound + 'unknown').
+            _vt_cas += (", o.validTo = CASE WHEN live THEN $vt "
+                        "ELSE o.validTo END, "
+                        "o.validToPrecision = CASE WHEN live THEN $vtp "
+                        "ELSE o.validToPrecision END ")
+            _vt_set += ", o.validTo=$vt, o.validToPrecision=$vtp"
         if cas:
             # Engine-verified form (#2242 round-1 probe): FalkorDB rejects a
             # bare `NOT IN $param`; `NOT (o.status IN $excluded)` parses and
@@ -7133,11 +7154,16 @@ class _EntityHandlers:
                     "                          ELSE o.supersededBy END, "
                     "    o.supersededAt = CASE WHEN live THEN $sa "
                     "                          ELSE o.supersededAt END "
+                    + _vt_cas +
                     "RETURN live")
         else:
             live = ("SET o.status='superseded', o.supersededBy=$sb, "
-                    "    o.supersededAt=$sa RETURN o.id LIMIT 1")
+                    "    o.supersededAt=$sa" + _vt_set +
+                    " RETURN o.id LIMIT 1")
         common_params = {"sb": supersedes_by, "sa": superseded_at}
+        if _has_valid_to:
+            common_params["vt"] = valid_to
+            common_params["vtp"] = valid_to_precision
         if cas:
             common_params["excluded"] = excluded
         if not oid:

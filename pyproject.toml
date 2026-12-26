@@ -291,6 +291,13 @@ tortoise = ["config/routing.yaml", "config/inject_settings_vectors.json", "../te
           "openclaw-plugin/openclaw.plugin.json",
           "openclaw-plugin/package.json",
           "openclaw-plugin/README.md",
+          # #2124: the OpenCode V2 seam is a plugin DIRECTORY (`tortoise install
+          # opencode` copies index.js, package.json, README.md into
+          # <dir>/.opencode/plugins/tortoise/). Files are named explicitly so
+          # index.test.mjs is excluded from wheels.
+          "opencode-plugin/index.js",
+          "opencode-plugin/package.json",
+          "opencode-plugin/README.md",
           # #3517: the capture disclosure's SINGLE SOURCE OF TRUTH ships in the
           # wheel beside `config/routing.yaml`. `tortoise session disclosure`
           # renders from it and the dashboard imports the same file — a wheel

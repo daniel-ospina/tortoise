@@ -1551,6 +1551,10 @@ class TestSupabaseLaneSeam:
         assert _graph_state_key("team_s1", "default") in keys
         assert "ops/teams/team_s1/state.json" in keys
         assert _graph_state_key("team_s1", promoted_gid) not in keys
+        state = json.loads(mem_storage.download(
+            _graph_state_key("team_s1", "default")))
+        assert state["graph_name"] == promoted_ns, state
+        assert state["graph_id"] == "default", state
         assert ("resolve", "DATA_LOSS_CANDIDATE", "team_s1") in fake.calls
 
     def test_drill_resolves_the_active_graph_via_the_supabase_seam(
@@ -1728,7 +1732,11 @@ class TestDrRebaseline:
         _seed_team("team_x", nodes=3)
         mem_storage.upload(
             "ops/teams/team_x/state.json",
-            json.dumps({"node_count": 10}).encode(),
+            json.dumps({
+                "node_count": 10,
+                "graph_name": "team_old_deleted",
+                "graph_id": "g_old",
+            }).encode(),
         )
         r = client.post(
             "/v1/internal/backups/re-baseline", headers=INTERNAL_HEADERS,
@@ -1738,6 +1746,9 @@ class TestDrRebaseline:
         assert r.json()["node_count"] == 3
         state = json.loads(mem_storage.download("ops/teams/team_x/state.json"))
         assert state["node_count"] == 3
+        # A manual re-baseline retargets the state at the RESOLVED graph.
+        assert state["graph_name"] == "org_team_x", state
+        assert state["graph_id"] == "default", state
 
     def test_rebaseline_refreshes_the_label_baseline(
             self, client, dr_env, mem_storage):
