@@ -879,3 +879,29 @@ async def selfhost_onboarding_seed(body: SelfhostSeedRequest):
         raise HTTPException(status_code=500, detail="Internal error") from e
     finally:
         sdk.close()
+
+
+@router.get("/talking-points", dependencies=[Depends(_require_key)])
+async def list_talking_points(
+    since: str | None = None,
+    status: str | None = None,
+    tag: str | None = None,
+):
+    """Read the marketing:talkingPoint strategy portfolio (`tortoise.talking_points.v1`).
+
+    Optional ``since`` is a strict ISO-8601 invalidation cursor; ``status`` and
+    ``tag`` filter the portfolio. Invalid cursors/filters return 400.
+    """
+    from tortoise.talking_points import (
+        InvalidISO8601Error,
+        TalkingPointContractError,
+        poll_talking_points,
+    )
+
+    sdk = _sdk()
+    try:
+        return poll_talking_points(
+            sdk, since=since, status=status, tags=[tag] if tag else None,
+        )
+    except (InvalidISO8601Error, TalkingPointContractError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

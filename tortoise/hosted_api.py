@@ -70766,3 +70766,37 @@ app.include_router(_sense_making_router)
 from tortoise.website_seed_routes import router as _website_seed_router  # noqa: E402
 
 app.include_router(_website_seed_router)
+
+
+# ── #17449: uncertainty-aware marketing:talkingPoint portfolio read ───────────
+# End-of-module route so the module's existing line-number census above this
+# point is unchanged (see the end-of-module note in this file).
+@app.get("/v1/talking-points")
+async def list_talking_points(
+    since: str | None = None,
+    status: str | None = None,
+    tag: str | None = None,
+    org: dict = Depends(get_current_org_gated),  # noqa: B008
+):
+    """Read the marketing:talkingPoint strategy portfolio (`tortoise.talking_points.v1`).
+
+    Optional ``since`` is a strict ISO-8601 invalidation cursor; ``status`` and
+    ``tag`` filter the portfolio. Invalid cursors/filters return 400.
+    """
+    from tortoise.talking_points import (
+        InvalidISO8601Error,
+        TalkingPointContractError,
+        poll_talking_points,
+    )
+
+    _require_scope(org, "graphs:read", "list_talking_points")
+    sdk = await _data_sdk_offloaded(org)
+    try:
+        return await _read_offload(
+            lambda: poll_talking_points(
+                sdk, since=since, status=status, tags=[tag] if tag else None,
+            ),
+            op="list_talking_points",
+        )
+    except (InvalidISO8601Error, TalkingPointContractError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

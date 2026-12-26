@@ -1,0 +1,581 @@
+"""Uncertainty-aware strategy-portfolio read & invalidation cursor (`tortoise.talking_points.v1`).
+
+Wire contract shared with DMeer (`W4`): each ``marketing:talkingPoint`` is a
+``core:statement`` Point carrying EP confidence/variance, an invalidation
+lifecycle (``active`` | ``invalidated`` | ``retracted``), an optional
+invalidation reason, an ``updated_at`` ISO-8601 cursor stamp and tags.
+
+D4 boundary: this module only reads distilled talking-point nodes from the
+SDK's graph handle. Raw daily post bodies, raw reply text, and bulk competitor
+feeds never enter Tortoise (they stay in DMeer Tier-1 SQLite).
+"""
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timezone
+from typing import Any, ClassVar, Protocol, runtime_checkable
+
+__all__ = [
+    "GRAPH_ID_PROPERTIES",
+    "INVALIDATION_STATUSES",
+    "MARKETING_TALKING_POINT_KIND",
+    "TALKING_POINTS_SCHEMA_VERSION",
+    "TALKING_POINT_STATUSES",
+    "InvalidCursorError",
+    "InvalidISO8601Error",
+    "InvalidTalkingPointCursorError",
+    "KnowledgeProvider",
+    "KnowledgeProviderProtocol",
+    "TalkingPoint",
+    "TalkingPointContractError",
+    "TalkingPointScopeError",
+    "TortoiseKnowledgeProvider",
+    "parse_strict_iso8601",
+    "poll_talking_points",
+    "read_portfolio",
+    "read_talking_points",
+    "resolve_graph_scope",
+    "validate_talking_point_record",
+]
+
+TALKING_POINTS_SCHEMA_VERSION = "tortoise.talking_points.v1"
+MARKETING_TALKING_POINT_KIND = "marketing:talkingPoint"
+TALKING_POINT_STATUSES: tuple[str, ...] = ("active", "invalidated", "retracted")
+INVALIDATION_STATUSES = frozenset(TALKING_POINT_STATUSES)
+GRAPH_ID_PROPERTIES: tuple[str, ...] = ("graphId", "graph_id", "workspaceId", "workspace_id")
+
+# Strict RFC 3339 / ISO-8601 date-time with mandatory timezone designator.
+_STRICT_ISO_RE = re.compile(
+    r"^(?P<year>\d{4})-(?P<month>\d{2})-(?P<day>\d{2})"
+    r"T(?P<hour>\d{2}):(?P<minute>\d{2}):(?P<second>\d{2})"
+    r"(?:\.(?P<fraction>\d+))?"
+    r"(?P<tz>Z|[+-]\d{2}:\d{2})$"
+)
+_TZ_RE = re.compile(r"^(?P<sign>[+-])(?P<hour>\d{2}):(?P<minute>\d{2})$")
+
+
+class InvalidISO8601Error(ValueError):
+    """A timestamp is not a strict ISO-8601 date-time with timezone."""
+
+
+class InvalidCursorError(InvalidISO8601Error):
+    """The ``since`` poll cursor is not a strict ISO-8601 timestamp."""
+
+
+InvalidTalkingPointCursorError = InvalidCursorError
+
+
+class TalkingPointContractError(ValueError):
+    """A talking-point record violates the ``tortoise.talking_points.v1`` contract."""
+
+
+class TalkingPointScopeError(TalkingPointContractError):
+    """A read crossed the SDK's graph/tenant scope."""
+
+
+class StrictISO8601Error(InvalidISO8601Error):
+    """Alias kept for callers that prefer the strict-timestamp name."""
+
+
+def parse_strict_iso8601(value: object, *, field: str = "timestamp") -> datetime:
+    """Parse a strict ISO-8601 timestamp with timezone into an aware UTC datetime.
+
+    Rejects date-only values, space separators, naive timestamps, invalid
+    calendar dates/times and out-of-range offsets. Raises
+    :class:`InvalidISO8601Error` (a ``ValueError`` subclass) naming *field*.
+    """
+    if not isinstance(value, str) or not value:
+        raise InvalidISO8601Error(
+            f"{field} must be a strict ISO-8601 timestamp with timezone, got {value!r}"
+        )
+    match = _STRICT_ISO_RE.fullmatch(value)
+    if match is None:
+        raise InvalidISO8601Error(
+            f"{field} is not a strict ISO-8601 timestamp with timezone: {value!r}"
+        )
+    tz = match.group("tz")
+    if tz != "Z":
+        tz_match = _TZ_RE.fullmatch(tz)
+        assert tz_match is not None  # guaranteed by _STRICT_ISO_RE
+        if int(tz_match.group("hour")) > 23 or int(tz_match.group("minute")) > 59:
+            raise InvalidISO8601Error(f"{field} has an invalid timezone offset: {value!r}")
+    fraction = match.group("fraction") or ""
+    # Python's datetime carries microsecond precision; truncate any extra digits.
+    micro = int((fraction + "000000")[:6]) if fraction else 0
+    tz_text = "+00:00" if tz == "Z" else tz
+    try:
+        dt = datetime(
+            int(match.group("year")),
+            int(match.group("month")),
+            int(match.group("day")),
+            int(match.group("hour")),
+            int(match.group("minute")),
+            int(match.group("second")),
+            micro,
+            tzinfo=UTC if tz == "Z" else None,
+        )
+        if tz != "Z":
+            from datetime import timedelta
+
+            offset = timedelta(
+                hours=int(tz_text[1:3]), minutes=int(tz_text[4:6])
+            )
+            if tz_text[0] == "-":
+                offset = -offset
+            dt = dt.replace(tzinfo=timezone(offset))
+    except ValueError as exc:
+        raise InvalidISO8601Error(
+            f"{field} is not a valid ISO-8601 timestamp: {value!r} ({exc})"
+        ) from None
+    return dt.astimezone(UTC)
+
+
+def _is_number(value: object) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(float(value))
+    )
+
+
+@dataclass(frozen=True)
+class TalkingPoint:
+    """One item of the ``tortoise.talking_points.v1`` portfolio feed."""
+
+    talking_point_id: str
+    statement: str
+    ep_confidence: float
+    ep_variance: float
+    status: str
+    invalidation_reason: str | None
+    updated_at: str
+    tags: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "talking_point_id": self.talking_point_id,
+            "statement": self.statement,
+            "ep_confidence": self.ep_confidence,
+            "ep_variance": self.ep_variance,
+            "status": self.status,
+            "invalidation_reason": self.invalidation_reason,
+            "updated_at": self.updated_at,
+            "tags": list(self.tags),
+        }
+
+
+_REQUIRED_RECORD_FIELDS = (
+    "talking_point_id",
+    "statement",
+    "ep_confidence",
+    "ep_variance",
+    "status",
+    "invalidation_reason",
+    "updated_at",
+    "tags",
+)
+
+
+def validate_talking_point_record(record: Mapping[str, Any]) -> TalkingPoint:
+    """Validate an exact ``tortoise.talking_points.v1`` item (strict fields)."""
+    if not isinstance(record, Mapping):
+        raise TalkingPointContractError("talking point item must be a mapping")
+    missing = [field for field in _REQUIRED_RECORD_FIELDS if field not in record]
+    if missing:
+        raise TalkingPointContractError(
+            f"talking point item missing required field(s): {', '.join(missing)}"
+        )
+    unknown = sorted(set(record) - set(_REQUIRED_RECORD_FIELDS))
+    if unknown:
+        raise TalkingPointContractError(
+            f"talking point item has unexpected field(s): {', '.join(map(str, unknown))}"
+        )
+    tp_id = record["talking_point_id"]
+    statement = record["statement"]
+    if not isinstance(tp_id, str) or not tp_id.strip():
+        raise TalkingPointContractError("talking_point_id must be a non-empty string")
+    if not isinstance(statement, str) or not statement.strip():
+        raise TalkingPointContractError("statement must be a non-empty string")
+    confidence = record["ep_confidence"]
+    if not _is_number(confidence) or not (0.0 <= float(confidence) <= 1.0):
+        raise TalkingPointContractError(
+            f"ep_confidence must be a finite number in [0, 1], got {confidence!r}"
+        )
+    variance = record["ep_variance"]
+    if not _is_number(variance) or float(variance) < 0.0:
+        raise TalkingPointContractError(
+            f"ep_variance must be a finite number >= 0, got {variance!r}"
+        )
+    status = record["status"]
+    if status not in INVALIDATION_STATUSES:
+        raise TalkingPointContractError(
+            f"status must be one of {', '.join(TALKING_POINT_STATUSES)}, got {status!r}"
+        )
+    reason = record["invalidation_reason"]
+    if reason is not None and not isinstance(reason, str):
+        raise TalkingPointContractError(
+            f"invalidation_reason must be a string or null, got {reason!r}"
+        )
+    updated_at = record["updated_at"]
+    try:
+        parse_strict_iso8601(updated_at, field="updated_at")
+    except InvalidISO8601Error as exc:
+        raise TalkingPointContractError(str(exc)) from None
+    tags = record["tags"]
+    if not isinstance(tags, (list, tuple)) or not all(
+        isinstance(tag, str) and tag.strip() for tag in tags
+    ):
+        raise TalkingPointContractError("tags must be a list of non-empty strings")
+    return TalkingPoint(
+        talking_point_id=tp_id.strip(),
+        statement=statement,
+        ep_confidence=float(confidence),
+        ep_variance=float(variance),
+        status=status,
+        invalidation_reason=reason,
+        updated_at=updated_at,
+        tags=tuple(tags),
+    )
+
+
+def _first_present(props: Mapping[str, Any], *keys: str) -> Any:
+    for key in keys:
+        if key in props and props[key] is not None:
+            return props[key]
+    return None
+
+
+def _beta_variance(alpha: Any, beta: Any) -> float | None:
+    if not (_is_number(alpha) and _is_number(beta)):
+        return None
+    a, b = float(alpha), float(beta)
+    if a <= 0.0 or b <= 0.0:
+        return None
+    total = a + b
+    return (a * b) / (total * total * (total + 1.0))
+
+
+def _coerce_tags(raw: Any) -> list[str]:
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        return [raw] if raw.strip() else []
+    if isinstance(raw, (list, tuple, set, frozenset)):
+        return [str(tag) for tag in raw if isinstance(tag, str) and tag.strip()]
+    return []
+
+
+def _map_graph_status(props: Mapping[str, Any]) -> tuple[str, str | None]:
+    raw_status = _first_present(props, "status", "pointStatus")
+    explicit = _first_present(
+        props, "talkingPointStatus", "talking_point_status", "portfolioStatus",
+        "invalidationState", "invalidation_state",
+    )
+    reason = _first_present(props, "invalidationReason", "invalidation_reason")
+    raw_retracted = raw_status == "retracted" or props.get("retracted") is True
+    raw_invalidated = (
+        raw_status in ("deprecated", "superseded", "archived")
+        or props.get("outdated") is True
+    )
+    if explicit == "retracted" or raw_retracted:
+        status = "retracted"
+    elif explicit == "invalidated" or raw_invalidated:
+        status = "invalidated"
+    else:
+        status = "active"
+    return status, (reason if isinstance(reason, str) else None)
+
+
+def talking_point_from_node(props: Mapping[str, Any]) -> TalkingPoint:
+    """Map a stored ``marketing:talkingPoint`` node's properties to the wire item."""
+    tp_id = _first_present(
+        props, "talking_point_id", "talkingPointId", "portfolioId", "id",
+    )
+    statement = _first_present(props, "statement", "content", "name", "title")
+    if not isinstance(tp_id, str) or not tp_id.strip():
+        raise TalkingPointContractError("stored talking point has no talking_point_id")
+    if not isinstance(statement, str):
+        raise TalkingPointContractError(
+            f"stored talking point {tp_id!r} has no statement/content"
+        )
+
+    confidence = _first_present(
+        props, "ep_confidence", "epConfidence", "confidence",
+    )
+    if not _is_number(confidence):
+        alpha = _first_present(props, "posterior_alpha", "posteriorAlpha", "ep_alpha", "epAlpha")
+        beta = _first_present(props, "posterior_beta", "posteriorBeta", "ep_beta", "epBeta")
+        if _is_number(alpha) and _is_number(beta) and (float(alpha) + float(beta)) > 0:
+            confidence = float(alpha) / (float(alpha) + float(beta))
+        else:
+            confidence = 0.5
+    if not (0.0 <= float(confidence) <= 1.0):
+        raise TalkingPointContractError(
+            f"stored talking point {tp_id!r} has invalid ep_confidence {confidence!r}"
+        )
+
+    variance = _first_present(props, "ep_variance", "epVariance", "variance")
+    if not _is_number(variance) or float(variance) < 0.0:
+        alpha = _first_present(props, "posterior_alpha", "posteriorAlpha", "ep_alpha", "epAlpha")
+        beta = _first_present(props, "posterior_beta", "posteriorBeta", "ep_beta", "epBeta")
+        derived = _beta_variance(alpha if alpha is not None else 1.0,
+                                 beta if beta is not None else 1.0)
+        variance = derived if derived is not None else 1.0 / 12.0
+
+    status, reason = _map_graph_status(props)
+    updated_at = _first_present(props, "updated_at", "updatedAt", "createdAt", "created_at")
+    try:
+        parse_strict_iso8601(updated_at, field="updated_at")
+    except InvalidISO8601Error as exc:
+        raise TalkingPointContractError(str(exc)) from None
+
+    return TalkingPoint(
+        talking_point_id=tp_id.strip(),
+        statement=statement,
+        ep_confidence=float(confidence),
+        ep_variance=float(variance),
+        status=status,
+        invalidation_reason=reason,
+        updated_at=str(updated_at),
+        tags=tuple(_coerce_tags(_first_present(props, "tags", "talkingPointTags", "talking_point_tags"))),
+    )
+
+
+def _graph_scope_id(sdk: object) -> str | None:
+    for attr in ("_graph_name", "_namespace", "graph_name", "graph_id", "namespace"):
+        value = getattr(sdk, attr, None)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    if hasattr(sdk, "_get_proj"):
+        try:
+            proj = sdk._get_proj()
+        except Exception:
+            proj = None
+        value = getattr(proj, "graph_name", None)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def resolve_graph_scope(sdk: object) -> str | None:
+    """Return the SDK's resolved graph/tenant scope, or ``None`` when unknown."""
+    return _graph_scope_id(sdk)
+
+
+def _graph_handle(sdk: object) -> Any:
+    if hasattr(sdk, "_get_proj"):
+        get_proj = sdk._get_proj
+        proj = get_proj()
+        return getattr(proj, "g", proj)
+    if hasattr(sdk, "g"):
+        return sdk.g
+    if hasattr(sdk, "query"):
+        return sdk
+    raise TypeError(
+        "talking_points reader requires a TortoiseSDK-like object "
+        "(with _get_proj().g or query())"
+    )
+
+
+def _node_is_foreign(props: Mapping[str, Any], scope_id: str | None) -> bool:
+    if scope_id is None:
+        return False
+    for key in GRAPH_ID_PROPERTIES:
+        value = props.get(key)
+        if isinstance(value, str) and value.strip() and value.strip() != scope_id:
+            return True
+    return False
+
+
+def _match_kind(props: Mapping[str, Any]) -> bool:
+    for key in ("pointKind", "point_kind", "kind"):
+        if props.get(key) == MARKETING_TALKING_POINT_KIND:
+            return True
+    return False
+
+
+def _normalize_filter_values(value: object, *, field: str) -> list[str] | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        values = [value] if value.strip() else []
+    elif isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray)):
+        values = []
+        for item in value:
+            if not isinstance(item, str) or not item.strip():
+                raise TalkingPointContractError(
+                    f"{field} filter entries must be non-empty strings, got {item!r}"
+                )
+            values.append(item)
+    else:
+        raise TalkingPointContractError(
+            f"{field} filter must be a string or sequence of strings, got {value!r}"
+        )
+    return values
+
+
+def read_talking_points(
+    sdk: object,
+    *,
+    since: str | None = None,
+    status: str | Sequence[str] | None = None,
+    tags: str | Sequence[str] | None = None,
+    graph_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Read the ``marketing:talkingPoint`` portfolio, ordered by ``(updated_at, id)``.
+
+    ``since`` is an inclusive lower bound (items updated at or after the
+    cursor) and must be a strict ISO-8601 timestamp with timezone; an invalid
+    cursor raises :class:`InvalidCursorError`, never an empty/full fallback.
+    ``status`` / ``tags`` filter the portfolio; ``graph_id`` (when supplied)
+    must match the SDK's graph scope and foreign-graph nodes are excluded.
+    """
+    since_dt: datetime | None = None
+    if since is not None:
+        try:
+            since_dt = parse_strict_iso8601(since, field="since")
+        except InvalidISO8601Error as exc:
+            raise InvalidCursorError(str(exc)) from None
+
+    status_filter = _normalize_filter_values(status, field="status")
+    if status_filter is not None:
+        invalid = [s for s in status_filter if s not in INVALIDATION_STATUSES]
+        if invalid:
+            raise TalkingPointContractError(
+                f"status filter must be one of {', '.join(TALKING_POINT_STATUSES)}, "
+                f"got {invalid[0]!r}"
+            )
+    tag_filter = _normalize_filter_values(tags, field="tags")
+
+    scope_id = _graph_scope_id(sdk)
+    if graph_id is not None:
+        if not isinstance(graph_id, str) or not graph_id.strip():
+            raise TalkingPointScopeError("graph_id must be a non-empty string")
+        if scope_id is not None and scope_id != graph_id.strip():
+            raise TalkingPointScopeError(
+                f"graph_id {graph_id!r} does not match SDK graph scope {scope_id!r}"
+            )
+        scope_id = graph_id.strip()
+
+    graph = _graph_handle(sdk)
+    query = (
+        "MATCH (n:Point) "
+        "WHERE (n.pointKind = $kind OR n.point_kind = $kind OR n.kind = $kind) "
+        "AND (n.is_operator IS NULL OR n.is_operator = false) "
+        "RETURN properties(n)"
+    )
+    rows = graph.query(query, params={"kind": MARKETING_TALKING_POINT_KIND}).result_set
+
+    items: list[tuple[datetime, str, dict[str, Any]]] = []
+    for row in rows:
+        props = row[0] if isinstance(row, (list, tuple)) and row else row
+        if not isinstance(props, Mapping) or not _match_kind(props):
+            continue
+        if _node_is_foreign(props, scope_id):
+            continue
+        item = talking_point_from_node(props).to_dict()
+        item_dt = parse_strict_iso8601(item["updated_at"], field="updated_at")
+        if since_dt is not None and item_dt < since_dt:
+            continue
+        if status_filter is not None and item["status"] not in status_filter:
+            continue
+        if tag_filter:
+            item_tags = set(item["tags"])
+            if not all(tag in item_tags for tag in tag_filter):
+                continue
+        items.append((item_dt, item["talking_point_id"], item))
+
+    items.sort(key=lambda row: (row[0], row[1]))
+    return [row[2] for row in items]
+
+
+read_portfolio = read_talking_points
+
+
+def poll_talking_points(
+    sdk: object,
+    *,
+    since: str | None = None,
+    status: str | Sequence[str] | None = None,
+    tags: str | Sequence[str] | None = None,
+    graph_id: str | None = None,
+) -> dict[str, Any]:
+    """Return the ``tortoise.talking_points.v1`` portfolio/cursor envelope."""
+    items = read_talking_points(
+        sdk, since=since, status=status, tags=tags, graph_id=graph_id,
+    )
+    cursor = items[-1]["updated_at"] if items else since
+    return {
+        "schema_version": TALKING_POINTS_SCHEMA_VERSION,
+        "items": items,
+        "count": len(items),
+        "since": since,
+        "cursor": cursor,
+    }
+
+
+@runtime_checkable
+class KnowledgeProviderProtocol(Protocol):
+    """Structural protocol for a ``tortoise.talking_points.v1`` provider."""
+
+    schema_version: ClassVar[str]
+
+    def poll_talking_points(
+        self,
+        *,
+        since: str | None = None,
+        status: str | Sequence[str] | None = None,
+        tags: str | Sequence[str] | None = None,
+    ) -> dict[str, Any]: ...
+
+    def read_talking_points(
+        self,
+        *,
+        since: str | None = None,
+        status: str | Sequence[str] | None = None,
+        tags: str | Sequence[str] | None = None,
+    ) -> list[dict[str, Any]]: ...
+
+
+class KnowledgeProvider:
+    """Concrete ``tortoise.talking_points.v1`` provider over a TortoiseSDK handle."""
+
+    schema_version: ClassVar[str] = TALKING_POINTS_SCHEMA_VERSION
+
+    def __init__(self, sdk: object, *, graph_id: str | None = None) -> None:
+        self._sdk = sdk
+        self.graph_id = graph_id
+
+    def read_talking_points(
+        self,
+        *,
+        since: str | None = None,
+        status: str | Sequence[str] | None = None,
+        tags: str | Sequence[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        return read_talking_points(
+            self._sdk, since=since, status=status, tags=tags, graph_id=self.graph_id,
+        )
+
+    def poll_talking_points(
+        self,
+        *,
+        since: str | None = None,
+        status: str | Sequence[str] | None = None,
+        tags: str | Sequence[str] | None = None,
+    ) -> dict[str, Any]:
+        return poll_talking_points(
+            self._sdk, since=since, status=status, tags=tags, graph_id=self.graph_id,
+        )
+
+    def poll(self, **kwargs: Any) -> dict[str, Any]:
+        return self.poll_talking_points(**kwargs)
+
+    def portfolio(self, **kwargs: Any) -> list[dict[str, Any]]:
+        return self.read_talking_points(**kwargs)
+
+
+TortoiseKnowledgeProvider = KnowledgeProvider

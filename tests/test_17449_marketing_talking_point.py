@@ -1,0 +1,520 @@
+"""#17449 (W5) — marketing:talkingPoint, portfolio read/cursor, OutcomeSink contract, D6 seed."""
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+import pytest
+
+from tortoise.kind_pair_binding import kind_pair_verdict
+from tortoise.outcome_sink import (
+    FORBIDDEN_RAW_CORPUS_KEYS,
+    OUTCOME_SINK_SCHEMA_VERSION,
+    D4RawCorpusRefusal,
+    OutcomeSink,
+    OutcomeSinkRefusal,
+    OutcomeSinkScopeError,
+    OutcomeSinkValidationError,
+    validate_outcome_sink_payload,
+)
+from tortoise.pack_registry import PackRegistry, default_packs_dir
+from tortoise.sdk import TortoiseSDK
+from tortoise.skos_kind_resolver import SCHEME_IDS
+from tortoise.talking_points import (
+    MARKETING_TALKING_POINT_KIND,
+    TALKING_POINTS_SCHEMA_VERSION,
+    InvalidCursorError,
+    KnowledgeProvider,
+    KnowledgeProviderProtocol,
+    TalkingPointScopeError,
+    poll_talking_points,
+    read_talking_points,
+)
+from tortoise.talking_points_seed import (
+    SEED_FIXTURE_COUNT_RANGE,
+    load_seed_fixture,
+    seed_talking_points,
+)
+
+REPO = Path(__file__).resolve().parent.parent
+
+
+def _sdk(tmp_path: Path, name: str, *, namespace: str | None = None) -> TortoiseSDK:
+    base = tmp_path / f"sdk-{name}"
+    base.mkdir(parents=True, exist_ok=True)
+    return TortoiseSDK(
+        str(base / "graph.db"),
+        namespace=namespace,
+        event_log_path=str(base / "events.jsonl"),
+    )
+
+
+def _valid_outcome_payload() -> dict:
+    return {
+        "schema_version": OUTCOME_SINK_SCHEMA_VERSION,
+        "receipt_id": "receipt-001",
+        "post_id": "post-001",
+        "workspace_id": "workspace-default",
+        "account": "@daniel",
+        "platform": "twitter",
+        "artifact_kind": "original",
+        "format": "text",
+        "draft_tps": ["tp-category-01", "tp-category-02"],
+        "final_tps": ["tp-category-01", "tp-category-03"],
+        "added_tps": ["tp-category-03"],
+        "removed_tps": ["tp-category-02"],
+        "retained_tps": ["tp-category-01"],
+        "edit_classification": "polish",
+        "edit_distance": 0.25,
+        "tier": "own_follower",
+        "published_at": "2026-12-26T12:00:00Z",
+        "metrics_snapshot": {
+            "window": "24h",
+            "impressions": 1200,
+            "likes": 42,
+            "replies": 5,
+            "reposts": 3,
+            "saves": 4,
+            "profile_visits": 17,
+            "follow_backs": 2,
+        },
+    }
+
+
+def _event_rows(sdk: TortoiseSDK) -> list:
+    return sdk._get_proj().g.query(
+        "MATCH (e:Event) WHERE e.outcomeSinkKey IS NOT NULL "
+        "RETURN e.eventId, e.outcomeSinkKey"
+    ).result_set
+
+
+# ── Pack manifest / ontology conformance ────────────────────────────────────
+
+def test_marketing_talking_point_manifest_registry_and_ontology_conformance():
+    reg = PackRegistry(default_packs_dir())
+    assert reg.load_all() == 9
+    assert reg.errors == {}
+    assert reg.unresolved_refs == {}
+
+    marketing = reg.get_pack("marketing")
+    assert marketing is not None
+    assert "talkingPoint" in marketing.point_kinds
+    assert "talkingPoint" not in marketing.object_kinds
+
+    cache = reg.concept_cache
+    pt_scheme = SCHEME_IDS["core:pointTypes"]
+    hits = cache.resolve_by_label("marketing:talkingPoint", scheme_id=pt_scheme)
+    assert hits and hits[0].slug == "marketing:talkingPoint"
+    tp = hits[0]
+    broader = {cache.get_concept(cid).slug for cid in cache.broader_parents(tp.id)}
+    assert "core:statement" in broader
+    assert reg.effective_altitude("marketing:talkingPoint") == "spine"
+
+    rels = {
+        (r["predicate"], r["fromKind"], r["toKind"], r.get("mechanism"), r.get("semantics"))
+        for r in marketing.relations
+    }
+    assert ("supports", MARKETING_TALKING_POINT_KIND, MARKETING_TALKING_POINT_KIND,
+            "IMPL", "supports") in rels
+    assert ("refutes", MARKETING_TALKING_POINT_KIND, MARKETING_TALKING_POINT_KIND,
+            "NAND", "refutes") in rels
+    assert ("supports", MARKETING_TALKING_POINT_KIND,
+            "product-strategy:valueProposition", "IMPL", "supports") in rels
+
+    # supports/refutes bind on talking-point pairs.
+    for predicate in ("supports", "refutes"):
+        verdict = kind_pair_verdict(
+            predicate=predicate,
+            from_kind=MARKETING_TALKING_POINT_KIND,
+            to_kind=MARKETING_TALKING_POINT_KIND,
+            from_label="Point",
+            to_label="Point",
+            registry=reg,
+        )
+        assert verdict.verdict == "ok", (predicate, verdict)
+
+    # `tests` is core-reserved and reaches talkingPoint via BROADER core:statement.
+    tests_verdict = kind_pair_verdict(
+        predicate="tests",
+        from_kind="core:WorkItem",
+        to_kind=MARKETING_TALKING_POINT_KIND,
+        from_label="Object",
+        to_label="Point",
+        registry=reg,
+    )
+    assert tests_verdict.verdict == "ok", tests_verdict
+
+    ont_doc = (REPO / "docs/ONTOLOGY.md").read_text(encoding="utf-8")
+    assert "marketing:talkingPoint" in ont_doc
+    assert "D4" in ont_doc and "Tier-1" in ont_doc and "OVERRIDES" in ont_doc
+    manifest_text = (REPO / "packs/marketing/manifest.yaml").read_text(encoding="utf-8")
+    assert "OVERRIDES" in manifest_text and "Tier-1 SQLite" in manifest_text
+
+
+def test_about_object_and_tests_links_work_for_talking_points(tmp_path):
+    sdk = _sdk(tmp_path, "links")
+    try:
+        campaign = sdk.create_entity(
+            "object", "Launch campaign", objectKind="marketing:campaign",
+        )["node"]["id"]
+        tp = sdk.create_entity(
+            "point", "Claim about launch", pointKind=MARKETING_TALKING_POINT_KIND,
+            talkingPointId="tp-link-1", ep_confidence=0.7, ep_variance=0.04,
+            updated_at="2026-12-26T00:00:00Z",
+        )["node"]["id"]
+        work = sdk.create_entity(
+            "object", "Work item", objectKind="core:WorkItem",
+        )["node"]["id"]
+        about = sdk.link_entities("aboutObject", tp, campaign)
+        assert isinstance(about, dict) and about.get("error") is None, about
+        tests_rel = sdk.link_entities("tests", work, tp)
+        assert isinstance(tests_rel, dict) and tests_rel.get("error") is None, tests_rel
+        about_edges = sdk._get_proj().g.query(
+            "MATCH (a:Point {id: $a})-[:aboutObject]->(o:Object {id: $o}) "
+            "RETURN count(*)",
+            params={"a": tp, "o": campaign},
+        ).result_set
+        assert about_edges[0][0] == 1
+        test_edges = sdk._get_proj().g.query(
+            "MATCH (w:Object {id: $w})-[:tests]->(p:Point {id: $p}) RETURN count(*)",
+            params={"w": work, "p": tp},
+        ).result_set
+        assert test_edges[0][0] == 1
+    finally:
+        sdk.close()
+
+
+# ── Portfolio read, cursor, filters, graph isolation ────────────────────────
+
+def test_d6_seed_fixture_is_validated_and_idempotent(tmp_path):
+    items = load_seed_fixture()
+    lo, hi = SEED_FIXTURE_COUNT_RANGE
+    assert lo <= len(items) <= hi
+    assert len({item["talking_point_id"] for item in items}) == len(items)
+    assert all(set(item) == {
+        "talking_point_id", "statement", "ep_confidence", "ep_variance",
+        "status", "invalidation_reason", "updated_at", "tags",
+    } for item in items)
+    assert all(item["status"] == "active" for item in items)
+    fixture_doc = (REPO / "packs/marketing/fixtures/talking_points_v1.yaml").read_text(
+        encoding="utf-8",
+    )
+    assert "fixture: true" in fixture_doc and "seed-template" in fixture_doc
+
+    sdk = _sdk(tmp_path, "seed")
+    try:
+        dry = seed_talking_points(sdk, dry_run=True)
+        assert dry["dry_run"] is True and dry["created"] == 0
+        assert len(dry["planned"]) == len(items)
+        assert read_talking_points(sdk) == []
+
+        first = seed_talking_points(sdk)
+        assert first["created"] == len(items) and first["skipped"] == 0
+        second = seed_talking_points(sdk)
+        assert second["created"] == 0 and second["skipped"] == len(items)
+        assert len(read_talking_points(sdk)) == len(items)
+        events = sdk._get_proj().g.query(
+            "MATCH (n:Point {pointKind: $kind}) RETURN count(n)",
+            params={"kind": MARKETING_TALKING_POINT_KIND},
+        ).result_set
+        assert events[0][0] == len(items)
+
+        with pytest.raises(TalkingPointScopeError):
+            seed_talking_points(sdk, graph_id="foreign-graph")
+    finally:
+        sdk.close()
+
+
+def test_portfolio_read_mapping_filters_cursor_order_and_scope(tmp_path):
+    sdk = _sdk(tmp_path, "portfolio")
+    try:
+        seed_talking_points(sdk)
+        items = read_talking_points(sdk)
+        assert len(items) == 10
+        expected_keys = {
+            "talking_point_id", "statement", "ep_confidence", "ep_variance",
+            "status", "invalidation_reason", "updated_at", "tags",
+        }
+        assert all(set(item) == expected_keys for item in items)
+        by_id = {item["talking_point_id"]: item for item in items}
+        assert by_id["tp-category-01"]["ep_confidence"] == 0.86
+        assert by_id["tp-category-01"]["ep_variance"] == 0.028
+        assert by_id["tp-category-01"]["updated_at"] == "2026-12-20T09:00:00Z"
+        assert by_id["tp-category-01"]["tags"] == ["category-architecture", "positioning"]
+        assert by_id["tp-category-01"]["status"] == "active"
+        assert by_id["tp-category-01"]["invalidation_reason"] is None
+        # Deterministic (updated_at, talking_point_id) ordering.
+        assert [(i["updated_at"], i["talking_point_id"]) for i in items] == sorted(
+            (i["updated_at"], i["talking_point_id"]) for i in items
+        )
+
+        # Same-timestamp tie is broken by talking_point_id; invalidated mapping works.
+        sdk.create_entity(
+            "point", "Invalidated tie claim", pointKind=MARKETING_TALKING_POINT_KIND,
+            talkingPointId="tp-zz-invalid",
+            ep_confidence=0.41, ep_variance=0.09,
+            talkingPointStatus="invalidated",
+            invalidationReason="contradicted by new evidence",
+            updated_at="2026-12-23T08:45:00Z",
+            createdAt="2026-12-23T08:45:00Z",
+            status="live",
+            tags=["invalidation", "category-architecture"],
+        )
+        sdk.create_entity(
+            "point", "Retracted claim", pointKind=MARKETING_TALKING_POINT_KIND,
+            talkingPointId="tp-retracted",
+            ep_confidence=0.2, ep_variance=0.12,
+            talkingPointStatus="retracted",
+            invalidationReason="withdrawn",
+            updated_at="2026-12-26T00:00:00Z",
+            createdAt="2026-12-26T00:00:00Z",
+            status="retracted",
+            tags=["retracted"],
+        )
+
+        since = poll_talking_points(sdk, since="2026-12-23T08:45:00Z")
+        assert since["schema_version"] == TALKING_POINTS_SCHEMA_VERSION
+        assert [i["talking_point_id"] for i in since["items"]] == [
+            "tp-epistemic-03", "tp-zz-invalid", "tp-channel-01",
+            "tp-channel-02", "tp-category-05", "tp-retracted",
+        ]
+        assert since["cursor"] == "2026-12-26T00:00:00Z"
+
+        invalidated = read_talking_points(sdk, status="invalidated")
+        assert [i["talking_point_id"] for i in invalidated] == ["tp-zz-invalid"]
+        assert invalidated[0]["invalidation_reason"] == "contradicted by new evidence"
+        assert invalidated[0]["status"] == "invalidated"
+
+        retracted = read_talking_points(sdk, status=["retracted"])
+        assert [i["talking_point_id"] for i in retracted] == ["tp-retracted"]
+        assert retracted[0]["status"] == "retracted"
+        assert retracted[0]["invalidation_reason"] == "withdrawn"
+
+        tagged = read_talking_points(
+            sdk, status="active", tags="category-architecture",
+        )
+        assert {i["talking_point_id"] for i in tagged} == {
+            "tp-category-01", "tp-category-02", "tp-category-05",
+        }
+        assert read_talking_points(
+            sdk, status="invalidated", tags=["category-architecture", "invalidation"],
+        )[0]["talking_point_id"] == "tp-zz-invalid"
+
+        for bad_cursor in (
+            "not-a-timestamp", "2026-12-26", "2026-12-26T12:00:00",
+            "2026-13-01T00:00:00Z", "2026-12-26 12:00:00Z", 123,
+        ):
+            with pytest.raises(InvalidCursorError):
+                poll_talking_points(sdk, since=bad_cursor)
+        with pytest.raises(ValueError):
+            read_talking_points(sdk, status="bogus")
+
+        provider = KnowledgeProvider(sdk)
+        assert isinstance(provider, KnowledgeProviderProtocol)
+        env = provider.poll_talking_points(since="2026-12-25T00:00:00Z")
+        assert env["schema_version"] == TALKING_POINTS_SCHEMA_VERSION
+        assert [i["talking_point_id"] for i in env["items"]] == [
+            "tp-category-05", "tp-retracted",
+        ]
+
+        # Foreign-marked node inside this graph's database is never leaked.
+        foreign_id = sdk.create_entity(
+            "point", "Foreign graph claim", pointKind=MARKETING_TALKING_POINT_KIND,
+            talkingPointId="tp-foreign", ep_confidence=0.5, ep_variance=0.05,
+            updated_at="2026-12-26T01:00:00Z",
+        )["node"]["id"]
+        sdk._get_proj().g.query(
+            "MATCH (n:Point {id: $id}) SET n.graphId = 'other-tenant'",
+            params={"id": foreign_id},
+        )
+        assert "tp-foreign" not in {
+            i["talking_point_id"] for i in read_talking_points(sdk)
+        }
+
+        # Explicit foreign graph_id crosses the scoped SDK and fails closed.
+        with pytest.raises(TalkingPointScopeError):
+            read_talking_points(sdk, graph_id="other-tenant")
+    finally:
+        sdk.close()
+
+    # Separate graph handles never leak into each other.
+    sdk_a = _sdk(tmp_path, "iso-a")
+    sdk_b = _sdk(tmp_path, "iso-b")
+    try:
+        sdk_a.create_entity(
+            "point", "Only A", pointKind=MARKETING_TALKING_POINT_KIND,
+            talkingPointId="tp-only-a", ep_confidence=0.6, ep_variance=0.04,
+            updated_at="2026-12-26T02:00:00Z",
+        )
+        sdk_b.create_entity(
+            "point", "Only B", pointKind=MARKETING_TALKING_POINT_KIND,
+            talkingPointId="tp-only-b", ep_confidence=0.6, ep_variance=0.04,
+            updated_at="2026-12-26T02:00:00Z",
+        )
+        assert [i["talking_point_id"] for i in read_talking_points(sdk_a)] == ["tp-only-a"]
+        assert [i["talking_point_id"] for i in read_talking_points(sdk_b)] == ["tp-only-b"]
+    finally:
+        sdk_a.close()
+        sdk_b.close()
+
+
+def test_selfhost_rest_talking_points_route_uses_contract(tmp_path, monkeypatch):
+    from fastapi import HTTPException
+
+    from tortoise import selfhost_api
+
+    sdk = _sdk(tmp_path, "rest")
+    try:
+        seed_talking_points(sdk)
+        monkeypatch.setattr(selfhost_api, "_sdk", lambda: sdk)
+        body = asyncio.run(selfhost_api.list_talking_points(tag="category-architecture"))
+        assert body["schema_version"] == TALKING_POINTS_SCHEMA_VERSION
+        assert body["count"] == 3
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(selfhost_api.list_talking_points(since="not-iso"))
+        assert exc.value.status_code == 400
+    finally:
+        sdk.close()
+
+
+# ── OutcomeSink contract ────────────────────────────────────────────────────
+
+def test_outcome_sink_valid_ingestion_idempotency_and_graph_reading(tmp_path):
+    payload = _valid_outcome_payload()
+    normalized = validate_outcome_sink_payload(payload)
+    assert normalized == payload
+
+    sdk = _sdk(tmp_path, "sink")
+    try:
+        sink = OutcomeSink(
+            graph_id="graph-1", sdk=sdk, store_path=tmp_path / "sink.sqlite",
+        )
+        first = sink.ingest(payload)
+        assert first["accepted"] is True and first["duplicate"] is False
+        assert first["status"] == "accepted"
+        assert sink.count == 1
+        assert len(_event_rows(sdk)) == 1
+
+        second = sink.ingest(payload)
+        assert second["accepted"] is False and second["duplicate"] is True
+        assert second["event_id"] == first["event_id"]
+        assert sink.count == 1
+        assert len(_event_rows(sdk)) == 1
+
+        # Different metrics window is a distinct snapshot (same receipt).
+        other_window = _valid_outcome_payload()
+        other_window["metrics_snapshot"]["window"] = "72h"
+        third = sink.ingest(other_window)
+        assert third["accepted"] is True and sink.count == 2
+        assert len(_event_rows(sdk)) == 2
+
+        # A fresh sink against the same SDK still dedupes from the graph event.
+        fresh = OutcomeSink(graph_id="graph-1", sdk=sdk)
+        assert fresh.ingest(payload)["duplicate"] is True
+        assert len(_event_rows(sdk)) == 2
+    finally:
+        sdk.close()
+
+    # Key includes graph_id and receipt_id + window (durable SQLite ledger).
+    store = tmp_path / "ledger.sqlite"
+    sink = OutcomeSink(store_path=store)
+    assert sink.ingest(payload, graph_id="graph-a")["accepted"] is True
+    assert sink.ingest(payload, graph_id="graph-a")["duplicate"] is True
+    assert sink.ingest(payload, graph_id="graph-b")["accepted"] is True
+    assert sink.count == 2
+    assert sink.stored_keys() == [
+        ("graph-a", "receipt-001", "24h"),
+        ("graph-b", "receipt-001", "24h"),
+    ]
+    with pytest.raises(OutcomeSinkScopeError):
+        OutcomeSink(graph_id="graph-a").ingest(payload, graph_id="graph-b")
+
+
+@pytest.mark.parametrize(
+    "raw_key",
+    ["body", "post_body", "post_text", "reply_text", "raw_text",
+     "scraped_feed", "competitor_posts"],
+)
+def test_outcome_sink_d4_refuses_raw_corpus_with_zero_writes(tmp_path, raw_key):
+    sdk = _sdk(tmp_path, f"d4-{raw_key}")
+    try:
+        store = tmp_path / f"d4-{raw_key}.sqlite"
+        sink = OutcomeSink(graph_id="graph-1", sdk=sdk, store_path=store)
+        payload = _valid_outcome_payload()
+        payload[raw_key] = "raw daily corpus text"
+        with pytest.raises(D4RawCorpusRefusal) as exc:
+            sink.ingest(payload)
+        assert exc.value.code == "d4_raw_corpus_refused"
+        assert exc.value.field == f"payload.{raw_key}"
+        assert sink.count == 0
+        assert not store.exists()
+        assert _event_rows(sdk) == []
+    finally:
+        sdk.close()
+
+
+def test_outcome_sink_refuses_unknown_keys_and_nested_raw_with_zero_writes(tmp_path):
+    sdk = _sdk(tmp_path, "unknown")
+    try:
+        stderr_store = tmp_path / "unknown.sqlite"
+        sink = OutcomeSink(graph_id="graph-1", sdk=sdk, store_path=stderr_store)
+
+        payload = _valid_outcome_payload()
+        payload["unexpected_field"] = "value"
+        with pytest.raises(OutcomeSinkValidationError) as exc:
+            sink.ingest(payload)
+        assert exc.value.field == "payload.unexpected_field"
+        assert isinstance(exc.value, OutcomeSinkRefusal)
+
+        nested = _valid_outcome_payload()
+        nested["metrics_snapshot"]["raw_text"] = "scraped"
+        with pytest.raises(D4RawCorpusRefusal):
+            sink.ingest(nested)
+
+        nested_unknown = _valid_outcome_payload()
+        nested_unknown["metrics_snapshot"]["extra_metric"] = 1
+        with pytest.raises(OutcomeSinkValidationError):
+            sink.ingest(nested_unknown)
+
+        assert sink.count == 0
+        assert not stderr_store.exists()
+        assert _event_rows(sdk) == []
+        assert {"body", "post_body", "post_text", "reply_text", "raw_text",
+                "scraped_feed", "competitor_posts"} <= FORBIDDEN_RAW_CORPUS_KEYS
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        lambda p: p.update(schema_version="dmeer.outcome_sink.v2"),
+        lambda p: p.update(platform="facebook"),
+        lambda p: p.update(artifact_kind="quote"),
+        lambda p: p.update(format="video"),
+        lambda p: p.update(edit_classification="rewritten"),
+        lambda p: p.update(tier="cold_outreach"),
+        lambda p: p.update(edit_distance=1.2),
+        lambda p: p.update(edit_distance=-0.01),
+        lambda p: p.update(edit_distance=True),
+        lambda p: p.update(edit_distance=float("nan")),
+        lambda p: p.update(edit_distance=float("inf")),
+        lambda p: p.update(published_at="2026-12-26"),
+        lambda p: p.update(published_at="not-a-timestamp"),
+        lambda p: p.update(published_at="2026-12-26T12:00:00"),
+        lambda p: p.update(draft_tps="tp-1"),
+        lambda p: p.update(final_tps=[1]),
+        lambda p: p["metrics_snapshot"].update(window="48h"),
+        lambda p: p["metrics_snapshot"].update(impressions=-1),
+        lambda p: p["metrics_snapshot"].update(likes=1.0),
+        lambda p: p["metrics_snapshot"].update(replies=True),
+        lambda p: p["metrics_snapshot"].update(reposts="10"),
+        lambda p: p["metrics_snapshot"].pop("saves"),
+        lambda p: p.pop("receipt_id"),
+    ],
+)
+def test_outcome_sink_rejects_invalid_schema_enum_range_and_timestamps(mutation):
+    payload = _valid_outcome_payload()
+    mutation(payload)
+    with pytest.raises(OutcomeSinkValidationError):
+        validate_outcome_sink_payload(payload)
