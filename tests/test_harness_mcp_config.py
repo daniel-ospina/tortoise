@@ -528,8 +528,8 @@ class TestSelfHostedStdioShapes:
         low = html.lower()
         assert "install the tortoise-onboarding skill" not in low, (
             "self-hosted.html must not tell the reader to install onboarding")
-        assert ("https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md"
-                in html), ("self-hosted.html must link the served instructions")
+        assert "https://premiselabs.co/setup.md" in html, (
+        "self-hosted.html must link the canonical setup guide")
         assert "never an installed skill" in low, (
             "self-hosted.html must say onboarding is not an installed skill")
         # The retired framing must stay retired — the meta description and the
@@ -772,7 +772,7 @@ class TestDocsPageAndSkillConfig:
     """
 
     DOCS = REPO_ROOT / "website" / "docs.html"
-    SKILL = REPO_ROOT / "tortoise" / "onboarding" / "SKILL.md"
+    SKILL = REPO_ROOT / "website" / "setup.md"  # #17423
     QUICKSTART = REPO_ROOT / "docs" / "quickstart-cloud.md"
     PACKS_JS = REPO_ROOT / "website" / "apps" / "dashboard" / "src" / "packs.js"
     MAIN_JSX = REPO_ROOT / "website" / "apps" / "dashboard" / "src" / "main.jsx"
@@ -1707,30 +1707,18 @@ class TestDocsPageAndSkillConfig:
         Python cannot decide it without a shape heuristic (#4880).
         """
         skill = self.SKILL.read_text(encoding="utf-8")
-        marker = "> **ChatGPT is a 9th harness"
-        assert marker in skill, "SKILL.md lost the §2 7th-harness note"
-        terminator = "\n\n## 3. Install + connect"
+        marker = "### Claude Desktop, Claude Web, ChatGPT & Grok Bot"
+        assert marker in skill, "setup.md lost the cloud-connector section"
+        terminator = "\n\n## 2. Verify the Connection"
         assert terminator in skill, (
-            "SKILL.md lost §2's terminator — the slice would run to EOF and the "
+            "setup.md lost the §2 terminator — the slice would run to EOF and the "
             "assertions below could be satisfied from any later section")
         note = skill.split(marker, 1)[1].split(terminator, 1)[0]
-        # #11767: the note was re-aimed to the CANONICAL company origin, so this
-        # pin moves with it. It was missed when the sibling owner
-        # (`tests/test_onboarding_variants.py`) was re-aimed, which is why the suite
-        # was red on a required lane (`onboarding`) — the pin chain is split across
-        # two files and only one half was updated.
         carrier = "https://premiselabs.co/docs#chatgpt"
-        # ⛔ BOTH spellings, matching `tests/test_onboarding_variants.py` — this is
-        # the second half of the same split pin chain, and see above for what it
-        # cost when only one half moved. `/docs` is a permanent same-host 301 onto
-        # `/tortoise/docs` (measured 2026-11-12), so pinning one spelling would
-        # red the 0-hop re-point #12049 owns on a REQUIRED lane instead of
-        # guarding the thing that matters: that the note names the reference copy
-        # on the CANONICAL origin at all.
         assert (carrier in note
                 or "https://premiselabs.co/tortoise/docs#chatgpt" in note), (
-            "§2's note must name the live ChatGPT carrier (the public docs page) "
-            "on the canonical origin, at either accepted spelling")
+            "the cloud-connector section must name the live ChatGPT carrier "
+            "(the public docs page) on the canonical origin, at either accepted spelling")
         # Reachability: the note SENDS a user to that URL, so pin that the path
         # still resolves to the docs page and that the fragment it names exists
         # there. Either half being renamed leaves the note pointing at nothing
@@ -1738,14 +1726,7 @@ class TestDocsPageAndSkillConfig:
         docs = self.DOCS.read_text(encoding="utf-8")
         assert f'id="{carrier.rpartition("#")[2]}"' in docs, (
             "the note's carrier fragment must exist on the docs page")
-        # ⛔ The carrier's PATH is `/docs`, and `website/_redirects` has NO `/docs`
-        # rule (only `/docs/` and `/docs.html`), so pinning that file alone proved
-        # a SIBLING alias: dropping `/docs` from the middleware's `PRODUCT_PAGES`
-        # would have kept this green while the note pointed at nothing. `/docs` is
-        # served by `_middleware.ts`'s PRODUCT_PAGES block, which rewrites a
-        # product path onto the `/tortoise` prefix (measured 2026-11-12:
-        # `premiselabs.co/docs` -> 301 -> `/tortoise/docs`). Pin THAT set, and keep
-        # the `_redirects` assertion as what it actually is — the `.html` alias.
+        # `_middleware.ts`'s PRODUCT_PAGES block serves `/docs` on the company origin.
         middleware = (REPO_ROOT / "website" / "functions" / "_middleware.ts").read_text(
             encoding="utf-8")
         product_pages = re.search(
@@ -1763,22 +1744,21 @@ class TestDocsPageAndSkillConfig:
         assert re.search(r"^/docs\.html\s+/docs(\s+\d+)?\s*$", redirects, re.M), (
             "the `.html` ALIAS of the carrier path must keep resolving to it")
         assert "chatgpt.com/plugins" in note, (
-            "§2's note must keep naming the ChatGPT connector surface")
+            "the cloud-connector section must keep naming the ChatGPT connector surface")
         assert "ChatGPT tab" not in note, (
-            "§2's note must not name the retired dashboard ChatGPT tab")
-        # #9660 OWNER RULING (2026-10-23): the chooser carries a ChatGPT surface
-        # now, so §2 must say so instead of the (now false) exclusion.
+            "the cloud-connector section must not name the retired dashboard ChatGPT tab")
         assert "no ChatGPT surface in the dashboard chooser" not in note, (
-            "§2's note still claims ChatGPT is absent from the dashboard chooser — "
-            "the #9660 owner ruling added it")
-        assert "dashboard's connect step (the ChatGPT" in note, (
-            "§2's note must name the dashboard ChatGPT surface a user now takes")
-        # The document ITSELF is what a ChatGPT agent receives, so the key
-        # prohibition has to travel with it — not only on the human-facing page
-        # (docs.html), whose warning the pasted document never carries.
-        assert "Never a request header" in note, (
-            "§2's note must forbid a key/Authorization header — the agent that "
-            "receives this document has to be told, not just the human")
+            "the cloud-connector section still claims ChatGPT is absent from the dashboard chooser")
+        assert "never request or paste an API key" in note, (
+            "the cloud-connector section must forbid requesting or pasting an API key")
+        assert "Authorization: Bearer" in note, (
+            "the cloud-connector section must forbid Authorization: Bearer headers")
+        assert "https://premiselabs.co/docs#grokbot" in note, (
+            "the cloud-connector section must name the live Grok Bot docs carrier")
+        assert "grok.com/connectors" in note, (
+            "the cloud-connector section must name the Grok Bot connector surface")
+        assert 'id="grokbot"' in docs, (
+            "the Grok Bot carrier fragment must exist on the docs page")
 
     def test_docs_hosted_json_blocks_use_env_indirection_and_canonical_type(self):
         section = self._mcp_section()
@@ -1844,8 +1824,8 @@ class TestDocsPageAndSkillConfig:
 
     def test_skill_cursor_and_pi_rows_omit_type(self):
         skill = self.SKILL.read_text(encoding="utf-8")
-        for start_h, end_h in (("### Grok Build (Cursor) (self-install)", "### Codex CLI"),
-                               ("### Pi (self-install)", "### Claude Desktop")):
+        for start_h, end_h in (("### Cursor", "### Hermes"),
+                               ("### Pi", "### Claude Desktop")):
             assert start_h in skill, f"skill row heading missing: {start_h}"
             assert end_h in skill, f"skill row heading missing: {end_h}"
             row = skill.split(start_h, 1)[1].split(end_h, 1)[0]
@@ -2925,7 +2905,7 @@ def test_9660_the_recipe_carriers_use_one_casing_for_the_tenant_noun():
         "website/apps/dashboard/src/main.jsx",
         "website/apps/dashboard/src/harnesses.js",
         "website/docs.html",
-        "tortoise/onboarding/SKILL.md",
+        "website/setup.md",
     )
     for rel in carriers:
         # Flatten for JSX line wrapping, unescape the list item's apostrophe, and
@@ -3002,7 +2982,7 @@ def test_9660_the_org_choice_precedes_authorize_on_every_recipe_carrier():
     harnesses = (root / "website/apps/dashboard/src/harnesses.js").read_text(
         encoding="utf-8")
     docs = (root / "website/docs.html").read_text(encoding="utf-8")
-    skill = (root / "tortoise/onboarding/SKILL.md").read_text(encoding="utf-8")
+    skill = (root / "website/setup.md").read_text(encoding="utf-8")
 
     def step_line(text: str, needle: str) -> str:
         for line in text.splitlines():
@@ -3053,8 +3033,7 @@ def test_9660_the_org_choice_precedes_authorize_on_every_recipe_carrier():
          # deliberately a FAILURE when it cannot be found — it guards the ChatGPT
          # recipe's Organization-before-Authorize order, and a test that tolerated
          # a missing anchor would silently stop guarding it.
-         span(skill, "ChatGPT is a 9th harness",
-              "installing the two reusable skills")),
+         span(skill, "- **ChatGPT:**", "Reference guide:")),
     ]
     for label, block in blocks:
         _assert_recipe_row_order(label, block)

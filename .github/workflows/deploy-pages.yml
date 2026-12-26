@@ -1274,9 +1274,9 @@ jobs:
         # (The trailing-slash DIRECTORY URL is not a route — since #3523 an
         # unknown path on the app host is an honest 404, not the dashboard.)
         run: |
-          test -s tortoise/onboarding/SKILL.md
-          cmp tortoise/onboarding/SKILL.md \
-            website/apps/dashboard/public/skills/tortoise-onboarding/SKILL.md
+          test -s website/setup.md
+          ! test -e website/apps/dashboard/public/skills/tortoise-onboarding/SKILL.md
+          grep -Eq '^/skills/tortoise-onboarding/SKILL\.md[[:space:]]+https://premiselabs\.co/setup\.md[[:space:]]+301$' website/apps/dashboard/public/_redirects
           test -f website/apps/dashboard/public/install-tortoise-skills.sh
       # #4643 (P1): the served MIRROR of the three MIT-authored skills is not
       # merely derived from a pin in this repo — the pin is checked against the
@@ -1503,7 +1503,7 @@ jobs:
       # than asserting it in prose.
       - name: The served onboarding document is byte-identical to the canonical
         run: |
-          CANONICAL="tortoise/onboarding/SKILL.md"
+          CANONICAL="website/setup.md"
           URL="https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md"
           SERVED_FILE="$(mktemp)"
           EXPECTED=$(sha256sum "$CANONICAL" | cut -d' ' -f1)

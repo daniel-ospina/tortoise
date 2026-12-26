@@ -238,7 +238,7 @@ class TestInitApiKeyEnhancements:
         # cursor shape has no `type` field; codex is a command
         assert "type" not in out["mcp"]["configs"]["cursor"]["config"]["mcpServers"]["tortoise"]
         assert out["mcp"]["configs"]["codex"]["command"].startswith("codex mcp add tortoise")
-        assert out["onboarding_prompt_url"] == "https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md"
+        assert out["onboarding_prompt_url"] == "https://premiselabs.co/setup.md"
         assert out["config_path"] == str(_global_cfg_path(tmp_path))
         assert out["next_steps"]
         # config saved to the global store with 600/700 perms, nothing in cwd
@@ -304,7 +304,7 @@ class TestInitApiKeyEnhancements:
         assert "codex mcp add" not in out  # only the claude config
         assert "Cursor" not in out
         assert "[2] Codex" not in out
-        assert "tortoise-onboarding/SKILL.md" in out
+        assert "premiselabs.co/setup.md" in out
 
     # ── --write-mcp-config ────────────────────────────────────
     def test_write_mcp_config_creates_file(self, monkeypatch, tmp_path, capsys):
@@ -419,7 +419,7 @@ class TestInitApiKeyEnhancements:
         assert out["api_url"] == "https://api.premiselabs.co"
         assert out["mcp"]["endpoint"] == "https://api.premiselabs.co/mcp/"
         assert set(out["mcp"]["configs"]) == {"claude", "codex", "cursor", "pi"}
-        assert out["onboarding_prompt_url"] == "https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md"
+        assert out["onboarding_prompt_url"] == "https://premiselabs.co/setup.md"
         assert out["next_steps"]
         assert out["config_path"] == str(_global_cfg_path(tmp_path))
 

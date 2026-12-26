@@ -31,8 +31,9 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ONBOARDING_DIR = REPO_ROOT / "tortoise" / "onboarding"
-LIVE_SKILL = ONBOARDING_DIR / "SKILL.md"
 ARCHIVE_DIR = ONBOARDING_DIR / "archive"
+LIVE_SKILL = ARCHIVE_DIR / "SKILL.md"
+SETUP_MD = REPO_ROOT / "website" / "setup.md"
 ARCHIVED_PROMPT = ARCHIVE_DIR / "AGENT_ONBOARDING.md"
 ARCHIVE_VARIANTS_DIR = ARCHIVE_DIR / "variants"
 
@@ -80,12 +81,16 @@ def _registered_mcp_tool_names() -> set[str]:
 # ── M8: exactly ONE live onboarding script ────────────────────────────────
 
 def test_live_skill_exists_at_the_defined_path():
-    """DE2E-5: SKILL.md exists at the defined path and reads onboarding
-    state (the state-vocabulary contract: canonical step ids + fork values
-    from tortoise/onboarding/state.py appear in it)."""
-    assert LIVE_SKILL.exists(), f"live skill missing: {LIVE_SKILL}"
+    """#17423: canonical setup guide is website/setup.md; archived SKILL.md preserves history."""
+    assert SETUP_MD.exists(), f"live setup guide missing: {SETUP_MD}"
+    setup_text = SETUP_MD.read_text(encoding="utf-8")
+    assert "## 1. Identify Your Harness" in setup_text
+    assert "## 2. Verify the Connection" in setup_text
+    assert "## 3. Optional Local Add-Ons" in setup_text
+    assert LIVE_SKILL.exists(), f"archived skill missing: {LIVE_SKILL}"
     content = LIVE_SKILL.read_text(encoding="utf-8")
-    assert content.startswith("---\n"), "SKILL.md must carry frontmatter"
+    assert "ARCHIVED" in content.splitlines()[0] or "ARCHIVED" in content[:400], (
+        "archived SKILL.md must carry an ARCHIVED banner")
     for step in ("harness-connected", "capture-disclosed", "catalog-presented"):
         assert step in content, f"SKILL.md must reference the canonical step {step}"
     for fork in ("'self'", "'build'"):
@@ -162,13 +167,12 @@ def test_live_skill_exists_at_the_defined_path():
 
 
 def test_m8_one_live_script_top_level_md():
-    """Exactly ONE live script: the only top-level *.md in
-    tortoise/onboarding/ is SKILL.md (a two-live-scripts regression — any
-    new AGENT_ONBOARDING.md, *-header.md, or other onboarding .md at the
-    live path — must fail)."""
-    assert _live_md_files() == [LIVE_SKILL], (
-        f"top-level onboarding markdown must be exactly {{SKILL.md}}, got: "
+    """#17423: exactly ONE live setup guide (website/setup.md); tortoise/onboarding/
+    holds no live top-level *.md (SKILL.md moved to archive/)."""
+    assert _live_md_files() == [], (
+        f"top-level onboarding markdown must be empty once retired to website/setup.md, got: "
         f"{_live_md_files()}")
+    assert SETUP_MD.is_file() and SETUP_MD.read_text(encoding="utf-8").strip()
 
 
 def test_m8_old_prompt_archived_not_deleted():
@@ -216,23 +220,19 @@ def assert_copies_parity(canonical: Path, mirror: Path) -> None:
 
 
 def test_m8_deploy_mirror_matches_canonical():
-    """The dashboard deploy mirror is byte-identical to the canonical SKILL.md
-    (drift-proofing — the old stage_variants concat guarantee carried forward).
-
-    #3673: a copy that cannot be read is a FAILURE, not a skip (see
-    assert_copies_parity), so this gate can never report a comparison it did not
-    perform. It compares the TWO copies of the onboarding document that exist —
-    the canonical live skill and the dashboard deploy mirror; #9660 briefly made
-    it three (a docs-origin copy, to build an archive that made onboarding an
-    installed skill) and removed it with that archive, because #4365 says
-    onboarding is READ, not installed. The `.skill` archives of the two served
-    skills are a different hop and are covered by
-    test_9660_skill_archive_holds_exactly_its_own_skill (archive payload vs the
-    served `SKILL.md`, byte for byte) plus
-    test_9660_skill_archive_is_built_from_the_SERVED_source (no third copy).
-    Watched failing in BOTH directions — a canonical-only edit and a mirror-only
-    edit each exit non-zero — then restored to green."""
-    assert_copies_parity(LIVE_SKILL, MIRROR_SKILL)
+    """#17423 (owner decision 1a2af8e19b0-c145e5944097): legacy mirror removed
+    so Cloudflare Pages honors the 301 redirect to https://premiselabs.co/setup.md."""
+    assert SETUP_MD.is_file() and SETUP_MD.read_bytes(), f"canonical setup guide missing: {SETUP_MD}"
+    assert not MIRROR_SKILL.exists(), (
+        f"retired mirror {MIRROR_SKILL} must not exist so Pages honors the 301 redirect")
+    redirects = (
+        REPO_ROOT / "website" / "apps" / "dashboard" / "public" / "_redirects"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"^/skills/tortoise-onboarding/SKILL\.md\s+https://premiselabs\.co/setup\.md\s+301$",
+        redirects,
+        re.M,
+    ), "dashboard _redirects must 301-redirect legacy onboarding URL to https://premiselabs.co/setup.md"
 
 
 @pytest.mark.parametrize("name", SERVED_SKILL_NAMES)
@@ -1010,9 +1010,9 @@ def test_m8_installer_still_delivers_the_onboarding_instructions():
     fn_start = installer.index("emit_codex_agents_block() {")
     fn_end = installer.index("\n}\n", fn_start)
     emitted = installer[fn_start:fn_end]
-    assert "tortoise-onboarding/SKILL.md" in emitted, (
-        "the installer's emitted AGENTS.md block must point at the served "
-        "instructions")
+    assert "https://premiselabs.co/setup.md" in emitted, (
+        "the installer's emitted AGENTS.md block must point at the canonical "
+        "setup guide")
     assert "Onboarding is delivered as INSTRUCTIONS" in emitted, (
         "the emitted block must state that onboarding is instructions")
     # …and the installer names them in its SUCCESS output for every harness,
@@ -1023,8 +1023,8 @@ def test_m8_installer_still_delivers_the_onboarding_instructions():
     # (mutation-verified, #4365 review round 4).
     assert re.search(
         r'echo "Onboarding is NOT a skill[^\n]*\n\s*echo "   '
-        r'\$SKILLS_BASE/tortoise-onboarding/SKILL\.md"', installer), (
-        "the installer's success output must name the onboarding instructions")
+        r'https://premiselabs\.co/setup\.md"', installer), (
+        "the installer's success output must name the onboarding setup guide")
     # name-grep contract: the installer validates each downloaded SKILL.md's
     # frontmatter name (not a literal skill name baked into the script).
     assert 'grep -q "^name: $s$"' in installer, (
@@ -1087,8 +1087,8 @@ def test_4365_served_connect_copy_names_two_skills_plus_the_instructions():
         f"ONBOARDING_INSTRUCTIONS_URL must be defined exactly once, found {m}")
     url = m[0]
     assert url == (
-        "https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md"
-    ), "the instruction URL must be the served instruction document"
+        "https://premiselabs.co/setup.md"
+    ), "the instruction URL must be the canonical docs setup guide"
 
     # Job 1 — the CROSS-FILE contract Python can check and node cannot: the set
     # the dashboard CLAIMS is the set the SHELL installer ships.
@@ -1105,13 +1105,10 @@ def test_4365_served_connect_copy_names_two_skills_plus_the_instructions():
         "the committed rendered snapshot is stale — regenerate it with "
         "`cd website/apps/dashboard && node scripts/gen-wizard-prompts-snapshot.mjs`")
     sentence = snap["onboardingInstructions"]
-    assert "do not install them as a skill" in sentence.lower() and "instructions" in sentence.lower(), (
-        "the shared onboarding sentence must state that setup instructions are "
-        "read once and not installed as a skill")
+    assert "do not install them as a skill" not in sentence.lower(), (
+        "setup.md is a docs page, so the legacy skill-refusal clause is removed")
     assert url in sentence, (
-        "the shared onboarding sentence must name the served instructions "
-        "document — that is what makes onboarding reachable with no skill "
-        "installed")
+        "the shared onboarding sentence must name the canonical setup guide")
 
     surfaces = dict(snap["prompts"])
     surfaces["workflows"] = snap["workflows"]
@@ -1174,10 +1171,16 @@ def test_4365_served_connect_copy_names_two_skills_plus_the_instructions():
     # (#15545), and the JS twin of this test derives the same set.
     for label in ("pi/1", "cursor/1", "claude/1", "codex/1", "hermes/1"):
         assert sentence in snap["prompts"][label], (
-            f"prompt {label} must carry the onboarding instructions")
-    assert sentence in snap["workflows"], (
-        "the teach-human workflows prompt is the connector leaves' ONLY "
-        "delivery surface and must carry the onboarding instructions")
+            f"prompt {label} must carry the setup guide pointer")
+    for label in ("chatgpt/1", "grokbot/1"):
+        assert sentence not in snap["prompts"][label], (
+            f"cloud-connector prompt {label} must omit the CLI setup guide pointer")
+        assert url not in snap["prompts"][label], (
+            f"cloud-connector prompt {label} must omit the setup.md URL")
+    assert sentence not in snap["workflows"], (
+        "cloud-connector workflows prompt must omit the CLI setup guide pointer")
+    assert url not in snap["workflows"], (
+        "cloud-connector workflows prompt must omit the setup.md URL")
     # The step-2 skills primer inside the LEGACY_WIZARD_ARCHIVED block
     # (main.jsx:7845-8122, flag=false) is deliberately NOT pinned: it is dead
     # code kept byte-identical for the A0 rollback path, and editing it breaks

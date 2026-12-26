@@ -47,7 +47,7 @@ WORKFLOW = REPO_ROOT / ".github" / "workflows" / "deploy-pages.yml"
 
 STEP_NAME = "The served onboarding document is byte-identical to the canonical"
 SERVED_URL = "https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md"
-CANONICAL = "tortoise/onboarding/SKILL.md"
+CANONICAL = "website/setup.md"
 
 
 def _workflow_text() -> str:

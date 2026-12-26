@@ -1,3 +1,7 @@
+> **⛔ ARCHIVED — #17423 (owner decision `1a2af8e19b0-c145e5944097`):** this document is SUPERSEDED by
+> `website/setup.md` (`https://premiselabs.co/setup.md`) — the single live Tortoise setup guide.
+> The legacy `/skills/tortoise-onboarding/SKILL.md` URL returns a `301` redirect to `https://premiselabs.co/setup.md`.
+
 ---
 name: tortoise-onboarding
 description: "Install and connect Tortoise for your agent — self-adjudicate your harness (Claude Code / Grok Build (Cursor) / Codex / Pi / Hermes = self-install; Claude Desktop / Claude Web = teach-human), write the MCP config, verify with tortoise_graph_overview(section=\"health\"), checkpoint harness-connected, and reach the decide protocol without any local skill file. Self-hosted: Docker-first install (Compose daemon + FalkorDB sidecar); embedded is the eval-only fallback. Successor to AGENT_ONBOARDING.md (archived)."

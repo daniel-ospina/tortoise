@@ -5676,7 +5676,7 @@ def _explain_org_info_failure(code: int, body: str, api_url: object,
     print(f"API error ({code}): {_printable(body[:2000])}", file=_sys.stderr)
 
 
-ONBOARDING_PROMPT_URL = "https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md"
+ONBOARDING_PROMPT_URL = "https://premiselabs.co/setup.md"
 
 
 class _ConfigError(Exception):
@@ -16758,7 +16758,7 @@ def _onboard_ready_lines() -> list[str]:
         "",
         "Onboarding instructions — give this document to your agent to "
         "complete setup:",
-        "  https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md",
+        "  https://premiselabs.co/setup.md",
     ]
 
 

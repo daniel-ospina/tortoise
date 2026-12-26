@@ -799,16 +799,13 @@ export const SKILLS_LIST =
   'how-to-use-tortoise, tortoise-decide'
 export const SKILLS_CLAIM = `Install the Tortoise skills (${SKILLS_LIST})`
 
-// #4365: onboarding is NOT one of the installed skills — it is a one-time
-// setup FLOW delivered as INSTRUCTIONS. This is the served instruction set
-// the agent follows after the connect command (also printed by `tortoise
-// init` as onboarding_prompt_url); it is byte-identical to its repo source
-// (tortoise/onboarding/SKILL.md) under the parity gate.
-// #9660: kept as a literal for the same reason as SKILLS_INSTALL_URL above
-// (a guard reads the single-quoted form); `servedSkillUrl('tortoise-onboarding')`
-// yields this exact string, and harnesses.test.js pins that they agree.
+// #4365 / #17423 (owner decision 1a2af8e19b0-c145e5944097): onboarding is NOT
+// one of the installed skills — it is a one-time setup guide living in the
+// public docs (`website/setup.md`, served at `https://premiselabs.co/setup.md`).
+// The legacy `/skills/tortoise-onboarding/SKILL.md` path returns a 301 redirect
+// to this URL via `website/apps/dashboard/public/_redirects`.
 export const ONBOARDING_INSTRUCTIONS_URL =
-  'https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md'
+  'https://premiselabs.co/setup.md'
 
 // #3802: reference-only (read only by the archived rollback render).
 // #1710: harnesses whose skills + persist are rendered as HARNESS_STEPS

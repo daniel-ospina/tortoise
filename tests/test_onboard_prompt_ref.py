@@ -30,7 +30,7 @@ def test_onboard_completion_prints_prompt_url(capsys):
     assert rc == 0
     captured = capsys.readouterr()
     assert "Onboarding complete." in captured.out
-    assert "https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md" in captured.out
+    assert "https://premiselabs.co/setup.md" in captured.out
     # #4365: the SURFACE DELIVERY claim must be pinned, not just the URL — the
     # wording is what tells the user this is a document the agent reads rather
     # than a skill to install. Reverting it left every test green.
@@ -94,7 +94,7 @@ def test_init_prints_onboarding_as_instructions_not_a_skill(capsys, isolated_ini
     assert global_config["api_url"] == "https://api.premiselabs.co"
     assert "── Onboarding instructions ──" in out
     assert "never an installed skill" in out
-    assert ("https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md"
+    assert ("https://premiselabs.co/setup.md"
             in out)
 
 

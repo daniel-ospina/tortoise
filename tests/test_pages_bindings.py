@@ -3328,11 +3328,15 @@ def test_the_onboarding_parity_check_guards_the_dashboard_job_only() -> None:
     code = _strip_bash_comments(
         next(s for s in dashboard if s.get("name") == ONBOARDING_PARITY)["run"]
     )
-    assert "test -s tortoise/onboarding/SKILL.md" in code
+    assert "test -s website/setup.md" in code
     assert (
-        "cmp tortoise/onboarding/SKILL.md" in code
-        and "website/apps/dashboard/public/skills/tortoise-onboarding/SKILL.md" in code
-    ), "the byte-identity parity assertion is gone"
+        "! test -e website/apps/dashboard/public/skills/tortoise-onboarding/SKILL.md"
+        in code
+    ), "the deleted mirror absence assertion is gone"
+    assert (
+        "website/apps/dashboard/public/_redirects" in code
+        and "https://premiselabs\\.co/setup\\.md" in code
+    ), "the 301 redirect assertion is gone"
     assert "website/apps/dashboard/public/install-tortoise-skills.sh" in code
 
 

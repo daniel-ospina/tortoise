@@ -468,8 +468,7 @@ RUNTIME_FILES = (
     "tortoise/email_notify.py",
     "tortoise/abuse.py",
     "tortoise/hosted_api.py",
-    "tortoise/onboarding/SKILL.md",
-    "website/apps/dashboard/public/skills/tortoise-onboarding/SKILL.md",
+    "website/setup.md",
     ".env.example",
     "supabase/functions/waitlist-subscribe/handle.ts",
     "supabase/functions/deck-view/handle.ts",
@@ -537,8 +536,7 @@ RUNTIME_FILES = (
 EXPECTED_ZERO_COUNT_FILES = frozenset({
     "tortoise/email_notify.py",
     "tortoise/abuse.py",
-    "tortoise/onboarding/SKILL.md",
-    "website/apps/dashboard/public/skills/tortoise-onboarding/SKILL.md",
+    "website/setup.md",
     ".env.example",
     "website/apps/dashboard/public/invite-accept.html",
     "website/apps/dashboard/public/welcome.html",
@@ -567,8 +565,7 @@ def test_documents_humans_copy_do_not_name_the_retired_host():
     """The SKILL.md is pasted into a customer's agent, and `.env.example` is what
     an operator copies — neither may teach the retired host at all, in any form.
     A 301 cannot reach a value already copied into someone's config (#11767 §5)."""
-    for rel in ("tortoise/onboarding/SKILL.md",
-                "website/apps/dashboard/public/skills/tortoise-onboarding/SKILL.md",
+    for rel in ("website/setup.md",
                 ".env.example"):
         text = (REPO / rel).read_text(encoding="utf-8")
         assert RETIRED_HOST not in text, (
@@ -594,7 +591,7 @@ def test_onboarding_skill_points_at_the_reference_copy_on_the_canonical_origin()
     back is the `.html` file form (itself a 301) or the retired host, which
     `test_documents_humans_copy_do_not_name_the_retired_host` refuses.
     """
-    skill = (REPO / "tortoise/onboarding/SKILL.md").read_text(encoding="utf-8")
+    skill = (REPO / "website/setup.md").read_text(encoding="utf-8")
     assert (f"{CANONICAL_ORIGIN}/docs#chatgpt" in skill
             or f"{CANONICAL_ORIGIN}/tortoise/docs#chatgpt" in skill), (
         "the served document must point at the reference copy on the canonical "
@@ -617,7 +614,7 @@ def test_every_allowlisted_occurrence_has_a_reason():
     # the module docstring promises the opposite ("this guard cannot report GREEN
     # over a file it never opened"). Every allowlisted key is in `RUNTIME_FILES`
     # today — the assertion below pins that SUBSET, not equality: `RUNTIME_FILES`
-    # is deliberately the WIDER set (23 entries against 14 keys), because a file at
+    # is deliberately the WIDER set (22 entries against 14 keys), because a file at
     # 0 occurrences keeps its entry so a returning literal still reds the guard.
     orphans = sorted(set(RETIRED_HOST_ALLOWLIST) - set(RUNTIME_FILES))
     assert not orphans, (
@@ -651,7 +648,7 @@ def test_the_runtime_surface_is_the_whole_population_it_claims():
         f"could hide behind it: {duplicates}")
     # ⛔ THE GROUP ASSERTIONS RUN BEFORE THE COUNT ON PURPOSE. Every member is either
     # allowlisted (14 — a deletion from the tuple reds `test_every_allowlisted
-    # _occurrence_has_a_reason`'s `orphans` check, which NAMES it) or zero-count (9 —
+    # _occurrence_has_a_reason`'s `orphans` check, which NAMES it) or zero-count (8 —
     # a deletion is invisible to `orphans` and to every count check, so this group is
     # its only detector). Asserting the count FIRST would mask this: the count moves
     # for both classes, so it would fire first and never name the zero-count member.
@@ -693,8 +690,10 @@ def test_the_runtime_surface_is_the_whole_population_it_claims():
         "EXPECTED_ZERO_COUNT_FILES in the same commit, so the group stops claiming "
         "a zero it no longer measures."
     )
-    assert len(RUNTIME_FILES) == 23, (
-        f"the runtime surface has {len(RUNTIME_FILES)} members, not 23 — a member "
+    # #17423 consolidated tortoise/onboarding/SKILL.md and
+    # website/apps/dashboard/public/skills/tortoise-onboarding/SKILL.md onto website/setup.md.
+    assert len(RUNTIME_FILES) == 22, (
+        f"the runtime surface has {len(RUNTIME_FILES)} members, not 22 — a member "
         "was added or removed. Adding one is a deliberate act (record why); "
         "removing one takes the guard off a file it used to open. Update this pin "
         "in the same commit, and say which member moved and why."

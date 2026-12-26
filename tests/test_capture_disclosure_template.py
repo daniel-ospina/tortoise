@@ -40,9 +40,8 @@ from tests._child_imports import _exportable_roots, _interpreter_library_env
 from tortoise import capture_disclosure as cd
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SKILL = REPO_ROOT / "tortoise" / "onboarding" / "SKILL.md"
-MIRROR = (REPO_ROOT / "website" / "apps" / "dashboard" / "public" / "skills"
-          / "tortoise-onboarding" / "SKILL.md")
+SKILL = REPO_ROOT / "tortoise" / "onboarding" / "archive" / "SKILL.md"
+SETUP_MD = REPO_ROOT / "website" / "setup.md"
 MAIN_JSX = REPO_ROOT / "website" / "apps" / "dashboard" / "src" / "main.jsx"
 
 
@@ -131,7 +130,7 @@ class TestSingleSourceOfTruth:
         two SKILL copies, and the test below asserts the quote is byte-equal
         to the render — so the exemption is a pinned equality, not a hole.
         """
-        scanned = [SKILL, MIRROR, *sorted(
+        scanned = [SKILL, SETUP_MD, *sorted(
             (REPO_ROOT / "website" / "apps" / "dashboard" / "src")
             .glob("*.js")),
             *sorted((REPO_ROOT / "website" / "apps" / "dashboard" / "src")
@@ -140,7 +139,7 @@ class TestSingleSourceOfTruth:
         for name, template in cd.source()["templates"].items():
             for sentence in _static_runs(template):
                 for path in scanned:
-                    if name == "first_capture_line" and path in (SKILL, MIRROR):
+                    if name == "first_capture_line" and path == SKILL:
                         continue  # pinned by the W2 contract; equality below
                     text = path.read_text(encoding="utf-8")
                     assert sentence not in text, (
@@ -162,9 +161,8 @@ class TestSingleSourceOfTruth:
         rendered = cd.render_first_capture_line(
             harness="claude", hosted=True, api_host=None)
         assert f'> "{rendered}"' in SKILL.read_text(encoding="utf-8"), (
-            "SKILL.md §8 no longer quotes the template's first_capture_line "
+            "archived SKILL.md §8 no longer quotes the template's first_capture_line "
             f"verbatim (template renders: {rendered!r})")
-        assert rendered in MIRROR.read_text(encoding="utf-8")
 
     def test_the_skill_points_at_the_renderer_for_every_branch(self):
         """The agent prompt must name the renderer, not restate the copy.

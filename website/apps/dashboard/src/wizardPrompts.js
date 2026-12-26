@@ -40,7 +40,7 @@ export const FRICTION_REPORT_LINE =
 // The ONE onboarding sentence. Every live delivery surface interpolates this
 // exact constant: the config-writing prompts below, and the connector leaves
 // via wizardWorkflowsText. It must never be re-typed inline.
-export const ONBOARDING_INSTRUCTIONS = `Read and follow the one-time setup instructions at ${ONBOARDING_INSTRUCTIONS_URL} (do not install them as a skill).`
+export const ONBOARDING_INSTRUCTIONS = `Read and follow the setup guide at ${ONBOARDING_INSTRUCTIONS_URL}.`
 
 // #16016 (owner decision 2026-12-12): when the user keeps their API key
 // separate from the prompt, the purpose is storing it in a password manager
@@ -351,12 +351,12 @@ export function wizardPromptText(harness, step, key, mode, orgId) {
 
   // #9660 owner ruling: ChatGPT Web.
   if (harness === 'chatgpt') {
-    if (step === 1) return `You have Tortoise connected over MCP (the tortoise_* tools).\nRead the how-to-use-tortoise skill before your first write — it is the source of truth for how to add memories, the links between them, and when to use which. If it is not installed, read it at ${servedSkillUrl('how-to-use-tortoise')} first.\n${onboardingInstructions}\n${FRICTION_REPORT_LINE}\n${verifyWithOrgPrompt(orgId)}`
+    if (step === 1) return `You have Tortoise connected over MCP (the tortoise_* tools).\nRead the how-to-use-tortoise skill before your first write — it is the source of truth for how to add memories, the links between them, and when to use which. If it is not installed, read it at ${servedSkillUrl('how-to-use-tortoise')} first.\n${FRICTION_REPORT_LINE}\n${verifyWithOrgPrompt(orgId)}`
     if (step === 2) return verifyWithOrgPrompt(orgId)
   }
 
   if (harness === 'grokbot') {
-    if (step === 1) return `${WORKFLOWS_PROMPT}\n\n${onboardingInstructions}\n${FRICTION_REPORT_LINE}\n${verifyWithOrgPrompt(orgId)}`
+    if (step === 1) return `${WORKFLOWS_PROMPT}\n\n${FRICTION_REPORT_LINE}\n${verifyWithOrgPrompt(orgId)}`
     if (step === 2) return verifyWithOrgPrompt(orgId)
   }
   return ''
@@ -365,7 +365,7 @@ export function wizardPromptText(harness, step, key, mode, orgId) {
 // #2827: the skills-as-prompt body a filesystem-less harness needs (Claude
 // Desktop and Claude Web).
 function wizardWorkflowsText(key, mode, orgId) {
-  return `${WORKFLOWS_PROMPT}\n\n${wizardPromptText('claude-web', 2, key, mode, orgId)}\n\n${ONBOARDING_INSTRUCTIONS}\n${FRICTION_REPORT_LINE}`
+  return `${WORKFLOWS_PROMPT}\n\n${wizardPromptText('claude-web', 2, key, mode, orgId)}\n\n${FRICTION_REPORT_LINE}`
 }
 
 export { wizardWorkflowsText }
@@ -427,7 +427,7 @@ export const DECIDE_PAYOFF_NOTE = 'Your context, evidence, and decision are save
 // not been seen calling Tortoise.
 export const HARNESS_DIAGNOSTIC_PROMPT = `Tortoise isn't working yet. Find out why and tell me what to do.
 
-Read the setup instructions at ${ONBOARDING_INSTRUCTIONS_URL} and follow the section "Verify, then checkpoint harness-connected".
+Read the setup guide at ${ONBOARDING_INSTRUCTIONS_URL} and follow the section "2. Verify the Connection".
 
 Then answer in this order:
 

@@ -1691,8 +1691,8 @@ def test_4643_the_ownership_table_states_the_rule_per_artifact():
         "the served installer's header must name the MIT repo as the author of "
         "the skills it installs — it is the statement a contributor reads: "
         f"{INSTALLER.relative_to(REPO)}")
-    assert "tortoise/onboarding/SKILL.md" in header, (
-        "…and must name the in-repo artifact it does NOT install, so the "
+    assert "https://premiselabs.co/setup.md" in header, (
+        "…and must name the docs setup guide it does NOT install, so the "
         "boundary reads as a rule rather than an omission")
 
 

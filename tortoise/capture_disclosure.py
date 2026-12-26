@@ -222,8 +222,7 @@ FALSE_PROMISE_PATTERNS = {
 
 #: Files that state the LIVE contract: a hit here is a defect, no exceptions.
 LIVE_CONTRACT_FILES = (
-    "tortoise/onboarding/SKILL.md",
-    "website/apps/dashboard/public/skills/tortoise-onboarding/SKILL.md",
+    "website/setup.md",
 )
 
 #: Historical research. It is allowed to quote the withdrawn contract — but ONLY
