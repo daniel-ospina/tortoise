@@ -16820,3 +16820,203 @@ class TestRound5ArchitecturalGuards:
             assert _is_governed_obj_ref(stoks, start_i, repeat_prep=rp, _cache=None) == _is_governed_obj_ref(
                 stoks, start_i, repeat_prep=rp, _cache=forced_cache,
             ), sample
+
+    # ── Round 56 (structural NP-scoped partitive headers + O(1) cache) ──
+
+    def test_round56_structural_partitive_headers_and_cache(self) -> None:
+        import time
+
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import (
+            _has_negated_containment_obj_anaphor,
+            _is_governed_obj_ref,
+            _ObjScanCache,
+            _raw_token_seq,
+            _skip_partitive_prefix,
+            containment_proposal_grounding,
+        )
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        intro = "Basic includes SSO."
+        basic_sso_ents = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "SSO", "kind": "product-strategy:feature"},
+        ]
+
+        def _assert_vetoed(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            container: str = "Basic",
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": [container, part]}]
+            m_src = self._rec_model()
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+                escalate=llm_choice.as_escalate(model=m_src),
+            )
+            assert _edges(out_src) == set(), (follow, out_src["decisions"])
+            src_prompts = self._choice_prompts(m_src.prompts)
+            assert len(src_prompts) == 1 and follow in src_prompts[0], (follow, src_prompts)
+            for tags in tag_sets:
+                m_it = self._rec_model()
+                b_it = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                out_it = dispatch_connections(b_it, escalate=llm_choice.as_escalate(model=m_it))
+                assert _edges(out_it) == set(), (follow, tags, out_it["decisions"])
+                it_prompts = self._choice_prompts(m_it.prompts)
+                assert len(it_prompts) == 1 and follow in it_prompts[0], (follow, tags, it_prompts)
+                assert containment_proposal_grounding(
+                    b_it, src=container, dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is False, (follow, tags)
+                _gb, receipt = _ground_model_containment_proposals(
+                    {**b_it, "relations": [{"src": container, "dst": part, "predicate": "hasPart"}]},
+                )
+                assert receipt.get("containment_kept", 0) == 0, (follow, tags, receipt)
+                assert receipt.get("containment_refused", 0) >= 1, (follow, tags, receipt)
+
+        def _assert_kept(
+            ents: list[dict],
+            first_sent: str,
+            follow: str,
+            tag_sets: Sequence[list[str]],
+            *,
+            part: str = "SSO",
+        ) -> None:
+            pts0 = [{"content": first_sent, "quote": first_sent, "about_entities": ["Basic", part]}]
+            out_src = dispatch_connections(
+                {"entities": ents, "points": pts0, "events": [], "operators": [], "relations": []},
+                source_turns=[first_sent, follow],
+            )
+            assert _edges(out_src) == {("Basic", part)}, (follow, out_src["decisions"])
+            for tags in tag_sets:
+                b_kp = {
+                    "entities": ents,
+                    "points": [*pts0, {"content": follow, "quote": follow, "about_entities": tags}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                assert containment_proposal_grounding(
+                    b_kp, src="Basic", dst=part, predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is True, (follow, tags)
+                assert _edges(dispatch_connections(b_kp)) == {("Basic", part)}, (follow, tags)
+                _gb, k_rec = _ground_model_containment_proposals(
+                    {**b_kp, "relations": [{"src": "Basic", "dst": part, "predicate": "hasPart"}]},
+                )
+                assert k_rec.get("containment_kept", 0) == 1, (follow, tags, k_rec)
+
+        # 1. R55 P1 repros: modified `part of` headers.
+        for follow in (
+            "It includes no meaningful part of it.",
+            "It does not include any meaningful part of this feature.",
+            "It does not include backups during the trial or even a small part of this feature.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        # 2. Structurally modified partitive headers (determiner-headed, long chains, `one of`, `support for`/`without`).
+        for follow in (
+            "It does not include the core part of this feature.",
+            "It does not include this meaningful part of the feature.",
+            "It does not include an essential part of this feature.",
+            "It does not include backups during the trial or even a very small meaningful core part of this feature.",
+            "It does not include backups during the trial or any other one of these features.",
+            "It does not include backups during the trial or the first one of these features.",
+            "It offers no support for any meaningful part of this feature.",
+            "It ships without any meaningful part of it.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        # 3. All 3 `one of` adverbial idiom guards + Round 47 bare demonstrative `or`/`nor` veto.
+        for follow in (
+            "It does not include backups during the trial or one of course.",
+            "It does not include backups during the trial or one of late.",
+            "It does not include backups during the trial or one of necessity.",
+            "It does not include this or part of the warranty.",
+            "It includes neither this nor part of the warranty.",
+        ):
+            _assert_vetoed(basic_sso_ents, intro, follow, ([], ["Basic"], ["SSO"]))
+
+        # 4. Keep controls (unrelated modified partitives, `or`/`nor`/nominal/PP/dual-prep/`as`/`of`/relative stops, truncated `one of.`/`any of.`).
+        for keep_follow in (
+            "It does not include backups or part of the warranty.",
+            "It includes neither backups nor part of the warranty.",
+            "It does not include backups during the trial or even a small part of that warranty.",
+            "It includes no meaningful part of that warranty.",
+            "It does not include any meaningful part of the legacy plan.",
+            "It does not include the core part of the warranty.",
+            "It does not include this meaningful part of the warranty.",
+            "It does not include backups during the trial or even a very small meaningful core part of that warranty.",
+            "It does not include backups during the trial or the first one of the legacy plans.",
+            "It does not include backups during the trial or any other one of the warranties.",
+            "It does not include backups as part of this feature.",
+            "It does not include backups outside one of the service windows.",
+            "It does not include backups outside part of the service.",
+            "It does not include backups during any part of the service period.",
+            "It does not include a guide to one of the features.",
+            "It does not include a warranty for one of these services.",
+            "It does not include backups with any one of the features.",
+            "It offers no support for backups during the trial or with any one of the features.",
+            "It does not include the owner of one of the services.",
+            "It does not include a review of part of this feature.",
+            "It does not include this family of products.",
+            "It offers no support for all this assembly of hardware.",
+            "It does not include this right of way.",
+            "It does not include the price of the feature.",
+            "It does not include any one of the guides with access to it.",
+            "It does not include backups that are part of the service.",
+            "It does not include backups which are part of the service.",
+            "It does not include one of.",
+            "It does not include any of.",
+        ):
+            _assert_kept(basic_sso_ents, intro, keep_follow, ([], ["Basic"]))
+
+        # 5. Forced-cache parity checks across `partitive_end`, stops, adverbial guards, and truncated `one of.`/`any of.`.
+        for sample, start_i, rp in (
+            ("It includes no meaningful part of it.", 2, None),
+            ("It does not include backups during the trial or even a very small meaningful core part of this feature.", 4, None),
+            ("It does not include backups during the trial or even a small part of that warranty.", 4, None),
+            ("It does not include backups outside one of the service windows.", 4, None),
+            ("It does not include backups as part of this feature.", 4, None),
+            ("It does not include this or part of the warranty.", 4, None),
+            ("It includes neither this nor part of the warranty.", 2, None),
+            ("It does not include backups during the trial or one of course.", 4, None),
+            ("It does not include backups during the trial or one of late.", 4, None),
+            ("It does not include backups during the trial or one of necessity.", 4, None),
+            ("It does not include one of.", 4, None),
+            ("It does not include any of.", 4, None),
+            ("It offers no support for backups during the trial or with any one of the features.", 5, "for"),
+        ):
+            stoks = _raw_token_seq(sample)
+            forced_cache = _ObjScanCache(stoks)
+            forced_cache.ensure_tables()
+            assert _is_governed_obj_ref(stoks, start_i, repeat_prep=rp, _cache=None) == _is_governed_obj_ref(
+                stoks, start_i, repeat_prep=rp, _cache=forced_cache,
+            ), sample
+
+        # Direct `_PARTITIVE_HEADER_STOP` `or`/`nor` unit checks (uncached and cached).
+        for sample, idx in (
+            ("It does not include this or part of the warranty.", 4),
+            ("It includes neither this nor part of the warranty.", 3),
+            ("It does not include backups or part of the warranty.", 4),
+            ("It includes neither backups nor part of the warranty.", 3),
+        ):
+            stoks = _raw_token_seq(sample)
+            forced_cache = _ObjScanCache(stoks)
+            forced_cache.ensure_tables()
+            assert _skip_partitive_prefix(stoks, idx) == idx, sample
+            assert _skip_partitive_prefix(stoks, idx, _cache=forced_cache) == idx, sample
+
+        # 6. Linear O(n) cached partitive-header scaling guard (kills omitting `_cache=_cache`).
+        sp_toks = ["support", "small"] * 1024
+        t0 = time.process_time()
+        assert _has_negated_containment_obj_anaphor(sp_toks) is False
+        elapsed = time.process_time() - t0
+        assert elapsed < 0.05, f"expected linear-time cached partitive-header scan, took {elapsed:.4f}s CPU"

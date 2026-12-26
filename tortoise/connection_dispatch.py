@@ -2799,10 +2799,6 @@ _PARTITIVE_QUANTS: frozenset[str] = frozenset({
     "any", "all", "none", "some", "part", "most", "much", "enough",
     "neither", "either", "one",
 })
-_PARTITIVE_PREMODS: frozenset[str] = frozenset({
-    "any", "no", "not", "single", "every", "each", "another", "almost",
-    "this", "that",
-})
 _NESTED_NP_DETS: frozenset[str] = frozenset({
     "the", "an", "these", "those",
     "our", "its", "their", "your", "my", "his", "her",
@@ -2821,6 +2817,7 @@ _OBJ_MOD_STOP_WORDS: frozenset[str] = (
 )
 _OBJ_NP_BOUNDARIES: frozenset[str] = _OBJ_MOD_STOP_WORDS | _OBJ_ANAPHOR_TAIL_WORDS
 _OBJ_NP_SCAN_STOP: frozenset[str] = (_OBJ_MOD_STOP_WORDS - {"one"}) | _NESTED_NP_DETS | {"as"}
+_PARTITIVE_HEADER_STOP: frozenset[str] = _OBJ_NP_SCAN_STOP | _DUAL_PREP_ADJS | {"or", "nor"}
 _OBJ_PP_MOD_PREPS: frozenset[str] = (
     (_ENDPOINT_COMPLEMENT_PREPS - {"of"})
     | _EXTRA_OBJ_PREPS
@@ -2863,7 +2860,7 @@ def _is_that_det_prev(tok: str) -> bool:
 class _ObjScanCache:
     """Lazy O(n) clause-scoped cache shared across repeated object-phrase scans."""
 
-    __slots__ = ("calls", "memo", "next_event", "next_pp_event", "part_ahead", "toks")
+    __slots__ = ("calls", "memo", "next_event", "next_pp_event", "part_ahead", "partitive_end", "toks")
 
     def __init__(self, toks: Sequence[str]) -> None:
         self.toks = toks
@@ -2871,6 +2868,7 @@ class _ObjScanCache:
         self.next_event: list[tuple[str, int] | None] | None = None
         self.next_pp_event: list[tuple[str, int] | None] | None = None
         self.part_ahead: list[bool] | None = None
+        self.partitive_end: list[int] | None = None
         self.calls = 0
 
     def ensure_tables(self) -> None:
@@ -2884,6 +2882,8 @@ class _ObjScanCache:
         cur_pp_ev: tuple[str, int] | None = None
         part_ah: list[bool] = [False] * (n + 1)
         has_part = False
+        part_end: list[int] = [-1] * (n + 1)
+        cur_part_end = -1
         for i in range(n - 1, -1, -1):
             tk = toks[i]
             if tk in ("or", "nor"):
@@ -2908,28 +2908,53 @@ class _ObjScanCache:
             elif tk in _GENERIC_PART_NOUNS:
                 has_part = True
             part_ah[i] = has_part
+            if tk in _PARTITIVE_HEADER_STOP:
+                cur_part_end = -1
+            elif (
+                i + 2 < n
+                and tk in _PARTITIVE_QUANTS
+                and toks[i + 1] == "of"
+                and not (tk == "one" and toks[i + 2] in _OBJ_ANAPHOR_OF_ADVERBS)
+            ):
+                cur_part_end = i + 2
+            part_end[i] = cur_part_end
         self.next_event = nxt_ev
         self.next_pp_event = nxt_pp_ev
         self.part_ahead = part_ah
+        self.partitive_end = part_end
 
 
-def _skip_partitive_prefix(toks: Sequence[str], idx: int) -> int:
-    """Advance past a simple or compound partitive header (e.g. ``one of``, ``any one of``, ``not even a single one of``)."""
+def _skip_partitive_prefix(
+    toks: Sequence[str],
+    idx: int,
+    *,
+    _cache: _ObjScanCache | None = None,
+) -> int:
+    """Advance past a simple or structurally modified partitive header (e.g. ``one of``, ``any meaningful part of``, ``even a small part of``)."""
     n = len(toks)
-    max_q = min(n - 2, idx + 4)
-    q = idx
-    while q < max_q:
+    if idx >= n:
+        return idx
+    first = toks[idx]
+    if first in _GENERIC_PART_START_DETS:
+        scan_start = idx + 1
+    elif first not in _PARTITIVE_HEADER_STOP:
+        scan_start = idx
+    else:
+        return idx
+    if _cache is not None and _cache.partitive_end is not None:
+        end = _cache.partitive_end[scan_start]
+        return end if end >= 0 else idx
+    q = scan_start
+    while q < n and toks[q] not in _PARTITIVE_HEADER_STOP:
         tk = toks[q]
         if (
-            tk in _PARTITIVE_QUANTS
+            q + 2 < n
+            and tk in _PARTITIVE_QUANTS
             and toks[q + 1] == "of"
             and not (tk == "one" and toks[q + 2] in _OBJ_ANAPHOR_OF_ADVERBS)
         ):
             return q + 2
-        if tk in _PARTITIVE_PREMODS or tk in _OBJ_FOCUS_MODS or tk.endswith("ly"):
-            q += 1
-            continue
-        break
+        q += 1
     return idx
 
 
@@ -3008,14 +3033,15 @@ def _is_governed_obj_ref(
     frames, repeated active prepositions (``for``/``to``/``without``/``with``)
     after ``or``/``nor``, intervening focus modifiers (``_OBJ_FOCUS_MODS``),
     inline ``neither``/``either``, ``all this``/``all that``/``all the``,
-    ``such an``, and simple or compound partitive headers
-    (``_skip_partitive_prefix``, e.g. ``one of``, ``any one of``, ``single one
-    of``, ``no part of``, ``not even a single one of``, ``almost every single
-    one of``, preserving ``one of course``/``late``/``necessity``), with lazy
-    O(n) memoization via ``_ObjScanCache`` when shared across multiple verbs
-    in a clause. Hard clause/relative barriers (``_OBJ_HARD_STOP`` and
-    relative-clause ``that`` after an unambiguous noun/pronoun) terminate
-    traversal.
+    ``such an``, and structurally modified partitive headers
+    (``_skip_partitive_prefix``, Round 56: stopping at ``_PARTITIVE_HEADER_STOP``
+    — prepositions, ``as``, nested determiners, dual prepositions, ``or``/``nor``,
+    and clause/relative barriers — with O(1) lookup via
+    ``_ObjScanCache.partitive_end``, preserving ``one of course``/``late``/
+    ``necessity``), with lazy O(n) memoization via ``_ObjScanCache`` when shared
+    across multiple verbs in a clause. Hard clause/relative barriers
+    (``_OBJ_HARD_STOP`` and relative-clause ``that`` after an unambiguous
+    noun/pronoun) terminate traversal.
 
     Fail-closed PP-coordination attachment boundary (Round 54): modifying PPs
     (``_OBJ_PP_MOD_PREPS``) suppress nested ``support for``/``access to``
@@ -3074,7 +3100,7 @@ def _is_governed_obj_ref(
             ):
                 cur += 1
                 continue
-            part_end = _skip_partitive_prefix(toks, cur)
+            part_end = _skip_partitive_prefix(toks, cur, _cache=_cache)
             if part_end != cur:
                 cur = part_end
                 continue
