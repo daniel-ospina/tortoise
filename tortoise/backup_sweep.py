@@ -114,6 +114,7 @@ from .hosted_backup import (
     _CONTENT_NODE_PREDICATE,
     _delete_backup_objects,
     _is_supabase_source,
+    count_data_nodes,
     create_backup,
     mirror_backup,
     prune_backups,
@@ -2606,6 +2607,19 @@ def _backup_graph(
         return {"status": "aborted_size_guard", "org_id": org_id,
                 "graph_id": graph_id, "count": count}
 
+    # Content-node count (excludes export-skipped bookkeeping markers like
+    # Meta{point_fts_v2}): the same node set the dump manifest and the loss
+    # guard use, so a bookkeeping-only graph is correctly EMPTY for carry-
+    # forward and pre-dump breach decisions.
+    content_count = count
+    if count > 0:
+        try:
+            content_count = count_data_nodes(db, graph_name)
+        except Exception as e:
+            logger.warning(
+                "content-node count failed for %s/%s: %s — using raw probe "
+                "count %d", org_id, graph_name, e, count)
+
     prior = read_graph_state(storage, org_id, graph_id)
     # Seamless default-graph promotion / rename baseline carry-forward.
     # A promoted custom graph aliases the default pointer while the old
@@ -2642,10 +2656,10 @@ def _backup_graph(
             legacy_rename = _is_legacy_default_rename(
                 org_id, prior_graph_name, graph_name)
             inactive = False
-            if count > 0 and not legacy_rename:
+            if content_count > 0 and not legacy_rename:
                 inactive = _prior_graph_confirmed_inactive(
                     registry, org_id, prior_graph_name)
-            if count > 0 and (legacy_rename or inactive):
+            if content_count > 0 and (legacy_rename or inactive):
                 if old_backup_id:
                     pin_backup_id(
                         storage, org_id, graph_id, old_backup_id,
@@ -2660,7 +2674,7 @@ def _backup_graph(
                     else "prior graph confirmed inactive",
                     old_backup_id or "<none>")
                 prior = {}
-            elif count == 0:
+            elif content_count == 0:
                 logger.warning(
                     "default_graph_baseline_not_migrated_empty: %s/%s default "
                     "graph is now %r (was %r) but the replacement graph is "
@@ -2973,7 +2987,7 @@ def _backup_graph(
     # ``backups/`` pool under R2 Object Lock (a post-dump catch still copies
     # and verifies out of ``backups/`` via ``_quarantine_uploaded``).
     predump_decision = _evaluate_nonempty_data_loss_guard(
-        node_count=count,
+        node_count=content_count,
         label_counts=label_counts,
         prev_node_count=prev_node_count,
         prev_label_counts=prev_label_counts,
@@ -2984,7 +2998,7 @@ def _backup_graph(
         node_count_usable=node_count_usable,
         prior_total_unknown=prior_total_unknown,
     )
-    predump_breach = count > 0 and (
+    predump_breach = content_count > 0 and (
         predump_decision["overall_fire"] or predump_decision["label_fire"])
     upload_prefix = "quarantine" if predump_breach else "backups"
 

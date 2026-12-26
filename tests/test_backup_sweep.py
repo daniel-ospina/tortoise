@@ -6896,6 +6896,75 @@ def test_default_graph_registry_error_fails_closed_no_migration(
         "vanished_old_graph")
 
 
+def test_default_graph_bookkeeping_only_replacement_is_still_empty(
+        shared_proj, caplog):
+    if shared_proj is None:
+        return
+    wipe(shared_proj)
+    proj = shared_proj
+    org = "team_book"
+    new_ns = f"org_{org}_g_new"
+    old_ns = "team_old_book"
+    g = proj.db.select_graph(new_ns)
+    g.query("CREATE (:Meta {key:'point_fts_v2'})")
+    cp = FakeControlPlane().seed("organizations", [
+        {"id": org, "graph_name": new_ns, "tier": "pro",
+         "backup_enabled": True},
+    ])
+    store = MemoryStorage()
+    old_bid = f"{org}/default/20200101T000000Z_11111111"
+    store.upload(_graph_state_key(org, "default"), json.dumps({
+        "graph_name": old_ns, "node_count": 10,
+        "label_counts": {"Point": 10},
+        "latest_object_key": f"backups/{old_bid}/dump.enc",
+        "updated_at": "2020-01-01T00:00:00+00:00",
+    }).encode())
+    res = run_backup_sweep(
+        db=proj.db, registry=cp, storage=store, config=_config(), org_ids=[org],
+    )
+    org_res = res["results"][org]
+    assert org_res["status"] == "data_loss_candidate", org_res
+    inc = next(i for i in res["incidents"]
+               if i["kind"] == "DATA_LOSS_CANDIDATE")
+    assert inc["detail"]["previous"] == 10 and inc["detail"]["now"] == 0, inc
+    assert "default_graph_pointer_changed" not in caplog.text
+    assert read_pinned_backup_ids(store, org, "default") == frozenset()
+    state = read_graph_state(store, org, "default")
+    assert state["graph_name"] == old_ns and state["node_count"] == 10, state
+
+
+def test_default_graph_active_prior_row_still_no_migration(
+        shared_proj, caplog):
+    if shared_proj is None:
+        return
+    proj = _make_env(None, shared_proj)
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    old_ns = "team_old_active"
+    reg.query(
+        "CREATE (g:Graph {id:'g_old_active', org_id:'team_x', "
+        "kind:'custom', namespace:'team_old_active', status:'active'})")
+    store = MemoryStorage()
+    store.upload(_graph_state_key("team_x", "default"), json.dumps({
+        "graph_name": old_ns, "node_count": 10,
+        "label_counts": {"Point": 10},
+        "updated_at": "2020-01-01T00:00:00+00:00",
+    }).encode())
+    incidents: list[dict] = []
+    res = backup_sweep._backup_graph(
+        db=proj.db, registry=reg, storage=store, config=_config(),
+        org_id="team_x",
+        graph={"graph_id": "default", "graph_name": _team_graph("team_x")},
+        now=datetime.now(UTC), incidents=incidents,
+    )
+    assert res["status"] == "data_loss_candidate", res
+    assert "default_graph_pointer_changed" not in caplog.text
+    assert any("NOT migrating the baseline" in r.getMessage()
+               for r in caplog.records)
+    assert read_pinned_backup_ids(store, "team_x", "default") == frozenset()
+    assert read_graph_state(store, "team_x", "default")["graph_name"] == (
+        old_ns)
+
+
 def test_data_loss_candidate_pin_and_quarantine_overall_drop(
         shared_proj, monkeypatch):
     if shared_proj is None:
