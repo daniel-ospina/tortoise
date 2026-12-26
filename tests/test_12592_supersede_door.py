@@ -415,7 +415,8 @@ def test_supersede_writes_the_coherent_triple_for_a_non_point(sdk, tmp_path,
     state = records[-1]["state"]
     assert state == {"status": "superseded", "supersededBy": new_name,
                      "supersededAt": result["superseded_at"],
-                     "validTo": succ_created}, state
+                     "validTo": succ_created,
+                     "validToPrecision": None}, state
     # The successor itself is untouched.
     assert _row(sdk, label, new)[0] != "superseded", (
         "the successor must not be terminalized by naming it")

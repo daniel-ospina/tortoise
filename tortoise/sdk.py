@@ -36332,9 +36332,9 @@ class TortoiseSDK:
             if not _should_settle:
                 return _prob_res
             _prob_meta = _prob_res
-        _win_props = {"validTo": _win_to}
-        if _win_prec is not None:
-            _win_props["validToPrecision"] = _win_prec
+        # Always write the precision slot (None clears a stale token) so the
+        # bound and its annotation move together (#3644).
+        _win_props = {"validTo": _win_to, "validToPrecision": _win_prec}
         applied = self.update_knowledge(
             old_id, status=_SUPERSEDED_STATUS,
             supersededBy=successor_name, supersededAt=instant,

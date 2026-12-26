@@ -297,7 +297,9 @@ _MINIMAL_RECORDS: dict[str, dict] = {
                           "src": "p1", "tgt": "p2", "rel": "IMPL",
                           "msg_alpha": 0.5, "msg_beta": 0.5},
     "ObjectRegistered": {"id": "o1", "name": "n1", "objectKind": "document"},
-    "ObjectSuperseded": {"id": "o1", "name": "n1", "supersedes_by": "o2"},
+    "ObjectSuperseded": {"id": "o1", "name": "n1", "supersedes_by": "o2",
+                         "valid_to": "2026-03-01T00:00:00Z",
+                         "valid_to_precision": "day"},
     "SubjectAdded": {"id": "s1", "name": "sub1", "subjectKind": "other"},
     "EventRecorded": {"id": "e1", "eventId": "e1", "eventKind": "x"},
     "SourceCreated": {"id": "u1", "url": "u1", "sourceKind": "web"},
@@ -1635,6 +1637,19 @@ def test_the_lifecycle_patch_carriers_store_their_primary_columns():
             f"{record_type} dropped §17.5 PRIMARY {sorted(required - stored)} — "
             "the fold replays them verbatim, so the record must store them"
         )
+
+
+def test_object_superseded_patch_stores_the_window_end():
+    """#3644: the ObjectSuperseded patch must project `valid_to` and its
+    precision into the record's props tail, like PointSuperseded."""
+    stored = _stored_names(rp.mutations_for(
+        {"type": "ObjectSuperseded", "ts": "T", "id": "o1", "name": "n1",
+         "supersedes_by": "o2", "valid_to": "2026-03-01T00:00:00Z",
+         "valid_to_precision": "day"},
+        org_id="o", graph_id="g"))
+    assert {"valid_to", "valid_to_precision"} <= stored, (
+        "ObjectSuperseded dropped the window end from the record projection"
+    )
 
 
 def test_point_superseded_does_not_rewrite_the_predecessors_valid_from():

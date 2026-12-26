@@ -7130,13 +7130,15 @@ class _EntityHandlers:
         _vt_cas = ""
         _vt_set = ""
         if valid_to is not None:
+            # #3644: the bound and its precision annotation move together —
+            # writing a dated end with no precision must CLEAR a stale token
+            # (e.g. a prior END_UNKNOWN 'unknown' marker) rather than leave
+            # the pair incoherent.
             _vt_cas += (", o.validTo = CASE WHEN live THEN $vt "
-                        "ELSE o.validTo END ")
-            _vt_set += ", o.validTo=$vt"
-        if valid_to_precision is not None:
-            _vt_cas += (", o.validToPrecision = CASE WHEN live THEN $vtp "
+                        "ELSE o.validTo END, "
+                        "o.validToPrecision = CASE WHEN live THEN $vtp "
                         "ELSE o.validToPrecision END ")
-            _vt_set += ", o.validToPrecision=$vtp"
+            _vt_set += ", o.validTo=$vt, o.validToPrecision=$vtp"
         if cas:
             # Engine-verified form (#2242 round-1 probe): FalkorDB rejects a
             # bare `NOT IN $param`; `NOT (o.status IN $excluded)` parses and
@@ -7159,7 +7161,6 @@ class _EntityHandlers:
         common_params = {"sb": supersedes_by, "sa": superseded_at}
         if valid_to is not None:
             common_params["vt"] = valid_to
-        if valid_to_precision is not None:
             common_params["vtp"] = valid_to_precision
         if cas:
             common_params["excluded"] = excluded

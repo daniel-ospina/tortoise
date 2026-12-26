@@ -761,6 +761,32 @@ def test_supersession_closes_the_family_window_contiguously_and_replays(src):
     sdk._get_proj().rebuild_all(str(events), confirm_destructive=True)
     assert _temporal_props(sdk, "Object", o1) == live[0]
     assert _temporal_props(sdk, "Subject", s1) == live[1]
+    assert "validToPrecision" not in _node_props(sdk, "Object", o1)
+    assert "validToPrecision" not in _node_props(sdk, "Subject", s1)
+
+
+@pytest.mark.parametrize("label", ["Object", "Subject"])
+def test_supersession_by_an_undated_successor_clears_a_stale_precision(src, label):
+    """Writing a new validTo clears a stored precision token when the resolved
+    end carries none (e.g. a prior END_UNKNOWN marker)."""
+    _events, sdk = src
+    old = _create_obj_or_subj(
+        sdk, label, f"StalePrecOld{label}", validFrom="2026-01-01T00:00:00Z")
+    new = _create_obj_or_subj(sdk, label, f"StalePrecNew{label}")
+    sdk.update_knowledge(old, validToPrecision="unknown")
+    pre = _node_props(sdk, label, old)
+    assert pre.get("validToPrecision") == "unknown" and "validTo" not in pre
+    sdk.supersede_knowledge(old, new)
+    succ_created = _node_props(sdk, label, new)["createdAt"]
+    p = _node_props(sdk, label, old)
+    assert p["validTo"] == succ_created
+    assert "validToPrecision" not in p, (
+        "the stale precision token survived the new bound write")
+    sdk._get_proj().rebuild_all(str(_events), confirm_destructive=True)
+    p2 = _node_props(sdk, label, old)
+    assert p2["validTo"] == succ_created
+    assert "validToPrecision" not in p2, (
+        "the stale precision token came back on replay")
 
 
 @pytest.mark.parametrize("label", ["Object", "Subject"])
@@ -794,6 +820,8 @@ def test_capture_supersession_lane_closes_the_family_window_and_replays(src):
     sa = _create_obj_or_subj(
         sdk, "Subject", "CapSA", validFrom="2026-01-01T00:00:00Z")
     _create_obj_or_subj(sdk, "Subject", "CapSB", validFrom="2026-04-01T00:00:00Z")
+    sdk.update_knowledge(oa, validToPrecision="unknown")
+    sdk.update_knowledge(sa, validToPrecision="unknown")
     warns: list = []
     applied = commit_ops.apply_supersessions(
         proj, sdk,
@@ -806,6 +834,7 @@ def test_capture_supersession_lane_closes_the_family_window_and_replays(src):
     assert pa["expiredAt"] == "2026-02-02T00:00:00Z"
     ps = _node_props(sdk, "Subject", sa)
     assert ps["validTo"] == "2026-04-01T00:00:00Z"
+    assert "validToPrecision" not in pa and "validToPrecision" not in ps
     rec = [r for r in _records(events)
            if r.get("type") == "ObjectSuperseded"][-1]
     assert rec["valid_to"] == "2026-03-01T00:00:00Z"
@@ -820,6 +849,8 @@ def test_capture_supersession_lane_closes_the_family_window_and_replays(src):
     for field in ("status", "supersededBy", "validFrom", "validTo", "expiredAt"):
         assert now_subj.get(field) == live[1].get(field), (
             f"Subject {field} moved across rebuild: {live[1]} -> {now_subj}")
+    assert "validToPrecision" not in _node_props(sdk, "Object", oa)
+    assert "validToPrecision" not in _node_props(sdk, "Subject", sa)
 
 
 def test_capture_supersession_lane_skips_an_inverted_family_window(src):

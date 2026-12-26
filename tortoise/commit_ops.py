@@ -1939,9 +1939,8 @@ def _apply_subject_supersession(proj, sdk, ref, supersedes_by,
     _stored_successor = _one_successor_spelling(
         [sname for _sid, sname in _visible_successors], supersedes_by)
     state = {"status": "superseded", "supersededBy": _stored_successor,
-             "supersededAt": _instant, "validTo": _win_to}
-    if _win_prec is not None:
-        state["validToPrecision"] = _win_prec
+             "supersededAt": _instant, "validTo": _win_to,
+             "validToPrecision": _win_prec}
     keys = list(state)
     try:
         applied = proj.g.query(
@@ -2945,9 +2944,8 @@ def apply_supersessions(proj, sdk, records, *, session_id, warn=None,
                 [sname for _sid, sname in _visible_successors], supersedes_by)
             _emit_kwargs = dict(
                 id=obj_id, name=obj_name, supersedes_by=_stored_successor,
-                session_id=session_id, evidence=evidence, valid_to=_win_to)
-            if _win_prec is not None:
-                _emit_kwargs["valid_to_precision"] = _win_prec
+                session_id=session_id, evidence=evidence,
+                valid_to=_win_to, valid_to_precision=_win_prec)
             sdk._emit_event("ObjectSuperseded", **_emit_kwargs)
             # #3590: the fold is ID-KEYED, and the name-keyed fallback is
             # retired (a fold that reaches a node by NAME can fold a same-name
@@ -2955,9 +2953,8 @@ def apply_supersessions(proj, sdk, records, *, session_id, warn=None,
             # longer be set (the id-less target is refused above), so the id is
             # always present here.
             fold_ev = {"name": obj_name, "supersedes_by": _stored_successor,
-                       "id": obj_id, "valid_to": _win_to}
-            if _win_prec is not None:
-                fold_ev["valid_to_precision"] = _win_prec
+                       "id": obj_id, "valid_to": _win_to,
+                       "valid_to_precision": _win_prec}
             folded, fold_matched = proj._fold_object_superseded(
                 fold_ev, cas=True)  # #2242: the LIVE path opts into the CAS
             if folded == 0:
