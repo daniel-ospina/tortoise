@@ -2768,7 +2768,7 @@ async def patch_sense_making_entity(
                     ):
                         updates_for_sdk["validTo"] = None
             else:
-                updates_for_sdk.update(temporal_updates)
+                updates_for_sdk |= temporal_updates
 
             _durable_target_row = _rec_target
             if _durable_target_row is None and sdk._hybrid_has_durable_store():
