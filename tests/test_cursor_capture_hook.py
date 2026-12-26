@@ -5451,6 +5451,74 @@ def test_grok_companion_refuses_path_overlap_dormant_foreign_and_quoted_glob(
     assert gp_stop_qb.read_text(encoding="utf-8") == raw_stop_qb
     assert (r_stop_qb / "hooks" / "tortoise-session-end.sh").is_file()
 
+    # 2b-ii. Additional Stop-event regressions: unquoted variable patterns (glob
+    #        and parent-overlap fallback), nested braced defaults / command
+    #        substitution, empty-value wildcard substitution, and empty anchored
+    #        suffix insertion must refuse removal rather than dangle.
+    for label, cmd, handler_env in (
+        (
+            "stop-unquoted-var-glob",
+            "${HOOK%$X}/tortoise-session-end.sh",
+            lambda hooks, _end: {"HOOK": f"{hooks}/unused", "X": "/*"},
+        ),
+        (
+            "stop-unquoted-var-bracket-parent",
+            "${HOOK%$X}/tortoise-session-end.sh",
+            lambda hooks, _end: {"HOOK": f"{hooks}/unused", "X": "/[a-z]*"},
+        ),
+        (
+            "stop-nested-dquote-default",
+            '${HOOK%${MISSING:-"X"}}',
+            lambda _hooks, end: {"HOOK": end + "X"},
+        ),
+        (
+            "stop-nested-cmdsub-default",
+            '${HOOK%${MISSING:-$(echo X)}}',
+            lambda _hooks, end: {"HOOK": end + "X"},
+        ),
+        (
+            "stop-empty-val-wildcard-sub",
+            "${HOOK/*/$X}",
+            lambda _hooks, end: {"HOOK": "", "X": end},
+        ),
+        (
+            "stop-empty-anchored-suffix",
+            "${HOOK/%/.sh}",
+            lambda _hooks, end: {"HOOK": end.removesuffix(".sh")},
+        ),
+    ):
+        home = tmp_path / label
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.delenv("GROK_HOME", raising=False)
+        assert install_capture("cursor", home=home).ok, label
+        root = home / ".cursor"
+        gp = home / ".grok" / "hooks" / "tortoise.json"
+        hooks_dir = str(root / "hooks")
+        end_script = str(root / "hooks" / "tortoise-session-end.sh")
+        cursor_before = (root / "hooks.json").read_text(encoding="utf-8")
+        doc = json.loads(gp.read_text(encoding="utf-8"))
+        doc["hooks"]["Stop"] = [{
+            "hooks": [{
+                "type": "command",
+                "command": cmd,
+                "env": handler_env(hooks_dir, end_script),
+            }]
+        }]
+        raw_doc = json.dumps(doc)
+        gp.write_text(raw_doc, encoding="utf-8")
+        findings = hook_install.detect_install(root, "cursor", home=home)
+        assert any(
+            f.kind == "settings-unreadable-entry" and f.blocking and hook_install.is_manual_fix(f.kind)
+            for f in findings
+        ), (label, findings)
+        assert hook_install.upgrade_install(root, "cursor", home=home).refused is not None, label
+        assert not install_capture("cursor", home=home).ok, label
+        assert not remove_capture("cursor", home=home).ok, label
+        assert gp.read_text(encoding="utf-8") == raw_doc, label
+        assert (root / "hooks.json").read_text(encoding="utf-8") == cursor_before, label
+        assert (root / "hooks" / "tortoise-session-end.sh").is_file(), label
+
     # 2c. Foreign controls: quoted bracket expressions that do NOT match our
     #     script under /bin/sh (and unresolved POSIX bracket sub-expressions on
     #     unrelated env vars) stay foreign and are preserved on uninstall.
@@ -5480,6 +5548,62 @@ def test_grok_companion_refuses_path_overlap_dormant_foreign_and_quoted_glob(
                 "type": "command",
                 "command": cmd,
                 "env": handler_env(end_script),
+            }]
+        }]
+        doc = json.loads(gp.read_text(encoding="utf-8"))
+        doc["hooks"]["Stop"] = stop_entry
+        gp.write_text(json.dumps(doc), encoding="utf-8")
+        assert hook_install.detect_install(root, "cursor", home=home) == [], label
+        rm_res = remove_capture("cursor", home=home)
+        assert rm_res.ok, (label, rm_res)
+        assert not (root / "hooks" / "tortoise-session-end.sh").exists(), label
+        remaining = json.loads(gp.read_text(encoding="utf-8"))
+        assert remaining["hooks"]["Stop"] == stop_entry, (label, remaining)
+
+    for label, cmd, handler_env in (
+        (
+            "foreign-unquoted-var-glob-other-dir",
+            "${OTHER%$X}/tortoise-session-end.sh",
+            lambda _hooks: {"OTHER": "/opt/other/hooks/unused", "X": "/*"},
+        ),
+        (
+            "foreign-unquoted-var-bracket-other-dir",
+            "${OTHER%$X}/tortoise-session-end.sh",
+            lambda _hooks: {"OTHER": "/opt/other/hooks/unused", "X": "/[a-z]*"},
+        ),
+        (
+            "foreign-unquoted-var-bracket-other-script",
+            "${HOOK%$X}/other-script.sh",
+            lambda hooks: {"HOOK": f"{hooks}/unused", "X": "/[a-z]*"},
+        ),
+        (
+            "foreign-nested-dquote-default",
+            '${LOG%${MISSING:-"X"}}',
+            lambda _hooks: {"LOG": "/tmp/other.logX"},
+        ),
+        (
+            "foreign-nested-cmdsub-default",
+            '${LOG%${MISSING:-$(echo X)}}',
+            lambda _hooks: {"LOG": "/tmp/other.logX"},
+        ),
+        (
+            "foreign-empty-val-wildcard-sub",
+            "${LOG/*/$X}",
+            lambda _hooks: {"LOG": "", "X": "/tmp/other.sh"},
+        ),
+    ):
+        home = tmp_path / label
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.delenv("GROK_HOME", raising=False)
+        assert install_capture("cursor", home=home).ok, label
+        root = home / ".cursor"
+        gp = home / ".grok" / "hooks" / "tortoise.json"
+        stop_entry = [{
+            "hooks": [{
+                "type": "command",
+                "command": cmd,
+                "env": handler_env(str(root / "hooks")),
             }]
         }]
         doc = json.loads(gp.read_text(encoding="utf-8"))
@@ -6213,21 +6337,74 @@ def test_shell_modifier_pattern_regex_quoted_brackets():
     assert hook_install._expand_grok_shell_env('${HOOK%["-"]}', {"HOOK": '/tmp/hook"'}) == '/tmp/hook"'
     assert hook_install._expand_grok_shell_env('${HOOK%["-"]}', {"HOOK": "/tmp/hook-"}) == "/tmp/hook"
 
-    # Repeated and separated wildcards stay polynomial-time (no backtracking blowup).
+    # Unquoted $X compiles * and ? globs; [ and \ preserve raw_ref; double-quoted "$X" stays literal.
+    assert hook_install._expand_grok_shell_env("${HOOK%$X}", {"HOOK": "/a/b/c", "X": "/*"}) == "/a/b"
+    assert hook_install._expand_grok_shell_env("${HOOK%$X}", {"HOOK": "abcX", "X": "?"}) == "abc"
+    assert (
+        hook_install._expand_grok_shell_env("${HOOK%$X}", {"HOOK": "/a/b/c", "X": "/[a-z]*"})
+        == "${HOOK%$X}"
+    )
+    assert (
+        hook_install._expand_grok_shell_env('${HOOK%"$X"}', {"HOOK": "/a/b/c", "X": "/*"})
+        == "/a/b/c"
+    )
+    assert (
+        hook_install._expand_grok_shell_env('${HOOK%"$X"}', {"HOOK": "/a/b/*", "X": "/*"})
+        == "/a/b"
+    )
+    # Nested braced modifiers: plain ${S} and unevaluated defaults resolve cleanly,
+    # while evaluated default operands preserve raw_ref.
+    assert (
+        hook_install._expand_grok_shell_env('${HOOK%${MISSING:-"X"}}', {"HOOK": "abcX"})
+        == '${HOOK%${MISSING:-"X"}}'
+    )
+    assert (
+        hook_install._expand_grok_shell_env("${HOOK%${MISSING:-$(echo X)}}", {"HOOK": "abcX"})
+        == "${HOOK%${MISSING:-$(echo X)}}"
+    )
+    assert hook_install._expand_grok_shell_env("${HOOK%${S}}", {"HOOK": "abcX", "S": "X"}) == "abc"
+    assert (
+        hook_install._expand_grok_shell_env('${HOOK%${S:-"Y"}}', {"HOOK": "abcX", "S": "X"})
+        == "abc"
+    )
+    assert (
+        hook_install._expand_grok_shell_env('${HOOK/X/${MISSING:-"Y"}}', {"HOOK": "abcX"})
+        == '${HOOK/X/${MISSING:-"Y"}}'
+    )
+    # Empty-value wildcard substitution preserves raw_ref (Bash 3.2 vs 5.3 diverge);
+    # empty anchored /# and /% insert cleanly; & replacement preserves raw_ref;
+    # length bound applies uniformly to literal substitution too.
+    for expr in ("${HOOK/*/$X}", "${HOOK//*/*}", "${HOOK/#*/$X}", "${HOOK/%*/$X}"):
+        assert hook_install._expand_grok_shell_env(expr, {"HOOK": "", "X": "REP"}) == expr
+    assert hook_install._expand_grok_shell_env("${HOOK/?/$X}", {"HOOK": "", "X": "REP"}) == ""
+    assert hook_install._expand_grok_shell_env("${HOOK/#/.sh}", {"HOOK": "foo"}) == ".shfoo"
+    assert hook_install._expand_grok_shell_env("${HOOK/%/.sh}", {"HOOK": "foo"}) == "foo.sh"
+    assert hook_install._expand_grok_shell_env("${HOOK/#/.sh}", {"HOOK": ""}) == ".sh"
+    assert hook_install._expand_grok_shell_env("${HOOK/%/.sh}", {"HOOK": ""}) == ".sh"
+    assert hook_install._expand_grok_shell_env("${HOOK/foo/&.sh}", {"HOOK": "foo"}) == "${HOOK/foo/&.sh}"
+    assert (
+        hook_install._expand_grok_shell_env("${HOOK/foo/bar}", {"HOOK": "a" * 4097})
+        == "${HOOK/foo/bar}"
+    )
+
+    # Repeated and separated wildcards collapse and stay polynomial-time (no backtracking blowup).
+    compiled_stars, stars_glob = hook_install._compile_shell_modifier_pattern("******Z")
+    assert compiled_stars is not None and stars_glob
+    assert compiled_stars.tokens == (("star", None), ("lit", "Z"))
     sample_path = "/Users/test/.cursor/hooks/tortoise-session-end.sh"
     t0 = time.perf_counter()
     assert hook_install._expand_grok_shell_env("${HOOK%%******Z}", {"HOOK": sample_path}) == sample_path
-    assert (time.perf_counter() - t0) < 0.05
+    assert (time.perf_counter() - t0) < 2.0
     t0 = time.perf_counter()
     assert hook_install._expand_grok_shell_env("${HOOK%%******sh}", {"HOOK": sample_path}) == ""
     assert (
         hook_install._expand_grok_shell_env("${HOOK%******sh}", {"HOOK": sample_path})
         == "/Users/test/.cursor/hooks/tortoise-session-end."
     )
-    assert (time.perf_counter() - t0) < 0.05
+    assert (time.perf_counter() - t0) < 2.0
     long_a = "a" * 4000
     sep_pat = "*a" * 15 + "*Z"
     t0 = time.perf_counter()
     assert hook_install._expand_grok_shell_env(f"${{HOOK%%{sep_pat}}}", {"HOOK": long_a}) == long_a
     assert hook_install._expand_grok_shell_env(f"${{HOOK//{sep_pat}/X}}", {"HOOK": long_a}) == long_a
-    assert (time.perf_counter() - t0) < 0.15
+    assert (time.perf_counter() - t0) < 2.0

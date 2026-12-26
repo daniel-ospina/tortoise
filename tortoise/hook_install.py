@@ -76,7 +76,7 @@ import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NamedTuple
 
 #: The marker token.  A canonical marker is a column-0 comment line of the
 #: form ``# tortoise-hook-version: <int>`` (shell) or
@@ -3796,16 +3796,21 @@ def _read_shell_var_ref(raw: str, pos: int) -> tuple[str, str | None, int]:
     return "literal", "$", pos + 1
 
 
+class _ShellCharClass(NamedTuple):
+    negated: bool
+    literals: frozenset[str]
+    ranges: tuple[tuple[str, str], ...]
+
+
 def _glob_token_matches(token: tuple[str, object], ch: str) -> bool:
     kind, arg = token
     if kind == "lit":
         return ch == arg
     if kind == "any":
         return True
-    if kind == "class":
-        negated, literals, ranges = arg  # type: ignore[misc]
-        hit = ch in literals or any(lo <= ch <= hi for lo, hi in ranges)
-        return (not hit) if negated else hit
+    if kind == "class" and isinstance(arg, _ShellCharClass):
+        hit = ch in arg.literals or any(lo <= ch <= hi for lo, hi in arg.ranges)
+        return (not hit) if arg.negated else hit
     return False
 
 
@@ -4136,7 +4141,7 @@ def _compile_shell_bracket_expr(
         literals.add(val)
         k += 1
 
-    return "ok", ("class", (negated, frozenset(literals), tuple(ranges))), j
+    return "ok", ("class", _ShellCharClass(negated, frozenset(literals), tuple(ranges))), j
 
 
 def _compile_shell_modifier_pattern(
@@ -4219,10 +4224,17 @@ def _compile_shell_modifier_pattern(
             if kind == "invalid" or ref is None or expand_ref is None:
                 return None, True
             ok, expanded = expand_ref(ref)
-            if not ok or any(c in "*?[\\" for c in expanded):
+            if not ok or len(expanded) > 4096 or any(c in "[\\" for c in expanded):
                 return None, True
             for c in expanded:
-                tokens.append(("lit", c))
+                if c == "*":
+                    has_glob = True
+                    tokens.append(("star", None))
+                elif c == "?":
+                    has_glob = True
+                    tokens.append(("any", None))
+                else:
+                    tokens.append(("lit", c))
             i = nxt
             continue
         if ch == "'":
@@ -4426,6 +4438,42 @@ def _expand_grok_shell_env(
             max_len=max_len,
         )
 
+    def _expand_modifier_ref(ref: str) -> tuple[bool, str]:
+        if _depth >= max_depth:
+            return False, ref
+        if ref.startswith("${") and ref.endswith("}"):
+            inner = ref[2:-1]
+            if (
+                inner
+                and inner.isascii()
+                and (inner[0].isalpha() or inner[0] == "_")
+                and inner.replace("_", "a").isalnum()
+            ):
+                if inner in effective_env:
+                    return True, effective_env[inner]
+                return False, ref
+            n_end = 0
+            while n_end < len(inner) and inner[n_end].isascii() and (
+                inner[n_end].isalnum() or inner[n_end] == "_"
+            ):
+                n_end += 1
+            vname = inner[:n_end]
+            if vname and (vname[0].isalpha() or vname[0] == "_"):
+                sub_mod = inner[n_end:]
+                v_set = vname in effective_env
+                v_val = effective_env.get(vname, "")
+                if sub_mod.startswith((":-", ":=")) and v_val != "":
+                    return True, v_val
+                if sub_mod.startswith(("-", "=")) and v_set:
+                    return True, v_val
+                if sub_mod.startswith(":+") and v_set and v_val == "":
+                    return True, ""
+            return False, ref
+        vname = ref[1:]
+        if vname in effective_env:
+            return True, effective_env[vname]
+        return False, ref
+
     parts: list[str] = []
     out_len = 0
     i = 0
@@ -4504,20 +4552,9 @@ def _expand_grok_shell_env(
                     elif len(val) > 4096:
                         emit = raw_ref
                     else:
-                        def _expand_ref(ref: str) -> tuple[bool, str]:
-                            if _depth >= max_depth:
-                                return False, ref
-                            if ref.startswith("${"):
-                                res = _sub(ref)
-                                return res != ref, res
-                            vname = ref[1:]
-                            if vname in effective_env:
-                                return True, effective_env[vname]
-                            return False, ref
-
                         op = mod[:2] if mod.startswith(("%%", "##")) else mod[0]
                         pat, _pat_glob = _compile_shell_modifier_pattern(
-                            mod[len(op):], expand_ref=_expand_ref,
+                            mod[len(op):], expand_ref=_expand_modifier_ref,
                         )
                         if pat is None or len(pat.tokens) > 256:
                             emit = raw_ref
@@ -4537,34 +4574,34 @@ def _expand_grok_shell_env(
                     if not is_set:
                         emit = ""
                     else:
-                        def _expand_ref_sub(ref: str) -> tuple[bool, str]:
-                            if _depth >= max_depth:
-                                return False, ref
-                            if ref.startswith("${"):
-                                res = _sub(ref)
-                                return res != ref, res
-                            vname = ref[1:]
-                            if vname in effective_env:
-                                return True, effective_env[vname]
-                            return False, ref
-
                         replace_all = mod.startswith("//")
                         anchor_prefix = not replace_all and mod.startswith("/#")
                         anchor_suffix = not replace_all and mod.startswith("/%")
                         body = mod[2:] if (replace_all or anchor_prefix or anchor_suffix) else mod[1:]
                         pat_raw, rep_raw = _split_unescaped_slash(body)
                         pat, pat_glob = _compile_shell_modifier_pattern(
-                            pat_raw, expand_ref=_expand_ref_sub,
+                            pat_raw, expand_ref=_expand_modifier_ref,
                         )
                         rep = _expand_and_unquote_shell_word(
-                            rep_raw, expand_ref=_expand_ref_sub,
+                            rep_raw, expand_ref=_expand_modifier_ref,
                         )
-                        if pat is None or rep is None:
+                        if (
+                            pat is None
+                            or rep is None
+                            or "&" in rep
+                            or len(val) > 4096
+                            or len(pat.tokens) > 256
+                        ):
                             emit = raw_ref
                         elif not pat_glob:
                             pat_lit = "".join(str(arg) for _k, arg in pat.tokens)
                             if not pat_lit:
-                                emit = val
+                                if anchor_prefix:
+                                    emit = rep + val
+                                elif anchor_suffix:
+                                    emit = val + rep
+                                else:
+                                    emit = val
                             elif anchor_prefix:
                                 emit = (rep + val[len(pat_lit):]) if val.startswith(pat_lit) else val
                             elif anchor_suffix:
@@ -4575,7 +4612,7 @@ def _expand_grok_shell_env(
                                     if replace_all
                                     else val.replace(pat_lit, rep, 1)
                                 )
-                        elif len(val) > 4096 or len(pat.tokens) > 256:
+                        elif val == "" and pat.fullmatch(""):
                             emit = raw_ref
                         elif anchor_prefix:
                             idx = pat.match_prefix_end(val, longest=True)
@@ -4705,18 +4742,81 @@ def _has_unresolved_script_modifier_ref(
     target_parents: set[str],
     *,
     fs_case_insensitive: bool = False,
+    target_parent_inode: tuple[int, int] | None = None,
+    source_dir: Path | None = None,
 ) -> bool:
     """Conservative fallback when a shell modifier still leaves ``$`` unresolved."""
     if not any(tok in command for tok in ("${", "$(", "`")):
         return False
-    if not any("$" in c for c in runtime_cmds):
+    unresolved_cmds = [c for c in runtime_cmds if "$" in c or "`" in c]
+    if not unresolved_cmds:
         return False
+
+    def _fold(s: str) -> str:
+        return unicodedata.normalize("NFD", s).casefold() if fs_case_insensitive else s
+
     stem = Path(spec.name).stem
-    needle = stem.casefold() if fs_case_insensitive else stem
-    for braced_name, bare_name in re.findall(
-        r"\$\{!?([A-Za-z_][A-Za-z0-9_]*)|\$([A-Za-z_][A-Za-z0-9_]*)",
-        command,
-    ):
+    needle = _fold(stem)
+    spec_needle = _fold(spec.name)
+    cmd_mentions_stem = any(needle in _fold(c) for c in unresolved_cmds)
+    cmd_mentions_spec = any(spec_needle in _fold(c) for c in unresolved_cmds)
+    folded_parents = {_fold(p.rstrip("/")) for p in target_parents if p.rstrip("/")}
+    folded_roots = {
+        _fold(os.path.dirname(p.rstrip("/")))
+        for p in target_parents
+        if os.path.dirname(p.rstrip("/")) not in ("", "/")
+    }
+    folded_tail2: set[str] = set()
+    for p in target_parents:
+        parts = Path(p).parts
+        if len(parts) >= 2:
+            folded_tail2.add(_fold(f"{parts[-2]}/{parts[-1]}"))
+    var_re = re.compile(r"\$\{!?([A-Za-z_][A-Za-z0-9_]*)|\$([A-Za-z_][A-Za-z0-9_]*)")
+    unresolved_var_names = {
+        b or n for c in unresolved_cmds for b, n in var_re.findall(c) if (b or n)
+    }
+
+    def _val_overlaps_target_parent(val: str) -> bool:
+        if "\x00" in val:
+            return False
+        p_val = Path(val)
+        is_abs = p_val.is_absolute()
+        cands: list[str] = [val]
+        if ".." not in p_val.parts:
+            cands.append(os.path.normpath(val))
+        if is_abs:
+            with contextlib.suppress(OSError, ValueError, RuntimeError):
+                cands.append(str(p_val.resolve(strict=False)))
+        elif source_dir is not None:
+            joined = source_dir / val
+            cands.append(str(joined))
+            with contextlib.suppress(OSError, ValueError, RuntimeError):
+                cands.append(str(joined.resolve(strict=False)))
+        for cand in cands:
+            fc = _fold(cand.rstrip("/"))
+            if not fc:
+                continue
+            if any(fp in fc for fp in folded_parents):
+                return True
+            if any(fc == fr or fc.startswith(fr + "/") for fr in folded_roots):
+                return True
+            if not is_abs and any(t2 in fc for t2 in folded_tail2):
+                return True
+        if target_parent_inode is not None and is_abs:
+            cur = p_val
+            for _ in range(16):
+                try:
+                    st = os.stat(cur)
+                except (OSError, ValueError):
+                    st = None
+                if st is not None and (st.st_dev, st.st_ino) == target_parent_inode:
+                    return True
+                if cur.parent == cur:
+                    break
+                cur = cur.parent
+        return False
+
+    for braced_name, bare_name in var_re.findall(command):
         var = braced_name or bare_name
         if not var or var in _GROK_RUNNER_ALWAYS_SET_ENV:
             continue
@@ -4728,13 +4828,14 @@ def _has_unresolved_script_modifier_ref(
                 resolved_val = str(Path(val).resolve())
             except (OSError, ValueError, RuntimeError):
                 resolved_val = val
-            if not any(
-                p.startswith(resolved_val.rstrip("/") + "/")
-                for p in target_parents
-            ):
+            home_prefix = _fold(resolved_val.rstrip("/")) + "/"
+            if not any(fp.startswith(home_prefix) for fp in folded_parents):
                 continue
-        hay = val.casefold() if fs_case_insensitive else val
-        if needle in hay:
+            if cmd_mentions_spec and "HOME" in unresolved_var_names:
+                return True
+        elif cmd_mentions_stem and _val_overlaps_target_parent(val):
+            return True
+        if needle in _fold(val):
             return True
     return False
 
@@ -5106,6 +5207,8 @@ def _classify_companion_handler_command(
         spec,
         target_parents,
         fs_case_insensitive=fs_case_insensitive,
+        target_parent_inode=target_parent_inode,
+        source_dir=source_dir,
     ):
         return "ambiguous"
     return "foreign"
