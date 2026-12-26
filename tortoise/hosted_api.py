@@ -42651,16 +42651,20 @@ def _pack_entries_from_body(raw: object) -> list[dict] | None:
 
 
 def _registry_graph_list(org_id: str) -> list[dict]:
-    """Registry-lane ``list_memory_graphs`` in ONE worker hop — SDK construction
-    included (#8648 review P1).
+    """Graph metadata for callers that read and resolve rows in one worker hop.
 
-    ``_make_sdk`` is NOT free: in embedded mode it runs the keepalive anchor's
+    Supabase reads metadata directly. Registry mode includes SDK construction
+    in the submitted callable (#8648 review P1). ``_make_sdk`` is NOT free: in embedded mode it runs the keepalive anchor's
     probe query and, on a miss, an eager connect that holds the socket
     (#4660). Building the SDK on the loop and off-loading only the callee
     (``to_thread(sdk.list_memory_graphs, …)``) left that blocking I/O on the event
     loop — the exact defect ``tests/test_read_routes_loop_responsiveness.py``
     pins.
     """
+    from tortoise.supabase_control import is_supabase_enabled
+
+    if is_supabase_enabled():
+        return _graph_list_for(org_id)
     return _make_sdk(namespace="registry").list_memory_graphs(org_id)
 
 
