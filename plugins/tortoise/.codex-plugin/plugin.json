@@ -1,7 +1,7 @@
 {
   "name": "tortoise",
   "version": "0.2.1",
-  "description": "Persistent, epistemically-weighted memory for Codex: the Tortoise MCP server (hosted, OAuth) and the three Tortoise skills in one installable unit.",
+  "description": "Persistent, epistemically-weighted memory for Codex: the Tortoise MCP server (hosted, OAuth) and the two Tortoise skills in one installable unit.",
   "author": {
     "name": "Premise Labs",
     "url": "https://premiselabs.co"
@@ -22,7 +22,7 @@
   "interface": {
     "displayName": "Tortoise",
     "shortDescription": "Persistent, epistemically-weighted memory with the Tortoise MCP server and skills.",
-    "longDescription": "Tortoise gives Codex persistent, epistemically-weighted memory: the hosted Tortoise MCP server (OAuth, no API key required) plus the three Tortoise skills for deciding, filing findings, and using the graph.",
+    "longDescription": "Tortoise gives Codex persistent, epistemically-weighted memory: the hosted Tortoise MCP server (OAuth, no API key required) plus the two Tortoise skills for deciding and using the graph.",
     "developerName": "Premise Labs",
     "category": "Productivity",
     "capabilities": [

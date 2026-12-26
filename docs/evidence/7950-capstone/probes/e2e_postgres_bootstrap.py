@@ -246,6 +246,8 @@ MIGRATIONS = [
     # #17224 — bounded md5 parent-session correlation indexes + hardened
     # SECURITY DEFINER `record_child_sessions_by_parent` RPC.
     "20261225080000_record_session_parent_correlation.sql",
+    # #17402 — Bounded lexical search RPCs for point/object/event.
+    "20261225090000_record_lexical_bounded_all.sql",
 ]
 DSN = "postgresql://postgres:cap@127.0.0.1:15499/capstone"
 

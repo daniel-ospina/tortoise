@@ -727,6 +727,22 @@ def test_operator_anchor_polarity_gate_blocks_opposite_paraphrase() -> None:
     assert grading._anchor_points([opposite], anchor_from) == []
 
 
+def test_operator_anchor_contrast_paraphrase_keeps_polarity() -> None:
+    """#11237: a faithful paraphrase expressing the exclusion with a contrast
+    connective ('rather than' / 'instead of') satisfies the polarity gate; a
+    point asserting the opposite still has no marker and stays blocked."""
+    from tests.eval.write_path import schema
+
+    anchor = ("Short-lived keys mean a leak is a one-day problem, not a "
+              "quarterly audit finding")
+    paraphrase = ("Short-lived keys make a leak a one-day problem rather than "
+                  "a quarterly audit finding")
+    assert not schema.anchor_present(anchor, paraphrase)
+    assert grading.survival_match(paraphrase, anchor)
+    opposite = "Short-lived keys make a leak a quarterly audit finding"
+    assert grading.survival_match(opposite, anchor) is False
+
+
 def test_mitigation_reason_paraphrase_band_grades_mitigated_by() -> None:
     """#2552 op_03: the MITIGATES leg's reason-content check applies the
     same paraphrase band — a mitigation reason that distills the planted

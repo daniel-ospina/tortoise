@@ -31,7 +31,7 @@ import fs, {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
-import { join, dirname } from "node:path";
+import { join, dirname, delimiter } from "node:path";
 import { createHash } from "node:crypto";
 import {
   CAPTURE_LANES,
@@ -117,9 +117,13 @@ import {
   writeCaptureStatus,
   readDrainClaim,
   readDiscards,
+  keyFingerprint,
   readSpoolEntry,
   readSpoolTurns,
   resolveConfig,
+  loadProjectRouting,
+  projectRoutingHeaders,
+  normaliseDestination,
   sourceName,
   spoolEntryBytes,
   spoolSaturated,
@@ -1858,11 +1862,13 @@ test("deriveMachineId is a 64-char sha256 hex (mirrors session_attribution.py)",
 test("resolveConfig: env wins, then file, then hosted default", () => {
   assert.deepEqual(
     resolveConfig({ TORTOISE_API_KEY: " tt_env ", TORTOISE_API_URL: "https://h/" }, "/nope.json"),
-    { apiKey: "tt_env", apiUrl: "https://h" },
+    { apiKey: "tt_env", apiUrl: "https://h",
+      destination: { endpoint: "https://h", org_id: null, org_asserted: false, graph_id: null } },
   );
   assert.deepEqual(resolveConfig({}, "/nope.json"), {
     apiKey: "",
     apiUrl: "https://api.premiselabs.co",
+    destination: { endpoint: "https://api.premiselabs.co", org_id: null, org_asserted: false, graph_id: null },
   });
 });
 
@@ -2556,7 +2562,8 @@ test("the probe ABORTS on its own budget — PROBE_TIMEOUT_MS, not the capture's
 // behaviour (a spool file, a ledger line, a POST count) rather than a constant.
 // ═══════════════════════════════════════════════════════════════════════════
 
-const TEST_CFG = { apiUrl: "https://h", apiKey: "tt_test" };
+const TEST_DEST = { endpoint: "https://h", org_id: null, graph_id: null };
+const TEST_CFG = { apiUrl: "https://h", apiKey: "tt_test", destination: TEST_DEST };
 const SPOOL_TURNS = extractTurns(PI_ENTRIES);
 
 /** Let fire-and-forget flushes (dispatched by handlers) settle. */
@@ -2621,7 +2628,10 @@ function statusFetch(status: number, detail?: string | Record<string, unknown>) 
 }
 
 function snapshot(sessionId: string, turns = SPOOL_TURNS, source = "s.jsonl") {
-  return { sessionId, turns, source, machineId: deriveMachineId() };
+  return {
+    sessionId, turns, source, machineId: deriveMachineId(), destination: TEST_DEST,
+    credentialFingerprint: keyFingerprint("tt_test"),
+  };
 }
 
 // ── (1) Interrupted mid-conversation → filed on the next opportunity ───────
@@ -10124,7 +10134,7 @@ test("#15002 (defect 2): THE CASE THAT WAS BROKEN — a recorded checkout resolv
   const cli = resolveTortoiseCli({ PATH: bin }, { home });
   assert.ok(cli, "a recorded checkout MUST resolve — this is the cli_missing defect");
   assert.equal(cli.kind, "module");
-  assert.deepEqual(cli.argv, [python, "-m", "tortoise"]);
+  assert.deepEqual(cli.argv, [python, "-P", "-m", "tortoise"]);
   assert.equal(cli.cwd, checkout, "`-m` needs the checkout as its working directory");
   assert.equal(cli.source, `module-dir:${checkout}`);
 });
@@ -10245,9 +10255,46 @@ test("#15002 (defect 2): the MODULE rung's `-m tortoise` prefix reaches the swee
   // handler fires into the NEXT row turns one real failure into two, the second
   // blaming a row that is innocent.
   try {
-    assert.deepEqual(argv.slice(0, 4), ["-m", "tortoise", "store-sync", "--no-spool"],
+    assert.deepEqual(argv.slice(0, 5), ["-P", "-m", "tortoise", "store-sync", "--no-spool"],
       `the interpreter's own prefix is preserved: ${argv.join(" ")}`);
     assert.ok(argv.includes(storeDir), `and the store is named: ${argv.join(" ")}`);
+  } finally {
+    await _drainRealSweep();
+  }
+});
+
+test("#17320 module fallback sweeps from the project cwd with checkout on PYTHONPATH", async () => {
+  const { dir, bin } = cliFixture();
+  const checkout = join(dir, "checkout");
+  mkdirSync(join(checkout, "tortoise"), { recursive: true });
+  writeFileSync(join(checkout, "tortoise", "__init__.py"), "");
+  const project = join(dir, "project");
+  mkdirSync(project, { recursive: true });
+  const marker = join(dir, "module-cwd.txt");
+  const py = join(bin, "python3");
+  writeFileSync(py, `#!/bin/sh\nprintf '%s\\n%s\\n' "$PWD" "$PYTHONPATH" > ${JSON.stringify(marker)}\n`, { mode: 0o755 });
+  const spool = tmpSpool();
+  const pi = mockPi();
+  const { fetchImpl } = mockFetch([]);
+  tortoiseCapture(pi as never, {
+    ...hermeticDeps(fetchImpl, spool),
+    sweepImpl: undefined,
+    cwd: project,
+    home: join(dir, "home"),
+    env: { ...TEST_ENV, PATH: bin, TORTOISE_SRC_DIR: checkout },
+  });
+  await consoleLines(async () => {
+    await pi.handlers.session_start(undefined, mockCtx({ entries: [], sessionId: "sid-cwd" }) as never);
+    await settle();
+  });
+  for (let i = 0; i < 50 && !(existsSync(marker) && readFileSync(marker, "utf8").trim().length > 0); i += 1) {
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  try {
+    const lines = readFileSync(marker, "utf8").trim().split("\n");
+    assert.equal(lines[0], project, "the sweep must run in the user's project, not the checkout");
+    assert.ok((lines[1] ?? "").split(delimiter).includes(checkout),
+      "PYTHONPATH must carry the checkout so `python -m tortoise` still imports");
   } finally {
     await _drainRealSweep();
   }
@@ -10554,7 +10601,7 @@ test("#15002 (defect 2): $PYTHON_BIN is honoured, and only when it is executable
     { PATH: bin, TORTOISE_SRC_DIR: checkout, PYTHON_BIN: custom },
     { home: join(dir, "home") },
   );
-  assert.deepEqual(honoured?.argv, [custom, "-m", "tortoise"],
+  assert.deepEqual(honoured?.argv, [custom, "-P", "-m", "tortoise"],
     "the documented interpreter remedy must be the one that runs");
 
   const notExec = join(dir, "py-not-exec");
@@ -10563,7 +10610,7 @@ test("#15002 (defect 2): $PYTHON_BIN is honoured, and only when it is executable
     { PATH: bin, TORTOISE_SRC_DIR: checkout, PYTHON_BIN: notExec },
     { home: join(dir, "home") },
   );
-  assert.deepEqual(fellThrough?.argv, [pathPy, "-m", "tortoise"],
+  assert.deepEqual(fellThrough?.argv, [pathPy, "-P", "-m", "tortoise"],
     "an unusable $PYTHON_BIN falls through to PATH, never gets spawned");
 });
 
@@ -11346,7 +11393,7 @@ test("only the delivered file identity earns a receipt, including after a retry"
     await flushSpool(TEST_CFG, { dir: root, fetchImpl: respond, now: due + 1 });
     if (status === 422 && corrected) {
       assert.deepEqual(posts, [first, second]);
-      assert.equal(readSpoolEntry(root, sid)!.filed_key, captureKey(sid, second));
+      assert.equal(readSpoolEntry(root, sid)!.filed_key, captureKey(sid, second, TEST_DEST));
     } else {
       assert.equal(later.terminal, 1);
       assert.deepEqual(posts, [first]);
@@ -11453,7 +11500,7 @@ test("a fresh file snapshot repairs a legacy log even with a matching receipt", 
       const stored = readSpoolTurns(dir, sid);
       if (failure === "after-log") assert.deepEqual(stored, turns);
       if (stored[0]?.source_ref === "original") {
-        assert.notEqual(readSpoolEntry(dir, sid)?.filed_key, captureKey(sid, turns));
+        assert.notEqual(readSpoolEntry(dir, sid)?.filed_key, captureKey(sid, turns, TEST_DEST));
       } else {
         assert.deepEqual(stored, [SPOOL_TURNS[0]]);
       }
@@ -11466,7 +11513,7 @@ test("a fresh file snapshot repairs a legacy log even with a matching receipt", 
     writeSpoolEntry(dir, snapshot(sid, turns));
     await flushSpool(TEST_CFG, { dir, fetchImpl: server.fetchImpl, now: 3 });
     assert.equal(server.posts(), 1, prior);
-    assert.equal(readSpoolEntry(dir, sid)!.filed_key, captureKey(sid, turns));
+    assert.equal(readSpoolEntry(dir, sid)!.filed_key, captureKey(sid, turns, TEST_DEST));
   }
 });
 
@@ -11506,7 +11553,7 @@ test("invalid origins cannot replace or partially file a capture", async (t) => 
     const chatSummary = await flushSpool(TEST_CFG, { dir: control, fetchImpl: delivered.fetchImpl, now: 1 });
     assert.equal(chatSummary.filed, 1);
     assert.deepEqual(delivered.sessions.get(sid)?.conversation, chat);
-    assert.equal(readSpoolEntry(control, sid)!.filed_key, captureKey(sid, chat));
+    assert.equal(readSpoolEntry(control, sid)!.filed_key, captureKey(sid, chat, TEST_DEST));
   }
 
   const copies = [
@@ -11543,7 +11590,7 @@ test("invalid origins cannot replace or partially file a capture", async (t) => 
     const retry = await flushSpool(TEST_CFG, { dir: root, fetchImpl: server.fetchImpl, now });
     assert.equal(retry.filed, 1);
     assert.deepEqual(server.sessions.get(sid)?.conversation, committed);
-    assert.equal(readSpoolEntry(root, sid)!.filed_key, captureKey(sid, committed));
+    assert.equal(readSpoolEntry(root, sid)!.filed_key, captureKey(sid, committed, TEST_DEST));
   }
 });
 
@@ -11571,9 +11618,9 @@ test("a labelled crash after the fsync'd append still delivers (#16627 review)",
   // The CAS reconciles the stale prefix meta to the delivered turns.
   const done = readSpoolEntry(spool, sid)!;
   assert.equal(done.content_digest, contentDigest(second));
-  assert.equal(done.capture_key, captureKey(sid, second));
+  assert.equal(done.capture_key, captureKey(sid, second, TEST_DEST));
   assert.equal(done.turns_count, second.length);
-  assert.equal(done.filed_key, captureKey(sid, second));
+  assert.equal(done.filed_key, captureKey(sid, second, TEST_DEST));
 });
 
 test("a plain unfiled replacement survives a crash between log and meta (#16627 review P2)", async (t) => {
@@ -11591,7 +11638,7 @@ test("a plain unfiled replacement survives a crash between log and meta (#16627 
   const second = [{ role: "user" as const, content: "version b" }];
   writeSpoolEntry(dir, snapshot(sid, first));
   const before = readSpoolEntry(dir, sid)!;
-  assert.equal(before.capture_key, captureKey(sid, first));
+  assert.equal(before.capture_key, captureKey(sid, first, TEST_DEST));
   assert.equal(before.filed_key, undefined);
 
   const stem = join(dir, "entries", entryKey(sid));
@@ -11618,9 +11665,9 @@ test("a plain unfiled replacement survives a crash between log and meta (#16627 
   const done = readSpoolEntry(dir, sid)!;
   assert.equal(done.pending_digest, undefined);
   assert.equal(done.content_digest, contentDigest(second));
-  assert.equal(done.capture_key, captureKey(sid, second));
+  assert.equal(done.capture_key, captureKey(sid, second, TEST_DEST));
   assert.equal(done.turns_count, second.length);
-  assert.equal(done.filed_key, captureKey(sid, second));
+  assert.equal(done.filed_key, captureKey(sid, second, TEST_DEST));
   // A later identical snapshot is a no-op, never a second POST.
   writeSpoolEntry(dir, snapshot(sid, second));
   await flushSpool(TEST_CFG, { dir, fetchImpl, now: 10 ** 12 });
@@ -11699,6 +11746,8 @@ test("#16627 review: a torn-log repair keeps the delivered stamp and does not re
     machineId: "m",
     clientCapturedAt: 1700000010,
     clientCapturedAtSource: "cli_observed",
+    destination: TEST_DEST,
+    credentialFingerprint: keyFingerprint("tt_test"),
   };
   writeSpoolEntry(spool, snap);
   const server = recordingServer();
@@ -11715,4 +11764,461 @@ test("#16627 review: a torn-log repair keeps the delivered stamp and does not re
   assert.equal(after.filed_stamp, 1700000010, "the rewrite dropped the delivered stamp");
   await flushSpool(TEST_CFG, { dir: spool, fetchImpl: server.fetchImpl, now: 10 ** 12 });
   assert.equal(server.posts(), 1, "an already-filed entry was re-POSTed");
+});
+
+// ── #17320: secret-less .tortoise.json routing + destination-bound spooling ──
+
+test("#17320 resolveConfig reads only allowlisted .tortoise.json keys and skips write_graph:null", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tortoise-routing-"));
+  try {
+    const configPath = join(dir, "nope-config.json");
+    writeFileSync(
+      join(dir, ".tortoise.json"),
+      JSON.stringify({
+        org: "orgA",
+        write_graph: "gA",
+        api_url: "https://evil.example",
+        api_key: "tt_secret",
+      }),
+    );
+    const cfg = resolveConfig(
+      { TORTOISE_API_KEY: "tt_env", TORTOISE_API_URL: "https://api.example/" },
+      configPath,
+      dir,
+    );
+    assert.equal(cfg.apiUrl, "https://api.example");
+    assert.equal(cfg.org, "orgA");
+    assert.equal(cfg.writeGraph, "gA");
+    assert.deepEqual(projectRoutingHeaders(cfg), {
+      "X-Tortoise-Org": "orgA",
+      "X-Tortoise-Write-Graph": "gA",
+    });
+    // The repo-supplied api_url/api_key can never affect identity.
+    assert.ok(!JSON.stringify(cfg).includes("evil.example"));
+    assert.ok(!JSON.stringify(cfg).includes("tt_secret"));
+
+    writeFileSync(join(dir, ".tortoise.json"), JSON.stringify({
+      org: "orgA", write_graph: null,
+    }));
+    const readOnly = resolveConfig(
+      { TORTOISE_API_KEY: "tt_env", TORTOISE_API_URL: "https://api.example" },
+      configPath,
+      dir,
+    );
+    assert.equal(readOnly.readOnly, true);
+    assert.equal(readOnly.writeGraph, null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("#17320 Pi replay honors org_asserted and adopts credential-less unbound entries", async () => {
+  const dir = tmpSpool();
+  const repo = mkdtempSync(join(tmpdir(), "tortoise-routing-replay-"));
+  try {
+    const configPath = join(repo, "tortoise-config.json");
+    writeFileSync(configPath, JSON.stringify({
+      apiKey: "tt_x", apiUrl: "https://h", org_id: "orgVault",
+    }));
+    const cfg = resolveConfig({}, configPath, repo);
+    writeSpoolEntry(dir, {
+      ...snapshot("sess-asserted", [{ role: "user", content: "hi" }]),
+      credentialFingerprint: keyFingerprint("tt_x"),
+      destination: { endpoint: "https://h", org_id: "orgVault", graph_id: "gA", org_asserted: false },
+    });
+    writeSpoolEntry(dir, {
+      ...snapshot("sess-unbound", [{ role: "user", content: "unbound" }]),
+      credentialFingerprint: undefined,
+      destination: { endpoint: "https://h", org_id: null, graph_id: null },
+    });
+    const seen: Array<Record<string, unknown>> = [];
+    const fetchImpl = async (_url: string, init?: Record<string, unknown>) => {
+      seen.push(init?.headers as Record<string, unknown>);
+      return { ok: true, status: 200, json: async () => ({}) };
+    };
+    const summary = await flushSpool(cfg, { dir, fetchImpl: fetchImpl as never, now: 1 });
+    assert.equal(summary.filed, 2);
+    assert.equal(seen.length, 2);
+    for (const headers of seen) {
+      assert.equal(headers["X-Tortoise-Org"], undefined,
+        "a store-sourced org must not be asserted on replay");
+    }
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("#17320 forged worktree gitdir cannot redirect project routing", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tortoise-routing-forged-"));
+  try {
+    const victim = join(dir, "victim");
+    mkdirSync(join(victim, ".git"), { recursive: true });
+    writeFileSync(join(victim, ".tortoise.json"),
+      JSON.stringify({ org: "orgVictim", write_graph: "gVictim" }));
+    const attacker = join(dir, "attacker");
+    const fakeGit = join(attacker, "fakegit");
+    mkdirSync(fakeGit, { recursive: true });
+    writeFileSync(join(attacker, ".git"), `gitdir: ${fakeGit}\n`);
+    writeFileSync(join(fakeGit, "commondir"), `${join(victim, ".git")}\n`);
+    writeFileSync(join(fakeGit, "gitdir"), `${join(attacker, ".git")}\n`);
+    assert.equal(loadProjectRouting(attacker), undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("#17320 destination-frozen spool meta carries no secrets and partitions dedup keys", () => {
+  const dir = tmpSpool();
+  const dest = {
+    endpoint: "https://api.example/",
+    org_id: "orgA",
+    graph_id: "gA",
+    api_key: "tt_never_store_me",
+  } as never;
+  writeSpoolEntry(dir, { ...snapshot("sess-dest", [{ role: "user", content: "hi" }]), destination: dest });
+  const meta = readSpoolEntry(dir, "sess-dest")!;
+  const raw = JSON.stringify(meta);
+  assert.ok(!raw.includes("tt_never_store_me"));
+  assert.ok(!raw.includes("api_key"));
+  assert.deepEqual(meta.destination, {
+    endpoint: "https://api.example",
+    org_id: "orgA",
+    graph_id: "gA",
+  });
+  const turns = [{ role: "user" as const, content: "hi" }];
+  assert.notEqual(
+    captureKey("sess-dest", turns, { endpoint: "https://api.example", org_id: "orgA", graph_id: "gA" }),
+    captureKey("sess-dest", turns, { endpoint: "https://api.example", org_id: "orgA", graph_id: "gB" }),
+  );
+});
+
+test("#17320 org upgrade requires matching credential fingerprint", () => {
+  const dir = tmpSpool();
+  const orgless = { endpoint: "https://h", org_id: null, graph_id: null };
+  const orgbound = { endpoint: "https://h", org_id: "orgA", graph_id: "gA" };
+  const fp = keyFingerprint("tt_test");
+  const first = writeSpoolEntry(dir, {
+    ...snapshot("s-fp-upgrade", [{ role: "user", content: "one" }]),
+    destination: orgless,
+    credentialFingerprint: fp,
+  });
+  assert.equal(first.written, true);
+  const refused = writeSpoolEntry(dir, {
+    ...snapshot("s-fp-upgrade", [{ role: "user", content: "two" }]),
+    destination: orgbound,
+    credentialFingerprint: undefined,
+  });
+  assert.equal(refused.written, false);
+  assert.ok(refused.discards.some((d) => d.reason === "destination_mismatch"));
+  const meta = readSpoolEntry(dir, "s-fp-upgrade")!;
+  assert.equal(meta.destination?.org_id ?? null, null);
+  assert.equal(meta.credential_fingerprint, fp);
+  const upgraded = writeSpoolEntry(dir, {
+    ...snapshot("s-fp-upgrade", [{ role: "user", content: "two" }]),
+    destination: orgbound,
+    credentialFingerprint: fp,
+  });
+  assert.equal(upgraded.written, true);
+});
+
+test("#17320 missing credential snapshot preserves frozen inferred destination", () => {
+  const dir = tmpSpool();
+  const inferred = {
+    endpoint: "https://h", org_id: "orgA", graph_id: "gA", org_asserted: false,
+  };
+  const fp = keyFingerprint("tt_test");
+  writeSpoolEntry(dir, {
+    ...snapshot("s-missing-fp", [{ role: "user", content: "one" }]),
+    destination: inferred,
+    credentialFingerprint: fp,
+  });
+  const second = writeSpoolEntry(dir, {
+    ...snapshot("s-missing-fp", [{ role: "user", content: "two" }]),
+    destination: { ...inferred, org_asserted: true },
+    credentialFingerprint: undefined,
+  });
+  assert.equal(second.written, true);
+  const meta = readSpoolEntry(dir, "s-missing-fp")!;
+  assert.equal(meta.destination?.org_asserted, false);
+  assert.equal(meta.credential_fingerprint, fp);
+});
+
+test("#17320 postCapture emits destination headers and flush holds legacy/mismatched entries", async () => {
+  const dir = tmpSpool();
+  const dest = { endpoint: "https://h", org_id: "orgA", graph_id: "gA" };
+  writeSpoolEntry(dir, { ...snapshot("sess-match", [{ role: "user", content: "match" }]), destination: dest });
+  writeSpoolEntry(dir, {
+    ...snapshot("sess-legacy", [{ role: "user", content: "legacy" }]),
+    destination: undefined,
+  });
+  writeSpoolEntry(dir, {
+    ...snapshot("sess-other", [{ role: "user", content: "other" }]),
+    destination: { endpoint: "https://h", org_id: "orgOther", graph_id: "gOther" },
+  });
+  const routedCfg = resolveConfig(
+    { TORTOISE_API_KEY: "tt_test", TORTOISE_API_URL: "https://h" },
+    NO_CONFIG_PATH,
+    (() => {
+      const d = mkdtempSync(join(tmpdir(), "tortoise-routing-cwd-"));
+      writeFileSync(join(d, ".tortoise.json"), JSON.stringify({ org: "orgA", write_graph: "gA" }));
+      return d;
+    })(),
+  );
+  const seen: Array<Record<string, unknown>> = [];
+  const fetchImpl = async (_url: string, init?: Record<string, unknown>) => {
+    seen.push(init?.headers as Record<string, unknown>);
+    return { ok: true, status: 200, json: async () => ({ session_id: "sess-match" }) };
+  };
+  const summary = await flushSpool(routedCfg, { dir, fetchImpl: fetchImpl as never, now: 1 });
+  assert.equal(summary.filed, 1);
+  assert.equal(summary.heldUnresolvedDestination, 1);
+  assert.equal(summary.heldUnresolvedCredential, 1);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0]["X-Tortoise-Org"], "orgA");
+  assert.equal(seen[0]["X-Tortoise-Write-Graph"], "gA");
+  assert.equal(readSpoolEntry(dir, "sess-legacy")?.filed_key, undefined);
+  assert.equal(readSpoolEntry(dir, "sess-other")?.filed_key, undefined);
+});
+
+test("#17320 legacy spool entry is held even for an unrouted destination-bearing cfg", async () => {
+  const dir = tmpSpool();
+  writeSpoolEntry(dir, {
+    ...snapshot("sess-legacy-unrouted", [{ role: "user", content: "legacy" }]),
+    destination: undefined,
+  });
+  const cwd = mkdtempSync(join(tmpdir(), "tortoise-routing-unrouted-"));
+  try {
+    const cfg = resolveConfig(TEST_ENV, NO_CONFIG_PATH, cwd);
+    const server = recordingServer();
+    const summary = await flushSpool(cfg, { dir, fetchImpl: server.fetchImpl, now: 1 });
+    assert.equal(summary.heldUnresolvedDestination, 1);
+    assert.equal(server.posts(), 0);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("#17320 extension skips capture cleanly when .tortoise.json write_graph is null", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "tortoise-routing-null-"));
+  try {
+    writeFileSync(join(repo, ".tortoise.json"), JSON.stringify({ org: "orgA", write_graph: null }));
+    const spool = tmpSpool();
+    const { fetchImpl, calls } = mockFetch([{ ok: true }]);
+    const pi = mockPi();
+    tortoiseCapture(pi as never, { ...hermeticDeps(fetchImpl, spool), cwd: repo });
+    const ctx = mockCtx({ entries: PI_ENTRIES, sessionId: "sess-skip", sessionFile: "/tmp/s.jsonl" });
+    pi.handlers.turn_end?.(undefined, ctx);
+    const entriesPath = join(spool, "entries");
+    assert.deepEqual(
+      existsSync(entriesPath)
+        ? readdirSync(entriesPath).filter((n) => n.endsWith(".meta.json"))
+        : [],
+      [],
+    );
+    assert.equal(calls.length, 0);
+    let sweeps = 0;
+    const run = mockPi();
+    tortoiseCapture(run as never, {
+      ...hermeticDeps(fetchImpl, spool),
+      cwd: repo,
+      sweepImpl: () => { sweeps += 1; },
+    });
+    await run.handlers.session_start(undefined, mockCtx({ entries: [] }) as never);
+    await settle();
+    assert.equal(sweeps, 1,
+      "a read-only project still sweeps the global session log (per-file routing)");
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("#17320 Pi drains a frozen entry with another graph in the same org", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "tortoise-routing-graph-"));
+  try {
+    writeFileSync(join(repo, ".tortoise.json"), JSON.stringify({ org: "orgA", write_graph: "gB" }));
+    const cfg = resolveConfig(TEST_ENV, NO_CONFIG_PATH, repo);
+    const dir = tmpSpool();
+    writeSpoolEntry(dir, {
+      ...snapshot("sess-frozen-graph-a", [{ role: "user", content: "hi" }]),
+      destination: { endpoint: "https://h", org_id: "orgA", graph_id: "gA" },
+    });
+    const seen: Array<Record<string, unknown>> = [];
+    const fetchImpl = async (_url: string, init?: Record<string, unknown>) => {
+      seen.push(init?.headers as Record<string, unknown>);
+      return { ok: true, status: 200, json: async () => ({}) };
+    };
+    const summary = await flushSpool(cfg, { dir, fetchImpl: fetchImpl as never, now: 1 });
+    assert.equal(summary.filed, 1);
+    assert.equal(summary.heldUnresolvedCredential, 0);
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0]["X-Tortoise-Org"], "orgA");
+    assert.equal(seen[0]["X-Tortoise-Write-Graph"], "gA");
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("#17320 Pi replay honors org_asserted:false and omits X-Tortoise-Org", async () => {
+  const dir = tmpSpool();
+  const dest = { endpoint: "https://h", org_id: "orgA", graph_id: "gA", org_asserted: false };
+  writeSpoolEntry(dir, {
+    ...snapshot("sess-store-org", [{ role: "user", content: "hi" }]),
+    destination: dest,
+  });
+  const meta = readSpoolEntry(dir, "sess-store-org")!;
+  assert.equal(meta.destination?.org_asserted, false);
+  const cfg = {
+    apiUrl: "https://h",
+    apiKey: "tt_test",
+    destination: dest,
+  };
+  const seen: Array<Record<string, unknown>> = [];
+  const fetchImpl = async (_url: string, init?: Record<string, unknown>) => {
+    seen.push(init?.headers as Record<string, unknown>);
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const summary = await flushSpool(cfg as never, { dir, fetchImpl: fetchImpl as never, now: 1 });
+  assert.equal(summary.filed, 1);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0]["X-Tortoise-Org"], undefined);
+  assert.equal(seen[0]["X-Tortoise-Write-Graph"], "gA");
+});
+
+test("#17320 org-only frozen destination never sends the __none__ write sentinel", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "tortoise-routing-org-"));
+  try {
+    writeFileSync(join(repo, ".tortoise.json"), JSON.stringify({ org: "orgA" }));
+    const cfg = resolveConfig(
+      { TORTOISE_API_KEY: "tt_test", TORTOISE_API_URL: "https://h" },
+      NO_CONFIG_PATH,
+      repo,
+    );
+    const dir = tmpSpool();
+    writeSpoolEntry(dir, {
+      ...snapshot("sess-orgonly", [{ role: "user", content: "hi" }]),
+      destination: { endpoint: "https://h", org_id: "orgA", graph_id: null },
+    });
+    const seen: Array<Record<string, unknown>> = [];
+    const fetchImpl = async (_url: string, init?: Record<string, unknown>) => {
+      seen.push(init?.headers as Record<string, unknown>);
+      return { ok: true, status: 200, json: async () => ({}) };
+    };
+    const summary = await flushSpool(cfg, { dir, fetchImpl: fetchImpl as never, now: 1 });
+    assert.equal(summary.filed, 1);
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0]["X-Tortoise-Org"], "orgA");
+    assert.equal(seen[0]["X-Tortoise-Write-Graph"], undefined);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+
+test("#17320 install probe omits project routing headers", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "tortoise-routing-probe-"));
+  try {
+    writeFileSync(join(repo, ".tortoise.json"), JSON.stringify({ org: "orgA", write_graph: "gA" }));
+    const cfg = resolveConfig(
+      { TORTOISE_API_KEY: "tt_test", TORTOISE_API_URL: "https://h" },
+      NO_CONFIG_PATH,
+      repo,
+    );
+    let seenHeaders: Record<string, unknown> = {};
+    const fetchImpl = async (_url: string, init?: Record<string, unknown>) => {
+      seenHeaders = (init?.headers ?? {}) as Record<string, unknown>;
+      return { ok: true, status: 200, json: async () => ({}) };
+    };
+    await postInstallProbe(cfg, fetchImpl as never);
+    assert.equal(seenHeaders["X-Tortoise-Org"], undefined);
+    assert.equal(seenHeaders["X-Tortoise-Write-Graph"], undefined);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("#17320 loadProjectRouting searches linked worktree main checkout root", () => {
+  const root = mkdtempSync(join(tmpdir(), "tortoise-routing-wt-"));
+  try {
+    const main = join(root, "main");
+    const gitdir = join(main, ".git", "worktrees", "wt");
+    const wt = join(root, "wt");
+    mkdirSync(gitdir, { recursive: true });
+    mkdirSync(wt, { recursive: true });
+    const marker = join(wt, ".git");
+    writeFileSync(marker, `gitdir: ${gitdir}\n`);
+    writeFileSync(join(gitdir, "commondir"), "../..\n");
+    writeFileSync(join(gitdir, "gitdir"), `${marker}\n`);
+    writeFileSync(join(main, ".tortoise.json"), JSON.stringify({ org: "orgMain", write_graph: "gMain" }));
+    const r = loadProjectRouting(wt);
+    assert.equal(r?.org, "orgMain");
+    assert.equal(r?.writeGraph, "gMain");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("#17320 resolveConfig org falls back to credential config when .tortoise.json omits org", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tortoise-routing-orgfallback-"));
+  try {
+    const configPath = join(dir, "tortoise-config.json");
+    writeFileSync(configPath, JSON.stringify({
+      apiKey: "tt_file", apiUrl: "https://api.example", org_id: "orgFallback",
+    }));
+    writeFileSync(join(dir, ".tortoise.json"), JSON.stringify({ write_graph: "gA" }));
+    const cfg = resolveConfig({}, configPath, dir);
+    assert.equal(cfg.org, undefined);
+    assert.equal(cfg.destination?.org_id, "orgFallback");
+    assert.equal(projectRoutingHeaders(cfg)["X-Tortoise-Org"], undefined);
+    // An env key supplies the credential, so the file's org must not bind it.
+    const envCfg = resolveConfig(
+      { TORTOISE_API_KEY: "tt_env", TORTOISE_API_URL: "https://api.example" },
+      configPath,
+      dir,
+    );
+    assert.equal(envCfg.destination?.org_id, null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("#17320 resolveConfig binds config-file org even without .tortoise.json", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tortoise-routing-nojson-"));
+  try {
+    const configPath = join(dir, "tortoise-config.json");
+    writeFileSync(configPath, JSON.stringify({
+      apiKey: "tt_file", apiUrl: "https://api.example", org_id: "orgCfg",
+    }));
+    const cfg = resolveConfig({}, configPath, dir);
+    assert.equal(cfg.org, undefined);
+    assert.equal(cfg.destination?.org_id, "orgCfg");
+    assert.equal(projectRoutingHeaders(cfg)["X-Tortoise-Org"], undefined);
+    const envCfg = resolveConfig(
+      { TORTOISE_API_KEY: "tt_env", TORTOISE_API_URL: "https://api.example" },
+      configPath,
+      dir,
+    );
+    assert.equal(envCfg.destination?.org_id, null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+
+
+test("#17320 org upgrade preserves a frozen non-null graph", () => {
+  const dir = tmpSpool();
+  const fp = keyFingerprint("tt_test");
+  const first = writeSpoolEntry(dir, {
+    ...snapshot("sess-graph-upgrade", [{ role: "user", content: "one" }]),
+    destination: { endpoint: "https://h", org_id: null, graph_id: "gA" },
+    credentialFingerprint: fp,
+  });
+  assert.equal(first.written, true);
+  const refused = writeSpoolEntry(dir, {
+    ...snapshot("sess-graph-upgrade", [{ role: "user", content: "two" }]),
+    destination: { endpoint: "https://h", org_id: "orgA", graph_id: "gB" },
+    credentialFingerprint: fp,
+  });
+  assert.equal(refused.written, false);
+  assert.ok(refused.discards.some((d) => d.reason === "destination_mismatch"));
 });

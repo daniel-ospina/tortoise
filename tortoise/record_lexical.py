@@ -615,14 +615,32 @@ def _read_hit_props(entity_type: str, ids: list[str], *, carried: tuple[str, str
             cur = scope_connection(conn, scope.org_id)
             if folded:
                 # A vector-only nomination or a refill race has no lexical
-                # snapshot. Reuse the bounded, tenant-scoped lifecycle fold.
-                from .record_vector import _folded_terminal_keys
+                # snapshot. Fold only the bounded candidate IDs via the PK
+                # index rather than prefetching the entire label.
+                from .record_vector import _folded_props_for_ids
 
-                props: dict[str, dict] = {}
-                if _folded_terminal_keys(conn, cur, scope, entity_type, (), folded_props=props) is None:
+                props = _folded_props_for_ids(conn, cur, scope, entity_type, ids)
+                if props is None:
                     raise RecordTextDeclined("Lifecycle fold over budget")
-                return {pid: props[pid] for pid in ids if pid in props}
+                return props
             fields = _HIT_FIELDS[entity_type]
+            if entity_type == "event":
+                # Use event_pkey (org_id, graph_id, node_key) instead of a
+                # coalesce(t.event_id, t.node_key) full sequential scan.
+                # Verify the returned search key matches a requested ID.
+                wanted = set(ids)
+                rows = _search_rows(
+                    cur,
+                    f"SELECT t.node_key, {key}, {', '.join(fields.values())} "
+                    f"FROM public.{table} AS t WHERE t.org_id = %s AND t.graph_id = %s "
+                    f"AND t.node_key = ANY(%s){predicate}",
+                    (scope.org_id, scope.graph_id, ids),
+                )
+                return {
+                    row[1]: _hit_properties(entity_type, row[2:])
+                    for row in rows
+                    if row[1] in wanted
+                }
             rows = _search_rows(
                 cur,
                 f"SELECT DISTINCT ON ({key}) {key}, {', '.join(fields.values())} "

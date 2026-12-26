@@ -179,10 +179,16 @@ def _target_attr(target, name, default=None):
 
 def _payload_point_content_by_id(payload: dict, pid: str) -> str:
     """Dict-payload twin of hosted_api._point_content_by_id — the capture
-    payload is a raw dict (the commit endpoint's is a CommitPayload model)."""
-    for pt in payload.get("points", []) or []:
-        if pt.get("id") == pid:
-            return str(pt.get("content", ""))
+    payload is a raw dict (the commit endpoint's is a CommitPayload model).
+
+    Events are searched after points: a MITIGATES record may name an Event as its
+    ``src`` (the decision that warrants the mitigation), and an event-only lookup
+    miss degraded the mitigation reason to the opaque event id (#11237).
+    """
+    for section in ("points", "events"):
+        for item in payload.get(section, []) or []:
+            if item.get("id") == pid:
+                return str(item.get("content", ""))
     return ""
 
 

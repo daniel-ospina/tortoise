@@ -1,4 +1,4 @@
-# tortoise-hook-version: 4
+# tortoise-hook-version: 5
 """tortoise-hermes-plugin — the Hermes seam: volunteering memory (read) and
 session capture (write).
 
@@ -504,6 +504,161 @@ def _read_env_file(path: Path) -> dict[str, str]:
     return values
 
 
+_ROUTING_WARNED: set[str] = set()
+
+
+def _safe_routing_text(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    v = value.strip()
+    if not v or "," in v or v in ("*", "__none__"):
+        return None
+    for ch in v:
+        if ord(ch) < 0x20 or ord(ch) > 0x7E:
+            return None
+    return v
+
+
+def _load_project_routing(cwd: str | None = None) -> dict | None:
+    """Strictly load the nearest ``.tortoise.json`` (secret-less allowlist)."""
+    import json
+    import stat
+    try:
+        base = Path(cwd) if cwd is not None else Path.cwd()
+        if not base.is_absolute():
+            base = Path.cwd() / base
+        base = base.resolve(strict=False)
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return None
+    dirs: list[Path] = [base]
+    main_root: Path | None = None
+    cur = base
+    for _ in range(64):
+        marker = cur / ".git"
+        try:
+            mode = marker.lstat().st_mode
+        except FileNotFoundError:
+            mode = None
+        except OSError:
+            break
+        if mode is not None:
+            if cur not in dirs:
+                dirs.append(cur)
+            if stat.S_ISREG(mode):
+                try:
+                    raw = marker.read_bytes()
+                    if raw.startswith(b"gitdir: "):
+                        gitdir = (cur / raw[len(b"gitdir: "):].decode(
+                            "utf-8", "strict").strip()).resolve(strict=True)
+                        common_raw = (gitdir / "commondir").read_text(
+                            encoding="utf-8").strip()
+                        common_dir = (gitdir / common_raw).resolve(strict=True)
+                        backlink = (gitdir / "gitdir").read_text(
+                            encoding="utf-8").strip()
+                        if ((gitdir / backlink).resolve(strict=True) == marker.resolve()
+                                and common_dir.name == ".git"
+                                and gitdir.parent == common_dir / "worktrees"):
+                            main_root = common_dir.parent
+                except (OSError, UnicodeDecodeError, ValueError):
+                    main_root = None
+            break
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    if main_root is not None and main_root not in dirs:
+        dirs.append(main_root)
+    for directory in dirs:
+        path = directory / ".tortoise.json"
+        try:
+            st = path.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return None
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or st.st_size > 64 * 1024:
+            key = f"{path}:unsafe"
+            if key not in _ROUTING_WARNED:
+                _ROUTING_WARNED.add(key)
+                logger.warning("tortoise-volunteer: unsafe .tortoise.json ignored at %s", path)
+            return None
+        try:
+            raw = path.read_bytes()
+            if len(raw) > 64 * 1024:
+                return None
+            data = json.loads(raw.decode("utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError, RecursionError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        for key in data:
+            if key not in ("org", "write_graph", "read_graphs"):
+                warn_key = f"{path}:{key}"
+                if warn_key not in _ROUTING_WARNED:
+                    _ROUTING_WARNED.add(warn_key)
+                    logger.warning(
+                        "tortoise-volunteer: ignoring forbidden key %r in %s — "
+                        ".tortoise.json may only declare org, write_graph and read_graphs",
+                        key, path)
+        org = None
+        if "org" in data:
+            org = _safe_routing_text(data["org"])
+            if org is None:
+                return None
+        write_graph_present = "write_graph" in data
+        write_graph = None
+        read_only = False
+        if write_graph_present:
+            raw_write = data["write_graph"]
+            if raw_write is None:
+                write_graph = None
+                read_only = True
+            else:
+                write_graph = _safe_routing_text(raw_write)
+                if write_graph is None:
+                    return None
+        read_graphs_present = "read_graphs" in data
+        read_graphs = ()
+        if read_graphs_present:
+            raw_reads = data["read_graphs"]
+            if raw_reads == "*":
+                read_graphs = ("*",)
+            elif isinstance(raw_reads, list):
+                entries = []
+                for item in raw_reads:
+                    value = _safe_routing_text(item)
+                    if value is None:
+                        return None
+                    if value not in entries:
+                        entries.append(value)
+                read_graphs = tuple(entries)
+            else:
+                return None
+        return {
+            "path": str(path),
+            "org": org,
+            "write_graph_present": write_graph_present,
+            "write_graph": write_graph,
+            "read_only": read_only,
+            "read_graphs_present": read_graphs_present,
+            "read_graphs": read_graphs,
+        }
+    return None
+
+
+def _project_routing_headers(cwd: str | None = None) -> dict[str, str]:
+    routing = _load_project_routing(cwd)
+    if not routing:
+        return {}
+    headers: dict[str, str] = {}
+    if routing.get("org"):
+        headers["X-Tortoise-Org"] = routing["org"]
+    if routing.get("write_graph_present"):
+        headers["X-Tortoise-Write-Graph"] = (
+            routing.get("write_graph") or "__none__")
+    return headers
+
+
 def _capture_config() -> tuple[str, str] | None:
     """``(api_url, api_key)`` for the capture POST, or ``None``.
 
@@ -715,17 +870,23 @@ def _machine_id() -> str:
     ).hexdigest()
 
 
-def _post_capture(api_url: str, api_key: str, payload: dict) -> tuple[int, str]:
+def _post_capture(api_url: str, api_key: str, payload: dict,
+                  headers: dict[str, str] | None = None) -> tuple[int, str]:
     """POST one session. Returns ``(status, detail)``; never raises."""
     body = json.dumps(payload).encode("utf-8")
+    request_headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {api_key}",
+    }
+    # #17320: emit only the secret-less project narrowing headers (never host/
+    # secret from .tortoise.json). The 3-arg call path stays intact for hosts.
+    route_headers = _project_routing_headers() if headers is None else headers
+    request_headers.update(route_headers)
     request = urllib.request.Request(
         f"{api_url}/v1/sessions",
         data=body,
         method="POST",
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}",
-        },
+        headers=request_headers,
     )
     try:
         with urllib.request.urlopen(request, timeout=_CAPTURE_TIMEOUT_S) as response:
@@ -759,6 +920,12 @@ def _capture_session(session_id: str, model: str, platform: str) -> None:
     sid = str(session_id or "").strip()
     if not sid:
         return  # ``on_session_finalize`` may carry ``None``
+    routing = _load_project_routing()
+    if routing is not None and routing.get("read_only"):
+        logger.info(
+            "tortoise-volunteer: capture skipped — %s sets write_graph to null "
+            "(read-only project)", routing.get("path", ".tortoise.json"))
+        return
     config = _capture_config()
     if config is None:
         return  # capture is INACTIVE without a credential; the row says so

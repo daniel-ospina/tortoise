@@ -417,6 +417,7 @@ def confirm_capture(
     delay_s: float = DEFAULT_DELAY_S,
     read_timeout_s: float = DEFAULT_READ_TIMEOUT_S,
     sleep: Callable[[float], None] = time.sleep,
+    headers: dict[str, str] | None = None,
 ) -> str:
     """Classify a refused-but-possibly-committed capture.
 
@@ -449,8 +450,12 @@ def confirm_capture(
     for attempt in range(tries):
         detail: dict[str, Any] | None = None
         try:
-            detail = reader(api_url, api_key, session_id,
-                            timeout=read_timeout_s)
+            if headers:
+                detail = reader(api_url, api_key, session_id,
+                                timeout=read_timeout_s, headers=headers)
+            else:
+                detail = reader(api_url, api_key, session_id,
+                                timeout=read_timeout_s)
         except Exception:
             # UNKNOWN, never "not committed": a read we could not complete is
             # not evidence either way, and the caller's safe direction is to

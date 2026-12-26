@@ -2,7 +2,7 @@
   "name": "tortoise",
   "displayName": "Tortoise",
   "version": "0.2.1",
-  "description": "Persistent, epistemically-weighted memory for Claude: the Tortoise MCP server (hosted, OAuth), the three Tortoise skills, and the Claude Code session-capture hooks in one installable unit.",
+  "description": "Persistent, epistemically-weighted memory for Claude: the Tortoise MCP server (hosted, OAuth), the two Tortoise skills, and the Claude Code session-capture hooks in one installable unit.",
   "author": {
     "name": "Premise Labs",
     "url": "https://premiselabs.co"

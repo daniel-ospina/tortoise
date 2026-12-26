@@ -83,6 +83,8 @@ def test_reflex_replays_kta_corpus_with_honest_numbers(monkeypatch):
     not allowed to drift, and the mechanism that produces it is not allowed
     to become a no-op."""
     monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")  # offline MockModel extractor (the #822 seam — capture never calls an LLM)
+    # The harness's deterministic mock posture is BOTH env vars (tests/eval/harness/runner.py).
+    monkeypatch.setenv("TORTOISE_SESSION_EXTRACTOR", "m2")
     import json
     import sys
     sys.path.insert(0, str(HARNESS_ROOT.parent.parent))

@@ -53,15 +53,14 @@ MIRROR_SKILL = PUBLIC_SKILLS / "tortoise-onboarding" / "SKILL.md"
 # `/skills/*.skill` to Content-Type octet-stream + Content-Disposition
 # attachment, so it downloads instead of rendering.
 
-# The three sha256-pinned served skills (config/served-skills-upstream.yml) get a
+# The two sha256-pinned served skills (config/served-skills-upstream.yml) get a
 # docs-origin `.skill` archive: the ChatGPT card hands them over as installable
 # skills and a one-click download must be SAME-ORIGIN.
 #
 # ⛔ `tortoise-onboarding` is NOT among them (#4365): onboarding is delivered as
 # instructions the agent READS at its served URL, never installed as a skill, so
 # there is no archive for it. Its served document is MIRROR_SKILL.
-SERVED_SKILL_NAMES = ("how-to-use-tortoise", "tortoise-decide",
-                      "tortoise-file-finding")
+SERVED_SKILL_NAMES = ("how-to-use-tortoise", "tortoise-decide")
 
 # The archived prompt's per-harness headers (variants from epic #529).
 ARCHIVED_HARNESSES = ("claude-code", "codex", "cursor", "pi")
@@ -226,7 +225,7 @@ def test_m8_deploy_mirror_matches_canonical():
     the canonical live skill and the dashboard deploy mirror; #9660 briefly made
     it three (a docs-origin copy, to build an archive that made onboarding an
     installed skill) and removed it with that archive, because #4365 says
-    onboarding is READ, not installed. The `.skill` archives of the three served
+    onboarding is READ, not installed. The `.skill` archives of the two served
     skills are a different hop and are covered by
     test_9660_skill_archive_holds_exactly_its_own_skill (archive payload vs the
     served `SKILL.md`, byte for byte) plus
@@ -381,7 +380,7 @@ def test_9660_onboarding_is_never_installed_as_a_skill():
     contained `tortoise-onboarding`, i.e. it pinned the MECHANISM of that upload.
     This asserts the RULE, against all three lists that decide what is installed —
     the card's JS list, the archives the tool BUILDS, and the served set — and
-    against the artifacts on disk. A fourth entry in any one of them fails here.
+    against the artifacts on disk. A third entry in any one of them fails here.
     """
     assert _js_skill_archive_names() == _build_skill_names() == SERVED_SKILL_NAMES, (
         "the card's install set, the set build_skill_archives.py BUILDS and the "
@@ -392,7 +391,7 @@ def test_9660_onboarding_is_never_installed_as_a_skill():
     # …and against the INSTALLER, which is the authoritative ancestor: an
     # upstream `--sync` that adds a skill updates the installer and the pin, and
     # a hand-kept literal here would not notice, so the card could hand over
-    # three while the installer ships four.
+    # two while the installer ships three.
     assert tuple(_installer_skills()) == _js_skill_archive_names(), (
         "the installer's SKILLS=(…) set and the card's install set must be ONE "
         f"set (installer={_installer_skills()}, "
@@ -411,7 +410,7 @@ def test_9660_onboarding_is_never_installed_as_a_skill():
     stray = (REPO_ROOT / "website" / "skills" / "tortoise-onboarding.skill")
     assert not stray.is_file(), (
         f"{stray.relative_to(REPO_ROOT)} exists — remove it: the card installs "
-        "three skills, and #4365 forbids this fourth")
+        "two skills, and #4365 forbids this extra one")
     assert not (REPO_ROOT / "website" / "skills" / "tortoise-onboarding").exists(), (
         "the docs-origin copy of the onboarding document has no consumer once "
         "onboarding is not archived; it would be an unpinned duplicate")
@@ -627,7 +626,7 @@ def test_4365_served_document_sends_chatgpt_to_a_path_that_exists():
     # #15607: ChatGPT is the NINTH harness now (Antigravity joined the table as
     # the sixth config-writing row), so the anchor moves with the document.
     note_at = skill.index("ChatGPT is a 9th harness")
-    note = skill[note_at:skill.index("installing the three reusable skills", note_at)]
+    note = skill[note_at:skill.index("installing the two reusable skills", note_at)]
     assert note.index("pick the Organization") < note.index("**Authorize**"), (
         "the served document's ChatGPT recipe must pick the Organization before "
         "Authorize — an agent reads this list aloud to a user who cannot see "
@@ -987,13 +986,13 @@ def test_the_installer_closing_hint_covers_every_harness_it_installs_for():
         f"restart/verify line: {sorted(accepted - hints)}")
 
 
-def test_m8_installer_ships_the_three_capabilities_not_onboarding():
+def test_m8_installer_ships_the_two_capabilities_not_onboarding():
     """#4365: onboarding is DELIVERED AS INSTRUCTIONS, not installed as a
-    skill — the installer ships the three reusable capabilities only. The
-    #1998 W2 shape (a 4th basename) must fail here."""
+    skill — the installer ships the two reusable capabilities only. The
+    #1998 W2 shape (a 3rd basename) must fail here."""
     assert _installer_skills() == [
-        "how-to-use-tortoise", "tortoise-decide", "tortoise-file-finding"
-    ], ("the installer must ship the 3 capabilities; onboarding is not a skill")
+        "how-to-use-tortoise", "tortoise-decide"
+    ], ("the installer must ship the 2 capabilities; onboarding is not a skill")
 
 
 def test_m8_installer_still_delivers_the_onboarding_instructions():
@@ -1001,7 +1000,7 @@ def test_m8_installer_still_delivers_the_onboarding_instructions():
     writes AGENTS.md into a codex project must still point the agent at the
     served onboarding instructions. (The filesystem-less harnesses never run
     this installer — their reach is asserted via wizardWorkflowsText in
-    `test_4365_served_connect_copy_names_three_skills_plus_the_instructions`.)"""
+    `test_4365_served_connect_copy_names_two_skills_plus_the_instructions`.)"""
     installer = (REPO_ROOT / "website" / "apps" / "dashboard" / "public"
                  / "install-tortoise-skills.sh").read_text(encoding="utf-8")
     # Assert on the block the installer EMITS, not on the whole file: the same
@@ -1032,8 +1031,8 @@ def test_m8_installer_still_delivers_the_onboarding_instructions():
         "installer must validate the downloaded SKILL.md frontmatter name")
     # The VERSION must be pinned, not just present: reverting v3 → v2 restored
     # the four-skill era and left every test green (mutation-verified, round 3).
-    assert 'SKILLS_VERSION="v3"' in installer, (
-        "the installer must advertise the v3 (three-capability) skill set")
+    assert 'SKILLS_VERSION="v4"' in installer, (
+        "the installer must advertise the v4 (two-capability) skill set")
     # …and a superseded copy left by a v2 install must be NAMED, not silently
     # ignored — otherwise the user keeps two live onboarding artifacts.
     assert "superseded copy is still at" in installer, (
@@ -1061,7 +1060,7 @@ def _rendered_snapshot() -> dict:
     return json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
 
 
-def test_4365_served_connect_copy_names_three_skills_plus_the_instructions():
+def test_4365_served_connect_copy_names_two_skills_plus_the_instructions():
     """#4365: what the dashboard hands the agent must be what the shell
     installer ships — the live defect was harnesses.js claiming FOUR skills
     while the installer installed three — and every live surface must name the

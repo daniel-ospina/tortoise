@@ -11,7 +11,7 @@ This plugin is the one-step install for Tortoise's MCP server, skills, and
 | Component | Where it lives here | What it gives you |
 |---|---|---|
 | **MCP server** | `.mcp.json` | The hosted Tortoise tools (points, operators, relevance modifiers, NAND edges, decisions, EP confidence) at `https://api.premiselabs.co/mcp`, over OAuth — no key to paste |
-| **Skills** | `skills/` | `how-to-use-tortoise`, `tortoise-decide`, `tortoise-file-finding` — the three core Tortoise skills |
+| **Skills** | `skills/` | `how-to-use-tortoise`, `tortoise-decide` — the two core Tortoise skills |
 | **Hooks** *(Claude Code)* | `hooks/hooks.json` + `scripts/` | The Claude Code capture and memory-injection seam: memory digest at session start, per-turn memory injection (`volunteer-turn.sh`), local spool at every prompt, filing at session end |
 
 ## Install in Claude Code
@@ -48,7 +48,7 @@ The manual install (`claude mcp add`, the skills installer, and
 
 In Codex CLI or Codex Desktop, add the `premise-labs` marketplace from
 `daniel-ospina/tortoise` and install the `tortoise` plugin. The plugin bundles
-the keyless OAuth MCP server (`.mcp.json`) and the three core skills
+the keyless OAuth MCP server (`.mcp.json`) and the two core skills
 (`skills/`). The first time you use a Tortoise tool, sign in with your Tortoise
 account and choose an Organization.
 
@@ -63,7 +63,7 @@ grok plugin install tortoise
 
 Or open `/plugin` inside Grok Build to add `daniel-ospina/tortoise` and install
 `tortoise`. The root `plugin.json` manifest bundles the keyless OAuth MCP
-server (`.mcp.json`) and the three core skills (`skills/`), and deliberately
+server (`.mcp.json`) and the two core skills (`skills/`), and deliberately
 sets `"hooks": {}` so the Claude Code hooks in `hooks/hooks.json`
 (`--harness claude`) do not run inside Grok Build. The first time you use a
 Tortoise tool, sign in with your Tortoise account and choose an Organization.

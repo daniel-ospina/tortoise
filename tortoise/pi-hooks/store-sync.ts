@@ -94,11 +94,12 @@ import {
   buildCapturePayload,
   deriveMachineId,
   extractTurns,
+  loadProjectRouting,
   postCapture,
   resolveConfig,
   sourceName,
 } from "./tortoise-capture.ts";
-import type { Turn } from "./tortoise-capture.ts";
+import type { CaptureConfig, Env, Turn } from "./tortoise-capture.ts";
 import {
   type CursorState,
   type DeadLetter,
@@ -489,6 +490,11 @@ export interface SyncOptions {
    *  reason the spool drain excludes it. Matched on the FILENAME (which carries
    *  the same UUID as the header id), so no file has to be read to exclude it. */
   excludeSessionId?: string;
+  /** #17320: cwd used to discover `.tortoise.json` destination routing. */
+  cwd?: string;
+  /** Hermetic seams for `resolveConfig` (defaults: process.env / CONFIG_PATH). */
+  env?: Env;
+  configPath?: string;
 }
 
 export interface FileOutcome {
@@ -595,16 +601,20 @@ export async function runStoreSync(options: SyncOptions): Promise<RunReceipt> {
   }
   const state: CursorState = loaded.state;
 
-  let cfg: { apiKey?: string; apiUrl: string } = {
-    apiKey: options.apiKey,
+  let cfg: CaptureConfig = {
+    apiKey: options.apiKey ?? "",
     apiUrl: options.apiUrl ?? "",
   };
-  if (!dryRun && (!cfg.apiKey || !cfg.apiUrl)) {
-    const resolved = resolveConfig();
+  if (!dryRun) {
+    const resolved = resolveConfig(options.env, options.configPath, options.cwd);
     cfg = {
+      ...resolved,
       apiKey: options.apiKey ?? resolved.apiKey,
       apiUrl: options.apiUrl ?? resolved.apiUrl,
     };
+    if (cfg.destination) {
+      cfg = { ...cfg, destination: { ...cfg.destination, endpoint: cfg.apiUrl } };
+    }
   }
   const machineId = deriveMachineId();
   if (!dryRun && !cfg.apiKey) {
@@ -736,6 +746,32 @@ export async function runStoreSync(options: SyncOptions): Promise<RunReceipt> {
       });
       continue;
     }
+    // #17320: the Pi session log is global across projects — route each file
+    // by its OWN header cwd, never by the sweep's cwd.
+    const headerEntry = scan.entries[scan.headerIndex] as Record<string, unknown> | undefined;
+    const headerCwd = typeof headerEntry?.cwd === "string" ? headerEntry.cwd : undefined;
+    const fileRouting = headerCwd ? loadProjectRouting(headerCwd) : undefined;
+    if (fileRouting?.readOnly) {
+      receipt.skipped += 1;
+      receipt.files.push({
+        path,
+        sessionId,
+        action: "skip",
+        offset: plan.offset,
+        delivered: prior?.delivered ?? 0,
+        attempts: 0,
+        reason: "read_only_project",
+      });
+      continue;
+    }
+    const fileCfg: CaptureConfig = {
+      ...cfg,
+      routing: fileRouting ? true : undefined,
+      readOnly: false,
+      org: fileRouting?.org,
+      writeGraphPresent: fileRouting?.writeGraphPresent,
+      writeGraph: fileRouting?.writeGraph ?? null,
+    };
     const window = activeBranch(scan.entries);
     const turns = windowTurns(window);
     const priorDelivered = prior?.delivered ?? 0;
@@ -937,7 +973,7 @@ export async function runStoreSync(options: SyncOptions): Promise<RunReceipt> {
       if (receipt.requests >= maxRequests) break;
       attempts += 1;
       receipt.requests += 1;
-      const res = await postCapture(cfg, payload, (options.fetchImpl ?? (fetch as unknown)) as never);
+      const res = await postCapture(fileCfg, payload, (options.fetchImpl ?? (fetch as unknown)) as never);
       lastStatus = res.ok ? 200 : res.status;
       lastError = res.ok ? undefined : res.detail;
       decision = classifyStatus(res.ok ? 200 : res.status);

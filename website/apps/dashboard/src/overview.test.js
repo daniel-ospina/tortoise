@@ -948,10 +948,11 @@ test('#2361 vocab anchor: LIVE surfaces (main.jsx) do not drift back to "point"'
   //   +1  the multi-line JSX comment above that prop: stripComments leaves one
   //       line per comment BLOCK, so the explanation itself is one stripped
   //       line. (Measured with the comment block removed: the slice is 279.)
+  // Was 280 before #17419 removed the 4-line tortoise-file-finding skill-row.
   const E = strip.slice(lineStart, end)
   assert.match(E, /^ *\{LEGACY_WIZARD_ARCHIVED && welcomeOriented && \(/m)
   assert.ok(E.trimEnd().endsWith(')}'))
-  assert.equal(E.split('\n').length, 280)
+  assert.equal(E.split('\n').length, 276)
   assert.match(strip.slice(end), /^ *<\/>/)
 
   // Scan = the whole file, minus the archived block when the flag is off. Flip

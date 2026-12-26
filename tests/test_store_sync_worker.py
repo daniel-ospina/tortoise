@@ -809,7 +809,7 @@ def test_a_dry_run_never_overwrites_a_real_failure(tmp_path, monkeypatch):
 
 def _spool_fixture(monkeypatch, tmp_path, session_ids=("sess-live", "sess-dead")):
     """A real spool under tmp_path with one entry per session id."""
-    from tortoise.capture_spool import Snapshot, write_spool_entry
+    from tortoise.capture_spool import Snapshot, key_fingerprint, write_spool_entry
 
     root = tmp_path / "spool"
     monkeypatch.setenv("TORTOISE_CAPTURE_SPOOL_DIR", str(root))
@@ -821,6 +821,8 @@ def _spool_fixture(monkeypatch, tmp_path, session_ids=("sess-live", "sess-dead")
             source=f"{sid}.pi.jsonl",
             machine_id="m" * 64,
             harness="pi",
+            destination={"endpoint": "https://api.example", "org_id": None, "graph_id": None},
+            credential_fingerprint=key_fingerprint("k"),
         ))
     return root
 
@@ -1931,7 +1933,9 @@ def test_the_PRODUCTION_spool_call_site_is_wired(monkeypatch, tmp_path):
     _spool_fixture(monkeypatch, tmp_path, session_ids=("sess-prod",))
     cursor = tmp_path / "store-sync"
 
-    receipt = run_sweep(spool=True, api_key="k", node="/nonexistent/node")
+    receipt = run_sweep(spool=True, api_key="k",
+                        api_url="https://api.example",
+                        node="/nonexistent/node")
     assert receipt["spool"]["error"] == "entry_failed", receipt["spool"]
     assert receipt["log"]["ok"] is True, "the premise: the log half is healthy"
     assert receipt["ok"] is False, "a crashed spool leg over a healthy log leg is not a success"
@@ -3106,3 +3110,44 @@ def test_the_session_drain_command_prints_a_pass_that_only_HELD(
     err = capsys.readouterr().err
     assert posted == [], "the LIVE session was filed from the day file"
     assert "held 1 (live session)" in err, err
+
+
+def test_store_sync_second_sweep_without_default_key_is_not_no_credential(
+        tmp_path, monkeypatch):
+    from tortoise import credential_store
+    from tortoise.capture_spool import PostOutcome, Snapshot, write_spool_entry
+    from tortoise.store_sync import run_sweep
+
+    root = tmp_path / "spool"
+    monkeypatch.setenv("TORTOISE_CAPTURE_SPOOL_DIR", str(root))
+    monkeypatch.setenv("TORTOISE_CAPTURE", "1")
+    write_spool_entry(root, Snapshot(
+        session_id="s-oauth", turns=[{"role": "user", "content": "hi"}],
+        source="t", machine_id="m", harness="pi",
+        destination={"endpoint": "https://api.example.test",
+                     "org_id": "org_a", "graph_id": "g_a"}))
+    monkeypatch.setattr(credential_store, "load_oauth_token",
+                        lambda endpoint, org_id, **kw: None)
+    monkeypatch.setattr(
+        credential_store, "load_credential_command_config",
+        lambda: {"orgs": {"org_a": ["cmd-a"]}})
+    monkeypatch.setattr(credential_store, "resolve_credential_command",
+                        lambda org_id=None, **kw: "tok-A")
+    monkeypatch.setattr(
+        "tortoise.__main__._session_post",
+        lambda *a, **k: (lambda payload: PostOutcome(
+            ok=True, status=200, body={"session_id": payload["session_id"]})))
+    monkeypatch.setattr(
+        "tortoise.store_sync.run_worker",
+        lambda **kw: {"ok": True, "errors": [], "files": [], "shipped": 0,
+                      "skipped": 0})
+    first = run_sweep(spool=True, api_key=None,
+                      api_url="https://api.example.test",
+                      node="/nonexistent/node")
+    assert first["spool"]["filed"] == 1
+    second = run_sweep(spool=True, api_key=None,
+                       api_url="https://api.example.test",
+                       node="/nonexistent/node")
+    assert second["spool"].get("status") != "no_credential"
+    assert "attempted" in second["spool"]
+    assert second["spool"]["skipped"] == 1
